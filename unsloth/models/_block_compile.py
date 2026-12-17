@@ -614,8 +614,6 @@ def _new_cudagraph_state():
 
 # Auto mode: phase "probe" (graphs off, watching), "on" or "off" (final). first: the layer whose
 # call starts a forward pass; passes: forward passes seen, all with batch shape `shape` on `device`.
-# ddp: None, or the agreement session of the DDP wrapper built for this run (off with
-# UNSLOTH_BLOCK_CUDAGRAPHS_DDP=0), see _auto_ddp_enroll.
 def _new_auto_state():
     return {
         "ddp": None,
@@ -1859,11 +1857,9 @@ def _auto_off(auto, why):
     _auto_note(f"Unsloth: block CUDA graphs stay off ({why}).")
 
 
-# DDP, on by default: UNSLOTH_BLOCK_CUDAGRAPHS_DDP=0 (the same on every rank, before Unsloth loads a
-# model) keeps graphs off under any process group and nothing below runs (no hook, no collective).
-# Graphs cover only the block compute: DDP's gradient hooks fire on the real parameters after each
-# block's backward replay returns, so the bucket all_reduce is never captured. Every DDP wrapper is
-# enrolled when it is built (every rank builds it together: its constructor runs collectives), so every rank has the agreement hook before its first forward,
+# DDP, on by default: UNSLOTH_BLOCK_CUDAGRAPHS_DDP=0 must match on every rank and be set before import.
+# Graphs cover block compute only; DDP's all_reduce runs after each block's backward replay, outside them.
+# Enrolled at build (all ranks build DDP together), so every rank has the hook before its first forward,
 # whatever its data does. The hook sits on the DDP wrapper, so it runs eagerly before DDP's own forward
 # on every rank, also when one rank compiled ddp.module (a vote of 0 there). On grad-synced
 # forwards (the forwards DDP itself needs every rank to run) it runs one all_reduce(MIN) of every rank's
@@ -2294,9 +2290,6 @@ def _auto_static_reason(layer, hidden_states):
 
 
 def _auto_distributed_reason(layer):
-    """None on one process, or in a DDP run enrolled for agreement (the default;
-    UNSLOTH_BLOCK_CUDAGRAPHS_DDP=0 opts out) whose local rules allow graphs; any other multi-process
-    layout (FSDP2, DeepSpeed, tensor / context parallel) keeps graphs off."""
     if _auto_world() <= 1:
         return None
     if not _AUTO_DDP:
@@ -2343,7 +2336,7 @@ def _auto_observe(layer, hidden_states, args, kwargs):
         if why is _NOT_OURS:
             return "plain"
         if why is None and layer.training and _packed_kwargs(kwargs):
-            # Packed rows (graphable since length buckets) are measured in one process only.
+            # Packed rows are measured in one process only, so DDP vetoes them.
             why = "packed / padding-free rows under DDP"
         if why is not None:
             _auto_ddp_veto(auto, why)
@@ -2356,8 +2349,7 @@ def _auto_observe(layer, hidden_states, args, kwargs):
                 and shape != auto["shape"]
                 and not (_bucketed_shape(shape) and _bucketed_shape(auto["shape"]))
             ):
-                # The forward graphs went on in runs a shape the probe never saw on this rank;
-                # padded length buckets are fine, as in one process (the shape cap still holds).
+                # Padded length buckets are fine here, as in one process.
                 _auto_ddp_veto(auto, "batch shape changed at the DDP switch")
                 return "plain"
         elif _AUTO_DDP and _auto_world() > 1:
@@ -2507,7 +2499,6 @@ except Exception:
 
 
 def _install_ddp_enrollment():
-    """Unless UNSLOTH_BLOCK_CUDAGRAPHS_DDP=0: every DDP wrapper is enrolled as it is built."""
     if not _AUTO_DDP or _DDP is None:
         return
     init = _DDP.__init__

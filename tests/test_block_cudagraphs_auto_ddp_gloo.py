@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Block CUDA graphs auto mode under DDP (gloo, world 2, CPU). With UNSLOTH_BLOCK_CUDAGRAPHS_DDP=0 a process
-group keeps graphs off and no collective is added. By default (the variable unset) every rank probes alone, then the
+"""Block CUDA graphs auto mode under DDP (gloo, world 2, CPU). By default every rank probes alone, then the
 ranks agree with one all_reduce in a grad-synced DDP forward (the hook is attached when the DDP wrapper
 is built, so a rank-local first forward cannot shift it), so graphs go on in the same forward on every
 rank or on none. A veto on one rank (GPU-bound, a shape change, a block outside the DDP module,
@@ -231,7 +230,6 @@ def _stub(bc):
 
 
 def _run_default_off(rank, res):
-    # UNSLOTH_BLOCK_CUDAGRAPHS_DDP=0 (opt out): no hook and no collective of ours.
     os.environ["UNSLOTH_BLOCK_CUDAGRAPHS_DDP"] = "0"
     bc = _stub(_load("_ublock_compile_cg_auto_ddp_default"))
     os.environ.pop("UNSLOTH_BLOCK_CUDAGRAPHS_DDP")
@@ -411,7 +409,6 @@ def _worker(
         res = {}
         if group == "main":
             _run_default_off(rank, res)
-        # DDP agreement is on by default: the variable stays unset for every scenario below.
         assert "UNSLOTH_BLOCK_CUDAGRAPHS_DDP" not in os.environ
         bc = _stub(_load())
         res["default_ddp"] = bool(bc._AUTO_DDP)
@@ -452,8 +449,6 @@ def _run_main(rank, res, bc):
         "one_shape_change",
         lengths = [16] * _STEPS if rank == 0 else [16, 16, 24] + [16] * 5,
     )
-    # Padded length buckets (64 and 80 tokens): the forward where graphs go on runs a bucket length the
-    # first probed pass did not have; like one process, graphs stay on (one graph set per bucket).
     res["bucketed_switch"] = _scenario(
         bc, rank, "bucketed_switch", steps = 12, lengths = [64] * 4 + [80, 64] * 4
     )
@@ -480,7 +475,6 @@ def _run_main(rank, res, bc):
     )
     bc._CUDAGRAPH_MAX_SHAPES = cap
 
-    # After graphs are on, rank 1 alone starts feeding packed rows (padding-free collator).
     def packed(i, stack, layer_cls):
         if rank == 1 and i == 6:
             stack.__dict__["block_kwargs"] = {"packed_seq_lengths": torch.tensor([8, 8])}
