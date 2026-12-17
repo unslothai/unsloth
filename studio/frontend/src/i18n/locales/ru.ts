@@ -7431,6 +7431,7 @@ export const ru = {
     removeAudio: "Удалить аудио",
     toolsAndAttachments: "Инструменты и вложения",
     addConnectors: "Подключить приложения",
+    addSkill: "Новый навык",
     addFilesAndMore: "Добавить файлы и не только",
     uploadAudio: "Загрузить аудио",
     chatWithFiles: "Чат с файлами",

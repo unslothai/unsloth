@@ -7863,6 +7863,7 @@ export const nl = {
     removeAudio: "Audio verwijderen",
     toolsAndAttachments: "Tools en bijlagen",
     addConnectors: "Apps koppelen",
+    addSkill: "Nieuwe skill",
     addFilesAndMore: "Bestanden en meer toevoegen",
     uploadAudio: "Audio uploaden",
     chatWithFiles: "Chatten met bestanden",

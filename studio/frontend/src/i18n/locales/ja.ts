@@ -7334,6 +7334,7 @@ export const ja = {
     removeAudio: "音声を削除",
     toolsAndAttachments: "ツールと添付ファイル",
     addConnectors: "アプリを連携",
+    addSkill: "新しいスキル",
     addFilesAndMore: "ファイルなどを追加",
     uploadAudio: "音声をアップロード",
     chatWithFiles: "ファイルとチャット",

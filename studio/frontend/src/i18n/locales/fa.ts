@@ -7777,6 +7777,7 @@ export const fa = {
     removeAudio: "حذف صدا",
     toolsAndAttachments: "ابزارها و پیوست‌ها",
     addConnectors: "اتصال برنامه‌ها",
+    addSkill: "مهارت جدید",
     addFilesAndMore: "افزودن فایل و موارد دیگر",
     uploadAudio: "بارگذاری فایل صوتی",
     chatWithFiles: "گفتگو با فایل‌ها",

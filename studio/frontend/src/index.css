@@ -4276,7 +4276,7 @@ html[data-chat-font] .aui-root {
 		color: color-mix(in oklab, var(--popover-foreground) 86%, transparent);
 	}
 	.dark .unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]):not(.text-primary) {
-		color: color-mix(in oklab, var(--popover-foreground) 74%, transparent);
+		color: color-mix(in oklab, var(--popover-foreground) 90%, transparent);
 	}
 	.unsloth-plus-menu.composer-plus-menu :is([role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]) {
 		margin-block: 0;
@@ -5878,7 +5878,7 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	width: calc(16px * var(--ui-space-scale, 1)) !important;
 	height: calc(16px * var(--ui-space-scale, 1)) !important;
 }
-.unsloth-plus-menu.composer-plus-menu[data-slot][data-scrollable] > [data-slot="dropdown-menu-viewport"] {
+.unsloth-plus-menu.composer-plus-menu[data-slot][data-scrollable][data-scrollbar-space] > [data-slot="dropdown-menu-viewport"] {
 	padding-right: calc(4px * var(--ui-space-scale, 1) - 2px);
 }
 .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar {

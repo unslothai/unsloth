@@ -157,7 +157,6 @@ export function ConnectorsPage() {
   const [pendingDelete, setPendingDelete] = useState<McpServerConfig | null>(null);
   const [tools, setTools] = useState<Record<string, McpServerToolInfo[] | null>>({});
   const { pending: toolsLoading, begin: beginListing, clear: clearListing } = useConnectorRequests();
-  const [signInPrompt, setSignInPrompt] = useState<string | null>(null);
   const newServers = useRef(new Map<string, string>());
   const signInViews = useRef(new Map<string, View>());
   const autoChecked = useRef(new Set<string>());
@@ -377,9 +376,7 @@ export function ConnectorsPage() {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- the deep link is consumed once
     setView({ kind: "detail", serverId: server.id });
     void loadTools(server.id);
-    if (!wantsSignIn || !server.use_oauth) return;
-    if (isTauri) beginSignIn(server.id, { kind: "detail", serverId: server.id });
-    else setSignInPrompt(server.id);
+    if (wantsSignIn && server.use_oauth && isTauri) beginSignIn(server.id, { kind: "detail", serverId: server.id });
   }, [deepLink, loaded, listed, loadTools, beginSignIn]);
 
   useLayoutEffect(() => {
@@ -486,6 +483,27 @@ export function ConnectorsPage() {
     setConnectError(null);
     setView(next);
   }
+
+  function pickEntry(entry: ConnectorEntry, signInNow = true) {
+    if (entry.category === "google") return navigate({ kind: "google" });
+    const next: View = { kind: "connect", entryId: entry.id };
+    navigate(next);
+    if (signInNow && (entry.id === "dropbox" || entry.id === "slack") && !entry.needs_client) {
+      void connect(entry, {
+        name: entry.name, url: entry.url, auth: "oauth", tokenHeader: "", token: "", clientId: "", clientSecret: "",
+      }, null, next);
+    }
+  }
+
+  const deepEntry = useConnectorsDeepLink((state) => state.entryId);
+  useEffect(() => {
+    if (!deepEntry || !loaded || catalogLoading) return;
+    useConnectorsDeepLink.setState({ entryId: null });
+    const entry = catalog.find((row) => row.id === deepEntry);
+    // From the + menu: the add page first, never a sign-in window straight away.
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the deep link is consumed once
+    if (entry) pickEntry(entry, false);
+  });
 
   function openServer(server: McpServerConfig) {
     setView({ kind: "detail", serverId: server.id, fromGoogle: view.kind === "google" });
@@ -721,17 +739,12 @@ export function ConnectorsPage() {
           busy={busyIds.has(server.id)}
           checking={checking.has(server.id)}
           signIn={signIn.states[signInKey]}
-          signInPrompted={signInPrompt === server.id}
           onBack={() => {
             void signIn.cancel(server.id);
-            setSignInPrompt(null);
             setView(view.fromGoogle ? { kind: "google" } : { kind: "list" });
           }}
           onEnabledChange={(enabled) => void saveServer(server, { isEnabled: enabled })}
-          onSignIn={(fresh) => {
-            setSignInPrompt(null);
-            beginSignIn(server.id, view, { fresh });
-          }}
+          onSignIn={(fresh) => beginSignIn(server.id, view, { fresh })}
           onSignOut={() => void signOut(server)}
           onCheck={() => void check(server)}
           onEdit={() => navigate({ kind: "connect", entryId: entry?.id ?? null, editId: server.id })}
@@ -893,15 +906,7 @@ export function ConnectorsPage() {
           addedIds={new Set(listed.flatMap((server) => entryFor(server)?.id ?? []))}
           query={query}
           hasSavedResults={matches.length > 0 || found.length > 0}
-          onPick={(entry) => {
-            const next: View = { kind: "connect", entryId: entry.id };
-            navigate(next);
-            if ((entry.id === "dropbox" || entry.id === "slack") && !entry.needs_client) {
-              void connect(entry, {
-                name: entry.name, url: entry.url, auth: "oauth", tokenHeader: "", token: "", clientId: "", clientSecret: "",
-              }, null, next);
-            }
-          }}
+          onPick={(entry) => pickEntry(entry)}
           onGoogle={() => navigate({ kind: "google" })}
         />
       )}

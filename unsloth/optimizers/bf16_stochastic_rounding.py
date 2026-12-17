@@ -2244,6 +2244,27 @@ def _turned_off_in_optim_args(args):
     return False
 
 
+def _refresh_accelerate_saved_step(optimizer):
+    """Re-point accelerate's GradScaler-saved step at inner.step: step hooks added after prepare() would be dropped."""
+    seen = set()
+    while optimizer is not None and id(optimizer) not in seen:
+        seen.add(id(optimizer))
+        inner = getattr(optimizer, "optimizer", None)
+        if inner is None or not hasattr(inner, "param_groups"):
+            return
+        saved = optimizer.__dict__.get("_optimizer_original_step_method")
+        if saved is not None and "_optimizer_patched_step_method" in optimizer.__dict__:
+            current = inner.step
+            if saved != current:
+                try:
+                    from accelerate.optimizer import patch_optimizer_step
+                except Exception:
+                    return
+                optimizer._optimizer_original_step_method = current
+                optimizer._optimizer_patched_step_method = patch_optimizer_step(optimizer, current)
+        optimizer = inner
+
+
 def patch_trainer_bf16_stochastic_rounding(Trainer):
     """create_scheduler: the optimizer exists and the LR scheduler has not yet wrapped its step."""
     original = Trainer.create_scheduler
@@ -2293,6 +2314,13 @@ def patch_trainer_bf16_stochastic_rounding(Trainer):
                 enable_bf16_stochastic_rounding(target, seed = getattr(self.args, "seed", 3407))
             except Exception as exc:  # never block training on this
                 print(f"Unsloth: bfloat16 stochastic rounding was not enabled ({exc}).")
+        if getattr(self, "lr_scheduler", None) is None:
+            try:
+                _refresh_accelerate_saved_step(target)
+            except Exception as exc:
+                print(
+                    f"Unsloth: optimizer step hooks may not survive accelerate's GradScaler ({exc})."
+                )
         return original(self, num_training_steps, optimizer, *args, **kwargs)
 
     setattr(create_scheduler, _MARK, True)

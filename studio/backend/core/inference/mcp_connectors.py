@@ -132,30 +132,6 @@ def _google(
 
 CONNECTORS: tuple[Connector, ...] = (
     _popular(
-        "slack",
-        "Slack",
-        "Search and read public channels.",
-        "https://mcp.slack.com/mcp",
-        "https://docs.slack.dev/ai/slack-mcp-server",
-        needs_client = True,
-        client_env = _SLACK_ENV,
-    ),
-    _popular(
-        "dropbox",
-        "Dropbox",
-        "Find, browse and read files in Dropbox.",
-        DROPBOX_URL,
-        "https://developers.dropbox.com/oauth-guide",
-        needs_client = True,
-        client_env = ("UNSLOTH_DROPBOX_MCP_CLIENT_ID", "UNSLOTH_DROPBOX_MCP_CLIENT_SECRET"),
-        client_hint = (
-            "Choose Scoped access, then Full Dropbox for existing files or App folder for a dedicated folder. "
-            "In Permissions, enable account_info.read, files.metadata.read and files.content.read. "
-            "Submit changes and copy the app key from Settings."
-        ),
-        scopes = ("account_info.read", "files.metadata.read", "files.content.read"),
-    ),
-    _popular(
         "discord",
         "Discord",
         "Read channel messages with a bot.",
@@ -184,6 +160,15 @@ CONNECTORS: tuple[Connector, ...] = (
             "your bot or add it to a group: it only sees messages sent after that."
         ),
         token_url = "https://t.me/BotFather",
+    ),
+    _popular(
+        "slack",
+        "Slack",
+        "Search and read public channels.",
+        "https://mcp.slack.com/mcp",
+        "https://docs.slack.dev/ai/slack-mcp-server",
+        needs_client = True,
+        client_env = _SLACK_ENV,
     ),
     _popular(
         "notion",
@@ -240,6 +225,21 @@ CONNECTORS: tuple[Connector, ...] = (
         "Create and edit designs.",
         "https://mcp.canva.com/mcp",
         "https://www.canva.dev/docs/connect/canva-mcp-server-setup/",
+    ),
+    _popular(
+        "dropbox",
+        "Dropbox",
+        "Find, browse and read files in Dropbox.",
+        DROPBOX_URL,
+        "https://developers.dropbox.com/oauth-guide",
+        needs_client = True,
+        client_env = ("UNSLOTH_DROPBOX_MCP_CLIENT_ID", "UNSLOTH_DROPBOX_MCP_CLIENT_SECRET"),
+        client_hint = (
+            "Choose Scoped access, then Full Dropbox for existing files or App folder for a dedicated folder. "
+            "In Permissions, enable account_info.read, files.metadata.read and files.content.read. "
+            "Submit changes and copy the app key from Settings."
+        ),
+        scopes = ("account_info.read", "files.metadata.read", "files.content.read"),
     ),
     _google(
         "gmail",

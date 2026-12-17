@@ -786,6 +786,48 @@ def _gram_broken(exc):
     print(f"Unsloth: Muon Gram Newton-Schulz kernel failed ({exc!r}); using cuBLAS from now on.")
 
 
+_FUSED_APPLY_ENV = "UNSLOTH_MUON_FUSED_APPLY"
+_FUSED_APPLY_CALLS = {"triton": 0}
+_FUSED_APPLY_BROKEN = []
+_FUSED_APPLY_DTYPES = (torch.float32, torch.bfloat16, torch.float16)
+_FUSED_APPLY_MIN_NUMEL = 1 << 18
+
+
+def _fused_apply_ok(device, targets):
+    if device.type != "cuda" or torch.version.hip is not None or _FUSED_APPLY_BROKEN:
+        return False
+    if os.environ.get(_FUSED_APPLY_ENV, "1").strip().lower() in ("0", "false", "no", "off"):
+        return False
+    if _compiling() or _modes_active() or _capturing(device):
+        return False
+    return all(
+        type(p) in (torch.Tensor, torch.nn.Parameter)
+        and p.dtype in _FUSED_APPLY_DTYPES
+        and p.ndim in (2, 3)
+        and p.numel() >= _FUSED_APPLY_MIN_NUMEL
+        for p in targets
+    )
+
+
+def _apply_kernel():
+    try:
+        if __package__:
+            from . import muon_apply
+        else:
+            import importlib.util
+            muon_apply = sys.modules.get("_unsloth_muon_apply")
+            if muon_apply is None:
+                path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "muon_apply.py")
+                spec = importlib.util.spec_from_file_location("_unsloth_muon_apply", path)
+                muon_apply = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(muon_apply)
+                sys.modules["_unsloth_muon_apply"] = muon_apply
+    except Exception as exc:
+        _FUSED_APPLY_BROKEN.append(repr(exc))
+        return None
+    return muon_apply
+
+
 def _zeropower_2d(
     grad,
     ns_coefficients,
@@ -2828,7 +2870,28 @@ class UnslothMuon(torch.optim.Optimizer):
                 outs.append(out)
         if not targets:
             return
-        if weight_decay != 0 and lr != 0:
+        decayed = weight_decay != 0 and lr != 0
+        if _fused_apply_ok(device, targets):
+            kernel = _apply_kernel()
+            done = 0
+            if kernel is not None:
+                try:
+                    for p, out in zip(targets, outs):
+                        kernel.apply_(p, out, 1 - lr * weight_decay if decayed else None, alpha)
+                        done += 1
+                except Exception as exc:
+                    # A failed launch writes nothing, so this weight and the rest take the foreach path.
+                    _FUSED_APPLY_BROKEN.append(repr(exc))
+                    print(
+                        f"Unsloth: Muon fused weight update failed ({exc!r}); using foreach from now on."
+                    )
+                # Raw launches skip the autograd version bump that in-place ops do.
+                _bump_versions(targets[:done])
+                _FUSED_APPLY_CALLS["triton"] += done
+                if done == len(targets):
+                    return
+                targets, outs = targets[done:], outs[done:]
+        if decayed:
             # 0-dim fp32 factor: on CPU a Python float would round to bf16 first.
             factor = torch.tensor(1 - lr * weight_decay, dtype = torch.float32, device = device)
             torch._foreach_mul_(targets, factor)
