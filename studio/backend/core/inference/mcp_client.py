@@ -3108,9 +3108,9 @@ def _same_json_value(decoded: Any, value: Any) -> bool:
 
 
 def _mirrors_structured_result(text: str, structured: Any, wrapped: Any) -> bool:
-    if text == wrapped:
+    if text == wrapped or text == structured:
         return True
-    if wrapped is _MIRRORED and not text.lstrip().startswith("{"):
+    if isinstance(structured, dict) and wrapped is _MIRRORED and not text.lstrip().startswith("{"):
         return False
     try:
         decoded = json.loads(text)
@@ -3182,11 +3182,9 @@ def _flatten_result(result: Any, ui_resource_uri: Optional[str] = None) -> str:
             unshown.append(note)
             if data:
                 payloads.add(data)
-    if (
-        structured is not None
-        and isinstance(wrapped, list)
-        and _mirrors_split_list(blocks, wrapped)
-    ):
+    # Servers can return a bare array (GitHub) or a FastMCP result wrapper.
+    rows = structured if isinstance(structured, list) else wrapped
+    if structured is not None and isinstance(rows, list) and _mirrors_split_list(blocks, rows):
         structured = None
     payloads.update(data for data, _ in lifted)
     # The filesystem server mirrors binary blocks in structured_content.
@@ -3563,7 +3561,12 @@ def call_tool_sync(
         logger.exception("MCP call_tool failed for %s: %s", name, exc)
         return f"Error: MCP tool '{name}' failed: {exc}"
 
-    return _flatten_result(result, ui_resource_uri)
+    body = _flatten_result(result, ui_resource_uri)
+    if getattr(result, "is_error", False) or body.startswith("Error:"):
+        return body
+    from core.inference.mcp_connectors import describe_search_page
+
+    return describe_search_page(url, name, getattr(result, "structured_content", None), body)
 
 
 UNREACHABLE_SERVER = "the MCP server is not reachable (nothing answered the connection)"
