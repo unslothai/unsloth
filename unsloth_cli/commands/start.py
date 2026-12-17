@@ -70,9 +70,7 @@ _HERMES_ENV_KEY = "UNSLOTH_API_KEY"
 _HERMES_PROVIDER = "unsloth-studio"
 _HERMES_LEGACY_PROVIDER = "unsloth"
 _HERMES_MCP_MANIFEST = "unsloth_mcp_servers.json"
-# Rebind the directories before checking a SOUL.md that may point into them.
 _HERMES_USER_FILES = ("memories", "skills", "SOUL.md")
-_HERMES_USER_FILES_MANIFEST = "unsloth_user_files.json"
 # Skip the installer's interactive setup wizard: `unsloth start hermes` runs this hint unattended and then writes its own session-scoped Hermes config, so the wizard's global API-key/model prompts would block the launch and point the user at a different provider than the one Unsloth just configured. Both installers expose a skip flag: `-SkipSetup` (PowerShell) and `--skip-setup` (POSIX, passed to the piped script via `bash -s --`). Pin both the fetched script and the repository checkout it performs to the same full commit so a later change to either upstream branch cannot silently replace code that Unsloth executes with the user's privileges.
 _HERMES_INSTALL_COMMIT = "f1af945f6c576eccb126fa955edc9be258b33020"
 _HERMES_INSTALL_BASE = (
@@ -809,23 +807,15 @@ def _npm_install_hint(
     return shlex.join(parts)
 
 
-def _hermes_resume_target(args: list[str]) -> Optional[str]:
-    """Return the requested ID or title, an empty string for latest, or None for a new session."""
-    for long, short in (("--resume", "-r"), ("--continue", "-c")):
-        for index, arg in enumerate(args):
-            if arg in (long, short):
-                value = args[index + 1] if index + 1 < len(args) else ""
-                return "" if value.startswith("-") else value
-            if arg.startswith(long + "="):
-                return arg.partition("=")[2]
-            if arg.startswith(short) and len(arg) > 2:
-                return arg[2:].removeprefix("=")
-    return None
-
-
 def _hermes_resume_oneshot_args(args: list[str]) -> list[str]:
     """Route resumed one-shot prompts through Hermes' session-aware chat command."""
-    if _hermes_resume_target(args) is None:
+    has_resume = any(
+        arg in ("--resume", "-r", "--continue", "-c")
+        or arg.startswith(("--resume=", "--continue="))
+        or (len(arg) > 2 and arg.startswith(("-r", "-c")))
+        for arg in args
+    )
+    if not has_resume:
         return args
 
     rewritten = list(args)
@@ -6340,9 +6330,6 @@ def _remember_start(base: str, entry: dict) -> None:
         "cwd": os.getcwd(),
         "resident": None if model else entry["id"],
     }
-    if agent == "hermes" and last["kept"]:
-        last["hermes_home"] = ctx.meta.get("hermes_home")
-        last["hermes_source"] = ctx.meta.get("hermes_source")
     try:
         _write_private_json(_last_start_path(), last)
     except OSError:
@@ -6384,13 +6371,6 @@ def _start_group(
     model = ["--model", last["model"]] if last.get("model") else []
     if not model and isinstance(last.get("resident"), str):
         ctx.meta["unsloth_resume_resident"] = last["resident"]
-    if agent == "hermes":
-        if isinstance(last.get("hermes_source"), str):
-            ctx.meta["unsloth_resume_hermes"] = last["hermes_source"]
-            ctx.meta["hermes_home"] = last.get("hermes_home")
-        else:
-            # Older sessions always used agents/hermes. Their historical profile is unknown.
-            ctx.meta["unsloth_legacy_hermes"] = True
     argv = [*model, *args, *_CONTINUE_ARGS[agent]]
     workspace = last.get("cwd")
     caller = None
@@ -7206,98 +7186,44 @@ def _hermes_mcp_servers(home: Path) -> Optional[dict]:
     return servers if isinstance(servers, dict) else {}
 
 
-def _same_hermes_path(first: Optional[Path], second: Path) -> bool:
-    # Existing paths may differ in case or Unicode spelling on the same volume.
-    if first is None:
-        return False
-    try:
-        return first.samefile(second)
-    except OSError:
-        # A first launch can select a directory before it exists.
-        return first.resolve(strict = False) == second.resolve(strict = False)
-
-
-def _hermes_recipe_origin(home: Path) -> Optional[str]:
-    # An invalid saved config skips MCP setup, but user files may already
-    # belong to a profile selected from a different root.
-    files = _read_json_object(home / _HERMES_USER_FILES_MANIFEST) or {}
-    origin = files.get("origin", _hermes_mcp_manifest(home)[0])
-    if origin is None:
-        origin = files.get("source")
-    return origin if isinstance(origin, str) else None
-
-
-def _hermes_source_home(home: Path, *, resume: bool = False) -> Optional[tuple]:
-    resumed = _agent_ctx.meta.get("unsloth_resume_hermes") if _agent_ctx else None
-    if resumed and os.path.isabs(resumed):
-        # The selected home's manifest owns its current recipe ancestry.
-        return Path(resumed), resumed, None
+def _hermes_source_home(home: Path) -> Optional[tuple]:
+    """(user home, configured root, recipe home) Hermes reads natively, or None when that is `home` itself."""
+    home_key = home.resolve(strict = False)
     configured = os.environ.get("HERMES_HOME", "").strip()
     built = None
     if configured:
-        # A saved recipe can remain at this logical path while its storage moves.
-        recipe = Path(configured).expanduser().absolute()
-        origin = _hermes_recipe_origin(recipe)
-        if resume:
-            pinned = (_read_json_object(recipe / _HERMES_USER_FILES_MANIFEST) or {}).get("source")
-            if isinstance(pinned, str) and os.path.isabs(pinned):
-                return Path(pinned), origin if origin is not None else pinned, recipe
+        configured = str(Path(configured).expanduser().resolve(strict = False))
+        origin = _hermes_mcp_manifest(Path(configured))[0]
         if origin is not None:
             # A home Unsloth built (the recipe exports HERMES_HOME=home) points back at its origin.
-            built, configured = recipe, origin
-        else:
-            configured = str(recipe.resolve(strict = False))
+            built, configured = Path(configured), origin
     source = _hermes_user_home(configured)
-    if _same_hermes_path(source, home):
+    if source.resolve(strict = False) == home_key:
         configured = ""
         source = _hermes_user_home()
-        if _same_hermes_path(source, home):
+        if source.resolve(strict = False) == home_key:
             return None
     return source, configured, built
 
 
-def _hermes_parent_recipe(home: Path) -> Optional[Path]:
-    parent = (_read_json_object(home / _HERMES_MCP_MANIFEST) or {}).get("recipe")
-    return Path(parent) if isinstance(parent, str) and os.path.isabs(parent) else None
-
-
-def _with_user_hermes_mcp_servers(config: dict, home: Path, found: tuple) -> None:
+def _with_user_hermes_mcp_servers(config: dict, home: Path) -> None:
+    found = _hermes_source_home(home)
+    if found is None:
+        return
     source, configured, built = found
-    # Switching back from a descendant must not make it the parent. Keep
-    # only the ancestors above this home when it appears in the chain.
-    recipes, seen = [], []
-    if built is None:
-        built = _hermes_parent_recipe(home)
-    while built is not None and not any(_same_hermes_path(built, path) for path in seen):
-        seen.append(built)
-        if _same_hermes_path(built, home):
-            recipes.clear()
-        else:
-            recipes.append(built)
-        built = _hermes_parent_recipe(built)
-    manifest = home / _HERMES_MCP_MANIFEST
-    _, carried, owned = _hermes_mcp_manifest(home)
-    state = {"origin": configured, "servers": sorted(carried), "env": sorted(owned)}
-    if recipes:
-        state["recipe"] = str(recipes[0])
+    home_key = home.resolve(strict = False)
     servers = _hermes_mcp_servers(source)
     if servers is None:
-        # Keep the recipe's origin even if the native config is temporarily invalid.
-        _write_app_file(manifest, json.dumps(state) + "\n")
         return
-    # Native settings win, then the nearest recipe's local additions. Follow
-    # the chain so edits and removals reach descendants without stale copies.
-    sources = [(source, set())]
-    for built in recipes:
-        _, inherited, copied = _hermes_mcp_manifest(built)
-        local = _hermes_mcp_servers(built)
-        if local is None:
-            _write_app_file(manifest, json.dumps(state) + "\n")
-            return
-        for name, spec in local.items():
-            if name not in inherited:
-                servers.setdefault(name, spec)
-        sources.append((built, copied))
+    if built is not None and built.resolve(strict = False) != home_key:
+        # Servers added in that saved home (hermes mcp add in the recipe shell); the origin wins a clash.
+        inherited = _hermes_mcp_manifest(built)[1]
+        local = _hermes_mcp_servers(built) or {}
+        servers = {
+            **{n: v for n, v in local.items() if n not in inherited and n not in servers},
+            **servers,
+        }
+    carried = _hermes_mcp_manifest(home)[1]
     current = config.get("mcp_servers")
     # Only replace what came from the user's config; servers added in this home stay.
     kept = {
@@ -7309,461 +7235,79 @@ def _with_user_hermes_mcp_servers(config: dict, home: Path, found: tuple) -> Non
         config["mcp_servers"] = {**kept, **servers}
     else:
         config.pop("mcp_servers", None)
-    state["servers"] = sorted(servers)
-    state["env"] = _carry_hermes_mcp_env(home, config.get("mcp_servers", {}), tuple(sources))
-    _write_app_file(manifest, json.dumps(state) + "\n")
-
-
-def _rename_hermes_entry(src: Path, dst: Path) -> None:
-    # POSIX rename can silently replace a newly created empty directory.
-    # Require an exclusive rename so even a concurrent mkdir wins.
-    if os.name == "nt":
-        src.rename(dst)
-        return
-    import ctypes
-
-    libc = ctypes.CDLL(None, use_errno = True)
-    source, target = os.fsencode(src), os.fsencode(dst)
-    if sys.platform == "darwin" and hasattr(libc, "renamex_np"):
-        result = libc.renamex_np(source, target, 4)  # RENAME_EXCL
-    elif sys.platform.startswith("linux") and hasattr(libc, "renameat2"):
-        at_fdcwd = -100
-        result = libc.renameat2(at_fdcwd, source, at_fdcwd, target, 1)  # RENAME_NOREPLACE
-    else:
-        raise OSError(errno.ENOTSUP, "exclusive rename unavailable", str(dst))
-    if result:
-        error = ctypes.get_errno()
-        raise OSError(error, os.strerror(error), str(dst))
-
-
-def _publish_hermes_copy(pending: Path, destination: Path) -> None:
-    if pending.is_file():
-        try:
-            os.link(pending, destination)
-            return
-        except OSError as exc:
-            if exc.errno not in (errno.ENOTSUP, errno.ENOSYS, errno.EPERM, errno.EINVAL):
-                raise
-    _rename_hermes_entry(pending, destination)
-
-
-def _copy_missing_hermes_entries(target: Path, entry: Path) -> None:
-    # Stage the whole batch before publishing. Never undo a published file:
-    # another session may already have edited or replaced it.
-    pairs = [(target, entry)]
-    missing = []
-    while pairs:
-        src, dst = pairs.pop()
-        if not os.path.lexists(dst):
-            missing.append((src, dst))
-        elif src.is_dir() and dst.is_dir():
-            # Merge categories, but never mix files from two versions of a skill.
-            if (
-                target.name == "skills"
-                and src != target
-                and ((src / "SKILL.md").is_file() or (dst / "SKILL.md").is_file())
-            ):
-                continue
-            pairs.extend((child, dst / child.name) for child in src.iterdir())
-    if not missing:
-        return
-    # Categories may be mounted on separate volumes. Finish staging on
-    # every destination filesystem before publishing any part of the batch.
-    with contextlib.ExitStack() as stack:
-        stages = {}
-        for index, (child, destination) in enumerate(missing):
-            parent = destination.parent
-            if parent not in stages:
-                stages[parent] = Path(stack.enter_context(tempfile.TemporaryDirectory(dir = parent)))
-            pending = stages[parent] / str(index)
-            if child.is_dir():
-                shutil.copytree(child, pending, symlinks = True)
-            else:
-                shutil.copy2(child, pending, follow_symlinks = False)
-        for index, (_, destination) in enumerate(missing):
-            pending = stages[destination.parent] / str(index)
-            with contextlib.suppress(FileExistsError):
-                _publish_hermes_copy(pending, destination)
-
-
-def _backup_hermes_entry(
-    target: Path,
-    entry: Path,
-    *,
-    adopt = False,
-    warn = True,
-) -> Path:
-    backup, n = target.with_name(f"{target.name}.unsloth-old"), 1
-    while os.path.lexists(backup):
-        backup = target.with_name(f"{target.name}.unsloth-old{n}")
-        n += 1
-    if adopt and (not os.path.lexists(entry) or (target.is_dir() and entry.is_dir())):
-        _copy_missing_hermes_entries(target, entry)
-    _rename_hermes_entry(target, backup)
-    # Even pristine copies may have open writers. Keep the old inode reachable.
-    if warn:
-        typer.echo(f"Warning: moved {target} to {backup}.", err = True)
-    return backup
-
-
-def _hermes_copy_digest(path: Path, *, follow_links: bool = False) -> str:
-    # copytree follows native symlinks. A link in the saved copy itself is an edit.
-    if not follow_links and (path.is_symlink() or _is_junction(path)):
-        raise OSError(f"unexpected link in Hermes copy: {path}")
-    if path.is_dir():
-        digest = hashlib.sha256(b"dir")
-        for child in sorted(path.iterdir()):
-            digest.update(os.fsencode(child.name) + b"\0")
-            digest.update(_hermes_copy_digest(child, follow_links = follow_links).encode("ascii"))
-    elif path.is_file():
-        digest = hashlib.sha256(b"file")
-        with path.open("rb") as handle:
-            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-                digest.update(chunk)
-    else:
-        raise OSError(f"unexpected entry in Hermes copy: {path}")
-    if os.name == "posix":
-        digest.update((path.stat().st_mode & 0o777).to_bytes(2, "big"))
-    return digest.hexdigest()
-
-
-@contextlib.contextmanager
-def _staged_hermes_memory_link(target: Path, entry: Path):
-    # Create the link before moving persisted memories. A copy would split the store.
-    with tempfile.TemporaryDirectory(dir = target.parent) as stage:
-        link = Path(stage) / target.name
-        try:
-            link.symlink_to(entry, target_is_directory = True)
-        except OSError:
-            if not _create_directory_junction(entry, link):
-                raise
-        yield link
-
-
-def _hermes_has_session(
-    home: Path,
-    target: str,
-    *,
-    exact_id: bool = False,
-) -> bool:
-    # Let Hermes handle the actual resume, including session continuations.
-    import sqlite3
-    uri = (home / "state.db").absolute().as_uri() + "?mode=ro"
-    try:
-        with contextlib.closing(sqlite3.connect(uri, uri = True, timeout = 1)) as db:
-            if db.execute("SELECT 1 FROM sessions WHERE id = ?", (target,)).fetchone():
-                return True
-            if exact_id:
-                return False
-            return (
-                db.execute(
-                    "SELECT 1 FROM sessions WHERE title = ? OR instr(title, ?) = 1 LIMIT 1",
-                    (target, target + " #"),
-                ).fetchone()
-                is not None
-            )
-    except sqlite3.Error:
-        return False
-
-
-def _hermes_resume_legacy(home: Path, selected: Path, configured: str, target: str) -> bool:
-    if selected == home or not (home / "state.db").is_file():
-        return False
-    state = _read_json_object(home / _HERMES_USER_FILES_MANIFEST)
-    if state is None or (state and not state.get("legacy_sessions")):
-        return False
-    origin = _hermes_mcp_manifest(home)[0]
-    same_origin = (
-        not state
-        and origin is not None
-        and _same_hermes_path(
-            _hermes_user_home(origin, follow_profile = False),
-            _hermes_user_home(configured, follow_profile = False),
-        )
+    sources = ((source, set()), (built, _hermes_mcp_manifest(built)[2] if built else set()))
+    owned = _carry_hermes_mcp_env(home, config.get("mcp_servers", {}), sources)
+    (home / _HERMES_MCP_MANIFEST).write_text(
+        json.dumps({"origin": configured, "servers": sorted(servers), "env": owned}) + "\n",
+        encoding = "utf-8",
     )
-    if (selected / "state.db").is_file():
-        if not target or _hermes_has_session(selected, target):
-            return False
-    elif same_origin:
-        return True
-    # The legacy database was shared across origins. Only an exact ID can
-    # override a different last-used origin, never a title or a bare continue.
-    return bool(target) and _hermes_has_session(home, target, exact_id = not same_origin)
 
 
-def _hermes_saved_source(home: Path) -> Optional[Path]:
-    recorded = (_read_json_object(home / _HERMES_USER_FILES_MANIFEST) or {}).get("source")
-    if isinstance(recorded, str):
-        return Path(recorded)
-    origin = _hermes_mcp_manifest(home)[0]
-    if origin is not None:
-        root = _hermes_user_home(origin, follow_profile = False)
-        # Legacy manifests recorded the root even when a named profile was
-        # active. Only an explicit profile path identifies the owner of files.
-        if root.parent.name == "profiles" or not any(
-            os.path.lexists(home / name) for name in _HERMES_USER_FILES
-        ):
-            return root
-    return None
-
-
-def _hermes_session_home(
-    home: Path,
-    source: Path,
-    pinned: Optional[Path] = None,
-    target: Optional[str] = None,
-) -> Path:
-    # Distinct profile databases can outlive a change that aliases their sources.
-    previous = _hermes_saved_source(home)
-    if home.name != "hermes":
-        return home  # Ephemeral sessions never reuse a saved database.
-    exact, aliases = [], []
-    for candidate in (home, *sorted(home.parent.glob("hermes-*"))):
-        if candidate != home and not re.fullmatch(r"hermes-[0-9a-f]{16}", candidate.name):
-            continue
-        with contextlib.suppress(OSError, RuntimeError):
-            # A saved database may itself be relocated behind a symlink or
-            # junction. Its manifest still has to identify the requested source.
-            recorded = previous if candidate == home else _hermes_saved_source(candidate)
-            if recorded == source:
-                exact.append(candidate)
-            elif _same_hermes_path(recorded, source):
-                aliases.append(candidate)
-    matches = exact + aliases
-    if matches:
-        # A pinned recipe wins ties. For a named resume, prefer the database
-        # containing the exact ID before trying a matching session title.
-        matches.sort(key = lambda path: not _same_hermes_path(pinned, path))
-        if target and len(matches) > 1:
-            for exact_id in (True, False):
-                for candidate in matches:
-                    if _hermes_has_session(candidate, target, exact_id = exact_id):
-                        return candidate
-        return matches[0]
-    if previous is None and _hermes_mcp_manifest(home)[0] is None:
-        return home
-    if previous is None:
-        typer.echo(
-            f"Warning: keeping legacy Hermes files in {home} because their profile is unknown.",
-            err = True,
-        )
-    digest = hashlib.sha256(os.fsencode(os.path.normcase(source)))
-    while True:
-        selected = home.with_name(f"hermes-{digest.hexdigest()[:16]}")
-        if not os.path.lexists(selected):
-            return selected
-        digest.update(b"\0")
-
-
-def _hermes_link_target(path: Path) -> Path:
-    # Inspect the immediate target, before resolving aliases or backreferences.
-    value = os.readlink(path)
-    if os.name == "nt" and value.startswith("\\\\?\\"):
-        value = value[4:]
-        if value.startswith("UNC\\"):
-            value = "\\\\" + value[4:]
-    return path.parent / value
-
-
-def _hermes_link_dependencies(link: Path, root: Path) -> set[str]:
-    # Resolving the final destination hides intermediate links through the
-    # saved home. Inspect each link in the target and its parent directories.
-    pending = [link]
-    dependencies = set()
-    visited = set()
-    while pending:
-        current = pending.pop()
-        info = current.lstat()
-        identity = (info.st_dev, info.st_ino)
-        if identity in visited:
-            continue
-        visited.add(identity)
-        dest = _hermes_link_target(current)
-        for part in (dest, *dest.parents):
-            # Compare the parent separately so a saved link still counts
-            # even if its own target is external or currently missing.
-            for name in _HERMES_USER_FILES:
-                if part.name.casefold() == name.casefold() and _same_hermes_path(part.parent, root):
-                    dependencies.add(name)
-            if part.is_symlink() or _is_junction(part):
-                pending.append(part)
-    return dependencies
-
-
-def _hermes_linked_entries(home: Path, source: Path, relocating: set[str]) -> set[str]:
-    # Only inspect entries that would change. Normal overlay links already
-    # pointing at their native files are left untouched on every launch.
-    saved = {
-        name
-        for name in _HERMES_USER_FILES
-        # A recorded link may dangle after an interrupted move. References
-        # through it depend on the repair, not on retaining the old target.
-        if name not in relocating
-        and os.path.lexists(home / name)
-        and not _same_hermes_path(home / name, source / name)
-    }
-    if not saved:
-        return set()
-    # Keep custom saved layouts in place, but only block other entries
-    # when a link actually depends on the saved home.
-    root = home.resolve()
-    pending = [source / name for name in _HERMES_USER_FILES]
-    keep = set()
-    for name in _HERMES_USER_FILES:
-        if name in relocating:
-            continue
-        path = home / name
-        if path.is_symlink() or _is_junction(path):
-            if _hermes_link_target(path) != source / name:
-                pending.append(path)
-                if len(saved) > 1 or (name == "SOUL.md" and not (source / name).exists()):
-                    keep.add(name)
-        elif name in saved:
-            for child in path.rglob("*"):
-                if child.is_symlink() or _is_junction(child):
-                    pending.append(child)
-                    keep.add(name)
-    visited = set()
-    while pending:
-        path = pending.pop()
-        if path.is_symlink() or _is_junction(path):
-            dest = path.resolve(strict = False)
-            if root.is_relative_to(dest):
-                return saved
-            dependencies = _hermes_link_dependencies(path, root)
-            keep.update(saved & dependencies)
-            if dependencies and path.parent == home:
-                keep.add(path.name)
-            path = dest
-        if path.is_dir() and path not in visited:
-            visited.add(path)
-            pending.extend(path.iterdir())
-    return keep
-
-
-def _link_hermes_entry(entry: Path, target: Path, state: dict) -> Optional[str]:
-    # An editor may recreate the target after backup. Every fallback must
-    # create a new entry exclusively, and only our own copies get a digest.
+def _is_hermes_link(path: Path, entry: Path) -> bool:
     try:
-        target.symlink_to(entry, target_is_directory = entry.is_dir())
-        return None
-    except FileExistsError:
-        raise
+        return path.samefile(entry)
     except OSError:
-        pass
-    directory = entry.is_dir()
-    if directory and _create_directory_junction(entry, target):
-        return None
-    with tempfile.TemporaryDirectory(dir = target.parent) as stage:
-        pending = Path(stage) / target.name
-        if directory:
-            shutil.copytree(entry, pending)
+        return False
+
+
+def _adopt_hermes_entries(old: Path, entry: Path) -> None:
+    # Files learned in a saved home move to the user's home; the user's copy wins a clash.
+    if not os.path.lexists(entry):
+        if old.is_dir():
+            shutil.copytree(old, entry, symlinks = True)
         else:
-            shutil.copy2(entry, pending)
-        digest = _hermes_copy_digest(pending)
-        # A retry must never mistake an already published fallback for saved
-        # user data and import it back into a native store that has since changed.
-        manifest = target.parent / _HERMES_USER_FILES_MANIFEST
-        _write_app_file(manifest, json.dumps({**state, target.name: digest}, indent = 2) + "\n")
-        _publish_hermes_copy(pending, target)
-        return digest
+            shutil.copy2(old, entry, follow_symlinks = False)
+    elif (
+        old.is_dir()
+        and entry.is_dir()
+        and not old.is_symlink()
+        and not (entry / "SKILL.md").exists()
+    ):
+        # Merge skill categories, never two versions of one skill.
+        for child in old.iterdir():
+            _adopt_hermes_entries(child, entry / child.name)
 
 
-def _link_hermes_user_files(
-    home: Path,
-    source: Path,
-    origin: Optional[str] = None,
-) -> None:
-    manifest = home / _HERMES_USER_FILES_MANIFEST
-    state = _read_json_object(manifest) or {}
-    previous = state.get("source")
-    if previous is None and (home / "state.db").is_file():
-        # Adopting the user files does not partition the pre-profile database.
-        state["legacy_sessions"] = True
-    state["source"] = str(source)
-    state["origin"] = str(source) if origin is None else origin
-    # A relocation can succeed for only some entries. Keep the last published
-    # target for each link so a retry never has to guess which links we own.
-    links = _subdict(state, "links")
-    pending = _subdict(state, "pending_links")
-    relocating = set()
-    try:
-        for name in _HERMES_USER_FILES:
-            path = home / name
-            actual = (
-                str(_hermes_link_target(path)) if path.is_symlink() or _is_junction(path) else None
-            )
-            if actual and actual in (links.get(name), pending.get(name)):
-                links[name] = actual
-                if actual != str(source / name):
-                    relocating.add(name)
-            else:
-                links.pop(name, None)
-        source.mkdir(parents = True, exist_ok = True, mode = 0o700)
-        keep = _hermes_linked_entries(home, source, relocating)
-    except (OSError, RuntimeError) as exc:
-        typer.echo(f"Warning: couldn't prepare Hermes links in {home}: {exc}", err = True)
-        _write_app_file(manifest, json.dumps(state, indent = 2) + "\n")
-        return
-    planned = {
-        name: str(source / name)
-        for name in _HERMES_USER_FILES
-        if name not in keep
-        and links.get(name) != str(source / name)
-        and (name != "SOUL.md" or (source / name).exists() or os.path.lexists(home / name))
-    }
-    if previous != str(source) or planned:
-        # Claim new links even on a same-profile refresh. If the final write
-        # fails, a retry can recognize either the old or the new target.
-        state["pending_links"] = planned
-        _write_app_file(manifest, json.dumps(state, indent = 2) + "\n")
+def _link_hermes_user_files(home: Path, source: Path) -> None:
+    """Point the session's memories, skills and SOUL.md at the user's Hermes home so they are read and kept."""
     for name in _HERMES_USER_FILES:
-        # Link to the native name so a user can point it at another store.
-        entry = source / name
-        target = home / name
-        pristine = False
-        if name in state and os.path.lexists(target):
-            with contextlib.suppress(OSError, RuntimeError):
-                pristine = _hermes_copy_digest(target) == state[name]
-                if pristine and _hermes_copy_digest(entry, follow_links = True) == state[name]:
-                    continue
-        if name in keep:
-            typer.echo(f"Warning: keeping linked Hermes files in {target}.", err = True)
-            continue
-        backup = None
+        entry, target = source / name, home / name
         try:
             if name != "SOUL.md":
-                entry.resolve(strict = False).mkdir(parents = True, exist_ok = True, mode = 0o700)
-            linked = target.is_symlink() or _is_junction(target)
-            if name not in relocating and _same_hermes_path(entry, target):
+                entry.mkdir(parents = True, exist_ok = True, mode = 0o700)
+            if _is_hermes_link(target, entry):
                 continue
-            if name == "memories":
-                with _staged_hermes_memory_link(target, entry) as link:
-                    if os.path.lexists(target):
-                        backup = _backup_hermes_entry(target, entry, adopt = not linked)
-                    _rename_hermes_entry(link, target)
-                    links[name] = str(entry)
+            if target.is_symlink() or _is_junction(target):
+                # A link left by an earlier launch, e.g. for another profile.
+                target.unlink()
+            elif os.path.lexists(target):
+                # A saved home from before this change keeps what Hermes learned there.
+                if not (
+                    name == "SOUL.md"
+                    and entry.is_file()
+                    and target.read_bytes() == entry.read_bytes()
+                ):
+                    _adopt_hermes_entries(target, entry)
+                    backup, n = target.with_name(f"{name}.unsloth-old"), 1
+                    while os.path.lexists(backup):
+                        backup, n = target.with_name(f"{name}.unsloth-old{n}"), n + 1
+                    target.rename(backup)
+                    typer.echo(f"Warning: moved {target} to {backup}.", err = True)
+                else:
+                    target.unlink()
+            if not entry.exists():
                 continue
-            if os.path.lexists(target):
-                backup = _backup_hermes_entry(
-                    target, entry, adopt = not linked and name not in state, warn = not pristine
-                )
-            digest = _link_hermes_entry(entry, target, state) if entry.exists() else None
-            links.pop(name, None)
-            state.pop(name, None)
-            if digest is not None:
-                state[name] = digest
-            elif target.is_symlink() or _is_junction(target):
-                links[name] = str(entry)
-        except (OSError, RuntimeError) as exc:
-            if backup is not None:
-                try:
-                    _rename_hermes_entry(backup, target)
-                except OSError:
-                    typer.echo(f"Warning: previous Hermes files remain at {backup}.", err = True)
+            try:
+                target.symlink_to(entry, target_is_directory = entry.is_dir())
+            except OSError:
+                # Windows without symlink rights: junctions for directories, hard links for files.
+                if entry.is_dir():
+                    if not _create_directory_junction(entry, target):
+                        raise
+                else:
+                    os.link(entry, target)
+        except OSError as exc:
             typer.echo(f"Warning: couldn't link {entry} into the Hermes session: {exc}", err = True)
-    state.pop("pending_links", None)
-    _write_app_file(manifest, json.dumps(state, indent = 2) + "\n")
 
 
 def _hermes_env_key(line: str) -> str:
@@ -7786,7 +7330,7 @@ def _carry_hermes_mcp_env(home: Path, servers: dict, sources: tuple) -> list:
     carried, local = [], set(found)
     # A saved home's own copies are skipped so a key removed at the origin stays removed.
     for source, skip in sources:
-        if source is None or _same_hermes_path(source, home):
+        if source is None or source.resolve(strict = False) == home.resolve(strict = False):
             continue
         try:
             lines = (source / ".env").read_text(encoding = "utf-8").splitlines()
@@ -7863,7 +7407,6 @@ def write_hermes_config(
     path: Path,
     request_body: Optional[dict] = None,
     keep_mcp_servers: bool = False,
-    hermes_source: Optional[tuple] = None,
 ) -> None:
     import yaml
 
@@ -7890,10 +7433,8 @@ def write_hermes_config(
             return
     _set_hermes_provider(config, base, model, request_body)
     _with_hermes_docker_pastes(config, path.parent)
-    if keep_mcp_servers and hermes_source is None:
-        hermes_source = _hermes_source_home(path.parent)
-    if hermes_source is not None:
-        _with_user_hermes_mcp_servers(config, path.parent, hermes_source)
+    if keep_mcp_servers:
+        _with_user_hermes_mcp_servers(config, path.parent)
     text = yaml.safe_dump(config, sort_keys = False)
     if not path.exists() or path.read_text(encoding = "utf-8") != text:
         path.parent.mkdir(parents = True, exist_ok = True)
@@ -9125,7 +8666,7 @@ def _openclaw_app_target(max_tokens: Optional[int] = None) -> _AppTarget:
     return _AppTarget("openclaw", "OpenClaw app", path, updates)
 
 
-def _hermes_user_home(configured: str = "", *, follow_profile: bool = True) -> Path:
+def _hermes_user_home(configured: str = "") -> Path:
     if configured:
         home = Path(configured).expanduser()
         if home.parent.name == "profiles":
@@ -9136,8 +8677,6 @@ def _hermes_user_home(configured: str = "", *, follow_profile: bool = True) -> P
         home = (Path(local) if local else Path.home() / "AppData" / "Local") / "hermes"
     else:
         home = Path.home() / ".hermes"
-    if not follow_profile:
-        return home
     try:
         profile = (home / "active_profile").read_text(encoding = "utf-8").strip()
     except OSError:
@@ -10311,53 +9850,18 @@ def hermes(
             )
         return
     with _session_config("hermes", launch, persist = persist) as home:
-        # Serialize first use of the shared saved home until its source has been recorded.
+        # HERMES_HOME relocates hermes' whole home dir (config.yaml, sessions, state) like CODEX_HOME; only the user's memories, skills and SOUL.md are shared.
         with _locked_file(home / ".setup.lock"):
-            resume = _hermes_resume_target(native_args)
-            found = (
-                None
-                if ctx.meta.get("unsloth_legacy_hermes")
-                else _hermes_source_home(home, resume = resume is not None)
-            )
-            if found is not None:
-                source, configured, built = found
-                pinned = built if resume is not None else None
-                saved = ctx.meta.get("hermes_home")
-                if isinstance(saved, str) and re.fullmatch(r"hermes(?:-[0-9a-f]{16})?", saved):
-                    pinned = home.with_name(saved)
-                    # A --no-launch refresh can relocate this database's native
-                    # source without changing the last actual launch record.
-                    source = _hermes_saved_source(pinned) or source
-                source = source.resolve(strict = False)
-                selected = _hermes_session_home(home, source, pinned, resume)
-                if ctx.meta.get("unsloth_resume_hermes"):
-                    # A pinned source is for this resume only. Keep the recipe's root
-                    # (including the implicit empty origin) for subsequent launches.
-                    origin = _hermes_recipe_origin(selected)
-                    if origin is not None:
-                        configured = origin
-                if (
-                    resume is not None
-                    and not ctx.meta.get("unsloth_resume_hermes")
-                    and _hermes_resume_legacy(home, selected, configured, resume)
-                ):
-                    # Direct resume of a pre-profile session. Leave its files in place.
-                    found = None
-                else:
-                    found = (source, configured, built)
-                    home = selected
-                    home.mkdir(parents = True, exist_ok = True, mode = 0o700)
             write_hermes_config(
                 base,
                 entry,
                 home / "config.yaml",
                 server_options.request_body(),
-                hermes_source = found,
+                keep_mcp_servers = True,
             )
+            found = _hermes_source_home(home)
             if found is not None:
-                _link_hermes_user_files(home, source, configured)
-                ctx.meta["hermes_home"] = home.name
-                ctx.meta["hermes_source"] = str(source)
+                _link_hermes_user_files(home, found[0])
         env = {_HERMES_ENV_KEY: key, "HERMES_HOME": str(home)}
         _run(base, entry, env, command, launch = launch, install_hint = install_hint)
 
