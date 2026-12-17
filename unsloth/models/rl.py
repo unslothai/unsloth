@@ -6459,12 +6459,27 @@ def record_tree_namespace_patch(space, name, replaced, wrapper):
         _TREE_NAMESPACE_PATCHES.append([space, name, replaced, wrapper])
 
 
+def _wraps_tree_wrapper(fn, wrapper):
+    # Block compile puts a functools.wraps adapter over the tree wrapper; the namespace then holds the adapter.
+    for _ in range(8):
+        if fn is wrapper:
+            return True
+        fn = getattr(fn, "__wrapped__", None)
+        if fn is None:
+            return False
+    return False
+
+
 def release_tree_namespace_patches():
-    """Put back every function a tree wrapper replaced; returns how many namespace entries were restored."""
+    """Put back every function a tree wrapper replaced; returns how many namespace entries were restored.
+
+    Also when the entry is an adapter over the wrapper: zoo's conv rebind unwraps one level and re-decorates the
+    tree wrapper with transformers' hub decorator, which keeps only the keywords of the (*args, **kwargs)
+    signature, so `activation` would be dropped from every later conv of that family."""
     restored = 0
     # Newest first, so a wrapper of a wrapper unwinds to the first function.
     for space, name, replaced, wrapper in reversed(_TREE_NAMESPACE_PATCHES):
-        if space.get(name) is wrapper:
+        if _wraps_tree_wrapper(space.get(name), wrapper):
             space[name] = replaced
             restored += 1
     if _TREE_NAMESPACE_PATCHES:
