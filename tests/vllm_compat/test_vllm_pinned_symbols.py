@@ -13,6 +13,8 @@ import urllib.request
 
 import pytest
 
+from tests.version_compat import _matrix_cache
+
 
 # Derived from PyPI: a hand-kept list silently stops covering new minors.
 _VLLM_MIN_VERSION = (0, 9, 0)
@@ -81,7 +83,10 @@ def _stable_release_tags() -> list[str]:
     return ["v" + ".".join(str(p) for p in parts) for parts in sorted(versions)]
 
 
-VLLM_TAGS = _stable_release_tags() + ["main"]
+# One list for every xdist worker: see tests/version_compat/_matrix_cache.py.
+_MATRIX_CACHE_ENV = "PYTEST_VLLM_MATRIX_FILE"
+
+VLLM_TAGS = _matrix_cache.resolve(_MATRIX_CACHE_ENV, _stable_release_tags) + ["main"]
 
 
 @functools.lru_cache(maxsize = None)

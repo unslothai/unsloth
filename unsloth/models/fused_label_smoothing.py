@@ -14,9 +14,36 @@ import weakref
 
 import torch
 
-__all__ = ["fused_label_smoothing_compute_loss"]
+try:
+    from peft.tuners.tuners_utils import BaseTunerLayer as _BaseTunerLayer
+except Exception:
+    _BaseTunerLayer = None
+try:
+    from peft import PeftMixedModel as _PeftMixedModel, PeftModel as _PeftModel
+    _PeftModels = (_PeftModel, _PeftMixedModel)
+except Exception:
+    _PeftModels = ()
+try:
+    from transformers.trainer_pt_utils import LabelSmoother as _LabelSmoother
+except Exception:
+    _LabelSmoother = ()
+try:
+    # unsloth_zoo's check (catches merged-then-disabled heads); older zoo: the walk below.
+    from unsloth_zoo.fused_losses.forward_adapter import (
+        lm_head_needs_module_forward as _zoo_head_needs_module_forward,
+    )
+except Exception:
+    _zoo_head_needs_module_forward = None
 
-_OFF = os.environ.get("UNSLOTH_FUSED_LABEL_SMOOTHING", "1") == "0"
+__all__ = ["fused_label_smoothing_compute_loss", "shift_missed_label_smoothing"]
+
+
+def _off():
+    # Read per call: llama.py imports this module with unsloth, so an import-time read would miss
+    # UNSLOTH_FUSED_LABEL_SMOOTHING=0 set after `import unsloth` but before training.
+    return os.environ.get("UNSLOTH_FUSED_LABEL_SMOOTHING", "1") == "0"
+
+
 # Models whose forward did not reach the fused CE once; they keep the stock LabelSmoother.
 _FALLBACK_MODELS = weakref.WeakSet()
 STATS = {"fused": 0, "fallback": 0}
@@ -74,23 +101,19 @@ def _output_head(model):
     return None
 
 
-def _head_not_fusable(model):
-    # The fused CE projects with lm_head.weight (llama.py, the compiled forwards) and llama.py passes no bias, so an
-    # active unmerged adapter on the head (PEFT LoRA layer: .weight is the base weight) would get no gradient and a
-    # head bias would leave the loss. The stock path calls lm_head(hidden) and keeps both.
-    head = _output_head(model)
-    if head is None:
-        return False
-    if getattr(head, "bias", None) is not None:
-        return True
-    try:
-        from peft.tuners.tuners_utils import BaseTunerLayer
-    except Exception:
+def _head_has_live_adapter(head):
+    # An active, unmerged, enabled PEFT tuner layer anywhere in the head: its forward adds what .weight lacks.
+    if not head._modules or _BaseTunerLayer is None:
         return False
     for module in head.modules():
-        if not isinstance(module, BaseTunerLayer) or getattr(module, "disable_adapters", False):
+        if not isinstance(module, _BaseTunerLayer):
             continue
         merged = set(getattr(module, "merged_adapters", None) or ())
+        if getattr(module, "disable_adapters", False):
+            # A disabled forward unmerges first, so a merged weight is not what it computes with.
+            if merged:
+                return True
+            continue
         held = set()
         for layer_name in getattr(module, "adapter_layer_names", None) or ():
             held.update(getattr(module, layer_name, None) or ())
@@ -101,10 +124,34 @@ def _head_not_fusable(model):
     return False
 
 
+def output_head_not_fusable(head):
+    # The fused CE projects with lm_head.weight (llama.py, the compiled forwards) and llama.py passes no bias, so a
+    # live adapter on the head (PEFT LoRA layer: .weight is the base weight) would get no gradient and a head bias
+    # would leave the loss: both take lm_head(hidden). A tuner head asks unsloth_zoo's check when it has one, so both
+    # repos route the same heads; an older zoo, or a tuner nested inside a wrapper, uses the module walk. Runs every
+    # labelled forward: a plain nn.Linear head (no children, so no tuner layer) returns before any walk.
+    if getattr(head, "bias", None) is not None:
+        return True
+    if not head._modules:
+        return False
+    if (
+        _zoo_head_needs_module_forward is not None
+        and _BaseTunerLayer is not None
+        and isinstance(head, _BaseTunerLayer)
+    ):
+        return bool(_zoo_head_needs_module_forward(head))
+    return _head_has_live_adapter(head)
+
+
+def _head_not_fusable(model):
+    head = _output_head(model)
+    return head is not None and output_head_not_fusable(head)
+
+
 def _skip_reason(trainer, model, inputs, return_outputs):
     """None when the fused path applies, else why not (counted in STATS)."""
     smoother = getattr(trainer, "label_smoother", None)
-    if _OFF or smoother is None:
+    if _off() or smoother is None:
         return "off"
     # Evaluation (prediction_step asks for outputs, under no_grad) keeps the stock smoother and its logits.
     if return_outputs or not torch.is_grad_enabled():
@@ -139,6 +186,67 @@ def _skip_reason(trainer, model, inputs, return_outputs):
     return None
 
 
+_CAUSAL_LM_NAMES = None
+
+
+def _shift_missed(trainer, model):
+    """Trainer shifts only for MODEL_FOR_CAUSAL_LM_MAPPING_NAMES; causal VLMs outside it miss the shift."""
+    if os.environ.get("UNSLOTH_LABEL_SMOOTHING_CAUSAL_SHIFT", "1") == "0":
+        return False
+    global _CAUSAL_LM_NAMES
+    if _CAUSAL_LM_NAMES is None:
+        try:
+            from transformers.models.auto.modeling_auto import MODEL_FOR_CAUSAL_LM_MAPPING_NAMES
+        except Exception:
+            return False
+        _CAUSAL_LM_NAMES = frozenset(MODEL_FOR_CAUSAL_LM_MAPPING_NAMES.values())
+    try:
+        # Inlined accelerator.unwrap_model peel to avoid its per-call cost; runs every labelled step.
+        root = model
+        for _ in range(8):
+            children = root._modules
+            inner = children.get("_orig_mod", None) or children.get("module", None)
+            if not isinstance(inner, torch.nn.Module):
+                break
+            root = inner
+        # Name a PEFT model by its base_model.model, as Trainer does.
+        if _PeftModels and isinstance(root, _PeftModels):
+            root = root.base_model.model
+        name = root._get_name()
+    except Exception:
+        return False
+    if name in _CAUSAL_LM_NAMES:
+        return False
+    config = getattr(root, "config", None)
+    # Encoder-decoders score unshifted labels against decoder logits; a custom loss is unknown.
+    if config is None or "_loss_function" in vars(root):
+        return False
+    configs = [config]
+    try:
+        configs.append(config.get_text_config())
+    except Exception:
+        pass
+    if any(getattr(c, "is_encoder_decoder", False) for c in configs):
+        return False
+    return getattr(root, "loss_type", None) in ("ForCausalLM", "ForConditionalGeneration")
+
+
+class _ShiftedLabelSmoother:
+    def __init__(self, original):
+        self.original = original
+        self.epsilon = original.epsilon
+        self.ignore_index = original.ignore_index
+
+    def __call__(
+        self,
+        model_output,
+        labels,
+        shift_labels = False,
+        **kwargs,
+    ):
+        return self.original(model_output, labels, shift_labels = True, **kwargs)
+
+
 class _Injection:
     def __init__(self, labels):
         self.labels = labels
@@ -150,8 +258,16 @@ class _Injection:
 
 
 class _FusedLabelSmoother:
-    def __init__(self, original, state, injection, model):
+    def __init__(
+        self,
+        original,
+        state,
+        injection,
+        model,
+        force_shift = False,
+    ):
         self.original = original
+        self.force_shift = force_shift
         self.epsilon = original.epsilon
         self.ignore_index = original.ignore_index
         self._state = state
@@ -198,6 +314,7 @@ class _FusedLabelSmoother:
         shift_labels = False,
         **kwargs,
     ):
+        shift_labels = shift_labels or self.force_shift
         state = self._state
         engaged = state.engaged
         # Later forwards in this compute_loss (TRL's no-grad metrics forward) keep their plain loss.
@@ -215,10 +332,21 @@ def fused_label_smoothing_compute_loss(
     trainer, model, inputs, return_outputs, num_items_in_batch, call
 ):
     """Runs `call()` (the parent compute_loss) with label smoothing on the fused CE when it applies; else `call()`."""
+    # A custom smoother callable keeps its own alignment (and may lack epsilon / shift_labels).
+    force_shift = isinstance(
+        getattr(trainer, "label_smoother", None), _LabelSmoother
+    ) and _shift_missed(trainer, model)
     reason = _skip_reason(trainer, model, inputs, return_outputs)
     if reason is not None:
         STATS["skip_" + reason] = STATS.get("skip_" + reason, 0) + 1
-        return call()
+        if not force_shift:
+            return call()
+        original = trainer.label_smoother
+        trainer.label_smoother = _ShiftedLabelSmoother(original)
+        try:
+            return call()
+        finally:
+            trainer.label_smoother = original
     original = trainer.label_smoother
     labels = inputs["labels"]
     if _accepts_num_items(original) and num_items_in_batch is not None:
@@ -250,8 +378,24 @@ def fused_label_smoothing_compute_loss(
             # Armed by the hook, so no other forward of this step (one with its own labels) is smoothed.
             state.active = False
             injection.state = state
-            trainer.label_smoother = _FusedLabelSmoother(original, state, injection, model)
+            trainer.label_smoother = _FusedLabelSmoother(
+                original, state, injection, model, force_shift
+            )
             return call()
     finally:
         trainer.label_smoother = original
         handle.remove()
+
+
+def shift_missed_label_smoothing(trainer, model, call):
+    """Runs `call()` (Trainer.compute_loss) with shifted LabelSmoother targets for a causal VLM that
+    Trainer does not shift (plain Trainer / Seq2SeqTrainer / native FSDP2; UnslothSFTTrainer goes
+    through fused_label_smoothing_compute_loss, whose smoother proxy is not a LabelSmoother)."""
+    original = trainer.label_smoother
+    if not isinstance(original, _LabelSmoother) or not _shift_missed(trainer, model):
+        return call()
+    trainer.label_smoother = _ShiftedLabelSmoother(original)
+    try:
+        return call()
+    finally:
+        trainer.label_smoother = original

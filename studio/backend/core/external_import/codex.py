@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Codex text: message events or completed items, not response_item (injected context)."""
+"""Codex text: message events or completed items, not response_item (injected context),
+except the user's ``!`` shell records, which exist only there."""
 
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ from itertools import islice
 from pathlib import Path
 
 from core.external_import import (
+    NO_FOLDER,
     Source,
     SourceProject,
     Transcript,
@@ -20,7 +22,9 @@ from core.external_import import (
     display_name,
     file_times_ms,
     first_user_text,
+    folder_name,
     iso_ms,
+    project_root,
     read_jsonl,
     session_id_of,
     stable_id,
@@ -28,11 +32,21 @@ from core.external_import import (
     tool_call,
 )
 from utils.device_sync_settings import sniff_image_type
+from utils.paths import auth_root
 
 _UNKNOWN_FOLDER = "unknown-folder"
 
 
 _META: dict[Path, dict] = {}
+# {home: {rollout id: path}} for fork bases, built once per list_projects run.
+_BY_ROLLOUT_ID: dict[Path, dict[str, Path]] = {}
+_NAMES: dict[Path, dict[str, list[str]]] = {}
+_NAMES_TAIL_BYTES = 8 << 20
+_SHELL = re.compile(
+    r"<user_shell_command>\n<command>\n(.*?)\n</command>\n<result>\nExit code: (-?\d+)\n"
+    r"(?:.*?\n)?Output:\n(.*)\n</result>\n</user_shell_command>",
+    re.S,
+)
 
 
 def _meta(path: Path) -> dict:
@@ -69,6 +83,19 @@ def _rollout_id(path: Path) -> str:
     return session_id_of(path)[len("rollout-YYYY-MM-DDThh-mm-ss-") :].rsplit("_", 1)[-1]
 
 
+def _rollout_path(home: Path, rollout: str) -> Path | None:
+    """The first rollout (by name) with this id; rescans if it is new or moved since the last scan."""
+    found = _BY_ROLLOUT_ID.get(home)
+    path = found.get(rollout) if found is not None else None
+    if path is None or not path.is_file():
+        found = {}
+        for candidate in _rollouts(home):
+            found.setdefault(_rollout_id(candidate), candidate)
+        _BY_ROLLOUT_ID[home] = found
+        path = found.get(rollout)
+    return path
+
+
 def _thread_id(path: Path) -> str:
     return str(_meta(path).get("id") or session_id_of(path))
 
@@ -81,9 +108,43 @@ def _by_thread(home: Path) -> dict[str, list[Path]]:
     return threads
 
 
+def _home_of(path: Path) -> Path | None:
+    return next(
+        (p.parent for p in path.parents if p.name in ("sessions", "archived_sessions")), None
+    )
+
+
+def _thread_names(home: Path | None) -> dict[str, list[str]]:
+    """{thread id: names oldest first} from Codex's append-only title index; the newest is current."""
+    if home is None:
+        return {}
+    if home not in _NAMES:
+        names: dict[str, list[str]] = {}
+        try:
+            with (home / "session_index.jsonl").open("rb") as handle:
+                size = handle.seek(0, 2)
+                handle.seek(max(0, size - _NAMES_TAIL_BYTES))
+                lines = handle.read().splitlines()
+            for line in lines[1:] if size > _NAMES_TAIL_BYTES else lines:
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(entry, dict) and str(entry.get("thread_name") or "").strip():
+                    names.setdefault(str(entry.get("id")), []).append(
+                        str(entry["thread_name"]).strip()
+                    )
+        except OSError:
+            pass
+        _NAMES[home] = names
+    return _NAMES[home]
+
+
 def list_projects(home: Path) -> list[SourceProject]:
     _META.clear()
-    by_cwd: dict[str, list[Path]] = {}
+    _BY_ROLLOUT_ID.clear()
+    _NAMES.clear()
+    projects: dict[str, SourceProject] = {}
     for paths in _by_thread(home).values():
         path = paths[-1]  # the thread's current state
         meta = _meta(path)
@@ -91,12 +152,22 @@ def list_projects(home: Path) -> list[SourceProject]:
         source = meta.get("source")
         if isinstance(source, dict) and "subagent" in source:
             continue
-        # The raw cwd is the identity (hashed into the project id); "a-b" and "a/b" stay apart.
-        by_cwd.setdefault(str(meta.get("cwd") or _UNKNOWN_FOLDER), []).append(path)
-    return [
-        SourceProject(cwd, display_name(re.sub(r"[^A-Za-z0-9]+", "-", cwd)), paths)
-        for cwd, paths in by_cwd.items()
-    ]
+        # The raw folder is the identity (hashed into the project id); "a-b" and "a/b" stay apart.
+        cwd = str(meta.get("cwd") or "")
+        folder = project_root(cwd)
+        slug = folder or _UNKNOWN_FOLDER
+        project = projects.get(slug)
+        if project is None:
+            project = projects[slug] = SourceProject(
+                slug,
+                folder_name(folder) if folder else NO_FOLDER,
+                [],
+                legacy_name = display_name(re.sub(r"[^A-Za-z0-9]+", "-", slug)),
+            )
+        project.sessions.append(path)
+        if (cwd or _UNKNOWN_FOLDER) != slug:
+            project.moved_from[path] = cwd or _UNKNOWN_FOLDER
+    return list(projects.values())
 
 
 def _records(path: Path) -> list[tuple[str, int, dict]]:
@@ -107,13 +178,9 @@ def _records(path: Path) -> list[tuple[str, int, dict]]:
     base = _meta(path).get("history_base")
     if not isinstance(base, dict):
         return tagged
-    home = next(
-        (p.parent for p in path.parents if p.name in ("sessions", "archived_sessions")), None
-    )
+    home = _home_of(path)
     rollout = str(base.get("thread_id"))
-    base_path = next(
-        (p for p in (_rollouts(home) if home else []) if _rollout_id(p) == rollout), None
-    )
+    base_path = _rollout_path(home, rollout) if home else None
     if base_path is None or base_path == path:
         return tagged  # base rollout deleted: the tail is all there is
     cut = base.get("end_ordinal_exclusive")
@@ -168,6 +235,30 @@ def _turn(text: str, images: list[str]) -> list[dict]:
     )
 
 
+def _shell(record: str) -> str | None:
+    match = _SHELL.fullmatch(record.strip())
+    if match is None:
+        return None
+    command, code, output = match.groups()
+    output = output.strip("\n")
+    fence = "`" * max(3, 1 + max(map(len, re.findall(r"`+", output)), default = 0))
+    text = f"!{command}" + (f"\n\n{fence}\n{output}\n{fence}" if output.strip() else "")
+    return text + (f"\n\nCommand exited with code {code}" if code != "0" else "")
+
+
+def _prompt_text(line: dict) -> str | None:
+    payload = line.get("payload")
+    if not isinstance(payload, dict):
+        return None
+    if (line.get("type"), payload.get("type")) == ("event_msg", "user_message"):
+        return str(payload.get("message") or "").strip()
+    item = payload.get("item")
+    if isinstance(item, dict) and item.get("type") == "UserMessage":
+        content = [part for part in item.get("content") or [] if isinstance(part, dict)]
+        return "".join(str(part.get("text") or "") for part in content).strip()
+    return None
+
+
 def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     file_created, file_updated = file_times_ms(path)
     revision = session_id_of(path)
@@ -178,9 +269,11 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     images: list[str] = []
     pictured: set[str] = set()
     made: set[str] = set()
+    shells: set[str] = set()
     ends = [0]
     drawn = [0]
-    for position, (origin, ordinal, line) in enumerate(_records(path)):
+    records = _records(path)
+    for position, (origin, ordinal, line) in enumerate(records):
         payload = line.get("payload")
         if not isinstance(payload, dict):
             continue
@@ -190,16 +283,27 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         message_id = stable_id("codex", session_id, origin, str(ordinal), length = 16)
         item = payload.get("item") if kind == ("event_msg", "item_completed") else None
         if kind == ("response_item", "message") and payload.get("role") == "user":
-            # The image bytes are only here; the turn's event that follows names just a path.
-            images = [
-                str(part["image_url"])
-                for part in payload.get("content") or []
-                if isinstance(part, dict)
-                and part.get("type") == "input_image"
-                and str(part.get("image_url") or "").startswith("data:image/")
-            ]
-            continue
-        if kind in (("event_msg", "user_message"), ("event_msg", "agent_message")):
+            content = [part for part in payload.get("content") or [] if isinstance(part, dict)]
+            text = "".join(str(part.get("text") or "") for part in content)
+            meta = payload.get("internal_chat_message_metadata_passthrough")
+            kinds = meta.get("content_item_kinds") if isinstance(meta, dict) else None
+            # A pasted record is a prompt: newer rollouts tag its kinds; older ones may repeat it in the next event.
+            typed = isinstance(kinds, list) and "shell.user_command" not in kinds
+            following = records[position + 1][2] if position + 1 < len(records) else {}
+            if not isinstance(kinds, list) and _prompt_text(following) == text.strip():
+                typed = True
+            if typed or (shell := _shell(text)) is None:
+                images = [
+                    str(part["image_url"])
+                    for part in content
+                    if part.get("type") == "input_image"
+                    and str(part.get("image_url") or "").startswith("data:image/")
+                ]
+                continue
+            # Kept verbatim: blank lines in a command or its output are part of it.
+            role, parts = "user", [{"type": "text", "text": shell}]
+            shells.add(message_id)
+        elif kind in (("event_msg", "user_message"), ("event_msg", "agent_message")):
             role = "user" if payload["type"] == "user_message" else "assistant"
             attached = payload.get("images") or payload.get("local_images")
             parts = _turn(str(payload.get("message") or ""), images if attached else [])
@@ -275,28 +379,40 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     base = revision.partition(":")[0]
     # An ":images" mark predates generated images.
     earlier = {revision: ends, f"{base}:images": drawn} if made else {revision: ends}
+    prompts = [m for m in messages if m["id"] not in shells]
+    fallback = title_from(first_user_text(prompts) or first_user_text(messages), "Codex session")
+    names = [title_from(name, "") for name in _thread_names(_home_of(path)).get(session_id, [])]
+    tag = "shell" if shells else "generated" if made else "images" if pictured else ""
     return Transcript(
         session_id = session_id,
         thread_id = thread_id,
-        title = title_from(first_user_text(messages), "Codex session"),
+        title = names[-1] if names else fallback,
+        auto_titles = frozenset({fallback, title_from(first_user_text(messages), ""), *names}),
         created_at_ms = messages[0]["createdAt"] if messages else file_created,
         updated_at_ms = max(messages[-1]["createdAt"] if messages else 0, file_updated),
         messages = messages,
-        revision = f"{base}:generated" if made else f"{base}:images" if pictured else revision,
+        revision = f"{base}:{tag}" if tag else revision,
         inherited = inherited,
-        reread = frozenset(reread | pictured),
-        earlier = earlier if pictured else {},
+        reread = frozenset(shells or reread | pictured),
+        skipped = {
+            reader: frozenset(shells | ids)
+            for reader, ids in (("", reread | pictured), ("items", pictured), ("images", made))
+        }
+        if shells
+        else {},
+        earlier = earlier if pictured and not shells else {},
     )
 
 
 SOURCE = Source(
     key = "codex",
     label = "Codex",
-    home_env = "CODEX_HOME",
+    home_env = ("CODEX_HOME",),
     default_home = ".codex",
     list_projects = list_projects,
     read_transcript = read_transcript,
     session_key = _thread_id,
     # Counts subagent rollouts too: the probe only decides whether to show the row.
     count_sessions = lambda home: len(_rollouts(home)),
+    managed_homes = lambda: [auth_root() / "agents" / "codex"],
 )

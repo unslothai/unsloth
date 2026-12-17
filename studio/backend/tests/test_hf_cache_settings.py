@@ -13,6 +13,9 @@ from pathlib import Path
 
 import pytest
 
+# Every cache home here sits under tmp_path, which macOS treats as a system folder (see conftest).
+pytestmark = pytest.mark.usefixtures("tmp_cache_home_allowed")
+
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
@@ -50,6 +53,7 @@ def test_studio_cache_switch_is_live_and_keeps_history(settings_store, tmp_path)
     assert selected.child_env({}) == {
         "HF_HUB_CACHE": str(first / "hub"),
         "HF_XET_CACHE": str(first / "xet"),
+        "UNSLOTH_XET_STALL_TIMEOUT": "300.0",
     }
 
     hf_cache_settings.set_hf_cache_home(str(second))

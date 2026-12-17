@@ -3,7 +3,8 @@
 
 import { Spinner } from "@/components/ui/spinner";
 import {
-  makePinRank,
+  makeRepoPinRank,
+  pinCoversId,
   pinKey,
   usePinnedModelsStore,
 } from "@/features/model-picker";
@@ -13,6 +14,7 @@ import {
   PinIcon,
   Search01Icon,
 } from "@hugeicons/core-free-icons";
+import { PinSolidIcon } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { Ref } from "react";
 import type { HubFailure } from "@/features/hub/lib/network";
@@ -33,6 +35,7 @@ import {
   inventoryItemSize,
   inventoryItemTitle,
 } from "./inventory-sort";
+import { inventoryPinId } from "./inventory-pin";
 import {
   DiscoverFetchMoreFooter,
   DiscoverFetchMoreState,
@@ -208,7 +211,6 @@ export function DiscoverList({
           </>
         ) : suppressEmptyState ? null : searchError ? (
           <NetworkErrorState
-            online={online}
             message={searchError}
             failure={searchFailure}
             onRetry={onRetry}
@@ -241,7 +243,6 @@ export function DiscoverList({
         )
       ) : suppressEmptyState ? null : (
         <NetworkErrorState
-          online={online}
           // The raw SDK error includes the request URL (with the query), so prefer the classified one.
           message={searchFailure ? "" : (searchError ?? "")}
           failure={searchFailure}
@@ -274,6 +275,7 @@ export function DownloadedList({
   compact = false,
   sort,
   onInventoryChange,
+  onConfigure,
   showFormatDots = true,
 }: {
   cachedRows: CachedInventoryRow[];
@@ -293,6 +295,7 @@ export function DownloadedList({
   compact?: boolean;
   sort: InventorySort;
   onInventoryChange?: () => void;
+  onConfigure?: (id: string) => void;
   showFormatDots?: boolean;
 }) {
   const pinnedIds = usePinnedModelsStore((s) => s.pinned);
@@ -310,9 +313,11 @@ export function DownloadedList({
       ...localRows.map((row) => ({ variant: "local" as const, row })),
     ];
     // Pinned rows order by pin recency, not the active sort.
-    const rank = makePinRank(pinnedIds);
-    const pinRank = (item: InventoryItem) =>
-      item.row.repoId ? rank(pinKey(item.row.repoId)) : Number.MAX_SAFE_INTEGER;
+    const rank = makeRepoPinRank(isDataset ? [] : pinnedIds);
+    const pinRank = (item: InventoryItem) => {
+      const pinId = inventoryPinId(item.row);
+      return pinId ? rank(pinId) : Number.MAX_SAFE_INTEGER;
+    };
     if (inventoryTokens.length > 0) {
       return merged
         .map((item, index) => ({
@@ -356,14 +361,15 @@ export function DownloadedList({
           a.index - b.index,
       )
       .map((entry) => entry.item);
-  }, [cachedRows, localRows, inventoryTokens, sort, pinnedIds]);
+  }, [cachedRows, localRows, inventoryTokens, sort, pinnedIds, isDataset]);
   const hasInventoryRows = cachedRows.length > 0 || localRows.length > 0;
   const pinnedCount = useMemo(
     () =>
-      inventoryItems.filter(
-        (item) => item.row.repoId && pinnedSet.has(pinKey(item.row.repoId)),
-      ).length,
-    [inventoryItems, pinnedSet],
+      inventoryItems.filter((item) => {
+        const pinId = isDataset ? null : inventoryPinId(item.row);
+        return pinId != null && pinCoversId(pinnedIds, pinId);
+      }).length,
+    [inventoryItems, pinnedIds, isDataset],
   );
   const pinnedItems = inventoryItems.slice(0, pinnedCount);
   const unpinnedItems = inventoryItems.slice(pinnedCount);
@@ -408,6 +414,7 @@ export function DownloadedList({
       showFormatDot={showFormatDots}
       onSelect={onSelect}
       onChange={onInventoryChange}
+      onConfigure={onConfigure}
     />
   );
 
@@ -471,7 +478,7 @@ export function DownloadedList({
         <>
           <div className="flex items-center gap-1.5 px-1 pb-2 pt-3 text-ui-11 font-semibold uppercase tracking-wider text-muted-foreground">
             <HugeiconsIcon
-              icon={PinIcon}
+              icon={PinSolidIcon}
               strokeWidth={1.75}
               className="size-3.5"
             />
@@ -492,11 +499,10 @@ export function DownloadedList({
               const rowKey = `${item.variant}-${item.row.id}`;
               // Only offer drag for keys actually in the pinned list (pins may be `repoId::quant`).
               // Datasets are excluded: pin keys carry no repo type, so a drag could reorder model pins.
+              const itemPinId = isDataset ? null : inventoryPinId(item.row);
               const itemPinKey =
-                !isDataset &&
-                item.row.repoId &&
-                pinnedSet.has(pinKey(item.row.repoId))
-                  ? pinKey(item.row.repoId)
+                itemPinId && pinnedSet.has(pinKey(itemPinId))
+                  ? pinKey(itemPinId)
                   : null;
               return (
                 <div

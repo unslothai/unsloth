@@ -83,7 +83,7 @@ def test_supports_lora_matrix():
         transformer_quant = "int8",
         compiled = True,
     )
-    assert not dl.supports_lora(
+    assert dl.supports_lora(
         engine = "diffusers", family = "flux.1", model_kind = "single_file", transformer_quant = "nvfp4"
     )
     assert not dl.supports_lora(
@@ -154,8 +154,8 @@ def test_lora_unavailable_reason_names_the_cause():
     assert dl.lora_unavailable_reason(engine = "diffusers", family = "lumina-2", **gguf) is None
     sdxl = dl.lora_unavailable_reason(engine = "diffusers", family = "sdxl", **gguf)
     assert "whole-pipeline" in sdxl and ".safetensors" in sdxl
-    assert "NVFP4" in dl.lora_unavailable_reason(
-        engine = "diffusers", family = "flux.1", model_kind = "pipeline", transformer_quant = "nvfp4"
+    assert "MXFP8" in dl.lora_unavailable_reason(
+        engine = "diffusers", family = "flux.1", model_kind = "pipeline", transformer_quant = "mxfp8"
     )
     assert (
         dl.lora_unavailable_reason(
@@ -170,6 +170,47 @@ def test_lora_unavailable_reason_names_the_cause():
         transformer_quant = None,
         compiled = True,
     )
+
+
+def test_nvfp4_bakes_loras_like_int8_and_fp8_policy_bases_included():
+    pipeline = dict(engine = "diffusers", model_kind = "pipeline", transformer_quant = "nvfp4")
+    for family, base in (
+        ("flux.2-klein", None),
+        ("flux.2-klein", "black-forest-labs/FLUX.2-klein-4B"),
+        ("z-image", "Tongyi-MAI/Z-Image-Turbo"),
+        ("flux.1", "black-forest-labs/FLUX.1-schnell"),
+        ("qwen-image-2.1", "Qwen/Qwen-Image-2.1"),
+        ("qwen-image", None),
+    ):
+        assert dl.lora_unavailable_reason(family = family, base_repo = base, **pipeline) is None, (
+            family,
+            base,
+        )
+        assert dl.supports_lora(family = family, base_repo = base, compiled = True, **pipeline)
+    assert "MXFP8" in dl.lora_unavailable_reason(
+        engine = "diffusers", family = "flux.2-klein", model_kind = "pipeline", transformer_quant = "mxfp8"
+    )
+
+
+def test_generate_on_an_nvfp4_build_without_adapters_asks_for_the_reload():
+    import threading
+
+    from core.inference import diffusion as D
+
+    backend = D.DiffusionBackend.__new__(D.DiffusionBackend)
+    for family, base in (
+        ("flux.1", "black-forest-labs/FLUX.1-schnell"),
+        ("flux.2-klein", "black-forest-labs/FLUX.2-klein-4B"),
+    ):
+        state = types.SimpleNamespace(
+            pipe = types.SimpleNamespace(),
+            family = types.SimpleNamespace(name = family),
+            kind = "pipeline",
+            transformer_quant = "nvfp4",
+            base_repo = base,
+        )
+        with pytest.raises(dl.LoraReloadRequiredError):
+            backend._apply_loras(state, [("adapter", 1.0)], threading.Event())
 
 
 def test_resolve_specs_maps_cancelled_to_diffusion_sentinel(tmp_path, monkeypatch):
@@ -401,6 +442,16 @@ def _fake_state(
 def _backend():
     from core.inference.diffusion import DiffusionBackend
     return DiffusionBackend()
+
+
+def _inductor_builds_cpu_kernels() -> bool:
+    """Inductor compiles CPU kernels with the host C++ compiler; a Windows runner without MSVC on PATH has none."""
+    try:
+        from torch._inductor.cpp_builder import get_cpp_compiler
+        get_cpp_compiler()
+    except Exception:  # noqa: BLE001 -- InvalidCxxCompiler, or a torch without cpp_builder
+        return False
+    return True
 
 
 def test_diffusers_apply_loads_and_sets_adapters(monkeypatch):
@@ -802,6 +853,8 @@ def test_baked_lora_at_weight_zero_compiles_to_the_plain_load(monkeypatch):
 
     from core.inference import diffusion as diff
 
+    if not _inductor_builds_cpu_kernels():
+        pytest.skip("inductor needs a host C++ compiler to build CPU kernels")
     monkeypatch.setattr(
         dl,
         "resolve_specs",
@@ -1434,3 +1487,35 @@ def test_lora_loader_check_exceptions_hold():
             cls = getattr(diffusers, fam.pipeline_class, None)
             if cls is not None:
                 assert hasattr(cls, "load_lora_weights"), fam.name
+
+
+def test_planned_bare_repo_adapter_loads_from_the_original_cache(tmp_path, monkeypatch):
+    # The planner can see the default Hub cache after a change of the Models directory.
+    repo = "owner/adapter"
+    filename = "style.safetensors"
+    old = tmp_path / "old"
+    old.mkdir()
+    (old / filename).write_bytes(b"adapter")
+    monkeypatch.setattr(dl, "_catalog_by_id", lambda: {})
+    monkeypatch.setattr(
+        "utils.hf_cache_settings.get_hf_cache_paths",
+        lambda: types.SimpleNamespace(hub_cache = tmp_path / "new"),
+    )
+
+    def snapshot(repo_id, *, cache_dir, local_files_only, **kwargs):
+        assert repo_id == repo and local_files_only
+        if cache_dir is not None:
+            raise FileNotFoundError(repo)
+        return str(old)
+
+    def cached(repo_id, name, token, **kwargs):
+        assert kwargs["local_files_only"] and kwargs["reuse_other_cache_root"]
+        assert repo_id == repo and name == filename
+        return str(old / name)
+
+    monkeypatch.setattr("huggingface_hub.snapshot_download", snapshot)
+    monkeypatch.setattr(dl, "hf_hub_download_with_xet_fallback", cached)
+    monkeypatch.setattr("huggingface_hub.HfApi.list_repo_files", lambda *a, **kw: [filename])
+    plan = dl.lora_plan_files([(repo, 1)], family = None, hf_token = None)
+    assert plan == {repo: [filename]}
+    assert dl.resolve_one(repo, 1, local_files_only = True).path == str(old / filename)

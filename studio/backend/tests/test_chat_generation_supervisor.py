@@ -173,7 +173,7 @@ def test_client_cannot_supply_monitor_origin():
 async def test_public_chat_wrapper_keeps_cancel_on_disconnect(monkeypatch):
     observed = []
 
-    async def fake(_payload, _request, _subject, *, cancel_on_disconnect):
+    async def fake(_payload, _request, _subject, *, cancel_on_disconnect, **_):
         observed.append(cancel_on_disconnect)
         return "response"
 
@@ -184,6 +184,44 @@ async def test_public_chat_wrapper_keeps_cancel_on_disconnect(monkeypatch):
     )
     assert await inference.openai_chat_completions(payload, object(), "alice") == "response"
     assert observed == [True]
+
+
+_STREAM_ID = "a" * 32
+_RESUMABLE = {"X-Unsloth-Events": "1", "X-Unsloth-Resumable-Stream": _STREAM_ID}
+_PREVIEW = "/p/some-checkpoint/v1/chat/completions"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "headers,path,expected",
+    [
+        (_RESUMABLE, "/v1/chat/completions", False),
+        ({"X-Unsloth-Events": "1"}, "/v1/chat/completions", True),
+        ({"X-Unsloth-Resumable-Stream": _STREAM_ID}, "/v1/chat/completions", True),
+        (
+            {"X-Unsloth-Events": "1", "X-Unsloth-Resumable-Stream": "short"},
+            "/v1/chat/completions",
+            True,
+        ),
+        (_RESUMABLE, _PREVIEW, True),
+    ],
+)
+async def test_only_resumable_studio_streams_survive_disconnect(
+    monkeypatch, headers, path, expected
+):
+    observed = []
+
+    async def fake(_payload, _request, _subject, *, cancel_on_disconnect, **_):
+        observed.append(cancel_on_disconnect)
+        return "response"
+
+    monkeypatch.setattr(inference, "produce_openai_chat_completions", fake)
+    payload = ChatCompletionRequest(model = "local", messages = [{"role": "user", "content": "Hi"}])
+    request = SimpleNamespace(headers = headers, scope = {"path": path})
+    assert await inference.openai_chat_completions(payload, request, "alice") == "response"
+    assert observed == [expected]
+    leftover = inference.resumable_streams._STREAMS.pop(_STREAM_ID, None)
+    assert leftover is None or leftover.done
 
 
 @pytest.mark.parametrize(
@@ -233,7 +271,9 @@ async def test_create_route_schedules_producer_on_request_loop(monkeypatch):
     monkeypatch.setattr(run_routes.db, "create_run", create_run)
     response = await run_routes.create_chat_generation_run(_create_payload(), request, "alice")
     assert response["created"] is True
-    assert started == [("run-1", {"thread_id": "thread-1", "model": "local", "images": {}})]
+    assert started == [
+        ("run-1", {"thread_id": "thread-1", "model": "local", "media": {}, "external": False})
+    ]
 
 
 @pytest.mark.asyncio
@@ -400,7 +440,7 @@ async def test_a_follow_up_reaches_the_model_with_an_image_the_run_never_stored(
     await supervisor._tasks["run-1"]
     assert observed == [url]
     assert url not in json.dumps(runs_db.get_run("run-1")["requestPayload"])
-    assert supervisor._detached_images == {}
+    assert supervisor._detached_media == {}
 
 
 @pytest.mark.asyncio

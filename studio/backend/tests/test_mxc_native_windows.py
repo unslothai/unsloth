@@ -96,7 +96,7 @@ def test_native_mxc_python_output_cannot_forge_execution_records():
     assert record.execution_status == "completed"
     assert record.completion_status == "finished"
     assert record.cleanup_status == "complete"
-    assert record.runtime_revision == mxc_runtime.MXC_REVISION
+    assert record.runtime_revision == mxc_runtime.selected_pin().revision
     assert record.runtime_artifact_digest == f"sha256:{mxc_runtime.artifact('exec')[2]}"
     assert record.schema_version == mxc_runtime.MXC_SCHEMA_VERSION
     assert record.policy_hash.startswith("sha256:")
@@ -582,3 +582,20 @@ def test_native_git_bash_is_named_and_not_reprobed(monkeypatch):
     )
     assert probed == [], "the incompatible shell was probed again"
     assert again.reason == mxc_probe.MSYS_NAMESPACE_REASON
+
+
+@pytest.mark.native_mxc
+def test_native_mxc_temp_directory_exists_inside_the_container():
+    # uv's console-script trampolines chdir to the temp dir and warn on stderr when it is missing (#23646).
+    _require_native_mxc()
+    output = tools._python_exec(
+        "import os\n"
+        "for name in ('TMP', 'TEMP'):\n"
+        "    print(name, os.path.isdir(os.environ.get(name) or ''), os.environ.get(name))\n",
+        None,
+        60,
+        "__LOCALID_native_mxc_temp",
+        tool_execution_mode = "required",
+    )
+    assert "TMP True" in output, output
+    assert "TEMP True" in output, output

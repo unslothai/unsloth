@@ -214,3 +214,121 @@ def pin_autotune_key(logger: Any = None) -> bool:
                 "diffusion.aot_cache: autotune key not pinned (%s: %s)", type(exc).__name__, exc
             )
         return False
+
+
+# A kernel the FX graph cache stores (static launcher) is a pickled CachingAutotuner holding two absolute paths of the
+# process that compiled it: its kernel file and its AutotuneCache's .best_config. A bundle loaded under another
+# TORCHINDUCTOR_CACHE_DIR (moved or portable install, changed Studio home) then looks for tuned configs under the old
+# dir, re-benchmarks, and writes there, raising when that dir cannot be created. Both files sit at
+# cache_dir()/<subdir>/<name>, so unpickling rebases them on this process's cache dir. Skipped once torch does it
+# itself (pytorch/pytorch#208677). UNSLOTH_DIFFUSION_AUTOTUNE_RELOCATE=0 disables it.
+_RELOCATE_ENV = "UNSLOTH_DIFFUSION_AUTOTUNE_RELOCATE"
+_RELOCATE_LOCK = threading.Lock()
+_RELOCATED: dict[Any, Any] = {}
+
+
+def autotune_relocate_enabled() -> bool:
+    raw = (os.environ.get(_RELOCATE_ENV) or "").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def _rebase(path: Any) -> Any:
+    """The same <subdir>/<name> under this process's inductor cache dir."""
+    if not isinstance(path, str) or not path:
+        return path
+    parts = os.path.normpath(path).split(os.sep)
+    if len(parts) < 3:
+        return path
+    from torch._inductor.runtime.runtime_utils import cache_dir
+
+    return os.path.join(cache_dir(), *parts[-2:])
+
+
+def _rebase_autotune_cache(cache: Any) -> None:
+    local = getattr(cache, "local_cache", None)
+    if isinstance(local, tuple) and len(local) == 2:
+        cache.local_cache = (local[0], _rebase(local[1]))
+
+
+def _rebase_autotuner(tuner: Any) -> None:
+    filename = getattr(tuner, "filename", None)
+    if filename is not None:
+        tuner.filename = _rebase(filename)
+
+
+def _torch_relocates(autotune_cache: Any) -> bool:
+    """Whether this torch already rebases unpickled paths: the upstream helper, or its behaviour."""
+    try:
+        from torch._inductor.runtime import cache_dir_utils
+        if callable(getattr(cache_dir_utils, "relocate_to_cache_dir", None)):
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    cls = autotune_cache.AutotuneCache
+    fake = os.path.join(os.path.abspath(os.sep), "unsloth-relocate-probe", "ab", "c.best_config")
+    probe = object.__new__(cls)
+    cls.__setstate__(probe, {"configs_hash": "", "local_cache": (None, fake), "remote_cache": None})
+    return probe.local_cache[1] != fake
+
+
+def _wrap_setstate(cls: Any, rebase: Any) -> bool:
+    stock = cls.__dict__.get("__setstate__")
+    if not callable(stock):
+        return False
+
+    def __setstate__(self: Any, state: dict[str, Any]) -> None:
+        stock(self, state)
+        try:
+            rebase(self)
+        except Exception:  # noqa: BLE001 - keep the pickled path, as stock torch does
+            pass
+
+    __setstate__._unsloth_relocate = True  # type: ignore[attr-defined]
+    __setstate__.__wrapped__ = stock  # type: ignore[attr-defined]
+    cls.__setstate__ = __setstate__
+    _RELOCATED[cls] = stock
+    return True
+
+
+def relocate_pickled_autotune_paths(logger: Any = None) -> bool:
+    """Rebase unpickled kernel and .best_config paths on this process's cache dir (idempotent, process-wide).
+    True when active. Never raises."""
+    if not autotune_relocate_enabled():
+        return False
+    try:
+        from torch._inductor.runtime import autotune_cache
+
+        with _RELOCATE_LOCK:
+            if autotune_cache.AutotuneCache in _RELOCATED:
+                return True
+            if _torch_relocates(autotune_cache):
+                return False
+            if not _wrap_setstate(autotune_cache.AutotuneCache, _rebase_autotune_cache):
+                return False
+            try:
+                from torch._inductor.runtime import triton_heuristics
+            except Exception:  # noqa: BLE001 - no triton: no CachingAutotuner to restore
+                triton_heuristics = None
+            tuner_cls = getattr(triton_heuristics, "CachingAutotuner", None)
+            if tuner_cls is not None:
+                _wrap_setstate(tuner_cls, _rebase_autotuner)
+        if logger is not None:
+            logger.info(
+                "diffusion.aot_cache: restored kernels read their tuned configs under this cache dir"
+            )
+        return True
+    except Exception as exc:  # noqa: BLE001 - optimisation only
+        if logger is not None:
+            logger.debug(
+                "diffusion.aot_cache: autotune paths not relocated (%s: %s)",
+                type(exc).__name__,
+                exc,
+            )
+        return False
+
+
+def _uninstall_relocation() -> None:
+    with _RELOCATE_LOCK:
+        for cls, stock in list(_RELOCATED.items()):
+            cls.__setstate__ = stock
+        _RELOCATED.clear()

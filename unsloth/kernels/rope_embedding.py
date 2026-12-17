@@ -17,6 +17,7 @@ import triton
 import triton.language as tl
 import torch
 from ..device_type import DEVICE_COUNT, DEVICE_TYPE_TORCH
+from ..rocm_build import is_rocm_torch
 from typing import Tuple
 from torch.fx.experimental.symbolic_shapes import is_concrete_int as _is_concrete_int
 from .utils import long_indexing, next_power_of_2, torch_gpu_device, torch_device_stream
@@ -53,6 +54,7 @@ def _rope_heads_tile(
     CAST_TO_SIN: tl.constexpr,  # compute in sin dtype (fp32 gemma)
     LONG_INDEXING: tl.constexpr,  # int64 offsets past 2**31
     BACKWARD_PASS: tl.constexpr,  # backward (negated sin)
+    BF16_FMA_FP32: tl.constexpr,  # bf16 fma in fp32 (XPU aborts on bf16 tl.fma); fixed per device, one variant
 ):
     # Rotates HEADS heads of one (batch, seq) row from X into OUT (OUT may be X: each element is
     # read before it is written by the same program).
@@ -85,11 +87,24 @@ def _rope_heads_tile(
     s = sin1[None, :]
     # x0 * c - x1 * s and x1 * c + x0 * s with the contraction pinned: left to the backend it
     # changes with the tile shape. These are the fma forms the one-head-per-program kernels got.
+    # XPU: bf16 tl.fma lowers to llvm.fma.bf16, which aborts on LTS drivers (#21244).
+    # Nested, not chained: Triton < 3.4 rejects `A and B and C` inside @triton.jit.
+    widen_bf16: tl.constexpr = (
+        BF16_FMA_FP32 and x0.dtype == tl.bfloat16
+    ) and c.dtype == tl.bfloat16
+    if widen_bf16:
+        x0 = x0.to(tl.float32)
+        x1 = x1.to(tl.float32)
+        c = c.to(tl.float32)
+        s = s.to(tl.float32)
     out0 = tl.fma(x0, c, -(x1 * s))
     if BACKWARD_PASS:
         out1 = tl.fma(x1, c, x0 * s)
     else:
         out1 = tl.fma(x0, s, x1 * c)
+    if widen_bf16:
+        out0 = out0.to(tl.bfloat16)
+        out1 = out1.to(tl.bfloat16)
     tl.store(out_ptr, out0, mask = mask)
     tl.store(out_ptr + half_head_dim * out_dim_stride, out1, mask = mask)
 
@@ -134,6 +149,7 @@ def _rope_qk_program(
     HEADS_K: tl.constexpr,  # key heads per program
     BLOCK_SIZE: tl.constexpr,  # hd // 2 next pow2
     EVICT_INDICES: tl.constexpr,  # evict-first hint on position ids
+    BF16_FMA_FP32: tl.constexpr,  # bf16 fma in fp32 (XPU aborts on bf16 tl.fma); fixed per device, one variant
 ):
     """RoPE is Q x cos + rotate_half(Q) x sin, with minus sin in the backward; one program handles a
     (batch, seq) row and a group of HEADS_Q or HEADS_K heads over half of head_dim, at any
@@ -193,6 +209,7 @@ def _rope_qk_program(
             CAST_TO_SIN,
             LONG_INDEXING,
             BACKWARD_PASS,
+            BF16_FMA_FP32,
         )
     else:
         _rope_heads_tile(
@@ -218,6 +235,7 @@ def _rope_qk_program(
             CAST_TO_SIN,
             LONG_INDEXING,
             BACKWARD_PASS,
+            BF16_FMA_FP32,
         )
 
 
@@ -260,6 +278,7 @@ def _rope_embedding_QK(
     HEADS_K: tl.constexpr,  # key heads per program
     BLOCK_SIZE: tl.constexpr,  # next pow2 of head_dim // 2
     EVICT_INDICES: tl.constexpr,  # evict-first hint on position ids
+    BF16_FMA_FP32: tl.constexpr,  # bf16 fma in fp32 (XPU aborts on bf16 tl.fma); fixed per device, one variant
 ):
     """Layout strides as constexprs (fixed per model)."""
     _rope_qk_program(
@@ -301,6 +320,7 @@ def _rope_embedding_QK(
         HEADS_K,
         BLOCK_SIZE,
         EVICT_INDICES,
+        BF16_FMA_FP32,
     )
 
 
@@ -343,6 +363,7 @@ def _rope_embedding_QK_strided(
     HEADS_K: tl.constexpr,  # key heads per program
     BLOCK_SIZE: tl.constexpr,  # next pow2 of head_dim // 2
     EVICT_INDICES: tl.constexpr,  # evict-first hint on position ids
+    BF16_FMA_FP32: tl.constexpr,  # bf16 fma in fp32 (XPU aborts on bf16 tl.fma); fixed per device, one variant
 ):
     """Runtime layout strides, for strides that depend on seq_len (dK as [b, h, d, s])."""
     _rope_qk_program(
@@ -384,6 +405,7 @@ def _rope_embedding_QK_strided(
         HEADS_K,
         BLOCK_SIZE,
         EVICT_INDICES,
+        BF16_FMA_FP32,
     )
 
 
@@ -416,7 +438,7 @@ ROPE_NUM_WARPS = None
 
 @functools.lru_cache(maxsize = None)
 def _rope_num_warps_at(device_type, index):
-    if device_type == "cuda" and torch.version.hip is None:
+    if device_type == "cuda" and not is_rocm_torch(torch):
         if torch.cuda.get_device_capability(index)[0] < 8:
             return 8
     return 4
@@ -515,6 +537,7 @@ def _rope_launch(Q, Q_out, K, K_out, cos, sin, rope_ptr, has_indices, backward, 
         HEADS_K = HEADS_K,
         BLOCK_SIZE = BLOCK_SIZE,
         EVICT_INDICES = _eviction_hints_ok(Q.device) if has_indices else False,
+        BF16_FMA_FP32 = Q.device.type == "xpu",
         num_warps = _rope_num_warps(Q.device),
         enable_fp_fusion = True,
     )
@@ -606,7 +629,7 @@ class Fast_RoPE_Embedding(torch.autograd.Function):
 @functools.lru_cache(maxsize = None)
 def _eviction_hints_ok_at(device_type, index):
     # ptxas rejects ld eviction hints below sm_70 (Maxwell, Pascal).
-    if device_type != "cuda" or torch.version.hip is not None:
+    if device_type != "cuda" or is_rocm_torch(torch):
         return True
     return torch.cuda.get_device_capability(index)[0] >= 7
 

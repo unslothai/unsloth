@@ -11,6 +11,7 @@ import { readSrc } from "./helpers/kit.ts";
 
 register("./helpers/browser-store-resolver.mjs", import.meta.url);
 const { chatTabs, currentEntry, useBrowserStore } = await import("../src/features/browser/store.ts");
+const { isEditorPreviewTab } = await import("../src/features/browser/editor-preview-tab.ts");
 type Tab = ReturnType<typeof chatTabs>[number];
 
 function sourceCode(file: string, names: string[], globals: Record<string, unknown>): Record<string, unknown> {
@@ -34,7 +35,7 @@ function sourceCode(file: string, names: string[], globals: Record<string, unkno
 const { liveTabIds, mountedTabIds, retainedTabs } = sourceCode(
   "features/browser/browser-panel.tsx",
   ["MAX_MOUNTED_TABS", "MAX_HIDDEN_WEB_PAGES", "MAX_TYPED_PAGES", "typedTabIds", "mountedTabIds", "liveTabIds", "retainedTabs"],
-  { currentEntry },
+  { currentEntry, isEditorPreviewTab },
 ) as {
   liveTabIds: (mounted: readonly string[], tabs: Tab[], activeTabId: string | null) => Set<string>;
   mountedTabIds: (mounted: readonly string[], tabs: Tab[], activeTabId: string) => string[];
@@ -84,6 +85,21 @@ test("a page typed into stays mounted past the mounted tab limit", () => {
   const mounted = visit(ids);
   assert.ok(mounted.includes(form));
   assert.ok(liveTabIds(mounted, tabs(), ids[ids.length - 1]).has(form));
+});
+
+test("the editor preview tab stays mounted past the mounted tab limit, as its live session ends on unmount", () => {
+  openTabs([]);
+  useBrowserStore.getState().openInternal("editor");
+  const editor = useBrowserStore.getState().activeTabId ?? "";
+  const pages = ["https://a.example/", "https://b.example/", "https://c.example/", "https://d.example/"].map((url) => {
+    useBrowserStore.getState().openUrl(url, { newTab: true });
+    return useBrowserStore.getState().activeTabId ?? "";
+  });
+  const mounted = visit([editor, ...pages]);
+  assert.ok(mounted.includes(editor));
+  assert.ok(liveTabIds(mounted, tabs(), pages[pages.length - 1]).has(editor));
+  useBrowserStore.getState().navigate(editor, { url: "https://e.example/" });
+  assert.ok(!visit([editor, ...pages]).includes(editor));
 });
 
 test("the fourth most recent draft leaves the live set only after consent", () => {

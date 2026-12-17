@@ -75,7 +75,7 @@ def test_envelope_carries_template_seed_and_meta_and_the_model_never_sees_it():
         "structuredContent": {"cpu": 12},
         "content": [{"type": "text", "text": "cpu 12%"}],
     }
-    assert strip_result_for_model(flat) == "cpu 12%"
+    assert strip_result_for_model(flat) == "cpu 12%\n{'cpu': 12}"
 
 
 def test_every_block_is_seeded_in_order_and_images_carry_no_second_copy():
@@ -541,3 +541,10 @@ def test_a_one_shot_widget_request_refuses_a_server_edited_meanwhile(monkeypatch
         mcp_client.read_resource_sync(
             "https://x/mcp", None, UI, timeout = 5, config_check = lambda: False
         )
+
+
+def test_disabled_dual_visibility_tool_is_unavailable_to_widgets(routes, monkeypatch):
+    routes.warm([_DASH])
+    mcp_servers_db.update_server("s1", {"disabled_tools_json": '["dashboard"]'})
+    monkeypatch.setattr(routes, "call_tool_structured_sync", lambda **k: pytest.fail("dispatched"))
+    assert _status(_call, routes, tool_name = "dashboard", approved = True) == 403

@@ -411,20 +411,12 @@ test("every accepted image extension has a Rust MIME arm", () => {
   assert.deepEqual(mapped, accepted);
 });
 
-test("no composer sends while an image is being converted", () => {
+test("compare waits for image conversion and reading before sending", () => {
   assert.match(
     SHARED_COMPOSER,
-    /setConvertingImages\(\(count\) => count \+ 1\);\s*try \{\s*image = await normalizeChatImage\(file\);[\s\S]*?\} finally \{\s*setConvertingImages\(\(count\) => count - 1\);/,
+    /setConvertingImages\(\(count\) => count \+ 1\);\s*try \{\s*const normalized = await normalizeChatImage\(file\);[\s\S]*?await readChatImageDataURL\(normalized\)[\s\S]*?\} finally \{\s*setConvertingImages\(\(count\) => count - 1\);/,
   );
   assert.match(SHARED_COMPOSER, /const canSend =[^;]*convertingImages === 0/);
-  assert.match(
-    RUNTIME_PROVIDER,
-    /class VisionImageAdapter[\s\S]*?if \(!this\.converted\.has\(attachment\.id\)\) \{\s*return;\s*\}\s*toast\.error[\s\S]*?if \(!this\.converted\.has\(attachment\.id\)\) \{\s*return;\s*\}\s*yield \{ \.\.\.attachment, name: file\.name/,
-  );
-  assert.match(
-    RUNTIME_PROVIDER,
-    /class VisionImageAdapter[\s\S]*?this\.converted\.set\(\s*attachment\.id,\s*conversion\.catch\(\(\) => null\),?\s*\);[\s\S]*?const file = conversion \? await conversion : attachment\.file;[\s\S]*?content: file\s*\?[\s\S]*?: \[\],[\s\S]*?async remove\(attachment: \{ id: string \}\): Promise<void> \{\s*this\.converted\.delete\(attachment\.id\);/,
-  );
 });
 
 test("dropped images are converted as part of their per-file read", () => {

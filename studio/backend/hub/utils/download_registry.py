@@ -11,7 +11,6 @@ import hashlib
 import importlib.util
 import json
 import os
-import re
 import shlex
 import signal
 import subprocess
@@ -27,6 +26,7 @@ from loggers import get_logger
 
 # One floor, one name, shared: hand-written copies meant the site that got missed was missed because "who enforces it" had to be read rather than grepped.
 from utils.process_lifetime import is_signalable_pid, pid_is_running
+from utils.log_redaction import REDACTED, redact_log_text
 
 from hub.utils import state_dir
 from hub.utils.hf_errors import modelscope_missing
@@ -54,6 +54,7 @@ from hub.utils.hf_cache_state import (
     hf_cache_roots,
     incomplete_blob_hash,
     iter_destructive_repo_cache_dirs,
+    partial_is_process_unique,
     partial_is_resumable,
 )
 
@@ -62,6 +63,17 @@ from hub.utils.hf_cache_state import (
 _HTTP_MAX_FILE_BYTES_FALLBACK = 50 * 1000 * 1000 * 1000
 
 _HTTP_SIZE_CEILING_MARKER = "too large to be downloaded using the regular download method"
+
+_DISK_FULL_MARKERS = (
+    "[Errno 28]",
+    "No space left on device",
+    "There is not enough space on the disk",
+)
+
+_DISK_FULL_MESSAGE = (
+    "Not enough disk space to finish this download: the disk filled up while it was "
+    "running. Free up space and try again."
+)
 
 _MODELSCOPE_XET_REASON = "ModelScope does not offer Xet, so downloads from it use HTTPS"
 
@@ -105,6 +117,8 @@ def humanize_worker_error(text: str, *, largest_file_bytes: Optional[int] = None
     missing = modelscope_missing(text)
     if missing:
         return missing
+    if text and any(marker in text for marker in _DISK_FULL_MARKERS):
+        return _DISK_FULL_MESSAGE
     if not text or _HTTP_SIZE_CEILING_MARKER not in text:
         return text
     reason = http_size_ceiling_reason(largest_file_bytes)
@@ -481,13 +495,14 @@ class _PurgeOutcome(NamedTuple):
     failed: int
 
 
-# Only the unresumable sweep waits out ABANDONED_PARTIAL_SECONDS: it reclaims disk, while a marker-mismatch purge exists to stop a corrupt append and cannot defer.
+# Only the unresumable sweep, and a mismatch purge's nonce partials, wait out ABANDONED_PARTIAL_SECONDS: nothing can append to those, while any other mismatched partial would be appended to corruptly and cannot wait.
 def _purge_incomplete_blobs(
     entry: Path,
     only_hashes: Optional[frozenset[str]] = None,
     protected_hashes: Optional[frozenset[str]] = None,
     *,
     unresumable_only: bool = False,
+    protect_recent_nonces: bool = False,
     owned_hashes: Optional[frozenset[str]] = None,
     owns_all_blobs: bool = False,
 ) -> _PurgeOutcome:
@@ -515,7 +530,8 @@ def _purge_incomplete_blobs(
                 continue
             if only_hashes is not None and blob_hash not in only_hashes:
                 continue
-            if unresumable_only:
+            # Nothing appends to a nonce partial, but a concurrent download may still be writing it.
+            if unresumable_only or (protect_recent_nonces and partial_is_process_unique(blob.name)):
                 if partial_is_resumable(blob.name, entry.parent):
                     continue
                 # Neither signal is sufficient alone: the lock is precise but upstream calls it best-effort and some filesystems grant it to everyone, while mtime cannot tell a dead writer from a stalled one.
@@ -690,6 +706,7 @@ def prepare_cache_for_transport(
     companion_blob_hashes: Optional[frozenset[str]] = None,
     protected_blob_hashes: Optional[frozenset[str]] = None,
     root: Optional[Path] = None,
+    protect_recent_nonces: bool = False,
 ) -> int:
     """Only http-marked partials resume; others are purged. Protected blobs are excluded from every purge."""
     if mode not in VALID_TRANSPORTS:
@@ -731,7 +748,12 @@ def prepare_cache_for_transport(
         else:
             # A matching marker vouches for provenance, which is only worth something while something can still append to the partial it vouches for. When nothing can, what survives is dead weight that holds the disk the refetch needs and, carrying the etag of the blob being refetched, pins the bar to its own stale high-water mark until the new attempt overtakes it. Sweep it, but only once abandoned.
             if _read_marker(entry, variant) != mode:
-                main_purge = _purge_incomplete_blobs(entry, only_blob_hashes, protected)
+                main_purge = _purge_incomplete_blobs(
+                    entry,
+                    only_blob_hashes,
+                    protected,
+                    protect_recent_nonces = protect_recent_nonces,
+                )
             else:
                 main_purge = _purge_incomplete_blobs(
                     entry,
@@ -762,19 +784,10 @@ def prepare_cache_for_transport(
     return total_purged
 
 
-_HF_TOKEN_RE = re.compile(r"hf_(?:oauth_[A-Za-z0-9._~+/=-]{20,}|[A-Za-z0-9]{20,})")
-_BEARER_RE = re.compile(r"(?i)bearer\s+[A-Za-z0-9._\-]+")
-
-
 def scrub_secrets(text: str, *, hf_token: Optional[str] = None) -> str:
-    if not text:
-        return text
-    cleaned = text
-    if hf_token:
-        cleaned = cleaned.replace(hf_token, "***")
-    cleaned = _BEARER_RE.sub("Bearer ***", cleaned)
-    cleaned = _HF_TOKEN_RE.sub("hf_***", cleaned)
-    return cleaned
+    if text and hf_token:
+        text = text.replace(hf_token, REDACTED)
+    return redact_log_text(text)
 
 
 def purge_empty_marker_dir(
@@ -1102,6 +1115,7 @@ class DownloadMetadata:
     # GGUF variant jobs: the standalone Engram table fetched in place of the quant's own, so a
     # retry, a transport fallback and an adopting client fetch the same files.
     engram_precision: Optional[str] = None
+    claimed_at: float = 0.0
 
 
 @dataclass(frozen = True)
@@ -1557,6 +1571,7 @@ class DownloadRegistry:
                     engram_precision = (
                         (engram_precision or None) if engram_precision is not _UNSET else None
                     ),
+                    claimed_at = time.time(),
                 )
                 if cancel_marker_transport is not None:
                     self._cancel_marker_transports[key] = cancel_marker_transport

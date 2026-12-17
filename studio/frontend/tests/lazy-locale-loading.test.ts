@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
+import * as searchMatch from "../src/lib/search-match.ts";
 import {
   installLocalStorageFake,
   registerBundlerResolver,
@@ -439,6 +440,7 @@ const { LanguageSelect } = loadWithStubs<{ LanguageSelect: () => StubElement }>(
     },
     "@/components/ui/spinner": { Spinner: "Spinner" },
     "@/lib/chevron-icons": { ChevronDownStandardIcon: "ChevronDownStandardIcon" },
+    "@/lib/search-match": searchMatch,
     "@/lib/utils": { cn: (...classes: unknown[]) => classes.filter(Boolean).join(" ") },
     "@hugeicons/react": { HugeiconsIcon: "HugeiconsIcon" },
     "@/i18n": {

@@ -14,6 +14,7 @@ import os
 import textwrap
 
 import pytest
+from real_accelerator import has_real_cuda
 import torch
 
 os.environ.setdefault("UNSLOTH_COMPILE_DISABLE", "1")
@@ -222,6 +223,53 @@ def test_gradient_path_runs_a_hooked_head_and_its_backward_hook():
     assert os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES") is None
 
 
+def _lora_head_model():
+    lora = pytest.importorskip("peft.tuners.lora.layer")
+    from peft import LoraConfig
+
+    model = _TinyLM()
+    model.lm_head.weight.requires_grad_(False)
+    model.lm_head = lora.Linear(
+        model.lm_head, "default", config = LoraConfig(r = 2, lora_alpha = 2), r = 2, lora_alpha = 2
+    )
+    with torch.no_grad():
+        model.lm_head.lora_B["default"].weight.copy_(
+            torch.linspace(-0.5, 0.5, VOCAB * 2).reshape(VOCAB, 2)
+        )
+    return model
+
+
+def test_gradient_path_scores_and_trains_an_unmerged_head_adapter():
+    """On a PEFT LoRA head .weight is the base weight: the hidden-states scorer drops the adapter generate() used."""
+    function = _patched_gradient_function(_ZOO_SHAPED)
+    model = _lora_head_model()
+    trainer = type("Trainer", (), {"model": model})()
+    input_ids = torch.randint(0, VOCAB, (2, 5), generator = torch.Generator().manual_seed(1))
+    with torch.no_grad():
+        expected = torch.log_softmax(model.lm_head(model.embed(input_ids)).float(), dim = -1)
+
+    scored = function(trainer, input_ids)
+    torch.testing.assert_close(scored, expected)
+    assert model.hidden_state_calls == 0
+    scored[..., 0].sum().backward()
+    for name in ("lora_A", "lora_B"):
+        grad = getattr(model.lm_head, name)["default"].weight.grad
+        assert grad is not None and grad.abs().sum() > 0, name
+
+
+def test_merged_disabled_and_fast_inference_head_adapters_keep_hidden_states():
+    model = _lora_head_model()
+    model.lm_head.merge()
+    assert rl._unsloth_grpo_head_hooked(model) is False
+    model = _lora_head_model()
+    model.lm_head.enable_adapters(False)
+    assert rl._unsloth_grpo_head_hooked(model) is False
+    # vLLM samples without a head LoRA, which get_peft_model warns stays untrained under fast inference.
+    model = _lora_head_model()
+    model.vllm_engine = object()
+    assert rl._unsloth_grpo_head_hooked(model) is False
+
+
 def test_installed_zoo_gradient_path_requests_hidden_states_only_through_the_check():
     source = rl._patch_grpo_accumulated_loss_head_hooks(
         rl._patch_grpo_accumulated_loss_hidden_states_dispatch(rl.grpo_accumulated_loss)
@@ -270,12 +318,21 @@ def test_nograd_path_requests_hidden_states_only_for_an_unhooked_head():
     assert [ast.unparse(node.value) for node in checks] == [
         "_unsloth_grpo_head_hooked(unwrapped_model)"
     ]
-    requests = [
+    # A write-back of the value read on entry restores the caller's setting (#19699); it is not a request.
+    snapshots = {
+        ast.unparse(node.targets[0])
+        for node in ast.walk(function)
+        if isinstance(node, ast.Assign)
+        and len(node.targets) == 1
+        and ast.unparse(node.value) == "os.environ.get('UNSLOTH_RETURN_HIDDEN_STATES')"
+    }
+    writes = [
         ast.unparse(node.value)
         for node in ast.walk(function)
         if isinstance(node, ast.Assign)
         and [ast.unparse(t) for t in node.targets] == ["os.environ['UNSLOTH_RETURN_HIDDEN_STATES']"]
     ]
+    requests = [value for value in writes if value not in snapshots]
     assert requests, "the no-grad path no longer sets UNSLOTH_RETURN_HIDDEN_STATES"
     for value in requests:
         assert value in ("'0'", "'0' if _unsloth_head_hooked else '1'"), value
@@ -317,3 +374,125 @@ def test_helper_is_self_contained_for_the_generated_trainer():
 
     free = {name for name in loaded - stored if not hasattr(builtins, name)}
     assert free == {"torch"}, free
+
+
+class _RoundWeight(torch.nn.Module):
+    def forward(self, w):
+        return (w * 4).round() / 4
+
+
+class _FakeQuantizedHead(torch.nn.Linear):
+    def __init__(self, linear):
+        super().__init__(linear.in_features, linear.out_features, bias = False)
+        self.weight = linear.weight
+        self.activation_fake_quantizer = None
+        self.weight_fake_quantizer = _RoundWeight()
+
+    def forward(self, x):
+        return torch.nn.functional.linear(x, self.weight_fake_quantizer(self.weight))
+
+
+def _fake_quantized_model():
+    model = _TinyLM()
+    model.lm_head = _FakeQuantizedHead(model.lm_head)
+    return model
+
+
+def test_fake_quantized_head_scores_its_own_forward():
+    """QAT fake quant on lm_head runs in forward(): reading lm_head.weight scores logits the model never computes."""
+    function = _patched_gradient_function(_ZOO_SHAPED)
+    model = _fake_quantized_model()
+    assert rl._unsloth_grpo_head_hooked(model) is True
+    trainer = type("Trainer", (), {"model": model})()
+    input_ids = torch.randint(0, VOCAB, (2, 5), generator = torch.Generator().manual_seed(1))
+    with torch.no_grad():
+        hidden = model.embed(input_ids)
+        expected = torch.log_softmax(model.lm_head(hidden).float(), dim = -1)
+        bypassed = torch.log_softmax((hidden @ model.lm_head.weight.t()).float(), dim = -1)
+    assert (expected - bypassed).abs().max() > 1e-2
+    scored = function(trainer, input_ids)
+    torch.testing.assert_close(scored, expected)
+    assert model.hidden_state_calls == 0
+
+
+def test_wrapped_fake_quantized_head_falls_back():
+    model = _TinyLM()
+    wrapper = torch.nn.Module()
+    wrapper.original_module = _FakeQuantizedHead(model.lm_head)
+    wrapper.weight = wrapper.original_module.weight
+    model.lm_head = wrapper
+    assert rl._unsloth_grpo_head_hooked(model) is True
+
+
+def test_torchao_head_classes_and_weights_fall_back(monkeypatch):
+    import sys
+    import types
+
+    class Float8Linear(torch.nn.Linear):
+        pass
+
+    class TorchAOBaseTensor(torch.Tensor):
+        pass
+
+    float8 = types.ModuleType("torchao.float8.float8_linear")
+    float8.Float8Linear = Float8Linear
+    utils = types.ModuleType("torchao.utils")
+    utils.TorchAOBaseTensor = TorchAOBaseTensor
+    monkeypatch.setitem(sys.modules, "torchao.float8.float8_linear", float8)
+    monkeypatch.setitem(sys.modules, "torchao.utils", utils)
+
+    model = _TinyLM()
+    head = Float8Linear(HIDDEN, VOCAB, bias = False)
+    model.lm_head = head
+    assert rl._unsloth_grpo_head_hooked(model) is True
+
+    model = _TinyLM()
+    model.lm_head.weight = torch.nn.Parameter(
+        model.lm_head.weight.detach().as_subclass(TorchAOBaseTensor), requires_grad = False
+    )
+    assert rl._unsloth_grpo_head_hooked(model) is True
+    assert rl._unsloth_grpo_head_hooked(_TinyLM()) is False
+
+
+def test_plain_head_check_does_not_import_torchao():
+    import sys
+
+    before = {name for name in sys.modules if name == "torchao" or name.startswith("torchao.")}
+    assert rl._unsloth_grpo_head_hooked(_TinyLM()) is False
+    after = {name for name in sys.modules if name == "torchao" or name.startswith("torchao.")}
+    assert after == before
+
+
+@pytest.mark.skipif(not has_real_cuda(), reason = "torchao QAT fake quant on a real CUDA device")
+@pytest.mark.parametrize("scheme", ["int4", "int8-int4"])
+def test_real_torchao_qat_head_scores_its_own_forward(scheme):
+    quant_api = pytest.importorskip("torchao.quantization")
+    qat = pytest.importorskip("torchao.quantization.qat")
+    from torchao.quantization.granularity import PerGroup
+
+    if scheme == "int4":
+        base_config = quant_api.Int4WeightOnlyConfig(group_size = 32)
+    else:
+        base_config = quant_api.Int8DynamicActivationIntxWeightConfig(
+            weight_dtype = torch.int4, weight_granularity = PerGroup(32)
+        )
+    function = _patched_gradient_function(_ZOO_SHAPED)
+    model = _TinyLM(hidden = 64, vocab = 256).to("cuda")
+    try:
+        quant_api.quantize_(
+            model,
+            qat.QATConfig(base_config, step = "prepare"),
+            filter_fn = lambda m, fqn: fqn == "lm_head",
+        )
+    except Exception as error:  # torchao without this scheme's QAT on this device
+        pytest.skip(f"torchao QAT {scheme}: {error!r}")
+    assert rl._unsloth_grpo_head_hooked(model) is True
+    trainer = type("Trainer", (), {"model": model})()
+    input_ids = torch.randint(0, 256, (2, 16), generator = torch.Generator().manual_seed(1)).cuda()
+    with torch.no_grad():
+        hidden = model.embed(input_ids)
+        expected = torch.log_softmax(model.lm_head(hidden).float(), dim = -1)
+        bypassed = torch.log_softmax((hidden @ model.lm_head.weight.t()).float(), dim = -1)
+        scored = function(trainer, input_ids)
+    assert (expected - bypassed).abs().max() > 1e-2, scheme
+    torch.testing.assert_close(scored, expected, msg = lambda m: f"{scheme}: {m}")
