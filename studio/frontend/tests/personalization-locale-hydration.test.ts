@@ -331,7 +331,6 @@ function setup(
     profile: () => profile,
     restore: () => restore,
     removedSeason: () => removedSeason,
-    // What picking a holiday palette does: remember the palette to return to, then switch.
     pickPalette(next: string, nextRestore: string | null) {
       restore = nextRestore;
       palette = next;

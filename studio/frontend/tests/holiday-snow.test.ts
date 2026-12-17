@@ -32,7 +32,6 @@ test("flakes wrap on both axes and never leave the padded window, so a gust neve
 });
 
 test("the snow globe's flakes write to the array three.js renders", () => {
-  // Float32BufferAttribute copies its input, so stepping `pos` would leave the drawn snow frozen.
   const src = readFileSync(
     new URL("../src/features/holiday/snow-globe.ts", import.meta.url),
     "utf8",

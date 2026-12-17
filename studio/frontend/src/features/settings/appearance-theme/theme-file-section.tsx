@@ -256,7 +256,7 @@ function ImportForm({
               applyAppearanceSnapshot(
                 undoTarget(before, readAppearanceSnapshot()),
               );
-              // Undo is not a new holiday pick: put back the holiday state from before the import.
+              // Undo is not a holiday pick: restore the holiday state as it was.
               useHolidayStore.setState({ restorePalette, removedSeason });
               const restoring =
                 next.background === "keep"

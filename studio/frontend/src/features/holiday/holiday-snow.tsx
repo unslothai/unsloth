@@ -35,7 +35,6 @@ function SnowPill({ snow, login }: { snow: boolean; login: boolean }) {
           onClick={() => useHolidayStore.getState().setSnow(!snow)}
           className={cn(
             "holiday-snow-pill pointer-events-auto fixed end-4 bottom-4 z-[46] flex size-8 cursor-pointer items-center justify-center rounded-full text-foreground/80 transition-[background-color,color,opacity] hover:bg-accent hover:text-foreground hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-            // Sign-in has no other way to stop the snow, so the pill shows there at every width.
             !login && "max-md:hidden",
             !snow && "opacity-55",
           )}
@@ -158,7 +157,6 @@ export function HolidaySnow({ page }: { page: "login" | "chat" | null }) {
           className="pointer-events-none fixed inset-0 z-[45]"
         />
       )}
-      {/* Not on sign-in: it has no ember switch, only the snow pill. */}
       {embers && !login && (
         <HolidayEmberWindow
           testId="holiday-embers-window"

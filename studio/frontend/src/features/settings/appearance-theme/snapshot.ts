@@ -59,7 +59,6 @@ export async function readLoadedAppearanceSnapshot(): Promise<AppearanceSnapshot
 /** Theme mode and interface scale are never touched; the background is separate. */
 export function applyAppearanceSnapshot(next: AppearanceTarget): void {
   useAppearanceCustomStore.getState().replaceAll(next.customization);
-  // A holiday palette records the palette to return to, as the holiday menu does.
   if (isHolidayThemeId(next.palette)) {
     pickHolidayTheme(next.palette);
   } else {
