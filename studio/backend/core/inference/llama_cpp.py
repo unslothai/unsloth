@@ -36287,8 +36287,11 @@ class LlamaCppBackend:
 
                     # GPUs sharing system RAM keep a desktop margin (max of it and the reserve).
                     try:
+                        # Vulkan ordinals are not CUDA / HIP ones: its shared pools are the total-0 rows.
                         _unified_margin_ids = frozenset(
                             set(_shared_pool_gpus)
+                            if is_vulkan_backend
+                            else set(_shared_pool_gpus)
                             | self._rocm_unified_memory_gpu_ids()
                             | self._integrated_cuda_gpu_ids()
                         )
@@ -43984,6 +43987,8 @@ class LlamaCppBackend:
                     try:
                         _unified_ids = (
                             set(_shared_pool_gpus)
+                            if is_vulkan_backend
+                            else set(_shared_pool_gpus)
                             | self._rocm_unified_memory_gpu_ids()
                             | self._integrated_cuda_gpu_ids()
                         )

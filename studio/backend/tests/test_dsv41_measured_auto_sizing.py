@@ -53,6 +53,8 @@ def _env(monkeypatch):
     ):
         monkeypatch.delenv(k, raising = False)
     monkeypatch.setattr(LlamaCppBackend, "_INTEGRATED_CUDA_IDS", {})
+    # The gfx1151 replays ran on a llama.cpp with #502 (Vulkan K/V host fallback).
+    monkeypatch.setattr(lc, "_kv_host_fallback_available", lambda _binary, env = None: True)
 
 
 def _dsv41(backend):
