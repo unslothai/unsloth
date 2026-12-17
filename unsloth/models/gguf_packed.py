@@ -4646,7 +4646,6 @@ def _host_decoded_input_embedding(model, output_embeddings):
 
 
 def _gguf_model_paths(model_name, gguf_file, hub_kwargs):
-    """`_gguf_local_paths`; for a LoRA adapter, its base's GGUF (the load swaps in the base only later)."""
     try:
         return _gguf_local_paths(model_name, gguf_file, hub_kwargs)
     except Exception:
