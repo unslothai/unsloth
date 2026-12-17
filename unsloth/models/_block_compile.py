@@ -5088,6 +5088,40 @@ def _keep_base_pays(layer, experts, hidden_states):
     return len(later) <= fits
 
 
+# Keep-base saves one dequant and one base GEMM per projection per step, but only runs with the experts
+# outside the compiled block (eager, a graph break each side). Small stacks dequantize in less time than
+# the eager experts lose (L4, 16 x 512 x 256 NF4 experts: 0.1358 s/step outside vs 0.0966 compiled).
+try:
+    _KEEP_BASE_OUTSIDE_MIN_MB = float(os.environ.get("UNSLOTH_MOE_KEEP_BASE_OUTSIDE_MIN_MB", "64"))
+except ValueError:
+    _KEEP_BASE_OUTSIDE_MIN_MB = 64.0
+
+
+def _dequant_stack_bytes(experts):
+    total = 0
+    for name in ("gate_up_proj", "down_proj"):
+        param = experts._parameters.get(name)
+        shape = getattr(param, "_original_shape", None) or getattr(
+            getattr(param, "quant_state", None), "shape", None
+        )
+        if shape is None:
+            return None
+        n = 1
+        for dim in shape:
+            n *= int(dim)
+        total += n
+    return 2 * total  # dequantized to 16-bit
+
+
+def _keep_base_outweighs_eager(experts):
+    """Moving the experts out for keep-base pays only when the dequant it saves is large: a layer's
+    dequantized gate_up + down stack of at least UNSLOTH_MOE_KEEP_BASE_OUTSIDE_MIN_MB (0 = always)."""
+    if _KEEP_BASE_OUTSIDE_MIN_MB <= 0:
+        return True
+    size = _dequant_stack_bytes(experts)
+    return size is None or size >= _KEEP_BASE_OUTSIDE_MIN_MB * 2**20
+
+
 def _experts_decision_stale(layer):
     state = layer.__dict__
     if not state.get("_unsloth_block_moe_done", False):
@@ -5127,6 +5161,8 @@ def _experts_outside(
                 layer.__dict__["_unsloth_block_moe_done"] = False
                 continue
             if not _keep_base_pays(layer, experts, hidden_states):
+                continue
+            if not _keep_base_outweighs_eager(experts):
                 continue
         module.forward = torch.compiler.disable(module.forward)
         for inner in module.modules():
