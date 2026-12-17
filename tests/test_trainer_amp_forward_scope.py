@@ -160,6 +160,26 @@ def test_a_forward_set_after_training_is_kept(tmp_path, scoped_trainer_class):
     assert model.forward is custom and marker
 
 
+def test_a_twice_prepared_model_is_fully_unwrapped():
+    # accelerate < 1.16 wraps again when a prepared model is prepared a second time (a second train()).
+    from accelerate import Accelerator
+
+    scope = _scope()
+    model = _MixedPrecisionToy()
+    acc = Accelerator(mixed_precision = "bf16", cpu = True)
+    acc.prepare_model(model)
+    acc._models.clear()
+    acc.prepare_model(model)
+    assert scope.strip_accelerate_amp_forward(model)
+    assert "forward" not in model.__dict__
+    _logits(model, torch.zeros(1, 16))
+    assert model.autocast_seen == [False]
+    assert scope.restore_accelerate_amp_forward(model)
+    model.autocast_seen.clear()
+    _logits(model, torch.zeros(1, 16))
+    assert model.autocast_seen == [True]
+
+
 def test_installed_at_import():
     src = (_ROOT / "unsloth" / "_gpu_init.py").read_text(encoding = "utf-8")
     calls = [
