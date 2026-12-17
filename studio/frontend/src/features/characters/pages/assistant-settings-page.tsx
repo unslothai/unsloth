@@ -61,7 +61,7 @@ export function AssistantSettingsPage({ characterId }: { characterId: string }) 
     };
   }, [characterId, attempt]);
 
-  // Seeded once from the fetched assistant, not a stale cached copy, so a later refresh never drops an edit.
+  // Seeded once from the fetched copy, so a later refresh never drops an edit.
   useEffect(() => {
     if (draft || !fresh || !character?.assistant) return;
     setDraft({ assistant: character.assistant, model: character.model ?? null });
