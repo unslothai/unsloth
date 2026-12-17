@@ -69,8 +69,9 @@ _CALENDAR_SERIES = {
 }
 # Each value in a restriction or inclusion can remain binding, even in a long series.
 _CUMULATIVE_RULE = re.compile(
-    r"\b(?:always|never|must|not|no|without|except|exclude|omit|skip|avoid|include|require|"
-    r"keep|retain|redact|allow|deny|forbid|ignore)\b|n['’]t\b",
+    r"\b(?:always|never|must|not|no|without|except|kept|"
+    r"(?:exclud|omit|skip|avoid|includ|requir|keep|retain|redact|allow|den[iy]|forb[ai]d|ignor)\w*)\b"
+    r"|n['’]t\b",
     re.IGNORECASE,
 )
 
