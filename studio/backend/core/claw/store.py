@@ -92,8 +92,7 @@ def now_ms() -> int:
 @contextmanager
 def connect(begin: Optional[str] = None) -> Iterator[sqlite3.Connection]:
     from storage import studio_db
-    conn = studio_db.get_connection()
-    try:
+    with studio_db.connection() as conn:
         # Once per database file, as studio_db does for its own tables.
         key = str(studio_db.studio_db_path())
         if key not in _schema_ready:
@@ -105,12 +104,6 @@ def connect(begin: Optional[str] = None) -> Iterator[sqlite3.Connection]:
         if begin:
             conn.execute(begin)
         yield conn
-        conn.commit()
-    except BaseException:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
 
 
 def get_state(key: str, default: Any = None) -> Any:
