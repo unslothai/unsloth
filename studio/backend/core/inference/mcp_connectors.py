@@ -37,7 +37,6 @@ _SLACK_OAUTH = {
     "token_endpoint": "https://slack.com/api/oauth.v2.user.access",
     "token_endpoint_auth_methods_supported": ["client_secret_post"],
 }
-# Also sent to the setup form so the app manifest and the OAuth request cannot drift.
 SLACK_SCOPES = {
     "public": ["channels:read", "channels:history", "search:read.public"],
     "private": ["groups:read", "groups:history", "search:read.private"],
@@ -63,7 +62,6 @@ def slack_scopes(row: dict) -> list[str]:
 
 
 def slack_tools(scopes) -> frozenset[str]:
-    # Slack enforces channel visibility for the shared read/search tools.
     names = {
         "slack_search_public",
         "slack_search_channels",
@@ -80,8 +78,7 @@ def slack_tools(scopes) -> frozenset[str]:
 
 
 def slack_grant_matches(scope: Optional[str], requested: list[str]) -> bool:
-    # OAuth uses spaces, Slack may return comma-separated scopes. A broader grant
-    # would let the same read_channel tool reach conversations the user excluded.
+    # A broader grant would let read_channel reach conversations the user excluded.
     return set((scope or "").replace(",", " ").split()) == set(requested)
 
 
@@ -137,7 +134,7 @@ CONNECTORS: tuple[Connector, ...] = (
     _popular(
         "slack",
         "Slack",
-        "Search and read public channels. Change permissions after connecting.",
+        "Search and read public channels.",
         "https://mcp.slack.com/mcp",
         "https://docs.slack.dev/ai/slack-mcp-server",
         needs_client = True,
@@ -161,7 +158,7 @@ CONNECTORS: tuple[Connector, ...] = (
     _popular(
         "discord",
         "Discord",
-        "Find servers and read recent channel messages with a Discord bot.",
+        "Read channel messages with a bot.",
         DISCORD_URL,
         "https://docs.discord.com/developers/quick-start/getting-started",
         auth = "token",
@@ -231,18 +228,18 @@ CONNECTORS: tuple[Connector, ...] = (
         ),
     ),
     _popular(
-        "atlassian",
-        "Atlassian",
-        "Find Jira issues and Confluence pages.",
-        "https://mcp.atlassian.com/v2/mcp",
-        "https://support.atlassian.com/atlassian-rovo-mcp-server/",
-    ),
-    _popular(
         "huggingface",
         "Hugging Face",
-        "Find models, datasets, Spaces and papers.",
+        "Find models, datasets, spaces and papers.",
         "https://huggingface.co/mcp?login",
         "https://huggingface.co/docs/hub/en/hf-mcp-server",
+    ),
+    _popular(
+        "canva",
+        "Canva",
+        "Create and edit designs.",
+        "https://mcp.canva.com/mcp",
+        "https://www.canva.dev/docs/connect/canva-mcp-server-setup/",
     ),
     _google(
         "gmail",
@@ -271,11 +268,11 @@ CONNECTORS: tuple[Connector, ...] = (
     _google("google-docs", "Google Docs", "Read and edit documents.", ("documents",)),
     _google("google-slides", "Google Slides", "Read and edit presentations.", ("presentations",)),
     _work(
-        "canva",
-        "Canva",
-        "Create and edit designs.",
-        "https://mcp.canva.com/mcp",
-        "https://www.canva.dev/docs/connect/canva-mcp-server-setup/",
+        "atlassian",
+        "Atlassian",
+        "Find Jira issues and Confluence pages.",
+        "https://mcp.atlassian.com/v2/mcp",
+        "https://support.atlassian.com/atlassian-rovo-mcp-server/",
     ),
     _work(
         "airtable",
@@ -285,32 +282,11 @@ CONNECTORS: tuple[Connector, ...] = (
         "https://support.airtable.com/docs/using-the-airtable-mcp-server",
     ),
     _work(
-        "clickup",
-        "ClickUp",
-        "Manage tasks, docs and comments.",
-        "https://mcp.clickup.com/mcp",
-        "https://developer.clickup.com/docs/connect-an-ai-assistant-to-clickups-mcp-server",
-    ),
-    _work(
-        "monday",
-        "monday.com",
-        "Work with boards and items.",
-        "https://mcp.monday.com/mcp",
-        "https://support.monday.com/hc/en-us/articles/28588158981266",
-    ),
-    _work(
         "intercom",
         "Intercom",
         "Find conversations and contacts.",
         "https://mcp.intercom.com/mcp",
         "https://developers.intercom.com/docs/guides/mcp",
-    ),
-    _work(
-        "granola",
-        "Granola",
-        "Search meeting notes and transcripts.",
-        "https://mcp.granola.ai/mcp",
-        "https://docs.granola.ai/help-center/sharing/integrations/mcp",
     ),
     _work(
         "webflow",
@@ -332,6 +308,34 @@ CONNECTORS: tuple[Connector, ...] = (
         "Query and manage databases.",
         "https://mcp.supabase.com/mcp",
         "https://supabase.com/docs/guides/getting-started/mcp",
+    ),
+    _work(
+        "posthog",
+        "PostHog",
+        "Query analytics, feature flags and errors.",
+        "https://mcp.posthog.com/mcp",
+        "https://posthog.com/docs/model-context-protocol",
+    ),
+    _work(
+        "linear",
+        "Linear",
+        "Find and update issues, projects and cycles.",
+        "https://mcp.linear.app/mcp",
+        "https://linear.app/docs/mcp",
+    ),
+    _work(
+        "monday",
+        "monday.com",
+        "Work with boards and items.",
+        "https://mcp.monday.com/mcp",
+        "https://support.monday.com/hc/en-us/articles/28588158981266",
+    ),
+    _work(
+        "clickup",
+        "ClickUp",
+        "Manage tasks, docs and comments.",
+        "https://mcp.clickup.com/mcp",
+        "https://developer.clickup.com/docs/connect-an-ai-assistant-to-clickups-mcp-server",
     ),
 )
 
@@ -802,8 +806,7 @@ async def start_sign_in(
 
 
 async def _scoped_sign_in(url: str, flow: SignInFlow, oauth: dict) -> None:
-    """Authorize explicitly. SDK discovery on a 401 replaces our selected scopes
-    with the provider's full advertised list, even for a pre-registered app."""
+    """Authorize explicitly: SDK discovery on a 401 replaces our scopes with the provider's full list."""
 
     from mcp.shared.auth import OAuthMetadata
     from core.inference.mcp_client import (

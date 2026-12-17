@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { ArrowUpRightIcon, CheckIcon } from "lucide-react";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { Tick02Icon } from "@/lib/tick-icon";
+import { ArrowUpRight01Icon } from "@hugeicons/core-free-icons";
 import { Switch } from "@/components/ui/switch";
 import { useT } from "@/i18n";
 import { openExternalLink } from "@/lib/open-link";
@@ -32,10 +34,10 @@ export function SlackSetup({ groups, selected, onChange, personal, changed, call
     <div className="flex flex-col gap-4" data-slack-setup="">
       <section className="flex flex-col gap-2">
         <h2 className="text-sm font-semibold">{t("settings.connectors.slackAccess")}</h2>
-        <div className="divide-y divide-border/60 rounded-2xl border border-border/80 px-4">
+        <div className="divide-y divide-border/60 rounded-xl border border-border/80 px-4 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]">
           <div className="flex items-center justify-between gap-4 py-3 text-sm">
             {t("settings.connectors.slackPublic")}
-            <CheckIcon aria-hidden className="me-2 size-4 shrink-0 text-muted-foreground" />
+            <HugeiconsIcon icon={Tick02Icon} aria-hidden className="me-2 size-4 shrink-0 text-muted-foreground" />
           </div>
           {options.map(([key, label]) => (
             <label key={key} className="flex cursor-pointer items-center justify-between gap-4 py-3 text-sm" htmlFor={`slack-${key}`}>
@@ -65,7 +67,7 @@ export function SlackSetup({ groups, selected, onChange, personal, changed, call
                 className="inline-flex items-center gap-1 font-medium underline"
                 onClick={() => openExternalLink("https://api.slack.com/apps")}
               >
-                Slack <ArrowUpRightIcon className="size-3" />
+                Slack <HugeiconsIcon icon={ArrowUpRight01Icon} className="size-3" />
               </button>
             )}
           </p>

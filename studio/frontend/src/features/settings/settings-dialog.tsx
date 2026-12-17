@@ -29,7 +29,6 @@ import {
   Cancel01Icon,
   CancelCircleIcon,
   CloudIcon,
-  PlugSocketIcon,
   ComputerTerminal01Icon,
   DatabaseSettingIcon,
   EnergyRectangleIcon,
@@ -49,6 +48,7 @@ import {
   PersonalizationIcon,
   Settings01Icon,
 } from "@/lib/hugeicons-derived";
+import { ConnectorPlugIcon } from "@/lib/plug-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { motion, useReducedMotion } from "motion/react";
 import {
@@ -318,6 +318,12 @@ const TABS: TabDef[] = [
     icon: ShieldCogIcon,
   },
   {
+    id: "connectors",
+    labelKey: "settings.tabs.connectors",
+    icon: ConnectorPlugIcon,
+    badgeKey: "shell.navigation.newBadge",
+  },
+  {
     id: "api-keys",
     labelKey: "settings.tabs.apiKeys",
     icon: ApiIcon,
@@ -356,12 +362,6 @@ const TABS: TabDef[] = [
     id: "computer-use",
     labelKey: "computerUse.settings.title",
     icon: Cursor02Icon,
-  },
-  {
-    id: "connectors",
-    labelKey: "settings.tabs.connectors",
-    icon: PlugSocketIcon,
-    badgeKey: "shell.navigation.newBadge",
   },
   {
     id: "characters",
@@ -406,16 +406,16 @@ export const SETTINGS_NAV_GROUPS: {
       "chat",
       "personalization",
       "voice",
-      "browser",
-      "computer-use",
-      "connectors",
-      "characters",
       "keyboard-shortcuts",
     ],
   },
   {
     headingKey: "settings.navGroups.connections",
-    ids: ["api-keys", "remote-lan", "connections", "agents"],
+    ids: ["connectors", "api-keys", "remote-lan", "connections", "agents"],
+  },
+  {
+    headingKey: "settings.navGroups.assistants",
+    ids: ["browser", "computer-use", "characters"],
   },
   {
     headingKey: "settings.navGroups.dataAccess",

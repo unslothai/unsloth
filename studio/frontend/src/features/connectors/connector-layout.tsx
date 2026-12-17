@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import { useT } from "@/i18n";
 import "@/i18n/en/surfaces";
 import { Button } from "@/components/ui/button";
@@ -10,9 +11,8 @@ import { ApiProviderLogo } from "@/features/chat";
 import { cn } from "@/lib/utils";
 import { openExternalLink } from "@/lib/open-link";
 import { Tick02Icon } from "@/lib/tick-icon";
-import { ArrowUpRight01Icon, Copy01Icon } from "@hugeicons/core-free-icons";
+import { Alert02Icon, ArrowUpRight01Icon, Cancel01Icon, Copy01Icon, Search01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { ArrowLeftIcon, ArrowUpRightIcon, CircleAlertIcon, SearchIcon, XIcon } from "lucide-react";
 import { toast } from "sonner";
 import { serverHost } from "./connector-model";
 import { type ReactNode, useRef, useState } from "react";
@@ -24,29 +24,29 @@ export function SetupStep({ n, title, children, link }: {
   link?: { label: string; url: string };
 }) {
   return (
-    <li className="flex gap-3 py-4">
-      <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-foreground">
-        {n}
-      </span>
-      <div className="flex min-w-0 flex-1 flex-col gap-2">
-        <div className="flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="text-sm font-medium">{title}</span>
-          {link && (
-            <Button
-              type="button" size="sm" variant="outline" className="ms-auto"
-              onClick={() => openExternalLink(link.url)}
-            >
-              {link.label}
-              <HugeiconsIcon icon={ArrowUpRight01Icon} data-icon="inline-end" />
-            </Button>
+    <li className={cn("flex flex-wrap justify-end gap-x-6 gap-y-2 py-4", children ? "items-start" : "items-center")}>
+      <div className="flex min-w-[calc(11rem*var(--ui-space-scale,1))] flex-1 basis-0 gap-3">
+        {/* -my-0.5 centres the 24px badge on the title's 20px line without moving that line. */}
+        <span className="-my-0.5 flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-foreground">
+          {n}
+        </span>
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <span className="text-sm font-medium text-foreground">{title}</span>
+          {children && (
+            <div className="flex min-w-0 flex-col items-stretch gap-2 text-xs leading-relaxed text-muted-foreground">
+              {children}
+            </div>
           )}
         </div>
-        {children && (
-          <div className="flex min-w-0 flex-col items-stretch gap-2 text-xs leading-relaxed text-muted-foreground">
-            {children}
-          </div>
-        )}
       </div>
+      {link && (
+        <div data-title-line-control={children ? true : undefined} className="flex shrink-0">
+          <Button type="button" size="sm" variant="outline" onClick={() => openExternalLink(link.url)}>
+            {link.label}
+            <HugeiconsIcon icon={ArrowUpRight01Icon} data-icon="inline-end" />
+          </Button>
+        </div>
+      )}
     </li>
   );
 }
@@ -60,7 +60,7 @@ export function ConnectorSearch({ value, onChange, label }: {
   const input = useRef<HTMLInputElement>(null);
   return (
     <div className="relative min-w-0 flex-1">
-      <SearchIcon
+      <HugeiconsIcon icon={Search01Icon}
         aria-hidden
         className="pointer-events-none absolute start-3.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
       />
@@ -93,7 +93,7 @@ export function ConnectorSearch({ value, onChange, label }: {
             input.current?.focus();
           }}
         >
-          <XIcon className="size-3.5" />
+          <HugeiconsIcon icon={Cancel01Icon} className="size-3.5" />
         </Button>
       )}
     </div>
@@ -105,9 +105,9 @@ export function ConnectorError({ children }: { children: ReactNode }) {
     <div
       role="alert"
       data-connector-error=""
-      className="flex items-start gap-2 rounded-xl bg-destructive/5 px-3 py-2.5 text-sm text-destructive [overflow-wrap:anywhere]"
+      className="flex items-start gap-2 rounded-lg bg-destructive/5 px-3 py-2.5 text-sm text-destructive [overflow-wrap:anywhere]"
     >
-      <CircleAlertIcon className="mt-0.5 size-4 shrink-0" />
+      <HugeiconsIcon icon={Alert02Icon} className="mt-0.5 size-4 shrink-0" />
       {children}
     </div>
   );
@@ -125,7 +125,7 @@ export function SubpageHeader({ onBack, parent }: { onBack: () => void; parent?:
         onClick={onBack}
         aria-label={t("tour.back")}
       >
-        <ArrowLeftIcon className="size-4 rtl:rotate-180" />
+        <HugeiconsIcon icon={ChevronLeftStandardIcon} className="size-4 rtl:rotate-180" />
         {parent ?? t("settings.tabs.connectors")}
       </Button>
     </header>
@@ -144,7 +144,7 @@ export function ConnectorAddress({ url, docs }: { url: string; docs?: string | n
           className="inline-flex items-center gap-0.5 rounded-sm font-medium text-foreground underline-offset-2 hover:underline focus-visible:outline-ring"
         >
           {t("settings.agents.docs")}
-          <ArrowUpRightIcon className="size-3.5" />
+          <HugeiconsIcon icon={ArrowUpRight01Icon} className="size-3.5" />
         </button>
       )}
     </div>
@@ -216,23 +216,35 @@ export function CopyField({ id, value, label }: { id: string; value: string; lab
 }
 
 const SVG_LOGO_IDS = new Set([
-  "slack", "notion", "hubspot", "zapier", "github", "atlassian", "huggingface", "airtable", "clickup", "intercom",
-  "webflow", "stripe", "supabase", "discord", "dropbox", "telegram",
-]);
-
-const PNG_LOGO_IDS = new Set([
-  "canva", "granola", "monday",
+  "slack", "notion", "hubspot", "zapier", "github", "atlassian", "airtable", "clickup", "intercom",
+  "webflow", "stripe", "supabase", "discord", "dropbox", "canva", "monday", "linear", "posthog", "telegram",
   "gmail", "google-drive", "google-calendar", "google-sheets", "google-docs", "google-slides",
 ]);
 
-const DARK_INVERT = new Set(["notion", "github"]);
+// Google publishes the gradient G only as a PNG.
+const PNG_LOGO_IDS = new Set(["google-workspace"]);
+
+const DARK_INVERT = new Set(["notion", "github", "intercom"]);
+// Multi-colour marks with a black part: `<id>-dark.svg` swaps it for white.
+const DARK_VARIANT = new Set(["posthog"]);
+
+// Bump when replacing a file under connector-logos: Studio serves them with max-age=86400.
+const LOGO_VERSION = 4;
 
 function connectorLogoSrc(connectorId: string | null | undefined): string | undefined {
   const base = import.meta.env.BASE_URL;
   if (!connectorId) return undefined;
-  if (connectorId === "google-workspace") return `${base}provider-logos/google-g.svg`;
-  if (PNG_LOGO_IDS.has(connectorId)) return `${base}connector-logos/${connectorId}.png`;
-  return SVG_LOGO_IDS.has(connectorId) ? `${base}connector-logos/${connectorId}.svg` : undefined;
+  if (connectorId === "huggingface") return `${base}hub/profile/logo/hf.svg`;
+  if (PNG_LOGO_IDS.has(connectorId)) return `${base}connector-logos/${connectorId}.png?v=${LOGO_VERSION}`;
+  return SVG_LOGO_IDS.has(connectorId) ? `${base}connector-logos/${connectorId}.svg?v=${LOGO_VERSION}` : undefined;
+}
+
+export function AppIcon({ connectorId, name }: { connectorId?: string | null; name: string }) {
+  return (
+    <span className="flex size-10 shrink-0 items-center justify-center rounded-[10px] border border-border/70 bg-background dark:border-white/10 dark:bg-[rgb(255_255_255_/_calc(0.04*var(--contrast-wash-gain,1)))]">
+      <ConnectorLogo connectorId={connectorId} name={name} className="size-6" />
+    </span>
+  );
 }
 
 export function ConnectorLogo({ connectorId, name, className }: {
@@ -251,18 +263,26 @@ export function ConnectorLogo({ connectorId, name, className }: {
       />
     );
   }
-  return (
-    <img
-      src={src}
-      alt=""
-      title={name}
-      draggable={false}
-      className={cn(
-        "size-5 shrink-0 object-contain",
-        connectorId === "dropbox" && "scale-[1.4]",
-        connectorId && DARK_INVERT.has(connectorId) && "dark:invert",
-        className,
-      )}
-    />
+  const imgClass = cn(
+    "size-5 shrink-0 object-contain",
+    connectorId === "dropbox" && "scale-[1.4]",
+    connectorId === "huggingface" && "scale-[1.25]",
+    connectorId && DARK_INVERT.has(connectorId) && "dark:invert",
+    className,
   );
+  if (connectorId && DARK_VARIANT.has(connectorId)) {
+    return (
+      <>
+        <img src={src} alt="" title={name} draggable={false} className={cn(imgClass, "dark:hidden")} />
+        <img
+          src={src.replace(".svg?", "-dark.svg?")}
+          alt=""
+          title={name}
+          draggable={false}
+          className={cn(imgClass, "hidden dark:block")}
+        />
+      </>
+    );
+  }
+  return <img src={src} alt="" title={name} draggable={false} className={imgClass} />;
 }

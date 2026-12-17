@@ -147,6 +147,17 @@ export function googleWorkspaceMatches(
   return google.length > 0 && hasTerms(`google workspace ${google.map(searchable).join(" ")}`, query);
 }
 
+const GOOGLE_TILE_IDS = ["gmail", "google-drive", "google-calendar"];
+
+export function googleAppTiles(
+  catalog: readonly ConnectorEntry[],
+  query = "",
+): ConnectorEntry[] {
+  return GOOGLE_TILE_IDS.flatMap((id) => catalog.filter((entry) => entry.id === id)).filter((entry) =>
+    hasTerms(`google workspace ${searchable(entry)}`, query),
+  );
+}
+
 export function buildConnectorGallery(
   catalog: readonly ConnectorEntry[],
   query = "",
@@ -171,7 +182,7 @@ export interface ConnectorStatus extends ConnectionStatus {
   action?: "sign-in" | "reconnect" | "check";
 }
 
-const SIGN_IN_REQUIRED = /sign in to this connector/i;
+const SIGN_IN_REQUIRED = /sign in to this app/i;
 
 export function probeRequiresSignIn(probe: ConnectorProbe): boolean {
   return !probe.ok && (probe.signInRequired ?? SIGN_IN_REQUIRED.test(probe.error ?? ""));

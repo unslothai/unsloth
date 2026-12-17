@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { HugeiconsIcon } from "@hugeicons/react";
+import { Upload01Icon } from "@hugeicons/core-free-icons";
+import { ChevronDownStandardIcon, ChevronRightStandardIcon } from "@/lib/chevron-icons";
+import { Tick02Icon } from "@/lib/tick-icon";
 import { useT } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -12,7 +16,6 @@ import { useNativeFileDrop } from "@/features/native-intents";
 import { SettingsSection } from "@/features/settings";
 import { useRef, useState } from "react";
 import type { ConnectorAuthState, ConnectorEntry } from "./api";
-import { CheckIcon, ChevronDownIcon, ChevronRightIcon, FileUpIcon } from "lucide-react";
 import { SecretInput, SignInWaiting } from "./connector-connect";
 import { ConnectorError, ConnectorLogo, CopyField, FieldRow, SetupStep, SubpageHeader } from "./connector-layout";
 import { type ConnectorStatus, googleDesktopCallback, googlePersonalSetup, parseGoogleClient } from "./connector-model";
@@ -107,7 +110,7 @@ export function GoogleWorkspace({
       <SubpageHeader onBack={onBack} />
       <div className="flex max-w-[calc(760px*var(--ui-space-scale,1))] flex-col gap-5 pb-6">
         <div className="flex items-center gap-3.5">
-          <span className="flex size-12 shrink-0 items-center justify-center rounded-2xl border border-border/70 bg-muted/40">
+          <span className="flex size-12 shrink-0 items-center justify-center rounded-xl border border-border/70 bg-muted/40 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]">
             <ConnectorLogo connectorId={GOOGLE_WORKSPACE_ID} name="Google Workspace" className="size-6" />
           </span>
           <div className="flex min-w-0 flex-col gap-1">
@@ -125,7 +128,7 @@ export function GoogleWorkspace({
             <section
               ref={dropRef}
               {...dragHandlers}
-              className={`rounded-2xl border px-5 @max-[420px]:px-3.5 ${dragging ? "border-primary bg-primary/5" : "border-border/80"}`}
+              className={`rounded-xl border px-5 @max-[420px]:px-3.5 ${dragging ? "border-primary bg-primary/5" : "border-border/80 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]"}`}
               onPaste={(event) => {
                 const text = event.clipboardData.getData("text").trim();
                 if (!text.startsWith("{")) return;
@@ -179,9 +182,9 @@ export function GoogleWorkspace({
                       {reading ? (
                         <Spinner className="size-4" />
                       ) : imported ? (
-                        <CheckIcon className="size-4 text-emerald-600 dark:text-emerald-400" />
+                        <HugeiconsIcon icon={Tick02Icon} className="size-4 text-emerald-600 dark:text-emerald-400" />
                       ) : (
-                        <FileUpIcon className="size-4" />
+                        <HugeiconsIcon icon={Upload01Icon} className="size-4" />
                       )}
                       {t("settings.connectors.importClient")}
                     </Button>
@@ -233,10 +236,13 @@ export function GoogleWorkspace({
                   )}
                 </SetupStep>
               </ol>
-              <details className="group/help border-t border-border/60 py-3 text-sm">
-                <summary className="flex cursor-pointer items-center gap-2 rounded-sm text-xs font-medium text-muted-foreground hover:text-foreground">
-                  <ChevronDownIcon className="size-4 -rotate-90 group-open/help:rotate-0 rtl:rotate-90" />
+              <details className="group/help border-t border-border/60 pt-3 pb-4 text-sm">
+                <summary className="flex w-fit cursor-pointer list-none items-center gap-1 rounded-sm text-xs font-medium group-open/help:mb-2 text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
                   {t("settings.chat.groups.advanced.title")}
+                  <HugeiconsIcon
+                    icon={ChevronDownStandardIcon}
+                    className="size-3.5 -rotate-90 transition-transform group-open/help:rotate-0 rtl:rotate-90"
+                  />
                 </summary>
                 <ol className="flex flex-col">
                   <SetupStep
@@ -373,7 +379,7 @@ export function GoogleWorkspace({
                           onCheckedChange={(enabled) => onEnabledChange(server, enabled)}
                         />
                         <Button type="button" variant="ghost" size="icon-sm" aria-label={entry.name} onClick={() => onOpen(server)}>
-                          <ChevronRightIcon className="size-4 rtl:rotate-180" />
+                          <HugeiconsIcon icon={ChevronRightStandardIcon} className="size-4 rtl:rotate-180" />
                         </Button>
                       </div>
                     )

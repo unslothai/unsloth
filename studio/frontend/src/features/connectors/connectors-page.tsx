@@ -13,6 +13,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Spinner } from "@/components/ui/spinner";
 import { refreshToolCallsPaused } from "@/config/env";
 import {
@@ -30,9 +31,8 @@ import {
   updateMcpServer,
 } from "@/features/chat";
 import { isTauri } from "@/lib/api-base";
-import { PlusIcon } from "lucide-react";
 import { ConnectorError, ConnectorLogo, ConnectorSearch } from "./connector-layout";
-import { Refresh01Icon } from "@hugeicons/core-free-icons";
+import { PlusSignIcon, Refresh01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type Dispatch,
@@ -59,7 +59,7 @@ import {
 } from "./api";
 import { type ConnectValues, ConnectorConnect } from "./connector-connect";
 import { ConnectorDetail } from "./connector-detail";
-import { ConnectorGallery } from "./connector-gallery";
+import { AppSectionHeading, ConnectorGallery } from "./connector-gallery";
 import {
   type ConnectorProbe,
   type ConnectorView as View,
@@ -774,7 +774,7 @@ export function ConnectorsPage() {
     >
       <header data-settings-label={t("settings.tabs.connectors")} className="flex flex-col gap-1 pe-8">
         <h1 className="text-xl font-semibold font-heading">{t("settings.tabs.connectors")}</h1>
-        <p className="text-sm leading-relaxed text-muted-foreground">{t("settings.connectors.intro")}</p>
+        <p className="text-xs text-muted-foreground">{t("settings.connectors.intro")}</p>
       </header>
       <RemoteToolsPausedNotice />
       <div className="flex flex-wrap items-center gap-2.5 @max-[460px]:flex-col @max-[460px]:items-stretch">
@@ -783,29 +783,34 @@ export function ConnectorsPage() {
           type="button" variant="outline" className="h-9" data-connector-tile="custom"
           onClick={() => navigate({ kind: "connect", entryId: null })}
         >
-          <PlusIcon className="size-4" />
+          <HugeiconsIcon icon={PlusSignIcon} className="size-4" />
           {t("settings.connectors.custom")}
         </Button>
       </div>
       {matches.length > 0 && (
-        <section className="flex flex-col gap-2" data-settings-label={t("settings.connectors.yours")}>
+        <section className="flex flex-col gap-3 pt-3" data-settings-label={t("settings.connectors.yours")}>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="flex items-center gap-2 text-base font-semibold font-heading">
-              {t("settings.connectors.yours")}
-            </h2>
+            <AppSectionHeading title={t("settings.connectors.yours")} />
             {checkable.length > 0 && (
-              <Button
-                type="button" variant="ghost" size="sm"
-                className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
-                disabled={checkingAny}
-                onClick={() => checkable.forEach((server) => void check(server, { quiet: true }))}
-              >
-                {checkingAny ? <Spinner className="size-3.5" /> : <HugeiconsIcon icon={Refresh01Icon} className="size-3.5" />}
-                {checkingAny ? t("settings.apiKeys.decisionApi.checking") : t("settings.connectors.checkAll")}
-              </Button>
+              <Tooltip>
+                <TooltipTrigger asChild={true}>
+                  <Button
+                    type="button" variant="ghost" size="sm"
+                    className="h-[calc(22px*var(--ui-space-scale,1))] gap-1 px-1.5 text-[13px] text-muted-foreground hover:text-foreground"
+                    disabled={checkingAny}
+                    onClick={() => checkable.forEach((server) => void check(server, { quiet: true }))}
+                  >
+                    {checkingAny ? <Spinner className="size-3.5" /> : <HugeiconsIcon icon={Refresh01Icon} className="size-3.5" />}
+                    {checkingAny ? t("settings.apiKeys.decisionApi.checking") : t("settings.connectors.checkAll")}
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent align="end" className="max-w-[calc(260px*var(--ui-space-scale,1))] text-ui-11 leading-snug">
+                  {t("settings.connectors.checkAllHint")}
+                </TooltipContent>
+              </Tooltip>
             )}
           </div>
-          <div className="divide-y divide-border/60 rounded-2xl border border-border/80">
+          <div className="-mx-3 flex flex-col divide-y divide-border/60">
             {matches.map((server) => {
               const entry = entryFor(server);
               return (

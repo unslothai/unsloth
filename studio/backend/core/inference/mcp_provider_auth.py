@@ -34,8 +34,7 @@ def metadata(url):
 
 
 def _dropbox_redirect(flow, oauth):
-    # Existing confidential clients already registered their callback. Public
-    # clients opt in to an exact return URL, otherwise Dropbox displays a code.
+    # Without a registered return URL, Dropbox shows the user a code instead.
     registered = os.environ.get("UNSLOTH_DROPBOX_MCP_REDIRECT_URI", "").strip()
     if registered:
         return (
@@ -47,7 +46,6 @@ def _dropbox_redirect(flow, oauth):
 
 
 async def _dropbox_code(auth, flow, oauth):
-    """Dropbox's no-redirect PKCE grant for local, LAN and remote Studio."""
     from mcp.client.auth.oauth2 import PKCEParameters
 
     pkce = PKCEParameters.generate()
@@ -62,8 +60,7 @@ async def _dropbox_code(auth, flow, oauth):
     }
     if flow.fresh:
         params["force_reapprove"] = "true"
-    # This flow never sets OAuth state, so it cannot be completed by the
-    # public browser callback. Only the account-scoped Studio route accepts it.
+    # No OAuth state: only the account-scoped Studio route, not the public callback, can finish this.
     flow.dropbox_code_required = True
     await flow.authorize(auth, f"{endpoint.authorization_endpoint}?{urlencode(params)}")
     result = await flow.wait_for_callback()

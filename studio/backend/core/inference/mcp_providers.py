@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Read-only, in-process MCP adapters for providers with REST APIs."""
-
 from __future__ import annotations
 
 import json
@@ -72,7 +70,7 @@ async def _read(method, url, **kwargs):
 
 def _check(status):
     if status == 401:
-        raise ValueError("Authentication failed. Reconnect in Settings > Connectors.")
+        raise ValueError("Authentication failed. Reconnect in Settings > Connected apps.")
     if status == 403:
         raise ValueError("Access denied. Check the app permissions and access to this item.")
     if status in (404, 409):
@@ -125,7 +123,6 @@ class _Discord:
         return json.loads(raw)
 
     async def verify(self):
-        # Fetch the public application ID with bot auth so setup never has to parse a token.
         app = await self.request("/applications/@me")
         # GATEWAY_MESSAGE_CONTENT and GATEWAY_MESSAGE_CONTENT_LIMITED.
         return {
@@ -230,7 +227,7 @@ def provider_api(url, headers, use_oauth, oauth):
         return _Telegram(headers)
     if url == DROPBOX_URL and use_oauth and oauth.get("oauth_scopes"):
         return _Dropbox(oauth)
-    raise ValueError("Add this service from Settings > Connectors.")
+    raise ValueError("Add this service from Settings > Connected apps.")
 
 
 def provider_server(url, headers, use_oauth, oauth):

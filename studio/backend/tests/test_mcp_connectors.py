@@ -1219,7 +1219,7 @@ def test_known_revocation_removes_tools_from_chat_until_signed_in_again(
         assert not result.ok and result.sign_in_required and "Sign in" in result.error
     else:
         result = tools_module.execute_tool(prefix + "whoami", {}, timeout = 15)
-        assert "Sign in to this connector first" in result
+        assert "Sign in to this app first" in result
     assert time.monotonic() - started < 20
     assert _states() == {server_id: "signed_out"}
     assert advertised() == []
@@ -1587,7 +1587,6 @@ def test_editing_a_connector_keeps_its_masked_token(studio, connector_id):
     entry = mcp_connectors.get_connector(connector_id)
     original = {"Authorization": entry.token_prefix + "original"}
     row = _add(display_name = entry.name, url = entry.url, connector_id = entry.id, headers = original)
-    # Manage MCP servers submits the displayed header even for a rename.
     edited = _update(
         row.id, display_name = "Renamed", url = row.url, use_oauth = False, headers = row.headers
     )
