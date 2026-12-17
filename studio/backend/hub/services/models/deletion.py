@@ -1427,14 +1427,16 @@ async def delete_cached_model_response(
             only_if_orphan = only_if_orphan,
             preferred_path = preferred_path,
         )
-        # prune stale audio.cpp hardlinks that retain deleted blobs; current farms are unchanged.
+        # prune stale audio.cpp and Strata hardlinks that retain deleted blobs; current ones are unchanged.
         from core.inference.audio_cpp_files import prune_link_farm
         from hub.utils.hf_cache_state import hf_cache_roots
 
         # prune every remembered root because the owning cache may not be active.
         def _prune_all() -> None:
+            from core.inference.engine_strata import prune_cached_build_links
             for root in hf_cache_roots():
                 prune_link_farm(root)
+                prune_cached_build_links(Path(root))
 
         await asyncio.to_thread(_prune_all)
         from core.inference.audio_cpp_models import forget

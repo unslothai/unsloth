@@ -1333,6 +1333,7 @@ def test_strata_load_uses_selected_model_storage(tmp_path, monkeypatch, source, 
     cache = tmp_path / "custom models" / "hub"
     other = tmp_path / "scan folder"
     monkeypatch.setattr(model_cache_search, "find_in_hub_caches", lambda repo, find: find(other))
+    monkeypatch.setattr(engine_strata, "_whole_on_the_hub", lambda snapshot, gguf_file: True)
     reader = {"f16-reader": "mmproj-F16.gguf", "no-reader": None}.get(source, "mmproj-BF16.gguf")
     snapshot, first = _qwen4_snapshot(
         other if source == "other-location" else cache,
@@ -1427,7 +1428,8 @@ def test_strata_load_uses_selected_model_storage(tmp_path, monkeypatch, source, 
             ).read_bytes() == b"prior"
         return
     if source == "no-links":
-        assert given == str(first)
+        # The picture reader must sit beside the shards, so Strata downloads the build instead.
+        assert given is None and data == str(cache / ".unsloth-strata")
         return
     assert given == str(folder / first.name)
     assert data == (str(legacy) if source.startswith("legacy") else str(cache / ".unsloth-strata"))
@@ -1442,15 +1444,91 @@ def test_strata_prefers_the_active_cache_and_its_newest_complete_copy(tmp_path, 
 
     build = "UD-Q4_K_XL"
     cache = tmp_path / "active"
-    snapshot, first = _qwen4_snapshot(cache, build)
+    _, first = _qwen4_snapshot(cache, build)
     monkeypatch.setattr(
         model_cache_search,
         "find_in_hub_caches",
         lambda repo, check: pytest.fail("searched although the active cache had the build"),
     )
+    monkeypatch.setattr(engine_strata, "_whole_on_the_hub", lambda snapshot, gguf_file: True)
     launch = _launch(tmp_path, served_name = engine_strata.QWEN4_REPO, hub_cache = cache)
     folder = engine_strata._cached_build(launch, f"{build}/{first.name}", build)
     assert (folder / first.name).samefile(first)
+
+
+def test_strata_skips_a_cached_copy_the_hub_sizes_reject(tmp_path, monkeypatch):
+    from core.inference import engine_strata, model_cache_search
+
+    build = "UD-Q4_K_XL"
+    cache = tmp_path / "active"
+    older, _ = _qwen4_snapshot(cache, build, revision = "a")
+    newer, first = _qwen4_snapshot(cache, build, revision = "b")
+    os.utime(older.parent, (1, 1))
+    os.utime(older, (1, 1))
+    monkeypatch.setattr(model_cache_search, "find_in_hub_caches", lambda repo, check: None)
+    # A shard cut short is still a file; the revision's sizes are what tell it apart.
+    monkeypatch.setattr(
+        engine_strata, "_whole_on_the_hub", lambda snapshot, gguf_file: snapshot == older
+    )
+    launch = _launch(tmp_path, served_name = engine_strata.QWEN4_REPO, hub_cache = cache)
+    folder = engine_strata._cached_build(launch, f"{build}/{first.name}", build)
+    assert (folder / first.name).samefile(older / build / first.name)
+
+
+def test_strata_link_folder_never_writes_through_a_planted_link(tmp_path, monkeypatch):
+    from core.inference import engine_strata, model_cache_search
+
+    build = "UD-IQ3_XXS"
+    cache = tmp_path / "hub"
+    _, first = _qwen4_snapshot(cache, build, reader = "mmproj-F16.gguf")
+    monkeypatch.setattr(model_cache_search, "find_in_hub_caches", lambda repo, check: None)
+    monkeypatch.setattr(engine_strata, "_whole_on_the_hub", lambda snapshot, gguf_file: True)
+    elsewhere = tmp_path / "user files"
+    elsewhere.mkdir()
+    (elsewhere / "notes.txt").write_text("keep", encoding = "utf-8")
+    (elsewhere / "mmproj-BF16.gguf").write_bytes(b"keep")
+    folder = cache / ".unsloth-strata" / "files" / build
+    folder.parent.mkdir(parents = True)
+    folder.symlink_to(elsewhere, target_is_directory = True)
+    launch = _launch(tmp_path, served_name = engine_strata.QWEN4_REPO, hub_cache = cache)
+    assert engine_strata._cached_build(launch, f"{build}/{first.name}", build) == folder
+    assert not folder.is_symlink()
+    assert sorted(p.name for p in elsewhere.iterdir()) == ["mmproj-BF16.gguf", "notes.txt"]
+    # Only an old picture reader of another precision is replaced; nothing else is touched.
+    (folder / "notes.txt").write_text("keep", encoding = "utf-8")
+    (folder / "mmproj-BF16.gguf").write_bytes(b"old")
+    engine_strata._cached_build(launch, f"{build}/{first.name}", build)
+    assert sorted(p.name for p in folder.iterdir()) == sorted(
+        [first.name, first.name.replace("-00001-", "-00002-"), "mmproj-F16.gguf", "notes.txt"]
+    )
+
+
+def test_strata_prunes_links_whose_cached_file_is_gone(tmp_path):
+    from core.inference import engine_strata
+
+    cache = tmp_path / "hub"
+    root = cache / ".unsloth-strata" / "files"
+    live, gone = tmp_path / "live.gguf", tmp_path / "gone.gguf"
+    live.write_bytes(b"live")
+    gone.write_bytes(b"gone")
+    kept = root / "UD-Q4_K_XL"
+    kept.mkdir(parents = True)
+    os.link(live, kept / "hard.gguf")
+    (kept / "soft.gguf").symlink_to(live)
+    stale = root / "UD-IQ3_XXS"
+    stale.mkdir()
+    os.link(gone, stale / "hard.gguf")
+    (stale / "soft.gguf").symlink_to(gone)
+    gone.unlink()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "only-copy.gguf").write_bytes(b"x")
+    (root / "UD-IQ4_XS").symlink_to(outside, target_is_directory = True)
+
+    engine_strata.prune_cached_build_links(cache)
+    assert sorted(p.name for p in kept.iterdir()) == ["hard.gguf", "soft.gguf"]
+    assert not stale.exists() and not (root / "UD-IQ4_XS").exists()
+    assert (outside / "only-copy.gguf").read_bytes() == b"x"
 
 
 @pytest.mark.parametrize(
@@ -1487,6 +1565,7 @@ def test_strata_asks_for_the_draft_layer_of_a_cached_build(
     )
     monkeypatch.setattr(engine_install, "gpu_platform", lambda: platform)
     monkeypatch.setattr(model_cache_search, "find_in_hub_caches", lambda repo, check: None)
+    monkeypatch.setattr(engine_strata, "_whole_on_the_hub", lambda snapshot, gguf_file: True)
     build = "UD-IQ3_XXS"
     cache = tmp_path / "hub"
     _, first = _qwen4_snapshot(cache, build)

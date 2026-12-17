@@ -226,6 +226,40 @@ def _place(source: Path, dest: Path) -> None:
     os.replace(temporary, dest)
 
 
+def prune_cached_build_links(hub_cache: Path) -> None:
+    """Drops links whose cached file is gone: a hard link would keep the deleted model on disk."""
+    from .audio_cpp_files import _is_link, _unlink_link
+
+    root = hub_cache / STRATA_CACHE_DIR / "files"
+    try:
+        if _is_link(root):
+            _unlink_link(root)
+            return
+        for folder in root.iterdir() if root.is_dir() else ():
+            if _is_link(folder):
+                _unlink_link(folder)
+                continue
+            for entry in folder.iterdir():
+                # A symbolic link to a deleted file, or a hard link that is the last copy left.
+                if (entry.is_symlink() and not entry.exists()) or (
+                    not _is_link(entry) and entry.is_file() and entry.stat().st_nlink == 1
+                ):
+                    _unlink_link(entry)
+            if next(folder.iterdir(), None) is None:
+                folder.rmdir()
+    except OSError as exc:
+        logging.getLogger(__name__).debug("Strata link pruning failed: %s", exc)
+
+
+def _whole_on_the_hub(snapshot: Path, gguf_file: str) -> bool:
+    # The revision's sizes when the Hub answers, as llama.cpp loads check them; offline counts as whole.
+    from .llama_cpp import _cached_candidate_matches_revision_size
+
+    second = gguf_file.replace("-00001-of-", "-00002-of-")
+    candidate = (str(snapshot / gguf_file), gguf_file, [second], snapshot)
+    return _cached_candidate_matches_revision_size(QWEN4_REPO, candidate, None)
+
+
 def _cached_build(launch: Launch, gguf_file: str, build: str) -> Path | None:
     """A folder with a complete cached copy of the build and its picture reader.
 
@@ -233,15 +267,15 @@ def _cached_build(launch: Launch, gguf_file: str, build: str) -> Path | None:
     SHA-256 differs from its catalog's, so the Hub can update a file without a new Strata.
     """
     from hub.utils.gguf import iter_hf_cache_snapshots
+    from .audio_cpp_files import _is_link, _unlink_link
 
-    snapshot = next(
-        (
-            s
-            for s in iter_hf_cache_snapshots(QWEN4_REPO, root = launch.hub_cache)
-            if _complete_copy(s, gguf_file, build)
-        ),
-        None,
-    ) or _other_cached_copy(launch, gguf_file, build)
+    snapshots = (
+        s
+        for s in iter_hf_cache_snapshots(QWEN4_REPO, root = launch.hub_cache)
+        if _complete_copy(s, gguf_file, build)
+    )
+    snapshot = next((s for s in snapshots if _whole_on_the_hub(s, gguf_file)), None)
+    snapshot = snapshot or _other_cached_copy(launch, gguf_file, build)
     if snapshot is None:
         return None
     first = snapshot / gguf_file
@@ -258,19 +292,24 @@ def _cached_build(launch: Launch, gguf_file: str, build: str) -> Path | None:
     files = [path for path in (first, second, reader) if path is not None]
     folder = launch.hub_cache / STRATA_CACHE_DIR / "files" / build
     try:
+        # Never write through a link planted where this folder goes.
+        for path in (folder.parent, folder):
+            if _is_link(path):
+                _unlink_link(path)
         folder.mkdir(parents = True, exist_ok = True)
-        for old in folder.iterdir():
-            if old.name not in {path.name for path in files}:
-                old.unlink()
+        for old in folder.glob("mmproj-*.gguf"):
+            if old.name != (reader.name if reader else None):
+                _unlink_link(old)
         for path in files:
             _place(path.resolve(strict = True), folder / path.name)
         return folder
     except OSError as exc:
+        # Strata reads the picture reader only beside the shards, so it downloads the build itself.
         logging.getLogger(__name__).warning(
-            "Unable to place the cached Strata files (%s). Strata reads them from the cache.",
+            "Unable to link the cached Strata files (%s). Strata downloads the build.",
             type(exc).__name__,
         )
-        return first.parent
+        return None
 
 
 def _count_message(message: dict) -> dict:
@@ -455,6 +494,8 @@ class Strata(ServerEngine):
         mtp = launch.options.get("mtp")
         if catalog:
             model_args = ["--family", _FAMILY, "--model", build]
+            if linked is not None:
+                prune_cached_build_links(launch.hub_cache)
             # A build Strata downloaded, or started to, stays there; otherwise use the cached copy.
             shard = Path("models") / _FAMILY / Path(gguf_file).name
             has_build = any(
