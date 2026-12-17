@@ -487,7 +487,10 @@ def _int8_auto_memory_reason(
     if size is None:
         return "the checkpoint size is unknown"
     try:
-        free, _ = torch.cuda.mem_get_info(device)
+        from ._utils import capped_cuda_free_bytes
+
+        # Capped by torch.cuda.set_per_process_memory_fraction (Studio's VRAM budget), not just card-wide free.
+        free = capped_cuda_free_bytes(device)
     except Exception:
         return "free GPU memory is unknown"
     if size > _AUTO_16BIT_FREE_FRACTION * free:
