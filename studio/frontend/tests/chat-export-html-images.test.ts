@@ -74,7 +74,7 @@ function slice(source: string, startMarker: string, endMarker: string): string {
   return source.slice(start, end);
 }
 
-async function exportedBodies() {
+async function exportedBodies(turns: unknown[] = TURNS) {
   const javascript = ts.transpileModule(
     [
       slice(DIALOG, "function contentBlocksToText(", "/** A sidebar row as one markdown document."),
@@ -89,11 +89,12 @@ async function exportedBodies() {
   ).outputText;
   const html: string[] = [];
   const pdf: string[] = [];
+  const pdfModels: (string | undefined)[] = [];
   const context = {
     exports: {},
     toast: { info: () => {}, loading: () => 0, dismiss: () => {} },
-    listStoredChatMessages: async () => TURNS,
-    getStoredChatThread: async () => ({ id: "t", title: "Chart", createdAt: 0, settings: {} }),
+    listStoredChatMessages: async () => turns,
+    getStoredChatThread: async () => ({ id: "t", title: "Chart", createdAt: 0, settings: {}, modelId: "unsloth/Qwen3-0.6B" }),
     settleThreadScopedSettingsForCopy: async () => {},
     threadScopedDefault: () => "",
     resolveChatInstructions: async () => "",
@@ -116,8 +117,9 @@ async function exportedBodies() {
     downloadBlob: async (body: string) => {
       html.push(body);
     },
-    renderConversationPdf: async (_title: string, body: string) => {
+    renderConversationPdf: async (_title: string, body: string, model?: string) => {
       pdf.push(body);
+      pdfModels.push(model);
       return new Uint8Array();
     },
   } as Record<string, unknown>;
@@ -128,7 +130,7 @@ async function exportedBodies() {
   };
   await exporters.exportConversationHtml("t");
   await exporters.exportConversationPdf("t");
-  return { html: html[0] as string, pdf: pdf[0] as string };
+  return { html: html[0] as string, pdf: pdf[0] as string, pdfModel: pdfModels[0] };
 }
 
 test("HTML and PDF chat exports keep the pictures in the chat", async () => {
@@ -151,4 +153,10 @@ test("saved replies name their model in HTML and PDF exports", async () => {
     assert.ok(document.includes('Assistant <span class="response-model">Qwen3-8B-GGUF</span>'));
     assert.ok(document.includes('Assistant <span class="response-model">orpheus-3b-0.1-ft</span>'));
   }
+});
+
+test("the PDF header names the chat's model only when no reply names its own", async () => {
+  assert.equal((await exportedBodies()).pdfModel, undefined);
+  const unlabelled = TURNS.map(({ metadata: _metadata, ...turn }) => turn);
+  assert.equal((await exportedBodies(unlabelled)).pdfModel, "Qwen3-0.6B");
 });

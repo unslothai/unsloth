@@ -638,10 +638,7 @@ async function loadConversationForHtml(
     title === undefined || format === "pdf"
       ? await getStoredChatThread(threadId).catch(() => undefined)
       : undefined;
-  return {
-    title: title ?? (thread?.title?.trim() || "Conversation"),
-    model: format === "pdf" ? conversationModelLabel(thread?.modelId) || undefined : undefined,
-    messages: await Promise.all(messages.map(async (msg) => {
+  const converted = await Promise.all(messages.map(async (msg) => {
       const images: string[] = [];
       const rest = {
         content: takeDataImages(await withSandboxImages(msg.content), images),
@@ -663,7 +660,18 @@ async function loadConversationForHtml(
             ? replyModelLabel({ ...msg, metadata: { custom: msg.metadata } })
             : undefined,
       };
-    })),
+    }));
+  // The chat's model is only its latest; once replies name their own, it would mislabel earlier ones.
+  const repliesNamed = converted.some(
+    (msg) => msg.model && (msg.content.trim() || msg.images.length > 0),
+  );
+  return {
+    title: title ?? (thread?.title?.trim() || "Conversation"),
+    model:
+      format === "pdf" && !repliesNamed
+        ? conversationModelLabel(thread?.modelId) || undefined
+        : undefined,
+    messages: converted,
   };
 }
 
