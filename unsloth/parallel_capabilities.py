@@ -2328,11 +2328,15 @@ def _always_vllm(trainer_cls, args) -> bool:
 
 def _optimizer_name(args, optimizer = None):
     if optimizer is not None:
-        inner = getattr(optimizer, "optimizer", optimizer)
+        inner = (
+            optimizer if isinstance(optimizer, type) else getattr(optimizer, "optimizer", optimizer)
+        )
         torch_muon = getattr(sys.modules.get("torch.optim"), "Muon", None)
-        if torch_muon is not None and isinstance(inner, torch_muon):
+        if torch_muon is not None and (inner is torch_muon or isinstance(inner, torch_muon)):
             # DTensor math: its Newton-Schulz matmuls run on the whole matrix, so shards step exactly.
             return "torch.optim.muon"
+        if isinstance(inner, type):
+            return inner.__name__.lower()
         name = type(inner).__name__.lower()
         if getattr(inner, "_unsloth_muon_sr", False) and name == "unslothmuon":
             return "unslothmuon_8bit" if inner.__dict__.get("momentum_8bit", False) else name
@@ -2453,7 +2457,7 @@ def refuse_ep_shard_unaware_optimizer(
     optimizer = None,
 ):
     """Trainer.__init__ under expert parallel with a prebuilt optimizer (Trainer(optimizers = (opt, ...))): the
-    "ep x optimizer" rule on the optimizer actually passed (check_layout reads only args.optim)."""
+    "ep x optimizer" rule on the instance instead of the configured name or class."""
     if optimizer is None or getattr(layout, "ep", 1) <= 1:
         return
     query = query_from(layout, trainer_cls, model, args, optimizer = optimizer)

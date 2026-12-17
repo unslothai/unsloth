@@ -643,10 +643,12 @@ def te_prequant_sources_confirmed(
             continue
         if kind != "repo" or not getattr(source, "filename", None):
             return False
+        if getattr(source, "cached_bytes", 0):
+            if not te_candidate_is_readable(source.filename) or _cached_pick_path(source) is None:
+                return False
+            continue
         names = [n for n in te_candidate_filenames(source) if te_candidate_is_readable(n)]
         if not any(_held_locally(source.location, n, None) for n in names):
-            if getattr(source, "cached_bytes", 0):
-                return False
             pending[component] = source
     if not pending:
         return True
@@ -845,6 +847,8 @@ class TePrequantSource:
     component: Optional[str] = None
     # A nonzero size pins this exact file locally, without fetching or trying a different container.
     cached_bytes: int = 0
+    # Keep the validated snapshot entry, including its filename, if the denoiser advances refs/main.
+    cached_snapshot_path: Optional[str] = None
 
 
 def int8_convrot_te_runs_on(target: Any) -> bool:
@@ -1442,7 +1446,14 @@ def _cached_qwen_encoder(
     if header["metadata"].get("te_class") != "Qwen3VLForConditionalGeneration":
         return None
     try:
-        return replace(source, fallback_filenames = (), cached_bytes = os.path.getsize(path))
+        from .diffusion_compat import _snapshot_revision
+        pin = os.environ.get("UNSLOTH_QWEN_CACHED_TE_SNAPSHOT", "1") != "0"
+        return replace(
+            source,
+            fallback_filenames = (),
+            cached_bytes = os.path.getsize(path),
+            cached_snapshot_path = path if pin and _snapshot_revision(path) else None,
+        )
     except OSError:
         return None
 
@@ -2187,6 +2198,21 @@ def _dense_component_pickles(
     return patterns
 
 
+def _cached_pick_path(source: TePrequantSource) -> Optional[str]:
+    import os
+
+    path = getattr(source, "cached_snapshot_path", None)
+    if path is None:
+        return _local_te_path(source.location, source.filename)
+    # A removed or truncated entry must fail closed, even if main now has a namesake.
+    try:
+        if os.path.isfile(path) and os.path.getsize(path) == source.cached_bytes:
+            return path
+    except OSError:
+        pass
+    return None
+
+
 def _held_locally(repo_id: str, name: Optional[str], hf_token: Optional[str]) -> bool:
     return _local_te_path(repo_id, name) is not None
 
@@ -2477,7 +2503,7 @@ def _resolve_checkpoint_path(
         return expanded if os.path.isfile(expanded) else None
     if source.kind == "repo":
         if getattr(source, "cached_bytes", 0):
-            return _local_te_path(source.location, source.filename)
+            return _cached_pick_path(source)
         from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError
 
         # Online only a real 404 advances: LocalEntryNotFoundError subclasses EntryNotFoundError

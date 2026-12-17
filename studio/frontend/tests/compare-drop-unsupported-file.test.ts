@@ -38,7 +38,10 @@ function addFilesUntrackedBody(): string {
   return call.arguments[0]!.getText(source);
 }
 
-async function dropOnCompare(files: File[]) {
+async function dropOnCompare(
+  files: File[],
+  readChatImageDataURL = async (file: File) => `data:${file.type};base64,AA==`,
+) {
   const toasts: string[] = [];
   let images: unknown[] = [];
   const deps = {
@@ -55,6 +58,7 @@ async function dropOnCompare(files: File[]) {
     attachUnavailableReason: null,
     setConvertingImages: () => {},
     normalizeChatImage: async (file: File) => file,
+    readChatImageDataURL,
     setPendingAudio: () => {},
     setPendingImages: (update: (prev: unknown[]) => unknown[]) => {
       images = update(images);
@@ -102,4 +106,16 @@ test("dropping only an image shows no error", async () => {
   ]);
   assert.equal(images.length, 1);
   assert.deepEqual(toasts, []);
+});
+
+test("compare reports an unreadable camera file and keeps the other image", async () => {
+  const { toasts, images } = await dropOnCompare(
+    ["camera.jpg", "other.jpg"].map((name) => new File(["a"], name, { type: "image/jpeg" })),
+    async (file: File) => {
+      if (file.name === "camera.jpg") throw new Error("Could not read camera.jpg");
+      return "data:image/jpeg;base64,YQ==";
+    },
+  );
+  assert.deepEqual(toasts, ["Could not read camera.jpg"]);
+  assert.deepEqual(images, [{ id: "id", name: "other.jpg", image: "data:image/jpeg;base64,YQ==" }]);
 });

@@ -8776,6 +8776,44 @@ def _tp_explicit_generation_batch(config):
     return requested
 
 
+def _tp_share_grpo_rollout(trainer, tp_mesh, copies):
+    """All shards must score the same response, including when generation runs outside the TP model."""
+    rollout = getattr(trainer, "rollout_func", None)
+    if (
+        not callable(rollout)
+        or getattr(trainer, "use_vllm", False)
+        or copies <= 1
+        or copies != tp_mesh.size()
+        or not any(c.__name__.endswith("GRPOTrainer") for c in type(trainer).__mro__)
+        or getattr(rollout, "_unsloth_tp_shared", False)
+    ):
+        return
+    from ..context_parallel import _broadcast_from_group_root
+    from .tp_replica import sync_generation_rng
+
+    manager = types.SimpleNamespace(group = tp_mesh.get_group())
+
+    @functools.wraps(rollout)
+    def shared(*args, **kwargs):
+        # The callback may call trainer.model.generate(), which requires every shard. Share the
+        # entire result before TRL unpacks IDs, logprobs, environment masks and reward metadata.
+        result = rollout(*args, **kwargs)
+        result = _broadcast_from_group_root(result, manager, trainer.accelerator.device)
+        # Independent samplers can leave different RNG states for TRL's shuffle_sequence_dict.
+        sync_generation_rng(trainer.model)
+        return result
+
+    shared._unsloth_tp_shared = True
+    trainer.rollout_func = shared
+
+
+def _tp_grpo_independent_rollout(trainer):
+    rollout = getattr(trainer, "rollout_func", None)
+    return getattr(trainer, "use_vllm", False) or (
+        rollout is not None and not getattr(rollout, "_unsloth_tp_shared", False)
+    )
+
+
 def _tp_grpo_repeat_sampler(trainer, sampler, dp_size):
     """Resize TRL's GRPO / RLOO RepeatSampler, which counts each tp rank as a data rank (context parallel keeps its block)."""
     args = trainer.args
@@ -8792,8 +8830,7 @@ def _tp_grpo_repeat_sampler(trainer, sampler, dp_size):
         )
         or not num_generations
         or not steps
-        or getattr(trainer, "use_vllm", False)
-        or getattr(trainer, "rollout_func", None) is not None
+        or _tp_grpo_independent_rollout(trainer)
         or getattr(sampler, "mini_repeat_count", None) != num_generations
         or sampler.batch_size * num_generations != getattr(args, "generation_batch_size", None)
         or _env_data_layout() is not None
@@ -8823,8 +8860,7 @@ def _tp_grpo_eval_batch(trainer, dp_size):
         or not any(
             c.__name__.endswith(("GRPOTrainer", "RLOOTrainer")) for c in type(trainer).__mro__
         )
-        or getattr(trainer, "use_vllm", False)
-        or getattr(trainer, "rollout_func", None) is not None
+        or _tp_grpo_independent_rollout(trainer)
         or _env_data_layout() is not None
     ):
         return
@@ -8955,7 +8991,9 @@ def tp_trainer_setup(
     data_size, data_rank = cp_data or (dp_size, dp_rank)
     trainer.accelerator.__dict__[_TP_DATA] = (data_size, data_rank)
     if not pipeline and cp_data is None:
-        trainer.accelerator.__dict__[_TP_ROLLOUT_COPIES] = _tp_rollout_copies(data_size, data_rank)
+        copies = _tp_rollout_copies(data_size, data_rank)
+        trainer.accelerator.__dict__[_TP_ROLLOUT_COPIES] = copies
+        _tp_share_grpo_rollout(trainer, tp_mesh, copies)
     if not pipeline:  # pp_env gathers over its own dp group (pp_env._dp_gather)
         trainer.accelerator.__dict__[_TP_GATHER] = dp_mesh
         # Trainer's counter gathers over world, not dp (tp-fold): fix only the new increment, not restored counts.

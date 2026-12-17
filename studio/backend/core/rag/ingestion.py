@@ -517,7 +517,12 @@ def _finish_document(
     _progress(conn, job_id, "storing", 0.95)
     if _abort_if_document_deleted(conn, job_id, document_id):
         return
-    store.add_chunks(conn, scope, document_id, chunks, vectors, regions)
+    try:
+        store.add_chunks(conn, scope, document_id, chunks, vectors, regions)
+    except Exception:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
     # add_chunks released the lock; re-check for a delete in that gap.
     if _abort_if_document_deleted(conn, job_id, document_id):
         return

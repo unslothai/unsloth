@@ -2601,6 +2601,52 @@ def _plan_total(plan: dict[str, "_PlannedFetch"]) -> Optional[int]:
     return total or None
 
 
+def _reuse_video_snapshot_files(
+    plan: dict[str, _PlannedFetch], base: str, cancel: threading.Event
+) -> None:
+    """Reuse unchanged files before the first fetch advances main; no-symlink caches have no shared blobs to find."""
+    entry = plan.get(_FETCH_BASE)
+    if (
+        not entry
+        or not entry.revision
+        or cancel.is_set()
+        or os.environ.get("UNSLOTH_VIDEO_REUSE_SNAPSHOT", "1") == "0"
+    ):
+        return
+    try:
+        from huggingface_hub import constants
+        from huggingface_hub.file_download import are_symlinks_supported
+        from hub.utils.download_manifest import ExpectedFile
+        from hub.utils.download_registry import incomplete_blob_hashes
+        from hub.utils.snapshot_reuse import cached_ref_commit, reuse_unchanged_snapshot_files
+
+        root = Path(hub_cache_dir())
+        if root != Path(constants.HF_HUB_CACHE) or entry.repo != _video_listing_repo(base):
+            return
+        previous = cached_ref_commit("model", entry.repo, root)
+        if not previous or previous == entry.revision or are_symlinks_supported(root):
+            return
+        protected = frozenset(
+            incomplete_blob_hashes("model", entry.repo, active_only = True, root = root)
+        )
+        for role in plan.values():
+            if role.repo != entry.repo or role.revision not in (None, entry.revision):
+                continue
+            for name, digest, size in role.files:
+                if cancel.is_set():
+                    return
+                reuse_unchanged_snapshot_files(
+                    "model",
+                    entry.repo,
+                    entry.revision,
+                    [ExpectedFile(name, size, digest)],
+                    hub_cache = root,
+                    protected_blob_hashes = protected,
+                )
+    except Exception as exc:  # noqa: BLE001 -- the original Hub pull remains authoritative
+        logger.debug("Video snapshot reuse skipped: %s", exc)
+
+
 def _cached_snapshot_plan(repo: str, names: list) -> Optional[tuple[str, tuple]]:
     """``(commit, ((name, blob key, size), ...))`` of the one cached revision of ``repo`` that holds every name, in the
     live root or the import-time root (the roots the fetches resolve through), else None. The blob key is the cache
@@ -8819,6 +8865,8 @@ class VideoBackend:
                                     **self._loading.incomplete_baseline,
                                 }
                                 self._loading.fetch_plan = planned_files
+            if kind == "pipeline" and not local_files_only and planned_files:
+                _reuse_video_snapshot_files(planned_files, base, cancel_event)
             # Only a pre-cast checkpoint actually on disk earns the dense skip below.
             te_failed: dict = {}
             te_skipped = self._fetch_te_prequant(
@@ -11446,6 +11494,32 @@ class VideoBackend:
                     # Pipeline base is the model; a GGUF base is a companion, kept unflagged.
                     checkpoint = kind == "pipeline",
                 )
+                encoder = te_sources.get("text_encoder")
+                if (
+                    fam.name == "wan2.2-ti2v-5b"
+                    and kind == "pipeline"
+                    and encoder is not None
+                    and encoder.location == fetch_base == listing
+                    and base_revision
+                    and os.environ.get("UNSLOTH_WAN_REUSE_CACHED_ENCODER", "1") != "0"
+                ):
+                    from hub.utils.snapshot_reuse import cached_ref_commit, repo_cache_dir
+                    where = located[fetch_base]
+                    for name, size in te_files.get("text_encoder", ()):
+                        if (
+                            size > 0
+                            and where.get(name) == ("other", size)
+                            and cached_ref_commit("model", fetch_base) == base_revision
+                            and any(s.rfilename == name and s.size == size for s in info.siblings)
+                            # Staging can advance the live ref to a previously hidden file.
+                            and not os.path.lexists(
+                                repo_cache_dir("model", fetch_base, hub_cache_dir())
+                                / "snapshots"
+                                / base_revision
+                                / name
+                            )
+                        ):
+                            del where[name]
         except Exception as exc:  # noqa: BLE001 -- an unavailable plan falls back to the inline pull
             logger.warning("video.download_plan_failed: %s", exc)
             # Flagged: zero means unknown, not nothing to fetch (media auto-switch must not download).
@@ -18900,9 +18974,21 @@ class VideoBackend:
                     if self._gen.get("phase") == "encode":
                         self._gen.update(phase = "denoise")
 
+                def _gfx1151_video_probe() -> None:
+                    if fam.name != "minimax-h3":
+                        return
+                    try:
+                        from .video_minimax_h3_attn import run_gfx1151_video_probe
+                        for owner in (pipe, state.pipe):
+                            run_gfx1151_video_probe(getattr(owner, "transformer", None), logger)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("video.h3_attn: gfx1151 video INT8 probe skipped: %s", exc)
+
                 def _on_denoise_entry() -> None:
+                    _gfx1151_video_probe()
                     _enter_denoise()
                     from .video_stream_residency import begin_denoise
+
                     begin_denoise(state.pipe, logger = logger)
 
                 ticker = _CompletedStepTicker(steps)
@@ -18925,6 +19011,7 @@ class VideoBackend:
 
                 def _tick(enqueued: int) -> None:
                     """Mark submitted steps with a CUDA/MPS event; skip while another thread captures (events unsafe then)."""
+                    _gfx1151_video_probe()
                     _enter_denoise()
                     with _hold_off_cuda_graph_capture() as clear:
                         if not clear:
@@ -20244,7 +20331,7 @@ class VideoBackend:
                 self._gen.update(phase = "export", eta_seconds = None)
                 _refuse_h3_native_nan_render(generated)
                 actual_width, actual_height, actual_frames, has_audio = inspect_video(generated)
-                mp4_bytes = transcode_video_to_mp4(generated, fps = fps)
+                mp4_bytes = transcode_video_to_mp4(generated, fps = fps, h3 = True)
                 if cancel.is_set():
                     raise RuntimeError(VIDEO_CANCELLED_MSG)
                 self._gen = {"active": False}

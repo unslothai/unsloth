@@ -91,6 +91,77 @@ def _pull(backend):
     )
 
 
+def test_inline_video_reuses_only_matching_plain_files(tmp_path, monkeypatch):
+    import hashlib
+    from huggingface_hub import constants
+    from hub.utils.snapshot_reuse import repo_cache_dir
+
+    base = "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
+    repo = "unsloth/Wan2.2-TI2V-5B-FP8"
+    old, new = "a" * 40, "b" * 40
+    monkeypatch.delenv("UNSLOTH_VIDEO_REUSE_SNAPSHOT", raising = False)
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_NO_MIRROR", raising = False)
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_DOWNLOAD_WORKERS", "1")
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(tmp_path))
+    monkeypatch.setattr("hub.utils.snapshot_reuse._digest_cache_path", lambda: None)
+    monkeypatch.setattr("utils.hf_cache_settings.active_hf_hub_cache", lambda: str(tmp_path))
+    monkeypatch.setattr("huggingface_hub.file_download.are_symlinks_supported", lambda root: False)
+    monkeypatch.setattr(
+        video_mod,
+        "resolve_diffusion_device_target",
+        lambda **kw: types.SimpleNamespace(device = "cpu"),
+    )
+    cache = repo_cache_dir("model", repo)
+    (cache / "refs").mkdir(parents = True)
+    (cache / "refs/main").write_text(old)
+    dest = cache / "snapshots" / new
+    siblings = []
+    changed = "vae/config.json"
+    unknown = "transformer/config.json"
+    for name in _NAMES:
+        path = cache / "snapshots" / old / name
+        path.parent.mkdir(parents = True, exist_ok = True)
+        path.write_bytes(b"old")
+        sibling = _sib(name, 3)
+        if name != unknown:
+            data = b"new" if name == changed else b"old"
+            sibling.lfs = {"sha256": hashlib.sha256(data).hexdigest()}
+        siblings.append(sibling)
+
+    def info(self, repo_id, **kw):
+        assert repo_id == repo
+        return types.SimpleNamespace(sha = new, siblings = siblings)
+
+    monkeypatch.setattr("huggingface_hub.HfApi.model_info", info)
+    misses = []
+
+    def fetch(repo_id, name, token, **kw):
+        assert repo_id == repo and kw["revision"] == new
+        path = dest / name
+        if not path.is_file():
+            misses.append(name)
+            path.parent.mkdir(parents = True, exist_ok = True)
+            path.write_bytes(b"new" if name == changed else b"old")
+        return str(path)
+
+    monkeypatch.setattr("utils.hf_xet_fallback.hf_hub_download_with_xet_fallback", fetch)
+    backend = video_mod.VideoBackend()
+    loaded = {}
+    monkeypatch.setattr(backend, "load_pipeline", lambda **kw: loaded.update(kw))
+    backend._run_load(
+        repo_id = base,
+        model_kind = "pipeline",
+        text_encoder_quant = "none",
+        transformer_quant = "none",
+        _load_token = backend._load_token,
+    )
+    assert loaded["_base_local_dir"] == str(dest)
+    assert sorted(misses) == [unknown, changed]
+    assert (dest / changed).read_bytes() == b"new"
+    assert (dest / "model_index.json").read_bytes() == b"old"
+    assert (cache / "refs/main").read_text() == old
+
+
 def test_base_files_download_a_few_at_a_time(hub, monkeypatch):
     monkeypatch.setenv("UNSLOTH_DIFFUSION_DOWNLOAD_WORKERS", "3")
     root = _pull(video_mod.VideoBackend())
