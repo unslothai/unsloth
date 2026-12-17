@@ -7430,17 +7430,37 @@ def _hermes_resume_legacy(home: Path, selected: Path, configured: str, target: s
     )
 
 
+def _hermes_saved_source(home: Path) -> Optional[Path]:
+    recorded = (_read_json_object(home / _HERMES_USER_FILES_MANIFEST) or {}).get("source")
+    if isinstance(recorded, str):
+        return Path(recorded).resolve(strict = False)
+    origin = _hermes_mcp_manifest(home)[0]
+    if origin is not None:
+        return _hermes_user_home(origin, follow_profile = False).resolve(strict = False)
+    return None
+
+
 def _hermes_session_home(home: Path, source: Path) -> Path:
     # A previous recipe can still be running. Never retarget its links to another profile.
-    previous = (_read_json_object(home / _HERMES_USER_FILES_MANIFEST) or {}).get("source")
-    if previous is None:
-        origin = _hermes_mcp_manifest(home)[0]
-        if origin is not None:
-            previous = str(_hermes_user_home(origin, follow_profile = False).resolve(strict = False))
-    if isinstance(previous, str) and Path(previous) != source:
-        suffix = hashlib.sha256(os.fsencode(os.path.normcase(source))).hexdigest()[:16]
-        home = home.with_name(f"hermes-{suffix}")
-    return home
+    previous = _hermes_saved_source(home)
+    if previous is None or previous == source:
+        return home
+    suffix = hashlib.sha256(os.fsencode(os.path.normcase(source))).hexdigest()[:16]
+    selected = home.with_name(f"hermes-{suffix}")
+    if not selected.exists():
+        # A relocated profile can retain a link at its old path. Its saved
+        # directory still carries the old hash even after the manifest updates.
+        for candidate in sorted(home.parent.glob("hermes-*")):
+            if not re.fullmatch(r"hermes-[0-9a-f]{16}", candidate.name):
+                continue
+            with contextlib.suppress(OSError, RuntimeError):
+                if (
+                    not candidate.is_symlink()
+                    and not _is_junction(candidate)
+                    and _hermes_saved_source(candidate) == source
+                ):
+                    return candidate
+    return selected
 
 
 def _hermes_linked_entries(home: Path, source: Path) -> set[str]:
@@ -10094,6 +10114,12 @@ def hermes(
                 source, configured, built = found
                 source = source.resolve(strict = False)
                 selected = _hermes_session_home(home, source)
+                if ctx.meta.get("unsloth_resume_hermes"):
+                    # A pinned source is for this resume only. Keep the recipe's root
+                    # (including the implicit empty origin) for subsequent launches.
+                    origin = _hermes_mcp_manifest(selected)[0]
+                    if origin is not None:
+                        configured = origin
                 if (
                     resume is not None
                     and not ctx.meta.get("unsloth_resume_hermes")

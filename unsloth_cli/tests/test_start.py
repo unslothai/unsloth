@@ -8902,6 +8902,39 @@ def test_hermes_direct_resume_uses_recipe_profile(fake_studio, tmp_path, monkeyp
         assert (homes[-1] / "memories").resolve() == (
             root / "profiles" / "first" / "memories"
         ).resolve()
+    result = runner.invoke(start.start_app, ["hermes", "--persist"])
+    assert result.exit_code == 0, result.output
+    assert (homes[-1] / "memories").resolve() == (
+        root / "profiles" / "other" / "memories"
+    ).resolve()
+
+
+@pytest.mark.parametrize("secondary", [False, True])
+def test_hermes_resume_follows_a_relocated_native_home(
+    fake_studio, tmp_path, monkeypatch, secondary
+):
+    pytest.importorskip("yaml")
+    root = _seed_hermes_user_home(monkeypatch, tmp_path)
+    homes = _record_hermes_homes(monkeypatch)
+    runner = CliRunner()
+    argv = ["hermes", "--persist"]
+    if secondary:
+        assert runner.invoke(start.start_app, argv).exit_code == 0
+        (root / "active_profile").write_text("work")
+    assert runner.invoke(start.start_app, argv).exit_code == 0
+    original = homes[-1]
+    (original / "state.db").write_bytes(b"session")
+    moved = tmp_path / "moved"
+    root.rename(moved)
+    try:
+        root.symlink_to(moved, target_is_directory = True)
+    except OSError:
+        pytest.skip("needs symlink privilege")
+    for args in (["--continue"], argv + ["--resume", "id"]):
+        result = runner.invoke(start.start_app, args)
+        assert result.exit_code == 0, result.output
+        assert homes[-1] == original
+        assert (homes[-1] / "state.db").read_bytes() == b"session"
 
 
 def test_hermes_direct_resume_finds_legacy_id_after_new_launch(fake_studio, tmp_path, monkeypatch):
