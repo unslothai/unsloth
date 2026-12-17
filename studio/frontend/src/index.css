@@ -5610,9 +5610,12 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	position: absolute;
 	inset-inline: calc(-8px * var(--ui-space-scale, 1));
 	bottom: 0;
-	height: calc(44px * var(--ui-space-scale, 1));
-	/* Eased: a linear ramp reads as a hard band. */
-	background: linear-gradient(
+	height: calc(34px * var(--ui-space-scale, 1));
+	/* Eased: a linear ramp reads as a hard band. The solid strip under it, like the top's, keeps a
+	   row that reaches the edge (a short menu, a zoomed window) from being sliced by the border. */
+	background:
+		linear-gradient(var(--plus-bg), var(--plus-bg)) bottom / 100% calc(5px * var(--ui-space-scale, 1)) no-repeat,
+		linear-gradient(
 		to bottom,
 		transparent 0,
 		color-mix(in oklab, var(--plus-bg) 3%, transparent) 12%,
@@ -5624,7 +5627,7 @@ html.force-reduced-motion .sidebar-section-drop-line {
 		color-mix(in oklab, var(--plus-bg) 87%, transparent) 84%,
 		color-mix(in oklab, var(--plus-bg) 96%, transparent) 94%,
 		var(--plus-bg)
-	);
+	) left 0 bottom calc(5px * var(--ui-space-scale, 1)) / 100% calc(100% - 5px * var(--ui-space-scale, 1)) no-repeat;
 	opacity: 0;
 	transition: opacity 160ms ease-out;
 	pointer-events: none;
@@ -5639,11 +5642,14 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	inset-inline: 0;
 	top: 0;
 	z-index: 3;
-	height: calc(10px * var(--ui-space-scale, 1));
+	/* A slim solid band at the edge, then a short eased fade, like the bottom. */
+	--plus-top-band: calc(5px * var(--ui-space-scale, 1));
+	height: calc(var(--plus-top-band) + 12px * var(--ui-space-scale, 1));
 	background: linear-gradient(
 		to bottom,
-		color-mix(in oklab, var(--plus-bg) 55%, transparent),
-		color-mix(in oklab, var(--plus-bg) 18%, transparent) 50%,
+		var(--plus-bg) var(--plus-top-band),
+		color-mix(in oklab, var(--plus-bg) 70%, transparent) calc(var(--plus-top-band) + 3px * var(--ui-space-scale, 1)),
+		color-mix(in oklab, var(--plus-bg) 30%, transparent) calc(var(--plus-top-band) + 7px * var(--ui-space-scale, 1)),
 		transparent
 	);
 	opacity: 0;
