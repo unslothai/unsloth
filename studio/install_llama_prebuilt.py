@@ -2848,7 +2848,7 @@ _WIN_GPU_NAME_ARCH_TABLE: "list[tuple[str, str]]" = [
         "gfx1102",
     ),
     (r"780M|760M|740M|Phoenix|Hawk Point|Z1 Extreme", "gfx1103"),
-    # RDNA 2: Navi 23 first, since "RX 6700S" also matches the Navi 22 "RX 6700" pattern.
+    # RDNA 2: Navi 23 must precede Navi 22; "RX 6700S" also matches "RX 6700".
     (r"RX 6750 GRE 10|RX 6800S|RX 6700S|RX 6650|RX 6600|PRO W6600|PRO W6650", "gfx1032"),
     (r"RX 6850|RX 6800M|RX 6750|RX 6700", "gfx1031"),
     (r"RX 6950|RX 6900|RX 6800|PRO W6800|PRO W6900|PRO V620", "gfx1030"),
@@ -2883,7 +2883,6 @@ def _windows_amd_gfx_from_gpu_names() -> tuple[list[str], str | None]:
         return [], None
     if result.returncode != 0:
         return [], None
-    # Healthy adapters only: a disabled one must not route an NVIDIA + ROCm-torch host off CUDA.
     _names = []
     for _line in result.stdout.splitlines():
         _name, _sep, _code = _line.strip().rpartition("|")
@@ -3255,7 +3254,7 @@ def detect_host(*, probe_rocm_with_nvidia: bool = False) -> HostInfo:
             rocm_gfx_target = _pick_rocm_gfx_target(_out, hip_filtered = True)
         elif (
             not _hip_visible_device_mask_set()
-            # GPU_DEVICE_ORDINAL renumbers HIP devices too, so adapter names cannot say which is visible.
+            # GPU_DEVICE_ORDINAL renumbers HIP devices too, so names cannot say which one is visible.
             and not os.environ.get("GPU_DEVICE_ORDINAL", "").strip()
             and windows_amd_gpu_in_registry()
         ):

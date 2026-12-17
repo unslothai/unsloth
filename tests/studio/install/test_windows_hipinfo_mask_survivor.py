@@ -275,5 +275,4 @@ def test_driver_only_host_under_gpu_device_ordinal_does_not_guess_from_names(mon
         env = {"GPU_DEVICE_ORDINAL": "1"},
     )
     assert (host.has_rocm, host.rocm_gfx_target) == (False, None)
-    # Vulkan ignores the ordinal, so the hidden card must not be auto-routed there either.
     assert host.has_amd_gpu_without_rocm is False
