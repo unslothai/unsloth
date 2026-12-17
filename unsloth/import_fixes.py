@@ -8787,15 +8787,10 @@ _ROCM_KERNEL_PACK_NAME = re.compile(r"^torch_(.+)\.kpack$", re.IGNORECASE)
 
 
 def _rocm_torch_kernel_arches(torch):
-    """Arches this ROCm torch has kernels for, or None when it cannot tell (fails open).
-
-    Multi-arch wheels list every arch in get_arch_list() but ship kernels per arch as
-    torch/.kpack/torch_gfxNNNN.kpack; same rule as Studio's rocm_gpu_ids_without_torch_kernels.
-    """
+    """Arches this torch has kernels for: get_arch_list() narrowed to shipped .kpack packs; None if unknown."""
     try:
         tokens = {str(a).split(":")[0].strip().lower() for a in (torch.cuda.get_arch_list() or ())}
         tokens.discard("")
-        # A generic code object covers devices no exact token names.
         if not tokens or any(not _ROCM_CONCRETE_GFX_ARCH.match(t) for t in tokens):
             return None
         pack_dir = Path(torch.__file__).parent / ".kpack"
@@ -8813,7 +8808,6 @@ def _rocm_torch_kernel_arches(torch):
 
 
 def _rocm_device_lacks_torch_kernels(torch, device, arch):
-    """True (and warns) when ``device`` presents an arch the installed torch has no kernels for."""
     arch = str(arch or "").split(":")[0].strip().lower()
     covered = _rocm_torch_kernel_arches(torch)
     if not arch or covered is None or arch in covered:

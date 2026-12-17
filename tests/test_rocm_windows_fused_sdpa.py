@@ -168,7 +168,6 @@ def _mixed_host(
     arch_list,
     packs = None,
 ):
-    """Pin a fake Windows ROCm host: torch device ``current`` among ``archs``, no real GPU read."""
     import unsloth.import_fixes as fixes
 
     root = tmp_path / "torch"
@@ -193,9 +192,7 @@ def _mixed_host(
 
 
 def test_probe_skips_a_device_the_wheel_has_no_kernels_for(monkeypatch, tmp_path, caplog):
-    # RX 5700 XT (gfx1010) is torch device 0; the installer picked the gfx1034 card's wheel.
     fixes = _mixed_host(monkeypatch, tmp_path, 0, ["gfx1010", "gfx1034"], ["gfx1030", "gfx1034"])
-    # Any launch on the uncovered card is a native access violation, so the probe must not get there.
     monkeypatch.setattr(torch, "Generator", lambda *a, **k: pytest.fail("probed an uncovered GPU"))
     with caplog.at_level("WARNING"):
         assert fixes._rocm_windows_broken_sdpa_backends() == []
@@ -203,7 +200,6 @@ def test_probe_skips_a_device_the_wheel_has_no_kernels_for(monkeypatch, tmp_path
 
 
 def test_multi_arch_wheel_covers_only_installed_kernel_packs(monkeypatch, tmp_path):
-    # Multi-arch wheels list gfx1010 in get_arch_list() but only ship the packs that were installed.
     fixes = _mixed_host(
         monkeypatch, tmp_path, 0, ["gfx1010", "gfx1034"], ["gfx1010", "gfx1034"], packs = ["gfx1034"]
     )
