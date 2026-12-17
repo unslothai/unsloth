@@ -136,7 +136,7 @@ CONNECTORS: tuple[Connector, ...] = (
     _popular(
         "slack",
         "Slack",
-        "Search and read public channels. Change permissions after connecting.",
+        "Search and read public channels.",
         "https://mcp.slack.com/mcp",
         "https://docs.slack.dev/ai/slack-mcp-server",
         needs_client = True,
@@ -160,7 +160,7 @@ CONNECTORS: tuple[Connector, ...] = (
     _popular(
         "discord",
         "Discord",
-        "Find servers and read recent channel messages with a Discord bot.",
+        "Read channel messages with a bot.",
         DISCORD_URL,
         "https://docs.discord.com/developers/quick-start/getting-started",
         auth = "token",
@@ -224,7 +224,7 @@ CONNECTORS: tuple[Connector, ...] = (
     _popular(
         "huggingface",
         "Hugging Face",
-        "Find models, datasets, Spaces and papers.",
+        "Find models, datasets, spaces and papers.",
         "https://huggingface.co/mcp?login",
         "https://huggingface.co/docs/hub/en/hf-mcp-server",
     ),
