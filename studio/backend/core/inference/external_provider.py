@@ -1811,11 +1811,14 @@ def _starts_output(data: dict) -> bool:
         kind = None
     if kind in _PRE_OUTPUT_EVENT_TYPES:
         return False
+    choices = data.get("choices")
+    if kind == "generation_progress" and not isinstance(choices, list):
+        # A Remote Unsloth peer reporting its prompt pass; a chat chunk with choices is read as one.
+        return data.get("phase") not in ("prefill", "compacting")
     if kind == "response.output_item.added":
         # Tool items are relayed as a visible tool start; an empty message or reasoning item is not.
         item = data.get("item")
         return not isinstance(item, dict) or item.get("type") not in ("message", "reasoning")
-    choices = data.get("choices")
     if not isinstance(choices, list):
         return True
     for choice in choices:
@@ -1935,6 +1938,8 @@ class _StreamBounds:
                             finish_first_token_wait()
                         else:
                             info = data.get("prompt_progress")
+                            if info is None and data.get("type") == "generation_progress":
+                                info = data  # A Remote Unsloth peer reports it at the top level.
                             processed = info.get("processed") if isinstance(info, dict) else None
                             if type(processed) in (int, float) and processed > progress:
                                 progress = processed

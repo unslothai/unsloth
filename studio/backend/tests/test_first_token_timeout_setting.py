@@ -252,6 +252,17 @@ _PROGRESS = 'data: {"choices": [{"index": 0, "delta": {"role": "assistant", "con
         ({"type": "response.output_item.added", "item": {"type": "message"}}, False),
         ({"type": "response.output_item.added", "item": {"type": "image_generation_call"}}, True),
         ({"type": "response.output_text.delta", "delta": "hi"}, True),
+        ({"type": "generation_progress", "phase": "prefill", "processed": 8}, False),
+        ({"type": "generation_progress", "phase": "decode", "tokens": 2}, True),
+        ({"type": "generation_progress", "phase": "compacting"}, False),
+        (
+            {
+                "type": "generation_progress",
+                "phase": "prefill",
+                "choices": [{"index": 0, "delta": {"content": "hi"}}],
+            },
+            True,
+        ),
     ],
 )
 def test_first_output_is_told_apart_from_envelopes(event, output):
@@ -297,11 +308,12 @@ class _Upstream(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        # Each 0.4s gap outlasts the stall bound; the envelope and rising progress keep the 1s wait.
-        for frame in ('event: message_start\ndata: {"type": null}', _PROGRESS % 8, _PROGRESS % 16):
+        # Each 0.6s gap outlasts the stall bound and the wait left by the frame before last.
+        peer = 'data: {"type": "generation_progress", "phase": "prefill", "processed": %d}'
+        for frame in ('event: message_start\ndata: {"type": null}', _PROGRESS % 8, peer % 16):
             self.wfile.write(f"{frame}\n\n".encode())
             self.wfile.flush()
-            time.sleep(0.4)
+            time.sleep(0.6)
         self.wfile.write(b'data: {"choices": [{"index": 0, "delta": {"content": "late"}}]}\n\n')
         self.wfile.flush()
         time.sleep(0.4)  # Mid-reply, inside the renewed wait: only the stall bound ends it.
