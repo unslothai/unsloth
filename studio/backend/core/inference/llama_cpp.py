@@ -23479,6 +23479,46 @@ class LlamaCppBackend:
             limits.append(int(avail_mib) * 1024 * 1024)
         return bool(limits) and resident > min(limits)
 
+    def _host_lock_oversized(
+        self,
+        cmd: Iterable[str],
+        env: Optional[Mapping[str, str]],
+        *,
+        avail_mib: Optional[int] = None,
+    ) -> bool:
+        """Prices the whole model in host RAM for no-GPU launches, which the GPU-row checks never see."""
+        if str(os.environ.get("UNSLOTH_HOST_OVERSIZED_NO_MLOCK", "1")).strip().lower() in (
+            "0",
+            "false",
+            "no",
+            "off",
+        ):
+            return False
+        try:
+            limits = [
+                int(v)
+                for v in (
+                    self._available_system_memory_mib() if avail_mib is None else avail_mib,
+                    _windows_host_commit_headroom_mib() if sys.platform == "win32" else None,
+                )
+                if v is not None
+            ]
+            if not limits:
+                return False
+            return bool(
+                self._launch_host_shortfall_message(
+                    cmd,
+                    (),
+                    env,
+                    child_has_no_gpu = True,
+                    avail_mib = min(limits),
+                    honor_opt_out = False,
+                )
+            )
+        except Exception:  # noqa: BLE001 -- an unreadable host or GGUF keeps the lock as asked
+            logger.debug("Host lock pricing skipped.", exc_info = True)
+            return False
+
     def _page_an_oversized_unmapped_load(
         self,
         cmd: Iterable[str],
@@ -33332,7 +33372,8 @@ class LlamaCppBackend:
                     avail_mib = avail_mib,
                     honor_opt_out = False,
                 )
-            ),
+            )
+            or self._host_lock_oversized(_priced_replay, env, avail_mib = avail_mib),
         )
         cpu_binary = self._cpu_isolated_binary(binary)
         if cpu_binary is None:
@@ -45191,7 +45232,7 @@ class LlamaCppBackend:
                 # Snapshot before the override note is appended, so a re-price appends it once.
                 _host_ram_msg = _offload_msg
 
-                # Set when only the Metal check found the load oversized: no notice carries the note.
+                # Set when only the Metal or no-GPU host check flagged the load.
                 _metal_oversized_only: list = []
 
                 def _launch_is_oversized() -> bool:
@@ -45200,6 +45241,13 @@ class LlamaCppBackend:
                         return True
                     if not _detected_gpus and self._metal_load_oversized(
                         model_path, caps = server_caps, extra_args = cmd, env = env
+                    ):
+                        _metal_oversized_only.append(True)
+                        return True
+                    if (
+                        (_child_has_no_gpu or not _reachable_gpus)
+                        and not _metal_capable_host()
+                        and self._host_lock_oversized(cmd, env, avail_mib = _preflight_avail_mib)
                     ):
                         _metal_oversized_only.append(True)
                         return True
