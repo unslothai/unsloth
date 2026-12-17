@@ -84,6 +84,12 @@ def test_a_kfd_node_with_no_target_is_unknown_not_no(monkeypatch):
     assert hw.strix_halo_gpu_present() is True
 
 
+def test_a_nameless_amd_gpu_with_no_kfd_answer_is_unknown_not_no(monkeypatch):
+    nameless = {"vendor": "amd", "name": None}
+    _pin_inventory(monkeypatch, _inventory(nameless), system = "Linux", kfd = None)
+    assert hw.strix_halo_gpu_present() is None
+
+
 def test_an_unanswered_amd_probe_is_unknown_not_no(monkeypatch):
     _pin_inventory(monkeypatch, _inventory(unanswered = ["amd"]))
     assert hw.strix_halo_gpu_present() is None
