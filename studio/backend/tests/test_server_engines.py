@@ -1360,7 +1360,6 @@ def test_strata_load_uses_selected_model_storage(tmp_path, monkeypatch, source, 
     if source == "stale-folder":
         folder.mkdir(parents = True)
         (folder / "mmproj-F32.gguf").write_bytes(b"old")
-        # A reader Studio placed for an earlier precision, recorded as its own.
         (folder / ".unsloth-sources.json").write_text(
             json.dumps({"mmproj-F32.gguf": str(tmp_path / "older.gguf")}), encoding = "utf-8"
         )
@@ -1547,7 +1546,6 @@ def test_strata_prunes_only_recorded_links_whose_cached_file_is_gone(tmp_path, m
     def no_symlinks(*args, **kwargs):
         raise OSError("no symbolic link privilege")
 
-    # Hard links, as on Windows without the symbolic link privilege.
     monkeypatch.setattr(engine_strata.Path, "symlink_to", no_symlinks)
     cache = tmp_path / "hub"
     snapshot = cache / "models--unsloth--Qwen4-35B-A3B-GGUF" / "snapshots" / ("a" * 40)
@@ -1740,7 +1738,6 @@ def test_strata_asks_for_the_draft_layer_of_a_cached_build(
         tmp_path, model_path = "", served_name = engine_strata.QWEN4_REPO, gpu_ids = [0], hub_cache = cache
     )
     launch.options = {"gguf_file": f"{build}/{first.name}", "mtp": chosen}
-    # A draft layer Strata built before, for example by a load on another context length.
     if built:
         layer = cache / ".unsloth-strata/models/qwen4-35b-a3b/prepared" / build / "mtp-rt/dense.bin"
         layer.parent.mkdir(parents = True)

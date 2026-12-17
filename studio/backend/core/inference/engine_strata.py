@@ -58,7 +58,6 @@ def _cli(env_path: Path) -> list[Path]:
     return [current / "python" / "python.exe", current / "strata.py"]
 
 
-# Unsloth's builds in Strata's Qwen4 catalog, and the second shard every build shares.
 _QWEN4_BUILDS = ("UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS")
 _TABLE = "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf"
 _READER = "mmproj-BF16.gguf"
@@ -532,7 +531,6 @@ class Strata(ServerEngine):
         # Older Linux launches passed no --data-dir, so Strata used its saved setting.
         legacy = original if windows else saved or original
         catalog = build and not launch.model_path
-        # Strata's files for a catalog build live beside the cache they come from.
         linked = launch.hub_cache / STRATA_CACHE_DIR if catalog and launch.hub_cache else None
         current_roots = (
             (legacy, saved, original, linked) if catalog else (legacy, launch.model_data_dir)
