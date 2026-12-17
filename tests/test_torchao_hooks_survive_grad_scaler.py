@@ -8,6 +8,8 @@ step and torchao's own step ran instead. create_scheduler now points accelerate'
 
 import importlib.util
 import os
+import subprocess
+import sys
 import types
 
 import pytest
@@ -96,3 +98,41 @@ def test_refresh_is_a_no_op_without_a_scaler_or_a_new_hook():
     sr._refresh_accelerate_saved_step(wrapper)  # no hook installed since prepare(): unchanged
     assert wrapper._optimizer_patched_step_method is patched
     sr._refresh_accelerate_saved_step(inner)  # a bare optimizer: nothing to do
+
+
+REAL = r"""
+import importlib.util, sys, types, torch
+from accelerate import Accelerator
+from accelerate.optimizer import AcceleratedOptimizer
+Accelerator(cpu = True)
+spec = importlib.util.spec_from_file_location("_sr", sys.argv[1])
+sr = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sr)
+for refresh in (False, True):
+    p = torch.nn.Parameter(torch.ones(4))
+    inner = torch.optim.AdamW([p], lr = 0.1)
+    wrapper = AcceleratedOptimizer(inner, device_placement = False, scaler = torch.amp.GradScaler("cpu"))
+    calls, raw = [], type(inner).step
+    def step(self, closure = None):
+        calls.append(1)
+        return raw(self, closure)
+    inner.step = types.MethodType(step, inner)
+    if refresh:
+        sr._refresh_accelerate_saved_step(wrapper)
+    for _ in range(3):
+        wrapper.scaler.scale(p.sum()).backward()
+        wrapper.step()
+        wrapper.zero_grad()
+    print(refresh, len(calls), inner.step.__func__ is step)
+"""
+
+
+def test_real_accelerated_optimizer_with_a_grad_scaler():
+    """The same, through accelerate's real AcceleratedOptimizer and a CPU GradScaler (own process: global state)."""
+    if not hasattr(torch, "amp") or not hasattr(torch.amp, "GradScaler"):
+        pytest.skip("torch.amp.GradScaler needs torch >= 2.3")
+    out = subprocess.run(
+        [sys.executable, "-c", REAL, SR], capture_output = True, text = True, timeout = 300
+    )
+    assert out.returncode == 0, out.stderr[-3000:]
+    assert out.stdout.split("\n")[-3:-1] == ["False 0 False", "True 3 True"], out.stdout
