@@ -470,20 +470,21 @@ class JobRunner:
         job = store.get_job(jobs.HEARTBEAT_SLUG)
         enabled = bool(settings.get("enabled"))
         if job is None:
-            if not enabled:
-                return
             from core.claw.schedule_text import next_run_ms
 
-            store.create_job(
+            # Kept while off too: Run now checks the list once without turning it on.
+            job = store.create_job(
                 jobs.HEARTBEAT_SLUG,
                 "Heartbeat",
                 schedule,
                 claw.timezone,
                 "on_finding",
-                next_run_ms(schedule, claw.timezone, store.now_ms()),
+                next_run_ms(schedule, claw.timezone, store.now_ms()) if enabled else None,
                 kind = "heartbeat",
                 timeout_s = 600,
             )
+            if not enabled:
+                store.update_job(job["id"], enabled = False)
             return
         fields: dict[str, Any] = {"enabled": enabled}
         turned_on = enabled and not job["enabled"]

@@ -340,6 +340,20 @@ def test_job_routes_manage_the_claws_jobs(client):
     assert client.get("/api/claw/jobs").json()["jobs"] == []
 
 
+def test_the_heartbeat_runs_now_from_the_jobs_tab(client):
+    """2026-12-17: Run now of the heartbeat answered 200 with "Error: No job named 'heartbeat'"."""
+    from core.claw import workspace
+
+    client.post("/api/claw/start", json = {})
+    empty = client.post("/api/claw/jobs/heartbeat/run")
+    assert empty.status_code == 409 and "no active tasks" in empty.json()["detail"]
+    assert client.post("/api/claw/jobs/heartbeat/pause").status_code == 409
+    workspace.heartbeat_add("Check the render")
+    run = client.post("/api/claw/jobs/heartbeat/run")
+    assert run.status_code == 200 and "stays off" in run.json()["message"]
+    assert store.recent_runs(store.get_job("heartbeat")["id"], 1)[0]["source"] == "manual"
+
+
 def test_settings_reach_a_running_claw_between_turns(app, client):
     client.post("/api/claw/start", json = {})
     service = claw_service._service

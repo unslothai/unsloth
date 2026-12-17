@@ -637,6 +637,16 @@ def _run_view(run: dict) -> dict:
     }
 
 
+def _manage_job(action: str, slug: str, tz: str) -> str:
+    from core.claw import jobs
+
+    message = jobs.manage({"action": action, "name": slug}, tz)
+    if message.startswith("Error: "):
+        # Nothing changed: the heartbeat has no tasks to run, or is not paused or deleted here.
+        raise HTTPException(status_code = 409, detail = message.removeprefix("Error: "))
+    return message
+
+
 def _job_or_404(slug: str) -> dict:
     from core.claw import store
 
@@ -666,13 +676,9 @@ async def claw_job_action(
     request: Request,
     subject: str = Depends(owner),
 ):
-    from core.claw import jobs
-
     await asyncio.to_thread(_job_or_404, slug)
     service = _service(request)
-    message = await asyncio.to_thread(
-        jobs.manage, {"action": action, "name": slug}, service.timezone
-    )
+    message = await asyncio.to_thread(_manage_job, action, slug, service.timezone)
     if service.running and service.runner.wake is not None:
         service.runner.wake.set()
     service.emit("jobs_changed")
@@ -708,13 +714,9 @@ async def claw_job_delete(
     request: Request,
     subject: str = Depends(owner),
 ):
-    from core.claw import jobs
-
     await asyncio.to_thread(_job_or_404, slug)
     service = _service(request)
-    message = await asyncio.to_thread(
-        jobs.manage, {"action": "delete", "name": slug}, service.timezone
-    )
+    message = await asyncio.to_thread(_manage_job, "delete", slug, service.timezone)
     service.emit("jobs_changed")
     return {"message": message}
 

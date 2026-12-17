@@ -197,6 +197,18 @@ function HeartbeatCard({
       toast.error(t("claw.jobs.actionFailed"), { description: String(error) }),
     );
   };
+  // As a job row's Run now: one check of the list, on or off; an empty list says so.
+  const runNow = () => {
+    void clawJobAction("heartbeat", "run").then(reload, (error: unknown) =>
+      toast.error(t("claw.jobs.actionFailed"), {
+        description: error instanceof Error ? error.message : String(error),
+      }),
+    );
+  };
+  const openLive = (threadId: string) => {
+    useClawStore.setState((state) => ({ runThreads: { ...state.runThreads, [threadId]: "heartbeat" } }));
+    openConversation(threadId);
+  };
   const minutes = beat.every_minutes;
   const summary = !beat.enabled
     ? t("claw.jobs.heartbeatOff", { name })
@@ -246,16 +258,28 @@ function HeartbeatCard({
           />
           <span className="text-ui-12">{t("claw.jobs.everyHint")}</span>
         </label>
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() => {
-            useClawStore.setState({ memoryFile: "HEARTBEAT.md" });
-            openConversation(null, "memory");
-          }}
-        >
-          {t("claw.jobs.editHeartbeat")}
-        </Button>
+        <span className="flex items-center gap-1">
+          {beat.running ? (
+            <Button size="sm" variant="ghost" onClick={() => openLive(beat.running?.thread_id as string)}>
+              {t("claw.jobs.openLive")}
+            </Button>
+          ) : (
+            <button type="button" className={ROW_BUTTON} onClick={runNow}>
+              <HugeiconsIcon icon={PlayIcon} strokeWidth={1.75} className="size-3.5" />
+              {t("claw.jobs.run")}
+            </button>
+          )}
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              useClawStore.setState({ memoryFile: "HEARTBEAT.md" });
+              openConversation(null, "memory");
+            }}
+          >
+            {t("claw.jobs.editHeartbeat")}
+          </Button>
+        </span>
       </div>
     </div>
   );

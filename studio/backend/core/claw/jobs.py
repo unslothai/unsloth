@@ -208,13 +208,19 @@ def list_text() -> str:
     return f"**Jobs** · {', '.join(counts)}\n" + "\n".join(describe(job) for job in jobs)
 
 
-def _find(name: Any) -> dict:
+def _find(name: Any, *, heartbeat: bool = False) -> dict:
+    """A job by its exact name; the heartbeat too when `heartbeat`, as only a run applies to it."""
     slug = workspace.slugify(str(name or ""))
     if not slug:
         raise JobError("name is required. Use job with action list to see the jobs.")
     job = store.get_job(slug)
-    if job is not None and job["kind"] == "job":
+    if job is not None and (job["kind"] == "job" or heartbeat):
         return job
+    if job is not None:
+        raise JobError(
+            "The heartbeat can only be run now. It is turned on and off with /heartbeat on|off "
+            "or in the Jobs tab."
+        )
     # Exact names only: guessing the closest job would let a typo delete or change another one.
     jobs = [j for j in store.list_jobs() if j["kind"] == "job"]
     close = difflib.get_close_matches(slug, [j["slug"] for j in jobs], n = 1, cutoff = 0.6)
@@ -334,7 +340,7 @@ def manage(
             if wake:
                 wake()
             return confirmation(job, "created")
-        job = _find(_pick(args, "name"))
+        job = _find(_pick(args, "name"), heartbeat = action == "run")
         if action == "update":
             fields: dict[str, Any] = {}
             schedule = _pick(args, "schedule")
@@ -392,6 +398,8 @@ def manage(
             return f"Job '{job['slug']}' deleted."
         if action == "run":
             # A manual run of its own, as Studio's Run now: the schedule and a pause stay as they are.
+            if job["kind"] == "heartbeat":
+                return _run_heartbeat(job, wake)
             if not store.request_run(job["id"]):
                 return f"Job '{job['slug']}' is already running."
             if wake:
@@ -407,6 +415,26 @@ def manage(
         )
     except JobError as exc:
         return f"Error: {exc}"
+
+
+def _run_heartbeat(job: dict, wake: Optional[Callable[[], None]]) -> str:
+    tasks = workspace.heartbeat_tasks()
+    if not tasks:
+        # A scheduled heartbeat with nothing to check is skipped; one asked for says why it can't.
+        raise JobError(
+            "HEARTBEAT.md has no active tasks, so the heartbeat has nothing to check. Add one "
+            "under ## Active first."
+        )
+    if not store.request_run(job["id"]):
+        return "The heartbeat is already running."
+    if wake:
+        wake()
+    count = "its task" if len(tasks) == 1 else f"its {len(tasks)} tasks"
+    off = "" if job["enabled"] else " The heartbeat stays off afterwards."
+    return (
+        f"The heartbeat will check {count} now. It sends a message only if something needs "
+        f"attention.{off}"
+    )
 
 
 def run_user_message(job: dict, now_ms: int, previous: Optional[dict]) -> str:
