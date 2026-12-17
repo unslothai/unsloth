@@ -26,6 +26,10 @@ on:
       - 'studio/backend/tests/test_diffusion_tp2.py'
       - 'studio/backend/tests/test_diffusion_tp2_qwen21_auto.py'
       - 'studio/backend/tests/test_diffusion_digest_gates.py'
+      - 'studio/backend/tests/test_video_vae_seamfree_tiles.py'
+      - 'studio/backend/tests/test_vae_seam_matrix.py'
+      - 'studio/backend/tests/_seam_cells.py'
+      - 'studio/backend/tests/_seam_harness.py'
       - '.github/workflows/studio-vae-seam-guard.yml'
   push:
     branches: [main]
@@ -48,6 +52,10 @@ on:
       - 'studio/backend/tests/test_diffusion_tp2.py'
       - 'studio/backend/tests/test_diffusion_tp2_qwen21_auto.py'
       - 'studio/backend/tests/test_diffusion_digest_gates.py'
+      - 'studio/backend/tests/test_video_vae_seamfree_tiles.py'
+      - 'studio/backend/tests/test_vae_seam_matrix.py'
+      - 'studio/backend/tests/_seam_cells.py'
+      - 'studio/backend/tests/_seam_harness.py'
       - '.github/workflows/studio-vae-seam-guard.yml'
   workflow_dispatch:
 
@@ -93,6 +101,14 @@ jobs:
       - name: Tiling rule coverage and whole-map decode
         working-directory: studio/backend
         run: python -m pytest tests/test_diffusion_vae_tiling_general.py tests/test_diffusion_vae_full_map.py -q -rxXs --tb=short --timeout=600
+
+      - name: VAE seam matrix (fast)
+        working-directory: studio/backend
+        run: python -m pytest tests/test_vae_seam_matrix.py -q -rxXs --tb=short --timeout=900 -o addopts= -m 'not slow'
+
+      - name: Video VAE tiles have no seam lines
+        working-directory: studio/backend
+        run: python -m pytest tests/test_video_vae_seamfree_tiles.py -q -rxXs --tb=short --timeout=900
 
       - name: Digest-gated fast paths match the pinned diffusers
         working-directory: studio/backend
@@ -142,3 +158,39 @@ jobs:
         run: |
           python -m pip install --no-deps "$(grep -m1 -E '^kernels==' requirements/extras-no-deps.txt)"
           python -m pytest tests/test_video_batch_decode_cancel.py -q -rxXs --tb=short --timeout=600
+
+  # Slow cells (about 200 tiny-VAE decodes, over an hour on two cores), sharded over six jobs.
+  seam-matrix-full:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies (CPU only)
+        run: |
+          python -m pip install --upgrade pip
+          pip install --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
+            'torch>=2.4,<2.11'
+          pip install -r studio/backend/requirements/studio.txt
+          pip install -r studio/backend/requirements/diffusers-pin.txt
+          if grep -Eq '^[[:space:]]*[^#[:space:]]' studio/backend/requirements/diffusers-main.txt; then
+            pip install -r studio/backend/requirements/diffusers-main.txt
+          fi
+          pip install pytest pytest-timeout
+
+      - name: VAE seam matrix (slow cells, shard ${{ matrix.shard }} of 6)
+        working-directory: studio/backend
+        env:
+          SEAM_SHARD: ${{ matrix.shard }}/6
+        run: python -m pytest tests/test_vae_seam_matrix.py -q -rxXs --tb=short --timeout=1800 -o addopts= -m slow

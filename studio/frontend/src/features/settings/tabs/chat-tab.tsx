@@ -62,12 +62,7 @@ import {
   toolResultLimitChoices,
   updateToolResultLimit,
 } from "../api/tool-result-limit";
-import {
-  ChatWidthSelect,
-  ComposerOutlineSliderRow,
-  ComposerPositionSliderRow,
-  SentAttachmentsSelect,
-} from "../components/appearance-custom-controls";
+import { SentAttachmentsSelect } from "../components/appearance-custom-controls";
 import { ChatMenuOrderList, PlusMenuLookRows } from "../components/chat-menu-order-list";
 import { FirstTokenTimeoutRow } from "../components/first-token-timeout-row";
 import { GenerationStatsUpdatesRow } from "../components/generation-stats-updates-row";
@@ -433,12 +428,6 @@ export function ChatTab() {
   const setPickerExpandLoaded = useChatRuntimeStore(
     (state) => state.setPickerExpandLoaded,
   );
-  const pickerMonochromeIcons = useChatRuntimeStore(
-    (state) => state.pickerMonochromeIcons,
-  );
-  const setPickerMonochromeIcons = useChatRuntimeStore(
-    (state) => state.setPickerMonochromeIcons,
-  );
   const fitOnDeviceOnly = useChatRuntimeStore((state) => state.fitOnDeviceOnly);
   const setFitOnDeviceOnly = useChatRuntimeStore(
     (state) => state.setFitOnDeviceOnly,
@@ -636,36 +625,6 @@ export function ChatTab() {
           </div>
         </SettingsRow>
         <GenerationStatsUpdatesRow />
-      </SettingsSection>
-
-      <SettingsSection title={t("settings.chat.groups.customization.title")}>
-        <SettingsRow
-          label={t("settings.appearance.custom.chatWidth.label")}
-          description={t("settings.appearance.custom.chatWidth.description")}
-        >
-          <ChatWidthSelect />
-        </SettingsRow>
-        <SettingsRow
-          label={t("settings.chat.composerPosition")}
-          description={t("settings.chat.composerPositionDescription")}
-        >
-          <ComposerPositionSliderRow />
-        </SettingsRow>
-        <SettingsRow label={t("chatBackground.outline")}>
-          <ComposerOutlineSliderRow />
-        </SettingsRow>
-        <SettingsRow
-          label={t("settings.chat.modelSelection.pickerMonochromeIcons")}
-          description={t(
-            "settings.chat.modelSelection.pickerMonochromeIconsDescription",
-          )}
-        >
-          <Switch
-            aria-label={t("settings.chat.modelSelection.pickerMonochromeIcons")}
-            checked={pickerMonochromeIcons}
-            onCheckedChange={setPickerMonochromeIcons}
-          />
-        </SettingsRow>
       </SettingsSection>
 
       <SettingsSection title={t("settings.general.chatDefaults")}>

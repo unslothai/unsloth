@@ -339,6 +339,8 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "is_dataset_audio": values.get("is_dataset_audio", False),
         "is_embedding": values.get("is_embedding", False),
         "is_decision": values.get("is_decision", False),
+        "rl_method": values.get("rl_method"),
+        "grpo": values.get("grpo"),
         "model_subfolder": values.get("model_subfolder"),
         "decision_layout": values.get("decision_layout"),
         "decision_head": values.get("decision_head"),
@@ -395,6 +397,8 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "use_rslora": values.get("use_rslora", False),
         "use_loftq": values.get("use_loftq", False),
         "use_dora": values.get("use_dora", False),
+        "use_pissa": bool(values.get("use_pissa")),
+        "loraplus_lr_ratio": values.get("loraplus_lr_ratio"),
         "train_on_completions": values.get(
             "train_on_completions",
             not (
@@ -837,6 +841,8 @@ class TrainingProgress:
     output_dir: Optional[str] = None
     # Run summary has no step loss so the progress filter drops it, yet holds the only full elapsed time.
     is_run_summary: bool = False
+    # GRPO numbers from the last logged step: reward, reward_std, kl, completion_length, rewards {name: mean}.
+    rl_metrics: Optional[dict] = None
     # Drafter phase after the fine-tune: {strategy, step, total_steps, loss, top1, state}. Kept apart
     # from the SFT fields so its step counter never lands in the SFT loss history.
     drafter: Optional[dict] = None
@@ -1351,6 +1357,8 @@ class TrainingBackend:
         self.grad_norm_step_history: list = []
         self.eval_loss_history: list = []
         self.eval_step_history: list = []
+        # GRPO: one {step, reward, reward_std, kl, completion_length, rewards} record per logged step.
+        self.rl_metric_history: list = []
         self.eval_enabled: bool = False
         self.current_theme: str = "light"
 
@@ -1396,6 +1404,7 @@ class TrainingBackend:
             "grad_norm_step_history",
             "eval_loss_history",
             "eval_step_history",
+            "rl_metric_history",
         ):
             getattr(self, name).clear()
         self.current_job_id = self.current_start_request_id = None
@@ -2133,6 +2142,7 @@ class TrainingBackend:
             self.grad_norm_step_history.clear()
             self.eval_loss_history.clear()
             self.eval_step_history.clear()
+            self.rl_metric_history.clear()
             self.eval_enabled = False
             self.parallel_plan = config.get("parallel")
             self._output_dir = config.get("output_dir") if resume_source_run_id else None
@@ -2332,6 +2342,7 @@ class TrainingBackend:
                 self.step_history.clear()
                 self.grad_norm_history.clear()
                 self.grad_norm_step_history.clear()
+                self.rl_metric_history.clear()
                 self._needs_xet_respawn = False
                 self._status_start_request_id = None
                 self.parallel_plan = None
@@ -3400,6 +3411,15 @@ class TrainingBackend:
                         self.grad_norm_step_history.append(step)
                     else:
                         gn = None
+
+                rl_metrics = event.get("rl_metrics")
+                if isinstance(rl_metrics, dict) and rl_metrics:
+                    self._progress.rl_metrics = rl_metrics
+                    _last_rl = (
+                        self.rl_metric_history[-1]["step"] if self.rl_metric_history else None
+                    )
+                    if step > 0 and (_last_rl is None or step > _last_rl):
+                        self.rl_metric_history.append({"step": step, **rl_metrics})
 
                 eval_loss = event.get("eval_loss")
                 if eval_loss is not None:

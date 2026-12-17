@@ -498,11 +498,14 @@ def _nbytes(tensor):
 
 
 def _pinned_size(nbytes):
-    # torch's host allocator pins a power of two unless Unsloth Zoo enabled exact blocks (over its threshold).
     if nbytes <= 0:
         return 0
     try:
         from unsloth_zoo import gradient_checkpointing as _gc
+
+        block_bytes = getattr(_gc, "_pinned_block_bytes", None)
+        if block_bytes is not None:
+            return block_bytes(nbytes)
         if _gc._GC_PINNED_EXACT and nbytes > (_gc._GC_PINNED_EXACT_MB << 20):
             return nbytes
     except Exception:
@@ -881,8 +884,9 @@ class _StateOffloader:
         failed = self.pageable.get(entry)
         if not fits or (self.pin_memory and failed is not None and failed < _PIN_ATTEMPTS):
             pinned = None
-            if self.pin_memory and self._pin_allowed(entry, _pinned_nbytes(src)):
+            if self.pin_memory:
                 _request_exact_pinned()
+            if self.pin_memory and self._pin_allowed(entry, _pinned_nbytes(src)):
                 try:
                     pinned = _empty_host(src, pin_memory = True)
                 except RuntimeError:
@@ -1102,6 +1106,9 @@ class _StateOffloader:
         if chunk:
             chunks.append(chunk)
         return chunks
+
+    def chunks_follow_rank(self):
+        return _resident_setting() == "auto"
 
     def _pre_step(self, optimizer, args, kwargs):
         if self.inside:
@@ -1716,9 +1723,10 @@ class _StateOffloader:
 
     def _empty_host(self, entry, shape, dtype):
         buffer = None
+        if self.pin_memory:
+            _request_exact_pinned()
         nbytes = _pinned_size(torch.Size(shape).numel() * dtype.itemsize)
         if self.pin_memory and self._pin_allowed(entry, nbytes):
-            _request_exact_pinned()
             try:
                 buffer = torch.empty(shape, dtype = dtype, device = "cpu", pin_memory = True)
                 self.pinned[entry] = nbytes

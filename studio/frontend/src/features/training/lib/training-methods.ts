@@ -14,6 +14,8 @@ const BACKEND_TRAINING_TYPE: Record<TrainingMethod, string> = {
   lora: "LoRA/QLoRA",
   full: "Full Finetuning",
   cpt: "Continued Pretraining",
+  // The API takes "GRPO" and stores it as a LoRA/QLoRA run with rl_method "grpo".
+  grpo: "GRPO",
 };
 
 const TRAINING_METHOD_LABELS: Record<TrainingMethod, string> = {
@@ -21,6 +23,7 @@ const TRAINING_METHOD_LABELS: Record<TrainingMethod, string> = {
   lora: "LoRA",
   full: "Full",
   cpt: "CPT",
+  grpo: "GRPO",
 };
 
 export function toBackendTrainingType(trainingMethod: TrainingMethod): string {
@@ -56,14 +59,23 @@ export function isTrainingLoraVariantSupportedOnDevice(
   const usesAdapter =
     trainingMethod === "qlora" ||
     trainingMethod === "lora" ||
-    trainingMethod === "cpt";
-  return deviceType !== "mac" || !usesAdapter || loraVariant !== "loftq";
+    trainingMethod === "cpt" ||
+    trainingMethod === "grpo";
+  return (
+    deviceType !== "mac" ||
+    !usesAdapter ||
+    (loraVariant !== "loftq" && loraVariant !== "pissa")
+  );
 }
 
 export function parseBackendTrainingMethod(
   trainingType: unknown,
   loadIn4Bit: unknown,
+  rlMethod?: unknown,
 ): TrainingMethod {
+  if (rlMethod === "grpo" || trainingType === "GRPO") {
+    return "grpo";
+  }
   if (trainingType === "Continued Pretraining") {
     return "cpt";
   }
@@ -71,6 +83,21 @@ export function parseBackendTrainingMethod(
     return loadIn4Bit ? "qlora" : "lora";
   }
   return "full";
+}
+
+/** GRPO phase 1: text models on a CUDA / ROCm GPU (no MLX, embedding, decision, vision or audio models). */
+export function isGrpoSupported(
+  modelType: ModelType | null | undefined,
+  deviceType?: string,
+  flags: { isVisionModel?: boolean; isAudioModel?: boolean; isEmbeddingModel?: boolean } = {},
+): boolean {
+  return (
+    deviceType !== "mac" &&
+    (modelType === "text" || modelType == null) &&
+    !flags.isVisionModel &&
+    !flags.isAudioModel &&
+    !flags.isEmbeddingModel
+  );
 }
 
 export function isRawTextDatasetFormat(datasetFormat: DatasetFormat): boolean {

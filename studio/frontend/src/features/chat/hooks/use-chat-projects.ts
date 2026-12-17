@@ -5,10 +5,10 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import {
   CHAT_HISTORY_UPDATED_EVENT,
   CHAT_PROJECTS_UPDATED_EVENT,
-  type SaveChatProjectOptions,
 } from "../api/chat-api";
 import type { ProjectRecord } from "../types";
 import {
+  type CreateChatProjectOptions,
   createStoredChatProject,
   deleteStoredChatProject,
   isExpectedBackgroundChatStorageError,
@@ -178,7 +178,7 @@ export async function createChatProject(
   name: string,
   nativePathLease?: string,
   id?: string,
-  options?: SaveChatProjectOptions,
+  options?: CreateChatProjectOptions,
 ): Promise<ProjectRecord> {
   return createStoredChatProject(name, nativePathLease, id, options);
 }

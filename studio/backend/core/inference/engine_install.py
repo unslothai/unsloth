@@ -42,9 +42,27 @@ PROFILES = {
         "omit": ("flashinfer-cubin", "nvidia-cutlass-dsl-libs-cu12"),
         # vLLM samples with FlashInfer (nvcc JIT at first launch); Studio's SGLang flags never do.
         "flashinfer_kernels": True,
-        # Newest first; each release pins one torch build (vLLM 0.27+ needs torch 2.13, 0.20-0.26 torch 2.11).
+        # Newest first; each release pins one torch build (vLLM 0.33+ needs torch 2.14, 0.27-0.32 torch
+        # 2.13, 0.20-0.26 torch 2.11). "fallback" marks the release for a torch no lock matches.
         "releases": (
-            {"version": "0.30.0", "torch": "2.13.0", "lock": "vllm-linux-cu130-torch213"},
+            {
+                "version": "0.35.0",
+                "torch": "2.14.1",
+                "lock": "vllm-linux-cu130-torch214",
+                # vLLM 0.35.0 declares torch==2.14.0; the lock overrides it to the 2.14.1 patch
+                # release (same ABI) that SGLang 1.0.0 and a Studio on torch 2.14 use.
+                "overrides": ("torch",),
+                # Built with CUDA 13.2: its FlashAttention 2 ships sm_80 SASS plus PTX, so GPUs from
+                # Hopper (9.0) on JIT that PTX, which needs an R595 (CUDA 13.2) driver. On an older
+                # driver ("PTX was compiled with an unsupported toolchain") the fallback is used.
+                "ptx_driver": (595, 9.0),
+            },
+            {
+                "version": "0.30.0",
+                "torch": "2.13.0",
+                "lock": "vllm-linux-cu130-torch213",
+                "fallback": True,
+            },
             {"version": "0.26.0", "torch": "2.11.0", "lock": "vllm-linux-cu130"},
         ),
         # AMD: vLLM's ROCm build, Python 3.12 only; its torch loads /opt/rocm, so always isolated.
@@ -82,9 +100,22 @@ PROFILES = {
         "omit": ("outlines", "outlines-core", "flashinfer-cubin", "nvidia-cutlass-dsl-libs-cu12"),
         "releases": (
             {
+                "version": "1.0.0",
+                "torch": "2.14.1",
+                "lock": "sglang-linux-cu130-torch214",
+                "omit": (
+                    "outlines",
+                    "outlines-core",
+                    "flashinfer-cubin",
+                    "nvidia-cutlass-dsl-libs-cu12",
+                    "cuda-tile",
+                ),
+            },
+            {
                 "version": "0.5.20",
                 "torch": "2.13.0",
                 "lock": "sglang-linux-cu130-torch213",
+                "fallback": True,
                 # cuda-tile 1.6.0rc5 is sdist-only and SGLang never imports it.
                 "omit": (
                     "outlines",
@@ -200,21 +231,50 @@ def _flavor(engine: str) -> dict:
     return base
 
 
+def _fallback_release(releases: tuple) -> dict:
+    """The release an engine gets when no lock matches Studio's torch: the one marked "fallback",
+    else the newest. Newer locks are only picked by a Studio on their exact torch."""
+    return next((release for release in releases if release.get("fallback")), releases[0])
+
+
 def _release(engine: str) -> dict:
-    """The release built on Studio's own torch, so the engine can share it; otherwise the newest,
-    which then gets an isolated environment of its own."""
+    """The release built on Studio's own torch, so the engine can share it; otherwise the fallback
+    release, which then gets an isolated environment of its own."""
     from . import wsl_host
 
     flavor = _flavor(engine)
     releases = flavor["releases"]
     if wsl_host.active() or flavor["platform"] == "rocm":
-        # The WSL guest has no Studio torch to share, so it always gets the newest.
-        return releases[0]
+        # The WSL guest has no Studio torch to share, so it always gets the fallback.
+        return _fallback_release(releases)
     torch = _studio_packages().get("torch")
     for release in releases:
-        if _same_build(torch, release["torch"], flavor["cuda"]):
+        # A release may name its own CUDA flavour (torch 2.15 ships cu132 builds only).
+        cuda = release.get("cuda", flavor["cuda"])
+        if _same_build(torch, release["torch"], cuda) and _driver_admits(release):
             return release
-    return releases[0]
+    return _fallback_release(releases)
+
+
+def _driver_admits(release: dict) -> bool:
+    """False when a GPU here would JIT the release's PTX on a driver too old for its CUDA. An
+    unknown driver admits: an install asks support_reason first, which waits for the probe."""
+    gate = release.get("ptx_driver")
+    # Only a Linux x86_64 host installs these locks; elsewhere status polls must not probe the GPU.
+    if not gate or sys.platform != "linux" or platform.machine() != "x86_64":
+        return True
+    rows = _driver_rows(None, wait = False)
+    if rows is _PENDING or not rows:
+        return True
+    floor, capability = gate
+    try:
+        return not any(
+            float(row[1]) >= capability and int(row[0].strip().split(".")[0]) < floor
+            for row in rows
+            if len(row) == 2
+        )
+    except ValueError:
+        return True
 
 
 def profile(engine: str) -> dict:
@@ -599,6 +659,55 @@ def link_cuda_home(env: Path, shared: bool) -> None:
     )
     if cudart is not None and not (home / "lib64" / "libcudart.so").is_symlink():
         (home / "lib64" / "libcudart.so").symlink_to(cudart)
+    # FlashInfer 0.7 JIT modules also link -lcuda from lib64/stubs. No pip wheel ships that stub and
+    # containers mount only the driver's libcuda.so.1, so link the driver library itself.
+    stub = home / "lib64" / "stubs" / "libcuda.so"
+    driver = _driver_libcuda()
+    if driver is not None and not stub.is_symlink():
+        stub.parent.mkdir(exist_ok = True)
+        stub.symlink_to(driver)
+
+
+_LIBCUDA_DIRS = (
+    "/usr/lib/x86_64-linux-gnu",
+    "/usr/lib64",
+    "/usr/local/nvidia/lib64",
+    "/usr/lib/wsl/lib",
+)
+
+
+def _driver_libcuda() -> Path | None:
+    """The NVIDIA driver's libcuda.so.1: LD_LIBRARY_PATH driver entries, the loader cache, then the
+    usual driver directories."""
+    folders = [
+        entry for entry in (driver_library_path(dict(os.environ)) or "").split(os.pathsep) if entry
+    ]
+    ldconfig = shutil.which("ldconfig") or "/sbin/ldconfig"
+    try:
+        listing = subprocess.run(
+            [ldconfig, "-p"],
+            capture_output = True,
+            text = True,
+            encoding = "utf-8",
+            errors = "replace",
+            timeout = 10,
+        ).stdout
+        folders += [
+            str(Path(line.rsplit("=>", 1)[1].strip()).parent)
+            for line in listing.splitlines()
+            if line.strip().startswith("libcuda.so.1 ") and "x86-64" in line and "=>" in line
+        ]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    folders += _LIBCUDA_DIRS
+    return next(
+        (
+            Path(folder) / "libcuda.so.1"
+            for folder in folders
+            if (Path(folder) / "libcuda.so.1").exists()
+        ),
+        None,
+    )
 
 
 def cuda_environment(info: dict) -> dict[str, str]:
@@ -645,6 +754,9 @@ def normalize(name):
 omitted = set(sys.argv[2].split(",")) - {""}
 cuda = sys.argv[3]
 provided = json.loads(sys.argv[4]) if len(sys.argv) > 4 else {}
+# Packages whose locked version overrides what other locked packages declare (their own line still
+# has to match exactly).
+overridden = set(sys.argv[5].split(",")) - {""} if len(sys.argv) > 5 else set()
 problems = []
 for line in open(sys.argv[1], encoding = "utf-8"):
     match = re.match(r"([A-Za-z0-9][A-Za-z0-9_.\-]*)==([^\s;\\]+)", line)
@@ -660,7 +772,7 @@ for line in open(sys.argv[1], encoding = "utf-8"):
         continue
     for raw in metadata.requires(name) or []:
         requirement = Requirement(raw)
-        if normalize(requirement.name) in omitted or (
+        if normalize(requirement.name) in omitted | overridden or (
             requirement.marker and not requirement.marker.evaluate({"extra": ""})
         ):
             continue
@@ -1546,6 +1658,12 @@ def _install_flashinfer_kernels(
         return False
 
 
+def _cuda_version(flavour: str) -> str:
+    """cu130 -> 13.0, cu132 -> 13.2: the CUDA a PyTorch wheel of that flavour reports."""
+    digits = flavour.removeprefix("cu")
+    return f"{int(digits[:-1])}.{int(digits[-1])}"
+
+
 def _smoke_source(engine: str) -> str:
     """Imports the engine and the precision libraries its lock carries, on the locked torch build."""
     wanted = profile(engine)
@@ -1560,7 +1678,7 @@ def _smoke_source(engine: str) -> str:
     runtime = (
         "assert torch.version.hip"
         if wanted["platform"] == "rocm"
-        else "assert torch.version.cuda == '13.0'"
+        else f"assert torch.version.cuda == {_cuda_version(wanted['cuda'])!r}"
     )
     return (
         "".join(f"import {module}\n" for module in modules)
@@ -1706,6 +1824,7 @@ def _install(
                     ",".join(profile(engine).get("omit", ())),
                     profile(engine)["cuda"] or "",
                     json.dumps(plan["provided"]),
+                    ",".join(profile(engine).get("overrides", ())),
                 ],
                 cancel,
             )
@@ -1817,6 +1936,12 @@ for name in ("bin", "nvvm", "include"):
 cudart = tree / "lib" / "libcudart.so.13"
 if cudart.exists() and not (home / "lib64" / "libcudart.so").is_symlink():
     (home / "lib64" / "libcudart.so").symlink_to(cudart)
+# FlashInfer 0.7 JIT modules link -lcuda from lib64/stubs; the WSL driver ships libcuda.so.1 here.
+driver = Path("/usr/lib/wsl/lib/libcuda.so.1")
+stub = home / "lib64" / "stubs" / "libcuda.so"
+if driver.exists() and not stub.is_symlink():
+    stub.parent.mkdir(exist_ok = True)
+    stub.symlink_to(driver)
 vendored = site / "vllm" / "third_party" / "deep_gemm"
 tag = "cpython-3" + site.parent.name.removeprefix("python3.")
 print(json.dumps({
@@ -1911,6 +2036,7 @@ def _install_wsl(engine: str, cancel: threading.Event) -> None:
                 ",".join(profile(engine).get("omit", ())),
                 profile(engine)["cuda"] or "",
                 "{}",
+                ",".join(profile(engine).get("overrides", ())),
             ]
         )
         guest_run([python, "-I", f"{destination}/smoke.py"])

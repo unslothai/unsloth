@@ -60,8 +60,7 @@ def plan(tmp_path_factory):
     assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
     with open(out) as f:
         data = json.load(f)
-    models = {c["model"] for c in H.cells()} | set(H.MODELS)
-    data["facts"] = {m: H.model_facts(data["models_dir"], m) for m in sorted(models)}
+    data["facts"] = {m: H.model_facts(data["models_dir"], m) for m in H.load_manifest()["models"]}
     return data
 
 

@@ -2917,6 +2917,11 @@ def test_a_turn_asking_the_user_to_approve_is_not_nudged(monkeypatch):
         "Nothing has been changed yet. Reply yes to apply.",
         "If you approve, I'll apply them.",
         "I'll wait for your go-ahead.",
+        "Let me know and I'll apply them.",
+        "If you'd like, I'll apply them now.",
+        "Shall I go ahead? If so, I'll apply them.",
+        "I'll wait for your reply.",
+        "I'll hold off until you confirm.",
     ],
 )
 def test_a_turn_asking_for_a_go_ahead_without_a_question_mark_is_not_nudged(monkeypatch, ending):

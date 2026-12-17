@@ -85,6 +85,45 @@ def test_win_amd64_outside_the_published_cells_resolves_to_nothing(overrides):
     assert kernel_install.MAMBA_SSM.wheel_url(e) is None
 
 
+@pytest.mark.parametrize("platform_tag", ["win_amd64", "linux_x86_64", "linux_aarch64"])
+def test_torch_2_15_reuses_the_torch_2_14_assets(platform_tag):
+    e = env(
+        platform_tag = platform_tag,
+        torch_mm = "2.15",
+        torch_version = "2.15.0+cu132",
+        cuda_version = "13.2",
+    )
+    suffix = f"+cu13torch2.14cxx11abiTRUE-cp313-cp313-{platform_tag}.whl"
+    assert wheel_utils.flash_attn_wheel_url(e) == f"{OURS}flash_attn-2.8.4{suffix}"
+    assert kernel_install.CAUSAL_CONV1D.wheel_url(e) == f"{OURS}causal_conv1d-1.7.0{suffix}"
+    assert kernel_install.MAMBA_SSM.wheel_url(e) == f"{OURS}mamba_ssm-2.3.2.post1{suffix}"
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"python_tag": "cp312", "abi_tag": "cp312"},
+        {"abi_tag": "cp313t"},
+        {"cuda_major": "12"},
+        {"torch_mm": "2.16", "torch_version": "2.16.0+cu132"},
+    ],
+)
+def test_torch_2_15_reuse_stays_inside_the_measured_cells(overrides):
+    base = {"torch_mm": "2.15", "torch_version": "2.15.0+cu132", "cuda_version": "13.2"}
+    e = env(**{**base, **overrides})
+    assert kernel_install.CAUSAL_CONV1D.wheel_url(e) is None
+    assert kernel_install.MAMBA_SSM.wheel_url(e) is None
+    assert wheel_utils.unsloth_prebuilt_wheel_url(filename_prefix = "flash_attn", env = e) is None
+
+
+def test_win_arm64_torch_2_15_keeps_its_own_cells():
+    e = env(
+        platform_tag = "win_arm64", torch_mm = "2.15", torch_version = "2.15.0+cu135", cuda_version = "13.5"
+    )
+    assert kernel_install.CAUSAL_CONV1D.wheel_url(e) is None
+    assert kernel_install.MAMBA_SSM.wheel_url(e) is None
+
+
 def test_no_windows_url_ever_names_an_upstream_release():
     for torch_mm, cuda, py, abi in itertools.product(
         ["2.4", "2.8", "2.9", "2.10", "2.11", "2.12", "2.13", "2.14"],

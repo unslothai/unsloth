@@ -150,7 +150,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { Folder02Icon, FolderExportIcon } from "@/lib/folder-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
-import { AiSpeechIcon, ChipIcon, FilterHorizontalCircleIcon, MessageCircleIcon, Settings01Icon, TestTubeOutlineIcon, TrashIcon, withNoticeDot, AssistantIcon } from "@/lib/hugeicons-derived";
+import { AiSpeechIcon, ChipIcon, FilterHorizontalCircleIcon, MessageCircleIcon, PinSolidIcon, Settings01Icon, TestTubeOutlineIcon, TrashIcon, withNoticeDot, AssistantIcon } from "@/lib/hugeicons-derived";
 import {
   Tooltip,
   TooltipContent,
@@ -376,6 +376,7 @@ import {
 } from "@/features/chat/hooks/use-sidebar-drag";
 import { ShutdownDialog } from "@/components/shutdown-dialog";
 import { useActiveChatMenuStore } from "@/features/chat/stores/active-chat-menu-store";
+import { useChatRowActionsStore } from "@/features/chat/stores/chat-row-actions-store";
 import { PinnedPageRow, usePinnedPages } from "@/features/browser/pinned-page-row";
 import type { PinnedPage } from "@/features/browser/pinned-pages-store";
 import { useUnseenScheduledRuns } from "@/features/scheduled-tasks";
@@ -4688,6 +4689,31 @@ export function AppSidebar() {
   });
   useEffect(() => () => useActiveChatMenuStore.setState({ menu: null }), []);
 
+  useEffect(() => {
+    useChatRowActionsStore.setState({
+      actionsFor: (item) => {
+        const threadIds = getSidebarItemThreadIds(item);
+        const unread = threadIds.some((threadId) => unreadThreadIds.has(threadId));
+        return {
+          pinned: pinnedIdSet.has(item.id),
+          unread,
+          rename: () => openRenameChat(item),
+          togglePin: () => togglePinnedChat(item.id),
+          toggleUnread: () =>
+            unread
+              ? clearThreadsUnread(threadIds)
+              : markThreadsUnread(threadIds, rowIdByThreadId),
+          archive: () => void handleArchiveThread(item),
+          remove: () =>
+            confirmDeleteChats
+              ? openDeleteDialog({ kind: "chat", item })
+              : void deleteChatWithCleanup(item, { deleteFiles: alwaysDeleteChatFiles }),
+        };
+      },
+    });
+  });
+  useEffect(() => () => useChatRowActionsStore.setState({ actionsFor: null }), []);
+
   // These four walk the list and auto-repeat; the rest are one-shot.
   useShortcut("nextChat", () => goToChat((s) => adjacentChatItem(s, 1)), {
     repeats: true,
@@ -6035,7 +6061,7 @@ export function AppSidebar() {
                 )}
               >
                 <span className="sidebar-row-action-glyph">
-                  <HugeiconsIcon icon={isPinned ? PinOffIcon : PinIcon} strokeWidth={1.75} className="size-icon" />
+                  <HugeiconsIcon icon={isPinned ? PinSolidIcon : PinIcon} strokeWidth={1.75} className="size-icon" />
                 </span>
               </button>
             )}
@@ -6055,7 +6081,7 @@ export function AppSidebar() {
                 )}
               >
                 <span className="sidebar-row-action-glyph">
-                  <HugeiconsIcon icon={isPinned ? PinOffIcon : PinIcon} strokeWidth={1.75} className="size-icon" />
+                  <HugeiconsIcon icon={isPinned ? PinSolidIcon : PinIcon} strokeWidth={1.75} className="size-icon" />
                 </span>
               </button>
             )}

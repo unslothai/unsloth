@@ -4765,12 +4765,19 @@ function Install-UnslothStudio {
         return $code
     }
 
-    # uv reuses a damaged cached wheel on every run, --refresh included (#17375).
+    # uv reuses a damaged cached wheel on every run, --refresh included (#17375); an
+    # unreadable archive-v0 entry fails the same way (#22078). Copy failures do not
+    # count: a cache clean cannot fix an unwritable site-packages.
     function Repair-UvDamagedWheels {
         param([string]$Output, [hashtable]$Cleaned)
-        $names = @(foreach ($m in [regex]::Matches("$Output", '(?m)Failed to install: \S+ \(([A-Za-z0-9][A-Za-z0-9._-]*)(?:==| @ )[^\r\n]*\r?\n\s*(?:cause|Caused by): The wheel is invalid')) {
-            $n = $m.Groups[1].Value.ToLowerInvariant()
-            if (-not $Cleaned.ContainsKey($n) -and $Cleaned.Count -lt 50) { $Cleaned[$n] = $true; $n }
+        $patterns = @(
+            '(?m)Failed to install: \S+ \(([A-Za-z0-9][A-Za-z0-9._-]*)(?:==| @ )[^\r\n]*\r?\n\s*(?:cause|Caused by): (?:The wheel is invalid|[Ff]ailed to (?:open file|read directory)[^\r\n]*archive-v0)'
+        )
+        $names = @(foreach ($pattern in $patterns) {
+            foreach ($m in [regex]::Matches("$Output", $pattern)) {
+                $n = $m.Groups[1].Value.ToLowerInvariant()
+                if (-not $Cleaned.ContainsKey($n) -and $Cleaned.Count -lt 50) { $Cleaned[$n] = $true; $n }
+            }
         })
         if (-not $names) { return $false }
         substep "clearing damaged uv cache entries for $($names -join ', ')..." "Yellow"
@@ -9962,6 +9969,7 @@ main()
         "2.11.0" = @{ "cu126" = "0.0.35";       "cu128" = "0.0.35";       "cu130" = "0.0.35" }
         "2.12.0" = @{ "cu126" = "0.0.35";       "cu128" = "0.0.35";       "cu130" = "0.0.35" }
         "2.13.0" = @{ "cu126" = "0.0.35";       "cu128" = "0.0.35";       "cu130" = "0.0.35" }
+        "2.14.0" = @{ "cu126" = "0.0.35";       "cu128" = "0.0.35";       "cu130" = "0.0.35" }
     }
 
     # Every torch STRICTLY above the floor uses the stable-ABI wheel; exact rows above still win.
@@ -10099,10 +10107,11 @@ main()
         }
     }
 
-    # Port of install.sh's cu130 torch 2.13 route (the only one prebuilt-wheels-cu13 serves).
+    # Port of install.sh's cu130 route; Windows x64 takes 2.14 (engines run in WSL, so nothing shares this torch).
     $script:Cu130TorchCeiling = "2.15.0"
-    $script:Cu130NewInstallTorchSpec = "torch>=2.13.0,<2.14.0"
-    $script:Cu130NewInstallVisionSpec = "torchvision>=0.28.0,<0.29.0"
+    $script:Cu130NewInstallTorchSpec = "torch>=2.14.0,<2.15.0"
+    $script:Cu130NewInstallVisionSpec = "torchvision>=0.29.0,<0.30.0"
+    $script:Cu130NewInstallFloor = "2.14.0"
 
     # Local facts only: decides the keep window, so a PyPI outage cannot shrink it.
     function Test-Cu130Torch213Platform {
@@ -10116,7 +10125,7 @@ main()
         return ($lines[-1].ToLowerInvariant() -eq "3.13 win-amd64")
     }
 
-    # An existing home never takes 2.13 unasked; UNSLOTH_TORCH_UPGRADE=1 (Settings > Repair) asks.
+    # An existing home never takes the new release unasked; UNSLOTH_TORCH_UPGRADE=1 (Settings > Repair) asks.
     # The PyPI check reads unsloth's metadata, so a `--package` other than unsloth keeps the default.
     function Resolve-Cu130TorchRoute {
         param([string]$IndexUrl, [string]$PythonExe, [Parameter(Mandatory = $true)][string]$DefaultSpec, [bool]$ExistingInstall, [string]$PackageName = "unsloth")
@@ -10124,7 +10133,7 @@ main()
         if (-not (Test-Cu130Torch213Platform -IndexUrl $IndexUrl -PythonExe $PythonExe)) { return $result }
         $result.PreserveSpec = "torch>=2.4,<$($script:Cu130TorchCeiling)"
         if ($PackageName -eq "unsloth" -and (-not $ExistingInstall -or $env:UNSLOTH_TORCH_UPGRADE -eq '1') -and
-                (Test-PypiUnslothAdmitsTorch -Want "2.13.0")) {
+                (Test-PypiUnslothAdmitsTorch -Want $script:Cu130NewInstallFloor)) {
             $result.NewInstall = $true
         }
         return $result
@@ -10747,11 +10756,11 @@ print(*pair)
                 substep "existing install has torch $script:PrevTorchVer -- keeping it (set UNSLOTH_TORCH_UPGRADE=1 to get the newest release)"
             }
         }
-        # A kept release that fails to reinstall falls back to the pre-route default below, never to 2.13.
+        # A kept release that fails to reinstall falls back to the pre-route default below, never to the new release.
         if (-not $script:PrevTorchPin -and $_cu130NewInstallRoute) {
             $_pinTorchSpec = $script:Cu130NewInstallTorchSpec
             $_pinVisionSpec = $script:Cu130NewInstallVisionSpec
-            substep "cu130 + Python 3.13: installing torch 2.13, which the prebuilt flash-attn / causal-conv1d / mamba-ssm wheels are built for"
+            substep "cu130 + Python 3.13: installing torch 2.14, which the prebuilt flash-attn / causal-conv1d / mamba-ssm wheels are built for"
         }
         if ($SkipTorch) {
             if ($TauriMode) {

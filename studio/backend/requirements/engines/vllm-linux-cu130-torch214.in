@@ -1,0 +1,25 @@
+# Optional Linux x86_64, Python 3.13, CUDA 13.0 serving environment for a Studio on torch 2.14.1.
+# vLLM 0.35.0 declares torch==2.14.0; the override file moves it to the patch release 2.14.1 that a
+# Studio torch 2.14 install and SGLang 1.0.0 use, so both engines can share one Studio torch.
+vllm==0.35.0
+torch==2.14.1
+torchvision==0.29.2
+torchaudio==2.11.1
+transformers==5.19.0
+
+# Load-time 4-bit and prequantized BitsAndBytes checkpoints. vLLM 0.28+ serves them only through the
+# vllm-bnb-plugin package (loaded from its vllm.general_plugins entry point).
+bitsandbytes==0.49.2
+vllm-bnb-plugin==0.0.3
+
+# Native load-time INT8 conversion.
+torchao==0.17.0
+
+# nvcc for FlashInfer JIT kernels (vLLM compiles trtllm fmha on Blackwell) on hosts with only the driver.
+nvidia-cuda-nvcc==13.0.88
+nvidia-nvvm==13.0.88
+nvidia-cuda-cccl==13.0.85
+nvidia-cuda-crt==13.0.88
+
+# CA trust floor, as in no-torch-runtime.txt: certifi 2026.10.19 drops the distrusted emSign ECC Root CA - G3.
+certifi>=2026.10.19
