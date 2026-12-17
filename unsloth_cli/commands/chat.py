@@ -409,6 +409,12 @@ def chat(
         warm_gguf = bool(resident and model == resident and status.get("is_gguf"))
         attach_native = warm_gguf and not status.get("model_identifier")
         if attach_native:
+            if image_generator:
+                err.print(
+                    "Studio cannot restore a native file after image swapping. "
+                    "Pass its path explicitly or omit --image-generator."
+                )
+                raise typer.Exit(code = 1)
             # A native file lease cannot be replayed by the CLI to reload different settings.
             if any(
                 ctx.get_parameter_source(option).name == "COMMANDLINE"

@@ -516,3 +516,16 @@ def test_kept_hub_quant_stays_pinned_across_turns_with_an_empty_primary(studio):
     assert studio["loads"][0]["expected_resident"] == [selected, "Q4_K_M"]
     assert studio["loads"][0]["model_path"] == LOADED
     assert studio["loads"][0]["gguf_variant"] == "Q4_K_M"
+
+
+def test_native_attach_refuses_an_image_generator_before_chat(studio, monkeypatch):
+    studio["status"].update(
+        model_identifier = None, active_model = "native.gguf", native_load_id = "load-A"
+    )
+    monkeypatch.setattr(inference.HttpChatBackend, "_require_image_swap_support", lambda self: None)
+    result = _chat("\n/exit\n", "--image-generator", "org/image")
+    assert result.exit_code != 0
+    assert "--image-generator" in result.output
+    assert "path" in result.output
+    assert not studio["loads"]
+    assert "chat" not in studio
