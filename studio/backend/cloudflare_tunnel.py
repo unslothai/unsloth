@@ -47,8 +47,9 @@ _PUBLIC_PROBE_READ_LIMIT = 4096
 # cloudflared prints "quick tunnel provisioning failed with status 429" when Cloudflare refuses new quick tunnels.
 _RATE_LIMITED_RE = re.compile(r"status 429|too many requests|rate.?limit", re.IGNORECASE)
 RATE_LIMITED_ERROR = "Cloudflare rate limited the request"
-# One deadline for DNS propagation + the health probe, bounding the startup stall.
-_PUBLIC_PROBE_TIMEOUT = 45.0
+# One deadline for DNS propagation + the health probe, bounding the startup stall. The edge can answer
+# 530 for ~35s after the connection registers (#23967), so 45s left too little room for the fallback.
+_PUBLIC_PROBE_TIMEOUT = 90.0
 _PUBLIC_PROBE_ATTEMPT_TIMEOUT = 5.0
 _PUBLIC_PROBE_RETRY_DELAY = 1.0
 
@@ -65,8 +66,8 @@ _DNS_WAIT_MAX = 20.0
 # Cloudflare's edge routes by TLS SNI, so it serves the tunnel before the hostname resolves anywhere.
 _EDGE_HOST = "trycloudflare.com"
 _EDGE_PROBE_RETRY_DELAY = 0.5
-# Bound the wait so the hostname fallback keeps most of the shared deadline.
-_EDGE_WAIT_MAX = 15.0
+# Outlasts the edge's slow propagation, which needs no DNS; the hostname fallback keeps the rest.
+_EDGE_WAIT_MAX = 60.0
 # A network that blocks the edge blocks every attempt, so stop spending the wait.
 _EDGE_MAX_UNREACHABLE = 2
 

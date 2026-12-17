@@ -832,6 +832,32 @@ def test_edge_verification_leaves_the_fallback_room_in_the_deadline(monkeypatch)
     assert left >= 5 * ct._PUBLIC_PROBE_RETRY_DELAY
 
 
+def test_edge_that_starts_serving_35s_after_registration_verifies(monkeypatch):
+    # Measured on live quick tunnels: 530 at the edge for ~33s after "Registered tunnel connection".
+    clock = [0.0]
+
+    def probe(
+        _address,
+        _host,
+        _timeout = None,
+    ):
+        clock[0] += 0.2
+        return clock[0] >= 35.0
+
+    def dns(_host, deadline):
+        clock[0] = min(deadline, clock[0] + ct._DNS_WAIT_MAX)
+
+    monkeypatch.setattr(ct, "_edge_addresses", lambda: ["104.16.0.1"])
+    monkeypatch.setattr(ct, "_probe_edge", probe)
+    monkeypatch.setattr(ct, "_wait_for_dns", dns)
+    _patch_urlopen(
+        monkeypatch, lambda req: (_ for _ in ()).throw(OSError("Name or service not known"))
+    )
+    monkeypatch.setattr(ct.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(ct.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    assert ct.verify_public_url("https://words.trycloudflare.com") is True
+
+
 def test_blocked_edge_falls_back_to_the_hostname(monkeypatch):
     order = []
 
