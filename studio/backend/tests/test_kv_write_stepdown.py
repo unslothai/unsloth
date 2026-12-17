@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""gfx1151 Vulkan, DeepSeek-V4.1-Flash at -c 1040768 -np 4: llama-server aborted with "pre-allocated
-tensor (cache_k_l20 (reshaped) (view)) in a buffer (Vulkan0) that cannot run the operation
-(SET_ROWS)". The layer's K cache (5082 MiB over 4 streams) is past Vulkan's 4 GiB storage buffer.
-Studio retried with flash attention off, without the drafter, with the projector on the CPU, text
-only, and finally on the CPU ("GPU acceleration is disabled for this model session"). None of those
-changes the cache. Now it steps down: --kv-unified, then --no-kv-offload (KV in system memory,
-layers on the GPU), then fewer slots only when Studio chose them; never a shorter context."""
-
 from __future__ import annotations
 
 import sys
@@ -23,12 +15,10 @@ if _TESTS_DIR not in sys.path:
 import _sidecar_fit_helpers as h  # noqa: E402
 from core.inference import llama_cpp as lc  # noqa: E402
 
-# b_amdci logs_lin_iq1s_u213_1m_x4, the child's abort.
 SET_ROWS = (
     "/home/runner/work/llama.cpp/llama.cpp/src/ggml/src/ggml-backend.cpp:1492: pre-allocated tensor "
     "(cache_k_l20 (reshaped) (view)) in a buffer (Vulkan0) that cannot run the operation (SET_ROWS)"
 )
-# unslothai/llama.cpp#502 backstop and warning.
 PR502_FATAL = (
     "layer 20 K cache (5082.50 MiB, 4 streams) cannot be written on Vulkan0: one write covers the "
     "whole layer, which this backend does not support at this size; use fewer --parallel slots or a "
@@ -158,7 +148,7 @@ def test_ladder_order_and_never_a_shorter_context():
     assert "--kv-unified" in cmd and slots == 4 and "unified" in what
     cmd, what, slots = _step(cmd)
     assert cmd[-1] == "--no-kv-offload" and slots == 4
-    assert _step(cmd) is None  # the user's 4 slots are kept
+    assert _step(cmd) is None
     cmd, what, slots = _step(cmd, slots_from_default = True)
     assert h.last(cmd, "--parallel") == "2" and slots == 2
     assert h.last(cmd, "-c") == "1040768"
@@ -182,7 +172,6 @@ def test_a_users_kv_offload_choice_is_kept():
 
 
 def test_a_users_kv_offload_or_unified_flag_is_not_overridden():
-    # An appended --no-kv-offload / inserted --kv-unified would last-win over (or lose to) the user's.
     assert _step([*BASE, "--kv-unified", "--kv-offload"]) is None
     cmd, _, _ = _step([*BASE, "--no-kv-unified"])
     assert cmd[-1] == "--no-kv-offload" and "--kv-unified" not in cmd

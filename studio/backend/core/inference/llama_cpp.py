@@ -9712,9 +9712,7 @@ def _emitted_n_batch(n_batch: Optional[int], n_parallel: int) -> Optional[int]:
     return max(int(n_batch), max(2, int(n_parallel or 1)))
 
 
-# A layer's KV cache that one backend write cannot cover (Vulkan's 4 GiB storage buffer at a long
-# context with several streams). Older builds abort in the scheduler; unslothai/llama.cpp#502 keeps
-# such a layer's cache in system memory itself (a warning) and fails only when it cannot.
+# Older builds abort on this KV write; unslothai/llama.cpp#502 only warns, failing when it cannot.
 _KV_WRITE_FAILURE_RES = (
     re.compile(
         r"pre-allocated tensor \(cache_[kv]_l(?P<layer>\d+)[^\n]*?\) in a buffer "
@@ -9734,7 +9732,6 @@ def _kv_write_stepdown_enabled() -> bool:
 
 
 def _kv_write_failure(output: str) -> Optional[dict]:
-    """The layer and device a KV cache write could not cover, or None."""
     for pattern in _KV_WRITE_FAILURE_RES:
         found = pattern.search(output or "")
         if found:
@@ -9755,15 +9752,10 @@ def _kv_write_stepdown(
     host_room_for_kv: bool,
     n_batch: Optional[int] = None,
 ) -> Optional[tuple[list[str], str, int]]:
-    """Next rung for a KV write a backend cannot cover: (argv, what changed, slots), or None.
-
-    1. --kv-unified (one stream instead of one per slot), unless the cache ignores it;
-    2. --no-kv-offload: the cache in system memory, model layers stay on the GPU;
-    3. fewer --parallel slots, only when Studio chose the count.
-    The context is never cut, and neither is a --parallel the user set."""
+    """Next KV-write rung (argv, what, slots), or None; the context and a user's --parallel stay."""
     out = [str(a) for a in cmd]
     flags = {_flag_name(a) for a in out}
-    # Set either way (a user's --no-kv-unified last-wins over an inserted --kv-unified): leave it.
+    # Either form counts as set: a user's --no-kv-unified would win over an inserted --kv-unified.
     unified_set = bool(flags & {"--kv-unified", "-kvu", "--no-kv-unified", "-no-kvu"}) or (
         env.get("LLAMA_ARG_KV_UNIFIED") is not None
     )
@@ -47872,9 +47864,7 @@ class LlamaCppBackend:
                         _auto_ckpt_emitted = _emit_auto_ctx_checkpoints(cmd)
                         healthy = _spawn_and_wait(cmd, label = "-single-seq")
 
-                # A KV cache write the backend cannot cover: step down (unified KV, KV in system
-                # memory, fewer Studio-chosen slots) before the FA, drafter, projector and CPU rungs,
-                # none of which changes the cache. UNSLOTH_KV_WRITE_STEPDOWN=0 skips it.
+                # Before the FA, drafter, projector and CPU rungs; none changes the KV cache.
                 _kvw_rungs = 0
                 while (
                     not healthy
