@@ -2604,10 +2604,7 @@ def _plan_total(plan: dict[str, "_PlannedFetch"]) -> Optional[int]:
 def _reuse_video_snapshot_files(
     plan: dict[str, _PlannedFetch], base: str, cancel: threading.Event
 ) -> None:
-    """The picker can see a complete older snapshot and skip the scoped worker. A
-    cache without symlinks has no shared blobs for the inline pinned pull to find.
-    Give it the worker's digest-checked reuse before the first fetch advances main.
-    """
+    """Reuse unchanged files before the first fetch advances main; no-symlink caches have no shared blobs to find."""
     entry = plan.get(_FETCH_BASE)
     if (
         not entry
@@ -2632,7 +2629,6 @@ def _reuse_video_snapshot_files(
         protected = frozenset(
             incomplete_blob_hashes("model", entry.repo, active_only = True, root = root)
         )
-        # _OneCommitListings sized the same-repo hosted weights from this listing too.
         for role in plan.values():
             if role.repo != entry.repo or role.revision not in (None, entry.revision):
                 continue
@@ -11498,8 +11494,6 @@ class VideoBackend:
                     # Pipeline base is the model; a GGUF base is a companion, kept unflagged.
                     checkpoint = kind == "pipeline",
                 )
-                # The shared UMT5 file is opened independently of Wan's base snapshot. Do not
-                # stage it again if the other cache has it at the exact listed commit.
                 encoder = te_sources.get("text_encoder")
                 if (
                     fam.name == "wan2.2-ti2v-5b"
@@ -11525,7 +11519,6 @@ class VideoBackend:
                                 / name
                             )
                         ):
-                            # Keep its footprint in total. Only the worker's file set changes.
                             del where[name]
         except Exception as exc:  # noqa: BLE001 -- an unavailable plan falls back to the inline pull
             logger.warning("video.download_plan_failed: %s", exc)
