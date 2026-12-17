@@ -1937,7 +1937,6 @@ def _persist_thread_turns(
     *,
     last_truncation: dict | None = None,
 ) -> None:
-    """Persist non-system turns with linear parent ancestry, matching the Studio chat DB."""
     _saved_thread(thread_id)
     non_system = [m for m in messages if m.get("role") not in ("system", "developer")]
     parent_id = None
@@ -1967,20 +1966,17 @@ def _numbered_chat(pairs: int, words_per_turn: int = 80) -> list[dict]:
 
 
 def test_post_summary_trim_does_not_erode_live_turns_across_subsequent_turns(monkeypatch):
-    """After a saved summary + post-summary eviction, the next turn must keep the boundary anchor
-    instead of shifting +2 live turns deeper because of the two synthetic summary turns."""
+    """The two synthetic summary turns must not push the replayed boundary 2 turns deeper each turn."""
     _client_stays(monkeypatch)
     thread = _saved_thread("thread-post-summary-sticky-erosion")
     chat = _numbered_chat(pairs = 10, words_per_turn = 320)
     body = [m for m in chat if m["role"] != "system"]
-    # Seed a summary covering the first 10 body turns (5 pairs), leaving turns 5..9 + latest verbatim.
     covered = 10
     cloud_compaction.save_summary(
         thread, covered = body[:covered], summary = _SUMMARY, model = "a-model", manual = False
     )
     _persist_thread_turns(thread, chat)
 
-    # Turn 1: re-summarising cuts off, so the saved summary stays and _fit_external_context trims post-summary turns.
     fit_opts = dict(
         thread_id = thread,
         context_overflow = "truncate_oldest",
@@ -1998,7 +1994,6 @@ def test_post_summary_trim_does_not_erode_live_turns_across_subsequent_turns(mon
     assert len(_turns(sent1)) >= 3
     assert anchor1 and any(anchor1 in str(m["content"]) for m in _turns(sent1))
 
-    # Persist Turn 1's assistant reply carrying contextTruncation, exactly as the UI persists SSE metadata.
     chat_t2 = [
         *chat,
         {"role": "assistant", "content": "TURN_A_LATEST_1: ok"},
@@ -2006,7 +2001,6 @@ def test_post_summary_trim_does_not_erode_live_turns_across_subsequent_turns(mon
     ]
     _persist_thread_turns(thread, chat_t2[:-1], last_truncation = trunc1)
 
-    # Turn 2 adds only ~10 tokens: the sticky boundary must hold at anchor1 rather than eating +2 live turns.
     chunks2, _, [sent2] = _bodies(_CutOffSummary, messages = chat_t2, **fit_opts)
     [trunc2] = _truncations(chunks2)
     kept2 = _turns(sent2)
@@ -2021,8 +2015,7 @@ def test_post_summary_trim_does_not_erode_live_turns_across_subsequent_turns(mon
 
 
 def test_post_summary_trim_boundary_is_not_replayed_on_local_model_switch(monkeypatch):
-    """A boundary computed past a cloud summary must not be replayed when switching to a local model
-    that withholds the cloud summary (rolling mode or a tool-less model with can_reset=False)."""
+    """A local model withholds the cloud summary, so a post-summary boundary must not replay there."""
     from core.inference import llama_cpp
 
     _client_stays(monkeypatch)
@@ -2064,8 +2057,7 @@ def test_post_summary_trim_boundary_is_not_replayed_on_local_model_switch(monkey
 
 
 def test_advancing_summary_past_previous_post_summary_boundary_does_not_over_evict(monkeypatch):
-    """When a newer summary covers past an earlier post-summary boundary anchor, sticky replay must
-    not miss the anchor and evict the old full-transcript count on top of the new summary."""
+    """A newer summary covering an older post-summary anchor must not evict the old count on top."""
     _client_stays(monkeypatch)
     thread = _saved_thread("thread-post-summary-advance-past-anchor")
     chat = _numbered_chat(pairs = 12, words_per_turn = 320)
@@ -2076,7 +2068,6 @@ def test_advancing_summary_past_previous_post_summary_boundary_does_not_over_evi
     )
     _persist_thread_turns(thread, chat)
 
-    # Turn 1: summary covers 6, post-summary trim evicts further so boundary_messages = 6 + E1.
     fit_opts = dict(
         thread_id = thread,
         context_overflow = "truncate_oldest",
@@ -2089,7 +2080,6 @@ def test_advancing_summary_past_previous_post_summary_boundary_does_not_over_evi
     boundary1 = trunc1["boundary_messages"]
     assert boundary1 > covered1
 
-    # Persist Turn 1 reply, then save a newer summary covering past boundary1 with 10 fresh post-summary turns.
     chat_t2 = [
         *chat,
         {"role": "assistant", "content": "TURN_A_LATEST_1: ok"},
@@ -2111,8 +2101,7 @@ def test_advancing_summary_past_previous_post_summary_boundary_does_not_over_evi
         thread, covered = body_t2[:covered2], summary = _SUMMARY, model = "a-model", manual = False
     )
 
-    # Now Turn 2 overflows and trims only a few of the 9 post-summary turns to fit (~1500 tokens kept);
-    # without the fix, missing anchor1 replays sticky = boundary1 (>= 18), wiping all 8 post-summary turns.
+    # Replaying boundary1 on top of the new summary would wipe every post-summary turn.
     chunks2, _, [sent2] = _bodies(_CutOffSummary, messages = chat_t2, **fit_opts)
     [trunc2] = _truncations(chunks2)
     assert trunc2["dropped_messages"] > 0
@@ -2123,8 +2112,7 @@ def test_advancing_summary_past_previous_post_summary_boundary_does_not_over_evi
 def test_legacy_sqlite_post_summary_row_without_summary_covered_does_not_erode_on_cloud_turn(
     monkeypatch,
 ):
-    """Pre-upgrade SQLite rows lack summary_covered; cloud follow-up turns must still hold the
-    saved anchor without +2 erosion and backfill summary_covered on the new row."""
+    """Rows saved before summary_covered existed must not erode either."""
     _client_stays(monkeypatch)
     thread = _saved_thread("thread-legacy-post-summary-row")
     chat = _numbered_chat(pairs = 10, words_per_turn = 320)
@@ -2144,7 +2132,6 @@ def test_legacy_sqlite_post_summary_row_without_summary_covered_does_not_erode_o
     )
     chunks1, _, _ = _bodies(_CutOffSummary, messages = chat, **fit_opts)
     [trunc1] = _truncations(chunks1)
-    # Strip summary_covered to simulate a SQLite row persisted before this fix.
     legacy_trunc = {k: v for k, v in trunc1.items() if k != "summary_covered"}
     assert "summary_covered" not in legacy_trunc
     anchor1 = legacy_trunc["boundary_anchor"]
