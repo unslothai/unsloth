@@ -1248,8 +1248,17 @@ def _path_key(path: str) -> str:
     return os.path.normcase(path).replace("\\", "/").rstrip("/")
 
 
+def _local_load_path(model: str, quant: Optional[str]) -> str:
+    """A shared directory gets a routing suffix only while two quants are served."""
+    if quant:
+        base = model.removesuffix(f":{quant}")
+        if base != model and _is_local(base) and not os.path.exists(model):
+            return base
+    return model
+
+
 def _served_key(served: tuple) -> tuple:
-    return _path_key(served[0]), (served[1] or "").lower()
+    return _path_key(_local_load_path(*served)), (served[1] or "").lower()
 
 
 def _served_label(served: tuple) -> str:
@@ -1412,8 +1421,13 @@ class HttpChatBackend:
             )
             else None
         )
+        # Status adds :quant to a shared checkpoint for routing. Keep that key
+        # for the guard and chat, but the loader needs the directory itself.
         if resident_variant:
             payload["gguf_variant"] = resident_variant
+            if expected_resident:
+                payload["model_path"] = _local_load_path(model, resident_variant)
+        scoped_local = payload["model_path"] != model
         self.gguf_variant = resident_variant
         if resident:
             from unsloth_cli.commands.start import _resident_reload_payload
@@ -1444,8 +1458,14 @@ class HttpChatBackend:
                 param_hint = "--image-generator",
             )
         self.supports_images = bool(loaded.get("is_vision"))
-        self._model_id = self._pinned_model_id(loaded.get("model") or model, loaded, payload)
-        if _is_local(self._model_id):
+        self._model_id = (
+            model
+            if scoped_local
+            else self._pinned_model_id(loaded.get("model") or model, loaded, payload)
+        )
+        if scoped_local:
+            self._watched = (model, (payload["model_path"], resident_variant))
+        elif _is_local(self._model_id):
             serving = self._serving(self._model_id)
             if serving and _path_key(serving[0]) == _path_key(self._model_id):
                 self._watched = (self._model_id, serving)

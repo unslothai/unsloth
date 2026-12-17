@@ -2558,11 +2558,29 @@ def test_native_picker_turn_keeps_the_selected_extra_slot(backends, monkeypatch)
         expected_native_load_id = "kept-load",
     )
 
+    producer = None
+
     async def produce(*args, **kwargs):
+        nonlocal producer
+        event = request.state.generation_cancel_event
+        assert extra.refs > 0
+        assert event in extra.generations
+        assert extra not in model_slots.eviction_victims(None, 1)
+        with pytest.raises(HTTPException):
+            inf._raise_or_cancel_slot_generations(extra, force = False)
+        # The stream's tracker takes over before the admission tracker exits.
+        producer = inf._TrackedCancel(event)
+        producer.__enter__()
         return inf.get_llama_cpp_backend()
 
     monkeypatch.setattr(inf, "produce_openai_chat_completions", produce)
     assert asyncio.run(inf.openai_chat_completions(payload, request, "owner")) is extra.llama
+    try:
+        assert extra.refs == 0
+        assert request.state.generation_cancel_event in extra.generations
+    finally:
+        producer.__exit__(None, None, None)
+    assert not extra.generations
     inf.disable_openai_auto_switch_for_request(request.scope)
     with pytest.raises(HTTPException) as exc:
         asyncio.run(inf.openai_chat_completions(payload, request, "owner"))

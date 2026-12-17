@@ -5785,6 +5785,9 @@ class _TrackedCancel:
             self._slot = routed_slot.get()
             if self._slot is not None:
                 with model_slots.lock:
+                    # Admission and the stream can briefly track the same cancellation event.
+                    refs = self._slot.generation_refs
+                    refs[self.event] = refs.get(self.event, 0) + 1
                     self._slot.generations.add(self.event)
         if should_cancel:
             self.event.set()
@@ -5808,7 +5811,11 @@ class _TrackedCancel:
             self._active.__exit__(*exc)
         if self._slot is not None:
             with model_slots.lock:
-                self._slot.generations.discard(self.event)
+                refs = self._slot.generation_refs
+                refs[self.event] -= 1
+                if not refs[self.event]:
+                    del refs[self.event]
+                    self._slot.generations.discard(self.event)
             self._slot = None
         return False
 
@@ -36566,7 +36573,9 @@ async def _pin_native_chat_turn(request: Request, expected: Optional[str]):
             if not backend.is_loaded and not _auto_switch_opted_out(request):
                 # Native turns omit the model name. Route by the selected load, not its label.
                 for slot in model_slots.visible():
-                    if getattr(slot.llama, "_native_load_id", None) == expected:
+                    if getattr(
+                        slot.llama, "_native_load_id", None
+                    ) == expected and model_slots.reserve(slot):
                         routed_slot.set(slot)
                         model_slots.mark_used(slot)
                         backend = slot.llama
@@ -36581,7 +36590,7 @@ async def _pin_native_chat_turn(request: Request, expected: Optional[str]):
                 )
             event = _chat_cancel_event(request)
             request.state.generation_cancel_event = event
-            stack.enter_context(active_generations.ActiveGeneration(event))
+            stack.enter_context(_TrackedCancel(event))
         yield
 
 
