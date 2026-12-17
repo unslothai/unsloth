@@ -201,7 +201,6 @@ export async function prepareCharacterRun(
     /** Resolved once per send, so the speaker cannot change between its model and its prompt. */
     turn?: CharacterTurn | null;
     model?: Pick<CharacterReplyMeta, "model" | "modelFallback">;
-    /** The model this turn runs on, for {{model}} in the prompt. */
     modelName?: string;
   },
 ): Promise<CharacterRun | null> {

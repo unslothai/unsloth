@@ -603,7 +603,6 @@ function RootLayout() {
         to: "/chat",
         search: projectId ? { project: projectId } : { new: createNavigationNonce() },
       });
-    // A project or temporary chat stays plain: the default assistant is for an ordinary New chat.
     if (
       !projectId &&
       !options?.incognito &&

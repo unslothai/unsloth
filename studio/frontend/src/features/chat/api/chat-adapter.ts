@@ -2738,13 +2738,11 @@ export async function resolveChatInstructions(
 }
 
 /** A character prompt behind the blocks a send puts ahead of it: AGENTS.md, project instructions, global system prompt. */
-/** An assistant limited to some MCP servers sends only those; every other chat sends none. */
 function mcpServerScope(threadId: string | null | undefined): { mcp_server_ids?: string[] } {
   const ids = assistantMcpServerIds(threadId);
   return ids ? { mcp_server_ids: ids } : {};
 }
 
-/** A repo id's last segment, as people name a model ("Qwen3-8B-GGUF", not "unsloth/Qwen3-8B-GGUF"). */
 function displayModelName(id: string | null | undefined): string | undefined {
   if (!id) return undefined;
   return id.split(/[\\/]/).filter(Boolean).pop() ?? id;

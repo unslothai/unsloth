@@ -3,8 +3,7 @@
 
 import { useCharactersStore } from "./store";
 
-/** The MCP servers a one-on-one assistant chat may use; undefined is every enabled one.
- *  Read live, so a change on the assistant's page applies to its open chats too. */
+/** Read live, so a change on the assistant's page also applies to its open chats. */
 export function assistantMcpServerIds(threadId: string | null | undefined): string[] | undefined {
   if (!threadId) return undefined;
   const state = useCharactersStore.getState();

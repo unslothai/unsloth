@@ -13,7 +13,6 @@ export interface MacroContext {
   random?: () => number;
   /** Stops expanding past this many characters, so a macro-heavy card cannot balloon in memory. */
   limit?: number;
-  /** The model answering, for {{model}}. */
   model?: string;
 }
 

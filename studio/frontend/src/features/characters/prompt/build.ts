@@ -57,7 +57,6 @@ export interface BuildInput {
   /** The turn asks for the user's line: no post-history instructions, no character nudge at the end. */
   forUser?: boolean;
   options?: CharacterPromptOptions;
-  /** The answering model's name, for {{model}}. */
   model?: string;
 }
 

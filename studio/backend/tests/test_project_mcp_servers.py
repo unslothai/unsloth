@@ -182,7 +182,6 @@ def test_a_chat_limited_to_some_mcp_servers_lists_only_those(monkeypatch):
     async def run():
         assert await listed("unfiled", [alpha]) == {f"mcp__{alpha}__echo"}
         assert await listed("unfiled", None) == {f"mcp__{alpha}__echo", f"mcp__{beta}__echo"}
-        # Narrows the project's set, never widens it.
         assert await listed(tools.project_session_id("only-beta"), [alpha]) == set()
 
     asyncio.run(run())

@@ -38,7 +38,6 @@ import {
   thinkingLevelLabel,
 } from "@/features/chat/thinking-levels";
 
-/** "settings": each control as a standard Settings row. */
 export const AssistantSettingsLayout = createContext<"editor" | "settings">("editor");
 
 export const ASSISTANT_ROW_ICON = "mr-[calc(6px*var(--ui-space-scale,1))] size-[calc(18px*var(--ui-space-scale,1))]";
@@ -399,7 +398,6 @@ function Field({ icon, label, hint, children }: { icon?: ReactNode; label: strin
 const ALL_SERVERS = "__all__";
 const SOME_SERVERS = "__some__";
 
-/** All enabled servers, or only the ticked ones: an assistant need not see every tool you have. */
 function McpServerPicker({ assistant, onChange }: SettingsProps) {
   const t = useT();
   const [servers, setServers] = useState<McpServerConfig[] | null>(null);

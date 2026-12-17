@@ -5,8 +5,7 @@ import "@/i18n/en/surfaces";
 import { translate } from "@/i18n";
 import { toast } from "@/lib/toast";
 
-// The assistant preferences store's persisted key, read directly so the shell need not load the
-// characters feature until New chat actually opens an assistant.
+// Read directly, so the shell loads the characters feature only when New chat opens an assistant.
 const ASSISTANT_PREFERENCES_KEY = "unsloth_assistant_preferences";
 
 function defaultAssistantId(): string | null {
@@ -19,7 +18,6 @@ function defaultAssistantId(): string | null {
   }
 }
 
-/** Starts New chat as the default assistant, if one is set; false leaves the caller's plain chat to it. */
 export function newChatAsDefaultAssistant(openThread: (threadId: string) => void, plain: () => void): boolean {
   const id = defaultAssistantId();
   if (!id) return false;

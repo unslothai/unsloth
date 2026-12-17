@@ -66,7 +66,6 @@ export function AssistantsTab() {
     prefs.set({ newDefaults: kept });
   };
   const editor = { assistant: defaults, onChange: setDefaults };
-  // A deleted default reads as a plain chat, which is what New chat falls back to.
   const defaultId =
     prefs.defaultAssistantId && assistants?.some((a) => a.id === prefs.defaultAssistantId)
       ? prefs.defaultAssistantId
@@ -78,7 +77,6 @@ export function AssistantsTab() {
     </SettingsRow>
   );
 
-  // A card without the assistant extension imports as a character; from here it is meant as an assistant.
   const importAssistants = () =>
     openFilePicker(`${CARD_EXTENSIONS},image/png,application/json`, (files) => {
       void importCards(files, t).then(async (imported) => {

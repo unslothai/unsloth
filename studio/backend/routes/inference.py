@@ -7009,7 +7009,7 @@ async def _select_request_tools(
         scheduled_server_ids = getattr(payload, "_scheduled_mcp_server_ids", None)
         if scheduled_server_ids is None:
             await set_mcp_project_scope(getattr(payload, "session_id", None))
-            # A chat (an assistant's, say) limited to some servers narrows the project's set.
+            # Narrows any project scope, never widens it.
             chat_server_ids = getattr(payload, "mcp_server_ids", None)
             if chat_server_ids is not None:
                 narrow_mcp_server_scope(chat_server_ids)

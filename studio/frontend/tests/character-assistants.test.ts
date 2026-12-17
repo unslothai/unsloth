@@ -163,7 +163,6 @@ test("assistants have their own settings page, linked from the profile", async (
   for (const section of ["AssistantToolSettings", "ThinkingPicker", "AssistantContextSettings", "AssistantSamplingSettings", "SpeakerModelEditor"]) {
     assert.match(page, new RegExp(`<${section}\\b`), section);
   }
-  // A model cleared on the page clears it on the server, instead of leaving the old one.
   assert.match(page, /draft\.model \? \{ assistant, model: draft\.model \} : \{ assistant, clear: \["model"\] \}/);
 });
 
@@ -177,12 +176,10 @@ test("Settings has an Assistants page: default assistant, chat chips, import and
   for (const piece of ["AssistantToolSettings", "ThinkingPicker"]) {
     assert.match(tab, new RegExp(`<${piece}\\b`), piece);
   }
-  // Sampling depends on the model, so new assistants never get a global sampling default.
   assert.doesNotMatch(tab, /<AssistantSamplingSettings\b/);
   assert.match(read("features/characters/assistant-preferences-store.ts"), /const NEW_DEFAULT_KEYS = \["webSearch", "webFetch", "deepResearch", "codeTools", "mcpTools", "thinking", "thinkingEffort"\] as const;/);
   assert.match(read("features/characters/hooks/use-character-draft.ts"), /assistant: newAssistantSettings\(\)/);
   assert.match(tab, /prefs\.set\(\{ defaultAssistantId: value === PLAIN_CHAT \? null : value \}\)/);
-  // A card imported from here becomes an assistant.
   assert.match(tab, /if \(character\.assistant\) continue;\s*const updated = await updateCharacter\(character\.id, \{ assistant: \{ emoji: "", starters: \[\] \} \}\)/);
   assert.match(tab, /exportCharacter\(assistant, "json", t\)/);
   assert.match(tab, /navigate\(\{ to: "\/characters\/\$characterId\/settings", params: \{ characterId \} \}\)/);
@@ -199,7 +196,6 @@ test("New chat opens the default assistant, but never for a project or temporary
   const sidebar = read("components/app-sidebar.tsx");
   assert.match(sidebar, /if \(!\(!projectId && newChatAsDefaultAssistant\(/);
   const helper = read("lib/default-assistant.ts");
-  // Loaded on demand, and a failed start falls back to a plain chat.
   assert.match(helper, /void import\("@\/features\/characters\/actions"\)/);
   // The key the shell reads must stay the store's own.
   assert.match(read("features/characters/assistant-preferences-store.ts"), /name: "unsloth_assistant_preferences"/);
