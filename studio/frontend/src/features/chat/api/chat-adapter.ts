@@ -522,7 +522,7 @@ import {
   generativeUiModeInstruction,
 } from "../utils/generative-ui-request";
 import { useChatPreferencesStore } from "../stores/chat-preferences-store";
-import { GENERATIVE_UI_TOOL_NAME, generativeUiModeInstructionFor } from "@/features/generative-ui";
+import { GENERATIVE_UI_TOOL_NAME, generativeUiModeInstructionFor } from "../../generative-ui/types.ts";
 import {
   type AgentsMdRecord,
   agentsMdEditCount,

@@ -4,7 +4,7 @@
 import {
   generativeUiEnabled,
   generativeUiModeInstructionFor,
-} from "@/features/generative-ui";
+} from "../../generative-ui/types.ts";
 import { useChatPreferencesStore } from "../stores/chat-preferences-store";
 
 /**
