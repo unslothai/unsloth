@@ -540,6 +540,8 @@ function ChatTemplateSetting({
   );
 }
 
+const formatCount = (v: number) => v.toLocaleString();
+
 function MaxSeqLengthSetting({
   value,
   max,
@@ -594,9 +596,8 @@ function MaxSeqLengthSetting({
           max={inputMax}
           step={MAX_SEQ_LENGTH_STEP}
           onChange={onChange}
-          displayValue={
-            isMlx && windowUnknown && !dragging ? unknownLabel : (draft ?? value).toLocaleString()
-          }
+          displayValue={isMlx && windowUnknown && !dragging ? unknownLabel : undefined}
+          formatValue={formatCount}
           derived={isMlx && !pinned && !dragging}
           ariaLabel={label}
           className={NUMBER_INPUT_CLASS}
@@ -727,7 +728,8 @@ function GgufContextLengthSetting({
         max={max}
         step={1}
         onChange={onChange}
-        displayValue={isAuto ? t("modelConfigPage.common.auto") : shown.toLocaleString()}
+        displayValue={isAuto ? t("modelConfigPage.common.auto") : undefined}
+        formatValue={formatCount}
         emptyOnFocus={isAuto && autoValue == null}
         placeholder={isAuto ? t("modelConfigPage.common.auto") : undefined}
         ariaLabel={t("modelConfigPage.context.label")}
