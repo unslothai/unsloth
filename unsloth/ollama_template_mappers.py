@@ -1416,12 +1416,11 @@ TEMPLATE """
 {{- if eq $msg.Role "user" }}{{ $lastUserIdx = $idx }}{{ end -}}
 {{- end }}
 {{- if or .System .Tools }}<|im_start|>system
-{{ if .System }}
-{{ .System }}
+{{ if .System }}{{ .System }}
 {{- end }}
-{{- if .Tools }}
+{{- if .Tools }}{{ if .System }}
 
-# Tools
+{{ end }}# Tools
 
 You may call one or more functions to assist with the user query.
 

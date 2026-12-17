@@ -72,3 +72,10 @@ def test_generation_prompt_matches_fine_tuning_template(name, hf_template, role_
     assert role_marker + "\n{{ end }}" in body
     ollama_suffix = body[body.rindex("}}") + 2 :]
     assert role_marker + "\n" + ollama_suffix == hf_prompt[-len(role_marker) - 1 :]
+
+
+def test_qwen3_instruct_system_prompt_has_no_leading_newline():
+    # HF: "<|im_start|>system\n{system}", plus "\n\n" before "# Tools" only after a system prompt.
+    body = _template_body(OLLAMA_TEMPLATES["qwen3-instruct"])
+    assert "<|im_start|>system\n{{ if .System }}{{ .System }}\n{{- end }}" in body
+    assert "{{- if .Tools }}{{ if .System }}\n\n{{ end }}# Tools" in body
