@@ -56,8 +56,11 @@ def gfx1151(monkeypatch, request):
 def test_explicit_int8_runs_w8a8_on_gfx1151(gfx1151, family):
     assert tq.rdna_explicit_int8_reason(_target(), family) is not None
     assert tq.rdna_explicit_w8a8_reason(_target(), family)
-    # AUTO is untouched: it keeps its own table (bf16 on gfx1151 for both)
-    assert tq.rdna_auto_w8a8_reason(_target(), family) is None
+    # AUTO keeps bf16 for Krea-2; Z-Image's AUTO row reads the same hosted file on gfx1151 (rdna_auto_w8a8)
+    if family == "z-image":
+        assert tq.rdna_auto_w8a8_reason(_target(), family) is not None
+    else:
+        assert tq.rdna_auto_w8a8_reason(_target(), family) is None
 
 
 @pytest.mark.parametrize("family", FAMILIES)
@@ -114,8 +117,10 @@ def test_other_families_are_unchanged():
         "flux.3-klein-base",
         "ltx-2.5",
     } == set(FAMILIES)
-    for family in FAMILIES:
-        assert family not in tq._FAMILY_RDNA_AUTO_W8A8
+    assert "krea-2" not in tq._FAMILY_RDNA_AUTO_W8A8
+    # Z-Image's AUTO row is hosted-file only (gfx1151), never the quantise-at-load AUTO route
+    assert "z-image" in tq._FAMILY_RDNA_AUTO_W8A8
+    assert "z-image" in tq.RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY
 
 
 def test_krea2_w8a8_quantises_on_the_card(gfx1151, monkeypatch):

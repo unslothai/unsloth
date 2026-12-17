@@ -384,6 +384,15 @@ _ZIMAGE_RDNA_EXPLICIT_W8A8 = (
     "compiled int8 W8A8 ConvRot g256 (hosted file) measured 19.9 -> 18.0 s/image (Windows) and 19.5 -> 17.1 "
     "(Linux) against compiled weight-only int8 on gfx1151 (1024^2, 8 steps)"
 )
+# rdna_auto_w8a8 for Z-Image: gfx1151 only (RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY), the hosted INT8-ConvRot file read as
+# W8A8 exactly as an explicit int8 pick does (renders identical to it). AMD CI Dec 17 (runs 49960221774 Linux,
+# 49960277416 Windows), Z-Image-Turbo 1024^2, 8 steps, N=1, fresh processes: 16.97 vs 17.30 s/image (Linux) and 17.91
+# vs 18.61 (Windows) against AUTO's compiled bf16, peak VRAM 23.1 vs 29.2 / 24.4 vs 34.9 GiB, load no slower. The
+# undistilled base (prequant_excluded_bases) has no hosted file and keeps bf16.
+_ZIMAGE_RDNA_AUTO_W8A8 = (
+    "compiled int8 W8A8 ConvRot g256 (hosted file) measured 16.97 vs 17.30 s/image (Linux) and 17.91 vs 18.61 "
+    "(Windows) against compiled bf16 on gfx1151 (1024^2, 8 steps), peak VRAM 6-10 GiB lower"
+)
 # rdna_auto_w8a8 for FLUX.3 Klein: gfx1151 only (RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY), ROCm 7.13, 1024^2 edit, compiled,
 # AMD CI Dec 13 (runs 49145791700 Linux, 49145796052 Windows): AUTO reads the hosted INT8-ConvRot file, and cold start
 # (load + first image) is no slower than bf16 AUTO (Linux median 82.8 vs 86.1 s, Windows 95.9 vs 97.5 s), LPIPS 0.005.
@@ -1347,6 +1356,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             auto_prefer = _GATED_AUTO_PREFER,
             turing_auto_int8 = _ZIMAGE_TURING_AUTO_INT8,
             rdna_explicit_w8a8 = _ZIMAGE_RDNA_EXPLICIT_W8A8,
+            rdna_auto_w8a8 = _ZIMAGE_RDNA_AUTO_W8A8,
             preview_factors = "zimage",
         ),
         # B200 too: 1 of 4 fresh servers picked R0_BLOCK 1024 (others 4096) and rendered other latents. gfx1151: the
