@@ -44,7 +44,10 @@ def _env(monkeypatch):
 
 
 def _plan(tmp_path, monkeypatch, box, host_mib):
-    monkeypatch.setattr(LlamaCppBackend, "_unified_host_available_mib", lambda self: host_mib)
+    # raising=False: the base has no such reader, and its plan is the one under comparison.
+    monkeypatch.setattr(
+        LlamaCppBackend, "_unified_host_available_mib", lambda self: host_mib, raising = False
+    )
     cmd, _backend = m._auto(tmp_path, **box)
     targets = [float(cmd[i + 1]) for i, t in enumerate(cmd) if t == "--fit-target"]
     return cmd, max(targets) if targets else 0.0
@@ -201,3 +204,16 @@ def test_a_cpu_only_load_still_frees_the_gpu_for_training(tmp_path, monkeypatch)
     assert backend._gpu_offload_active is False
     monkeypatch.setattr(type(backend), "is_active", property(lambda self: True), raising = False)
     assert model_slots.cpu_only(backend) is True
+
+
+def test_spark_windows_0356_plan_is_not_floored_at_8192(tmp_path, monkeypatch):
+    """RTX Spark task 0356 (Windows ARM64, CUDA unified SoC, UD-IQ1_S, Auto): Studio sized the device
+    against the shared pool (71321 MiB free of a 112350 MiB pool) with about 52 GB of host memory
+    available, then logged "host RAM cannot hold a 32768-token spill of this reasoning model",
+    reduced the slots 4 -> 1 and auto-reduced 1048576 -> 8192. The same box served 32768 at 4 slots."""
+    box = dict(m.SPARK, memory = [(0, 71_321, 112_350)], ram_gib = 52)
+    cmd, fit_target = _plan(tmp_path, monkeypatch, box, 52 * 1024)
+    ctx = int(cmd[cmd.index("-c") + 1])
+    assert ctx >= 32768, ctx
+    # The fitter keeps the margin plus what host memory cannot back of the device's free reading.
+    assert 71_321 - fit_target <= 52 * 1024 - 2048
