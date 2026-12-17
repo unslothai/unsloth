@@ -85,8 +85,10 @@ class Channel:
         self,
         text: str,
         markdown: bool = False,
+        kind: str = "info",
     ) -> None:
-        """A system line for the owner, best effort."""
+        """A system line for the owner, best effort. `kind` ("turn", "model", "info") lets a
+        channel that keeps notices drop them once they stop being true."""
 
     async def typing(self, on: bool) -> None:
         pass

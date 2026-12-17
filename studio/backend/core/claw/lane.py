@@ -106,6 +106,8 @@ class ChatLane:
         pushed = claw.delivery.targets(origins)
         for channel in pushed:
             await channel.typing(True)
+        # What the last turn reported (stopped, failed) is over now.
+        await claw.studio.clear("turn")
         claw.emit_queue()
         try:
             thread_id = await asyncio.to_thread(claw.conversation.turn_thread, sent_in)
@@ -129,7 +131,7 @@ class ChatLane:
             empty = not reply.strip() and not context.files and not self.live_sent
             if empty:
                 reply = "(The model returned an empty reply.)"
-                await claw.studio.notice("The model returned an empty reply.")
+                await claw.studio.notice("The model returned an empty reply.", kind = "turn")
             if (result.finish_reason or "") == "length":
                 reply += "\n\n[claw] The reply hit the length limit and was cut off."
             # From here the answer is durable: a restart sends it instead of answering again.
@@ -178,7 +180,7 @@ class ChatLane:
                         finish_reason = "cancelled",
                     )
                 await asyncio.to_thread(store.mark_inbound, ids, "done")
-                await claw.delivery.notify("[claw] Stopped.", origins = origins)
+                await claw.delivery.notify("[claw] Stopped.", origins = origins, kind = "turn")
                 claw.emit("notice", "Turn cancelled.")
                 claw.emit("turn_finished", thread_id = self.thread_id, status = "cancelled")
             else:
@@ -188,6 +190,7 @@ class ChatLane:
                     f"[claw] Could not answer ({failure.code}): {failure.message[:300]}. Send /retry to try again.",
                     origins = origins,
                     durable = True,
+                    kind = "turn",
                 )
                 claw.emit("error", f"Turn failed: {failure.code}: {failure.message}")
                 claw.emit("turn_finished", thread_id = self.thread_id, status = "failed")
@@ -204,6 +207,7 @@ class ChatLane:
                 "[claw] The reply was interrupted. Send /retry to try again.",
                 origins = origins,
                 durable = True,
+                kind = "turn",
             )
             claw.emit("turn_finished", thread_id = self.thread_id, status = "failed")
         except Exception as exc:
@@ -214,6 +218,7 @@ class ChatLane:
                 f"[claw] Internal error: {str(exc)[:200]}. Send /retry to try again.",
                 origins = origins,
                 durable = True,
+                kind = "turn",
             )
             claw.emit("error", f"Turn crashed: {exc}")
             claw.emit("turn_finished", thread_id = self.thread_id, status = "failed")

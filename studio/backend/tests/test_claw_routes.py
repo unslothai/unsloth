@@ -290,3 +290,82 @@ def test_the_claw_project_stays_out_of_the_users_chats(app, client):
     assert put.status_code == 409
     rename = client.patch(f"/api/chat/threads/{thread_id}", json = {"title": "Renamed"})
     assert rename.status_code == 200
+
+
+def test_job_routes_manage_the_claws_jobs(client):
+    from core.claw import jobs
+
+    client.get("/api/claw/files")  # the workspace exists
+    jobs.manage(
+        {"action": "add", "name": "gguf-watch", "schedule": "weekdays 09:00", "goal": "x"}, "UTC"
+    )
+    listing = client.get("/api/claw/jobs").json()
+    (job,) = listing["jobs"]
+    assert job["slug"] == "gguf-watch" and job["enabled"] and job["deliver"] == "on_finding"
+    assert job["timeout_minutes"] == 15 and job["last_run"] is None
+    assert listing["heartbeat"]["enabled"] is False
+    assert "paused" in client.post("/api/claw/jobs/gguf-watch/pause").json()["message"]
+    assert client.get("/api/claw/jobs").json()["jobs"][0]["enabled"] is False
+    client.post("/api/claw/jobs/gguf-watch/resume")
+    patched = client.patch(
+        "/api/claw/jobs/gguf-watch", json = {"deliver": "always", "timeout_minutes": 30}
+    )
+    assert patched.json()["deliver"] == "always" and patched.json()["timeout_minutes"] == 30
+    assert (
+        client.patch("/api/claw/jobs/gguf-watch", json = {"timeout_minutes": 500}).status_code == 422
+    )
+    run = client.post("/api/claw/jobs/gguf-watch/run")
+    assert run.status_code == 200
+    runs = client.get("/api/claw/jobs/gguf-watch/runs").json()["runs"]
+    assert runs[0]["status"] == "queued" and runs[0]["source"] == "manual"
+    assert client.get("/api/claw/jobs/nope/runs").status_code == 404
+    assert client.delete("/api/claw/jobs/gguf-watch").status_code == 200
+    assert client.get("/api/claw/jobs").json()["jobs"] == []
+
+
+def test_settings_reach_a_running_claw_between_turns(app, client):
+    client.post("/api/claw/start", json = {})
+    service = claw_service._service
+    assert service.approval_timeout_s("chat") == 30 * 60
+    client.patch(
+        "/api/claw/settings",
+        json = {"approvals": {"timeout_minutes": 5, "jobs": "deny"}, "chat": {"max_tool_calls": 7}},
+    )
+    assert service.approval_timeout_s("chat") == 5 * 60
+    assert service.refuses("job") is True
+    assert service.lane.chat_tool_calls() == 7
+    client.patch("/api/claw/settings", json = {"heartbeat": {"enabled": True, "every_minutes": 45}})
+    beat = client.get("/api/claw/jobs").json()["heartbeat"]
+    assert beat["enabled"] and beat["every_minutes"] == 45 and beat["next_run_at"]
+
+
+def test_a_sent_file_is_listed_on_the_reply_and_served_from_the_claw_home(app, client):
+    from core.claw import tools, workspace
+
+    client.post("/api/claw/start", json = {})
+    root = workspace.workspace_dir()
+    os.makedirs(os.path.join(root, "out"), exist_ok = True)
+    with open(os.path.join(root, "out", "report.txt"), "w") as handle:
+        handle.write("the report")
+
+    def reply(messages, context, thread):
+        result = tools.execute("send_file", {"path": "out/report.txt", "caption": "Weekly"})
+        assert result.startswith("Queued")
+        return "Here it is."
+
+    app.state.script.reply = reply
+    client.post("/api/claw/messages", data = {"client_id": str(uuid.uuid4()), "text": "send it"})
+    from core.claw import conversation
+    from storage import studio_db
+
+    def reply_files():
+        messages = studio_db.list_chat_messages(store.get_state(conversation.THREAD_STATE_KEY))
+        done = [m for m in messages if m["role"] == "assistant" and m["content"]]
+        return done[-1]["metadata"]["claw"]["files"] if done else None
+
+    assert _wait(lambda: reply_files() is not None)
+    (sent,) = reply_files()
+    assert sent["name"] == "report.txt" and sent["caption"] == "Weekly" and sent["size"] == 10
+    assert "path" not in sent
+    served = client.get(f"/api/claw/attachments/sent/{sent['id']}/report.txt")
+    assert served.status_code == 200 and served.content == b"the report"

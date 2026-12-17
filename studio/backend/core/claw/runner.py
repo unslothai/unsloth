@@ -143,7 +143,8 @@ class JobRunner:
             else:
                 user = await asyncio.to_thread(jobs.run_user_message, job, started, previous)
             user_id = str(uuid.uuid4())
-            await asyncio.to_thread(self._save_job_user, thread_id, user_id, user, run["id"])
+            brief = {"jobRunId": run["id"], "brief": kind, "job": job["slug"]}
+            await asyncio.to_thread(self._save_job_user, thread_id, user_id, user, brief)
             state = await self.wait_model(job, cancel)
             system = await asyncio.to_thread(
                 claw.system_prompt,
@@ -313,7 +314,7 @@ class JobRunner:
         )
 
     @staticmethod
-    def _save_job_user(thread_id: str, user_id: str, text: str, run_id: str) -> None:
+    def _save_job_user(thread_id: str, user_id: str, text: str, brief: dict) -> None:
         from storage import studio_db
         studio_db.sync_chat_messages(
             thread_id,
@@ -324,7 +325,8 @@ class JobRunner:
                     "parentId": None,
                     "role": "user",
                     "content": [{"type": "text", "text": text}],
-                    "metadata": {"claw": {"jobRunId": run_id}},
+                    # The window shows this run brief folded, under the job's name.
+                    "metadata": {"claw": brief},
                     "createdAt": store.now_ms(),
                 }
             ],

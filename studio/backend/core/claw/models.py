@@ -144,6 +144,7 @@ class ModelKeeper:
             if state["ready"]:
                 if self.notice_sent:
                     self.notice_sent = False
+                    await claw.studio.clear("model")
                     claw.emit("model", model_state = "ready")
                 self.keep_launch()
                 return state
@@ -166,7 +167,7 @@ class ModelKeeper:
                     text = (
                         "[claw] No model is loaded in Unsloth Studio. Load one, or send /model ID."
                     )
-                await claw.delivery.notify(text, origins = origins)
+                await claw.delivery.notify(text, origins = origins, kind = "model")
                 claw.emit(
                     "notice",
                     "Waiting for the model.",

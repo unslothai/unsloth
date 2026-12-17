@@ -36,13 +36,26 @@ class StudioChannel(Channel):
         self,
         text: str,
         markdown: bool = False,
+        kind: str = "info",
     ) -> None:
         text = text.removeprefix("[claw] ").strip()
         if not text:
             return
-        entry = {"id": uuid.uuid4().hex, "at": store.now_ms(), "text": text, "markdown": markdown}
+        entry = {
+            "id": uuid.uuid4().hex,
+            "at": store.now_ms(),
+            "text": text,
+            "markdown": markdown,
+            "kind": kind,
+        }
         await asyncio.to_thread(_keep_notice, entry)
         self.claw.emit("studio_notice", notice = entry)
+
+    async def clear(self, kind: str) -> None:
+        """Drop the notices of `kind` that are no longer true (a new turn, the model back)."""
+        removed = await asyncio.to_thread(_drop_kind, kind)
+        if removed:
+            self.claw.emit("studio_notices_cleared", ids = removed)
 
     async def ask_approval(self, request: "ApprovalRequest") -> None:
         self.claw.emit("approval", approval = request.view())
@@ -57,6 +70,14 @@ class StudioChannel(Channel):
 def _keep_notice(entry: dict) -> None:
     notices = store.get_state(NOTICES_KEY, [])
     store.set_state(NOTICES_KEY, [*notices, entry][-NOTICES_KEEP:])
+
+
+def _drop_kind(kind: str) -> list[str]:
+    notices = store.get_state(NOTICES_KEY, [])
+    kept = [item for item in notices if item.get("kind") != kind]
+    if len(kept) != len(notices):
+        store.set_state(NOTICES_KEY, kept)
+    return [item["id"] for item in notices if item.get("kind") == kind]
 
 
 def recent_notices() -> list[dict]:

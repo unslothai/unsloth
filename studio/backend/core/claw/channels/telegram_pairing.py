@@ -65,11 +65,14 @@ class PairingSession:
         self.task: Optional[asyncio.Task] = None
 
     def view(self) -> dict[str, Any]:
-        view: dict[str, Any] = {"state": self.state, "expires_at": self.expires_at}
+        view: dict[str, Any] = {
+            "state": self.state,
+            "expires_at": self.expires_at,
+            "bot_username": self.bot_username,
+        }
         if self.state in ("waiting", "saving"):
             view["code"] = self.code
             view["deep_link"] = f"https://t.me/{self.bot_username}?start={self.code}"
-            view["bot_username"] = self.bot_username
         if self.owner_user_id is not None:
             view["owner_user_id"] = self.owner_user_id
         if self.error:
