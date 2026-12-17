@@ -197,8 +197,6 @@ def test_discussion_213_respawns_grow_the_crashed_device_then_fall_back(hip_bina
     ids = ["explicit-ctx-default-slots", "studio-ctx-explicit-slots", "studio-picks-both"],
 )
 def test_only_studio_picks_shrink(hip_binary, auto_ctx, from_default, want):
-    from dataclasses import replace
-
     backend, spawned = _recovering_backend()
     backend.load_model(
         replace(INTENT, max_seq_length_auto_derived = auto_ctx, n_parallel_from_default = from_default)
@@ -475,7 +473,13 @@ def test_the_context_fallback_halves_the_served_context():
         max_seq_length_auto_derived = True,
     )
     smaller, _notice = backend._gpu_oom_fallback(asked)
-    assert smaller.n_ctx == 8192
+    assert smaller.n_ctx == 8192 and smaller.max_seq_length_auto_derived
+    # An Auto context (0) halves what was served and stays Studio's for the next fit.
+    backend._gpu_oom_fallback_stage = 1
+    auto, _notice = backend._gpu_oom_fallback(
+        replace(asked, n_ctx = 0, max_seq_length_auto_derived = False)
+    )
+    assert (auto.n_ctx, auto.max_seq_length_auto_derived) == (8192, True)
     # The same context chosen by the user is never reduced; no other fallback is left here.
     backend._gpu_oom_fallback_stage = 1
     assert backend._gpu_oom_fallback(replace(asked, max_seq_length_auto_derived = False)) is None

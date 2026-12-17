@@ -52711,14 +52711,18 @@ class LlamaCppBackend:
                 new_slots = max(1, slots // 2) if intent.n_parallel_from_default else slots
                 if (ctx and new_ctx < ctx) or new_slots < slots:
                     changes = []
-                    if ctx and new_ctx < ctx:
+                    halved = bool(ctx and new_ctx < ctx)
+                    if halved:
                         changes.append(f"half the context ({ctx} -> {new_ctx} tokens)")
                     if new_slots < slots:
                         changes.append(f"{new_slots} parallel slot(s) instead of {slots}")
                     return (
                         replace(
                             intent,
-                            n_ctx = new_ctx if ctx and new_ctx < ctx else intent.n_ctx,
+                            n_ctx = new_ctx if halved else intent.n_ctx,
+                            # A halved Auto context stays Studio's, so the fit may still shrink it.
+                            max_seq_length_auto_derived = halved
+                            or intent.max_seq_length_auto_derived,
                             n_parallel = new_slots,
                             n_parallel_from_default = new_slots == slots
                             and intent.n_parallel_from_default,
