@@ -25,10 +25,14 @@ import os
 from typing import Any, Optional
 
 FP16_CARD_HOSTED_INT8_ENV = "UNSLOTH_FP16_CARD_HOSTED_INT8"
+FP16_CARD_HOSTED_INT8_ZIMAGE_ENV = "UNSLOTH_FP16_CARD_HOSTED_INT8_ZIMAGE"
 # Families whose hosted read was scored on a T4 against a dense float16 reference (Qwen-Image-2.1 16 prompts, FLUX.3
-# klein 8; MOSS-Image against float32, see below). Others keep the at-load build until measured: the hosted codes are
-# not the at-load codes (see the module docstring).
-FP16_CARD_HOSTED_INT8_FAMILIES = frozenset({"qwen-image-2.1", "flux.3-klein", "moss-image"})
+# klein 8, Z-Image-Turbo 16; MOSS-Image against float32, see below). Others keep the at-load build until measured: the
+# hosted codes are not the at-load codes (see the module docstring). The undistilled Tongyi-MAI/Z-Image is not the
+# family's Hub base, so _official_hub_base keeps it out.
+FP16_CARD_HOSTED_INT8_FAMILIES = frozenset(
+    {"qwen-image-2.1", "flux.3-klein", "moss-image", "z-image"}
+)
 # AUTO takes the hosted build on any host: MOSS-Image SFT on a T4, hosted 14.51 s/step LPIPS 0.023 vs per-row int8
 # 37.35 s/step LPIPS 0.029 and dense float32 36.01 s/step.
 FP16_CARD_HOSTED_INT8_AUTO_FAMILIES = frozenset({"moss-image"})
@@ -40,6 +44,13 @@ _TAG = "diffusion.fp16_hosted_int8"
 def fp16_card_hosted_int8_enabled() -> bool:
     raw = (os.environ.get(FP16_CARD_HOSTED_INT8_ENV) or "").strip().lower()
     return raw not in ("0", "off", "false", "no")
+
+
+def fp16_card_hosted_int8_family_enabled(family_name: Optional[str]) -> bool:
+    if family_name == "z-image":
+        raw = (os.environ.get(FP16_CARD_HOSTED_INT8_ZIMAGE_ENV) or "").strip().lower()
+        return raw not in ("0", "off", "false", "no")
+    return True
 
 
 def _official_hub_base(fam: Any, base: Optional[str]) -> bool:
@@ -86,7 +97,9 @@ def fp16_card_hosted_int8_reason(
         ):
             return None
         name = getattr(fam, "name", None)
-        if name not in FP16_CARD_HOSTED_INT8_FAMILIES:
+        if name not in FP16_CARD_HOSTED_INT8_FAMILIES or not fp16_card_hosted_int8_family_enabled(
+            name
+        ):
             return None
         if _hosted_convrot_file(fam) is None or not int8_convrot_enabled(name):
             return None
