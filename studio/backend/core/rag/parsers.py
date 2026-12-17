@@ -134,6 +134,7 @@ _HTML_PAGE_LABEL_TAGS = frozenset(
     "a abbr b bdi bdo cite code del dfn em font i img ins kbd mark q s samp small span"
     " strong sub sup time u var wbr".split()
 )
+_HTML_PAGE_BREAK = {"epub:type": "pagebreak", "role": "doc-pagebreak"}
 _HTML_PAGE_NUMBER = re.compile(r"(?:page\s+)?\d+", re.IGNORECASE)
 # a browser never displays these; not <canvas>, whose fallback shows when scripting is off
 _HTML_UNRENDERED = frozenset(("audio", "video"))
@@ -500,15 +501,14 @@ class _Stripper(HTMLParser):
             if tag not in _HTML_PAGE_LABEL_TAGS or nested_link:
                 self._page_marker = None
         elif tag in _HTML_PAGE_MARKER_TAGS and attrs and not self._skip:
-            attrs = dict(attrs)
-            if (
-                "pagebreak" in (attrs.get("epub:type") or "").split()
-                or "doc-pagebreak" in (attrs.get("role") or "").split()
-            ) and not (
-                self._tag_positions.get("plaintext")
-                or any(self._tag_positions.get(raw) for raw in _HTML_RAW_TEXT)
-            ):
-                self._page_marker = (index, self._line, len(self._line))
+            for name, value in attrs:
+                if value and name in _HTML_PAGE_BREAK and _HTML_PAGE_BREAK[name] in value.split():
+                    if not (
+                        self._tag_positions.get("plaintext")
+                        or any(self._tag_positions.get(raw) for raw in _HTML_RAW_TEXT)
+                    ):
+                        self._page_marker = (index, self._line, len(self._line))
+                    break
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
