@@ -8621,6 +8621,7 @@ export const fr = {
       alwaysOn: "Toujours activé",
       loadFirst: "Chargez d'abord un modèle",
       preserveThinking: "Conserver la réflexion",
+      codexFastHint: "Le mode rapide consomme davantage de votre quota d’abonnement",
       fastMode: "Mode rapide",
       effort: "Effort de réflexion",
     },

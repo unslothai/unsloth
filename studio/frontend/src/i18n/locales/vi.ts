@@ -8920,6 +8920,7 @@ export const vi = {
       alwaysOn: "Luôn bật",
       loadFirst: "Hãy nạp một mô hình trước",
       preserveThinking: "Giữ lại phần suy nghĩ",
+      codexFastHint: "Chế độ nhanh tiêu tốn nhiều hạn mức của gói đăng ký hơn",
       fastMode: "Chế độ nhanh",
       effort: "Mức nỗ lực",
     },

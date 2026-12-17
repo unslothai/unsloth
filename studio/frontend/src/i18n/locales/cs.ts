@@ -8937,6 +8937,7 @@ export const cs = {
       alwaysOn: "Vždy zapnuto",
       loadFirst: "Nejprve načtěte model",
       preserveThinking: "Zachovat přemýšlení",
+      codexFastHint: "Rychlý režim vyčerpá limit předplatného rychleji",
       fastMode: "Rychlý režim",
       effort: "Úroveň uvažování",
     },

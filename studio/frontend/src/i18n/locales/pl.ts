@@ -8977,6 +8977,7 @@ export const pl = {
       alwaysOn: "Zawsze włączone",
       loadFirst: "Najpierw wczytaj model",
       preserveThinking: "Zachowaj myślenie",
+      codexFastHint: "Tryb szybki zużywa więcej z limitu subskrypcji",
       fastMode: "Tryb szybki",
       effort: "Wysiłek",
     },

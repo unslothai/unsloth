@@ -8504,6 +8504,7 @@ export const ar = {
       alwaysOn: "مفعّل دائمًا",
       loadFirst: "حمّل نموذجًا أولًا",
       preserveThinking: "الاحتفاظ بالتفكير",
+      codexFastHint: "يستهلك الوضع السريع قدرًا أكبر من حصة اشتراكك",
       fastMode: "الوضع السريع",
       effort: "الجهد",
     },

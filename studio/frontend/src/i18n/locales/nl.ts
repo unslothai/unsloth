@@ -8991,6 +8991,7 @@ export const nl = {
       alwaysOn: "Altijd aan",
       loadFirst: "Laad eerst een model",
       preserveThinking: "Denkwerk behouden",
+      codexFastHint: "In de snelle modus bereik je de gebruikslimiet van je abonnement sneller",
       fastMode: "Snelle modus",
       effort: "Inspanning",
     },

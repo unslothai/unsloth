@@ -8590,6 +8590,7 @@ export const he = {
       alwaysOn: "תמיד פעיל",
       loadFirst: "טען קודם מודל",
       preserveThinking: "שמור את החשיבה",
+      codexFastHint: "מצב מהיר מנצל חלק גדול יותר ממכסת המינוי שלך",
       fastMode: "מצב מהיר",
       effort: "מאמץ",
     },

@@ -8418,6 +8418,7 @@ export const ja = {
       alwaysOn: "常に有効",
       loadFirst: "先にモデルを読み込んでください",
       preserveThinking: "思考を保持",
+      codexFastHint: "高速モードではサブスクリプションの利用枠をより多く消費します",
       fastMode: "高速モード",
       effort: "思考の深さ",
     },

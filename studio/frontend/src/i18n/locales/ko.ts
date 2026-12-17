@@ -8457,6 +8457,7 @@ export const ko = {
       alwaysOn: "항상 켜짐",
       loadFirst: "먼저 모델을 로드하세요",
       preserveThinking: "생각 과정 유지",
+      codexFastHint: "빠른 모드는 구독 사용 한도를 더 많이 소모합니다",
       fastMode: "빠른 모드",
       effort: "추론 강도",
     },

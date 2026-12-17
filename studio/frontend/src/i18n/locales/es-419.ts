@@ -9020,6 +9020,7 @@ export const es419 = {
       alwaysOn: "Siempre activado",
       loadFirst: "Carga primero un modelo",
       preserveThinking: "Conservar el razonamiento",
+      codexFastHint: "El modo rápido consume más de la cuota de tu suscripción",
       fastMode: "Modo rápido",
       effort: "Esfuerzo",
     },

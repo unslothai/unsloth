@@ -8530,6 +8530,7 @@ export const zhTW = {
       alwaysOn: "一律啟用",
       loadFirst: "請先載入模型",
       preserveThinking: "保留思考過程",
+      codexFastHint: "快速模式會消耗更多訂閱額度",
       fastMode: "快速模式",
       effort: "推理強度",
     },

@@ -8522,6 +8522,7 @@ export const hi = {
       alwaysOn: "हमेशा चालू",
       loadFirst: "पहले कोई मॉडल लोड करें",
       preserveThinking: "सोच बनाए रखें",
+      codexFastHint: "फ़ास्ट मोड में आपके सब्सक्रिप्शन का ज़्यादा कोटा इस्तेमाल होता है",
       fastMode: "फ़ास्ट मोड",
       effort: "प्रयास",
     },
