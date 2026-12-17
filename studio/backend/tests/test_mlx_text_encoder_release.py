@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MLX Z-Image releases its text encoder once a prompt's embeddings are materialized (kill switch:
-UNSLOTH_DIFFUSION_MLX_RELEASE_TE=0); a new prompt reloads it from a snapshot, a cached prompt does not."""
-
 from __future__ import annotations
 
 import sys
@@ -66,7 +63,7 @@ def test_text_encoder_released_after_materialized_encode_and_reloaded_only_for_a
     assert model.text_encoder is None
     assert events == ["eval:emb:a", "release"]
 
-    assert _encode(model, "a") == ("emb:a", None)  # cached: no reload
+    assert _encode(model, "a") == ("emb:a", None)
     assert events == ["eval:emb:a", "release"]
 
     assert _encode(model, "b") == ("emb:b", None)
@@ -108,7 +105,6 @@ def test_a_failed_reload_caches_nothing(monkeypatch):
 def test_release_writes_one_snapshot_and_restore_rebuilds_the_quantized_encoder(
     monkeypatch, tmp_path
 ):
-    """The real release / restore against stub mlx / mflux modules: one snapshot write, same bits on reload."""
     saved: list[str] = []
     quantized: list[int] = []
     loaded: list[str] = []
@@ -161,7 +157,6 @@ def test_release_writes_one_snapshot_and_restore_rebuilds_the_quantized_encoder(
     assert runtime.release_text_encoder(model) is True
     assert len(saved) == 1, "the snapshot is written once and reused"
 
-    # A model built without a snapshot path (no release support) keeps its encoder.
     plain = types.SimpleNamespace(text_encoder = _TextEncoder())
     assert runtime.release_text_encoder(plain) is False
     assert plain.text_encoder is not None

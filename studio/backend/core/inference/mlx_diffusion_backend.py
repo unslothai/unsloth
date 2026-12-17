@@ -445,7 +445,6 @@ def _mflux_decodes_in_strips() -> bool:
 
 
 def release_text_encoder_enabled() -> bool:
-    """Kill switch: UNSLOTH_DIFFUSION_MLX_RELEASE_TE=0 keeps the text encoder resident between prompts."""
     value = os.environ.get("UNSLOTH_DIFFUSION_MLX_RELEASE_TE", "1").strip().lower()
     return value not in ("0", "false", "no", "off")
 
@@ -851,9 +850,8 @@ class MfluxRuntime:
             for start in range(0, len(arrays), 32):
                 mx.eval(arrays[start : start + 32])
         mx.eval(model.parameters())
-        # Where a released text encoder is reloaded from (written on the first release, reused by later loads).
         model._unsloth_te_bits = te_bits
-        try:  # an mflux without this module cannot rebuild the encoder, so it is never released
+        try:  # mflux without this module cannot rebuild the encoder, so never release it
             importlib.import_module("mflux.models.z_image.model.z_image_text_encoder.text_encoder")
         except ImportError:
             model._unsloth_te_snapshot = None
@@ -862,7 +860,6 @@ class MfluxRuntime:
         return model
 
     def release_text_encoder(self, model: Any) -> bool:
-        """Drop the text encoder after its embeddings are materialized; a new prompt reloads it (restore_text_encoder)."""
         import mlx.core as mx
         from mlx.utils import tree_flatten
 
