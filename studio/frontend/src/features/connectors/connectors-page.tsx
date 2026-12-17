@@ -282,6 +282,8 @@ export function ConnectorsPage() {
         if (!mounted.current || !currentRequest()) return;
         const probe = newProbe(result.ok, result.tool_count, result.error, result.sign_in_required);
         probe.discordApp = result.discord_app;
+        probe.telegramWebhook = result.telegram_webhook;
+        if (result.access_refused) resetConnection(server.id);
         if (server.use_oauth && probeRequiresSignIn(probe)) {
           resetConnection(server.id);
           setAuthState((current) => ({ ...current, [server.id]: "signed_out" }));
@@ -728,6 +730,7 @@ export function ConnectorsPage() {
         <ConnectorDetail
           key={server.id}
           discordApp={probes[server.id]?.discordApp}
+          telegramWebhook={probes[server.id]?.telegramWebhook}
           fromGoogle={view.fromGoogle}
           server={server}
           entry={entry}

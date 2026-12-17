@@ -357,6 +357,10 @@ class McpAccessRefused(Exception):
         super().__init__(f"The server refused {_REFUSED[status]}. {fix}")
 
 
+class BotTokenRefused(McpAccessRefused, ValueError):
+    """Native provider validation error with a definitive token refusal."""
+
+
 _PROBING = contextvars.ContextVar("mcp_probing", default = False)
 
 # The SDK reports a 401/403 as "Server returned an error response", so each call keeps the status itself.
@@ -2571,11 +2575,14 @@ async def list_tools_async(
         from core.inference.mcp_connectors import DISCORD_URL, NATIVE_URLS
 
         discord_app = account = None
+        webhook = False
         if url in NATIVE_URLS:
             from core.inference.mcp_providers import provider_api
 
             validate_mcp_address(url)
-            verified = await provider_api(url, headers, use_oauth, oauth).verify()
+            api = provider_api(url, headers, use_oauth, oauth)
+            verified = await api.verify()
+            webhook = getattr(api, "webhook", False)
             if url == DISCORD_URL:
                 discord_app = verified
             elif isinstance(verified, str):
@@ -2599,7 +2606,10 @@ async def list_tools_async(
                 allowed = await _granted_tools(url, oauth)
                 if allowed is not None:
                     raw_tools = [tool for tool in raw_tools if tool.name in allowed]
+            if webhook:
+                raw_tools = [t for t in raw_tools if t.name not in ("list_chats", "read_messages")]
             tools = McpToolList(t.model_dump(exclude_none = True) for t in raw_tools)
+            tools.telegram_webhook = webhook
             tools.discord_app = discord_app
             tools.account = account
             tools.use_oauth = use_oauth
@@ -2742,6 +2752,9 @@ def record_probe_failure(
     cooloff = OAUTH_FAILED_PROBE_COOLOFF_SECONDS if use_oauth else FAILED_PROBE_COOLOFF_SECONDS
     _probe_cooloff_until[_account_key(server_id)] = time.monotonic() + cooloff
     if isinstance(error, McpAccessRefused):
+        with _tool_cache_lock:
+            _tool_cache.pop(_account_key(server_id), None)
+            _tool_cached_at.pop(_account_key(server_id), None)
         _probe_refusals[_account_key(server_id)] = str(error)
     else:
         _probe_refusals.pop(_account_key(server_id), None)

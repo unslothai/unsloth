@@ -103,6 +103,8 @@ from core.inference.mcp_client import (
     call_tool_sync,
     get_cached_resources,
     get_cached_tools,
+    McpAccessRefused,
+    probe_refusal,
     in_failure_cooloff,
     invalidate_tool_cache,
     is_studio_decisions,
@@ -15663,6 +15665,10 @@ async def _refresh_mcp_tools(server: dict) -> None:
             server.get("display_name") or server["id"],
             exc,
         )
+        if isinstance(exc, McpAccessRefused):
+            fresh = await asyncio.to_thread(mcp_servers_db.get_server, server["id"])
+            if fresh and all(fresh.get(k) == server.get(k) for k in TOOL_CACHE_INVALIDATING_FIELDS):
+                record_probe_failure(server["id"], bool(server.get("use_oauth")), exc)
         return
     fresh = await asyncio.to_thread(mcp_servers_db.get_server, server["id"])
     if (
@@ -16144,6 +16150,8 @@ def execute_tool(
             return f"Error: stdio MCP server '{display}' is disabled on this host"
         if not tool_enabled(server, tool_name):
             return f"Error: the '{tool_name}' tool of MCP server '{display}' is turned off"
+        if in_failure_cooloff(server_id) and (refusal := probe_refusal(server_id)):
+            return f"Error: {refusal}"
         if runtime := hosted_runtime(server):
             result = runtime.call(
                 tool_name,

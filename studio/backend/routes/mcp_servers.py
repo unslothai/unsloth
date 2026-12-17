@@ -1039,7 +1039,11 @@ async def _refresh_tools(server_id: str, server: dict) -> McpServerProbeResult:
             server["url"], connection_error_detail(exc, server["url"]), stderr
         )
         local_callback = use_oauth and server.get("oauth_flow") != OAUTH_FLOW_WEB
-        return McpServerProbeResult(ok = False, error = oauth_probe_error(detail, exc, local_callback))
+        return McpServerProbeResult(
+            ok = False,
+            access_refused = isinstance(exc, McpAccessRefused),
+            error = oauth_probe_error(detail, exc, local_callback),
+        )
 
     current = mcp_servers_db.get_server(server_id)
     if current is not None and not any(
@@ -1050,6 +1054,7 @@ async def _refresh_tools(server_id: str, server: dict) -> McpServerProbeResult:
         ok = True,
         tool_count = len(tools),
         discord_app = getattr(tools, "discord_app", None),
+        telegram_webhook = getattr(tools, "telegram_webhook", False),
     )
 
 
