@@ -1600,7 +1600,7 @@ def _client(
 # (MCP 2025-03-26, backwards compatibility). Learned per endpoint by list_tools_async.
 _SSE_ENDPOINTS: set[str] = set()
 _SSE_FALLBACK_STATUSES = frozenset({400, 404, 405, 406, 411, 415})
-# The SSE retry of one probe; the endpoint joins _SSE_ENDPOINTS only once that retry answers.
+# The SSE retry of one probe; the endpoint joins _SSE_ENDPOINTS only once that retry lists tools.
 _TRY_SSE: contextvars.ContextVar[bool] = contextvars.ContextVar("mcp_try_sse", default = False)
 
 
@@ -2610,6 +2610,9 @@ async def list_tools_async(
             tools.use_oauth = use_oauth
             tools.oauth_session = oauth.get("oauth_session")
             listed.append(tools)
+            if _TRY_SSE.get():
+                # Before resources/list, whose timeout still returns these tools.
+                _SSE_ENDPOINTS.add(_transport_key(url))
             await _list_resources(client, tools)
         return tools
 
@@ -2640,7 +2643,6 @@ async def list_tools_async(
                 raise first
             finally:
                 _TRY_SSE.reset(trying)
-            _SSE_ENDPOINTS.add(endpoint)
             return tools
 
     try:

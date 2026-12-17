@@ -446,7 +446,15 @@ def test_an_old_remote_tool_list_is_refreshed_in_the_background(studio, monkeypa
     assert not mcp_client.tools_stale(server_id)
 
 
-def test_a_legacy_sse_server_connects_without_an_sse_address(studio):
+@pytest.mark.parametrize("slow_resources", [False, True])
+def test_a_legacy_sse_server_connects_without_an_sse_address(studio, monkeypatch, slow_resources):
+    if slow_resources:
+
+        async def stalled(*_args, **_kwargs):
+            await asyncio.sleep(60)
+
+        # A resources/list timeout still returns the tools; the SSE choice must stick.
+        monkeypatch.setattr(mcp_client, "_list_resources", stalled)
     port = _free_port()
     script = (
         "from fastmcp import FastMCP\n"
@@ -470,7 +478,9 @@ def test_a_legacy_sse_server_connects_without_an_sse_address(studio):
                 time.sleep(0.2)
         else:
             pytest.skip("SSE fixture server did not start")
-        tools = asyncio.run(mcp_client.list_tools_async(url, None, timeout = 20))
+        tools = asyncio.run(
+            mcp_client.list_tools_async(url, None, timeout = 8 if slow_resources else 20)
+        )
         assert [tool["name"] for tool in tools] == ["ping"]
         assert mcp_client._transport_key(url) in mcp_client._SSE_ENDPOINTS
         assert "pong" in mcp_client.call_tool_sync(url, None, "ping", {}, timeout = 20, scope = "chat")
