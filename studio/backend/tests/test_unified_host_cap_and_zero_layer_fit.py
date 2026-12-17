@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Shared-memory GPUs are capped by host memory (commit-aware on Windows); a 0-layer fit is not CPU-only."""
-
 from __future__ import annotations
 
 import sys
@@ -36,7 +34,6 @@ def _env(monkeypatch):
 
 
 def _plan(tmp_path, monkeypatch, box, host_mib):
-    # raising=False: the base has no such reader.
     monkeypatch.setattr(
         LlamaCppBackend, "_unified_host_available_mib", lambda self: host_mib, raising = False
     )
@@ -91,7 +88,6 @@ def test_integrated_cuda_with_room_keeps_the_plain_margin(tmp_path, monkeypatch)
     assert fit_target == int(lc._unified_fit_margin_mib(131_072, env = {}))
 
 
-# b_vast, RTX 3090, discussion-213 settings (pinned 1040768 context): the fit kept 0 layers.
 ZERO_LAYER_LOG = [
     "I cmn  common_param: device_info:",
     "I cmn  common_param:   - CUDA0   : NVIDIA GeForce RTX 3090 (24145 MiB, 23881 MiB free)",
@@ -195,7 +191,6 @@ def test_a_cpu_only_load_still_frees_the_gpu_for_training(tmp_path, monkeypatch)
 
 
 def test_spark_windows_0356_plan_is_not_floored_at_8192(tmp_path, monkeypatch):
-    """RTX Spark 0356: with 52 GB host RAM, Auto fell to 8192 where the same box served 32768."""
     box = dict(m.SPARK, memory = [(0, 71_321, 112_350)], ram_gib = 52)
     cmd, fit_target = _plan(tmp_path, monkeypatch, box, 52 * 1024)
     ctx = int(cmd[cmd.index("-c") + 1])
@@ -204,7 +199,6 @@ def test_spark_windows_0356_plan_is_not_floored_at_8192(tmp_path, monkeypatch):
 
 
 def test_spark_windows_fitter_reads_the_driver_free_and_keeps_host_headroom(tmp_path, monkeypatch):
-    """The fitter reads the driver's free: the commit gap goes into --fit-target, and host RAM caps it."""
     driver_free, commit_free, host = 112_148, 72_343, 58_950
     monkeypatch.setattr(
         LlamaCppBackend, "_WINDOWS_COMMIT_FIT_HEADROOM_MIB", {0: driver_free - commit_free}

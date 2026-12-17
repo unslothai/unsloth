@@ -7983,7 +7983,6 @@ def _llama_build_has_dflash2_tap_fix(binary: Optional[str]) -> bool:
         return False
 
 
-# unslothai/llama.cpp#502: a Vulkan K/V layer past 4 GiB stays in host RAM; found by its env name.
 _KV_HOST_FALLBACK_ENV = "LLAMA_KV_HOST_FALLBACK"
 _KV_HOST_FALLBACK_RE = re.compile(re.escape(_KV_HOST_FALLBACK_ENV.encode()))
 
@@ -7995,7 +7994,7 @@ def _kv_host_fallback_available(
         return False
     raw = str((os.environ if env is None else env).get(_KV_HOST_FALLBACK_ENV) or "").strip()
     if raw:
-        # llama.cpp reads it with atoi: only a value that parses to 0 turns the fallback off.
+        # llama.cpp reads it with atoi: a value whose leading integer is 0 ("0", "0x") turns the fallback off.
         match = re.match(r"[+-]?\d+", raw)
         if match and int(match.group(0)) == 0:
             return False
@@ -8572,7 +8571,6 @@ _CTX_HALVE_FLOOR = _FIT_MIN_CTX
 _CTX_HALVE_MAX = 8
 
 
-# common/fit.cpp refuses an unfittable -c with no GPU allocation error: the server exits at load.
 _FIT_REFUSED_AT_CTX_MARKER = "the model does not fit at this context size"
 _FIT_REFUSAL_HALVES_CTX_ENV = "UNSLOTH_FIT_REFUSAL_HALVES_CTX"
 
@@ -9019,7 +9017,6 @@ _DSV41_STREAM_COMPUTE_ENV = "UNSLOTH_DSV41_STREAM_COMPUTE"
 
 
 def _unified_fit_margin_mib(pool_mib: float, env: Optional[Mapping[str, str]] = None) -> float:
-    """Free MiB kept on a GPU sharing system RAM, so the desktop and page cache are not starved."""
     raw = (os.environ if env is None else env).get(_UNIFIED_FIT_MARGIN_ENV)
     if raw is not None and str(raw).strip():
         try:
@@ -9037,7 +9034,6 @@ def _unified_fit_margin_mib(pool_mib: float, env: Optional[Mapping[str, str]] = 
     return min(margin, _UNIFIED_FIT_MARGIN_SMALL_POOL_FRAC * pool) if pool > 0 else margin
 
 
-# Host RAM a load keeps beside a shared-memory GPU: CPU compute buffer (~1.8 GB at 1M), server, staging.
 _UNIFIED_HOST_SIDE_MIB = 2560.0
 
 
@@ -9071,7 +9067,6 @@ def _unified_host_available_mib(
     *,
     windows: Optional[bool] = None,
 ) -> Optional[float]:
-    """Host memory a shared GPU can take: available RAM, and on Windows also commit headroom (commit-charged)."""
     is_windows = sys.platform == "win32" if windows is None else bool(windows)
     values = [v for v in (available_mib,) if v is not None and float(v) > 0]
     if is_windows and commit_headroom_mib is not None and float(commit_headroom_mib) >= 0:
@@ -20996,7 +20991,6 @@ class LlamaCppBackend:
         need_bytes: Callable[[int], float],
         grow_bytes: Callable[[int], float],
     ) -> int:
-        """Auto context for a spilled MoE: experts page from the file mapping, sized from the dense part."""
         if str(os.environ.get("UNSLOTH_APPLE_SPILLED_MOE_CTX", "1")).strip().lower() in (
             "0",
             "false",
@@ -26659,7 +26653,6 @@ class LlamaCppBackend:
         launch_holds: Optional[Callable[[int], bool]] = None,
         lazy_bytes: int = 0,
     ) -> int:
-        """Auto context when experts spill; ``lazy_bytes`` are tables read from disk, resident in neither."""
         if floor <= 0 or ceiling <= floor or (self._n_experts or 0) <= 1:
             return floor
         try:
@@ -27522,7 +27515,6 @@ class LlamaCppBackend:
     # point, so it stays above every measurement (convex curve; 1M is the trained maximum).
     _DSV41_CTX_COMPUTE_FLAT_BYTES = 2 * 1024**3
     _DSV41_CTX_COMPUTE_BYTES_PER_TOK = 9600  # per token at ub=512 (~11.4 GiB at 1M)
-    # Per-stream compute, DSV4.1 (--kv-unified): n_ctx * 1.05 * (2049 B per stream + 7.58 B per ubatch token).
     _DSV41_CTX_COMPUTE_STREAM_BYTES_PER_TOK = 2049
     _DSV41_CTX_COMPUTE_UB_BYTES_PER_TOK = 7.58
     _DSV41_CTX_COMPUTE_STREAM_HEADROOM = 1.05
@@ -28092,7 +28084,6 @@ class LlamaCppBackend:
                 per_tok += score_rate + ub * 2
                 flat += score_rate * window_cells
             if _dsv41_stream_compute_enabled():
-                # Each --kv-unified stream keeps its own compressed caches; the chord floors few slots.
                 streams = max(1, int(n_parallel or 1))
                 per_tok = max(
                     per_tok,
@@ -39811,7 +39802,6 @@ class LlamaCppBackend:
                                         need_bytes = lambda c: _kv_bytes(c, _fit_ctx_checkpoints)
                                         + _mtp_bytes(c)
                                         + _cc_bytes(c),
-                                        # The drafter's flat part is not context: only its growth.
                                         grow_bytes = lambda c: _kv_bytes(c, _fit_ctx_checkpoints)
                                         + _cc_bytes(c)
                                         + max(

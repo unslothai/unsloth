@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A lazy Engram table must not count as dense on a unified-memory GPU (gfx1151, RTX Spark)."""
-
 from __future__ import annotations
 
 import os
@@ -49,7 +47,6 @@ def _auto_ctx(tmp_path, *, vulkan, memory, ram_gib, integrated_cuda):
     backend._leading_dense_block_count = 0
     backend._supports_reasoning = True
     backend._can_estimate_kv = lambda: True
-    # DeepSeek-V4.1's compressed caches: about 0.2 GB at 8K.
     backend._estimate_kv_cache_bytes = lambda n_ctx, *a, **k: int(n_ctx * 25 * 1024)
     backend._context_length = 1048576
     backend._available_system_memory_mib = lambda: int(ram_gib * 1024)
@@ -95,7 +92,6 @@ def test_an_explicit_context_is_unchanged(tmp_path):
 
 
 def _no_kv_host_fallback(monkeypatch):
-    # The shipped b13171-mix-b01aa90 build: no LLAMA_KV_HOST_FALLBACK in libllama.
     monkeypatch.setattr(lc, "_kv_host_fallback_available", lambda _binary, env = None: False)
 
 

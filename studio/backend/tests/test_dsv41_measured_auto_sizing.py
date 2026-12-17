@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""DeepSeek-V4.1 Auto sizing from measured llama.cpp coefficients, and the unified-memory margin."""
-
 from __future__ import annotations
 
 import sys
@@ -22,7 +20,6 @@ from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 GIB = 1024**3
 MIB = 1024**2
 CTX_1M = 1_040_768
-# Real UD-IQ1_S, 4 streams: CSA 7623.75 + HCA 5082.5 MiB over 1040768 cells.
 KV_BYTES_PER_TOK_PER_STREAM = (7623.75 + 5082.5) * MIB / 4 / CTX_1M
 _NAMED = {
     "per_layer_token_embd.weight": int(103.0 * GIB),
@@ -64,7 +61,6 @@ def _compute_mib(
 
 
 def test_compute_covers_the_measured_four_slot_buffer():
-    # 11997 MiB measured on the 3090 and 11985 MiB on the sweep, at 1M and 4 slots.
     assert _compute_mib(CTX_1M, 4) >= 11997
     assert _compute_mib(CTX_1M, 4) <= 11997 * 1.05 + 2048 + 64
 
@@ -201,7 +197,6 @@ def test_margin_kill_switch_restores_the_old_fit_target(tmp_path, monkeypatch):
 
 
 def test_discrete_nvidia_keeps_its_margin(tmp_path, monkeypatch):
-    # A discrete card is not a unified pool: the same launch with the knob at 0 is byte-identical.
     def run(env_value):
         if env_value is None:
             monkeypatch.delenv("UNSLOTH_UNIFIED_FIT_MARGIN_MIB", raising = False)
@@ -220,9 +215,7 @@ def test_an_explicit_context_is_kept(tmp_path):
     assert _flag(cmd, "-c") == str(CTX_1M)
 
 
-# gfx1151 (Vulkan, 128 GB): the device free is the 100 GiB GTT heap, not system RAM.
 GTT_FREE_MIB = 101_668
-# DSpark Q8_0 drafter as b_vast's CUDA0 breakdown measured it (7602 MiB weights + 94 MiB).
 DRAFT = int(7696 * MIB)
 MMPROJ = int(1291 * MIB)
 
@@ -266,7 +259,6 @@ def test_gfx1151_gtt_replay_with_drafter_and_projector(tmp_path):
     dense = MODEL - EXPERTS - _NAMED["per_layer_token_embd.weight"]
     kv = KV_BYTES_PER_TOK_PER_STREAM * ctx * slots
     compute = backend._compute_buffer_ctx_bytes(ctx, None, n_parallel = slots)
-    # Counted whether or not the plan launches them: the drafter at its file size, the projector.
     total_mib = (dense + kv + compute + DRAFT + MMPROJ) / MIB
     reserve = GTT_FREE_MIB - lc._vram_usable_mib(GTT_FREE_MIB, 0, lc._CTX_FIT_VRAM_FRACTION)
     assert ctx >= 32768, ctx
