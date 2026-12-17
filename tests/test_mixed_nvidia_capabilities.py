@@ -1176,3 +1176,25 @@ def test_inference_dtype_consumers_judge_the_models_gpu(monkeypatch, device_type
     device = types.SimpleNamespace(type = "cuda", index = index)
     assert model_utils._gpu_lacks_bf16(device) is (not expected)
     assert decision._amp_dtype(device) == (torch.bfloat16 if expected else torch.float16)
+
+
+def test_an_automatic_dtype_inference_load_on_a_gfx10_card_gets_the_upcast_check():
+    """dtype=None on a gfx10 card while a bf16 card is current: the float32 fallback must still run."""
+    import ast
+
+    src = (
+        Path(__file__).resolve().parents[1] / "unsloth" / "models" / "sentence_transformer.py"
+    ).read_text()
+    guards = [
+        node
+        for node in ast.walk(ast.parse(src))
+        if isinstance(node, ast.If)
+        and any(
+            isinstance(stmt, ast.Expr)
+            and getattr(getattr(stmt.value, "func", None), "id", None)
+            == "_maybe_upcast_force_float32_inference"
+            for stmt in node.body
+        )
+    ]
+    assert guards
+    assert all("_gpu_lacks_bf16" in ast.unparse(g.test) for g in guards)

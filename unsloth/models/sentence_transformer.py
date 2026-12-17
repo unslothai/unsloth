@@ -2719,7 +2719,14 @@ class FastSentenceTransformer(FastModel):
             st_model = SentenceTransformer(model_name, **st_kwargs)
             check_mixed_gpu_placement(getattr(st_model[0], "auto_model", st_model), dtype)
             # unsupported GPUs emulate bfloat16 slowly; float16 can yield non-finite activations.
-            if (dtype is None and not SUPPORTS_BFLOAT16) or dtype == torch.float16:
+            # A model on a gfx10 card has no bf16 even when the current card does.
+            if (
+                dtype is None
+                and (
+                    not SUPPORTS_BFLOAT16
+                    or any(_gpu_lacks_bf16(p.device) for p in st_model.parameters())
+                )
+            ) or dtype == torch.float16:
                 _maybe_upcast_force_float32_inference(st_model)
             if _ensure_sentence_attention_masks(
                 getattr(st_model[0], "auto_model", None)
