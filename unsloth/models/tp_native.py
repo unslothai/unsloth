@@ -9510,6 +9510,7 @@ def _release_inference_replica(*models):
 
 
 def _pp_merge_group_lists(states, active, groups):
+    """Per-group lists take entry gi from the first stage with params in group gi (frozen stages keep base lr)."""
     import copy
 
     merged = copy.deepcopy(states[0])
@@ -9539,7 +9540,7 @@ def _pp_merge_group_lists(states, active, groups):
 
 
 def _pp_whole_scheduler_state(optimizer, scheduler):
-    """Collective: every rank must call, even if its state_dict fails."""
+    """Collective: the 1-GPU scheduler.pt state, or None when a stage failed or the group counts differ."""
     from .portable_resume import _all_gather_object
 
     try:
