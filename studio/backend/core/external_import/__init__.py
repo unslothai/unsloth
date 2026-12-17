@@ -474,21 +474,27 @@ def _cursor_messages(
         if not is_cursor_mark and revision.startswith("undo") and revision[4:].isdigit()
         else None
     )
-    same_single_undo = (
+    # Same newest undo and every imported row still visible: nothing moved before `turns`.
+    ids = set(by_id)
+    same_legacy_undo = (
         legacy_undo_max is not None
-        and curr_undone == frozenset({legacy_undo_max})
+        and max(curr_undone, default = None) == legacy_undo_max
         and not any(m["id"] in rows for m in transcript.messages[turns:])
+        and not any(
+            (m.get("metadata") or {}).get("importedFrom") and m["id"] not in ids for m in stored
+        )
     )
-    positional_legacy = (revision == "" and transcript.revision == "id") or same_single_undo
+    positional_legacy = (revision == "" and transcript.revision == "id") or same_legacy_undo
     legacy_start = turns if positional_legacy else min(turns, transcript.inherited)
     pending = []
     for index, (message, cursor) in enumerate(zip(transcript.messages, transcript.cursors)):
-        parent = _reseat_parent(message.get("parentId"), present, by_id)
         row = rows.get(message["id"])
         if row is not None:
-            if revision_changed and row.get("parentId") != parent:
-                base = superseded.get(row["id"], late.get(row["id"], row))
-                pending.append({**base, "parentId": parent})
+            if revision_changed:
+                parent = _reseat_parent(message.get("parentId"), present, by_id)
+                if row.get("parentId") != parent:
+                    base = superseded.get(row["id"], late.get(row["id"], row))
+                    pending.append({**base, "parentId": parent})
             continue
         should_import = (
             (cursor > turns or cursor in reactivated)
@@ -503,6 +509,7 @@ def _cursor_messages(
             )
         )
         if should_import:
+            parent = _reseat_parent(message.get("parentId"), present, by_id)
             pending.append({**message, "parentId": parent})
             present.add(message["id"])
     return pending

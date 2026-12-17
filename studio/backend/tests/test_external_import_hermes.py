@@ -799,3 +799,41 @@ def test_hermes_mcp_servers_from_config(home):
     assert sorted(servers) == ["notion", "time"]
     assert servers["notion"].headers == {"Authorization": "Bearer x"}
     assert servers["time"].local
+
+
+def test_hermes_legacy_multi_undo_migration_does_not_resurrect_deleted_turn(home):
+    conn = _db(home / "state.db")
+    _session(conn, "u", 1000.0, cwd = _APP, title = "Legacy multi undo delete")
+    _message(conn, "u", "user", "Hi", 1.0)
+    _message(conn, "u", "assistant", "Old A1", 2.0, active = 0, compacted = 0)
+    _message(conn, "u", "user", "Old Q2", 3.0, active = 0, compacted = 0)
+    _message(conn, "u", "assistant", "New A1", 4.0)
+    _message(conn, "u", "user", "Follow-up", 5.0)
+    conn.commit()
+    assert run_import(hermes.SOURCE).messages == 3
+    chat, rows = _chat(hermes.SOURCE, "u")
+    kept = [r for r in rows if r["content"][0].get("text") != "Follow-up"]
+    studio_db.sync_chat_messages(chat["id"], kept, prune_missing = True)
+    studio_db.record_external_import_mark("hermes", "u", 3, "undo3")
+
+    assert run_import(hermes.SOURCE).messages == 0
+    assert "Follow-up" not in _texts(_chat(hermes.SOURCE, "u")[1])
+
+
+def test_hermes_unchanged_reimport_skips_parent_walks_for_deleted_rows(home, monkeypatch):
+    import core.external_import as external_import
+
+    conn = _db(home / "state.db")
+    _session(conn, "u", 1000.0, cwd = _APP, title = "Many deleted")
+    for i in range(60):
+        _message(conn, "u", "user" if i % 2 == 0 else "assistant", f"M{i}", float(i + 1))
+    conn.commit()
+    run_import(hermes.SOURCE)
+    chat, rows = _chat(hermes.SOURCE, "u")
+    studio_db.sync_chat_messages(chat["id"], rows[:2], prune_missing = True)
+
+    walks = []
+    real = external_import._reseat_parent
+    monkeypatch.setattr(external_import, "_reseat_parent", lambda *a: walks.append(a) or real(*a))
+    assert run_import(hermes.SOURCE).messages == 0
+    assert walks == []
