@@ -229,8 +229,10 @@ def test_auto_plans_under_non_reentrant_checkpointing_and_keeps_gradients():
 
 def _gemma3n(device = "cpu"):
     """Tiny Gemma 3n text model: layers 2 and 3 store K/V (store_full_length_kv) that layers 4 and 5 reuse."""
-    from transformers import Gemma3nTextConfig
-    from transformers.models.gemma3n.modeling_gemma3n import Gemma3nForCausalLM
+    modeling = pytest.importorskip(
+        "transformers.models.gemma3n.modeling_gemma3n"
+    )  # transformers >= 4.53
+    Gemma3nTextConfig, Gemma3nForCausalLM = modeling.Gemma3nTextConfig, modeling.Gemma3nForCausalLM
 
     torch.manual_seed(0)
     config = Gemma3nTextConfig(
