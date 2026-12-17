@@ -1484,7 +1484,27 @@ def _moe_gemm_reason(layer):
     return why
 
 
+def _moe_fused_experts(layer):
+    # Per-expert module lists (transformers 4.x) loop over routing read on the host, with no grouped GEMM.
+    found = False
+    for module in layer.modules():
+        child = module._modules.get("experts")
+        if child is None:
+            continue
+        experts = _experts_of(child)
+        stacks = experts._parameters if experts is not None else {}
+        if not any(
+            stacks.get(name) is not None and stacks[name].dim() == 3
+            for name in ("gate_up_proj", "down_proj")
+        ):
+            return False
+        found = True
+    return found
+
+
 def _moe_gemm_reason_uncached(layer):
+    if not _moe_fused_experts(layer):
+        return "MoE layer (per-expert loop)"
     device = _moe_expert_device(layer)
     if device is None or device.type != "cuda" or torch.version.hip:
         return "MoE layer"

@@ -238,6 +238,27 @@ def test_expert_lora_weights_do_not_count_as_trainable_experts(gemm_check):
     assert gemm_check(experts = experts) is None
 
 
+class FakeExpertMLP(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.gate_proj = torch.nn.Linear(8, 8, bias = False, dtype = torch.bfloat16)
+        self.gate_proj.weight.requires_grad_(False)
+
+
+def test_per_expert_module_list_stays_plain(gemm_check):
+    experts = torch.nn.ModuleList([FakeExpertMLP() for _ in range(4)])
+    assert gemm_check(experts = experts) == "MoE layer (per-expert loop)"
+
+
+def test_peft_wrapped_fused_experts_take_graphs(gemm_check):
+    class ParamWrapper(torch.nn.Module):
+        def __init__(self, base_layer):
+            super().__init__()
+            self.base_layer = base_layer
+
+    assert gemm_check(experts = ParamWrapper(FakeQwenMoeExperts())) is None
+
+
 def test_old_unsloth_zoo_without_the_helpers_stays_plain(gemm_check):
     class Old:
         pass
