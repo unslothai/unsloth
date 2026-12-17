@@ -312,6 +312,9 @@ def test_quant_config_variants():
     assert hardware._stored_weight_quant_method(text_only) == "nvfp4"
     packed = {**FP8_QUANT, "expert_dtype": "mxfp4"}  # Core refuses NF4 for already-packed experts
     assert hardware._stored_weight_quant_method(_config(packed)) == "fp8"
+    root = _config(FP8_QUANT)
+    root.expert_dtype = "fp4"
+    assert hardware._stored_weight_quant_method(root) == "fp8"
 
 
 def test_partial_local_download_is_not_the_stored_size(tmp_path, monkeypatch):

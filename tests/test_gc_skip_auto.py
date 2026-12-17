@@ -31,6 +31,7 @@ NAMES = (
     "_mark_layer_kept",
     "checkpoint_skip_pending",
     "_pipeline_stand_in",
+    "_stores_shared_kv",
     "_fsdp2_sharded",
 )
 
@@ -224,6 +225,94 @@ def test_auto_plans_under_non_reentrant_checkpointing_and_keeps_gradients():
         assert grads.keys() == ref_grads.keys()
         for name in grads:
             torch.testing.assert_close(grads[name], ref_grads[name], rtol = 0, atol = 0, msg = name)
+
+
+def _gemma3n(device = "cpu"):
+    modeling = pytest.importorskip("transformers.models.gemma3n.modeling_gemma3n")
+    Gemma3nTextConfig, Gemma3nForCausalLM = modeling.Gemma3nTextConfig, modeling.Gemma3nForCausalLM
+
+    torch.manual_seed(0)
+    config = Gemma3nTextConfig(
+        vocab_size = 128,
+        vocab_size_per_layer_input = 128,
+        hidden_size = 64,
+        hidden_size_per_layer_input = 8,
+        intermediate_size = 128,
+        num_hidden_layers = 6,
+        num_attention_heads = 2,
+        num_key_value_heads = 1,
+        head_dim = 32,
+        num_kv_shared_layers = 2,
+        layer_types = ["sliding_attention", "sliding_attention", "full_attention"] * 2,
+        sliding_window = 16,
+        activation_sparsity_pattern = [0.0] * 6,
+        laurel_rank = 4,
+        max_position_embeddings = 128,
+    )
+    config._attn_implementation = "eager"  # Unsloth runs Gemma 3n eager
+    model = Gemma3nForCausalLM(config).float().to(device).train()
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": True})
+    model.max_seq_length = 64
+    return model
+
+
+def _assert_same_step(step, ref):
+    (loss, grads), (ref_loss, ref_grads) = step, ref
+    assert torch.equal(loss, ref_loss)
+    assert grads.keys() == ref_grads.keys()
+    for name in grads:
+        torch.testing.assert_close(grads[name], ref_grads[name], rtol = 0, atol = 0, msg = name)
+
+
+def test_kv_writer_layers_stay_checkpointed(monkeypatch):
+    ns, found = _load()
+    assert "_stores_shared_kv" in found, "store_full_length_kv layers are not excluded"
+    ids = torch.randint(0, 128, (2, 24), generator = torch.Generator().manual_seed(1))
+    ref = _step(_gemma3n(), ids)
+
+    model = _gemma3n()
+    writers = [i for i, layer in enumerate(model.model.layers) if ns["_stores_shared_kv"](layer)]
+    assert writers == [2, 3]
+    # Unexcluded, 3 keeps [1, 3, 5]: writer 3 kept, reader 4 checkpointed, backward raises.
+    assert ns["skip_checkpointing"](model, 3) == [0, 1, 5]
+    _assert_same_step(_step(model, ids), ref)
+
+    model = _gemma3n()
+    assert ns["skip_checkpointing"](model, "max") == [0, 1, 4, 5]
+    assert _checkpointed(model) == [False, False, True, True, False, False]
+    _assert_same_step(_step(model, ids), ref)
+
+    model = _gemma3n()
+    monkeypatch.setenv("UNSLOTH_GC_KEEP_LAYERS", "3")
+    assert ns["skip_checkpointing"](model, 0) == [0, 1, 5]
+
+
+def test_pipeline_stages_never_keep_kv_writer_layers():
+    from types import SimpleNamespace
+
+    ns, found = _load()
+    layers = _gemma3n().model.layers
+    planner = SimpleNamespace(
+        model = SimpleNamespace(),
+        _pp_stage = lambda: SimpleNamespace(owned_layers = dict(enumerate(layers))),
+    )
+    planner._stage_eligible = functools.partial(ns["_AutoCheckpointSkip"]._stage_eligible, planner)
+    multi = {"stages": [(0, [0, 1, 2]), (1, [3, 4, 5])]}
+    assert planner._stage_eligible(multi) == [[0, 1], [4, 5]]
+    assert ns["_AutoCheckpointSkip"]._mark_stage_layers(planner, multi, [1, 2]) == [1, 4, 5]
+
+
+@pytest.mark.skipif(not has_real_cuda(), reason = "the auto planner sizes CUDA memory")
+def test_auto_never_keeps_kv_writer_layers():
+    ns, found = _load()
+    ids = torch.randint(0, 128, (2, 24), generator = torch.Generator().manual_seed(1)).cuda()
+    model = _gemma3n(device = "cuda")
+    ns["skip_checkpointing"](model, "auto")
+    planner = model._unsloth_auto_skip
+    for _ in range(3):
+        _step(model, ids)
+    assert planner.kept == [0, 1, 4, 5]
+    assert _checkpointed(model) == [False, False, True, True, False, False]
 
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "the auto planner sizes CUDA memory")
@@ -462,6 +551,60 @@ def test_auto_sizes_by_the_most_expensive_layer_type(monkeypatch):
 
     assert len(planner.kept) == 3
     monkeypatch.undo()
+
+
+def _plan_with_inputs(
+    monkeypatch,
+    where,
+    input_bytes,
+    layers = 8,
+):
+    import sys, types
+
+    ns, found = _load()
+    gib = 1 << 30
+    memory = _fake_cuda(monkeypatch, ns, usable = 20 * gib)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    zoo_gc = types.ModuleType("unsloth_zoo.gradient_checkpointing")
+    zoo_gc.OFFLOAD_GENERATION, zoo_gc.OFFLOAD_SLOT_META = (
+        3,
+        [(2, 0, 0, 7 * gib, None, None)],
+    )
+    if where == "unrecorded":
+        monkeypatch.delitem(sys.modules, "unsloth_zoo.gradient_checkpointing", raising = False)
+    else:
+        monkeypatch.setitem(sys.modules, "unsloth_zoo.gradient_checkpointing", zoo_gc)
+    model = _FakeModel([gib] * layers, memory)
+    ns["skip_checkpointing"](model, "auto")
+    planner = model._unsloth_auto_skip
+    hidden = torch.zeros(1, 16, 4)
+    model(hidden)
+    with torch.no_grad():
+        for index, layer in enumerate(model.model.layers):
+            if where == "resident":
+                memory["allocated"] += input_bytes
+            else:
+                zoo_gc.OFFLOAD_SLOT_META.append(
+                    (3, 0, index, input_bytes, (1, 16, 4), torch.bfloat16)
+                )
+            layer(hidden)
+    for layer in reversed(model.model.layers):
+        layer(hidden)
+    model(hidden)
+    return planner
+
+
+def test_auto_budgets_offloaded_checkpoint_inputs_as_resident(monkeypatch):
+    half = 1 << 29
+    resident = len(_plan_with_inputs(monkeypatch, "resident", half).kept)
+    monkeypatch.undo()
+    offloaded = len(_plan_with_inputs(monkeypatch, "offloaded", half).kept)
+    monkeypatch.undo()
+    unrecorded = len(_plan_with_inputs(monkeypatch, "unrecorded", half).kept)
+    monkeypatch.undo()
+    # 20 GB usable, 8 GB recomputed layers, 4 GB inputs: (20 - 12) * 0.75 - 1 = 5 layers of 1 GB.
+    assert resident == offloaded == 5
+    assert unrecorded == 8
 
 
 def _fake_looped_step(monkeypatch, model, rows, order):

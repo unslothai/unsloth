@@ -776,6 +776,290 @@ def test_extra_clips_join_the_latest_user_turn_in_order():
     assert len(single[-1]["content"]) == 2
 
 
+def test_alternating_turns_keeps_reasoning_only_beside_an_answer():
+    from core.inference.chat_template_helpers import alternating_turns
+
+    history = [
+        {"role": "user", "content": "capital?"},
+        {"role": "assistant", "content": "Paris", "reasoning_content": "France"},
+        {"role": "assistant", "content": "", "reasoning_content": "stray"},
+        {"role": "user", "content": "why?"},
+    ]
+    kept = alternating_turns(history, keep_reasoning = True)
+    assert kept[1] == {"role": "assistant", "content": "Paris", "reasoning_content": "France"}
+    assert "reasoning_content" not in alternating_turns(history)[1]
+    # A reply cut inside its thought still parts the two questions.
+    cut = [history[0], history[2], history[3]]
+    assert [t["content"] for t in alternating_turns(cut, keep_reasoning = True)] == [
+        "capital?",
+        "",
+        "why?",
+    ]
+
+
+_REASONING_CONTROLS = {
+    "enable_thinking": True,
+    "reasoning_effort": "low",
+    "preserve_thinking": True,
+    "presence_penalty": 0.5,
+    "frequency_penalty": 0.25,
+    "seed": 7,
+    "logit_bias": {"5": -100.0},
+}
+
+
+@pytest.mark.parametrize("controls", [{}, _REASONING_CONTROLS])
+def test_an_audio_question_carries_the_reasoning_controls_to_the_backend(monkeypatch, controls):
+    from types import SimpleNamespace
+
+    from core.inference import worker
+
+    seen = {}
+    backend = SimpleNamespace(
+        active_model_name = "m",
+        generate_audio_input_response = lambda **kwargs: seen.update(kwargs) or iter(()),
+    )
+    backend.models = {"m": {"is_mlx": True, "has_audio_input": True}}
+    idle = SimpleNamespace(is_loaded = False)
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: idle)
+    monkeypatch.setattr(inference_route, "get_inference_backend", lambda: backend)
+    monkeypatch.setattr(inference_route, "_decode_audio_clips", lambda clips: [[0.0]])
+    body = {
+        "model": "m",
+        "messages": [{"role": "user", "content": "hi"}],
+        "audio_base64": AUDIO_B64,
+    }
+    with _route_client() as client:
+        assert client.post("/chat/completions", json = {**body, **controls}).status_code == 200
+    # The penalties default to 0.0 on the payload; logit_bias keys arrive as token ids.
+    expected = {"presence_penalty": 0.0, "frequency_penalty": 0.0, **controls}
+    if controls:
+        expected["logit_bias"] = {5: -100.0}
+    assert {k: seen[k] for k in seen if k in _REASONING_CONTROLS} == expected
+
+    # The worker forwards them only to a backend that names them, as Transformers' does not.
+    class _Renders(_CapturingAudioBackend):
+        def generate_audio_input_response(
+            self,
+            enable_thinking = None,
+            reasoning_effort = None,
+            preserve_thinking = None,
+            presence_penalty = None,
+            frequency_penalty = None,
+            seed = None,
+            logit_bias = None,
+            **kw,
+        ):
+            controls = dict(
+                enable_thinking = enable_thinking,
+                reasoning_effort = reasoning_effort,
+                preserve_thinking = preserve_thinking,
+                presence_penalty = presence_penalty,
+                frequency_penalty = frequency_penalty,
+                seed = seed,
+                logit_bias = logit_bias,
+            )
+            return super().generate_audio_input_response(**controls, **kw)
+
+    cmd = {"request_id": "r", "audio_clips": [b"\0\0\0\0"], **_REASONING_CONTROLS}
+    sink, cancel = SimpleNamespace(put = lambda *a, **k: None), SimpleNamespace(is_set = lambda: False)
+    for target, expected in ((_Renders(), _REASONING_CONTROLS), (_CapturingAudioBackend(), {})):
+        worker._handle_generate_audio_input(target, cmd, sink, cancel)
+        assert {k: v for k, v in target.calls[0].items() if k in _REASONING_CONTROLS} == expected
+
+
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize(
+    ("is_mlx", "speak", "reasons", "thinking", "splits"),
+    [
+        (True, False, True, None, True),
+        (False, False, True, None, False),
+        (True, True, True, None, False),
+        (True, False, False, None, False),
+        # Thinking turned off keeps a leading tag block in the answer, as the chat path does.
+        (True, False, True, False, False),
+    ],
+)
+def test_an_audio_reply_thought_is_reasoning_content_as_on_gguf(
+    monkeypatch, stream, is_mlx, speak, reasons, thinking, splits
+):
+    import json
+    from types import SimpleNamespace
+
+    # Tags after the leading thought are answer text, as llama-server reads them.
+    reply = ("<think>why", "</think>Use <th", "ink>x</think> <")
+    backend = SimpleNamespace(
+        active_model_name = "m", generate_audio_input_response = lambda **_kw: iter(reply)
+    )
+    backend.models = {"m": {"is_mlx": is_mlx, "has_audio_input": True, "speaks": speak}}
+    idle = SimpleNamespace(is_loaded = False)
+    # A template with no reasoning protocol (Gemma 3n) keeps literal tags in the transcript.
+    features = ({"supports_reasoning": reasons}, None)
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: idle)
+    monkeypatch.setattr(inference_route, "get_inference_backend", lambda: backend)
+    monkeypatch.setattr(inference_route, "_decode_audio_clips", lambda clips: [[0.0]])
+    monkeypatch.setattr(inference_route, "_sf_rendered_features", lambda *a, **k: features)
+    body = {"model": "m", "messages": [{"role": "user", "content": ""}], "audio_base64": AUDIO_B64}
+    body["stream"] = stream
+    if thinking is not None:
+        body["enable_thinking"] = thinking
+    if speak:
+        body["modalities"] = ["text", "audio"]
+    with _route_client() as client:
+        response = client.post("/chat/completions", json = body)
+
+    assert response.status_code == 200, response.text
+    if stream:
+        lines = [l[6:] for l in response.text.splitlines() if l.startswith("data: {")]
+        deltas = [json.loads(line)["choices"][0]["delta"] for line in lines]
+        message = {
+            key: "".join(d.get(key) or "" for d in deltas) or None
+            for key in ("content", "reasoning_content")
+        }
+    else:
+        message = response.json()["choices"][0]["message"]
+    answer = "Use <think>x</think> <"
+    expected = (answer, "why") if splits else (f"<think>why</think>{answer}", None)
+    assert (message["content"], message.get("reasoning_content")) == expected
+
+
+@pytest.mark.parametrize(
+    ("is_mlx", "cancel", "opted_in"),
+    [(True, False, True), (False, False, True), (True, True, True), (True, False, False)],
+)
+def test_an_audio_reply_keeps_the_callers_prompt_and_reports_usage_as_on_gguf(
+    monkeypatch, is_mlx, cancel, opted_in
+):
+    import json
+    from types import SimpleNamespace
+
+    seen = {}
+
+    def _reply(**kwargs):
+        seen.update(kwargs)
+        kwargs["stats_holder"]["stats"] = {"usage": {"prompt_tokens": 9, "completion_tokens": 2}}
+        if cancel:
+            kwargs["cancel_event"].set()
+        return iter(("o", "k"))
+
+    backend = SimpleNamespace(active_model_name = "m", generate_audio_input_response = _reply)
+    backend.models = {"m": {"is_mlx": is_mlx, "has_audio_input": True}}
+    idle = SimpleNamespace(is_loaded = False)
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: idle)
+    monkeypatch.setattr(inference_route, "get_inference_backend", lambda: backend)
+    monkeypatch.setattr(inference_route, "_decode_audio_clips", lambda clips: [[0.0]])
+    dated = []
+    monkeypatch.setattr(
+        inference_route,
+        "_apply_current_date_prompt",
+        lambda prompt, *a, **k: dated.append(k) or prompt,
+    )
+    body = {
+        "model": "m",
+        "messages": [{"role": "user", "content": ""}],
+        "audio_base64": AUDIO_B64,
+        "stream": True,
+        "stream_options": {"include_usage": opted_in},
+    }
+    with _route_client() as client:
+        response = client.post("/chat/completions", json = body)
+        default = seen["system_prompt"]
+        own = {
+            **body,
+            "stream": False,
+            "messages": [{"role": "system", "content": "Be terse."}, *body["messages"]],
+        }
+        assert client.post("/chat/completions", json = own).status_code == 200
+
+    assert response.status_code == 200, response.text
+    # Transformers keeps its transcription default; MLX answers as GGUF does, with the caller's own.
+    assert default == ("" if is_mlx else inference_route._AUDIO_INPUT_SYSTEM_PROMPT)
+    assert seen["system_prompt"] == "Be terse."
+    if is_mlx:
+        assert dated[-1]["tools"] is False and "controls" in dated[-1]
+    chunks = [json.loads(l[6:]) for l in response.text.splitlines() if l.startswith("data: {")]
+    # A cancelled run's stats may be the previous request's, so it reports none.
+    usage = [c["usage"] for c in chunks if c.get("usage")]
+    reports = opted_in and not cancel
+    assert usage == ([chunks[-1]["usage"]] if reports else []) and response.text.endswith(
+        "[DONE]\n\n"
+    )
+    assert not reports or (chunks[-1]["choices"] == [] and usage[0]["total_tokens"] == 11)
+    # The finish chunk still closes the choices, before any usage chunk.
+    assert chunks[-1 - reports]["choices"][0]["finish_reason"] == "stop"
+
+
+# The worker's failure reaches the route as a GenStreamError value; a raise is the other way out.
+@pytest.mark.parametrize("delivered", [True, False])
+def test_an_audio_stream_that_fails_reports_no_usage(monkeypatch, delivered):
+    import json
+    from types import SimpleNamespace
+
+    from core.inference.orchestrator import GenStreamError
+
+    def _reply(**kwargs):
+        kwargs["stats_holder"]["stats"] = {"usage": {"prompt_tokens": 9, "completion_tokens": 2}}
+        yield "o"
+        if delivered:
+            yield GenStreamError("generation failed")
+        else:
+            raise RuntimeError("generation failed")
+
+    backend = SimpleNamespace(active_model_name = "m", generate_audio_input_response = _reply)
+    backend.models = {"m": {"is_mlx": True, "has_audio_input": True}}
+    idle = SimpleNamespace(is_loaded = False)
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: idle)
+    monkeypatch.setattr(inference_route, "get_inference_backend", lambda: backend)
+    monkeypatch.setattr(inference_route, "_decode_audio_clips", lambda clips: [[0.0]])
+    body = {
+        "model": "m",
+        "messages": [{"role": "user", "content": ""}],
+        "audio_base64": AUDIO_B64,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+    }
+    with _route_client() as client:
+        response = client.post("/chat/completions", json = body)
+
+    chunks = [json.loads(l[6:]) for l in response.text.splitlines() if l.startswith("data: {")]
+    assert any("error" in c for c in chunks), response.text
+    assert not [c for c in chunks if c.get("usage")]
+
+
+@pytest.mark.parametrize("enable_thinking", [True, False])
+def test_an_audio_reply_samples_as_recommended_for_its_thinking_mode(monkeypatch, enable_thinking):
+    from types import SimpleNamespace
+
+    from utils.inference.inference_config import resolve_effective_sampling
+
+    model, seen = "unsloth/Qwen3-4B", {}
+    backend = SimpleNamespace(
+        active_model_name = model,
+        generate_audio_input_response = lambda **kw: seen.update(kw) or iter(()),
+    )
+    backend.models = {model: {"is_mlx": True, "has_audio_input": True}}
+    features = ({"supports_reasoning": True, "reasoning_style": "enable_thinking"}, None)
+    idle = SimpleNamespace(is_loaded = False)
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: idle)
+    monkeypatch.setattr(inference_route, "get_inference_backend", lambda: backend)
+    monkeypatch.setattr(inference_route, "_decode_audio_clips", lambda clips: [[0.0]])
+    monkeypatch.setattr(inference_route, "_sf_rendered_features", lambda *a, **k: features)
+    body = {
+        "model": model,
+        "messages": [{"role": "user", "content": "hi"}],
+        "audio_base64": AUDIO_B64,
+        "enable_thinking": enable_thinking,
+        "top_k": 5,
+    }
+    with _route_client() as client:
+        assert client.post("/chat/completions", json = body).status_code == 200
+    expected = resolve_effective_sampling(model, {"top_k": 5}, thinking = enable_thinking)
+    assert expected != resolve_effective_sampling(model, {"top_k": 5}, thinking = not enable_thinking)
+    assert {k: seen[k] for k in ("temperature", "top_p", "top_k")} == {
+        k: expected[k] for k in ("temperature", "top_p", "top_k")
+    }
+
+
 @pytest.mark.parametrize(("stream", "stop"), [(True, None), (False, None), (True, ["HALT"])])
 def test_a_spoken_question_gets_a_spoken_reply(monkeypatch, stream, stop):
     import json
@@ -785,6 +1069,7 @@ def test_a_spoken_question_gets_a_spoken_reply(monkeypatch, stream, stop):
 
     def _generate(**kwargs):
         seen.update(kwargs)
+        kwargs["stats_holder"]["stats"] = {"usage": {"prompt_tokens": 9, "completion_tokens": 2}}
         yield from ("Paris.", {"speech": "UklGRg==", "sample_rate": 24000})
 
     backend = SimpleNamespace(active_model_name = "m", generate_audio_input_response = _generate)
@@ -795,6 +1080,8 @@ def test_a_spoken_question_gets_a_spoken_reply(monkeypatch, stream, stop):
     monkeypatch.setattr(inference_route, "_decode_audio_clips", lambda clips: [[0.0]])
     body = {"model": "m", "messages": [{"role": "user", "content": ""}], "audio_base64": AUDIO_B64}
     body.update(modalities = ["text", "audio"], stream = stream, **({"stop": stop} if stop else {}))
+    if stream:
+        body["stream_options"] = {"include_usage": True}
     with _route_client() as client:
         response = client.post("/chat/completions", json = body)
 
@@ -809,9 +1096,16 @@ def test_a_spoken_question_gets_a_spoken_reply(monkeypatch, stream, stop):
         assert (message["content"], message["audio"], seen["speak"]) == ("Paris.", audio, True)
         return
     events = [json.loads(l[6:]) for l in response.text.splitlines() if l.startswith("data: {")]
-    deltas = [event["choices"][0]["delta"] for event in events]
+    deltas = [event["choices"][0]["delta"] if event["choices"] else {} for event in events]
     assert "".join(d.get("content") or "" for d in deltas) == "Paris."
     assert [d["audio"] for d in deltas if "audio" in d] == [audio] and seen["speak"] is True
+    # The speech lands before the finish chunk, which comes before the usage chunk.
+    spoken = next(i for i, d in enumerate(deltas) if "audio" in d)
+    finish = next(
+        i for i, e in enumerate(events) if e["choices"] and e["choices"][0].get("finish_reason")
+    )
+    assert spoken < finish == len(events) - 2 and events[-1]["choices"] == []
+    assert events[-1]["usage"]["total_tokens"] == 11
 
 
 # -37 drops the closing tags, so only the end of the stream can promote the call.
@@ -838,6 +1132,12 @@ def test_a_spoken_question_can_call_a_client_tool(monkeypatch, stream, cut, choi
     monkeypatch.setattr(inference_route, "get_inference_backend", lambda: backend)
     monkeypatch.setattr(inference_route, "_decode_audio_clips", lambda clips: [[0.0]])
     monkeypatch.setattr(inference_route, "_sf_rendered_features", lambda *a, **k: features)
+    dated = []
+    monkeypatch.setattr(
+        inference_route,
+        "_apply_current_date_prompt",
+        lambda prompt, *a, **k: dated.append(k) or prompt,
+    )
     tool = {"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}}
     call = {"id": "c0", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}
     messages = [{"role": "user", "content": ""}, {"role": "assistant", "tool_calls": [call]}]
@@ -851,6 +1151,8 @@ def test_a_spoken_question_can_call_a_client_tool(monkeypatch, stream, cut, choi
 
     assert response.status_code == 200, response.text
     assert seen["tools"] == ([] if choice == "none" else [tool])
+    # The date line is probed against the template branch that renders the catalogue.
+    assert dated[-1]["tools"] is (choice != "none")
     if stream:
         lines = [l[6:] for l in response.text.splitlines() if l.startswith("data: {")]
         chunks = [json.loads(line)["choices"][0] for line in lines]

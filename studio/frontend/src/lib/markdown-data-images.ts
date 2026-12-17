@@ -34,15 +34,37 @@ const UNWRAPPED_TAGS = new Set([
   "small",
   "u",
 ]);
+// In prose a schema tag is markup only when closed later; void ones never close.
+const BLOCK_PARENTS = new Set(["blockquote", "li"]);
+const BARE_VOID_TAGS = new Set(["br", "hr"]);
+const VOID_TAGS = new Set([
+  "area",
+  "base",
+  "br",
+  "col",
+  "embed",
+  "hr",
+  "img",
+  "input",
+  "link",
+  "meta",
+  "source",
+  "track",
+  "wbr",
+]);
+const HAS_ATTRIBUTES = /^\s*<[a-z][^\s/<>]*\s+[^\s/>]/i;
 
-function matchedFormattingTags(children: RootContent[]): Set<string> {
+function matchedTags(
+  children: RootContent[],
+  isPaired: (name: string) => boolean,
+): Set<string> {
   const matched = new Set<string>();
   const open = new Map<string, string[]>();
   children.forEach((child, index) => {
     if (child.type !== "raw") return;
     for (const tag of child.value.matchAll(INNER_TAG)) {
       const name = tag[2].toLowerCase();
-      if (!UNWRAPPED_TAGS.has(name)) continue;
+      if (!isPaired(name)) continue;
       const key = `${index}:${tag.index}`;
       const openers = open.get(name) ?? [];
       open.set(name, openers);
@@ -66,14 +88,36 @@ interface LiteralTagOptions {
 const rehypeLiteralUnknownTags: Plugin<[LiteralTagOptions], Root> =
   function rehypeLiteralUnknownTags({ tagNames, unwrapFormatting }) {
     const schemaTags = new Set(tagNames);
+    const isSchemaTag = (name: string) => schemaTags.has(name.toLowerCase());
     return (tree) => {
+      const raws: RootContent[] = [];
+      (function collect(node: Root | Element): void {
+        for (const child of node.children) {
+          if (child.type === "raw") raws.push(child);
+          else if (child.type === "element") collect(child);
+        }
+      })(tree);
+      const closed = matchedTags(raws, isSchemaTag);
+      const isProseMarkup = (
+        raw: RootContent & { value: string },
+        tag: string,
+      ) => {
+        const name = tag.toLowerCase();
+        if (BARE_VOID_TAGS.has(name)) return true;
+        if (VOID_TAGS.has(name)) return HAS_ATTRIBUTES.test(raw.value);
+        return closed.has(`${raws.indexOf(raw)}:${raw.value.indexOf("<")}`);
+      };
       function walk(node: Root | Element): void {
         const children: RootContent[] = node.children;
         const matched = unwrapFormatting
-          ? matchedFormattingTags(children)
+          ? matchedTags(children, (name) => UNWRAPPED_TAGS.has(name))
           : new Set<string>();
-        const isSchemaTag = (name: string) =>
-          schemaTags.has(name.toLowerCase());
+        const inProse =
+          node.type === "element" &&
+          (!BLOCK_PARENTS.has(node.tagName) ||
+            children.some(
+              (child) => child.type === "text" && child.value.trim(),
+            ));
         children.forEach((child, index) => {
           if (child.type === "element") {
             walk(child);
@@ -84,7 +128,7 @@ const rehypeLiteralUnknownTags: Plugin<[LiteralTagOptions], Root> =
           if (!tag) return;
           if (
             child.value.includes(">") &&
-            (isSchemaTag(tag) ||
+            ((isSchemaTag(tag) && (!inProse || isProseMarkup(child, tag))) ||
               (unwrapFormatting &&
                 node.type === "root" &&
                 UNWRAPPED_TAGS.has(tag.toLowerCase())) ||

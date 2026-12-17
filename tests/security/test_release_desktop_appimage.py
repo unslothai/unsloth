@@ -1003,6 +1003,7 @@ def test_apprun_runs_the_host_copy_with_the_hook_environment_undone(tmp_path, in
     )
 
     assert run["mode"] == ("host", "host WebKitGTK 2.54.2, UNSLOTH_APPIMAGE_WEBKIT=auto")
+    assert run["env"]["UNSLOTH_APPIMAGE_WEBKIT_REASON"] == "auto"
     assert run["exe"] == "host"
     assert run["cwd"] == str(appdir.resolve() / "usr")
     assert run["argv"] == "--flag x"
@@ -1067,12 +1068,28 @@ def test_apprun_host_mode_drops_a_bundled_parents_font_policy(tmp_path, policy):
     assert operator["env"]["FONTCONFIG_FILE"] == "/etc/fonts/custom.conf"
 
 
+_PROBE_REASON_CODES = (
+    ("reason: version ", "old-webkit"),
+    ("reason: probe exit 3,", "no-tray-library"),
+    ("reason: probe exit 4,", "no-audio-sink"),
+    ("reason: probe exit ", "probe-failed"),
+    ("reason: unrecognized probe output", "probe-output"),
+)
+
+
 @pytest.mark.parametrize(
     ("knobs", "reason"),
     [
         ({"FAKE_PROBE_OUTPUT": "webkit=2.52.6\\n"}, "reason: version 2.52.6 < 2.54"),
         ({"FAKE_PROBE_OUTPUT": "webkit=1.99.0\\n"}, "reason: version 1.99.0 < 2.54"),
-        ({"FAKE_PROBE_EXIT": "3"}, "reason: probe exit 3"),
+        (
+            {"FAKE_PROBE_EXIT": "3"},
+            "reason: probe exit 3, no tray library (libayatana-appindicator)",
+        ),
+        (
+            {"FAKE_PROBE_EXIT": "4"},
+            "reason: probe exit 4, no GStreamer autoaudiosink (gst-plugins-good)",
+        ),
         ({"FAKE_PROBE_OUTPUT": "", "FAKE_PROBE_EXIT": "127"}, "reason: probe exit 127"),
         ({"FAKE_PROBE_OUTPUT": "webkit=2.54\\n"}, "reason: unrecognized probe output"),
         ({"FAKE_PROBE_OUTPUT": "webkit=2.54.2x\\n"}, "reason: unrecognized probe output"),
@@ -1088,6 +1105,7 @@ def test_apprun_host_mode_drops_a_bundled_parents_font_policy(tmp_path, policy):
         "2.52.6",
         "1.x",
         "exit-3",
+        "exit-4",
         "exit-127",
         "two-part",
         "suffix",
@@ -1100,12 +1118,14 @@ def test_apprun_host_mode_drops_a_bundled_parents_font_policy(tmp_path, policy):
 def test_apprun_falls_back_to_the_bundle_when_the_probe_does_not_prove_the_host(
     tmp_path, knobs, reason
 ):
+    code = next(code for prefix, code in _PROBE_REASON_CODES if reason.startswith(prefix))
     appdir = _apprun_mount(tmp_path, host_copy = True, hooked = True)
     run = _launch(appdir, tmp_path, **knobs)
     assert run["probed"]
     assert run["mode"] == ("bundled", reason)
     assert run["exe"] == "bundled"
     assert run["env"]["UNSLOTH_APPIMAGE_WEBKIT_MODE"] == "bundled"
+    assert run["env"]["UNSLOTH_APPIMAGE_WEBKIT_REASON"] == code
     assert run["env"]["GTK_PATH"].startswith(str(appdir))
 
 
@@ -1113,6 +1133,7 @@ def test_apprun_gives_a_hung_probe_five_seconds(tmp_path):
     appdir = _apprun_mount(tmp_path, host_copy = True, hooked = True)
     run = _launch(appdir, tmp_path, FAKE_PROBE_SLEEP = "30")
     assert run["mode"] == ("bundled", "reason: probe exit 124")
+    assert run["env"]["UNSLOTH_APPIMAGE_WEBKIT_REASON"] == "probe-failed"
     assert run["exe"] == "bundled"
     assert run["elapsed"] < 7
 
@@ -1122,6 +1143,7 @@ def test_apprun_needs_a_host_copy_whatever_the_override(tmp_path):
     for request in (None, "auto", "host", "bundled"):
         run = _launch(appdir, tmp_path, UNSLOTH_APPIMAGE_WEBKIT = request)
         assert run["mode"] == ("bundled", "reason: no host copy")
+        assert run["env"]["UNSLOTH_APPIMAGE_WEBKIT_REASON"] == "no-host-copy"
         assert run["exe"] == "bundled"
 
 
@@ -1130,6 +1152,7 @@ def test_apprun_overrides_skip_the_probe(tmp_path):
 
     bundled = _launch(appdir, tmp_path, UNSLOTH_APPIMAGE_WEBKIT = "bundled")
     assert bundled["mode"] == ("bundled", "reason: override")
+    assert bundled["env"]["UNSLOTH_APPIMAGE_WEBKIT_REASON"] == "override"
     assert bundled["exe"] == "bundled"
     assert not bundled["probed"]
 
@@ -1142,6 +1165,7 @@ def test_apprun_overrides_skip_the_probe(tmp_path):
         LD_LIBRARY_PATH = "/opt/lib",
     )
     assert forced["mode"] == ("host", "override, UNSLOTH_APPIMAGE_WEBKIT=host")
+    assert forced["env"]["UNSLOTH_APPIMAGE_WEBKIT_REASON"] == "override"
     assert forced["exe"] == "host"
     assert not forced["probed"]
     _assert_host_env_restored(forced, appdir)
@@ -1159,6 +1183,7 @@ def test_apprun_treats_an_unknown_override_as_bundled(tmp_path, request_value):
     assert not run["probed"]
     mode, detail = run["mode"]
     assert mode == "bundled"
+    assert run["env"]["UNSLOTH_APPIMAGE_WEBKIT_REASON"] == "invalid-override"
     assert re.fullmatch(r"reason: invalid override '[A-Za-z0-9._?-]*'", detail)
     assert run["stderr"].count("\n") == 1
 
@@ -1174,19 +1199,34 @@ MAIN_APPRUN_REVISION = "a1064bb8e6dbbd527761436605c20cdb59cb2a94"
 
 
 @pytest.mark.parametrize(
-    ("host_copy", "knobs", "reason"),
+    ("host_copy", "knobs", "reason", "code"),
     [
-        (False, {}, "reason: no host copy"),
-        (True, {"FAKE_PROBE_OUTPUT": "", "FAKE_PROBE_EXIT": "127"}, "reason: probe exit 127"),
-        (True, {"FAKE_PROBE_OUTPUT": "webkit=2.52.6\\n"}, "reason: version 2.52.6 < 2.54"),
-        (True, {"UNSLOTH_APPIMAGE_WEBKIT": "bundled"}, "reason: override"),
-        (True, {"UNSLOTH_APPIMAGE_WEBKIT": "x"}, "reason: invalid override 'x'"),
+        (False, {}, "reason: no host copy", "no-host-copy"),
+        (
+            True,
+            {"FAKE_PROBE_OUTPUT": "", "FAKE_PROBE_EXIT": "127"},
+            "reason: probe exit 127",
+            "probe-failed",
+        ),
+        (
+            True,
+            {"FAKE_PROBE_OUTPUT": "webkit=2.52.6\\n"},
+            "reason: version 2.52.6 < 2.54",
+            "old-webkit",
+        ),
+        (True, {"UNSLOTH_APPIMAGE_WEBKIT": "bundled"}, "reason: override", "override"),
+        (
+            True,
+            {"UNSLOTH_APPIMAGE_WEBKIT": "x"},
+            "reason: invalid override 'x'",
+            "invalid-override",
+        ),
     ],
     ids = ["no-copy", "probe-127", "2.52", "override", "invalid"],
 )
-def test_bundled_mode_matches_the_launcher_before_host_mode(tmp_path, host_copy, knobs, reason):
-    """Bundled mode adds only UNSLOTH_APPIMAGE_WEBKIT_MODE and its one stderr line."""
-
+def test_bundled_mode_matches_the_launcher_before_host_mode(
+    tmp_path, host_copy, knobs, reason, code
+):
     shown = subprocess.run(
         [
             "git",
@@ -1215,7 +1255,10 @@ def test_bundled_mode_matches_the_launcher_before_host_mode(tmp_path, host_copy,
         assert current[key] == before[key]
     added = {k: v for k, v in current["env"].items() if before["env"].get(k) != v}
     removed = set(before["env"]) - set(current["env"])
-    assert added == {"UNSLOTH_APPIMAGE_WEBKIT_MODE": "bundled"}
+    assert added == {
+        "UNSLOTH_APPIMAGE_WEBKIT_MODE": "bundled",
+        "UNSLOTH_APPIMAGE_WEBKIT_REASON": code,
+    }
     assert not removed
 
 

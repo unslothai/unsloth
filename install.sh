@@ -345,11 +345,15 @@ _run_install_cmd_once() {
     return $_rc
 }
 
-# uv reuses a damaged cached wheel on every run, --refresh included (#17375).
+# uv reuses a damaged cached wheel on every run, --refresh included (#17375); an
+# unreadable archive-v0 entry fails the same way (#22078). Copy failures do not
+# count: a cache clean cannot fix an unwritable site-packages.
 _uv_damaged_wheels() {
     [ -f "$1" ] || return 0
     awk '
-        p != "" && /^[ \t]*(cause|Caused by): The wheel is invalid/ { print tolower(p) }
+        p != "" && /^[ \t]*(cause|Caused by): The wheel is invalid/ { print tolower(p); p = "" }
+        p != "" && /^[ \t]*(cause|Caused by): [Ff]ailed to (open file.*archive-v0|read directory.*archive-v0)/ { print tolower(p); p = "" }
+        /^[ \t]*(cause|Caused by):/ { next }
         { p = "" }
         /Failed to install: [^ ]+ \(/ {
             p = $0; sub(/.*Failed to install: [^ ]+ \(/, "", p); sub(/(==| @ ).*/, "", p)
@@ -4534,6 +4538,15 @@ TORCHVISION_CONSTRAINT="torchvision>=0.19,<${_TORCHVISION_CEILING}"
 TORCHAUDIO_CONSTRAINT="torchaudio>=2.4,<${_TORCHAUDIO_CEILING}"
 _CU130_TORCH_CEILING="2.15.0"
 _CU130_NEW_INSTALL_TORCH="torch>=2.13.0,<2.14.0"
+_CU130_NEW_INSTALL_VISION="torchvision>=0.28.0,<0.29.0"
+# aarch64 takes 2.14; x86_64 stays on 2.13, the torch Studio's locked vLLM / SGLang (x86_64 only) share.
+case "$OS:$_ARCH" in
+    linux:aarch64|linux:arm64|wsl:aarch64|wsl:arm64)
+        _CU130_NEW_INSTALL_TORCH="torch>=2.14.0,<2.15.0"
+        _CU130_NEW_INSTALL_VISION="torchvision>=0.29.0,<0.30.0"
+        ;;
+esac
+_CU130_NEW_INSTALL_FLOOR="${_CU130_NEW_INSTALL_TORCH#torch>=}"; _CU130_NEW_INSTALL_FLOOR="${_CU130_NEW_INSTALL_FLOOR%%,*}"
 # Apple Silicon: 2.13 is the first with fused MPS attention (mflux needs >=2.13); 2.15 lacks cp310/torchvision.
 _MACOS_TORCH_CEILING="2.15.0"
 _MACOS_NEW_INSTALL_TORCH="torch>=2.14.1,<2.15.0"
@@ -5690,10 +5703,14 @@ _detect_rocm_version_tag() {
     _rt_readings=$({
         _rocm_tag_from_amd_smi
         _rocm_tag_from_version_file
-        _rocm_tag_from_hipconfig
         _rocm_tag_from_dpkg
         _rocm_tag_from_rpm
     } 2>/dev/null) || _rt_readings=""
+    # ROCm 10 versions HIP on its own 7.x line, so hipconfig only counts below 10.
+    if ! printf '%s\n' "$_rt_readings" | grep -q '^rocm[1-9][0-9][0-9]*\.'; then
+        _rt_hip=$(_rocm_tag_from_hipconfig 2>/dev/null) || _rt_hip=""
+        [ -n "$_rt_hip" ] && _rt_readings=$(printf '%s\n%s' "$_rt_readings" "$_rt_hip")
+    fi
     _rt_best=$(printf '%s\n' "$_rt_readings" | _highest_rocm_tag) || _rt_best=""
     if [ -n "$_rt_best" ]; then
         _rt_seen=$(printf '%s\n' "$_rt_readings" \
@@ -6108,10 +6125,10 @@ _torch_release_in_window() {
 _cu130_torch213_route() {
     [ "$(_cu130_torch213_platform "$1")" = "yes" ] || { echo "no"; return; }
     [ "$(_cu130_torch213_host_ok)" = "yes" ] || { echo "no"; return; }
-    _pypi_unsloth_admits_torch "2.13.0"
+    _pypi_unsloth_admits_torch "${_CU130_NEW_INSTALL_FLOOR:-2.13.0}"
 }
 
-# New installs only: torch 2.13 has no cp313t wheel, and the kernel wheels need glibc 2.35.
+# New installs only: torch 2.13 / 2.14 have no cp313t wheel, and the kernel wheels need glibc 2.35.
 _cu130_torch213_host_ok() {
     _cth_gil=$("$VENV_DIR/bin/python" -c "import sysconfig; print('gil-disabled' if sysconfig.get_config_var('Py_GIL_DISABLED') else 'gil-enabled')" 2>/dev/null || echo "")
     [ "$_cth_gil" = "gil-enabled" ] || { echo "no"; return; }
@@ -7203,18 +7220,18 @@ case "$_torch_index_leaf" in
         ;;
 esac
 fi  # _torch_index_pinned guard (Radeon + Strix reroute)
-# New installs on this route get 2.13; preservation keeps 2.4-2.14 installs on their release.
+# New installs on this route get 2.13 (aarch64: 2.14); preservation keeps 2.4-2.14 installs on their release.
 _PRESERVE_TORCH_CONSTRAINT="$TORCH_CONSTRAINT"
 _CU130_NEW_INSTALL_ROUTE=false
 _MACOS_NEW_INSTALL_ROUTE=false
 if [ "$SKIP_TORCH" = false ] && [ "$(_cu130_torch213_platform "$TORCH_INDEX_URL")" = "yes" ]; then
     _PRESERVE_TORCH_CONSTRAINT="torch>=2.4,<${_CU130_TORCH_CEILING}"
-    # An existing home never takes 2.13 unasked, even when its torch could not be read or kept.
+    # An existing home never takes the new release unasked, even when its torch could not be read or kept.
     # The PyPI check reads unsloth's metadata, so a --package other than unsloth keeps the default.
     if [ "$(printf '%s' "$PACKAGE_NAME" | tr '[:upper:]' '[:lower:]')" = "unsloth" ] \
        && { [ "$_EXISTING_INSTALL" = false ] || [ "${UNSLOTH_TORCH_UPGRADE:-0}" = "1" ]; } \
        && [ "$(_cu130_torch213_host_ok)" = "yes" ] \
-       && [ "$(_pypi_unsloth_admits_torch "2.13.0")" = "yes" ]; then
+       && [ "$(_pypi_unsloth_admits_torch "$_CU130_NEW_INSTALL_FLOOR")" = "yes" ]; then
         _CU130_NEW_INSTALL_ROUTE=true
     fi
 elif [ "$SKIP_TORCH" = false ] && [ "$(_macos_torch213_platform "$TORCH_INDEX_URL")" = "yes" ]; then
@@ -7247,7 +7264,7 @@ if [ "$SKIP_TORCH" = false ]; then
 fi
 if [ -z "$_PREV_TORCH_PIN" ] && [ "$_CU130_NEW_INSTALL_ROUTE" = true ]; then
     TORCH_CONSTRAINT="$_CU130_NEW_INSTALL_TORCH"
-    TORCHVISION_CONSTRAINT="torchvision>=0.28.0,<0.29.0"
+    TORCHVISION_CONSTRAINT="$_CU130_NEW_INSTALL_VISION"
 fi
 if [ -z "$_PREV_TORCH_PIN" ] && [ "$_MACOS_NEW_INSTALL_ROUTE" = true ]; then
     TORCH_CONSTRAINT="$_MACOS_NEW_INSTALL_TORCH"
@@ -7935,8 +7952,8 @@ _unsloth_desktop_install_spec=""
 if [ -n "${UNSLOTH_DESKTOP_BACKEND_VERSION:-}" ]; then
     _unsloth_desktop_install_spec="unsloth>=${UNSLOTH_DESKTOP_BACKEND_VERSION}"
 fi
-_unsloth_release_install_spec="${_unsloth_desktop_install_spec:-unsloth>=2026.12.9}"
-_unsloth_zoo_install_spec="unsloth-zoo>=2026.12.7"
+_unsloth_release_install_spec="${_unsloth_desktop_install_spec:-unsloth>=2026.12.10}"
+_unsloth_zoo_install_spec="unsloth-zoo>=2026.12.8"
 
 # An index lagging PyPI (mirror, delayed feed, cutoff) may lack these floors (#14031): lower them to its newest release.
 # The marker tells Desktop preflight this older backend is the newest available, so it is not repaired forever.

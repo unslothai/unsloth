@@ -69,6 +69,24 @@ test("the eviction branch is behind the same guard", () => {
   assert.ok(guardAt !== -1 && guardAt < evictionAt);
 });
 
+test("a model the server is reloading after a crash keeps its pick", () => {
+  const eviction = SYNC.slice(SYNC.indexOf("const { residentCheckpoint: wasResident"));
+  const keepAt = eviction.search(
+    /if \(\s*wasResident &&\s*statusRes\.loading\?\.includes\(loadingModelId\(wasResident\)\)\s*\)\s*return;/,
+  );
+  assert.ok(keepAt !== -1, "a resident still loading must not be cleared");
+  assert.ok(keepAt < eviction.indexOf("residentCheckpoint: null,"));
+  assert.ok(keepAt < eviction.indexOf("clearCheckpoint()"));
+});
+
+test("a recovering resident keeps its qualified copy in the loaded list", () => {
+  const publishAt = SYNC.indexOf("publishLoadedModels(");
+  const keepAt = SYNC.indexOf("keepRecoveringCopies(");
+  assert.ok(SYNC.lastIndexOf("const loadedBefore = useChatRuntimeStore.getState().loadedModels;", publishAt) !== -1);
+  assert.ok(keepAt > publishAt);
+  assert.ok(keepAt < SYNC.indexOf("serverModelWaitOutstanding()"), "kept even when a load wait returns early");
+});
+
 test("residency is deferred only while a settlement wait is outstanding", () => {
   assert.doesNotMatch(
     SYNC,
@@ -150,4 +168,8 @@ test("eject checks running chats on the quant it unloads", () => {
   assert.match(SOURCE, /const target = servedSelection\(\);/);
   assert.match(SOURCE, /loadedModels\.length > 1\s*\? target\s*: undefined;/);
   assert.match(SOURCE, /model_path: target,/);
+});
+
+test("a refresh renames a loaded row whose id the server changed", () => {
+  assert.match(SOURCE, /return prev && prev\.id === id && prev\.quant === quant/);
 });

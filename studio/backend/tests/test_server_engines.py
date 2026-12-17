@@ -516,6 +516,61 @@ def test_custom_chat_without_tools_discovers_support_for_requested_controls(
     assert seen.count("/health") == 1
 
 
+def _live_child_cmdlines(pid: int) -> list:
+    import psutil
+
+    live = []
+    for proc in psutil.Process(pid).children(recursive = True):
+        try:
+            cmdline = " ".join(proc.cmdline())
+        except psutil.NoSuchProcess:
+            # ZombieProcess subclasses NoSuchProcess: a detaching launcher can exit before the supervisor reaps it.
+            continue
+        live.append((proc, cmdline))
+    return live
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason = "unreaped zombie children are Linux/POSIX-specific"
+)
+def test_live_child_cmdlines_skips_zombie_children():
+    import psutil
+
+    zombie = subprocess.Popen([sys.executable, "-c", "pass"])
+    alive = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import time; print('ready', flush = True); time.sleep(60)",
+            "--live-child-marker",
+        ],
+        stdout = subprocess.PIPE,
+        text = True,
+    )
+    try:
+        assert alive.stdout.readline() == "ready\n"
+        zproc = psutil.Process(zombie.pid)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and zproc.status() != psutil.STATUS_ZOMBIE:
+            time.sleep(0.01)
+        assert zproc.status() == psutil.STATUS_ZOMBIE
+
+        by_pid = {proc.pid: cmd for proc, cmd in _live_child_cmdlines(os.getpid())}
+        assert zombie.pid not in by_pid
+        assert "--live-child-marker" in by_pid[alive.pid]
+    finally:
+        if alive.stdout is not None:
+            alive.stdout.close()
+        alive.terminate()
+        try:
+            alive.wait(timeout = 5)
+        except subprocess.TimeoutExpired:
+            alive.kill()
+            alive.wait(timeout = 5)
+        finally:
+            zombie.wait(timeout = 5)
+
+
 @pytest.mark.skipif(
     sys.platform != "linux", reason = "the supervisor adopts through a Linux subreaper"
 )
@@ -551,14 +606,17 @@ def test_a_launcher_that_detaches_its_server_is_still_owned_and_stopped(
     engine.start("org/model", 4096, [0], env, model_path = str(gguf))
     try:
         assert engine.phase == "ready"
-        tree = psutil.Process(engine.process.pid).children(recursive = True)
-        server = [p for p in tree if "fake_engine_server.py" in " ".join(p.cmdline())]
+        live = _live_child_cmdlines(engine.process.pid)
+        server = [p for p, cmd in live if "fake_engine_server.py" in cmd]
         assert len(server) == 1
-        assert engine.key not in " ".join(" ".join(p.cmdline()) for p in tree)
+        assert engine.key not in " ".join(cmd for _, cmd in live)
         assert httpx.get(engine.base_url + "/v1/models", headers = engine.headers).status_code == 200
     finally:
         engine.stop()
-    assert not psutil.pid_exists(server[0].pid) or server[0].status() == psutil.STATUS_ZOMBIE
+    try:
+        assert server[0].status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        pass
 
 
 @pytest.mark.parametrize("during_spawn", [False, True])
@@ -1628,6 +1686,112 @@ def test_strata_refuses_a_pick_it_cannot_name_before_unloading(monkeypatch):
         managed_engine._card_numbers("Strata", "cuda", [1])
     monkeypatch.setattr(hardware, "resolve_requested_gpu_ids", lambda ids: list(ids))
     assert managed_engine._card_numbers("Strata", "cuda", [1]) == [1]
+
+
+def test_strata_on_windows_skips_gpu_ids_windows_lists_as_another_card(monkeypatch):
+    from core.inference import managed_engine, wsl_host
+    from utils.hardware import hardware
+
+    r9700, igpu = "AMD Radeon AI PRO R9700", "AMD Radeon(TM) Graphics"
+    devices = [
+        {"index": 0, "name": r9700},
+        {"index": 1, "name": r9700},
+        {"index": 2, "name": igpu, "unified_memory": True},
+    ]
+    monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {"devices": devices})
+    monkeypatch.setattr(managed_engine, "_windows_amd_adapter_names", lambda: [igpu, r9700, r9700])
+    assert managed_engine._windows_rows_matching_hip() == {1: True}
+
+    class Reached(Exception):
+        pass
+
+    seen = []
+
+    def card_numbers(name, platform, ids):
+        seen.append(list(ids))
+        raise Reached
+
+    monkeypatch.setattr(managed_engine, "profile", lambda engine: {"platform": "rocm"})
+    checked = []
+    monkeypatch.setattr(
+        managed_engine, "support_reason", lambda engine, *ids: checked.extend(ids) or None
+    )
+    monkeypatch.setattr(wsl_host, "active", lambda: True)
+    monkeypatch.setattr(
+        managed_engine, "resolve_requested_gpu_ids", lambda ids: list(ids) if ids else [0, 1, 2]
+    )
+    monkeypatch.setattr(managed_engine, "_mig_rows", lambda ids: None)
+    monkeypatch.setattr(managed_engine, "_card_numbers", card_numbers)
+    with pytest.raises(Reached):
+        managed_engine.validate_load("strata", SimpleNamespace(gpu_ids = None))
+    with pytest.raises(Reached):
+        managed_engine.validate_load("strata", SimpleNamespace(gpu_ids = [1]))
+    assert seen == [[1], [1]]
+    assert checked == [1, 1]
+    for refused in (0, 2):
+        with pytest.raises(
+            ValueError, match = f"cannot run on GPU {refused} on this PC.*Select GPU 1"
+        ):
+            managed_engine.validate_load("strata", SimpleNamespace(gpu_ids = [refused]))
+
+    devices[2] = {**devices[2], "name": "AMD Radeon Graphics"}
+    for names in ([r9700, r9700, igpu], [r9700], None):
+        monkeypatch.setattr(managed_engine, "_windows_amd_adapter_names", lambda names = names: names)
+        assert managed_engine._windows_rows_matching_hip() is None
+    trio = [
+        {"index": 0, "name": "AMD Radeon RX 7900 XTX"},
+        {"index": 1, "name": "AMD Radeon RX6500 XT"},
+        {"index": 2, "name": "AMD Radeon RX 9070 XT"},
+    ]
+    monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {"devices": trio})
+    monkeypatch.setattr(
+        managed_engine,
+        "_windows_amd_adapter_names",
+        lambda: ["AMD Radeon RX 6500 XT", "AMD Radeon RX 7900 XTX", "AMD Radeon RX 9070 XT"],
+    )
+    assert managed_engine._windows_rows_matching_hip() == {2: True}
+    swapped = [
+        {"index": 0, "name": "AMD Radeon RX 5700 XT"},
+        {"index": 1, "name": "AMD Radeon RX6500 XT"},
+    ]
+    monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {"devices": swapped})
+    monkeypatch.setattr(
+        managed_engine,
+        "_windows_amd_adapter_names",
+        lambda: ["AMD Radeon RX 6500 XT", "AMD Radeon RX 5700 XT"],
+    )
+    assert managed_engine._windows_rows_matching_hip() is None
+    swapped_with_igpu = [
+        {"index": 0, "name": r9700},
+        {"index": 1, "name": "AMD Radeon RX 9070 XT"},
+        {"index": 2, "name": igpu, "unified_memory": True},
+    ]
+    monkeypatch.setattr(
+        hardware, "get_backend_visible_gpu_info", lambda: {"devices": swapped_with_igpu}
+    )
+    monkeypatch.setattr(
+        managed_engine, "_windows_amd_adapter_names", lambda: ["AMD Radeon RX 9070 XT", r9700, igpu]
+    )
+    assert managed_engine._windows_rows_matching_hip() is None
+    four = [*swapped_with_igpu, {"index": 3, "name": r9700}]
+    monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {"devices": four})
+    monkeypatch.setattr(
+        managed_engine,
+        "_windows_amd_adapter_names",
+        lambda: ["AMD Radeon RX 9070 XT", r9700, igpu, r9700],
+    )
+    assert managed_engine._windows_rows_matching_hip() == {2: False, 3: True}
+    monkeypatch.setattr(
+        managed_engine, "resolve_requested_gpu_ids", lambda ids: list(ids) if ids else [0, 2, 3, 1]
+    )
+    seen.clear()
+    with pytest.raises(Reached):
+        managed_engine.validate_load("strata", SimpleNamespace(gpu_ids = None))
+    assert seen == [[3]]
+    pair = [{"index": 0, "name": r9700}, {"index": 1, "name": igpu, "unified_memory": True}]
+    monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {"devices": pair})
+    monkeypatch.setattr(managed_engine, "_windows_amd_adapter_names", lambda: [igpu, r9700])
+    assert managed_engine._windows_rows_matching_hip() is None
 
 
 @pytest.mark.parametrize("system", ["Linux", "Windows"])

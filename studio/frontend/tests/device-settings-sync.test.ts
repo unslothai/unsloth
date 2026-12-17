@@ -231,6 +231,43 @@ test("an account menu saved on the old default layout moves to the new one and s
   assert.ok(sent, "the upgraded layout is sent to the account");
 });
 
+test("plus menu items hidden here stay hidden after a reload, here and in a new browser", async () => {
+  for (const record of [null, { order: [...PLUS_MENU_ORDER].reverse() }]) {
+    for (const newBrowser of [false, true]) {
+      freshBrowser();
+      account = { ...empty, saved: true, plusMenu: record };
+      let stop = startClientPreferencesSync();
+      await settle();
+      usePlusMenuPrefsStore.getState().togglePin("mcp");
+      usePlusMenuPrefsStore.getState().setPin("exportChat", false);
+      await settle();
+      stop();
+      for (const put of puts) {
+        account = { ...account, plusMenu: { ...(account.plusMenu as object), ...(put.plusMenu as object) } };
+      }
+      if (newBrowser) freshBrowser();
+      stop = startClientPreferencesSync();
+      await settle();
+      stop();
+      const { pins } = usePlusMenuPrefsStore.getState();
+      assert.equal(pins.mcp, false, `record ${JSON.stringify(record)}, new browser ${newBrowser}`);
+      assert.equal(pins.exportChat, false);
+      assert.equal(pins.skills, true);
+    }
+  }
+});
+
+test("an account menu from before the layout stamp with hidden items still moves to the new layout", async () => {
+  freshBrowser();
+  const defaults = usePlusMenuPrefsStore.getInitialState();
+  account = { ...empty, saved: true, plusMenu: { pins: { ...defaults.pins, computerUse: false } } };
+  const stop = startClientPreferencesSync();
+  await settle();
+  stop();
+  assert.ok(Object.values(usePlusMenuPrefsStore.getState().pins).every(Boolean));
+  assert.ok(puts.some((put) => (put.plusMenu as { layout?: number } | undefined)?.layout === PLUS_MENU_LAYOUT));
+});
+
 test("resetting the plus menu sends default pins and order even if one already matched here", async () => {
   freshBrowser();
   account = {
@@ -247,9 +284,9 @@ test("resetting the plus menu sends default pins and order even if one already m
   stop();
   const defaults = usePlusMenuPrefsStore.getInitialState();
   assert.deepEqual(puts[0], {
-    plusMenu: { pins: defaults.pins, order: [...PLUS_MENU_ORDER], headingLabels: {}, showDescriptions: true, widthPercent: 100 },
+    plusMenu: { pins: defaults.pins, order: [...PLUS_MENU_ORDER], headingLabels: {}, showDescriptions: true, widthPercent: 100, layout: PLUS_MENU_LAYOUT },
   });
-  assert.deepEqual(puts[1], { plusMenu: { pins: { ...defaults.pins, computerUse: false } } });
+  assert.deepEqual(puts[1], { plusMenu: { pins: { ...defaults.pins, computerUse: false }, layout: PLUS_MENU_LAYOUT } });
   assert.deepEqual(usePlusMenuPrefsStore.getState().pinnedPromptIds, ["p1"]);
 });
 
@@ -274,7 +311,7 @@ test("a window still loading keeps fields another window just reset, even ones i
   stop();
   globalThis.fetch = realFetch;
   assert.equal(usePlusMenuPrefsStore.getState().pins.computerUse, true);
-  assert.deepEqual(puts, [{ plusMenu: { order: [...PLUS_MENU_ORDER] } }]);
+  assert.deepEqual(puts, [{ plusMenu: { order: [...PLUS_MENU_ORDER], layout: PLUS_MENU_LAYOUT } }]);
 });
 
 test("sending some of a section's fields leaves another window's unsent fields marked", async () => {
@@ -287,7 +324,7 @@ test("sending some of a section's fields leaves another window's unsent fields m
   usePlusMenuPrefsStore.setState({ order: [...PLUS_MENU_ORDER] });
   await settle();
   stop();
-  assert.deepEqual(puts, [{ plusMenu: { order: [...PLUS_MENU_ORDER] } }]);
+  assert.deepEqual(puts, [{ plusMenu: { order: [...PLUS_MENU_ORDER], layout: PLUS_MENU_LAYOUT } }]);
   assert.deepEqual(readPending().plusMenu, ["pins"]);
 });
 
@@ -301,7 +338,7 @@ test("resetting a plus menu that already matched here still sends default pins a
   stop();
   const defaults = usePlusMenuPrefsStore.getInitialState();
   assert.deepEqual(puts, [
-    { plusMenu: { pins: defaults.pins, order: [...PLUS_MENU_ORDER], headingLabels: {}, showDescriptions: true, widthPercent: 100 } },
+    { plusMenu: { pins: defaults.pins, order: [...PLUS_MENU_ORDER], headingLabels: {}, showDescriptions: true, widthPercent: 100, layout: PLUS_MENU_LAYOUT } },
   ]);
 });
 
@@ -316,6 +353,8 @@ test("applying a theme sends every Glass field it sets, even ones that already m
     "@/lib/base64-bytes": {},
     "@/lib/image-fit": {},
     "@/lib/native-files": {},
+    "../../holiday/holiday-store.ts": { pickHolidayTheme: () => undefined },
+    "../lib/color-themes.ts": { isHolidayThemeId: () => false },
     "../lib/client-prefs-pending.ts": pending,
     "../stores/appearance-custom-store.ts": {
       useAppearanceCustomStore: { getState: () => ({ replaceAll: () => undefined }) },

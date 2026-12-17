@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { ggufOnManagedEngine } from "../../../lib/managed-engine.ts";
 import type { LoadModelRequest } from "../types/api";
 import {
   type ServerTuningValues,
@@ -19,9 +20,17 @@ export interface LlamaServerLoadSettings extends ServerTuningValues {
 // Omit blank knobs: a sent null strips inherited flags via model_fields_set.
 export function llamaServerLoadFields(
   settings: LlamaServerLoadSettings,
-  target: { isGguf: boolean; isDiffusion: boolean; isMlx?: boolean },
+  target: {
+    isGguf: boolean;
+    isDiffusion: boolean;
+    isMlx?: boolean;
+    /** The engine the load runs on; omitted means Studio's llama.cpp. */
+    engine?: unknown;
+  },
 ): Partial<LoadModelRequest> {
   const llamaServer = target.isGguf && !target.isDiffusion;
+  // Only llama.cpp reads a standalone Engram table; the saved pick stays for a switch back.
+  const engramTable = llamaServer && !ggufOnManagedEngine(true, target.engine);
   // MLX enforces the budget itself, per reply.
   const budgeted = llamaServer || (target.isMlx === true && !target.isDiffusion);
   const mlx = target.isMlx === true && !target.isDiffusion;
@@ -37,7 +46,11 @@ export function llamaServerLoadFields(
     ...((target.isGguf || mlx) && settings.nUbatch != null
       ? { n_ubatch: settings.nUbatch }
       : {}),
-    ...(llamaServer ? serverTuningLoadPayload(settings) : {}),
+    ...(llamaServer
+      ? serverTuningLoadPayload(
+          engramTable ? settings : { ...settings, engramPrecision: null },
+        )
+      : {}),
     ...(mlx && settings.cacheRam != null ? { cache_ram: settings.cacheRam } : {}),
     ...(llamaServer && settings.llamaExtraArgs !== undefined
       ? // biome-ignore lint/style/useNamingConvention: API schema

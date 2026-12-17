@@ -2167,6 +2167,19 @@ def _handle_generate_audio_input(backend, cmd: dict, resp_queue: Any, cancel_eve
                 audio_kwargs["speak"] = True
             if cmd.get("tools") is not None:
                 audio_kwargs["tools"] = cmd["tools"]
+            for name in (
+                "enable_thinking",
+                "reasoning_effort",
+                "preserve_thinking",
+                "presence_penalty",
+                "frequency_penalty",
+                "seed",
+                "logit_bias",
+            ):
+                if name in cmd and _backend_declares(
+                    backend, name, "generate_audio_input_response"
+                ):
+                    audio_kwargs[name] = cmd[name]
             generator = backend.generate_audio_input_response(**audio_kwargs, **extra_audio_kwargs)
 
         logger.info("Starting audio input generation for request_id=%s", request_id)
@@ -2663,6 +2676,9 @@ def run_inference_process(
         if sys.platform == "win32":
             from core._msvc_env import gate_torch_compile_on_windows
             gate_torch_compile_on_windows(logger)
+        elif sys.platform.startswith("linux"):
+            from core._linux_cc import ensure_linux_c_compiler
+            ensure_linux_c_compiler(logger)
 
         # Stub torchao on Windows ROCm before ANY transformers import (incl. _resolve_base_model).
         from core._torchao_stub import install_torchao_windows_rocm_stub

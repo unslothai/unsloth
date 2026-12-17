@@ -8,6 +8,7 @@ FLUX.3 load still renders each request alone. CPU only."""
 from __future__ import annotations
 
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -25,6 +26,7 @@ from core.inference import diffusion_flux3 as F  # noqa: E402
 from core.inference import diffusion_multigpu as mg  # noqa: E402
 from test_image_concurrency import (  # noqa: E402,F401  (fixture)
     _post_while_rendering,
+    _waiting,
     studio,
 )
 
@@ -231,6 +233,13 @@ def test_members_left_out_of_a_pair_rejoin_behind_it_instead_of_rendering_alone(
     inner = backend.generate
 
     def generate(**kwargs):
+        if not backend.calls:
+            # The fake returns at once; hold it until the left-out pair has rejoined, or the test races its end.
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and not (
+                trace.snapshot()["counts"].get("rejoined", 0) >= 2 and _waiting() >= 2
+            ):
+                time.sleep(0.01)
         try:
             return inner(**kwargs)
         finally:

@@ -153,12 +153,14 @@ class ChatThreadSettings(BaseModel):
     # Reject NaN: it would be stored as a token strict readers can't parse.
     model_config = ConfigDict(extra = "forbid", allow_inf_nan = False)
 
+    codexFastMode: Optional[bool] = None
     reasoningEnabled: Optional[bool] = None
     reasoningEffort: Optional[
         Literal["none", "minimal", "low", "medium", "high", "max", "xhigh"]
     ] = None
     toolsEnabled: Optional[bool] = None
     codeToolsEnabled: Optional[bool] = None
+    # Retired with the Create image switch; still accepted from rows saved before it.
     imageToolsEnabled: Optional[bool] = None
     webFetchToolsEnabled: Optional[bool] = None
     deepResearchEnabled: Optional[bool] = None
@@ -341,6 +343,9 @@ class ChatMessage(BaseModel):
     createdAt: SqliteInt
 
 
+ProjectMemoryMode = Literal["default", "project_only", "off"]
+
+
 class ChatProject(BaseModel):
     id: str
     name: str
@@ -355,6 +360,8 @@ class ChatProject(BaseModel):
     workingFolderDisplay: Optional[str] = None
     workingFolderBranch: Optional[str] = None
     sandboxWorkingFolder: bool = False
+    # Default: personal and project facts; project_only: this project's facts only; off: none.
+    memoryMode: ProjectMemoryMode = "default"
     archived: bool = False
     createdAt: SqliteInt
     updatedAt: SqliteInt
@@ -436,6 +443,7 @@ class ChatProjectPatch(BaseModel):
     instructions: Optional[str] = None
     mcpServerIds: Optional[list[str]] = None
     sandboxWorkingFolder: Optional[bool] = None
+    memoryMode: Optional[ProjectMemoryMode] = None
     archived: Optional[bool] = None
     createdAt: Optional[SqliteInt] = None
     updatedAt: Optional[SqliteInt] = None
@@ -666,6 +674,7 @@ class ChatSettingsPayload(BaseModel):
     reasoningEnabled: Optional[bool] = None
     toolsEnabled: Optional[bool] = None
     codeToolsEnabled: Optional[bool] = None
+    # Retired with the Create image switch; still accepted from rows saved before it.
     imageToolsEnabled: Optional[bool] = None
     webFetchToolsEnabled: Optional[bool] = None
     deepResearchEnabled: Optional[bool] = None
@@ -1615,7 +1624,14 @@ def patch_project(
     current_subject: str = Depends(get_current_subject),
 ):
     patch = payload.model_dump(exclude_unset = True)
-    for field in ("name", "archived", "sandboxWorkingFolder", "createdAt", "updatedAt"):
+    for field in (
+        "name",
+        "archived",
+        "sandboxWorkingFolder",
+        "memoryMode",
+        "createdAt",
+        "updatedAt",
+    ):
         if field in patch and patch[field] is None:
             raise HTTPException(status_code = 400, detail = f"{field} cannot be null")
     # Sandboxed code can reach loopback as a keyless caller; it must not lift its own boundary.

@@ -348,6 +348,7 @@ class Strata(ServerEngine):
     picks_context = True
     stop_timeout = 60.0
     fingerprint = ("/health", lambda body: body.get("service") == "strata")
+    prompt_progress = True
 
     def install_reason(self) -> str | None:
         from importlib.util import find_spec
