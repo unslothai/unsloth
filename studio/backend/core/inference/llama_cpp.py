@@ -1414,6 +1414,34 @@ def _bundled_hip_present(binary_dir: str) -> bool:
         return False
 
 
+def _bundled_hip_backend(binary_dir: str) -> bool:
+    """A HIP backend in the bundle on any OS: Linux .so or Windows ggml-hip.dll."""
+    if _bundled_hip_present(binary_dir):
+        return True
+    try:
+        return bool(binary_dir) and (Path(str(binary_dir)) / "ggml-hip.dll").is_file()
+    except OSError:
+        return False
+
+
+def _oom_margins_for_child(
+    margins: Mapping[tuple[str, int], float], child_ids: Optional[Sequence[int]]
+) -> dict[int, float]:
+    """Saved OOM margins as ordinals of the child about to spawn. Keys are ("p", physical id) when
+    the crashed child was pinned, else ("o", ordinal) for an unpinned one. Any margin that cannot be
+    placed on the new mask drops them all, so the respawn keeps the uniform OOM headroom instead."""
+    ids = [int(i) for i in child_ids] if child_ids else []
+    out: dict[int, float] = {}
+    for (kind, value), mib in margins.items():
+        if kind == "p" and ids and value in ids:
+            out[ids.index(value)] = float(mib)
+        elif kind == "o" and not ids:
+            out[int(value)] = float(mib)
+        else:
+            return {}
+    return out
+
+
 def _native_linux_system_rocm_lib_dirs(binary_dir: str = "") -> "list[str]":
     """Prepend whole system ROCm dir: bundled HIP can crash in hsa_init and mixing risks missing symbols. UNSLOTH_LLAMA_NO_SYSTEM_ROCM=1 skips it."""
     if os.environ.get("UNSLOTH_LLAMA_NO_SYSTEM_ROCM") == "1":
@@ -52554,9 +52582,9 @@ class LlamaCppBackend:
     ) -> list[str]:
         try:
             binary = str(cmd[0]) if cmd else ""
-            hip_child = bool(binary) and _bundled_hip_present(str(_llama_lib_dir(binary)))
+            hip_child = bool(binary) and _bundled_hip_backend(str(_llama_lib_dir(binary)))
             recovery = getattr(self, "_gpu_oom_recovery", None)
-            oom_margins = dict(recovery[1]) if recovery else {}
+            oom_margins = _oom_margins_for_child(recovery[1], child_ids) if recovery else {}
             user_fit = bool(
                 (_extra_args_device(user_args, {"--fit-target", "-fitt"}) or "").strip()
             )
@@ -52607,8 +52635,11 @@ class LlamaCppBackend:
         prev = entries[device] if entries else _LLAMA_FIT_TARGET_DEFAULT_MIB
         prior = getattr(self, "_gpu_oom_device_margins", None)
         margins = dict(prior[1]) if prior is not None and prior[0] == key else {}
-        margins[device] = max(margins.get(device, 0.0), _grown_oom_device_margin_mib(prev))
+        ids = getattr(self, "_child_gpu_physical_ids", None)
+        slot = ("p", int(ids[device])) if ids and device < len(ids) else ("o", device)
+        margins[slot] = max(margins.get(slot, 0.0), _grown_oom_device_margin_mib(prev))
         self._gpu_oom_device_margins = (key, margins)
+        self._gpu_oom_device_slot = slot
         return device
 
     def _gpu_oom_respawn_allowed(self, intent) -> bool:
@@ -52686,7 +52717,7 @@ class LlamaCppBackend:
                 logger.warning(
                     f"llama-server for '{self._model_identifier}' ran out of GPU memory on device "
                     f"{device}; respawning it with "
-                    f"{int(self._gpu_oom_device_margins[1][device])} MiB kept free there "
+                    f"{int(self._gpu_oom_device_margins[1][self._gpu_oom_device_slot])} MiB kept free there "
                     "(--fit-target)."
                 )
             except Exception:
