@@ -244,3 +244,49 @@ def test_a_neighbours_copy_on_write_page_survives_the_drop(tmp_path):
         dropper.close()
         del src, buf
         mm.close()
+
+
+def _private_dropper(tmp_path, pages):
+    page = mmap.PAGESIZE
+    path = tmp_path / "ckpt.bin"
+    path.write_bytes(bytes(pages * page))
+    with open(path, "r+b") as fh:
+        mm = mmap.mmap(fh.fileno(), pages * page, flags = mmap.MAP_PRIVATE)
+    buf = torch.frombuffer(mm, dtype = torch.uint8)
+    base = buf.data_ptr()
+    libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno = True)
+    libc.madvise.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+    dropper = pf._SourcePageDropper(
+        [(base, base + pages * page, 0, str(path))], lambda lo, n: libc.madvise(lo, n, 4), page
+    )
+    return mm, buf, dropper
+
+
+def test_an_uncopied_tensor_between_two_copied_ones_keeps_its_page(tmp_path):
+    page = mmap.PAGESIZE
+    mm, buf, dropper = _private_dropper(tmp_path, 8)
+    try:
+        # A and C share page 2 with the uncopied B between them
+        a_src, c_src = buf[: 2 * page + 100], buf[2 * page + 3000 :]
+        buf[2 * page + 200] = 7
+        dropper([a_src])
+        dropper([c_src])
+        assert int(buf[2 * page + 200]) == 7
+    finally:
+        dropper.close()
+        del a_src, c_src, buf
+        mm.close()
+
+
+def test_a_tied_source_is_counted_once(tmp_path):
+    page = mmap.PAGESIZE
+    mm, buf, dropper = _private_dropper(tmp_path, 8)
+    try:
+        src = buf[: 5 * page]
+        assert dropper([src]) == 5 * page
+        assert dropper([src]) == 0
+        assert dropper.advised == 5 * page
+    finally:
+        dropper.close()
+        del src, buf
+        mm.close()

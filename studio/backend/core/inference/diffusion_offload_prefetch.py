@@ -219,7 +219,8 @@ def pin_drop_pages_wanted(need: int, budget_mib: Optional[int]) -> bool:
 
 class _SourcePageDropper:
     """Unmaps (MADV_DONTNEED) then drops (POSIX_FADV_DONTNEED) copied sources' pages on a clean file mapping, rounded
-    inward to the run of copied tensors, so a page an uncopied neighbour shares stays; a folio straddling two copied
+    inward to the run of byte-contiguous copied tensors, so a page holding an uncopied byte stays (neither its
+    neighbour's read nor a copy-on-write page written after the smaps snapshot is lost); a folio straddling two copied
     tensors leaves once both are copied."""
 
     _FOLIO_SLACK = 2 << 20
@@ -256,36 +257,32 @@ class _SourcePageDropper:
             except Exception:  # noqa: BLE001
                 continue
             i = self._bisect(self._starts, ptr) - 1
-            if i < 0 or end > self._mappings[i][1]:
+            if i < 0 or end > self._mappings[i][1] or end <= ptr:
                 continue
-            lo = ptr // page * page
-            hi = min(-(-end // page) * page, self._mappings[i][1])
-            if hi > lo:
-                spans.setdefault(i, []).append((lo, hi, -(-ptr // page) * page, end // page * page))
+            spans.setdefault(i, []).append((ptr, end))
         advised = 0
         for i, ranges in spans.items():
-            start, _end, offset, path = self._mappings[i]
-            merged = _merge_runs(self._dropped.get(i, []) + list(ranges))
+            start, map_end, offset, path = self._mappings[i]
+            old = self._dropped.get(i, [])
+            # a tied source copied for a second group was already dropped: neither advised nor counted again
+            new = [r for r in ranges if not _span_covers(old, r)]
+            if not new:
+                continue
+            # runs of byte-contiguous copied tensors: only a page wholly inside one holds no uncopied byte
+            merged = _merge_spans(old + new)
             self._dropped[i] = merged
-            fresh = [
-                (inner_lo, inner_hi)
-                for _lo, _hi, inner_lo, inner_hi in ranges
-                if inner_hi > inner_lo
-            ]
-            fd = self._fd(path) if fresh else None
+            fd = self._fd(path)
             if fd is None:
                 continue
-            for lo, hi in _merge_spans(fresh):
-                # both advices stay inside the run's safe bounds: MADV_DONTNEED past them could zap a neighbour's
-                # copy-on-write page written after the smaps snapshot
-                run = next((r for r in merged if r[0] <= lo and hi <= r[1]), (lo, hi, lo, hi))
-                a = max(run[2], lo - self._FOLIO_SLACK)
-                b = min(run[3], hi + self._FOLIO_SLACK)
+            for lo, hi in _merge_spans(new):
+                run = merged[self._bisect([r[0] for r in merged], lo) - 1]
+                a = max(-(-run[0] // page) * page, lo // page * page - self._FOLIO_SLACK)
+                b = min(run[1] // page * page, -(-hi // page) * page + self._FOLIO_SLACK, map_end)
                 if b <= a or self._madvise(a, b - a) != 0:
                     continue
                 try:
                     os.posix_fadvise(fd, offset + a - start, b - a, os.POSIX_FADV_DONTNEED)
-                    advised += hi - lo
+                    advised += max(0, hi // page * page - -(-lo // page) * page)
                 except OSError:
                     pass
         self.advised += advised
@@ -310,19 +307,10 @@ def _merge_spans(spans: list) -> list:
     return out
 
 
-def _merge_runs(runs: list) -> list:
-    """Merge (lo, hi, safe_lo, safe_hi) runs whose outward [lo, hi) overlap; the safe bounds come from the two ends."""
-    out: list = []
-    for lo, hi, safe_lo, safe_hi in sorted(runs):
-        if out and lo < out[-1][1]:
-            plo, phi, psafe_lo, psafe_hi = out[-1]
-            if hi > phi:
-                out[-1] = (plo, hi, psafe_lo, safe_hi)
-            else:
-                out[-1] = (plo, phi, psafe_lo, max(psafe_hi, safe_hi) if hi == phi else psafe_hi)
-        else:
-            out.append((lo, hi, safe_lo, safe_hi))
-    return out
+def _span_covers(spans: list, span: tuple) -> bool:
+    import bisect
+    k = bisect.bisect_right(spans, (span[0], float("inf"))) - 1
+    return k >= 0 and spans[k][0] <= span[0] and span[1] <= spans[k][1]
 
 
 def source_page_dropper() -> Optional[_SourcePageDropper]:
