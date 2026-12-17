@@ -41,8 +41,6 @@ _FAKE_VLLM_FILES = {
 }
 
 
-# TRL after 0.28 no longer needs the guided decoding patch, and its own vLLM floor (0.23+) imports
-# modules a 0.12 shaped package never had: there the trainers are checked without a fake vLLM.
 _LAST_TRL_WITH_GUIDED_DECODING = Version("0.28.99")
 
 
