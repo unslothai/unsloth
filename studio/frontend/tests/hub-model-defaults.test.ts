@@ -122,6 +122,8 @@ test("the Hub opens Advanced, and a row menu opens the config through the inspec
 
   assert.match(panel, /focusField="advanced"/);
   assert.match(rows, /label: "Edit default config"/);
+  // Media models load on their own page, which has no config panel to open.
+  assert.match(rows, /!row\.companionPrefetch &&\s*(?:\/\/[^\n]*\n\s*)?isChatGgufTask\(row\.pipelineTag\)/);
   assert.match(rows, /items=\{configureItems\}/);
   assert.match(
     hubPage,

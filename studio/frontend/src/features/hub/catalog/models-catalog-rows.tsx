@@ -783,7 +783,12 @@ export const InventoryRow = memo(function InventoryRow({
     : undefined;
   const localMenuRow = Boolean(localActionPath) && row.kind === "local";
   const configureItems =
-    onConfigure && !isDataset && !row.partial && !row.companionPrefetch
+    onConfigure &&
+    !isDataset &&
+    !row.partial &&
+    !row.companionPrefetch &&
+    // Media models load on their own page, which has no default config.
+    isChatGgufTask(row.pipelineTag)
       ? [
           {
             key: "configure",
