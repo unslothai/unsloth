@@ -140,7 +140,6 @@ class RawTextDataLoader:
             return Dataset.from_dict({"text": chunks})
 
     def _bos_prefix(self):
-        # Probed once per tokenizer: records are chunked one by one.
         cached = getattr(self, "_bos_cache", None)
         if cached is not None and cached[0] is self.tokenizer:
             return cached[1]
@@ -179,7 +178,7 @@ class RawTextDataLoader:
         if not text or not text.strip():
             return []
 
-        # Tokenized rows are never tokenized again, so add the BOS the tokenizer would, counted in chunk_size.
+        # Tokenized rows are never re-tokenized, so BOS is added here and takes a chunk_size slot.
         bos = self._bos_prefix() if return_tokenized and chunk_size > 2 else []
         bos_id = bos[0] if bos else None
         if bos:
@@ -195,7 +194,7 @@ class RawTextDataLoader:
         elif isinstance(tokens, int):
             tokens = list(range(tokens))
 
-        # A literal leading BOS in the text is the one added back below; keeping it would spend a second slot.
+        # A literal leading BOS is re-added below; keeping it would spend a second slot.
         if bos and len(tokens) and int(tokens[0]) == bos_id:
             tokens = tokens[1:]
 
