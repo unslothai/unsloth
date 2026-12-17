@@ -8937,6 +8937,33 @@ _TP_DOWNGRADE_MATCH_ENV = "UNSLOTH_TP_DOWNGRADE_MATCH"
 _AUTO_CTX_EXCLUDE_LAZY_ENV = "UNSLOTH_AUTO_CTX_EXCLUDE_LAZY"
 
 
+_UNIFIED_FIT_MARGIN_ENV = "UNSLOTH_UNIFIED_FIT_MARGIN_MIB"
+_UNIFIED_FIT_MARGIN_MIN_MIB = 2048.0
+_UNIFIED_FIT_MARGIN_POOL_FRAC = 0.02
+_DSV41_STREAM_COMPUTE_ENV = "UNSLOTH_DSV41_STREAM_COMPUTE"
+
+
+def _unified_fit_margin_mib(pool_mib: float, env: Optional[Mapping[str, str]] = None) -> float:
+    """Free memory kept on a GPU that shares system RAM (APU, iGPU, GB10), so the desktop and
+    page cache are not starved: max(2 GiB, 2% of the pool). UNSLOTH_UNIFIED_FIT_MARGIN_MIB sets
+    it in MiB; 0 turns it off."""
+    raw = (os.environ if env is None else env).get(_UNIFIED_FIT_MARGIN_ENV)
+    if raw is not None and str(raw).strip():
+        try:
+            return max(0.0, float(raw))
+        except ValueError:
+            pass
+    return max(
+        _UNIFIED_FIT_MARGIN_MIN_MIB,
+        _UNIFIED_FIT_MARGIN_POOL_FRAC * max(0.0, float(pool_mib or 0.0)),
+    )
+
+
+def _dsv41_stream_compute_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    raw = str((os.environ if env is None else env).get(_DSV41_STREAM_COMPUTE_ENV, "1"))
+    return raw.strip().lower() not in ("0", "false", "no", "off")
+
+
 def _auto_ctx_excludes_lazy_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
     raw = str((os.environ if env is None else env).get(_AUTO_CTX_EXCLUDE_LAZY_ENV, "1"))
     return raw.strip().lower() not in ("0", "false", "no", "off")
@@ -27315,6 +27342,13 @@ class LlamaCppBackend:
     # point, so it stays above every measurement (convex curve; 1M is the trained maximum).
     _DSV41_CTX_COMPUTE_FLAT_BYTES = 2 * 1024**3
     _DSV41_CTX_COMPUTE_BYTES_PER_TOK = 9600  # per token at ub=512 (~11.4 GiB at 1M)
+    # Per-stream model (llama.cpp sweep, DSV4.1 graph, -fa on, --kv-unified): compute ~ n_ctx *
+    # (2049 B per stream + 7.58 B per ubatch token). 1M ub512: 5884 MiB at -np 1, 11985 MiB at
+    # -np 4 (CUDA0 on a 3090, real UD-IQ1_S, 4 slots: 11997 MiB); ub64 2515 MiB at -np 1. The
+    # chord above was measured at the default slots, so it stays the floor: this only raises it.
+    _DSV41_CTX_COMPUTE_STREAM_BYTES_PER_TOK = 2049
+    _DSV41_CTX_COMPUTE_UB_BYTES_PER_TOK = 7.58
+    _DSV41_CTX_COMPUTE_STREAM_HEADROOM = 1.05
 
     # Measured residual over the QSA graph terms below (llama.cpp 74e7f44, CUDA, 40- and 48-layer
     # qwen4exp shapes, 1 to 8 slots, ub 512 and 2048): ~10 B per cell per slot plus ~20 B per cell.
@@ -27880,6 +27914,19 @@ class LlamaCppBackend:
                 # The measured rate holds one f16 KQ mask; here it is f32.
                 per_tok += score_rate + ub * 2
                 flat += score_rate * window_cells
+            if _dsv41_stream_compute_enabled():
+                # Each --kv-unified stream keeps its own compressed caches and indexer rows, so
+                # the buffer grows with the slots; the chord stays the floor at few slots.
+                streams = max(1, int(n_parallel or 1))
+                per_tok = max(
+                    per_tok,
+                    self._DSV41_CTX_COMPUTE_STREAM_HEADROOM
+                    * (
+                        self._DSV41_CTX_COMPUTE_STREAM_BYTES_PER_TOK * streams
+                        + self._DSV41_CTX_COMPUTE_UB_BYTES_PER_TOK * ub
+                    )
+                    + split_extra,
+                )
             return int(flat + per_tok * n_ctx)
         if getattr(self, "_architecture", None) == "inkling":
             ub_scale = ub / self._DEFAULT_N_UBATCH
@@ -35378,6 +35425,8 @@ class LlamaCppBackend:
                 _flashnext_ctx_cap = 0
                 # Probed GPUs reporting total 0: a pool shared with host RAM (APU, iGPU, SoC).
                 _shared_pool_gpus: set[int] = set()
+                # Probed totals, for the unified-memory --fit-target floor at spawn.
+                _probed_total_by_idx: dict[int, int] = {}
                 _metal_alongside_shortfall: Optional[tuple[int, int]] = None
                 # A path that never prices the launch must not commit the previous one's plan.
                 self._pending_plan_mib = {}
@@ -35584,6 +35633,7 @@ class LlamaCppBackend:
                         _sel_gpus = [g for g in gpus if g[0] in _wanted_ids]
                         gpus = _sel_gpus if _sel_gpus else gpus
                     total_by_idx = {idx: total for idx, _f, total in _gpu_mem}
+                    _probed_total_by_idx = dict(total_by_idx)
                     _shared_pool_gpus = {idx for idx, total in total_by_idx.items() if total <= 0}
                     # GPU picker: restrict every mode to the chosen devices, so
                     # auto selection only considers them and manual mask to
@@ -36018,19 +36068,30 @@ class LlamaCppBackend:
 
                     _sysmem_fallback = self._sysmem_fallback_risk(binary)
 
+                    # GPUs sharing system RAM keep a desktop margin (max of it and the reserve).
+                    try:
+                        _unified_margin_ids = frozenset(
+                            set(_shared_pool_gpus)
+                            | self._rocm_unified_memory_gpu_ids()
+                            | self._integrated_cuda_gpu_ids()
+                        )
+                    except Exception:  # noqa: BLE001 -- an unreadable probe keeps the old reserve
+                        _unified_margin_ids = frozenset(_shared_pool_gpus)
+
                     def _gpu_usable(g, frac = _vram_frac):
                         # Rank by ACTIVE fraction the fit tests, else mixed totals mis-order.
                         idx, free = g
                         # --fit off never passes --fit-target, so the headroom must shrink our plan.
-                        return (
-                            _vram_usable_mib(
-                                free,
-                                total_by_idx.get(idx, 0),
-                                frac,
-                                sysmem_fallback = _sysmem_fallback,
-                            )
-                            - _oom_headroom_mib
+                        usable = _vram_usable_mib(
+                            free,
+                            total_by_idx.get(idx, 0),
+                            frac,
+                            sysmem_fallback = _sysmem_fallback,
                         )
+                        if idx in _unified_margin_ids:
+                            _pool = total_by_idx.get(idx, 0) or free
+                            usable = min(usable, free - _unified_fit_margin_mib(_pool))
+                        return usable - _oom_headroom_mib
 
                     def _gpu_rank(
                         g,
@@ -43665,6 +43726,22 @@ class LlamaCppBackend:
                             "VRAM in use outside llama.cpp.",
                             _extra_mib,
                         )
+                # A GPU that shares system RAM keeps a desktop margin free under --fit too.
+                _unified_fit_floor_mib = 0.0
+                if use_fit and gpus and not _caller_owns_budget and not _metal_fit_target_floor_mib:
+                    try:
+                        _unified_ids = (
+                            set(_shared_pool_gpus)
+                            | self._rocm_unified_memory_gpu_ids()
+                            | self._integrated_cuda_gpu_ids()
+                        )
+                    except Exception:  # noqa: BLE001 -- an unreadable probe keeps the old margin
+                        _unified_ids = set(_shared_pool_gpus)
+                    if all(_idx in _unified_ids for _idx, _free in gpus):
+                        _unified_fit_floor_mib = max(
+                            _unified_fit_margin_mib(_probed_total_by_idx.get(_idx, 0) or _free)
+                            for _idx, _free in gpus
+                        )
                 _integrity_args = (
                     n_parallel,
                     use_fit,
@@ -43687,17 +43764,26 @@ class LlamaCppBackend:
                         fit_target_delta_by_idx = _fit_target_delta_by_idx,
                         supports_fit_target = bool(server_caps.get("supports_fit_target")),
                     )
-                    if _fit_target_priced and use_fit and not _metal_fit_target_floor_mib
+                    if _fit_target_priced
+                    and use_fit
+                    and not _metal_fit_target_floor_mib
+                    and not _unified_fit_floor_mib
                     else None
                 )
-                if _metal_fit_target_floor_mib or _sidecar_fit_reserve_mib:
+                if (
+                    _metal_fit_target_floor_mib
+                    or _unified_fit_floor_mib
+                    or _sidecar_fit_reserve_mib
+                ):
                     # Rebuilt after the price is read: the floor is the machine's margin and the
                     # sidecar reserve the drafter's, not the budget slider's.
                     _integrity_flags = self._ctx_integrity_flags(
                         *_integrity_args,
                         fit_target_delta_mib = _fit_target_delta_mib,
                         fit_target_delta_by_idx = _fit_target_delta_by_idx,
-                        fit_target_floor_mib = _metal_fit_target_floor_mib,
+                        fit_target_floor_mib = max(
+                            _metal_fit_target_floor_mib, _unified_fit_floor_mib
+                        ),
                         # Retry cleanup must tell the trailing reserve pair from user values.
                         fit_target_reserve_mib = 0,
                     )
@@ -46225,7 +46311,9 @@ class LlamaCppBackend:
                                     *_integrity_args,
                                     fit_target_delta_mib = _fit_target_delta_mib,
                                     fit_target_delta_by_idx = _fit_target_delta_by_idx,
-                                    fit_target_floor_mib = _metal_fit_target_floor_mib,
+                                    fit_target_floor_mib = max(
+                                        _metal_fit_target_floor_mib, _unified_fit_floor_mib
+                                    ),
                                 ),
                                 _sidecar_override_pairs,
                                 user_args = _sidecar_user_tokens,
@@ -48358,7 +48446,9 @@ class LlamaCppBackend:
                                     *_integrity_args,
                                     fit_target_delta_mib = _fit_target_delta_mib,
                                     fit_target_delta_by_idx = _fit_target_delta_by_idx,
-                                    fit_target_floor_mib = _metal_fit_target_floor_mib,
+                                    fit_target_floor_mib = max(
+                                        _metal_fit_target_floor_mib, _unified_fit_floor_mib
+                                    ),
                                 ),
                                 _sidecar_override_pairs,
                                 user_args = _sidecar_user_tokens,
@@ -48685,7 +48775,9 @@ class LlamaCppBackend:
                             *_integrity_args,
                             fit_target_delta_mib = _fit_target_delta_mib,
                             fit_target_delta_by_idx = _fit_target_delta_by_idx,
-                            fit_target_floor_mib = _metal_fit_target_floor_mib,
+                            fit_target_floor_mib = max(
+                                _metal_fit_target_floor_mib, _unified_fit_floor_mib
+                            ),
                         )
                         fallback_cmd = _drop_sidecar_margins(
                             fallback_cmd,
