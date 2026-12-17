@@ -104,6 +104,32 @@ def _header_metadata(path: Any) -> Optional[dict]:
         return None
 
 
+def resident_prefetch_path(
+    fam: Any, source: Optional[str], base_repo: Optional[str], act_int8: bool
+) -> Optional[str]:
+    """Local I/O hint only. Do not contact the Hub, touch the LRU or declare a hit.
+    lookup and load still validate the entry after the encoder is ready.
+    """
+    try:
+        if not source or not resident_cache_enabled() or not _cache.enabled():
+            return None
+        if not _cache.cache_root().is_dir():
+            return None
+        spec = native_spec("int8", fam.name, act_int8 = act_int8)
+        keyed = _key_for(fam, spec, source, "transformer", base_id = base_repo)
+        if keyed is None:
+            return None
+        path = _cache._entry(keyed[0])
+        if path is not None:
+            real = os.path.realpath(str(path))
+            with _cache._lock:
+                if real not in _cache._REJECTED:
+                    return str(path)
+    except Exception:  # noqa: BLE001 -- retain the dense prefetch
+        pass
+    return None
+
+
 def lookup(
     fam: Any,
     spec: dict,
