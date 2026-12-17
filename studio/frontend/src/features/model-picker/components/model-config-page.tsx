@@ -2316,7 +2316,6 @@ function EngramTableRow({
             {tables.map((e) => {
               const builtIn = sameEngramPrecision(e.precision, own);
               const downloaded = !builtIn && e.downloaded;
-              // Deleting is owner-only server side.
               const deletable =
                 isAccountOwner &&
                 downloaded &&

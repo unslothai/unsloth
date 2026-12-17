@@ -1711,7 +1711,6 @@ _SHARD_FLAGS = ("--ple", "--shard")
 
 
 def _ple_paths(argv) -> list[str]:
-    """Files passed via --ple / --shard (aliases), as ``FLAG V`` or ``FLAG=V``, V a comma list."""
     args = [str(a) for a in argv or ()]
     values = [value for flag, value in zip(args, args[1:]) if flag in _SHARD_FLAGS]
     values += [a.split("=", 1)[1] for a in args if a.split("=", 1)[0] in _SHARD_FLAGS and "=" in a]
@@ -1719,7 +1718,7 @@ def _ple_paths(argv) -> list[str]:
 
 
 def _engram_table_in_use(repo_id: str, precision: str, files: set[Path]) -> bool:
-    """Whether a llama-server reads one of ``files`` via --ple, or a load of this repo may be about to. Fails open on acquire, like :func:`_llama_cpp_blocks_delete`."""
+    """Whether a llama-server or load uses one of ``files``; fails open on acquire, like :func:`_llama_cpp_blocks_delete`."""
     try:
         from core.inference import model_slots
         from core.inference.llama_cpp import gguf_repo_load_in_flight
@@ -1730,7 +1729,7 @@ def _engram_table_in_use(repo_id: str, precision: str, files: set[Path]) -> bool
     except Exception as e:
         logger.debug(f"llama.cpp backend unavailable during Engram delete guard for {repo_id}: {e}")
         return False
-    # A primary-slot load (by HF repo or cached snapshot path) resolves the table before any backend state names it.
+    # Before a spawn sets argv, a load of this table shows only as a load marker or its precision.
     if gguf_repo_load_in_flight(repo_id):
         return True
     if filling and _loaded_id_matches_repo(filling, repo_id):
@@ -1740,7 +1739,6 @@ def _engram_table_in_use(repo_id: str, precision: str, files: set[Path]) -> bool
             continue
         if any(_resolved(p) in files for p in _ple_paths(getattr(backend, "_launched_argv", None))):
             return True
-        # Before the spawn sets argv, a load resolving this table is only visible by its precision.
         loaded_id = backend.model_identifier
         engram = getattr(backend, "_engram_precision", None) or ""
         if (
