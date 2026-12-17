@@ -4435,6 +4435,17 @@ def test_explicit_rocm_drops_the_arch_a_mask_could_move(toolless_linux_amd, monk
     assert route.host.rocm_gfx_target is None
 
 
+@pytest.mark.parametrize("rocr", ["", "-1"])
+def test_explicit_rocm_stays_unavailable_under_an_all_hiding_rocr_mask(
+    toolless_linux_amd, monkeypatch, rocr
+):
+    monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")
+    monkeypatch.setenv("ROCR_VISIBLE_DEVICES", rocr)
+    route = _route(toolless_linux_amd, "rocm")
+    assert route.host.has_rocm is False
+    assert route.persist_rocm_gfx is None
+
+
 def test_kfd_targets_skip_cpu_and_nvidia_nodes(tmp_path, monkeypatch):
     _use_kfd(monkeypatch, tmp_path, (4318, 0), (4098, 90010), (4098, 110501))
     assert ilp._kfd_rocm_gfx_targets() == ["gfx90a", "gfx1151"]

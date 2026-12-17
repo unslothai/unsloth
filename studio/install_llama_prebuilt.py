@@ -11092,6 +11092,9 @@ def _host_with_kernel_rocm(host: HostInfo) -> HostInfo:
     """Explicit ROCm only: the bundle's own HIP runtime means a kernel-listed AMD GPU is enough."""
     if host.has_rocm or not host.is_linux or not os.access(_KFD_DEVICE, os.R_OK | os.W_OK):
         return host
+    # ROCr filters before HIP: an all-hiding ROCr mask leaves no device whatever HIP says (rocminfo agrees).
+    if os.environ.get("ROCR_VISIBLE_DEVICES", "x").strip() in ("", "-1"):
+        return host
     targets = _kfd_rocm_gfx_targets()
     if not targets:
         return host
