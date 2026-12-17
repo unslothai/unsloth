@@ -10454,6 +10454,40 @@ _CTX_OVERRIDE_ENVS = ("LLAMA_ARG_CTX_SIZE", "LLAMA_ARG_FIT_CTX", "LLAMA_ARG_KV_U
 # "on" = raise without the headroom gate, "off" = never raise, else auto.
 _INKLING_UBATCH_ENV = "UNSLOTH_INKLING_UBATCH"
 _QWEN4_UBATCH_ENV = "UNSLOTH_QWEN4_UBATCH"
+_RESIDENT_UBATCH_VK_UMA_ENV = "UNSLOTH_RESIDENT_UBATCH_VK_UMA"
+
+
+def _resident_ubatch_vk_uma_mode(env: Optional[Mapping[str, str]] = None) -> str:
+    raw = str((os.environ if env is None else env).get(_RESIDENT_UBATCH_VK_UMA_ENV) or "")
+    raw = raw.strip().lower()
+    if raw in _MOE_SWITCH_ON:
+        return "on"
+    if raw in ("0", "off", "false", "no"):
+        return "off"
+    return "auto"
+
+
+def _resident_ubatch_vk_uma(env: Optional[Mapping[str, str]] = None) -> bool:
+    return _resident_ubatch_vk_uma_mode(env) == "on"
+
+
+# ggml_backend_vk_device_supports_op refuses a tensor over RADV's 0xfffffffc buffer cap.
+_VK_MAX_TENSOR_BYTES = 0xFFFFFFFC
+
+
+def _vk_kq_mask_fits(n_ctx: int, n_ubatch: int) -> bool:
+    return int(n_ctx) * int(n_ubatch) * 2 <= _VK_MAX_TENSOR_BYTES
+
+
+def _resident_ubatch_steps(target: int, current: int) -> list[int]:
+    steps: list[int] = []
+    ub = int(target) // 2
+    while ub > int(current):
+        steps.append(ub)
+        ub //= 2
+    return steps
+
+
 # Architecture -> (micro-batch, log label, switch) for a MoE with every expert on the GPU.
 _RESIDENT_MOE_UBATCH = {
     **{
@@ -19029,6 +19063,36 @@ class LlamaCppBackend:
             return True
         except Exception:
             return False
+
+    @staticmethod
+    def _rocm_large_apu_gpu_ids() -> set[int]:
+        """PHYSICAL ids of visible ROCm APUs whose name or arch is a large AMD APU (Strix Halo class)."""
+        try:
+            import torch
+
+            unified = LlamaCppBackend._rocm_unified_memory_gpu_ids()
+            if not unified:
+                return set()
+            physical_ids = LlamaCppBackend._resolve_visible_physical_ids()
+            large: set[int] = set()
+            for ordinal in range(torch.cuda.device_count()):
+                idx = (
+                    physical_ids[ordinal]
+                    if physical_ids is not None and ordinal < len(physical_ids)
+                    else ordinal
+                )
+                if idx not in unified:
+                    continue
+                try:
+                    props = torch.cuda.get_device_properties(ordinal)
+                except Exception:
+                    continue
+                label = f"{getattr(props, 'name', '')} {getattr(props, 'gcnArchName', '')}"
+                if _VULKAN_LARGE_APU_NAME_RE.search(label):
+                    large.add(idx)
+            return large
+        except Exception:
+            return set()
 
     @staticmethod
     def _rocm_unified_memory_gpu_ids() -> set[int]:
@@ -33564,6 +33628,43 @@ class LlamaCppBackend:
             return False
         return True
 
+    def _amd_apu_for_resident_ubatch(
+        self,
+        gpu_indices: Optional[Iterable[int]],
+        detected_gpus: Optional[Iterable[tuple[int, int]]],
+        shared_gpu_ids: Optional[Iterable[int]] = None,
+        *,
+        vulkan_binary: Optional[str] = None,
+        large_only: bool = False,
+    ) -> bool:
+        """AMD APU for the resident raise; ``large_only`` admits only Strix Halo class.
+
+        Vulkan reports Strix Halo as total 0 (host RAM), so shared devices need a large-APU probe name."""
+        detected = list(detected_gpus or ())
+        if not detected or _metal_capable_host():
+            return False
+        on = set(gpu_indices) if gpu_indices else {idx for idx, _free in detected}
+        shared = set(shared_gpu_ids or ())
+        if not on:
+            return False
+        try:
+            if on & shared:
+                if vulkan_binary is None or not on <= shared:
+                    return False
+                names = {
+                    row.get("index"): str(row.get("name") or "")
+                    for row in self._run_vulkan_probe(vulkan_binary)
+                }
+                return all(_VULKAN_LARGE_APU_NAME_RE.search(names.get(idx, "")) for idx in on)
+            if large_only and not on <= self._rocm_large_apu_gpu_ids():
+                return False
+            return bool(
+                self._amd_apu_wants_unified_memory(gpu_indices)
+            ) and not self._integrated_cuda_unified_memory(gpu_indices)
+        except Exception as e:
+            logger.debug(f"unified-memory probe failed ({e}); not raising the micro-batch")
+            return False
+
     def _prepare_cpu_fallback_launch(
         self,
         binary: Optional[str],
@@ -40878,6 +40979,25 @@ class LlamaCppBackend:
                         _res_arch or "", (None, "MoE", None)
                     )
                     _res_ub_switch = _moe_switch(_res_env) if _res_env else "off"
+                    _res_vk_uma_mode = _resident_ubatch_vk_uma_mode()
+                    _res_vk_uma = _res_vk_uma_mode == "on"
+                    _res_apu_cache: list = []
+
+                    def _res_apu() -> bool:
+                        if _res_vk_uma_mode == "off" or _res_ub_switch == "off":
+                            return False
+                        if not _res_apu_cache:
+                            _res_apu_cache.append(
+                                self._amd_apu_for_resident_ubatch(
+                                    gpu_indices,
+                                    _detected_gpus,
+                                    _shared_gpu_ids,
+                                    vulkan_binary = binary if is_vulkan_backend else None,
+                                    large_only = not _res_vk_uma,
+                                )
+                            )
+                        return _res_apu_cache[0]
+
                     _res_resident = bool(
                         gpus
                         and not use_fit
@@ -40890,9 +41010,27 @@ class LlamaCppBackend:
                         and _layer_count_keeps_every_layer_on_gpu(
                             extra_args, os.environ, self.n_layers
                         )
-                        and (not is_vulkan_backend or _res_ub_switch == "on")
-                        and self._discrete_gpu_for_expert_spill(
-                            gpu_indices, _detected_gpus, _shared_gpu_ids
+                        and (
+                            not is_vulkan_backend
+                            or _res_ub_switch == "on"
+                            or _res_vk_uma
+                            or _res_apu()
+                        )
+                        and (
+                            self._discrete_gpu_for_expert_spill(
+                                gpu_indices, _detected_gpus, _shared_gpu_ids
+                            )
+                            or _res_apu()
+                        )
+                    )
+                    _res_by_opt_in = bool(
+                        _res_resident
+                        and (_res_vk_uma or _res_apu())
+                        and (
+                            (is_vulkan_backend and _res_ub_switch != "on")
+                            or not self._discrete_gpu_for_expert_spill(
+                                gpu_indices, _detected_gpus, _shared_gpu_ids
+                            )
                         )
                     )
                     _res_n_batch, _res_n_ubatch = _resident_moe_batch_ubatch(
@@ -41024,6 +41162,8 @@ class LlamaCppBackend:
                             _res_grows
                             and not _res_fits
                             and _res_ub_switch == "auto"
+                            # The opt-in raise never trades Auto context away.
+                            and not _res_by_opt_in
                             and not explicit_ctx
                             # A load that refuses a VRAM-capped context keeps the one that fits.
                             and not intent.refuse_partial_gpu_fit
@@ -41075,6 +41215,58 @@ class LlamaCppBackend:
                                     _res_cost_mib,
                                     _res_budget_mib,
                                 ) = _res_fit_at(effective_ctx)
+                        if _res_by_opt_in and _res_grows and _res_ub_switch != "on":
+                            _res_target = int(_effective_ubatch or 0)
+                            if is_vulkan_backend and not _vk_kq_mask_fits(
+                                effective_ctx, _res_target
+                            ):
+                                _res_fits = False
+                            for _res_try in (
+                                []
+                                if _res_fits
+                                else _resident_ubatch_steps(
+                                    _res_target, int(_pre_raise[2] or _DEFAULT_LLAMA_N_UBATCH)
+                                )
+                            ):
+                                if is_vulkan_backend and not _vk_kq_mask_fits(
+                                    effective_ctx, _res_try
+                                ):
+                                    continue
+                                n_ubatch = _res_try
+                                _effective_ubatch = _ubatch_for_slots(n_parallel)
+                                _compute_buffer_pipeline = self._estimate_compute_buffer_bytes(
+                                    n_ubatch = _effective_ubatch,
+                                    n_parallel = n_parallel,
+                                    per_device_tensor = False,
+                                ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
+                                _compute_buffer_tensor = self._estimate_compute_buffer_bytes(
+                                    n_ubatch = _effective_ubatch,
+                                    n_parallel = n_parallel,
+                                    per_device_tensor = True,
+                                ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
+                                (
+                                    _res_fits,
+                                    _res_need_mib,
+                                    _res_cost_mib,
+                                    _res_budget_mib,
+                                ) = _res_fit_at(effective_ctx)
+                                if _res_fits:
+                                    logger.info(
+                                        "%s on GPU: --ubatch-size %s does not fit the planned context "
+                                        "%d%s; stepping down to %s.",
+                                        _res_label,
+                                        _res_target,
+                                        effective_ctx,
+                                        " (Vulkan KQ mask)"
+                                        if is_vulkan_backend
+                                        and not _vk_kq_mask_fits(effective_ctx, _res_target)
+                                        else "",
+                                        _res_try,
+                                    )
+                                    break
+                            _res_grows = int(_effective_ubatch or 0) > int(
+                                _pre_raise[2] or _DEFAULT_LLAMA_N_UBATCH
+                            )
                         if _res_grows and (_res_fits or _res_ub_switch == "on"):
                             logger.info(
                                 "%s on GPU: raising --ubatch-size %s -> %s for faster "
@@ -41084,6 +41276,16 @@ class LlamaCppBackend:
                                 _effective_ubatch,
                                 _res_cost_mib,
                             )
+                            if _res_by_opt_in:
+                                logger.info(
+                                    "%s on GPU: the raise is admitted %s (%s).",
+                                    _res_label,
+                                    f"by {_RESIDENT_UBATCH_VK_UMA_ENV}=1"
+                                    if _res_vk_uma
+                                    else f"for a large AMD APU ({_RESIDENT_UBATCH_VK_UMA_ENV}=0 "
+                                    "turns it off)",
+                                    "Vulkan" if is_vulkan_backend else "AMD APU",
+                                )
                             # A CPU replay hands back the pair as it was (see the spill raise).
                             self._moe_spill_batch_restore = (_pre_raise[0], _pre_raise[1])
                         else:
