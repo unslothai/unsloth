@@ -114,7 +114,7 @@ export function ClawMemoryPane(): ReactElement {
   const bytes = new TextEncoder().encode(draft).length;
   const overCap = opened?.cap != null && bytes > opened.cap;
   return (
-    <div className="mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col gap-4 px-5 pb-6 font-heading sm:px-8" data-claw-pane="memory">
+    <div className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-4 px-5 pb-6 font-heading sm:px-8" data-claw-pane="memory">
       <div className="flex flex-col gap-1">
         <h2 className="text-ui-15 font-semibold">{t("claw.memory.title")}</h2>
         <p className="max-w-3xl text-ui-13 leading-snug text-muted-foreground">{t("claw.memory.hint", { name })}</p>
@@ -208,6 +208,8 @@ export function ClawMemoryPane(): ReactElement {
               }
             }}
             spellCheck={false}
+            // Fills the card and scrolls: sized to its text, a long file would stretch the pane.
+            fieldSizing="fixed"
             aria-label={selected}
             className="min-h-0 flex-1 resize-none rounded-none border-0 bg-transparent px-4 py-3 font-mono text-ui-13 leading-relaxed shadow-none focus-visible:ring-0 dark:bg-transparent"
             data-claw-editor=""
