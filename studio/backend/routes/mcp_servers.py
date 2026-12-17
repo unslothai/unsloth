@@ -257,7 +257,7 @@ _MASKED_TOKEN_CONNECTORS = ("discord", "github")
 def _restore_masked_token(
     row: dict, url: str, use_oauth: bool, headers: dict | None
 ) -> dict | None:
-    # The MCP editor echoes the redacted Authorization, alone or beside other headers, on Test and Save.
+    # Clients see these rows' other headers but only a blank Authorization, and echo it back on Test and Save.
     if (
         row.get("connector_id") not in _MASKED_TOKEN_CONNECTORS
         or url != row["url"]
@@ -266,15 +266,13 @@ def _restore_masked_token(
         or headers.get("Authorization") != ""
     ):
         return None
-    # Merge over the saved headers: the editor only ever sees Authorization for these rows.
-    saved = parse_server_headers(row) or {}
-    token = saved.get("Authorization")
-    return {**saved, **headers, "Authorization": token} if token else None
+    token = (parse_server_headers(row) or {}).get("Authorization")
+    return {**headers, "Authorization": token} if token else None
 
 
 def _visible_headers(row: dict, include_headers: bool) -> dict | None:
     if row.get("connector_id") in _MASKED_TOKEN_CONNECTORS:
-        return {"Authorization": ""} if include_headers else None
+        return {**(parse_server_headers(row) or {}), "Authorization": ""} if include_headers else None
     # A managed editor row's headers carry the editor's capability token, which no client needs.
     if include_headers and row.get("builtin_id") not in editors.EDITORS:
         return parse_server_headers(row) or {}
