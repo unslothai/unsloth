@@ -24,7 +24,6 @@ def _load():
 
 
 bc = _load()
-# The shipped torch floor for MoE graphs; the fixture below lifts it so these tests run on any torch.
 _MOE_MIN_TORCH = bc._MOE_GRAPHS_MIN_TORCH
 
 

@@ -30,7 +30,6 @@ def test_a_plain_block_is_not():
 
 
 def _checkpointing_wrapper(forward):
-    # GradientCheckpointingLayer.__init_subclass__ on transformers >= 5.23 replaces the class forward with this.
     @functools.wraps(forward)
     def forward_with_checkpointing(self, *args, **kwargs):
         return forward(self, *args, **kwargs)
