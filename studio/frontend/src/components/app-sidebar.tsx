@@ -688,6 +688,7 @@ function NavItem({
   active,
   disabled,
   to,
+  search,
   onClick,
   children,
   dataTour,
@@ -708,6 +709,7 @@ function NavItem({
   active: boolean;
   disabled?: boolean;
   to?: ComponentProps<typeof Link>["to"];
+  search?: Record<string, unknown>;
   onClick: () => void;
   children?: ReactNode;
   dataTour?: string;
@@ -782,6 +784,7 @@ function NavItem({
         >
           <Link
             to={to}
+            search={search as ComponentProps<typeof Link>["search"]}
             onClick={(event) => {
               // Let middle-click, modifier-click, and non-primary clicks open a new tab natively.
               if (
@@ -6604,6 +6607,13 @@ export function AppSidebar() {
               // hover pill, and on a blank new chat it left the row looking permanently hovered.
               active={false}
               to="/chat"
+              search={
+                showReturnToChat && runningTarget && runningTarget.id !== storeThreadId
+                  ? runningTarget.compare
+                    ? { compare: runningTarget.id }
+                    : { thread: runningTarget.id }
+                  : undefined
+              }
               onClick={() => {
                 if (showReturnToChat) {
                   if (runningTarget && runningTarget.id !== storeThreadId) {
