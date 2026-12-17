@@ -955,6 +955,10 @@ def test_later_loads_reuse_older_encoder_snapshot_after_ref_advance(tmp_path, mo
     from utils import hf_cache_settings
     from core.inference.diffusion_fast_load import te_precast_files
 
+    if scheme.endswith("fp8"):
+        # Building the fp8 encoder registers diffusers' layerwise casting hooks (diffusion_precision._cast_fp8).
+        pytest.importorskip("diffusers.hooks.layerwise_casting")
+
     monkeypatch.delenv(tpq.TE_PREQUANT_MIRROR_ENV, raising = False)
     monkeypatch.delenv("UNSLOTH_QWEN_CACHED_TE_SNAPSHOT", raising = False)
     monkeypatch.setattr(hf_cache_settings, "active_hf_hub_cache", lambda: str(tmp_path))
