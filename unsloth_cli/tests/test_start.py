@@ -9476,6 +9476,12 @@ def test_hermes_bare_continue_keeps_recipe_servers(fake_studio, tmp_path, monkey
         assert result.exit_code == 0, result.output
         assert seen[-1] == config["mcp_servers"]
     assert start._hermes_parent_recipe(derived) == recipe
+    (root / "active_profile").write_text("work")
+    assert runner.invoke(start.start_app, ["hermes", "--persist"]).exit_code == 0
+    third.rename(tmp_path / "retired")
+    assert runner.invoke(start.start_app, ["--continue"]).exit_code == 0
+    assert start._hermes_parent_recipe(derived) == recipe
+    assert seen[-1] == config["mcp_servers"]
 
 
 def test_hermes_fallback_reuses_unchanged_linked_skills(fake_studio, tmp_path, monkeypatch):

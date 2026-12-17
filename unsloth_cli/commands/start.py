@@ -6342,7 +6342,6 @@ def _remember_start(base: str, entry: dict) -> None:
     if agent == "hermes" and last["kept"]:
         last["hermes_home"] = ctx.meta.get("hermes_home")
         last["hermes_source"] = ctx.meta.get("hermes_source")
-        last["hermes_recipe"] = ctx.meta.get("hermes_recipe")
     try:
         _write_private_json(_last_start_path(), last)
     except OSError:
@@ -6388,7 +6387,6 @@ def _start_group(
         if isinstance(last.get("hermes_source"), str):
             ctx.meta["unsloth_resume_hermes"] = last["hermes_source"]
             ctx.meta["hermes_home"] = last.get("hermes_home")
-            ctx.meta["hermes_recipe"] = last.get("hermes_recipe")
         else:
             # Older sessions always used agents/hermes. Their historical profile is unknown.
             ctx.meta["unsloth_legacy_hermes"] = True
@@ -7221,9 +7219,8 @@ def _same_hermes_path(first: Optional[Path], second: Path) -> bool:
 def _hermes_source_home(home: Path, *, resume: bool = False) -> Optional[tuple]:
     resumed = _agent_ctx.meta.get("unsloth_resume_hermes") if _agent_ctx else None
     if resumed and os.path.isabs(resumed):
-        recipe = _agent_ctx.meta.get("hermes_recipe")
-        built = Path(recipe) if isinstance(recipe, str) and os.path.isabs(recipe) else None
-        return Path(resumed), resumed, built
+        # The selected home's manifest owns its current recipe ancestry.
+        return Path(resumed), resumed, None
     configured = os.environ.get("HERMES_HOME", "").strip()
     built = None
     if configured:
@@ -10292,7 +10289,6 @@ def hermes(
                 _link_hermes_user_files(home, source)
                 ctx.meta["hermes_home"] = home.name
                 ctx.meta["hermes_source"] = str(source)
-                ctx.meta["hermes_recipe"] = str(built) if built is not None else None
         env = {_HERMES_ENV_KEY: key, "HERMES_HOME": str(home)}
         _run(base, entry, env, command, launch = launch, install_hint = install_hint)
 
