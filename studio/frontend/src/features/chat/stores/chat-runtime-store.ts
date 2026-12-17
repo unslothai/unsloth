@@ -6049,6 +6049,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       // A compare pane's load reaches the store only here.
       const previousWindow = rememberedWindow(modelId);
       noteLoadedContext(modelId, options?.maxTokensCap);
+      const outgoingLimit = receivedTokenLimit?.checkpoint === state.params.checkpoint
+        ? receivedTokenLimit.value
+        : undefined;
       if (checkpointChanged && options?.trackQueuedSettings !== false) receivedTokenLimit = null;
       const deferred = checkpointChanged && options?.trackQueuedSettings !== false
         ? takeDeferredPreset(state, modelId)
@@ -6097,11 +6100,12 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
             provider.maxOutputTokens,
           ) &&
           externalAtMax(state.params.checkpoint, state.params.maxTokens) &&
-          // A received preset's literal cap is not the outgoing model's Max.
+          // A received literal cap is not the outgoing model's Max.
           (deferred?.values.maxTokens ??
             (state.rememberParamsPerModel && state.activePresetSource === "modified"
               ? state.receivedPreset?.maxTokens
               : undefined)) === undefined &&
+          (outgoingLimit === undefined || outgoingLimit === REMEMBERED_MAX_TOKENS_MAX) &&
           !(state.rememberParamsPerModel && state.paramsByModel[modelId]?.maxTokens !== undefined)
         ) {
           nextMaxTokens = getExternalMaxOutputTokens(

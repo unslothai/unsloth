@@ -1407,5 +1407,14 @@ test("received preset limits survive an unrelated edit and an external Max switc
   assert.equal(useChatRuntimeStore.getState().params.maxTokens, 8192);
   useChatRuntimeStore.getState().setCheckpoint(b, null);
   assert.equal(useChatRuntimeStore.getState().params.maxTokens, 8192);
+
+  learn(8192, 32768);
+  start();
+  receive(8192);
+  const unrelated = useChatRuntimeStore.getState();
+  unrelated.setParams({ ...unrelated.params, temperature: 0.4 });
+  assert.equal(useChatRuntimeStore.getState().receivedPreset, null);
+  useChatRuntimeStore.getState().setCheckpoint(b, null);
+  assert.equal(useChatRuntimeStore.getState().params.maxTokens, 8192);
   useExternalProvidersStore.setState({ providers: [] });
 });
