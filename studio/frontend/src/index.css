@@ -10024,7 +10024,8 @@ html.webkit-cpu-paint .holiday-glint { display: none; }
 	--deco-side-mask: linear-gradient(transparent, #000 7px, #000 90%, transparent);
 	--deco-top-mask: linear-gradient(transparent, #000 60%, #000 calc(100% - 7px), transparent);
 }
-:root:is([data-palette="evergreen"], [data-palette="gingerbread"], [data-palette="candy-cane"]) [data-wallpaper-sidebar-pinned]:not([data-fullscreen]) {
+/* An unglazed Linux wallpaper hides the rounded corner, so the trim stays straight there. */
+:root:is([data-palette="evergreen"], [data-palette="gingerbread"], [data-palette="candy-cane"]):where(:not([data-chat-wallpaper-ready]:not(.client-windows, [data-glass], [data-glass-clear]))) [data-wallpaper-sidebar-pinned]:not([data-fullscreen]) {
 	& ~ div [data-windows-glass-frame] > [data-slot="sidebar-inner"]::after {
 		top: calc(var(--studio-custom-titlebar-height) + var(--deco-join, 12px));
 		border-top-left-radius: 0;
@@ -10033,8 +10034,16 @@ html.webkit-cpu-paint .holiday-glint { display: none; }
 		mask-image: var(--deco-side-mask, linear-gradient(#000 90%, transparent));
 	}
 
+	/* The titlebar's backdrop misses the bend below it and is transparent over a wallpaper,
+	   so the trim sits above it and dims itself by the same amounts. */
+	&[data-viewport-backdrop-open] > [data-slot="window-titlebar-drag"] { filter: brightness(0.7); }
+	&[data-viewport-backdrop-tone="strong"] > [data-slot="window-titlebar-drag"] { filter: brightness(0.6); }
+	&[data-viewport-backdrop-tone="dense"] > [data-slot="window-titlebar-drag"] { filter: brightness(0.3); }
+
 	& > [data-slot="window-titlebar-drag"] {
 		container-type: inline-size;
+		z-index: 91;
+		transition: filter 100ms;
 
 		&::before, &::after {
 			content: "";
