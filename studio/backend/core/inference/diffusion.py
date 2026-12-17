@@ -8473,6 +8473,7 @@ class DiffusionBackend:
                 fam, base, kind, kwargs, te_quant_planned, replaced, bool(vae_hosted_files)
             )
             kwargs["_te_fp16_int8"] = te_fp16_pick
+            reused_encoders: set[str] = set()
             with fp16_te_pick_scope(te_fp16_pick, te_fp16_supplied):
                 te_prequant_files = {
                     c: v
@@ -8483,6 +8484,7 @@ class DiffusionBackend:
                         kwargs.get("gpu_ordinal"),
                         local_files_only = local_files_only,
                         base_repo = base,
+                        reused_out = reused_encoders,
                     ).items()
                     if c not in replaced
                 }
@@ -8619,11 +8621,14 @@ class DiffusionBackend:
             # load_pipeline downloads the pre-cast encoder. A mirrored file is read in place, never cached.
             from .diffusion_te_prequant import te_prequant_unmirrored
 
-            # GGUF reuses the cached VAE in place; only a pipeline load downloads it.
+            # Cache-only encoders and GGUF's cached VAE are read in place, never downloaded.
+            te_downloads = [
+                files for c, files in te_prequant_files.items() if c not in reused_encoders
+            ]
             vae_downloads = vae_hosted_files.values() if kind == "pipeline" else ()
             te_hub_files = [
                 (repo, name, int(size or 0))
-                for repo, files in (*te_prequant_files.values(), *vae_downloads)
+                for repo, files in (*te_downloads, *vae_downloads)
                 for name, size in te_prequant_unmirrored(repo, files)
             ]
             expected += sum(size for _repo, _name, size in te_hub_files)

@@ -118,6 +118,74 @@ def _snapshot_revision(path: Optional[str]) -> Optional[str]:
     return parts[idx + 1] if idx + 1 < len(parts) - 1 else None
 
 
+def _cached_hub_snapshot_file(
+    repo_id: str,
+    filename: Optional[str],
+    root: Optional[str],
+    *,
+    allow_older_snapshots: bool = False,
+) -> Optional[str]:
+    """``repo_id/filename`` in ``root`` (None = HF_HUB_CACHE): ``refs/main`` first; when ``refs/main`` lacks both the
+    file and a ``.no_exist`` tombstone, ``allow_older_snapshots`` checks the newest cached snapshot mentioning it."""
+    if not repo_id or not filename:
+        return None
+    from huggingface_hub import constants, try_to_load_from_cache
+
+    hit = try_to_load_from_cache(repo_id, filename, cache_dir = root)
+    if isinstance(hit, str):
+        return hit if os.path.isfile(hit) else None
+    if hit is not None or not allow_older_snapshots:
+        return None
+    cache_root = root or getattr(constants, "HF_HUB_CACHE", None)
+    if not cache_root:
+        return None
+    repo_dir = Path(cache_root) / f"models--{repo_id.replace('/', '--')}"
+    ref_file = repo_dir / "refs" / "main"
+    snapshots_dir = repo_dir / "snapshots"
+    try:
+        main_rev = ref_file.read_text(encoding = "utf-8").strip() if ref_file.is_file() else ""
+    except OSError:
+        return None
+    if not main_rev or not snapshots_dir.is_dir():
+        return None
+    main_entry = snapshots_dir / main_rev / filename
+    if (
+        (repo_dir / ".no_exist" / main_rev / filename).exists()
+        or main_entry.exists()
+        or main_entry.is_symlink()
+    ):
+        return None
+    candidates: list[tuple[int, str, bool]] = []
+    try:
+        for snap in snapshots_dir.iterdir():
+            if not snap.is_dir() or snap.name == main_rev:
+                continue
+            tombstone = repo_dir / ".no_exist" / snap.name / filename
+            entry = snap / filename
+            has_tombstone = tombstone.exists()
+            has_entry = entry.exists() or entry.is_symlink()
+            if not has_tombstone and not has_entry:
+                continue
+            try:
+                stamp = max(
+                    snap.stat().st_mtime_ns,
+                    (tombstone if has_tombstone else entry).lstat().st_mtime_ns,
+                )
+            except OSError:
+                continue
+            candidates.append((stamp, snap.name, has_tombstone))
+    except OSError:
+        return None
+    if not candidates:
+        return None
+    candidates.sort(key = lambda item: (item[0], item[1]), reverse = True)
+    _stamp, rev, has_tombstone = candidates[0]
+    if has_tombstone:
+        return None
+    older = try_to_load_from_cache(repo_id, filename, cache_dir = root, revision = rev)
+    return older if isinstance(older, str) and os.path.isfile(older) else None
+
+
 def _hub_revision(repo_id: str, gguf_filename: str, hf_token: Optional[str]) -> Optional[str]:
     """Hub commit for this file, or None when unanswerable; a failing host keeps the verdict."""
     from core.inference import hub_reachability
