@@ -597,7 +597,8 @@ test("an inactive model receives the preset on load, before defaults can replace
     assert.equal(after.params.topP, 0.8);
     assert.equal(after.activePresetSource, "modified");
     assert.ok(after.presetEditedKeys.includes("temperature"));
-    after.setCheckpoint(MODEL, null);
+    after.setCheckpoint("preset/fresh-" + route, null);
+    assert.equal(useChatRuntimeStore.getState().params.topP, 0.8);
     assert.equal(useChatRuntimeStore.getState().paramsByModel[id]?.temperature, undefined);
   }
 });
@@ -626,4 +627,55 @@ test("remote Search mirrors Kimi thinking without overriding a chat's own choice
   assert.deepEqual(search(false), [false, false]);
   open(null, null);
   useExternalProvidersStore.setState({ providers: [] });
+});
+
+test("a model visited under a received preset does not acquire its sampling as overrides", () => {
+  const other = "preset/visited";
+  useChatRuntimeStore.setState({
+    rememberParamsPerModel: true, paramsByModel: {},
+    activePreset: "Default", activePresetSource: "builtin-default", presetEditedKeys: [],
+    params: { ...useChatRuntimeStore.getState().params, checkpoint: MODEL, temperature: 0.6 },
+  });
+  const pick = (temperature: number, pins: boolean) => deliver(JSON.stringify({
+    key: "inferenceParams", checkpoint: MODEL, raw: JSON.stringify({ temperature }),
+    forgetKeys: ["temperature"], samplingHolds: { temperature: pins },
+  }));
+  const load = (checkpoint: string) => {
+    const state = useChatRuntimeStore.getState();
+    state.setParams({ ...state.params, checkpoint }, { fromModelDefaults: true });
+    return useChatRuntimeStore.getState();
+  };
+  pick(0.2, true);
+  assert.equal(load(other).params.temperature, 0.2);
+  assert.equal(load(MODEL).paramsByModel[other]?.temperature, undefined);
+  pick(0.6, false);
+  assert.equal(load(other).params.temperature, 0.6);
+});
+
+test("consuming a deferred preset fences a stale hydration response", async () => {
+  const id = "preset/late-hydration";
+  useChatRuntimeStore.setState({
+    settingsHydrated: false, rememberParamsPerModel: true, paramsByModel: {},
+    activePreset: "Default", activePresetSource: "builtin-default", presetEditedKeys: [],
+    params: { ...useChatRuntimeStore.getState().params, checkpoint: MODEL, temperature: 0.6 },
+  });
+  settingsHttp.settings = {
+    rememberParamsPerModel: true, inferenceParams: { temperature: 0.6 },
+    inferenceParamsByModel: { [id]: { temperature: 0.9, topP: 0.7 } },
+  };
+  settingsHttp.hold();
+  const hydrate = useChatRuntimeStore.getState().hydratePersistedSettings();
+  deliver(JSON.stringify({
+    key: "inferenceParams", checkpoint: id, raw: '{"temperature":0.2}',
+    forgetKeys: ["temperature"], samplingHolds: { temperature: true },
+  }));
+  const state = useChatRuntimeStore.getState();
+  state.setParams({ ...state.params, checkpoint: id }, { fromModelDefaults: true });
+  settingsHttp.release?.();
+  await hydrate;
+  const after = useChatRuntimeStore.getState();
+  assert.equal(after.params.temperature, 0.2);
+  assert.equal(after.params.topP, 0.7);
+  assert.equal(after.paramsByModel[id]?.temperature, undefined);
+  assert.ok(after.presetEditedKeys.includes("temperature"));
 });

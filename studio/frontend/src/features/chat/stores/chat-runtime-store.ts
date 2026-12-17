@@ -2992,6 +2992,8 @@ type ChatRuntimeStore = {
   customPresets: Preset[];
   activePreset: string;
   activePresetSource: ChatPresetSource;
+  // A preset received from a tab whose catalog may differ. Never persist as model memory.
+  receivedPreset: PersistedInferenceParams | null;
   /** Under `modified`, the recommended keys held over a model's recommendation: the ones the user
    *  moved on Default, every key on a custom preset. Empty for any other source. */
   presetEditedKeys: RecommendedSamplingKey[];
@@ -3927,7 +3929,8 @@ function notePresetOnLoad(
   fromModelDefaults = false,
 ): void {
   if (!modelId || !(switched || fromModelDefaults)) return;
-  if (state.activePresetSource === "custom") {
+  if (state.activePresetSource === "custom" ||
+      (state.activePresetSource === "modified" && state.receivedPreset)) {
     modelsShowingPresetPick.add(modelId);
   } else if (switched || state.activePresetSource === "builtin-default") {
     // A same-model poll under edited values replaces nothing, so it keeps the mark.
@@ -3945,9 +3948,12 @@ function withSelectedPreset(
   params: InferenceParams,
   remembered: PersistedInferenceParams | undefined,
 ): InferenceParams {
-  if (!(state.rememberParamsPerModel && state.activePresetSource === "custom")) {
-    return params;
+  if (!state.rememberParamsPerModel) return params;
+  if (state.activePresetSource === "modified" && state.receivedPreset) {
+    // The destination's own remembered edits replay over these shared values.
+    return { ...params, ...state.receivedPreset };
   }
+  if (state.activePresetSource !== "custom") return params;
   const preset = state.customPresets.find((p) => p.name === state.activePreset);
   if (!preset) return params;
   const owned = getPresetOwnedParams(preset.params);
@@ -5100,6 +5106,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   customPresets: [],
   activePreset: "Default",
   activePresetSource: getPresetSource("Default"),
+  receivedPreset: null,
   presetEditedKeys: [],
   models: [],
   loras: [],
@@ -5691,7 +5698,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         activePresetSource,
         presetEditedKeys: presetEditedKeysPatch(activePresetSource, heldKey),
       });
-      return { activePresetSource, presetEditedKeys };
+      return { activePresetSource, presetEditedKeys, receivedPreset: null };
     });
     if (returnedToBuiltInDefault) {
       // Defer a microtask so the final slider edit lands before the migration inspects it.
@@ -5722,6 +5729,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       // for sliders already at their recommendation, which sent no edit.
       broadcastParamEdit(state.params.checkpoint, {}, releasedHolds);
       return {
+        receivedPreset: null,
         presetEditedKeys: state.presetEditedKeys.filter(
           (key) => !keys.includes(key),
         ),
@@ -7637,8 +7645,15 @@ function applyReceivedSamplingPolicy(
   patch: Partial<ChatRuntimeStore>,
   adopted: PersistedInferenceParams,
   holds: Record<string, unknown> | undefined,
-  preset: boolean,
+  preset: PersistedInferenceParams | null,
 ): void {
+  if (preset) {
+    patch.receivedPreset = RECOMMENDED_SAMPLING_KEYS.some((key) => holds?.[key] === true)
+      ? preset : null;
+  } else if (state.receivedPreset && (hasKeys(adopted) || hasKeys(holds ?? {}))) {
+    // As with a local pick, a subsequent hand edit leaves the selected preset.
+    patch.receivedPreset = null;
+  }
   const changesCustomPreset = state.activePresetSource === "custom" &&
     !isSamePresetConfig(state.params, { ...state.params, ...adopted });
   if (holds || changesCustomPreset) {
@@ -7679,6 +7694,19 @@ const deferredPresets = new Map<string, {
   holds: Record<string, unknown>;
 }>();
 
+function noteReceivedParams(
+  state: ChatRuntimeStore,
+  checkpoint: string,
+  received: PersistedInferenceParams,
+): void {
+  // Protect the installation default even when this chat owns the slider.
+  for (const key of Object.keys(received) as PersistedInferenceParamKey[]) {
+    const version = ++inferenceParamMutationVersions()[key];
+    if (!state.settingsHydrated) receivedParamVersions.set(key, { version, checkpoint });
+  }
+  noteThreadScopedDefaults(received);
+}
+
 function takeDeferredPreset(state: ChatRuntimeStore, modelId: string) {
   const preset = deferredPresets.get(modelId);
   if (!preset) return;
@@ -7686,8 +7714,8 @@ function takeDeferredPreset(state: ChatRuntimeStore, modelId: string) {
   if (!state.rememberParamsPerModel) return;
   modelsShowingPresetPick.add(modelId);
   const policy: Partial<ChatRuntimeStore> = {};
-  applyReceivedSamplingPolicy(state, policy, preset.values, preset.holds, true);
-  noteThreadScopedDefaults(preset.values);
+  applyReceivedSamplingPolicy(state, policy, preset.values, preset.holds, preset.values);
+  noteReceivedParams(state, modelId, preset.values);
   return { values: preset.values, policy };
 }
 
@@ -7716,13 +7744,10 @@ function adoptParamsFromAnotherWindow(
     if (!(key in changed)) continue;
     (received as Record<string, unknown>)[key] = changed[key];
     if (!live) continue;
-    // Protect the installation default even when this chat owns the slider.
-    const version = ++inferenceParamMutationVersions()[key];
-    if (!state.settingsHydrated) receivedParamVersions.set(key, { version, checkpoint });
     if (isThreadScopedParamKey(key) && openChatHolds(key)) continue;
     (adopted as Record<string, unknown>)[key] = changed[key];
   }
-  if (live) noteThreadScopedDefaults(received);
+  if (live) noteReceivedParams(state, checkpoint, received);
   const windowSize = rememberedWindow(checkpoint);
   const maxIntent = !Array.isArray(forgetKeys) && rememberedMaxTokens === REMEMBERED_MAX_TOKENS_MAX;
   if (windowSize !== null && typeof adopted.maxTokens === "number") {
@@ -7747,16 +7772,22 @@ function adoptParamsFromAnotherWindow(
     : null;
   discardSupersededParams(checkpoint, received, presetKeys, samplingHolds);
   const holds = isPlainObject(samplingHolds) ? samplingHolds : undefined;
+  const preset = presetKeys?.length
+    ? Object.fromEntries(Object.entries(received).filter(([key]) => presetKeys.includes(key)))
+    : null;
   if (live) {
-    applyReceivedSamplingPolicy(state, patch, adopted, holds, !!presetKeys);
+    applyReceivedSamplingPolicy(state, patch, adopted, holds, preset);
   } else if (modelId && state.rememberParamsPerModel) {
     const prior = deferredPresets.get(modelId);
     if (presetKeys?.length || prior) {
       // Only preset defaults need a separate copy. Later slider edits are
       // already in model memory, which replays over these values on load.
-      const values = { ...prior?.values };
-      for (const key of presetKeys ?? []) {
-        if (key in received) (values as Record<string, unknown>)[key] = changed[key];
+      const values: PersistedInferenceParams = { ...prior?.values, ...preset };
+      if (!preset) {
+        // An intervening edit also supersedes the preset on future switches.
+        for (const key of PERSISTED_INFERENCE_PARAM_KEYS) {
+          if (key in received || holds?.[key] === false) delete values[key];
+        }
       }
       deferredPresets.set(modelId, { values, holds: { ...prior?.holds, ...holds } });
     }
