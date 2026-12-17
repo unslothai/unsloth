@@ -117,6 +117,7 @@ def _auto(
     ram_gib,
     integrated_cuda,
     n_ctx = 0,
+    mmproj_bytes = 0,
 ):
     if integrated_cuda:
         LlamaCppBackend._INTEGRATED_CUDA_IDS[LlamaCppBackend._integrated_cuda_mask_key()] = {0}
@@ -146,6 +147,11 @@ def _auto(
     caps.update(supports_lazy_mode = True, lazy_mode_flag = "--lazy-mode")
     caps.update(supports_fit_target = True, supports_fit_ctx = True)
     backend.probe_server_capabilities = lambda _b = None: caps
+    if mmproj_bytes:
+        mmproj = tmp_path / "mmproj-F16.gguf"
+        mmproj.write_bytes(b"GGUF")
+        backend._resolve_launch_mmproj_path = lambda **kwargs: str(mmproj)
+        backend._mmproj_vram_bytes = lambda _path: mmproj_bytes
     cmd = placement._launch(backend, gguf, n_ctx = n_ctx)["cmd"]
     return cmd, backend
 
@@ -203,3 +209,39 @@ def test_discrete_nvidia_keeps_its_margin(tmp_path, monkeypatch):
 def test_an_explicit_context_is_kept(tmp_path):
     cmd, _backend = _auto(tmp_path, n_ctx = CTX_1M, **SPARK)
     assert _flag(cmd, "-c") == str(CTX_1M)
+
+
+# gfx1151 (Vulkan, 128 GB): the device free is the 100 GiB GTT heap, not system RAM.
+GTT_FREE_MIB = 101_668
+MMPROJ = int(1291 * MIB)
+
+
+@pytest.mark.parametrize("ram_gib", [120, 60], ids = ["ram-above-gtt", "ram-below-gtt"])
+def test_gfx1151_plan_fits_the_gtt_heap_and_ram_with_the_margin(tmp_path, ram_gib):
+    box = dict(GFX1151, ram_gib = ram_gib)
+    cmd, backend = _auto(tmp_path, mmproj_bytes = MMPROJ, **box)
+    ctx = int(_flag(cmd, "-c"))
+    slots = int(_flag(cmd, "--parallel", "1"))
+    cap = min(GTT_FREE_MIB, ram_gib * 1024)
+    margin = lc._unified_fit_margin_mib(GTT_FREE_MIB, env = {})
+    dense = MODEL - EXPERTS - _NAMED["per_layer_token_embd.weight"]
+    kv = KV_BYTES_PER_TOK_PER_STREAM * ctx * slots
+    compute = backend._compute_buffer_ctx_bytes(ctx, None, n_parallel = slots)
+    projector = 0 if "--no-mmproj-offload" in cmd else MMPROJ
+    assert ctx >= 32768, ctx
+    assert (dense + kv + compute + projector) / MIB + margin <= cap, (ctx, slots)
+    # The child's fitter reads only the GTT heap: it keeps the margin plus what RAM cannot back.
+    assert float(_flag(cmd, "--fit-target", "0")) >= margin + max(0, GTT_FREE_MIB - ram_gib * 1024)
+
+
+def test_ram_cap_kill_switch(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_UNIFIED_RAM_CAP", "0")
+    cmd, _backend = _auto(tmp_path, **dict(GFX1151, ram_gib = 60))
+    assert float(_flag(cmd, "--fit-target", "0")) < 2048 + (GTT_FREE_MIB - 60 * 1024)
+
+
+def test_unreadable_ram_keeps_the_gtt_budget():
+    assert lc._unified_ram_cap_mib(True, None, env = {}) is None
+    assert lc._unified_ram_cap_mib(True, 0, env = {}) is None
+    assert lc._unified_ram_cap_mib(False, 61440, env = {}) is None
+    assert lc._unified_ram_cap_mib(True, 61440, env = {}) == 61440

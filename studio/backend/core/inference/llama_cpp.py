@@ -8975,6 +8975,24 @@ def _unified_fit_margin_mib(pool_mib: float, env: Optional[Mapping[str, str]] = 
     )
 
 
+def _unified_ram_cap_mib(
+    shared: bool,
+    ram_available_mib: Optional[float],
+    env: Optional[Mapping[str, str]] = None,
+) -> Optional[float]:
+    """RAM a Vulkan shared-memory pool (GTT) can still take: its heap is a separate cap from system
+    RAM and both must hold the load, so a budget is min(GTT free, RAM available). None when not a
+    shared pool, RAM is unreadable, or UNSLOTH_UNIFIED_RAM_CAP=0."""
+    raw = str((os.environ if env is None else env).get("UNSLOTH_UNIFIED_RAM_CAP", "1"))
+    if not shared or raw.strip().lower() in ("0", "false", "no", "off"):
+        return None
+    try:
+        ram = float(ram_available_mib or 0)
+    except (TypeError, ValueError):
+        return None
+    return ram if ram > 0 else None
+
+
 def _dsv41_stream_compute_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
     raw = str((os.environ if env is None else env).get(_DSV41_STREAM_COMPUTE_ENV, "1"))
     return raw.strip().lower() not in ("0", "false", "no", "off")
@@ -36093,6 +36111,13 @@ class LlamaCppBackend:
                         )
                     except Exception:  # noqa: BLE001 -- an unreadable probe keeps the old reserve
                         _unified_margin_ids = frozenset(_shared_pool_gpus)
+                    # A Vulkan shared pool's free is its GTT heap; system RAM is a second cap.
+                    try:
+                        _unified_ram_mib = (
+                            self._available_system_memory_mib() if _shared_pool_gpus else None
+                        )
+                    except Exception:  # noqa: BLE001 -- unreadable RAM keeps the GTT budget
+                        _unified_ram_mib = None
 
                     def _gpu_usable(g, frac = _vram_frac):
                         # Rank by ACTIVE fraction the fit tests, else mixed totals mis-order.
@@ -36106,7 +36131,13 @@ class LlamaCppBackend:
                         )
                         if idx in _unified_margin_ids:
                             _pool = total_by_idx.get(idx, 0) or free
-                            usable = min(usable, free - _unified_fit_margin_mib(_pool))
+                            _ram_cap = _unified_ram_cap_mib(
+                                idx in _shared_pool_gpus, _unified_ram_mib
+                            )
+                            _free = free if _ram_cap is None else min(free, _ram_cap)
+                            usable = min(
+                                usable, _free - _unified_fit_margin_mib(_pool), _free * frac
+                            )
                         return usable - _oom_headroom_mib
 
                     def _gpu_rank(
@@ -43754,8 +43785,23 @@ class LlamaCppBackend:
                     except Exception:  # noqa: BLE001 -- an unreadable probe keeps the old margin
                         _unified_ids = set(_shared_pool_gpus)
                     if all(_idx in _unified_ids for _idx, _free in gpus):
+                        try:
+                            _ram_now = (
+                                self._available_system_memory_mib() if _shared_pool_gpus else None
+                            )
+                        except Exception:  # noqa: BLE001
+                            _ram_now = None
+                        # The fitter reads only the GTT heap: keep free whatever RAM cannot back.
                         _unified_fit_floor_mib = max(
                             _unified_fit_margin_mib(_probed_total_by_idx.get(_idx, 0) or _free)
+                            + max(
+                                0.0,
+                                _free
+                                - (
+                                    _unified_ram_cap_mib(_idx in _shared_pool_gpus, _ram_now)
+                                    or _free
+                                ),
+                            )
                             for _idx, _free in gpus
                         )
                 _integrity_args = (
