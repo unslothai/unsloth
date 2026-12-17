@@ -1071,6 +1071,15 @@ function unwrapDocxRunParts(select: DocxPartSelect): Record<string, Uint8Array> 
         }
       }
     }
+    // A content-control checkbox whose glyph runs are all hidden would get a fresh glyph later.
+    for (const box of Array.from(doc.getElementsByTagNameNS(W14_NAMESPACE, "checkbox"))) {
+      const content = childElements(box.parentNode?.parentNode ?? doc, w, "sdtContent")[0];
+      const runs = content ? Array.from(content.getElementsByTagNameNS(w, "r")) : [];
+      if (runs.length && runs.every((run) => isHiddenDocxRun(run, w))) {
+        box.parentNode?.removeChild(box);
+        hidden++;
+      }
+    }
     if (wrappers.length || hidden) rewritten[name] = strToU8(new XMLSerializer().serializeToString(doc));
   }
   return Object.keys(rewritten).length ? rewritten : null;

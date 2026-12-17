@@ -297,7 +297,7 @@ test("extractDocxAttachmentText skips explicitly hidden runs", async () => {
   const hidden = (text: string, val = "") =>
     `<w:r><w:rPr><w:vanish${val && ` w:val="${val}"`}/></w:rPr><w:t>${text}</w:t><w:tab/></w:r>`;
   const document =
-    `<w:document ${W}><w:body>` +
+    `<w:document ${W} ${W14}><w:body>` +
     `<w:p>${run("Launch date: ")}${hidden("April 2")}${hidden("June 9", "0")}${run(".")}</w:p>` +
     `<w:p>${run("Owner: ")}<w:r><w:rPr><w:vanish/></w:rPr><w:fldChar w:fldCharType="begin"/></w:r>` +
     `<w:r><w:rPr><w:vanish/></w:rPr><w:fldChar w:fldCharType="begin"><w:ffData><w:checkBox><w:checked/></w:checkBox></w:ffData></w:fldChar></w:r>` +
@@ -305,6 +305,8 @@ test("extractDocxAttachmentText skips explicitly hidden runs", async () => {
     `<w:r><w:rPr><w:vanish/></w:rPr><w:instrText> MERGEFIELD Name </w:instrText></w:r>` +
     `<w:r><w:rPr><w:vanish/></w:rPr><w:fldChar w:fldCharType="separate"/></w:r>${hidden("Bob", "on")}` +
     `<w:r><w:rPr><w:vanish/></w:rPr><w:fldChar w:fldCharType="end"/></w:r>${run("Ada")}</w:p>` +
+    `<w:p>${run("Agreed: ")}<w:sdt><w:sdtPr><w14:checkbox><w14:checked w14:val="1"/></w14:checkbox></w:sdtPr>` +
+    `<w:sdtContent><w:r><w:rPr><w:vanish/></w:rPr><w:t>☒</w:t></w:r></w:sdtContent></w:sdt>${run("yes")}</w:p>` +
     `<w:p>${run("Cost")}<w:r><w:rPr><w:vanish/></w:rPr><w:footnoteReference w:id="1"/></w:r>` +
     `${run(" due")}<w:r><w:footnoteReference w:id="2"/></w:r></w:p>` +
     `</w:body></w:document>`;
@@ -324,7 +326,7 @@ test("extractDocxAttachmentText skips explicitly hidden runs", async () => {
     );
     assert.equal(
       text.trim(),
-      "Launch date: June 9\t.\n\nOwner: Ada\n\nCost due[1]\n\nFootnotes\n[1] Net of tax",
+      "Launch date: June 9\t.\n\nOwner: Ada\n\nAgreed: yes\n\nCost due[1]\n\nFootnotes\n[1] Net of tax",
     );
   });
 });
