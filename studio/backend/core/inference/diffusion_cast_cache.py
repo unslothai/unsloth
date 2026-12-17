@@ -43,7 +43,6 @@ _SAMPLE_MAX_BYTES = 64 << 20
 _DROP_EVERY_BYTES = 256 << 20
 # Per-component wait for group-offloaded tensors to return to host before reading the device copy.
 _ONLOAD_WAIT_SECONDS = 10.0
-# MPS read turn: how often a waiting read rechecks the render lock, a cancel and a teardown.
 _TURN_POLL_SECONDS = 0.05
 
 
@@ -630,11 +629,8 @@ def render_turn(
     wait: Optional[Any] = None,
     give_up: Optional[Any] = None,
 ) -> Any:
-    """Device-read turn for MPS: hold the render's ``lock`` for one host copy, never while ``wait()`` (a request
-    queued, a load running); raise once ``give_up()`` (a teardown waits for this write while holding the lock).
-
-    MPS has one command queue for every thread, so a copy encoded from this thread beside a render aborts the
-    process in Metal (``_status < MTLCommandBufferStatusCommitted``, ``A command encoder is already encoding``)."""
+    """MPS has one Metal queue for every thread: a copy encoded beside a render aborts the process, so each host
+    copy holds the render's ``lock``. ``give_up()`` raises: a teardown holds that lock while it waits for this write."""
     from contextlib import contextmanager
 
     @contextmanager
@@ -678,7 +674,6 @@ class _Reader:
     ) -> None:
         self.module = module
         self.check = check
-        # ``render_turn``: MPS copies wait for it; CUDA reads use their side stream, CPU tensors need no copy.
         self.device_turn = device_turn
         self.groups = _offload_groups(module)
         self.wait = _ONLOAD_WAIT_SECONDS if _hooked(module) else 0.0
@@ -1286,8 +1281,7 @@ def defer_writes(
     logger: Any = None,
     device_turn: Optional[Any] = None,
 ) -> Optional[CastWrites]:
-    """Capture the missed candidates of a just-loaded ``pipe``; ``start()`` the result after publish. Never raises.
-    ``device_turn`` (``render_turn``) serialises the write's MPS reads with renders."""
+    """Capture the missed candidates of a just-loaded ``pipe``; ``start()`` the result after publish. Never raises."""
     try:
         if not enabled() or not cands:
             return None

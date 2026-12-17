@@ -13991,7 +13991,6 @@ class DiffusionBackend:
                                         from .diffusion_cast_cache import defer_writes, render_turn
 
                                         # Names only: the write reads the live tensors once the load is published.
-                                        # On MPS each read takes the render's lock (one Metal queue for all threads).
                                         pending_cast_write = defer_writes(
                                             pipe,
                                             _cast_missed,

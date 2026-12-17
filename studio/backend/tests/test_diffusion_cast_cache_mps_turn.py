@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The cast cache write never copies an MPS tensor while a render encodes.
-
-A load from fp32 shards (Z-Image-Turbo's transformer) writes its bf16 cast cache on a background thread after publish,
-beside the first renders. On CUDA the copies run on a side stream. On MPS every thread shares one Metal command queue,
-so a ``tensor.to("cpu")`` encoded from the write thread while the request thread encodes the render aborted the server
-(``_status < MTLCommandBufferStatusCommitted`` / ``A command encoder is already encoding to this command buffer``).
-CPU only: a fake MPS queue that counts two threads encoding at once, and threads for the render and the write."""
+"""The cast cache write never copies an MPS tensor while a render encodes (one shared Metal queue; an overlap aborts)."""
 
 from __future__ import annotations
 
@@ -23,8 +17,6 @@ from core.inference import diffusion_cast_cache as CC  # noqa: E402
 
 
 class _MetalQueue:
-    """One command queue shared by every thread; ``overlaps`` counts encodes that met another thread's."""
-
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self.active: set = set()
@@ -83,8 +75,6 @@ def _reader(monkeypatch, tensors: dict, **kwargs):
 
 
 class _Render:
-    """The request thread: holds the generation lock and keeps an encoder open until ``finish``."""
-
     def __init__(self, lock: threading.Lock, queue: _MetalQueue) -> None:
         self.lock = lock
         self.queue = queue
@@ -129,13 +119,11 @@ def _image_backend_turn(
     wait = None,
     give_up = None,
 ):
-    """What the image backend hands the write (``render_turn`` over its generation lock); None before the fix."""
     make = getattr(CC, "render_turn", None)
     return None if make is None else make(lock, wait = wait, give_up = give_up)
 
 
 def test_control_unserialised_read_meets_the_render(monkeypatch):
-    # The model reproduces the defect: a read with no turn encodes while the render's encoder is open.
     queue, log = _MetalQueue(), []
     reader = _reader(monkeypatch, {"w": _MpsTensor(queue, log)})
     with _Render(threading.Lock(), queue):
@@ -171,7 +159,6 @@ def test_mps_read_yields_to_a_queued_request(monkeypatch):
     reader = _reader(monkeypatch, {"w": _MpsTensor(queue, log)}, device_turn = turn)
     thread, out = _read_in_thread(reader, "w")
     time.sleep(0.2)
-    # the lock is free, but a request waits for its slot: the write does not take the device first
     assert not out and not log
     queued.clear()
     thread.join(5.0)
@@ -180,7 +167,6 @@ def test_mps_read_yields_to_a_queued_request(monkeypatch):
 
 
 def test_mps_read_gives_up_on_a_teardown_holding_the_lock(monkeypatch):
-    # An unload holds the generation lock while it waits (up to 10 min) for background writes: the read must stop.
     queue, log = _MetalQueue(), []
     lock = threading.Lock()
     teardown = threading.Event()
