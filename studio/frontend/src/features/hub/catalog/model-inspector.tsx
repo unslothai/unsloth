@@ -473,6 +473,8 @@ export type ModelInspectorActions = {
     selection: HubModelRunSelection,
     mediaPage: ReturnType<typeof studioPageForTask> | "audio",
   ) => void;
+  /** Opens the chat model's saved load settings in the Hub; media runtimes have none. */
+  onConfigure?: (selection: HubModelRunSelection) => void;
   runConfigPending?: boolean;
 };
 
@@ -511,6 +513,7 @@ export const ModelInspector = memo(function ModelInspector({
     onInventoryChange,
     onSearchHub,
     onRun,
+    onConfigure,
     runConfigPending = false,
   } = actions;
   const deviceType = usePlatformStore((s) => s.deviceType);
@@ -671,6 +674,9 @@ export const ModelInspector = memo(function ModelInspector({
     unslothSupport.status !== "unsupported"
       ? (selection: HubModelRunSelection) => onRun(selection, mediaPage)
       : undefined;
+  const configureAction =
+    runAction && !runsOnMediaRuntime ? onConfigure : undefined;
+  const precisionConfigureAction = precisionRunAction ? onConfigure : undefined;
 
   const languages = parseLanguageTags(model.tags);
   const datasetSizeBytes =
@@ -807,6 +813,7 @@ export const ModelInspector = memo(function ModelInspector({
                   : null
               }
               onRun={runAction}
+              onConfigure={configureAction}
               runPending={runConfigPending}
               onChange={onInventoryChange}
             />
@@ -835,6 +842,8 @@ export const ModelInspector = memo(function ModelInspector({
               cachePath={model.path}
               knownBytes={model.cachedBytes}
               onRun={runAction}
+              onConfigure={configureAction}
+              onConfigurePrecision={precisionConfigureAction}
               runPending={runConfigPending}
               onChange={onInventoryChange}
               isMlx={isMlx}

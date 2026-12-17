@@ -18,6 +18,7 @@ import { MlxUpdateAction } from "./mlx-update-action";
 export function MlxPrecisionCard({
   repoId,
   onRun,
+  onConfigure,
   runPending = false,
   cachePath,
   activeQuant = null,
@@ -25,6 +26,7 @@ export function MlxPrecisionCard({
 }: {
   repoId: string;
   onRun?: (selection: HubModelRunSelection) => void;
+  onConfigure?: (selection: HubModelRunSelection) => void;
   runPending?: boolean;
   /** The cached copy an update writes into. */
   cachePath?: string | null;
@@ -78,6 +80,14 @@ export function MlxPrecisionCard({
     !isLoadingThisModel &&
     activeQuant?.toLowerCase() !== chosen.quant.toLowerCase();
 
+  const selection: HubModelRunSelection = {
+    ggufVariant: chosen.quant,
+    ggufFilename: chosen.filename,
+    expectedBytes: chosen.size_bytes,
+    precisionFolder: true,
+    downloaded: chosen.downloaded === true,
+  };
+
   return (
     <div className="hub-download-card" data-mlx-precision-card={true}>
       <div className="px-3 pt-2 text-ui-12 text-muted-foreground">
@@ -127,15 +137,8 @@ export function MlxPrecisionCard({
             <ModelRunActionButton
               label={`Configure and run ${repoId} ${chosen.quant}`}
               loading={runPending}
-              onClick={() =>
-                onRun({
-                  ggufVariant: chosen.quant,
-                  ggufFilename: chosen.filename,
-                  expectedBytes: chosen.size_bytes,
-                  precisionFolder: true,
-                  downloaded: chosen.downloaded === true,
-                })
-              }
+              onClick={() => onRun(selection)}
+              onConfigure={onConfigure ? () => onConfigure(selection) : undefined}
             />
           )}
         </div>

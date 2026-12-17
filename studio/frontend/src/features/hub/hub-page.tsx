@@ -20,6 +20,8 @@ import { useHubInfiniteScroll } from "@/features/hub";
 import { useOnlineStatus } from "@/features/hub/hooks/use-online-status";
 import {
   type ModelConfigHandoffRequest,
+  ModelDefaultsPanel,
+  adoptLegacyConfigKey,
   clearModelConfigHandoff,
   createModelConfigHandoffRequestId,
   hfModelFitsDevice,
@@ -1613,6 +1615,10 @@ export function ModelsPage() {
     modelId: string;
     controller: AbortController;
   } | null>(null);
+  const [defaultConfig, setDefaultConfig] = useState<{
+    modelId: string;
+    request: ModelConfigHandoffRequest;
+  } | null>(null);
   useEffect(() => {
     return () => runConfigOpenCoordinator.cancel();
   }, [runConfigOpenCoordinator, selectedId]);
@@ -1632,6 +1638,7 @@ export function ModelsPage() {
   const handleCloseDetail = useCallback(() => {
     runConfigOpenCoordinator.cancel();
     setRunConfigOpening(null);
+    setDefaultConfig(null);
     autoPreviewIdRef.current = null;
     // From split view, "Back to Hub" returns to the main hub feed (not the filtered list): leave
     // split mode, reset discover state, and clear the inline preview and channel.
@@ -2026,14 +2033,58 @@ export function ModelsPage() {
     ],
   );
 
+  // Picking another model closes it.
+  if (defaultConfig && defaultConfig.modelId !== selectedModel?.id) {
+    setDefaultConfig(null);
+  }
+  const handleConfigure = useCallback(
+    (selection: HubModelRunSelection) => {
+      if (!selectedModel) {
+        return;
+      }
+      const request = createHubModelConfigHandoff({
+        requestId: createModelConfigHandoffRequestId(),
+        model: selectedModel,
+        selection,
+      });
+      if (!request) {
+        toast.error("Couldn't open default config.", {
+          description:
+            "The model or selected quantization is no longer available.",
+        });
+        return;
+      }
+      // As requestModelConfigHandoff: settings saved under the old load id move to the repo id.
+      const { loadId, ggufVariant } = request.meta;
+      if (request.meta.source === "hub" && loadId?.trim() && loadId !== request.id) {
+        adoptLegacyConfigKey(request.id, loadId, ggufVariant);
+      }
+      setDefaultConfig({ modelId: selectedModel.id, request });
+    },
+    [selectedModel],
+  );
+  const closeDefaultConfig = useCallback(() => setDefaultConfig(null), []);
+  // Only the engine picker's Use reaches this in save-only mode: finish the load from chat.
+  const handleDefaultConfigRun = useCallback(() => {
+    if (!defaultConfig) {
+      return;
+    }
+    openRunSettingsInChat({
+      ...defaultConfig.request,
+      requestId: createModelConfigHandoffRequestId(),
+    });
+  }, [defaultConfig, openRunSettingsInChat]);
+
   const inspectorActions = useMemo(
     () => ({
       onInventoryChange: refreshInventory,
       onSearchHub: handleSearchHub,
       onRun: handleRun,
+      onConfigure: handleConfigure,
       runConfigPending: runConfigOpening?.modelId === selectedModel?.id,
     }),
     [
+      handleConfigure,
       handleRun,
       handleSearchHub,
       refreshInventory,
@@ -2402,6 +2453,19 @@ export function ModelsPage() {
                     onSearchHub={handleSearchHub}
                   />
                 </HubDetailShell>
+              ) : defaultConfig ? (
+                <HubDetailShell
+                  key={defaultConfig.request.requestId}
+                  onBack={closeDefaultConfig}
+                  backLabel="Back to model"
+                  compact={true}
+                >
+                  <ModelDefaultsPanel
+                    request={defaultConfig.request}
+                    onBack={closeDefaultConfig}
+                    onRun={handleDefaultConfigRun}
+                  />
+                </HubDetailShell>
               ) : (
               <HubDetailView
                 model={selectedModel}
@@ -2429,6 +2493,19 @@ export function ModelsPage() {
               data-tour="hub-detail"
               className="hub-canvas absolute inset-0 z-20 flex min-h-0 flex-col"
             >
+              {defaultConfig ? (
+                <HubDetailShell
+                  key={defaultConfig.request.requestId}
+                  onBack={closeDefaultConfig}
+                  backLabel="Back to model"
+                >
+                  <ModelDefaultsPanel
+                    request={defaultConfig.request}
+                    onBack={closeDefaultConfig}
+                    onRun={handleDefaultConfigRun}
+                  />
+                </HubDetailShell>
+              ) : (
               <HubDetailView
                 model={selectedModel}
                 preferredGgufFile={preferredGgufFile}
@@ -2441,6 +2518,7 @@ export function ModelsPage() {
                 actions={inspectorActions}
                 onBack={handleCloseDetail}
               />
+              )}
             </div>
           )
         )}

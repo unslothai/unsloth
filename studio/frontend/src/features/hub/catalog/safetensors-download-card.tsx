@@ -74,6 +74,7 @@ export function SafetensorsDownloadCard({
   cachePath,
   knownBytes,
   onRun,
+  onConfigure,
   onRunCheckpoint,
   runPending = false,
   onChange,
@@ -95,6 +96,8 @@ export function SafetensorsDownloadCard({
   cachePath?: string | null;
   knownBytes?: number | null;
   onRun?: () => void;
+  /** Root checkpoint only: an image checkpoint file has no load settings here. */
+  onConfigure?: () => void;
   onRunCheckpoint?: (filename: string) => void;
   runPending?: boolean;
   onChange?: () => void;
@@ -387,6 +390,7 @@ export function SafetensorsDownloadCard({
             label={`Configure and run ${checkpoint?.filename ?? repoId}`}
             onClick={run}
             loading={runPending}
+            onConfigure={checkpoint ? undefined : onConfigure}
           />
         )}
       </DownloadCard>

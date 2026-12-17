@@ -281,6 +281,17 @@ interface GgufVariantMenuItem {
 }
 
 /** Model plus uncached companion size, with the breakdown on hover; on disk, only what Run still fetches. */
+function runSelection(variant: GgufVariantDetail): HubModelRunSelection {
+  return {
+    ggufVariant: variant.quant,
+    ggufFilename: variant.filename,
+    expectedBytes:
+      variant.download_size_bytes && variant.download_size_bytes > 0
+        ? variant.download_size_bytes
+        : variant.size_bytes,
+  };
+}
+
 function GgufVariantSizeLabel({
   label,
   footprint,
@@ -686,6 +697,7 @@ export function GgufDownloadCard({
   preferLocalCache = false,
   isPartial = false,
   onRun,
+  onConfigure,
   runPending = false,
   onChange,
   showMemoryBar = true,
@@ -707,6 +719,7 @@ export function GgufDownloadCard({
   preferLocalCache?: boolean;
   isPartial?: boolean;
   onRun?: (selection: HubModelRunSelection) => void;
+  onConfigure?: (selection: HubModelRunSelection) => void;
   runPending?: boolean;
   onChange?: () => void;
   /** False for diffusion/audio/video GGUFs, which use a different planner; the llama.cpp
@@ -1411,16 +1424,11 @@ export function GgufDownloadCard({
           <ModelRunActionButton
             label={`Configure and run ${repoId} ${selectedLabel ?? selected.quant}`}
             loading={runPending}
-            onClick={() =>
-              onRun({
-                ggufVariant: selected.quant,
-                ggufFilename: selected.filename,
-                expectedBytes:
-                  selected.download_size_bytes &&
-                  selected.download_size_bytes > 0
-                    ? selected.download_size_bytes
-                    : selected.size_bytes,
-              })
+            onClick={() => onRun(runSelection(selected))}
+            onConfigure={
+              onConfigure
+                ? () => onConfigure(runSelection(selected))
+                : undefined
             }
           />
         )}
