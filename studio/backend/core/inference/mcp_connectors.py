@@ -29,6 +29,7 @@ _HUBSPOT_CLIENT_HINT = (
 )
 DROPBOX_URL = "https://api.dropboxapi.com/2"
 DISCORD_URL = "https://discord.com/api/v10"
+TELEGRAM_URL = "https://api.telegram.org"
 _SLACK_ENV = ("UNSLOTH_SLACK_MCP_CLIENT_ID", "UNSLOTH_SLACK_MCP_CLIENT_SECRET")
 _SLACK_OAUTH = {
     "issuer": "https://mcp.slack.com",
@@ -171,6 +172,21 @@ CONNECTORS: tuple[Connector, ...] = (
             "the bot token. You can add the bot to a server after connecting."
         ),
         token_url = "https://discord.com/developers/applications",
+    ),
+    _popular(
+        "telegram",
+        "Telegram",
+        "Read recent messages sent to a Telegram bot and reply.",
+        TELEGRAM_URL,
+        "https://core.telegram.org/bots/features#botfather",
+        auth = "token",
+        token_header = "Authorization",
+        token_prefix = "Bot ",
+        token_hint = (
+            "Message @BotFather, send /newbot and copy the token it gives you. Then message "
+            "your bot or add it to a group: it only sees messages sent after that."
+        ),
+        token_url = "https://t.me/BotFather",
     ),
     _popular(
         "notion",
@@ -320,7 +336,7 @@ CONNECTORS: tuple[Connector, ...] = (
 )
 
 _BY_ID = {connector.id: connector for connector in CONNECTORS}
-NATIVE_URLS = frozenset({DROPBOX_URL, DISCORD_URL})
+NATIVE_URLS = frozenset({DROPBOX_URL, DISCORD_URL, TELEGRAM_URL})
 _GOOGLE_BY_URL = {entry.url: entry for entry in CONNECTORS if entry.client_env == _GOOGLE_ENV}
 _DRAFT_WRITES = frozenset({"create_draft", "update_draft"})
 _DRAFT_TOOLS = _DRAFT_WRITES | {"list_drafts", "get_draft"}

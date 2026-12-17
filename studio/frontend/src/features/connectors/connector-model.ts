@@ -40,7 +40,7 @@ export function connectorForServer(
   const address = (value: string) => parseUrl(value)?.href.replace(/\/+$/, "") ?? "";
   return catalog.find((entry) =>
     (!server.connector_id || server.connector_id === entry.id) &&
-    ((entry.category !== "google" && !["slack", "dropbox", "discord"].includes(entry.id)) || server.connector_id === entry.id) &&
+    ((entry.category !== "google" && !["slack", "dropbox", "discord", "telegram"].includes(entry.id)) || server.connector_id === entry.id) &&
     (entry.auth === "oauth") === server.use_oauth &&
     (entry.auth !== "token" || Object.keys(server.headers).some(
       (key) => key.toLowerCase() === entry.token_header?.toLowerCase(),

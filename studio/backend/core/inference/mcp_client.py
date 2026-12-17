@@ -2570,7 +2570,7 @@ async def list_tools_async(
             verified = await provider_api(url, headers, use_oauth, oauth).verify()
             if url == DISCORD_URL:
                 discord_app = verified
-            else:
+            elif isinstance(verified, str):
                 account = verified
         async with _client(url, headers, use_oauth, **oauth) as client:
             try:

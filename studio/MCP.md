@@ -129,9 +129,9 @@ If Slack returns a different set of permissions,
 including an older, broader grant, revoke the prior authorization in Slack and reconnect.
 Per-tool switches can further limit access in Studio. They don't change the Slack grant.
 
-### Dropbox and Discord
+### Dropbox, Discord and Telegram
 
-These two connectors run read-only MCP tools inside Studio. You don't need a
+These connectors run MCP tools inside Studio, read-only except Telegram's send. You don't need a
 separate MCP server. Studio contacts the provider directly and passes the tool
 results to the model selected for the chat. A remote model can therefore receive
 the content you ask it to read. Connect only accounts and channels you have
@@ -184,6 +184,22 @@ Try “List my Discord servers, then summarize recent posts in #general.” The 
 list servers, channels and active threads and read recent messages in server
 channels and threads. Personal DMs, message posting and training on Discord messages
 are outside this connector. Follow the [Discord Developer Policy](https://support-dev.discord.com/hc/en-us/articles/8563934450327-Discord-Developer-Policy).
+
+#### Telegram
+
+1. In Telegram, message [@BotFather](https://t.me/BotFather), send `/newbot` and copy the
+   token it returns.
+2. Open **Settings → Connectors → Telegram** and paste the token. Studio checks it with
+   Telegram and stores it on the backend. Use **Replace token** if you revoke it.
+3. Message the bot, or add it to a group. It sees only what is sent after that.
+
+Try “What did people send my Telegram bot today?” or “Reply to Ada on Telegram that I'm
+on it.” The tools list chats, read recent messages and send a message as the bot. Telegram
+keeps a bot's incoming messages for 24 hours and has no older history. In a group the bot
+sees only commands and replies to it unless you turn privacy mode off in BotFather or make
+it an admin. A bot that delivers to a webhook cannot be read here. Turn **Send Message**
+off under the connector's tools for a read-only setup. Your personal chats are never
+reachable: this is a bot, not your account.
 
 ### GitHub
 

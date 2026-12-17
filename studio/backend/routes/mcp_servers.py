@@ -256,7 +256,7 @@ def _oauth_client(
     return client_id, client_secret or None
 
 
-_MASKED_TOKEN_CONNECTORS = ("discord", "github")
+_MASKED_TOKEN_CONNECTORS = ("discord", "github", "telegram")
 
 
 def _masked_token_unchanged(row: dict, url: str, use_oauth: bool, headers: dict | None) -> bool:

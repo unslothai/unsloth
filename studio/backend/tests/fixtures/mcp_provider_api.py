@@ -3,11 +3,13 @@
 
 """Provider HTTP transport for integration tests. No real accounts or network requests."""
 
+import json
 from urllib.parse import parse_qs
 
 from mcp.client.auth import oauth2
 
 http = getattr(oauth2, "httpx2", None) or oauth2.httpx
+TELEGRAM_TOKEN = "123456:" + "A" * 35
 
 
 class ProviderAPI:
@@ -19,6 +21,8 @@ class ProviderAPI:
         self.status = 200
         self.missing_scope = False
         self.discord_flags = 1 << 19
+        self.telegram_webhook = False
+        self.telegram_sent = []
 
     def client(self):
         return http.AsyncClient(transport = http.MockTransport(self.handle))
@@ -57,6 +61,30 @@ class ProviderAPI:
                     "scope": "account_info.read" if self.missing_scope else scope,
                 },
             )
+        if host == "api.telegram.org":
+            token, _, method = path.removeprefix("/bot").partition("/")
+            if token != TELEGRAM_TOKEN:
+                return http.Response(401, json = {"ok": False, "description": "Unauthorized"})
+            if self.telegram_webhook and method == "getUpdates":
+                return http.Response(409, json = {"ok": False, "description": "Conflict"})
+            if method == "sendMessage":
+                self.telegram_sent.append(json.loads(request.content))
+                return http.Response(200, json = {"ok": True, "result": {"message_id": 9}})
+            chat = {"id": -100123, "type": "group", "title": "Launch"}
+            updates = [
+                {"update_id": 1, "message": {"message_id": 1, "chat": chat, "text": "older note"}},
+                {
+                    "update_id": 2,
+                    "message": {
+                        "message_id": 2,
+                        "chat": {"id": 77, "type": "private", "username": "Ada_L"},
+                        "from": {"username": "Ada_L"},
+                        "text": "ship it",
+                    },
+                },
+            ]
+            result = {"getMe": {"username": "studio_bot"}, "getUpdates": updates}[method]
+            return http.Response(200, json = {"ok": True, "result": result})
         if host == "discord.com":
             if request.headers.get("authorization") != "Bot test-bot":
                 return http.Response(401)

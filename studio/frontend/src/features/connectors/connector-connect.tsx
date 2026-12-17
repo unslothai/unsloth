@@ -239,7 +239,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
             (editing?.has_oauth_client_secret && values.clientId.trim() === editing.oauth_client_id)),
       ));
   const hasFields = newSlack ? slackAppOpened : custom || needsClient || Boolean(slack) || values.auth === "token";
-  const guidedToken = entry?.id === "discord" || entry?.id === "github";
+  const guidedToken = entry?.id === "discord" || entry?.id === "github" || entry?.id === "telegram";
   const guided = (dropbox && needsClient) || guidedToken;
   const tokenLabel = entry?.id === "discord" ? t("settings.connectors.discordBotToken") : t("settings.connectors.token");
   const tokenField = (
@@ -342,7 +342,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
             )}
             {guidedToken && entry.token_url && (
               <ol className="divide-y divide-border/60 rounded-2xl border border-border/80 px-5 @max-[420px]:px-3.5">
-                <SetupStep n={1} title={entry.id === "discord" ? "Discord Developer Portal" : "GitHub · Fine-grained token"}
+                <SetupStep n={1} title={entry.id === "discord" ? "Discord Developer Portal" : entry.id === "telegram" ? "Telegram · BotFather" : "GitHub · Fine-grained token"}
                   link={{ label: t(entry.id === "github" ? "settings.connectors.create" : "shell.search.footer.open"), url: entry.token_url }}>
                   <p>{entry.token_hint}</p>
                 </SetupStep>

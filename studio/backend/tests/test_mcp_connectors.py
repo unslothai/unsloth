@@ -1582,7 +1582,7 @@ def test_discord_detects_message_content_intent(provider_api, flags, enabled):
     assert tools.discord_app["message_content"] is enabled
 
 
-@pytest.mark.parametrize("connector_id", ["github", "discord"])
+@pytest.mark.parametrize("connector_id", ["github", "discord", "telegram"])
 def test_editing_a_connector_keeps_its_masked_token(studio, connector_id):
     entry = mcp_connectors.get_connector(connector_id)
     original = {"Authorization": entry.token_prefix + "original"}
@@ -1654,6 +1654,67 @@ def test_discord_bot_chat_and_access(provider_api):
     assert "Only server channels" in _chat(row.id, "read_messages", channel_id = "789")
     _update(row.id, disabled_tools = ["read_messages"])
     assert "turned off" in _chat(row.id, "read_messages", channel_id = "456")
+
+
+def test_telegram_bot_reads_recent_messages_and_replies_without_exposing_its_token(
+    provider_api, caplog
+):
+    import logging
+
+    from .fixtures.mcp_provider_api import TELEGRAM_TOKEN
+
+    url = mcp_connectors.TELEGRAM_URL
+    for wrong in ("Bot nope", "Bot 123456:" + "B" * 35):
+        with pytest.raises(ValueError) as refused:
+            asyncio.run(mcp_client.list_tools_async(url, {"Authorization": wrong}))
+        assert "B" * 35 not in str(refused.value)
+    row = _add(
+        display_name = "Telegram",
+        url = url,
+        connector_id = "telegram",
+        headers = {"Authorization": "Bot " + TELEGRAM_TOKEN},
+    )
+    assert TELEGRAM_TOKEN not in row.model_dump_json()
+    result = asyncio.run(routes.refresh_mcp_server_tools(row.id, current_subject = "u"))
+    assert result.ok and result.tool_count == 3
+    assert mcp_client.get_cached_tools(row.id).account == "@studio_bot"
+    summary = {
+        tool["name"]: tool for tool in routes.list_mcp_server_tools(row.id, current_subject = "u")
+    }
+    assert summary["read_messages"]["readOnly"] and not summary["send_message"]["readOnly"]
+
+    chats = _chat(row.id, "list_chats")
+    assert "Launch" in chats and "Ada_L" in chats
+    newest_first = _chat(row.id, "read_messages")
+    assert newest_first.index("ship it") < newest_first.index("older note")
+    one_chat = _chat(row.id, "read_messages", chat_id = "@ada_l")
+    assert "ship it" in one_chat and "older note" not in one_chat
+    assert "No recent messages" in _chat(row.id, "read_messages", chat_id = "5")
+    assert "numeric Telegram chat ID" in _chat(row.id, "read_messages", chat_id = "../getMe")
+
+    assert '"sent":true' in _chat(row.id, "send_message", chat_id = "77", text = " on it ").replace(
+        " ", ""
+    )
+    assert provider_api.telegram_sent == [{"chat_id": "77", "text": "on it"}]
+    assert "1 to 4096" in _chat(row.id, "send_message", chat_id = "77", text = " ")
+    _update(row.id, disabled_tools = ["send_message"])
+    assert "turned off" in _chat(row.id, "send_message", chat_id = "77", text = "again")
+    assert len(provider_api.telegram_sent) == 1
+
+    provider_api.telegram_webhook = True
+    assert "webhook" in _chat(row.id, "read_messages")
+    record = logging.LogRecord(
+        "httpx",
+        logging.INFO,
+        "",
+        0,
+        "HTTP Request: %s %s",
+        ("POST", f"{url}/bot{TELEGRAM_TOKEN}/getMe"),
+        None,
+    )
+    logging.getLogger("httpx").filter(record)
+    assert TELEGRAM_TOKEN not in record.getMessage() and "/bot***/getMe" in record.getMessage()
+    assert TELEGRAM_TOKEN not in caplog.text
 
 
 def test_dropbox_refused_permissions_and_revoked_access(provider_api):
