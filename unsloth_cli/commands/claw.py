@@ -87,10 +87,7 @@ _DEFAULT_STUDIO_URL = "http://127.0.0.1:8888"
 # A saved connection's model, which its provider answers: Studio loads nothing for it.
 _CONNECTION_PREFIX = "external::"
 _TOKEN_RE = re.compile(r"^\d+:[A-Za-z0-9_-]{30,}$")
-_PAIR_TTL_S = 600
-_PAIR_MAX_WRONG = 5
 _POLL_TIMEOUT_S = 30
-_PAIRED_GREETING = "Paired. Talk to me here."
 # Pings arrive every ~15 s, so three missed ones mean a dead stream.
 _EVENTS_READ_TIMEOUT_S = 45.0
 _RECONNECT_INITIAL_S = 1.0
@@ -221,12 +218,13 @@ def _acknowledge(api_base: str, token: str, offset: Optional[int]) -> None:
 
 def _wait_for_pairing(api_base: str, token: str, bot_username: str) -> tuple:
     """Long-poll getUpdates until the owner sends the code; return (user_id, chat_id)."""
+    pairing = _pairing()
     code = _new_pairing_code()
     typer.echo(
         f"Send /pair {code} to @{bot_username} from your Telegram account "
-        f"(expires in {_PAIR_TTL_S // 60} minutes)."
+        f"(expires in {pairing.PAIR_TTL_S // 60} minutes)."
     )
-    deadline = time.monotonic() + _PAIR_TTL_S
+    deadline = time.monotonic() + pairing.PAIR_TTL_S
     offset: Optional[int] = None
     wrong = 0
     while True:
@@ -263,10 +261,10 @@ def _wait_for_pairing(api_base: str, token: str, bot_username: str) -> tuple:
                 return message["from"]["id"], message["chat"]["id"]
             if verdict is False:
                 wrong += 1
-                if wrong >= _PAIR_MAX_WRONG:
+                if wrong >= pairing.PAIR_MAX_WRONG:
                     _acknowledge(api_base, token, offset)
                     _fail(
-                        f"{_PAIR_MAX_WRONG} wrong pairing codes: this code is void. "
+                        f"{pairing.PAIR_MAX_WRONG} wrong pairing codes: this code is void. "
                         "Run `unsloth claw pair` for a new one."
                     )
 
@@ -482,7 +480,9 @@ def _pair_and_save(
         api_base_flag,
     )
     try:
-        _telegram(api_base, token, "sendMessage", {"chat_id": chat_id, "text": _PAIRED_GREETING})
+        _telegram(
+            api_base, token, "sendMessage", {"chat_id": chat_id, "text": _pairing().PAIRED_GREETING}
+        )
     except TelegramError as exc:
         typer.echo(f"Paired, but the greeting could not be sent: {exc}", err = True)
     typer.echo(f"Paired with Telegram user {user_id}.")

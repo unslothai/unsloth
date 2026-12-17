@@ -148,7 +148,9 @@ def test_setup_pairs_only_the_right_code_from_a_private_chat(home, telegram):
     assert TOKEN not in result.output
 
     greetings = [m for m in telegram.sent if m["method"] == "sendMessage"]
-    assert [(m["chat_id"], m["text"]) for m in greetings] == [(OWNER_ID, claw._PAIRED_GREETING)]
+    assert [(m["chat_id"], m["text"]) for m in greetings] == [
+        (OWNER_ID, claw._pairing().PAIRED_GREETING)
+    ]
     assert telegram.calls.get("deleteWebhook") == 1
     # Acknowledged through the pairing message only: what came after is left for the backend.
     assert [u["message"]["text"] for u in telegram._updates] == ["sent after pairing"]
@@ -175,7 +177,7 @@ def test_setup_accepts_start_with_the_code(home, telegram):
 
 def test_five_wrong_codes_void_the_pairing(home, telegram):
     _cfg().save_token(TOKEN)
-    for _ in range(claw._PAIR_MAX_WRONG):
+    for _ in range(claw._pairing().PAIR_MAX_WRONG):
         telegram.inject_text("/pair 111111")
     telegram.inject_text(f"/pair {CODE}")
     result = CliRunner().invoke(
