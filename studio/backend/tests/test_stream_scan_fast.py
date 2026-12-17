@@ -507,6 +507,15 @@ def test_plain_args_default_on_and_switches(env, expected):
 _SYNOPSIS = "Usage: kt [OPTIONS] COMMAND [ARGS]...\n\nOptions:\n  --help  Show this message.\n"
 
 
+def _args_may_strip(text, gate) -> bool:
+    if not (parser._STREAM_SCAN_FAST and parser._STREAM_NONCALL_MARKERS):
+        return True
+    return any(
+        parser._args_prefix_may_promote(m.start(), text, gate)
+        for m in parser._PLAIN_ARGS_WORD_PREFIX_RE.finditer(text)
+    )
+
+
 def _plain_args_states(seq, gate):
     display = inference._StreamingDisplayStrip(auto_heal_tool_calls = True, enabled_tool_names = gate)
     prep = parser.StreamingMarkupStripper(gate)
@@ -564,7 +573,10 @@ def test_plain_args_real_call_after_synopsis(monkeypatch, gate, tail):
     _set_plain_args(monkeypatch, True)
     actual, display_checked, prep_checked = _plain_args_states(seq, gate)
     assert actual == expected
-    assert display_checked == prep_checked == -1
+    if not tail.startswith("\nweb_search[ARGS]") or _args_may_strip(text, gate):
+        assert display_checked == prep_checked == -1
+    else:
+        assert display_checked == prep_checked == len(text)
     for raw, (shown, _) in zip(seq, actual):
         assert shown == inference._strip_tool_xml_for_display(
             raw, auto_heal_tool_calls = True, enabled_tool_names = gate
@@ -584,7 +596,10 @@ def test_plain_args_adjacent_word_falls_back(monkeypatch, gate, word):
     _set_plain_args(monkeypatch, True)
     actual, display_checked, prep_checked = _plain_args_states(seq, gate)
     assert actual == expected
-    assert display_checked == prep_checked == -1
+    if _args_may_strip(text, gate):
+        assert display_checked == prep_checked == -1
+    else:
+        assert display_checked == prep_checked == len(text)
     assert parser._stream_plain_args_until(0, "Run " + word) == -1
     assert parser._stream_plain_args_until(0, "kt COMMAND [ARGS]...") == len("kt COMMAND [ARGS]...")
 
@@ -619,7 +634,9 @@ def test_plain_args_split_literal_across_deltas(monkeypatch, gate, tail):
         _set_plain_args(monkeypatch, True)
         actual, display_checked, prep_checked = _plain_args_states(seq, gate)
         assert actual == expected, seq
-        if tail:
+        if tail == "web_search[ARGS]{}" and not _args_may_strip(text, gate):
+            assert display_checked == prep_checked == len(text), seq
+        elif tail:
             assert display_checked == -1 and prep_checked == -1, seq
         else:
             assert display_checked == prep_checked == len(text), seq
