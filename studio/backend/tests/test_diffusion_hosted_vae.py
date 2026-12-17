@@ -535,7 +535,6 @@ def test_gguf_cached_decoder_survives_encoder_ref_advance(fam, tiny, gguf_cache,
     with scope_fn():
         plan = hv.hosted_vae_plan_files(fam, BASE, **kw)
         assert plan == {"vae": (REPO, [(FILE, path.stat().st_size)])}
-        # Staging the hosted text encoder from REPO updates refs/main without linking the VAE.
         (repo_dir / "refs" / "main").write_text(new_rev)
         assert huggingface_hub.try_to_load_from_cache(REPO, FILE, cache_dir = root) is None
         vae = hv.hosted_vae_pipe_kwargs(
@@ -545,7 +544,6 @@ def test_gguf_cached_decoder_survives_encoder_ref_advance(fam, tiny, gguf_cache,
         with torch.no_grad():
             assert torch.equal(vae.decode(z).sample, ref.decode(z).sample)
 
-        # A namesake later placed at the new ref must not replace the validated snapshot in-scope.
         other = new_snap / FILE
         other.parent.mkdir(parents = True, exist_ok = True)
         altered = {k: torch.full_like(v, 0.25) for k, v in load_file(str(path)).items()}
@@ -557,7 +555,6 @@ def test_gguf_cached_decoder_survives_encoder_ref_advance(fam, tiny, gguf_cache,
         first_key = next(iter(altered))
         assert torch.equal(still_pinned.state_dict()[first_key], ref.state_dict()[first_key])
 
-        # Truncating or deleting the pinned entry fails closed instead of substituting the namesake.
         original_bytes = path.read_bytes()
         path.write_bytes(b"short")
         with pytest.raises(RuntimeError, match = "Retry the load"):
@@ -566,7 +563,6 @@ def test_gguf_cached_decoder_survives_encoder_ref_advance(fam, tiny, gguf_cache,
         with pytest.raises(RuntimeError, match = "Retry the load"):
             hv.hosted_vae_pipe_kwargs(fam, BASE, **kw, config_source = tiny.base, dense_staged = False)
 
-    # Fresh load scope evaluates the current refs/main (new_rev -> other).
     with scope_fn():
         assert hv.hosted_vae_plan_files(fam, BASE, **kw)
         fresh = hv.hosted_vae_pipe_kwargs(
@@ -574,7 +570,6 @@ def test_gguf_cached_decoder_survives_encoder_ref_advance(fam, tiny, gguf_cache,
         )["vae"]
         assert torch.equal(fresh.state_dict()[first_key], altered[first_key])
 
-    # Kill switch restores main's unpinned lookup.
     old_rev = "a" * 40
     path.write_bytes(original_bytes)
     other.unlink()
@@ -656,7 +651,6 @@ def test_gguf_run_load_keeps_cached_vae_out_of_download_progress_and_survives_re
     def fake_load_pipeline(**kwargs):
         captured["expected_bytes"] = backend._loading.expected_bytes
         captured["planned_files"] = backend._loading.planned_files
-        # Text encoder fetch advances REPO's refs/main before hosted_vae_pipe_kwargs runs.
         (repo_dir / "refs" / "main").write_text(new_rev)
         captured["progress_after_ref_advance"] = backend.load_progress()
         captured["vae_kwargs"] = hv.hosted_vae_pipe_kwargs(
