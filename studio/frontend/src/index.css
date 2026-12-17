@@ -7921,12 +7921,13 @@ html[data-palette="fireside"] [data-sidebar="sidebar"] [data-slot="sidebar-foote
   display: none;
 }
 /* The footer fade paints the opaque sidebar colour, so where the sidebar is not that flat colour (glass,
-   Gingerbread's texture, Fireside's glow) the list masks its own bottom edge. */
-html[data-glass][data-chat-wallpaper-workspace-ready] [data-slot="sidebar-inner"]:has([data-slot="sidebar-footer-fade"][data-visible="true"]) .sidebar-scroll-fade,
-html[data-glass="macos"] [data-slot="sidebar-inner"]:has([data-slot="sidebar-footer-fade"][data-visible="true"]) .sidebar-scroll-fade,
-html[data-glass-clear] [data-slot="sidebar-inner"]:has([data-slot="sidebar-footer-fade"][data-visible="true"]) .sidebar-scroll-fade,
-html[data-palette="gingerbread"] [data-sidebar="sidebar"]:has([data-slot="sidebar-footer-fade"][data-visible="true"]) .sidebar-scroll-fade,
-html[data-palette="fireside"] [data-sidebar="sidebar"]:has([data-slot="sidebar-footer-fade"][data-visible="true"]) .sidebar-scroll-fade {
+   Gingerbread's texture, Fireside's glow) the list masks its own bottom edge. syncFade in app-sidebar.tsx
+   mirrors the fade's data-visible onto the list as data-footer-fade. */
+html[data-glass][data-chat-wallpaper-workspace-ready] [data-slot="sidebar-inner"] .sidebar-scroll-fade[data-footer-fade="true"],
+html[data-glass="macos"] [data-slot="sidebar-inner"] .sidebar-scroll-fade[data-footer-fade="true"],
+html[data-glass-clear] [data-slot="sidebar-inner"] .sidebar-scroll-fade[data-footer-fade="true"],
+html[data-palette="gingerbread"] [data-sidebar="sidebar"] .sidebar-scroll-fade[data-footer-fade="true"],
+html[data-palette="fireside"] [data-sidebar="sidebar"] .sidebar-scroll-fade[data-footer-fade="true"] {
   -webkit-mask-image: linear-gradient(to bottom, var(--sidebar-fade-top, #000) 0, #000 14px, #000 calc(100% - 40px), transparent calc(100% - 8px)),
     linear-gradient(var(--sidebar-rail-side, to left), #000 var(--sidebar-rail, 0px), transparent 0);
   mask-image: linear-gradient(to bottom, var(--sidebar-fade-top, #000) 0, #000 14px, #000 calc(100% - 40px), transparent calc(100% - 8px)),
@@ -9585,26 +9586,22 @@ html[data-holiday-snowband] .unsloth-welcome-title {
 		inset 0 10px 28px -18px rgb(210 236 255 / 0.35);
 }
 [dir="rtl"] .holiday-frost { transform: scaleX(-1); }
+/* One box, no ::before/::after: the 12px cross is two centred background lines (vertical over
+   horizontal, as the two pseudo-elements stacked), and the -3px margin keeps the old 6px dot's
+   centre wherever left/right/top/bottom place it. Each animated element is restyled on every
+   main-thread frame while the snow canvas draws, and the pseudo-elements tripled that. */
 .holiday-glint {
 	position: absolute;
-	width: 6px;
-	height: 6px;
+	width: 12px;
+	height: 12px;
+	margin: -3px;
 	opacity: 0;
-	background: radial-gradient(circle, #fff 0 1px, rgb(255 255 255 / 0.6) 1.5px, transparent 3px);
+	background:
+		linear-gradient(180deg, transparent, #fff, transparent) center / 1px 12px no-repeat,
+		linear-gradient(90deg, transparent, #fff, transparent) center / 12px 1px no-repeat,
+		radial-gradient(circle, #fff 0 1px, rgb(255 255 255 / 0.6) 1.5px, transparent 3px) center / 6px 6px no-repeat;
 	animation: holiday-glint 5.5s ease-in-out infinite;
 }
-.holiday-glint::before,
-.holiday-glint::after {
-	content: "";
-	position: absolute;
-	left: 50%;
-	top: 50%;
-	width: 12px;
-	height: 1px;
-	background: linear-gradient(90deg, transparent, #fff, transparent);
-	transform: translate(-50%, -50%);
-}
-.holiday-glint::after { transform: translate(-50%, -50%) rotate(90deg); }
 :root:not(.dark) .holiday-glint { filter: drop-shadow(0 0 1px rgb(60 120 170 / 0.8)); }
 @keyframes holiday-glint {
 	0%, 70%, 100% { opacity: 0; transform: scale(0.4); }
