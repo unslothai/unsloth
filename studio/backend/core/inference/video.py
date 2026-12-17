@@ -15620,6 +15620,16 @@ class VideoBackend:
                 whole_set_sizes, free_before_placement
             )
             if whole_set_resident:
+                # ROCm gfx1151: the VAE decoder Linears go to the card already padded; pipe.to keeps them.
+                from .video_minimax_h3_vae import place_rocm_decoder_pitch
+
+                place_rocm_decoder_pitch(
+                    getattr(pipe, "vae", None),
+                    device,
+                    speed_mode = h3_vae_speed,
+                    workflow = workflow,
+                    logger = logger,
+                )
                 # If it fits, skip enable_auto_cpu_offload (host RAM); pipe.to is safe at load, not mid-block.
                 pipe.to(device)
                 offload_policy = "none"

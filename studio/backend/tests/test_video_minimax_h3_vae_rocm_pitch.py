@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 video VAE on ROCm gfx1151: the ViT decoder's 16-bit Linears take the denoiser's K + 64 row pitch at load,
-before any decode (CPU tensors stand in for the card, no GPU)."""
+"""MiniMax-H3 video VAE on ROCm gfx1151: the ViT decoder's 16-bit Linears are placed on the card already stored with the
+denoiser's K + 64 row pitch, before the pipeline's ``.to(device)`` (CPU tensors stand in for the card, no GPU)."""
 
 from __future__ import annotations
 
@@ -17,6 +17,15 @@ from core.inference import video_minimax_h3_vae as H  # noqa: E402
 # getattr: the same file runs (and fails on the strides, not on import) against a tree without the lever
 PITCH_ENV = getattr(H, "H3_VAE_ROCM_PITCH_ENV", "UNSLOTH_H3_VAE_ROCM_PITCH")
 LEVER = getattr(H, "LEVER_ROCM_WEIGHT_PITCH", "rocm_weight_pitch")
+_PLACE = getattr(H, "place_rocm_decoder_pitch", None)
+
+
+def place(vae, speed_mode = "default"):
+    """The load's order: place the padded decoder Linears, then ``pipe.to(device)`` moves the rest."""
+    n = _PLACE(vae, "cpu", speed_mode = speed_mode) if _PLACE is not None else 0
+    vae.to("cpu")
+    vae.to(torch.device("cpu"))
+    return n
 
 
 class _Block(torch.nn.Module):
@@ -77,7 +86,7 @@ def _decode(vae):
         return vae.decoder(torch.randn(1, 3, 1024, dtype = torch.bfloat16))
 
 
-def test_load_pads_the_decoder_linears_on_gfx1151(gfx1151):
+def test_load_places_the_decoder_linears_padded_on_gfx1151(gfx1151):
     torch.manual_seed(0)
     vae = AutoencoderKLMiniMaxH3()
     weights = [lin.weight.detach().clone() for lin in _linears(vae)]
@@ -86,13 +95,14 @@ def test_load_pads_the_decoder_linears_on_gfx1151(gfx1151):
         ref = vae.decoder(x)  # before the lever: contiguous weights
     vae2 = AutoencoderKLMiniMaxH3()
     vae2.load_state_dict(vae.state_dict())
-    got = H.apply_h3_vae_speedups(vae2, speed_mode = "default", consumer_gpu = True)
-    # padded by the load itself: no decode has run, so no activation shares the allocator with the swap
+    assert place(vae2) == 4
+    # placed padded and kept by the later .to(device): no contiguous copy on the card to free, no decode needed
     for block in vae2.decoder.transformer_blocks:
         assert _padded(block.to_q) and _padded(block.ff)
         assert not _padded(block.small)
+    assert not vae2.decoder._forward_pre_hooks
+    got = H.apply_h3_vae_speedups(vae2, speed_mode = "default", consumer_gpu = True)
     assert LEVER in got
-    assert not vae2.decoder._forward_pre_hooks  # nothing left to run on the first decode
     for lin, w in zip(_linears(vae2), weights):
         assert torch.equal(lin.weight, w)
     with torch.no_grad():
@@ -100,13 +110,14 @@ def test_load_pads_the_decoder_linears_on_gfx1151(gfx1151):
     assert torch.equal(out, ref)
 
 
-def test_decoder_off_the_card_stays_contiguous(gfx1151, monkeypatch):
-    # offload rotation: the weights are on the CPU at load, and a later move would drop the pitch anyway
-    monkeypatch.setattr(wp, "_DEVICE_TYPES", ("cuda",))
-    vae = AutoencoderKLMiniMaxH3()
-    assert LEVER not in H.apply_h3_vae_speedups(vae, speed_mode = "default", consumer_gpu = True)
-    _decode(vae)
+def test_decoder_already_on_the_card_is_not_re_stored(gfx1151):
+    # re-storing a placed weight leaves its old block reserved, so only CPU-resident weights are placed padded
+    with torch.device("meta"):
+        vae = AutoencoderKLMiniMaxH3()
+    if _PLACE is not None:
+        assert _PLACE(vae, "cpu", speed_mode = "default") == 0
     assert not any(_padded(lin) for lin in _linears(vae))
+    assert LEVER not in H.apply_h3_vae_speedups(vae, speed_mode = "default", consumer_gpu = True)
 
 
 @pytest.mark.parametrize(
@@ -116,6 +127,7 @@ def test_decoder_off_the_card_stays_contiguous(gfx1151, monkeypatch):
 def test_kill_switches_keep_the_decoder_contiguous(gfx1151, monkeypatch, env):
     monkeypatch.setenv(*env)
     vae = AutoencoderKLMiniMaxH3()
+    assert place(vae) == 0
     assert LEVER not in H.apply_h3_vae_speedups(vae, speed_mode = "default", consumer_gpu = True)
     _decode(vae)
     assert not any(_padded(lin) for lin in _linears(vae))
@@ -123,6 +135,7 @@ def test_kill_switches_keep_the_decoder_contiguous(gfx1151, monkeypatch, env):
 
 def test_speed_off_keeps_the_decoder_contiguous(gfx1151):
     vae = AutoencoderKLMiniMaxH3()
+    assert place(vae, speed_mode = "off") == 0
     assert H.apply_h3_vae_speedups(vae, speed_mode = "off", consumer_gpu = True) == ()
     _decode(vae)
     assert not any(_padded(lin) for lin in _linears(vae))
@@ -131,6 +144,7 @@ def test_speed_off_keeps_the_decoder_contiguous(gfx1151):
 def test_not_on_cuda_or_on_other_archs(gfx1151, monkeypatch):
     monkeypatch.setattr(H, "is_rocm_torch", lambda _torch: False)
     vae = AutoencoderKLMiniMaxH3()
+    assert place(vae) == 0
     H.apply_h3_vae_speedups(vae, speed_mode = "default", consumer_gpu = True)
     _decode(vae)
     assert not any(_padded(lin) for lin in _linears(vae))
@@ -138,6 +152,7 @@ def test_not_on_cuda_or_on_other_archs(gfx1151, monkeypatch):
     monkeypatch.setattr(H, "is_rocm_torch", lambda _torch: True)
     monkeypatch.setattr(wp, "_arch", lambda _d: "gfx1201")
     vae = AutoencoderKLMiniMaxH3()
+    assert place(vae) == 0
     assert LEVER not in H.apply_h3_vae_speedups(vae, speed_mode = "default", consumer_gpu = True)
     _decode(vae)
     assert not any(_padded(lin) for lin in _linears(vae))
@@ -145,6 +160,7 @@ def test_not_on_cuda_or_on_other_archs(gfx1151, monkeypatch):
 
 def test_image_vae_is_left_alone(gfx1151):
     vae = AutoencoderKLMiniMaxH3Image()
+    assert place(vae) == 0
     assert LEVER not in H.apply_h3_vae_speedups(vae, speed_mode = "default", consumer_gpu = True)
     _decode(vae)
     assert not any(_padded(lin) for lin in _linears(vae))

@@ -179,26 +179,6 @@ def install(
     return 1
 
 
-def pad_resident(
-    module: Any,
-    logger: Any = None,
-    family: Optional[str] = None,
-) -> int:
-    """Pad now, for weights already placed and before any activation exists (load time). The cache is emptied before,
-    so no padded copy lands in a cached block and pins its segment, and after, so the replaced storage goes back to the
-    device. Weights off the device stay contiguous. Returns the number padded."""
-    if module is None or _env() in ("0", "off", "false", "no"):
-        return 0
-    if pitch(_arch(0)) <= 0:
-        return 0
-    import torch
-
-    if _must_defer(torch):
-        return 0
-    _release_old_storage(torch)
-    return pad_weights(module, logger, family = family)
-
-
 def _child_hook(root_ref: Any, mod: Any, args: Any) -> None:
     root = root_ref()
     handle = root.__dict__.get(_HOOK_ATTR) if root is not None else None
@@ -230,10 +210,15 @@ def pad_weights(
     module: Any,
     logger: Any = None,
     family: Optional[str] = None,
+    device: Any = None,
 ) -> int:
+    """Re-store on the card. With ``device``: place the CPU-resident weights on ``device`` already padded (load time,
+    before ``.to(device)``, which keeps a weight already there), so no contiguous copy ever takes card memory."""
     if module is None:
         return 0
     import torch
+
+    dest = None if device is None else torch.device(device)
 
     if _must_defer(torch):
         return 0
@@ -255,16 +240,24 @@ def pad_weights(
                     not isinstance(w, torch.nn.Parameter)
                     or type(w.data) is not torch.Tensor
                     or w.dim() != 2
-                    or w.device.type not in _DEVICE_TYPES
+                    or (
+                        w.device.type not in _DEVICE_TYPES
+                        if dest is None
+                        else w.device.type != "cpu"
+                    )
                     or w.dtype not in (torch.bfloat16, torch.float16)
                     or not w.is_contiguous()
                     or w.shape[1] < MIN_IN_FEATURES
                 ):
                     skipped_other += 1
                     continue
-                idx = w.device.index or 0
+                where = w.device if dest is None else dest
+                if where.type not in _DEVICE_TYPES:
+                    skipped_other += 1
+                    continue
+                idx = where.index or 0
                 if idx not in arch_by_dev:
-                    arch = _arch(w.device)
+                    arch = _arch(where)
                     arch_by_dev[idx] = (arch, pitch(arch))
                 arch, p = arch_by_dev[idx]
                 if p <= 0:
@@ -278,7 +271,7 @@ def pad_weights(
                     continue
                 # The weight is swapped only after the full copy, so a failure here leaves it untouched.
                 try:
-                    buf = torch.empty((N, K + p), dtype = w.dtype, device = w.device)
+                    buf = torch.empty((N, K + p), dtype = w.dtype, device = where)
                     buf[:, :K].copy_(w.data)
                 except torch.cuda.OutOfMemoryError as exc:  # torch.OutOfMemoryError on 2.5+
                     oom = exc

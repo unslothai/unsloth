@@ -52,7 +52,7 @@ LEVER_MPS_SINGLE_FRAME_ENCODER = "mps_single_frame_encoder"
 H3_MPS_SINGLE_FRAME_ENV = "UNSLOTH_H3_MPS_SINGLE_FRAME_ENCODER"
 H3_VAE_LEVER_CALLS_ATTR = "_unsloth_h3_vae_lever_calls"
 # ROCm gfx1151: the ViT decoder's 16-bit Linears (K 1024 / 2048 / 4096 / 8192) take the denoiser's K + 64 row pitch
-# (diffusion_rocm_weight_pitch) at load, once the VAE is placed. "0" keeps them contiguous.
+# (diffusion_rocm_weight_pitch), placed padded at load. "0" keeps them contiguous.
 LEVER_ROCM_WEIGHT_PITCH = "rocm_weight_pitch"
 H3_VAE_ROCM_PITCH_ENV = "UNSLOTH_H3_VAE_ROCM_PITCH"
 
@@ -1869,47 +1869,63 @@ def _install_rocm_single_frame_encoder(vae: Any) -> int:
     return _install_single_frame_encoder(vae)[1]
 
 
-def _install_rocm_decoder_pitch(vae: Any, logger: Any = None) -> bool:
-    """Re-store the video VAE's ViT decoder 16-bit Linears with the gfx11 K + 64 row pitch now, at load: the VAE is
-    placed and no activation exists yet, so the replaced storage goes straight back to the card (a pad inside the
-    first decode left it reserved: +0.85 GiB Linux, +2.5 GiB Windows on gfx1151). Weights still on the CPU (offload
-    rotation) stay contiguous, since a move would drop the pitch. Not the H3-Image VAE, whose ROCm tile graphs could
+def _rocm_pitch_decoder(vae: Any) -> Any:
+    """The ViT decoder the gfx11 row pitch applies to, or None. Not the H3-Image VAE, whose ROCm tile graphs could
     capture the contiguous weights."""
     if _env(H3_VAE_ROCM_PITCH_ENV) in _FALSE or not _on_rocm():
-        return False
+        return None
     if type(vae).__name__ != "AutoencoderKLMiniMaxH3":
-        return False
+        return None
     decoder = getattr(vae, "decoder", None)
     if decoder is None or not hasattr(decoder, "transformer_blocks"):
-        return False
-    from . import diffusion_rocm_weight_pitch as rocm_weight_pitch
+        return None
+    return decoder
 
+
+def place_rocm_decoder_pitch(
+    vae: Any,
+    device: Any,
+    *,
+    speed_mode: Optional[str],
+    workflow: Optional[str] = None,
+    logger: Any = None,
+) -> int:
+    """Before the pipeline's ``.to(device)``: put the video VAE's ViT decoder 16-bit Linears on ``device`` already
+    stored with the K + 64 row pitch (``.to`` keeps a weight that is already there). The contiguous copy never
+    reaches the card, so nothing is left reserved: re-storing on the card, at the first decode or after placement,
+    left the replaced blocks reserved on gfx1151 (+0.85 GiB Linux, +2.3 GiB Windows). Never raises; returns the
+    weights placed padded."""
+    try:
+        decoder = _rocm_pitch_decoder(vae)
+        if decoder is None or not plan_h3_vae_levers(speed_mode, workflow = workflow):
+            return 0
+        from . import diffusion_rocm_weight_pitch as rocm_weight_pitch
+
+        if rocm_weight_pitch._env() in _FALSE:
+            return 0
+        return rocm_weight_pitch.pad_weights(
+            decoder, logger, family = "minimax-h3 vae", device = device
+        )
+    except Exception as exc:  # noqa: BLE001 - optimisation only, every weight stays valid
+        if logger is not None:
+            logger.warning("video.h3_vae_fast: decoder weight pitch not placed: %s", exc)
+        return 0
+
+
+def _install_rocm_decoder_pitch(vae: Any, logger: Any = None) -> bool:
+    """Reports the pitch ``place_rocm_decoder_pitch`` placed; nothing is re-stored here."""
+    decoder = _rocm_pitch_decoder(vae)
+    if decoder is None:
+        return False
     import torch
 
-    device = next((p.device for p in decoder.parameters()), None)
-    on_card = device is not None and device.type == "cuda"
-    before = _reserved_mib(torch, device) if on_card else None
-    n = rocm_weight_pitch.pad_resident(decoder, logger, family = "minimax-h3 vae")
-    if n and before is not None and logger is not None:
-        after = _reserved_mib(torch, device)
-        if after is not None:
-            logger.info(
-                "video.h3_vae_fast: decoder pitch at load, reserved %d -> %d MiB, allocated %d MiB",
-                before[0],
-                after[0],
-                after[1],
-            )
-    return n > 0
-
-
-def _reserved_mib(torch: Any, device: Any) -> Optional[tuple]:
-    try:
-        return (
-            torch.cuda.memory_reserved(device) >> 20,
-            torch.cuda.memory_allocated(device) >> 20,
-        )
-    except Exception:  # noqa: BLE001 - log only
-        return None
+    return any(
+        type(m) is torch.nn.Linear
+        and m.weight is not None
+        and m.weight.dim() == 2
+        and m.weight.stride(0) > m.weight.shape[1]
+        for m in decoder.modules()
+    )
 
 
 def _install_single_frame_encoder(vae: Any) -> tuple:
@@ -2014,7 +2030,7 @@ def apply_h3_vae_speedups(
                 engaged.append(LEVER_ROCM_WEIGHT_PITCH)
         except Exception as exc:  # noqa: BLE001 - optimisation only
             if logger is not None:
-                logger.warning("video.h3_vae_fast: decoder weight pitch not applied: %s", exc)
+                logger.warning("video.h3_vae_fast: decoder weight pitch not reported: %s", exc)
     if not planned or not cuda_fast_path_available(vae):
         # not bitwise, so off when the plan is empty (speed_mode="off")
         try:
