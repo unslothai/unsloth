@@ -9308,6 +9308,7 @@ export const es419 = {
       modelReady: "{model} listo",
       modelLoading: "Cargando {model}…",
       modelNone: "Ningún modelo cargado · Elige uno",
+      modelIdle: "{model} · se carga cuando hace falta",
       modelUnknown: "Modelo cargado en Studio",
       sandboxed: "Herramientas: sandbox",
       fullAccess: "Herramientas: acceso completo",
@@ -9400,7 +9401,6 @@ export const es419 = {
     setup: {
       title: "Configurar Claw",
       intro: "Claw es un agente personal que se ejecuta en esta computadora con un modelo de Studio. Puede ejecutar comandos, navegar por la web, recordar cosas sobre ti y hacer trabajos programados. Háblale aquí, o desde tu celular con Telegram.",
-      model: "Modelo",
       timezone: "Zona horaria",
       detected: "De esta computadora",
       telegram: "Telegram",
@@ -9480,7 +9480,9 @@ export const es419 = {
       },
       model: {
         label: "Modelo",
-        hint: "“El modelo que esté cargado” sigue al modelo que cargues en Studio. Un modelo elegido aquí se carga cuando {name} lo necesita.",
+        hint: "{name} responde con el modelo que cargues en Studio. Elige uno aquí para que {name} lo cargue al iniciarse y de nuevo siempre que haga falta.",
+        hintChosen: "{name} carga este modelo al iniciarse y de nuevo siempre que haga falta. Si Studio tiene otro modelo cargado en su lugar, {name} responde con ese.",
+        useLoaded: "Usar el modelo que esté cargado",
       },
       access: {
         label: "Dónde se ejecutan las herramientas",

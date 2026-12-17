@@ -488,6 +488,33 @@ def run(studio: Studio, page: Page, shot) -> None:
     header.get_by_role("button", name = "Start Claw", exact = True).click()
     wait_for(lambda: studio.status()["running"], "the claw to start")
 
+    # A configured model nothing serves starts loading when the claw starts: the strip shows it
+    # loading, then ready, then (after Studio unloads it) neutral "loads when needed"; the amber
+    # "No model loaded" is only for nothing configured and nothing loaded.
+    strip = page.locator("[data-claw-status-strip]")
+    configured = "org/Configured-Model-GGUF:Q8_0"
+    header.get_by_role("button", name = "Stop Claw", exact = True).click()
+    wait_for(lambda: not studio.status()["running"], "the claw to stop")
+    studio.http("PATCH", "/api/claw/settings", {"model": configured})
+    studio.http("POST", "/__test__/claw/model", {"state": "none", "load_seconds": 4})
+    header.get_by_role("button", name = "Start Claw", exact = True).click()
+    strip.get_by_text("Loading Configured-Model…").wait_for(timeout = 10_000)
+    shot("model-loading-at-start")
+    page.wait_for_timeout(5_000)
+    page.reload()
+    strip.get_by_text("Configured-Model ready").wait_for(timeout = 20_000)
+    shot("model-ready")
+    studio.http("POST", "/__test__/claw/model", {"state": "none"})
+    page.reload()
+    strip.get_by_text("Configured-Model · loads when needed").wait_for(timeout = 20_000)
+    assert strip.get_by_text("No model loaded").count() == 0
+    shot("model-idle")
+    studio.http("PATCH", "/api/claw/settings", {"model": None})
+    page.reload()
+    strip.get_by_text("No model loaded · Choose one").wait_for(timeout = 20_000)
+    shot("model-none")
+    studio.http("POST", "/__test__/claw/model", {"state": "ready"})
+
 
 if __name__ == "__main__":
     main()

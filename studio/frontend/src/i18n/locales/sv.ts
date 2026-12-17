@@ -9053,6 +9053,7 @@ export const sv = {
       modelReady: "{model} redo",
       modelLoading: "Läser in {model}…",
       modelNone: "Ingen modell inläst · Välj en",
+      modelIdle: "{model} · läses in vid behov",
       modelUnknown: "Modellen som är inläst i Studio",
       sandboxed: "Verktyg: sandlåda",
       fullAccess: "Verktyg: full åtkomst",
@@ -9145,7 +9146,6 @@ export const sv = {
     setup: {
       title: "Konfigurera Claw",
       intro: "Claw är en personlig agent som körs på den här datorn med en modell från Studio. Den kan köra kommandon, surfa på webben, komma ihåg saker om dig och utföra schemalagda uppgifter. Prata med den här, eller från telefonen med Telegram.",
-      model: "Modell",
       timezone: "Tidszon",
       detected: "Från den här datorn",
       telegram: "Telegram",
@@ -9225,7 +9225,9 @@ export const sv = {
       },
       model: {
         label: "Modell",
-        hint: "”Den modell som är inläst” följer modellen du läser in i Studio. En modell som väljs här läses in när {name} behöver den.",
+        hint: "{name} svarar med modellen du läser in i Studio. Välj en här så läser {name} in den vid start och igen varje gång den behövs.",
+        hintChosen: "{name} läser in den här modellen vid start och igen varje gång den behövs. Om Studio har en annan modell inläst i stället svarar {name} med den.",
+        useLoaded: "Använd den modell som är inläst",
       },
       access: {
         label: "Var verktyg körs",

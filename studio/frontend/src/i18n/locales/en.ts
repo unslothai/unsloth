@@ -8857,6 +8857,7 @@ export const en = {
       modelReady: "{model} ready",
       modelLoading: "Loading {model}…",
       modelNone: "No model loaded · Choose one",
+      modelIdle: "{model} · loads when needed",
       modelUnknown: "Studio's loaded model",
       sandboxed: "Tools: sandbox",
       fullAccess: "Tools: full access",
@@ -8949,7 +8950,6 @@ export const en = {
     setup: {
       title: "Set up Claw",
       intro: "Claw is a personal agent that runs on this computer with a model from Studio. It can run commands, browse the web, remember things about you and do scheduled jobs. Talk to it here, or from your phone with Telegram.",
-      model: "Model",
       timezone: "Time zone",
       detected: "From this computer",
       telegram: "Telegram",
@@ -9029,7 +9029,9 @@ export const en = {
       },
       model: {
         label: "Model",
-        hint: "“Whichever model is loaded” follows the model you load in Studio. A model chosen here is loaded when {name} needs it.",
+        hint: "{name} answers with the model you load in Studio. Choose one here to have {name} load it when it starts, and again whenever it's needed.",
+        hintChosen: "{name} loads this model when it starts, and again whenever it's needed. If Studio has a different model loaded instead, {name} answers with that one.",
+        useLoaded: "Use whichever model is loaded",
       },
       access: {
         label: "Where tools run",

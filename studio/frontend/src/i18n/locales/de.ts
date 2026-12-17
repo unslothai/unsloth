@@ -8901,6 +8901,7 @@ export const de = {
       modelReady: "{model} bereit",
       modelLoading: "{model} wird geladen…",
       modelNone: "Kein Modell geladen · Wähle eines",
+      modelIdle: "{model} · wird bei Bedarf geladen",
       modelUnknown: "In Studio geladenes Modell",
       sandboxed: "Tools: Sandbox",
       fullAccess: "Tools: Vollzugriff",
@@ -8993,7 +8994,6 @@ export const de = {
     setup: {
       title: "Claw einrichten",
       intro: "Claw ist ein persönlicher Agent, der auf diesem Computer mit einem Modell aus Studio läuft. Er kann Befehle ausführen, im Web surfen, sich Dinge über dich merken und geplante Jobs erledigen. Sprich hier mit ihm oder mit Telegram von deinem Handy aus.",
-      model: "Modell",
       timezone: "Zeitzone",
       detected: "Von diesem Computer",
       telegram: "Telegram",
@@ -9073,7 +9073,9 @@ export const de = {
       },
       model: {
         label: "Modell",
-        hint: "„Das jeweils geladene Modell“ folgt dem Modell, das du in Studio lädst. Ein hier gewähltes Modell wird geladen, wenn {name} es braucht.",
+        hint: "{name} antwortet mit dem Modell, das du in Studio lädst. Wähle hier eines, damit {name} es beim Start lädt und danach jedes Mal, wenn es gebraucht wird.",
+        hintChosen: "{name} lädt dieses Modell beim Start und danach jedes Mal, wenn es gebraucht wird. Ist in Studio stattdessen ein anderes Modell geladen, antwortet {name} mit diesem.",
+        useLoaded: "Das jeweils geladene Modell verwenden",
       },
       access: {
         label: "Wo Tools laufen",

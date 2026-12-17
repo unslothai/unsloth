@@ -8642,6 +8642,7 @@ export const zhCN = {
       modelReady: "{model} 已就绪",
       modelLoading: "正在加载 {model}…",
       modelNone: "未加载模型 · 选择一个",
+      modelIdle: "{model} · 需要时加载",
       modelUnknown: "Studio 已加载的模型",
       sandboxed: "工具：沙盒",
       fullAccess: "工具：完全访问",
@@ -8734,7 +8735,6 @@ export const zhCN = {
     setup: {
       title: "设置 Claw",
       intro: "Claw 是一个在这台电脑上运行的个人智能体，使用 Studio 中的模型。它可以运行命令、浏览网页、记住关于你的事情，并执行计划任务。你可以在这里与它对话，也可以在手机上通过 Telegram 对话。",
-      model: "模型",
       timezone: "时区",
       detected: "来自这台电脑",
       telegram: "Telegram",
@@ -8814,7 +8814,9 @@ export const zhCN = {
       },
       model: {
         label: "模型",
-        hint: "“当前已加载的任意模型”会跟随你在 Studio 中加载的模型。在这里选择的模型会在 {name} 需要时加载。",
+        hint: "{name} 使用你在 Studio 中加载的模型回复。在这里选择一个模型，{name} 会在启动时以及每次需要时加载它。",
+        hintChosen: "{name} 会在启动时以及每次需要时加载此模型。如果 Studio 加载的是其他模型，{name} 会使用那个模型回复。",
+        useLoaded: "使用当前已加载的任意模型",
       },
       access: {
         label: "工具运行位置",

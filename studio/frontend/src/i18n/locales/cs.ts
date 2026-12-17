@@ -9225,6 +9225,7 @@ export const cs = {
       modelReady: "{model} je připraven",
       modelLoading: "Načítání {model}…",
       modelNone: "Není načtený žádný model · Vyberte ho",
+      modelIdle: "{model} · načte se, až bude potřeba",
       modelUnknown: "Model načtený ve Studiu",
       sandboxed: "Nástroje: sandbox",
       fullAccess: "Nástroje: plný přístup",
@@ -9317,7 +9318,6 @@ export const cs = {
     setup: {
       title: "Nastavte si Claw",
       intro: "Claw je osobní agent, který běží na tomto počítači s modelem ze Studia. Umí spouštět příkazy, prohlížet web, pamatovat si věci o vás a plnit naplánované úlohy. Mluvte s ním tady, nebo z telefonu přes Telegram.",
-      model: "Model",
       timezone: "Časové pásmo",
       detected: "Z tohoto počítače",
       telegram: "Telegram",
@@ -9397,7 +9397,9 @@ export const cs = {
       },
       model: {
         label: "Model",
-        hint: "„Aktuálně načtený model“ se řídí modelem, který načtete ve Studiu. Model vybraný zde se načte, když ho {name} potřebuje.",
+        hint: "{name} odpovídá modelem, který načtete ve Studiu. Vyberte model zde a {name} ho načte při spuštění a pak znovu, kdykoli bude potřeba.",
+        hintChosen: "{name} tento model načte při spuštění a pak znovu, kdykoli bude potřeba. Pokud je ve Studiu místo něj načtený jiný model, {name} odpovídá tím.",
+        useLoaded: "Použít aktuálně načtený model",
       },
       access: {
         label: "Kde běží nástroje",

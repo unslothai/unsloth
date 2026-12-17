@@ -13,7 +13,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { patchClawSettings } from "../api";
-import { ClawModelPicker, ClawZonePicker } from "../pickers";
+import { ClawModelRow, ClawZonePicker } from "../pickers";
 import { browserTimeZone } from "../time-zone";
 import { ClawAccessChoice } from "../settings/access-select";
 import { BARE_SELECT, CARD, SettingsRow } from "../settings/settings-ui";
@@ -67,11 +67,7 @@ export function ClawSetupCard(): ReactElement {
           <p className="max-w-md text-ui-15 leading-relaxed text-muted-foreground">{t("claw.setup.intro")}</p>
         </div>
         <div className={CARD}>
-          <SettingsRow label={t("claw.setup.model")} description={t("claw.settings.model.hint", { name })}>
-            <div className="flex min-w-0 max-w-full items-center justify-end [&>button:first-child]:min-w-0">
-              <ClawModelPicker value={model} onChange={setModel} />
-            </div>
-          </SettingsRow>
+          <ClawModelRow name={name} value={model} onChange={setModel} />
           <ClawAccessChoice value={access} onChange={setAccess} />
           <SettingsRow label={t("claw.setup.timezone")} description={t("claw.settings.timezone.hint")}>
             <span className="flex items-center gap-1">

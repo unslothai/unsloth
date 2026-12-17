@@ -9212,6 +9212,7 @@ export const id = {
       modelReady: "{model} siap",
       modelLoading: "Memuat {model}…",
       modelNone: "Tidak ada model yang dimuat · Pilih satu",
+      modelIdle: "{model} · dimuat saat dibutuhkan",
       modelUnknown: "Model yang dimuat di Studio",
       sandboxed: "Alat: sandbox",
       fullAccess: "Alat: akses penuh",
@@ -9304,7 +9305,6 @@ export const id = {
     setup: {
       title: "Siapkan Claw",
       intro: "Claw adalah agen pribadi yang berjalan di komputer ini dengan model dari Studio. Ia dapat menjalankan perintah, menjelajah web, mengingat hal-hal tentang Anda, dan mengerjakan tugas terjadwal. Ajak bicara di sini, atau dari ponsel Anda lewat Telegram.",
-      model: "Model",
       timezone: "Zona waktu",
       detected: "Dari komputer ini",
       telegram: "Telegram",
@@ -9384,7 +9384,9 @@ export const id = {
       },
       model: {
         label: "Model",
-        hint: "“Model apa pun yang sedang dimuat” mengikuti model yang Anda muat di Studio. Model yang dipilih di sini dimuat saat {name} membutuhkannya.",
+        hint: "{name} menjawab dengan model yang Anda muat di Studio. Pilih model di sini agar {name} memuatnya saat dimulai, dan lagi setiap kali dibutuhkan.",
+        hintChosen: "{name} memuat model ini saat dimulai, dan lagi setiap kali dibutuhkan. Jika Studio memuat model lain sebagai gantinya, {name} menjawab dengan model tersebut.",
+        useLoaded: "Gunakan model apa pun yang sedang dimuat",
       },
       access: {
         label: "Tempat alat berjalan",

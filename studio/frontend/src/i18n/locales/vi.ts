@@ -9208,6 +9208,7 @@ export const vi = {
       modelReady: "{model} đã sẵn sàng",
       modelLoading: "Đang tải {model}…",
       modelNone: "Chưa tải mô hình · Chọn một mô hình",
+      modelIdle: "{model} · tải khi cần",
       modelUnknown: "Mô hình đã tải trong Studio",
       sandboxed: "Công cụ: sandbox",
       fullAccess: "Công cụ: toàn quyền truy cập",
@@ -9300,7 +9301,6 @@ export const vi = {
     setup: {
       title: "Thiết lập Claw",
       intro: "Claw là tác tử cá nhân chạy trên máy tính này với một mô hình từ Studio. Nó có thể chạy lệnh, duyệt web, ghi nhớ thông tin về bạn và thực hiện tác vụ theo lịch. Trò chuyện với nó ở đây, hoặc từ điện thoại qua Telegram.",
-      model: "Mô hình",
       timezone: "Múi giờ",
       detected: "Từ máy tính này",
       telegram: "Telegram",
@@ -9380,7 +9380,9 @@ export const vi = {
       },
       model: {
         label: "Mô hình",
-        hint: "“Mô hình bất kỳ đang được nạp” theo mô hình bạn tải trong Studio. Mô hình chọn ở đây sẽ được tải khi {name} cần.",
+        hint: "{name} trả lời bằng mô hình bạn tải trong Studio. Chọn một mô hình ở đây để {name} tải nó khi khởi động và tải lại mỗi khi cần.",
+        hintChosen: "{name} tải mô hình này khi khởi động và tải lại mỗi khi cần. Nếu Studio đã tải một mô hình khác thay vào đó, {name} sẽ trả lời bằng mô hình đó.",
+        useLoaded: "Dùng mô hình bất kỳ đang được nạp",
       },
       access: {
         label: "Nơi công cụ chạy",

@@ -72,7 +72,9 @@ export interface ClawStatus {
   timezone: string;
   model: {
     id: string | null;
-    state?: "ready" | "loading" | "none";
+    /** "idle": nothing is served, but the claw loads its model by itself when a message arrives
+     * (the configured one, or the one Studio unloaded for being idle). "none": nothing to load. */
+    state?: "ready" | "loading" | "idle" | "none";
     name?: string | null;
     context?: number | null;
     variant?: string | null;

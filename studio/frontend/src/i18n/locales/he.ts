@@ -8878,6 +8878,7 @@ export const he = {
       modelReady: "{model} מוכן",
       modelLoading: "טוען את {model}…",
       modelNone: "לא נטען מודל · בחר אחד",
+      modelIdle: "{model} · נטען בעת הצורך",
       modelUnknown: "המודל שנטען ב-Studio",
       sandboxed: "כלים: ארגז חול",
       fullAccess: "כלים: גישה מלאה",
@@ -8970,7 +8971,6 @@ export const he = {
     setup: {
       title: "הגדרת Claw",
       intro: "Claw הוא סוכן אישי שפועל במחשב הזה עם מודל מ-Studio. הוא יכול להריץ פקודות, לגלוש באינטרנט, לזכור דברים עליך ולבצע משימות מתוזמנות. אפשר לדבר איתו כאן, או מהטלפון דרך Telegram.",
-      model: "מודל",
       timezone: "אזור זמן",
       detected: "מהמחשב הזה",
       telegram: "Telegram",
@@ -9050,7 +9050,9 @@ export const he = {
       },
       model: {
         label: "מודל",
-        hint: "„המודל שטעון באותו רגע” עוקב אחרי המודל שאתה טוען ב-Studio. מודל שנבחר כאן נטען כש-{name} צריך אותו.",
+        hint: "{name} עונה עם המודל שאתה טוען ב-Studio. בחר מודל כאן כדי ש-{name} יטען אותו כשהוא מופעל, ושוב בכל פעם שיש בו צורך.",
+        hintChosen: "{name} טוען את המודל הזה כשהוא מופעל, ושוב בכל פעם שיש בו צורך. אם ב-Studio טעון במקומו מודל אחר, {name} עונה עם המודל ההוא.",
+        useLoaded: "שימוש במודל שטעון באותו רגע",
       },
       access: {
         label: "איפה הכלים רצים",

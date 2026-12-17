@@ -8706,6 +8706,7 @@ export const ja = {
       modelReady: "{model} 準備完了",
       modelLoading: "{model} を読み込み中…",
       modelNone: "モデル未読み込み · 選択してください",
+      modelIdle: "{model} · 必要なときに読み込み",
       modelUnknown: "Studio で読み込み中のモデル",
       sandboxed: "ツール: サンドボックス",
       fullAccess: "ツール: フルアクセス",
@@ -8798,7 +8799,6 @@ export const ja = {
     setup: {
       title: "Claw を設定",
       intro: "Claw は、Studio のモデルを使ってこのコンピューター上で動くパーソナルエージェントです。コマンドの実行、Web の閲覧、あなたに関することの記憶、スケジュールされたタスクの実行ができます。ここで話しかけるほか、Telegram を使ってスマートフォンからも話せます。",
-      model: "モデル",
       timezone: "タイムゾーン",
       detected: "このコンピューターから取得",
       telegram: "Telegram",
@@ -8878,7 +8878,9 @@ export const ja = {
       },
       model: {
         label: "モデル",
-        hint: "「その時に読み込まれているモデル」は、Studio で読み込んだモデルに従います。ここで選んだモデルは、{name} が必要とするときに読み込まれます。",
+        hint: "{name} は Studio で読み込んだモデルで応答します。ここでモデルを選ぶと、{name} は起動時と、必要になるたびにそのモデルを読み込みます。",
+        hintChosen: "{name} は起動時と、必要になるたびにこのモデルを読み込みます。Studio で別のモデルが読み込まれている場合は、{name} はそのモデルで応答します。",
+        useLoaded: "その時に読み込まれているモデルを使う",
       },
       access: {
         label: "ツールの実行場所",

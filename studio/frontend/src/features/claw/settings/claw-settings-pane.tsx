@@ -14,7 +14,7 @@ import { type McpServerConfig, listMcpServers, useMcpServersDialogStore } from "
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { useClawView } from "../chat/use-claw-view";
-import { ClawModelPicker, ClawZonePicker } from "../pickers";
+import { ClawModelRow, ClawZonePicker } from "../pickers";
 import { useClawStore } from "../store";
 import type { ClawSettings, DeepPartial } from "../types";
 import { ClawAccessChoice } from "./access-select";
@@ -142,11 +142,7 @@ export function ClawSettingsPane(): ReactElement {
             aria-label={t("claw.settings.claw.keepRunning", { name })}
           />
         </SettingsRow>
-        <SettingsRow label={t("claw.settings.model.label")} description={t("claw.settings.model.hint", { name })}>
-          <div className="flex min-w-0 max-w-full items-center justify-end [&>button:first-child]:min-w-0">
-            <ClawModelPicker value={settings.model} onChange={(model) => void save({ model })} />
-          </div>
-        </SettingsRow>
+        <ClawModelRow name={name} value={settings.model} onChange={(model) => void save({ model })} />
         <SettingsRow label={t("claw.settings.timezone.label")} description={t("claw.settings.timezone.hint")}>
           <ClawZonePicker
             value={settings.timezone}

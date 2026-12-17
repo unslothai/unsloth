@@ -27,5 +27,6 @@ export function elapsedLabel(since: number | null, now: number): string {
 export function modelLabel(model: string | null | undefined): string {
   if (!model) return "";
   const name = model.split("/").pop() ?? model;
-  return name.replace(/-GGUF$/i, "").replace(/:.*$/, "");
+  // The variant first ("Model-GGUF:Q4_K_M"), then the GGUF suffix.
+  return name.replace(/:.*$/, "").replace(/-GGUF$/i, "");
 }

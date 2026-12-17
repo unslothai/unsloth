@@ -9203,6 +9203,7 @@ export const tr = {
       modelReady: "{model} hazır",
       modelLoading: "{model} yükleniyor…",
       modelNone: "Model yüklü değil · Bir model seçin",
+      modelIdle: "{model} · gerektiğinde yüklenir",
       modelUnknown: "Studio'da yüklü model",
       sandboxed: "Araçlar: korumalı alan",
       fullAccess: "Araçlar: tam erişim",
@@ -9295,7 +9296,6 @@ export const tr = {
     setup: {
       title: "Claw'u kurun",
       intro: "Claw, bu bilgisayarda Studio'daki bir modelle çalışan kişisel bir ajandır. Komut çalıştırabilir, web'de gezinebilir, sizinle ilgili şeyleri hatırlayabilir ve zamanlanmış işler yapabilir. Onunla burada veya telefonunuzdan Telegram ile konuşun.",
-      model: "Model",
       timezone: "Saat dilimi",
       detected: "Bu bilgisayardan",
       telegram: "Telegram",
@@ -9375,7 +9375,9 @@ export const tr = {
       },
       model: {
         label: "Model",
-        hint: "“Hangi model yüklüyse”, Studio'da yüklediğiniz modeli izler. Burada seçilen bir model, {name} ihtiyaç duyduğunda yüklenir.",
+        hint: "{name}, Studio'da yüklediğiniz modelle yanıt verir. Burada bir model seçin; {name} onu başlarken ve her gerektiğinde yeniden yükler.",
+        hintChosen: "{name} bu modeli başlarken ve her gerektiğinde yeniden yükler. Studio'da bunun yerine başka bir model yüklüyse {name} o modelle yanıt verir.",
+        useLoaded: "Hangi model yüklüyse onu kullan",
       },
       access: {
         label: "Araçların çalıştığı yer",

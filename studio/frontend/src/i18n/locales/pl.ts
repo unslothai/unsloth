@@ -9265,6 +9265,7 @@ export const pl = {
       modelReady: "{model} gotowy",
       modelLoading: "Wczytywanie: {model}…",
       modelNone: "Brak wczytanego modelu · Wybierz model",
+      modelIdle: "{model} · wczytywany w razie potrzeby",
       modelUnknown: "Model wczytany w Studio",
       sandboxed: "Narzędzia: piaskownica",
       fullAccess: "Narzędzia: pełny dostęp",
@@ -9357,7 +9358,6 @@ export const pl = {
     setup: {
       title: "Skonfiguruj Claw",
       intro: "Claw to osobisty agent działający na tym komputerze z modelem ze Studio. Może uruchamiać polecenia, przeglądać internet, zapamiętywać informacje o Tobie i wykonywać zaplanowane zadania. Rozmawiaj z nim tutaj lub z telefonu przez Telegram.",
-      model: "Model",
       timezone: "Strefa czasowa",
       detected: "Z tego komputera",
       telegram: "Telegram",
@@ -9437,7 +9437,9 @@ export const pl = {
       },
       model: {
         label: "Model",
-        hint: "„Dowolny wczytany model” podąża za modelem wczytanym w Studio. Model wybrany tutaj zostanie wczytany, gdy {name} będzie go potrzebować.",
+        hint: "{name} odpowiada przy użyciu modelu wczytanego w Studio. Wybierz model tutaj, a {name} wczyta go przy uruchomieniu i ponownie za każdym razem, gdy będzie potrzebny.",
+        hintChosen: "{name} wczytuje ten model przy uruchomieniu i ponownie za każdym razem, gdy jest potrzebny. Jeśli w Studio wczytany jest zamiast niego inny model, {name} odpowiada przy jego użyciu.",
+        useLoaded: "Użyj dowolnego wczytanego modelu",
       },
       access: {
         label: "Gdzie działają narzędzia",

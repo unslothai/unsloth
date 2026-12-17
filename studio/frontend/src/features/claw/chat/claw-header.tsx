@@ -296,6 +296,10 @@ export function ClawStatusStrip({ compact = false }: { compact?: boolean }): Rea
     const label = modelLabel(model.name ?? model.id) || t("claw.status.modelUnknown");
     if (model.state === "loading") {
       items.push(<span key="model">{t("claw.status.modelLoading", { model: label })}</span>);
+    } else if (model.state === "idle") {
+      // A model that loads when a message arrives (after Studio's idle unload, say): a normal
+      // state, so neither a warning colour nor something to do.
+      items.push(<span key="model">{t("claw.status.modelIdle", { model: label })}</span>);
     } else if (model.state === "none") {
       items.push(
         <button

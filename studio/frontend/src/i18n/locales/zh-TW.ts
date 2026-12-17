@@ -8818,6 +8818,7 @@ export const zhTW = {
       modelReady: "{model} 已就緒",
       modelLoading: "正在載入 {model}…",
       modelNone: "未載入模型 · 選擇一個",
+      modelIdle: "{model} · 需要時載入",
       modelUnknown: "Studio 已載入的模型",
       sandboxed: "工具：沙箱",
       fullAccess: "工具：完整存取",
@@ -8910,7 +8911,6 @@ export const zhTW = {
     setup: {
       title: "設定 Claw",
       intro: "Claw 是在這台電腦上執行的個人代理程式，使用 Studio 的模型。它可以執行指令、瀏覽網頁、記住關於您的事，以及執行排程工作。您可以在這裡和它對話，也可以用手機透過 Telegram 對話。",
-      model: "模型",
       timezone: "時區",
       detected: "來自這台電腦",
       telegram: "Telegram",
@@ -8990,7 +8990,9 @@ export const zhTW = {
       },
       model: {
         label: "模型",
-        hint: "「目前載入的任何模型」會跟隨您在 Studio 中載入的模型。在這裡選擇的模型會在 {name} 需要時載入。",
+        hint: "{name} 會使用您在 Studio 中載入的模型回覆。在這裡選擇一個模型，{name} 就會在啟動時以及每次需要時載入它。",
+        hintChosen: "{name} 會在啟動時以及每次需要時載入這個模型。如果 Studio 載入的是其他模型，{name} 會改用那個模型回覆。",
+        useLoaded: "使用目前載入的任何模型",
       },
       access: {
         label: "工具執行位置",

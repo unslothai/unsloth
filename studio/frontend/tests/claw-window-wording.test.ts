@@ -129,3 +129,17 @@ test("approval settings are radio questions that say what each choice does", () 
   assert.match(pane, /<ChoiceRow\s+name="jobs"/);
   assert.match(pane, /<ChoiceRow\s+name="heartbeat"/);
 });
+
+test("a model that loads when needed is a plain status; 'No model' is only for nothing to load", () => {
+  const header = readSrc("features/claw/chat/claw-header.tsx");
+  assert.match(header, /model\.state === "idle"[\s\S]*?claw\.status\.modelIdle/);
+  const idle = header.slice(header.indexOf('model.state === "idle"'), header.indexOf('model.state === "none"'));
+  assert.doesNotMatch(idle, /amber|setPane/);
+});
+
+test("the Model row's help matches what the picker shows, and a chosen model can be cleared", () => {
+  const row = readSrc("features/claw/pickers.tsx");
+  assert.match(row, /value \? t\("claw\.settings\.model\.hintChosen"/);
+  assert.match(row, /onClick=\{\(\) => onChange\(null\)\}/);
+  assert.match(row, /claw\.settings\.model\.useLoaded/);
+});

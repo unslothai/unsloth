@@ -8886,6 +8886,7 @@ export const it = {
       modelReady: "{model} pronto",
       modelLoading: "Caricamento di {model}…",
       modelNone: "Nessun modello caricato · Scegline uno",
+      modelIdle: "{model} · si carica quando serve",
       modelUnknown: "Modello caricato in Studio",
       sandboxed: "Strumenti: sandbox",
       fullAccess: "Strumenti: accesso completo",
@@ -8978,7 +8979,6 @@ export const it = {
     setup: {
       title: "Configura Claw",
       intro: "Claw è un agente personale che gira su questo computer con un modello di Studio. Può eseguire comandi, navigare sul web, ricordare cose su di te e svolgere attività pianificate. Parlagli qui, o dal telefono con Telegram.",
-      model: "Modello",
       timezone: "Fuso orario",
       detected: "Da questo computer",
       telegram: "Telegram",
@@ -9058,7 +9058,9 @@ export const it = {
       },
       model: {
         label: "Modello",
-        hint: "«Il modello caricato in quel momento» segue il modello che carichi in Studio. Un modello scelto qui viene caricato quando {name} ne ha bisogno.",
+        hint: "{name} risponde con il modello che carichi in Studio. Scegline uno qui perché {name} lo carichi all'avvio e di nuovo ogni volta che serve.",
+        hintChosen: "{name} carica questo modello all'avvio e di nuovo ogni volta che serve. Se in Studio è invece caricato un altro modello, {name} risponde con quello.",
+        useLoaded: "Usa il modello caricato in quel momento",
       },
       access: {
         label: "Dove vengono eseguiti gli strumenti",

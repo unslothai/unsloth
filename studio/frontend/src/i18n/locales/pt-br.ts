@@ -8839,6 +8839,7 @@ export const ptBR = {
       modelReady: "{model} pronto",
       modelLoading: "Carregando {model}…",
       modelNone: "Nenhum modelo carregado · Escolha um",
+      modelIdle: "{model} · carrega quando necessário",
       modelUnknown: "Modelo carregado no Studio",
       sandboxed: "Ferramentas: sandbox",
       fullAccess: "Ferramentas: acesso total",
@@ -8931,7 +8932,6 @@ export const ptBR = {
     setup: {
       title: "Configurar o Claw",
       intro: "O Claw é um agente pessoal que roda neste computador com um modelo do Studio. Ele pode executar comandos, navegar na web, lembrar coisas sobre você e fazer tarefas agendadas. Converse com ele aqui, ou pelo celular com o Telegram.",
-      model: "Modelo",
       timezone: "Fuso horário",
       detected: "Deste computador",
       telegram: "Telegram",
@@ -9011,7 +9011,9 @@ export const ptBR = {
       },
       model: {
         label: "Modelo",
-        hint: "“O modelo que estiver carregado” acompanha o modelo que você carrega no Studio. Um modelo escolhido aqui é carregado quando {name} precisa dele.",
+        hint: "{name} responde com o modelo que você carrega no Studio. Escolha um aqui para que {name} o carregue ao iniciar e de novo sempre que for necessário.",
+        hintChosen: "{name} carrega este modelo ao iniciar e de novo sempre que for necessário. Se o Studio tiver outro modelo carregado no lugar dele, {name} responde com esse.",
+        useLoaded: "Usar o modelo que estiver carregado",
       },
       access: {
         label: "Onde as ferramentas rodam",

@@ -8745,6 +8745,7 @@ export const ko = {
       modelReady: "{model} 준비됨",
       modelLoading: "{model} 로딩 중…",
       modelNone: "로드된 모델 없음 · 선택하세요",
+      modelIdle: "{model} · 필요할 때 로드됨",
       modelUnknown: "Studio에 로드된 모델",
       sandboxed: "도구: 샌드박스",
       fullAccess: "도구: 전체 액세스",
@@ -8837,7 +8838,6 @@ export const ko = {
     setup: {
       title: "Claw 설정",
       intro: "Claw는 Studio의 모델로 이 컴퓨터에서 실행되는 개인 에이전트입니다. 명령 실행, 웹 탐색, 사용자에 대한 내용 기억, 예약된 작업 수행을 할 수 있습니다. 여기에서 대화하거나 휴대폰의 Telegram으로 대화하세요.",
-      model: "모델",
       timezone: "시간대",
       detected: "이 컴퓨터에서 가져옴",
       telegram: "Telegram",
@@ -8917,7 +8917,9 @@ export const ko = {
       },
       model: {
         label: "모델",
-        hint: "“로드되어 있는 모델”은 Studio에서 로드한 모델을 따릅니다. 여기서 모델을 선택하면 {name}이(가) 필요할 때 그 모델을 로드합니다.",
+        hint: "{name}은(는) Studio에서 로드한 모델로 답변합니다. 여기서 모델을 선택하면 {name}이(가) 시작할 때, 그리고 필요할 때마다 그 모델을 로드합니다.",
+        hintChosen: "{name}은(는) 시작할 때, 그리고 필요할 때마다 이 모델을 로드합니다. Studio에 대신 다른 모델이 로드되어 있으면 {name}은(는) 그 모델로 답변합니다.",
+        useLoaded: "로드되어 있는 모델 사용",
       },
       access: {
         label: "도구 실행 위치",

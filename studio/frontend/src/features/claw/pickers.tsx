@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { type ComponentProps, type ReactElement, Suspense, lazy } from "react";
+import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useT } from "@/i18n";
+import { SettingsRow } from "./settings/settings-ui";
 
 // Scheduled tasks' own pickers, loaded with the pane that shows them.
 const LazyModelPicker = lazy(() =>
@@ -29,5 +33,36 @@ export function ClawZonePicker(props: ComponentProps<typeof LazyZonePicker>): Re
     <Suspense fallback={<Skeleton className="h-9 w-full rounded-full" />}>
       <LazyZonePicker {...props} />
     </Suspense>
+  );
+}
+
+/** The claw's model: the picker, what the choice means, and (once a model is chosen) the way back
+ * to "Whichever model is loaded", which the picker only shows while nothing is chosen. */
+export function ClawModelRow({
+  value,
+  onChange,
+  name,
+}: {
+  value: string | null;
+  onChange: (model: string | null) => void;
+  name: string;
+}): ReactElement {
+  const t = useT();
+  return (
+    <SettingsRow
+      label={t("claw.settings.model.label")}
+      description={
+        value ? t("claw.settings.model.hintChosen", { name }) : t("claw.settings.model.hint", { name })
+      }
+    >
+      <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1 [&>button:last-child]:min-w-0">
+        {value ? (
+          <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={() => onChange(null)} data-claw-model-reset="">
+            {t("claw.settings.model.useLoaded")}
+          </Button>
+        ) : null}
+        <ClawModelPicker value={value} onChange={onChange} />
+      </div>
+    </SettingsRow>
   );
 }
