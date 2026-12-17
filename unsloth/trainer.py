@@ -2489,6 +2489,7 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 )
                 requested_padding_free = False
             blocked = True
+        per_document_blocker = None
         if boundary_blocker is None and splits_rows_per_document(model, model_types):
             per_document_blocker = None if blocked else per_document_packing_blocker(config_arg)
             if per_document_blocker is not None:
@@ -2508,6 +2509,27 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 config_arg, "eval_packing", None
             ):
                 setattr(config_arg, "eval_packing", False)
+        if config_arg is not None and os.environ.get(
+            "UNSLOTH_BLOCK_CUDAGRAPHS_PACK_PADDED", "0"
+        ).strip().lower() in ("1", "true", "yes", "on"):
+            # The block-graph collator packs padded rows only where packing itself is allowed
+            # (hybrid models need their varlen shim; mixing or text-prepended mRoPE rows never).
+            pack_padded_ok = (
+                not blocked and boundary_blocker is None and per_document_blocker is None
+            )
+            if pack_padded_ok and packed_rows is None:
+                try:
+                    packed_rows = _packed_rows_verdict(model, model_config)
+                except Exception:
+                    packed_rows = "mixes"
+            try:
+                setattr(
+                    config_arg,
+                    "_unsloth_pack_padded_ok",
+                    pack_padded_ok and packed_rows in (None, "as_is"),
+                )
+            except Exception:
+                pass
         if blocked:
             if hasattr(config_arg, "packing"):
                 setattr(config_arg, "packing", False)
