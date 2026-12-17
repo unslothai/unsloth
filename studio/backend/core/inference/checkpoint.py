@@ -72,7 +72,11 @@ _CUMULATIVE_RULE = re.compile(
     r"\b(?:always|never|must|not|no|nor|none|only|cannot|without|except|kept|hidden|banned|"
     r"(?:exclud|omit|skip|avoid|includ|requir|keep|retain|redact|allow|den[iy]|forb[ai]d|ignor|"
     r"prohibit|restrict|limit|block|remov|delet|drop|hide|mask)\w*)\b"
-    r"|n['’]t\b",
+    r"|n['’]t\b"
+    # Common negations elsewhere; CJK has no word boundaries.
+    r"|\b(?:ne|pas|jamais|sans|aucun\w*|nicht|kein\w*|nie|ohne|nunca|sin|ningun\w*|non|mai|senza|"
+    r"não|nao|nem|sem|niet|geen|nooit|не|нет|без|никогда|ни)\b"
+    r"|[不别別勿禁没沒无無只仅僅않없말금]|ない|なし",
     re.IGNORECASE,
 )
 

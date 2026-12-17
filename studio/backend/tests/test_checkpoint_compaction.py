@@ -3401,6 +3401,9 @@ def test_independent_constraints_in_the_same_sentence_pattern_survive(old, new):
         [f"Do not include invoice {n}." for n in range(1, 4)],
         [f"Always redact account {n}." for n in range(1, 4)],
         [f"Invoice {n} cannot be used." for n in range(1, 4)],
+        [f"Ne partagez pas la facture {n}." for n in range(1, 4)],
+        [f"Rechnung {n} nicht teilen." for n in range(1, 4)],
+        [f"不要分享第{n}张发票。" for n in range(1, 4)],
         *(
             [f"Invoice {n} is {form}." for n in range(1, 4)]
             for form in ("excluded", "required", "forbidden", "removed", "restricted")
