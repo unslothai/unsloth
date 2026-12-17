@@ -53,6 +53,8 @@ export function useClawComposerSubmit(): (() => void) | null {
         queued: store.status?.turn.active === true,
         saved: false,
       });
+      // Chat's toast for a send while the model loads; the header's status line keeps saying so.
+      if (store.status?.model.state === "loading") toast.info("Waiting for model to finish loading…");
     }
     sendClawMessage(clientId, text, files).then(
       (result) => {
