@@ -3,6 +3,7 @@
 
 """Hub download, snapshot and offline lookup rank speed-first; detect_mtp_file ranks size-first."""
 
+import os
 from pathlib import Path
 from typing import Iterable, Optional
 
@@ -25,14 +26,22 @@ def dspark_precision_rank(name: str) -> int:
     return 3
 
 
-# unsloth/Inkling-2-Mini-GGUF keeps its original (padded-vocab) DSpark drafter under this name so the root name can
-# carry the mainline-layout drafter. The original is faster here (B200: 1.15x vs 1.03x over no drafter at the
-# Inkling 2 sampling defaults) and every Unsloth prebuilt with DSpark loads it, so it is picked first.
+# unsloth/Inkling-2-Mini-GGUF ships two DSpark drafters: the mainline-layout one under the root name and the original
+# (padded-vocab) one as _Old. The root file is picked first: at equal context on one RTX 4090 it decoded +10.5% greedy
+# and +11.7% sampled faster than _Old with identical greedy text, and +5.8% greedy on one RX 7900 XTX. It costs
+# +169 MiB of weights and draft compute, which the VRAM plan prices from this same rank.
+# UNSLOTH_INKLING_DSPARK_MAINLINE=0 picks _Old first again. A snapshot or folder with only one of them keeps it.
+_INKLING_DSPARK_MAINLINE = os.environ.get("UNSLOTH_INKLING_DSPARK_MAINLINE", "").strip() != "0"
+_INKLING_DSPARK_ROOT = "dspark-inkling-2-mini-q8_0.gguf"
 PREFERRED_DSPARK_FILENAMES = frozenset({"dspark-inkling-2-mini-q8_0_old.gguf"})
 
 
 def dspark_preferred_first(name: str) -> int:
-    return 0 if Path(name).name.lower() in PREFERRED_DSPARK_FILENAMES else 1
+    base = Path(name).name.lower()
+    # One rank for download, snapshot reuse, offline lookup, VRAM planning and load, so they always agree.
+    if _INKLING_DSPARK_MAINLINE and base == _INKLING_DSPARK_ROOT:
+        return -1
+    return 0 if base in PREFERRED_DSPARK_FILENAMES else 1
 
 
 def dspark_preference_key(name: str) -> tuple[int, int, str]:
