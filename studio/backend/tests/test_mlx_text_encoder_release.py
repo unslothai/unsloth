@@ -165,3 +165,45 @@ def test_release_writes_one_snapshot_and_restore_rebuilds_the_quantized_encoder(
     plain = types.SimpleNamespace(text_encoder = _TextEncoder())
     assert runtime.release_text_encoder(plain) is False
     assert plain.text_encoder is not None
+
+
+def test_snapshot_path_follows_the_linked_base_revision(tmp_path):
+    model_dir = tmp_path / "converted"
+    model_dir.mkdir()
+    old, new = tmp_path / "rev_old" / "text_encoder", tmp_path / "rev_new" / "text_encoder"
+    old.mkdir(parents = True)
+    new.mkdir(parents = True)
+    (model_dir / "text_encoder").symlink_to(old, target_is_directory = True)
+    first = mb._te_snapshot_path(str(model_dir), 8)
+    assert first == mb._te_snapshot_path(str(model_dir), 8)
+    assert first != mb._te_snapshot_path(str(model_dir), None)
+    (model_dir / "text_encoder").unlink()
+    (model_dir / "text_encoder").symlink_to(new, target_is_directory = True)
+    assert mb._te_snapshot_path(str(model_dir), 8) != first
+
+
+def test_a_failed_snapshot_write_keeps_the_encoder(monkeypatch, tmp_path):
+    core = types.ModuleType("mlx.core")
+
+    def _save(path, arrays):
+        Path(path).write_bytes(b"partial")
+        raise OSError("No space left on device")
+
+    core.save_safetensors = _save
+    utils = types.ModuleType("mlx.utils")
+    utils.tree_flatten = lambda params: list(params.items())
+    mlx = types.ModuleType("mlx")
+    mlx.core, mlx.utils = core, utils
+    for name, mod in {"mlx": mlx, "mlx.core": core, "mlx.utils": utils}.items():
+        monkeypatch.setitem(sys.modules, name, mod)
+
+    encoder = types.SimpleNamespace(parameters = lambda: {"w": 1})
+    snapshot = tmp_path / "unsloth_text_encoder_q8.safetensors"
+    model = types.SimpleNamespace(
+        text_encoder = encoder, _unsloth_te_bits = 8, _unsloth_te_snapshot = str(snapshot)
+    )
+    runtime = mb.MfluxRuntime()
+    assert runtime.release_text_encoder(model) is False
+    assert model.text_encoder is encoder
+    assert model._unsloth_te_snapshot is None
+    assert list(tmp_path.iterdir()) == []

@@ -9,6 +9,7 @@ Same duck-typed surface as the other image engines; selected only by ``diffusion
 from __future__ import annotations
 
 import gc
+import hashlib
 import importlib
 import inspect
 import json
@@ -461,6 +462,14 @@ def _quantize_text_encoder(nn: Any, encoder: Any, bits: int) -> None:
     nn.quantize(encoder, group_size = _TE_GROUP_SIZE, bits = bits, class_predicate = _quantizable)
 
 
+def _te_snapshot_path(model_path: str, te_bits: Optional[int]) -> str:
+    # Keyed on the linked base snapshot: a new base revision relinks text_encoder/ every load.
+    source = hashlib.sha1(str((Path(model_path) / "text_encoder").resolve()).encode()).hexdigest()
+    return str(
+        Path(model_path) / f"unsloth_text_encoder_q{te_bits or 16}-{source[:12]}.safetensors"
+    )
+
+
 def release_buffer_cache(mx: Any) -> None:
     """Synchronize, then clear MLX's buffer cache (clearing with work in flight can free buffers the GPU still writes).
     Best effort: runs in cleanup paths and must not mask the caller's exception."""
@@ -849,9 +858,7 @@ class MfluxRuntime:
         except ImportError:
             model._unsloth_te_snapshot = None
         else:
-            model._unsloth_te_snapshot = str(
-                Path(model_path) / f"unsloth_text_encoder_q{te_bits or 16}.safetensors"
-            )
+            model._unsloth_te_snapshot = _te_snapshot_path(model_path, te_bits)
         return model
 
     def release_text_encoder(self, model: Any) -> bool:
@@ -865,8 +872,16 @@ class MfluxRuntime:
         path = Path(snapshot)
         if not path.exists():
             tmp = path.with_name(path.name + ".partial.safetensors")
-            mx.save_safetensors(str(tmp), dict(tree_flatten(model.text_encoder.parameters())))
-            os.replace(tmp, path)
+            try:
+                mx.save_safetensors(str(tmp), dict(tree_flatten(model.text_encoder.parameters())))
+                os.replace(tmp, path)
+            except Exception as exc:  # noqa: BLE001 -- e.g. a full disk: keep the encoder, never fail the render
+                tmp.unlink(missing_ok = True)
+                model._unsloth_te_snapshot = None
+                logger.warning(
+                    "mlx_diffusion.te_snapshot_failed: keeping the text encoder: %s", exc
+                )
+                return False
         model.text_encoder = None
         gc.collect()
         release_buffer_cache(mx)
