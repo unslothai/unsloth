@@ -53,7 +53,7 @@ function tick(now: number): void {
     if (chained && vsync < MAX_VSYNC_MS) {
       // Next time wake half a vsync before this draw's vsync, wherever it fell past the due time.
       early = Math.max(0, FRAME_MS - 1 - (now - last) + vsync / 2);
-    } else if (now - last > FRAME_MS * 1.5) {
+    } else if (now - last >= FRAME_MS * 1.5 - 1) {
       // A missed draw (timer slack, a slower display, a resumed tab): calibrate again.
       early = START_EARLY_MS;
     }

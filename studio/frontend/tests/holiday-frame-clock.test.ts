@@ -13,6 +13,7 @@ const frames = new Map<number, (t: number) => void>();
 const timers = new Map<number, { due: number; fn: () => void }>();
 let rafRequests = 0;
 let slack = 0;
+let quantum = 0;
 const reported: unknown[] = [];
 g.performance = { now: () => now };
 g.requestAnimationFrame = (fn: (t: number) => void) => {
@@ -47,7 +48,7 @@ function run(ms: number): void {
     const due = [...frames];
     frames.clear();
     for (const [, fn] of due) {
-      fn(now);
+      fn(quantum ? Math.round(now / quantum) * quantum : now);
     }
     next += vsync;
   }
@@ -115,10 +116,13 @@ test("a move to a slower display recalibrates the wake-up", () => {
   vsync = 1000 / 144;
   run(1000);
   vsync = 1000 / 60;
-  slack = 2;
+  // Past the 2 ms a 144 Hz calibration leaves, on 1 ms timestamps (a miss is exactly 50 ms).
+  slack = 4;
+  quantum = 1;
   draws.length = 0;
   run(2000);
   slack = 0;
+  quantum = 0;
   stop();
   assert.ok(draws.length >= 56, `${draws.length} draws in 2 s at 60 Hz`);
 });
