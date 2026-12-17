@@ -1687,6 +1687,37 @@ _AUTO_MIN_TORCH = "2.13"
 # The graph pool adds 0.5-0.8 GB reserved (Qwen3-0.6B LoRA): keep graphs off without this much free.
 _AUTO_FREE_GB = 2.0
 _AUTO_FREE_FRACTION = 0.10
+try:
+    _GRAPH_FREE_GB = float(os.environ["UNSLOTH_BLOCK_CUDAGRAPHS_FREE_GB"])
+except (KeyError, ValueError):
+    _GRAPH_FREE_GB = None
+
+
+_MEMORY_NOTE = (
+    "Unsloth: block CUDA graphs turned off: free GPU memory fell under the graph pool margin before "
+    "recording another batch shape; the pool is released and training continues without graphs."
+)
+
+
+def _graph_memory_ok(device):
+    """Room to record one more batch shape's graphs: the margin auto mode asks for before turning
+    graphs on (UNSLOTH_BLOCK_CUDAGRAPHS_FREE_GB, else max(2 GiB, 10% of the card)), counting memory
+    the allocator holds but does not use, read again before every new shape since the pool grows
+    with each one. Unknown free memory (not CUDA) passes."""
+    if getattr(device, "type", None) != "cuda":
+        return True
+    try:
+        free, total = torch.cuda.mem_get_info(device)
+        idle = torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+    except Exception:
+        return True
+    return free + max(idle, 0) >= _graph_memory_need(total)
+
+
+def _graph_memory_need(total):
+    if _GRAPH_FREE_GB is not None:
+        return _GRAPH_FREE_GB * 2**30
+    return max(_AUTO_FREE_GB * 2**30, _AUTO_FREE_FRACTION * total)
 
 
 def _auto_note(message):
@@ -2251,7 +2282,7 @@ def _auto_decide(auto, device):
     except Exception:
         _auto_off(auto, "free memory unknown")
         return
-    need = max(_AUTO_FREE_GB * 2**30, _AUTO_FREE_FRACTION * total)
+    need = _graph_memory_need(total)
     if free < need:
         _auto_off(auto, f"{free / 2**30:.1f} GiB free")
         return
@@ -4513,6 +4544,9 @@ def _wrap(
                     elif shape not in graph_shapes:
                         if len(graph_shapes) >= _shape_cap(shape):
                             _graphs_off("shapes", _SHAPES_NOTE.format(_CUDAGRAPH_MAX_SHAPES))
+                        elif graph_shapes and not _graph_memory_ok(hidden_states.device):
+                            # Each new shape records more graphs into the pool: never let it run the card short.
+                            _graphs_off("memory", _MEMORY_NOTE)
                         else:
                             graph_shapes.add(shape)
                 # Before the graphs_off read: the observer may set or clear it for this block.

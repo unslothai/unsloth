@@ -272,6 +272,46 @@ def test_forced_graphs_keep_static_packed_rows_and_drop_plain_ones(monkeypatch):
     assert bc._CUDAGRAPH_STATE["off"] == "packed"
 
 
+def test_new_graph_shape_needs_free_memory(monkeypatch):
+    """Every new batch shape records more graphs into the shared pool: once free memory drops under the
+    margin, graphs turn off (pool released) instead of recording another shape and running the card out."""
+    marked = _dispatch_stub(monkeypatch)
+    monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "on")
+    layers, calls = _harness(monkeypatch, forced = True)
+    room = [True]
+    monkeypatch.setattr(bc, "_graph_memory_ok", lambda device: room[0])
+    assert _step(layers, calls, marked, 128, 4) == ["graphs", "graphs"]
+    room[0] = False
+    # A shape already recorded replays from the pool: no new memory, graphs stay on.
+    assert _step(layers, calls, marked, 128, 4) == ["graphs", "graphs"]
+    assert bc._CUDAGRAPH_STATE["off"] is None
+    assert "graphs" not in _step(layers, calls, marked, 160, 8)
+    assert bc._CUDAGRAPH_STATE["off"] == "memory"
+
+
+@pytest.mark.parametrize(
+    "free_gb, idle_gb, total_gb, env, ok",
+    [
+        (12, 0, 80, None, True),  # 10% of 80 GB = 8 GB margin
+        (6, 0, 80, None, False),
+        (6, 3, 80, None, True),  # reserved but unused memory counts as free
+        (2.5, 0, 16, None, True),  # 2 GiB floor on a 16 GB card (10% = 1.6 GB)
+        (1.5, 0, 16, None, False),
+        (1.5, 0, 16, "1", True),  # UNSLOTH_BLOCK_CUDAGRAPHS_FREE_GB overrides the margin
+    ],
+)
+def test_graph_memory_margin(monkeypatch, free_gb, idle_gb, total_gb, env, ok):
+    G = 2**30
+    monkeypatch.setattr(
+        torch.cuda, "mem_get_info", lambda device = None: (int(free_gb * G), int(total_gb * G))
+    )
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device = None: int((1 + idle_gb) * G))
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device = None: G)
+    monkeypatch.setattr(bc, "_GRAPH_FREE_GB", None if env is None else float(env))
+    assert bc._graph_memory_ok(types.SimpleNamespace(type = "cuda", index = 0)) is ok
+    assert bc._graph_memory_ok(torch.device("cpu")) is True
+
+
 # ---- padded rows packed into one row (UNSLOTH_BLOCK_CUDAGRAPHS_PACK_PADDED=1) ----
 
 
