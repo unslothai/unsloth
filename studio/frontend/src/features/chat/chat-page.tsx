@@ -3902,16 +3902,18 @@ export function ChatPage({
       }
       implicitDropTarget.current = null;
     }
-  } else {
+  } else if (view.mode !== "compare") {
     implicitDropTarget.current = null;
   }
 
   const nativeAttachmentTargetKey =
-    view.mode === "project"
-      ? `project:${view.projectId}:${projectNewThreadNonce}`
-      : view.mode === "single" && view.threadId
-        ? nativeAttachmentScopesByThread.current.get(view.threadId) ?? artifactViewKey
-        : implicitDropTarget.current ?? artifactViewKey;
+    view.mode === "compare"
+      ? artifactViewKey
+      : view.mode === "project"
+        ? `project:${view.projectId}:${projectNewThreadNonce}`
+        : view.threadId
+          ? nativeAttachmentScopesByThread.current.get(view.threadId) ?? artifactViewKey
+          : implicitDropTarget.current ?? artifactViewKey;
   const attachmentScope = nativeAttachmentTargetKey;
 
   // Kept mounted behind compare: unmounting detaches the runtime and the backend cancels the run.
@@ -3963,7 +3965,9 @@ export function ChatPage({
     previewScopeRef.current = editorPreviewScope(
       previewScopeRef.current,
       search.new,
-      search.thread ?? (search.new ? newChatThreadId : persistedActiveThreadId),
+      search.thread ??
+        (search.new ? newChatThreadId : persistedActiveThreadId) ??
+        (previewScopeRef.current?.threadId === activeThreadId ? activeThreadId : null),
       Boolean(search.thread),
     );
   }
@@ -4011,6 +4015,11 @@ export function ChatPage({
     const routeToThread = () => {
       if (routed) return;
       routed = true;
+      // Storage confirmed this ID even if it still has the assistant's local
+      // prefix. Keep the paired editor mounted when the URL becomes explicit.
+      if (previewScopeRef.current?.threadId === null) {
+        previewScopeRef.current = { ...previewScopeRef.current, threadId: unroutedThreadId };
+      }
       // Native drops can finish registering after the URL changes. Keep this
       // draft's unique target so both callbacks and the composer use it.
       if (view.mode === "single" && !view.threadId) {

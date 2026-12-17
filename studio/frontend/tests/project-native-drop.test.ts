@@ -629,3 +629,28 @@ test("a drop begun at bare /chat follows its first save and stays out of the nex
     h.dispose();
   }
 });
+
+test("Compare keeps the background draft's pending drop separate from its own", async () => {
+  let release!: () => void;
+  const registration = new Promise<void>((resolve) => { release = resolve; });
+  const h = await harness({ mode: "single" }, "initial", async (path) => {
+    await registration;
+    return intent(path);
+  });
+  try {
+    const original = h.options.attachmentTargetKey!;
+    const drop = h.dispatch("drop", ["/tmp/notes.pdf"]);
+    h.navigate({ mode: "compare", pairId: "pair" });
+    assert.equal(h.options.attachmentTargetKey, "compare:pair");
+    h.navigate({ mode: "single" }, "after-compare");
+    assert.equal(h.options.attachmentTargetKey, original);
+    release();
+    await drop;
+    const store = h.store.getState();
+    assert.deepEqual(store.takeOpenDocumentAttachments("compare:pair"), []);
+    assert.deepEqual(store.takeOpenDocumentAttachments(original).map((item) => item.id), ["/tmp/notes.pdf"]);
+  } finally {
+    release();
+    h.dispose();
+  }
+});

@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { stripTypeScriptTypes } from "node:module";
 import test from "node:test";
+import { editorPreviewScope } from "../src/features/chat/editor-preview/chat-scope.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const page = readSrc("features/chat/chat-page.tsx");
@@ -41,10 +42,12 @@ function openChat({
   );
   const rows = new Set(stored);
   const listeners = new Set<(detail: { thread?: { id: string } }) => void>();
+  const preview = { current: editorPreviewScope(null, search.new, null, false) };
   const scopes = new Map<string, string>();
   const navigations: Navigation[] = [];
   let cleanup: (() => void) | undefined;
   const run = new Function(
+    "previewScopeRef",
     "nativeAttachmentScopesByThread",
     "nativeAttachmentTargetKey",
     "view",
@@ -60,6 +63,7 @@ function openChat({
     stripTypeScriptTypes(page.slice(start, end + endMarker.length)),
   );
   run(
+    preview,
     { current: scopes },
     `single:${view.newThreadNonce ?? "new"}`,
     view,
@@ -79,6 +83,7 @@ function openChat({
     },
   );
   return {
+    preview,
     scopes,
     navigations,
     save(id: string) {
@@ -206,4 +211,24 @@ test("the saved thread consumes native drops still registering for its draft", (
   chat.save("saved");
   assert.equal(chat.scopes.get("saved"), "single:draft");
   chat.leave();
+});
+
+test("the first confirmed local ID keeps the editor preview paired", () => {
+  for (const nonce of [undefined, "draft"]) {
+    const id = "__LOCALID_saved";
+    const chat = openChat({
+      view: { mode: "single", newThreadNonce: nonce },
+      search: { new: nonce },
+      activeThreadId: id,
+      newChatShownId: nonce ? id : null,
+    });
+    const key = chat.preview.current.key;
+    chat.save("other");
+    assert.equal(chat.preview.current.threadId, null);
+    chat.save(id);
+    assert.equal(chat.preview.current.threadId, id);
+    assert.equal(editorPreviewScope(chat.preview.current, undefined, id, true).key, key);
+    assert.notEqual(editorPreviewScope(chat.preview.current, undefined, "other", true).key, key);
+    chat.leave();
+  }
 });
