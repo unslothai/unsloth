@@ -221,6 +221,26 @@ def test_from_pretrained_installs_onload():
     assert _calls(fn, "install_accelerate_onload")
 
 
+def _decode_graph_eligible():
+    tree = ast.parse((MODELS / "_decode_graphs.py").read_text())
+    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_eligible")
+    ns = {"_SUPPORTED_MODEL_TYPES": {"llama"}}
+    exec(compile(ast.Module(body = [fn], type_ignores = []), "_decode_graphs", "exec"), ns)
+    return ns["_eligible"]
+
+
+@pytest.mark.parametrize("names", [["norm", "lm_head"], ["layers.2"]])
+def test_decode_graphs_refuse_offloaded_models(names):
+    # Onloaded weights live at fresh addresses each forward; a captured decode graph would replay freed ones.
+    eligible = _decode_graph_eligible()
+    onload = _load_onload()
+    model, _, _ = _reference_and_offloaded(names)
+    model.config = type("C", (), {"model_type": "llama"})()
+    assert eligible(model, model.layers) is None
+    onload.install_accelerate_onload(model)
+    assert eligible(model, model.layers) == "accelerate offload"
+
+
 GPU_REPO = os.environ.get("UNSLOTH_OFFLOAD_TEST_MODEL", "unsloth/Qwen3-0.6B")
 
 
