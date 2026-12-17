@@ -8545,6 +8545,13 @@ export const zhTW = {
     },
   },
   chatExtras: {
+    toolResult: {
+      preview: "正在顯示此結果的開頭部分。完整結果大小為 {size}。",
+      load: "載入完整結果",
+      loading: "正在載入完整結果（{size}）...",
+      failed: "正在顯示此結果的開頭部分。完整結果（{size}）無法載入。",
+      retry: "再試一次",
+    },
     samplingFooter: {
       remember: "為此模型記住",
       saveSettings: "儲存設定",

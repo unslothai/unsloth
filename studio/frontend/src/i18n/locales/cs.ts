@@ -8952,6 +8952,13 @@ export const cs = {
     },
   },
   chatExtras: {
+    toolResult: {
+      preview: "Zobrazuje se začátek tohoto výsledku. Celý výsledek má {size}.",
+      load: "Načíst celý výsledek",
+      loading: "Načítání celého výsledku ({size})...",
+      failed: "Zobrazuje se začátek tohoto výsledku. Celý výsledek ({size}) se nepodařilo načíst.",
+      retry: "Zkusit znovu",
+    },
     samplingFooter: {
       remember: "Zapamatovat pro tento model",
       saveSettings: "Uložit nastavení",

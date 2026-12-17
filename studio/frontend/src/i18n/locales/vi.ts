@@ -8935,6 +8935,13 @@ export const vi = {
     },
   },
   chatExtras: {
+    toolResult: {
+      preview: "Đang hiển thị phần đầu của kết quả này. Toàn bộ kết quả có dung lượng {size}.",
+      load: "Tải toàn bộ kết quả",
+      loading: "Đang tải toàn bộ kết quả ({size})...",
+      failed: "Đang hiển thị phần đầu của kết quả này. Không tải được toàn bộ kết quả ({size}).",
+      retry: "Thử lại",
+    },
     samplingFooter: {
       remember: "Ghi nhớ cho mô hình này",
       saveSettings: "Lưu cài đặt",

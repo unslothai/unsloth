@@ -8609,6 +8609,13 @@ export const es = {
     },
   },
   chatExtras: {
+    toolResult: {
+      preview: "Se muestra el comienzo de este resultado. El resultado completo ocupa {size}.",
+      load: "Cargar el resultado completo",
+      loading: "Cargando el resultado completo ({size})...",
+      failed: "Se muestra el comienzo de este resultado. No se pudo cargar el resultado completo ({size}).",
+      retry: "Reintentar",
+    },
     samplingFooter: {
       remember: "Recordar para este modelo",
       saveSettings: "Guardar ajustes",

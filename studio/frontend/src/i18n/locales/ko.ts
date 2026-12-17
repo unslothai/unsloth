@@ -8472,6 +8472,13 @@ export const ko = {
     },
   },
   chatExtras: {
+    toolResult: {
+      preview: "이 결과의 앞부분을 표시하고 있습니다. 전체 결과는 {size}입니다.",
+      load: "전체 결과 불러오기",
+      loading: "전체 결과를 불러오는 중 ({size})...",
+      failed: "이 결과의 앞부분을 표시하고 있습니다. 전체 결과({size})를 불러오지 못했습니다.",
+      retry: "다시 시도",
+    },
     samplingFooter: {
       remember: "이 모델에 기억",
       saveSettings: "설정 저장",

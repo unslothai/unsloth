@@ -8930,6 +8930,13 @@ export const tr = {
     },
   },
   chatExtras: {
+    toolResult: {
+      preview: "Bu sonucun başı gösteriliyor. Sonucun tamamı {size}.",
+      load: "Sonucun tamamını yükle",
+      loading: "Sonucun tamamı yükleniyor ({size})...",
+      failed: "Bu sonucun başı gösteriliyor. Sonucun tamamı ({size}) yüklenemedi.",
+      retry: "Yeniden dene",
+    },
     samplingFooter: {
       remember: "Bu model için hatırla",
       saveSettings: "Ayarları kaydet",

@@ -27,6 +27,7 @@ import {
   updateChatProject,
   type ChatThreadWritePatch,
   updateChatThread,
+  type ChatMessagesView,
 } from "../api/chat-api";
 import { DEXIE_DB_NAME, db } from "../db";
 import type {
@@ -782,8 +783,9 @@ function inheritedMessageIds(
 
 export async function listStoredChatMessages(
   threadId: string,
+  options: { view?: ChatMessagesView } = {},
 ): Promise<MessageRecord[]> {
-  return (await readStoredChatMessages(threadId)).messages;
+  return (await readStoredChatMessages(threadId, options)).messages;
 }
 
 type StoredChatMessagesRead = {
@@ -794,6 +796,7 @@ type StoredChatMessagesRead = {
 
 export async function readStoredChatMessages(
   threadId: string,
+  options: { view?: ChatMessagesView } = {},
 ): Promise<StoredChatMessagesRead> {
   if (isThreadIncognito(threadId)) return { messages: [], fromBackend: false };
   if (isChatThreadDeleted(threadId)) return { messages: [], fromBackend: false };
@@ -804,7 +807,7 @@ export async function readStoredChatMessages(
   );
   const [backendThread, backendMessages] = await Promise.all([
     getChatThread(threadId, { share: true }).catch(() => undefined),
-    listChatMessages(threadId).catch((error) => {
+    listChatMessages(threadId, options).catch((error) => {
       if (legacyMessages.length > 0) {
         return undefined;
       }
@@ -821,7 +824,8 @@ export async function readStoredChatMessages(
         !isLegacyChatImportDone() ||
         (backendMessages.length === 0 && legacyMessages.length > 0),
     });
-    if (legacyMessages.length > 0 && merged.shouldSync) {
+    // A display read may hold previews, never written back.
+    if (legacyMessages.length > 0 && merged.shouldSync && !options.view) {
       const messages = await syncChatMessages(threadId, merged.messages, {
         pruneMissing: false,
       }).catch(() => merged.messages);

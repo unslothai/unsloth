@@ -8433,6 +8433,13 @@ export const ja = {
     },
   },
   chatExtras: {
+    toolResult: {
+      preview: "この結果の冒頭を表示しています。完全な結果は {size} です。",
+      load: "完全な結果を読み込む",
+      loading: "完全な結果を読み込んでいます ({size})...",
+      failed: "この結果の冒頭を表示しています。完全な結果 ({size}) を読み込めませんでした。",
+      retry: "再試行",
+    },
     samplingFooter: {
       remember: "このモデルで記憶する",
       saveSettings: "設定を保存",

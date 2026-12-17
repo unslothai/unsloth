@@ -2719,6 +2719,9 @@ function useStudioRuntimeAdapters(
       const confirmedAtRead = confirmedChatMessageIds(remoteId);
       try {
         const thread = aui.thread();
+        // The history load in flight brings the saved history, so a second read now only
+        // repeats it; false keeps a watched change pending for the next poll.
+        if (thread.getState().isLoading) return Promise.resolve(false);
         runningAtRead = thread.getState().isRunning;
         parentsAtRead = new Map(thread.export().messages.map((item) => [item.message.id, item.parentId]));
         if ([...parentsAtRead.keys()].some((id) => unsettledHistoryAppendIds.has(id))) {
@@ -2729,7 +2732,7 @@ function useStudioRuntimeAdapters(
       }
       // After the append barrier, so a skipped recovery cannot supersede an in-flight read.
       const generation = beginSavedHistoryReconciliation(remoteId);
-      return readStoredChatMessages(remoteId)
+      return readStoredChatMessages(remoteId, { view: "display" })
         .then(async (read) => {
           // Before the import: a reply whose run began after this tab's last active-runs read
           // would otherwise import as interrupted, an error until the next read.
@@ -3045,7 +3048,7 @@ function useStudioRuntimeAdapters(
           const snapshot = await loadGenerationOverlaySnapshot(
             remoteId,
             getActiveChatGenerationRuns,
-            listStoredChatMessages,
+            (id) => listStoredChatMessages(id, { view: "display" }),
           );
           msgs = snapshot.messages;
           activeGenerationRuns = snapshot.activeRuns;

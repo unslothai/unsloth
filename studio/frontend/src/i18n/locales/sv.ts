@@ -8780,6 +8780,13 @@ export const sv = {
     },
   },
   chatExtras: {
+    toolResult: {
+      preview: "Början av resultatet visas. Hela resultatet är {size}.",
+      load: "Läs in hela resultatet",
+      loading: "Läser in hela resultatet ({size})...",
+      failed: "Början av resultatet visas. Hela resultatet ({size}) kunde inte läsas in.",
+      retry: "Försök igen",
+    },
     samplingFooter: {
       remember: "Kom ihåg för den här modellen",
       saveSettings: "Spara inställningar",

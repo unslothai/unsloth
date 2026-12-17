@@ -8190,6 +8190,13 @@ export const en = {
     },
   },
   chatExtras: {
+    toolResult: {
+      preview: "Showing the start of this result. The full result is {size}.",
+      load: "Load full result",
+      loading: "Loading the full result ({size})...",
+      failed: "Showing the start of this result. The full result ({size}) did not load.",
+      retry: "Try again",
+    },
     samplingFooter: {
       remember: "Remember for this model",
       saveSettings: "Save settings",

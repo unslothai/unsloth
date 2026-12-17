@@ -8939,6 +8939,13 @@ export const id = {
     },
   },
   chatExtras: {
+    toolResult: {
+      preview: "Menampilkan awal hasil ini. Hasil lengkapnya berukuran {size}.",
+      load: "Muat hasil lengkap",
+      loading: "Memuat hasil lengkap ({size})...",
+      failed: "Menampilkan awal hasil ini. Hasil lengkap ({size}) gagal dimuat.",
+      retry: "Coba lagi",
+    },
     samplingFooter: {
       remember: "Ingat untuk model ini",
       saveSettings: "Simpan pengaturan",

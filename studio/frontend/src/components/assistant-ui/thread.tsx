@@ -130,6 +130,7 @@ import {
 import { plusMenuHintVisible } from "@/features/chat/plus-menu-hint-state";
 import { useOnboardingStore } from "@/features/onboarding/store";
 import { withToolConfirmation } from "@/components/assistant-ui/tool-confirmation-controls";
+import { ToolPartWithFullResult } from "@/components/assistant-ui/trimmed-tool-result";
 import { ToolFallback } from "@/components/assistant-ui/tool-fallback";
 import { ToolGroup } from "@/components/assistant-ui/tool-group";
 import { CodeExecutionToolUI } from "@/components/assistant-ui/tool-ui-code-execution";
@@ -522,6 +523,7 @@ import {
   MessagePrimitive,
   TextMessagePartProvider,
   ThreadPrimitive,
+  type ToolCallMessagePartComponent,
   useAui,
   useAuiEvent,
   useAuiState,
@@ -8921,25 +8923,29 @@ const ToolGroupThenCompaction = memo<
 });
 ToolGroupThenCompaction.displayName = "ToolGroupThenCompaction";
 
-const WebSearchToolUIConfirmable = withToolConfirmation(WebSearchToolUI);
+// A card for a result the display view sent as a preview loads the rest when opened.
+const withToolCard = (component: ToolCallMessagePartComponent) =>
+  withToolConfirmation((props) => <ToolPartWithFullResult Component={component} props={props} />);
+
+const WebSearchToolUIConfirmable = withToolCard(WebSearchToolUI);
 const KnowledgeBaseToolUIConfirmable =
-  withToolConfirmation(KnowledgeBaseToolUI);
-const PythonToolUIConfirmable = withToolConfirmation(PythonToolUI);
-const TerminalToolUIConfirmable = withToolConfirmation(TerminalToolUI);
+  withToolCard(KnowledgeBaseToolUI);
+const PythonToolUIConfirmable = withToolCard(PythonToolUI);
+const TerminalToolUIConfirmable = withToolCard(TerminalToolUI);
 const CodeExecutionToolUIConfirmable =
-  withToolConfirmation(CodeExecutionToolUI);
-const ImageGenerationToolUIConfirmable = withToolConfirmation(
+  withToolCard(CodeExecutionToolUI);
+const ImageGenerationToolUIConfirmable = withToolCard(
   ImageGenerationToolUI,
 );
-const VideoGenerationToolUIConfirmable = withToolConfirmation(
+const VideoGenerationToolUIConfirmable = withToolCard(
   VideoGenerationToolUI,
 );
-const RenderHtmlToolUIConfirmable = withToolConfirmation(RenderHtmlToolUI);
+const RenderHtmlToolUIConfirmable = withToolCard(RenderHtmlToolUI);
 // Read at render time, not module scope: the skill modules reach the chat barrel.
-const ReadSkillToolUIConfirmable = withToolConfirmation((props) => (
+const ReadSkillToolUIConfirmable = withToolCard((props) => (
   <ReadSkillToolUI {...props} />
 ));
-const ToolFallbackConfirmable = withToolConfirmation(ToolFallback);
+const ToolFallbackConfirmable = withToolCard(ToolFallback);
 
 function AssistantImagePart() {
   const { part } = useAui();
@@ -8966,7 +8972,7 @@ const ASSISTANT_PART_COMPONENTS = {
       web_search: WebSearchToolUIConfirmable,
       search_knowledge_base: KnowledgeBaseToolUIConfirmable,
       read_skill: ReadSkillToolUIConfirmable,
-      update_memory: withToolConfirmation(MemoryToolUI),
+      update_memory: withToolCard(MemoryToolUI),
       studio_load_skill: ReadSkillToolUIConfirmable,
       python: PythonToolUIConfirmable,
       terminal: TerminalToolUIConfirmable,

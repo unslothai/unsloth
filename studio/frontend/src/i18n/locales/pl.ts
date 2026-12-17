@@ -8992,6 +8992,13 @@ export const pl = {
     },
   },
   chatExtras: {
+    toolResult: {
+      preview: "Wyświetlany jest początek tego wyniku. Pełny wynik ma {size}.",
+      load: "Wczytaj pełny wynik",
+      loading: "Wczytywanie pełnego wyniku ({size})...",
+      failed: "Wyświetlany jest początek tego wyniku. Nie udało się wczytać pełnego wyniku ({size}).",
+      retry: "Spróbuj ponownie",
+    },
     samplingFooter: {
       remember: "Zapamiętaj dla tego modelu",
       saveSettings: "Zapisz ustawienia",

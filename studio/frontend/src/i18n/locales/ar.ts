@@ -8519,6 +8519,13 @@ export const ar = {
     },
   },
   chatExtras: {
+    toolResult: {
+      preview: "تُعرض بداية هذه النتيجة. حجم النتيجة الكاملة {size}.",
+      load: "تحميل النتيجة الكاملة",
+      loading: "جارٍ تحميل النتيجة الكاملة ({size})...",
+      failed: "تُعرض بداية هذه النتيجة. تعذّر تحميل النتيجة الكاملة ({size}).",
+      retry: "إعادة المحاولة",
+    },
     samplingFooter: {
       remember: "تذكّر لهذا النموذج",
       saveSettings: "حفظ الإعدادات",

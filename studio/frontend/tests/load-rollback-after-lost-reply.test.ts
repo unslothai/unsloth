@@ -102,6 +102,7 @@ function realLoadModel(auth: AuthApi): ChatApi {
     ),
     "@/lib/sse-framing": loadWithStubs(new URL("../src/lib/sse-framing.ts", import.meta.url), {}),
     "@/features/auth": { authFetch: auth.authFetch },
+    "./message-delta-cache": {},
     "./padded-response": paddedResponse,
     "../utils/chat-edited-sampling-keys": { copyChatEditedSamplingKeys: () => {} },
     "@/lib/format-fastapi-error": {

@@ -8369,6 +8369,13 @@ export const zhCN = {
     },
   },
   chatExtras: {
+    toolResult: {
+      preview: "正在显示此结果的开头部分。完整结果大小为 {size}。",
+      load: "加载完整结果",
+      loading: "正在加载完整结果（{size}）...",
+      failed: "正在显示此结果的开头部分。完整结果（{size}）未能加载。",
+      retry: "重试",
+    },
     samplingFooter: {
       remember: "为此模型记住",
       saveSettings: "保存设置",

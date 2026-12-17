@@ -9006,6 +9006,13 @@ export const nl = {
     },
   },
   chatExtras: {
+    toolResult: {
+      preview: "Het begin van dit resultaat wordt getoond. Het volledige resultaat is {size}.",
+      load: "Volledig resultaat laden",
+      loading: "Volledig resultaat wordt geladen ({size})...",
+      failed: "Het begin van dit resultaat wordt getoond. Het volledige resultaat ({size}) kon niet worden geladen.",
+      retry: "Opnieuw proberen",
+    },
     samplingFooter: {
       remember: "Onthouden voor dit model",
       saveSettings: "Instellingen opslaan",

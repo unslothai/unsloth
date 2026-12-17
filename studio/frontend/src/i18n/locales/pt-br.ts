@@ -8566,6 +8566,13 @@ export const ptBR = {
     },
   },
   chatExtras: {
+    toolResult: {
+      preview: "Mostrando o início deste resultado. O resultado completo tem {size}.",
+      load: "Carregar resultado completo",
+      loading: "Carregando o resultado completo ({size})...",
+      failed: "Mostrando o início deste resultado. Não foi possível carregar o resultado completo ({size}).",
+      retry: "Tentar novamente",
+    },
     samplingFooter: {
       remember: "Lembrar para este modelo",
       saveSettings: "Salvar configurações",

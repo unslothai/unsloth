@@ -75,6 +75,7 @@ import {
   syncToolActivityPreference,
   toolActivityOpen,
 } from "./tool-activity-open-state";
+import { TrimmedToolResultNotice } from "./trimmed-tool-result";
 
 const ANIMATION_DURATION = 200;
 
@@ -338,7 +339,10 @@ function ToolFallbackContent({
       )}
       {...props}
     >
-      <div className="mt-2 flex flex-col gap-2 pl-5">{children}</div>
+      <div className="mt-2 flex flex-col gap-2 pl-5">
+        {children}
+        <TrimmedToolResultNotice />
+      </div>
     </CollapsibleContent>
   );
 }

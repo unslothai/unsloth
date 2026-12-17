@@ -64,6 +64,7 @@ export {
   type LocalModelInfo,
   CHAT_HISTORY_UPDATED_EVENT,
   fetchSidebarThreadRows,
+  getChatToolResult,
 } from "./api/chat-api";
 export type {
   ApiMonitorEntry,

@@ -8605,6 +8605,13 @@ export const he = {
     },
   },
   chatExtras: {
+    toolResult: {
+      preview: "מוצגת תחילת התוצאה. גודל התוצאה המלאה הוא {size}.",
+      load: "טעינת התוצאה המלאה",
+      loading: "טוען את התוצאה המלאה ({size})...",
+      failed: "מוצגת תחילת התוצאה. לא ניתן היה לטעון את התוצאה המלאה ({size}).",
+      retry: "נסה שוב",
+    },
     samplingFooter: {
       remember: "לזכור עבור המודל הזה",
       saveSettings: "שמור הגדרות",

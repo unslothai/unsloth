@@ -63,6 +63,7 @@ function harness(response: ReturnType<typeof jsonResponse>, epoch = { value: 0 }
       "../lib/load-request": {},
       "./generation-length.ts": {},
       "./gguf-variants-request": {},
+      "./message-delta-cache": {},
       "./padded-response": { assertCompletedPaddedBody: () => {} },
       "../utils/chat-edited-sampling-keys": { copyChatEditedSamplingKeys: () => {} },
       "@/features/hf-auth": { prepareHfTokenForUse: async () => undefined },
