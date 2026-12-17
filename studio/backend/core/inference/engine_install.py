@@ -65,7 +65,6 @@ PROFILES = {
             },
             {"version": "0.26.0", "torch": "2.11.0", "lock": "vllm-linux-cu130"},
         ),
-        # AMD: vLLM's ROCm builds, Python 3.12 only, always isolated.
         "rocm": {
             "cuda": None,
             "driver": None,
@@ -86,8 +85,6 @@ PROFILES = {
             # The ROCm build has no bitsandbytes quantization, and TorchAO's packed INT4 is CUDA-only.
             "bitsandbytes": False,
             "precisions": tuple(p for p in PRECISIONS if p != "int4"),
-            # "rocm": the /opt/rocm release the build loads, or None when it brings its own as wheels.
-            # vLLM 0.34 publishes ROCm 10 builds only; a host with ROCm 7.2+ keeps the build that loads it.
             "releases": (
                 {
                     "version": "0.34.0",
@@ -96,7 +93,7 @@ PROFILES = {
                     "index": "https://wheels.vllm.ai/rocm/0.34.0/rocm100",
                     "glibc": (2, 35),
                     "rocm": None,
-                    # AMD publishes its `rocm` meta package (torch's `rocm_sdk` loader) only as an sdist.
+                    # AMD publishes its `rocm` meta package only as an sdist.
                     "sdists": ("rocm",),
                 },
                 {
@@ -298,8 +295,7 @@ def _driver_admits(release: dict) -> bool:
 
 
 def _rocm_release(releases: tuple[dict, ...]) -> dict:
-    """The build that loads the host's ROCm when /opt/rocm has the release it needs (always in WSL,
-    whose guest gets ROCm 7.2), else the newest that brings its own."""
+    """The build that /opt/rocm's release meets (always in WSL, whose guest has 7.2), else the newest that brings its own."""
     from . import wsl_host
 
     found = None if wsl_host.active() else rocm_version()
@@ -934,7 +930,6 @@ def support_reason(
 
 
 ROCM_HOME = Path("/opt/rocm")
-# What the ROCm 7.2 build's torch and kernels load from the host (their RUNPATH is /opt/rocm/lib).
 ROCM_LIBRARIES = (
     "libamdhip64.so.7",
     "libhiprtc.so.7",
@@ -1053,7 +1048,6 @@ def _unsupported_amd_gpu(found: list[str]) -> str:
 
 
 def _host_rocm_reason() -> str | None:
-    """What the build that loads /opt/rocm lacks there, or None."""
     from utils.hardware.amd import _a_bare_soname_resolves
 
     missing = [soname for soname in ROCM_LIBRARIES if not (ROCM_HOME / "lib" / soname).exists()]
@@ -1588,7 +1582,6 @@ def _run(
 
 
 def _build_arguments(engine: str) -> list[str]:
-    """Wheels only, except the sdists the release names, built from hash-pinned build requirements."""
     sdists = profile(engine).get("sdists", ())
     if not sdists:
         return ["--only-binary", ":all:"]

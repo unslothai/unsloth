@@ -53,7 +53,6 @@ def amd_host(rocm, monkeypatch, tmp_path):
 
 @pytest.fixture
 def rocm72(rocm, monkeypatch):
-    """A host whose /opt/rocm is ROCm 7.2.1, which keeps the build that loads it."""
     monkeypatch.setattr(install, "rocm_version", lambda: (7, 2))
 
 
@@ -78,7 +77,6 @@ def test_amd_host_installs_vllms_rocm_build(rocm72):
 
 
 def test_amd_host_without_rocm_7_installs_the_rocm_10_build(rocm, monkeypatch):
-    # vLLM 0.34 publishes ROCm 10.0 builds only, and their torch brings ROCm as wheels.
     monkeypatch.setattr(install, "rocm_version", lambda: None)
     chosen = install.profile("vllm")
     pins = install._pins("vllm")
@@ -86,7 +84,6 @@ def test_amd_host_without_rocm_7_installs_the_rocm_10_build(rocm, monkeypatch):
     assert chosen["python"] == (3, 12) and chosen["glibc"] == (2, 35)
     assert pins["vllm"][0] == "0.34.0+rocm100"
     assert pins["torch"][0] == "2.13.0+rocm10.0.0" and chosen["torch"] == "2.13.0"
-    # The libraries torch preloads (rocm_sdk) come from these, not from /opt/rocm.
     assert {"rocm", "rocm-sdk-core", "rocm-sdk-libraries"} <= pins.keys()
     assert "torchao" in pins and "bitsandbytes" not in pins
     assert "--python-platform x86_64-manylinux_2_35" in install.requirements("vllm").read_text()
@@ -105,7 +102,6 @@ def test_rocm_10_build_compiles_only_amds_rocm_sdist(rocm, monkeypatch):
     build = Path(arguments[arguments.index("--build-constraints") + 1])
     assert build.name == "vllm-linux-rocm100.build.txt"
     assert "setuptools==" in build.read_text() and "--hash=sha256:" in build.read_text()
-    # Every other release stays wheels only.
     monkeypatch.setattr(install, "rocm_version", lambda: (7, 2))
     assert install._build_arguments("vllm") == ["--only-binary", ":all:"]
 
@@ -133,7 +129,6 @@ def test_rocm_engine_never_shares_studios_torch(rocm, monkeypatch):
     monkeypatch.setattr(install, "_studio_packages", lambda: {"torch": "2.11.0+rocm7.13.0"})
     plan = install.install_plan("vllm")
     assert not plan["shared"] and not plan["provided"]
-    # A null size is an sdist (AMD's rocm meta package), which downloads next to nothing.
     sizes = install._compat_file("vllm")["sizes"].values()
     assert install.download_bytes("vllm") == sum(size or 0 for size in sizes)
 
@@ -190,7 +185,6 @@ def test_rocm_smoke_imports_the_hip_torch(rocm72):
     ],
 )
 def test_amd_host_rocm_picks_the_build(amd_host, version, lock):
-    # ROCm 7.2+ in /opt/rocm keeps the build that loads it; any other host gets the one that brings its own.
     if version is None:
         (amd_host.rocm / ".info" / "version").unlink()
     else:
@@ -200,7 +194,6 @@ def test_amd_host_rocm_picks_the_build(amd_host, version, lock):
 
 
 def test_rocm_10_build_needs_nothing_from_opt_rocm(amd_host):
-    # Its torch preloads ROCm from the rocm-sdk wheels; a missing or partial /opt/rocm is irrelevant.
     (amd_host.rocm / ".info" / "version").unlink()
     for soname in install.ROCM_LIBRARIES:
         (amd_host.rocm / "lib" / soname).unlink()
