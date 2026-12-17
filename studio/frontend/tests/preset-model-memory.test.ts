@@ -549,3 +549,13 @@ test("New chat restores ordinary sampling edits made since the model loaded", ()
   store().applyThreadScopedSettings(null, null);
   assert.equal(store().params.temperature, 0.23);
 });
+
+test("a remembered Max limit reaches the loaded model as its window, not the marker", () => {
+  loadOrPoll(GEMMA);
+  const store = useChatRuntimeStore.getState;
+  store().setRememberedParamsForModel(GEMMA, { maxTokens: REMEMBERED_MAX_TOKENS_MAX });
+  assert.equal(store().paramsByModel[GEMMA]?.maxTokens, REMEMBERED_MAX_TOKENS_MAX);
+  assert.equal(store().params.maxTokens, CONTEXT);
+  store().setRememberedParamsForModel(GEMMA, { maxTokens: CONTEXT * 2 });
+  assert.equal(store().params.maxTokens, CONTEXT);
+});

@@ -6361,7 +6361,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       // Apply via the switch restore: the open chat's systemPrompt outranks the model's.
       const live = state.params.checkpoint === modelId;
       const liveParams = live
-        ? restoreThreadScopedParams({ ...state.params, ...patch })
+        ? restoreThreadScopedParams(
+            capParamsToLoadedContext(state, { ...state.params, ...patch }),
+          )
         : null;
       const liveChanged =
         liveParams !== null &&
