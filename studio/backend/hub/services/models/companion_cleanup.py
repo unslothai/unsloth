@@ -253,6 +253,12 @@ def _delete_impact_blocking(
             freeable.append(entry)
 
         # A base only a recorded link names: the orphan endpoint is table-only by design, so advertising it here pointed the user at a Free up space list it will never appear in.
+    blocked_by = (
+        companion_dependents(repo_id, scans, ignore_repo_ids = [repo_id])
+        if companion_assets.is_companion_base(repo_id)
+        and (variant is None or _variant_is_a_required_companion_asset(repo_id, variant))
+        else []
+    )
     return {
         "repo_id": repo_id,
         "variant": variant,
@@ -261,12 +267,10 @@ def _delete_impact_blocking(
         "retained_companions": retained,
         "freeable_companions": freeable,
         # Same predicate the destructive path uses: the native Qwen-Image encoder is a named quant inside a chat GGUF repo, so previewing only whole-repo deletes left Delete enabled and the refusal arriving after the user confirmed.
-        "blocked_by": (
-            companion_dependents(repo_id, scans, ignore_repo_ids = [repo_id])
-            if companion_assets.is_companion_base(repo_id)
-            and (variant is None or _variant_is_a_required_companion_asset(repo_id, variant))
-            else []
-        ),
+        "blocked_by": blocked_by,
+        # An unscoped delete of a model with one copy can only hit that copy, so the UI may delete these first.
+        "blocked_by_single_copy": bool(blocked_by)
+        and all(len(by_id.get(name.strip().lower(), [])) == 1 for name in blocked_by),
     }
 
 
@@ -296,6 +300,8 @@ def _folder_delete_impact_blocking(
         "retained_companions": merged("retained_companions"),
         "freeable_companions": merged("freeable_companions"),
         "blocked_by": sorted({name for impact in impacts for name in impact["blocked_by"]}),
+        "blocked_by_single_copy": any(impact["blocked_by"] for impact in impacts)
+        and all(impact["blocked_by_single_copy"] for impact in impacts if impact["blocked_by"]),
     }
 
 

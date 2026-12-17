@@ -55,3 +55,23 @@ def test_no_shared_by_once_the_model_is_gone(monkeypatch):
     _install(monkeypatch, _repo(TURBO_FP8, TURBO_FOLDERS))
     rows = cache_inventory._with_shared_by([{"repo_id": TURBO_FP8, "companion_prefetch": True}])
     assert rows[0]["shared_by"] == []
+
+
+def test_combined_delete_is_offered_only_for_single_copies(monkeypatch):
+    import asyncio
+
+    _mikes_cache(monkeypatch)
+    impact = asyncio.run(companion_cleanup.delete_impact_response(TURBO_FP8, None))
+    assert impact["blocked_by"] == [GGUF]
+    assert impact["blocked_by_single_copy"] is True
+
+    # The same GGUF in a second cache folder: an unscoped delete could hit either copy.
+    _install(
+        monkeypatch,
+        _repo(GGUF, [("qwen-image-2.1-turbo-Q4_K_M.gguf", 4_200_000_000)]),
+        _repo(GGUF, [("qwen-image-2.1-turbo-Q2_K.gguf", 2_470_000_000)], cache = "/other"),
+        _repo(TURBO_FP8, TURBO_FOLDERS),
+    )
+    impact = asyncio.run(companion_cleanup.delete_impact_response(TURBO_FP8, None))
+    assert impact["blocked_by"] == [GGUF]
+    assert impact["blocked_by_single_copy"] is False

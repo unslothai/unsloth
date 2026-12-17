@@ -527,6 +527,10 @@ class DeleteImpactResponse(BaseModel):
         default_factory = list,
         description = "Installed models that make this delete impossible (shared-asset guard)",
     )
+    blocked_by_single_copy: bool = Field(
+        False,
+        description = "Every model in blocked_by has exactly one cached copy, so deleting it first is unambiguous",
+    )
 
 
 class OrphanCompanionInfo(BaseModel):

@@ -58,7 +58,8 @@ export function useDeleteWithUsers(impact: DeleteImpact | null): DeleteWithUsers
   const usersKey = users.join("\u0001");
   useEffect(() => {
     setPlan(null);
-    if (!impact || users.length === 0) return;
+    // A model cached in several folders can't be deleted unambiguously from here; the plain block stays.
+    if (!impact || users.length === 0 || impact.blocked_by_single_copy !== true) return;
     let cancelled = false;
     void Promise.all(
       users.map((id) => fetchDeleteImpact(id, undefined, undefined, hfToken || undefined)),
