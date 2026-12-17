@@ -1847,6 +1847,7 @@ def _think_spans_outside_tool_markup(text: str) -> list[tuple[int, int]]:
     think_spans: list[tuple[int, int]] = []
     # Openers in a region _THINK_TAG_RE would drop may be argument text past a quoted call closer.
     suspect_until = -1
+    first_suspect = -1
     if has_open:
         if not merged:
             think_spans = [m.span() for m in _THINK_TAG_RE.finditer(text)]
@@ -1859,6 +1860,8 @@ def _think_spans_outside_tool_markup(text: str) -> list[tuple[int, int]]:
                 if call_end != -1:
                     if start >= suspect_until:
                         suspect_until = _span_end(opener)
+                        if first_suspect == -1:
+                            first_suspect = start
                     # Later openers in this call before suspect_until are skipped alike, so jump past them.
                     pos = min(call_end, max(suspect_until, opener.end()))
                     continue
@@ -1881,7 +1884,8 @@ def _think_spans_outside_tool_markup(text: str) -> list[tuple[int, int]]:
             and _call_end(close.start()) == -1
             # Output that opens with a call did not start inside reasoning.
             and _call_end(0) == -1
-            and not (close.start() < suspect_until and _unopened_call_close(close.end()) != -1)
+            # Only a suspect opener before the closer can reach it; the first closer ends the first region.
+            and not (-1 < first_suspect < close.start() and _unopened_call_close(close.end()) != -1)
         ):
             think_spans = [(0, close.end())] + think_spans
     return think_spans

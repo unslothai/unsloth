@@ -160,3 +160,19 @@ def test_tail_check_does_not_skip_a_later_reasoning_block():
 
     calls = parse_tool_calls_from_text_main(text)
     assert [c["function"]["name"] for c in calls] == ["a"]
+
+
+def test_argument_tail_after_prefilled_close_keeps_prefilled_reasoning():
+    text = (
+        "Plan: "
+        + _call("terminal", {"cmd": "ls"})
+        + " ok</think>\n"
+        + _call("edit_file", {"edits": [{"new_string": "<think> </tool_call>"}]})
+    )
+
+    assert _think_spans_outside_tool_markup(text)[0] == (
+        0,
+        text.index("</think>") + len("</think>"),
+    )
+    for parse in (parse_tool_calls_from_text, parse_tool_calls_from_text_main):
+        assert [c["function"]["name"] for c in parse(text)] == ["edit_file"]
