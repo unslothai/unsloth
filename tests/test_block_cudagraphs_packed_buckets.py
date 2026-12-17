@@ -305,3 +305,14 @@ def test_padded_rows_not_packed(monkeypatch, case):
     out = bc.bucket_training_inputs(_Model().train(), batch)
     assert "packed_seq_lengths" not in out
     assert bc.BUCKET_STATS["converted"] == 0
+
+
+def test_packed_row_buckets_past_max_seq_length(monkeypatch):
+    """Packed metadata lets the fast forward take an overlong row, so the limit is per document."""
+    monkeypatch.setattr(bc, "_PACK_PADDED", True)
+    model = _Model().train()
+    model.max_seq_length = 100
+    out = bc.bucket_training_inputs(model, _padded((100, 50)))
+    assert out["input_ids"].shape == (1, 160)
+    padded = bc.bucket_training_inputs(model, _padded((90, 60), L = 90))
+    assert padded["input_ids"].shape == (1, 160)  # converted (150 tokens) and bucketed

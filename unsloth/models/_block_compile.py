@@ -853,8 +853,9 @@ def bucket_training_inputs(
             return inputs
         batch, length = ids.shape
         target = graph_bucket_length(length)
-        # The fast forward truncates input_ids past max_seq_length but not the labels.
-        limit = getattr(model, "max_seq_length", None)
+        # The fast forward truncates input_ids past max_seq_length but not the labels; a packed row is
+        # exempt (packed metadata allows an overlong row, each document keeps its own positions).
+        limit = None if packed else getattr(model, "max_seq_length", None)
         if target <= length or (isinstance(limit, int) and 0 < limit < target):
             BUCKET_STATS["kept"] += 1
             return inputs
