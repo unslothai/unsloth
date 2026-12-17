@@ -734,22 +734,22 @@ export function ConnectorsPage() {
       </div>
       {matches.length > 0 && (
         <section className="flex flex-col gap-3 pt-3" data-settings-label={t("settings.connectors.yours")}>
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1">
             <AppSectionHeading title={t("settings.connectors.yours")} />
             {checkable.length > 0 && (
               <Tooltip>
                 <TooltipTrigger asChild={true}>
                   <Button
-                    type="button" variant="ghost" size="sm"
-                    className="h-[calc(22px*var(--ui-space-scale,1))] gap-1 px-1.5 text-[13px] text-muted-foreground hover:text-foreground"
+                    type="button" variant="ghost" size="icon-sm"
+                    className="size-7 rounded-full text-muted-foreground hover:text-foreground"
                     disabled={checkingAny}
+                    aria-label={checkingAny ? t("settings.apiKeys.decisionApi.checking") : t("settings.connectors.checkAll")}
                     onClick={() => checkable.forEach((server) => void check(server, { quiet: true }))}
                   >
-                    {checkingAny ? <Spinner className="size-3.5" /> : <HugeiconsIcon icon={Refresh01Icon} className="size-3.5" />}
-                    {checkingAny ? t("settings.apiKeys.decisionApi.checking") : t("settings.connectors.checkAll")}
+                    {checkingAny ? <Spinner className="size-4" /> : <HugeiconsIcon icon={Refresh01Icon} className="size-4" />}
                   </Button>
                 </TooltipTrigger>
-                <TooltipContent align="end" className="max-w-[calc(260px*var(--ui-space-scale,1))] text-ui-11 leading-snug">
+                <TooltipContent className="max-w-[calc(260px*var(--ui-space-scale,1))] text-ui-11 leading-snug">
                   {t("settings.connectors.checkAllHint")}
                 </TooltipContent>
               </Tooltip>
