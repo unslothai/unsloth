@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image Linux ROCm placements upload and stream from read-only shared checkpoint views.
-
-``load_minimax_h3_image_pipeline`` and ``read_hosted_rdna_linears`` bypass ``apply_memory_plan``, so their ``.to(device)``
-uploads and pageable streamers otherwise read ``MAP_PRIVATE`` safetensors mappings (turning copied pages into copy-on-write
-anonymous memory on ROCm). CPU only: ``UNSLOTH_ROCM_SHARED_MAPPING=1`` forces the Linux ROCm mapping gate while keeping
-execution on CPU."""
-
 from __future__ import annotations
 
 import json
@@ -75,7 +68,6 @@ def _file_backed_tensors(module):
 
 
 def _mapped_clone(module, path: Path):
-    """Save ``module``'s state dict to ``path`` and reload with ``assign=True`` so weights live in a private safetensors VMA."""
     from safetensors.torch import load_file, save_file
 
     state = {k: v.detach().contiguous() for k, v in module.state_dict().items()}
@@ -262,7 +254,7 @@ def test_resident_h3_image_pipeline_uploads_te_vae_and_dit_from_shared_views(
     )
     for key in ("te", "dit", "vae"):
         assert seen[key] and all(p == "r--s" for _n, p in seen[key]), (key, seen[key])
-    # Re-running install_pdd_head_bank on an already-shared (r--s, PROT_READ) module never writes read-only pages.
+    # Re-installing the PDD bank on shared weights must not write read-only pages.
     object.__setattr__(dit, h3i.PDD_BANK_ATTR, None)
     assert h3i.install_pdd_head_bank(dit)
     pipe.release()
@@ -447,7 +439,6 @@ def test_per_prompt_te_loader_and_share_failure_fallback(monkeypatch, tiny_env, 
     assert seen_per_prompt and all(p == "r--s" for p in seen_per_prompt), seen_per_prompt
     pipe.release()
 
-    # A share_mapped_weights error never aborts placement.
     monkeypatch.setattr(
         rsm,
         "share_mapped_weights",

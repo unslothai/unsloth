@@ -6295,7 +6295,6 @@ def install_te_page_drop(layers: Any, keep_bytes: Optional[int], sizes: Sequence
     return len(layers) - head
 
 
-# "0" uploads and streams MiniMax-H3-Image checkpoint views from private mappings, as before.
 H3_IMAGE_SHARED_UPLOAD_ENV = "UNSLOTH_H3_IMAGE_SHARED_UPLOAD"
 
 
@@ -6314,10 +6313,7 @@ def _share_h3_image_mapped_weights(
     *,
     label: str = "diffusion.h3_image",
 ) -> tuple[int, int]:
-    """Re-point clean MAP_PRIVATE safetensors views at read-only MAP_SHARED views before ROCm H2D copies.
-
-    MiniMax-H3-Image's loader bypasses ``apply_memory_plan``; on Linux ROCm an upload or pageable stream copy from
-    a private mapping breaks copy-on-write and turns the checkpoint pages into anonymous memory."""
+    """Share clean MAP_PRIVATE views before ROCm H2D copies; private-mapping copies turn pages anonymous."""
     if not _h3_image_shared_upload_enabled():
         return 0, 0
     try:
