@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Packed rows in the static graph layout on CUDA (sm80+, flash varlen): empty documents and the total
-as max_seqlen leave every real row and its gradients bit-identical, prepare_packed_block lays a bucketed
-row out statically, and one CUDA graph serves every row with the same buckets."""
+"""Static packed-row layout on CUDA: padding documents leave outputs and grads bit-identical; one graph per bucket."""
 
 import importlib.util
 import os
@@ -69,14 +67,12 @@ def test_prepare_lays_bucketed_rows_out_statically(monkeypatch, static):
     monkeypatch.setitem(sys.modules, "unsloth.models._block_compile", bc)
     monkeypatch.setattr(bc, "packed_graph_layout", lambda total: static)
     hidden = torch.zeros(1, 112, 64, dtype = torch.bfloat16, device = "cuda")
-    lengths = torch.tensor(
-        [60, 40, 12], dtype = torch.int32
-    )  # the collator's pad document is the last
+    lengths = torch.tensor([60, 40, 12], dtype = torch.int32)
     ad._PACKED_BLOCK_PREP[0] = None
     out = ad.prepare_packed_block(_layer(), hidden, {"packed_seq_lengths": lengths})
     cu, carrier = out[packing.PACKED_BLOCK_KWARG]
     if static:
-        assert cu.tolist() == [0, 60, 100, 112, 112]  # 3 documents -> a bucket of 4
+        assert cu.tolist() == [0, 60, 100, 112, 112]
         assert carrier.shape[0] == 112
         assert ad.packed_row_static(cu)
     else:
@@ -114,8 +110,7 @@ def _offsets(lengths):
 
 
 def test_one_cuda_graph_serves_rows_with_the_same_buckets_and_matches_the_plain_layout():
-    """Rows with different document boundaries but the same total and count bucket replay one graph;
-    each output and input gradient equals the plain (unpadded metadata) layout bit for bit."""
+    """Rows sharing a total and count bucket replay one graph and match the plain layout bit for bit."""
     torch._dynamo.reset()
     total, bucket = 128, 8
 

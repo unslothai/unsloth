@@ -3368,8 +3368,7 @@ def test_checkpointed_bnb4bit_experts_leave_the_block_for_keep_base(monkeypatch)
 
 
 def test_small_bnb4bit_experts_stay_compiled_when_keep_base_saves_little(monkeypatch):
-    """Keep-base moves NF4 experts out of the compiled block to save a dequant per projection; a small stack
-    dequantizes faster than the eager experts lose, so it stays compiled (UNSLOTH_MOE_KEEP_BASE_OUTSIDE_MIN_MB)."""
+    """Small NF4 expert stacks stay compiled: keep-base's saved dequant is smaller than what eager experts lose."""
     M = _load()
 
     class Params4bit(torch.nn.Parameter):
@@ -3411,9 +3410,9 @@ def test_small_bnb4bit_experts_stay_compiled_when_keep_base_saves_little(monkeyp
         "UNSLOTH_MOE_DEQUANT_CHUNK_EXPERTS",
     ):
         monkeypatch.delenv(key, raising = False)
-    small = layer(16, 512, 256)  # 12 MiB dequantized: stays compiled
-    mid = layer(32, 1024, 512)  # 96 MiB: still faster compiled
-    big = layer(128, 2048, 768)  # Qwen3-30B-A3B: 1.1 GiB, moves out for keep-base
+    small = layer(16, 512, 256)
+    mid = layer(32, 1024, 512)
+    big = layer(128, 2048, 768)
     M._experts_outside(small)
     M._experts_outside(mid)
     M._experts_outside(big)

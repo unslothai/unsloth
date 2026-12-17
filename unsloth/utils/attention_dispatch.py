@@ -1846,12 +1846,11 @@ def is_context_parallel_attention(forward, rl = False) -> bool:
 
 
 PACKED_BLOCK_STATS = {"compiled": 0, "eager": 0, "static": 0}
-# cu_seqlens of the latest packed row prepared in the static graph layout (weakref), see packed_row_static.
+# Weakref to the cu_seqlens of the latest static-layout packed row (see packed_row_static).
 _STATIC_PACKED_ROW = [None]
 
 
 def packed_row_static(cu_seqlens):
-    """True for the cu_seqlens prepare_packed_block laid out statically (bucketed graph shapes)."""
     ref = _STATIC_PACKED_ROW[0]
     return ref is not None and ref() is cu_seqlens
 
@@ -2259,8 +2258,7 @@ def _packed_block_kernel(layer, hidden_states) -> bool:
     if dims is None:
         return False
     head_dim, n_heads, n_kv_heads, window = dims
-    # The graph runs aten's flash varlen: torch's bundled FA2, or the FA4 / FA3 flash_impl activated
-    # inside train(); exact over the same documents (probed below per impl).
+    # Graphs run aten's flash varlen (FA2, or the FA4/FA3 impl active in train()); probed per impl.
     if head_dim > 256:
         return False
     index, impl = hidden_states.device.index, active_flash_impl()
@@ -2275,7 +2273,6 @@ def _packed_block_kernel(layer, hidden_states) -> bool:
 
 
 def _packed_attention_dims(attention, config):
-    """(head_dim, n_heads, n_kv_heads, sliding window or None) of a packed attention layer, or None."""
     head_dim = getattr(attention, "head_dim", None)
     n_heads = attention.__dict__.get(
         "_unsloth_tp_heads", getattr(config, "num_attention_heads", None)
@@ -2311,9 +2308,7 @@ def _packed_static_ok_eager(
     window,
     impl = None,
 ):
-    """Flash varlen returns the same rows and gradients for the static graph layout of a packed row
-    (cu_seqlens padded with empty documents, the total as max_seqlen) as for its plain layout: one real
-    forward and backward per shape and flash impl, compared bit for bit."""
+    """Probe: flash varlen gives bit-identical rows and grads for the static packed layout, once per shape and impl."""
     key = (device_index, dtype, head_dim, n_heads, n_kv_heads, window, impl)
     if key not in _PACKED_STATIC_OK:
         from .hf_packed_attention import _flash_varlen, _no_saved_tensor_hooks
@@ -2360,7 +2355,6 @@ def _packed_static_ok_eager(
 
 
 def _packed_static_kernel(layer, hidden_states):
-    """This layer's packed rows run flash varlen, and it is exact on the static graph layout."""
     attention = getattr(layer, "self_attn", None)
     config = getattr(attention, "config", None)
     dims = None if config is None else _packed_attention_dims(attention, config)
@@ -2378,7 +2372,6 @@ def _packed_static_kernel(layer, hidden_states):
 
 
 def _packed_static_layout(total):
-    """The compiled block lays packed rows out statically for block CUDA graphs (see _block_compile)."""
     module = sys.modules.get("unsloth.models._block_compile")
     layout = getattr(module, "packed_graph_layout", None)
     try:
@@ -2436,8 +2429,7 @@ def prepare_packed_block(layer, hidden_states, kwargs):
                 cu_seqlens, max_seqlen = cover_padded_cu_seqlens(seq_info, total)
                 static = static and _packed_static_kernel(layer, hidden_states)
                 if static:
-                    # Static graph layout: empty documents up to the count bucket, the total as the
-                    # longest document; every document still attends over its own rows only.
+                    # Empty documents up to the count bucket; total as max_seqlen (each document attends its own rows).
                     module = sys.modules["unsloth.models._block_compile"]
                     docs = cu_seqlens.numel() - 1
                     pad = module.graph_doc_bucket(docs) - docs

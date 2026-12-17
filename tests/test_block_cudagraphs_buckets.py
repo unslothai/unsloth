@@ -60,7 +60,7 @@ def _block_env(monkeypatch):
         (1000, 1024),
         (1025, 1280),
         (2048, 2048),
-        (2049, 2304),  # past 2048 the step stays at 256 tokens
+        (2049, 2304),
         (4097, 4352),
     ],
 )
@@ -295,8 +295,7 @@ def test_collator_not_wrapped(monkeypatch, why):
 
     if why == "graphs_off":
         monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "off")
-    # Padding-free collators are wrapped only while packed rows may take graphs
-    # (test_block_cudagraphs_packed_buckets.py covers that side).
+    # Padding-free collators wrap only while packed graphs are on (see the packed buckets test).
     monkeypatch.setattr(bc, "_PACKED_GRAPHS", False)
     trainer = Trainer()
     trainer.args = Args()

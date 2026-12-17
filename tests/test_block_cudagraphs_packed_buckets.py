@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Block CUDA graphs for packed / padding-free rows: the collator pads a packed row to a bucket length
-with one pad document, the compiled block lays the row out statically (cu_seqlens padded to a document
-count bucket, the total as max_seqlen), and auto mode keeps probing across those layouts instead of
-turning graphs off at the first packed row. CPU only (timing, devices and the varlen kernel stubbed)."""
+"""Packed rows in block CUDA graphs, CPU only: bucketed lengths, static cu_seqlens, auto mode probing across them."""
 
 import importlib.util
 import os
@@ -95,7 +92,6 @@ def test_packed_row_padded_with_one_pad_document():
     assert (out["input_ids"][:, 100:] == 7).all()
     assert (out["labels"][:, 100:] == -100).all()
     assert torch.equal(out["labels"][:, :100], batch["labels"])
-    # The pad tokens are a document of their own: positions from 0, one more length.
     assert torch.equal(out["position_ids"][0, 100:], torch.arange(12))
     assert torch.equal(out["position_ids"][:, :100], batch["position_ids"])
     assert out["packed_seq_lengths"].tolist() == [60, 40, 12]
@@ -167,16 +163,12 @@ def test_packed_graph_layout_follows_buckets_and_graph_state(monkeypatch):
 
 
 def test_bucketed_shape_accepts_packed_key():
-    assert bc._bucketed_shape((1, 112, 8, 5))  # 4 documents + 1
-    assert not bc._bucketed_shape((1, 112, 8, 6))  # 5 documents: not a count bucket
+    assert bc._bucketed_shape((1, 112, 8, 5))
+    assert not bc._bucketed_shape((1, 112, 8, 6))
     assert not bc._bucketed_shape((1, 100, 8, 5))
 
 
-# ---- auto mode over packed rows (block compile stubbed, as in test_block_cudagraphs_buckets) ----
-
-
 def _dispatch_stub(monkeypatch):
-    """attention_dispatch's packed_row_static: the cu_seqlens a test marked static."""
     marked = [None]
     stub = types.SimpleNamespace(
         packed_row_static = lambda cu: marked[0] is not None and marked[0]() is cu
@@ -217,7 +209,7 @@ def _harness(
 
     options = dict(bc._COMPILE_OPTIONS)
     if forced:
-        options["triton.cudagraphs"] = True  # UNSLOTH_BLOCK_CUDAGRAPHS=1
+        options["triton.cudagraphs"] = True
     bc._wrap(PackedDecoderLayer, options)
     layers = torch.nn.ModuleList([PackedDecoderLayer(), PackedDecoderLayer()]).train()
     return layers, calls
@@ -273,8 +265,7 @@ def test_forced_graphs_keep_static_packed_rows_and_drop_plain_ones(monkeypatch):
 
 
 def test_new_graph_shape_needs_free_memory(monkeypatch):
-    """Every new batch shape records more graphs into the shared pool: once free memory drops under the
-    margin, graphs turn off (pool released) instead of recording another shape and running the card out."""
+    """Each new batch shape records more graphs into the shared pool: graphs turn off under the memory margin."""
     marked = _dispatch_stub(monkeypatch)
     monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "on")
     layers, calls = _harness(monkeypatch, forced = True)
@@ -292,12 +283,12 @@ def test_new_graph_shape_needs_free_memory(monkeypatch):
 @pytest.mark.parametrize(
     "free_gb, idle_gb, total_gb, env, ok",
     [
-        (12, 0, 80, None, True),  # 10% of 80 GB = 8 GB margin
+        (12, 0, 80, None, True),
         (6, 0, 80, None, False),
-        (6, 3, 80, None, True),  # reserved but unused memory counts as free
-        (2.5, 0, 16, None, True),  # 2 GiB floor on a 16 GB card (10% = 1.6 GB)
+        (6, 3, 80, None, True),
+        (2.5, 0, 16, None, True),
         (1.5, 0, 16, None, False),
-        (1.5, 0, 16, "1", True),  # UNSLOTH_BLOCK_CUDAGRAPHS_FREE_GB overrides the margin
+        (1.5, 0, 16, "1", True),
     ],
 )
 def test_graph_memory_margin(monkeypatch, free_gb, idle_gb, total_gb, env, ok):
@@ -310,9 +301,6 @@ def test_graph_memory_margin(monkeypatch, free_gb, idle_gb, total_gb, env, ok):
     monkeypatch.setattr(bc, "_GRAPH_FREE_GB", None if env is None else float(env))
     assert bc._graph_memory_ok(types.SimpleNamespace(type = "cuda", index = 0)) is ok
     assert bc._graph_memory_ok(torch.device("cpu")) is True
-
-
-# ---- padded rows packed into one row (UNSLOTH_BLOCK_CUDAGRAPHS_PACK_PADDED=1) ----
 
 
 def _padded(lengths = (100, 60), L = 100):
@@ -328,7 +316,6 @@ def test_padded_rows_become_one_packed_row(monkeypatch):
     monkeypatch.setattr(bc, "_PACK_PADDED", True)
     batch = _padded()
     out = bc.bucket_training_inputs(_Model().train(), batch)
-    # 160 real tokens (a bucket length already): no pad document, no per-row padding.
     assert out["input_ids"].shape == (1, 160)
     assert "attention_mask" not in out
     assert out["packed_seq_lengths"].tolist() == [100, 60]
@@ -368,8 +355,7 @@ def test_padded_rows_not_packed(monkeypatch, case):
 
 @pytest.mark.parametrize("varlen", ["compiled", "stock", "none"])
 def test_padded_rows_stay_packed_after_graphs_turn_off(monkeypatch, varlen):
-    """Auto mode turned graphs off (GPU-bound): padded rows still become one packed row, so the pad tokens cost
-    nothing, but no pad document is added. Only while packed rows run the compiled varlen block."""
+    """Graphs off (GPU-bound): padded rows still pack, but only while packed rows run the compiled varlen block."""
     monkeypatch.setattr(bc, "_PACK_PADDED", True)
     bc._CUDAGRAPH_STATE["auto"]["phase"] = "off"
     assert not bc.graph_buckets_wanted()
@@ -389,7 +375,6 @@ def test_padded_rows_stay_packed_after_graphs_turn_off(monkeypatch, varlen):
     else:
         assert out["input_ids"].shape == (2, 100) and "packed_seq_lengths" not in out
         assert bc.BUCKET_STATS["converted"] == 0
-    # Without the opt-in nothing changes once graphs are off.
     monkeypatch.setattr(bc, "_PACK_PADDED", False)
     plain = _padded((100, 50))
     assert bc.bucket_training_inputs(_Model().train(), plain) is plain
@@ -403,4 +388,4 @@ def test_packed_row_buckets_past_max_seq_length(monkeypatch):
     out = bc.bucket_training_inputs(model, _padded((100, 50)))
     assert out["input_ids"].shape == (1, 160)
     padded = bc.bucket_training_inputs(model, _padded((90, 60), L = 90))
-    assert padded["input_ids"].shape == (1, 160)  # converted (150 tokens) and bucketed
+    assert padded["input_ids"].shape == (1, 160)
