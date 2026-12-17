@@ -443,6 +443,24 @@ def _mflux_decodes_in_strips() -> bool:
     return (major, minor) >= (0, 24)
 
 
+def release_text_encoder_enabled() -> bool:
+    """Kill switch: UNSLOTH_DIFFUSION_MLX_RELEASE_TE=0 keeps the text encoder resident between prompts."""
+    value = os.environ.get("UNSLOTH_DIFFUSION_MLX_RELEASE_TE", "1").strip().lower()
+    return value not in ("0", "false", "no", "off")
+
+
+def _quantize_text_encoder(nn: Any, encoder: Any, bits: int) -> None:
+    def _quantizable(_path, module):
+        weight = getattr(module, "weight", None)
+        return (
+            hasattr(module, "to_quantized")
+            and weight is not None
+            and weight.shape[-1] % _TE_GROUP_SIZE == 0
+        )
+
+    nn.quantize(encoder, group_size = _TE_GROUP_SIZE, bits = bits, class_predicate = _quantizable)
+
+
 def release_buffer_cache(mx: Any) -> None:
     """Synchronize, then clear MLX's buffer cache (clearing with work in flight can free buffers the GPU still writes).
     Best effort: runs in cleanup paths and must not mask the caller's exception."""
@@ -815,21 +833,7 @@ class MfluxRuntime:
             compute_precision = mx.float16 if precision == "float16" else None,
         )
         if te_bits:
-
-            def _quantizable(_path, module):
-                weight = getattr(module, "weight", None)
-                return (
-                    hasattr(module, "to_quantized")
-                    and weight is not None
-                    and weight.shape[-1] % _TE_GROUP_SIZE == 0
-                )
-
-            nn.quantize(
-                model.text_encoder,
-                group_size = _TE_GROUP_SIZE,
-                bits = te_bits,
-                class_predicate = _quantizable,
-            )
+            _quantize_text_encoder(nn, model.text_encoder, te_bits)
         # Materialize in slices so peak memory stays near the quantized size, not the bf16 checkpoint.
         from mlx.utils import tree_flatten
 
@@ -838,7 +842,49 @@ class MfluxRuntime:
             for start in range(0, len(arrays), 32):
                 mx.eval(arrays[start : start + 32])
         mx.eval(model.parameters())
+        # Where a released text encoder is reloaded from (written on the first release, reused by later loads).
+        model._unsloth_te_bits = te_bits
+        model._unsloth_te_snapshot = str(
+            Path(model_path) / f"unsloth_text_encoder_q{te_bits or 16}.safetensors"
+        )
         return model
+
+    def release_text_encoder(self, model: Any) -> bool:
+        """Drop the text encoder after its embeddings are materialized; a new prompt reloads it (restore_text_encoder)."""
+        import mlx.core as mx
+        from mlx.utils import tree_flatten
+
+        snapshot = getattr(model, "_unsloth_te_snapshot", None)
+        if not snapshot or getattr(model, "text_encoder", None) is None:
+            return False
+        path = Path(snapshot)
+        if not path.exists():
+            tmp = path.with_name(path.name + ".partial.safetensors")
+            mx.save_safetensors(str(tmp), dict(tree_flatten(model.text_encoder.parameters())))
+            os.replace(tmp, path)
+        model.text_encoder = None
+        gc.collect()
+        release_buffer_cache(mx)
+        return True
+
+    def restore_text_encoder(self, model: Any) -> None:
+        import mlx.core as mx
+        import mlx.nn as nn
+        from mflux.models.z_image.model.z_image_text_encoder.text_encoder import TextEncoder
+
+        t0 = time.perf_counter()
+        encoder = TextEncoder()
+        bits = getattr(model, "_unsloth_te_bits", None)
+        if bits:
+            _quantize_text_encoder(nn, encoder, bits)
+        encoder.load_weights(str(model._unsloth_te_snapshot))
+        mx.eval(encoder.parameters())
+        model.text_encoder = encoder
+        self.last_te_restore_s = round(time.perf_counter() - t0, 3)
+
+    def materialize(self, value: Any) -> None:
+        import mlx.core as mx
+        mx.eval([v for v in (value if isinstance(value, tuple) else (value,)) if v is not None])
 
     def int8_prefill_preverify(self, model: Any, scope: Callable) -> dict[str, int]:
         """One eager call per (N, K, group, bits, dtype) of the DiT's int8-routed projections inside
@@ -1051,6 +1097,7 @@ class MfluxRuntime:
     ) -> None:
         original = model._encode_prompts
         cache: OrderedDict = OrderedDict()
+        release = release_text_encoder_enabled()
 
         def _cached(*, prompt, negative_prompt, guidance):
             cfg = float(guidance or 0.0) > 1.0
@@ -1058,7 +1105,13 @@ class MfluxRuntime:
             if key in cache:
                 cache.move_to_end(key)
                 return cache[key]
+            if getattr(model, "text_encoder", None) is None:
+                self.restore_text_encoder(model)
             value = original(prompt = prompt, negative_prompt = negative_prompt, guidance = guidance)
+            if release:
+                # Materialized first: lazy embeddings would keep the encoder's weights alive.
+                self.materialize(value)
+                self.release_text_encoder(model)
             cache[key] = value
             while len(cache) > size:
                 cache.popitem(last = False)
