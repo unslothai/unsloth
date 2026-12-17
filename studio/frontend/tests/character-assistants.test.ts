@@ -234,3 +234,11 @@ test("the new-assistant defaults hide the per-assistant MCP server picker", asyn
   const tab = readFileSync(new URL("../src/features/settings/tabs/assistants-tab.tsx", import.meta.url), "utf8");
   assert.match(tab, /<AssistantToolSettings \{\.\.\.editor\} mcpPicker=\{false\} \/>/);
 });
+
+test("starting a chat loads cast members the library has not fetched yet", async () => {
+  const { readFileSync } = await import("node:fs");
+  const actions = readFileSync(new URL("../src/features/characters/actions.ts", import.meta.url), "utf8");
+  const start = actions.slice(actions.indexOf("export async function startCharacterChat"));
+  assert.ok(start.indexOf("charactersApi.getCharacter(id)") < start.indexOf("const { characters } = useCharactersStore.getState()"));
+  assert.match(start, /if \(full\) useCharactersStore\.getState\(\)\.upsert\(full\)/);
+});
