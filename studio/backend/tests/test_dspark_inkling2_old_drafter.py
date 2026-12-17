@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""unsloth/Inkling-2-Mini-GGUF publishes its mainline-layout DSpark drafter under the root name and the original one as
-dspark-Inkling-2-Mini-Q8_0_Old.gguf: Studio picks the root file, UNSLOTH_INKLING_DSPARK_MAINLINE=0 picks _Old."""
-
 from __future__ import annotations
 
 import pytest
@@ -71,7 +68,6 @@ def test_with_one_copy_the_pick_is_unchanged(request, fixture):
 def test_other_models_rank_as_before(request, fixture):
     request.getfixturevalue(fixture)
     names = ["dspark-Foo-BF16.gguf", "dspark-Foo-Q8_0.gguf", "dspark-Foo-Q8_0_Old.gguf"]
-    # Only the Inkling-2-Mini file names are ranked; any other _Old file sorts by precision and name as before.
     assert _pick_dspark(names) == "dspark-Foo-Q8_0.gguf"
 
 

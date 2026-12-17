@@ -17349,8 +17349,7 @@ class LlamaCppBackend:
     def _inkling_hip_w1_mainline(
         self, binary: Optional[str], old_path: Optional[str]
     ) -> Optional[str]:
-        """The mainline Inkling DSpark sidecar, selected itself or beside the selected _Old one, when the one card
-        is an RX 7900 XTX and the file is the measured one (size, W1 and W2 tables); else None."""
+        """Mainline DSpark sidecar beside the selected one, for one RX 7900 XTX and the measured file; else None."""
         try:
             if not old_path or Path(old_path).name not in (
                 _INKLING_DSPARK_OLD,
@@ -36133,7 +36132,6 @@ class LlamaCppBackend:
                     ):
                         _ink_main = self._inkling_hip_w1_mainline(binary, mtp_draft_path)
                         if _ink_main:
-                            # Only a swap records _Old: a selected mainline sidecar is the one launched.
                             if _ink_main != mtp_draft_path:
                                 _ink_old_path = mtp_draft_path
                             mtp_draft_path = _ink_main

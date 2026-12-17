@@ -26,11 +26,7 @@ def dspark_precision_rank(name: str) -> int:
     return 3
 
 
-# unsloth/Inkling-2-Mini-GGUF ships two DSpark drafters: the mainline-layout one under the root name and the original
-# (padded-vocab) one as _Old. The root file is picked first: at equal context on one RTX 4090 it decoded +10.5% greedy
-# and +11.7% sampled faster than _Old with identical greedy text, and +5.8% greedy on one RX 7900 XTX. It costs
-# +169 MiB of weights and draft compute, which the VRAM plan prices from this same rank.
-# UNSLOTH_INKLING_DSPARK_MAINLINE=0 picks _Old first again. A snapshot or folder with only one of them keeps it.
+# Mainline-layout drafter (root name) ranks first: measured faster than _Old. UNSLOTH_INKLING_DSPARK_MAINLINE=0 reverts.
 _INKLING_DSPARK_MAINLINE_ENV = "UNSLOTH_INKLING_DSPARK_MAINLINE"
 _INKLING_DSPARK_ROOT = "dspark-inkling-2-mini-q8_0.gguf"
 PREFERRED_DSPARK_FILENAMES = frozenset({"dspark-inkling-2-mini-q8_0_old.gguf"})
@@ -38,8 +34,7 @@ PREFERRED_DSPARK_FILENAMES = frozenset({"dspark-inkling-2-mini-q8_0_old.gguf"})
 
 def dspark_preferred_first(name: str) -> int:
     base = Path(name).name.lower()
-    # One rank for download, snapshot reuse, offline lookup, VRAM planning and load, so they always agree.
-    # Read per call, like UNSLOTH_INKLING_HIP_W1, so a launch sees the env it runs under.
+    # One rank for download, snapshot reuse, offline lookup, VRAM planning and load; env read per call, not cached.
     if (
         base == _INKLING_DSPARK_ROOT
         and os.environ.get(_INKLING_DSPARK_MAINLINE_ENV, "").strip() != "0"

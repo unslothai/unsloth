@@ -107,7 +107,6 @@ def test_each_near_miss_keeps_old(over):
 
 
 def test_the_gate_takes_either_inkling_sidecar():
-    # The mainline sidecar is picked first by default; UNSLOTH_INKLING_DSPARK_MAINLINE=0 picks _Old again.
     assert _gate(draft_path = "/m/" + _INKLING_DSPARK_MAINLINE)
     assert _gate(draft_path = "/m/" + _INKLING_DSPARK_OLD)
 
@@ -211,7 +210,7 @@ def test_rocm_torch_names_the_card_when_the_build_list_is_empty(backend, tmp_pat
 
 def test_one_sidecar_missing_keeps_today(backend, tmp_path):
     assert backend._inkling_hip_w1_mainline(None, _sidecars(tmp_path, main = False)) is None
-    # The selected mainline sidecar alone takes the W1 placement as it is: there is nothing to swap.
+    # Mainline alone is returned as is: there is no _Old to swap.
     other = tmp_path / "only_main"
     other.mkdir()
     _sidecars(other, old = False)
