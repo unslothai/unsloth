@@ -1403,7 +1403,8 @@ def _scan_cached_models(
                 )
                 # A companion-only prefetch passes the download check yet cannot from_pretrained, so mark it partial.
                 companion_only = (
-                    not artifact_checkpoint
+                    # An artifact mirror with no root checkpoint cached holds only the folders a GGUF borrowed.
+                    (not artifact_checkpoint or not _holds_root_checkpoint(repo_info))
                     and hf_cache_scan.snapshot_pipeline_missing_denoiser(load_snapshot)
                     # A cached Fast FP8/INT8 checkpoint supplies the denoiser, but only for a load by repo id:
                     # a snapshot path (a secondary cache) is validated as a local pipeline and refused.
@@ -1556,6 +1557,15 @@ def _scan_cached_models(
 
 
 @in_scan_memo
+def _holds_root_checkpoint(repo_info) -> bool:
+    try:
+        from hub.utils import companion_assets
+
+        return companion_assets.repo_holds_denoiser(repo_info, folders = False)
+    except Exception:  # noqa: BLE001 -- unknown keeps the row the checkpoint row it was before
+        return True
+
+
 def _with_shared_by(rows: list[dict]) -> list[dict]:
     if not any(row.get("companion_prefetch") for row in rows):
         return rows

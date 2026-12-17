@@ -8832,7 +8832,8 @@ export const de = {
       retained: "{size} an gemeinsam genutzten Dateien bleiben auf der Festplatte: {assets} wird noch von {models} benötigt.",
       freeable: "Dabei bleiben außerdem {size} an gemeinsam genutzten Dateien ({assets}) zurück, die nichts anderes mehr benötigt. Entferne sie mit „Speicherplatz freigeben“ im Tab „Auf dem Gerät“.",
       deleteWithUsersHint: "Oder lösche {models} gleich mit. Damit werden das Modell und seine gemeinsam genutzten Dateien zusammen entfernt und {size} frei.",
-      deleteWithUsersButton: "{models} ebenfalls löschen",
+      deleteWithUsersBoth: "Beide löschen",
+      deleteWithUsersAll: "Alle löschen",
     },
     transport: {
       title: "Anderer Übertragungsmodus",

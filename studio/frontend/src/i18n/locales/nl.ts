@@ -9210,7 +9210,8 @@ export const nl = {
       retained: "{size} aan gedeelde onderdelen blijft op schijf: {assets} is nog nodig voor {models}.",
       freeable: "Hierdoor blijft ook {size} aan gedeelde onderdelen ({assets}) achter die nergens anders voor nodig zijn. Verwijder ze met Ruimte vrijmaken op het tabblad Op apparaat.",
       deleteWithUsersHint: "Of verwijder {models} ook. Dan worden het model en zijn gedeelde onderdelen samen verwijderd en komt {size} vrij.",
-      deleteWithUsersButton: "Ook {models} verwijderen",
+      deleteWithUsersBoth: "Beide verwijderen",
+      deleteWithUsersAll: "Alles verwijderen",
     },
     transport: {
       title: "Andere overdrachtsmodus",

@@ -385,6 +385,8 @@ export interface DeleteImpact {
   blocked_by: string[];
   /** Each model in blocked_by has one cached copy, so deleting it unscoped is unambiguous. */
   blocked_by_single_copy?: boolean;
+  /** Companions above that sit in more than one cache root; their size sums every copy. */
+  multi_copy_companions?: string[];
 }
 
 /** return the delete preview or `null` so confirmation still opens when unavailable. */

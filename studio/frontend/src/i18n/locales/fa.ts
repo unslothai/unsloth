@@ -9106,7 +9106,8 @@ export const fa = {
       retained: "{size} از دارایی‌های مشترک روی دیسک می‌ماند: {models} هنوز به {assets} نیاز دارد.",
       freeable: "این کار همچنین {size} از دارایی‌های مشترک ({assets}) را باقی می‌گذارد که چیز دیگری به آن‌ها نیاز ندارد. آن‌ها را با «آزادسازی فضا» در زبانهٔ «روی دستگاه» حذف کنید.",
       deleteWithUsersHint: "یا {models} را هم حذف کنید. این کار مدل و دارایی‌های مشترکش را با هم حذف می‌کند و {size} آزاد می‌شود.",
-      deleteWithUsersButton: "{models} را هم حذف کنید",
+      deleteWithUsersBoth: "حذف هر دو",
+      deleteWithUsersAll: "حذف همه",
     },
     transport: {
       title: "حالت انتقال متفاوت",

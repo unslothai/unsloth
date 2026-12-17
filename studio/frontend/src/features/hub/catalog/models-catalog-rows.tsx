@@ -691,16 +691,22 @@ export const InventoryRow = memo(function InventoryRow({
     unsupported,
     resourceLabel: isDataset ? "dataset" : "model",
   });
+  // Shared assets are parts of another model, not a format a user picks.
   const formatLabel =
-    row.modelFormat === "gguf"
+    sharedBy.length > 0
+      ? null
+      : row.modelFormat === "gguf"
       ? "GGUF"
       : row.modelFormat === "adapter"
         ? "Adapter"
         : row.modelFormat === "safetensors" || row.modelFormat === "checkpoint"
           ? "Safetensors"
           : null;
-  const paramLabel = useMemo(() => paramLabelFromId(title), [title]);
-  const quantLabel = row.formatVariant?.trim() || null;
+  const paramLabel = useMemo(
+    () => (sharedBy.length > 0 ? null : paramLabelFromId(title)),
+    [sharedBy.length, title],
+  );
+  const quantLabel = sharedBy.length > 0 ? null : row.formatVariant?.trim() || null;
 
   const metaChips =
     !isDataset && (formatLabel || paramLabel || quantLabel) ? (

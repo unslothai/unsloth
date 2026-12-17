@@ -100,7 +100,12 @@ function shortName(repoId: string): string {
 export function deleteWithUsersCopy(withUsers: DeleteWithUsers): { button: string; hint: string } {
   const models = joinNames(withUsers.users.map(shortName));
   return {
-    button: translate("composerModelPicker.deleteImpact.deleteWithUsersButton", { models }),
+    // The names are in the hint; a button holding repo names overruns Cancel.
+    button: translate(
+      withUsers.users.length === 1
+        ? "composerModelPicker.deleteImpact.deleteWithUsersBoth"
+        : "composerModelPicker.deleteImpact.deleteWithUsersAll",
+    ),
     hint: translate("composerModelPicker.deleteImpact.deleteWithUsersHint", {
       models,
       size: formatBytes(withUsers.bytes),

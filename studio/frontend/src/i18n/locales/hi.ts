@@ -8741,7 +8741,8 @@ export const hi = {
       retained: "{size} साझा एसेट डिस्क पर रहते हैं: {assets} की ज़रूरत अब भी {models} को है।",
       freeable: "इससे {size} साझा एसेट ({assets}) भी बचते हैं जिनकी किसी और को ज़रूरत नहीं है। इन्हें डिवाइस पर टैब में जगह खाली करें से हटाएँ।",
       deleteWithUsersHint: "या {models} को भी हटाएँ। इससे मॉडल और उसके साझा एसेट एक साथ हट जाते हैं और {size} खाली होता है।",
-      deleteWithUsersButton: "{models} को भी हटाएँ",
+      deleteWithUsersBoth: "दोनों हटाएँ",
+      deleteWithUsersAll: "सभी हटाएँ",
     },
     transport: {
       title: "अलग ट्रांसपोर्ट मोड",

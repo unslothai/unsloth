@@ -8767,7 +8767,8 @@ export const ru = {
       retained: "{size} общих ресурсов останется на диске: {assets} всё ещё нужны {models}.",
       freeable: "Также останется {size} общих ресурсов ({assets}), которые больше ничему не нужны. Удалите их кнопкой «Освободить место» на вкладке «На устройстве».",
       deleteWithUsersHint: "Или удалите и {models}. Тогда модель и её общие ресурсы удалятся вместе, и освободится {size}.",
-      deleteWithUsersButton: "Удалить и {models}",
+      deleteWithUsersBoth: "Удалить оба",
+      deleteWithUsersAll: "Удалить всё",
     },
     transport: {
       title: "Другой режим передачи",

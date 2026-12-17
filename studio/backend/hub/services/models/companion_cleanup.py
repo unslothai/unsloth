@@ -237,6 +237,7 @@ def _delete_impact_blocking(
     )
     retained: list[dict] = []
     freeable: list[dict] = []
+    multi_copy: list[str] = []
     offerable = companion_assets.known_companion_base_ids()
     for base_key in sorted(own_bases):
         base_repos = by_id.get(base_key, [])
@@ -246,6 +247,8 @@ def _delete_impact_blocking(
         display = str(getattr(base_repos[0], "repo_id", base_key))
         holders = sorted(required_after.get(base_key, set()))
         entry = {"repo_id": display, "size_bytes": base_bytes, "needed_by": holders}
+        if len(base_repos) > 1:
+            multi_copy.append(display)
         if holders:
             retained.append(entry)
         # The SAME offerability test orphan_companions_response applies, since this row points at that list: a borrowed chat GGUF repo is a curated companion id but holds a denoiser, so advertising it sent the user to Free up space to remove a row that is never there.
@@ -271,6 +274,7 @@ def _delete_impact_blocking(
         # An unscoped delete of a model with one copy can only hit that copy, so the UI may delete these first.
         "blocked_by_single_copy": bool(blocked_by)
         and all(len(by_id.get(name.strip().lower(), [])) == 1 for name in blocked_by),
+        "multi_copy_companions": sorted(multi_copy),
     }
 
 
@@ -302,6 +306,9 @@ def _folder_delete_impact_blocking(
         "blocked_by": sorted({name for impact in impacts for name in impact["blocked_by"]}),
         "blocked_by_single_copy": any(impact["blocked_by"] for impact in impacts)
         and all(impact["blocked_by_single_copy"] for impact in impacts if impact["blocked_by"]),
+        "multi_copy_companions": sorted(
+            {name for impact in impacts for name in impact["multi_copy_companions"]}
+        ),
     }
 
 

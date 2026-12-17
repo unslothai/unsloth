@@ -9143,7 +9143,8 @@ export const id = {
       retained: "{size} aset bersama tetap di disk: {assets} masih diperlukan oleh {models}.",
       freeable: "Ini juga menyisakan {size} aset bersama ({assets}) yang tidak diperlukan lagi oleh apa pun. Hapus dengan Kosongkan ruang di tab Di Perangkat.",
       deleteWithUsersHint: "Atau hapus juga {models}. Tindakan ini menghapus model beserta aset bersamanya sekaligus dan mengosongkan {size}.",
-      deleteWithUsersButton: "Hapus juga {models}",
+      deleteWithUsersBoth: "Hapus keduanya",
+      deleteWithUsersAll: "Hapus semua",
     },
     transport: {
       title: "Mode transfer berbeda",

@@ -9134,7 +9134,8 @@ export const tr = {
       retained: "{size} paylaşılan varlık diskte kalır: {assets}, {models} için hâlâ gerekli.",
       freeable: "Bu işlem ayrıca başka hiçbir şeyin ihtiyaç duymadığı {size} paylaşılan varlık ({assets}) bırakır. Bunları Cihazda sekmesindeki Alan boşalt ile kaldırın.",
       deleteWithUsersHint: "Ya da {models} modelini de silin. Bu, modeli ve paylaşılan varlıklarını birlikte kaldırır ve {size} yer açar.",
-      deleteWithUsersButton: "{models} modelini de sil",
+      deleteWithUsersBoth: "İkisini de sil",
+      deleteWithUsersAll: "Tümünü sil",
     },
     transport: {
       title: "Farklı aktarım modu",

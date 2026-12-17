@@ -72,8 +72,12 @@ export function planDeleteWithUsers(
     const orphaned = u.retained_companions.filter((c) =>
       c.needed_by.every((id) => leaving.has(id.toLowerCase())),
     );
+    const multiCopy = new Set((u.multi_copy_companions ?? []).map((id) => id.toLowerCase()));
     for (const c of [...u.freeable_companions, ...orphaned]) {
-      if (c.repo_id.toLowerCase() !== self) extra.set(c.repo_id, c.size_bytes);
+      // One unscoped delete removes one copy; a repo in several cache folders stays for Free up space.
+      if (c.repo_id.toLowerCase() !== self && !multiCopy.has(c.repo_id.toLowerCase())) {
+        extra.set(c.repo_id, c.size_bytes);
+      }
     }
   }
   const bytes =

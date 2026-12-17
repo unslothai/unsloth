@@ -9183,7 +9183,8 @@ export const uk = {
       retained: "{size} спільних ресурсів залишиться на диску: {assets} досі потрібні {models}.",
       freeable: "Також залишиться {size} спільних ресурсів ({assets}), які більше нічому не потрібні. Видаліть їх кнопкою «Звільнити місце» на вкладці «На пристрої».",
       deleteWithUsersHint: "Або видаліть і {models}. Тоді модель і її спільні ресурси видаляться разом, і звільниться {size}.",
-      deleteWithUsersButton: "Видалити і {models}",
+      deleteWithUsersBoth: "Видалити обидва",
+      deleteWithUsersAll: "Видалити все",
     },
     transport: {
       title: "Інший режим передавання",

@@ -94,3 +94,12 @@ test("an asset some other installed model still needs is left alone", () => {
   });
   assert.deepEqual(planDeleteWithUsers(selected, [one]).extra, []);
 });
+
+test("an orphaned asset cached in two folders is left for Free up space", () => {
+  const selected = impact("u/base", { blocked_by: ["a/one"] });
+  const one = impact("a/one", {
+    freeable_companions: [{ repo_id: "u/vae", size_bytes: 4, needed_by: [] }],
+    multi_copy_companions: ["u/vae"],
+  });
+  assert.deepEqual(planDeleteWithUsers(selected, [one]), { bytes: 0, extra: [] });
+});

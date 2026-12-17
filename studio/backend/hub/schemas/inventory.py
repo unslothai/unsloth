@@ -531,6 +531,10 @@ class DeleteImpactResponse(BaseModel):
         False,
         description = "Every model in blocked_by has exactly one cached copy, so deleting it first is unambiguous",
     )
+    multi_copy_companions: List[str] = Field(
+        default_factory = list,
+        description = "Companions listed above that sit in more than one cache root; their size sums every copy",
+    )
 
 
 class OrphanCompanionInfo(BaseModel):

@@ -75,3 +75,26 @@ def test_combined_delete_is_offered_only_for_single_copies(monkeypatch):
     impact = asyncio.run(companion_cleanup.delete_impact_response(TURBO_FP8, None))
     assert impact["blocked_by"] == [GGUF]
     assert impact["blocked_by_single_copy"] is False
+
+
+def test_companion_entries_report_their_copies(monkeypatch):
+    import asyncio
+
+    _install(
+        monkeypatch,
+        _repo(GGUF, [("qwen-image-2.1-turbo-Q4_K_M.gguf", 4_200_000_000)]),
+        _repo(TURBO_FP8, TURBO_FOLDERS),
+        _repo(TURBO_FP8, TURBO_FOLDERS, cache = "/other"),
+    )
+    impact = asyncio.run(companion_cleanup.delete_impact_response(GGUF, None))
+    assert TURBO_FP8 in [c["repo_id"] for c in impact["freeable_companions"]]
+    assert impact["multi_copy_companions"] == [TURBO_FP8]
+
+
+def test_artifact_mirror_root_checkpoint_detection():
+    from hub.services.models.cache_inventory import _holds_root_checkpoint
+
+    folders_only = _repo(TURBO_FP8, TURBO_FOLDERS)
+    with_fp8 = _repo(TURBO_FP8, TURBO_FOLDERS + [("Qwen-Image-2.1-Turbo-FP8.safetensors", 7_122_899_992)])
+    assert _holds_root_checkpoint(folders_only) is False
+    assert _holds_root_checkpoint(with_fp8) is True

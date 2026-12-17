@@ -8635,7 +8635,8 @@ export const ja = {
       retained: "{size} の共有アセットはディスクに残ります: {assets} は {models} がまだ必要としています。",
       freeable: "これにより、ほかに必要とされていない共有アセット ({assets}) が {size} 残ります。「デバイス上」タブの「空き容量を確保」で削除できます。",
       deleteWithUsersHint: "または {models} も削除できます。モデルと共有アセットがまとめて削除され、{size} が解放されます。",
-      deleteWithUsersButton: "{models} も削除",
+      deleteWithUsersBoth: "両方を削除",
+      deleteWithUsersAll: "すべて削除",
     },
     transport: {
       title: "転送方式が異なります",

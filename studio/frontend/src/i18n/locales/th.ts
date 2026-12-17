@@ -8843,7 +8843,8 @@ export const th = {
       retained: "ไฟล์ที่ใช้ร่วมกันขนาด {size} ยังคงอยู่บนดิสก์: {models} ยังต้องใช้ {assets}",
       freeable: "การดำเนินการนี้ยังเหลือไฟล์ที่ใช้ร่วมกันขนาด {size} ({assets}) ที่ไม่มีอะไรใช้แล้ว ลบได้ด้วยเพิ่มพื้นที่ว่างในแท็บในอุปกรณ์",
       deleteWithUsersHint: "หรือลบ {models} ด้วย ซึ่งจะลบโมเดลและไฟล์ที่ใช้ร่วมกันพร้อมกัน และเพิ่มพื้นที่ว่าง {size}",
-      deleteWithUsersButton: "ลบ {models} ด้วย",
+      deleteWithUsersBoth: "ลบทั้งสองรายการ",
+      deleteWithUsersAll: "ลบทั้งหมด",
     },
     transport: {
       title: "โหมดการรับส่งต่างกัน",
