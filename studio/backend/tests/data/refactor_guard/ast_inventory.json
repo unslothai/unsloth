@@ -1786,6 +1786,12 @@
       "_SENTENCE_END": {
         "kind": "assign"
       },
+      "_SENTINEL_FINDS": {
+        "kind": "assign"
+      },
+      "_SENTINEL_FINDS_NARROW": {
+        "kind": "assign"
+      },
       "_SENTINEL_MAX_LEN": {
         "kind": "assign"
       },

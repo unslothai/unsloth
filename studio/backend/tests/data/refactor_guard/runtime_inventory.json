@@ -144,6 +144,8 @@
       "_REPEAT_TRAIL_PUNCT",
       "_SECOND_KEY_RE",
       "_SENTENCE_END",
+      "_SENTINEL_FINDS",
+      "_SENTINEL_FINDS_NARROW",
       "_SENTINEL_MAX_LEN",
       "_SIGN_OFF",
       "_STREAM_FUNCTION_MARKER",

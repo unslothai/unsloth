@@ -1635,6 +1635,12 @@ _NONCALL_ARGS_OTHER = tuple(
     if s != "<function"
 )
 _PLAIN_ARGS_WORD_PREFIX_RE = re.compile(r"(?<=[\w-])\[ARGS\]")
+# ``_first_sentinel`` literals, the bare Gemma ``call`` excluded; resolved once, not per token.
+_SENTINEL_FINDS = tuple(s for s in _STRIP_SENTINELS if s != _GEMMA_BARE_SENTINEL)
+_SENTINEL_FINDS_NARROW = tuple(
+    _DEEPSEEK_TOOL_PREFIX if s == "<｜" else _THINK_PREFIX_TO_EXACT.get(s, s)
+    for s in _SENTINEL_FINDS
+)
 
 
 def _args_prefix_may_promote(start_idx: int, text: str, enabled_tool_names) -> bool:
@@ -1760,17 +1766,13 @@ def _first_sentinel(
     enabled_tool_names = None,
 ) -> int:
     """Lowest index >= start of a strip sentinel, or -1. A bare call counts if its name is removable or still partial, else prose forces a full strip per token."""
-    narrow = _STREAM_SCAN_FAST and _STREAM_NONCALL_MARKERS
     best = -1
-    for sentinel in _STRIP_SENTINELS:
-        if sentinel == _GEMMA_BARE_SENTINEL:
-            continue
+    literals = (
+        _SENTINEL_FINDS_NARROW if _STREAM_SCAN_FAST and _STREAM_NONCALL_MARKERS else _SENTINEL_FINDS
+    )
+    for sentinel in literals:
         if sentinel == "<function":
             found = _stream_function_pos(text, start)
-        elif narrow and sentinel == "<｜":
-            found = text.find(_DEEPSEEK_TOOL_PREFIX, start)
-        elif narrow and sentinel in _THINK_PREFIX_TO_EXACT:
-            found = text.find(_THINK_PREFIX_TO_EXACT[sentinel], start)
         else:
             found = text.find(sentinel, start)
         if found >= 0 and (best < 0 or found < best):
