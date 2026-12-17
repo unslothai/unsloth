@@ -9026,6 +9026,31 @@ def test_hermes_profile_alias_reuses_the_saved_home(tmp_path, monkeypatch, secon
     assert start._hermes_session_home(home, alias) == saved
 
 
+def test_hermes_relocation_preserves_native_link_through_saved_memories(
+    fake_studio, tmp_path, monkeypatch
+):
+    pytest.importorskip("yaml")
+    root = _seed_hermes_user_home(monkeypatch, tmp_path)
+    saved = tmp_path / "agents" / "hermes" / "memories"
+    saved.parent.mkdir(parents = True)
+    store = tmp_path / "store"
+    (root / "memories").rename(store)
+    try:
+        saved.symlink_to(store, target_is_directory = True)
+        (root / "memories").symlink_to(saved, target_is_directory = True)
+    except OSError:
+        pytest.skip("needs symlink privilege")
+    runner = CliRunner()
+    argv = ["hermes", "--no-launch"]
+    assert runner.invoke(start.start_app, argv).exit_code == 0
+    moved = tmp_path / "moved"
+    root.rename(moved)
+    root.symlink_to(moved, target_is_directory = True)
+    assert runner.invoke(start.start_app, argv).exit_code == 0
+    assert (saved / "MEMORY.md").read_text() == "Codename BLUE-HERON-42\n"
+    assert (moved / "memories").resolve() == store.resolve()
+
+
 @pytest.mark.parametrize("secondary", [False, True])
 def test_hermes_resume_follows_a_relocated_native_home(
     fake_studio, tmp_path, monkeypatch, secondary

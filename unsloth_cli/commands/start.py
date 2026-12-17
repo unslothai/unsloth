@@ -7516,6 +7516,16 @@ def _hermes_session_home(
         digest.update(b"\0")
 
 
+def _hermes_link_target(path: Path) -> Path:
+    # Inspect the immediate target, before resolving aliases or backreferences.
+    value = os.readlink(path)
+    if os.name == "nt" and value.startswith("\\\\?\\"):
+        value = value[4:]
+        if value.startswith("UNC\\"):
+            value = "\\\\" + value[4:]
+    return path.parent / value
+
+
 def _hermes_linked_entries(home: Path, source: Path) -> set[str]:
     # Only inspect entries that would change. Normal overlay links already
     # pointing at their native files are left untouched on every launch.
@@ -7533,7 +7543,9 @@ def _hermes_linked_entries(home: Path, source: Path) -> set[str]:
             path = folder / name
             if folder == home and name not in saved:
                 # A matching inode can still be reached through a saved sibling.
-                if path.is_symlink() and path.parent / path.readlink() != source / name:
+                if (path.is_symlink() or _is_junction(path)) and _hermes_link_target(
+                    path
+                ) != source / name:
                     return saved
                 continue
             linked = path.is_symlink() or _is_junction(path)
@@ -7545,7 +7557,7 @@ def _hermes_linked_entries(home: Path, source: Path) -> set[str]:
                 if folder == source and path.is_symlink() and path.is_file():
                     # A direct file link outside the saved home is independent.
                     # Intermediate links may still depend on a saved directory.
-                    dest = path.parent / path.readlink()
+                    dest = _hermes_link_target(path)
                     if dest == path.resolve() and not dest.is_relative_to(home.resolve()):
                         continue
                 return saved
@@ -7615,10 +7627,12 @@ def _link_hermes_user_files(home: Path, source: Path) -> None:
         try:
             if name != "SOUL.md":
                 entry.resolve(strict = False).mkdir(parents = True, exist_ok = True, mode = 0o700)
-            # Refresh links through an old alias before its pathname can be reused.
             linked = target.is_symlink() or _is_junction(target)
-            if _same_hermes_path(entry, target) and not (moved and linked):
-                continue
+            if _same_hermes_path(entry, target):
+                # Only relocate a link to our previous native name. The native
+                # entry itself may depend on a user-created saved link.
+                if not (moved and linked and _hermes_link_target(target) == Path(previous) / name):
+                    continue
             if name == "memories":
                 with _staged_hermes_memory_link(target, entry) as link:
                     if os.path.lexists(target):
