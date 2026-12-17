@@ -205,3 +205,22 @@ def test_a_literal_leading_bos_does_not_cost_a_second_slot(raw_text, tokenizer, 
 
     assert prefixed == plain
     assert len(plain) == 1
+
+
+def test_the_bos_probe_runs_once_per_tokenizer(raw_text, tokenizer):
+    tokenizer.backend_tokenizer.post_processor = tokenizers.processors.TemplateProcessing(
+        single = "[BOS] $A", special_tokens = [("[BOS]", tokenizer.bos_token_id)]
+    )
+    probes = []
+
+    class Counting(type(tokenizer)):
+        def __call__(self, text, *args, **kwargs):
+            probes.append(text == "a")
+            return super().__call__(text, *args, **kwargs)
+
+    tokenizer.__class__ = Counting
+    loader = raw_text.RawTextDataLoader(tokenizer, chunk_size = 64, stride = 0)
+    chunks = loader._chunk_documents(["alpha beta", "gamma delta"], True)
+
+    assert [chunk["input_ids"][0] for chunk in chunks] == [2, 2]
+    assert sum(probes) == 1

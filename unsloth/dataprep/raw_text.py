@@ -139,6 +139,22 @@ class RawTextDataLoader:
         else:
             return Dataset.from_dict({"text": chunks})
 
+    def _bos_prefix(self):
+        # Probed once per tokenizer: records are chunked one by one.
+        cached = getattr(self, "_bos_cache", None)
+        if cached is not None and cached[0] is self.tokenizer:
+            return cached[1]
+        bos_id = getattr(self.tokenizer, "bos_token_id", None)
+        prefix = []
+        if bos_id is not None:
+            probe = self.tokenizer("a")["input_ids"]
+            if len(probe) and hasattr(probe[0], "__len__"):
+                probe = probe[0]
+            if list(probe[:1]) == [bos_id]:
+                prefix = [bos_id]
+        self._bos_cache = (self.tokenizer, prefix)
+        return prefix
+
     def smart_chunk_text(
         self,
         text,
@@ -164,18 +180,11 @@ class RawTextDataLoader:
             return []
 
         # Tokenized rows are never tokenized again, so add the BOS the tokenizer would, counted in chunk_size.
-        bos = []
-        bos_id = getattr(self.tokenizer, "bos_token_id", None)
-        if return_tokenized and bos_id is not None and chunk_size > 2:
-            probe = self.tokenizer("a")["input_ids"]
-            if len(probe) and hasattr(
-                probe[0], "__len__"
-            ):  # batch-shaped, unwrapped as for the text below
-                probe = probe[0]
-            if list(probe[:1]) == [bos_id]:
-                bos = [bos_id]
-                chunk_size -= 1
-                stride = min(stride, chunk_size - 1)
+        bos = self._bos_prefix() if return_tokenized and chunk_size > 2 else []
+        bos_id = bos[0] if bos else None
+        if bos:
+            chunk_size -= 1
+            stride = min(stride, chunk_size - 1)
 
         tokenized = self.tokenizer(text, return_tensors = "pt", add_special_tokens = False)
         tokens = tokenized["input_ids"]
