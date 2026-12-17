@@ -47,17 +47,18 @@ export function resolveCtxPinSeed(options: {
   if (incoming === undefined) {
     return modelChanged ? CLEAR : {};
   }
+  if (isStrata) {
+    const pin = incoming && incoming > 0 ? incoming : null;
+    // An unchanged echo, Auto included, says nothing new, so it must not overwrite a pending edit.
+    return !modelChanged && (loadedPin ?? null) === pin
+      ? {}
+      : { customContextLength: pin, loadedCustomContextLength: pin };
+  }
   // 0 is the wire value for Auto, so it is the one unambiguous echo.
   if (incoming === null || !(incoming > 0)) return CLEAR;
   // Unambiguous on MLX: adopt it, or the next Apply would send 0 and drop another client's pin.
   if (isMlx) {
     return { customContextLength: incoming, loadedCustomContextLength: incoming };
-  }
-  if (isStrata) {
-    // An unchanged echo says nothing new, so it must not overwrite a pending edit.
-    return !modelChanged && loadedPin === incoming
-      ? {}
-      : { customContextLength: incoming, loadedCustomContextLength: incoming };
   }
   // Manual memory + Auto layers always sends 0 for Auto, so a positive echo proves a pin.
   if (gpuMemoryMode === "manual" && gpuLayers != null && gpuLayers < 0) {
