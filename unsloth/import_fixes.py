@@ -12113,6 +12113,7 @@ def _scope_moe_regex_parameters(
     path_prefix = "",
     inferred = False,
 ):
+    """A resolved suffix applies to every layer. Keep it only when the regex selected them all."""
     match = re.compile(pattern).fullmatch
     scoped = []
     for target in targets:
