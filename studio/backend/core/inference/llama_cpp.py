@@ -9712,6 +9712,80 @@ def _emitted_n_batch(n_batch: Optional[int], n_parallel: int) -> Optional[int]:
     return max(int(n_batch), max(2, int(n_parallel or 1)))
 
 
+# A layer's KV cache that one backend write cannot cover (Vulkan's 4 GiB storage buffer at a long
+# context with several streams). Older builds abort in the scheduler; unslothai/llama.cpp#502 keeps
+# such a layer's cache in system memory itself (a warning) and fails only when it cannot.
+_KV_WRITE_FAILURE_RES = (
+    re.compile(
+        r"pre-allocated tensor \(cache_[kv]_l(?P<layer>\d+)[^\n]*?\) in a buffer "
+        r"\((?P<device>[^)]+)\) that cannot run the operation \(SET_ROWS\)"
+    ),
+    re.compile(
+        r"layer (?P<layer>\d+) [KV] cache \([\d.]+ MiB, (?P<streams>\d+) streams?\) cannot be "
+        r"written on (?P<device>\S+): one write covers the whole layer, which this backend does "
+        r"not support"
+    ),
+)
+_KV_WRITE_IGNORES_UNIFIED = "does not honor --kv-unified"
+
+
+def _kv_write_stepdown_enabled() -> bool:
+    return str(os.environ.get("UNSLOTH_KV_WRITE_STEPDOWN", "1")).strip() != "0"
+
+
+def _kv_write_failure(output: str) -> Optional[dict]:
+    """The layer and device a KV cache write could not cover, or None."""
+    for pattern in _KV_WRITE_FAILURE_RES:
+        found = pattern.search(output or "")
+        if found:
+            info = found.groupdict()
+            info["ignores_unified"] = _KV_WRITE_IGNORES_UNIFIED in (output or "")
+            return info
+    return None
+
+
+def _kv_write_stepdown(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    failure: Mapping[str, object],
+    *,
+    slots: int,
+    slots_from_default: bool,
+    supports_kv_unified: bool,
+    host_room_for_kv: bool,
+    n_batch: Optional[int] = None,
+) -> Optional[tuple[list[str], str, int]]:
+    """Next rung for a KV write a backend cannot cover: (argv, what changed, slots), or None.
+
+    1. --kv-unified (one stream instead of one per slot), unless the cache ignores it;
+    2. --no-kv-offload: the cache in system memory, model layers stay on the GPU;
+    3. fewer --parallel slots, only when Studio chose the count.
+    The context is never cut, and neither is a --parallel the user set."""
+    out = [str(a) for a in cmd]
+    flags = {_flag_name(a) for a in out}
+    unified = bool(flags & {"--kv-unified", "-kvu"}) or env.get("LLAMA_ARG_KV_UNIFIED") is not None
+    if slots > 1 and supports_kv_unified and not unified and not failure.get("ignores_unified"):
+        at = out.index("--parallel") + 2 if "--parallel" in out else len(out)
+        out[at:at] = ["--kv-unified"]
+        return out, "--kv-unified (one KV stream shared by the slots)", slots
+    if _kv_offload_from_args(out, env) and host_room_for_kv:
+        return (
+            [*out, "--no-kv-offload"],
+            "--no-kv-offload (the KV cache in system memory, model layers stay on the GPU)",
+            slots,
+        )
+    if slots > 1 and slots_from_default and "--parallel" in out:
+        fewer = max(1, slots // 2)
+        return (
+            _with_parallel_slots(
+                out, fewer, n_batch = n_batch, supports_kv_unified = supports_kv_unified
+            ),
+            f"{fewer} parallel slot(s) instead of {slots}",
+            fewer,
+        )
+    return None
+
+
 def _with_parallel_slots(
     cmd: Sequence[str], slots: int, *, n_batch: Optional[int], supports_kv_unified: bool
 ) -> list[str]:
@@ -47790,6 +47864,61 @@ class LlamaCppBackend:
                         _auto_ctx_checkpoints = _decide_auto_ctx_checkpoints()
                         _auto_ckpt_emitted = _emit_auto_ctx_checkpoints(cmd)
                         healthy = _spawn_and_wait(cmd, label = "-single-seq")
+
+                # A KV cache write the backend cannot cover: step down (unified KV, KV in system
+                # memory, fewer Studio-chosen slots) before the FA, drafter, projector and CPU rungs,
+                # none of which changes the cache. UNSLOTH_KV_WRITE_STEPDOWN=0 skips it.
+                _kvw_rungs = 0
+                while (
+                    not healthy
+                    and not _load_cancelled()
+                    and _kvw_rungs < 3
+                    and _kv_write_stepdown_enabled()
+                ):
+                    _kvw_failure = _kv_write_failure("\n".join(self._stdout_lines))
+                    if _kvw_failure is None:
+                        break
+                    try:
+                        _kvw_avail = self._available_system_memory_mib()
+                    except Exception:  # noqa: BLE001 -- unreadable: let the child decide
+                        _kvw_avail = None
+                    _kvw_step = _kv_write_stepdown(
+                        _last_spawn_cmd,
+                        env,
+                        _kvw_failure,
+                        slots = int(n_parallel or 1),
+                        slots_from_default = bool(intent.n_parallel_from_default)
+                        and not _extra_args_set_any_flag(extra_args, {"--parallel", "-np"})
+                        and env.get("LLAMA_ARG_N_PARALLEL") is None,
+                        supports_kv_unified = bool(server_caps.get("supports_kv_unified")),
+                        host_room_for_kv = _kvw_avail is None
+                        or not kv_cache_bytes
+                        or kv_cache_bytes / (1024 * 1024) + _HOST_RAM_HEADROOM_MIB <= _kvw_avail,
+                        n_batch = n_batch,
+                    )
+                    if _kvw_step is None:
+                        break
+                    _kvw_cmd, _kvw_what, _kvw_slots = _kvw_step
+                    _kvw_rungs += 1
+                    logger.warning(
+                        "llama-server could not write layer %s's KV cache on %s (one write "
+                        "covers the whole layer); retrying with %s, keeping the context and the "
+                        "GPU. %s",
+                        _kvw_failure.get("layer"),
+                        _kvw_failure.get("device"),
+                        _kvw_what,
+                        "Expect slower decode: attention reads the cache from system memory."
+                        if "--no-kv-offload" in _kvw_what
+                        else (
+                            "Concurrent requests will queue."
+                            if _kvw_slots < int(n_parallel or 1)
+                            else "Speed is unchanged."
+                        ),
+                    )
+                    self._kill_process()
+                    cmd = _kvw_cmd
+                    n_parallel = _kvw_slots
+                    healthy = _spawn_and_wait(cmd, label = "-kvwrite")
 
                 # FA kernels hard-crash on some ROCm builds; retry FA-off before dropping vision or MTP.
                 # An abort after a GPU allocation failure is out of memory, not the FA kernel:
