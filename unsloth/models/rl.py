@@ -6558,7 +6558,13 @@ def _tree_gdn_callers(
             continue
         seen_types.add(type(module))
         callers, seen = [], set()
-        todo = [(getattr(type(module), "forward", None), 0)]
+        # A wrapper around the class forward is the same call, not a deeper one: unwrap it at depth 0. Otherwise one
+        # more wrapper (the float16 gated-norm one) pushes the conv helper past the cap and the layer gets no plan.
+        todo, fn = [], getattr(type(module), "forward", None)
+        while fn is not None and len(todo) < 8:
+            fn = getattr(fn, "__func__", fn)
+            todo.append((fn, 0))
+            fn = getattr(fn, "__wrapped__", None)
         while todo:
             fn, depth = todo.pop()
             fn = getattr(fn, "__func__", fn)
