@@ -515,6 +515,44 @@ def test_forced_cpu_layout_on_a_cuda_host_without_nccl_uses_gloo(monkeypatch):
     assert inits == ["gloo"]
 
 
+@pytest.mark.parametrize("xccl", [False, None])
+def test_xpu_layout_without_xccl_gives_a_clear_error_before_init_process_group(monkeypatch, xccl):
+    import torch.distributed as dist
+
+    env = _parallel_env()
+    inits = _fake_cuda(monkeypatch, nccl = True)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(torch.xpu, "is_available", lambda: True, raising = False)
+    monkeypatch.setattr(torch.xpu, "set_device", lambda device: None, raising = False)
+    if xccl is None:
+        monkeypatch.delattr(dist, "is_xccl_available", raising = False)
+    else:
+        monkeypatch.setattr(dist, "is_xccl_available", lambda: xccl, raising = False)
+    for name in ("UNSLOTH_FORCE_CPU", "UNSLOTH_ALLOW_CPU"):
+        monkeypatch.delenv(name, raising = False)
+    layout = env.ParallelLayout(2, 1, 2, False)
+    with pytest.raises(RuntimeError, match = "has no XCCL backend"):
+        layout.mesh()
+    assert inits == []
+
+
+def test_xpu_layout_with_xccl_reaches_init_process_group(monkeypatch):
+    import torch.distributed as dist
+
+    env = _parallel_env()
+    inits = _fake_cuda(monkeypatch, nccl = False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(torch.xpu, "is_available", lambda: True, raising = False)
+    monkeypatch.setattr(torch.xpu, "set_device", lambda device: None, raising = False)
+    monkeypatch.setattr(dist, "is_xccl_available", lambda: True, raising = False)
+    for name in ("UNSLOTH_FORCE_CPU", "UNSLOTH_ALLOW_CPU"):
+        monkeypatch.delenv(name, raising = False)
+    layout = env.ParallelLayout(2, 1, 2, False)
+    with pytest.raises(RuntimeError, match = "init_process_group reached"):
+        layout.mesh()
+    assert inits == ["cpu:gloo,xpu:xccl"]
+
+
 def test_rocm_layout_without_rccl_gives_a_clear_error_before_init_process_group(monkeypatch):
     env = _parallel_env()
     inits = _fake_cuda(monkeypatch, nccl = False)

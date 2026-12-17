@@ -772,16 +772,26 @@ class ParallelLayout:
         return [(name, size) for name, size in dims if size > 1]
 
     def check_backend(self):
-        """RuntimeError when mesh() would need NCCL (CUDA GPUs; RCCL under the same name on ROCm, no process
-        group yet) on a PyTorch build without it (native Windows): before any model loads, instead of failing in
-        init_process_group."""
+        """RuntimeError when mesh() would need NCCL (CUDA GPUs; RCCL under the same name on ROCm) or XCCL
+        (Intel XPU), no process group yet, on a PyTorch build without it: before any model loads, instead of
+        failing in init_process_group."""
         import torch
         import torch.distributed as dist
 
-        if not dist.is_available() or dist.is_initialized() or dist.is_nccl_available():
+        if not dist.is_available() or dist.is_initialized():
             return
-        if _local_accelerator(torch) != "cuda":
-            return  # XPU, CPU or UNSLOTH_FORCE_CPU=1: mesh() uses no NCCL
+        accelerator = _local_accelerator(torch)
+        if accelerator == "xpu":
+            is_xccl_available = getattr(dist, "is_xccl_available", None)
+            if is_xccl_available is not None and is_xccl_available():
+                return
+            raise RuntimeError(
+                f"Unsloth: {self.env_vars} ({self}) runs its collectives over XCCL on Intel XPU, but this "
+                "PyTorch build has no XCCL backend (torch.distributed.is_xccl_available() is False). Use a "
+                "PyTorch XPU build with XCCL (2.8 or newer), or train on one XPU."
+            )
+        if accelerator != "cuda" or dist.is_nccl_available():
+            return
         rocm = getattr(torch.version, "hip", None) is not None
         if (torch.version.cuda is None and not rocm) or not torch.cuda.is_available():
             return  # CPU (gloo) or a non-CUDA accelerator build
