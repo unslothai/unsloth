@@ -265,8 +265,13 @@ def test_an_automatic_job_checks_every_new_document_before_embedding_any(
         if texts == ["charlie delta"] and not late:
             (tmp_path / "bad.txt").write_text("different model", encoding = "utf-8")
             late["bad"] = ingestion.start_ingestion(
-                scope, None, None, "bad.txt", str(tmp_path / "bad.txt"),
-                model_name = other, background = False,
+                scope,
+                None,
+                None,
+                "bad.txt",
+                str(tmp_path / "bad.txt"),
+                model_name = other,
+                background = False,
             )[0]
             monkeypatch.setattr(embeddings, "_identity_backend_is_llama", lambda name: True)
             late["good"] = _ingest(tmp_path, scope, "good.txt", "same model")
@@ -282,9 +287,7 @@ def test_an_automatic_job_checks_every_new_document_before_embedding_any(
     assert _row(waiting)[0].startswith("llama-server:")
     assert _row(late["good"])[0].startswith("llama-server:")
     assert _row(late["bad"])[0] == embeddings.embedding_identity(other)
-    assert sum(
-        texts == ["same model"] for model, texts in models["encoded"] if model == OLD
-    ) == 1
+    assert sum(texts == ["same model"] for model, texts in models["encoded"] if model == OLD) == 1
 
 
 def test_failures_keep_the_old_index_and_only_a_streak_ends_the_job(models, tmp_path, monkeypatch):
