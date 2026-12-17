@@ -55,7 +55,7 @@ import {
 } from "./api";
 import { type ConnectValues, ConnectorConnect } from "./connector-connect";
 import { ConnectorDetail } from "./connector-detail";
-import { ConnectorGallery } from "./connector-gallery";
+import { AppSectionHeading, ConnectorGallery } from "./connector-gallery";
 import {
   type ConnectorProbe,
   type ConnectorView as View,
@@ -734,9 +734,7 @@ export function ConnectorsPage() {
       {matches.length > 0 && (
         <section className="flex flex-col gap-2" data-settings-label={t("settings.connectors.yours")}>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="settings-heading flex items-center gap-2 text-base font-semibold font-heading">
-              {t("settings.connectors.yours")}
-            </h2>
+            <AppSectionHeading title={t("settings.connectors.yours")} />
             {checkable.length > 0 && (
               <Button
                 type="button" variant="ghost" size="sm"
@@ -749,7 +747,7 @@ export function ConnectorsPage() {
               </Button>
             )}
           </div>
-          <div className="divide-y divide-border/60 rounded-xl border border-border/80 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]">
+          <div className="-mx-3 grid grid-cols-1 gap-x-4 gap-y-1 @min-[570px]:grid-cols-2">
             {matches.map((server) => {
               const entry = entryFor(server);
               return (

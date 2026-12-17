@@ -24,26 +24,28 @@ export function SetupStep({ n, title, children, link }: {
   link?: { label: string; url: string };
 }) {
   return (
-    <li className="flex flex-col gap-2 py-4">
-      {/* Number, title and button share one centred row, so a button's height cannot push the title off the number. */}
-      <div className="flex min-h-6 flex-wrap items-center gap-x-3 gap-y-1">
-        <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-foreground">
+    // Laid out like SettingsRow: text on the left, the button in its own column on the title line.
+    <li className={cn("flex flex-wrap justify-end gap-x-6 gap-y-2 py-4", children ? "items-start" : "items-center")}>
+      <div className="flex min-w-[calc(11rem*var(--ui-space-scale,1))] flex-1 basis-0 gap-3">
+        {/* -my-0.5 centres the 24px badge on the title's 20px line without moving that line. */}
+        <span className="-my-0.5 flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-foreground">
           {n}
         </span>
-        <span className="min-w-0 text-sm font-medium">{title}</span>
-        {link && (
-          <Button
-            type="button" size="sm" variant="outline" className="ms-auto"
-            onClick={() => openExternalLink(link.url)}
-          >
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <span className="text-sm font-medium text-foreground">{title}</span>
+          {children && (
+            <div className="flex min-w-0 flex-col items-stretch gap-2 text-xs leading-relaxed text-muted-foreground">
+              {children}
+            </div>
+          )}
+        </div>
+      </div>
+      {link && (
+        <div data-title-line-control={children ? true : undefined} className="flex shrink-0">
+          <Button type="button" size="sm" variant="outline" onClick={() => openExternalLink(link.url)}>
             {link.label}
             <HugeiconsIcon icon={ArrowUpRight01Icon} data-icon="inline-end" />
           </Button>
-        )}
-      </div>
-      {children && (
-        <div className="flex min-w-0 flex-col items-stretch gap-2 ps-9 text-xs leading-relaxed text-muted-foreground">
-          {children}
         </div>
       )}
     </li>
@@ -236,6 +238,14 @@ function connectorLogoSrc(connectorId: string | null | undefined): string | unde
   if (connectorId === "huggingface") return `${base}hub/profile/logo/hf.svg`;
   if (PNG_LOGO_IDS.has(connectorId)) return `${base}connector-logos/${connectorId}.png?v=${LOGO_VERSION}`;
   return SVG_LOGO_IDS.has(connectorId) ? `${base}connector-logos/${connectorId}.svg?v=${LOGO_VERSION}` : undefined;
+}
+
+export function AppIcon({ connectorId, name }: { connectorId?: string | null; name: string }) {
+  return (
+    <span className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-border/70 bg-background dark:border-white/10 dark:bg-[rgb(255_255_255_/_calc(0.04*var(--contrast-wash-gain,1)))]">
+      <ConnectorLogo connectorId={connectorId} name={name} className="size-6" />
+    </span>
+  );
 }
 
 export function ConnectorLogo({ connectorId, name, className }: {

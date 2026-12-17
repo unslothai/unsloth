@@ -11,11 +11,12 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Login03Icon, MoreHorizontalIcon, SlidersHorizontalIcon, Wifi02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { ConnectorLogo } from "./connector-layout";
+import { AppIcon } from "./connector-layout";
 import type { ConnectorStatus } from "./connector-model";
 
 export function ConnectorRow({
@@ -45,15 +46,15 @@ export function ConnectorRow({
     <div
       data-connector-server={server.id}
       data-connector-enabled={server.is_enabled}
-      className="flex min-w-0 items-center gap-1 px-2.5 py-2 @min-[520px]:gap-3"
+      className="group/row flex min-w-0 items-center gap-1 rounded-xl px-1.5 transition-colors hover:bg-muted/70 has-[[data-state=open]]:bg-muted/70 dark:hover:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:has-[[data-state=open]]:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] @min-[520px]:gap-2"
     >
       <button
         type="button"
         onClick={onOpen}
         aria-label={`${t("shell.search.footer.open")} ${server.display_name}`}
-        className="flex min-w-0 flex-1 items-center gap-3 rounded-lg p-1.5 text-start transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="flex min-w-0 flex-1 items-center gap-3.5 rounded-xl py-2.5 ps-1.5 text-start focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
       >
-        <ConnectorLogo connectorId={connectorId} name={server.display_name} />
+        <AppIcon connectorId={connectorId} name={server.display_name} />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="truncate text-sm font-medium" title={server.display_name}>
             {server.display_name}
@@ -91,7 +92,7 @@ export function ConnectorRow({
             type="button"
             size="icon-sm"
             variant="ghost"
-            className="size-8 text-muted-foreground"
+            className="size-9 rounded-lg text-muted-foreground hover:text-foreground data-[state=open]:bg-muted data-[state=open]:text-foreground dark:data-[state=open]:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]"
             disabled={busy}
             aria-label={`${t("library.menu.moreActions")} · ${server.display_name}`}
           >
@@ -114,6 +115,7 @@ export function ConnectorRow({
               {t("settings.connectors.check")}
             </DropdownMenuItem>
           )}
+          <DropdownMenuSeparator />
           <DropdownMenuItem variant="destructive" onSelect={onDelete}>
             <HugeiconsIcon icon={TrashIcon} />
             {t("settings.connectors.remove")}
