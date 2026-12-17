@@ -4316,7 +4316,7 @@ function capParamsToLoadedContext(
   const residentContextCap = isExternalModelId(params.checkpoint)
     ? null
     : state.loadedContextLength;
-  const cap = loadedContextFor(params.checkpoint) ?? residentContextCap;
+  const cap = loadedContextFor(params.checkpoint) ?? residentContextCap ?? externalDisplayCap(params.checkpoint);
   // A migrated row can carry the Max marker; on screen it is this load's window.
   if (params.maxTokens === REMEMBERED_MAX_TOKENS_MAX) {
     return { ...params, maxTokens: cap ?? state.params.maxTokens };
@@ -5686,7 +5686,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           : limit !== undefined ? { ...loadBase, maxTokens: limit } : loadBase,
         params.checkpoint,
         replayed,
-        options?.maxTokensCap,
+        options?.maxTokensCap ?? (replayed ? externalDisplayCap(params.checkpoint) ?? undefined : undefined),
       );
       // The chat's pinned sampling goes on top of the replay; live store only.
       const effective = replayed
@@ -6062,7 +6062,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         deferred ? { ...loadBase, ...deferred.values } : loadBase,
         modelId,
         checkpointChanged,
-        options?.maxTokensCap,
+        options?.maxTokensCap ?? (checkpointChanged ? externalDisplayCap(modelId) ?? undefined : undefined),
       );
       const limit = !checkpointChanged ? liveReceivedLimit(state, options?.maxTokensCap) : undefined;
       // The same model reloaded at a new context replays nothing, so Max has to follow the window here.
@@ -6308,7 +6308,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
               checkpoint,
               true,
               loadedContextFor(checkpoint) ??
-                (isExternalModelId(checkpoint) ? undefined : state.loadedContextLength ?? undefined),
+                (isExternalModelId(checkpoint) ? externalDisplayCap(checkpoint) ?? undefined : state.loadedContextLength ?? undefined),
             )
           : null;
       for (const key of THREAD_SCOPED_SETTING_KEYS) {
