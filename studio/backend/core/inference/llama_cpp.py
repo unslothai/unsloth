@@ -8514,12 +8514,28 @@ _CTX_HALVE_FLOOR = _FIT_MIN_CTX
 _CTX_HALVE_MAX = 8
 
 
+# llama.cpp builds whose fit refuses a load that cannot meet its target at the asked context
+# (common/fit.cpp, "not loading the model"): no GPU allocation fails, the server exits at load.
+_FIT_REFUSED_AT_CTX_MARKER = "the model does not fit at this context size"
+_FIT_REFUSAL_HALVES_CTX_ENV = "UNSLOTH_FIT_REFUSAL_HALVES_CTX"
+
+
+def _fit_refused_at_ctx(output: str, env: Optional[Mapping[str, str]] = None) -> bool:
+    raw = str((os.environ if env is None else env).get(_FIT_REFUSAL_HALVES_CTX_ENV, "1"))
+    if raw.strip().lower() in ("0", "false", "no", "off"):
+        return False
+    return _FIT_REFUSED_AT_CTX_MARKER in (output or "")
+
+
 def _halved_ctx_after_oom(cmd: Sequence[str], output: str, is_memory_failure) -> Optional[int]:
-    """Half of the launched -c when the context could not be created for lack of GPU memory;
-    None when there is no -c, the failure is something else, or half drops below the floor."""
-    if "-c" not in cmd or "failed to create context with model" not in output:
+    """Half of the launched -c when the context could not be created for lack of GPU memory, or
+    the fit refused it; None when there is no -c, the failure is something else, or half drops
+    below the floor. Callers only pass a context Studio chose."""
+    if "-c" not in cmd:
         return None
-    if not is_memory_failure(output):
+    if not _fit_refused_at_ctx(output) and (
+        "failed to create context with model" not in output or not is_memory_failure(output)
+    ):
         return None
     try:
         ctx = int(cmd[list(cmd).index("-c") + 1])
