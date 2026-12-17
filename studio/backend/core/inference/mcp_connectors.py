@@ -842,9 +842,11 @@ async def _scoped_sign_in(url: str, flow: SignInFlow, oauth: dict) -> None:
 
 async def _list_signed_in(server: dict, flow: SignInFlow, oauth: dict):
     from core.inference.mcp_client import (
+        OAUTH_FLOW_WEB,
         list_tools_async,
         oauth_sign_in_state,
         parse_server_headers,
+        probe_timeout,
     )
 
     url = server["url"]
@@ -863,7 +865,10 @@ async def _list_signed_in(server: dict, flow: SignInFlow, oauth: dict):
     tools = await list_tools_async(
         url = url,
         headers = parse_server_headers(server),
-        timeout = SIGN_IN_WINDOW_SECONDS + _DISCOVERY_SECONDS,
+        # Consent already happened for scoped and native sign-ins: discovery is a plain probe.
+        timeout = probe_timeout(url, True, OAUTH_FLOW_WEB)
+        if scoped or native
+        else SIGN_IN_WINDOW_SECONDS + _DISCOVERY_SECONDS,
         use_oauth = True,
         **({"oauth_flow": "web"} if scoped or native else {"oauth_web": flow}),
         **oauth,
