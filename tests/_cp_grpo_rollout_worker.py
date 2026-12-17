@@ -37,6 +37,12 @@ cp.DEVICE_TYPE_TORCH = "cpu"
 cp._check_cp_model = lambda *a, **k: None
 cp.attach_rl_hooks = lambda *a, **k: None
 cp._decoders = lambda model: []
+# The CPU route refuses context parallelism outside SFT (#24178): with no Ulysses attention every rank would
+# train plainly data parallel. The stubs above stand in for that attention side, and this harness only checks
+# the GRPO rollout sharing, so lift the refusal here (tests/test_cpu_route_cp_non_sft.py holds it).
+_cpu_route = sys.modules.get("unsloth._cpu_init")
+if _cpu_route is not None and hasattr(_cpu_route, "_refuse_cpu_cp"):
+    _cpu_route._refuse_cpu_cp = lambda *a, **k: None
 
 V = 512
 fixture = os.path.join(out, "tiny")

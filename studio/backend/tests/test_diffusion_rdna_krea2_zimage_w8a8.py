@@ -153,18 +153,47 @@ def test_krea2_w8a8_quantises_on_the_card(gfx1151, monkeypatch):
 
 
 def test_image_load_quantises_inside_the_card_scope():
+    # Read the load path as an AST, not as text: a formatter wrapping the call (as #24143 did) must not break this.
+    import ast
     from pathlib import Path
 
     src = (Path(__file__).resolve().parents[1] / "core" / "inference" / "diffusion.py").read_text(
         encoding = "utf-8"
     )
-    i = re.search(r"quant_device = \(?\s*rdna_w8a8_host_quant_device\(", src).start()
-    block = src[i : i + 2000]
-    assert 'native_kwargs.get("act_int8")' in block
-    assert "quantise_host_linears_on(quant_device)" in block
-    assert block.index("quantise_host_linears_on(quant_device)") < block.index(
-        "quantize_transformer("
-    )
+    tree = ast.parse(src)
+
+    def calls(node, name):
+        return [
+            c
+            for c in ast.walk(node)
+            if isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id == name
+        ]
+
+    picks = [
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "quant_device" for t in n.targets)
+        and calls(n.value, "rdna_w8a8_host_quant_device")
+    ]
+    assert len(picks) == 1, [p.lineno for p in picks]
+    (rdna,) = calls(picks[0].value, "rdna_w8a8_host_quant_device")
+    assert "native_kwargs.get('act_int8')" in [ast.unparse(a) for a in rdna.args], ast.unparse(rdna)
+    # The denoiser is quantised inside quantise_host_linears_on(quant_device), after the device is picked.
+    scopes = [
+        w
+        for w in ast.walk(tree)
+        if isinstance(w, ast.With)
+        and w.lineno > picks[0].lineno
+        and any(
+            ast.unparse(item.context_expr) == "quantise_host_linears_on(quant_device)"
+            for item in w.items
+        )
+        and any(calls(stmt, "quantize_transformer") for stmt in w.body)
+    ]
+    assert (
+        scopes
+    ), "quantize_transformer no longer runs inside quantise_host_linears_on(quant_device)"
 
 
 @pytest.mark.parametrize("arch, pinned", [("gfx1151", True), ("gfx1100", False), (None, False)])
