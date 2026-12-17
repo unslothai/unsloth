@@ -25,7 +25,7 @@ import {
   committedServerTuningState,
 } from "./lib/server-tuning-fields";
 import { TooltipIconButton } from "@/components/assistant-ui/tooltip-icon-button";
-import { PlusSkillRows, usePlusSkillMatches } from "@/components/assistant-ui/plus-menu-skills";
+import { PlusAddSkillRow, PlusSkillRows, usePlusSkillMatches } from "@/components/assistant-ui/plus-menu-skills";
 import { ComposerDraftPreview } from "@/components/assistant-ui/composer-draft-preview";
 import { useExpandedComposerFill } from "@/components/assistant-ui/use-expanded-composer-fill";
 import { useChatPreferencesStore } from "./stores/chat-preferences-store";
@@ -53,6 +53,8 @@ import {
   matchesPlusQuery,
   plusHeadingLabel,
   plusMenuGroups,
+  plusRowSegments,
+  PLUS_MENU_SECTIONS,
   usePlusMenuPlacement,
   usePlusMenuSearch,
   usePlusCloseOnNoResults,
@@ -838,8 +840,6 @@ export function SharedComposer({
   }, []);
   const plusOrder = usePlusMenuPrefsStore((s) => s.order);
   const plusPins = usePlusMenuPrefsStore((s) => s.pins);
-  const showConnectedApps = usePlusMenuPrefsStore((s) => s.showConnectedApps);
-  const showSkillRows = usePlusMenuPrefsStore((s) => s.showSkills);
   const plusHeadingLabels = usePlusMenuPrefsStore((s) => s.headingLabels);
   const plusWidth = usePlusMenuPrefsStore((s) => s.widthPercent);
   const plusDescriptions = usePlusMenuPrefsStore((s) => s.showDescriptions);
@@ -2531,8 +2531,9 @@ export function SharedComposer({
   const searchOn = (on: boolean) => search.query !== "" || !on;
   // Outside the panel, so the MCP and Skills dialogs survive it closing.
   const mcpMenu = useMcpMenu({ watch: false, openDialog: afterPlusPanelCloses });
-  const connectorsShown = plusPins.mcp !== false && supportsTools;
+  const connectorsShown = supportsTools;
   const [skillsDialogOpen, setSkillsDialogOpen] = useState(false);
+  const [skillsDialogNew, setSkillsDialogNew] = useState(false);
   const setPlusMenuOpen = (open: boolean) => {
     setPlusOpen(open);
     if (open) {
@@ -2876,7 +2877,12 @@ export function SharedComposer({
                 </DropdownMenuItem>
     ),
   };
+  // Search reaches a section's rows even when its pin hides it.
+  const sectionShown = (key: string) =>
+    (!!query || plusPins[key as PlusMenuItemId] !== false) &&
+    (key === "connectedApps" ? connectors != null : skillMatches.length > 0 || addSkillShown);
   const rowShown = (key: string) =>
+    PLUS_MENU_SECTIONS.has(key) ? sectionShown(key) :
     key in contextualRows
       ? contextualRows[key].on && shows(key)
       : plusPins[key as PlusMenuItemId] !== false && panelNodes[key as PlusMenuItemId] != null && shows(key);
@@ -2884,18 +2890,31 @@ export function SharedComposer({
     id,
     ...Object.keys(contextualRows).filter((key) => contextualRows[key].after === id),
   ];
-  const groups = plusMenuGroups(plusOrder, { projectsLast: true })
-    .map((group) => ({ heading: group.heading, rows: group.items.flatMap(withContextual).filter(rowShown) }))
-    .filter((group) => group.rows.length > 0);
   const connectors =
-    connectorsShown && (query || showConnectedApps) ? mcpMenu.renderConnectors(query, () => setPlusMenuOpen(false)) : null;
+    connectorsShown ? mcpMenu.renderConnectors(query, () => setPlusMenuOpen(false)) : null;
   const { matches: skillMatches, pending: skillsPending } = usePlusSkillMatches(
     query,
     // Like the tool pills: unknown until a model loads, so list skills rather than nothing.
     skillsSwitchOn && (supportsTools || !modelLoaded),
     supportsTools || !modelLoaded,
   );
-  const noResults = !!query && groups.length === 0 && skillMatches.length === 0 && !skillsPending && !imagePickerOpen && !connectors;
+  const addSkillShown = matchesPlusQuery("addSkill", query, t("chatComposer.addSkill"));
+  const groups = plusMenuGroups(plusOrder, { projectsLast: true })
+    .map((group) => ({ heading: group.heading, rows: group.items.flatMap(withContextual).filter(rowShown) }))
+    .filter((group) => group.rows.length > 0);
+  const sectionNode = (key: string) =>
+    key === "connectedApps" ? (
+      connectors
+    ) : (
+      <>
+        {query ? null : <PlusMenuSection>{t("skills.title")}</PlusMenuSection>}
+        <PlusSkillRows skills={skillMatches} inputRef={textareaRef} setText={setCurrentText} />
+        {addSkillShown ? (
+          <PlusAddSkillRow onAdd={() => afterPlusPanelCloses(() => { setSkillsDialogNew(true); setSkillsDialogOpen(true); })} />
+        ) : null}
+      </>
+    );
+  const noResults = !!query && groups.length === 0 && skillMatches.length === 0 && !skillsPending && !imagePickerOpen && !connectors && !addSkillShown;
   usePlusCloseOnNoResults(noResults, () => setPlusMenuOpen(false));
   const flatMenu = !groups[0]?.heading;
 
@@ -3030,7 +3049,14 @@ export function SharedComposer({
               onOpenChange={setNewProjectOpen}
             />
             {mcpMenu.dialogs}
-            <ChatSkillsDialog open={skillsDialogOpen} onOpenChange={setSkillsDialogOpen} />
+            <ChatSkillsDialog
+        open={skillsDialogOpen}
+        onOpenChange={(open) => {
+          setSkillsDialogOpen(open);
+          if (!open) setSkillsDialogNew(false);
+        }}
+        startNew={skillsDialogNew}
+      />
             {/* Same + menu as single-chat (ComposerToolsMenu), wired to the compare composer's own file/audio
                 inputs and tools. */}
             <DropdownMenu open={plusOpen} onOpenChange={setPlusMenuOpen} modal={false}>
@@ -3073,27 +3099,30 @@ export function SharedComposer({
               >
                 {imagePickerOpen ? <CreateImageModelPicker onClose={() => setPlusMenuOpen(false)} /> : (
         <PlusMenuQueryContext.Provider value={query}>
-                {groups.map((group, index) => (
-                  <Fragment key={group.heading ?? `top-${index}`}>
-                  <PlusMenuGroup>
-                    {query || !group.heading ? null : (
-                      <PlusMenuSection>{plusHeadingLabel(group.heading, plusHeadingLabels)}</PlusMenuSection>
-                    )}
-                    {group.rows.map((key) => (
-                      <Fragment key={key}>
-                        {key in contextualRows ? contextualRows[key].node : panelNodes[key as PlusMenuItemId]}
-                      </Fragment>
-                    ))}
-                  </PlusMenuGroup>
-                </Fragment>
-                ))}
-                {connectors ? <PlusMenuGroup>{connectors}</PlusMenuGroup> : null}
-                {skillMatches.length > 0 && (query || (plusPins.skills !== false && showSkillRows)) ? (
-                  <PlusMenuGroup>
-                    {query ? null : <PlusMenuSection>{t("skills.title")}</PlusMenuSection>}
-                    <PlusSkillRows skills={skillMatches} inputRef={textareaRef} setText={setCurrentText} />
-                  </PlusMenuGroup>
-                ) : null}
+                {groups.map((group, index) => {
+                  const segments = plusRowSegments(group.rows);
+                  const headingAt = segments.findIndex((segment) => !segment.section);
+                  return (
+                    <Fragment key={group.heading ?? `top-${index}`}>
+                      {segments.map((segment, at) =>
+                        segment.section ? (
+                          <PlusMenuGroup key={segment.keys[0]}>{sectionNode(segment.keys[0])}</PlusMenuGroup>
+                        ) : (
+                          <PlusMenuGroup key={`rows-${at}`}>
+                            {query || !group.heading || at !== headingAt ? null : (
+                              <PlusMenuSection>{plusHeadingLabel(group.heading, plusHeadingLabels)}</PlusMenuSection>
+                            )}
+                            {segment.keys.map((key) => (
+                              <Fragment key={key}>
+                                {key in contextualRows ? contextualRows[key].node : panelNodes[key as PlusMenuItemId]}
+                              </Fragment>
+                            ))}
+                          </PlusMenuGroup>
+                        ),
+                      )}
+                    </Fragment>
+                  );
+                })}
                 </PlusMenuQueryContext.Provider>
                 )}
                 {imagePickerOpen ? null : <PlusMenuFooter />}

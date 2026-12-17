@@ -7466,6 +7466,7 @@ export const it = {
     removeAudio: "Rimuovi audio",
     toolsAndAttachments: "Strumenti e allegati",
     addConnectors: "Collega app",
+    addSkill: "Nuova competenza",
     addFilesAndMore: "Aggiungi file e altro",
     uploadAudio: "Carica audio",
     chatWithFiles: "Chatta con i file",

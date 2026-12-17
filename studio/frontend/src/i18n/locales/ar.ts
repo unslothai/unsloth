@@ -7395,6 +7395,7 @@ export const ar = {
     removeAudio: "إزالة الملف الصوتي",
     toolsAndAttachments: "الأدوات والمرفقات",
     addConnectors: "ربط تطبيقات",
+    addSkill: "مهارة جديدة",
     addFilesAndMore: "إضافة ملفات والمزيد",
     uploadAudio: "رفع ملف صوتي",
     chatWithFiles: "المحادثة مع الملفات",

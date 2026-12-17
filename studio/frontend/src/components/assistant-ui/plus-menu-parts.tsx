@@ -203,6 +203,8 @@ export const PLUS_ITEM_LABELS: Record<PlusMenuItemId, string> = {
   projects: "Projects",
   characters: "Characters",
   assistants: "Assistants",
+  connectedApps: "Connected apps",
+  skillList: "Skill list",
 };
 
 export const PLUS_ITEM_DESCRIPTIONS = {
@@ -239,6 +241,7 @@ const SEARCH_LABELS: Record<string, string> = {
   assistants: "Assistant chat",
   permissions: "Tool permissions",
   addConnectors: "Connect apps",
+  addSkill: "Add skill",
 };
 
 const SEARCH_KEYWORDS: Record<string, string> = {
@@ -264,6 +267,7 @@ const SEARCH_KEYWORDS: Record<string, string> = {
   assistants: "assistant helper template task",
   permissions: "sandbox approve access",
   addConnectors: "mcp plugins integrations apps",
+  addSkill: "new create skill",
 };
 
 /** Descriptions are left out: their incidental words matched unrelated rows. */
@@ -617,7 +621,7 @@ export function usePlusMenuSearch(
   return { query, onKeyDown, reset, restoreDraft, contentRef, contentProps };
 }
 
-export { plusHeadingLabel, plusMenuGroups } from "@/features/chat/stores/plus-menu-prefs-store";
+export { PLUS_MENU_SECTIONS, plusHeadingLabel, plusMenuGroups, plusRowSegments } from "@/features/chat/stores/plus-menu-prefs-store";
 
 const COMPOSER_SURFACE = ".unsloth-composer-surface";
 const PANEL_GAP = 6;

@@ -139,7 +139,7 @@ export function menuConnectors(
   });
 }
 
-const MENU_SUGGEST_UNTIL = 3;
+const MENU_SUGGEST_UNTIL = 2;
 export const MENU_CONNECTOR_ROWS = 5;
 
 export function rankMenuConnectors<T extends { server: McpServerConfig }>(
@@ -159,7 +159,7 @@ export function rankMenuConnectors<T extends { server: McpServerConfig }>(
     .map(({ row }) => row);
 }
 
-const MENU_DEFAULT_IDS = ["gmail", "google-drive", "google-calendar", "google-docs", "google-sheets", "slack", "discord"];
+const MENU_DEFAULT_IDS = ["gmail", "google-drive", "telegram", "google-calendar", "google-docs", "slack", "discord"];
 
 export function menuSuggestedConnectors(
   servers: readonly McpServerConfig[],

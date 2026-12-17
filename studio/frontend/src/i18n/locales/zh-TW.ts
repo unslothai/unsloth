@@ -7452,6 +7452,7 @@ export const zhTW = {
     removeAudio: "移除音訊",
     toolsAndAttachments: "工具與附件",
     addConnectors: "連結應用程式",
+    addSkill: "新增技能",
     addFilesAndMore: "新增檔案等項目",
     uploadAudio: "上傳音訊",
     chatWithFiles: "與檔案聊天",

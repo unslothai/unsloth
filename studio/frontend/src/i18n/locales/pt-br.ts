@@ -7425,6 +7425,7 @@ export const ptBR = {
     removeAudio: "Remover áudio",
     toolsAndAttachments: "Ferramentas e anexos",
     addConnectors: "Conectar apps",
+    addSkill: "Nova habilidade",
     addFilesAndMore: "Adicionar arquivos e mais",
     uploadAudio: "Enviar áudio",
     chatWithFiles: "Conversar com arquivos",

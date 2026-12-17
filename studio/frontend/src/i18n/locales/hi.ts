@@ -7405,6 +7405,7 @@ export const hi = {
     removeAudio: "ऑडियो हटाएँ",
     toolsAndAttachments: "टूल और अटैचमेंट",
     addConnectors: "ऐप्स कनेक्ट करें",
+    addSkill: "नया कौशल",
     addFilesAndMore: "फ़ाइलें और अन्य चीज़ें जोड़ें",
     uploadAudio: "ऑडियो अपलोड करें",
     chatWithFiles: "फ़ाइलों के साथ चैट",

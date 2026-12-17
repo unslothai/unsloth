@@ -7894,6 +7894,7 @@ export const es419 = {
     removeAudio: "Quitar audio",
     toolsAndAttachments: "Herramientas y adjuntos",
     addConnectors: "Conectar apps",
+    addSkill: "Nueva skill",
     addFilesAndMore: "Agregar archivos y más",
     uploadAudio: "Subir audio",
     chatWithFiles: "Chatear con archivos",

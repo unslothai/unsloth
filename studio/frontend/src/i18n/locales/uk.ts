@@ -7842,6 +7842,7 @@ export const uk = {
     removeAudio: "Вилучити аудіо",
     toolsAndAttachments: "Інструменти та вкладення",
     addConnectors: "Підключити застосунки",
+    addSkill: "Нова навичка",
     addFilesAndMore: "Додати файли й не тільки",
     uploadAudio: "Вивантажити аудіо",
     chatWithFiles: "Чат із файлами",
