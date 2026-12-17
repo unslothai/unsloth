@@ -215,13 +215,6 @@ CONNECTORS: tuple[Connector, ...] = (
         ),
     ),
     _popular(
-        "atlassian",
-        "Atlassian",
-        "Find Jira issues and Confluence pages.",
-        "https://mcp.atlassian.com/v2/mcp",
-        "https://support.atlassian.com/atlassian-rovo-mcp-server/",
-    ),
-    _popular(
         "huggingface",
         "Hugging Face",
         "Find models, datasets, Spaces and papers.",
@@ -254,6 +247,13 @@ CONNECTORS: tuple[Connector, ...] = (
     _google("google-sheets", "Google Sheets", "Read and update spreadsheets.", ("spreadsheets",)),
     _google("google-docs", "Google Docs", "Read and edit documents.", ("documents",)),
     _google("google-slides", "Google Slides", "Read and edit presentations.", ("presentations",)),
+    _work(
+        "atlassian",
+        "Atlassian",
+        "Find Jira issues and Confluence pages.",
+        "https://mcp.atlassian.com/v2/mcp",
+        "https://support.atlassian.com/atlassian-rovo-mcp-server/",
+    ),
     _work(
         "canva",
         "Canva",
@@ -288,13 +288,6 @@ CONNECTORS: tuple[Connector, ...] = (
         "Find conversations and contacts.",
         "https://mcp.intercom.com/mcp",
         "https://developers.intercom.com/docs/guides/mcp",
-    ),
-    _work(
-        "granola",
-        "Granola",
-        "Search meeting notes and transcripts.",
-        "https://mcp.granola.ai/mcp",
-        "https://docs.granola.ai/help-center/sharing/integrations/mcp",
     ),
     _work(
         "webflow",

@@ -9,5 +9,12 @@ for its artwork on the Studio origin.
 | --- | --- |
 | Dropbox | [Dropbox logo kit](https://brand.dropbox.com/logo), `Logos/Dropbox/Glyph/Glyph_128.svg`. The file includes transparent padding. |
 | Discord | [Discord branding](https://discord.com/branding), `Discord-Symbol-Blurple.svg`. |
+| Hugging Face | `https://huggingface.co/front/assets/huggingface_logo-noborder.svg`. |
+| Stripe | stripe.com favicon (`favicon.svg` on `images.stripeassets.com`). |
+| Atlassian | Logo mark from the atlassian.com header (`#1868DB`). |
+| Airtable, Intercom, monday.com | [gilbarbara/logos](https://github.com/gilbarbara/logos): `airtable.svg`, `intercom-icon.svg`, `monday-icon.svg`. |
+| ClickUp, Canva, Supabase | [svgl](https://github.com/pheralb/svgl), `static/library/`. |
+
+Single-colour glyphs (Simple Icons) are wrong for multi-colour marks: they knock out detail such as the Hugging Face face and hands.
 
 These marks identify the respective services and belong to their owners.

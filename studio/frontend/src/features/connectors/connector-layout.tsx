@@ -217,15 +217,14 @@ export function CopyField({ id, value, label }: { id: string; value: string; lab
 
 const SVG_LOGO_IDS = new Set([
   "slack", "notion", "hubspot", "zapier", "github", "atlassian", "huggingface", "airtable", "clickup", "intercom",
-  "webflow", "stripe", "supabase", "discord", "dropbox",
+  "webflow", "stripe", "supabase", "discord", "dropbox", "canva", "monday",
 ]);
 
 const PNG_LOGO_IDS = new Set([
-  "canva", "granola", "monday",
   "gmail", "google-drive", "google-calendar", "google-sheets", "google-docs", "google-slides",
 ]);
 
-const DARK_INVERT = new Set(["notion", "github"]);
+const DARK_INVERT = new Set(["notion", "github", "intercom"]);
 
 function connectorLogoSrc(connectorId: string | null | undefined): string | undefined {
   const base = import.meta.env.BASE_URL;
