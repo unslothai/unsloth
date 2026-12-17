@@ -1333,7 +1333,10 @@ def strix_halo_gpu_present() -> Optional[bool]:
         from . import amd
         targets = amd.amd_kfd_gpu_gfx_targets()
         if targets is not None:
-            return "gfx1151" in targets
+            if "gfx1151" in targets:
+                return True
+            # A node with no gfx_target_version is unclassified, not a different chip; the caller caches False.
+            return None if "" in targets else False
     unanswered = inventory.get("unanswered") or []
     # Unknown with no vendor named is the cold cache, which has asked nobody yet.
     if "amd" in unanswered or (inventory.get("unknown") and not unanswered):

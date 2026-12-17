@@ -76,6 +76,14 @@ def test_linux_without_rocm_userspace_falls_back_to_kfd(monkeypatch):
     assert hw.strix_halo_gpu_present() is False
 
 
+def test_a_kfd_node_with_no_target_is_unknown_not_no(monkeypatch):
+    nameless = {"vendor": "amd", "name": None}
+    _pin_inventory(monkeypatch, _inventory(nameless), system = "Linux", kfd = [""])
+    assert hw.strix_halo_gpu_present() is None
+    _pin_inventory(monkeypatch, _inventory(nameless), system = "Linux", kfd = ["", "gfx1151"])
+    assert hw.strix_halo_gpu_present() is True
+
+
 def test_an_unanswered_amd_probe_is_unknown_not_no(monkeypatch):
     _pin_inventory(monkeypatch, _inventory(unanswered = ["amd"]))
     assert hw.strix_halo_gpu_present() is None
