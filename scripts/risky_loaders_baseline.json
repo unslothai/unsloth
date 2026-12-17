@@ -1099,6 +1099,14 @@
       "reason": "Standalone fallback when loaded without its package (tests): loads the shipped sibling muon_half_gram.py under a literal module name, path built from __file__."
     },
     {
+      "file": "unsloth/optimizers/muon.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "ba0a6dd9eef4c905",
+      "count": 1,
+      "reason": "Standalone fallback when loaded without its package (tests): loads the shipped sibling muon_apply.py (the fused decay and add Triton kernel) under a literal module name, path built from __file__."
+    },
+    {
       "file": "unsloth/optimizers/state_offload.py",
       "rule": "dynamic-import",
       "sink": "spec_from_file_location",
