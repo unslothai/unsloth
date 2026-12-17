@@ -470,6 +470,49 @@ def test_a_job_scans_once_and_re_reads_only_the_next_document(models, tmp_path, 
     assert [t for m, [t] in models["encoded"] if m == NEW] == [f"text {n}" for n in "fedcba"]
 
 
+def test_frequent_refresh_does_not_rescan_every_remaining_document(models, tmp_path, monkeypatch):
+    monkeypatch.setattr(reembed, "_RESCAN_SECONDS", 0.0)
+    for n in range(12):
+        _ingest(tmp_path, store.kb_scope("K20a"), f"{n}.txt", f"text {n}")
+    calls = _count_scans(monkeypatch)
+    models["model"] = NEW
+
+    job = _run_job()
+
+    assert (job["status"], job["done"]) == ("completed", 12)
+    # Initial count, job snapshot, and final empty scan. Refreshes inspect only new rows.
+    assert calls["scan"] <= 3
+
+
+def test_refresh_notices_a_new_document_reusing_the_deleted_max_rowid(
+    models, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(reembed, "_RESCAN_SECONDS", 0.0)
+    scope = store.kb_scope("K20b")
+    ids = [_ingest(tmp_path, scope, f"{n}.txt", f"text {n}") for n in "abc"]
+    late = []
+
+    def replace_c_during_encode(texts):
+        if texts == ["text c"] and not late:
+            with _connect() as conn:
+                store.delete_document(conn, ids[-1])
+            late.append(_ingest(tmp_path, scope, "d.txt", "text d"))
+            late.append(_ingest(tmp_path, scope, "e.txt", "text e"))
+        return False
+
+    models.update(model = NEW, fail = replace_c_during_encode)
+    job = _run_job()
+
+    assert (job["status"], job["done"]) == ("completed", 4)
+    assert [t for m, [t] in models["encoded"] if m == NEW] == [
+        "text c",
+        "text e",
+        "text d",
+        "text b",
+        "text a",
+    ]
+
+
 @pytest.mark.parametrize("rescan", [0.0, 3600.0], ids = ["scan_per_document", "one_scan"])
 def test_documents_added_or_deleted_mid_job_end_as_with_a_scan_per_document(
     models, tmp_path, monkeypatch, rescan

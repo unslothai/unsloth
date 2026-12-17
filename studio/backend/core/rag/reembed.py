@@ -90,6 +90,20 @@ def _stale_documents(conn, identity: str) -> list[dict]:
     ]
 
 
+def _new_stale_documents(conn, identity: str, after_rowid: int, through_rowid: int) -> list[dict]:
+    """Find documents inserted since the last snapshot without revisiting its queue."""
+    rows = conn.execute(
+        _STALE_SQL + " AND d.rowid>? AND d.rowid<=? ORDER BY d.scope LIKE "
+        "'convarchive#_%' ESCAPE '#', d.created_at DESC, d.rowid DESC",
+        (after_rowid, through_rowid),
+    ).fetchall()
+    return [
+        dict(r)
+        for r in rows
+        if not config.embedding_identity_matches(r["embedding_model"], identity)
+    ]
+
+
 def _stale_document(conn, document_id: str, identity: str) -> dict | None:
     """The one document as _stale_documents would list it, or None once it is not stale."""
     row = conn.execute(_STALE_SQL + " AND d.id=?", (document_id,)).fetchone()
@@ -208,7 +222,8 @@ def _run(job: _Job) -> None:
         return not failed_before and (d["id"], d["embedding_model"], identity) not in refused
 
     queue: collections.deque = collections.deque()
-    scanned_for, scanned_at = None, 0.0
+    queued_ids: set[str] = set()
+    scanned_for, scanned_at, last_rowid, last_top_id = None, 0.0, 0, None
     vec_rowids: dict[str, dict[str, list[int]]] = {}
     try:
         while True:
@@ -221,16 +236,56 @@ def _run(job: _Job) -> None:
             conn = rag_db.get_connection()
             try:
                 doc = None
-                if identity == scanned_for and time.monotonic() - scanned_at < _RESCAN_SECONDS:
+                if identity == scanned_for:
                     while queue and doc is None:
                         doc = _stale_document(conn, queue[0], identity)
                         if doc is None or not pending(doc, identity):
                             doc = None
-                            queue.popleft()
+                            queued_ids.discard(queue.popleft())
+                    if doc is not None and time.monotonic() - scanned_at >= _RESCAN_SECONDS:
+                        top = conn.execute(
+                            "SELECT rowid, id FROM documents ORDER BY rowid DESC LIMIT 1"
+                        ).fetchone()
+                        through_rowid, top_id = (top["rowid"], top["id"]) if top else (0, None)
+                        old_top_removed = (
+                            last_top_id is not None
+                            and top_id != last_top_id
+                            and conn.execute(
+                                "SELECT 1 FROM documents WHERE id=?", (last_top_id,)
+                            ).fetchone()
+                            is None
+                        )
+                        if (
+                            through_rowid < last_rowid
+                            or (through_rowid == last_rowid and top_id != last_top_id)
+                            or old_top_removed
+                        ):
+                            # SQLite can reuse the deleted largest rowid, then advance
+                            # beyond it. Its replacement is outside the incremental range.
+                            doc = None
+                        else:
+                            added = [
+                                d
+                                for d in _new_stale_documents(
+                                    conn, identity, last_rowid, through_rowid
+                                )
+                                if pending(d, identity) and d["id"] not in queued_ids
+                            ]
+                            last_rowid, last_top_id = through_rowid, top_id
+                            if added:
+                                queued_ids.update(d["id"] for d in added)
+                                queue.extendleft(reversed([d["id"] for d in added]))
+                                doc = added[0]
+                        scanned_at = time.monotonic()
                 if doc is None:
                     # Also once the snapshot runs out: documents that went stale meanwhile follow.
+                    top = conn.execute(
+                        "SELECT rowid, id FROM documents ORDER BY rowid DESC LIMIT 1"
+                    ).fetchone()
+                    last_rowid, last_top_id = (top["rowid"], top["id"]) if top else (0, None)
                     stale = [d for d in _stale_documents(conn, identity) if pending(d, identity)]
                     queue = collections.deque(d["id"] for d in stale)
+                    queued_ids = set(queue)
                     scanned_for, scanned_at = identity, time.monotonic()
                     doc = stale[0] if stale else None
                 else:
