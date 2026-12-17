@@ -15,6 +15,8 @@ band, which made the whole attention backward about 1.4x slower. Here every ``(q
 program, so there are no atomics.
 """
 
+import contextlib
+
 import torch
 
 __all__ = ["band_visibility", "rel_bias_grad", "rel_bias_grad_reference", "triton_available"]
@@ -202,36 +204,39 @@ def rel_bias_grad(
     else:
         mask, mask_strides = lse, (0, 0, 0)
     grid = (triton.cdiv(L, block_m), B * H)
-    kernel[grid](
-        q,
-        k,
-        v,
-        rel,
-        lse,
-        delta,
-        do,
-        mask,
-        drel,
-        *q.stride(),
-        *k.stride(),
-        *v.stride(),
-        *rel.stride(),
-        *lse.stride(),
-        *do.stride(),
-        *mask_strides,
-        *drel.stride(),
-        H,
-        H // k.shape[1],
-        L,
-        R,
-        scale,
-        HAS_VISIBLE = visible is not None,
-        D = D,
-        BM = block_m,
-        BN = block_n,
-        num_warps = 4,
-        num_stages = 2,
-    )
+    # Triton launches on the current device, not the operands' (device-map layers on a second card).
+    guard = torch.cuda.device(q.device) if q.device.type == "cuda" else contextlib.nullcontext()
+    with guard:
+        kernel[grid](
+            q,
+            k,
+            v,
+            rel,
+            lse,
+            delta,
+            do,
+            mask,
+            drel,
+            *q.stride(),
+            *k.stride(),
+            *v.stride(),
+            *rel.stride(),
+            *lse.stride(),
+            *do.stride(),
+            *mask_strides,
+            *drel.stride(),
+            H,
+            H // k.shape[1],
+            L,
+            R,
+            scale,
+            HAS_VISIBLE = visible is not None,
+            D = D,
+            BM = block_m,
+            BN = block_n,
+            num_warps = 4,
+            num_stages = 2,
+        )
     return drel
 
 

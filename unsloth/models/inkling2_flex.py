@@ -373,9 +373,11 @@ def _split_backward_wanted(
         return _SPLIT_ON_CPU
     if _is_rocm_torch():
         return False  # measured on NVIDIA only
+    if getattr(query, "dtype", None) not in (torch.float16, torch.bfloat16):
+        return False  # float32: tl.dot runs TF32, ~4000x the error of flex's d rel_logits (A100)
     head_dim = query.shape[-1]
-    if head_dim < 16 or head_dim > 256 or head_dim & (head_dim - 1):
-        return False  # the Triton tiles take a power-of-two head_dim
+    if head_dim < 16 or head_dim > 128 or head_dim & (head_dim - 1):
+        return False  # power-of-two tiles; 256 overflows L4 / consumer shared memory
     if not module.triton_available():
         return False
     return mode == "1" or (full_attention and query.shape[2] >= _SPLIT_MIN_LENGTH)

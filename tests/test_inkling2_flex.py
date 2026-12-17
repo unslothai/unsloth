@@ -720,12 +720,14 @@ class _Spec:
         head_dim = 128,
         requires_grad = True,
         length = 4096,
+        dtype = torch.bfloat16,
     ):
         self.device = (
             torch.device(device) if device != "cuda" else types.SimpleNamespace(type = "cuda")
         )
         self.shape = (1, 48, length, head_dim)
         self.requires_grad = requires_grad
+        self.dtype = dtype
 
 
 @pytest.mark.parametrize(
@@ -820,6 +822,24 @@ def test_split_backward_dispatch(
     assert fx._split_backward_wanted(query, rel, full) is expected
 
 
+@pytest.mark.parametrize(
+    "dtype,head_dim,expected",
+    [
+        (torch.bfloat16, 128, True),
+        (torch.float16, 64, True),
+        (torch.float32, 128, False),  # TF32 tl.dot: d rel_logits far less exact than flex's own
+        (torch.bfloat16, 256, False),  # tiles overflow shared memory on L4 / consumer cards
+    ],
+)
+def test_split_backward_dtype_and_head_dim(fx, monkeypatch, dtype, head_dim, expected):
+    monkeypatch.setenv(fx.SPLIT_ENV, "1")
+    module = fx._rel_bias_grad_module()
+    monkeypatch.setattr(module, "triton_available", lambda: True)
+    monkeypatch.setattr(fx, "_is_rocm_torch", lambda: False)
+    query = _Spec("cuda", head_dim, dtype = dtype)
+    assert fx._split_backward_wanted(query, _Spec("cuda"), True) is expected
+
+
 def test_flex_forward_marks_full_attention_layers(fx, monkeypatch):
     model = _tiny(False)
     assert fx.enable_inkling2_flex(model, verbose = False)
@@ -867,7 +887,9 @@ def test_rel_bias_grad_triton_kernel_matches_reference(fx, monkeypatch):
     kernels = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(kernels)
     if not kernels.triton_available():
-        pytest.skip("triton does not import")
+        pytest.skip(
+            "triton imports but its language module does not (the kernel cannot be built here)"
+        )
     torch.manual_seed(0)
     B, H, KV, L, D, E = 2, 4, 2, 150, 16, 40
     q, o, do = (torch.randn(B, H, L, D) for _ in range(3))
