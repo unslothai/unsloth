@@ -406,15 +406,17 @@ def evaluate_remote_code_consent_for_targets(
         try:
             files = repo_remote_code_files(target, hf_token = hf_token, **scan_kwargs)
         except RemoteCodeUnscannable:
+            from huggingface_hub import constants
             from utils.hf_probe import hub_repo_not_found
             from utils.hub_settings import MODELSCOPE, active_source
             from utils.paths import is_local_path
-            from utils.utils import hf_cache_snapshot_dir_for_repo, hf_env_offline
+            from utils.utils import hf_cache_snapshot_dir_for_repo
 
             declared = declares_code is True
             on_modelscope = active_source() == MODELSCOPE
             remote = not is_local_path(target)
-            offline = remote and hf_env_offline()
+            # The Hub client's own flag: a spelling only Studio reads as offline leaves loads free to download.
+            offline = remote and bool(constants.HF_HUB_OFFLINE)
             missing = (
                 not offline
                 and (on_modelscope or not declared)

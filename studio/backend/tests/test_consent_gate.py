@@ -544,25 +544,27 @@ class TestConsentGate:
         assert (d.has_remote_code, d.blocked, d.block_cause) == expected
 
     @pytest.mark.parametrize(
-        ("offline", "code", "expected"),
+        ("client_offline", "env", "code", "expected"),
         [
-            ("1", "x = 1\n", (True, False, None)),
-            ("1", _CRITICAL["modeling_backdoor.py"], (True, True, "critical_findings")),
-            (None, "x = 1\n", (True, True, "unscannable")),
+            (True, "1", "x = 1\n", (True, False, None)),
+            (True, "1", _CRITICAL["modeling_backdoor.py"], (True, True, "critical_findings")),
+            (False, None, "x = 1\n", (True, True, "unscannable")),
+            # Studio reads " TRUE " as offline but the Hub client does not, so the load could still download.
+            (False, " TRUE ", "x = 1\n", (True, True, "unscannable")),
         ],
     )
     def test_offline_load_judges_the_cached_snapshot(
-        self, monkeypatch, tmp_path, offline, code, expected
+        self, monkeypatch, tmp_path, client_offline, env, code, expected
     ):
+        import huggingface_hub.constants as hub_constants
+
         config = {"auto_map": {"AutoProcessor": "processing_x.P"}}
         (tmp_path / "processor_config.json").write_text(json.dumps(config), encoding = "utf-8")
         (tmp_path / "processing_x.py").write_text(code, encoding = "utf-8")
         monkeypatch.setenv("UNSLOTH_STUDIO_HUB_SOURCE", "huggingface")
-        monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising = False)
-        if offline:
-            monkeypatch.setenv("HF_HUB_OFFLINE", offline)
-        else:
-            monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
+        monkeypatch.setattr(hub_constants, "HF_HUB_OFFLINE", client_offline)
+        if env:
+            monkeypatch.setenv("HF_HUB_OFFLINE", env)
         d = self._gate_with_unreachable_repo(True, snapshot = tmp_path)
         assert (d.has_remote_code, d.blocked, d.block_cause) == expected
 
@@ -573,7 +575,7 @@ class TestConsentGate:
         )
         (tmp_path / "processing_paddleocr_vl.py").write_text("x = 1\n", encoding = "utf-8")
         monkeypatch.setenv("UNSLOTH_STUDIO_HUB_SOURCE", "huggingface")
-        monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+        monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", True)
         d = self._gate_with_unreachable_repo(True, snapshot = tmp_path)
         assert (d.has_remote_code, d.blocked) == (True, False)
 
@@ -593,7 +595,7 @@ class TestConsentGate:
         )
         monkeypatch.setenv("HF_MODULES_CACHE", str(tmp_path / "modules"))
         monkeypatch.setenv("UNSLOTH_STUDIO_HUB_SOURCE", "huggingface")
-        monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+        monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", True)
         d = self._gate_with_unreachable_repo(True, snapshot = snapshot)
         assert (d.blocked, d.block_cause) == (True, "critical_findings")
 
