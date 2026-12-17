@@ -2255,6 +2255,7 @@ function EngramTableRow({
   const t = useT();
   const noteId = useId();
   const listing = useEngramTables(source);
+  const isAccountOwner = useIsAccountOwner();
   const [menuOpen, setMenuOpen] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<EngramTableDetail | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -2315,8 +2316,12 @@ function EngramTableRow({
             {tables.map((e) => {
               const builtIn = sameEngramPrecision(e.precision, own);
               const downloaded = !builtIn && e.downloaded;
+              // Deleting is owner-only server side.
               const deletable =
-                downloaded && e.deletable === true && !sameEngramPrecision(e.precision, selected);
+                isAccountOwner &&
+                downloaded &&
+                e.deletable === true &&
+                !sameEngramPrecision(e.precision, selected);
               return (
                 <SelectItem
                   key={e.precision}
