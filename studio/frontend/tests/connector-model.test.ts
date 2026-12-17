@@ -278,3 +278,31 @@ test("an app not yet added says Add, in the + menu, its add page and the Google 
   assert.match(readSrc("features/connectors/google-workspace.tsx"), /data-google-connect=\{entry\.id\}\s*>\s*\{t\("settings\.connectors\.add"\)\}/);
   assert.match(readSrc("features/chat/mcp-composer-button.tsx"), /data-mcp-suggested=\{entry\.id\}[\s\S]{0,400}t\("settings\.connectors\.add"\)/);
 });
+
+test("the + menu shows the 5 most recently used apps, and drops the suggestions once 3 apps are added", async () => {
+  const { rankMenuConnectors, menuSuggestedConnectors } = await import("../src/features/connectors/connector-model.ts");
+  const server = (id: string) => ({ id, display_name: id, url: `https://${id}.example/mcp`, headers: {}, is_enabled: true, use_oauth: true }) as never;
+  const rows = ["a", "b", "c", "d", "e", "f", "g"].map((id) => ({ server: server(id) as { id: string } }));
+  assert.deepEqual(rankMenuConnectors(rows as never[], ["f", "c"]).map((r: { server: { id: string } }) => r.server.id), ["f", "c", "a", "b", "d"]);
+  assert.equal(rankMenuConnectors(rows as never[], [], "x").length, 7);
+  const entry = (id: string) => ({ id, name: id, description: "x", category: "popular", url: `https://${id}.example/mcp`, auth: "oauth" }) as never;
+  const catalog = [entry("slack"), entry("discord")];
+  assert.equal(menuSuggestedConnectors([server("a"), server("b")], catalog).length, 2);
+  assert.equal(menuSuggestedConnectors([server("a"), server("b"), server("c")], catalog).length, 0);
+  assert.equal(menuSuggestedConnectors([server("a"), server("b"), server("c")], catalog, "slack").length, 1);
+});
+
+test("a tool call or a menu pick marks a connected app as used", async () => {
+  const { mcpToolServerId } = await import("../src/features/chat/stores/plus-menu-prefs-store.ts");
+  assert.equal(mcpToolServerId("mcp__abc123__search"), "abc123");
+  assert.equal(mcpToolServerId("web_search"), null);
+  assert.match(readSrc("features/chat/api/chat-adapter.ts"), /if \(toolEvent\.type === "tool_start"\) noteMcpToolUse\(toolEvent\.tool_name\);/);
+  assert.match(readSrc("features/chat/mcp-composer-button.tsx"), /if \(opts\.existing\) noteConnectorUse\(opts\.existing\.id\);/);
+});
+
+test("the MCP submenu lists what is on and local servers; examples that are off sit under More; apps live in Connected apps", () => {
+  const src = readSrc("features/chat/mcp-composer-button.tsx");
+  assert.match(src, /const localServers = customServers\.filter\(\(server\) => !isRemoteServer\(server\)\);/);
+  assert.match(src, /\{shownPresets\.map\(renderPresetRow\)\}\s*\{blenderEnabled \? renderBlenderRow\(\) : null\}\s*\{editorIds\.filter\(editorEnabled\)\.map\(renderEditorRow\)\}\s*\{localServers\.map/);
+  assert.match(src, /<McpMoreSubContent>\s*\{morePresets\.map\(renderPresetRow\)\}\s*\{blenderEnabled \? null : renderBlenderRow\(\)\}/);
+});

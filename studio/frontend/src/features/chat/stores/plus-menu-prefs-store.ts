@@ -297,7 +297,11 @@ export interface PlusMenuPrefsState {
   togglePinnedPrompt: (id: string) => void;
   pinnedListIds: string[];
   togglePinnedList: (id: string) => void;
+  /** Connected app server ids, most recently used first. */
+  recentConnectorIds: string[];
 }
+
+const RECENT_CONNECTORS_MAX = 30;
 
 export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
   persist(
@@ -371,6 +375,7 @@ export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
             ? state.pinnedPromptIds.filter((x) => x !== id)
             : [...state.pinnedPromptIds, id],
         })),
+      recentConnectorIds: [],
       pinnedListIds: [],
       togglePinnedList: (id) =>
         set((state) => ({
@@ -405,6 +410,9 @@ export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
           layout: typeof saved?.layout === "number" ? saved.layout : current.layout,
           pinnedPromptIds: saved?.pinnedPromptIds ?? [],
           pinnedListIds: saved?.pinnedListIds ?? [],
+          recentConnectorIds: Array.isArray(saved?.recentConnectorIds)
+            ? saved.recentConnectorIds.filter((id): id is string => typeof id === "string").slice(0, RECENT_CONNECTORS_MAX)
+            : [],
         };
       },
     },
@@ -412,3 +420,24 @@ export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
 );
 
 syncAcrossWindows(usePlusMenuPrefsStore);
+
+/** A connected app picked in the menu or whose tool a chat called. */
+export function noteConnectorUse(serverId: string): void {
+  const recent = usePlusMenuPrefsStore.getState().recentConnectorIds;
+  if (recent[0] === serverId) return;
+  usePlusMenuPrefsStore.setState({
+    recentConnectorIds: [serverId, ...recent.filter((id) => id !== serverId)].slice(0, RECENT_CONNECTORS_MAX),
+  });
+}
+
+/** The server id inside a composed `mcp__<server>__<tool>` name. */
+export function mcpToolServerId(toolName: unknown): string | null {
+  if (typeof toolName !== "string" || !toolName.startsWith("mcp__")) return null;
+  const id = toolName.slice(5).split("__")[0];
+  return id || null;
+}
+
+export function noteMcpToolUse(toolName: unknown): void {
+  const id = mcpToolServerId(toolName);
+  if (id) noteConnectorUse(id);
+}
