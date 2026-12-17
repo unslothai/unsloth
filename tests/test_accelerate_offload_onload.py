@@ -8,6 +8,7 @@ import pathlib
 
 import pytest
 import torch
+from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MODELS = ROOT / "unsloth" / "models"
@@ -335,7 +336,7 @@ GPU_REPO = os.environ.get("UNSLOTH_OFFLOAD_TEST_MODEL", "unsloth/Qwen3-0.6B")
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs CUDA")
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
 def test_gpu_last_layer_on_cpu_matches_stock():
     from unsloth import FastLanguageModel
     from transformers import AutoConfig, AutoModelForCausalLM

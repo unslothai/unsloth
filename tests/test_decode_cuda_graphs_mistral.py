@@ -57,7 +57,7 @@ def _decode(model, **kwargs):
 def test_mistral_is_a_graphed_family():
     model = types.SimpleNamespace(config = types.SimpleNamespace(model_type = "mistral"))
     assert G.graphable(model)
-    assert G._eligible(model, types.SimpleNamespace()) is None
+    assert G._eligible(model, torch.nn.ModuleList()) is None
 
 
 def _no_eager(runtime):
