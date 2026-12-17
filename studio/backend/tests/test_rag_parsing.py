@@ -1468,6 +1468,55 @@ def test_html_template_blocks_do_not_split_visible_text(tmp_path):
 @pytest.mark.parametrize(
     "body, expected",
     [
+        ('<p>inter<span epub:type="pagebreak" id="p12">12</span>rupted</p>', "interrupted"),
+        ('<p>quick<a role="doc-pagebreak"> <b>Page 12</b> </a>brown</p>', "quick brown"),
+        ('<p>quick<span role="doc-pagebreak">12 </span>brown</p>', "quick brown"),
+        ('<pre>A<span role="doc-pagebreak"> 12\n </span>B</pre>', "A \n B"),
+        ('A<div epub:type="pagebreak">13</div>B', "A\nB"),
+        ('<ol><li><span epub:type="pagebreak">12</span>Start</li></ol>', "1. Start"),
+        (
+            '<p>A <span epub:type="pagebreak"><span role="doc-pagebreak">1</span>2</span> B</p>',
+            "A B",
+        ),
+        ('<p>A <span role="doc-pagebreak">Read this</span> B</p>', "A Read this B"),
+        ('<p>A <span epub:type="pagebreak">12 B</p>', "A 12 B"),
+        ('<p>A <span epub:type="pagebreak">12</p><p>B</p>', "A 12\nB"),
+        ('<p role="doc-pagebreak">12<p>B</p>', "12\nB"),
+        ('<p role="doc-pagebreak">12<p hidden>Skip</p><p>B</p>', "12\nB"),
+        ('<div role="doc-pagebreak"><p>12</p><p>B</p></div>', "12\nB"),
+        # a second <a> ends the first in a browser, so the marker's end is unknown
+        ('Amount <a role="doc-pagebreak">12<a href="#amount">34</a></a> USD', "Amount 1234 USD"),
+        ('Amount <a role="doc-pagebreak">12<a hidden>skip</a>34</a> USD', "Amount 1234 USD"),
+        (
+            '<p>Total <a href="#t"><span role="doc-pagebreak">12<a href="#x">34</a></span>'
+            "</a> due</p>",
+            "Total 1234 due",
+        ),
+        (
+            '<p>quick <span epub:type="pagebreak"><a href="#p12">12</a></span>brown</p>',
+            "quick brown",
+        ),
+        (
+            "<p>Read <math><semantics><mi>y</mi><annotation>duplicate</annotation></semantics></math> and "
+            '<math><semantics><mi>x</mi><annotation><b><span role="doc-pagebreak">12</span>'
+            "A</b></annotation></semantics></math> now.</p>",
+            "Read y and xA now.",
+        ),
+    ],
+)
+def test_html_print_page_markers_preserve_prose_and_spacing(tmp_path, body, expected):
+    assert _parse_html(tmp_path, body) == expected
+
+
+@pytest.mark.parametrize("tag", ["textarea", "plaintext"])
+def test_html_print_page_markers_keep_literal_text(tmp_path, tag):
+    body = f'<{tag}>A<span epub:type="pagebreak">12</span>B</{tag}>'
+    assert "12" in _parse_html(tmp_path, body)
+
+
+@pytest.mark.parametrize(
+    "body, expected",
+    [
         (
             "<p>Let <math><semantics><mrow><mi>x</mi><mo>+</mo><mn>2</mn></mrow>"
             '<annotation encoding="application/x-tex">x+2</annotation></semantics></math> be.</p>',
