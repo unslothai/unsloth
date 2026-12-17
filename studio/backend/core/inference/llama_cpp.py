@@ -2789,8 +2789,10 @@ def _fit_target_device_argv(
     n_devices: Optional[int],
     oom_margins: Optional[Mapping[int, float]] = None,
     uniform_headroom_mib: float = 0.0,
+    user_fit_target: bool = False,
 ) -> list[str]:
-    """``cmd`` with the ROCm BLAS reserve; OOM-struck child devices grow, others drop the uniform OOM headroom."""
+    """``cmd`` with the ROCm BLAS reserve; OOM-struck child devices grow, others drop the uniform OOM headroom.
+    A user's own --fit-target never held that headroom: it gets no reserve and keeps its value off the struck devices."""
     out = list(cmd)
     at = None
     for k in range(len(out) - 2, -1, -1):
@@ -2807,7 +2809,11 @@ def _fit_target_device_argv(
     if fit in ("off", "0", "false", "no"):
         return out
     # Knobs read os.environ, not the child env; the ROCm reserve is multi-GPU only (discussion 213).
-    blas = _rocm_blas_margin_mib() if hip_child and int(n_devices or 0) >= 2 else 0.0
+    blas = (
+        _rocm_blas_margin_mib()
+        if hip_child and int(n_devices or 0) >= 2 and not user_fit_target
+        else 0.0
+    )
     oom = dict(oom_margins or {}) if _oom_respawn_per_device_enabled() else {}
     if not blas and not oom:
         return out
@@ -2827,7 +2833,7 @@ def _fit_target_device_argv(
         if d in oom:
             # The grown margin already carries the reserve; add it only to the planner's value.
             entries[d] = max(entries[d] + blas, float(oom[d]))
-        elif oom:
+        elif oom and not user_fit_target:
             entries[d] = (
                 max(_VRAM_FLOOR_RESERVE_MIB, entries[d] - float(uniform_headroom_mib)) + blas
             )
@@ -33101,12 +33107,17 @@ class LlamaCppBackend:
         return out
 
     def _start_llama_process(
-        self, cmd: list[str], env: dict, *, child_gpu_physical_ids: Optional[tuple[int, ...]]
+        self,
+        cmd: list[str],
+        env: dict,
+        *,
+        child_gpu_physical_ids: Optional[tuple[int, ...]],
+        user_args: Optional[Sequence[str]] = None,
     ) -> bool:
         """Returns False without spawning after teardown starts, so callers skip health wait."""
         # Drop an orphan Popen a concurrent load may have stored past Phase 1.
         self._kill_process()
-        cmd = self._device_fit_target_argv(cmd, env, child_gpu_physical_ids)
+        cmd = self._device_fit_target_argv(cmd, env, child_gpu_physical_ids, user_args)
         self._child_gpu_physical_ids = child_gpu_physical_ids
         self._launched_argv = list(cmd)
 
@@ -45757,7 +45768,7 @@ class LlamaCppBackend:
                             )
                         # Spawn-only: retries rebuild from run_cmd, so the reserve and OOM margin never stack.
                         _spawn_argv = self._device_fit_target_argv(
-                            list(run_cmd), _attempt_env, _child_gpu_physical_ids
+                            list(run_cmd), _attempt_env, _child_gpu_physical_ids, extra_args
                         )
                         logger.info(
                             f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(_spawn_argv))}"
@@ -47732,6 +47743,7 @@ class LlamaCppBackend:
                                 cmd,
                                 env,
                                 child_gpu_physical_ids = _child_gpu_physical_ids,
+                                user_args = extra_args,
                             ):
                                 # Repriced here: a failed text-only retry can replay the vision argv on CPU, loading the projector.
                                 _cleanup_cancelled_load("App shut down during the text-only retry")
@@ -52534,13 +52546,20 @@ class LlamaCppBackend:
         return tuple(moved)
 
     def _device_fit_target_argv(
-        self, cmd: list[str], env: Mapping[str, str], child_ids: Optional[Sequence[int]]
+        self,
+        cmd: list[str],
+        env: Mapping[str, str],
+        child_ids: Optional[Sequence[int]],
+        user_args: Optional[Sequence[str]] = None,
     ) -> list[str]:
         try:
             binary = str(cmd[0]) if cmd else ""
             hip_child = bool(binary) and _bundled_hip_present(str(_llama_lib_dir(binary)))
             recovery = getattr(self, "_gpu_oom_recovery", None)
             oom_margins = dict(recovery[1]) if recovery else {}
+            user_fit = bool(
+                (_extra_args_device(user_args, {"--fit-target", "-fitt"}) or "").strip()
+            )
             if not hip_child and not oom_margins:
                 return cmd
             counted = getattr(self, "_child_gpu_count", None)
@@ -52557,6 +52576,7 @@ class LlamaCppBackend:
                 n_devices = n_devices,
                 oom_margins = oom_margins,
                 uniform_headroom_mib = recovery[2] if recovery else 0.0,
+                user_fit_target = user_fit,
             )
         except Exception as exc:
             logger.debug("per-device --fit-target respell skipped: %s", exc)
@@ -52565,7 +52585,9 @@ class LlamaCppBackend:
             logger.info(
                 "--fit-target %s: per-device margin (ROCm BLAS reserve %s MiB, OOM devices %s).",
                 _last_flag_value(out, {"-fitt", "--fit-target"}),
-                int(_rocm_blas_margin_mib()) if hip_child and n_devices >= 2 else 0,
+                int(_rocm_blas_margin_mib())
+                if hip_child and n_devices >= 2 and not user_fit
+                else 0,
                 sorted(oom_margins) or "none",
             )
         return out

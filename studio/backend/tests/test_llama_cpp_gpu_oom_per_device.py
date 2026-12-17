@@ -355,3 +355,31 @@ def test_a_non_oom_respawn_keeps_the_device_margin(hip_binary):
     assert backend._respawn_if_dead()
     backend.load_model = real_load
     assert _fitt(spawned[-1]) == grown == "1024,1024,2048"
+
+
+def test_a_user_fit_target_keeps_its_value_off_the_struck_device(tmp_path, hip_binary):
+    def crashed_on_device_1(backend, intent):
+        proc = type("P", (), {"args": ["/fake/llama-server", "--fit-target", "8192"]})()
+        backend._gpu_oom_device = (proc, 1)
+        backend._note_gpu_oom_strike(intent, proc)
+        backend._gpu_oom_recovery = (
+            backend._metal_oom_key(intent),
+            dict(backend._gpu_oom_device_margins[1]),
+            backend._gpu_oom_headroom_mib(intent),
+        )
+
+    from . import _sidecar_fit_helpers as h
+
+    _b, gguf = h.cards(tmp_path)
+    intent = GgufLoadIntent(
+        gguf_path = str(gguf),
+        model_identifier = "test",
+        n_ctx = 8192,
+        extra_args = ("--fit-target", "8192"),
+    )
+    plain, _b, _i = _real_spawn_cmd(tmp_path, intent = intent)
+    # The user's reserve as given: no ROCm reserve added on top.
+    assert plain == [8192]
+    with llama_cpp._automatic_recovery_load():
+        grown, _b, _i = _real_spawn_cmd(tmp_path, intent = intent, backend_hook = crashed_on_device_1)
+    assert grown == [8192, 16384]
