@@ -17,20 +17,16 @@ import { useT } from "@/i18n";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 import { useCallback, useEffect, useState } from "react";
 import { AgentIcon } from "./agent-command-block";
-
-type Status = {
-  installed: boolean;
-  connected: boolean;
-  running: boolean;
-  model: string | null;
-  local: boolean;
-};
+import {
+  type ClaudeDesktopStatus,
+  desktopAction,
+} from "./claude-desktop-switch";
 
 const BASE = "/api/settings/claude-desktop";
 
 export function ClaudeDesktopCard() {
   const t = useT();
-  const [status, setStatus] = useState<Status | null>(null);
+  const [status, setStatus] = useState<ClaudeDesktopStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -49,7 +45,7 @@ export function ClaudeDesktopCard() {
     if (!res.ok) {
       throw new Error(await readFastApiError(res, "Claude Desktop"));
     }
-    const next = (await res.json()) as Status;
+    const next = (await res.json()) as ClaudeDesktopStatus;
     setStatus(next);
     return next;
   }, []);
@@ -62,7 +58,7 @@ export function ClaudeDesktopCard() {
       .catch(() => undefined);
   }, []);
 
-  if (!status?.installed || !status.local) {
+  if (!(status?.installed && status.local)) {
     return null;
   }
   const label = status.connected
@@ -72,12 +68,15 @@ export function ClaudeDesktopCard() {
     setBusy(true);
     setError(null);
     try {
-      // Switching quits Claude Desktop, so ask first when it is open.
-      if (!quit && (await call("")).running) {
+      const action = desktopAction(status.connected, await call(""), quit);
+      if (!action) {
+        return;
+      }
+      if (action === "confirm") {
         setConfirming(true);
         return;
       }
-      await call(status.connected ? "/disconnect" : "/connect", quit);
+      await call(action, quit);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -97,9 +96,7 @@ export function ClaudeDesktopCard() {
         </span>
         <span
           className={
-            error
-              ? "text-xs text-destructive"
-              : "text-xs text-muted-foreground"
+            error ? "text-xs text-destructive" : "text-xs text-muted-foreground"
           }
         >
           {error ?? t("settings.agents.claudeDesktop.description")}
