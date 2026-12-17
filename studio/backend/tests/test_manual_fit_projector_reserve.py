@@ -156,6 +156,16 @@ def test_a_server_that_prices_the_projector_gets_no_double_reserve(tmp_path, mon
             dict(weights_bytes = GGUF_217GB, gpu_free_mib = [24_142], fitter_prices_mmproj = True),
             ("pin", 0),
         ),
+        # A server whose fit spills the projector itself (LLAMA_FIT_SIDECAR_SPILL) decides.
+        (
+            dict(
+                weights_bytes = GGUF_217GB,
+                gpu_free_mib = [24_142],
+                fitter_prices_mmproj = True,
+                fitter_spills_sidecars = True,
+            ),
+            ("reserve", 0),
+        ),
     ],
     ids = [
         "spills",
@@ -166,6 +176,7 @@ def test_a_server_that_prices_the_projector_gets_no_double_reserve(tmp_path, mon
         "three-cards",
         "priced-fits",
         "priced-spills",
+        "server-spills",
     ],
 )
 def test_projector_plan(kw, want):

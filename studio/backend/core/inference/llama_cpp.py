@@ -8844,6 +8844,9 @@ _MMPROJ_FIT_COMPUTE_MIB = 256
 # llama-server builds that add the projector's estimated usage to --fit-target themselves
 # (tools/server/server-context.cpp "optionally fit mmproj memory usage").
 _FIT_PRICES_MMPROJ_MARKERS = (b"estimated worst-case memory usage of mmproj",)
+# llama-server builds whose fit moves the projector (then the drafter) to the CPU itself when the
+# device stays short, measured rather than estimated; Studio then leaves the projector to it.
+_FIT_SPILLS_SIDECARS_MARKERS = (b"LLAMA_FIT_SIDECAR_SPILL",)
 
 
 _TP_KEEP_EXPLICIT_CTX_ENV = "UNSLOTH_TP_KEEP_EXPLICIT_CTX"
@@ -8869,6 +8872,7 @@ def _manual_fit_projector_plan(
     user_offload: Optional[bool],
     can_pin: bool,
     fitter_prices_mmproj: bool = False,
+    fitter_spills_sidecars: bool = False,
 ) -> tuple[str, int]:
     """What a load that leaves sizing to llama.cpp's --fit does with its GPU vision projector.
 
@@ -8888,6 +8892,9 @@ def _manual_fit_projector_plan(
     )
     free = [max(0.0, float(f)) for f in gpu_free_mib or ()]
     need = int(weights_bytes) + int(kv_bytes) + int(draft_bytes) + int(mmproj_bytes)
+    if fitter_spills_sidecars:
+        # The server's fit moves the projector only when the device is short, after measuring.
+        return "reserve", 0
     if user_offload is not True and can_pin and free and need > sum(free) * mib:
         return "pin", 0
     return "reserve", reserve
@@ -41298,6 +41305,10 @@ class LlamaCppBackend:
                             fitter_prices_mmproj = _fitter_has_marker(
                                 binary, _FIT_PRICES_MMPROJ_MARKERS
                             ),
+                            fitter_spills_sidecars = _fitter_has_marker(
+                                binary, _FIT_SPILLS_SIDECARS_MARKERS
+                            )
+                            and str(os.environ.get("LLAMA_FIT_SIDECAR_SPILL", "1")).strip() != "0",
                         )
                         if _mm_plan == "pin":
                             _apply_mmproj_cpu_pin(effective_ctx)
