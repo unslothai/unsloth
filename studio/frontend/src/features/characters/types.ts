@@ -66,7 +66,13 @@ export interface AssistantSettings {
   starters: string[];
   temperature?: number;
   topP?: number;
+  topK?: number;
+  minP?: number;
+  repetitionPenalty?: number;
+  presencePenalty?: number;
   webSearch?: boolean;
+  webFetch?: boolean;
+  deepResearch?: boolean;
   codeTools?: boolean;
   knowledgeBaseId?: string;
   contextMessages?: number;

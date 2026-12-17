@@ -8,7 +8,7 @@ import type { CharacterPromptOptions } from "./prompt/build";
 import type { ReplyOrder } from "./types";
 
 // localStorage can throw (private browsing) and zustand's persist write is unguarded.
-const guardedLocalStorage: StateStorage = {
+export const guardedLocalStorage: StateStorage = {
   getItem: (name) => {
     try {
       return window.localStorage.getItem(name);

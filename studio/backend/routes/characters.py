@@ -72,7 +72,13 @@ class AssistantConfig(BaseModel):
     )
     temperature: Optional[float] = Field(default = None, ge = 0, le = 2, allow_inf_nan = False)
     topP: Optional[float] = Field(default = None, ge = 0, le = 1, allow_inf_nan = False)
+    topK: Optional[int] = Field(default = None, ge = -1, le = 100)
+    minP: Optional[float] = Field(default = None, ge = 0, le = 1, allow_inf_nan = False)
+    repetitionPenalty: Optional[float] = Field(default = None, ge = 1, le = 2, allow_inf_nan = False)
+    presencePenalty: Optional[float] = Field(default = None, ge = 0, le = 2, allow_inf_nan = False)
     webSearch: Optional[bool] = None
+    webFetch: Optional[bool] = None
+    deepResearch: Optional[bool] = None
     codeTools: Optional[bool] = None
     knowledgeBaseId: Optional[Annotated[str, Field(max_length = 256)]] = None
     contextMessages: Optional[int] = Field(default = None, ge = 1, le = cards.MAX_CONTEXT_MESSAGES)

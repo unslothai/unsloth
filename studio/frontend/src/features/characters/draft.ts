@@ -129,6 +129,7 @@ export function isAssistant(character: { assistant?: AssistantSettings | null })
 export function cleanAssistant(assistant: AssistantSettings): AssistantSettings {
   const { temperature, topP, webSearch, codeTools, knowledgeBaseId, contextMessages, replyLanguage } = assistant;
   const { mcpTools, thinking, thinkingEffort } = assistant;
+  const { topK, minP, repetitionPenalty, presencePenalty, webFetch, deepResearch } = assistant;
   const language = replyLanguage?.trim();
   const model = assistant.preferredModel?.trim();
   return {
@@ -136,7 +137,13 @@ export function cleanAssistant(assistant: AssistantSettings): AssistantSettings 
     starters: assistant.starters.map((s) => s.trim()).filter(Boolean).slice(0, MAX_ASSISTANT_STARTERS),
     ...(temperature === undefined ? {} : { temperature }),
     ...(topP === undefined ? {} : { topP }),
+    ...(topK === undefined ? {} : { topK: clampNumber(Math.round(topK), -1, 100) }),
+    ...(minP === undefined ? {} : { minP }),
+    ...(repetitionPenalty === undefined ? {} : { repetitionPenalty }),
+    ...(presencePenalty === undefined ? {} : { presencePenalty }),
     ...(webSearch ? { webSearch } : {}),
+    ...(webFetch ? { webFetch } : {}),
+    ...(deepResearch ? { deepResearch } : {}),
     ...(codeTools ? { codeTools } : {}),
     ...(knowledgeBaseId ? { knowledgeBaseId } : {}),
     ...(contextMessages === undefined ? {} : { contextMessages: clampNumber(contextMessages, 1, MAX_CONTEXT_MESSAGES) }),

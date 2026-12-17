@@ -134,3 +134,53 @@ test("assistant settings save only what is set, and a character draft clears the
     thinkingEffort: "low",
   });
 });
+
+test("assistant sampling and research defaults survive a save, rounded and clamped", () => {
+  assert.deepEqual(
+    cleanAssistant({
+      emoji: "",
+      starters: [],
+      topK: 250.4,
+      minP: 0.05,
+      repetitionPenalty: 1.1,
+      presencePenalty: 0,
+      webFetch: true,
+      deepResearch: false,
+    }),
+    { emoji: "", starters: [], topK: 100, minP: 0.05, repetitionPenalty: 1.1, presencePenalty: 0, webFetch: true },
+  );
+});
+
+test("assistants have their own settings page, linked from the profile", async () => {
+  const { readFileSync } = await import("node:fs");
+  const read = (path: string) => readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8");
+  const router = read("app/router.tsx");
+  assert.match(router, /assistantSettingsRoute,/);
+  assert.match(read("app/routes/characters.$characterId.settings.tsx"), /path: "\/characters\/\$characterId\/settings"/);
+  const profile = read("features/characters/pages/character-profile-page.tsx");
+  assert.match(profile, /character\.assistant \? \(\s*<Button[\s\S]{0,200}to: "\/characters\/\$characterId\/settings"/);
+  const page = read("features/characters/pages/assistant-settings-page.tsx");
+  for (const section of ["AssistantToolSettings", "ThinkingPicker", "AssistantContextSettings", "AssistantSamplingSettings", "SpeakerModelEditor"]) {
+    assert.match(page, new RegExp(`<${section}\\b`), section);
+  }
+  // A model cleared on the page clears it on the server, instead of leaving the old one.
+  assert.match(page, /draft\.model \? \{ assistant, model: draft\.model \} : \{ assistant, clear: \["model"\] \}/);
+});
+
+test("Settings has an Assistants page: chat chips, new-assistant defaults and a link to each one", async () => {
+  const { readFileSync } = await import("node:fs");
+  const read = (path: string) => readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8");
+  const dialog = read("features/settings/settings-dialog.tsx");
+  assert.match(dialog, /assistants: \(\) =>\s*import\("\.\/tabs\/assistants-tab"\)/);
+  assert.match(dialog, /"characters",\s*"assistants",\s*"keyboard-shortcuts",/);
+  const tab = read("features/settings/tabs/assistants-tab.tsx");
+  for (const piece of ["AssistantToolSettings", "ThinkingPicker", "AssistantSamplingSettings"]) {
+    assert.match(tab, new RegExp(`<${piece}\\b`), piece);
+  }
+  assert.match(tab, /navigate\(\{ to: "\/characters\/\$characterId\/settings", params: \{ characterId \} \}\)/);
+  const bar = read("features/characters/chat/speaker-bar.tsx");
+  assert.match(bar, /const starters = showStarters \? \(settings\?\.starters \?\? \[\]\) : \[\];/);
+  assert.match(bar, /showModelHint && wanted && !chatModelIsResident/);
+  // A new assistant starts from the saved defaults, not a blank set.
+  assert.match(read("features/characters/hooks/use-character-draft.ts"), /assistant: newAssistantSettings\(\)/);
+});
