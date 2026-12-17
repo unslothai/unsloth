@@ -35,14 +35,9 @@ class DeviceProperties:
 _DEVICE_PROPERTIES: dict = {}
 
 
-def _gpu_module():
-    if not torch.cuda.is_available() and hasattr(torch, "xpu") and torch.xpu.is_available():
-        return torch.xpu
-    return torch.cuda
-
-
 def get_device_properties():
-    device = _gpu_module().current_device()
+    use_xpu = not torch.cuda.is_available() and hasattr(torch, "xpu") and torch.xpu.is_available()
+    device = (torch.xpu if use_xpu else torch.cuda).current_device()
     if device not in _DEVICE_PROPERTIES:
         properties = triton.runtime.driver.active.utils.get_device_properties(device)
         NUM_SM = properties["multiprocessor_count"]
