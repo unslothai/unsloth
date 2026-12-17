@@ -92,7 +92,7 @@ import { zipEntryPaths } from "../utils/export-file-names";
 import { resolveChatInstructions, toolResultModelText } from "../api/chat-adapter";
 import { toolCallReplayArguments } from "../tool-call-arguments";
 import { codexLocalToolRoundId, startsNewCodexToolRound } from "../codex-reasoning";
-import { replyModelLabel } from "../model-switch";
+import { replyModel } from "../model-switch";
 import {
   settleThreadScopedSettingsForCopy,
   threadScopedDefault,
@@ -646,6 +646,11 @@ async function loadConversationForHtml(
           content: takeDataImages(attachment?.content, images),
         })),
       };
+      // Stored records hold what the live message keeps under metadata.custom.
+      const model =
+        msg.role === "assistant"
+          ? replyModel({ ...msg, metadata: { custom: msg.metadata } })
+          : undefined;
       return {
         role: String(msg.role ?? ""),
         content: stripSearchImageTokens(
@@ -654,11 +659,8 @@ async function loadConversationForHtml(
             : messageToMarkdown(rest, format === "pdf" ? "pdf" : "markdown"),
         ),
         images,
-        // Stored records hold what the live message keeps under metadata.custom.
-        model:
-          msg.role === "assistant"
-            ? replyModelLabel({ ...msg, metadata: { custom: msg.metadata } })
-            : undefined,
+        model: model?.name,
+        quant: model?.quant,
       };
     }));
   // The chat's model is only its latest; once replies name their own, it would mislabel earlier ones.

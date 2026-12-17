@@ -46,14 +46,14 @@ def test_renders_text_in_several_scripts_with_title_metadata():
         assert document.metadata["title"] == "My chat"
 
 
-def test_a_reply_model_name_is_grey_and_regular_beside_the_bold_role():
+def test_a_reply_quant_is_grey_and_regular_beside_the_bold_model_name():
     body = (
-        '<section class="message assistant"><h3 class="role">Assistant '
-        '<span class="response-model">Qwen3-8B-GGUF</span></h3>'
+        '<section class="message assistant"><h3 class="role model-name">gemma-4-E2B-it '
+        '<span class="quant">UD-Q4_K_XL</span></h3>'
         "<div class='content'><p>Hi</p></div></section>"
     )
     response = _client().post(
-        "/api/chat-export/pdf", json = {"title": "Chat", "html": body, "model": "Qwen3-8B-GGUF"}
+        "/api/chat-export/pdf", json = {"title": "Chat", "html": body, "model": "Qwen3-0.6B"}
     )
     assert response.status_code == 200
     with pymupdf.open("pdf", response.content) as document:
@@ -63,9 +63,9 @@ def test_a_reply_model_name_is_grey_and_regular_beside_the_bold_role():
             for line in block.get("lines", [])
             for span in line["spans"]
         }
-    role, name, header = spans["Assistant"], spans["Qwen3-8B-GGUF"], spans["Model: Qwen3-8B-GGUF"]
-    assert "SemiBold" in role["font"] and "SemiBold" not in name["font"]
-    assert name["color"] == header["color"] == 0x595C60 != role["color"]
+    name, quant, header = spans["gemma-4-E2B-it"], spans["UD-Q4_K_XL"], spans["Model: Qwen3-0.6B"]
+    assert "SemiBold" in name["font"] and "SemiBold" not in quant["font"]
+    assert quant["color"] == header["color"] == 0x595C60 != name["color"]
 
 
 @pytest.mark.parametrize("role", ["user", "system"])

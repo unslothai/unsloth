@@ -21,7 +21,7 @@ import {
 import { orderByParentChain } from "../src/features/chat/utils/message-order.ts";
 import { unwrapPastedTextContent } from "../src/features/chat/utils/pasted-text.ts";
 import { conversationModelLabel } from "../src/features/chat/utils/conversation-markdown-export.ts";
-import { replyModelLabel } from "../src/features/chat/model-switch.ts";
+import { replyModel } from "../src/features/chat/model-switch.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const DIALOG = readSrc("features/chat/prompt-storage/prompt-storage-dialog.tsx");
@@ -105,7 +105,7 @@ async function exportedBodies(turns: unknown[] = TURNS) {
     savedBranchHead: () => undefined,
     conversationExportBasename: () => "chart",
     conversationModelLabel,
-    replyModelLabel,
+    replyModel,
     orderByParentChain,
     characterChatTranscript,
     unwrapPastedTextContent,
@@ -153,8 +153,8 @@ test("HTML and PDF chat exports keep the pictures in the chat", async () => {
 test("saved replies name their model in HTML and PDF exports", async () => {
   const { html, pdf } = await exportedBodies();
   for (const document of [html, pdf]) {
-    assert.ok(document.includes('Assistant <span class="response-model">Qwen3-8B-GGUF UD-Q4_K_XL</span>'));
-    assert.ok(document.includes('Assistant <span class="response-model">orpheus-3b-0.1-ft</span>'));
+    assert.ok(document.includes('<h3 class="role model-name">Qwen3-8B <span class="quant">UD-Q4_K_XL</span></h3>'));
+    assert.ok(document.includes('<h3 class="role model-name">orpheus-3b-0.1-ft</h3>'));
   }
 });
 

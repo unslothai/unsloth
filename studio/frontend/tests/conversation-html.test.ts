@@ -8,7 +8,7 @@ import {
   buildConversationHtmlDocument,
   markdownToHtml,
 } from "../src/features/chat/utils/conversation-html.ts";
-import { replyModelLabel } from "../src/features/chat/model-switch.ts";
+import { replyModel } from "../src/features/chat/model-switch.ts";
 
 test("renders markdown with role sections", () => {
   const body = buildConversationHtmlBody([
@@ -123,43 +123,43 @@ test("each reply names the model that wrote it", () => {
       title: "Chat",
       messages: [
         { role: "user", content: "Compare" },
-        { role: "assistant", content: "First", model: "Qwen3-8B-GGUF" },
+        { role: "assistant", content: "First", model: "gemma-4-E2B-it", quant: "UD-Q4_K_XL" },
         { role: "assistant", content: "Second", model: "gpt-5 <pro>" },
         { role: "assistant", content: "Unrecorded" },
       ],
     },
   ]);
-  assert.match(body, /<h3 class="role">Assistant <span class="response-model">Qwen3-8B-GGUF<\/span><\/h3>/);
-  assert.match(body, /<span class="response-model">gpt-5 &lt;pro&gt;<\/span>/);
+  assert.match(body, /<h3 class="role model-name">gemma-4-E2B-it <span class="quant">UD-Q4_K_XL<\/span><\/h3>/);
+  assert.match(body, /<h3 class="role model-name">gpt-5 &lt;pro&gt;<\/h3>/);
   assert.equal(body.match(/<h3 class="role">Assistant<\/h3>/g)?.length, 1);
   assert.match(body, /<h3 class="role">User<\/h3>/);
 });
 
-test("a reply is labelled as its details sheet shows it, audio replies by their stamp", () => {
+test("a reply is named as its details sheet names it, audio replies by their stamp", () => {
   const reply = (custom: Record<string, unknown>) => ({ id: "a", role: "assistant", metadata: { custom } });
   const stamp = { modelId: "unsloth/orpheus-3b-0.1-ft-GGUF", label: "orpheus-3b-0.1-ft" };
-  assert.equal(
-    replyModelLabel(reply({ modelStamp: stamp, responseDetails: { modelId: "x", modelLabel: "Qwen3-8B-GGUF" } })),
-    "Qwen3-8B-GGUF",
+  assert.deepEqual(
+    replyModel(reply({ modelStamp: stamp, responseDetails: { modelId: "x", modelLabel: "Qwen3-8B-GGUF" } })),
+    { name: "Qwen3-8B-GGUF" },
   );
-  assert.equal(replyModelLabel(reply({ responseDetails: { modelId: "x", modelLabel: "", responseModelId: "gpt-5" } })), "gpt-5");
-  assert.equal(replyModelLabel(reply({ modelStamp: stamp })), "orpheus-3b-0.1-ft");
-  assert.equal(replyModelLabel(reply({ modelStamp: { modelId: "unsloth/orpheus-3b-0.1-ft-GGUF" } })), "unsloth/orpheus-3b-0.1-ft-GGUF");
-  assert.equal(replyModelLabel(reply({})), undefined);
+  assert.deepEqual(replyModel(reply({ responseDetails: { modelId: "x", modelLabel: "", responseModelId: "gpt-5" } })), { name: "gpt-5" });
+  assert.deepEqual(replyModel(reply({ modelStamp: stamp })), { name: "orpheus-3b-0.1-ft" });
+  assert.deepEqual(replyModel(reply({ modelStamp: { modelId: "unsloth/orpheus-3b-0.1-ft-GGUF" } })), { name: "unsloth/orpheus-3b-0.1-ft-GGUF" });
+  assert.equal(replyModel(reply({})), undefined);
 });
 
-test("a GGUF reply's label carries its quant once", () => {
+test("a GGUF reply carries its quant once, without the GGUF suffix the quant implies", () => {
   const reply = (custom: Record<string, unknown>) => ({ id: "a", role: "assistant", metadata: { custom } });
   const details = { modelId: "unsloth/gemma-4-E2B-it-GGUF", modelLabel: "gemma-4-E2B-it-GGUF" };
   const stamp = (ggufVariant: string) => ({ modelId: "unsloth/gemma-4-E2B-it-GGUF", ggufVariant });
-  assert.equal(
-    replyModelLabel(reply({ responseDetails: details, modelStamp: stamp("UD-Q4_K_XL") })),
-    "gemma-4-E2B-it-GGUF UD-Q4_K_XL",
+  assert.deepEqual(
+    replyModel(reply({ responseDetails: details, modelStamp: stamp("UD-Q4_K_XL") })),
+    { name: "gemma-4-E2B-it", quant: "UD-Q4_K_XL" },
   );
-  assert.equal(replyModelLabel(reply({ responseDetails: details, modelStamp: stamp("Q4_K_M") })), "gemma-4-E2B-it-GGUF Q4_K_M");
-  assert.equal(
-    replyModelLabel(reply({ responseDetails: { modelId: "x", modelLabel: "gemma-4-E2B-it-UD-Q4_K_XL" }, modelStamp: stamp("UD-Q4_K_XL") })),
-    "gemma-4-E2B-it-UD-Q4_K_XL",
+  assert.deepEqual(replyModel(reply({ responseDetails: details, modelStamp: stamp("Q4_K_M") })), { name: "gemma-4-E2B-it", quant: "Q4_K_M" });
+  assert.deepEqual(
+    replyModel(reply({ responseDetails: { modelId: "x", modelLabel: "gemma-4-E2B-it-UD-Q4_K_XL" }, modelStamp: stamp("UD-Q4_K_XL") })),
+    { name: "gemma-4-E2B-it-UD-Q4_K_XL" },
   );
-  assert.equal(replyModelLabel(reply({ responseDetails: { modelId: "x", modelLabel: "Qwen3-0.6B" } })), "Qwen3-0.6B");
+  assert.deepEqual(replyModel(reply({ responseDetails: { modelId: "x", modelLabel: "Qwen3-0.6B" } })), { name: "Qwen3-0.6B" });
 });
