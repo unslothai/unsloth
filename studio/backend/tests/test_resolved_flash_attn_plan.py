@@ -146,6 +146,7 @@ class TestTheTensorPlanPricesTheLaunch:
             backend, gguf, n_ctx = NATIVE, cache_type_kv = "q8_0", tensor_parallel = True
         )
         cmd = captured["cmd"]
+        assert "tensor" in cmd, "the load left tensor parallelism"
         assert _flash_attn_in(cmd), "the launch emits flash attention"
         planned = _ctx_of(cmd)
 
@@ -187,6 +188,7 @@ class TestTheTensorPlanPricesTheLaunch:
         captured = _placement._launch(
             backend, gguf, n_ctx = NATIVE, cache_type_kv = "f16", tensor_parallel = True
         )
+        assert "tensor" in captured["cmd"], "the load left tensor parallelism"
         planned = _ctx_of(captured["cmd"])
         assert backend._estimate_kv_cache_bytes(
             planned, "f16", flash_attn = True
@@ -224,7 +226,11 @@ class TestTheSizingCallsSeeTheResolvedState:
         assert seen, "no KV estimate was taken during the load"
         return seen
 
-    def test_a_quantized_cache_is_priced_with_flash_attention_on(self, tmp_path):
+    @pytest.mark.parametrize("keep_explicit_ctx", ["0", "1"])
+    def test_a_quantized_cache_is_priced_with_flash_attention_on(
+        self, tmp_path, monkeypatch, keep_explicit_ctx
+    ):
+        monkeypatch.setenv("UNSLOTH_TP_KEEP_EXPLICIT_CTX", keep_explicit_ctx)
         seen = self._seen_flash_attn(
             tmp_path, n_ctx = NATIVE, cache_type_kv = "q8_0", tensor_parallel = True
         )
