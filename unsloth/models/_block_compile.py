@@ -2414,6 +2414,12 @@ _SKIP = {"GptOssDecoderLayer", "DeepseekV41DecoderLayer"}
 _SKIP_UNLESS_FORCED = set()
 
 
+def _enters_cuda_stream(layer):
+    """Whether forward's bytecode names cuda and stream (Nemotron-H). Such blocks segfault compiled recompute on ROCm."""
+    code = getattr(getattr(type(layer), "forward", None), "__code__", None)
+    return code is not None and {"cuda", "stream"} <= set(code.co_names)
+
+
 def _enabled():
     return os.environ.get("UNSLOTH_BLOCK_COMPILE", "1") != "0" and os.environ.get(
         "UNSLOTH_COMPILE_DISABLE", "0"
@@ -5327,6 +5333,17 @@ def patch_block_compile(model):
     for layer, legacy in layers:
         if type(layer).__name__ in _SKIP:
             _count_layer(layer, "skipped", f"{type(layer).__name__} is not block compiled")
+            continue
+        if torch.version.hip is not None and _enters_cuda_stream(layer):
+            cause = (
+                f"{type(layer).__name__} is not block compiled on ROCm: its forward enters "
+                "torch.cuda.stream, which crashes the compiled backward"
+            )
+            if cause not in gated:
+                gated.append(cause)
+                print(f"Unsloth: {cause}.")
+            layer.__dict__["_unsloth_block_mode"] = _OFF
+            _count_layer(layer, "skipped", cause)
             continue
         if (
             type(layer).__name__ in _SKIP_UNLESS_FORCED
