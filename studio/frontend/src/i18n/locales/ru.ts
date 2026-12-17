@@ -5822,7 +5822,7 @@ export const ru = {
       about: "Описание",
       startersOne: "Предложенные промпты: 1",
       startersMany: "Предложенные промпты: {count}",
-      macrosHint: "{{char}} и {{user}} заменяются именем ассистента и вашим именем.",
+      macrosHint: "{{char}} и {{user}} заменяются именем ассистента и вашим именем. {{date}}, {{time}}, {{datetime}}, {{model}} и {{language}} подставляются во время чата.",
       opening: "Приветственное сообщение",
       openingHint: "Первое сообщение ассистента в новом чате.",
       openingPlaceholder: "Привет, {{user}}! Чем я могу помочь вам сегодня?",

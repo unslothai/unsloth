@@ -5900,7 +5900,7 @@ export const th = {
       about: "เกี่ยวกับ",
       startersOne: "พรอมต์แนะนำ 1 รายการ",
       startersMany: "พรอมต์แนะนำ {count} รายการ",
-      macrosHint: "{{char}} และ {{user}} จะกลายเป็นชื่อผู้ช่วยและชื่อของคุณ",
+      macrosHint: "{{char}} และ {{user}} จะกลายเป็นชื่อผู้ช่วยและชื่อของคุณ {{date}}, {{time}}, {{datetime}}, {{model}} และ {{language}} จะถูกเติมเมื่อคุณแชท",
       opening: "ข้อความเปิด",
       openingHint: "ข้อความแรกของผู้ช่วยในแชทใหม่",
       openingPlaceholder: "สวัสดี {{user}}! วันนี้ให้ช่วยอะไรดี?",

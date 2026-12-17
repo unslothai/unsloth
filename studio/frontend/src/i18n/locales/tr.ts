@@ -6131,7 +6131,7 @@ export const tr = {
       about: "Hakkında",
       startersOne: "1 önerilen istem",
       startersMany: "{count} önerilen istem",
-      macrosHint: "{{char}} ve {{user}}, asistanın adına ve sizin adınıza dönüşür.",
+      macrosHint: "{{char}} ve {{user}}, asistanın adına ve sizin adınıza dönüşür. {{date}}, {{time}}, {{datetime}}, {{model}} ve {{language}} sohbet sırasında doldurulur.",
       opening: "Açılış mesajı",
       openingHint: "Asistanın yeni bir sohbetteki ilk mesajı.",
       openingPlaceholder: "Merhaba {{user}}! Bugün size nasıl yardımcı olabilirim?",

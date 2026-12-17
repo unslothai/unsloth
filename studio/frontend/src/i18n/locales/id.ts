@@ -6133,7 +6133,7 @@ export const id = {
       about: "Tentang",
       startersOne: "1 prompt saran",
       startersMany: "{count} prompt saran",
-      macrosHint: "{{char}} dan {{user}} menjadi nama asisten dan nama Anda.",
+      macrosHint: "{{char}} dan {{user}} menjadi nama asisten dan nama Anda. {{date}}, {{time}}, {{datetime}}, {{model}}, dan {{language}} terisi saat Anda mengobrol.",
       opening: "Pesan pembuka",
       openingHint: "Pesan pertama asisten dalam chat baru.",
       openingPlaceholder: "Halo {{user}}! Ada yang bisa saya bantu hari ini?",

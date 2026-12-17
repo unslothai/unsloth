@@ -6179,7 +6179,7 @@ export const nl = {
       about: "Over",
       startersOne: "1 voorgestelde prompt",
       startersMany: "{count} voorgestelde prompts",
-      macrosHint: "{{char}} en {{user}} worden de naam van de assistent en die van jou.",
+      macrosHint: "{{char}} en {{user}} worden de naam van de assistent en die van jou. {{date}}, {{time}}, {{datetime}}, {{model}} en {{language}} worden ingevuld tijdens het chatten.",
       opening: "Openingsbericht",
       openingHint: "Het eerste bericht van de assistent in een nieuwe chat.",
       openingPlaceholder: "Hoi {{user}}! Waarmee kan ik je vandaag helpen?",

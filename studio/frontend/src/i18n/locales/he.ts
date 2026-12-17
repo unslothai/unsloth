@@ -5865,7 +5865,7 @@ export const he = {
       about: "אודות",
       startersOne: "הנחיה מוצעת אחת",
       startersMany: "{count} הנחיות מוצעות",
-      macrosHint: "{{char}} ו-{{user}} מוחלפים בשם העוזר ובשם שלך.",
+      macrosHint: "{{char}} ו-{{user}} מוחלפים בשם העוזר ובשם שלך. {{date}}, {{time}}, {{datetime}}, {{model}} ו-{{language}} מתמלאים בזמן הצ'אט.",
       opening: "הודעת פתיחה",
       openingHint: "ההודעה הראשונה של העוזר בצ'אט חדש.",
       openingPlaceholder: "היי {{user}}! במה אפשר לעזור לך היום?",

@@ -5842,7 +5842,7 @@ export const zhTW = {
       about: "簡介",
       startersOne: "1 個建議提示詞",
       startersMany: "{count} 個建議提示詞",
-      macrosHint: "{{char}} 和 {{user}} 會替換成助理的名字和你的名字。",
+      macrosHint: "{{char}} 和 {{user}} 會替換成助理的名字和你的名字。{{date}}、{{time}}、{{datetime}}、{{model}} 和 {{language}} 會在聊天時自動填入。",
       opening: "開場訊息",
       openingHint: "助理在新聊天中傳送的第一則訊息。",
       openingPlaceholder: "你好，{{user}}！今天有什麼可以幫你的？",

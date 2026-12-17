@@ -6008,7 +6008,7 @@ export const sv = {
       about: "Om",
       startersOne: "1 föreslagen prompt",
       startersMany: "{count} föreslagna prompter",
-      macrosHint: "{{char}} och {{user}} ersätts med assistentens namn och ditt.",
+      macrosHint: "{{char}} och {{user}} ersätts med assistentens namn och ditt. {{date}}, {{time}}, {{datetime}}, {{model}} och {{language}} fylls i när du chattar.",
       opening: "Inledande meddelande",
       openingHint: "Assistentens första meddelande i en ny chatt.",
       openingPlaceholder: "Hej {{user}}! Vad kan jag hjälpa dig med i dag?",

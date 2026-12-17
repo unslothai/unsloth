@@ -6127,7 +6127,7 @@ export const vi = {
       about: "Giới thiệu",
       startersOne: "1 lời nhắc gợi ý",
       startersMany: "{count} lời nhắc gợi ý",
-      macrosHint: "{{char}} và {{user}} sẽ được thay bằng tên trợ lý và tên của bạn.",
+      macrosHint: "{{char}} và {{user}} sẽ được thay bằng tên trợ lý và tên của bạn. {{date}}, {{time}}, {{datetime}}, {{model}} và {{language}} được điền khi bạn trò chuyện.",
       opening: "Tin nhắn mở đầu",
       openingHint: "Tin nhắn đầu tiên của trợ lý trong cuộc trò chuyện mới.",
       openingPlaceholder: "Chào {{user}}! Hôm nay mình có thể giúp gì cho bạn?",

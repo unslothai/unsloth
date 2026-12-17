@@ -6107,7 +6107,7 @@ export const fa = {
       about: "درباره",
       startersOne: "1 پیام پیشنهادی",
       startersMany: "{count} پیام پیشنهادی",
-      macrosHint: "{{char}} و {{user}} به نام دستیار و نام شما تبدیل می‌شوند.",
+      macrosHint: "{{char}} و {{user}} به نام دستیار و نام شما تبدیل می‌شوند. {{date}}، {{time}}، {{datetime}}، {{model}} و {{language}} هنگام گفتگو پر می‌شوند.",
       opening: "پیام آغازین",
       openingHint: "نخستین پیام دستیار در یک گفتگوی جدید.",
       openingPlaceholder: "سلام {{user}}! امروز چطور می‌توانم کمکتان کنم؟",

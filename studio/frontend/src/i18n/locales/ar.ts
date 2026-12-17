@@ -5793,7 +5793,7 @@ export const ar = {
       about: "نبذة",
       startersOne: "موجّه مقترح واحد",
       startersMany: "الموجّهات المقترحة: {count}",
-      macrosHint: "يُستبدل {{char}} باسم المساعد و{{user}} باسمك.",
+      macrosHint: "يُستبدل {{char}} باسم المساعد و{{user}} باسمك. تُملأ {{date}} و{{time}} و{{datetime}} و{{model}} و{{language}} تلقائيًا أثناء المحادثة.",
       opening: "الرسالة الافتتاحية",
       openingHint: "أول رسالة من المساعد في محادثة جديدة.",
       openingPlaceholder: "مرحبًا {{user}}! كيف يمكنني مساعدتك اليوم؟",

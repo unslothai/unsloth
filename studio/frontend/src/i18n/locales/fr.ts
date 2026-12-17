@@ -5883,7 +5883,7 @@ export const fr = {
       about: "À propos",
       startersOne: "1 suggestion de prompt",
       startersMany: "{count} suggestions de prompts",
-      macrosHint: "{{char}} et {{user}} deviennent le nom de l'assistant et le vôtre.",
+      macrosHint: "{{char}} et {{user}} deviennent le nom de l'assistant et le vôtre. {{date}}, {{time}}, {{datetime}}, {{model}} et {{language}} sont remplis pendant la discussion.",
       opening: "Message d'accueil",
       openingHint: "Le premier message de l'assistant dans une nouvelle discussion.",
       openingPlaceholder: "Bonjour {{user}} ! Comment puis-je vous aider aujourd'hui ?",

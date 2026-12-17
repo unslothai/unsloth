@@ -5725,7 +5725,7 @@ export const ja = {
       about: "概要",
       startersOne: "1 件のおすすめのプロンプト",
       startersMany: "{count} 件のおすすめのプロンプト",
-      macrosHint: "{{char}} と {{user}} は、アシスタントの名前とあなたの名前に置き換わります。",
+      macrosHint: "{{char}} と {{user}} は、アシスタントの名前とあなたの名前に置き換わります。{{date}}、{{time}}、{{datetime}}、{{model}}、{{language}} はチャット時に入力されます。",
       opening: "最初のメッセージ",
       openingHint: "新しいチャットでアシスタントが最初に送るメッセージです。",
       openingPlaceholder: "こんにちは、{{user}}さん！今日はどんなお手伝いをしましょうか？",

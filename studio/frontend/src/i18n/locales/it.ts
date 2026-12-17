@@ -5864,7 +5864,7 @@ export const it = {
       about: "Informazioni",
       startersOne: "1 prompt suggerito",
       startersMany: "{count} prompt suggeriti",
-      macrosHint: "{{char}} e {{user}} diventano il nome dell'assistente e il tuo.",
+      macrosHint: "{{char}} e {{user}} diventano il nome dell'assistente e il tuo. {{date}}, {{time}}, {{datetime}}, {{model}} e {{language}} vengono compilati durante la chat.",
       opening: "Messaggio iniziale",
       openingHint: "Il primo messaggio dell'assistente in una nuova chat.",
       openingPlaceholder: "Ciao {{user}}! Come posso aiutarti oggi?",

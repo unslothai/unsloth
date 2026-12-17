@@ -5673,7 +5673,7 @@ export const zhCN = {
       about: "简介",
       startersOne: "1 个推荐提示词",
       startersMany: "{count} 个推荐提示词",
-      macrosHint: "{{char}} 和 {{user}} 会替换为助手的名字和你的名字。",
+      macrosHint: "{{char}} 和 {{user}} 会替换为助手的名字和你的名字。{{date}}、{{time}}、{{datetime}}、{{model}} 和 {{language}} 会在聊天时自动填入。",
       opening: "开场消息",
       openingHint: "助手在新聊天中发送的第一条消息。",
       openingPlaceholder: "你好，{{user}}！今天有什么可以帮你的？",

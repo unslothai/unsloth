@@ -6154,7 +6154,7 @@ export const cs = {
       about: "Informace",
       startersOne: "1 navrhovaný prompt",
       startersMany: "Navrhované prompty: {count}",
-      macrosHint: "{{char}} a {{user}} se nahradí jménem asistenta a vaším jménem.",
+      macrosHint: "{{char}} a {{user}} se nahradí jménem asistenta a vaším jménem. {{date}}, {{time}}, {{datetime}}, {{model}} a {{language}} se doplní při chatu.",
       opening: "Úvodní zpráva",
       openingHint: "První zpráva asistenta v novém chatu.",
       openingPlaceholder: "Ahoj {{user}}! S čím vám dnes mohu pomoci?",

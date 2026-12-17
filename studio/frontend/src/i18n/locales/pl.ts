@@ -6183,7 +6183,7 @@ export const pl = {
       about: "Informacje",
       startersOne: "1 sugerowany prompt",
       startersMany: "Sugerowane prompty: {count}",
-      macrosHint: "{{char}} i {{user}} zamieniają się w imię asystenta i Twoje.",
+      macrosHint: "{{char}} i {{user}} zamieniają się w imię asystenta i Twoje. {{date}}, {{time}}, {{datetime}}, {{model}} i {{language}} są uzupełniane podczas czatu.",
       opening: "Wiadomość powitalna",
       openingHint: "Pierwsza wiadomość asystenta w nowym czacie.",
       openingPlaceholder: "Cześć {{user}}! W czym mogę Ci dziś pomóc?",

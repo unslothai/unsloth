@@ -5763,7 +5763,7 @@ export const ko = {
       about: "소개",
       startersOne: "추천 프롬프트 1개",
       startersMany: "추천 프롬프트 {count}개",
-      macrosHint: "{{char}}와 {{user}}는 어시스턴트의 이름과 내 이름으로 바뀝니다.",
+      macrosHint: "{{char}}와 {{user}}는 어시스턴트의 이름과 내 이름으로 바뀝니다. {{date}}, {{time}}, {{datetime}}, {{model}}, {{language}}는 채팅할 때 채워집니다.",
       opening: "첫 메시지",
       openingHint: "새 채팅에서 어시스턴트가 보내는 첫 메시지입니다.",
       openingPlaceholder: "안녕하세요, {{user}}님! 오늘은 무엇을 도와드릴까요?",

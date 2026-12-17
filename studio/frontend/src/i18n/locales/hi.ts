@@ -5803,7 +5803,7 @@ export const hi = {
       about: "परिचय",
       startersOne: "1 सुझाया गया प्रॉम्प्ट",
       startersMany: "{count} सुझाए गए प्रॉम्प्ट",
-      macrosHint: "{{char}} और {{user}} सहायक के नाम और आपके नाम में बदल जाते हैं।",
+      macrosHint: "{{char}} और {{user}} सहायक के नाम और आपके नाम में बदल जाते हैं। {{date}}, {{time}}, {{datetime}}, {{model}} और {{language}} चैट करते समय भर जाते हैं।",
       opening: "शुरुआती संदेश",
       openingHint: "नई चैट में सहायक का पहला संदेश।",
       openingPlaceholder: "नमस्ते {{user}}! आज मैं आपकी क्या मदद कर सकता हूँ?",

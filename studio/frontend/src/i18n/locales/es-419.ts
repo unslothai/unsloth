@@ -6221,7 +6221,7 @@ export const es419 = {
       about: "Acerca de",
       startersOne: "1 mensaje sugerido",
       startersMany: "{count} mensajes sugeridos",
-      macrosHint: "{{char}} y {{user}} se sustituyen por el nombre del asistente y el tuyo.",
+      macrosHint: "{{char}} y {{user}} se sustituyen por el nombre del asistente y el tuyo. {{date}}, {{time}}, {{datetime}}, {{model}} y {{language}} se completan al chatear.",
       opening: "Mensaje inicial",
       openingHint: "El primer mensaje del asistente en un chat nuevo.",
       openingPlaceholder: "¡Hola, {{user}}! ¿En qué puedo ayudarte hoy?",

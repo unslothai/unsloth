@@ -5872,7 +5872,7 @@ export const de = {
       about: "Info",
       startersOne: "1 vorgeschlagener Prompt",
       startersMany: "{count} vorgeschlagene Prompts",
-      macrosHint: "{{char}} und {{user}} werden durch den Namen des Assistenten und Ihren Namen ersetzt.",
+      macrosHint: "{{char}} und {{user}} werden durch den Namen des Assistenten und Ihren Namen ersetzt. {{date}}, {{time}}, {{datetime}}, {{model}} und {{language}} werden beim Chatten ausgefüllt.",
       opening: "Begrüßungsnachricht",
       openingHint: "Die erste Nachricht des Assistenten in einem neuen Chat.",
       openingPlaceholder: "Hallo {{user}}! Wobei kann ich Ihnen heute helfen?",

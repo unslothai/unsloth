@@ -6171,7 +6171,7 @@ export const uk = {
       about: "Опис",
       startersOne: "Запропоновані промпти: 1",
       startersMany: "Запропоновані промпти: {count}",
-      macrosHint: "{{char}} і {{user}} замінюються ім’ям асистента та вашим ім’ям.",
+      macrosHint: "{{char}} і {{user}} замінюються ім’ям асистента та вашим ім’ям. {{date}}, {{time}}, {{datetime}}, {{model}} і {{language}} підставляються під час чату.",
       opening: "Вітальне повідомлення",
       openingHint: "Перше повідомлення асистента в новому чаті.",
       openingPlaceholder: "Привіт, {{user}}! Чим я можу вам сьогодні допомогти?",

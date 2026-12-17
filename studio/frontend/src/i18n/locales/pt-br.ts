@@ -5823,7 +5823,7 @@ export const ptBR = {
       about: "Sobre",
       startersOne: "1 prompt sugerido",
       startersMany: "{count} prompts sugeridos",
-      macrosHint: "{{char}} e {{user}} viram o nome do assistente e o seu.",
+      macrosHint: "{{char}} e {{user}} viram o nome do assistente e o seu. {{date}}, {{time}}, {{datetime}}, {{model}} e {{language}} são preenchidos quando você conversa.",
       opening: "Mensagem inicial",
       openingHint: "A primeira mensagem do assistente em uma nova conversa.",
       openingPlaceholder: "Olá, {{user}}! Como posso ajudar você hoje?",
