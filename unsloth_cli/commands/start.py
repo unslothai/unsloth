@@ -2694,13 +2694,14 @@ def _pin_served_quant(
             named = {}
         if not variant and not (ours(named) and named.get("is_gguf")):
             return entry
-    try:
-        models = _loaded_models_response(base, key).get("data", [])
-    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as exc:
-        if not asked:
+    if asked:
+        models = _loaded_models(base, key)
+    else:
+        try:
+            models = _loaded_models_response(base, key).get("data", [])
+        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError):
             # A pin nobody asked for is not worth failing the attach over.
             return entry
-        _fail_request(exc, "Couldn't list models")
     if fallback:
         # The entry's own quant describes only its slot; a loaded row named for the asked quant serves that one.
         pinned = f"{entry.get('id')}:{variant}".casefold()
