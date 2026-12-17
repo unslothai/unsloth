@@ -844,9 +844,14 @@ class MfluxRuntime:
         mx.eval(model.parameters())
         # Where a released text encoder is reloaded from (written on the first release, reused by later loads).
         model._unsloth_te_bits = te_bits
-        model._unsloth_te_snapshot = str(
-            Path(model_path) / f"unsloth_text_encoder_q{te_bits or 16}.safetensors"
-        )
+        try:  # an mflux without this module cannot rebuild the encoder, so it is never released
+            importlib.import_module("mflux.models.z_image.model.z_image_text_encoder.text_encoder")
+        except ImportError:
+            model._unsloth_te_snapshot = None
+        else:
+            model._unsloth_te_snapshot = str(
+                Path(model_path) / f"unsloth_text_encoder_q{te_bits or 16}.safetensors"
+            )
         return model
 
     def release_text_encoder(self, model: Any) -> bool:
