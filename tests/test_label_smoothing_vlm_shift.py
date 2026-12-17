@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
+import functools
 import importlib.util
 import pathlib
 import tempfile
@@ -231,3 +232,20 @@ def test_plain_trainer_leaves_encoder_decoder_and_kill_switch(monkeypatch):
     assert _plain_loss(trainer, model, inputs) == pytest.approx(
         _oracle(model, inputs, False), abs = 1e-5
     )
+
+
+def test_unsloth_trainer_compute_loss_shifts_vlm_targets(monkeypatch):
+    # Through the patched Trainer.compute_loss itself, so reverting the models/_utils hook fails here.
+    try:
+        from unsloth.models import _utils
+    except Exception as e:  # no GPU / no unsloth_zoo: importing unsloth raises
+        pytest.skip(f"unsloth.models._utils does not import here: {e!r}"[:200])
+    monkeypatch.delenv("UNSLOTH_LABEL_SMOOTHING_CAUSAL_SHIFT", raising = False)
+    model = _qwen25vl()
+    trainer = _trainer(model)
+    stock = getattr(Trainer, "_old_compute_loss", Trainer.compute_loss)
+    trainer._old_compute_loss = functools.partial(stock, trainer)
+    inputs = _inputs()
+    got = _utils._unsloth_pre_compute_loss(trainer, model, dict(inputs)).item()
+    assert got == pytest.approx(_oracle(model, inputs, True), abs = 1e-5)
+    assert type(trainer.label_smoother) is LabelSmoother
