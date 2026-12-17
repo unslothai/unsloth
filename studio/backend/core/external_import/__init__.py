@@ -466,15 +466,13 @@ def _cursor_messages(
         if is_cursor_mark and revision_changed
         else frozenset()
     )
-    # Pre-cursor marks ("" or "undo<max>") count turns: an unchanged history resumes there; else a
-    # Studio deletion looks like a new turn, so re-add rather than drop.
+    # Legacy marks ("" or "undo<max>") count turns; if history changed, re-add rather than drop.
     curr_undone = _undone_ids(transcript.revision)
     legacy_undo_max = (
         int(revision[4:])
         if not is_cursor_mark and revision.startswith("undo") and revision[4:].isdigit()
         else None
     )
-    # Same newest undo and every imported row still visible: nothing moved before `turns`.
     ids = set(by_id)
     same_legacy_undo = (
         legacy_undo_max is not None

@@ -186,7 +186,6 @@ def test_hermes_reimport_keeps_new_turns_after_consecutive_earlier_undos(home):
     conn.commit()
     assert run_import(hermes.SOURCE).messages == 4
 
-    # First /undo removes the latest turn (id=4), imported before the next undo.
     conn.execute("UPDATE messages SET active = 0 WHERE content = 'A2'")
     conn.commit()
     run_import(hermes.SOURCE)
@@ -220,14 +219,12 @@ def test_hermes_legacy_multi_undo_checkpoint_preserves_studio_edits(home):
     # Simulate a pre-fix checkpoint that recorded only MAX(id) for multiple undone rows.
     studio_db.record_external_import_mark("hermes", "u", 3, "undo3")
 
-    # Unchanged source upgrades the revision without replaying or overwriting Studio edits.
     summary = run_import(hermes.SOURCE)
     assert summary.messages == 0
     assert studio_db.get_external_import_mark("hermes", "u") == (5, "id:2,3")
     assert "Follow-up (edited)" in _texts(_chat(hermes.SOURCE, "u")[1])
     assert "Follow-up" not in _texts(_chat(hermes.SOURCE, "u")[1])
 
-    # A subsequent turn still imports while keeping the Studio edit intact.
     _message(conn, "u", "assistant", "Reply", 6.0)
     conn.commit()
     assert run_import(hermes.SOURCE).messages == 1
@@ -288,7 +285,6 @@ def test_hermes_rebase_does_not_resurrect_untombstoned_deleted_turn(home):
 
     assert run_import(hermes.SOURCE).messages == 3
     chat, rows = _chat(hermes.SOURCE, "u")
-    # Delete message 4 via untombstoned pruning, then undo 5 externally and append 6.
     kept = [r for r in rows if r["content"][0].get("text") != "Keep"]
     studio_db.sync_chat_messages(chat["id"], kept, prune_missing = True)
     conn.execute("UPDATE messages SET active = 0 WHERE content = 'ToUndo'")
@@ -346,7 +342,6 @@ def test_hermes_reparents_surviving_stored_turn_without_overwriting_edits(home):
         prune_missing = False,
     )
 
-    # Undo M4 and append M6: M5 must reparent from M4 to M3 while keeping its Studio edit.
     conn.execute("UPDATE messages SET active = 0 WHERE content = 'M4'")
     _message(conn, "u", "assistant", "M6", 6.0)
     conn.commit()
@@ -370,7 +365,6 @@ def test_hermes_reactivating_earliest_undone_turn_imports_and_reparents(home):
     conn.commit()
     assert run_import(hermes.SOURCE).messages == 3
 
-    # Reactivate earliest undone row M2 -> visible [1, 2, 3, 5], undone {4}.
     conn.execute("UPDATE messages SET active = 1 WHERE content = 'M2'")
     conn.commit()
 
@@ -395,7 +389,6 @@ def test_hermes_legacy_undo_checkpoint_imports_reactivated_earlier_turn(home):
     assert run_import(hermes.SOURCE).messages == 3
     studio_db.record_external_import_mark("hermes", "u", 3, "undo4")
 
-    # Reactivate M2 before upgrading from legacy checkpoint (3, "undo4").
     conn.execute("UPDATE messages SET active = 1 WHERE content = 'M2'")
     conn.commit()
 
@@ -421,12 +414,10 @@ def test_hermes_legacy_undo_checkpoint_still_imports_after_second_earlier_undo(h
     conn.commit()
     assert run_import(hermes.SOURCE).messages == 4
 
-    # First undo under legacy checkpoint format "(3, 'undo4')".
     conn.execute("UPDATE messages SET active = 0 WHERE content = 'A2'")
     conn.commit()
     studio_db.record_external_import_mark("hermes", "u", 3, "undo4")
 
-    # Second earlier undo + new turns before upgrading the mark.
     conn.execute("UPDATE messages SET active = 0 WHERE content IN ('A1', 'Q2')")
     _message(conn, "u", "assistant", "New A1", 5.0)
     _message(conn, "u", "user", "Follow-up", 6.0)
@@ -449,7 +440,6 @@ def test_hermes_distinct_undo_sets_with_same_bounds_and_count_do_not_collide(hom
     conn.commit()
     assert run_import(hermes.SOURCE).messages == 2
 
-    # Change undone set from {2, 3, 5} to {2, 4, 5}: same MAX, MIN, COUNT but different set.
     conn.execute("UPDATE messages SET active = 1 WHERE content = 'M3'")
     conn.execute("UPDATE messages SET active = 0 WHERE content = 'M4'")
     conn.commit()
@@ -465,7 +455,6 @@ def test_hermes_reimport_does_not_skip_new_turn_before_earliest_undo(home):
     conn.commit()
     assert run_import(hermes.SOURCE).messages == 1
 
-    # Between imports: turn 2 is added, turns 3 and 4 are undone, and turn 5 is appended.
     _message(conn, "u", "assistant", "Before undo", 2.0)
     _message(conn, "u", "user", "Undone Q", 3.0, active = 0, compacted = 0)
     _message(conn, "u", "assistant", "Undone A", 4.0, active = 0, compacted = 0)
@@ -725,7 +714,6 @@ def test_hermes_reparent_and_image_upgrade_land_in_same_sync(home, tmp_path):
     conn.commit()
     assert run_import(hermes.SOURCE).messages == 3
 
-    # Simultaneously: the image appears on disk AND message 2 is undone, reparenting message 3 -> 1.
     shot.write_bytes(base64.b64decode(PNG))
     conn.execute("UPDATE messages SET active = 0 WHERE content = 'Middle'")
     conn.commit()
@@ -743,7 +731,6 @@ def test_hermes_reparent_and_image_upgrade_land_in_same_sync(home, tmp_path):
     assert msg3["parentId"] == msg1["id"]
     assert run_import(hermes.SOURCE).messages == 0
 
-    # If the user edits message 3 in Studio before another reparent, the edit survives.
     edited_content = [{"type": "text", "text": "Edited in Studio"}]
     studio_db.sync_chat_messages(
         msg3["threadId"], [{**msg3, "content": edited_content}], prune_missing = False
@@ -767,7 +754,6 @@ def test_hermes_reparent_and_late_tool_result_emit_single_update(home):
     conn.commit()
     assert run_import(hermes.SOURCE).messages == 3
 
-    # Undo Middle while the open tool call on message 3 gets its late tool result.
     conn.execute("UPDATE messages SET active = 0 WHERE content = 'Middle'")
     _message(conn, "u", "tool", "done", 4.0, tool_call_id = "c1")
     conn.commit()
