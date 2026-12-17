@@ -66,6 +66,7 @@ import { SentAttachmentsSelect } from "../components/appearance-custom-controls"
 import { ChatMenuOrderList, PlusMenuLookRows } from "../components/chat-menu-order-list";
 import { FirstTokenTimeoutRow } from "../components/first-token-timeout-row";
 import { GenerationStatsUpdatesRow } from "../components/generation-stats-updates-row";
+import { IgpuCarveoutTipRow } from "../components/igpu-carveout-tip-row";
 import { SettingsResetButton } from "../components/settings-reset-button";
 import { SettingsRow } from "../components/settings-row";
 import {
@@ -929,6 +930,7 @@ export function ChatTab() {
       </SettingsSection>
 
       <SettingsSection title={t("settings.chat.modelSelection.title")}>
+        {!isOwner ? <IgpuCarveoutTipRow /> : null}
         <SettingsRow
           label={t("settings.chat.modelSelection.showMemoryBar")}
           description={t(
