@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WORKER = os.path.join(HERE, "_fsdp2_cpu_route_lora_worker.py")
+ROOT = os.path.realpath(os.path.dirname(HERE))
 
 
 def _port():
@@ -30,6 +31,8 @@ def _run(tmp_path, dist, bf16):
         CUDA_VISIBLE_DEVICES = "",
         OMP_NUM_THREADS = "2",
         UNSLOTH_FORCE_CPU = "1",
+        # The worker runs from tests/: put this tree's unsloth ahead of an installed copy.
+        PYTHONPATH = os.pathsep.join([ROOT, os.environ.get("PYTHONPATH", "")]),
     )
     env.pop("UNSLOTH_FSDP2", None)
     if dist == "fsdp2":
@@ -63,6 +66,8 @@ def test_fsdp2_cpu_route_lora_trains_like_ddp(tmp_path, bf16):
     rc, fsdp = _run(tmp_path, "fsdp2", bf16)
     assert fsdp.get("status") == "PASS", fsdp.get("error") or fsdp.get("tb") or fsdp.get("log")
     assert rc == 0
+    assert fsdp["bf16_stored"] > 0, fsdp
+    assert fsdp["unsloth_file"].startswith(ROOT + os.sep), fsdp["unsloth_file"]
     # CPU route computes in float32: the CE head and hidden states must both be float32.
     assert fsdp["ce"] and all(
         pair == ["torch.float32", "torch.float32"] for pair in fsdp["ce"]

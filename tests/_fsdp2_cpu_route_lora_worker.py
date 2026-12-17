@@ -8,6 +8,8 @@ import traceback
 
 os.environ["CUDA_VISIBLE_DEVICES"] = ""
 os.environ.setdefault("UNSLOTH_FORCE_CPU", "1")
+# float32 compute over bfloat16-stored projections even on CPUs with native bfloat16 (AMX / AVX512-BF16).
+os.environ.setdefault("UNSLOTH_CPU_FROZEN_BF16", "training")
 
 import torch  # noqa: E402
 
@@ -23,9 +25,11 @@ def main():
 
     rank = int(os.environ.get("RANK", "0"))
     res = {"rank": rank, "world": int(os.environ.get("WORLD_SIZE", "1")), "ce": [], "losses": []}
+    res["unsloth_file"] = os.path.realpath(unsloth.__file__)
     model, tok = FastLanguageModel.from_pretrained(
-        MODEL, max_seq_length = 128, load_in_4bit = False, load_in_16bit = True
+        MODEL, max_seq_length = 128, load_in_4bit = False, dtype = torch.float32
     )
+    res["bf16_stored"] = sum(type(m).__name__ == "Bf16StoredLinear" for m in model.modules())
     res["config_dtype"] = str(
         getattr(model.config, "torch_dtype", None) or getattr(model.config, "dtype", None)
     )
