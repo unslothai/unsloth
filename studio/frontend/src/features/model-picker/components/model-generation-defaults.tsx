@@ -1,0 +1,390 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+// Writes the two memories Chat already keeps per model: the server's sampling defaults (what any
+// request naming the model gets) and Chat's per-model params (prompt, output cap, seed).
+
+import "@/i18n/en/surfaces";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
+import { ParamSlider, useChatRuntimeStore } from "@/features/chat";
+// eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
+import {
+  readSavedSampling,
+  writeSavedSampling,
+} from "@/features/chat/api/model-sampling-defaults-api";
+// eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
+import { REMEMBERED_MAX_TOKENS_MAX } from "@/features/chat/lib/per-model-params";
+// eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
+import type { SavedSampling } from "@/features/chat/lib/sampling-memory";
+// eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
+import { MAX_TOKENS_MIN } from "@/features/chat/presets/preset-policy";
+// eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
+import {
+  DEFAULT_INFERENCE_PARAMS,
+  MAX_SAMPLING_SEED,
+  type PersistedInferenceParams,
+} from "@/features/chat/types/runtime";
+import { useT } from "@/i18n";
+import { toast } from "@/lib/toast";
+import { useEffect, useId, useState } from "react";
+
+/** The slider's top stop, read as "Max": the loaded window, whatever it turns out to be. */
+const MAX_TOKENS_SLIDER_MAX = 131_072;
+
+type Sampling = Required<SavedSampling>;
+
+const RECOMMENDED: Sampling = {
+  temperature: DEFAULT_INFERENCE_PARAMS.temperature,
+  topP: DEFAULT_INFERENCE_PARAMS.topP,
+  topK: DEFAULT_INFERENCE_PARAMS.topK,
+  minP: DEFAULT_INFERENCE_PARAMS.minP,
+  repetitionPenalty: DEFAULT_INFERENCE_PARAMS.repetitionPenalty,
+  presencePenalty: DEFAULT_INFERENCE_PARAMS.presencePenalty,
+};
+
+export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
+  const t = useT();
+  const promptId = useId();
+  const seedId = useId();
+  const remembered = useChatRuntimeStore(
+    (state) => state.paramsByModel[modelId],
+  );
+  const rememberParamsPerModel = useChatRuntimeStore(
+    (state) => state.rememberParamsPerModel,
+  );
+  const setRememberedParamsForModel = useChatRuntimeStore(
+    (state) => state.setRememberedParamsForModel,
+  );
+
+  // undefined until read; a save before then would null every field the read has not shown.
+  const [saved, setSaved] = useState<SavedSampling | null | undefined>();
+  const [busy, setBusy] = useState(false);
+  // Drafts hold only what was touched, so Save never writes a field the user did not set.
+  const [sampling, setSampling] = useState<SavedSampling>({});
+  const [prompt, setPrompt] = useState<string | null>(null);
+  const [maxTokens, setMaxTokens] = useState<number | null>(null);
+  const [seed, setSeed] = useState<string | null>(null);
+  const [minPMode, setMinPMode] = useState<"custom" | "server-default" | null>(
+    null,
+  );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setSaved(undefined);
+    setSampling({});
+    setPrompt(null);
+    setMaxTokens(null);
+    setSeed(null);
+    setMinPMode(null);
+    readSavedSampling(modelId, controller.signal)
+      .then((value) => {
+        if (!controller.signal.aborted) setSaved(value);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setSaved(null);
+      });
+    return () => controller.abort();
+  }, [modelId]);
+
+  const loaded = saved !== undefined;
+  const value = (key: keyof Sampling): number =>
+    sampling[key] ?? saved?.[key] ?? RECOMMENDED[key];
+  const touch = (key: keyof Sampling) => (next: number) =>
+    setSampling((current) => ({ ...current, [key]: next }));
+  const customMinP = minPMode
+    ? minPMode === "custom"
+    : sampling.minP !== undefined || saved?.minP !== undefined;
+
+  const shownPrompt = prompt ?? remembered?.systemPrompt ?? "";
+  const rememberedCap =
+    remembered?.maxTokens ?? DEFAULT_INFERENCE_PARAMS.maxTokens;
+  const shownCap = Math.min(maxTokens ?? rememberedCap, MAX_TOKENS_SLIDER_MAX);
+  const rememberedSeed = remembered?.seed ?? null;
+  const shownSeed =
+    seed ?? (rememberedSeed === null ? "" : String(rememberedSeed));
+  const typedSeed = parseSeed(shownSeed);
+
+  const dirty =
+    Object.keys(sampling).length > 0 ||
+    prompt !== null ||
+    maxTokens !== null ||
+    seed !== null ||
+    minPMode !== null;
+  const hasSaved = Boolean(saved) || remembered !== undefined;
+
+  const save = async () => {
+    if (!loaded || typedSeed === "invalid") return;
+    setBusy(true);
+    try {
+      const nextSampling: SavedSampling = { ...saved, ...sampling };
+      if (minPMode === "server-default") nextSampling.minP = undefined;
+      if (Object.keys(sampling).length > 0 || minPMode !== null) {
+        await writeSavedSampling(modelId, nextSampling);
+        setSaved(nextSampling);
+      }
+      const patch: PersistedInferenceParams = { ...sampling };
+      if (minPMode === "server-default") {
+        patch.minP = undefined;
+        patch.minPMode = "server-default";
+      } else if (sampling.minP !== undefined) {
+        patch.minPMode = "custom";
+      }
+      if (prompt !== null) patch.systemPrompt = prompt;
+      if (maxTokens !== null) {
+        patch.maxTokens =
+          maxTokens >= MAX_TOKENS_SLIDER_MAX
+            ? REMEMBERED_MAX_TOKENS_MAX
+            : maxTokens;
+      }
+      if (seed !== null) {
+        patch.seed = typedSeed;
+      }
+      setRememberedParamsForModel(modelId, patch);
+      setSampling({});
+      setPrompt(null);
+      setMaxTokens(null);
+      setSeed(null);
+      setMinPMode(null);
+      toast.success("Saved generation defaults for this model");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** Back to the model's own recommendation; the prompt, cap and seed are left as they are. */
+  const resetSampling = async () => {
+    setBusy(true);
+    try {
+      await writeSavedSampling(modelId, null);
+      const store = useChatRuntimeStore.getState();
+      store.beginForgetRememberedSampling(modelId);
+      store.forgetRememberedSamplingForModel(modelId, saved ?? null);
+      setSaved(null);
+      setSampling({});
+      setMinPMode(null);
+      toast.success("Sampling follows the model's recommendation again");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section
+      data-model-generation-defaults=""
+      aria-label="Prompt and generation"
+      className="flex flex-col gap-5"
+    >
+      <div>
+        <h3 className="text-ui-14 font-semibold text-foreground">
+          Prompt and generation
+        </h3>
+        <p className="mt-1 text-ui-12 leading-snug text-muted-foreground">
+          Applies to every quantization of this model. A chat with its own
+          system prompt keeps it.
+        </p>
+      </div>
+
+      {rememberParamsPerModel ? null : (
+        <p className="rounded-md border border-border bg-muted px-3 py-2 text-ui-12 leading-relaxed text-muted-foreground">
+          "Remember settings per model" is off in Settings, so the system
+          prompt, response limit and seed are stored but not restored. Sampling
+          still applies.
+        </p>
+      )}
+
+      <div className="flex flex-col gap-1.5">
+        <label
+          htmlFor={promptId}
+          className="text-ui-13 font-medium leading-[1.25] tracking-nav text-nav-fg"
+        >
+          System prompt
+        </label>
+        <Textarea
+          id={promptId}
+          value={shownPrompt}
+          disabled={!loaded || busy}
+          placeholder="Example: Only answer in rhymes"
+          className="min-h-24"
+          onChange={(event) => setPrompt(event.target.value)}
+        />
+      </div>
+
+      <ParamSlider
+        label={t("runSettings.sampling.temperature")}
+        value={value("temperature")}
+        min={0}
+        max={2}
+        step={0.01}
+        disabled={!loaded || busy}
+        onChange={touch("temperature")}
+        info={t("runSettings.sampling.temperatureInfo")}
+      />
+      <ParamSlider
+        label={t("runSettings.sampling.topP")}
+        value={value("topP")}
+        min={0}
+        max={1}
+        step={0.01}
+        disabled={!loaded || busy}
+        onChange={touch("topP")}
+        info={t("runSettings.sampling.topPInfo")}
+      />
+      <ParamSlider
+        label={t("runSettings.sampling.topK")}
+        value={value("topK")}
+        min={0}
+        max={100}
+        step={1}
+        disabled={!loaded || busy}
+        onChange={touch("topK")}
+        format={(v) => (v === 0 ? t("runSettings.off") : undefined)}
+        info={t("runSettings.sampling.topKInfo")}
+      />
+      <div className="space-y-2">
+        <Select
+          value={customMinP ? "custom" : "server-default"}
+          disabled={!loaded || busy}
+          onValueChange={(mode) => {
+            if (mode !== "custom" && mode !== "server-default") return;
+            setMinPMode(mode);
+            setSampling(({ minP: _drop, ...rest }) => rest);
+          }}
+        >
+          <SelectTrigger
+            aria-label={t("runSettings.sampling.minPMode")}
+            className="w-full"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="server-default">
+              {t("runSettings.sampling.serverDefault")}
+            </SelectItem>
+            <SelectItem value="custom">
+              {t("runSettings.sampling.custom")}
+            </SelectItem>
+          </SelectContent>
+        </Select>
+        <ParamSlider
+          label={t("runSettings.sampling.minP")}
+          value={value("minP")}
+          min={0}
+          max={1}
+          step={0.01}
+          disabled={!(loaded && customMinP) || busy}
+          onChange={touch("minP")}
+          info={t("runSettings.sampling.minPInfo")}
+        />
+      </div>
+      <ParamSlider
+        label={t("runSettings.sampling.repetitionPenalty")}
+        value={value("repetitionPenalty")}
+        min={1}
+        max={2}
+        step={0.01}
+        disabled={!loaded || busy}
+        onChange={touch("repetitionPenalty")}
+        format={(v) => (v === 1 ? t("runSettings.off") : undefined)}
+        info={t("runSettings.sampling.repetitionPenaltyInfo")}
+      />
+      <ParamSlider
+        label={t("runSettings.sampling.presencePenalty")}
+        value={value("presencePenalty")}
+        min={0}
+        max={2}
+        step={0.01}
+        disabled={!loaded || busy}
+        onChange={touch("presencePenalty")}
+        format={(v) => (v === 0 ? t("runSettings.off") : undefined)}
+        info={t("runSettings.sampling.presencePenaltyInfo")}
+      />
+      <ParamSlider
+        label={t("runSettings.sampling.maxTokens")}
+        value={shownCap}
+        min={MAX_TOKENS_MIN}
+        max={MAX_TOKENS_SLIDER_MAX}
+        step={64}
+        disabled={!loaded || busy}
+        onChange={setMaxTokens}
+        format={(v) =>
+          v >= MAX_TOKENS_SLIDER_MAX ? t("runSettings.max") : undefined
+        }
+        info={t("runSettings.sampling.maxTokensInfo")}
+      />
+      <div className="flex min-h-8 items-center justify-between gap-3">
+        <label
+          htmlFor={seedId}
+          className="text-ui-13 font-medium leading-[1.25] tracking-nav text-nav-fg"
+        >
+          {t("runSettings.sampling.seed")}
+        </label>
+        <Input
+          id={seedId}
+          inputMode="numeric"
+          value={shownSeed}
+          placeholder="Random"
+          disabled={!loaded || busy}
+          aria-invalid={typedSeed === "invalid" || undefined}
+          className="h-8 w-32 text-right tabular-nums"
+          onChange={(event) => setSeed(event.target.value.trim())}
+        />
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2 border-t border-border pt-4">
+        <Button
+          type="button"
+          size="sm"
+          variant="dark"
+          className="bg-control-accent text-control-accent-foreground hover:bg-control-accent/85"
+          disabled={!(loaded && dirty) || busy || typedSeed === "invalid"}
+          onClick={() => void save()}
+        >
+          {t("common.save")}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={
+            !(loaded && (saved || Object.keys(sampling).length > 0)) || busy
+          }
+          onClick={() => void resetSampling()}
+        >
+          Reset sampling
+        </Button>
+        <p
+          aria-live="polite"
+          className="ml-auto text-ui-11 text-muted-foreground data-[state=dirty]:text-amber-600 dark:data-[state=dirty]:text-amber-400"
+          data-state={dirty ? "dirty" : undefined}
+        >
+          {dirty
+            ? "Unsaved changes"
+            : hasSaved
+              ? "Saved for this model"
+              : "Using the model's recommended settings"}
+        </p>
+      </div>
+    </section>
+  );
+}
+
+/** Blank is a random seed (null); anything else must be a whole number in range. */
+function parseSeed(text: string): number | null | "invalid" {
+  if (text === "") return null;
+  if (!/^\d+$/.test(text)) return "invalid";
+  const seed = Number(text);
+  return seed <= MAX_SAMPLING_SEED ? seed : "invalid";
+}

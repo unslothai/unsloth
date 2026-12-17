@@ -11,6 +11,7 @@ import {
   modelConfigTarget,
 } from "../model-config/model-config-handoff";
 import { ModelConfigPage } from "./model-config-page";
+import { ModelGenerationDefaults } from "./model-generation-defaults";
 
 /** A model's (or quant's) saved Run settings, edited without loading it (the Hub's gear). */
 export function ModelDefaultsPanel({
@@ -56,11 +57,19 @@ export function ModelDefaultsPanel({
           Back to model
         </Button>
       </div>
-      <p className="pt-3 text-ui-12 leading-snug text-muted-foreground">
-        Saved settings apply every time this {quant ? "quantization" : "model"}{" "}
-        loads.
-      </p>
-      <div className="model-defaults-config pt-5">
+      <div className="border-b border-border/60 py-5">
+        <ModelGenerationDefaults modelId={target.configId ?? target.id} />
+      </div>
+      <div className="pt-5">
+        <h3 className="text-ui-14 font-semibold text-foreground">
+          Load settings
+        </h3>
+        <p className="mt-1 text-ui-12 leading-snug text-muted-foreground">
+          Saved for this {quant ? "quantization" : "model"} and used every time
+          it loads.
+        </p>
+      </div>
+      <div className="model-defaults-config pt-4">
         <ModelConfigPage
           key={modelConfigInstanceKey(
             target.configId ?? target.id,

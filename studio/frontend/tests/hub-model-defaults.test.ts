@@ -81,3 +81,30 @@ test("the gear sits beside Run for chat models only", () => {
     /onConfigure=\{checkpoint \? undefined : onConfigure\}/,
   );
 });
+
+test("the panel's Prompt and generation section writes Chat's own per-model memories", () => {
+  const panel = read(
+    "features/model-picker/components/model-defaults-panel.tsx",
+  );
+  const generation = read(
+    "features/model-picker/components/model-generation-defaults.tsx",
+  );
+  const footer = read("features/chat/components/sampling-footer.tsx");
+
+  // Keyed as Chat keys a load: the pick id without its quant.
+  assert.match(
+    panel,
+    /<ModelGenerationDefaults modelId=\{target\.configId \?\? target\.id\} \/>/,
+  );
+  // Sampling goes to the server defaults the chat footer saves, so API requests get it too.
+  assert.match(generation, /await writeSavedSampling\(modelId, nextSampling\)/);
+  assert.match(footer, /from "\.\.\/api\/model-sampling-defaults-api"/);
+  // Prompt, cap and seed go to Chat's per-model params, touched fields only.
+  assert.match(generation, /setRememberedParamsForModel\(modelId, patch\)/);
+  assert.match(
+    generation,
+    /if \(prompt !== null\) \{?\s*patch\.systemPrompt = prompt;/,
+  );
+  assert.match(generation, /\? REMEMBERED_MAX_TOKENS_MAX/);
+  assert.match(generation, /seed <= MAX_SAMPLING_SEED \? seed : "invalid"/);
+});
