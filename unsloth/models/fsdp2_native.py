@@ -5018,7 +5018,8 @@ def _wait_packed_state(state):
 def _uneven_dtensor(value):
     sizes = list(value.shape)
     for axis, placement in enumerate(value.placements):
-        if placement.is_shard():
+        # fully_shard over a TP-sharded weight gives _StridedShard, which is_shard() misses.
+        if placement.is_shard() or _is_strided_shard(placement):
             ways = value.device_mesh.size(axis)
             if sizes[placement.dim] % ways:
                 return True
