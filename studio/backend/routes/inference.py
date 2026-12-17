@@ -33300,6 +33300,62 @@ def _clip_turn_tool_results(
     return True
 
 
+def _sent_recall_tokens(conversation: list[dict], thread_id: Optional[str], count) -> int:
+    from core.inference.llama_cpp import _with_sent_recall
+    resent = _with_sent_recall(conversation, thread_id)
+    return count(resent) if resent is not conversation else 0
+
+
+def _fresh_recall_floor() -> int:
+    from core.rag import config as rag_config
+    return max(
+        0, min(rag_config.CONVERSATION_RECALL_RESERVE_TOKENS, rag_config.CHUNK_TOKENS * 3 // 2)
+    )
+
+
+def _recall_needs_compaction(sent: int, plain: int, target: int, offered: bool) -> bool:
+    from core.inference.llama_cpp import _kept_recall_cap
+    if not sent or offered:
+        return sent > target
+    return min(target - sent, _kept_recall_cap() - (sent - plain)) < _fresh_recall_floor()
+
+
+def _recall_budgets(
+    context_length: Optional[int],
+    max_tokens: Optional[int],
+    fitted_tokens: int,
+    sent_tokens: int,
+    ratio: Optional[float],
+    *,
+    keep_sent: bool,
+    reply_returns: bool,
+) -> dict[str, int]:
+    """Price a new passage alongside sent blocks and, separately, in their place."""
+    from core.inference.context_window import prompt_budget, retrieval_budget
+    from core.inference.llama_cpp import _effective_headroom_ratio
+    from core.rag import config as rag_config
+
+    if not context_length:
+        return {}
+    full_room = retrieval_budget(
+        context_length, max_tokens, fitted_tokens, reply_returns = reply_returns
+    )
+    if not keep_sent:
+        return {"recall_budget_tokens": full_room}
+    prompt_tokens = sent_tokens or fitted_tokens
+    target = prompt_budget(context_length, max_tokens)
+    room = min(full_room, max(0, target - prompt_tokens))
+    headroom = int(target * _effective_headroom_ratio(ratio))
+    reserve = max(0, int(rag_config.CONVERSATION_RECALL_RESERVE_TOKENS))
+    floor = _fresh_recall_floor() if sent_tokens else 0
+    return {
+        "recall_budget_tokens": min(
+            room, max(floor, reserve - (prompt_tokens - fitted_tokens), room - headroom)
+        ),
+        "replacement_budget_tokens": full_room,
+    }
+
+
 def _fit_external_context(
     messages: list[dict],
     payload,
@@ -33327,7 +33383,6 @@ def _fit_external_context(
         evicted_messages,
         fit_oversized_attachments,
         prompt_budget,
-        retrieval_budget,
     )
     from core.inference.llama_cpp import (
         _archive_and_recall,
@@ -33405,24 +33460,50 @@ def _fit_external_context(
         anchors.add(id(messages[turn]))
     # A replay recalls inline only when search_conversation cannot reach the epoch this turn.
     recall_offered = can_reset and "search_conversation" in _catalog_names(tools)
-    fitted, truncation = _fit_with_instruction_pins(
-        messages,
-        anchor_ids = (anchors | cloud_compaction.request_reference_ids(messages, turn)) or None,
-        context_length = context_length,
-        max_tokens = max_tokens,
-        count_tokens = _count,
-        keeps_boundary = _keeps_compaction_boundary(thread_id),
-        recall_offered = recall_offered,
-        reserve_tokens = _conversation_recall_reserve(thread_id),
-        sticky_dropped = sticky,
-        sticky_is_checkpoint = sticky_is_checkpoint,
-        sticky_manual = sticky_manual,
-        checkpoint_source = branch,
-        force_reset = force_reset,
-        can_reset = can_reset,
-        estimate_message = estimate_message_tokens_without_unpriced_media,
-        **_compaction_fit_kwargs(policy, ratio),
-    )
+
+    def fit(sticky_dropped: int):
+        return _fit_with_instruction_pins(
+            messages,
+            anchor_ids = (anchors | cloud_compaction.request_reference_ids(messages, turn)) or None,
+            context_length = context_length,
+            max_tokens = max_tokens,
+            count_tokens = _count,
+            keeps_boundary = _keeps_compaction_boundary(thread_id),
+            recall_offered = recall_offered,
+            reserve_tokens = _conversation_recall_reserve(thread_id),
+            sticky_dropped = sticky_dropped,
+            sticky_is_checkpoint = sticky_is_checkpoint,
+            sticky_manual = sticky_manual,
+            checkpoint_source = branch,
+            force_reset = force_reset,
+            can_reset = can_reset,
+            estimate_message = estimate_message_tokens_without_unpriced_media,
+            **_compaction_fit_kwargs(policy, ratio),
+        )
+
+    def resent_tokens(fitted: list[dict], truncation: Optional[dict]) -> int:
+        if not (truncation and truncation.get("fits")):
+            return 0
+        return _sent_recall_tokens(fitted, str(thread_id) if thread_id else None, _count)
+
+    # Keep sent blocks while they fit: dropping one makes the provider re-read everything after it.
+    target = prompt_budget(context_length, max_tokens)
+    fitted, truncation = fit(sticky)
+    sent_tokens = resent_tokens(fitted, truncation)
+    if (
+        sticky
+        and not sticky_manual
+        and _recall_needs_compaction(
+            sent_tokens, (truncation or {}).get("prompt_tokens_after") or 0, target, recall_offered
+        )
+    ):
+        fitted, truncation = fit(0)
+        sent_tokens = resent_tokens(fitted, truncation)
+        if sent_tokens and not sticky_is_checkpoint:
+            # A fresh rolling fit can pick the very same cut when the plain turns are small.
+            fitted, truncation = fit(sticky + 1)
+            sent_tokens = resent_tokens(fitted, truncation)
+    keep_sent = sent_tokens <= target
     if truncation and _records_boundary(truncation):
         # From the fit, not the recalled list: inline recall swaps the latest user dict and the
         # anchor is matched by identity.
@@ -33452,13 +33533,17 @@ def _fit_external_context(
             style = "inline",
             force_recall = not recall_offered or bool(truncation.get("checkpoint_started", True)),
             recall_done = not truncation.get("fits", True),
-            recall_budget_tokens = retrieval_budget(
+            **_recall_budgets(
                 context_length,
                 max_tokens,
                 truncation.get("prompt_tokens_after") or 0,
+                sent_tokens,
+                ratio,
+                keep_sent = keep_sent,
                 reply_returns = tool_loop,
             ),
             count_tokens = _count,
+            keep_sent = keep_sent,
         )
         fitted = recall["conversation"]
         truncation = {**truncation, **recall["counts"]}
@@ -33549,7 +33634,14 @@ def _plan_external_compaction(
         else messages
     )
     plan.cut = plan.covered
-    over = plan.budget is not None and count(plan.current) > plan.budget
+    # Sent recall blocks go out again, so they count toward the next summary.
+    over = False
+    if plan.budget is not None:
+        sent_tokens = _sent_recall_tokens(plan.current, thread_id, count)
+        plain = count(plan.current)
+        over = plain > plan.budget or _recall_needs_compaction(
+            sent_tokens, plain, plan.budget, "search_conversation" in _catalog_names(tools)
+        )
     cut_off = force != "manual" and cloud_compaction.summary_was_cut_off(
         thread_id, payload.external_model or payload.model
     )
@@ -33594,7 +33686,6 @@ async def _finish_external_compaction(
     from core.inference.context_window import (
         estimate_message_tokens_without_unpriced_media,
         prompt_budget,
-        retrieval_budget,
     )
     from core.inference.llama_cpp import _archive_and_recall
 
@@ -33754,6 +33845,8 @@ async def _finish_external_compaction(
         # A replay recalls inline only without search_conversation (prefix-cache stability, #22817).
         recall_offered = tool_loop and "search_conversation" in _catalog_names(tools)
         room_for = plan.context_length or payload.context_window
+        sent_tokens = _sent_recall_tokens(current, thread_id, count)
+        keep_sent = bool(room_for) and sent_tokens <= prompt_budget(room_for, max_tokens)
         recalled = await asyncio.to_thread(
             _archive_and_recall,
             current,
@@ -33764,17 +33857,17 @@ async def _finish_external_compaction(
             style = "inline",
             force_recall = not recall_offered or summarised_now,
             recall_done = refusal is not None,
-            recall_budget_tokens = (
-                retrieval_budget(
-                    room_for,
-                    max_tokens,
-                    truncation["prompt_tokens_after"],
-                    reply_returns = tool_loop,
-                )
-                if room_for
-                else 0
+            **_recall_budgets(
+                room_for,
+                max_tokens,
+                truncation["prompt_tokens_after"],
+                sent_tokens,
+                _request_compaction_headroom_ratio(payload),
+                keep_sent = keep_sent,
+                reply_returns = tool_loop,
             ),
             count_tokens = count,
+            keep_sent = keep_sent,
         )
         current = recalled["conversation"]
         truncation.update(recalled["counts"])

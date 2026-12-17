@@ -1281,6 +1281,103 @@ def test_a_reused_summary_keeps_prefix_stable_when_search_conversation_is_offere
     assert sent3["messages"][: len(sent2["messages"])] == sent2["messages"]
 
 
+def test_a_reused_summary_resends_each_turns_recall_when_nothing_can_search(
+    rag_home, rag_conn, stub_embeddings, monkeypatch
+):
+    _client_stays(monkeypatch)
+    thread = "thread-summary-recall-resent"
+    chat = _recall_chat(thread)
+    _, [_], _ = _bodies(
+        _SummarisingHandler,
+        messages = chat,
+        thread_id = thread,
+        max_tool_calls_per_message = 0,
+        **_SMALL_TRIGGER,
+    )
+    sent = []
+    for turn in range(12):
+        chat = [
+            *chat,
+            {"role": "assistant", "content": f"Answer {turn}. " + "word " * 150},
+            {"role": "user", "content": f"What else did the report say, part {turn}?"},
+        ]
+        _, summaries, [body] = _bodies(
+            _SummarisingHandler,
+            messages = chat,
+            thread_id = thread,
+            max_tool_calls_per_message = 0,
+            **_SMALL_TRIGGER,
+        )
+        if summaries:
+            break
+        assert "<recalled_conversation>" in body["messages"][-1]["content"]
+        sent.append(body["messages"])
+    assert len(sent) >= 3
+    for before, after in zip(sent, sent[1:]):
+        assert "<recalled_conversation>" in json.dumps(before)
+        assert after[: len(before)] == before
+    assert summaries
+
+
+def test_a_saved_summary_reclaims_prompt_room_for_fresh_recall(
+    rag_home, rag_conn, stub_embeddings, monkeypatch
+):
+    from core.inference.context_window import estimate_messages_tokens_conservative
+
+    _client_stays(monkeypatch)
+    thread = "thread-summary-recall-replace"
+    chat = _recall_chat(thread)
+    options = dict(thread_id = thread, max_tool_calls_per_message = 0)
+    _, [_], [first] = _bodies(
+        _SummarisingHandler, messages = chat, compact_context = True, context_window = 64_000, **options
+    )
+    assert "<recalled_conversation>" in first["messages"][-1]["content"]
+    follow_up = [
+        {"role": "assistant", "content": "Let me check."},
+        {"role": "user", "content": "Which number is on the cardiology report?"},
+    ]
+    # The saved summary and its old recall still fit, but a second passage cannot fit beside it.
+    tokens = estimate_messages_tokens_conservative([*first["messages"], *follow_up])
+    _, summaries, [sent] = _bodies(
+        _SummarisingHandler,
+        messages = [*chat, *follow_up],
+        context_window = tokens + 256 + 20,
+        max_tokens = 256,
+        **options,
+    )
+    assert not summaries
+    assert "055 794 3321" in sent["messages"][-1]["content"]
+    assert estimate_messages_tokens_conservative(sent["messages"]) <= tokens + 20
+
+
+@pytest.mark.parametrize("reserve, ratio", [(0, None), (8, None), (0, 0.9), (8, 0.9)])
+def test_a_small_recall_reserve_does_not_disable_fresh_lookup(
+    rag_home, rag_conn, stub_embeddings, monkeypatch, reserve, ratio
+):
+    from core.rag import config as rag_config
+
+    _client_stays(monkeypatch)
+    monkeypatch.setattr(rag_config, "CONVERSATION_RECALL_RESERVE_TOKENS", reserve)
+    thread = f"thread-summary-small-reserve-{reserve}-{ratio}"
+    chat = _recall_chat(thread)
+    for turn in range(2):
+        _, summaries, [sent] = _bodies(
+            _SummarisingHandler,
+            messages = chat,
+            thread_id = thread,
+            max_tool_calls_per_message = 0,
+            compaction_headroom_ratio = ratio,
+            **_SMALL_TRIGGER,
+        )
+        assert len(summaries) == (1 if turn == 0 else 0)
+        assert "055 794 3321" in sent["messages"][-1]["content"]
+        chat = [
+            *chat,
+            {"role": "assistant", "content": "Let me check."},
+            {"role": "user", "content": "Which number is on the cardiology report?"},
+        ]
+
+
 def test_a_reused_summary_recalls_inline_when_server_refuses_tools(
     rag_home, rag_conn, stub_embeddings, monkeypatch
 ):

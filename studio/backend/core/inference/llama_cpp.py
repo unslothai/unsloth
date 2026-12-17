@@ -1823,6 +1823,33 @@ def _with_transcript_link(messages: list[dict], thread_id: Optional[str]) -> lis
     return compaction_transcript.link_in_block(messages, path) if path else messages
 
 
+def _with_sent_recall(conversation: list[dict], thread_id: Optional[str]) -> list[dict]:
+    """``conversation`` itself when no sent block applies: callers test identity."""
+    if not thread_id or not _stored_recall_prefixes(thread_id):
+        return conversation
+    try:
+        from core.rag import conversation_archive
+
+        if not conversation_archive.enabled():
+            return conversation
+        # The blocks are keyed on the prompt with the transcript link `_archive_and_recall` adds.
+        linked = (
+            _with_transcript_link(conversation, thread_id)
+            if conversation_archive.can_archive(thread_id)
+            else conversation
+        )
+        _, keys, attached, blocks = _sticky_recall_state(thread_id, linked)
+        resent = conversation
+        for index, key in keys.items():
+            if key in blocks and index not in attached and blocks[key].get("resend", True):
+                if resent is conversation:
+                    resent = list(conversation)
+                resent[index] = _prefix_user_text(resent[index], blocks[key]["prefix"])
+        return resent
+    except Exception:  # noqa: BLE001
+        return conversation
+
+
 def _records_boundary(truncation: dict) -> bool:
     """Not the fits flag: a rescued fit still evicts, and skipping the save compacts silently. Saving is not replaying: sticky logic declines fits-false records."""
     return bool(truncation.get("fits")) or bool(truncation.get("dropped_messages"))
@@ -2421,9 +2448,12 @@ def _archive_and_recall(
     cancel_check: Optional[Callable[[], bool]] = None,
     background: bool = False,
     query_messages: Optional[list[dict]] = None,
+    keep_sent: bool = False,
+    replacement_budget_tokens: Optional[int] = None,
 ) -> dict:
     """Never raises: any failure falls back to the plain fitted messages. Recall runs at most once per request or refits stack recall blocks.
-    ``query_messages`` is the client's transcript: a tool loop's live branch ends on its own notices, not the user's question."""
+    ``query_messages`` is the client's transcript: a tool loop's live branch ends on its own notices, not the user's question.
+    ``keep_sent``: the caller priced sent blocks (`_with_sent_recall`); the budget is new room."""
     result = {
         "conversation": conversation,
         "events": [],
@@ -2489,23 +2519,49 @@ def _archive_and_recall(
             )
 
         def assemble(blocks: dict[str, dict]):
-            room = min(budget, _kept_recall_cap())
+            retained_room = _kept_recall_cap()
+            room = min(budget, retained_room)
             pinned = {index for index in attached if keys[index] in blocks}
             earlier = [
                 index
                 for index in sorted(keys)
-                if index != newest and index not in pinned and keys[index] in blocks
+                if index != newest
+                and index not in pinned
+                and keys[index] in blocks
+                and blocks[keys[index]].get("resend", True)
             ]
+            if keep_sent:
+                retained_room -= sum(blocks[keys[i]]["cost"] for i in pinned)
+                room = min(budget, retained_room - sum(blocks[keys[i]]["cost"] for i in earlier))
             found = None
             if newest is not None and newest not in pinned:
                 reused = blocks.get(keys[newest])
-                if reused is not None and reused["cost"] <= room:
+                # An unkept block was not priced by the caller, so it must fit the room.
+                if reused is not None and (
+                    (keep_sent and reused.get("resend", True)) or reused["cost"] <= room
+                ):
                     found = (
                         _inject_recall(conversation, reused, "inline"),
                         reused,
                         reused["cost"],
                         False,
                     )
+                elif force_recall and keep_sent:
+                    full_room = (
+                        replacement_budget_tokens
+                        if replacement_budget_tokens is not None
+                        else budget
+                    )
+                    # A small reserve may not fit even one passage. With nothing to replace,
+                    # choose the budget up front so an empty result never repeats the search.
+                    if not earlier:
+                        found = lookup(full_room if _recall_top_k(budget) <= 1 else budget)
+                    else:
+                        found = lookup(room)
+                        if found is None and full_room > room:
+                            found = lookup(full_room)
+                            if found is not None:
+                                earlier = []
                 elif force_recall:
                     # Keep kept blocks while a full lookup fits beside them; else start over once, not every turn.
                     left = room - sum(blocks[keys[index]]["cost"] for index in earlier)
@@ -2524,16 +2580,18 @@ def _archive_and_recall(
                 updated = candidate["conversation"]
                 room -= cost or 0
                 if recall.get("prefix") and cost is not None:
+                    # Over the cap it is never resent, but stays known so refits strip it.
                     kept[keys[newest]] = {
                         "prefix": recall["prefix"],
                         "cost": cost,
                         "sources": int(recall.get("sources") or 0),
+                        "resend": not keep_sent or cost <= retained_room,
                     }
             for index in sorted(pinned):
                 kept[keys[index]] = blocks[keys[index]]
             for index in earlier:
                 block = blocks[keys[index]]
-                if block["cost"] > room:
+                if block["cost"] > room and not keep_sent:
                     continue
                 room -= block["cost"]
                 if updated is conversation:
@@ -2543,7 +2601,13 @@ def _archive_and_recall(
             return found, kept, updated
 
         found, kept, updated = assemble(blocks)
-        if blocks and updated is not conversation and count_tokens is not None and budget > 0:
+        if (
+            not keep_sent
+            and blocks
+            and updated is not conversation
+            and count_tokens is not None
+            and budget > 0
+        ):
             try:
                 over = count_tokens(updated) - count_tokens(conversation) > budget
             except Exception:
