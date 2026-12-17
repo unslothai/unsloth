@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A tensor-parallel launch downgraded to layer split (or manual --fit / CPU) must record the drop
-and preserve the caller's requested extra_args so identical repeat requests reuse the live server
-instead of reloading it on every turn."""
+"""Downgraded tensor-parallel loads must record the drop so identical repeats reuse the live server."""
 
 from __future__ import annotations
 
@@ -149,7 +147,6 @@ def test_passthrough_split_mode_tensor_strips_from_child_but_matches_repeat(tmp_
 
 
 def test_direction_and_non_tp_loads_never_falsely_dedupe(tmp_path):
-    # 1. Downgraded multi-GPU layer load still reloads when user turns Tensor Parallelism OFF.
     backend, gguf = _tp_backend(tmp_path, gguf_bytes = 20 * h.GIB, memory = TWO_24G)
     cmds = h.spawns(
         backend,
@@ -163,7 +160,6 @@ def test_direction_and_non_tp_loads_never_falsely_dedupe(tmp_path):
     intent = backend._last_load_intent
     assert backend._runtime_matches_intent(replace(intent, tensor_parallel = False), None) is False
 
-    # 2. Plain layer load records no drop, so turning Tensor Parallelism ON reloads.
     plain_dir = tmp_path / "plain"
     plain_dir.mkdir()
     b_plain, g_plain = _tp_backend(plain_dir, gguf_bytes = 20 * h.GIB, memory = TWO_24G)
@@ -184,7 +180,6 @@ def test_direction_and_non_tp_loads_never_falsely_dedupe(tmp_path):
         is False
     )
 
-    # 3. Surviving TP load records no drop, and manual 2-GPU passthrough keeps requested_extra_args.
     surv_dir = tmp_path / "surv"
     surv_dir.mkdir()
     b_surv, g_surv = _tp_backend(
@@ -224,7 +219,6 @@ def test_kill_switch_restores_unrecorded_drop(tmp_path, monkeypatch):
 
 
 def test_explicit_tensor_parallel_change_still_reloads(tmp_path):
-    # Downgraded passthrough load: dropping the --split-mode tensor extras is a new request.
     backend, gguf = _tp_backend(tmp_path, gguf_bytes = 20 * h.GIB, memory = TWO_24G)
     cmds = h.spawns(
         backend,
@@ -243,7 +237,6 @@ def test_explicit_tensor_parallel_change_still_reloads(tmp_path):
     assert backend._runtime_matches_intent(tp_off, []) is False
     assert backend.adopt_load_intent_if_matched(tp_off) is False
 
-    # A surviving tensor-parallel server must reload when the user turns tensor parallelism off.
     surv_dir = tmp_path / "surv"
     surv_dir.mkdir()
     b_surv, g_surv = _tp_backend(
