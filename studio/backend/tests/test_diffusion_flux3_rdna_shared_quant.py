@@ -282,6 +282,11 @@ def test_explicit_w8a8_reason_is_rocm_only(monkeypatch):
 def test_load_path_asks_for_the_explicit_w8a8_table():
     """The act_int8 decision at load reads ``rdna_explicit_w8a8_reason`` for an explicit int8 request."""
     src = (_BACKEND / "core" / "inference" / "diffusion.py").read_text(encoding = "utf-8")
-    i = src.index('"act_int8": native_scheme == TQ_INT8')
-    block = src[i : src.index("if native_scheme is not None", i)]
+    i = src.index('"act_int8": _native_build_act_int8(')
+    assert (
+        "rdna_explicit_int8 = rdna_explicit_int8"
+        in src[i : src.index("if native_scheme is not None", i)]
+    )
+    i = src.index("def _native_build_act_int8(")
+    block = src[i : src.index("\ndef ", i + 1)]
     assert "rdna_explicit_int8 is not None" in block and "rdna_explicit_w8a8_reason(" in block

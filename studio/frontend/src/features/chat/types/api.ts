@@ -730,6 +730,8 @@ export interface OpenAIChatCompletionsRequest {
   mcp_enabled?: boolean;
   mcp_image?: string;
   image_generator?: string;
+  /** Create image is on: the Studio MCP generate_image gets the Create image hint. */
+  create_image_server?: string;
   studio_tool_history?: boolean;
   confirm_tool_calls?: boolean;
   /** "ask" every call, "auto" unsafe only, "off" never, "full" never and no sandbox. Unset = ask. */
@@ -843,6 +845,8 @@ export interface OpenAIChatChunk {
     summary_source?: "unsloth";
     // cloud fits only: turns were dropped, after a summary call failed (true) or could not help (false)
     summary_failed?: boolean;
+    // cloud fits only: non-system turns already replaced by the summary ahead of a post-summary trim
+    summary_covered?: number;
     // boundary text lets the count be re-derived after deleting an already evicted prompt
     boundary_anchor?: string;
     // discard a replayed boundary when its trim used more headroom than the current request

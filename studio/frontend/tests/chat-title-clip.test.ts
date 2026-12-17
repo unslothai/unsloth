@@ -617,6 +617,16 @@ test("the title is assembled from the deltas, unless it was cut short or reasone
   }
 });
 
+test("a streamed title survives blank lines before the first visible title", async () => {
+  assert.equal(await title(deltas("\r\n \t\r\nSpring Garden Plan\nExplanation")), "Spring Garden Plan");
+  assert.equal(
+    await title(deltas("<think>Find the topic.</think>\n\nTitle: Spring Garden Plan")),
+    "Spring Garden Plan",
+  );
+  assert.equal(await title(deltas("\n  Assistant: Repeated Prompt\nA valid later line")), null);
+  assert.equal(await title(deltas("\n\r\n\t")), null);
+});
+
 test("emoji-only output still falls back instead of saving an invisible title", async () => {
   for (const raw of [
     "\u2764\uFE0F",

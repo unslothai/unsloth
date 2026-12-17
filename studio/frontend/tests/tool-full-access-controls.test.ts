@@ -55,6 +55,11 @@ function harness({ owner = true, disclosure = false, grantedThread = "", scopedF
         },
       },
       "@/components/ui/button": { Button: "Button" },
+      "@/components/ui/dropdown-menu": {
+        DropdownMenu: "Menu", DropdownMenuContent: "MenuContent", DropdownMenuItem: "MenuItem", DropdownMenuTrigger: "MenuTrigger",
+      },
+      "@hugeicons/core-free-icons": { ArrowDown01Icon: "chevron" },
+      "@hugeicons/react": { HugeiconsIcon: "Icon" },
       "@/components/ui/alert-dialog": { AlertDialog: "Dialog" },
       "@/features/auth": { getAuthSessionEpoch: () => epoch },
       "@/features/auth/account-session": { useFullAccessAllowed: () => owner },
@@ -109,7 +114,7 @@ function click(node: Node, prop = "onClick") { (node.props[prop] as () => void)(
 
 test("the shortcut opens the existing warning and cancel grants nothing", async () => {
   const h = harness();
-  click(h.get(h.render(), "Button", "Full Access"));
+  click(h.get(h.render(), "MenuItem", "Full Access"));
   const nodes = h.render();
   assert.equal(h.get(nodes, "Dialog").props.open, true);
   assert.equal(h.requests.length, 0);
@@ -122,7 +127,7 @@ test("the shortcut opens the existing warning and cancel grants nothing", async 
 
 test("Turn on upgrades the parked call before recording a grant for that chat", async () => {
   const h = harness();
-  click(h.get(h.render(), "Button", "Full Access"));
+  click(h.get(h.render(), "MenuItem", "Full Access"));
   click(h.get(h.render(), "FullAccessWarning"), "onConfirm");
   assert.deepEqual(h.grants, [], "a pending POST is not a grant");
   await settle();
@@ -134,7 +139,7 @@ test("server failure or an unacknowledged legacy upgrade never records Full acce
   for (const answer of [async () => false, async () => { throw new Error("offline"); }]) {
     const h = harness();
     h.setAnswer(answer);
-    click(h.get(h.render(), "Button", "Full Access"));
+    click(h.get(h.render(), "MenuItem", "Full Access"));
     click(h.get(h.render(), "FullAccessWarning"), "onConfirm");
     await settle();
     assert.deepEqual(h.grants, []);
@@ -146,7 +151,7 @@ test("a delayed acknowledgment cannot grant the next signed-in account", async (
   const h = harness();
   let finish!: (ok: boolean) => void;
   h.setAnswer(() => new Promise((resolve) => { finish = resolve; }));
-  click(h.get(h.render(), "Button", "Full Access"));
+  click(h.get(h.render(), "MenuItem", "Full Access"));
   click(h.get(h.render(), "FullAccessWarning"), "onConfirm");
   h.changeAccount();
   finish(true);
@@ -158,7 +163,7 @@ test("restricted accounts and explicit image disclosure never offer the shortcut
   for (const options of [{ owner: false }, { disclosure: true }]) {
     const h = harness(options);
     const nodes = h.render();
-    assert.ok(!nodes.some((node) => node.type === "Button" && node.props.children === "Full Access"));
+    assert.ok(!nodes.some((node) => node.type === "MenuItem" && node.props.children === "Full Access"));
   }
 });
 
@@ -176,7 +181,7 @@ test("already parked calls upgrade only within the confirmed chat", async () => 
 
 test("a different chat's scoped Full Access does not hide this card's shortcut", () => {
   const h = harness({ grantedThread: "chat-b", scopedFull: true });
-  assert.ok(h.get(h.render(), "Button", "Full Access"));
+  assert.ok(h.get(h.render(), "MenuItem", "Full Access"));
   assert.deepEqual(h.requests, []);
 });
 
@@ -186,7 +191,7 @@ test("a newer explicit permission choice wins over a delayed Full Access acknowl
     const h = harness();
     let finish!: (ok: boolean) => void;
     h.setAnswer(() => new Promise((resolve) => { finish = resolve; }));
-    click(h.get(h.render(), "Button", "Full Access"));
+    click(h.get(h.render(), "MenuItem", "Full Access"));
     click(h.get(h.render(), "FullAccessWarning"), "onConfirm");
     h.state.chatPermissionChoiceVersion += 1;
     h.state.permissionMode = mode;
@@ -207,9 +212,9 @@ test("a computer call offers Allow and Deny but never Always allow", async () =>
   assert.deepEqual(h.requests, []);
   assert.ok(h.get(nodes, "Button", "Allow"));
   assert.ok(h.get(nodes, "Button", "Deny"));
-  assert.equal(nodes.some((node) => node.type === "Button" && node.props.children === "Always allow"), false);
+  assert.equal(nodes.some((node) => node.type === "MenuItem" && node.props.children === "Always allow"), false);
   assert.ok(nodes.some((node) => node.type === "p" && node.props.children === "computerUse.approval.note"));
-  assert.ok(h.get(harness().render(), "Button", "Always allow"));
+  assert.ok(h.get(harness().render(), "MenuItem", "Always allow"));
 });
 
 test("an app new to the chat can be always allowed from its card, a risky call cannot", async () => {
@@ -218,7 +223,7 @@ test("an app new to the chat can be always allowed from its card, a risky call c
   Object.assign(h.state.toolConfirmations.call, { computerUse: { risks: [], apps: ["Safari"] } });
   const nodes = h.render("computer");
   assert.ok(nodes.some((node) => node.type === "p" && String(node.props.children).includes("computerUse.approval.because")));
-  click(h.get(nodes, "Button", "computerUse.approval.alwaysAllowApp Safari"));
+  click(h.get(nodes, "MenuItem", "computerUse.approval.alwaysAllowApp Safari"));
   await settle();
   assert.deepEqual(h.requests, [["project-shared", "approval-a", "allow", false]]);
   assert.deepEqual(h.alwaysApps, ["Safari"]);
@@ -227,7 +232,7 @@ test("an app new to the chat can be always allowed from its card, a risky call c
   risky.state.permissionMode = "auto";
   Object.assign(risky.state.toolConfirmations.call, { computerUse: { risks: ["Terminal is a terminal"], apps: [] } });
   const riskyNodes = risky.render("computer");
-  assert.equal(riskyNodes.filter((node) => node.type === "Button").map((node) => node.props.children).join("|"), "Allow|Deny|Full Access");
+  assert.equal(riskyNodes.filter((node) => node.type === "Button" || node.type === "MenuItem").map((node) => node.props["aria-label"] ?? node.props.children).join("|"), "Allow|More ways to allow|Full Access|Deny");
 
   // Ask mode asks every call anyway, so an Always allow there would promise what it can't keep.
   const asking = harness();

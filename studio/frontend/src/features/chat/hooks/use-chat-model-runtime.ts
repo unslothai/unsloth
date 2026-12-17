@@ -93,6 +93,8 @@ import { npuDisplayNameNow } from "@/features/npu/use-npu-display-name";
 // eslint-disable-next-line no-restricted-imports -- Avoid the hub barrel's React and download-manager exports.
 import {
   isOllamaModelId,
+  keepRecoveringCopies,
+  loadingModelId,
   modelDisplayName,
   servedCheckpoint,
 } from "@/features/hub/lib/model-identity";
@@ -101,6 +103,7 @@ import { subscribeResidentStatusRefresh } from "@/features/hub/lib/resident-stat
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the model-picker index pulls in chat.
 import {
   pinnedReasoningEnabled,
+  reasoningDefaultOnLoad,
   resolveReasoningEnabledOnLoad,
 } from "@/features/model-picker/components/model-selector/reasoning-enabled-pin";
 import {
@@ -648,7 +651,8 @@ function publishLoadedModels(
     const prev = known.get(checkpoint);
     const quant =
       quants?.[i] ?? (id === statusId ? (statusQuant ?? null) : prev?.quant);
-    return prev && prev.quant === quant && prev.checkpoint === checkpoint
+    // An API request can rename a resident without reloading it.
+    return prev && prev.id === id && prev.quant === quant && prev.checkpoint === checkpoint
       ? prev
       : { id, quant, checkpoint };
   });
@@ -752,6 +756,7 @@ export async function syncInferenceStatusToStore(options?: {
 
     syncKeepModelsLoaded(statusRes.multi_model_mode);
     setModels(listRes.models.map(toChatModelRow));
+    const loadedBefore = useChatRuntimeStore.getState().loadedModels;
     publishLoadedModels(
       statusRes.serving ?? [],
       statusRes.active_model,
@@ -759,6 +764,20 @@ export async function syncInferenceStatusToStore(options?: {
       statusRes.serving_checkpoints,
       statusRes.serving_quants,
     );
+    const recovering = useChatRuntimeStore.getState();
+    if (
+      recovering.residentCheckpoint &&
+      statusRes.loading?.includes(loadingModelId(recovering.residentCheckpoint))
+    ) {
+      const kept = keepRecoveringCopies(
+        loadedBefore,
+        recovering.loadedModels,
+        recovering.residentCheckpoint,
+        recovering.activeGgufVariant,
+      );
+      if (kept !== recovering.loadedModels)
+        useChatRuntimeStore.setState({ loadedModels: [...kept] });
+    }
 
     const statusLoading = (statusRes.loading?.length ?? 0) > 0;
     // Adopting the outgoing model would set the checkpoint the observer needs empty.
@@ -828,6 +847,12 @@ export async function syncInferenceStatusToStore(options?: {
       // Image, video or audio loads evict the chat model; clear the stale selection.
       const { residentCheckpoint: wasResident, modelLoading } =
         useChatRuntimeStore.getState();
+      // The server is reloading it after its process stopped.
+      if (
+        wasResident &&
+        statusRes.loading?.includes(loadingModelId(wasResident))
+      )
+        return;
       // specFallbackReason survives here; clearing activeModelIsLocal alone mislabels the warning.
       useChatRuntimeStore.setState({
         residentCheckpoint: null,
@@ -2480,7 +2505,12 @@ export function useChatModelRuntime() {
                   llamaExtraArgs: loadLlamaExtraArgs,
                   ...loadServerTuning,
                 },
-                { isGguf, isDiffusion: targetIsDiffusion, isMlx: targetIsMlx },
+                {
+                  isGguf,
+                  isDiffusion: targetIsDiffusion,
+                  isMlx: targetIsMlx,
+                  engine: engineForModel(loadEngineFields.engine, isGguf),
+                },
               ),
               tensor_parallel: loadTensorParallel,
               disable_vision: loadDisableVision,
@@ -2774,27 +2804,6 @@ export function useChatModelRuntime() {
                 maxTokensCap: loadedContextCap,
               },
             );
-            // Qwen3.5/3.6 small models default thinking off; anchored so "qwen3.5" itself does not match.
-            let reasoningDefault = loadResponse.supports_reasoning ?? false;
-            if (reasoningDefault) {
-              const mid = modelId.toLowerCase();
-              if (mid.includes("qwen3.5") || mid.includes("qwen3.6")) {
-                // Scan segments right to left; the trailing boundary stops "8bit".
-                const sizeRe = /(?:^|[-_.])(\d+\.?\d*)\s*([bm])(?:$|[-_.])/;
-                const sizeMatch = mid
-                  .replace(/\\/g, "/")
-                  .split("/")
-                  .reduceRight<RegExpMatchArray | null>(
-                    (found, seg) => found ?? seg.match(sizeRe),
-                    null,
-                  );
-                if (sizeMatch) {
-                  const size = parseFloat(sizeMatch[1]);
-                  const sizeB = sizeMatch[2] === "m" ? size / 1000 : size;
-                  if (sizeB <= 9) reasoningDefault = false;
-                }
-              }
-            }
             const loadedKv = loadResponse.cache_type_kv ?? null;
             const loadedTp = loadResponse.tensor_parallel ?? false;
             const loadedSpec = normalizeSpeculativeType(
@@ -2866,7 +2875,7 @@ export function useChatModelRuntime() {
                 (previousCheckpoint === loadPath &&
                   (ggufVariant ?? null) === (previousVariant ?? null)),
               previousEnabled: stateBeforeUnload.reasoningEnabled,
-              reasoningDefault,
+              reasoningDefault: reasoningDefaultOnLoad(modelId, supportsReasoning),
             });
             rememberApprovedRemoteCode(modelId, approvedRemoteCodeFingerprint);
             // A later rollback reads the snapshot path, not the id this was stored under.
@@ -3886,6 +3895,7 @@ export function useChatModelRuntime() {
           force_reload: reload?.forceReload === true,
           force_cancel_active: stopDecision.forceCancelActive,
           load_request_id: loadRun.requestId,
+          alongside: useChatRuntimeStore.getState().keepModelsLoaded,
         });
         if (signal.aborted) return;
         const status = await getInferenceStatus();

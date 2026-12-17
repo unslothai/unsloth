@@ -7233,7 +7233,17 @@ def _h3_native_backend(
     from core.inference import video_minimax_h3 as h3_mod
 
     monkeypatch.setattr(h3_mod, "inspect_video", lambda path: (1344, 768, 124, True))
-    monkeypatch.setattr(h3_mod, "transcode_video_to_mp4", lambda path, fps: b"MP4")
+
+    def transcode(
+        path,
+        fps,
+        *,
+        h3 = False,
+    ):
+        assert h3
+        return b"MP4"
+
+    monkeypatch.setattr(h3_mod, "transcode_video_to_mp4", transcode)
     return backend
 
 
@@ -8950,6 +8960,65 @@ def test_a_v1_videos_job_id_stays_out_of_the_replayable_worker_kwargs(monkeypatc
     assert "video_id" not in captured["kwargs"]
     assert captured["target"].keywords["video_id"] == "video_abc123"
     assert backend.generate(**captured["kwargs"]) is expected
+
+
+@pytest.mark.parametrize("duration, expected", [(None, 124), (5.9, 141)])
+def test_h3_reference_fits_only_the_consumed_prefix(monkeypatch, duration, expected):
+    pytest.importorskip("av")
+    from core.inference import video_minimax_h3 as h3
+
+    backend = _h3_ref_backend(monkeypatch, [])
+    monkeypatch.delenv("UNSLOTH_H3_NATIVE_REF_PREFIX", raising = False)
+    request = dict(
+        prompt = "follow <Video 1>",
+        reference_videos = [{"video": _reference_video_data_url(seconds = 6.0, size = (64, 64))}],
+        duration_s = duration,
+    )
+    fit = h3._fit_h3_video_frame
+    fitted = []
+
+    def counted(frame, *args, **kwargs):
+        fitted.append(frame.pts)
+        return fit(frame, *args, **kwargs)
+
+    class Accepted(Exception):
+        pass
+
+    def before_commit():
+        raise Accepted()
+
+    monkeypatch.setattr(h3, "_fit_h3_video_frame", counted)
+    monkeypatch.setenv("UNSLOTH_H3_REF_FIT_PREFIX", "0")
+    with pytest.raises(Accepted):
+        backend.begin_generate(**request, before_commit = before_commit)
+    assert len(fitted) == 144
+    whole = fitted[:]
+    fitted.clear()
+    monkeypatch.delenv("UNSLOTH_H3_REF_FIT_PREFIX")
+    with pytest.raises(Accepted):
+        backend.begin_generate(**request, before_commit = before_commit)
+    assert fitted == whole[:expected]
+
+
+def test_h3_fit_prefix_preserves_trim_coverage_and_audio(monkeypatch):
+    import base64
+
+    np = pytest.importorskip("numpy")
+    from core.inference.video_minimax_h3 import decode_h3_reference_video
+
+    monkeypatch.delenv("UNSLOTH_H3_REF_FIT_PREFIX", raising = False)
+    url = _reference_video_data_url(seconds = 8.0, size = (64, 64), fps = 12)
+    blob = base64.b64decode(url.split(",", 1)[1])
+    cut = dict(trim_start_seconds = 0.5, trim_end_seconds = 7.5)
+    original, audio, rate = decode_h3_reference_video(blob, **cut)
+    kept, samples, hz = decode_h3_reference_video(blob, frame_limit = 124, **cut)
+    assert len(original) == 168 and len(kept) == 124
+    assert [f.tobytes() for f in kept] == [f.tobytes() for f in original[:124]]
+    assert hz == rate == 44100 and len(samples) == 7 * rate and np.array_equal(samples, audio)
+    with pytest.raises(ValueError, match = "ends after"):
+        decode_h3_reference_video(
+            blob, trim_start_seconds = 0.5, trim_end_seconds = 9.0, frame_limit = 124
+        )
 
 
 def test_h3_native_refuses_a_later_video_soundtrack_after_a_silent_video(monkeypatch):
@@ -13268,6 +13337,39 @@ def _guided_ltx_call(monkeypatch, pipe):
     monkeypatch.setattr(type(pipe), "__call__", __call__)
 
 
+def test_ltx23_one_frame_keeps_audio_and_video_timing(fake_runtime, tmp_path, monkeypatch):
+    monkeypatch.delenv("UNSLOTH_LTX25_MIN_AUDIO", raising = False)
+    backend = _load_ltx23_from_dir(tmp_path)
+    pipe = backend._state.pipe
+    pipe.audio_sampling_rate = 16000
+    pipe.audio_hop_length = 160
+    pipe.audio_vae_temporal_compression_ratio = 4
+    original = type(pipe).__call__
+
+    def timed(
+        self,
+        *,
+        frame_rate,
+        motion_speed = 1.0,
+        callback_on_step_end = None,
+        **kwargs,
+    ):
+        return original(
+            self,
+            frame_rate = frame_rate,
+            motion_speed = motion_speed,
+            callback_on_step_end = callback_on_step_end,
+            **kwargs,
+        )
+
+    monkeypatch.setattr(type(pipe), "__call__", timed)
+    for fps in (49, 50, 60, 120):
+        backend.generate(prompt = "a sloth", num_frames = 1, fps = fps)
+        call = pipe.last_kwargs
+        assert round(1 / call["frame_rate"] * 25) == 1
+        assert call["frame_rate"] / call["motion_speed"] == pytest.approx(fps)
+
+
 def test_generate_distilled_turns_multimodal_guidance_off(fake_runtime, tmp_path, monkeypatch):
     # Distilled DiT: every #14447 guidance term must be off, else four DiT forwards per step.
     backend = _load_ltx23_from_dir(tmp_path)
@@ -14945,3 +15047,103 @@ def test_a_reused_discrete_pageable_server_is_refitted_for_a_larger_clip(monkeyp
     assert state["released"] and state["alive"] is False
     state["alive"], state["released"] = True, []
     assert render(5 * gib, pageable = False) == list(running) and not state["released"]
+
+
+def _h3_pcm_with_pause(gap_samples, packet_samples = 3200):
+    """Ten packets of each polarity with a PTS gap, starting off zero on a millisecond clock."""
+    import io
+    from fractions import Fraction
+
+    np = pytest.importorskip("numpy")
+
+    av = pytest.importorskip("av")
+    buf = io.BytesIO()
+    with av.open(buf, "w", format = "matroska") as out:
+        stream = out.add_stream("pcm_s16le", rate = 32000)
+        stream.layout = "mono"
+        for i in range(20):
+            samples = np.full((1, packet_samples), 8192 if i < 10 else -8192, dtype = np.int16)
+            frame = av.AudioFrame.from_ndarray(samples, format = "s16", layout = "mono")
+            frame.sample_rate = 32000
+            frame.time_base = Fraction(1, 32000)
+            frame.pts = 32000 + i * packet_samples + (gap_samples if i >= 10 else 0)
+            for packet in stream.encode(frame):
+                out.mux(packet)
+        for packet in stream.encode():
+            out.mux(packet)
+    return buf.getvalue()
+
+
+def test_h3_reference_audio_keeps_packet_pause_through_route_and_render(monkeypatch):
+    import base64
+
+    np = pytest.importorskip("numpy")
+
+    from core.inference.video import VideoBackend
+    from core.inference.video_families import detect_video_family
+    from routes.video import _refuse_unreadable_audio
+
+    monkeypatch.delenv("UNSLOTH_H3_AUDIO_GAPS", raising = False)
+    audio = "data:audio/x-matroska;base64," + base64.b64encode(_h3_pcm_with_pause(32000)).decode()
+    checked = _refuse_unreadable_audio([audio])
+    for engine in ("diffusers", "sd_cpp"):
+        refs = VideoBackend._resolve_references(
+            detect_video_family("MiniMaxAI/MiniMax-H3", None),
+            "ref2va",
+            engine,
+            [_png_data_url()],
+            None,
+            [audio],
+            "match",
+            864,
+            480,
+            decoded_audios = checked,
+        )
+        wave, rate = refs.audios[0]
+        assert rate == 32000 and wave.shape == (96000, 2)
+        assert np.all(wave[:32000] == 0.25) and np.all(wave[64000:] == -0.25)
+        assert not wave[32000:64000].any()
+
+
+def test_h3_reference_audio_bounds_pauses_and_ignores_tick_rounding(monkeypatch):
+    from core.inference.video_minimax_h3 import decode_h3_reference_audio
+
+    monkeypatch.delenv("UNSLOTH_H3_AUDIO_GAPS", raising = False)
+    # Packet size not divisible by the Matroska tick.
+    continuous = _h3_pcm_with_pause(0, packet_samples = 3217)
+    assert decode_h3_reference_audio(continuous)[0].shape == (20 * 3217, 1)
+    assert decode_h3_reference_audio(_h3_pcm_with_pause(13 * 32000))[0].shape == (480000, 1)
+    with pytest.raises(ValueError, match = "up to 15 seconds"):
+        decode_h3_reference_audio(_h3_pcm_with_pause(14 * 32000))
+    monkeypatch.setenv("UNSLOTH_H3_AUDIO_GAPS", "0")
+    assert decode_h3_reference_audio(_h3_pcm_with_pause(32000))[0].shape == (64000, 1)
+
+
+def test_h3_replacement_audio_full_selection_agrees_with_no_trim(monkeypatch):
+    import base64
+
+    np = pytest.importorskip("numpy")
+    from core.inference.video import VideoBackend
+    from core.inference.video_families import detect_video_family
+
+    monkeypatch.delenv("UNSLOTH_H3_AUDIO_GAPS", raising = False)
+    audio = base64.b64encode(_h3_pcm_with_pause(32000)).decode()
+    video = _reference_video_data_url(seconds = 3.0, fps = 24, with_audio = False)
+
+    def resolve(**trim):
+        refs = VideoBackend._resolve_references(
+            detect_video_family("MiniMaxAI/MiniMax-H3", None),
+            "ref2va",
+            "diffusers",
+            None,
+            [{"video": video, "audio": audio, **trim}],
+            None,
+            "match",
+            864,
+            480,
+        )
+        return refs.videos[0][1]
+
+    full = resolve(trim_start_seconds = 0.0, trim_end_seconds = 3.0)
+    assert full.shape == (96000, 2)
+    assert np.array_equal(resolve(), full)

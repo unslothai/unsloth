@@ -2386,6 +2386,7 @@ def _render_registered_vlm_prompt(
     num_audios = 0,
     continue_final_message = False,
     tools = None,
+    **template_kwargs,
 ):
     """Resumes a partial from the swept messages, since a raw partial could close the turn."""
     from mlx_vlm import prompt_utils
@@ -2428,6 +2429,7 @@ def _render_registered_vlm_prompt(
         num_images = num_images,
         num_audios = num_audios,
         **({"tools": tools} if tools else {}),
+        **template_kwargs,
     )
     if isinstance(rendered, str) and rendered.strip():
         # A prefilled open "<think>" would resume the answer inside the reasoning block.
@@ -3853,18 +3855,30 @@ def _native_template_source(tokenizer, processor):
     return tokenizer
 
 
-def _template_reasons(tokenizer, processor, *templates):
+def _template_reasons(
+    tokenizer,
+    processor,
+    native_template = None,
+    model_name = None,
+):
     """Whether a template can open a thought, by the same classifier as the UI's reasoning flags."""
     try:
         from core.inference.chat_template_helpers import (
             detect_reasoning_channel_markers_from_template,
         )
         from core.inference.llama_cpp import detect_reasoning_flags
+        from core.inference.model_ids import is_qwen3_instruct_2507
 
+        # Keep MLX's template-only detection for other models, including DeepSeek's thinking toggle.
+        if not is_qwen3_instruct_2507(model_name):
+            model_name = None
         # Every body generation can render with counts, named ones too: tools can select another.
         bodies = []
         owners = (*_template_render_targets(tokenizer, processor), tokenizer)
-        for template in (*(getattr(owner, "chat_template", None) for owner in owners), *templates):
+        for template in (
+            *(getattr(owner, "chat_template", None) for owner in owners),
+            native_template,
+        ):
             if isinstance(template, dict):
                 bodies.extend(template.values())
             elif isinstance(template, (list, tuple)):
@@ -3877,7 +3891,7 @@ def _template_reasons(tokenizer, processor, *templates):
             isinstance(body, str)
             and body
             and (
-                detect_reasoning_flags(body, log_level = "debug")["supports_reasoning"]
+                detect_reasoning_flags(body, model_name, log_level = "debug")["supports_reasoning"]
                 or detect_reasoning_channel_markers_from_template(body) is not None
             )
             for body in bodies
@@ -8069,7 +8083,7 @@ class MLXInferenceBackend:
         )
         # The shipped template too: a request an override cannot render falls back to it.
         self._template_reasons = _template_reasons(
-            self._tokenizer, self._processor, native_template
+            self._tokenizer, self._processor, native_template, model_name
         )
         self._thought_close = _thought_close(self._tokenizer, self._processor)
         # Release after the media checks: the pairs reference tokenizer and processor and would outlive the unload
@@ -8290,11 +8304,15 @@ class MLXInferenceBackend:
         if self.resident_unavailable_reason({}) is not None:
             return
         messages = [{"role": "user", "content": "Count from one to ten."}]
-        # Cold replies would teach the drafter's controller that drafting does not pay.
+        # Cold replies would teach the drafter's controller and tree budget that drafting does not pay.
         draft = self._speculative_draft
         controller = getattr(draft, "controller", None)
         if controller is not None:
             draft.controller = copy.deepcopy(controller)
+        drafter = getattr(draft, "drafter", None)
+        tree_budget = getattr(drafter, "tree_budget", None)
+        if tree_budget is not None:
+            drafter.tree_budget = copy.deepcopy(tree_budget)
         try:
             for temperature in (0.0, 0.0, 0.7):
                 session = self.open_resident_batch(width = 1)
@@ -8320,6 +8338,8 @@ class MLXInferenceBackend:
         finally:
             if controller is not None:
                 draft.controller = controller
+            if tree_budget is not None:
+                drafter.tree_budget = tree_budget
             room = self._prompt_cache_room
             self._clear_prompt_cache()
             self._prompt_cache_room = room
@@ -10753,13 +10773,25 @@ class MLXInferenceBackend:
         extra_audio_arrays = None,
         speak = False,
         tools = None,
-        **_sampler,
+        enable_thinking = None,
+        reasoning_effort = None,
+        preserve_thinking = None,
+        temperature = 0.7,
+        top_p = 0.9,
+        top_k = 40,
+        min_p = 0.0,
+        repetition_penalty = 1.0,
+        presence_penalty = 0.0,
+        frequency_penalty = 0.0,
+        seed = None,
+        logit_bias = None,
     ):
         """Audio-input chat (omni models): waveform in, incremental text deltas out (the audio route
-        forwards deltas, unlike the snapshot-diffing text/vision paths). Greedy, so the worker's
-        sampler kwargs go unused. ``speak`` answers in the model's own voice instead: the reply
+        forwards deltas, unlike the snapshot-diffing text/vision paths), sampled as the chat path
+        samples. ``speak`` answers in the model's own voice instead: the reply
         text, then one ``{"speech": <base64 wav>, "sample_rate": ...}`` item. ``tools`` (a list,
-        empty for tool history alone) renders the catalogue and keeps ``messages`` as sent."""
+        empty for tool history alone) renders the catalogue and keeps ``messages`` as sent; the
+        reasoning controls reach the template as they do on the chat path."""
         entry = self.models.get(self.active_model_name) or {}
         if entry.get("audio_type") != "audio_vlm":
             raise RuntimeError(
@@ -10779,42 +10811,114 @@ class MLXInferenceBackend:
 
         from mlx_vlm import stream_generate as vlm_stream
 
-        if not system_prompt:
-            system_prompt = "You are an assistant that transcribes speech accurately."
-
+        # No transcription default: the reply answers with the caller's prompt, as GGUF's does.
+        turns = alternating_turns(messages, keep_reasoning = True) if tools is None else messages
+        # LFM3-Audio's template replays a past thought only from `thinking`.
+        turns = [
+            {**m, "thinking": m["reasoning_content"]}
+            if isinstance(m, dict) and m.get("reasoning_content") and "thinking" not in m
+            else m
+            for m in turns
+        ]
         audio_messages = messages_with_attached_image(
-            alternating_turns(messages) if tools is None else messages,
+            turns,
             system_prompt = system_prompt,
-            fallback_user_text = "Please transcribe this audio.",
             image = 0,
             audio = audio_array,
         )
+        from core.inference.chat_template_helpers import (
+            chat_render_target,
+            fit_reasoning_kwargs,
+        )
+
+        target = chat_render_target(self._processor)
+        controls = {
+            key: value
+            for key, value in (
+                ("enable_thinking", enable_thinking),
+                ("reasoning_effort", reasoning_effort),
+                ("preserve_thinking", preserve_thinking),
+            )
+            if value is not None
+        }
         prompt = _render_registered_vlm_prompt(
             self._processor,
             self._model,
             audio_messages,
             num_images = 0,
             num_audios = 1,
-            **({"tools": tools} if tools else {}),
+            # Fitted to the template that renders, as the chat path fits them; this renderer passes
+            # them on unchecked.
+            **fit_reasoning_kwargs(target, {**({"tools": tools} if tools else {}), **controls}),
         )
         if prompt is None:
             raise RuntimeError(
                 "mlx-vlm has no registered prompt renderer for this model family; "
                 "cannot build an audio prompt."
             )
+        # A prompt that opens the thought leaves its opener out of the sampled text.
+        prefill = _think_prefix(
+            prompt,
+            getattr(target, "all_special_tokens", None),
+            audio_messages,
+            False,
+        )
 
-        max_new_tokens = self._generation_limit(
+        requested = max_new_tokens
+        # The clip's one placeholder stands for all its frames, on any load, so count them as
+        # GGUF does; an uncountable clip falls back to the usual count.
+        counted = self._count_media_prompt_tokens(prompt, audio = [audio_array])
+        max_new_tokens, prompt_n = self._sized_generation(
             prompt,
             max_new_tokens,
+            None if counted is None else range(counted),
             audio = [audio_array],
             cap = UNSET_GENERATION_BUDGET,
         )
         logger.info("MLX audio-input generating: prompt_len=%d", len(prompt))
         markers = detect_reasoning_channel_markers(self._processor)
-        normalizer = make_reasoning_normalizer(markers) if markers is not None else None
-        budget = self._reasoning_budget_processor(prompt, markers)
+        normalizer = (
+            # A prompt ending in the opener (Gemma 4 after a tool result) starts inside the thought.
+            make_reasoning_normalizer(
+                markers, in_reasoning = prompt_opens_reasoning_channel(prompt, markers)
+            )
+            if markers is not None
+            else None
+        )
+        budget = self._reasoning_budget_processor(
+            prompt,
+            markers,
+            prompt_n = prompt_n,
+            max_tokens = requested,
+            limit = max_new_tokens,
+            enable_thinking = enable_thinking,
+        )
+        sampling = dict(
+            temperature = temperature,
+            top_p = top_p,
+            top_k = int(top_k or 0),
+            min_p = float(min_p or 0.0),
+        )
+        if seed is not None:
+            # generate_step builds its sampler only when none is given, so this one carries the chain.
+            sampling["sampler"] = _make_seeded_mlx_sampler(
+                seed,
+                temp = temperature,
+                top_p = top_p,
+                top_k = sampling["top_k"],
+                min_p = sampling["min_p"],
+            )
+        processors = _mlx_sampling_processors(
+            repetition_penalty = repetition_penalty,
+            presence_penalty = presence_penalty,
+            frequency_penalty = frequency_penalty,
+            logit_bias = logit_bias,
+            reasoning_budget = budget,
+        )
+        if processors:
+            sampling["logits_processors"] = processors
         # Matched on the sampled deltas, for the reason _generate_text gives.
-        sequences = _mlx_stop_sequences(stop)
+        sequences = _mlx_stop_sequences(stop, _mlx_reply_thought(prefill, markers, prompt))
         sampled = ""
         released = 0
         stopped = False
@@ -10829,6 +10933,8 @@ class MLXInferenceBackend:
             self._release_vlm_snapshots()
             generation_scope.enter_context(self._generation_scopes("vision", "audio"))
             final_response = None
+            if prefill:
+                yield prefill
             try:
                 with closing(
                     _iter_vlm_responses(
@@ -10838,13 +10944,11 @@ class MLXInferenceBackend:
                             prompt,
                             audio = [audio_array],
                             max_tokens = max_new_tokens,
-                            # Greedy; the knobs below are load-time state, not caller kwargs.
-                            temperature = 0.0,
+                            **sampling,
                             **self._kv_runtime_quant_kwargs(),
                             **self._kv_quant_generate_kwargs(),
                             **self._kv_window_generate_kwargs(),
                             **self._prefill_step_kwargs(),
-                            **({"logits_processors": [budget]} if budget is not None else {}),
                         )
                     )
                 ) as responses:

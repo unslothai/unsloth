@@ -1040,3 +1040,33 @@ def test_the_managed_fit_counts_a_continuation_as_one(monkeypatch):
     fit = _message_fitter(payload, engine, "m", None)
     asyncio.run(fit([{"role": "user", "content": "hi"}, {"role": "assistant", "content": "The"}]))
     assert seen and all(seen)
+
+
+@pytest.mark.parametrize("engine,parser", [("vllm", "deepseek_r1"), ("sglang", "deepseek-r1")])
+@pytest.mark.parametrize(
+    "model,always_on",
+    [
+        ("unsloth/Qwen3-4B-Instruct-2507", False),
+        ("unsloth/Qwen3-30B-A3B-Instruct-2507-unsloth-bnb-4bit", False),
+        ("/models/Qwen3-235B-A22B-Instruct-2507-MLX-4bit", False),
+        ("/cache/models--unsloth--Qwen3-4B-Instruct-2507/snapshots/" + "a" * 40, False),
+        ("/models/Qwen3-4B-Instruct-2507/Jan-v1-4B", True),
+        ("janhq/Jan-v1-4B", True),
+        ("unsloth/Qwen3-30B-A3B-Thinking-2507", True),
+    ],
+)
+def test_qwen3_instruct_2507_needs_no_reasoning_parser(tmp_path, engine, parser, model, always_on):
+    # Unsloth's 30B Thinking-2507 ships the same template as the 4B Instruct GGUF.
+    template = (
+        "{% for m in messages %}{% if m.role == 'assistant' %}"
+        "<think>{{ m.reasoning_content }}</think>{% endif %}{% endfor %}"
+        "{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}"
+    )
+    config = _model_dir(tmp_path, template)
+    config.identifier = model
+    options = validate_model(config, engine = engine)
+    if always_on:
+        assert options["reasoning_parser"] == parser
+        assert options["reasoning_flags"]["reasoning_always_on"] is True
+    else:
+        assert "reasoning_parser" not in options

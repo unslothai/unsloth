@@ -107,6 +107,11 @@ _gguf_variant_state_summary = model_common._gguf_variant_state_summary
 _is_diffusers_pipeline_dir = model_common._is_diffusers_pipeline_dir
 
 
+def _prequant_stands_in(model_id: str) -> bool:
+    from core.inference.diffusion_prequant import cached_prequant_stands_in
+    return cached_prequant_stands_in(model_id)
+
+
 def _account_access():
     """Imported on use: the CLI reads this inventory without FastAPI, which account_access needs."""
     from hub.services.models import account_access
@@ -881,7 +886,12 @@ def _scan_hf_cache(
         # Denoiser-less pipeline (a GGUF's borrowed VAE / encoder): partial so no picker loads it, flagged so the Hub offers no Continue.
         latest_snapshot = hf_cache_scan.latest_snapshot_dir(repo_dir)
         if not snapshot_partial and (
-            hf_cache_scan.snapshot_pipeline_missing_denoiser(latest_snapshot)
+            (
+                hf_cache_scan.snapshot_pipeline_missing_denoiser(latest_snapshot)
+                # A cached Fast FP8/INT8 checkpoint supplies the denoiser, but only for a load by repo id:
+                # outside the active cache the row loads its snapshot path, which /images/load refuses.
+                and not (active_cache and _prequant_stands_in(model_id))
+            )
             or hf_cache_scan.snapshot_is_encoder_companion(model_id, repo_dir, latest_snapshot)
         ):
             # Some denoiser shards on disk is a torn download, not a prefetch: partial, but not flagged.

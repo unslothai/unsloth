@@ -24,6 +24,7 @@ H3_IMAGE_VAE_FUSED_ENV = "UNSLOTH_H3_IMAGE_VAE_FUSED"
 H3_VAE_INT8_ENV = "UNSLOTH_H3_VAE_INT8"
 H3_VAE_TILE_BATCH_ENV = "UNSLOTH_H3_VAE_TILE_BATCH"
 H3_VAE_INT8_FUSED_ENV = "UNSLOTH_H3_VAE_INT8_FUSED"
+H3_VAE_INT8_SWIGLU_ENV = "UNSLOTH_H3_VAE_INT8_SWIGLU"
 # "0": batched tile decode keeps every tile for diffusers' _stitch_tiles (only with the canvas off: by default the
 # tiles are composited into one canvas, diffusion_vae_canvas).
 H3_VAE_STREAM_STITCH_ENV = "UNSLOTH_H3_VAE_STREAM_STITCH"
@@ -1003,10 +1004,18 @@ def _fast_block_stack(decoder: Any, hidden_states: Any, cos: Any, sin: Any, gemm
         ff = block.ff.net
         proj = ff[0].proj(normed)
         del normed
-        activated = _swiglu(proj)
-        del proj
-        out = ff[2](activated)
-        del activated
+        out = (
+            _fused_swiglu_int8_linear(ff[2], proj, gemm_dtype)
+            if _fused_swiglu_device_ok(proj)
+            else None
+        )
+        if out is None:
+            activated = _swiglu(proj)
+            del proj
+            out = ff[2](activated)
+            del activated
+        else:
+            del proj
         if i + 1 < len(blocks):
             normed = _add_rmsnorm(h, out, block.scale2, blocks[i + 1].norm1, gemm_dtype)
         else:
@@ -1453,7 +1462,14 @@ def _fused_int8_ready(index: Optional[int]) -> bool:
         except Exception:  # noqa: BLE001 - the unfused path stays
             ok = False
         _FUSED_DEVICES[index] = ok
-    return _FUSED_DEVICES[index]
+    ready = bool(_FUSED_DEVICES[index])
+    if ready and _env(H3_VAE_INT8_SWIGLU_ENV) not in _FALSE:
+        try:
+            from .diffusion_convrot_quant import _arm_producer
+            _arm_producer(index)
+        except Exception:  # noqa: BLE001 - the separate _swiglu + int8 path stays
+            pass
+    return ready
 
 
 def _fused_int8_linear(
@@ -1482,6 +1498,63 @@ def _fused_int8_linear(
         return None
     xq, xs = q
     return op(xq, wq, xs.reshape(-1), ws, bias)
+
+
+def _fused_swiglu_device_ok(proj: Any) -> bool:
+    return bool(proj.is_cuda)
+
+
+def _fused_swiglu_int8_linear(linear: Any, proj: Any, out_dtype: Any) -> Optional[Any]:
+    """Fused ``ff[2](_swiglu(proj))`` on the int8 path; returns None when ineligible."""
+    import torch
+
+    if (
+        _env(H3_VAE_INT8_FUSED_ENV) in _FALSE
+        or _env(H3_VAE_INT8_SWIGLU_ENV) in _FALSE
+        or out_dtype != torch.bfloat16
+        or proj.dtype != torch.bfloat16
+        or not _FUSED_DEVICES.get(proj.device.index)
+    ):
+        return None
+    pair = getattr(linear, "_unsloth_int8", None)
+    rot = getattr(linear, "_unsloth_rot", None)
+    if pair is None or rot is None or rot.shape[0] != 256:
+        return None
+    wq, ws = pair
+    bias = linear.bias
+    width = proj.shape[-1]
+    half = width // 2
+    if (
+        width != 2 * half
+        or half != getattr(linear, "in_features", half)
+        or half < 256
+        or half % 256
+        or wq.shape[0] % 16
+        or wq.device != proj.device
+        or ws.device != proj.device
+        or (bias is not None and (bias.dtype != torch.bfloat16 or bias.device != proj.device))
+    ):
+        return None
+    rows = proj.numel() // width
+    if rows < 17:
+        return None
+    p2 = proj.reshape(rows, width)
+    if p2.stride(-1) != 1:
+        p2 = p2.contiguous()
+    # Same split as _swiglu: first half is value, second half is gate.
+    value = p2[:, :half]
+    gate = p2[:, half:]
+    from . import diffusion_int8_gemm as gemm
+    from .diffusion_convrot_quant import convrot_producer_act_quant
+
+    op = gemm._op()
+    if op is None:
+        return None
+    q = convrot_producer_act_quant(None, gate, value, 256, True)
+    if q is None:
+        return None
+    xq, xs = q
+    return op(xq, wq, xs.reshape(-1), ws, bias).view(*proj.shape[:-1], -1)
 
 
 def _int8_linear(linear: Any, x: Any) -> Any:

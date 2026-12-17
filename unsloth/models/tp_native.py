@@ -6477,7 +6477,12 @@ def _peft_state_dict(model, **kwargs):
     from peft import get_peft_model_state_dict
 
     # Wrappers (zoo's expert factor swap) return new tensors the id match cannot find; save_pretrained converts.
-    get_peft_model_state_dict = inspect.unwrap(get_peft_model_state_dict)
+    # The unwrap just peeled off the lora_only bias fix; re-apply it so those biases are gathered too.
+    from ..import_fixes import peft_lora_only_bias_selector
+
+    get_peft_model_state_dict = peft_lora_only_bias_selector(
+        inspect.unwrap(get_peft_model_state_dict)
+    )
     raw = model.state_dict(keep_vars = True)
     adapters = kwargs.get("selected_adapters") or list(model.peft_config)
     # PEFT >= 0.22 gathers DTensors into new tensors, so identity matching drops every shard.
@@ -8032,7 +8037,13 @@ def _block_fp8_quantization(config):
         get = qc.get if isinstance(qc, dict) else lambda k, d = None: getattr(qc, k, d)
         method = get("quant_method", None)
         method = getattr(method, "value", method)
-        if method == "fp8" and get("expert_dtype", "fp8") in (None, "fp8"):
+        # transformers < 5.22 leaves DeepSeek-V4's expert_dtype on the model config, not in quantization_config.
+        experts = (
+            get("expert_dtype", None)
+            or getattr(c, "expert_dtype", None)
+            or getattr(config, "expert_dtype", None)
+        )
+        if method == "fp8" and experts in (None, "fp8"):
             return True
     return False
 
@@ -8732,6 +8743,77 @@ def _tp_rollout_copies(data_size, data_rank):
     return copies if ranks == [r // copies for r in range(world)] else 1
 
 
+def _tp_explicit_generation_batch(config):
+    """Size the batch by data replicas, not the world: TP peers share completions, and split_batches already divides one batch among replicas."""
+    import os
+
+    from ..parallel_env import read_layout
+
+    layout = read_layout()
+    if layout is None or layout.tp <= 1 or layout.cp > 1 or layout.pp > 1:
+        return None
+    accelerator = config.get("accelerator_config")
+    if isinstance(accelerator, (str, os.PathLike)):
+        from transformers.trainer_pt_utils import AcceleratorConfig
+        accelerator = AcceleratorConfig.from_json_file(accelerator)
+        config["accelerator_config"] = accelerator
+    split = (
+        accelerator.get("split_batches", False)
+        if isinstance(accelerator, dict)
+        else getattr(accelerator, "split_batches", False)
+    )
+    batch = config["per_device_train_batch_size"] * (1 if split else layout.dp)
+    requested = config["generation_batch_size"]
+    if requested <= 0 or batch <= 0 or requested % batch:
+        raise ValueError(
+            f"Unsloth: generation_batch_size ({requested}) must be a positive multiple of the "
+            f"data-parallel batch size ({batch}). Tensor parallel peers share completions."
+        )
+    if requested % config["num_generations"]:
+        raise ValueError("Unsloth: generation_batch_size must be divisible by num_generations.")
+    config["steps_per_generation"] = requested // batch
+    config["generation_batch_size"] = None
+    return requested
+
+
+def _tp_share_grpo_rollout(trainer, tp_mesh, copies):
+    """All shards must score the same response, including when generation runs outside the TP model."""
+    rollout = getattr(trainer, "rollout_func", None)
+    if (
+        not callable(rollout)
+        or getattr(trainer, "use_vllm", False)
+        or copies <= 1
+        or copies != tp_mesh.size()
+        or not any(c.__name__.endswith("GRPOTrainer") for c in type(trainer).__mro__)
+        or getattr(rollout, "_unsloth_tp_shared", False)
+    ):
+        return
+    from ..context_parallel import _broadcast_from_group_root
+    from .tp_replica import sync_generation_rng
+
+    manager = types.SimpleNamespace(group = tp_mesh.get_group())
+
+    @functools.wraps(rollout)
+    def shared(*args, **kwargs):
+        # The callback may call trainer.model.generate(), which requires every shard. Share the
+        # entire result before TRL unpacks IDs, logprobs, environment masks and reward metadata.
+        result = rollout(*args, **kwargs)
+        result = _broadcast_from_group_root(result, manager, trainer.accelerator.device)
+        # Independent samplers can leave different RNG states for TRL's shuffle_sequence_dict.
+        sync_generation_rng(trainer.model)
+        return result
+
+    shared._unsloth_tp_shared = True
+    trainer.rollout_func = shared
+
+
+def _tp_grpo_independent_rollout(trainer):
+    rollout = getattr(trainer, "rollout_func", None)
+    return getattr(trainer, "use_vllm", False) or (
+        rollout is not None and not getattr(rollout, "_unsloth_tp_shared", False)
+    )
+
+
 def _tp_grpo_repeat_sampler(trainer, sampler, dp_size):
     """Resize TRL's GRPO / RLOO RepeatSampler, which counts each tp rank as a data rank (context parallel keeps its block)."""
     args = trainer.args
@@ -8748,8 +8830,7 @@ def _tp_grpo_repeat_sampler(trainer, sampler, dp_size):
         )
         or not num_generations
         or not steps
-        or getattr(trainer, "use_vllm", False)
-        or getattr(trainer, "rollout_func", None) is not None
+        or _tp_grpo_independent_rollout(trainer)
         or getattr(sampler, "mini_repeat_count", None) != num_generations
         or sampler.batch_size * num_generations != getattr(args, "generation_batch_size", None)
         or _env_data_layout() is not None
@@ -8779,8 +8860,7 @@ def _tp_grpo_eval_batch(trainer, dp_size):
         or not any(
             c.__name__.endswith(("GRPOTrainer", "RLOOTrainer")) for c in type(trainer).__mro__
         )
-        or getattr(trainer, "use_vllm", False)
-        or getattr(trainer, "rollout_func", None) is not None
+        or _tp_grpo_independent_rollout(trainer)
         or _env_data_layout() is not None
     ):
         return
@@ -8911,7 +8991,9 @@ def tp_trainer_setup(
     data_size, data_rank = cp_data or (dp_size, dp_rank)
     trainer.accelerator.__dict__[_TP_DATA] = (data_size, data_rank)
     if not pipeline and cp_data is None:
-        trainer.accelerator.__dict__[_TP_ROLLOUT_COPIES] = _tp_rollout_copies(data_size, data_rank)
+        copies = _tp_rollout_copies(data_size, data_rank)
+        trainer.accelerator.__dict__[_TP_ROLLOUT_COPIES] = copies
+        _tp_share_grpo_rollout(trainer, tp_mesh, copies)
     if not pipeline:  # pp_env gathers over its own dp group (pp_env._dp_gather)
         trainer.accelerator.__dict__[_TP_GATHER] = dp_mesh
         # Trainer's counter gathers over world, not dp (tp-fold): fix only the new increment, not restored counts.
@@ -9256,6 +9338,44 @@ def _optimizer_local_state(optimizer, state_dict = None):
     return {"state": state, "param_groups": state_dict["param_groups"], "dtensor": dtensors}
 
 
+def _tp_pack_adam_shards(optimizer, payload):
+    from .fsdp2_native import _inner_optimizer
+    from ..optimizers.adamw_4bit import AdamW4bit
+
+    inner = _inner_optimizer(optimizer)
+    if not isinstance(inner, AdamW4bit) or type(inner).state_dict is not AdamW4bit.state_dict:
+        return
+    saved = payload["optimizer"]
+    slots = inner._slots()
+    shapes = {}
+    for i, key in saved["dtensor"]:
+        if key != "exp_avg":
+            continue
+        p, _ = slots[i]
+        raw = inner.state.get(p, {})
+        if "m_codes" in raw:
+            shapes[i] = tuple(p._local_tensor.shape)
+            saved["state"][i] = {k: v.detach() if torch.is_tensor(v) else v for k, v in raw.items()}
+    if shapes:
+        # Older readers see a layout mismatch and use the portable fallback.
+        saved["packed_shapes"] = shapes
+        payload["layout"]["packed_adam_shards"] = 1
+
+
+def _tp_unpack_adam_shards(inner, saved):
+    from ..optimizers.adamw_4bit import AdamW4bit
+
+    if isinstance(inner, AdamW4bit):
+        return saved  # load_state_dict imports local codes directly, including precision changes.
+    from ..optimizers.cpu_offload_step import float_moments
+
+    eps = {i: g["eps"] for g in saved["param_groups"] for i in g["params"]}
+    state = dict(saved["state"])
+    for i, shape in saved["packed_shapes"].items():
+        state[i] = float_moments(state[i], shape, eps[i])
+    return dict(saved, state = state)
+
+
 def _load_optimizer_local_state(optimizer, saved):
     from .fsdp2_native import _inner_optimizer
 
@@ -9412,6 +9532,8 @@ def _tp_save_optimizer_and_scheduler(self, output_dir):
         "ownership": _tp_ownership(self),
         "optimizer": _optimizer_local_state(optimizer, shared) if optimizer is not None else None,
     }
+    if shared is not None and payload["layout"]["tp"] > 1:
+        _tp_pack_adam_shards(optimizer, payload)
     scheduler = getattr(self, "lr_scheduler", None)
     # The same optimizer state in the 1-GPU form (collective, rank 0 holds it): resumes on another layout.
     from .portable_resume import portable_optimizer_state, write_portable_optimizer
@@ -9424,11 +9546,15 @@ def _tp_save_optimizer_and_scheduler(self, output_dir):
 
     def write():
         os.makedirs(os.path.dirname(path), exist_ok = True)
+        # Stages can have different param groups; the shared scheduler.pt describes rank zero's only.
+        if scheduler is not None and payload["layout"].get("pp", 1) > 1:
+            payload["pp_scheduler"] = scheduler.state_dict()
         _atomic_torch_save(payload, path)
         write_portable_optimizer(output_dir, portable, why)
         if self.args.should_save and scheduler is not None:
             from transformers.trainer import SCHEDULER_NAME
-            _atomic_torch_save(scheduler.state_dict(), os.path.join(output_dir, SCHEDULER_NAME))
+            state = payload["pp_scheduler"] if "pp_scheduler" in payload else scheduler.state_dict()
+            _atomic_torch_save(state, os.path.join(output_dir, SCHEDULER_NAME))
         _write_rank_inventory(output_dir, _CKPT_DIR)
 
     _agree_write(write)
@@ -9476,6 +9602,8 @@ def _tp_resume_payload(self, checkpoint):
             else:
                 payload = _resume_torch_load(path, map_location = "cpu")
             got = payload["layout"]
+            if got.get("packed_adam_shards") == 1:
+                got = {k: v for k, v in got.items() if k != "packed_adam_shards"}
         except Exception as exc:
             payload, got = None, None
             error = RuntimeError(
@@ -9600,6 +9728,8 @@ def _tp_load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
 
         saved = payload["optimizer"]
         inner = _inner_optimizer(self.optimizer)
+        if "packed_shapes" in saved:
+            saved = _tp_unpack_adam_shards(inner, saved)
         groups = saved.get("param_groups", ())
         # embedding_bits = 32 also drops the Trainer's empty groups, even when no embedding trains (LoRA).
         from .portable_resume import _is_bnb_adam, _torchao_low_bit
@@ -9623,11 +9753,14 @@ def _tp_load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
     from transformers.trainer import SCHEDULER_NAME
 
     path = os.path.join(checkpoint, SCHEDULER_NAME)
-    if getattr(self, "lr_scheduler", None) is not None and os.path.isfile(path):
+    # Older shards and portable resumes still use the shared file.
+    local = None if payload is _PORTABLE else payload.get("pp_scheduler")
+    if getattr(self, "lr_scheduler", None) is not None and (
+        local is not None or os.path.isfile(path)
+    ):
         from .portable_resume import remap_scheduler_state
-        self.lr_scheduler.load_state_dict(
-            remap_scheduler_state(self.optimizer, _resume_torch_load(path))
-        )
+        state = local if local is not None else _resume_torch_load(path)
+        self.lr_scheduler.load_state_dict(remap_scheduler_state(self.optimizer, state))
     self.__dict__.pop("_unsloth_tp_resume", None)
     return None
 

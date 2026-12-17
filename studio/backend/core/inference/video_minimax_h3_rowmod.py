@@ -5,9 +5,7 @@
 ``idx`` instead of ``index_select`` gathers. Bit-identical to eager: each op is fp32 rounded to the activation dtype
 with explicit-rounding PTX (no FMA contraction); on ROCm plain fp32 ops built with ``enable_fp_fusion=False`` (every
 product is rounded to the activation dtype before its add, so there is nothing to contract either way). Engages per (device, dtype, hidden) only after a bit-exact check and
-a timed win; otherwise (and on a first call during CUDA graph capture) the stock math runs. ``UNSLOTH_H3_ROW_MOD=0``
-disables it; ``UNSLOTH_H3_ROW_MOD_ROCM=0`` disables only the ROCm form.
-"""
+a timed win; otherwise (and on a first call during CUDA graph capture) the stock math runs."""
 
 from __future__ import annotations
 
@@ -22,10 +20,17 @@ from typing import Any, Optional
 from .rocm_bf16 import is_rocm_torch
 from .triton_closure_globals import publishes_closure_globals
 from .diffusion_compiling import is_compiling as _thread_compiling
-from .diffusion_probe_cache import TRITON_KERNEL_ENVS, CardStore, race_clear
+from .diffusion_probe_cache import (
+    TRITON_KERNEL_ENVS,
+    CardStore,
+    RaceRecheck,
+    race_clear,
+    race_recheck_enabled,
+)
 
 ROW_MOD_ENV = "UNSLOTH_H3_ROW_MOD"
 ROW_MOD_ROCM_ENV = "UNSLOTH_H3_ROW_MOD_ROCM"
+# "0": streamed (offloaded, uncompiled) denoisers keep the stock row ops instead of the fused ones under the hooks.
 ROW_MOD_STREAMED_ENV = "UNSLOTH_H3_ROW_MOD_STREAMED"
 _FORWARD_MARK = "_unsloth_h3_row_mod"
 _HOOK_TARGET_ATTR = "_unsloth_h3_row_mod_hook"
@@ -38,6 +43,7 @@ _PERSIST_VERSION = 1
 PERSIST_SOURCES = ("video_minimax_h3_rowmod.py", "rocm_bf16.py", "triton_closure_globals.py")
 _CHECK_ERRORS = [0]  # launch / JIT failure in _check: the verdict is never stored
 _ERRORED: set = set()  # keys whose cold probe raised: stock until the next install() probes again
+_RECHECK = RaceRecheck()
 
 
 def row_mod_enabled() -> bool:
@@ -386,9 +392,44 @@ def _persisted_check(index: int, device: Any, dtype: Any, dim: int) -> dict:
     if found is None:
         errors = _CHECK_ERRORS[0]
         found = _check(device, dtype, dim)
-        if _CHECK_ERRORS[0] == errors and _storable(found):
-            _STORE.put(index, slot, found)
+        if _CHECK_ERRORS[0] == errors:
+            if _lost_exact(found) and race_recheck_enabled():
+                return {**found, "use": True, "recheck": True}
+            if _storable(found):
+                _STORE.put(index, slot, found)
     return found
+
+
+def _lost_exact(found: Any) -> bool:
+    return bool(isinstance(found, dict) and found.get("exact") is True and not found.get("use"))
+
+
+def _recheck(key: tuple, x: Any, found: dict) -> dict:
+    import torch
+    if not _RECHECK.due(key):
+        return found
+    with torch.cuda.device(x.device):
+        if torch.cuda.is_current_stream_capturing():
+            return found
+        with _LOCK:
+            found = _VERDICTS.get(key, found)
+            if not (found.get("recheck") and _RECHECK.due(key)):
+                return found
+            errors = _CHECK_ERRORS[0]
+            again = _check(x.device, x.dtype, int(x.shape[-1]))
+            if _CHECK_ERRORS[0] != errors:
+                _RECHECK.clear(key)
+                _ERRORED.add(key)
+                _VERDICTS[key] = again
+                return again
+            if _lost_exact(again) and _RECHECK.lost_again(key):
+                again = {**again, "use": True, "recheck": True}
+            else:
+                _RECHECK.clear(key)
+                if _storable(again):
+                    _STORE.put(key[0], f"{key[1]}|{key[2]}", again)
+            _VERDICTS[key] = again
+            return again
 
 
 def verdict(x: Any) -> Optional[dict]:
@@ -399,6 +440,8 @@ def verdict(x: Any) -> Optional[dict]:
     key = (index, x.dtype, int(x.shape[-1]))
     found = _VERDICTS.get(key)
     if found is not None:
+        if _RECHECK and found.get("recheck"):
+            return _recheck(key, x, found)
         return found
     # capture query reads the current device: ask on the operand's card
     with torch.cuda.device(x.device):
@@ -409,6 +452,9 @@ def verdict(x: Any) -> Optional[dict]:
             if found is None:
                 errors = _CHECK_ERRORS[0]
                 found = _persisted_check(index, x.device, x.dtype, int(x.shape[-1]))
+                if found.get("recheck") and not _RECHECK.arm(key):
+                    found = {k: v for k, v in found.items() if k != "recheck"}
+                    found["use"] = False
                 _VERDICTS[key] = found
                 if _CHECK_ERRORS[0] != errors:
                     _ERRORED.add(key)
