@@ -7,7 +7,7 @@ Starts that Studio on a free port with a fresh home and a fake Telegram, then dr
 in Chromium: Telegram setup and pairing, chat from the window, a Telegram message shown live,
 approvals answered in the window and on Telegram, a job run and its report, memory editing with
 a conflict, files in both directions, a window opened while an approval waits, the browser host,
-and Stop and Start. Needs a built frontend:
+Stop and Start, and a long conversation with megabytes of tool output. Needs a built frontend:
 
     cd studio/frontend && npx vite build --outDir /tmp/claw-dist
     python tests/studio/playwright_claw_window.py --frontend /tmp/claw-dist [--shots DIR]
@@ -514,6 +514,74 @@ def run(studio: Studio, page: Page, shot) -> None:
     strip.get_by_text("No model loaded · Choose one").wait_for(timeout = 20_000)
     shot("model-none")
     studio.http("POST", "/__test__/claw/model", {"state": "ready"})
+
+    long_history(studio, page, shot)
+
+
+def long_history(studio: Studio, page: Page, shot) -> None:
+    """A long conversation with megabytes of tool output opens from one small read: long results
+    come as previews, an opened card loads its result whole (and says so while it cannot), and a
+    new reply re-reads only what changed."""
+    assert studio.http("POST", "/api/claw/new", {})[0] == 200
+    seed = studio.http(
+        "POST",
+        "/__test__/claw/seed",
+        {"turns": 40, "toolCalls": 160, "smallBytes": 6000, "big": [3.0, 2.0, 1.5]},
+    )[1]
+    stored = seed["contentBytes"][seed["clawThread"]]
+    reads: list[tuple[str, int]] = []
+
+    def finished(request) -> None:
+        path = urllib.parse.urlparse(request.url).path
+        if path.startswith("/api/chat/threads/") and path.endswith(("/messages", "/messages:delta")):
+            reads.append((path, request.sizes()["responseBodySize"]))
+
+    page.on("requestfinished", finished)
+    # Full results cannot load until the retry below, whichever cards open on their own.
+    page.route("**/tool-results/**", lambda route: route.abort())
+    try:
+        page.goto(studio.base + "/claw")
+        page.locator("text=Turn 40:").first.wait_for(timeout = 30_000)
+        page.wait_for_timeout(2_000)
+        # One read at open, and a small one: the stored tool output stays on the server.
+        assert len(reads) == 1, reads
+        assert reads[0][0].endswith("/messages:delta"), reads
+        assert stored > 6_000_000 and reads[0][1] < 600_000, (stored, reads)
+        shot("long-history")
+
+        # A result that cannot load keeps its preview, says so, and offers to try again.
+        group = page.locator("[data-slot=tool-group-trigger]").last
+        group.scroll_into_view_if_needed()
+        if group.get_attribute("aria-expanded") != "true":
+            group.click()
+        card = page.locator("[data-slot=tool-group-root]").last
+        trigger = card.locator("[data-slot=tool-fallback-trigger]", has_text = "run-39-0")
+        if trigger.get_attribute("aria-expanded") != "true":
+            trigger.click()
+        failed = card.locator("[data-tool-result-trimmed=failed]")
+        failed.wait_for(timeout = 20_000)
+        assert "did not load" in failed.inner_text()
+        shot("tool-result-preview")
+        page.unroute("**/tool-results/**")
+        with page.expect_response(lambda response: "/tool-results/" in response.url) as whole:
+            failed.get_by_role("button", name = "Try again").click()
+        assert whole.value.ok
+        card.locator("[data-tool-result-trimmed]").first.wait_for(state = "detached", timeout = 20_000)
+        # The terminal card shows the tail of the whole output, which the preview never held.
+        card.get_by_text("earlier lines hidden").first.wait_for(timeout = 20_000)
+        shot("tool-result-full")
+
+        mark = len(reads)
+        studio.script([{"text": "A reply after the long history."}])
+        send(page, "One more question")
+        page.get_by_text("A reply after the long history.").wait_for(timeout = 20_000)
+        page.wait_for_timeout(6_000)
+        later = reads[mark:]
+        assert later and all(path.endswith("/messages:delta") for path, _ in later), later
+        assert all(size < 50_000 for _, size in later), later
+    finally:
+        page.unroute("**/tool-results/**")
+        page.remove_listener("requestfinished", finished)
 
 
 if __name__ == "__main__":

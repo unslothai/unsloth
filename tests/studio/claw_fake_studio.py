@@ -14,6 +14,8 @@ real approval gate and the real browser action slot. Test-only routes under /__t
   "name": id, "load_seconds": s, "load_fails": reason}
   the scripted model, how long each turn waits before its run starts, and how a load of the
   claw's configured model goes
+- POST /__test__/claw/seed       {"turns", "toolCalls", "smallBytes", "big": [MB, ...], "chat"}
+  a long conversation written into the claw's current thread (and a regular chat with "chat")
 
 Script steps: {"reasoning": str}, {"text": str}, {"sleep": s},
 {"tool": name, "args": {...}, "result": str, "seconds": s}, {"browser": name, "args": {...}},
@@ -385,7 +387,128 @@ def _test_router(fake):
     async def sent(after: int = 0):
         return {"sent": fake.sent_after(after)}
 
+    @router.post("/__test__/claw/seed")
+    async def seed(request: Request):
+        body = await request.json()
+        return await asyncio.to_thread(_seed_history, request.app, body)
+
     return router
+
+
+def _seed_history(app, body: dict) -> dict:
+    """A long conversation written straight into the claw's current thread (and, with
+    "chat": true, into a regular chat thread too): "turns" owner messages, each answered with
+    tool calls whose results are mostly small and, for "big" (sizes in MB), very large."""
+    import random
+
+    from core.claw.service import get_service
+    from storage import studio_db
+
+    turns = int(body.get("turns", 188))
+    calls = int(body.get("toolCalls", 898))
+    big = [float(size) for size in body.get("big", [])]
+    small = int(body.get("smallBytes", 5000))
+    rng = random.Random(int(body.get("seed", 7)))
+    words = (
+        "alpha beta gamma delta request response build cache index module status error "
+        "warning commit branch report value table column runtime memory thread socket"
+    ).split()
+
+    def prose(size: int) -> str:
+        lines, total, number = [], 0, 0
+        while total < size:
+            number += 1
+            line = f"{number:06d} " + " ".join(rng.choice(words) for _ in range(12))
+            lines.append(line)
+            total += len(line) + 1
+        return "\n".join(lines)[:size]
+
+    service = get_service(app)
+    claw_thread = service.conversation.ensure_thread()
+    threads = [claw_thread]
+    if body.get("chat"):
+        chat_thread = str(uuid.uuid4())
+        now = int(time.time() * 1000)
+        studio_db.upsert_chat_thread(
+            {
+                "id": chat_thread,
+                "title": "Long tool conversation",
+                "modelType": "base",
+                "modelId": SCRIPTED_MODEL,
+                "createdAt": now,
+                "updatedAt": now,
+                "archived": False,
+            }
+        )
+        threads.append(chat_thread)
+    per_turn = [calls // turns + (1 if index < calls % turns else 0) for index in range(turns)]
+    # The big results land on evenly spread turns, the largest nearest the end.
+    big_turns = {
+        turns - 1 - index * max(1, turns // max(1, len(big))): size
+        for index, size in enumerate(sorted(big, reverse = True))
+    }
+    start = int(time.time() * 1000) - turns * 60_000
+    plan = []
+    for index in range(turns):
+        parts: list[dict] = [{"type": "reasoning", "text": prose(2500)}]
+        for call in range(per_turn[index]):
+            size = small
+            if call == 0 and index in big_turns:
+                size = int(big_turns[index] * 1_000_000)
+            args = {"command": f"cat logs/run-{index}-{call}.txt"}
+            parts.append(
+                {
+                    "type": "tool-call",
+                    "toolCallId": f"call_{index}_{call}:{uuid.uuid4()}",
+                    "toolName": "terminal",
+                    "args": args,
+                    "argsText": json.dumps(args),
+                    "result": prose(rng.randint(size // 2, size) if size == small else size),
+                }
+            )
+        parts.append({"type": "text", "text": f"Turn {index + 1}: " + prose(1500)})
+        plan.append((index, parts))
+    sizes = {}
+    for thread_id in threads:
+        parent, rows = None, []
+        for index, parts in plan:
+            at = start + index * 60_000
+            user_id, reply_id = str(uuid.uuid4()), str(uuid.uuid4())
+            rows.append(
+                {
+                    "id": user_id,
+                    "threadId": thread_id,
+                    "parentId": parent,
+                    "role": "user",
+                    "content": [{"type": "text", "text": f"Owner message {index + 1}"}],
+                    "createdAt": at,
+                }
+            )
+            rows.append(
+                {
+                    "id": reply_id,
+                    "threadId": thread_id,
+                    "parentId": user_id,
+                    "role": "assistant",
+                    "content": parts,
+                    "metadata": {
+                        "generationRunId": f"claw-seed-{uuid.uuid4()}",
+                        "generationStatus": "completed",
+                        "generationSettled": True,
+                        "serverManaged": True,
+                    },
+                    "createdAt": at + 1000,
+                }
+            )
+            parent = reply_id
+        studio_db.sync_chat_messages(thread_id, rows, return_rows = False)
+        sizes[thread_id] = sum(len(json.dumps(row["content"])) for row in rows)
+    return {
+        "clawThread": claw_thread,
+        "chatThread": threads[1] if len(threads) > 1 else None,
+        "messages": 2 * turns,
+        "contentBytes": sizes,
+    }
 
 
 def main() -> None:
