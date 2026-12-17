@@ -142,7 +142,7 @@ function TrainingMethodSelect() {
         )}
         data-tour="studio-method"
       >
-        <span className="flex items-center gap-1.5">
+        <span className="flex min-w-0 items-center gap-1.5">
           <span
             aria-hidden="true"
             className={cn(
