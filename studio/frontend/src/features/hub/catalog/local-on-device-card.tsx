@@ -306,6 +306,9 @@ export function LocalOnDeviceCard({
   const deleteImpact = useDeleteImpact(
     deleteOpen && isCacheRow && Boolean(repoId),
     repoId ?? "",
+    undefined,
+    // Same scope as the delete below, so the preview counts this copy only.
+    path,
   );
   const deleteWithUsers = useDeleteWithUsers(deleteImpact);
   const { deleting: deletingWithUsers, runDelete: runDeleteWithUsers } = useCardDelete({

@@ -7,6 +7,7 @@ import { usePinnedModelsStore } from "@/features/model-picker/components/model-s
 import { formatBytes } from "@/features/hub/lib/format";
 import { translate, useT } from "@/i18n";
 import { deleteCachedModel, fetchDeleteImpact, type DeleteImpact } from "../inventory";
+import { planDeleteWithUsers } from "./shared-assets";
 import { useHfTokenStore } from "../stores/hf-token-store";
 
 /** preview reclaimed and shared companion bytes; return `null` so confirmation stays available. */
@@ -66,18 +67,8 @@ export function useDeleteWithUsers(impact: DeleteImpact | null): DeleteWithUsers
     ).then((userImpacts) => {
       // Offer it only when every user deletes cleanly on its own, so nothing cascades past this list.
       if (cancelled || userImpacts.some((u) => !u || u.blocked_by.length > 0)) return;
-      const self = impact.repo_id.toLowerCase();
-      const extra = new Map<string, number>();
-      for (const u of userImpacts) {
-        for (const c of u!.freeable_companions) {
-          if (c.repo_id.toLowerCase() !== self) extra.set(c.repo_id, c.size_bytes);
-        }
-      }
-      const bytes =
-        impact.reclaimed_bytes +
-        userImpacts.reduce((sum, u) => sum + u!.reclaimed_bytes, 0) +
-        Array.from(extra.values()).reduce((sum, n) => sum + n, 0);
-      setPlan({ users, bytes, extra: Array.from(extra.keys()) });
+      const planned = planDeleteWithUsers(impact, userImpacts as DeleteImpact[]);
+      setPlan({ users, ...planned });
     });
     return () => {
       cancelled = true;

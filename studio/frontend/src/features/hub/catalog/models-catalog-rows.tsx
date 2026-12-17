@@ -828,7 +828,14 @@ export const InventoryRow = memo(function InventoryRow({
         del={deletableRepoId ? {
           title: isDataset ? "Delete cached dataset?" : "Delete cached model?",
           // Datasets have no companion base repo, so only models get a preview.
-          impact: isDataset ? undefined : { repoId: deletableRepoId },
+          impact: isDataset
+            ? undefined
+            : {
+                repoId: deletableRepoId,
+                // Same scope as onConfirm below, so the preview counts this copy only.
+                cachePath:
+                  row.kind === "cache" ? (row.cachePath ?? undefined) : undefined,
+              },
           description: (
             <>
               This will remove{" "}
