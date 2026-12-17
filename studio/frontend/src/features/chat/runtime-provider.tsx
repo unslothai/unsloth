@@ -157,6 +157,7 @@ import {
   useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
 import { useChatPreferencesStore } from "./stores/chat-preferences-store";
+import { useCreateImageStore } from "./stores/create-image-store";
 import {
   ingestResearchUpdate,
   useResearchRunStore,
@@ -4087,8 +4088,9 @@ function ThreadContextUsageRecount({
     JSON.stringify([s.systemPrompt, s.systemVariables]),
   );
   const generativeUi = useChatPreferencesStore((s) => s.generativeUi);
+  const createImageEnabled = useCreateImageStore((s) => s.enabled);
   const promptSettings = useChatRuntimeStore((state) =>
-    currentContextUsageSettingsKey(state, browserTools, globalSystemPromptKey, generativeUi),
+    currentContextUsageSettingsKey(state, browserTools, globalSystemPromptKey, generativeUi, createImageEnabled),
   );
   const threadSettingsPending = useChatRuntimeStore((s) => s.threadScopedSettingsPending);
   const threadLoading = useAuiState(({ thread }) => thread.isLoading);

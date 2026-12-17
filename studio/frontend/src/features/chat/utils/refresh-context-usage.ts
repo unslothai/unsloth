@@ -179,6 +179,7 @@ export function currentContextUsageSettingsKey(
   browserTools: string,
   globalSystemPromptKey: string,
   generativeUi: string,
+  createImageEnabled: boolean,
 ): string {
   return JSON.stringify([
     state.params.systemPrompt,
@@ -206,7 +207,7 @@ export function currentContextUsageSettingsKey(
     state.sandboxLevel,
     state.maxToolCallsPerMessage,
     browserTools,
-    localMediaToolsForTurn(state),
+    localMediaToolsForTurn({ ...state, createImageEnabled }),
   ]);
 }
 

@@ -46,7 +46,7 @@ test("Chat defaults holds the minor composer rows, Share drafts and Plain text c
   assert.doesNotMatch(defaults, /isOwner/, "the owner limits sit in Replies");
 });
 
-test("Composer keeps behavior and formatting; Customization holds layout and the picker's icon style", () => {
+test("Composer keeps behavior and formatting; Appearance holds layout and the picker's icon style", () => {
   const settings = section("composerSettings.title");
   assert.match(settings, /<ComposerSettings embedded=\{true\} \/>/);
   assert.deepEqual(labels(settings), ["settings.chat.autoScroll"]);
@@ -55,8 +55,29 @@ test("Composer keeps behavior and formatting; Customization holds layout and the
     /<GenerationStatsUpdatesRow \/>\s*$/,
     "scrolling and reply stats sit in Composer",
   );
+  assert.ok(
+    !tab.includes("settings.chat.groups.customization.title"),
+    "layout rows live in Appearance",
+  );
+  const appearance = readSrc("features/settings/tabs/appearance-tab.tsx");
+  const composerStart = appearance.indexOf(
+    '<SettingsSection title={t("settings.appearance.composer.title")}>',
+  );
+  assert.ok(
+    composerStart !== -1 &&
+      composerStart <
+        appearance.indexOf(
+          '<SettingsSection title={t("settings.appearance.code.title")}>',
+        ),
+    "Composer sits just above Code",
+  );
   assert.deepEqual(
-    labels(section("settings.chat.groups.customization.title")),
+    labels(
+      appearance.slice(
+        composerStart,
+        appearance.indexOf("</SettingsSection>", composerStart),
+      ),
+    ),
     [
       "settings.appearance.custom.chatWidth.label",
       "settings.chat.composerPosition",

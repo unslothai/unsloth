@@ -5206,6 +5206,37 @@ class TestKvBytes:
         assert mm._declines_to_chunk(object, type("T", (), {"no_chunked_prefill": True})())
         assert not mm._declines_to_chunk(object, object())
 
+    def test_a_policy_that_prefills_image_prompts_whole_declines_to_chunk(self):
+        class Gemma3:
+            def chunked_prefill_policy(
+                self,
+                *,
+                input_ids = None,
+                draft_model = None,
+                prefill_kwargs = None,
+                **kwargs,
+            ):
+                return not prefill_kwargs["has_image_tokens"]
+
+        class Always:
+            def chunked_prefill_policy(self, **kwargs):
+                return True
+
+        class Broken:
+            def chunked_prefill_policy(self, **kwargs):
+                raise RuntimeError("needs input_ids")
+
+        assert mm._declines_to_chunk(object, Gemma3())
+        assert mm._declines_to_chunk(object, type("W", (), {"language_model": Gemma3()})())
+        assert not mm._declines_to_chunk(object, Always())
+        assert not mm._declines_to_chunk(object, Broken())
+        assert mm._declines_to_chunk(object, type("W", (Always,), {"language_model": Gemma3()})())
+        token = mm._DROPS_VISION.set(True)
+        try:
+            assert not mm._declines_to_chunk(object, Gemma3())
+        finally:
+            mm._DROPS_VISION.reset(token)
+
     def test_a_cache_converted_before_prefill_is_never_charged_at_full_width(self):
         plan = [_GROWING, _RECURRENT]
         quantized = mm._line_bytes(plan, 32768, 2048, quantized = True)
@@ -6146,6 +6177,22 @@ class TestPricingALoad:
                 return mm.mlx_weight_bytes(str(tmp_path), dict(config, model_type = "toy"))
 
         assert [price(off) // mm._runtime_dtype().size for off in (False, True)] == [6240, 4160]
+        assert price(True, quantization = {"bits": 4}) == os.path.getsize(path) - 2080 * 4
+
+        class Drops(nn.Module):
+            def sanitize(self, weights):
+                return {
+                    k: v
+                    for k, v in weights.items()
+                    if hasattr(self, "vision_tower") or "vision" not in k
+                }
+
+        def dropping(*_):
+            model = Drops()
+            model.language_model, model.vision_tower = nn.Linear(64, 64), nn.Linear(64, 32)
+            return model
+
+        monkeypatch.setattr(mm, "_whole_model", dropping)
         assert price(True, quantization = {"bits": 4}) == os.path.getsize(path) - 2080 * 4
 
     def test_shards_that_name_nothing_the_architecture_has_are_not_priced_from_it(self, tmp_path):

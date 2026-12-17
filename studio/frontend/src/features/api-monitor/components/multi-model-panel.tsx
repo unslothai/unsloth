@@ -125,7 +125,7 @@ export function MultiModelPanel(): ReactElement | null {
       <HugeiconsIcon
         icon={ChevronDownStandardIcon}
         strokeWidth={1.75}
-        className={cn("size-4 transition-transform", panelOpen && "rotate-180")}
+        className={cn("size-4 transition-transform", !panelOpen && "-rotate-90 rtl:rotate-90")}
       />
     </Button>
   );

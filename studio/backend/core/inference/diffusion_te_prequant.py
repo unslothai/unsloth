@@ -442,7 +442,8 @@ def te_prequant_budget_scale(
         return 1.0
     scale = (
         te_int8_convrot_budget_scale(fam)
-        if _int8_convrot_only(te_quant_mode, target) or auto_int8_takes_file_only(te_quant_mode)
+        if _int8_convrot_only(te_quant_mode, target)
+        or auto_int8_takes_file_only(te_quant_mode, sources)
         else TE_PREQUANT_BUDGET_SCALE
     )
     return _with_dense_siblings(fam, base, te_quant_mode, scale)
@@ -642,6 +643,10 @@ def te_prequant_sources_confirmed(
             continue
         if kind != "repo" or not getattr(source, "filename", None):
             return False
+        if getattr(source, "cached_bytes", 0):
+            if not te_candidate_is_readable(source.filename) or _cached_pick_path(source) is None:
+                return False
+            continue
         names = [n for n in te_candidate_filenames(source) if te_candidate_is_readable(n)]
         if not any(_held_locally(source.location, n, None) for n in names):
             pending[component] = source
@@ -673,11 +678,10 @@ def te_prequant_sources_confirmed(
     return confirmed
 
 
-def auto_int8_takes_file_only(te_quant_mode: Any) -> bool:
-    """Whether this pick is an AUTOMATIC int8 one, which loads the hosted int8 ConvRot file or the dense encoder and
-    never the fp8 file behind it (``te_prequant_sources`` drops it). Its pre-cast budget is the int8 file's own
-    fraction, not ``TE_PREQUANT_BUDGET_SCALE``: that ceiling covers an fp8 file this pick never opens, and pricing it
-    oversized every auto load by up to 1.6 GB (Qwen-Image-2.1: 0.65 against the file's 0.533 of 17.5 GB)."""
+def auto_int8_takes_file_only(te_quant_mode: Any, sources: dict) -> bool:
+    """Only use the smaller INT8 budget when the automatic pick will actually load INT8."""
+    if any(getattr(source, "cached_bytes", 0) for source in sources.values()):
+        return False
     try:
         from .diffusion_precision import TE_QUANT_INT8, normalize_te_quant
         return normalize_te_quant(te_quant_mode) == TE_QUANT_INT8 and _auto_pick(te_quant_mode)
@@ -841,6 +845,10 @@ class TePrequantSource:
     # The component the hosted FILE was built as, when another family loads the same bytes under a different slot
     # (HiDream's text_encoder_3 is FLUX.1's text_encoder_2). None = the component it is loaded into.
     component: Optional[str] = None
+    # A nonzero size pins this exact file locally, without fetching or trying a different container.
+    cached_bytes: int = 0
+    # Keep the validated snapshot entry, including its filename, if the denoiser advances refs/main.
+    cached_snapshot_path: Optional[str] = None
 
 
 def int8_convrot_te_runs_on(target: Any) -> bool:
@@ -1301,8 +1309,7 @@ def te_prequant_sources(
         for component in components:
             source = resolve_te_prequant_source(fam, component, mode)
             if source is not None and auto and mode == "int8":
-                # An automatic int8 pick takes the int8 file or the dense encoder, never the fp8 file behind it, nor
-                # the fp8 file put first by a kept lm_head (UNSLOTH_TE_KEEP_LM_HEAD).
+                # Auto never downloads a fallback. Only after base validation can a cached encoder qualify.
                 if source.kind == "repo" and _is_fp8_te_name(source.filename):
                     continue
                 source = replace(source, fallback_filenames = ())
@@ -1359,8 +1366,116 @@ def te_prequant_sources_for_base(
         if auto_local and component not in standalone:
             continue
         if checkpoint_base and selected_base and te_base_equivalent(checkpoint_base, selected_base):
+            if (
+                getattr(fam, "name", None) == "qwen-image-2.1"
+                and component == "text_encoder"
+                and te_quant_mode == "int8"
+                and _auto_pick(te_quant_mode)
+            ):
+                source = _prefer_cached_fp8(fam, base, target, source)
             compatible[component] = source
+    staged = _CACHED_TE_PICK.get()
+    if staged and "required" in staged and te_quant_mode:
+        required = staged["required"]
+        current = compatible.get("text_encoder")
+        if (
+            current is None
+            or current.location != required.location
+            or current.filename != required.filename
+        ):
+            raise _CachedEncoderUnavailable(
+                "The cached text encoder no longer matches this load. Review the download options."
+            )
+        compatible["text_encoder"] = required
     return compatible
+
+
+# Keep the staged file through assembly, even if the cache changes during the load.
+_CACHED_TE_PICK: ContextVar[Optional[dict]] = ContextVar("unsloth_cached_te_pick", default = None)
+
+
+@contextmanager
+def cached_te_pick_scope():
+    token = _CACHED_TE_PICK.set({})
+    try:
+        yield
+    finally:
+        _CACHED_TE_PICK.reset(token)
+
+
+def _prefer_cached_fp8(
+    fam: Any, base: str, target: Any, preferred: TePrequantSource
+) -> TePrequantSource:
+    """Qwen-Image-2.1 renders lettering better with INT8. Keep it on a cold cache and when both are present."""
+    fp8 = te_prequant_sources(
+        fam, te_quant_mode = "fp8", target = target, components = ("text_encoder",), base = base
+    ).get("text_encoder")
+    if (
+        fp8 is None
+        or fp8.location != preferred.location
+        or not te_candidate_is_readable(fp8.filename)
+    ):
+        return preferred
+    staged = _CACHED_TE_PICK.get()
+    if staged is not None and "automatic" in staged:
+        return staged["automatic"]
+    if _held_locally(preferred.location, preferred.filename, None):
+        return preferred
+    pick = _cached_qwen_encoder(fp8, base, "fp8")
+    if pick is None:
+        return preferred
+    if staged is not None:
+        staged["automatic"] = pick
+    return pick
+
+
+def _cached_qwen_encoder(
+    source: TePrequantSource, base: str, scheme: str
+) -> Optional[TePrequantSource]:
+    import os
+
+    path = _local_te_path(source.location, source.filename)
+    if path is None:
+        return None
+    from .prequant_safetensors import read_prequant_header
+
+    # Check the registered safetensors header before omitting any weights from the download plan.
+    header = read_prequant_header(path)
+    if not _validate_checkpoint(header, scheme, "text_encoder", base, None, header_only = True):
+        return None
+    if header["metadata"].get("te_class") != "Qwen3VLForConditionalGeneration":
+        return None
+    try:
+        from .diffusion_compat import _snapshot_revision
+        pin = os.environ.get("UNSLOTH_QWEN_CACHED_TE_SNAPSHOT", "1") != "0"
+        return replace(
+            source,
+            fallback_filenames = (),
+            cached_bytes = os.path.getsize(path),
+            cached_snapshot_path = path if pin and _snapshot_revision(path) else None,
+        )
+    except OSError:
+        return None
+
+
+def require_cached_te_pick(fam: Any, base: str, target: Any, scheme: str) -> None:
+    """Recheck a user-confirmed file before eviction and pin it again on the load thread."""
+    if getattr(fam, "name", None) != "qwen-image-2.1" or _is_local_base(base):
+        raise ValueError("The cached encoder choice does not apply to this model.")
+    source = te_prequant_sources_for_base(
+        fam, base, te_quant_mode = scheme, target = target, components = ("text_encoder",)
+    ).get("text_encoder")
+    pick = None
+    if source is not None and te_candidate_is_readable(source.filename):
+        pick = _cached_qwen_encoder(source, base, scheme)
+    if pick is None:
+        raise _CachedEncoderUnavailable(
+            f"The selected {scheme.upper()} text encoder is no longer available in the cache. "
+            "Review the download options and try again."
+        )
+    staged = _CACHED_TE_PICK.get()
+    if staged is not None:
+        staged["required"] = pick
 
 
 def _is_local_base(base: Optional[str]) -> bool:
@@ -1745,6 +1860,10 @@ def te_prequant_pipe_kwargs(
     return injected
 
 
+class _CachedEncoderUnavailable(RuntimeError):
+    pass
+
+
 def _te_prequant_pipe_kwargs(
     fam: Any,
     base: str,
@@ -1797,7 +1916,9 @@ def _te_prequant_pipe_kwargs(
                 source,
                 dtype = dtype,
                 hf_token = hf_token,
-                scheme = mode,
+                scheme = "fp8"
+                if getattr(source, "cached_bytes", 0) and _is_fp8_te_name(source.filename)
+                else mode,
                 logger = logger,
                 local_files_only = local_files_only,
                 trim_lm_head = trim,
@@ -1835,6 +1956,12 @@ def _te_prequant_pipe_kwargs(
                     failures = failures,
                     config_source = config_source,
                     drop_vision = drop_vision,
+                )
+            if encoder is None and getattr(source, "cached_bytes", 0):
+                # The staged file disappeared or failed to build. Never start a second download.
+                raise _CachedEncoderUnavailable(
+                    f"The cached text encoder {source.filename} is missing or unreadable. "
+                    "Review the download options and try again."
                 )
             if (
                 encoder is None
@@ -1938,6 +2065,8 @@ def _te_prequant_pipe_kwargs(
                     cause,
                 )
             return injected
+    except _CachedEncoderUnavailable:
+        raise
     except Exception as exc:  # noqa: BLE001 - injection is an optimisation, never a blocker
         _warn(logger, "pipe_kwargs", exc)
         return {}
@@ -2069,25 +2198,43 @@ def _dense_component_pickles(
     return patterns
 
 
-def _held_locally(repo_id: str, name: Optional[str], hf_token: Optional[str]) -> bool:
-    """Whether ``repo_id/name`` is on this machine, without touching the network: the operator's mirror, or either
-    cache root the loader reuses (the live one and huggingface_hub's import-time one, as _download_checkpoint_name)."""
-    try:
-        if te_prequant_mirror_path(repo_id, name) is not None:
-            return True
-        import types
+def _cached_pick_path(source: TePrequantSource) -> Optional[str]:
+    import os
 
+    path = getattr(source, "cached_snapshot_path", None)
+    if path is None:
+        return _local_te_path(source.location, source.filename)
+    # A removed or truncated entry must fail closed, even if main now has a namesake.
+    try:
+        if os.path.isfile(path) and os.path.getsize(path) == source.cached_bytes:
+            return path
+    except OSError:
+        pass
+    return None
+
+
+def _held_locally(repo_id: str, name: Optional[str], hf_token: Optional[str]) -> bool:
+    return _local_te_path(repo_id, name) is not None
+
+
+def _local_te_path(repo_id: str, name: Optional[str]) -> Optional[str]:
+    """Look in the operator's mirror, then the live and import-time Hub caches, without network access."""
+    try:
+        mirrored = te_prequant_mirror_path(repo_id, name)
+        if mirrored is not None:
+            return mirrored
         from utils.hf_cache_settings import active_hf_hub_cache
 
         from .diffusion_prequant import _cached_in_root
 
-        source = types.SimpleNamespace(kind = "repo", location = repo_id, filename = name)
-        return any(
-            _cached_in_root(source, root, name) is not None
-            for root in (active_hf_hub_cache(), None)
-        )
+        source = TePrequantSource(kind = "repo", location = repo_id, filename = name)
+        for root in (active_hf_hub_cache(), None):
+            path = _cached_in_root(source, root, name)
+            if path is not None:
+                return path
     except Exception:  # noqa: BLE001 - not cached, or unanswerable
-        return False
+        pass
+    return None
 
 
 def _dense_component_cached(
@@ -2355,6 +2502,8 @@ def _resolve_checkpoint_path(
         expanded = os.path.expanduser(source.location)
         return expanded if os.path.isfile(expanded) else None
     if source.kind == "repo":
+        if getattr(source, "cached_bytes", 0):
+            return _cached_pick_path(source)
         from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError
 
         # Online only a real 404 advances: LocalEntryNotFoundError subclasses EntryNotFoundError
@@ -2437,13 +2586,21 @@ def _resolve_checkpoint_path(
     return None
 
 
-def _validate_checkpoint(ckpt: Any, scheme: str, component: str, base: str, logger: Any) -> bool:
+def _validate_checkpoint(
+    ckpt: Any,
+    scheme: str,
+    component: str,
+    base: str,
+    logger: Any,
+    *,
+    header_only: bool = False,
+) -> bool:
     """Checks format, scheme, component and base only; torch and transformers versions are not enforced."""
     expected_format = TE_PREQUANT_FORMAT_INT8_CONVROT if scheme == "int8" else TE_PREQUANT_FORMAT
     if not isinstance(ckpt, dict) or ckpt.get("format") != expected_format:
         _warn(logger, scheme, ValueError("unrecognised pre-cast text-encoder checkpoint format"))
         return False
-    if "state_dict" not in ckpt:
+    if not header_only and "state_dict" not in ckpt:
         _warn(logger, scheme, ValueError("pre-cast checkpoint has no state_dict"))
         return False
     meta = ckpt.get("metadata") or {}
@@ -2460,7 +2617,7 @@ def _validate_checkpoint(ckpt: Any, scheme: str, component: str, base: str, logg
     ckpt_base = meta.get("base_model_id")
     if base:
         # Builder always records base_model_id; refuse one that omits it (wrong-base keys load).
-        if not ckpt_base:
+        if not isinstance(ckpt_base, str) or not ckpt_base:
             _warn(
                 logger,
                 scheme,
@@ -2491,6 +2648,9 @@ def te_prequant_hub_files(
     found: dict[str, list[tuple[str, int]]] = {}
     for component, source in sources.items():
         if getattr(source, "kind", None) != "repo" or not getattr(source, "filename", None):
+            continue
+        if getattr(source, "cached_bytes", 0):
+            found[component] = [(source.filename, source.cached_bytes)]
             continue
         mirrored = next(
             (

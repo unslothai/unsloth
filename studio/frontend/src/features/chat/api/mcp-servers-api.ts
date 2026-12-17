@@ -42,6 +42,19 @@ export interface McpServerProbeResult {
   ok: boolean;
   tool_count: number;
   error: string | null;
+  probe_id?: string | null;
+}
+
+async function settleMcpProbe(
+  result: McpServerProbeResult,
+): Promise<McpServerProbeResult> {
+  while (result.probe_id) {
+    await new Promise((resolve) => window.setTimeout(resolve, 1500));
+    result = await mcpRequest<McpServerProbeResult>(
+      `/probes/${result.probe_id}`,
+    );
+  }
+  return result;
 }
 
 export type EditorMcpId = "unity" | "unreal" | "godot" | "figma" | "roblox";
@@ -298,7 +311,9 @@ export function deleteMcpServer(serverId: string): Promise<void> {
 export function refreshMcpServerTools(
   serverId: string,
 ): Promise<McpServerProbeResult> {
-  return mcpRequest(`/${serverId}/refresh`, { method: "POST" });
+  return mcpRequest<McpServerProbeResult>(`/${serverId}/refresh`, {
+    method: "POST",
+  }).then(settleMcpProbe);
 }
 
 export function listMcpServerTools(
@@ -318,6 +333,22 @@ export function listResearchMcpTools(): Promise<ResearchMcpTool[]> {
   return mcpRequest("/research-tools");
 }
 
+export interface McpOauthSignin {
+  url: string;
+  authorization_url: string;
+}
+
+export function listMcpOauthSignins(): Promise<McpOauthSignin[]> {
+  return mcpRequest("/oauth/pending");
+}
+
+export function completeMcpOauthSignin(callbackUrl: string): Promise<void> {
+  return mcpRequest("/oauth/complete", {
+    method: "POST",
+    body: { callback_url: callbackUrl },
+  });
+}
+
 export function testMcpServer(payload: {
   url: string;
   headers?: Record<string, string>;
@@ -327,7 +358,7 @@ export function testMcpServer(payload: {
   oauthCallbackHost?: McpOauthCallbackHost | null;
   serverId?: string;
 }): Promise<McpServerProbeResult> {
-  return mcpRequest("/test", {
+  return mcpRequest<McpServerProbeResult>("/test", {
     method: "POST",
     body: {
       url: payload.url,
@@ -338,7 +369,7 @@ export function testMcpServer(payload: {
       oauth_callback_host: payload.oauthCallbackHost ?? null,
       server_id: payload.serverId ?? null,
     },
-  });
+  }).then(settleMcpProbe);
 }
 
 export function decodeMcpStdioCommand(url: string): Promise<McpStdioCommand> {

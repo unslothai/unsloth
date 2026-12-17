@@ -865,11 +865,14 @@ def _swap_class(module, cls):
         module._old_forward = types.MethodType(cls.forward, module)
 
 
-def _densify(module):
+def _densify(module, stash_packed = True):
     weight = module.dequantize_weight()
     packed = module._parameters.pop("weight_packed")
     scale = module._parameters.pop("weight_scale")
-    module.__dict__[_PACKED_STATE] = (packed, scale, module.compute_dtype)
+    if stash_packed:
+        module.__dict__[_PACKED_STATE] = (packed, scale, module.compute_dtype)
+    else:
+        module.__dict__.pop("_unsloth_packed_state", None)
     _swap_class(module, nn.Linear)
     module.weight = nn.Parameter(weight, requires_grad = False)
 

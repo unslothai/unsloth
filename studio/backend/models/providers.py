@@ -466,6 +466,11 @@ class ProviderSpeechModelInfo(BaseModel):
     shutdown_date: Optional[str] = None
 
 
+class ProviderVoiceInfo(BaseModel):
+    id: str = Field(..., description = "What to send as `voice` in /audio/speech")
+    name: str = Field(..., description = "How the connection names the voice")
+
+
 class ProviderModelCapabilityInfo(BaseModel):
     id: str
     input_modalities: Optional[list[str]] = None

@@ -215,3 +215,57 @@ def test_a_compile_kicked_under_another_renders_stance_still_compiles():
     with torch.inference_mode():
         img(x)
     assert len(graphs) == 1
+
+
+def test_a_stance_taken_right_after_the_wait_does_not_count_as_compiled():
+    """A stance held at the first mark and dropped mid-call ran the call eager: retry, not done."""
+    if not callable(getattr(torch.compiler, "set_stance", None)):
+        pytest.skip("torch has no compiler.set_stance")
+    from core.inference import diffusion_batch_race
+
+    graphs: list = []
+
+    def counting(gm, _inputs):
+        graphs.append(gm)
+        return gm.forward
+
+    class _Img(torch.nn.Module):
+        def forward(self, x):
+            return x * 5
+
+    torch._dynamo.reset()
+    img = _Img()
+    stances: list = []
+
+    @torch._dynamo.disable
+    def _drop_stance(_mod, _args):
+        while stances:
+            stances.pop().__exit__(None, None, None)
+
+    img.register_forward_pre_hook(_drop_stance)
+    img.compile(backend = counting)
+    job = bg.BackgroundCompile(img)
+    wait_out = job._wait_out_stance
+    taken: list = []
+
+    def _wait_then_render_takes_stance():
+        wait_out()
+        if not taken:
+            taken.append(1)
+            stance = diffusion_batch_race.process_stance("force_eager")
+            stance.__enter__()
+            stances.append(stance)
+
+    job._wait_out_stance = _wait_then_render_takes_stance
+    held: list = []
+    x = torch.ones(2)
+    job.samples.append((bg._flatten_sample(((x,), {}), held), held, True, False, None))
+    try:
+        assert job.kick()
+        job.wait()
+    finally:
+        while stances:
+            stances.pop().__exit__(None, None, None)
+    assert taken == [1]
+    assert job.state == "done", job.error
+    assert len(graphs) >= 1, "the job reported done after running every sample eager"
