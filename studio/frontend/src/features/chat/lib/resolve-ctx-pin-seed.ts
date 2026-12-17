@@ -49,7 +49,7 @@ export function resolveCtxPinSeed(options: {
   }
   if (isStrata) {
     const pin = incoming && incoming > 0 ? incoming : null;
-    // An unchanged echo, Auto included, says nothing new, so it must not overwrite a pending edit.
+    // An unchanged echo, Auto included, must not overwrite a pending edit.
     return !modelChanged && (loadedPin ?? null) === pin
       ? {}
       : { customContextLength: pin, loadedCustomContextLength: pin };

@@ -15,9 +15,8 @@ import {
 
 export interface ActiveModelConfigState {
   checkpoint: string | null;
-  /** llama.cpp serves it. */
   isGguf: boolean;
-  /** The model is a GGUF, whichever engine serves it. */
+  /** True for a GGUF on any engine; `isGguf` is llama.cpp only. */
   isGgufModel: boolean;
   config: PerModelConfig | null;
 }

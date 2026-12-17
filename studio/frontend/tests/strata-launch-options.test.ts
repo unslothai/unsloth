@@ -142,6 +142,5 @@ test("a Strata pick saved at another context reloads, and Auto matches only an A
   assert.equal(matches(32768, null), false);
   assert.equal(matches(0, null), true);
   assert.equal(matches(0, 131072), false);
-  // A GGUF load never sends maxSeqLength, so a stored one cannot force a reload.
   assert.equal(matches(32768, 32768, 4096), true);
 });

@@ -119,7 +119,6 @@ test("Manual with fixed layers keeps the resident context only on a same-model A
     CONFIG_PAGE.match(/gpuMemoryMode: (?:loadableConfig|effectiveConfig)\.gpuMemoryMode \?\? gpuMemoryModeFallback,/g)?.length,
     2,
   );
-  // GPU layers left over from llama.cpp must not hold a Strata load to the resident window.
   assert.match(CONFIG_PAGE, /isGguf: target\.isGguf === true && !onManagedEngine,\s*gpuMemoryMode: loadableConfig/);
   assert.match(
     CONFIG_PAGE,

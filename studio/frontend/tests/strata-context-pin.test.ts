@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Strata serves GGUF files but reports `is_gguf: false`, so its context pin must not be cleared as a non-GGUF's.
-
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
@@ -68,7 +66,6 @@ test("Auto on Strata stays Auto, and another client's reload is adopted", () => 
 
 test("an unchanged status leaves a pending context edit alone", () => {
   assert.equal(pinAfterStatus(65536, 65536, { edited: 262144 }), 262144);
-  // As a preset does while the model runs on Auto.
   assert.equal(pinAfterStatus(null, 0, { edited: 262144 }), 262144);
 });
 

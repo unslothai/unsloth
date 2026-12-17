@@ -98,7 +98,6 @@ test("models without a Parallel Slots field stay a plain readout", () => {
   assert.equal(slotsSettingsRequest(null, "req"), null);
   // Transformers, MLX and NPU loads: the monitor reports no llama-server slots for them.
   assert.equal(residentHasSlotsSetting({ ...GGUF, isGguf: false, onLlamaCpp: false }), false);
-  // Strata serves a GGUF, but not through llama-server: its settings open as a GGUF's, without slots.
   const strata = { ...GGUF, onLlamaCpp: false };
   assert.equal(residentHasSlotsSetting(strata), false);
   assert.equal(runSettingsRequest(strata, "req")?.meta.isGguf, true);
