@@ -6,6 +6,7 @@
 
 import { create } from "zustand";
 import { authFetch } from "@/features/auth";
+import { expectThreadOpen } from "@/lib/thread-open-prefetch";
 import { CLAW_API, getClawStatus } from "./api";
 import {
   applyClawEvent,
@@ -160,6 +161,15 @@ export async function refreshClawStatus(): Promise<ClawStatus | null> {
   }
 }
 
+/** The thread the Claw window opens when it is the page being loaded: its read can start now,
+ * before the window mounts (lib/thread-open-prefetch.ts). */
+function expectWindowThread(status: ClawStatus): void {
+  if (typeof window === "undefined" || window.location.pathname !== "/claw") return;
+  const conversation = new URLSearchParams(window.location.search).get("conversation");
+  const threadId = conversation || status.thread_id;
+  if (threadId) expectThreadOpen(threadId);
+}
+
 const SILENCE_MS = 45_000;
 const BACKOFF_MS = [1000, 2000, 4000, 8000, 15000];
 
@@ -168,10 +178,15 @@ const BACKOFF_MS = [1000, 2000, 4000, 8000, 15000];
 export async function followClawEvents(signal: AbortSignal): Promise<void> {
   const store = useClawStore;
   let attempt = 0;
+  let first = true;
   while (!signal.aborted) {
     store.setState({ connection: attempt === 0 ? "connecting" : "lost" });
     const status = await refreshClawStatus();
     if (signal.aborted) return;
+    if (first && status !== null) {
+      expectWindowThread(status);
+      first = false;
+    }
     if (status === null) {
       await wait(BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)], signal);
       attempt += 1;

@@ -12,6 +12,7 @@ import {
   classifiedAttachmentFile,
   needsAttachmentTrackInspection,
 } from "@/lib/video-utils";
+import { setThreadOpenReader, takeThreadOpen } from "@/lib/thread-open-prefetch";
 import {
   AssistantRuntimeProvider,
   type Attachment,
@@ -312,6 +313,7 @@ import {
   currentContextUsageSettingsKey,
   refreshContextUsage,
   setActiveBranchReader,
+  setContextUsageCountedElsewhere,
 } from "./utils/refresh-context-usage";
 import {
   RUN_CHECKPOINT_INTERVAL_MS,
@@ -321,6 +323,20 @@ import {
 import { isAssistantLocalThreadId } from "./utils/thread-ids";
 import { sanitizeThreadScopedSettings } from "./utils/thread-scoped-settings";
 import { VideoAttachmentAdapter } from "./video-attachment-adapter";
+
+// The Claw window's header shows what the claw's model took in; Chat's meter is not shown there.
+setContextUsageCountedElsewhere(isShownClawThread);
+
+/** The read a history load makes (its live runs, then its messages in the display view), for a
+ * view that starts it early: the same call as in load() below. */
+function readThreadOpening(threadId: string) {
+  return loadGenerationOverlaySnapshot(
+    threadId,
+    getActiveChatGenerationRuns,
+    (id) => listStoredChatMessages(id, { view: "display" }),
+  );
+}
+setThreadOpenReader(readThreadOpening);
 
 const pendingHistoryAppendByMessageId = new Map<string, Promise<void>>();
 const unsettledHistoryAppendIds = new Set<string>();
@@ -3045,7 +3061,11 @@ function useStudioRuntimeAdapters(
         let activeGenerationRuns: ChatGenerationRun[];
         let activeGenerationRunsLoaded: boolean;
         try {
-          const snapshot = await loadGenerationOverlaySnapshot(
+          // The Claw window may have started this same read already (lib/thread-open-prefetch.ts).
+          const started = (await (
+            takeThreadOpen(remoteId) as ReturnType<typeof readThreadOpening> | null
+          )?.catch(() => null)) ?? null;
+          const snapshot = started ?? await loadGenerationOverlaySnapshot(
             remoteId,
             getActiveChatGenerationRuns,
             (id) => listStoredChatMessages(id, { view: "display" }),

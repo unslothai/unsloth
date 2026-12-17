@@ -160,6 +160,18 @@ export function readActiveBranchNow(): readonly ThreadMessage[] | null {
   return readActiveBranch?.() ?? null;
 }
 
+type ThreadFilter = (threadId: string) => boolean;
+
+let countedElsewhere: ThreadFilter | null = null;
+
+/**
+ * Threads whose usage another view reports (the Claw window shows the claw's own count): Chat
+ * neither reads them nor counts their tokens, which for a long one meant reading it whole.
+ */
+export function setContextUsageCountedElsewhere(filter: ThreadFilter | null): void {
+  countedElsewhere = filter;
+}
+
 export function currentContextUsageReasoningKey(
   state = useChatRuntimeStore.getState(),
 ): string | undefined {
@@ -221,6 +233,7 @@ export async function refreshContextUsage(
   const store = useChatRuntimeStore.getState();
   const threadId = options?.threadId ?? store.activeThreadId;
   const checkpoint = store.params.checkpoint;
+  if (threadId && countedElsewhere?.(threadId)) return;
 
   const pendingCount = countsInFlight.get(threadId ?? null);
   if (
