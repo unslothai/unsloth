@@ -3618,11 +3618,20 @@ const Composer: FC<{
   const hasAttachments = useAuiState(
     ({ composer }) => composer.attachments.length > 0,
   );
-  const hasPendingAttachments = useAuiState(({ composer }) =>
+  const failedImageId = useAuiState(({ composer }) =>
+    composer.attachments.find(
+      (attachment) =>
+        attachment.type === "image" &&
+        attachment.status.type === "incomplete" &&
+        attachment.status.reason === "error",
+    )?.id,
+  );
+  const hasRunningAttachments = useAuiState(({ composer }) =>
     composer.attachments.some(
       (attachment) => attachment.status.type === "running",
     ),
   );
+  const hasPendingAttachments = hasRunningAttachments || failedImageId !== undefined;
   const attachmentsAreQueueableText = useAuiState(
     ({ composer }) =>
       composer.attachments.length > 0 &&
@@ -5504,6 +5513,19 @@ const Composer: FC<{
   }, [dismissWaitToast]);
   cancelQueuedSendRef.current = cancelQueuedSend;
 
+  // Cancel before removing a failed photo so a parked prompt cannot go out without it.
+  useEffect(() => {
+    if (!failedImageId) return;
+    const composer = aui.composer();
+    if (!composer.getState().attachments.some((a) => a.id === failedImageId)) {
+      return;
+    }
+    if (pendingSendRef.current || sendAfterDictationRef.current) {
+      cancelQueuedSend();
+    }
+    void composer.attachment({ id: failedImageId }).remove();
+  }, [aui, cancelQueuedSend, failedImageId]);
+
   const enqueueSend = useCallback(
     (
       waitingOn:
@@ -5709,6 +5731,7 @@ const Composer: FC<{
   // Fire the parked send once all waits clear, unless the composer was emptied. A late-dropped
   // image must land first or it attaches to the next draft.
   useEffect(() => {
+    if (hasPendingAttachments) return;
     const liveThreadIsRunning =
       threadIsRunning || aui.thread().getState().isRunning;
     const livePromptQueueActive = Boolean(
@@ -5800,6 +5823,7 @@ const Composer: FC<{
     }
   }, [
     pendingSend,
+    hasPendingAttachments,
     indexingActive,
     threadScopedSettingsPending,
     preStreamRunActive,
@@ -7191,7 +7215,8 @@ function usePickComposerAttachment(): () => void {
     );
     openFilePicker(attachmentAccept, (files) => {
       for (const file of files) {
-        void aui.composer().addAttachment(file);
+        // The adapter already reported the failure to the user.
+        void aui.composer().addAttachment(file).catch(() => undefined);
       }
     });
   }, [aui, audioAttachmentsEnabled]);
