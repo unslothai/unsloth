@@ -106,11 +106,15 @@ def _reopen(pristine, adapter, tied, gguf, ids):
     tok = transformers.AutoTokenizer.from_pretrained(adapter)
     base = _base(tied)
     base.load_state_dict(pristine)
-    model = _as_loaded(base, tok, gguf)
+    # The GGUF wrapper runs _remember_gguf_load only once from_pretrained returns, after the adapter is loaded: the
+    # replay sees the tokenizer but not the row tracking, and knows the load is a GGUF one from its gguf_file.
+    model = _as_loaded(base, tok, gguf = False)
     if len(tok) > VOCAB:
         _patch_growth(model, len(tok))
     # The two steps from_pretrained runs before PeftModel.from_pretrained on an adapter folder.
-    rebuilt = getattr(loader, "_replay_added_rows", lambda model: False)(model)
+    rebuilt = getattr(loader, "_replay_added_rows", lambda model, **kwargs: False)(
+        model, gguf_load = gguf
+    )
     loader._grow_vocab_for_adapter(model, str(adapter))
     reopened = peft.PeftModel.from_pretrained(model, adapter).eval()
     with torch.no_grad():
@@ -176,3 +180,13 @@ def test_mismatched_record_leaves_the_load_alone(tmp_path):
         tok.init_kwargs["unsloth_gguf_added_rows"] = record
         assert not loader._replay_added_rows(model)
         assert model.get_input_embeddings().weight is weight
+
+
+def test_loaders_tell_the_replay_about_a_gguf_load():
+    # Both adapter reload paths pass whether this call loads a GGUF (the tracking above is not there yet).
+    import inspect
+
+    from unsloth.models import loader
+    for cls in (loader.FastLanguageModel, loader.FastModel):
+        source = inspect.getsource(cls.from_pretrained)
+        assert '_replay_added_rows(model, gguf_load = bool(kwargs.get("gguf_file")))' in source, cls
