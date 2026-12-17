@@ -10452,7 +10452,7 @@ _RESIDENT_MOE_UBATCH_CTX_FLOOR = 262144
 _CTX_OVERRIDE_FLAGS = frozenset({"-c", "--ctx-size", "-fitc", "--fit-ctx", "--kv-unified-per-slot"})
 _CTX_OVERRIDE_ENVS = ("LLAMA_ARG_CTX_SIZE", "LLAMA_ARG_FIT_CTX", "LLAMA_ARG_KV_UNIFIED_PER_SLOT")
 
-# unslothai/llama.cpp reserves QSA pools once per unified cache; Studio's env (inherited by llama-server) =0 opts out.
+# Read by the unslothai/llama.cpp fork, which reserves QSA pools once per unified cache.
 _QSA_POOL_RESERVE_UNSHARED_ENV = "LLAMA_QSA_POOL_RESERVE_UNSHARED"
 
 
