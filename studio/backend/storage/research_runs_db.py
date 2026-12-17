@@ -186,22 +186,24 @@ def _bind_assistant_locked(
     ):
         # A suspended live tab can arrive after Stop, without a recovered generation ID.
         raise ResearchConflictError("The research handoff was stopped")
-    if recovered_generation_id is not None:
-        # Recovery hides the tool card. Check the original event before treating text as a preamble.
+    # A live adapter can beat recovery to the bind. Settle the verified handoff
+    # here in either case, before research takes exclusive ownership of the row.
+    stored = _loads(message["metadata_json"], {}) if message else {}
+    stored_id = stored.get("generationRunId") if isinstance(stored, dict) else None
+    generation = None
+    if isinstance(stored_id, str) and stored_id:
         generation = conn.execute(
             """SELECT last_event_seq, status FROM chat_generation_runs
                WHERE id=? AND thread_id=? AND user_message_id=? AND assistant_message_id=?
                  AND status IN ('completed','failed') AND cancel_requested=0""",
-            (recovered_generation_id, thread_id, user_message_id, assistant_message_id),
+            (stored_id, thread_id, user_message_id, assistant_message_id),
         ).fetchone()
-        stored = _loads(message["metadata_json"], {}) if message else {}
-        if (
-            not generation
-            or not isinstance(stored, dict)
-            or stored.get("generationRunId") != recovered_generation_id
-            or not _has_research_handoff(conn, recovered_generation_id)
-        ):
-            raise ResearchConflictError("No matching successful research handoff")
+    verified = generation is not None and _has_research_handoff(conn, stored_id)
+    if recovered_generation_id is not None and (
+        stored_id != recovered_generation_id or not verified
+    ):
+        raise ResearchConflictError("No matching successful research handoff")
+    if verified:
         metadata.update(
             generationSettled = True,
             generationStatus = generation["status"],
@@ -230,7 +232,7 @@ def _bind_assistant_locked(
     parts = _loads(message["content_json"], [])
     # Only the validated generation above proves that sources belong to the same turn.
     # An unverified tool card alone must never replace a sourced answer.
-    has_research_handoff = recovered_generation_id is not None or any(
+    has_research_handoff = verified or any(
         isinstance(part, dict)
         and part.get("type") == "tool-call"
         and part.get("toolName") == "deep_research"
@@ -244,7 +246,7 @@ def _bind_assistant_locked(
                 and (part.get("text") or "").strip()
                 and not has_research_handoff
             )
-            or (part.get("type") == "source" and recovered_generation_id is None)
+            or (part.get("type") == "source" and not verified)
         )
         and part.get("researchRunId") is None
         for part in parts
@@ -258,7 +260,7 @@ def _bind_assistant_locked(
     ):
         raise ResearchConflictError("Assistant message does not match this research run")
     merged_metadata = dict(existing_metadata) if isinstance(existing_metadata, dict) else {}
-    if recovered_generation_id is not None:
+    if verified:
         # A failed acknowledgement does not make the research reply incomplete.
         merged_metadata.pop("incomplete", None)
     merged_metadata.update(metadata)

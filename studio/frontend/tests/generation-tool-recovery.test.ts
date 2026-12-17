@@ -542,11 +542,12 @@ async function recoverRun(
   }> = [];
   const generationRecoveries = new Map();
   const approvals: string[] = [];
+  const owners = new Set<() => void>();
   const runtime = {
     models: [],
-    registerThreadServerCancel() {},
+    registerThreadServerCancel(_thread: string, cancel: () => void) { owners.add(cancel); },
     setThreadRunning() {},
-    clearThreadServerCancel() {},
+    clearThreadServerCancel(_thread: string, cancel: () => void) { owners.delete(cancel); },
     // The real store has these; a stand-in missing them would make approval recovery look broken.
     setToolConfirmation(_id: string, approval: string) { approvals.push(approval); },
     clearToolConfirmation() {},
@@ -554,6 +555,7 @@ async function recoverRun(
     setLiveDecode() {},
     setLiveCompacting() {},
     clearLiveGenerationForThread() {},
+    setToolStatus() {},
   };
   const run = {
     id: "run",
@@ -619,6 +621,7 @@ async function recoverRun(
     ChatGenerationStalledError,
     getResearchThreadState: async () => ({ activeRun: null, hasRun: true }),
     ensureResearchRunFollowed() {},
+    watchResearchRun: async function* () {},
     isPermanentResearchError: () => false,
     toast: { error() {} },
     ...options.context,
@@ -667,6 +670,7 @@ async function recoverRun(
   }
   assert.equal(final.metadata.generationSeq, payloads.length);
   return {
+    owners,
     content: final.content,
     shown: shown.messages[0].message.content,
     shownMetadata: (
@@ -1870,8 +1874,11 @@ test("Stop during either lookup targets the generation, never a later research r
 
 test("off-screen research keeps a store follower after creation or adoption", async () => {
   for (const adopt of [false, true]) {
-    const run = { id: "research", assistantMessageId: "msg", userMessageId: "user", lastEventSeq: 1 };
+    const run = { id: "research", assistantMessageId: "msg", userMessageId: "user", lastEventSeq: 1, retryCount: adopt ? 1 : 0 };
     const followed: unknown[] = [];
+    const cancelled: unknown[] = [];
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
     const result = await recoverRun([], [
       { ...end(), tool_name: "deep_research", result: "Deep Research has started" },
     ], {
@@ -1883,10 +1890,21 @@ test("off-screen research keeps a store follower after creation or adoption", as
         ensureResearchRunFollowed: (id: string, initialRun: unknown) => {
           followed.push([id, initialRun]);
         },
+        watchResearchRun: async function* () {
+          yield run;
+          await pending;
+        },
+        cancelResearchRun: async (...args: unknown[]) => { cancelled.push(args); },
       },
     });
     assert.deepEqual(result.imports, []);
     assert.deepEqual(followed, [[run.id, run]]);
+    assert.equal(result.owners.size, 1);
+    for (const stop of result.owners) stop();
+    assert.deepEqual(cancelled, [[run.id, run.retryCount]]);
+    finish();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(result.owners.size, 0);
   }
 });
 

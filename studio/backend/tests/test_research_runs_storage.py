@@ -4863,8 +4863,9 @@ def test_stale_handoff_cannot_reopen_cancelled_research(research_home, generatio
 
 @pytest.mark.parametrize("started", [True, False])
 @pytest.mark.parametrize("status", ["completed", "failed", "cancelled"])
+@pytest.mark.parametrize("recovered_id", ["gen-1", None], ids = ["recovery", "live-first"])
 def test_recovered_preamble_requires_the_generations_successful_handoff(
-    research_home, started, status
+    research_home, started, status, recovered_id
 ):
     conn = studio_db.get_connection()
     try:
@@ -4911,7 +4912,7 @@ def test_recovered_preamble_requires_the_generations_successful_handoff(
         thread_id = "thread-1",
         user_message_id = "user-1",
         assistant_message_id = "assistant-1",
-        recovered_generation_id = "gen-1",
+        recovered_generation_id = recovered_id,
         config = {},
     )
     if not started or status == "cancelled":

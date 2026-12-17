@@ -71,6 +71,7 @@ import {
   selectedToolsRunInStudio as selectToolsRunInStudio,
 } from "./api/code-tool-placement";
 import {
+  cancelResearchRun,
   createResearchRun,
   getResearchThreadState,
   isPermanentResearchError,
@@ -163,6 +164,7 @@ import {
 import { useCreateImageStore } from "./stores/create-image-store";
 import {
   ensureResearchRunFollowed,
+  watchResearchRun,
   ingestResearchUpdate,
   useResearchRunStore,
 } from "./stores/research-run-store";
@@ -2087,7 +2089,27 @@ function scheduleGenerationRecovery(
           // serverCancel targets the original handoff. A late lookup can return a newer retry.
           if (researchRun && !stopped) {
             // The user may have switched threads, leaving no mounted message to follow the run.
-            ensureResearchRunFollowed(researchRun.id, researchRun);
+            const { id, retryCount = 0 } = researchRun;
+            ensureResearchRunFollowed(id, researchRun);
+            // Archive and background Stop consult this registry after generation cleanup.
+            // Observe the existing follower without opening a second attendance stream.
+            const cancel = () => {
+              void cancelResearchRun(id, retryCount).catch(() => {});
+            };
+            runtime.registerThreadServerCancel(threadId, cancel);
+            runtime.setThreadRunning(threadId, true, { owner: cancel });
+            void (async () => {
+              try {
+                for await (const update of watchResearchRun(id)) {
+                  if ((update.retryCount ?? 0) !== retryCount) break;
+                }
+              } catch {
+                // The store reports connection errors to the research panel.
+              } finally {
+                runtime.clearThreadServerCancel(threadId, cancel);
+                runtime.setThreadRunning(threadId, false, { owner: cancel });
+              }
+            })();
             await commit(
               {
                 ...currentMetadata,
