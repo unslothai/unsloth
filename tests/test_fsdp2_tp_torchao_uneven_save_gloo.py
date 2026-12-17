@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""native_save_optimizer on a 2-D (dp, tp) mesh with a torchao low-bit optimizer and an unevenly split parameter.
-
-fully_shard over a TP-sharded weight gives it (_StridedShard, Shard) placements. _uneven_dtensor must see the strided
-dp split, or the packed moments reach the gather unconverted and the save crashes (aten.constant_pad_nd)."""
+"""Packed torchao moments crash the save unless _uneven_dtensor sees the _StridedShard dp split."""
 
 import multiprocessing
 import os
@@ -12,7 +9,7 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 
@@ -22,7 +19,7 @@ import torch  # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 _WORLD = 4
-# 6 rows over tp = 2 give 3 per TP rank, which dp = 2 splits 2 / 1; 4096 columns keep each local moment packed.
+# 6 rows: tp=2 leaves 3 per rank, which dp=2 splits 2/1; 4096 cols keep local moments packed.
 _ROWS, _COLS = 6, 4096
 
 
@@ -46,7 +43,6 @@ def _worker(rank, port, out, opt_name):
         mesh = init_device_mesh("cpu", (2, 2), mesh_dim_names = ("dp", "tp"))
         torch.manual_seed(0)
         model = torch.nn.Sequential(torch.nn.Linear(_COLS, _ROWS, bias = False))
-        # Row-dependent gradients, so a wrong row order in the strided gather changes the saved moment.
         row_scale = torch.arange(1, _ROWS + 1, dtype = torch.float32)
         x = torch.randn(2, _COLS, generator = torch.Generator().manual_seed(1))
         expected = 0.1 * row_scale[:, None] * x.sum(0)[None, :]
@@ -55,7 +51,6 @@ def _worker(rank, port, out, opt_name):
         result["placements"] = [type(p).__name__ for p in model[0].weight.placements]
         opt = getattr(ao, opt_name)(model.parameters(), lr = 1e-3)
         assert prepare_torchao_dtensor_optimizer(opt) is True
-        # ColwiseParallel returns this TP rank's output columns, i.e. its rows of the weight.
         tp_rank, per_tp = mesh["tp"].get_local_rank(), _ROWS // 2
         local_scale = row_scale[tp_rank * per_tp : (tp_rank + 1) * per_tp]
         (model(x).float() * local_scale).sum().backward()
@@ -69,8 +64,7 @@ def _worker(rank, port, out, opt_name):
             saved = saved.dequantize() if hasattr(saved, "dequantize") else saved
             saved = saved.float()
             result["saved_shape"] = tuple(saved.shape)
-            # Every quantization block lies inside one 4096-wide row, so an unsharded step on the full gradient
-            # gives the same blocks: the strided gather must reproduce it, rows in order.
+            # Blocks never span rows, so the unsharded reference matches iff rows gather in order.
             ref = torch.nn.Parameter(torch.zeros(_ROWS, _COLS))
             ref.grad = expected / 0.1
             ref_opt = getattr(ao, opt_name)([ref], lr = 1e-3)
@@ -125,7 +119,6 @@ def test_uneven_strided_shard_torchao_moments_save(opt_name):
             if p.is_alive():
                 p.kill()
     assert set(results) == set(range(_WORLD)), results
-    # The case under test: a strided dp split over TP shards, with packed (not float32) local moments.
     assert results[0]["placements"] == ["_StridedShard", "Shard"], results[0]
     assert results[0]["local"] != "Tensor", results[0]
     bad = {rank: r for rank, r in results.items() if not r["ok"]}
