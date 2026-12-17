@@ -67,6 +67,16 @@ def test_cosmos3_snaps_pictures_after_a_dropped_frame(monkeypatch, container):
     assert _indexes(frames) == [5, 6, 7, 8, 9]
 
 
+@pytest.mark.parametrize("container", ["matroska", "webm"])
+@pytest.mark.parametrize("offset", [1, 2, 5])
+def test_cosmos3_snaps_a_clip_that_starts_after_zero(monkeypatch, container, offset):
+    monkeypatch.delenv("UNSLOTH_COSMOS3_FRAME_TIMING", raising = False)
+    data = _clip(30, 13, container, pts = [i + offset for i in range(13)])
+    assert _indexes(restyle.frames_from_video(data)) == list(range(13))
+    frames = cosmos.decode_continuation_clip(data, keep = "last", fps = 30, count = 5)
+    assert _indexes(frames) == list(range(8, 13))
+
+
 def test_cosmos3_keeps_a_long_final_picture(monkeypatch):
     monkeypatch.delenv("UNSLOTH_COSMOS3_FRAME_TIMING", raising = False)
     if not hasattr(pytest.importorskip("av").VideoFrame, "duration"):

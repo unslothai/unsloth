@@ -14,9 +14,10 @@ def frame_interval(frame: Any, relative: float, rate: float) -> tuple[float, flo
     if not base or os.environ.get("UNSLOTH_COSMOS3_FRAME_TIMING", "1") == "0":
         return relative, nominal
     tick = float(base)
-    # Matroska rounds frame times: snap within half a tick of a slot, not by decode index (a dropped frame shifts it).
+    # Matroska rounds frame times: snap to the nearest slot (not by decode index, which a dropped
+    # frame shifts) within one tick, since this time and the first frame's are each rounded.
     expected = round(relative * rate) / rate
-    rounded = 0 < tick < nominal / 2 and abs(relative - expected) <= tick / 2 + 1e-9
+    rounded = 0 < tick < nominal / 2 and abs(relative - expected) <= tick + 1e-9
     if rounded:
         relative = expected
     ticks = getattr(frame, "duration", None)
