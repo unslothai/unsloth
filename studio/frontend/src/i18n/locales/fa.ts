@@ -1523,6 +1523,8 @@ export const fa = {
       dropboxCode: "کد یک‌بارمصرف Dropbox را جای‌گذاری کنید",
       discordInstall: "افزودن به سرور",
       microsoftCopyOpen: "کپی کد و باز کردن Microsoft",
+      microsoftRegister: "ثبت برنامه جدید",
+      microsoftTenant: "شناسه برنامه‌ای را که خودتان یا مدیرتان برای Studio ثبت کرده‌اید وارد کنید. برای ایجاد شناسه باید مجوز ثبت برنامه در دایرکتوری Microsoft Entra داشته باشید. حساب شخصی Microsoft به‌تنهایی کافی نیست.",
       pasteClientJson: "JSON کلاینت را بچسبانید یا رها کنید",
       microsoftCode: "این کد را در صفحه ورود Microsoft وارد کنید.",
       microsoftWeb: "برنامه وب را با این نشانی تغییر مسیر ثبت کنید و یک رمز کلاینت بسازید.",

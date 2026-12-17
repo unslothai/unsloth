@@ -1545,6 +1545,8 @@ export const nl = {
       dropboxCode: "Plak de eenmalige code van Dropbox",
       discordInstall: "Toevoegen aan server",
       microsoftCopyOpen: "Code kopiëren en Microsoft openen",
+      microsoftRegister: "Nieuwe app registreren",
+      microsoftTenant: "Plak de ID van de app die jij of je beheerder voor Studio heeft geregistreerd. Voor een nieuwe ID heb je toestemming nodig om apps in een Microsoft Entra-directory te registreren. Alleen een persoonlijk Microsoft-account is onvoldoende.",
       pasteClientJson: "Plak of sleep de client-JSON hier",
       microsoftCode: "Voer deze code in op de aanmeldpagina van Microsoft.",
       microsoftWeb: "Registreer een webapp met deze omleidings-URL en maak een clientgeheim aan.",

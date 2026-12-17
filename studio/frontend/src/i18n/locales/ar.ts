@@ -1427,6 +1427,8 @@ export const ar = {
       dropboxCode: "ألصق رمز Dropbox الذي يُستخدم مرة واحدة",
       discordInstall: "إضافة إلى الخادم",
       microsoftCopyOpen: "نسخ الرمز وفتح Microsoft",
+      microsoftRegister: "تسجيل تطبيق جديد",
+      microsoftTenant: "ألصق معرّف التطبيق الذي سجّلته أنت أو المسؤول لـ Studio. يتطلب إنشاء معرّف إذن تسجيل التطبيقات في دليل Microsoft Entra. لا يكفي حساب Microsoft شخصي وحده.",
       pasteClientJson: "الصق ملف JSON للعميل أو أفلته",
       microsoftCode: "أدخل هذا الرمز في صفحة تسجيل الدخول إلى Microsoft.",
       microsoftWeb: "سجّل تطبيق ويب باستخدام عنوان إعادة التوجيه هذا وأنشئ سرّ العميل.",

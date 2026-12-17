@@ -1531,6 +1531,8 @@ export const vi = {
       dropboxCode: "Dán mã dùng một lần từ Dropbox",
       discordInstall: "Thêm vào máy chủ",
       microsoftCopyOpen: "Sao chép mã và mở Microsoft",
+      microsoftRegister: "Đăng ký ứng dụng mới",
+      microsoftTenant: "Dán ID ứng dụng bạn hoặc quản trị viên đã đăng ký cho Studio. Để tạo ID, bạn cần có quyền đăng ký ứng dụng trong thư mục Microsoft Entra. Chỉ có tài khoản Microsoft cá nhân là chưa đủ.",
       pasteClientJson: "Dán hoặc thả JSON của ứng dụng khách",
       microsoftCode: "Nhập mã này trên trang đăng nhập Microsoft.",
       microsoftWeb: "Đăng ký ứng dụng web bằng URL chuyển hướng này và tạo mã bí mật cho ứng dụng khách.",

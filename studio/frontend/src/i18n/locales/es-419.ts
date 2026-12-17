@@ -1539,6 +1539,8 @@ export const es419 = {
       dropboxCode: "Pega el código de un solo uso de Dropbox",
       discordInstall: "Agregar al servidor",
       microsoftCopyOpen: "Copiar código y abrir Microsoft",
+      microsoftRegister: "Registrar una aplicación nueva",
+      microsoftTenant: "Pega el ID de la aplicación que tú o tu administrador registraron para Studio. Para crear un ID necesitas permiso para registrar aplicaciones en un directorio de Microsoft Entra. Una cuenta personal de Microsoft no basta.",
       pasteClientJson: "Pega o arrastra el JSON del cliente",
       microsoftCode: "Introduce este código en la página de inicio de sesión de Microsoft.",
       microsoftWeb: "Registra una aplicación web con esta URL de redirección y crea un secreto de cliente.",

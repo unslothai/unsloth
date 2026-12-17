@@ -1428,6 +1428,8 @@ export const ja = {
       dropboxCode: "Dropbox のワンタイムコードを貼り付ける",
       discordInstall: "サーバーに追加",
       microsoftCopyOpen: "コードをコピーして Microsoft を開く",
+      microsoftRegister: "新しいアプリを登録",
+      microsoftTenant: "自分または管理者が Studio 用に登録したアプリの ID を貼り付けます。ID の作成には Microsoft Entra ディレクトリでアプリを登録する権限が必要です。個人用 Microsoft アカウントだけでは作成できません。",
       pasteClientJson: "クライアント JSON を貼り付けるかドロップ",
       microsoftCode: "Microsoft のサインイン画面にこのコードを入力してください。",
       microsoftWeb: "このリダイレクト URL で Web アプリを登録し、クライアント シークレットを作成します。",

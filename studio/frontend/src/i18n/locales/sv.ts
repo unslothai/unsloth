@@ -1483,6 +1483,8 @@ export const sv = {
       dropboxCode: "Klistra in engångskoden från Dropbox",
       discordInstall: "Lägg till på server",
       microsoftCopyOpen: "Kopiera kod och öppna Microsoft",
+      microsoftRegister: "Registrera en ny app",
+      microsoftTenant: "Klistra in ID:t för appen som du eller din administratör registrerade för Studio. För att skapa ett ID krävs behörighet att registrera appar i en Microsoft Entra-katalog. Ett personligt Microsoft-konto räcker inte.",
       pasteClientJson: "Klistra in eller släpp klientens JSON",
       microsoftCode: "Ange koden på Microsofts inloggningssida.",
       microsoftWeb: "Registrera en webbapp med den här omdirigeringsadressen och skapa en klienthemlighet.",

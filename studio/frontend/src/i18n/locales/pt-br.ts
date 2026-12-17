@@ -1431,6 +1431,8 @@ export const ptBR = {
       dropboxCode: "Cole o código de uso único do Dropbox",
       discordInstall: "Adicionar ao servidor",
       microsoftCopyOpen: "Copiar código e abrir Microsoft",
+      microsoftRegister: "Registrar novo aplicativo",
+      microsoftTenant: "Cole o ID do aplicativo que você ou seu administrador registrou para o Studio. Para criar um ID, é preciso ter permissão para registrar aplicativos em um diretório do Microsoft Entra. Uma conta pessoal da Microsoft por si só não basta.",
       pasteClientJson: "Cole ou arraste o JSON do cliente",
       microsoftCode: "Digite este código na página de entrada da Microsoft.",
       microsoftWeb: "Registre um app Web com esta URL de redirecionamento e crie um segredo do cliente.",

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { openExternalLink } from "@/lib/open-link";
 import { useT } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -133,7 +134,7 @@ export function Workspace({
               } : undefined}
             >
               <ol className="flex flex-col divide-y divide-border/60">
-                {google ? (
+                {google && (
                   <SetupStep
                     n={1}
                     title={t("settings.connectors.personal")}
@@ -146,30 +147,28 @@ export function Workspace({
                     )}
                     <p>{t("settings.connectors.personalAccount")}</p>
                   </SetupStep>
-                ) : (
-                  <SetupStep n={1} title="Microsoft Entra" link={{ label: openLabel, url: "https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/CreateApplicationBlade" }}>
-                    {webMicrosoft ? (
-                      <>
-                        <p>{t("settings.connectors.microsoftWeb")}</p>
-                        <CopyField id="microsoft-redirect" value={callbackUrl} />
-                        {new URL(callbackUrl).hostname.endsWith(".trycloudflare.com") && (
-                          <p>{t("settings.connectors.temporaryRedirect", { provider: workspace.name })}</p>
-                        )}
-                      </>
-                    ) : <p>{entries[0]?.client_hint}</p>}
-                    <button
-                      type="button" className="self-start font-medium text-foreground hover:underline"
-                      disabled={busy}
-                      onClick={() => {
-                        setWebMicrosoft(!webMicrosoft);
-                        setClientSecret("");
-                      }}
-                    >
-                      {webMicrosoft ? t("settings.connectors.microsoftDevice") : t("settings.connectors.microsoftWebSwitch")}
-                    </button>
-                  </SetupStep>
                 )}
-                <SetupStep n={2} title={needsSecret ? t("settings.connectors.paste") : "Application (client) ID"}>
+                <SetupStep n={google ? 2 : undefined} title={needsSecret ? t("settings.connectors.paste") : "Application (client) ID"}>
+                  {!google && (
+                    <p>
+                      {t("settings.connectors.microsoftTenant")}{" "}
+                      <button
+                        type="button" className="font-medium text-foreground hover:underline"
+                        onClick={() => openExternalLink("https://learn.microsoft.com/entra/identity-platform/quickstart-create-new-tenant#use-an-existing-microsoft-entra-tenant")}
+                      >
+                        Microsoft Learn ↗
+                      </button>
+                    </p>
+                  )}
+                  {webMicrosoft && (
+                    <>
+                      <p>{t("settings.connectors.microsoftWeb")}</p>
+                      <CopyField id="microsoft-redirect" value={callbackUrl} />
+                      {new URL(callbackUrl).hostname.endsWith(".trycloudflare.com") && (
+                        <p>{t("settings.connectors.temporaryRedirect", { provider: workspace.name })}</p>
+                      )}
+                    </>
+                  )}
                   {google && (
                     <>
                       <input
@@ -256,6 +255,33 @@ export function Workspace({
                         </FieldRow>
                       )}
                     </fieldset>
+                  )}
+                  {!google && (
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <details className="group/help min-w-0">
+                        <summary className="flex cursor-pointer items-center gap-1 font-medium text-foreground hover:underline">
+                          <ChevronDownIcon className="size-4 -rotate-90 group-open/help:rotate-0 rtl:rotate-90" />
+                          {t("settings.connectors.microsoftRegister")}
+                        </summary>
+                        {!webMicrosoft && <p className="mt-2">{entries[0]?.client_hint}</p>}
+                        <Button
+                          type="button" size="sm" variant="outline" className="mt-2"
+                          onClick={() => openExternalLink("https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/CreateApplicationBlade")}
+                        >
+                          Microsoft Entra ↗
+                        </Button>
+                      </details>
+                      <button
+                        type="button" className="font-medium hover:underline"
+                        disabled={busy}
+                        onClick={() => {
+                          setWebMicrosoft(!webMicrosoft);
+                          setClientSecret("");
+                        }}
+                      >
+                        {webMicrosoft ? t("settings.connectors.microsoftDevice") : t("settings.connectors.microsoftWebSwitch")}
+                      </button>
+                    </div>
                   )}
                   {saved && (
                     <p className="text-amber-700 dark:text-amber-400">{t("settings.connectors.workspaceChange", { provider: workspace.name })}</p>

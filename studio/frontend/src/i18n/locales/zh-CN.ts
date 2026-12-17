@@ -1424,6 +1424,8 @@ export const zhCN = {
       dropboxCode: "粘贴 Dropbox 提供的一次性代码",
       discordInstall: "添加到服务器",
       microsoftCopyOpen: "复制代码并打开 Microsoft",
+      microsoftRegister: "注册新应用",
+      microsoftTenant: "粘贴你或管理员为 Studio 注册的应用 ID。创建 ID 需要在 Microsoft Entra 目录中注册应用的权限。仅有个人 Microsoft 帐户并不足够。",
       pasteClientJson: "粘贴或拖入客户端 JSON",
       microsoftCode: "在 Microsoft 登录页面输入此代码。",
       microsoftWeb: "使用此重定向网址注册 Web 应用并创建客户端密码。",

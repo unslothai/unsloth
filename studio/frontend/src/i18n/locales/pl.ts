@@ -1541,6 +1541,8 @@ export const pl = {
       dropboxCode: "Wklej jednorazowy kod z Dropbox",
       discordInstall: "Dodaj do serwera",
       microsoftCopyOpen: "Skopiuj kod i otwórz Microsoft",
+      microsoftRegister: "Zarejestruj nową aplikację",
+      microsoftTenant: "Wklej identyfikator aplikacji zarejestrowanej dla Studio przez Ciebie lub administratora. Utworzenie identyfikatora wymaga uprawnień do rejestrowania aplikacji w katalogu Microsoft Entra. Samo osobiste konto Microsoft nie wystarczy.",
       pasteClientJson: "Wklej lub upuść plik JSON klienta",
       microsoftCode: "Wpisz ten kod na stronie logowania Microsoft.",
       microsoftWeb: "Zarejestruj aplikację internetową z tym adresem przekierowania i utwórz klucz tajny klienta.",

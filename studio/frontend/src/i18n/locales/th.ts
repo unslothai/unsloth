@@ -1478,6 +1478,8 @@ export const th = {
       dropboxCode: "วางรหัสแบบใช้ครั้งเดียวจาก Dropbox",
       discordInstall: "เพิ่มลงในเซิร์ฟเวอร์",
       microsoftCopyOpen: "คัดลอกรหัสและเปิด Microsoft",
+      microsoftRegister: "ลงทะเบียนแอปใหม่",
+      microsoftTenant: "วาง ID ของแอปที่คุณหรือผู้ดูแลระบบลงทะเบียนไว้สำหรับ Studio การสร้าง ID ต้องมีสิทธิ์ลงทะเบียนแอปในไดเรกทอรี Microsoft Entra บัญชี Microsoft ส่วนบุคคลเพียงอย่างเดียวไม่เพียงพอ",
       pasteClientJson: "วางหรือลากไฟล์ JSON ของไคลเอนต์มาที่นี่",
       microsoftCode: "ป้อนรหัสนี้ในหน้าลงชื่อเข้าใช้ของ Microsoft",
       microsoftWeb: "ลงทะเบียนเว็บแอปด้วย URL เปลี่ยนเส้นทางนี้และสร้างข้อมูลลับไคลเอ็นต์",

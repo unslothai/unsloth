@@ -1533,6 +1533,8 @@ export const cs = {
       dropboxCode: "Vložte jednorázový kód z Dropboxu",
       discordInstall: "Přidat na server",
       microsoftCopyOpen: "Zkopírovat kód a otevřít Microsoft",
+      microsoftRegister: "Zaregistrovat novou aplikaci",
+      microsoftTenant: "Vložte ID aplikace, kterou jste vy nebo váš správce zaregistrovali pro Studio. K vytvoření ID potřebujete oprávnění registrovat aplikace v adresáři Microsoft Entra. Samotný osobní účet Microsoft nestačí.",
       pasteClientJson: "Vložte nebo přetáhněte JSON klienta",
       microsoftCode: "Zadejte tento kód na přihlašovací stránce Microsoftu.",
       microsoftWeb: "Zaregistrujte webovou aplikaci s touto adresou URL pro přesměrování a vytvořte tajný klíč klienta.",

@@ -1426,6 +1426,8 @@ export const ko = {
       dropboxCode: "Dropbox 일회용 코드 붙여넣기",
       discordInstall: "서버에 추가",
       microsoftCopyOpen: "코드 복사 후 Microsoft 열기",
+      microsoftRegister: "새 앱 등록",
+      microsoftTenant: "본인이나 관리자가 Studio용으로 등록한 앱 ID를 붙여넣으세요. ID를 만들려면 Microsoft Entra 디렉터리에 앱을 등록할 권한이 필요합니다. 개인 Microsoft 계정만으로는 만들 수 없습니다.",
       pasteClientJson: "클라이언트 JSON 붙여넣기 또는 놓기",
       microsoftCode: "Microsoft 로그인 페이지에 이 코드를 입력하세요.",
       microsoftWeb: "이 리디렉션 URL로 웹 앱을 등록하고 클라이언트 암호를 만드세요.",

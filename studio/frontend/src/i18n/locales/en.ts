@@ -1438,6 +1438,8 @@ export const en = {
       dropboxCode: "Paste the one-time code from Dropbox",
       discordInstall: "Add to server",
       microsoftCopyOpen: "Copy code and open Microsoft",
+      microsoftRegister: "Register a new app",
+      microsoftTenant: "Paste the app ID you or your admin registered for Studio. Creating an ID requires permission to register apps in a Microsoft Entra directory. A personal Microsoft account alone isn’t enough.",
       pasteClientJson: "Paste or drop client JSON",
       microsoftCode: "Enter this code on Microsoft's sign-in page.",
       microsoftWeb: "Register a Web app with this redirect URL and create a client secret.",

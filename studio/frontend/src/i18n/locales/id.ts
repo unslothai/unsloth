@@ -1532,6 +1532,8 @@ export const id = {
       dropboxCode: "Tempel kode sekali pakai dari Dropbox",
       discordInstall: "Tambahkan ke server",
       microsoftCopyOpen: "Salin kode dan buka Microsoft",
+      microsoftRegister: "Daftarkan aplikasi baru",
+      microsoftTenant: "Tempel ID aplikasi yang Anda atau admin daftarkan untuk Studio. Untuk membuat ID, Anda memerlukan izin mendaftarkan aplikasi di direktori Microsoft Entra. Akun Microsoft pribadi saja tidak cukup.",
       pasteClientJson: "Tempel atau jatuhkan JSON klien",
       microsoftCode: "Masukkan kode ini di halaman masuk Microsoft.",
       microsoftWeb: "Daftarkan aplikasi web dengan URL pengalihan ini dan buat rahasia klien.",

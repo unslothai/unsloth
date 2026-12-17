@@ -1431,6 +1431,8 @@ export const hi = {
       dropboxCode: "Dropbox का वन-टाइम कोड पेस्ट करें",
       discordInstall: "सर्वर में जोड़ें",
       microsoftCopyOpen: "कोड कॉपी करें और Microsoft खोलें",
+      microsoftRegister: "नया ऐप पंजीकृत करें",
+      microsoftTenant: "आपने या आपके एडमिन ने Studio के लिए जो ऐप पंजीकृत किया है, उसकी आईडी पेस्ट करें। नई आईडी बनाने के लिए Microsoft Entra डायरेक्टरी में ऐप पंजीकृत करने की अनुमति चाहिए। केवल निजी Microsoft खाता पर्याप्त नहीं है।",
       pasteClientJson: "क्लाइंट JSON पेस्ट करें या छोड़ें",
       microsoftCode: "यह कोड Microsoft के साइन-इन पेज पर डालें।",
       microsoftWeb: "इस रीडायरेक्ट URL से वेब ऐप रजिस्टर करें और क्लाइंट सीक्रेट बनाएँ।",

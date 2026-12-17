@@ -1452,6 +1452,8 @@ export const zhTW = {
       dropboxCode: "貼上 Dropbox 提供的一次性代碼",
       discordInstall: "新增至伺服器",
       microsoftCopyOpen: "複製代碼並開啟 Microsoft",
+      microsoftRegister: "註冊新應用程式",
+      microsoftTenant: "貼上你或管理員為 Studio 註冊的應用程式 ID。建立 ID 需要在 Microsoft Entra 目錄中註冊應用程式的權限。僅有個人 Microsoft 帳戶並不足夠。",
       pasteClientJson: "貼上或拖入用戶端 JSON",
       microsoftCode: "在 Microsoft 登入頁面輸入此代碼。",
       microsoftWeb: "使用此重新導向網址註冊 Web 應用程式並建立用戶端密碼。",

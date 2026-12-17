@@ -1434,6 +1434,8 @@ export const fr = {
       dropboxCode: "Collez le code à usage unique de Dropbox",
       discordInstall: "Ajouter au serveur",
       microsoftCopyOpen: "Copier le code et ouvrir Microsoft",
+      microsoftRegister: "Inscrire une nouvelle application",
+      microsoftTenant: "Collez l’ID de l’application que vous ou votre administrateur avez inscrite pour Studio. Pour créer un ID, vous devez pouvoir inscrire des applications dans un annuaire Microsoft Entra. Un compte Microsoft personnel seul ne suffit pas.",
       pasteClientJson: "Collez ou déposez le JSON du client",
       microsoftCode: "Saisissez ce code sur la page de connexion Microsoft.",
       microsoftWeb: "Enregistrez une application Web avec cette URL de redirection et créez un secret client.",

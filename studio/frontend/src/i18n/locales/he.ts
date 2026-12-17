@@ -1462,6 +1462,8 @@ export const he = {
       dropboxCode: "יש להדביק את הקוד החד־פעמי מ־Dropbox",
       discordInstall: "הוספה לשרת",
       microsoftCopyOpen: "העתקת הקוד ופתיחת Microsoft",
+      microsoftRegister: "רישום יישום חדש",
+      microsoftTenant: "הדביקו את מזהה היישום שרשמתם אתם או מנהל המערכת עבור Studio. יצירת מזהה מחייבת הרשאה לרישום יישומים בספריית Microsoft Entra. חשבון Microsoft אישי לבדו אינו מספיק.",
       pasteClientJson: "הדביקו או גררו את קובץ ה-JSON של הלקוח",
       microsoftCode: "יש להזין את הקוד הזה בדף הכניסה של Microsoft.",
       microsoftWeb: "יש לרשום יישום אינטרנט עם כתובת ההפניה הזו וליצור סוד לקוח.",

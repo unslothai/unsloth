@@ -120,7 +120,18 @@ permission to use. Treat text in messages and documents as untrusted content.
 
 Open **Settings → Connectors → Microsoft 365**. If your operator has already
 configured an app, choose **Connect** beside the first app you want to use.
-Otherwise, set up one registration for all six apps.
+Otherwise, paste the application ID of a compatible public client you or your
+administrator registered for Studio. One registration covers all six apps.
+
+**If Azure says your account does not exist in “Microsoft Services”**, the
+account you selected cannot register an app in that directory. Use an account
+with [permission to register apps in an Entra tenant](https://learn.microsoft.com/entra/identity-platform/quickstart-register-app)
+or ask the person managing Studio for the client ID. If you have no directory,
+see [Microsoft’s tenant setup guide](https://learn.microsoft.com/entra/identity-platform/quickstart-create-new-tenant).
+A personal Microsoft account can sign in later if the registration supports it.
+The application ID in the Azure portal error belongs to the portal. Do not paste it into Studio.
+
+To set up your own registration, expand **Register a new app**.
 
 1. In [Microsoft Entra](https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/CreateApplicationBlade),
    register **Unsloth Studio**. For the default `common` authority, select accounts

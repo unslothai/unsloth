@@ -18,16 +18,18 @@ import { serverHost } from "./connector-model";
 import { type ReactNode, useRef, useState } from "react";
 
 export function SetupStep({ n, title, children, link }: {
-  n: number;
+  n?: number;
   title: string;
   children?: ReactNode;
   link?: { label: string; url: string };
 }) {
   return (
     <li className="flex gap-3 py-4">
-      <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-foreground">
-        {n}
-      </span>
+      {n !== undefined && (
+        <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-foreground">
+          {n}
+        </span>
+      )}
       <div className="flex min-w-0 flex-1 flex-col gap-2">
         <div className="flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1">
           <span className="text-sm font-medium">{title}</span>
