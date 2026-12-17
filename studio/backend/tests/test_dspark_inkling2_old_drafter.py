@@ -6,8 +6,6 @@ dspark-Inkling-2-Mini-Q8_0_Old.gguf: Studio picks the root file, UNSLOTH_INKLING
 
 from __future__ import annotations
 
-import importlib
-
 import pytest
 
 from core.inference.llama_cpp import _pick_dspark
@@ -25,16 +23,17 @@ LISTING = [
 ]
 
 
+SWITCH = "UNSLOTH_INKLING_DSPARK_MAINLINE"
+
+
 @pytest.fixture
 def old_first(monkeypatch):
-    from utils.models.drafters import preference
-    monkeypatch.setattr(preference, "_INKLING_DSPARK_MAINLINE", False)
+    monkeypatch.setenv(SWITCH, "0")
 
 
 @pytest.fixture
 def mainline_first(monkeypatch):
-    from utils.models.drafters import preference
-    monkeypatch.setattr(preference, "_INKLING_DSPARK_MAINLINE", True)
+    monkeypatch.delenv(SWITCH, raising = False)
 
 
 def test_the_listing_pick_prefers_the_mainline_inkling2_mini_drafter(mainline_first):
@@ -54,16 +53,11 @@ def test_the_kill_switch_prefers_the_old_inkling2_mini_drafter(old_first):
     [(None, True), ("", True), ("1", True), ("true", True), ("0", False), (" 0 ", False)],
 )
 def test_the_switch_reads_only_zero_as_off(monkeypatch, value, expected):
-    from utils.models.drafters import preference
     if value is None:
-        monkeypatch.delenv("UNSLOTH_INKLING_DSPARK_MAINLINE", raising = False)
+        monkeypatch.delenv(SWITCH, raising = False)
     else:
-        monkeypatch.setenv("UNSLOTH_INKLING_DSPARK_MAINLINE", value)
-    try:
-        assert importlib.reload(preference)._INKLING_DSPARK_MAINLINE is expected
-    finally:
-        monkeypatch.delenv("UNSLOTH_INKLING_DSPARK_MAINLINE", raising = False)
-        importlib.reload(preference)
+        monkeypatch.setenv(SWITCH, value)
+    assert (_pick_dspark(LISTING) == ROOT) is expected
 
 
 @pytest.mark.parametrize("fixture", ["mainline_first", "old_first"])

@@ -31,7 +31,7 @@ def dspark_precision_rank(name: str) -> int:
 # and +11.7% sampled faster than _Old with identical greedy text, and +5.8% greedy on one RX 7900 XTX. It costs
 # +169 MiB of weights and draft compute, which the VRAM plan prices from this same rank.
 # UNSLOTH_INKLING_DSPARK_MAINLINE=0 picks _Old first again. A snapshot or folder with only one of them keeps it.
-_INKLING_DSPARK_MAINLINE = os.environ.get("UNSLOTH_INKLING_DSPARK_MAINLINE", "").strip() != "0"
+_INKLING_DSPARK_MAINLINE_ENV = "UNSLOTH_INKLING_DSPARK_MAINLINE"
 _INKLING_DSPARK_ROOT = "dspark-inkling-2-mini-q8_0.gguf"
 PREFERRED_DSPARK_FILENAMES = frozenset({"dspark-inkling-2-mini-q8_0_old.gguf"})
 
@@ -39,7 +39,11 @@ PREFERRED_DSPARK_FILENAMES = frozenset({"dspark-inkling-2-mini-q8_0_old.gguf"})
 def dspark_preferred_first(name: str) -> int:
     base = Path(name).name.lower()
     # One rank for download, snapshot reuse, offline lookup, VRAM planning and load, so they always agree.
-    if _INKLING_DSPARK_MAINLINE and base == _INKLING_DSPARK_ROOT:
+    # Read per call, like UNSLOTH_INKLING_HIP_W1, so a launch sees the env it runs under.
+    if (
+        base == _INKLING_DSPARK_ROOT
+        and os.environ.get(_INKLING_DSPARK_MAINLINE_ENV, "").strip() != "0"
+    ):
         return -1
     return 0 if base in PREFERRED_DSPARK_FILENAMES else 1
 

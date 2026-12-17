@@ -113,9 +113,8 @@ def test_the_gate_takes_either_inkling_sidecar():
 
 
 def test_selection_prefers_mainline_unless_turned_off(monkeypatch):
-    from utils.models.drafters import preference
-    for on, expected in ((True, _INKLING_DSPARK_MAINLINE), (False, _INKLING_DSPARK_OLD)):
-        monkeypatch.setattr(preference, "_INKLING_DSPARK_MAINLINE", on)
+    for value, expected in (("1", _INKLING_DSPARK_MAINLINE), ("0", _INKLING_DSPARK_OLD)):
+        monkeypatch.setenv("UNSLOTH_INKLING_DSPARK_MAINLINE", value)
         assert _pick_dspark([_INKLING_DSPARK_MAINLINE, _INKLING_DSPARK_OLD]) == expected
         assert _pick_dspark([_INKLING_DSPARK_OLD, _INKLING_DSPARK_MAINLINE]) == expected
 
