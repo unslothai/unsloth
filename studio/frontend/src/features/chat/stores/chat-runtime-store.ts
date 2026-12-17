@@ -5534,6 +5534,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       const incomingParams = fromModelDefaults
         ? { ...params, minPMode: withoutActiveThreadParams(state, params).minPMode }
         : params;
+      const deferred = checkpointChanged ? takeDeferredPreset(state, params.checkpoint) : undefined;
       const loadBase =
         checkpointChanged && fromModelDefaults && options?.trackQueuedSettings !== false
           ? withSelectedPreset(
@@ -5545,7 +5546,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       const nextParams = getReplayedParams(
         state.rememberParamsPerModel,
         outgoing ?? state.paramsByModel,
-        loadBase,
+        deferred ? { ...loadBase, ...deferred.values } : loadBase,
         params.checkpoint,
         replayed,
         options?.maxTokensCap,
@@ -5610,6 +5611,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       }
       return {
         params: effective,
+        ...deferred?.policy,
         ...(paramsByModel ? { paramsByModel } : {}),
         ...(queuedSettingsChanged
           ? { queuedSettingsEpoch: state.queuedSettingsEpoch + 1 }
@@ -5886,12 +5888,14 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       // A compare pane's load reaches the store only here.
       const previousWindow = rememberedWindow(modelId);
       noteLoadedContext(modelId, options?.maxTokensCap);
+      const deferred = checkpointChanged ? takeDeferredPreset(state, modelId) : undefined;
+      const loadBase = checkpointChanged && options?.trackQueuedSettings !== false
+        ? withSelectedPreset(state, state.params, (outgoing ?? state.paramsByModel)[modelId])
+        : state.params;
       let baseParams = getReplayedParams(
         state.rememberParamsPerModel,
         outgoing ?? state.paramsByModel,
-        checkpointChanged && options?.trackQueuedSettings !== false
-          ? withSelectedPreset(state, state.params, (outgoing ?? state.paramsByModel)[modelId])
-          : state.params,
+        deferred ? { ...loadBase, ...deferred.values } : loadBase,
         modelId,
         checkpointChanged,
         options?.maxTokensCap,
@@ -5989,6 +5993,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         : nextParams;
       return {
         params: restoredParams,
+        ...deferred?.policy,
         failedModelLoad: null,
         loadingModelPick:
           checkpointChanged && state.loadingModelPick
@@ -7593,7 +7598,18 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
                  openChatHolds("deepResearchEnabled")) return;
     }
     if (isClampedPillKey(field) || field === "mcpEnabledForChat") {
-      useChatRuntimeStore.setState(pillChange(state, field, value === true));
+      const patch = pillChange(state, field, value === true);
+      if (field === "toolsEnabled" && isKimiCheckpoint(state.params.checkpoint)) {
+        // Kimi Search and Think are mutually exclusive. A chat's saved Think
+        // choice takes precedence over Search inherited from another tab.
+        if (openChatHolds("reasoningEnabled")) {
+          if (value && state.reasoningEnabled) return;
+        } else {
+          noteConstraintSuppressedThreadField("reasoningEnabled");
+          patch.reasoningEnabled = !value;
+        }
+      }
+      useChatRuntimeStore.setState(patch);
     } else {
       scalarSettingMutationVersions[field] += 1;
       useChatRuntimeStore.setState({
@@ -7614,6 +7630,65 @@ function hasPinnedResearchConflict(): boolean {
       key !== "deepResearchEnabled" &&
       firstSetThreadScopedValue(heldThreadScopedParamValue(key), threadScopedOverride(key)) === true,
   );
+}
+
+function applyReceivedSamplingPolicy(
+  state: ChatRuntimeStore,
+  patch: Partial<ChatRuntimeStore>,
+  adopted: PersistedInferenceParams,
+  holds: Record<string, unknown> | undefined,
+  preset: boolean,
+): void {
+  const changesCustomPreset = state.activePresetSource === "custom" &&
+    !isSamePresetConfig(state.params, { ...state.params, ...adopted });
+  if (holds || changesCustomPreset) {
+    // The policy also covers keys whose value did not move. The chat's own
+    // values stay in its snapshot and are restored on top of these defaults.
+    const held = new Set(
+      state.activePresetSource === "custom" ? RECOMMENDED_SAMPLING_KEYS : state.presetEditedKeys,
+    );
+    // A selected custom preset already holds every key, even before a slider moves.
+    let moved = changesCustomPreset;
+    for (const key of RECOMMENDED_SAMPLING_KEYS) {
+      const hold = holds?.[key];
+      if (typeof hold !== "boolean") continue;
+      if (!state.settingsHydrated) {
+        if (hold) releasedBeforeHydration.delete(key);
+        else releasedBeforeHydration.add(key);
+      }
+      if (hold !== held.has(key) || preset || !state.settingsHydrated) moved = true;
+      if (hold) held.add(key);
+      else held.delete(key);
+    }
+    if (moved) {
+      // A newly saved preset may be missing from the receiving catalog.
+      activePresetMutationVersion += 1;
+      activePresetSourceMutationVersion += 1;
+      patch.activePreset = "Default";
+      patch.activePresetSource = held.size ? "modified" : "builtin-default";
+      patch.presetEditedKeys = [...held];
+      presetForgottenKeys = [];
+    }
+  }
+}
+
+// A preset clears model overrides. Keep its shared defaults outside model
+// memory until that model is selected, without changing the current sliders.
+const deferredPresets = new Map<string, {
+  values: PersistedInferenceParams;
+  holds: Record<string, unknown>;
+}>();
+
+function takeDeferredPreset(state: ChatRuntimeStore, modelId: string) {
+  const preset = deferredPresets.get(modelId);
+  if (!preset) return;
+  deferredPresets.delete(modelId);
+  if (!state.rememberParamsPerModel) return;
+  modelsShowingPresetPick.add(modelId);
+  const policy: Partial<ChatRuntimeStore> = {};
+  applyReceivedSamplingPolicy(state, policy, preset.values, preset.holds, true);
+  noteThreadScopedDefaults(preset.values);
+  return { values: preset.values, policy };
 }
 
 function adoptParamsFromAnotherWindow(
@@ -7672,35 +7747,18 @@ function adoptParamsFromAnotherWindow(
     : null;
   discardSupersededParams(checkpoint, received, presetKeys, samplingHolds);
   const holds = isPlainObject(samplingHolds) ? samplingHolds : undefined;
-  const changesCustomPreset = live && state.activePresetSource === "custom" &&
-    !isSamePresetConfig(state.params, { ...state.params, ...adopted });
-  if (live && (holds || changesCustomPreset)) {
-    // The policy also covers keys whose value did not move. The chat's own
-    // values stay in its snapshot and are restored on top of these defaults.
-    const held = new Set(
-      state.activePresetSource === "custom" ? RECOMMENDED_SAMPLING_KEYS : state.presetEditedKeys,
-    );
-    // A selected custom preset already holds every key, even before a slider moves.
-    let moved = changesCustomPreset;
-    for (const key of RECOMMENDED_SAMPLING_KEYS) {
-      const hold = holds?.[key];
-      if (typeof hold !== "boolean") continue;
-      if (!state.settingsHydrated) {
-        if (hold) releasedBeforeHydration.delete(key);
-        else releasedBeforeHydration.add(key);
+  if (live) {
+    applyReceivedSamplingPolicy(state, patch, adopted, holds, !!presetKeys);
+  } else if (modelId && state.rememberParamsPerModel) {
+    const prior = deferredPresets.get(modelId);
+    if (presetKeys?.length || prior) {
+      // Only preset defaults need a separate copy. Later slider edits are
+      // already in model memory, which replays over these values on load.
+      const values = { ...prior?.values };
+      for (const key of presetKeys ?? []) {
+        if (key in received) (values as Record<string, unknown>)[key] = changed[key];
       }
-      if (hold !== held.has(key) || presetKeys || !state.settingsHydrated) moved = true;
-      if (hold) held.add(key);
-      else held.delete(key);
-    }
-    if (moved) {
-      // A newly saved preset may be missing from the receiving catalog.
-      activePresetMutationVersion += 1;
-      activePresetSourceMutationVersion += 1;
-      patch.activePreset = "Default";
-      patch.activePresetSource = held.size ? "modified" : "builtin-default";
-      patch.presetEditedKeys = [...held];
-      presetForgottenKeys = [];
+      deferredPresets.set(modelId, { values, holds: { ...prior?.holds, ...holds } });
     }
   }
   if (modelId && state.rememberParamsPerModel && presetKeys) {

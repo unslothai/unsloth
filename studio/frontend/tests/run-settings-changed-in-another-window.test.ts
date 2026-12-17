@@ -568,3 +568,62 @@ test("a click overriding model memory is announced even when it matches the cach
   state.setToolsEnabled(false);
   assert.equal(localStorageFake.get(CROSS_WINDOW_EDIT_KEY), event);
 });
+
+test("an inactive model receives the preset on load, before defaults can replace it", () => {
+  for (const route of ["local", "compare"]) {
+    const id = "preset/" + route;
+    useChatRuntimeStore.setState({
+      rememberParamsPerModel: true, paramsByModel: { [id]: { temperature: 0.9 } },
+      activePreset: "Default", activePresetSource: "builtin-default", presetEditedKeys: [],
+      params: { ...useChatRuntimeStore.getState().params, checkpoint: MODEL, temperature: 0.7 },
+    });
+    deliver(JSON.stringify({
+      key: "inferenceParams", checkpoint: id, raw: '{"temperature":0.2,"topP":0.5}',
+      forgetKeys: ["temperature", "topP"], samplingHolds: { temperature: true, topP: true },
+    }));
+    deliver(JSON.stringify({
+      key: "inferenceParams", checkpoint: id, raw: '{"topP":0.8}', samplingHolds: { topP: true },
+    }));
+    const before = useChatRuntimeStore.getState();
+    assert.equal(before.params.temperature, 0.7);
+    assert.equal(before.activePresetSource, "builtin-default");
+    if (route === "local") {
+      before.setParams({ ...before.params, checkpoint: id, temperature: 0.6 }, { fromModelDefaults: true });
+    } else {
+      before.setCheckpoint(id, null);
+    }
+    const after = useChatRuntimeStore.getState();
+    assert.equal(after.params.temperature, 0.2);
+    assert.equal(after.params.topP, 0.8);
+    assert.equal(after.activePresetSource, "modified");
+    assert.ok(after.presetEditedKeys.includes("temperature"));
+    after.setCheckpoint(MODEL, null);
+    assert.equal(useChatRuntimeStore.getState().paramsByModel[id]?.temperature, undefined);
+  }
+});
+
+test("remote Search mirrors Kimi thinking without overriding a chat's own choice", async () => {
+  const { useExternalProvidersStore } = await import("../src/features/chat/stores/external-providers-store.ts");
+  useExternalProvidersStore.getState().setProviders([{
+    id: "kimi", providerType: "kimi", name: "Kimi", baseUrl: "https://api.moonshot.ai/v1",
+    models: ["kimi-k2.5"], createdAt: 0, updatedAt: 0,
+  }]);
+  useChatRuntimeStore.setState({
+    params: { ...useChatRuntimeStore.getState().params, checkpoint: "external::kimi::kimi-k2.5" },
+    supportsBuiltinWebSearch: true, toolsEnabled: false, reasoningEnabled: true,
+  });
+  const search = (enabled: boolean) => {
+    deliver(JSON.stringify({ key: CHAT_TOOLS_ENABLED_KEY, raw: String(enabled) }));
+    const state = useChatRuntimeStore.getState();
+    return [state.toolsEnabled, state.reasoningEnabled];
+  };
+  assert.deepEqual(search(true), [true, false]);
+  assert.deepEqual(search(false), [false, true]);
+  const open = useChatRuntimeStore.getState().applyThreadScopedSettings;
+  open("thinking", { reasoningEnabled: true });
+  assert.deepEqual(search(true), [false, true]);
+  open("no-thinking", { reasoningEnabled: false });
+  assert.deepEqual(search(false), [false, false]);
+  open(null, null);
+  useExternalProvidersStore.setState({ providers: [] });
+});
