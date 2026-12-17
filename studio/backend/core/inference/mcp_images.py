@@ -364,7 +364,6 @@ def png_payloads_per_result(
 
 
 def _alpha_source(image):
-    """(image, alpha) with I;16 scaled to L; alpha is None when nothing shows through."""
     # Scale I;16 to 8-bit before RGB, which clips; I;16B/I;16L go via I since point() rejects them.
     if image.mode.startswith("I;16"):
         if image.mode != "I;16":
@@ -386,20 +385,18 @@ def _alpha_source(image):
 def _ink_background(rgba, alpha):
     from PIL import ImageChops, ImageStat
 
-    # Alpha-weighted: light ink (dark-mode logos, white text) goes onto black, not white.
     ink = ImageStat.Stat(ImageChops.multiply(rgba.convert("L"), alpha)).sum[0]
     light = 255 * ink > 128 * ImageStat.Stat(alpha).sum[0] > 0
     return (0, 0, 0) if light else (255, 255, 255)
 
 
 def flatten_background(image):
-    """The backdrop flattened_rgb would pick for *image*, or None when it is opaque."""
     rgba, alpha = _alpha_source(image)
     return None if alpha is None else _ink_background(rgba, alpha)
 
 
 def flattened_rgb(image, background = None):
-    """Composites alpha onto white (black for light ink), since convert('RGB') keeps the colour under it."""
+    """Composites alpha onto the backdrop, since convert('RGB') keeps the colour under transparent pixels."""
     from PIL import Image
 
     rgba, alpha = _alpha_source(image)

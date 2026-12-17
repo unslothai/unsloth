@@ -113,7 +113,6 @@ def fit_frame(
         from .image_orientation import exif_upright
         from .mcp_images import flattened_rgb
 
-        # Fit the visible image. Direct RGB conversion exposes hidden colours and clips I;16.
         image.load()  # PNG can carry EXIF after the pixel data.
         image = flattened_rgb(exif_upright(image), background)
     else:

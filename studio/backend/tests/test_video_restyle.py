@@ -122,13 +122,12 @@ def test_frames_from_images_sorted_and_filtered():
 @pytest.mark.parametrize("ink", [0, 255])
 def test_folder_canny_uses_visible_silhouette(monkeypatch, ink):
     monkeypatch.delenv("UNSLOTH_RESTYLE_NORMALIZE_FRAMES", raising = False)
-    # Only alpha distinguishes the moving subject from the background.
     items, visible = [], []
     for i in range(vr.MIN_FRAMES):
         box = (20 + i * 8, 20, 80 + i * 8, 90)
         image = Image.new("RGBA", (208, 120), (ink, ink, ink, 0))
         image.paste((ink, ink, ink, 255), box)
-        if i == 2:  # The preview must ignore a second, fully transparent rectangle.
+        if i == 2:
             image.paste((255 - ink,) * 3 + (0,), (150, 25, 180, 95))
         buf = io.BytesIO()
         image.save(buf, "PNG")
@@ -147,7 +146,7 @@ def test_folder_keeps_one_backdrop_while_tone_drifts(monkeypatch):
     monkeypatch.delenv("UNSLOTH_RESTYLE_NORMALIZE_FRAMES", raising = False)
     items = []
     for i in range(vr.MIN_FRAMES):
-        g = 124 + i * 2  # Crosses mid-gray, where a per-image pick flips white/black.
+        g = 124 + i * 2
         image = Image.new("RGBA", (208, 120), (0, 0, 0, 0))
         image.paste((g, g, g, 255), (20 + i * 8, 20, 80 + i * 8, 90))
         buf = io.BytesIO()
