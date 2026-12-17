@@ -928,3 +928,81 @@ test("incognito suppresses Research locally without broadcasting a user edit", (
   assert.equal(localStorageFake.get(CROSS_WINDOW_EDIT_KEY), last);
   useChatRuntimeStore.getState().setIncognito(false);
 });
+
+test("an older Research cycle cannot disable or cancel a newer Search click", async () => {
+  const { flushPendingChatSettings } = await import("../src/features/chat/stores/chat-runtime-store.ts");
+  await flushPendingChatSettings();
+  const original = { window, document, localStorage };
+  const runtime = new URL("../src/features/chat/stores/chat-runtime-store.ts", import.meta.url);
+  const tab = installLocalStorageFake();
+  Object.assign(globalThis, { localStorage: original.localStorage });
+  Object.assign(window, { localStorage: original.localStorage });
+  try {
+    const other: typeof import("../src/features/chat/stores/chat-runtime-store.ts") =
+      await import(runtime.href + "?second-search-tab");
+    settingsHttp.settings = {};
+    await other.useChatRuntimeStore.getState().hydratePersistedSettings();
+    const a = useChatRuntimeStore;
+    const b = other.useChatRuntimeStore;
+    for (const store of [a, b]) {
+      store.setState({
+        settingsHydrated: true, supportsTools: true, incognito: false,
+        deepResearchEnabled: false, toolsEnabled: false, permissionMode: "auto",
+        params: { ...store.getState().params, checkpoint: MODEL },
+      });
+    }
+    settingsHttp.puts.length = 0;
+    const delayed: string[] = [];
+    const write = original.localStorage.setItem;
+    original.localStorage.setItem = (key, value) => {
+      write(key, value);
+      if (key === CROSS_WINDOW_EDIT_KEY) delayed.push(value);
+    };
+    try {
+      a.getState().setDeepResearchEnabled(true);
+      a.getState().setDeepResearchEnabled(false);
+    } finally {
+      original.localStorage.setItem = write;
+    }
+    b.getState().setToolsEnabled(true);
+    fireWindowEvent("storage", { key: CROSS_WINDOW_EDIT_KEY, newValue: localStorageFake.get(CROSS_WINDOW_EDIT_KEY) });
+    for (const newValue of delayed) tab.fireWindowEvent("storage", { key: CROSS_WINDOW_EDIT_KEY, newValue });
+    await flushPendingChatSettings();
+    await other.flushPendingChatSettings();
+    assert.ok(delayed.length >= 2);
+    for (const store of [a, b]) {
+      assert.equal(store.getState().toolsEnabled, true);
+      assert.equal(store.getState().deepResearchEnabled, false);
+    }
+    assert.ok(settingsHttp.puts.some((put) => put.toolsEnabled === true));
+  } finally {
+    Object.assign(globalThis, original);
+  }
+});
+
+test("a clamped received limit follows the window only up to the fixed value without memory", () => {
+  useChatRuntimeStore.setState({
+    rememberParamsPerModel: false, paramsByModel: {}, receivedPreset: null,
+    activePreset: "Default", activePresetSource: "builtin-default", presetEditedKeys: [],
+    params: { ...useChatRuntimeStore.getState().params, checkpoint: MODEL, maxTokens: 8192 },
+  });
+  const windowSize = (maxTokensCap: number) => {
+    const state = useChatRuntimeStore.getState();
+    state.setParams(state.params, { fromModelDefaults: true, maxTokensCap });
+    return useChatRuntimeStore.getState().params.maxTokens;
+  };
+  windowSize(8192);
+  deliver(JSON.stringify({
+    key: "inferenceParams", checkpoint: MODEL, raw: '{"maxTokens":16384}',
+    rememberedMaxTokens: 16384, samplingHolds: { maxTokens: true },
+  }));
+  assert.equal(useChatRuntimeStore.getState().params.maxTokens, 8192);
+  assert.equal(windowSize(32768), 16384);
+  assert.equal(windowSize(4096), 4096);
+  useChatRuntimeStore.getState().setCheckpoint(MODEL, null, { maxTokensCap: 32768 });
+  const after = useChatRuntimeStore.getState();
+  assert.equal(after.params.maxTokens, 16384);
+  assert.deepEqual(after.paramsByModel, {});
+  after.setParams({ ...after.params, maxTokens: 1024 });
+  assert.equal(windowSize(32768), 1024);
+});

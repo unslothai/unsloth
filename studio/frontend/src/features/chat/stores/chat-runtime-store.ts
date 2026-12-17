@@ -994,7 +994,14 @@ function persistGlobalSetting(
   }
   writeStorageValue(key, raw);
   if (publish && changed && CROSS_WINDOW_SETTINGS.some(([crossKey]) => crossKey === key)) {
-    writeStorageValue(CROSS_WINDOW_EDIT_KEY, JSON.stringify({ key, raw, ...nextEditOrder([key]) }));
+    // A mode change owns its conflicting pills even if their cached strings
+    // are already false and no separate storage notification is emitted.
+    const pill = MODEL_PILL_BY_STORAGE_KEY.get(key);
+    const affected = pill && changedPills(pill, raw === "true");
+    const keys = affected
+      ? MODEL_PILL_KEYS.filter((field) => field in affected).map((field) => MIRRORED_SETTINGS[field].storageKey)
+      : [key];
+    writeStorageValue(CROSS_WINDOW_EDIT_KEY, JSON.stringify({ key, raw, ...nextEditOrder(keys) }));
   }
 }
 
@@ -4229,6 +4236,15 @@ function pickLocallyEditedParams(
 }
 
 let loadedContext: { checkpoint: string; cap: number } | null = null;
+// The live slider can be clamped before the receiving tab learns the new
+// context. Keep the sender's choice only for this load, even without memory.
+let receivedTokenLimit: { checkpoint: string; value: number } | null = null;
+
+function liveReceivedLimit(state: ChatRuntimeStore, cap: number | undefined): number | undefined {
+  if (state.rememberParamsPerModel || cap === undefined ||
+      receivedTokenLimit?.checkpoint !== state.params.checkpoint) return undefined;
+  return Math.min(receivedTokenLimit.value, cap);
+}
 
 function noteLoadedContext(checkpoint: string, cap: number | undefined): void {
   if (cap !== undefined) {
@@ -5613,10 +5629,15 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
               (outgoing ?? state.paramsByModel)[params.checkpoint],
             )
           : incomingParams;
+      if (checkpointChanged && options?.trackQueuedSettings !== false) receivedTokenLimit = null;
+      const limit = fromModelDefaults && !checkpointChanged
+        ? liveReceivedLimit(state, options?.maxTokensCap)
+        : undefined;
       const nextParams = getReplayedParams(
         state.rememberParamsPerModel,
         outgoing ?? state.paramsByModel,
-        deferred ? { ...loadBase, ...deferred.values } : loadBase,
+        deferred ? { ...loadBase, ...deferred.values }
+          : limit !== undefined ? { ...loadBase, maxTokens: limit } : loadBase,
         params.checkpoint,
         replayed,
         options?.maxTokensCap,
@@ -5651,6 +5672,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       // An edit belongs to the model the params now describe, so a call moving checkpoint and
       // sliders at once files them under the destination.
       const fromPreset = options?.fromPreset === true;
+      if (fromPreset || (!fromModelDefaults && sharedParams.maxTokens !== undefined)) {
+        receivedTokenLimit = null;
+      }
       if (fromPreset) {
         deferredPreset = null;
         presetForgottenKeys = presetPickForgetsKeys(state.params);
@@ -5789,6 +5813,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       if (getPresetSource(state.activePreset) === "custom") return state;
       const released = state.presetEditedKeys.filter((key) => keys.includes(key));
       if (released.length === 0) return state;
+      if (released.includes("maxTokens")) receivedTokenLimit = null;
       const releasedHolds = keptKeysMap(released, false);
       saveSettingsPatch({ presetEditedKeys: releasedHolds });
       // The sampling footer restores the numbers first. Release holds even
@@ -5976,8 +6001,12 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         checkpointChanged,
         options?.maxTokensCap,
       );
+      if (checkpointChanged && options?.trackQueuedSettings !== false) receivedTokenLimit = null;
+      const limit = !checkpointChanged ? liveReceivedLimit(state, options?.maxTokensCap) : undefined;
       // The same model reloaded at a new context replays nothing, so Max has to follow the window here.
-      if (
+      if (limit !== undefined) {
+        baseParams = { ...baseParams, maxTokens: limit };
+      } else if (
         !checkpointChanged &&
         options?.maxTokensCap !== undefined &&
         ((previousWindow !== null && state.params.maxTokens >= previousWindow) ||
@@ -7658,6 +7687,7 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
     const [, field, parse] = match;
     const state = useChatRuntimeStore.getState();
     const value = parse(edit.raw);
+    const protectedPills: ModelPillKey[] = [];
     for (const patch of queuedSettingsPatches()) delete patch[field];
     if (isClampedPillKey(field) || field === "mcpEnabledForChat") {
       // Navigation restores these defaults even when the visible chat pins a
@@ -7665,6 +7695,11 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
       const defaults = changedPills(field, value === true);
       for (const key of MODEL_PILL_KEYS) {
         if (defaults[key] === undefined) continue;
+        if (key !== field && !acceptEdit(MIRRORED_SETTINGS[key].storageKey, order)) {
+          delete defaults[key];
+          protectedPills.push(key);
+          continue;
+        }
         scalarSettingMutationVersions[key] += 1;
         for (const patch of queuedSettingsPatches()) {
           delete patch[key];
@@ -7689,6 +7724,7 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
     }
     if (isClampedPillKey(field) || field === "mcpEnabledForChat") {
       const patch = pillChange(state, field, value === true);
+      for (const key of protectedPills) delete patch[key];
       if (field === "toolsEnabled" && isKimiCheckpoint(state.params.checkpoint)) {
         // Kimi Search and Think are mutually exclusive. A chat's saved Think
         // choice takes precedence over Search inherited from another tab.
@@ -7847,6 +7883,13 @@ function adoptParamsFromAnotherWindow(
   if (live) noteReceivedParams(state, checkpoint, received);
   const windowSize = rememberedWindow(checkpoint);
   const maxIntent = !Array.isArray(forgetKeys) && rememberedMaxTokens === REMEMBERED_MAX_TOKENS_MAX;
+  if (live && holds?.maxTokens === false) receivedTokenLimit = null;
+  else if (live && typeof received.maxTokens === "number") {
+    receivedTokenLimit = {
+      checkpoint,
+      value: maxIntent ? REMEMBERED_MAX_TOKENS_MAX : received.maxTokens,
+    };
+  }
   if (windowSize !== null && typeof adopted.maxTokens === "number") {
     adopted.maxTokens = maxIntent ? windowSize : Math.min(adopted.maxTokens, windowSize);
   }
