@@ -23,12 +23,21 @@ const read = (relative: string) =>
   readFileSync(path.join(HUB, relative), "utf8");
 
 test("every chat model converses, so the Hub shows no Conversational pill", () => {
+  // Still detected: Run eligibility tells a conversational embedding-named model from an embedder.
   const keys = detectCapabilities(
     ["conversational", "text-generation-inference", "chat"],
     "image-text-to-text",
     "unsloth/Qwen4-35B-A3B-GGUF",
   ).map((capability) => capability.key);
-  assert.deepEqual(keys, ["vision"]);
+  assert.ok(keys.includes("conversational"));
+  assert.match(
+    read("catalog/model-inspector.tsx"),
+    /\(model\?\.capabilities \?\? \[\]\)\.filter\(\s*\(capability\) => capability\.key !== "conversational",/,
+  );
+  assert.match(
+    read("catalog/model-card.tsx"),
+    /row\.capabilities\.find\(\(capability\) => capability\.key !== "conversational"\)/,
+  );
 });
 
 test("the inspector reads reasoning from the chat template, falling back to the base model", () => {

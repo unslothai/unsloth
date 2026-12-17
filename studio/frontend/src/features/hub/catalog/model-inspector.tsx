@@ -622,7 +622,10 @@ export const ModelInspector = memo(function ModelInspector({
     isDataset ? null : (model?.baseModelHubId ?? null),
   );
   const capabilities = useMemo(() => {
-    const listed = model?.capabilities ?? [];
+    // Kept in the data for Run eligibility; every chat model converses, so it is no pill.
+    const listed = (model?.capabilities ?? []).filter(
+      (capability) => capability.key !== "conversational",
+    );
     if (templateReasoning === undefined) return listed;
     const rest = listed.filter((capability) => capability.key !== "reasoning");
     return templateReasoning
