@@ -13418,6 +13418,13 @@ class DiffusionBackend:
                                     _base_local_dir or fetch_base,
                                     prequant_scheme = pipeline_seed_scheme,
                                     prequant_path_override = transformer_prequant_path,
+                                    native_resident_act = (
+                                        native_resident_act
+                                        if native_resident_act is not None
+                                        and not _pipeline_prequant_skipped
+                                        and plan_keeps_transformer_resident(plan)
+                                        else None
+                                    ),
                                     prequant_base_repo = base,
                                     text_encoders_replaced = tuple(_te_replaced or ())
                                     + tuple(_image_cast_cached(_cast_cands, _fp16_variant))
