@@ -20,7 +20,10 @@ layer_module = pytest.importorskip("peft.tuners.trainable_tokens.layer")
 other = pytest.importorskip("peft.utils.other")
 TrainableTokensWrapper = getattr(other, "TrainableTokensWrapper", None)
 if TrainableTokensWrapper is None:
-    pytest.skip("this PEFT has no TrainableTokensWrapper", allow_module_level = True)
+    pytest.skip(
+        reason = "PEFT before trainable_token_indices has no TrainableTokensWrapper to test",
+        allow_module_level = True,
+    )
 
 V, H = 64, 16
 
