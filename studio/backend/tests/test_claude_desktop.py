@@ -249,9 +249,7 @@ def test_an_open_claude_is_only_quit_when_the_user_agreed(client, monkeypatch, a
         http.post("/claude-desktop/connect")
     calls["running"] = [4242]
     quits = []
-    monkeypatch.setattr(
-        desktop, "quit_app", lambda timeout = 30: quits.append(1) or True
-    )
+    monkeypatch.setattr(desktop, "quit_app", lambda timeout = 30: quits.append(1) or True)
 
     assert http.get("/claude-desktop").json()["running"] is True
     response = http.post(f"/claude-desktop/{action}")

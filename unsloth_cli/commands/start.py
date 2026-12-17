@@ -8679,9 +8679,13 @@ def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry:
                 current = _claude_desktop.state()
                 if (current.get("owner") or {}).get("pid") == os.getpid():
                     if _claude_desktop.restore_when_closed(current):
-                        typer.echo("Switched Claude Desktop back; open it again to use your usual Claude.")
+                        typer.echo(
+                            "Switched Claude Desktop back; open it again to use your usual Claude."
+                        )
                     else:
-                        typer.echo("Claude Desktop is still open. Your previous profile will be restored when it quits.")
+                        typer.echo(
+                            "Claude Desktop is still open. Your previous profile will be restored when it quits."
+                        )
             except OSError as exc:
                 _fail(f"Could not restore Claude Desktop. Retry disconnect: {exc}")
             finally:
