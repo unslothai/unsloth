@@ -50,8 +50,11 @@ export const stopClaw = () => call<ClawStatus>("/stop", json("POST", {}));
 export const stopClawTurn = () => call<{ stopped: boolean }>("/turn/stop", json("POST"));
 export const retryClaw = () => call<{ reply: string }>("/retry", json("POST"));
 export const newClawConversation = () => call<{ thread_id: string }>("/new", json("POST"));
-export const listClawConversations = () =>
-  call<{ current: string | null; items: ClawConversation[] }>("/conversations");
+/** One page of conversations, latest start first; `next_cursor` is null on the last page. */
+export const listClawConversations = (cursor?: string | null) =>
+  call<{ current: string | null; items: ClawConversation[]; next_cursor: string | null }>(
+    cursor ? `/conversations?cursor=${encodeURIComponent(cursor)}` : "/conversations",
+  );
 export const dismissClawNotice = (id: string) =>
   call<{ dismissed: boolean }>(`/notices/${encodeURIComponent(id)}`, json("DELETE"));
 

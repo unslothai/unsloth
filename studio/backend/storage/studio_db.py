@@ -3222,6 +3222,29 @@ def list_chat_threads(
         conn.close()
 
 
+def list_project_threads_by_start(
+    project_id: str,
+    limit: int,
+    before: tuple[int, str] | None = None,
+) -> list[dict]:
+    """A project's unarchived threads, latest start first, after the `before` (created_at, id) key."""
+    clauses = ["project_id = ?", "archived = 0"]
+    values: list[object] = [project_id]
+    if before is not None:
+        clauses.append("(created_at, id) < (?, ?)")
+        values += list(before)
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            f"SELECT * FROM chat_threads WHERE {' AND '.join(clauses)} "
+            "ORDER BY created_at DESC, id DESC LIMIT ?",
+            [*values, limit],
+        ).fetchall()
+        return [_chat_thread_from_row(row, include_settings = False) for row in rows]
+    finally:
+        conn.close()
+
+
 SIDEBAR_ROWS_CURSOR_VERSION = 2
 SIDEBAR_ROWS_MAX_LIMIT = 200
 

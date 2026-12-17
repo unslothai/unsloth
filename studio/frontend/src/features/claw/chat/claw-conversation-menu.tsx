@@ -4,7 +4,7 @@
 import "@/i18n/en/surfaces";
 import { ArrowDown01Icon, Clock01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactElement, useState } from "react";
+import { type ReactElement, memo, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -46,6 +46,25 @@ function conversationLabel(
   return t("claw.conversations.started", { when });
 }
 
+/** One earlier conversation. Memoized so a page added to a long list draws only its own rows. */
+const PastConversation = memo(function PastConversation({
+  item,
+  selected,
+  onOpen,
+}: {
+  item: ClawConversation;
+  selected: boolean;
+  onOpen: (threadId: string) => void;
+}): ReactElement {
+  const t = useT();
+  return (
+    <DropdownMenuItem onSelect={() => onOpen(item.thread_id)}>
+      <span className="flex-1">{conversationLabel(item.created_at, t)}</span>
+      {selected ? <HugeiconsIcon icon={Tick02Icon} strokeWidth={2} className="size-4" /> : null}
+    </DropdownMenuItem>
+  );
+});
+
 /** The current conversation and the earlier ones (each opens read only). */
 export function ClawConversationMenu({ compact }: { compact: boolean }): ReactElement {
   const t = useT();
@@ -54,14 +73,68 @@ export function ClawConversationMenu({ compact }: { compact: boolean }): ReactEl
   const { conversation, openConversation } = useClawView();
   const [items, setItems] = useState<ClawConversation[] | null>(null);
   const [failed, setFailed] = useState(false);
+  // Pages of 20 as Chat's sidebar: the next one loads as the list's end scrolls into view.
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [moreFailed, setMoreFailed] = useState(false);
+  const [sentinel, setSentinel] = useState<HTMLDivElement | null>(null);
+  // Each open starts over from the first page; a page asked for before it is dropped.
+  const generation = useRef(0);
   const shown = conversation ?? current;
   const load = () => {
+    const ticket = ++generation.current;
     setFailed(false);
+    setNextCursor(null);
+    setMoreFailed(false);
+    setLoadingMore(false);
     listClawConversations().then(
-      (result) => setItems(result.items),
-      () => setFailed(true),
+      (result) => {
+        if (ticket !== generation.current) return;
+        setItems(result.items);
+        setNextCursor(result.next_cursor);
+      },
+      () => {
+        if (ticket === generation.current) setFailed(true);
+      },
     );
   };
+  // A new observer after each page: one does not fire again while the end stays in view.
+  useEffect(() => {
+    if (!sentinel || !nextCursor || loadingMore || moreFailed) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        observer.disconnect();
+        const ticket = generation.current;
+        setLoadingMore(true);
+        listClawConversations(nextCursor).then(
+          (result) => {
+            if (ticket !== generation.current) return;
+            setItems((previous) => {
+              const seen = new Set((previous ?? []).map((item) => item.thread_id));
+              return [
+                ...(previous ?? []),
+                ...result.items.filter((item) => !seen.has(item.thread_id)),
+              ];
+            });
+            setNextCursor(result.next_cursor);
+            setLoadingMore(false);
+          },
+          () => {
+            if (ticket !== generation.current) return;
+            setMoreFailed(true);
+            setLoadingMore(false);
+          },
+        );
+      },
+      {
+        root: sentinel.closest("[data-slot='dropdown-menu-viewport']"),
+        rootMargin: "0px 0px 200px 0px",
+      },
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [sentinel, nextCursor, loadingMore, moreFailed]);
   const past = (items ?? []).filter((item) => item.thread_id !== current);
   const currentItem = (items ?? []).find((item) => item.thread_id === current);
   return (
@@ -125,14 +198,24 @@ export function ClawConversationMenu({ compact }: { compact: boolean }): ReactEl
               <p className="px-2 pb-2 text-ui-13 text-muted-foreground">{t("claw.conversations.none")}</p>
             ) : (
               past.map((item) => (
-                <DropdownMenuItem key={item.thread_id} onSelect={() => openConversation(item.thread_id)}>
-                  <span className="flex-1">{conversationLabel(item.created_at, t)}</span>
-                  {shown === item.thread_id ? (
-                    <HugeiconsIcon icon={Tick02Icon} strokeWidth={2} className="size-4" />
-                  ) : null}
-                </DropdownMenuItem>
+                <PastConversation
+                  key={item.thread_id}
+                  item={item}
+                  selected={shown === item.thread_id}
+                  onOpen={openConversation}
+                />
               ))
             )}
+            {nextCursor && !moreFailed ? (
+              <div ref={setSentinel} aria-hidden={true} className="flex justify-center">
+                {loadingMore ? <Spinner className="m-2 size-4" /> : <span className="h-px" />}
+              </div>
+            ) : null}
+            {moreFailed ? (
+              <p className="px-2 pb-2 text-ui-13 text-muted-foreground">
+                {t("claw.conversations.loadFailed")}
+              </p>
+            ) : null}
           </>
         ) : null}
       </DropdownMenuContent>

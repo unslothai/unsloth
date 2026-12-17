@@ -335,30 +335,45 @@ async def claw_dismiss_notice(notice_id: str, subject: str = Depends(owner)):
 
 
 @router.get("/conversations")
-async def claw_conversations(subject: str = Depends(owner)):
+async def claw_conversations(
+    limit: int = Query(default = 20, ge = 1, le = 200),
+    cursor: Optional[str] = Query(default = None, max_length = 200),
+    subject: str = Depends(owner),
+):
+    """One page of the claw's conversations, latest start first, as Chat's sidebar pages its chats.
+    `next_cursor` asks for the page after; it is null on the last page."""
+    before = None
+    if cursor is not None:
+        created, _, thread_id = cursor.partition(":")
+        if not (created.isascii() and created.isdigit()) or not thread_id:
+            raise HTTPException(status_code = 400, detail = "Malformed cursor")
+        before = (int(created), thread_id)
+
     def listing() -> dict:
         from core.claw import store, workspace
         from storage import studio_db
 
         current = store.get_state("thread_id")
         project_id = store.get_state(workspace.PROJECT_STATE_KEY)
-        items = []
-        if project_id:
-            for thread in studio_db.list_chat_threads(
-                project_id = project_id, include_archived = False
-            ):
-                if thread.get("archived"):
-                    continue
-                items.append(
-                    {
-                        "thread_id": thread["id"],
-                        "title": thread.get("title"),
-                        "created_at": thread.get("createdAt"),
-                        "updated_at": thread.get("updatedAt"),
-                    }
-                )
-        items.sort(key = lambda item: item.get("created_at") or 0, reverse = True)
-        return {"current": current, "items": items}
+        threads = (
+            studio_db.list_project_threads_by_start(project_id, limit + 1, before)
+            if project_id
+            else []
+        )
+        items = [
+            {
+                "thread_id": thread["id"],
+                "title": thread.get("title"),
+                "created_at": thread.get("createdAt"),
+                "updated_at": thread.get("updatedAt"),
+            }
+            for thread in threads[:limit]
+        ]
+        next_cursor = None
+        if len(threads) > limit:
+            last = items[-1]
+            next_cursor = f"{last['created_at']}:{last['thread_id']}"
+        return {"current": current, "items": items, "next_cursor": next_cursor}
 
     return await asyncio.to_thread(listing)
 

@@ -309,6 +309,30 @@ def test_the_claw_project_stays_out_of_the_users_chats(app, client):
     assert rename.status_code == 200
 
 
+def test_conversations_come_in_capped_pages(client):
+    """The conversation menu pages its list as Chat's sidebar does, so a claw with thousands of
+    conversations is not sent whole each time the menu opens."""
+    first = client.post("/api/claw/start", json = {}).json()["thread_id"]
+    made = {first} | {client.post("/api/claw/new").json()["thread_id"] for _ in range(4)}
+    listed, cursor = [], None
+    while True:
+        page = client.get(
+            "/api/claw/conversations", params = {"limit": 2, **({"cursor": cursor} if cursor else {})}
+        ).json()
+        assert len(page["items"]) <= 2
+        listed += page["items"]
+        cursor = page["next_cursor"]
+        if cursor is None:
+            break
+    ids = [item["thread_id"] for item in listed]
+    assert set(ids) == made and len(ids) == 5
+    keys = [(item["created_at"], item["thread_id"]) for item in listed]
+    assert keys == sorted(keys, reverse = True)
+    assert len(client.get("/api/claw/conversations").json()["items"]) == 5
+    assert client.get("/api/claw/conversations", params = {"limit": 201}).status_code == 422
+    assert client.get("/api/claw/conversations", params = {"cursor": "x"}).status_code == 400
+
+
 def test_job_routes_manage_the_claws_jobs(client):
     from core.claw import jobs
 
