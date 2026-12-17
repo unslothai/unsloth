@@ -1378,7 +1378,12 @@ def test_unsloths_own_generators_run_again_on_identical_arguments():
 
 @pytest.mark.parametrize(
     "reason, expected",
-    [("answered", "denied"), ("expired", "expired"), ("cancelled", "cancelled"), ("unattended", "unattended")],
+    [
+        ("answered", "denied"),
+        ("expired", "expired"),
+        ("cancelled", "cancelled"),
+        ("unattended", "unattended"),
+    ],
 )
 def test_unapproved_card_keeps_its_identity_and_reason(reason, expected):
     decision = ToolCallDecision(

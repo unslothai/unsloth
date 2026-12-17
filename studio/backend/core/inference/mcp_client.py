@@ -411,7 +411,8 @@ async def note_probe_answer(response) -> None:
         response.status_code == 404
         and response.request.url.path == "/mcp/"
         and _is_loopback_url(str(response.request.url))
-        and "unsloth-studio" in {s.strip().lower() for s in response.headers.get("server", "").split(",")}
+        and "unsloth-studio"
+        in {s.strip().lower() for s in response.headers.get("server", "").split(",")}
     )
     seen["status"] = response.status_code
     seen["html"] = "html" in response.headers.get("content-type", "").lower()
