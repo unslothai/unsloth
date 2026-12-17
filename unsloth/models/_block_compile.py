@@ -769,7 +769,11 @@ def _padded_to_packed(inputs, ids, mask):
             continue
         if isinstance(value, torch.Tensor) and tuple(value.shape) == (batch, length):
             out[key] = value[keep].unsqueeze(0)
-        elif isinstance(value, torch.Tensor) and value.dim() >= 2 and length in value.shape[1:]:
+        elif isinstance(value, torch.Tensor) and (
+            (value.dim() >= 2 and length in value.shape[1:])
+            or (value.dim() >= 1 and value.shape[0] == batch)
+        ):
+            # Per-row tensors (sequence classification labels, pixel_values) cannot follow one packed row.
             return None
         else:
             out[key] = value

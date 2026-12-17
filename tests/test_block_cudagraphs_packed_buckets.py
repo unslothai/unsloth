@@ -336,7 +336,10 @@ def test_packed_padded_rows_pad_only_the_total(monkeypatch):
     assert (out["labels"][0, 150:] == -100).all()
 
 
-@pytest.mark.parametrize("case", ["off", "left_padded", "empty_row", "shift_labels", "one_row"])
+@pytest.mark.parametrize(
+    "case",
+    ["off", "left_padded", "empty_row", "shift_labels", "one_row", "class_labels", "pixel_values"],
+)
 def test_padded_rows_not_packed(monkeypatch, case):
     monkeypatch.setattr(bc, "_PACK_PADDED", case != "off")
     batch = _padded()
@@ -348,6 +351,11 @@ def test_padded_rows_not_packed(monkeypatch, case):
         batch["shift_labels"] = batch["labels"].clone()
     elif case == "one_row":
         batch = _padded((60,), L = 100)
+    elif case == "class_labels":
+        # Sequence classification: one label per row, not per token.
+        batch["labels"] = torch.tensor([1, 0])
+    elif case == "pixel_values":
+        batch["pixel_values"] = torch.zeros(2, 3, 8, 8)
     out = bc.bucket_training_inputs(_Model().train(), batch)
     assert "packed_seq_lengths" not in out
     assert bc.BUCKET_STATS["converted"] == 0
