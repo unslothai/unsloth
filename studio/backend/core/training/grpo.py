@@ -464,7 +464,7 @@ def prompt_messages(value: Any, system_prompt: Optional[str]) -> list[dict]:
     if isinstance(value, (list, tuple)) and value and all(isinstance(m, dict) for m in value):
         messages = [
             {
-                "role": str(m.get("role") or m.get("from") or "user"),
+                "role": str(m.get("role") or m.get("from") or "user").strip().lower(),
                 "content": _content_text(m.get("content", m.get("value"))),
             }
             for m in value
@@ -493,8 +493,10 @@ def _final_assistant(value: Any) -> Optional[str]:
     assistant reply stays prompt history, not the answer."""
     if isinstance(value, (list, tuple)) and value:
         m = value[-1]
-        if isinstance(m, dict) and (m.get("role") or m.get("from")) in ("assistant", "gpt"):
-            return _content_text(m.get("content", m.get("value")))
+        if isinstance(m, dict):
+            role = str(m.get("role") or m.get("from") or "").strip().lower()
+            if role in ("assistant", "gpt"):
+                return _content_text(m.get("content", m.get("value")))
     return None
 
 
