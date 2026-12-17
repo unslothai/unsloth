@@ -435,6 +435,84 @@ test("ShareGPT import prefers non-empty role/content over empty from/value", () 
   );
 });
 
+test("ShareGPT turns under messages import as they do under conversations", () => {
+  for (const messages of [
+    [
+      { from: "system", value: "Be brief" },
+      { from: "human", value: "Hi" },
+      { from: "gpt", value: "Hello" },
+    ],
+    [
+      { role: "system", content: "Be brief" },
+      { role: " Human ", content: "Hi" },
+      { role: "GPT", content: "Hello" },
+    ],
+  ]) {
+    const [conversation] = parseImportText(
+      JSON.stringify({ messages }),
+      "sharegpt.jsonl",
+    );
+
+    assert.deepEqual(
+      conversation?.messages.map(({ role, content }) => ({
+        role,
+        text: (content as ReadonlyArray<{ text: string }>)[0]?.text,
+      })),
+      [
+        { role: "system", text: "Be brief" },
+        { role: "user", text: "Hi" },
+        { role: "assistant", text: "Hello" },
+      ],
+    );
+  }
+});
+
+test("a ShareGPT role in a messages list keeps images, part arrays and tool calls", () => {
+  const [conversation] = parseImportText(
+    JSON.stringify({
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "What is this?" },
+            { type: "image_url", image_url: { url: "data:image/png;base64,QUJD" } },
+          ],
+        },
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [{ id: "c1", type: "function", function: { name: "look", arguments: "{}" } }],
+        },
+        { role: "tool", tool_call_id: "c1", content: "a cat" },
+        { role: "gpt", content: "A cat." },
+        { role: "human", content: [{ type: "text", text: "Thanks" }] },
+      ],
+    }),
+    "mixed.jsonl",
+  );
+
+  assert.deepEqual(
+    conversation?.messages.map(({ role, content }) => ({ role, content })),
+    [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "What is this?" },
+          { type: "image", image: "data:image/png;base64,QUJD" },
+        ],
+      },
+      {
+        role: "assistant",
+        content: [
+          { type: "tool-call", toolCallId: "c1", toolName: "look", args: {}, argsText: "{}", result: "a cat" },
+        ],
+      },
+      { role: "assistant", content: [{ type: "text", text: "A cat." }] },
+      { role: "user", content: [{ type: "text", text: "Thanks" }] },
+    ],
+  );
+});
+
 test("null entries in an import record are skipped, not fatal", () => {
   for (const record of [
     { conversations: [null, { from: "gpt", value: "Hello" }] },

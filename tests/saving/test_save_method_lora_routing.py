@@ -35,6 +35,17 @@ def _function_source(name: str) -> str:
     raise AssertionError(f"{name} not found in unsloth/save.py")
 
 
+def _no_adapter_to_move_aside(save_directory):
+    """Stands in for save.py's _move_aside_lora_adapter (#23847), whose relative import cannot run in this
+    exec'd namespace; tests/test_merged_save_moves_adapter.py covers the real helper. No fixture leaves an
+    adapter in a merged destination, and one that does must fail here rather than pass with it unmoved."""
+    config = os.path.join(os.fspath(save_directory), "adapter_config.json")
+    assert not os.path.isfile(
+        config
+    ), f"a fixture left an adapter in the merged destination: {config}"
+    return None
+
+
 def _load(*names, **env):
     """Exec the named top-level functions against `env` and return the namespace."""
     # save.py imports this from models.mistral_format (#12144) and calls it on every merge and
@@ -58,6 +69,8 @@ def _load(*names, **env):
         "_with_bare_params4bit_state_dict": lambda model, original, args, kwargs: (args, kwargs),
         # FSDP2 adapter saves leave inference mode for DTensor params (#21419); no fixture is sharded.
         "_dtensor_state_dict_outside_inference_mode": lambda model: contextlib.nullcontext(),
+        # A merged save moves an earlier adapter out of its destination (#23847).
+        "_move_aside_lora_adapter": _no_adapter_to_move_aside,
         **env,
     }
     for name in names:
@@ -234,6 +247,8 @@ _GENERIC_SAVE_STUBBED_HELPERS = frozenset(
         "_qwen3_5_vlm_state_dict_for_save",
         "_determine_username",
         "unsloth_save_model",
+        # Moves an earlier adapter out of a merged destination (#23847); _load stubs it.
+        "_move_aside_lora_adapter",
         # Trained MTP head hooks: no head is attached in these fixtures.
         "_refuse_mtp_variant",
         "_attached_mtp_head",

@@ -10,13 +10,15 @@ import { readFastApiError } from "@/lib/format-fastapi-error";
 import type { toast } from "@/lib/toast";
 import { useEffect, useId, useState } from "react";
 import {
+  readSavedSampling,
+  writeSavedSampling,
+} from "../api/model-sampling-defaults-api";
+import {
   type SavedSampling,
-  fromApiSampling,
   recommendedSampling,
   sameSampling,
   samplingPayload,
   samplingSaveStatus,
-  toApiSampling,
 } from "../lib/sampling-memory";
 import type { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import type { InferenceStatusResponse } from "../types/api";
@@ -32,58 +34,11 @@ type Deps = {
   qwenThinking: typeof resolveQwenThinkingParams;
 };
 
-const DEFAULTS_URL = "/api/settings/model-sampling-defaults";
-
 const STATUS_KEYS: Record<string, TranslationKey> = {
   "Saved for this model": "chatExtras.samplingFooter.status.saved",
   "Unsaved changes": "chatExtras.samplingFooter.status.unsaved",
   "Saved settings will be forgotten": "chatExtras.samplingFooter.status.willForget",
 };
-
-async function readSavedSampling(
-  modelId: string,
-  signal: AbortSignal,
-): Promise<SavedSampling | null> {
-  const query = new URLSearchParams();
-  query.set("model_id", modelId);
-  const res = await authFetch(`${DEFAULTS_URL}?${query}`, { signal });
-  if (!res.ok) {
-    throw new Error(
-      await readFastApiError(
-        res,
-        translate("chatExtras.samplingFooter.readFailed"),
-      ),
-    );
-  }
-  const body = (await res.json()) as {
-    resolved?: Record<string, unknown> | null;
-  };
-  return fromApiSampling(body.resolved);
-}
-
-async function writeSavedSampling(
-  modelId: string,
-  /** null forgets the model. */
-  sampling: SavedSampling | null,
-): Promise<void> {
-  const res = await authFetch(DEFAULTS_URL, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      // biome-ignore lint/style/useNamingConvention: API schema
-      model_id: modelId,
-      sampling: toApiSampling(sampling),
-    }),
-  });
-  if (!res.ok) {
-    throw new Error(
-      await readFastApiError(
-        res,
-        translate("chatExtras.samplingFooter.saveFailed"),
-      ),
-    );
-  }
-}
 
 export default function SamplingFooter({
   store,

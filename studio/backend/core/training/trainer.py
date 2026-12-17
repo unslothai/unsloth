@@ -125,6 +125,15 @@ from utils.paths import (
 from trl import SFTTrainer, SFTConfig
 
 from .resume import SessionEta
+from .grpo import (
+    GRPOConfigError,
+    build_prompt_dataset,
+    drop_overlong_prompts,
+    build_reward_functions,
+    grpo_config_kwargs,
+    rl_metrics_from_logs,
+    total_grpo_steps,
+)
 from .training import (
     TrainingProgress,
     apply_save_strategy,
@@ -485,6 +494,7 @@ def _ignored_adapter_settings(
     use_dora = False,
     use_rslora = False,
     use_loftq = False,
+    use_pissa = False,
 ) -> list[str]:
     """Requested LoRA settings a continued adapter keeps from its own config instead."""
     adapter = next(iter(peft_config.values()), None) if isinstance(peft_config, dict) else None
@@ -511,6 +521,8 @@ def _ignored_adapter_settings(
     if use_loftq:
         # LoftQ only initializes a new adapter; an existing one keeps its weights.
         ignored.append("LoftQ initialization")
+    if use_pissa:
+        ignored.append("PiSSA initialization")
     # A string target is a PEFT regex or "all-linear"; only explicit lists compare cleanly.
     saved_targets = getattr(adapter, "target_modules", None)
     requested_list = target_modules if isinstance(target_modules, (list, tuple)) else []
@@ -562,11 +574,36 @@ def _has_quantized_weights(model) -> bool:
     return _has_quantized_linears(model, routed_ok = True)
 
 
-def _loftq_peft_kwargs(use_loftq) -> dict:
+def _loftq_peft_kwargs(use_loftq, use_pissa = False) -> dict:
     # PEFT ignores loftq_config unless init_lora_weights is "loftq", so the toggle alone trained plain LoRA.
-    if not use_loftq:
-        return {"loftq_config": None}
-    return {"init_lora_weights": "loftq", "loftq_config": {"loftq_bits": 4, "loftq_iter": 1}}
+    if use_loftq:
+        return {"init_lora_weights": "loftq", "loftq_config": {"loftq_bits": 4, "loftq_iter": 1}}
+    if use_pissa:
+        # Recorded as init_lora_weights so a reload or merged export rebuilds the same residual base.
+        return {"init_lora_weights": "pissa", "loftq_config": None}
+    return {"loftq_config": None}
+
+
+PISSA_NEEDS_16BIT = (
+    "PiSSA rewrites the base weights into a residual, so it needs a 16-bit model and this one is "
+    "loaded quantized. Choose LoRA (16-bit), or another LoRA variant."
+)
+
+
+def _route_loraplus(trainer, ratio) -> None:
+    """LoRA+ for trainers whose args lack loraplus_lr_ratio: set it, then build the optimizer through Unsloth's."""
+    if ratio is None:
+        return
+    args = trainer.args
+    if getattr(args, "loraplus_lr_ratio", None) is None:
+        object.__setattr__(args, "loraplus_lr_ratio", float(ratio))
+    from unsloth.trainer import UnslothTrainer
+
+    if isinstance(trainer, UnslothTrainer) or getattr(
+        type(trainer).create_optimizer, "_unsloth_lr_groups", False
+    ):
+        return
+    trainer.create_optimizer = types.MethodType(UnslothTrainer.create_optimizer, trainer)
 
 
 def _with_compat_chat_template(tokenizer, lookup_name, hf_token, **kwargs):
@@ -704,6 +741,8 @@ class UnslothTrainer:
         self._gpu_ids = None
         self._offload_layer_devices = None
         self._offload_plan_shape = {}
+        # GRPO with vLLM generation: fast_inference kwargs for the text model load.
+        self._fast_inference_kwargs = {}
         # True until a probe says otherwise, so a path that never probes cannot trip the inconclusive-detection guard.
         self._audio_type_known = True
         self._is_dataset_audio = False
@@ -1396,6 +1435,7 @@ class UnslothTrainer:
                 )
 
                 num_tokens = getattr(state, "num_input_tokens_seen", None)
+                rl_metrics = rl_metrics_from_logs(logs)
 
                 trainer_ref._update_progress(
                     step = current_step,
@@ -1410,6 +1450,7 @@ class UnslothTrainer:
                     grad_norm = grad_norm,
                     num_tokens = num_tokens,
                     eval_loss = logs.get("eval_loss", None),
+                    rl_metrics = rl_metrics,
                     is_run_summary = is_run_summary,
                     offload = trainer_ref._offload_snapshot(),
                     status_message = (
@@ -1469,15 +1510,8 @@ class UnslothTrainer:
         )
 
     def _early_stopping_summary(self) -> str:
-        es = self._early_stopping
-        if es is None:
-            return ""
-        summary = f"Stopped early at step {es.stopped_at}. " if es.stopped_at is not None else ""
-        if es.restored:
-            summary += f"Kept the weights from step {es.best_step} (eval loss {es.best_loss:.4f}). "
-        elif es.restore_failed:
-            summary += f"Could not restore the best weights from step {es.best_step}. "
-        return summary
+        from core.training.early_stopping import early_stopping_summary
+        return early_stopping_summary(self._early_stopping)
 
     def _calculate_total_steps(self, num_samples, batch_size, grad_accum, num_epochs, max_steps):
         """Calculate total training steps from dataset size and training params."""
@@ -2082,6 +2116,7 @@ class UnslothTrainer:
                     use_gradient_checkpointing = use_gradient_checkpointing,
                     on_model_resolved = on_model_resolved,
                     **self._offload_load_kwargs(device_map),
+                    **self._fast_inference_kwargs,
                 )
                 logger.info("Loaded text model")
                 # The config probe misses a Hub LoRA (no config.json), but core loads a diffusion base through
@@ -2208,13 +2243,18 @@ class UnslothTrainer:
         use_loftq,
         use_dora,
         random_state = 3407,
+        use_pissa = False,
     ) -> bool:
         """LoRA for a text-diffusion model through its profile. Studio's default target list names
         autoregressive projections (LLaDA has none of o/gate/down_proj, and the MoE families must keep their
         experts and router frozen), so the default list means "the profile's own targets"."""
         from unsloth import FastModel
 
-        unsupported = [name for name, on in (("DoRA", use_dora), ("LoftQ", use_loftq)) if on]
+        unsupported = [
+            name
+            for name, on in (("DoRA", use_dora), ("LoftQ", use_loftq), ("PiSSA", use_pissa))
+            if on
+        ]
         if unsupported:
             raise ValueError(
                 f"{' and '.join(unsupported)} {'is' if len(unsupported) == 1 else 'are'} not supported "
@@ -2287,6 +2327,7 @@ class UnslothTrainer:
         use_dora: bool = False,
         modules_to_save: list = None,
         random_state: int = 3407,
+        use_pissa: bool = False,
     ) -> bool:
         try:
             if self.model is None:
@@ -2329,6 +2370,7 @@ class UnslothTrainer:
                     use_dora = use_dora,
                     use_rslora = use_rslora,
                     use_loftq = use_loftq,
+                    use_pissa = use_pissa,
                 )
                 status = "Continuing from existing LoRA adapters"
                 if ignored:
@@ -2347,6 +2389,9 @@ class UnslothTrainer:
                 logger.warning(LOFTQ_SKIPPED_ON_QUANTIZED)
                 self._update_progress(status_message = LOFTQ_SKIPPED_ON_QUANTIZED)
                 use_loftq = False
+            if use_pissa and _has_quantized_weights(self.model):
+                # Unlike LoftQ, never train on silently: the run asked for a different adapter init.
+                raise ValueError(PISSA_NEEDS_16BIT)
 
             if getattr(self, "diffusion_lm_profile", None):
                 return self._prepare_diffusion_lora(
@@ -2360,6 +2405,7 @@ class UnslothTrainer:
                     use_loftq = use_loftq,
                     use_dora = use_dora,
                     random_state = random_state,
+                    use_pissa = use_pissa,
                 )
 
             # LoRA/QLoRA. "all-linear" is a PEFT keyword targeting every linear layer.
@@ -2424,7 +2470,7 @@ class UnslothTrainer:
                     random_state = random_state,
                     use_rslora = use_rslora,
                     use_dora = use_dora,
-                    **_loftq_peft_kwargs(use_loftq),
+                    **_loftq_peft_kwargs(use_loftq, use_pissa),
                     **self._offload_peft_kwargs(),
                 )
                 if self.is_audio_vlm:
@@ -2456,7 +2502,7 @@ class UnslothTrainer:
                     random_state = random_state,
                     use_rslora = use_rslora,
                     use_dora = use_dora,
-                    **_loftq_peft_kwargs(use_loftq),
+                    **_loftq_peft_kwargs(use_loftq, use_pissa),
                     task_type = None,
                 )
 
@@ -2476,7 +2522,7 @@ class UnslothTrainer:
                     random_state = random_state,
                     use_rslora = use_rslora,
                     use_dora = use_dora,
-                    **_loftq_peft_kwargs(use_loftq),
+                    **_loftq_peft_kwargs(use_loftq, use_pissa),
                 )
 
             elif self.is_vlm:
@@ -2501,7 +2547,7 @@ class UnslothTrainer:
                     random_state = random_state,
                     use_rslora = use_rslora,
                     use_dora = use_dora,
-                    **_loftq_peft_kwargs(use_loftq),
+                    **_loftq_peft_kwargs(use_loftq, use_pissa),
                     modules_to_save = modules_to_save,
                     **self._offload_peft_kwargs(),
                     **self._qat_peft_kwargs(),
@@ -2523,7 +2569,7 @@ class UnslothTrainer:
                     random_state = random_state,
                     use_rslora = use_rslora,
                     use_dora = use_dora,
-                    **_loftq_peft_kwargs(use_loftq),
+                    **_loftq_peft_kwargs(use_loftq, use_pissa),
                     modules_to_save = modules_to_save,
                     **self._offload_peft_kwargs(),
                     **self._qat_peft_kwargs(),
@@ -3727,6 +3773,7 @@ class UnslothTrainer:
         max_train_rows: Optional[int] = None,
         max_train_rows_seed: int = 3407,
         prefer_native_alpaca: bool = False,
+        grpo: Optional[dict] = None,
     ) -> Optional[tuple]:
         """hf_token must reach every load_dataset call; otherwise gated datasets read the ambient
         HF_TOKEN."""
@@ -4296,6 +4343,9 @@ class UnslothTrainer:
                         eval_dataset, self._preprocess_dac_dataset, custom_format_mapping
                     ),
                 )
+
+            if grpo is not None:
+                return self._prepare_grpo_dataset(dataset, grpo)
 
             if raw_text_mode:
                 # Name the env var: a stale world size from mpirun/HPC images is otherwise invisible.
@@ -4876,8 +4926,16 @@ class UnslothTrainer:
             f"columns are mapped correctly for '{model}'."
         )
 
-    def _train_worker(self, dataset: Dataset | dict, **training_args):
-        """Streaming datasets always arrive wrapped in the dict, never as a bare IterableDataset."""
+    def _train_worker(
+        self,
+        dataset: Dataset | dict,
+        grpo: dict | None = None,
+        **training_args,
+    ):
+        """Streaming datasets always arrive wrapped in the dict, never as a bare IterableDataset.
+        A GRPO run (grpo settings set) trains through _train_grpo instead."""
+        if grpo is not None:
+            return self._train_grpo(dataset, grpo = grpo, **training_args)
         try:
             # On spawn, compiled-cache dirs go on sys.path/PYTHONPATH before dataset.map() so workers can import.
             if sys.platform in ("win32", "darwin"):
@@ -4928,6 +4986,7 @@ class UnslothTrainer:
                 if eval_dataset is not None:
                     trainer_kwargs["eval_dataset"] = eval_dataset
                 self.trainer = HFTrainer(**trainer_kwargs)
+                _route_loraplus(self.trainer, training_args.get("loraplus_lr_ratio"))
                 self.trainer.add_callback(self._create_progress_callback())
                 self._attach_early_stopping(training_args)
                 # Unsloth publishes progress itself, so HF's stdout callbacks are pure duplication in a log that has
@@ -4978,6 +5037,7 @@ class UnslothTrainer:
                 if eval_dataset is not None:
                     trainer_kwargs["eval_dataset"] = eval_dataset
                 self.trainer = HFTrainer(**trainer_kwargs)
+                _route_loraplus(self.trainer, training_args.get("loraplus_lr_ratio"))
                 self.trainer.add_callback(self._create_progress_callback())
                 self._attach_early_stopping(training_args)
                 _drop_hf_stdout_callbacks(self.trainer)
@@ -5039,6 +5099,7 @@ class UnslothTrainer:
                     trainer_kwargs["eval_dataset"] = eval_dataset
 
                 self.trainer = Seq2SeqTrainer(**trainer_kwargs)
+                _route_loraplus(self.trainer, training_args.get("loraplus_lr_ratio"))
                 self.trainer.add_callback(self._create_progress_callback())
                 self._attach_early_stopping(training_args)
                 _drop_hf_stdout_callbacks(self.trainer)
@@ -5318,6 +5379,8 @@ class UnslothTrainer:
                 # TRL defaults this on, and train() re-enables checkpointing from it.
                 "gradient_checkpointing": bool(self._use_gradient_checkpointing),
             }
+            if training_args.get("loraplus_lr_ratio") is not None:
+                config_args["loraplus_lr_ratio"] = float(training_args["loraplus_lr_ratio"])
             if training_args.get("enable_tensorboard", False):
                 config_args["logging_dir"] = str(
                     resolve_tensorboard_dir(training_args.get("tensorboard_dir"))
@@ -5599,6 +5662,7 @@ class UnslothTrainer:
                     if eval_dataset is not None:
                         trainer_kwargs["eval_dataset"] = eval_dataset
                     self.trainer = DiffusionTrainer(**trainer_kwargs)
+                    _route_loraplus(self.trainer, training_args.get("loraplus_lr_ratio"))
                     logger.info(
                         f"Text-diffusion trainer: {type(self.trainer).__name__} "
                         f"(profile {self.diffusion_lm_profile})\n"
@@ -5872,6 +5936,158 @@ class UnslothTrainer:
             self._release_online_dataloader()
             if self._early_stopping is not None:
                 self._early_stopping.release_best_weights()
+            self.is_training = False
+
+    def _prepare_grpo_dataset(self, dataset, grpo: dict) -> Optional[tuple]:
+        """Prompt-only rows (prompt as chat messages, optional answer) for GRPOTrainer; no eval split."""
+        _raise_if_empty_train_split(dataset, "")
+        if detect_streaming_dataset(dataset):
+            raise ValueError("GRPO needs the whole prompt dataset; turn off dataset streaming.")
+        try:
+            mapped, prompt_col, answer_col = build_prompt_dataset(
+                dataset,
+                prompt_column = grpo.get("prompt_column"),
+                answer_column = grpo.get("answer_column"),
+                system_prompt = grpo.get("system_prompt"),
+                rewards = grpo.get("rewards") or [],
+            )
+        except GRPOConfigError as exc:
+            self._update_progress(error = str(exc))
+            return None
+        if self.should_stop:
+            return None
+        n = len(mapped)
+        detail = f"prompt column '{prompt_col}'" + (
+            f", answer column '{answer_col}'" if answer_col else ", no answer column"
+        )
+        logger.info(f"GRPO dataset ready: {n:,} prompts ({detail})\n")
+        self._update_progress(status_message = f"Dataset ready ({n:,} prompts, {detail})")
+        return (
+            {
+                "dataset": mapped,
+                "detected_format": "grpo_prompts",
+                "final_format": "grpo_prompts",
+                "success": True,
+            },
+            None,
+        )
+
+    def _train_grpo(self, dataset: Dataset | dict, grpo: dict, **training_args):
+        """GRPO on the prepared LoRA model with Unsloth's patched TRL GRPOTrainer and the built-in rewards."""
+        try:
+            from trl import GRPOConfig, GRPOTrainer
+            from unsloth.optimizers.muon import build_training_args
+
+            self.batch_size = training_args.get("batch_size", 2)
+            self.max_seq_length = training_args.get("max_seq_length", 2048)
+            self.gradient_accumulation_steps = training_args.get("gradient_accumulation_steps", 4)
+            self.training_start_time = time.time()
+            self._update_progress(is_training = True, error = None)
+            if (
+                training_args.get("enable_wandb", False)
+                and training_args.get("wandb_token")
+                and _parallel_launch.is_main_rank()
+            ):
+                os.environ["WANDB_API_KEY"] = training_args["wandb_token"]
+                import wandb
+                wandb.init(project = training_args.get("wandb_project", "unsloth-training"))
+
+            output_dir = training_args.get("output_dir")
+            train_dataset = dataset["dataset"] if isinstance(dataset, dict) else dataset
+            # The same template the SFT path renders chat rows with; TRL applies it to each prompt.
+            self.tokenizer = get_training_chat_template(
+                self.tokenizer, self.model_name, "chatml_messages"
+            )
+            if not getattr(self.tokenizer, "chat_template", None):
+                raise ValueError(
+                    "GRPO renders prompts with the model's chat template, and this tokenizer has none."
+                )
+            reward_funcs, reward_weights = build_reward_functions(grpo.get("rewards") or [])
+            config_args = {
+                "per_device_train_batch_size": self.batch_size,
+                "gradient_accumulation_steps": self.gradient_accumulation_steps,
+                "num_train_epochs": training_args.get("num_epochs", 1),
+                "learning_rate": training_args.get("learning_rate", 5e-6),
+                "fp16": not is_bfloat16_supported(),
+                "bf16": is_bfloat16_supported(),
+                "logging_steps": 1,
+                "weight_decay": training_args.get("weight_decay", 0.001),
+                "seed": training_args.get("random_seed", 3407),
+                "output_dir": output_dir,
+                "report_to": _build_report_targets(training_args),
+                "disable_tqdm": _hf_stdout_progress_disabled(),
+                "optim": training_args.get("optim", "adamw_8bit"),
+                "lr_scheduler_type": training_args.get("lr_scheduler_type", "linear"),
+                "reward_weights": reward_weights,
+                **grpo_config_kwargs(grpo, self.max_seq_length),
+            }
+            if training_args.get("loraplus_lr_ratio") is not None:
+                config_args["loraplus_lr_ratio"] = float(training_args["loraplus_lr_ratio"])
+            if training_args.get("enable_tensorboard", False):
+                config_args["logging_dir"] = str(
+                    resolve_tensorboard_dir(training_args.get("tensorboard_dir"))
+                )
+            if training_args.get("warmup_ratio") is not None:
+                config_args["warmup_ratio"] = training_args["warmup_ratio"]
+            elif training_args.get("warmup_steps") is not None:
+                config_args["warmup_steps"] = training_args["warmup_steps"]
+            apply_save_strategy(
+                config_args,
+                training_args.get("save_steps", 0),
+                training_args.get("save_total_limit", 2),
+            )
+            max_steps = int(training_args.get("max_steps") or 0)
+            if max_steps > 0:
+                del config_args["num_train_epochs"]
+                config_args["max_steps"] = max_steps
+            self._apply_muon_ddp_optim_args(config_args)
+            logger.info(f"GRPO configuration: {config_args}\n")
+            train_dataset, dropped = drop_overlong_prompts(
+                train_dataset, self.tokenizer, config_args["max_prompt_length"]
+            )
+            if dropped:
+                message = (
+                    f"Dropped {dropped:,} prompts over max_prompt_length "
+                    f"({config_args['max_prompt_length']} tokens); {len(train_dataset):,} remain"
+                )
+                logger.info(message + "\n")
+                self._update_progress(status_message = message)
+
+            self.trainer = GRPOTrainer(
+                model = self.model,
+                processing_class = self.tokenizer,
+                reward_funcs = reward_funcs,
+                args = build_training_args(GRPOConfig, **config_args),
+                train_dataset = train_dataset,
+            )
+            self.trainer.add_callback(self._create_progress_callback())
+            _drop_hf_stdout_callbacks(self.trainer)
+
+            total_steps = total_grpo_steps(
+                len(train_dataset),
+                config_args["num_generations"],
+                self.batch_size,
+                self.gradient_accumulation_steps,
+                training_args.get("num_epochs", 1),
+                max_steps,
+            )
+            self._update_progress(
+                total_steps = total_steps, status_message = "Starting GRPO training..."
+            )
+            logger.info("Starting GRPO training...\n")
+            self.trainer.train(
+                resume_from_checkpoint = checked_resume_checkpoint(
+                    training_args.get("resume_from_checkpoint")
+                )
+            )
+            self._finalize_training(output_dir, "GRPO")
+        except Exception as e:
+            import traceback
+
+            logger.error(f"GRPO training error: {e}")
+            logger.error(f"Full traceback:\n{traceback.format_exc()}")
+            self._update_progress(is_training = False, error = str(e))
+        finally:
             self.is_training = False
 
     def _patch_adapter_config(self, output_dir: str) -> None:

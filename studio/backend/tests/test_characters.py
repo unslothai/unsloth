@@ -421,6 +421,18 @@ def test_voice_is_kept_in_extensions_survives_replace_and_never_exports(client):
         json = {"name": "Vox", "firstMes": "Hi.", "voice": {"providerVoice": "nova"}},
     ).json()
     assert created["voice"] == {"providerVoice": "nova"}
+    own = {
+        "engine": "custom",
+        "providerId": "macbook",
+        "providerModel": "Qwen3-TTS-12Hz-1.7B-CustomVoice-GGUF",
+        "providerVoice": "v1",
+        "providerInstructions": "Warm and slow.",
+    }
+    patched = client.patch(f"/api/characters/{created['id']}", json = {"voice": own}).json()
+    assert patched["voice"] == own
+    too_long = {"providerInstructions": "x" * 2001}
+    rejected = client.patch(f"/api/characters/{created['id']}", json = {"voice": too_long})
+    assert rejected.status_code == 422
 
 
 def test_model_is_kept_in_extensions_and_never_exports(client):
@@ -716,6 +728,7 @@ def test_fill_names_handles_both_macro_spellings():
         chats.fill_names("{{char}} & <USER> & {{ User }}", "Ann", "Pat\\1")
         == "Ann & Pat\\1 & Pat\\1"
     )
+    assert chats.fill_names("<CHAR> waves at <char>", "Ann", "Pat") == "Ann waves at Ann"
 
 
 def test_malformed_cards_are_read_or_refused_cleanly():
@@ -953,7 +966,7 @@ def test_assistant_defaults_seed_a_one_on_one_chat_only(client):
     assert settings["ragSource"] == {"type": "kb", "kbId": "kb-1"}
     assert settings["mcpEnabledForChat"] is True
     assert settings["reasoningEnabled"] is True and settings["reasoningEffort"] == "high"
-    assert settings["webFetchToolsEnabled"] is False and settings["imageToolsEnabled"] is False
+    assert settings["webFetchToolsEnabled"] is False
 
     other = client.post("/api/characters", json = {"name": "Rin", "description": "A swordswoman."})
     group = client.post(

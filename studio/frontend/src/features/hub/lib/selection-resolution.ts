@@ -442,6 +442,17 @@ export function resolveDiscoverSelection({
   };
 }
 
+/** The Discover row the detail pane renders. The pane opens from ?model, which reaches the selection
+ *  one effect later; until then the resolver's first-row fallback is a row nobody opened (in feed
+ *  mode the trending feed's first row, not the master list's row the split view previews), and
+ *  rendering it mounted that model's detail and fetched its variant listing for nothing. */
+export function discoverDetailSelectionId(
+  selectionInputId: string | null,
+  resolvedSelectedId: string | null,
+): string | null {
+  return selectionInputId ? resolvedSelectedId : null;
+}
+
 export function resolveDownloadedSelection({
   selectedId,
   inventoryReady = true,

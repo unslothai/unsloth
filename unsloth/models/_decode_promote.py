@@ -80,6 +80,17 @@ def _bucket(n):
     return 1 << max(0, int(n) - 1).bit_length()
 
 
+def _config_attr(
+    config,
+    name,
+    default = None,
+):
+    try:
+        return getattr(config, name, default)
+    except Exception:  # a per-layer attribute read from a heterogeneous config (Gemma 4 head_dim)
+        return default
+
+
 def _kv_bytes(model, rows, tokens):
     """KV bytes: every attention layer counts the full length, sliding ones too (the fast decode buffers keep it all)."""
     config = getattr(model, "config", None)
@@ -87,23 +98,48 @@ def _kv_bytes(model, rows, tokens):
     if config is None:
         return 0
     layers = int(getattr(config, "num_hidden_layers", 0) or 0)
-    heads = int(
-        getattr(config, "num_key_value_heads", None)
-        or getattr(config, "num_attention_heads", 0)
-        or 0
-    )
-    head_dim = getattr(config, "head_dim", None)
-    if head_dim is None and heads:
-        head_dim = int(getattr(config, "hidden_size", 0) or 0) // max(
-            1, int(getattr(config, "num_attention_heads", heads) or heads)
+    per_layer = _config_attr(config, "per_layer_config")
+
+    def per_token(
+        layer,
+        kv_heads = None,
+        head_dim = None,
+    ):
+        heads = int(
+            kv_heads
+            or _config_attr(layer, "num_key_value_heads")
+            or _config_attr(layer, "num_attention_heads", 0)
+            or 0
+        )
+        head_dim = head_dim or _config_attr(layer, "head_dim")
+        if head_dim is None and heads:
+            head_dim = int(_config_attr(layer, "hidden_size", 0) or 0) // max(
+                1, int(_config_attr(layer, "num_attention_heads", heads) or heads)
+            )
+        return 2 * heads * int(head_dim or 0) * 2
+
+    shared = full = None
+    if per_layer is None:
+        shared = per_token(config)
+        # Gemma 4 before per_layer_config: full-attention layers keep their own head_dim / kv heads.
+        full = per_token(
+            config,
+            _config_attr(config, "num_global_key_value_heads"),
+            _config_attr(config, "global_head_dim"),
         )
     types = list(getattr(config, "layer_types", None) or ["full_attention"] * layers)
-    per_token = 2 * heads * int(head_dim or 0) * 2
     total = 0
-    for kind in types[:layers] if layers else types:
+    for index, kind in enumerate(types[:layers] if layers else types):
         if "linear" in kind or "mamba" in kind:
             continue
-        total += per_token * tokens
+        if shared is None:
+            try:
+                layer = per_layer[index]
+            except Exception:
+                layer = config
+            total += per_token(layer) * tokens
+        else:
+            total += (full if kind == "full_attention" else shared) * tokens
     return total * rows
 
 
@@ -120,13 +156,19 @@ def _working_set(model, key):
     return max(_FLOOR_BYTES, int(scaled))
 
 
+def _usable_bytes(model, device):
+    """What this process may still allocate on `device`, held under the load's max_memory and memory fraction."""
+    from unsloth.models._utils import _offload_free_bytes
+    return _offload_free_bytes(model, [device])[device]
+
+
 def _promote(model, swapper, device, need):
     torch.cuda.empty_cache()
-    free, _ = torch.cuda.mem_get_info(device)
+    free = _usable_bytes(model, device)
     if free < need and swapper.__dict__.get("_vram_demotable"):
         demote_for_training(model)
         torch.cuda.empty_cache()
-        free, _ = torch.cuda.mem_get_info(device)
+        free = _usable_bytes(model, device)
     budget = free - need
     if budget <= 0:
         return 0, 0, 0.0

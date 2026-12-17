@@ -25,6 +25,7 @@ FUSIONS = {
 }
 PENDING = "GGML_VK_GDN_PENDING"
 CONV_REPLAY = "GGML_VK_CONV_REPLAY"
+HC_UP_PRE = "GGML_VK_HC_UP_PRE"
 
 
 @pytest.fixture
@@ -41,12 +42,15 @@ def select(tmp_path):
         env = None,
         switch = None,
         conv_replay_switch = None,
+        hc_up_pre_switch = None,
     ):
         switch_map = {}
         if switch is not None:
             switch_map[lc._QWEN4_VK_FUSIONS_ENV] = switch
         if conv_replay_switch is not None:
             switch_map[lc._QWEN4_VK_CONV_REPLAY_ENV] = conv_replay_switch
+        if hc_up_pre_switch is not None:
+            switch_map[lc._QWEN4_VK_HC_UP_PRE_ENV] = hc_up_pre_switch
         return lc._vk_pin_env(
             cmd,
             env or {},
@@ -191,3 +195,67 @@ def test_conv_replay_requires_base_mtp2_stack(select, tmp_path):
     (tmp_path / "libggml-vulkan.so").write_bytes(CONV_REPLAY.encode() + b"\0")
     (tmp_path / "libllama.so.1").write_bytes(PENDING.encode() + b"\0")
     assert select() is None
+
+
+def test_hc_up_pre_added_on_plain_and_mtp2_when_backend_carries_it(select, tmp_path):
+    (tmp_path / "libggml-vulkan.so").write_bytes(
+        b"\0".join(k.encode() for k in (*FUSIONS, PENDING, HC_UP_PRE)) + b"\0"
+    )
+    assert select() == {**FUSIONS, PENDING: "1", HC_UP_PRE: "1"}
+    assert select(cmd = CMD) == {**FUSIONS, HC_UP_PRE: "1"}
+    assert select(cmd = CMD + ["--spec-type", "none"]) == {**FUSIONS, HC_UP_PRE: "1"}
+    (tmp_path / "libggml-vulkan.so").write_bytes(
+        b"\0".join(k.encode() for k in (*FUSIONS, PENDING, CONV_REPLAY, HC_UP_PRE)) + b"\0"
+    )
+    assert select() == {**FUSIONS, PENDING: "1", CONV_REPLAY: "1", HC_UP_PRE: "1"}
+    assert select(cmd = CMD) == {**FUSIONS, HC_UP_PRE: "1"}
+
+
+@pytest.mark.parametrize("switch", ["0", "off", "false"])
+def test_hc_up_pre_kill_switch_keeps_other_pins(select, tmp_path, switch):
+    (tmp_path / "libggml-vulkan.so").write_bytes(
+        b"\0".join(k.encode() for k in (*FUSIONS, PENDING, CONV_REPLAY, HC_UP_PRE)) + b"\0"
+    )
+    assert select(hc_up_pre_switch = switch) == {**FUSIONS, PENDING: "1", CONV_REPLAY: "1"}
+    assert select(cmd = CMD, hc_up_pre_switch = switch) == FUSIONS
+    assert select(switch = switch) is None
+    assert select(cmd = CMD, switch = switch) is None
+
+
+def test_hc_up_pre_kill_switch_reads_process_env(select, tmp_path, monkeypatch):
+    (tmp_path / "libggml-vulkan.so").write_bytes(
+        b"\0".join(k.encode() for k in (*FUSIONS, PENDING, HC_UP_PRE)) + b"\0"
+    )
+    monkeypatch.delenv(lc._QWEN4_VK_FUSIONS_ENV, raising = False)
+    monkeypatch.delenv(lc._QWEN4_VK_HC_UP_PRE_ENV, raising = False)
+
+    def run(cmd):
+        return lc._vk_pin_env(cmd, {}, lib_dir = tmp_path, devices = (CARD,))
+
+    assert run(CMD + MTP) == {**FUSIONS, PENDING: "1", HC_UP_PRE: "1"}
+    assert run(CMD) == {**FUSIONS, HC_UP_PRE: "1"}
+    monkeypatch.setenv(lc._QWEN4_VK_HC_UP_PRE_ENV, "0")
+    assert run(CMD + MTP) == {**FUSIONS, PENDING: "1"}
+    assert run(CMD) == FUSIONS
+
+
+@pytest.mark.parametrize("value", ["", "0", "1"])
+def test_inherited_hc_up_pre_owns_the_group(select, tmp_path, value):
+    (tmp_path / "libggml-vulkan.so").write_bytes(
+        b"\0".join(k.encode() for k in (*FUSIONS, PENDING, HC_UP_PRE)) + b"\0"
+    )
+    assert select(env = {HC_UP_PRE: value}) is None
+    assert select(cmd = CMD, env = {HC_UP_PRE: value}) is None
+
+
+def test_hc_up_pre_requires_base_stack(select, tmp_path):
+    (tmp_path / "libggml-vulkan.so").write_bytes(
+        b"\0".join(k.encode() for k in (*FUSIONS, PENDING, HC_UP_PRE)) + b"\0"
+    )
+    (tmp_path / "libllama.so.1").write_bytes(b"old")
+    assert select() is None
+    assert select(cmd = CMD) == {**FUSIONS, HC_UP_PRE: "1"}
+    (tmp_path / "libggml-vulkan.so").write_bytes(HC_UP_PRE.encode() + b"\0")
+    (tmp_path / "libllama.so.1").write_bytes(PENDING.encode() + b"\0")
+    assert select() is None
+    assert select(cmd = CMD) is None

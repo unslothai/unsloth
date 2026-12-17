@@ -39,6 +39,8 @@ on:
       - 'tests/studio/playwright_server_source_folders.py'
       - 'tests/studio/playwright_browser_agent_select.py'
       - 'tests/studio/playwright_browser_agent_read.py'
+      - 'tests/studio/playwright_browser_agent_names.py'
+      - 'tests/studio/playwright_browser_agent_enter.py'
       - 'tests/studio/playwright_tool_activity.py'
       - 'tests/studio/playwright_stream_pacing.py'
       - 'tests/studio/playwright_code_block_flicker.py'
@@ -114,6 +116,8 @@ on:
       - 'tests/studio/playwright_server_source_folders.py'
       - 'tests/studio/playwright_browser_agent_select.py'
       - 'tests/studio/playwright_browser_agent_read.py'
+      - 'tests/studio/playwright_browser_agent_names.py'
+      - 'tests/studio/playwright_browser_agent_enter.py'
       - 'tests/studio/playwright_tool_activity.py'
       - 'tests/studio/playwright_stream_pacing.py'
       - 'tests/studio/playwright_code_block_flicker.py'
@@ -581,6 +585,8 @@ jobs:
             run_check server_source_folders 10m env SMOKE_OUT="$RUNNER_TEMP/server-source-folders" \
               python3 tests/studio/playwright_server_source_folders.py
             run_check browser_agent_read 5m python3 tests/studio/playwright_browser_agent_read.py
+            run_check browser_agent_names 5m python3 tests/studio/playwright_browser_agent_names.py
+            run_check browser_agent_enter 5m python3 tests/studio/playwright_browser_agent_enter.py
             run_check long_chat_renders 5m python3 tests/studio/playwright_long_chat_renders.py
             # A drag step moves one node; the other nodes of the graph must not re-render.
             run_check recipe_drag_renders 5m python3 tests/studio/playwright_recipe_drag_renders.py
