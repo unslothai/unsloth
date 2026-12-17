@@ -8,14 +8,12 @@ from typing import Any
 
 
 def frame_interval(frame: Any, relative: float, rate: float) -> tuple[float, float]:
-    """Return the relative start and the duration to use if this is the final picture."""
     nominal = 1 / rate
     base = getattr(frame, "time_base", None)
     if not base or os.environ.get("UNSLOTH_COSMOS3_FRAME_TIMING", "1") == "0":
         return relative, nominal
     tick = float(base)
-    # Matroska rounds frame times: snap to the nearest slot (not by decode index, which a dropped
-    # frame shifts) within one tick, since this time and the first frame's are each rounded.
+    # Matroska rounds times: snap to the nearest slot within a tick, not by decode index (a dropped frame shifts it).
     expected = round(relative * rate) / rate
     rounded = 0 < tick < nominal / 2 and abs(relative - expected) <= tick + 1e-9
     if rounded:
