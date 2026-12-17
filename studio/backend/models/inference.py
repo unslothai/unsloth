@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
 import base64
+import os
 import re
 import time
 import uuid
@@ -6041,7 +6042,8 @@ class DiffusionGenerateRequest(BaseModel):
     variation_seed: Optional[int] = Field(
         None,
         ge = 0,
-        le = 2**32 - 1,
+        # The variation seed saved for image i is base + i, possibly past uint32.
+        le = 2**32 - 1 if os.environ.get("UNSLOTH_SD_WIDE_VARIATION_SEEDS") == "0" else 2**53 - 1,
         description = "Variation seed (AUTOMATIC1111 subseed): the seed's noise is slerped toward this "
         "seed's noise by variation_strength. Omitted with a strength: random. Text-to-image only.",
     )
@@ -6203,6 +6205,11 @@ class DiffusionGenerateRequest(BaseModel):
                 "seed + batch_size - 1 must not exceed 2**53 - 1 so every per-image seed "
                 "stays JSON-safe (lower the seed or the batch_size)"
             )
+        if self.variation_strength and self.variation_seed is not None:
+            # List-driven batches save one variation seed per job, even across forward chunks.
+            count = len(self.prompts or self.seeds or []) or self.batch_size
+            if self.variation_seed + count - 1 > 2**53 - 1:
+                raise ValueError("variation_seed plus the last image index must be JSON-safe")
         return self
 
 
