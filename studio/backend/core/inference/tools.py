@@ -92,6 +92,7 @@ from core.inference.mcp_image import (
     strip_attached_image_note,
 )
 from core.inference.mcp_client import (
+    REFUSED_SERVER,
     UNREACHABLE_SERVER,
     MCP_RESOURCE_TOOL,
     MCP_TOOL_PREFIX,
@@ -14565,6 +14566,7 @@ _MCP_LISTING_FORCED: ContextVar = ContextVar("mcp_listing_forced", default = Non
 _MCP_LISTING_IMAGE: ContextVar = ContextVar("mcp_listing_image", default = False)
 _MCP_LISTING_REMEMBER: ContextVar = ContextVar("mcp_listing_remember", default = True)
 _MCP_SERVER_IDS: ContextVar[frozenset[str] | None] = ContextVar("mcp_server_ids", default = None)
+_MCP_ALLOW_DISABLED: ContextVar[bool] = ContextVar("mcp_allow_disabled", default = False)
 # A dict set per request, so the listing can fill it from a thread running in a copy of the request's context.
 _MCP_LISTING_MATCHES: ContextVar = ContextVar("mcp_listing_matches", default = None)
 # (account, thread) -> MCP tools the thread ran while they were deferred, oldest first.
@@ -14964,6 +14966,36 @@ def mcp_match_exchange(messages: list[dict], tools) -> dict | None:
             sources = None,
         )
     return {**exchange, "names": names}
+
+
+def mcp_restored_names(messages: list[dict], tools, ctx) -> tuple[str, ...]:
+    """MCP tools beyond the listing for a loop that sends each as a full schema: the latest matches and run
+    tools first, then the newest searched in ``messages``, while they fit the share one search may load."""
+    tool_names = {(t.get("function") or {}).get("name") for t in tools or [] if isinstance(t, dict)}
+    if MCP_TOOL_SEARCH_NAME not in tool_names or not messages:
+        return ()
+    box = _MCP_LISTING_MATCHES.get() or {}
+    # Unlike mcp_match_exchange, history counts without a thread or a match box.
+    order = [
+        name
+        for name in dict.fromkeys(
+            [*(box.get("names") or []), *_mcp_searched_names(list(reversed(messages)))]
+        )
+        if name not in tool_names
+    ]
+    if not isinstance(ctx, int) or ctx <= 0:
+        return tuple(order)
+    specs = mcp_tool_specs(order)
+    left = ctx * _MCP_TOOL_LOAD_SHARE
+    kept = []
+    for name in order:
+        if name not in specs:
+            continue
+        cost = _text_token_cost(json.dumps(specs[name], separators = (",", ":")), ctx)
+        if cost <= left:
+            kept.append(name)
+            left -= cost
+    return tuple(kept)
 
 
 def _mcp_searched_names(messages: list[dict]) -> list[str]:
@@ -15469,8 +15501,20 @@ def mcp_project_excludes(server_id: str, session_id: str | None) -> bool:
     return selected is not None and server_id not in selected
 
 
-def set_mcp_server_scope(server_ids: frozenset[str] | None) -> None:
+def set_mcp_server_scope(
+    server_ids: frozenset[str] | None, *, allow_disabled: bool = False
+) -> None:
     _MCP_SERVER_IDS.set(server_ids)
+    _MCP_ALLOW_DISABLED.set(allow_disabled and server_ids is not None)
+
+
+def _mcp_run_selects(server: dict) -> bool:
+    # Not for managed integrations: their on/off switch records consent (and Blender's hosted/local mode).
+    return (
+        _MCP_ALLOW_DISABLED.get()
+        and server["id"] in (_MCP_SERVER_IDS.get() or ())
+        and not server.get("builtin_id")
+    )
 
 
 async def set_mcp_project_scope(session_id: str | None) -> None:
@@ -15490,7 +15534,7 @@ def _enabled_mcp_servers(servers: list[dict]) -> list[dict]:
     enabled = [
         server
         for server in servers
-        if server.get("is_enabled")
+        if (server.get("is_enabled") or _mcp_run_selects(server))
         and (selected is None or server["id"] in selected)
         and not (keyless and is_studio_tools(server["url"]))
     ]
@@ -15597,7 +15641,7 @@ async def get_enabled_mcp_tools(
                     payload,
                 )
                 # Not cached, but a failure is recorded so a down server isn't re-probed during the cool-off.
-                record_probe_failure(server["id"], bool(fresh.get("use_oauth")))
+                record_probe_failure(server["id"], bool(fresh.get("use_oauth")), payload)
                 if is_studio_tools(server["url"]):
                     # Never fall back to an older listing that may name a tool since turned off.
                     invalidate_tool_cache(server["id"])
@@ -16008,7 +16052,8 @@ def execute_tool(
             return f"Error: MCP server for tool '{tool_name}' not found"
         server_id = server["id"]
         display = server.get("display_name") or server_id
-        if not server.get("is_enabled"):
+        allow_disabled = _mcp_run_selects(server)
+        if not server.get("is_enabled") and not allow_disabled:
             return f"Error: MCP server '{display}' is disabled"
         if mcp_project_excludes(server_id, session_id):
             return f"Error: MCP server '{display}' is not enabled for this project"
@@ -16061,7 +16106,7 @@ def execute_tool(
             )
             if not (
                 fresh_mapping
-                and fresh.get("is_enabled")
+                and (fresh.get("is_enabled") or allow_disabled)
                 and mcp_image.recipient
                 == _mcp_image_recipient(server, mapping)
                 == _mcp_image_recipient(fresh, fresh_mapping)
@@ -16081,7 +16126,7 @@ def execute_tool(
             row = mcp_servers_db.get_server(server_id)
             return (
                 row is not None
-                and bool(row.get("is_enabled"))
+                and (bool(row.get("is_enabled")) or allow_disabled)
                 and row.get("url") == url
                 and parse_server_headers(row) == headers
                 and bool(row.get("use_oauth")) == use_oauth
@@ -16133,6 +16178,10 @@ def execute_tool(
             editor = EDITORS.get(server.get("builtin_id") or "")
             if editor is not None:
                 result += f" {editor.not_ready}"
+        elif isinstance(result, str) and result.startswith(
+            f"Error: MCP tool '{tool_name}' did not run: {REFUSED_SERVER}"
+        ):
+            result = result.replace(REFUSED_SERVER, f"'{display}' refused", 1)
         if mcp_image is not None and isinstance(result, str):
             # Returned images may be resized copies of the user's; none of them reach the model on this call.
             result, returned_images, _ = result.partition(MCP_IMAGES_SENTINEL)
@@ -19070,8 +19119,18 @@ def _neutralized_for_prompt(chunk: str, llama) -> str:
         return chunk
 
 
+# False while an external model serves the request: a local GGUF with the same window is not its tokenizer.
+_LOCAL_TOKENIZER_APPLIES: ContextVar = ContextVar("local_tokenizer_applies", default = True)
+
+
+def set_local_tokenizer_applies(applies: bool) -> None:
+    _LOCAL_TOKENIZER_APPLIES.set(bool(applies))
+
+
 def _loaded_token_counter(ctx: int):
     """Uses the GGUF backend only when its window matches, so other models are never priced by it."""
+    if not _LOCAL_TOKENIZER_APPLIES.get():
+        return None
     try:
         from routes.inference import get_llama_cpp_backend  # noqa: PLC0415
 

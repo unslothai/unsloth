@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from .._lora_init_seed import seed_default_lora_init
 import torch
 import contextlib
 import math
@@ -1715,6 +1716,14 @@ def LlamaModel_fast_forward(
     all_hidden_states = () if output_hidden_states else None
     all_self_attns = () if output_attentions else None
     next_decoder_cache = () if use_cache else None
+    stage_prefill = (
+        use_cache
+        and past_key_values is None
+        and not self.training
+        and not torch.is_grad_enabled()
+        and _decode_graphs.call_plan() == "graph"
+        and _decode_graphs.graphable(self)
+    )
 
     # Gradient checkpointing methods (ie sqrt).
     if hasattr(self, "_gradient_checkpointing_boundaries"):
@@ -1917,9 +1926,13 @@ def LlamaModel_fast_forward(
             hidden_states = layer_outputs[0]
 
         if use_cache:
-            next_decoder_cache += (layer_outputs[2 if output_attentions else 1],)
+            kv = layer_outputs[2 if output_attentions else 1]
+            if stage_prefill:
+                kv = _decode_graphs._stage_prefill_kv(getattr(decoder_layer, "self_attn", None), kv)
+            next_decoder_cache += (kv,)
         if output_attentions:
             all_self_attns += (layer_outputs[1],)
+        del layer_outputs
 
     # The fused norms skip the norm's accelerate hook, so a split map's last layer and norm can sit on different cards.
     _final_norm = self.final_layernorm if IS_FALCON_H1 else self.norm
@@ -2602,82 +2615,12 @@ def PeftModel_fast_forward(
         )
 
 
-def _get_rope_theta(config, default = 10000.0):
-    """Get rope_theta from config, handling both transformers 4.x and 5.x."""
-    try:
-        return config.rope_theta
-    except (AttributeError, KeyError):
-        pass
-    rp = getattr(config, "rope_parameters", None)
-    if isinstance(rp, dict):
-        return rp.get("rope_theta", default)
-    return default
-
-
-def _rope_scaling_as_dict(rope_scaling):
-    """Normalize config.rope_scaling (dict or config object) to a dict; {} on failure."""
-    if isinstance(rope_scaling, dict):
-        return rope_scaling
-    for converter in ("to_dict", "dict"):
-        fn = getattr(rope_scaling, converter, None)
-        if callable(fn):
-            try:
-                d = fn()
-                if isinstance(d, dict):
-                    return d
-            except Exception:
-                pass
-    try:
-        return {k: v for k, v in vars(rope_scaling).items() if not k.startswith("_")}
-    except TypeError:
-        return {}
-
-
-def _user_rope_scaling(config, rope_scaling):
-    """The caller's rope_scaling as a dict. On transformers v5 it carries the config's rope_theta:
-    assigning rope_scaling there replaces all of rope_parameters, base included."""
-    scaling = dict(_rope_scaling_as_dict(rope_scaling))
-    if "rope_type" not in scaling and "type" in scaling:
-        scaling["rope_type"] = scaling["type"]
-    # Pin YaRN's pretraining window to the checkpoint's, before max_position_embeddings is widened.
-    if scaling.get("rope_type") == "yarn" and "original_max_position_embeddings" not in scaling:
-        existing = _rope_scaling_as_dict(
-            getattr(config, "rope_scaling", None) or getattr(config, "rope_parameters", None) or {}
-        )
-        scaling["original_max_position_embeddings"] = (
-            existing.get("original_max_position_embeddings") or config.max_position_embeddings
-        )
-    if isinstance(getattr(config, "rope_parameters", None), dict) and "rope_theta" not in scaling:
-        scaling["rope_theta"] = _get_rope_theta(config)
-    return scaling
-
-
-def _extended_rope_scaling(config, factor):
-    """RoPE scaling to extend a model past its native window. Keeps native llama3 as-is
-    (linear extension is far worse for long context); everything else gets linear. Returns
-    (scaling_or_None, type): None keeps llama3. The linear dict carries rope_theta so
-    transformers v5 (which stores it under rope_parameters) keeps the real base, not 10000.
-    Only llama3 is preserved because patch_llama_rope_scaling can only rebuild linear/llama3/
-    longrope and its longrope branch needs a top-level original_max_position_embeddings."""
-    existing = _rope_scaling_as_dict(
-        getattr(config, "rope_scaling", None) or getattr(config, "rope_parameters", None) or {}
-    )
-    existing_type = existing.get("rope_type") or existing.get("type")
-    if existing_type == "llama3":
-        return None, existing_type
-    if existing_type == "linear":
-        native = float(existing.get("factor") or 1.0)
-        window = config.max_position_embeddings
-        trained = max(window, getattr(config, "max_sequence_length", None) or 0)
-        # LongLoRA / lmsys keep the unscaled window; deepseek-coder's is already scaled.
-        if window / native < 2048:
-            trained = max(trained, window * native)
-        factor = max(native, native * factor * window / trained)
-    return {
-        "type": "linear",
-        "factor": factor,
-        "rope_theta": _get_rope_theta(config),
-    }, existing_type
+from ._rope_scaling import (
+    _get_rope_theta,
+    _rope_scaling_as_dict,
+    _user_rope_scaling,
+    _extended_rope_scaling,
+)
 
 
 def _llama3_inv_freq_from_config(
@@ -3543,12 +3486,18 @@ def unsloth_fast_generate(self, *args, **kwargs):
                 graphs = False
             else:
                 _decode_graphs.start_generation(plan_len)
+        # Beam search reorders the entire prompt cache before decode, wasting an early copy.
+        generation = kwargs.get("generation_config") or getattr(self, "generation_config", None)
+        beams = kwargs.get("num_beams") or getattr(generation, "num_beams", None) or 1
+        stage_prefill = graphs and _cache_key is None and beams == 1
         redos = _decode_graphs.EAGER_REDOS
         # Mixed precision autocast.
         try:
             with (
                 _decode_graphs.eager_scope() if plan == "eager" else contextlib.nullcontext(),
-                _decode_graphs.plan_scope("graph" if graphs else "eager"),
+                _decode_graphs.plan_scope(
+                    "graph" if graphs else "eager", stage_prefill = stage_prefill
+                ),
                 _get_inference_mode_context_manager(self),
                 torch.autocast(device_type = DEVICE_TYPE_TORCH, dtype = dtype),
             ):
@@ -4482,7 +4431,24 @@ class FastLlamaModel:
                     f"explicitly (for example YaRN) to use max_seq_length = {max_seq_length}."
                 )
 
-            linear_scaling, native_type = _extended_rope_scaling(model_config, factor)
+            # A Llama 3 GGUF keeps its scaling in rope_freqs.weight, which model_config never saw: read it first so
+            # the window is widened over the native llama3 scaling (restored after the load), not linear.
+            gguf_native_type = None
+            if kwargs.get("gguf_file"):
+                from .gguf_packed import gguf_native_rope_type
+                gguf_native_type = gguf_native_rope_type(
+                    model_config,
+                    model_name,
+                    kwargs["gguf_file"],
+                    subfolder = kwargs.get("subfolder"),
+                    revision = revision,
+                    token = token,
+                    cache_dir = kwargs.get("cache_dir"),
+                    local_files_only = kwargs.get("local_files_only") or None,
+                )
+            linear_scaling, native_type = _extended_rope_scaling(
+                model_config, factor, gguf_native_type
+            )
             if linear_scaling is not None:
                 logger.warning_once(
                     f"Unsloth: {model_name} can only handle sequence lengths of at most "
@@ -4969,6 +4935,9 @@ class FastLlamaModel:
                 model.fast_generate = make_fast_generate_wrapper(model.generate)
                 model.fast_generate_batches = None
             else:
+                from .loader_utils import refuse_fast_inference_use_async
+
+                refuse_fast_inference_use_async(kwargs.get("use_async", False))
                 from unsloth_zoo.vllm_utils import (
                     load_vllm,
                     get_vllm_state_dict,
@@ -5387,6 +5356,7 @@ class FastLlamaModel:
         return model, tokenizer
 
     @staticmethod
+    @seed_default_lora_init
     def get_peft_model(
         model,
         r = 16,
@@ -5398,7 +5368,8 @@ class FastLlamaModel:
         layers_pattern = None,
         finetune_last_n_layers = None,
         use_gradient_checkpointing = "unsloth",
-        random_state = 3407,
+        # None keeps the caller's RNG (#14327); pass an int for a fixed LoRA init.
+        random_state = None,
         max_seq_length = 2048,  # not used anymore
         use_rslora = False,
         modules_to_save = None,
@@ -5483,7 +5454,8 @@ class FastLlamaModel:
             # checkpoint_skip_layers / UNSLOTH_GC_KEEP_LAYERS apply to full finetuning too.
             skip_checkpointing(model, checkpoint_skip_layers)
             return model
-        transformers_set_seed(random_state)
+        if random_state is not None:
+            transformers_set_seed(random_state)
 
         max_seq = getattr(model, "max_seq_length", 512)
         dtype = model.get_input_embeddings().weight.dtype
@@ -5849,6 +5821,7 @@ class FastLlamaModel:
         _moe_module_targets = get_moe_target_modules(model, target_modules)
 
         # Auto-detect MoE models and populate target_parameters for expert layers.
+        _user_target_parameters = target_parameters is not None
         if target_parameters is None:
             target_parameters = get_moe_target_parameters(
                 model,
@@ -5895,8 +5868,12 @@ class FastLlamaModel:
             # The names pin the layers; PEFT < 0.20 would re-filter them (or its compacted suffixes) by the expert index.
             layers_to_transform = layers_pattern = None
 
+        from ._moe_lora_dropout import drop_blocked_expert_targets, lora_config_dropout
+
+        final_modules, target_parameters = drop_blocked_expert_targets(
+            model, final_modules, target_parameters, kwargs, user_given = _user_target_parameters
+        )
         validate_init_target_parameters(init_lora_weights, target_parameters)
-        from ._moe_lora_dropout import lora_config_dropout
 
         lora_dropout = lora_config_dropout(lora_dropout, target_parameters)
         _rank_pattern, _alpha_pattern = cap_expert_lora_rank(

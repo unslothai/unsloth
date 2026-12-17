@@ -345,11 +345,15 @@ _run_install_cmd_once() {
     return $_rc
 }
 
-# uv reuses a damaged cached wheel on every run, --refresh included (#17375).
+# uv reuses a damaged cached wheel on every run, --refresh included (#17375); an
+# unreadable archive-v0 entry fails the same way (#22078). Copy failures do not
+# count: a cache clean cannot fix an unwritable site-packages.
 _uv_damaged_wheels() {
     [ -f "$1" ] || return 0
     awk '
-        p != "" && /^[ \t]*(cause|Caused by): The wheel is invalid/ { print tolower(p) }
+        p != "" && /^[ \t]*(cause|Caused by): The wheel is invalid/ { print tolower(p); p = "" }
+        p != "" && /^[ \t]*(cause|Caused by): [Ff]ailed to (open file.*archive-v0|read directory.*archive-v0)/ { print tolower(p); p = "" }
+        /^[ \t]*(cause|Caused by):/ { next }
         { p = "" }
         /Failed to install: [^ ]+ \(/ {
             p = $0; sub(/.*Failed to install: [^ ]+ \(/, "", p); sub(/(==| @ ).*/, "", p)
@@ -3605,7 +3609,7 @@ _mirror_spare_export() {
 
 # ── Install uv ──
 tauri_log "STEP" "Installing uv package manager"
-# 0.13.4 is the first uv whose bundled roots drop the compromised emSign CAs (GHSA-hq85-5cpj-mr62); anything older can be served forged PyPI wheels. It also clears 0.9.3, the first uv whose managed-Python manifest carries CPython 3.13.9 (older tops out at 3.13.8, which cannot import torch, see PYTHON_SKIP).
+# 0.13.4 is the first uv whose bundled roots drop the compromised emSign CAs; anything older can be served forged PyPI wheels. It also clears 0.9.3, the first uv whose managed-Python manifest carries CPython 3.13.9 (older tops out at 3.13.8, which cannot import torch, see PYTHON_SKIP).
 UV_MIN_VERSION="0.13.4"
 # The floor before this raised it. An offline host may keep a uv between the two, since those installs worked without touching the network; below it the installer rejected the uv outright and still has to, or it proceeds on a uv missing flags it is about to be handed (--default-index, --torch-backend).
 UV_OFFLINE_MIN_VERSION="0.8.16"
@@ -4263,19 +4267,93 @@ _uv_python_dir_fallback() {
     return 0
 }
 
-_run_uv_venv() {  # label, uv-venv args...
+# uv counts a managed Python with no interpreter as installed, so uv venv fails on it and a plain uv python install does nothing.
+_uv_repair_managed_python() {
+    _urmp_suffix=""
+    _urmp_range=false
+    case "$1" in
+        cpython-[0-9]*-*)
+            _urmp_version=${1#cpython-}
+            _urmp_version=${_urmp_version%%-*}
+            _urmp_suffix=${1#"cpython-$_urmp_version"}
+            ;;
+        ">="*)
+            [ "$1" = "$(_python_request "$PYTHON_VERSION")" ] || return 1
+            _urmp_version=$PYTHON_VERSION
+            _urmp_range=true
+            ;;
+        [0-9]*) _urmp_version=$1 ;;
+        *) return 1 ;;
+    esac
+    case "$_urmp_version" in
+        [0-9]*.[0-9]*.[0-9]*) _urmp_glob="cpython-$_urmp_version${_urmp_suffix:--*}" ;;
+        [0-9]*.[0-9]*) _urmp_glob="cpython-$_urmp_version.*${_urmp_suffix:--*}" ;;
+        *) return 1 ;;
+    esac
+    _urmp_minor=$(printf '%s' "$_urmp_version" | cut -d. -f1-2)
+    _urmp_store=$(uv python dir 2>/dev/null | tail -n 1)
+    [ -n "$_urmp_store" ] || return 1
+    # uv resolves a relative store from its working directory.
+    case "$_urmp_store" in /*) ;; *) _urmp_store="${UV_WORKING_DIR:-${UV_WORKING_DIRECTORY:-$PWD}}/$_urmp_store" ;; esac
+    _urmp_rc=1
+    for _urmp_dir in "$_urmp_store"/$_urmp_glob; do
+        [ -d "$_urmp_dir" ] || continue
+        _urmp_key=${_urmp_dir##*/}
+        # +freethreaded and +debug builds name their interpreter differently.
+        case "$_urmp_key" in *+*) continue ;; esac
+        # uv runs the interpreter from install/ when a build has one.
+        _urmp_base=$_urmp_dir
+        [ -d "$_urmp_dir/install" ] && _urmp_base=$_urmp_dir/install
+        [ -e "$_urmp_base/bin/python$_urmp_minor" ] && continue
+        _urmp_patch=${_urmp_key#cpython-}
+        [ "$_urmp_range" = true ] && _python_is_skipped "${_urmp_patch%%-*}" && continue
+        _urmp_rc=0
+        substep "uv's Python $_urmp_key is incomplete; reinstalling it." "$C_WARN"
+        # One build per call: uv refuses a whole batch over one it cannot resolve. The subshell keeps a mirror
+        # retry's switch to the mirror and spare use from later downloads; its traps clean up what the installer can't see.
+        (
+            _urmp_clean='rm -rf "${_UV_INSTALL_NAME_TOOL_SHIM_DIR:-}" "${_ric_log:-}" 2>/dev/null'
+            trap "$_urmp_clean; exit 129" HUP
+            trap "$_urmp_clean; exit 130" INT
+            trap "$_urmp_clean; exit 143" TERM
+            _run_uv_guarded "reinstall uv-managed Python" python install --reinstall --no-bin "$_urmp_key"
+        ) || true
+    done
+    return "$_urmp_rc"
+}
+
+_run_uv_venv_repairing() {
     _run_uv_venv_once "$@" && return 0
-    _uvv_rc=$?
-    _uv_python_dir_fallback || return "$_uvv_rc"
+    _urv_rc=$?
+    _urv_request=""
+    _urv_prev=""
+    for _urv_arg in "$@"; do
+        [ "$_urv_prev" = --python ] && _urv_request=$_urv_arg
+        _urv_prev=$_urv_arg
+    done
+    _uv_repair_managed_python "$_urv_request" || return "$_urv_rc"
     _run_uv_venv_once "$@"
 }
 
-# Without a real install_name_tool, shim a failing one for uv only, so uv keeps its warning path.
+_run_uv_venv() {
+    _run_uv_venv_repairing "$@" && return 0
+    _uvv_rc=$?
+    _uv_python_dir_fallback || return "$_uvv_rc"
+    _run_uv_venv_repairing "$@"
+}
+
 _run_uv_venv_once() {  # label, uv-venv args...
+    _uvvo_label="$1"
+    shift
+    _run_uv_guarded "$_uvvo_label" venv "$@"
+}
+
+# uv runs install_name_tool on the CPython it installs. With none real, shim a failing one for uv only, so uv keeps its warning path.
+_run_uv_guarded() {
     _uvv_label="$1"
     shift
     if [ "$OS" != "macos" ] || _macos_has_selected_install_name_tool; then
-        run_install_cmd "$_uvv_label" uv venv "$@"
+        run_install_cmd "$_uvv_label" uv "$@"
         return $?
     fi
 
@@ -4296,7 +4374,7 @@ _run_uv_venv_once() {  # label, uv-venv args...
     fi
 
     if run_install_cmd "$_uvv_label" env \
-        PATH="$_UV_INSTALL_NAME_TOOL_SHIM_DIR:$PATH" uv venv "$@"; then
+        PATH="$_UV_INSTALL_NAME_TOOL_SHIM_DIR:$PATH" uv "$@"; then
         _uvv_status=0
     else
         _uvv_status=$?
@@ -4460,6 +4538,15 @@ TORCHVISION_CONSTRAINT="torchvision>=0.19,<${_TORCHVISION_CEILING}"
 TORCHAUDIO_CONSTRAINT="torchaudio>=2.4,<${_TORCHAUDIO_CEILING}"
 _CU130_TORCH_CEILING="2.15.0"
 _CU130_NEW_INSTALL_TORCH="torch>=2.13.0,<2.14.0"
+_CU130_NEW_INSTALL_VISION="torchvision>=0.28.0,<0.29.0"
+# aarch64 takes 2.14; x86_64 stays on 2.13, the torch Studio's locked vLLM / SGLang (x86_64 only) share.
+case "$OS:$_ARCH" in
+    linux:aarch64|linux:arm64|wsl:aarch64|wsl:arm64)
+        _CU130_NEW_INSTALL_TORCH="torch>=2.14.0,<2.15.0"
+        _CU130_NEW_INSTALL_VISION="torchvision>=0.29.0,<0.30.0"
+        ;;
+esac
+_CU130_NEW_INSTALL_FLOOR="${_CU130_NEW_INSTALL_TORCH#torch>=}"; _CU130_NEW_INSTALL_FLOOR="${_CU130_NEW_INSTALL_FLOOR%%,*}"
 # Apple Silicon: 2.13 is the first with fused MPS attention (mflux needs >=2.13); 2.15 lacks cp310/torchvision.
 _MACOS_TORCH_CEILING="2.15.0"
 _MACOS_NEW_INSTALL_TORCH="torch>=2.14.1,<2.15.0"
@@ -6034,10 +6121,10 @@ _torch_release_in_window() {
 _cu130_torch213_route() {
     [ "$(_cu130_torch213_platform "$1")" = "yes" ] || { echo "no"; return; }
     [ "$(_cu130_torch213_host_ok)" = "yes" ] || { echo "no"; return; }
-    _pypi_unsloth_admits_torch "2.13.0"
+    _pypi_unsloth_admits_torch "${_CU130_NEW_INSTALL_FLOOR:-2.13.0}"
 }
 
-# New installs only: torch 2.13 has no cp313t wheel, and the kernel wheels need glibc 2.35.
+# New installs only: torch 2.13 / 2.14 have no cp313t wheel, and the kernel wheels need glibc 2.35.
 _cu130_torch213_host_ok() {
     _cth_gil=$("$VENV_DIR/bin/python" -c "import sysconfig; print('gil-disabled' if sysconfig.get_config_var('Py_GIL_DISABLED') else 'gil-enabled')" 2>/dev/null || echo "")
     [ "$_cth_gil" = "gil-enabled" ] || { echo "no"; return; }
@@ -7129,18 +7216,18 @@ case "$_torch_index_leaf" in
         ;;
 esac
 fi  # _torch_index_pinned guard (Radeon + Strix reroute)
-# New installs on this route get 2.13; preservation keeps 2.4-2.14 installs on their release.
+# New installs on this route get 2.13 (aarch64: 2.14); preservation keeps 2.4-2.14 installs on their release.
 _PRESERVE_TORCH_CONSTRAINT="$TORCH_CONSTRAINT"
 _CU130_NEW_INSTALL_ROUTE=false
 _MACOS_NEW_INSTALL_ROUTE=false
 if [ "$SKIP_TORCH" = false ] && [ "$(_cu130_torch213_platform "$TORCH_INDEX_URL")" = "yes" ]; then
     _PRESERVE_TORCH_CONSTRAINT="torch>=2.4,<${_CU130_TORCH_CEILING}"
-    # An existing home never takes 2.13 unasked, even when its torch could not be read or kept.
+    # An existing home never takes the new release unasked, even when its torch could not be read or kept.
     # The PyPI check reads unsloth's metadata, so a --package other than unsloth keeps the default.
     if [ "$(printf '%s' "$PACKAGE_NAME" | tr '[:upper:]' '[:lower:]')" = "unsloth" ] \
        && { [ "$_EXISTING_INSTALL" = false ] || [ "${UNSLOTH_TORCH_UPGRADE:-0}" = "1" ]; } \
        && [ "$(_cu130_torch213_host_ok)" = "yes" ] \
-       && [ "$(_pypi_unsloth_admits_torch "2.13.0")" = "yes" ]; then
+       && [ "$(_pypi_unsloth_admits_torch "$_CU130_NEW_INSTALL_FLOOR")" = "yes" ]; then
         _CU130_NEW_INSTALL_ROUTE=true
     fi
 elif [ "$SKIP_TORCH" = false ] && [ "$(_macos_torch213_platform "$TORCH_INDEX_URL")" = "yes" ]; then
@@ -7173,7 +7260,7 @@ if [ "$SKIP_TORCH" = false ]; then
 fi
 if [ -z "$_PREV_TORCH_PIN" ] && [ "$_CU130_NEW_INSTALL_ROUTE" = true ]; then
     TORCH_CONSTRAINT="$_CU130_NEW_INSTALL_TORCH"
-    TORCHVISION_CONSTRAINT="torchvision>=0.28.0,<0.29.0"
+    TORCHVISION_CONSTRAINT="$_CU130_NEW_INSTALL_VISION"
 fi
 if [ -z "$_PREV_TORCH_PIN" ] && [ "$_MACOS_NEW_INSTALL_ROUTE" = true ]; then
     TORCH_CONSTRAINT="$_MACOS_NEW_INSTALL_TORCH"
@@ -7861,8 +7948,8 @@ _unsloth_desktop_install_spec=""
 if [ -n "${UNSLOTH_DESKTOP_BACKEND_VERSION:-}" ]; then
     _unsloth_desktop_install_spec="unsloth>=${UNSLOTH_DESKTOP_BACKEND_VERSION}"
 fi
-_unsloth_release_install_spec="${_unsloth_desktop_install_spec:-unsloth>=2026.12.7}"
-_unsloth_zoo_install_spec="unsloth-zoo>=2026.12.6"
+_unsloth_release_install_spec="${_unsloth_desktop_install_spec:-unsloth>=2026.12.9}"
+_unsloth_zoo_install_spec="unsloth-zoo>=2026.12.7"
 
 # An index lagging PyPI (mirror, delayed feed, cutoff) may lack these floors (#14031): lower them to its newest release.
 # The marker tells Desktop preflight this older backend is the newest available, so it is not repaired forever.

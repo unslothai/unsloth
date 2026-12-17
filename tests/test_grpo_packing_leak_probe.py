@@ -114,7 +114,33 @@ def _packed_doc2(model, first, second):
     return out[0, len(first) :]
 
 
-def test_opt_packed_documents_see_each_other():
+def _position_ids_blind(model):
+    import sys
+    packing = sys.modules["unsloth.utils.packing"]
+    return any(packing._blind_mask_builder_calls(type(m)) for m in model.modules())
+
+
+def _blind_opt_mask(monkeypatch):
+    # Transformers <= 5.18 OPT builds its causal mask without position_ids, so packed documents
+    # see each other; later releases (5.27) pass them. Drop them to keep a leaking model.
+    from transformers.models.opt import modeling_opt
+
+    original = getattr(modeling_opt, "create_causal_mask", None)
+    if original is None:  # 4.x: _update_causal_mask, which never reads position_ids
+        return
+
+    def create_causal_mask(
+        *args,
+        position_ids = None,
+        **kwargs,
+    ):
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(modeling_opt, "create_causal_mask", create_causal_mask)
+
+
+def test_opt_packed_documents_see_each_other(monkeypatch):
+    _blind_opt_mask(monkeypatch)
     model = _tiny("opt").eval()
     g = torch.Generator().manual_seed(1)
     a, b, doc = (torch.randint(10, 256, (8,), generator = g) for _ in range(3))
@@ -132,6 +158,7 @@ def _no_mask_hook(monkeypatch):
 
 def test_leaking_model_has_packing_refused(monkeypatch):
     _no_mask_hook(monkeypatch)
+    _blind_opt_mask(monkeypatch)
     model = _tiny("opt").train()
     _namespace()[HELPER](_trainer(), model)
     assert model.__dict__.get("_unsloth_seq_packing_nograd_ok") is False
@@ -198,9 +225,93 @@ def test_hooked_mask_keeps_packing_on(model_type):
             reason = f"{model_type} is refused statically by the legacy causal mask check (transformers 4.x)"
         )
     namespace = _namespace()
+    if not _position_ids_blind(model):
+        # Later transformers (5.27) pass position_ids to this model's mask builders: nothing to hook.
+        assert packing.install_packed_mask_position_ids(model) == 0
+        assert namespace[PROBE](_trainer(), model) is False
+        namespace[HELPER](_trainer(), model)
+        assert not any(flag in model.__dict__ for flag in FLAGS)
+        assert model.training
+        return
     assert namespace[PROBE](_trainer(), model) is True
     namespace[HELPER](_trainer(), model)
     assert packing.install_packed_mask_position_ids(model) >= 1
+    assert namespace[PROBE](_trainer(), model) is False
+    assert not any(flag in model.__dict__ for flag in FLAGS)
+    assert model.training
+
+
+try:
+    from transformers.masking_utils import create_causal_mask
+except ImportError:
+    create_causal_mask = None
+
+
+class _BlindAttention(torch.nn.Module):
+    # Builds its mask without position_ids, as Bloom / MPT still do on 5.27.
+    def __init__(self, config):
+        super().__init__()
+        self.config = config
+        self.proj = torch.nn.Linear(config.hidden_size, config.hidden_size)
+
+    def forward(
+        self,
+        inputs_embeds,
+        attention_mask = None,
+        position_ids = None,
+    ):
+        mask = create_causal_mask(self.config, inputs_embeds, attention_mask, None)[:, 0]
+        allowed = mask if mask.dtype == torch.bool else mask == 0
+        scores = (inputs_embeds @ inputs_embeds.transpose(-1, -2)).masked_fill(
+            ~allowed, float("-inf")
+        )
+        return inputs_embeds + self.proj(scores.softmax(-1) @ inputs_embeds)
+
+
+class _BlindLM(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.config = transformers.LlamaConfig(
+            vocab_size = 256, hidden_size = 16, num_attention_heads = 2, max_position_embeddings = 64
+        )
+        self.config._attn_implementation = "eager"
+        self.embed = torch.nn.Embedding(256, 16)
+        self.attention = _BlindAttention(self.config)
+        self.lm_head = torch.nn.Linear(16, 256)
+
+    def get_input_embeddings(self):
+        return self.embed
+
+    def forward(
+        self,
+        input_ids,
+        position_ids = None,
+        packed_seq_lengths = None,
+        use_cache = None,
+    ):
+        hidden = self.attention(self.embed(input_ids), position_ids = position_ids)
+        return SimpleNamespace(logits = self.lm_head(hidden))
+
+
+def test_blind_but_hookable_model_keeps_packing_on(monkeypatch):
+    # Real decoders on 5.27 pass position_ids themselves: keep the hook-then-probe path covered.
+    import inspect
+    import sys
+
+    if (
+        create_causal_mask is None
+        or "cache_position" in inspect.signature(create_causal_mask).parameters
+    ):
+        pytest.skip(reason = "transformers 4.x mask builder signature")
+    # The hook wraps this module's global mask builder: restore it afterwards.
+    monkeypatch.setitem(globals(), "create_causal_mask", create_causal_mask)
+    packing = sys.modules["unsloth.utils.packing"]
+    torch.manual_seed(0)
+    model = _BlindLM().train()
+    namespace = _namespace()
+    assert namespace[PROBE](_trainer(), model) is True
+    namespace[HELPER](_trainer(), model)
+    assert packing.install_packed_mask_position_ids(model) == 1
     assert namespace[PROBE](_trainer(), model) is False
     assert not any(flag in model.__dict__ for flag in FLAGS)
     assert model.training
@@ -219,9 +330,22 @@ def test_llama_gets_no_mask_hook():
     assert not any(flag in model.__dict__ for flag in FLAGS)
 
 
-def test_packing_off_installs_no_mask_hook(monkeypatch):
+@pytest.mark.parametrize("kind", ["opt", "blind"])
+def test_packing_off_installs_no_mask_hook(monkeypatch, kind):
+    import inspect
+
+    if kind == "blind":
+        # OPT passes position_ids itself on 5.27; this model always needs the hook.
+        if (
+            create_causal_mask is None
+            or "cache_position" in inspect.signature(create_causal_mask).parameters
+        ):
+            pytest.skip(reason = "transformers 4.x mask builder signature")
+        monkeypatch.setitem(globals(), "create_causal_mask", create_causal_mask)
+        model = _BlindLM()
+    else:
+        model = _tiny("opt")
     monkeypatch.setenv("UNSLOTH_GRPO_SEQ_PACKING", "0")
-    model = _tiny("opt")
     _namespace()[HELPER](_trainer(), model)
     assert not any(getattr(m, "_unsloth_mask_position_ids_hooked", False) for m in model.modules())
 
@@ -229,6 +353,8 @@ def test_packing_off_installs_no_mask_hook(monkeypatch):
 def test_kill_switch_keeps_the_old_behaviour(monkeypatch):
     monkeypatch.setenv("UNSLOTH_GRPO_PACKING_LEAK_PROBE", "0")
     _probe_only(monkeypatch)
+    _no_mask_hook(monkeypatch)
+    _blind_opt_mask(monkeypatch)
     model = _tiny("opt")
     _namespace()[HELPER](_trainer(), model)
     assert not any(flag in model.__dict__ for flag in FLAGS)

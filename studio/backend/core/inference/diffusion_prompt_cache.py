@@ -38,6 +38,11 @@ _ROW_SPLIT = {
         "str",
         "cat",
     ),
+    "Krea2Pipeline.encode_prompt": (
+        ("Krea2Pipeline.get_text_hidden_states",),
+        "str",
+        "cat",
+    ),
     "ZImagePipeline._encode_prompt": ((), "list", "cat"),
     "QwenImagePipeline.encode_prompt": (
         ("QwenImagePipeline._get_qwen_prompt_embeds",),
@@ -215,6 +220,15 @@ class PromptCache:
             self.stats["hits"] += 1
             stored = entry[0]
         return _map_tensors(stored, lambda t: _fresh(t, device))
+
+    def take_host(self, key: str) -> Any:
+        with self._lock:
+            entry = self._entries.pop(key, None)
+            if entry is None:
+                return None
+            self.bytes -= entry[1]
+            self.stats["hits"] += 1
+            return entry[0]
 
     def put(self, key: str, result: Any) -> bool:
         if _idle_race_render():

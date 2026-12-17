@@ -616,3 +616,59 @@ def test_torch_fallback_row_absmax_matches_one_row(sr):
     out1 = Q8._torch_update(grad, codes1, absmax1, 0.95, True, gen(), torch.empty_like(grad))
     assert torch.equal(out, out1) and torch.equal(codes, codes1)
     assert torch.equal(absmax.flatten(), absmax1.flatten())
+
+
+def test_dense_to_8bit_conversion_is_tiled_and_bitwise(monkeypatch):
+    # Resuming a float32-momentum checkpoint with momentum_8bit=True quantizes each dense buffer in bounded tiles of
+    # whole blocks (not one full-size float32 pass); codes, scales and the next steps match the one-pass encoder.
+    monkeypatch.setenv("UNSLOTH_MUON_8BIT_SR", "0")
+    shapes = [(64, 1024), (6, 40, 256), (30, 70), (8, 8)]
+
+    def run(tile):
+        params = _params(torch.float32, "cpu", shapes = shapes)
+        full = _opt(params)
+        for step in range(2):
+            _set_grads(params, step)
+            full.step()
+        saved = copy.deepcopy(full.state_dict())
+        monkeypatch.setattr(Q8, "_PACK_BLOCKS", tile)
+        calls = []
+        real = Q8.q8_quantize_
+        monkeypatch.setattr(
+            Q8, "q8_quantize_", lambda *a, **k: calls.append(a[1].numel()) or real(*a, **k)
+        )
+        eight = _opt(params, momentum_8bit = True)
+        eight.load_state_dict(saved)
+        _set_grads(params, 2)
+        eight.step()
+        monkeypatch.setattr(Q8, "q8_quantize_", real)
+        for step in range(3, 5):
+            _set_grads(params, step)
+            eight.step()
+        states = [(eight.state[p]["momentum_q"], eight.state[p]["momentum_absmax"]) for p in params]
+        return params, states, calls
+
+    ref_params, ref_states, ref_calls = run(16384)
+    params, states, calls = run(2)
+    assert len(ref_calls) == len(shapes)
+    # 64x1024 (256 blocks) and 6x40x256 (240 blocks) take the tiled encoder; the ragged (30, 70) and the small
+    # (8, 8) keep the one-pass q8_quantize_.
+    assert calls == [9, 1]
+    for p, q in zip(ref_params, params):
+        assert torch.equal(p, q)
+    for (c0, a0), (c1, a1) in zip(ref_states, states):
+        assert torch.equal(c0, c1) and torch.equal(a0, a1)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize("shape", [(64, 1024), (6, 40, 256), (3, 16, 32)])
+def test_pack_momentum_matches_one_pass_encoder(monkeypatch, dtype, shape):
+    monkeypatch.setattr(Q8, "_PACK_BLOCKS", 3)
+    g = torch.Generator().manual_seed(0)
+    values = (torch.randn(shape, generator = g) * torch.logspace(-4, 1, shape[-1])).to(dtype)
+    values.view(-1, Q8.BLOCK)[1].zero_()
+    c0, a0 = Q8.q8_state(values)
+    c1, a1 = Q8.q8_state(values)
+    Q8.q8_quantize_(c0, a0, values)
+    Q8.q8_pack_momentum_(c1, a1, values)
+    assert torch.equal(c0, c1) and torch.equal(a0, a1)

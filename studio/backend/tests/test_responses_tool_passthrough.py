@@ -272,9 +272,9 @@ class TestResponsesMultiTurnInput:
         assert req.input[2].call_id == "call_abc"
         assert req.input[2].output == '{"temp": 12}'
 
-    def test_function_call_output_missing_call_id_rejected(self):
-        with pytest.raises(ValidationError):
-            ResponsesFunctionCallOutputInputItem(type = "function_call_output", output = "x")
+    def test_function_call_output_missing_call_id_accepted(self):
+        item = ResponsesFunctionCallOutputInputItem(type = "function_call_output", output = "x")
+        assert item.call_id is None
 
     def test_function_call_output_accepts_content_array(self):
         item = ResponsesFunctionCallOutputInputItem(
@@ -696,6 +696,93 @@ class TestNormaliseResponsesInputWithTools:
 
         assert msgs[1].tool_calls[0]["function"]["name"] == "mcp__weather__get_forecast"
         assert msgs[2].tool_call_id == "call_wx"
+
+    def test_codex_goal_context_output_without_call_id_becomes_user_context(self):
+        from .test_chat_template_tool_arguments import _MinistralImageTokenizer
+        for stream in (False, True):
+            payload = ResponsesRequest.model_validate(
+                {
+                    "stream": stream,
+                    "input": [
+                        {"role": "user", "content": "Set a goal."},
+                        {
+                            "type": "function_call",
+                            "call_id": "call_goal",
+                            "namespace": "goals",
+                            "name": "create_goal",
+                            "arguments": '{"objective":"Make the tests pass."}',
+                        },
+                        {"type": "function_call_output", "call_id": "call_goal", "output": "ok"},
+                        {
+                            "type": "function_call_output",
+                            "id": "fco_1",
+                            "name": "goal_objective",
+                            "namespace": "agent",
+                            "output": "Make the tests pass.",
+                        },
+                    ],
+                }
+            )
+
+            msgs = _normalise_responses_input(payload)
+
+            chat_req = _build_chat_request(payload, msgs, stream = stream)
+            messages = _build_openai_passthrough_body(chat_req)["messages"]
+            _MinistralImageTokenizer().apply_chat_template(messages)
+            assert [m["role"] for m in messages] == ["user", "assistant", "tool"]
+            assert messages[0]["content"] == (
+                "Set a goal.\n\n<external_goal_objective>Make the tests pass.</external_goal_objective>"
+            )
+            assert messages[2]["tool_call_id"] == "call_goal"
+            assert messages[2]["content"] == "ok"
+
+    def test_context_after_an_assistant_reply_joins_the_next_user_turn(self):
+        payload = ResponsesRequest(
+            input = [
+                {"role": "user", "content": "Hi"},
+                {"role": "assistant", "content": "Hello."},
+                {"type": "function_call_output", "output": "first"},
+                {"type": "function_call_output", "output": "second"},
+                {"role": "user", "content": "Continue."},
+            ],
+        )
+
+        msgs = _normalise_responses_input(payload)
+
+        assert [m.role for m in msgs] == ["user", "assistant", "user"]
+        assert msgs[0].content == "Hi"
+        assert msgs[2].content == (
+            "<external_context>first</external_context>\n\n"
+            "<external_context>second</external_context>\n\nContinue."
+        )
+
+    def test_context_output_without_call_id_keeps_content_parts(self):
+        payload = ResponsesRequest(
+            input = [
+                {"role": "user", "content": "hi"},
+                {
+                    "type": "function_call_output",
+                    "output": [
+                        {"type": "input_text", "text": "note"},
+                        {"type": "input_image", "image_url": "data:image/png;base64,AAA"},
+                    ],
+                },
+            ],
+        )
+
+        msgs = _normalise_responses_input(payload)
+
+        assert [m.role for m in msgs] == ["user"]
+        assert msgs[0].model_dump(exclude_none = True)["content"] == [
+            {"type": "text", "text": "hi"},
+            {"type": "text", "text": "<external_context>"},
+            {"type": "text", "text": "note"},
+            {
+                "type": "image_url",
+                "image_url": {"url": "data:image/png;base64,AAA", "detail": "auto"},
+            },
+            {"type": "text", "text": "</external_context>"},
+        ]
 
     def test_custom_tool_call_round_trip_maps_to_local_function(self):
         patch = "*** Begin Patch\n*** Add File: café.txt\n+héllo\n*** End Patch"
@@ -3742,6 +3829,7 @@ class TestResponsesStreamHealing:
         call_idx = item_added[0][1]["output_index"]
         msg_idx = item_added[1][1]["output_index"]
         assert call_idx < msg_idx
+        assert item_added[0][1]["item"]["call_id"] != "call_0"
         text = "".join(
             payload["delta"] for name, payload in events if name == "response.output_text.delta"
         )

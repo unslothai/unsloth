@@ -663,6 +663,17 @@ def record_one_card_note(pipe: Any, note: Optional[OneCardNote]) -> bool:
     return False
 
 
+def _weak_pipe(pipe: Any) -> Callable[[], Any]:
+    """A callable returning ``pipe`` while something else keeps it alive, else None; never a strong reference."""
+    if pipe is None:
+        return lambda: None
+    try:
+        return weakref.ref(pipe)
+    except TypeError:
+        # Not weakly referenceable: keep no reference, so an unchanged pipe reads as a new one (records a note).
+        return lambda: None
+
+
 def with_load_selection(run_load: Callable[..., Any]) -> Callable[..., Any]:
     """Decorate a backend's ``_run_load(self, **kwargs)``: pop ``_gpu_ordinals`` (every selected card, from
     begin_load, or :data:`AUTOMATIC_ORDINALS`) and run the load inside :func:`selection_scope` with ``gpu_ordinal``
@@ -676,12 +687,14 @@ def with_load_selection(run_load: Callable[..., Any]) -> Callable[..., Any]:
         selection, note = one_card_note(kwargs.get("gpu_ordinal"), ordinals)
         if note is not None:
             _log_info("diffusion.multigpu: %s", note.summary())
-        before = getattr(getattr(self, "_state", None), "pipe", None)
+        # Weakly: a strong local here would keep the replaced pipeline (weights, pinned host copies) alive
+        # through the whole replacement load, past the teardown that frees it.
+        before = _weak_pipe(getattr(getattr(self, "_state", None), "pipe", None))
         with selection_scope(selection):
             result = run_load(self, *args, **kwargs)
         if note is not None:
             pipe = getattr(getattr(self, "_state", None), "pipe", None)
-            if pipe is not None and pipe is not before:
+            if pipe is not None and pipe is not before():
                 record_one_card_note(pipe, note)
         return result
 
@@ -1488,28 +1501,11 @@ def logical_weight_elements(module: Any) -> int:
     return total
 
 
-def _hidden_stream_reason(pipe: Any, plan: Any, sizes: dict, selection: Any) -> Optional[str]:
-    """Why Automatic keeps the one-card streamed plan instead of a layer split, or None (try the split as before).
-
-    Only for an automatic selection whose one-card plan streams the denoiser in groups (a capacity plan such as
-    sequential / whole-module offload keeps the split), priced at Studio's cost canvas from this card's measured
-    pinned H2D bandwidth and its GEMM throughput in the denoiser's dtype. ``UNSLOTH_DIFFUSION_SPLIT_STREAM_GATE=0``
-    restores the old choice."""
-    if not getattr(selection, "automatic", False):
-        return None
-    if (os.environ.get(STREAM_GATE_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
-        return None
-    if getattr(plan, "offload_policy", None) != "group":
-        return None
-    denoiser_cls = type(getattr(pipe, "transformer", None)).__name__
-    if denoiser_cls not in _DIT_BATCH_SPLIT_KWARGS:
-        # Only where a second-card copy can serve every kind of request this family runs (an even batch splits, a
-        # guided step pairs): elsewhere (Z-Image, measured 2.3-3.1x faster split) the split stays as on main.
-        return None
-    partner = _copy_partner(pipe, selection)
-    if partner is None:
-        # the copy does not fit an idle same-model card: the split stays (FLUX.2-klein-9B: 0-14% faster split)
-        return None
+def _priced_stream(
+    pipe: Any, plan: Any, sizes: dict, selection: Any
+) -> Optional[tuple[int, float, float, float]]:
+    """(streamed MiB, transfer s, compute s, exposed share) of one step of the one-card group plan, priced at the cost
+    canvas from the primary's measured pinned H2D bandwidth and GEMM throughput; None when unpriced."""
     try:
         from .diffusion_memory import _COST_CANVAS_PX, _offload_cost_measurements
 
@@ -1546,6 +1542,94 @@ def _hidden_stream_reason(pipe: Any, plan: Any, sizes: dict, selection: Any) -> 
         }
     except TypeError:
         pass
+    return streamed, transfer, compute, exposed
+
+
+# A layer split that leaves at least this share of the denoiser's blocks on one card runs that card nearly as hard as
+# the one-card plan, so with the stream hidden it only adds the hop (Kaggle 2x T4, Qwen-Image-2.1-Turbo int8: 94% on
+# cuda:1, 3-8% slower than one card streaming). Balanced splits (FLUX.2-klein-9B, Z-Image) keep main's choice.
+LOPSIDED_SPLIT_SHARE = 0.9
+# The stream must finish well inside the 16-bit priced compute (PCIe and per-block jitter; int8 GEMMs run faster than
+# the price): FLUX.1-dev / FLUX.2-klein-9B fp16 partly streamed on a T4 price at 0.86-0.89 and keep their split, while
+# Qwen-Image-2.1-Turbo int8 on a Kaggle T4 prices at 0.46 (0.60 s against 1.30 s; 2.7-3.0 s measured per step).
+STREAM_SPLIT_HIDDEN_RATIO = 0.70
+
+
+def _lopsided_split_reason(
+    pipe: Any, plan: Any, sizes: dict, selection: Any, split: Any
+) -> Optional[str]:
+    """Why Automatic keeps the one-card group plan over a layer split it just planned, or None (keep the split).
+
+    Only when every split card is the primary's model, one card would hold at least ``LOPSIDED_SPLIT_SHARE`` of the
+    denoiser blocks, and the one-card plan's stream is priced hidden behind compute: the split then brings neither
+    capacity (the one-card plan fits) nor speed. ``UNSLOTH_DIFFUSION_SPLIT_STREAM_GATE=0`` restores the split."""
+    if not getattr(selection, "automatic", False):
+        return None
+    if (os.environ.get(STREAM_GATE_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return None
+    if getattr(plan, "offload_policy", None) != "group":
+        return None
+    if getattr(pipe, "transformer_2", None) is not None:
+        return None  # two experts: the stream is priced for one denoiser only
+    per_card: dict[int, int] = {}
+    for r in getattr(split, "ranges", ()) or ():
+        per_card[int(r.card)] = per_card.get(int(r.card), 0) + max(0, int(r.mib))
+    total = sum(per_card.values())
+    if len(set(getattr(split, "cards", ()) or ()) | set(per_card)) < 2 or total <= 0:
+        return None
+    busy, busy_mib = max(per_card.items(), key = lambda kv: kv[1])
+    share = busy_mib / total
+    if share < LOPSIDED_SPLIT_SHARE:
+        return None
+    try:
+        probes = probe_devices(tuple(sorted({int(selection.primary), *per_card})))
+        names = {(probes[o].name or "").strip() for o in probes}
+    except Exception:  # noqa: BLE001 - unnamed cards: a faster secondary may win, keep the split
+        return None
+    if len(names) != 1 or not next(iter(names)):
+        return None
+    priced = _priced_stream(pipe, plan, sizes, selection)
+    if priced is None:
+        return None
+    streamed, transfer, compute, exposed = priced
+    if exposed >= STREAM_HIDDEN_FRACTION or transfer > STREAM_SPLIT_HIDDEN_RATIO * compute:
+        return None
+    return (
+        f"one card streaming the denoiser: the layer split would run {share:.0%} of its blocks on cuda:{busy}, and "
+        f"streaming is hidden behind compute on cuda:{int(selection.primary)} ({_gib(streamed)} per step in "
+        f"{transfer:.2f} s against {compute:.2f} s, {exposed:.0%} exposed), so the split adds a hop without "
+        f"capacity or speed; {STREAM_GATE_ENV}=0 tries the split"
+    )
+
+
+def _hidden_stream_reason(pipe: Any, plan: Any, sizes: dict, selection: Any) -> Optional[str]:
+    """Why Automatic keeps the one-card streamed plan instead of a layer split, or None (try the split as before).
+
+    Only for an automatic selection whose one-card plan streams the denoiser in groups (a capacity plan such as
+    sequential / whole-module offload keeps the split), priced at Studio's cost canvas from this card's measured
+    pinned H2D bandwidth and its GEMM throughput in the denoiser's dtype. ``UNSLOTH_DIFFUSION_SPLIT_STREAM_GATE=0``
+    restores the old choice."""
+    if not getattr(selection, "automatic", False):
+        return None
+    if (os.environ.get(STREAM_GATE_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return None
+    if getattr(plan, "offload_policy", None) != "group":
+        return None
+    denoiser_cls = type(getattr(pipe, "transformer", None)).__name__
+    if denoiser_cls not in _DIT_BATCH_SPLIT_KWARGS:
+        # Only where a second-card copy can serve every kind of request this family runs (an even batch splits, a
+        # guided step pairs): elsewhere (Z-Image, measured 2.3-3.1x faster split) the split stays as on main.
+        return None
+    partner = _copy_partner(pipe, selection)
+    if partner is None:
+        # the copy does not fit an idle same-model card: the split stays (FLUX.2-klein-9B: 0-14% faster split)
+        return None
+    from .diffusion_memory import _COST_CANVAS_PX
+
+    priced = _priced_stream(pipe, plan, sizes, selection)
+    if priced is None:
+        return None
+    streamed, transfer, compute, exposed = priced
     if exposed >= STREAM_HIDDEN_FRACTION:
         return None
     if streamed > 0:
@@ -1675,6 +1759,8 @@ REPLICA_LAYOUT_UNSPLITTABLE: dict[str, str] = {
     "HiDreamImageTransformer2DModel": "the pipeline batches both branches inside its llama states (dim 1), which no "
     "cut separates",
     "Ideogram4Transformer2DModel": "the negative branch runs a separate unconditional transformer",
+    "Ideogram46Transformer2DModel": "one denoiser call per step at the default guidance 1; above it the negative "
+    "branch packs its own sequence",
     "MiniMaxH3Transformer3DModel": "one denoiser call per step (no guidance pair)",
     "MiniMaxH3ImageTransformer2DModel": "guidance-distilled: one denoiser call per step",
     "CosmosTransformer3DModel": "Anima's modular guider prepares the models before each branch, so the branches "
@@ -2676,6 +2762,16 @@ def refine_plan_for_multigpu(
             elif declined:
                 _record_decline(pipe, declined, logger)  # the first try's decline, logged once
         split = getattr(refined, "layer_split", None)
+        lopsided = (
+            None
+            if split is None or layer_force
+            else _lopsided_split_reason(pipe, plan, sizes, selection, split)
+        )
+        if lopsided is not None:
+            rejected.append(PlacementCandidate("layer_split", lopsided))
+            if logger is not None:
+                logger.info("diffusion.multigpu: layer split not used (%s)", lopsided)
+            return offload_or_park(plan, lopsided)
         if split is not None:
             _record_decision(
                 pipe,
@@ -4908,6 +5004,7 @@ class CfgParallelRouter:
         self._split_scaled: Optional[tuple] = None
         # tokens per call the replica card was priced for when the copy was built: a larger token split is priced again
         self.admitted_tokens: Optional[int] = None
+        self._lend_split_room: Optional[Callable[[], bool]] = None
         self._room_refused: Optional[str] = None
 
     def describe(self) -> dict[str, Any]:
@@ -5163,7 +5260,9 @@ class CfgParallelRouter:
             # each half would take its own activation amax (dynamic NVFP4): not the one-card computation
             return self._skip_split(f"per-call activation scaling ({self._split_scaled[0]})")
         if self.replica is not None:
-            room = self._split_room_refusal(module, latent)
+            room = self._split_room_refusal(
+                module, latent, lend_for_pair = self.rows_paired and n == 2
+            )
             if room is not None:
                 return self._skip_split(room)
         try:
@@ -5322,6 +5421,16 @@ class CfgParallelRouter:
             self.branch = 0
             return None
         room = self._split_room_refusal(module, latent)
+        if (
+            room is not None
+            and self._lend_split_room is not None
+            and not edit
+            and not self.rows_paired
+            and latent.shape[0] == 1
+        ):
+            # Only after all the other split checks passed. Never spend the card's reserve.
+            if self._lend_split_room():
+                room = self._split_room_refusal(module, latent)
         if room is not None:
             # this step runs whole on the source; the replica stays for the smaller calls it was priced for
             self.stats["sequence_split_skip"] = room
@@ -5403,7 +5512,13 @@ class CfgParallelRouter:
         self.stats["sequence_splits"] += 1
         return out
 
-    def _split_room_refusal(self, module: Any, latent: Any) -> Optional[str]:
+    def _split_room_refusal(
+        self,
+        module: Any,
+        latent: Any,
+        *,
+        lend_for_pair: bool = False,
+    ) -> Optional[str]:
         """Why the replica card cannot take its share of this call (a token half, a batch half or a guidance branch),
         else None. The copy was priced for the tokens of the call that built it (``_build_replica``); a call with more
         is priced by the same rule against the card's free memory now: an out-of-memory error there can surface as a
@@ -5416,6 +5531,8 @@ class CfgParallelRouter:
             return None
         free, total = self._secondary_free_total_mib()
         if free is None:
+            if self._lend_split_room is not None:
+                return "cannot confirm room on the replica card"
             return None
         need = replica_activation_mib(module, int(tokens)) + max(
             0, replica_working_mib(module) - _REPLICA_BASE_RESERVE_MIB
@@ -5423,6 +5540,9 @@ class CfgParallelRouter:
         reserve = _replica_reserve_mib(free, total)
         if need + reserve <= free:
             return None
+        # A paired Klein call puts one complete row on each card. Reprice after the move.
+        if lend_for_pair and self._lend_split_room is not None and self._lend_split_room():
+            return self._split_room_refusal(module, latent)
         return (
             f"a {tokens}-token call needs {need} MiB and a {reserve} MiB reserve on {self.secondary}, "
             f"{free} MiB free beside the replica (built for {admitted} tokens)"
@@ -6235,6 +6355,97 @@ def flux3_rows_pair_refusal(pipe: Any) -> Optional[str]:
     return router.rows_pair_refusal()
 
 
+# "0" restricts the loan back to square 1536 / 2048 canvases.
+FLUX3_SPLIT_TE_LOAN_ASPECT_ENV = "UNSLOTH_FLUX3_SPLIT_TE_LOAN_ASPECT"
+_FLUX3_SPLIT_LOAN_MIN_PIXELS = 1024 * 1024
+
+
+def _flux3_split_loan_canvas_ok(width: Any, height: Any) -> bool:
+    if not isinstance(width, int) or not isinstance(height, int) or width <= 0 or height <= 0:
+        return False
+    raw = (os.environ.get(FLUX3_SPLIT_TE_LOAN_ASPECT_ENV) or "").strip().lower()
+    if raw in ("0", "off", "false", "no"):
+        return height in (1536, 2048) and height == width
+    return width * height > _FLUX3_SPLIT_LOAN_MIN_PIXELS
+
+
+@contextlib.contextmanager
+def flux3_split_room(pipe: Any, steps: int, kwargs: dict):
+    """A large Klein call may borrow space from the replica card's idle encoder until this modular call ends."""
+    if (
+        os.environ.get("UNSLOTH_FLUX3_SPLIT_TE_LOAN", "1") == "0"
+        or steps < 8
+        or not _flux3_split_loan_canvas_ok(kwargs.get("width"), kwargs.get("height"))
+        or kwargs.get("image") is not None
+        or not pipe.is_distilled
+        or getattr(pipe, "_unsloth_cuda_graphs", None)
+        or getattr(pipe, "_unsloth_loras", None)
+    ):
+        yield
+        return
+    router = _CFG_ROUTERS.get(pipe)
+    if router is None or router.replica is None or router._lend_split_room:
+        yield
+        return
+    if router.rows_paired and os.environ.get("UNSLOTH_FLUX3_PAIR_TE_LOAN") != "1":
+        yield
+        return
+
+    from . import diffusion_vae_oom as recovery
+    from .diffusion_sequence_parallel import _card_identity
+    from .diffusion_te_truncate import _find_stack
+
+    card = router.secondary
+    try:
+        # Checked before the hook goes in: other cards keep main's split checks untouched.
+        t4 = all(_card_identity(dev) == ("Tesla T4", (7, 5)) for dev in (router.primary, card))
+    except Exception:  # noqa: BLE001
+        t4 = False
+    if not t4:
+        yield
+        return
+    session = recovery.DecodeSession(pipe.vae, card, logger = router.logger)
+
+    tried = False
+
+    def lend() -> bool:
+        nonlocal tried
+        if tried:
+            return False
+        tried = True
+        encoder = pipe.text_encoder
+        if encoder is None or recovery._hooked(encoder):
+            return False
+        stack = _find_stack(encoder)
+        if stack is None or len(stack[1]) < 16:
+            return False
+        # About 3 GiB for half the 32 live decoder layers. Leave embeddings and the boundary in place.
+        layers = list(stack[1])[:16]
+        if any(recovery._placement(layer, card) != "plain" for layer in layers):
+            return False
+        host = recovery._host_free_mib()
+        mib = (sum(recovery._nbytes(layer) for layer in layers) + (1 << 20) - 1) >> 20
+        if host is None or host < mib + recovery.HOST_MARGIN_MIB:
+            return False
+        for i, layer in enumerate(layers):
+            change = session._component_change(f"text_encoder.layer.{i}", layer)
+            if not session.apply(lambda layer = layer: recovery._to_host(layer), change):
+                session.restore()
+                return False
+        if router.logger is not None:
+            router.logger.info(
+                "diffusion.multigpu: lent %d MiB of text layers for the Klein split", mib
+            )
+        return True
+
+    router._lend_split_room = lend
+    try:
+        yield
+    finally:
+        router._lend_split_room = None
+        session.restore()
+
+
 @contextlib.contextmanager
 def flux3_rows_pair_render(pipe: Any, paired: bool):
     """Around one pipeline call: ``paired`` = its two rows are two single renders (a FLUX.3 pair), so the router splits
@@ -6581,6 +6792,22 @@ def build_token_split_replica_at_load(pipe: Any, logger: Any = None) -> Optional
         why = "the default request is guided or unknown"
     elif not request.tokens or not request.text_tokens:
         why = "the default request's token count is unknown"
+        # Klein's vae_scale_factor is lazy and an edit never builds a missing replica: price _build_replica's canvas.
+        if (
+            request.tokens is None
+            and request.text_tokens is None
+            and type(pipe).__name__ == "Flux3KleinPipeline"
+            and type(pipe.transformer).__name__ == "Flux3Transformer2DModel"
+        ):
+            from .diffusion_memory import _DIT_PIXELS_PER_TOKEN
+            from .diffusion_sequence_parallel import _flux3_text_window
+
+            config = getattr(getattr(pipe, "vae", None), "config", None)
+            channels = getattr(config, "block_out_channels", None)
+            if channels and 2 ** len(channels) == _DIT_PIXELS_PER_TOKEN:
+                why = router.build_at_load(
+                    _replica_tokens(pipe.transformer) + _flux3_text_window(pipe)
+                )
     else:
         why = router.build_at_load(int(request.tokens) + int(request.text_tokens))
     router.stats["replica_at_load"] = why or "built"

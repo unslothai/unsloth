@@ -362,7 +362,11 @@ def chat(
     else:
         # Resolve first so --compare can be rejected before the slow load.
         with quiet_if_nonzero_mlx_rank():
-            model_config = resolve_model_config(model, hf_token = hf_token)
+            model_config = resolve_model_config(
+                model,
+                hf_token = hf_token,
+                defer_hub_errors = not (no_server or is_mlx_distributed),
+            )
     compare_blocked = _compare_blocked_reason(model_config)
     if is_mlx_distributed:
         compare_blocked = (
@@ -417,6 +421,8 @@ def chat(
             style = "bright_black",
         )
     else:
+        if getattr(model_config, "unresolved", False):
+            model_config = resolve_model_config(model, hf_token = hf_token)
         chat_backend = load_chat_backend(model, model_config = model_config, **load_opts)
 
     name = model_config.display_name or model

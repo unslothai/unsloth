@@ -746,6 +746,24 @@ def _apply_globals(snap):
     sys.path_importer_cache.clear()
 
 
+def _stop_tqdm_monitor():
+    """Ends tqdm's monitor thread, the one Python thread the imports leave: with kernels installed (a
+    transformers >= 5.25 dependency) bitsandbytes fetches its CPU kernel from the Hub on import, and that
+    download's progress bar starts it. It only sleeps on an Event between bar checks; tqdm starts a new one
+    in the rank at its next bar. Found by thread, as the bar is a subclass (huggingface_hub's) that holds it."""
+    import threading
+
+    monitor_type = getattr(sys.modules.get("tqdm._monitor"), "TMonitor", None)
+    if monitor_type is None:
+        return
+    for thread in threading.enumerate():
+        if isinstance(thread, monitor_type):
+            thread.exit()
+            owner = getattr(thread, "tqdm_cls", None)
+            if owner is not None and owner.__dict__.get("monitor") is thread:
+                owner.monitor = None
+
+
 def _stdlib_imported_by_the_conftest() -> list:
     """Standard library modules a conftest run + ``import unsloth`` adds, in import order, from a throwaway fork."""
     r, w = os.pipe()
@@ -919,6 +937,7 @@ def _preload(spec_path: str) -> None:
         )
         import threading
 
+        _stop_tqdm_monitor()
         # A live Python thread could hold a lock the forked rank waits on forever: no zygote.
         status["native_threads"] = len(os.listdir("/proc/self/task"))
         if threading.active_count() != 1:

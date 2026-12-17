@@ -3,6 +3,7 @@
 
 export {
   makeExpressionConfig,
+  makeImageConfig,
   makeLlmConfig,
   makeMarkdownNoteConfig,
   makeModelConfig,
@@ -20,6 +21,7 @@ export {
 export {
   isCategoryConfig,
   isExpressionConfig,
+  isImageModelConfig,
   isLlmConfig,
   isSamplerConfig,
   isSubcategoryConfig,
