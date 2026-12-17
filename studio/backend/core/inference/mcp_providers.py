@@ -35,7 +35,9 @@ async def _read(method, url, **kwargs):
             data = bytearray()
             async for chunk in response.aiter_bytes(chunk_size = 65536):
                 if len(data) + len(chunk) > _MAX_BYTES:
-                    raise ValueError("File or result exceeds 8 MiB. Choose a smaller file or fewer results.")
+                    raise ValueError(
+                        "File or result exceeds 8 MiB. Choose a smaller file or fewer results."
+                    )
                 data.extend(chunk)
             return response.status_code, response.headers, bytes(data)
 
@@ -53,10 +55,20 @@ def _check(status):
         raise ValueError(f"Provider returned HTTP {status}. Check the request and app permissions.")
 
 
-async def _oauth_request(connection, oauth, method, url, *, headers = None, **kwargs):
+async def _oauth_request(
+    connection,
+    oauth,
+    method,
+    url,
+    *,
+    headers = None,
+    **kwargs,
+):
     token = await auth.bearer(connection, oauth)
     for attempt in range(2):
-        response = await _read(method, url, headers = {**(headers or {}), "Authorization": "Bearer " + token}, **kwargs)
+        response = await _read(
+            method, url, headers = {**(headers or {}), "Authorization": "Bearer " + token}, **kwargs
+        )
         if response[0] != 401 or attempt:
             return response
         token = await auth.bearer(connection, oauth, refused = token)
@@ -69,9 +81,17 @@ class _Discord:
         token = next((v for k, v in (headers or {}).items() if k.lower() == "authorization"), "")
         if not re.fullmatch(r"Bot [!-~]+", token):
             raise ValueError("Enter a Discord bot token from the Developer Portal.")
-        self.headers = {"Authorization": token, "User-Agent": "DiscordBot (https://unsloth.ai, 1.0)"}
+        self.headers = {
+            "Authorization": token,
+            "User-Agent": "DiscordBot (https://unsloth.ai, 1.0)",
+        }
 
-    async def request(self, path, *, params = None):
+    async def request(
+        self,
+        path,
+        *,
+        params = None,
+    ):
         status, _, raw = await _read("GET", DISCORD_URL + path, headers = self.headers, params = params)
         _check(status)
         return json.loads(raw)
@@ -92,15 +112,25 @@ class _Dropbox:
     def __init__(self, oauth):
         self.oauth = oauth
 
-    async def request(self, path, *, body = None):
-        status, _, raw = await _oauth_request(DROPBOX_URL, self.oauth, "POST", DROPBOX_URL + path, json = body)
+    async def request(
+        self,
+        path,
+        *,
+        body = None,
+    ):
+        status, _, raw = await _oauth_request(
+            DROPBOX_URL, self.oauth, "POST", DROPBOX_URL + path, json = body
+        )
         _check(status)
         return json.loads(raw)
 
     async def download(self, path):
         # The content endpoint takes JSON in a header, unlike Dropbox RPC calls.
         status, _, raw = await _oauth_request(
-            DROPBOX_URL, self.oauth, "POST", _DOWNLOAD,
+            DROPBOX_URL,
+            self.oauth,
+            "POST",
+            _DOWNLOAD,
             headers = {"Dropbox-API-Arg": json.dumps({"path": path}, ensure_ascii = True)},
         )
         _check(status)
@@ -159,7 +189,11 @@ def _discord_tools(api, read):
         return [_pick(t, "id name parent_id") for t in data["threads"][:100]]
 
     @read
-    async def read_messages(channel_id: str, limit: int = 20, before: str = ""):
+    async def read_messages(
+        channel_id: str,
+        limit: int = 20,
+        before: str = "",
+    ):
         """Read recent Discord messages, newest first. Pass the oldest message ID as before for older messages."""
         channel = _discord_id(channel_id)
         info = await api.request(f"/channels/{channel}")
@@ -170,8 +204,12 @@ def _discord_tools(api, read):
             params["before"] = _discord_id(before)
         rows = await api.request(f"/channels/{channel}/messages", params = params)
         if rows and not any(m.get("content") for m in rows):
-            return {"notice": "No text available. Check Message Content Intent and Read Message History."}
-        return [{**_pick(m, "id timestamp content"), "author": m["author"]["username"]} for m in rows]
+            return {
+                "notice": "No text available. Check Message Content Intent and Read Message History."
+            }
+        return [
+            {**_pick(m, "id timestamp content"), "author": m["author"]["username"]} for m in rows
+        ]
 
 
 def _dropbox_tools(api, read):
@@ -184,16 +222,27 @@ def _dropbox_tools(api, read):
         if cursor:
             result = await api.request("/files/list_folder/continue", body = {"cursor": cursor})
         else:
-            result = await api.request("/files/list_folder", body = {"path": path.rstrip("/"), "limit": 50})
-        return {"files": [item(r) for r in result["entries"]], "cursor": result["cursor"] if result["has_more"] else None}
+            result = await api.request(
+                "/files/list_folder", body = {"path": path.rstrip("/"), "limit": 50}
+            )
+        return {
+            "files": [item(r) for r in result["entries"]],
+            "cursor": result["cursor"] if result["has_more"] else None,
+        }
 
     @read
-    async def search_files(query: str, limit: int = 20, cursor: str = ""):
+    async def search_files(
+        query: str,
+        limit: int = 20,
+        cursor: str = "",
+    ):
         """Search Dropbox for files by keyword. Use the result path to read a file."""
         if cursor:
             result = await api.request("/files/search/continue_v2", body = {"cursor": cursor})
         else:
-            result = await api.request("/files/search_v2", body = {"query": query, "options": {"max_results": _limit(limit)}})
+            result = await api.request(
+                "/files/search_v2", body = {"query": query, "options": {"max_results": _limit(limit)}}
+            )
         return {
             "files": [item(m["metadata"]["metadata"]) for m in result["matches"]],
             "cursor": result.get("cursor") if result.get("has_more") else None,

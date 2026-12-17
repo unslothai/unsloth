@@ -23,7 +23,6 @@ def http_client():
 
 def metadata(url):
     from mcp.shared.auth import OAuthMetadata
-
     if url != DROPBOX_URL:
         raise ValueError("Unknown OAuth provider")
     return OAuthMetadata(
@@ -41,7 +40,8 @@ def _dropbox_redirect(flow, oauth):
     if registered:
         return (
             flow.redirect_uri == registered
-            and oauth["oauth_client_id"] == os.environ.get("UNSLOTH_DROPBOX_MCP_CLIENT_ID", "").strip()
+            and oauth["oauth_client_id"]
+            == os.environ.get("UNSLOTH_DROPBOX_MCP_CLIENT_ID", "").strip()
         )
     return bool(oauth.get("oauth_client_secret"))
 
@@ -68,12 +68,16 @@ async def _dropbox_code(auth, flow, oauth):
     await flow.authorize(auth, f"{endpoint.authorization_endpoint}?{urlencode(params)}")
     result = await flow.wait_for_callback()
     async with http_client() as client:
-        return await client.post(str(endpoint.token_endpoint), data = {
-            "grant_type": "authorization_code",
-            "client_id": oauth["oauth_client_id"],
-            "code": result.code,
-            "code_verifier": pkce.code_verifier,
-        }, follow_redirects = False)
+        return await client.post(
+            str(endpoint.token_endpoint),
+            data = {
+                "grant_type": "authorization_code",
+                "client_id": oauth["oauth_client_id"],
+                "code": result.code,
+                "code_verifier": pkce.code_verifier,
+            },
+            follow_redirects = False,
+        )
 
 
 async def sign_in(url, flow, oauth):
@@ -88,6 +92,7 @@ async def sign_in(url, flow, oauth):
         if response.status_code in (400, 401):
             raise SignInError("Dropbox declined the code. Sign in again and paste the new code.")
     else:
+
         async def authorize(link):
             extra = "&force_reapprove=true" if flow.fresh else ""
             await flow.authorize(auth, link + "&token_access_type=offline" + extra)
@@ -97,10 +102,14 @@ async def sign_in(url, flow, oauth):
         async with http_client() as client:
             response = await client.send(request, follow_redirects = False)
     if response.status_code != 200:
-        raise SignInError("Sign-in failed. Check the app credentials, redirect URL and permissions.")
+        raise SignInError(
+            "Sign-in failed. Check the app credentials, redirect URL and permissions."
+        )
     await auth._handle_token_response(response)
     if not has_access(auth.context.current_tokens, oauth):
-        raise SignInError("The app did not grant the requested read permissions. Check consent and reconnect.")
+        raise SignInError(
+            "The app did not grant the requested read permissions. Check consent and reconnect."
+        )
 
 
 def has_access(tokens, oauth):
@@ -109,9 +118,17 @@ def has_access(tokens, oauth):
     return set(oauth["oauth_scopes"]).issubset((tokens.scope or "").split())
 
 
-async def bearer(url, oauth, refused = None):
+async def bearer(
+    url,
+    oauth,
+    refused = None,
+):
     """Serialize refresh with other Studio clients and preserve rotating refresh tokens."""
-    if not oauth.get("oauth_session") or not oauth.get("oauth_scopes") or oauth.get("oauth_isolated"):
+    if (
+        not oauth.get("oauth_session")
+        or not oauth.get("oauth_scopes")
+        or oauth.get("oauth_isolated")
+    ):
         raise mcp_client.McpSignInRequired()
     auth = mcp_client._oauth(url, **oauth)
     lock = mcp_client.oauth_refresh_lock(auth.mcp_url)
@@ -130,7 +147,9 @@ async def bearer(url, oauth, refused = None):
                 async with http_client() as client:
                     response = await client.send(request, follow_redirects = False)
                 if response.status_code == 429 or response.status_code >= 500:
-                    raise RuntimeError("The provider could not refresh the sign-in. Try again shortly.")
+                    raise RuntimeError(
+                        "The provider could not refresh the sign-in. Try again shortly."
+                    )
                 if await auth._handle_refresh_response(response):
                     tokens = auth.context.current_tokens
                     if has_access(tokens, oauth):

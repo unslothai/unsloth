@@ -277,7 +277,9 @@ def _row_to_response(row: dict, *, include_headers: bool = True) -> McpServerRes
         connector_id = row.get("connector_id"),
         oauth_flow = row.get("oauth_flow") if row.get("use_oauth") else None,
         slack_permissions = (
-            (row.get("slack_permissions") or "").split() if row.get("connector_id") == "slack" else None
+            (row.get("slack_permissions") or "").split()
+            if row.get("connector_id") == "slack"
+            else None
         ),
         disabled_tools = sorted(disabled_tool_names(row)),
         probe_error = probe_refusal(row["id"]),
@@ -776,7 +778,9 @@ async def update_mcp_server(
             changes["slack_permissions"] = None
     if "slack_permissions" in payload.model_fields_set:
         if changes.get("connector_id", old.get("connector_id")) != "slack":
-            raise HTTPException(status_code = 400, detail = "Slack permissions require a Slack connector")
+            raise HTTPException(
+                status_code = 400, detail = "Slack permissions require a Slack connector"
+            )
         changes["slack_permissions"] = _slack_permissions(payload.slack_permissions)
     if old.get("oauth_flow") == OAUTH_FLOW_WEB and changes.get("use_oauth", old.get("use_oauth")):
         if "oauth_flow" in changes and not changes["oauth_flow"]:
@@ -995,7 +999,9 @@ async def _refresh_tools(server_id: str, server: dict) -> McpServerProbeResult:
     ):
         cache_tools(server_id, tools)
     return McpServerProbeResult(
-        ok = True, tool_count = len(tools), discord_app = getattr(tools, "discord_app", None),
+        ok = True,
+        tool_count = len(tools),
+        discord_app = getattr(tools, "discord_app", None),
     )
 
 
@@ -1524,7 +1530,9 @@ async def submit_dropbox_code(
     if flow is None:
         raise HTTPException(status_code = 404, detail = "This sign-in is no longer running.")
     if not flow.dropbox_code_required or flow.status != "waiting":
-        raise HTTPException(status_code = 409, detail = "This sign-in is not waiting for a Dropbox code.")
+        raise HTTPException(
+            status_code = 409, detail = "This sign-in is not waiting for a Dropbox code."
+        )
     code = payload.code.strip()
     if not code or not code.isascii() or not code.isprintable() or " " in code or "://" in code:
         raise HTTPException(status_code = 400, detail = "Paste only the code shown by Dropbox.")

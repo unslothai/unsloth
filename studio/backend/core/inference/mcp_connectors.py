@@ -41,8 +41,12 @@ SLACK_SCOPES = {
     "public": ["channels:read", "channels:history", "search:read.public"],
     "private": ["groups:read", "groups:history", "search:read.private"],
     "messages": [
-        "im:read", "im:history", "search:read.im",
-        "mpim:read", "mpim:history", "search:read.mpim",
+        "im:read",
+        "im:history",
+        "search:read.im",
+        "mpim:read",
+        "mpim:history",
+        "search:read.mpim",
     ],
     "send": ["chat:write"],
     "upload": ["files:write"],
@@ -52,12 +56,19 @@ SLACK_SCOPES = {
 def slack_scopes(row: dict) -> list[str]:
     selected = set((row.get("slack_permissions") or "").split())
     selected.add("public")
-    return [scope for group, scopes in SLACK_SCOPES.items() if group in selected for scope in scopes]
+    return [
+        scope for group, scopes in SLACK_SCOPES.items() if group in selected for scope in scopes
+    ]
 
 
 def slack_tools(scopes) -> frozenset[str]:
     # Slack enforces channel visibility for the shared read/search tools.
-    names = {"slack_search_public", "slack_search_channels", "slack_read_channel", "slack_read_thread"}
+    names = {
+        "slack_search_public",
+        "slack_search_channels",
+        "slack_read_channel",
+        "slack_read_thread",
+    }
     if "search:read.private" in scopes or "search:read.im" in scopes:
         names.add("slack_search_public_and_private")
     if "chat:write" in scopes:

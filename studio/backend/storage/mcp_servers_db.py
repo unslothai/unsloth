@@ -225,6 +225,7 @@ def get_server_for_tool(key: str) -> Optional[dict]:
 def _effective_row(row: dict) -> Optional[dict]:
     if row.get("connector_id"):
         from core.inference.mcp_connectors import connector_for_row, get_connector
+
         # A retired connector must not become an active custom server after an upgrade.
         if get_connector(row["connector_id"]) is None:
             return None

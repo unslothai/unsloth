@@ -26,7 +26,9 @@ def _office_text(archive):
         for paragraph in xml("word/document.xml").iter("{*}p"):
             yield "".join(t.text or "" for t in paragraph.iter("{*}t"))
         return
-    sheets = sorted(p for p in archive.namelist() if re.fullmatch(r"xl/worksheets/sheet[0-9]+\.xml", p))
+    sheets = sorted(
+        p for p in archive.namelist() if re.fullmatch(r"xl/worksheets/sheet[0-9]+\.xml", p)
+    )
     if not sheets:
         raise ValueError("Expected an XLSX workbook or DOCX document.")
     strings = []
@@ -68,6 +70,8 @@ async def extract(data: bytes, offset: int):
     try:
         text = await asyncio.to_thread(_text, data)
     except Exception:
-        raise ValueError("Could not read the file. Use UTF-8 text, PDF, DOCX or a small XLSX workbook.") from None
+        raise ValueError(
+            "Could not read the file. Use UTF-8 text, PDF, DOCX or a small XLSX workbook."
+        ) from None
     end = offset + 16000
     return {"text": text[offset:end], "next_offset": end if end < len(text) else None}

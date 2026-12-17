@@ -903,6 +903,7 @@ def tool_enabled(row: Optional[dict], name: str) -> bool:
         return False
     if row.get("connector_id"):
         from core.inference.mcp_connectors import connector_for_row, slack_scopes, slack_tools
+
         entry = connector_for_row(row)
         if entry and entry.id == "slack":
             return name in slack_tools(slack_scopes(row))
@@ -1332,6 +1333,7 @@ def _client(
     from fastmcp import Client
 
     from core.inference.mcp_connectors import NATIVE_URLS
+
     if url in NATIVE_URLS:
         from core.inference.mcp_providers import provider_server
         return Client(provider_server(url, headers, use_oauth, oauth))
@@ -2327,9 +2329,11 @@ async def list_tools_async(
 
     async def _fetch() -> list[dict]:
         from core.inference.mcp_connectors import DISCORD_URL, NATIVE_URLS
+
         discord_app = None
         if url in NATIVE_URLS:
             from core.inference.mcp_providers import provider_api
+
             validate_mcp_address(url)
             verified = await provider_api(url, headers, use_oauth, oauth).verify()
             if url == DISCORD_URL:

@@ -797,22 +797,30 @@ def _slack_app(monkeypatch, base, permissions):
     url = f"{base}/mcp"
     entry = replace(mcp_connectors.get_connector("slack"), url = url)
     monkeypatch.setitem(mcp_connectors._BY_ID, "slack", entry)
-    monkeypatch.setattr(mcp_connectors, "_SLACK_OAUTH", {
-        "issuer": base,
-        "authorization_endpoint": f"{base}/authorize",
-        "token_endpoint": f"{base}/token",
-        "token_endpoint_auth_methods_supported": ["client_secret_post"],
-    })
-    client = httpx.post(
-        f"{base}/register",
-        json = {
-            "client_name": "Studio",
-            "redirect_uris": [CALLBACK],
-            "scope": " ".join(permissions),
-            "grant_types": ["authorization_code", "refresh_token"],
-            "token_endpoint_auth_method": "client_secret_post",
+    monkeypatch.setattr(
+        mcp_connectors,
+        "_SLACK_OAUTH",
+        {
+            "issuer": base,
+            "authorization_endpoint": f"{base}/authorize",
+            "token_endpoint": f"{base}/token",
+            "token_endpoint_auth_methods_supported": ["client_secret_post"],
         },
-    ).raise_for_status().json()
+    )
+    client = (
+        httpx.post(
+            f"{base}/register",
+            json = {
+                "client_name": "Studio",
+                "redirect_uris": [CALLBACK],
+                "scope": " ".join(permissions),
+                "grant_types": ["authorization_code", "refresh_token"],
+                "token_endpoint_auth_method": "client_secret_post",
+            },
+        )
+        .raise_for_status()
+        .json()
+    )
     return url, client["client_id"], client["client_secret"]
 
 
@@ -820,8 +828,16 @@ def _slack_app(monkeypatch, base, permissions):
 def test_slack_consent_and_tools(studio, slack_server, monkeypatch, managed):
     public = {"search:read.public", "channels:read", "channels:history"}
     expanded = public | {
-        "files:write", "groups:read", "groups:history", "search:read.private",
-        "im:read", "im:history", "search:read.im", "mpim:read", "mpim:history", "search:read.mpim",
+        "files:write",
+        "groups:read",
+        "groups:history",
+        "search:read.private",
+        "im:read",
+        "im:history",
+        "search:read.im",
+        "mpim:read",
+        "mpim:history",
+        "search:read.mpim",
     }
     url, client_id, secret = _slack_app(monkeypatch, slack_server, expanded | {"chat:write"})
     personal = {}
@@ -830,8 +846,14 @@ def test_slack_consent_and_tools(studio, slack_server, monkeypatch, managed):
         monkeypatch.setenv("UNSLOTH_SLACK_MCP_CLIENT_SECRET", secret)
     else:
         personal = {"oauth_client_id": client_id, "oauth_client_secret": secret}
-    row = _add(display_name = "Slack", url = url, use_oauth = True, oauth_flow = "web",
-               connector_id = "slack", **personal)
+    row = _add(
+        display_name = "Slack",
+        url = url,
+        use_oauth = True,
+        oauth_flow = "web",
+        connector_id = "slack",
+        **personal,
+    )
     assert row.slack_permissions == []
     assert row.has_oauth_client_secret is not managed
     assert secret not in row.model_dump_json()
@@ -852,8 +874,9 @@ def test_slack_consent_and_tools(studio, slack_server, monkeypatch, managed):
         return {tool["name"] for tool in mcp_client.get_cached_tools(row.id)}
 
     def call(name):
-        return mcp_client.call_tool_sync(url, None, name, {}, use_oauth = True,
-                                        timeout = 10, **_kwargs(row.id))
+        return mcp_client.call_tool_sync(
+            url, None, name, {}, use_oauth = True, timeout = 10, **_kwargs(row.id)
+        )
 
     asyncio.run(consent(public))
     assert available() == {"slack_read_channel"}
@@ -898,16 +921,30 @@ def test_slack_client_and_permissions_are_catalog_only(studio, monkeypatch):
     kwargs = _kwargs(server_id)
     assert kwargs["oauth_client_id"] == "operator"
     assert set(kwargs["oauth_scopes"]) == {
-        "channels:read", "channels:history", "search:read.public", "files:write",
-        "im:read", "im:history", "search:read.im", "mpim:read", "mpim:history", "search:read.mpim",
+        "channels:read",
+        "channels:history",
+        "search:read.public",
+        "files:write",
+        "im:read",
+        "im:history",
+        "search:read.im",
+        "mpim:read",
+        "mpim:history",
+        "search:read.mpim",
     }
-    assert mcp_connectors.slack_grant_matches(",".join(kwargs["oauth_scopes"]), kwargs["oauth_scopes"])
+    assert mcp_connectors.slack_grant_matches(
+        ",".join(kwargs["oauth_scopes"]), kwargs["oauth_scopes"]
+    )
     assert not mcp_connectors.slack_grant_matches("chat:write", kwargs["oauth_scopes"])
     row = _update(server_id, slack_permissions = ["private"])
     assert row.slack_permissions == ["private"]
     assert set(_kwargs(server_id)["oauth_scopes"]) == {
-        "channels:read", "channels:history", "search:read.public",
-        "groups:read", "groups:history", "search:read.private",
+        "channels:read",
+        "channels:history",
+        "search:read.public",
+        "groups:read",
+        "groups:history",
+        "search:read.private",
     }
     _update(server_id, oauth_client_id = "personal", oauth_client_secret = "own-secret")
     assert _kwargs(server_id)["oauth_client_secret"] == "own-secret"
@@ -925,16 +962,21 @@ def test_slack_client_and_permissions_are_catalog_only(studio, monkeypatch):
 
 def test_slack_rejects_a_broader_previous_grant(studio, monkeypatch):
     entry = mcp_connectors.get_connector("slack")
-    server = _create(entry.url, connector_id = "slack", oauth_client_id = "app", oauth_client_secret = "test")
+    server = _create(
+        entry.url, connector_id = "slack", oauth_client_id = "app", oauth_client_secret = "test"
+    )
     kwargs = _kwargs(server)
     _fake_client(monkeypatch, ["slack_read_channel", "slack_send_message"])
 
     async def run():
         auth = mcp_client._oauth(entry.url, **kwargs)
-        await auth.token_storage_adapter.set_tokens(OAuthToken(
-            access_token = "test", token_type = "Bearer",
-            scope = " ".join([*kwargs["oauth_scopes"], "im:history"]),
-        ))
+        await auth.token_storage_adapter.set_tokens(
+            OAuthToken(
+                access_token = "test",
+                token_type = "Bearer",
+                scope = " ".join([*kwargs["oauth_scopes"], "im:history"]),
+            )
+        )
         assert await mcp_client.oauth_sign_in_state(entry.url, **kwargs) == "expired"
         with pytest.raises(mcp_client.McpSignInRequired):
             await mcp_client.list_tools_async(entry.url, use_oauth = True, **kwargs)
@@ -1012,6 +1054,7 @@ def test_slack_user_oauth_endpoints_and_refresh(studio, monkeypatch, error):
 def provider_api(studio, monkeypatch):
     from core.inference import mcp_provider_auth
     from .fixtures.mcp_provider_api import ProviderAPI
+
     api = ProviderAPI()
     monkeypatch.setattr(mcp_provider_auth, "http_client", api.client)
     return api
@@ -1041,8 +1084,13 @@ async def _provider_login(server_id, api):
 
 
 def _provider_row(key, **extra):
-    return _create(mcp_connectors.get_connector(key).url, connector_id = key,
-                   oauth_client_id = "test-client", oauth_client_secret = "test-secret", **extra)
+    return _create(
+        mcp_connectors.get_connector(key).url,
+        connector_id = key,
+        oauth_client_id = "test-client",
+        oauth_client_secret = "test-secret",
+        **extra,
+    )
 
 
 def _chat(server_id, name, /, **args):
@@ -1057,7 +1105,9 @@ def test_dropbox_chat_refresh_and_sign_out(provider_api):
     provider_api.reject_once = True
     assert "Notes from Dropbox" in _chat(server, "read_file", path = "/report.txt")
     assert provider_api.requests[-1].headers["authorization"] == "Bearer rotated"
-    assert json.loads(provider_api.requests[-1].headers["Dropbox-API-Arg"]) == {"path": "/report.txt"}
+    assert json.loads(provider_api.requests[-1].headers["Dropbox-API-Arg"]) == {
+        "path": "/report.txt"
+    }
     provider_api.status = 403
     result = _chat(server, "list_files")
     assert "Access denied" in result and "private provider error" not in result
@@ -1075,18 +1125,27 @@ def test_github_setup_prefills_read_only_permissions_and_keeps_token_private():
     assert query.pop("name") == ["Unsloth Studio"]
     assert query.pop("description")
     assert query == {key: ["read"] for key in ("contents", "issues", "pull_requests", "metadata")}
-    row = _add(display_name = "GitHub", url = entry.url, connector_id = entry.id,
-               headers = {"Authorization": "Bearer test-pat"})
+    row = _add(
+        display_name = "GitHub",
+        url = entry.url,
+        connector_id = entry.id,
+        headers = {"Authorization": "Bearer test-pat"},
+    )
     assert "test-pat" not in row.model_dump_json()
     assert row.headers == {"Authorization": ""}
 
 
-@pytest.mark.parametrize("flags,enabled", [(0, False), (1 << 18, True), (1 << 19, True), (1 << 17, False)])
+@pytest.mark.parametrize(
+    "flags,enabled", [(0, False), (1 << 18, True), (1 << 19, True), (1 << 17, False)]
+)
 def test_discord_detects_message_content_intent(provider_api, flags, enabled):
     provider_api.discord_flags = flags
-    tools = asyncio.run(mcp_client.list_tools_async(
-        mcp_connectors.DISCORD_URL, {"Authorization": "Bot test-bot"},
-    ))
+    tools = asyncio.run(
+        mcp_client.list_tools_async(
+            mcp_connectors.DISCORD_URL,
+            {"Authorization": "Bot test-bot"},
+        )
+    )
     assert tools.discord_app["message_content"] is enabled
 
 
@@ -1094,8 +1153,12 @@ def test_discord_bot_chat_and_access(provider_api):
     url = mcp_connectors.DISCORD_URL
     with pytest.raises(ValueError):
         asyncio.run(mcp_client.list_tools_async(url, {"Authorization": "Bot wrong"}))
-    row = _add(display_name = "Discord", url = url, connector_id = "discord",
-               headers = {"Authorization": "Bot test-bot"})
+    row = _add(
+        display_name = "Discord",
+        url = url,
+        connector_id = "discord",
+        headers = {"Authorization": "Bot test-bot"},
+    )
     assert "test-bot" not in row.model_dump_json()
     result = asyncio.run(routes.refresh_mcp_server_tools(row.id, current_subject = "u"))
     assert result.ok and result.tool_count == 4
@@ -1140,10 +1203,12 @@ def test_provider_file_previews():
 
     assert "Hello" in preview({"word/document.xml": "<document><p><t>Hello</t></p></document>"})
     cells = '<c r="A1" t="s"><v>0</v></c><c r="B1"><v>42</v></c>'
-    sheet = preview({
-        "xl/sharedStrings.xml": "<sst><si><t>Revenue</t></si></sst>",
-        "xl/worksheets/sheet1.xml": f"<worksheet><row>{cells}</row></worksheet>",
-    })
+    sheet = preview(
+        {
+            "xl/sharedStrings.xml": "<sst><si><t>Revenue</t></si></sst>",
+            "xl/worksheets/sheet1.xml": f"<worksheet><row>{cells}</row></worksheet>",
+        }
+    )
     assert "A1 Revenue" in sheet and "B1 42" in sheet
     assert asyncio.run(extract(b"x" * 17000, 0))["next_offset"] == 16000
     assert asyncio.run(extract(b"hello", 2)) == {"text": "llo", "next_offset": None}
@@ -1161,10 +1226,14 @@ def test_dropbox_no_redirect_pkce_and_refresh(provider_api, monkeypatch, managed
     monkeypatch.delenv("UNSLOTH_DROPBOX_MCP_CLIENT_ID", raising = False)
     if managed:
         monkeypatch.setenv("UNSLOTH_DROPBOX_MCP_CLIENT_ID", "dropbox-public")
-    monkeypatch.setenv("UNSLOTH_DROPBOX_MCP_REDIRECT_URI", "https://other.example/api/mcp/servers/oauth/callback")
+    monkeypatch.setenv(
+        "UNSLOTH_DROPBOX_MCP_REDIRECT_URI", "https://other.example/api/mcp/servers/oauth/callback"
+    )
     entry = next(c for c in mcp_connectors.catalog() if c["id"] == "dropbox")
     assert entry["needs_client"] is not managed
-    server = _create(entry["url"], connector_id = "dropbox", oauth_client_id = None if managed else "dropbox-public")
+    server = _create(
+        entry["url"], connector_id = "dropbox", oauth_client_id = None if managed else "dropbox-public"
+    )
 
     async def exercise():
         flow = await _start(server)
@@ -1173,7 +1242,11 @@ def test_dropbox_no_redirect_pkce_and_refresh(provider_api, monkeypatch, managed
         assert query["client_id"] == ["dropbox-public"]
         assert query["code_challenge_method"] == ["S256"]
         assert query["token_access_type"] == ["offline"]
-        assert set(query["scope"][0].split()) == {"account_info.read", "files.metadata.read", "files.content.read"}
+        assert set(query["scope"][0].split()) == {
+            "account_info.read",
+            "files.metadata.read",
+            "files.content.read",
+        }
         assert not {"client_secret", "redirect_uri", "state", "code_verifier"}.intersection(query)
         key = flow["flow_id"]
         live = mcp_connectors.get_flow(key)
@@ -1188,7 +1261,9 @@ def test_dropbox_no_redirect_pkce_and_refresh(provider_api, monkeypatch, managed
                 await routes.submit_dropbox_code(key, payload, current_subject = "u")
             assert error.value.status_code == 404
         with pytest.raises(HTTPException) as error:
-            await routes.submit_dropbox_code(key, McpDropboxCode(code = "https://example.com"), current_subject = "u")
+            await routes.submit_dropbox_code(
+                key, McpDropboxCode(code = "https://example.com"), current_subject = "u"
+            )
         assert error.value.status_code == 400
         await routes.submit_dropbox_code(key, payload, current_subject = "u")
         with pytest.raises(HTTPException) as error:
@@ -1225,14 +1300,18 @@ def test_dropbox_public_client_registered_callback_and_fallback(provider_api, mo
         key = started["flow_id"]
         assert started["dropbox_code_required"]
         assert "force_reapprove=true" in started["authorization_url"]
-        await routes.submit_dropbox_code(key, McpDropboxCode(code = "invalid-code"), current_subject = "u")
+        await routes.submit_dropbox_code(
+            key, McpDropboxCode(code = "invalid-code"), current_subject = "u"
+        )
         flow = mcp_connectors.get_flow(key)
         await asyncio.wait_for(flow.task, 10)
         assert flow.status == "failed" and "invalid-code" not in flow.error
         pending = await _start(server)
         await routes.cancel_oauth_flow(pending["flow_id"], current_subject = "u")
         with pytest.raises(HTTPException) as error:
-            await routes.submit_dropbox_code(pending["flow_id"], McpDropboxCode(code = "late"), current_subject = "u")
+            await routes.submit_dropbox_code(
+                pending["flow_id"], McpDropboxCode(code = "late"), current_subject = "u"
+            )
         assert error.value.status_code == 409
 
     asyncio.run(retry())
