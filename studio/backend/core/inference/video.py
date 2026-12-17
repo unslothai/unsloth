@@ -13334,11 +13334,14 @@ class VideoBackend:
                 logger.warning("video.cosmos3: guardrail download refused: %s", exc)
                 raise ValueError(refusal) from exc
             if baked_loras:
-                # The live denoiser will hold merged weights: caching it as the base's cast would poison later loads.
+                # The live denoiser (and LTX-2 text connectors) will hold merged weights: caching it as the base's
+                # cast would poison later loads.
+                ltx2_keys = video_lora.ltx2_lora_keys_enabled(getattr(fam, "name", None))
                 cast_missed = [
                     c
                     for c in cast_missed
                     if not video_lora.is_denoiser_component(getattr(c, "component", ""))
+                    and not (ltx2_keys and getattr(c, "component", "") == "connectors")
                 ]
             if cast_missed:
                 from .diffusion_cast_cache import defer_writes
@@ -14930,6 +14933,12 @@ class VideoBackend:
                     f"The {label} did not load (a failed download or read, often a full disk; see the server log), "
                     "so the LoRA has nothing to bake into."
                 )
+        # LTX-2 text connector LoRAs (Lightricks releases) merge into pipe.connectors with the denoiser's.
+        connectors = (
+            getattr(pipe, "connectors", None)
+            if video_lora.ltx2_lora_keys_enabled(getattr(fam, "name", None))
+            else None
+        )
         merged = sum(
             video_lora.bake_into_module_(
                 getattr(pipe, attr),
@@ -14937,9 +14946,14 @@ class VideoBackend:
                 device = device,
                 label = label,
                 family = getattr(fam, "name", None),
+                connectors = connectors if attr == component else None,
+                connectors_label = f"{name} text connectors",
             )
             for attr, label, files in targets
         )
+        labels = [label for _attr, label, _files in targets]
+        if getattr(connectors, video_lora.LORAS_BAKED_ATTR, False):
+            labels.append(f"{name} text connectors")
         video_lora.mark_baked(pipe, tuple(e[:3] for e in baked), specs)
         # The publisher's sampler (lightx2v Wan2.2 pairs: first-order Euler on the shift-5 grid). Set in the loaded
         # scheduler's config, so the later static-shift rebuild (from_config) keeps it; steps / CFG stay request-led.
@@ -14950,7 +14964,7 @@ class VideoBackend:
             "video.lora_bake: %d adapter(s), %d layer(s) merged into the bf16 %s",
             len(baked),
             merged,
-            " + ".join(label for _attr, label, _files in targets),
+            " + ".join(labels),
         )
         return merged
 
