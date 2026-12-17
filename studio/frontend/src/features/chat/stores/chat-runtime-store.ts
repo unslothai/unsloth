@@ -992,7 +992,7 @@ function flushPreHydrationSettings(): void {
 }
 
 function persistGlobalSetting(
-  key: string, raw: string, pillChanged = false, publish = true,
+  key: string, raw: string, pillChanged = false, publish = true, checkpoint?: string,
 ): void {
   const changed = pillChanged || readStorageValue(key) !== raw;
   if (!mirroredSettingsHydrated || changed) {
@@ -1007,7 +1007,7 @@ function persistGlobalSetting(
     const keys = affected
       ? MODEL_PILL_KEYS.filter((field) => field in affected).map((field) => MIRRORED_SETTINGS[field].storageKey)
       : [key];
-    writeStorageValue(CROSS_WINDOW_EDIT_KEY, JSON.stringify({ key, raw, ...nextEditOrder(keys) }));
+    writeStorageValue(CROSS_WINDOW_EDIT_KEY, JSON.stringify({ key, raw, checkpoint, ...nextEditOrder(keys) }));
   }
 }
 
@@ -1019,7 +1019,8 @@ function persistSetting(key: string, raw: string): void {
   const pillChanged = pill !== undefined && useChatRuntimeStore.getState()[pill] !== (raw === "true");
   // A held edit can run after the side-effect guard has been reset.
   const publish = !savingSideEffect;
-  const writeGlobal = () => persistGlobalSetting(key, raw, pillChanged, publish);
+  const checkpoint = pill ? useChatRuntimeStore.getState().params.checkpoint : undefined;
+  const writeGlobal = () => persistGlobalSetting(key, raw, pillChanged, publish, checkpoint);
   if (
     mirrored &&
     captureThreadScopedEdit(
@@ -4148,18 +4149,23 @@ function broadcastParamEdit(
   rememberedMaxTokens?: number,
   defaults?: PersistedInferenceParams,
 ): void {
+  // Load preparation can stage a new context before the checkpoint switches.
+  // Never publish that load-only value as an edit to the current model.
+  const shared = { ...values };
+  delete shared.maxSeqLength;
+  if (!hasKeys(shared) && !hasKeys(samplingHolds)) return;
   writeStorageValue(
     CROSS_WINDOW_EDIT_KEY,
     JSON.stringify({
       key: CROSS_WINDOW_PARAMS_EDIT,
-      raw: JSON.stringify(values),
+      raw: JSON.stringify(shared),
       forgetKeys: defaults && Object.keys(defaults),
       samplingHolds,
       // A receiver may have a different context window, or no load at all.
       rememberedMaxTokens,
       checkpoint,
       ...nextEditOrder([
-        ...Object.keys(values).flatMap((key) => [key, `model:${checkpoint}:${key}`]),
+        ...Object.keys(shared).flatMap((key) => [key, `model:${checkpoint}:${key}`]),
         ...Object.keys(samplingHolds).flatMap((key) => [`hold:${key}`, `hold:${checkpoint}:${key}`]),
         ...(hasKeys(samplingHolds) ? ["activePresetSource"] : []),
         ...(defaults ? ["activePreset"] : []),
@@ -7773,6 +7779,15 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
         globalThreadScopedDefaults = { ...globalThreadScopedDefaults, ...defaults };
       }
       if (openChatHolds(field)) return;
+      // Different models share installation defaults, but a remembered
+      // choice wins on New chat, including a tool this mode would disable.
+      const current = state.params.checkpoint;
+      if (typeof edit.checkpoint === "string" && edit.checkpoint !== current &&
+          MODEL_PILL_KEYS.some((key) => {
+            if (defaults[key] === undefined) return false;
+            const saved = rememberedModelPill(key, current);
+            return saved !== undefined && saved !== defaults[key];
+          })) return;
     }
     if (isClampedPillKey(field) && isPillClampedOff(state, field)) return;
     if (value === true) {
@@ -7931,7 +7946,7 @@ function adoptParamsFromAnotherWindow(
   const live = !stalePreset && checkpoint === state.params.checkpoint;
   const received: PersistedInferenceParams = {};
   const adopted: PersistedInferenceParams = {};
-  for (const key of PERSISTED_INFERENCE_PARAM_KEYS) {
+  for (const key of REMEMBERED_INFERENCE_PARAM_KEYS) {
     if (!(key in changed) || !acceptEdit(`model:${checkpoint}:${key}`, order)) continue;
     (received as Record<string, unknown>)[key] = changed[key];
     if (!live) continue;

@@ -1225,3 +1225,39 @@ test("releasing an unchanged slider orders the recommendation ahead of a delayed
   assert.deepEqual(useChatRuntimeStore.getState().presetEditedKeys, []);
   assert.equal(JSON.parse(reset.raw).temperature, 0.6);
 });
+
+test("another model's Search click updates defaults without overriding a remembered opt-out", () => {
+  const other = "model/opted-out";
+  useChatRuntimeStore.setState({
+    params: { ...useChatRuntimeStore.getState().params, checkpoint: MODEL },
+    supportsTools: true, toolsEnabled: false, deepResearchEnabled: false,
+  });
+  const state = useChatRuntimeStore.getState();
+  state.setCheckpoint(other, null);
+  state.setToolsEnabled(false);
+  state.setCheckpoint(MODEL, null);
+  state.setToolsEnabled(true);
+  const event = localStorageFake.get(CROSS_WINDOW_EDIT_KEY)!;
+  state.setCheckpoint(other, null);
+  assert.equal(useChatRuntimeStore.getState().toolsEnabled, false);
+  deliver(event);
+  assert.equal(useChatRuntimeStore.getState().toolsEnabled, false);
+  assert.equal(localStorageFake.get(CHAT_TOOLS_ENABLED_KEY), "true");
+  state.setCheckpoint("model/without-memory", null);
+  assert.equal(useChatRuntimeStore.getState().toolsEnabled, true);
+});
+
+test("staging and rolling back a load excludes its context length from Run edits", () => {
+  useChatRuntimeStore.setState({
+    params: { ...useChatRuntimeStore.getState().params, checkpoint: MODEL, maxSeqLength: 32768, temperature: 0.6 },
+  });
+  const before = localStorageFake.get(CROSS_WINDOW_EDIT_KEY);
+  const state = useChatRuntimeStore.getState();
+  state.setParams({ ...state.params, maxSeqLength: 8192 });
+  assert.equal(localStorageFake.get(CROSS_WINDOW_EDIT_KEY), before);
+  state.setParams({ ...state.params, temperature: 0.2 });
+  const edit = JSON.parse(localStorageFake.get(CROSS_WINDOW_EDIT_KEY)!);
+  assert.deepEqual(JSON.parse(edit.raw), { temperature: 0.2 });
+  deliver(JSON.stringify({ key: "inferenceParams", checkpoint: MODEL, raw: '{"maxSeqLength":8192}' }));
+  assert.equal(useChatRuntimeStore.getState().params.maxSeqLength, 32768);
+});
