@@ -1556,7 +1556,7 @@ def _install_cpu_context_parallel():
 
     _SFTConfig.__init__ = config_with_cp_fields
 
-    # GPU scripts pass CP fields to DPOConfig / GRPOConfig (even size 1): accept them here too.
+    # GPU scripts pass CP fields to DPOConfig / GRPOConfig, even at size 1.
     import trl
 
     for name in ("DPOConfig", "GRPOConfig"):
