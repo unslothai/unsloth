@@ -8,7 +8,7 @@ import functools
 import os
 from numbers import Number
 
-from .cells import cell_text, content_text
+from .cells import cell_text, content_text, system_cells
 from .iterable import is_streaming_dataset
 from .remote_images import (
     fetch_opted_in_image_bytes,
@@ -370,7 +370,7 @@ def convert_chatml_to_alpaca(
         outputs = []
         inputs = []
         sources = []
-        column_systems = examples.get("system") or [None] * len(chatml_data)
+        column_systems = system_cells(examples, len(chatml_data))
 
         for index, convo, column_system in zip(
             indices or range(len(chatml_data)), chatml_data, column_systems
