@@ -776,11 +776,7 @@ def _pad_mm_slices(base_result):
     return int(base_result.shape[-1]) % align != 0
 
 
-# Inductor's pad_mm (shape_padding) may pad a misaligned matmul's output columns and hand back a strided slice of the
-# padded buffer. DoRA's combine saves the base and LoRA results for the magnitude gradient, and with dynamic shapes the
-# compiled backward asserted such a saved slice's stride from the first traced length (Qwen4's 4-wide
-# block_inject_weight on a T4: "expected size 2==2, stride 376==512"). Copying them through an opaque op keeps the
-# layer traced: the contiguous copies are what get saved, while the slices stay inside the forward graph.
+# Dynamic-shape compiled backward asserts the stride of saved pad_mm-padded slices; copy them via an opaque op.
 _HAS_BASE_COPY_OP = bool(_OPS.get("_dora_base_copy_ready", False))
 if not _HAS_BASE_COPY_OP and hasattr(torch.library, "custom_op"):
     try:
@@ -803,7 +799,7 @@ if not _HAS_BASE_COPY_OP and hasattr(torch.library, "custom_op"):
         _HAS_BASE_COPY_OP = False
 
 
-_COPY_ON_CPU = False  # tests: take the copy path on CPU
+_COPY_ON_CPU = False
 
 
 def _torch_minor():
@@ -813,8 +809,7 @@ def _torch_minor():
         return (0, 0)
 
 
-# torch 2.15 compiles the saved slice with symbolic strides: the same tests pass there with pad_mm forced (CUDA and
-# ROCm), so newer torch keeps the plain traced combine without the copies.
+# torch 2.15+ compiles saved slices with symbolic strides (CUDA tests pass there with pad_mm forced), so no copies.
 _PAD_MM_SLICE_BUG = _torch_minor() < (2, 15)
 
 
@@ -847,7 +842,6 @@ _graph_break_is_fatal = (
 
 
 def _pad_mm_copy(t):
-    """Under compile, a contiguous copy of a matmul output whose columns pad_mm may pad (it is saved for backward)."""
     if (
         _HAS_BASE_COPY_OP
         and torch.compiler.is_compiling()
@@ -887,9 +881,7 @@ def patch_peft_dora_factored_norm():
         base_result = None,
         **kwargs,
     ):
-        # PEFT's own combine (the fallback below) and torch without torch.library.custom_op cannot copy the
-        # saved results (see _pad_mm_copy), so a misaligned layer runs eagerly there and the slices leave the graph;
-        # a fullgraph=True compile keeps it traced, since the break would be Unsupported there.
+        # Misaligned layers go eager without copy op or in PEFT's float32 fallback; fullgraph=True keeps them traced.
         misaligned = (
             base_result is not None
             and torch.compiler.is_compiling()

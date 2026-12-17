@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""DoRA layers whose output width Inductor's pad_mm pads (e.g. Qwen4's 4-wide block_inject_weight) copy the base result
-through an opaque op under torch.compile: otherwise the padded output's strided slice is saved for backward, and with
-dynamic shapes the compiled backward asserted its stride from the first traced length ("expected size 2==2, stride
-376==512"). The layer stays in the graph (no graph break)."""
+"""16-bit DoRA layers with a pad_mm-misaligned output width stay in the torch.compile graph (no graph break)."""
 
 import importlib.util
 import os
@@ -85,8 +82,7 @@ def test_pad_mm_misaligned_width(monkeypatch, out_features, dtype, eager):
 def test_misaligned_layer_stays_in_the_graph(monkeypatch, out_features, fullgraph, slice_bug):
     peft, mod = _load(monkeypatch)
     assert mod._HAS_BASE_COPY_OP
-    monkeypatch.setattr(mod, "_COPY_ON_CPU", True)  # take the GPU path on CPU
-    # torch >= 2.15 has no saved-slice stride bug: the plain combine, without copies
+    monkeypatch.setattr(mod, "_COPY_ON_CPU", True)
     monkeypatch.setattr(mod, "_PAD_MM_SLICE_BUG", slice_bug)
     layer = _dora_layer(peft, out_features, torch.bfloat16, "cpu")
     x = torch.randn(2, 5, 64, dtype = torch.bfloat16, requires_grad = True)
@@ -128,7 +124,7 @@ def test_base_copy_op_is_contiguous_identity():
     spec.loader.exec_module(mod)
     assert mod._HAS_BASE_COPY_OP
     padded = torch.randn(2, 7, 8, requires_grad = True)
-    base = padded[..., :4]  # the strided slice pad_mm hands back
+    base = padded[..., :4]
     out = torch.ops.unsloth.dora_contiguous_base(base)
     assert out.is_contiguous() and torch.equal(out, base)
     (out * torch.arange(4.0)).sum().backward()
@@ -140,7 +136,6 @@ def test_base_copy_op_is_contiguous_identity():
 
 
 def test_misaligned_peft_fallback_runs_eagerly(monkeypatch):
-    # A float32 base keeps PEFT's own combine, which cannot copy the saved results: the misaligned layer runs eagerly.
     peft, mod = _load(monkeypatch)
     monkeypatch.setattr(mod, "_COPY_ON_CPU", True)
     monkeypatch.setattr(mod, "_PAD_MM_SLICE_BUG", True)
@@ -158,13 +153,12 @@ def test_misaligned_peft_fallback_runs_eagerly(monkeypatch):
 
 
 def test_misaligned_peft_fallback_stays_traced_under_fullgraph(monkeypatch):
-    # A graph break is Unsupported under fullgraph=True, so the fallback keeps PEFT's traced forward there.
     peft, mod = _load(monkeypatch)
     from peft.tuners.lora import dora as peft_dora
 
     monkeypatch.setattr(mod, "_COPY_ON_CPU", True)
     monkeypatch.setattr(mod, "_PAD_MM_SLICE_BUG", True)
-    # PEFT's own dequantize_module_weight is not traceable on every torch: read the plain weight instead.
+    # PEFT's dequantize_module_weight is not traceable on every torch: read the plain weight.
     monkeypatch.setattr(peft_dora, "dequantize_module_weight", lambda module: module.weight)
     layer = _dora_layer(peft, 6, torch.float32, "cpu")
     x = torch.randn(2, 5, 64)
@@ -203,7 +197,7 @@ def test_misaligned_dora_compiles_backward_across_lengths(monkeypatch):
 
 
 def test_misaligned_dora_compiles_backward_across_lengths_cpu_pad_mm(monkeypatch):
-    # The same failure on CPU: let Inductor's pad_mm pad CPU matmuls (it only pads CUDA / XPU) and take the copy path.
+    # Same failure on CPU: let pad_mm pad CPU matmuls (it only pads CUDA / XPU) and take the copy path.
     pad_mm = pytest.importorskip("torch._inductor.fx_passes.pad_mm")
     if not hasattr(pad_mm, "check_device") or not hasattr(pad_mm, "has_triton"):
         pytest.skip(
