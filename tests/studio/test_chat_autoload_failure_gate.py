@@ -1016,7 +1016,7 @@ def _build_harness(run_dir: Path):
         (
             i
             for i, line in enumerate(lines)
-            if line.startswith("export function createOpenAIStreamAdapter")
+            if line.startswith("async function deepResearchRunSettings(")
         ),
         None,
     )
