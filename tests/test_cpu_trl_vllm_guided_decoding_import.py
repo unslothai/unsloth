@@ -68,9 +68,8 @@ def test_cpu_init_patches_vllm_guided_decoding_and_trl_rl_trainers(tmp_path):
     env["TMPDIR"] = str(tmp_path)
     pypath = [str(repo_root)]
     trl_version = Version(importlib.metadata.version("trl"))
-    use_fake_vllm = (
-        importlib.util.find_spec("vllm") is None and trl_version <= _LAST_TRL_WITH_GUIDED_DECODING
-    )
+    has_vllm = importlib.util.find_spec("vllm") is not None
+    use_fake_vllm = not has_vllm and trl_version <= _LAST_TRL_WITH_GUIDED_DECODING
     if use_fake_vllm:
         fake_root = tmp_path / "fake_vllm"
         _write_fake_vllm(fake_root)
@@ -83,7 +82,11 @@ def test_cpu_init_patches_vllm_guided_decoding_and_trl_rl_trainers(tmp_path):
 
     code = (
         "import trl.import_utils as tiu\n"
-        + ("assert tiu.is_vllm_available(), 'vLLM not visible to TRL'\n" if use_fake_vllm else "")
+        + (
+            "assert tiu.is_vllm_available(), 'vLLM not visible to TRL'\n"
+            if has_vllm or use_fake_vllm
+            else ""
+        )
         + "import unsloth\n"
         "from trl import GRPOTrainer, RLOOTrainer\n"
         "try:\n"
