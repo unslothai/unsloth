@@ -91,7 +91,12 @@ def client(tmp_path, monkeypatch):
         yield client
 
 
-def _delta(client, thread_id: str, known: dict, view = None) -> dict:
+def _delta(
+    client,
+    thread_id: str,
+    known: dict,
+    view = None,
+) -> dict:
     body = {"known": known, **({"view": view} if view else {})}
     response = client.post(f"/api/chat/threads/{thread_id}/messages:delta", json = body)
     assert response.status_code == 200, response.text
@@ -166,7 +171,9 @@ def test_the_tool_result_route_returns_the_stored_result(client):
     assert response.status_code == 200
     assert response.json() == {"result": BIG}
     assert client.get("/api/chat/threads/chat/messages/a1/tool-results/other").status_code == 404
-    assert client.get("/api/chat/threads/chat/messages/zz/tool-results/call_1%3Ax").status_code == 404
+    assert (
+        client.get("/api/chat/threads/chat/messages/zz/tool-results/call_1%3Ax").status_code == 404
+    )
 
 
 def test_a_long_text_result_becomes_its_start_with_its_size():
@@ -194,7 +201,9 @@ def test_a_structured_result_keeps_small_fields_and_leaves_images_for_later():
 
 
 def test_appended_images_are_cut_from_a_text_preview():
-    text = "short text" + "\n__MCP_IMAGES__:" + json.dumps([{"data": "B" * 10_000, "mimeType": "x"}])
+    text = (
+        "short text" + "\n__MCP_IMAGES__:" + json.dumps([{"data": "B" * 10_000, "mimeType": "x"}])
+    )
     trimmed = chat_display.trimmed_part({"type": "tool-call", "toolCallId": "c", "result": text})
     assert trimmed["result"] == "short text"
     assert trimmed["resultTrimmed"]["media"] is True
@@ -204,3 +213,110 @@ def test_a_message_without_long_results_is_the_same_object():
     message = {"id": "m", "content": [{"type": "text", "text": "x" * 10_000}]}
     assert chat_display.trimmed_message(message) is message
     assert chat_display.trimmed_message({"id": "m", "content": "plain"})["content"] == "plain"
+
+
+def _write_sql(sql: str, *args) -> None:
+    conn = studio_db.get_connection()
+    try:
+        conn.execute(sql, args)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_any_write_that_changes_a_message_changes_its_digest(client):
+    digests = _delta(client, "chat", {})["digests"]
+    # Saving the same rows again changes nothing.
+    studio_db.sync_chat_messages("chat", _rows("chat"))
+    assert _delta(client, "chat", digests)["messages"] == []
+    # A writer outside the storage helpers is seen too (the revision is kept by triggers).
+    _write_sql(
+        "UPDATE chat_messages SET content_json = ? WHERE id = 'u1'",
+        json.dumps([{"type": "text", "text": "raw"}]),
+    )
+    answer = _delta(client, "chat", digests)
+    assert [row["id"] for row in answer["messages"]] == ["u1"]
+    assert answer["messages"][0]["content"] == [{"type": "text", "text": "raw"}]
+    digests.update(answer["digests"])
+    # Deleted and written again under the same id, with other content: a new digest.
+    _write_sql("DELETE FROM chat_messages WHERE id = 'u2'")
+    rows = _rows("chat")
+    rows[0]["content"] = [{"type": "text", "text": "raw"}]
+    rows[2]["content"] = [{"type": "text", "text": "back"}]
+    studio_db.sync_chat_messages("chat", rows)
+    answer = _delta(client, "chat", digests)
+    assert [row["id"] for row in answer["messages"]] == ["u2"]
+    assert answer["messages"][0]["content"] == [{"type": "text", "text": "back"}]
+
+
+def test_unchanged_messages_are_not_read(client, monkeypatch):
+    digests = _delta(client, "chat", {})["digests"]
+    reads = []
+    real = studio_db._chat_message_from_row
+    monkeypatch.setattr(
+        studio_db, "_chat_message_from_row", lambda row: reads.append(row["id"]) or real(row)
+    )
+    assert _delta(client, "chat", digests)["messages"] == []
+    assert reads == []
+    _write_sql("UPDATE chat_messages SET metadata_json = '{\"x\": 1}' WHERE id = 'a1'")
+    assert [row["id"] for row in _delta(client, "chat", digests)["messages"]] == ["a1"]
+    assert reads == ["a1"]
+
+
+def test_a_message_without_a_revision_is_hashed(client):
+    _write_sql("DELETE FROM chat_message_revisions WHERE message_id = 'a1'")
+    first = _delta(client, "chat", {})
+    assert first["messages"] == _full(client, "chat")
+    again = _delta(client, "chat", first["digests"])
+    assert again["messages"] == [] and again["digests"] == {}
+    _write_sql("DELETE FROM chat_message_revisions WHERE message_id = 'a1'")
+    _write_sql("UPDATE chat_messages SET role = 'assistant', created_at = 9 WHERE id = 'a1'")
+    _write_sql("DELETE FROM chat_message_revisions WHERE message_id = 'a1'")
+    assert [row["id"] for row in _delta(client, "chat", first["digests"])["messages"]] == ["a1"]
+
+
+def test_messages_stored_before_revisions_existed_start_at_revision_zero(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "Projects"))
+    monkeypatch.setattr(studio_db, "_schema_ready", set())
+    _thread("old")
+    studio_db.sync_chat_messages("old", _rows("old"))
+    for trigger in ("insert", "update", "delete"):
+        _write_sql(f"DROP TRIGGER chat_message_revision_{trigger}")
+    _write_sql("DROP TABLE chat_message_revisions")
+    monkeypatch.setattr(studio_db, "_schema_ready", set())
+    ids, changed, digests = studio_db.list_chat_message_changes("old", {})
+    assert ids == ["u1", "a1", "u2"] and len(changed) == 3
+    assert set(digests.values()) == {".r0"}
+    _write_sql("UPDATE chat_messages SET role = 'user' WHERE id = 'u2'")  # changes nothing
+    _write_sql("UPDATE chat_messages SET created_at = 5 WHERE id = 'u2'")
+    _, changed, _ = studio_db.list_chat_message_changes("old", digests)
+    assert [row["id"] for row in changed] == ["u2"]
+
+
+def test_a_display_view_opened_again_is_served_without_reading_rows(client, monkeypatch):
+    monkeypatch.setattr(chat_history, "thread_system_project", lambda thread_id: "claw")
+    monkeypatch.setattr(chat_display, "DISPLAY_ROWS", chat_display.DisplayRows(1 << 20))
+    first = client.post("/api/chat/threads/chat/messages:delta", json = {"view": "display"})
+    reads = []
+    real = studio_db._chat_message_from_row
+    monkeypatch.setattr(
+        studio_db, "_chat_message_from_row", lambda row: reads.append(row["id"]) or real(row)
+    )
+    again = client.post("/api/chat/threads/chat/messages:delta", json = {"view": "display"})
+    assert reads == [] and again.content == first.content
+    assert again.json()["messages"][1]["content"][1]["resultTrimmed"]["size"] == len(BIG)
+    # A changed message is read again; the others still come from what was kept.
+    _write_sql("UPDATE chat_messages SET metadata_json = '{\"x\": 1}' WHERE id = 'a1'")
+    changed = client.post("/api/chat/threads/chat/messages:delta", json = {"view": "display"})
+    assert reads == ["a1"] and changed.json()["messages"][1]["metadata"] == {"x": 1}
+
+
+def test_the_display_cache_keeps_within_its_limit():
+    rows = chat_display.DisplayRows(800)
+    for index in range(20):
+        rows.put(f"m{index}", "d", b"x" * 90)
+    assert rows.get("m0", "d") is None and rows.get("m19", "d") == b"x" * 90
+    assert rows.get("m19", "other") is None
+    rows.put("huge", "d", b"x" * 200)
+    assert rows.get("huge", "d") is None

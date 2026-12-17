@@ -2075,14 +2075,30 @@ def delta_thread_messages(
     if get_chat_thread(thread_id) is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
     display = payload.view == "display" and bool(thread_system_project(thread_id))
+    held: dict[str, bytes] = {}
+
+    def have(message_id: str, digest: str) -> bool:
+        encoded = chat_display.DISPLAY_ROWS.get(message_id, digest)
+        if encoded is not None:
+            held[message_id] = encoded
+        return encoded is not None
+
     ids, changed, digests = list_chat_message_changes(
-        thread_id, payload.known, tag = chat_display.DIGEST_TAG if display else ""
+        thread_id,
+        payload.known,
+        tag = chat_display.DIGEST_TAG if display else "",
+        have = have if display else None,
     )
-    if display:
-        changed = [chat_display.trimmed_message(row) for row in changed]
-    parts = [b'{"ids":', json.dumps(ids).encode(), b',"messages":']
-    _append_messages_json(parts, [ChatMessage(**m) for m in changed])
-    parts.extend([b',"digests":', json.dumps(digests).encode(), b"}"])
+    for row in changed:
+        if display:
+            row = chat_display.trimmed_message(row)
+        encoded = _MESSAGE_JSON.dump_json(ChatMessage(**row), by_alias = True)
+        if display:
+            chat_display.DISPLAY_ROWS.put(row["id"], digests[row["id"]], encoded)
+        held[row["id"]] = encoded
+    parts = [b'{"ids":', json.dumps(ids).encode(), b',"messages":[']
+    parts.append(b",".join(held[message_id] for message_id in ids if message_id in held))
+    parts.extend([b'],"digests":', json.dumps(digests).encode(), b"}"])
     return _json_response(parts)
 
 

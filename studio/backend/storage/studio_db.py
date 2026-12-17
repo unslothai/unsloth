@@ -838,6 +838,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         """
     )
     _ensure_chat_history_revision_triggers(conn)
+    _ensure_chat_message_revision_triggers(conn)
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_chat_threads_model_type_created_at ON chat_threads(model_type, created_at)"
     )
@@ -2967,6 +2968,85 @@ def _bump_revision_sql(scope_expr: str, only_live_thread: bool = False) -> str:
         "INSERT INTO chat_history_revisions (scope, revision) "
         f"SELECT {scope_expr}, 1 {guard} "
         "ON CONFLICT(scope) DO UPDATE SET revision = revision + 1;"
+    )
+
+
+# What a read of a message returns; a write that changes none of them keeps its revision.
+_CHAT_MESSAGE_READ_COLUMNS = (
+    "id",
+    "thread_id",
+    "parent_id",
+    "role",
+    "content_json",
+    "attachments_json",
+    "metadata_json",
+    "created_at",
+)
+
+
+def _ensure_chat_message_revision_triggers(conn: sqlite3.Connection) -> None:
+    """Each message's revision: a number from one counter (the row with an empty id), taken anew
+    by every write that changes what a read of the message returns, whichever writer makes it. A
+    delta read compares these instead of reading and hashing every stored row."""
+    created = (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chat_message_revisions'"
+        ).fetchone()
+        is None
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS chat_message_revisions (
+            message_id TEXT NOT NULL PRIMARY KEY,
+            revision INTEGER NOT NULL
+        ) WITHOUT ROWID
+        """
+    )
+    if created:
+        # Rows stored before the table share revision 0; any later write gives them a new one.
+        conn.execute("INSERT OR IGNORE INTO chat_message_revisions VALUES ('', 0)")
+        conn.execute(
+            "INSERT OR IGNORE INTO chat_message_revisions (message_id, revision) "
+            "SELECT id, 0 FROM chat_messages"
+        )
+    take = """
+        INSERT INTO chat_message_revisions (message_id, revision) VALUES ('', 1)
+        ON CONFLICT(message_id) DO UPDATE SET revision = revision + 1;
+        INSERT INTO chat_message_revisions (message_id, revision)
+        VALUES (NEW.id, (SELECT revision FROM chat_message_revisions WHERE message_id = ''))
+        ON CONFLICT(message_id) DO UPDATE SET revision = excluded.revision;
+    """
+    changed = " OR ".join(
+        f"OLD.{column} IS NOT NEW.{column}" for column in _CHAT_MESSAGE_READ_COLUMNS
+    )
+    conn.execute(
+        f"""
+        CREATE TRIGGER IF NOT EXISTS chat_message_revision_insert
+        AFTER INSERT ON chat_messages
+        BEGIN
+            {take}
+        END
+        """
+    )
+    conn.execute(
+        f"""
+        CREATE TRIGGER IF NOT EXISTS chat_message_revision_update
+        AFTER UPDATE ON chat_messages
+        WHEN {changed}
+        BEGIN
+            DELETE FROM chat_message_revisions WHERE message_id = OLD.id AND OLD.id IS NOT NEW.id;
+            {take}
+        END
+        """
+    )
+    conn.execute(
+        """
+        CREATE TRIGGER IF NOT EXISTS chat_message_revision_delete
+        AFTER DELETE ON chat_messages
+        BEGIN
+            DELETE FROM chat_message_revisions WHERE message_id = OLD.id;
+        END
+        """
     )
 
 
@@ -6125,31 +6205,56 @@ def _chat_message_digest(row: sqlite3.Row, tag: str) -> str:
 
 
 def list_chat_message_changes(
-    thread_id: str, known: Mapping[str, str], tag: str = ""
+    thread_id: str,
+    known: Mapping[str, str],
+    tag: str = "",
+    have: Optional[Callable[[str, str], bool]] = None,
 ) -> tuple[list[str], list[dict], dict[str, str]]:
     """A thread's message ids in list_chat_messages order, the messages whose digest is not the
-    one in `known`, and those messages' digests. Unchanged rows are hashed, never parsed."""
+    one in `known`, and those messages' digests. A digest is the tag and the message's revision,
+    so unchanged rows are never read; a row without a revision is hashed. A message `have` says
+    the caller holds (by id and digest) is left out of the list but keeps its digest."""
     conn = get_connection()
     try:
-        rows = conn.execute(
+        heads = conn.execute(
             """
-            SELECT * FROM chat_messages
-            WHERE thread_id = ?
-            ORDER BY created_at ASC, id ASC
+            SELECT m.id, r.revision FROM chat_messages AS m
+            LEFT JOIN chat_message_revisions AS r ON r.message_id = m.id
+            WHERE m.thread_id = ?
+            ORDER BY m.created_at ASC, m.id ASC
             """,
             (thread_id,),
         ).fetchall()
+        ids = [row[0] for row in heads]
+        digests: dict[str, str] = {}
+        wanted: list[str] = []
+        for message_id, revision in heads:
+            if revision is None:
+                wanted.append(message_id)
+                continue
+            digest = f"{tag}.r{revision}"
+            if known.get(message_id) == digest:
+                continue
+            digests[message_id] = digest
+            if have is None or not have(message_id, digest):
+                wanted.append(message_id)
+        found: dict[str, dict] = {}
+        for start in range(0, len(wanted), 500):
+            chunk = wanted[start : start + 500]
+            for row in conn.execute(
+                f"SELECT * FROM chat_messages WHERE thread_id = ? AND id IN "
+                f"({', '.join('?' for _ in chunk)})",
+                (thread_id, *chunk),
+            ).fetchall():
+                if row["id"] not in digests:
+                    digest = _chat_message_digest(row, tag)
+                    if known.get(row["id"]) == digest:
+                        continue
+                    digests[row["id"]] = digest
+                found[row["id"]] = _chat_message_from_row(row)
     finally:
         conn.close()
-    ids: list[str] = []
-    changed: list[dict] = []
-    digests: dict[str, str] = {}
-    for row in rows:
-        digest = _chat_message_digest(row, tag)
-        ids.append(row["id"])
-        if known.get(row["id"]) != digest:
-            changed.append(_chat_message_from_row(row))
-            digests[row["id"]] = digest
+    changed = [found[message_id] for message_id in ids if message_id in found]
     return ids, changed, digests
 
 

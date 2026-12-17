@@ -11,6 +11,8 @@ changed. Regular chats are not served this way: their tabs replay tool results t
 from __future__ import annotations
 
 import json
+import threading
+from collections import OrderedDict
 from typing import Any, Optional
 
 # Part of every display digest: a change to the preview rules below must change it, so a reader
@@ -110,3 +112,40 @@ def tool_result(message: dict, tool_call_id: str) -> Optional[tuple[Any]]:
         ):
             return (part["result"],)
     return None
+
+
+class DisplayRows:
+    """Display-view messages as sent, by message id and digest, so a conversation opened again
+    is served without reading and trimming its stored rows. A digest names one revision of a
+    message, so a kept entry is never out of date; the least recently used go past the limit."""
+
+    def __init__(self, max_bytes: int) -> None:
+        self._max = max_bytes
+        self._rows: OrderedDict[str, tuple[str, bytes]] = OrderedDict()
+        self._bytes = 0
+        self._lock = threading.Lock()
+
+    def get(self, message_id: str, digest: str) -> Optional[bytes]:
+        with self._lock:
+            entry = self._rows.get(message_id)
+            if entry is None or entry[0] != digest:
+                return None
+            self._rows.move_to_end(message_id)
+            return entry[1]
+
+    def put(self, message_id: str, digest: str, encoded: bytes) -> None:
+        if len(encoded) > self._max // 8:
+            return
+        with self._lock:
+            old = self._rows.pop(message_id, None)
+            if old is not None:
+                self._bytes -= len(old[1])
+            self._rows[message_id] = (digest, encoded)
+            self._bytes += len(encoded)
+            while self._bytes > self._max:
+                _, (_, dropped) = self._rows.popitem(last = False)
+                self._bytes -= len(dropped)
+
+
+# A long claw conversation's display view is about 1 MB.
+DISPLAY_ROWS = DisplayRows(32 * 1024 * 1024)
