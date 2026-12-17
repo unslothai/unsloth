@@ -5723,7 +5723,8 @@ def _weak_link_cache_cap(
     want: int,
     keep_ctx: int = 0,
 ) -> tuple[int, Optional[float]]:
-    """Weak-link share if it holds above the slot floor, else the default share; keep_ctx is a q8_0 context floor."""
+    """Weak-link share where it holds above the slot floor; else the default share keeps the context. A q8_0 walk
+    after the weak-link KV step passes the f16 plan's context as ``keep_ctx`` and never plans below it."""
     got, got_share = cap_of(want)
     if keep_ctx > 0 and got < min(want, keep_ctx):
         return cap_of(min(want, keep_ctx), min_share = _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA)
