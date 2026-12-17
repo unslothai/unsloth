@@ -74,6 +74,7 @@ export function sameConnectorView(a: ConnectorView, b: ConnectorView): boolean {
   return a.kind === b.kind;
 }
 
+// "mcp.example.com/mcp" is what people paste; only a bare host gets a scheme, never a command or another scheme.
 export function completeConnectorUrl(value: string): string {
   const trimmed = value.trim();
   if (!trimmed || /\s/.test(trimmed) || /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) return trimmed;
@@ -83,6 +84,7 @@ export function completeConnectorUrl(value: string): string {
   return `${local ? "http" : "https"}://${trimmed}`;
 }
 
+// Keeps enough to recognise the account in a screenshot or over a shoulder, not enough to read it.
 export function maskAccount(account: string): string {
   const at = account.lastIndexOf("@");
   const [name, domain] = at > 0 ? [account.slice(0, at), account.slice(at)] : [account, ""];
@@ -225,6 +227,7 @@ export function connectorStatus(
   };
 }
 
+// Connectors that need the user (sign-in, a failed check) lead the list; the rest keep their order.
 export function attentionFirst<T>(rows: readonly T[], statusOf: (row: T) => ConnectorStatus): T[] {
   const needs = (row: T) => (statusOf(row).action ? 0 : 1);
   return rows.map((row, index) => ({ row, index })).sort(

@@ -335,9 +335,12 @@ export function ConnectorsPage() {
       if (initialRevision && serverId) {
         await deleteMcpServer(serverId, initialRevision).catch(() => undefined);
       }
+      // After the delete: the list hides servers Studio already has.
       loadLocal();
       if (mounted.current) await reload();
       if (result.cancelled) return;
+      // The form the user is looking at shows the error itself; a toast is for when they have moved on.
+      // A detail view of a row just undone has nothing left to show the error in.
       const shown = viewRef.current.kind !== "list" && !(initialRevision && viewRef.current.kind === "detail");
       if (mounted.current && stillThere() && shown) setConnectError(result.error);
       else if (result.error) toast.error(t("settings.connectors.failed"), { description: result.error });
@@ -465,6 +468,7 @@ export function ConnectorsPage() {
         create: async () => {
           const created = await bring();
           newServers.current.set(created.id, created.updated_at);
+          // Like a row's Sign in: the detail view carries the reopen and cancel controls.
           const detail: View = { kind: "detail", serverId: created.id };
           signInViews.current.set(localKey(item), detail);
           if (mounted.current && viewRef.current.kind === "list") setView(detail);

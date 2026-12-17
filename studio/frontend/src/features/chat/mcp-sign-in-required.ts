@@ -14,6 +14,7 @@ function resultText(result: unknown): string | null {
   return typeof text === "string" ? text : null;
 }
 
+/** The connector a failed MCP call needs a sign-in for, with the backend's sentence saying why. */
 export function mcpSignInRequired(
   toolName: unknown,
   result: unknown,
