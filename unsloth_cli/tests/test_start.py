@@ -9464,6 +9464,37 @@ def test_hermes_bare_continue_keeps_recipe_servers(fake_studio, tmp_path, monkey
     assert result.exit_code == 0, result.output
     assert seen[-1] == config["mcp_servers"]
 
+    third = next(path for path in recipe.parent.glob("hermes-*") if path != derived)
+    monkeypatch.setenv("HERMES_HOME", str(third))
+    for profile in ("work", "third"):
+        (root / "active_profile").write_text(profile)
+        result = runner.invoke(start.start_app, ["hermes", "--persist"])
+        assert result.exit_code == 0, result.output
+        assert seen[-1] == config["mcp_servers"]
+    assert start._hermes_parent_recipe(derived) == recipe
+
+
+def test_hermes_fallback_reuses_unchanged_linked_skills(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
+    root = _seed_hermes_user_home(monkeypatch, tmp_path)
+    category = root / "skills" / "personal"
+    external = tmp_path / "store"
+    category.rename(external)
+    try:
+        category.symlink_to(external, target_is_directory = True)
+    except OSError:
+        pytest.skip("needs symlink privilege")
+    _deny_hermes_links(monkeypatch)
+    saved = tmp_path / "agents" / "hermes"
+    runner = CliRunner()
+    argv = ["hermes", "--no-launch"]
+    for _ in range(3):
+        assert runner.invoke(start.start_app, argv).exit_code == 0
+    assert not list(saved.glob("skills.unsloth-old*"))
+    (external / "standup" / "SKILL.md").write_text("updated")
+    assert runner.invoke(start.start_app, argv).exit_code == 0
+    assert (saved / "skills" / "personal" / "standup" / "SKILL.md").read_text() == "updated"
+
 
 def test_hermes_partial_copy_does_not_block_a_retry(tmp_path, monkeypatch):
     source = tmp_path / "session" / "skills"
@@ -9661,9 +9692,9 @@ def test_hermes_hashes_fallback_skills_off_the_live_path(fake_studio, tmp_path, 
     target = home / "skills"
     digest = start._hermes_copy_digest
 
-    def check_path(path):
+    def check_path(path, **kwargs):
         assert path != target
-        return digest(path)
+        return digest(path, **kwargs)
 
     argv = ["hermes", "--no-launch"]
     # The initial baseline must be computed in staging. Subsequent comparisons

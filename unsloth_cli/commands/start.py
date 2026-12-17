@@ -7253,13 +7253,23 @@ def _hermes_parent_recipe(home: Path) -> Optional[Path]:
 
 def _with_user_hermes_mcp_servers(config: dict, home: Path, found: tuple) -> None:
     source, configured, built = found
-    if built is None or _same_hermes_path(built, home):
+    # Switching back from a descendant must not make it the parent. Keep
+    # only the ancestors above this home when it appears in the chain.
+    recipes, seen = [], []
+    if built is None:
         built = _hermes_parent_recipe(home)
+    while built is not None and not any(_same_hermes_path(built, path) for path in seen):
+        seen.append(built)
+        if _same_hermes_path(built, home):
+            recipes.clear()
+        else:
+            recipes.append(built)
+        built = _hermes_parent_recipe(built)
     manifest = home / _HERMES_MCP_MANIFEST
     _, carried, owned = _hermes_mcp_manifest(home)
     state = {"origin": configured, "servers": sorted(carried), "env": sorted(owned)}
-    if built is not None:
-        state["recipe"] = str(built)
+    if recipes:
+        state["recipe"] = str(recipes[0])
     servers = _hermes_mcp_servers(source)
     if servers is None:
         # Keep the recipe's origin even if the native config is temporarily invalid.
@@ -7268,9 +7278,7 @@ def _with_user_hermes_mcp_servers(config: dict, home: Path, found: tuple) -> Non
     # Native settings win, then the nearest recipe's local additions. Follow
     # the chain so edits and removals reach descendants without stale copies.
     sources = [(source, set())]
-    seen = [home]
-    while built is not None and not any(_same_hermes_path(built, path) for path in seen):
-        seen.append(built)
+    for built in recipes:
         _, inherited, copied = _hermes_mcp_manifest(built)
         local = _hermes_mcp_servers(built)
         if local is None:
@@ -7280,7 +7288,6 @@ def _with_user_hermes_mcp_servers(config: dict, home: Path, found: tuple) -> Non
             if name not in inherited:
                 servers.setdefault(name, spec)
         sources.append((built, copied))
-        built = _hermes_parent_recipe(built)
     current = config.get("mcp_servers")
     # Only replace what came from the user's config; servers added in this home stay.
     kept = {
@@ -7389,14 +7396,15 @@ def _backup_hermes_entry(
     return backup
 
 
-def _hermes_copy_digest(path: Path) -> str:
-    if path.is_symlink() or _is_junction(path):
+def _hermes_copy_digest(path: Path, *, follow_links: bool = False) -> str:
+    # copytree follows native symlinks. A link in the saved copy itself is an edit.
+    if not follow_links and (path.is_symlink() or _is_junction(path)):
         raise OSError(f"unexpected link in Hermes copy: {path}")
     if path.is_dir():
         digest = hashlib.sha256(b"dir")
         for child in sorted(path.iterdir()):
             digest.update(os.fsencode(child.name) + b"\0")
-            digest.update(_hermes_copy_digest(child).encode("ascii"))
+            digest.update(_hermes_copy_digest(child, follow_links = follow_links).encode("ascii"))
     elif path.is_file():
         digest = hashlib.sha256(b"file")
         with path.open("rb") as handle:
@@ -7653,7 +7661,7 @@ def _link_hermes_user_files(home: Path, source: Path) -> None:
         if name in state and os.path.lexists(target):
             with contextlib.suppress(OSError, RuntimeError):
                 pristine = _hermes_copy_digest(target) == state[name]
-                if pristine and _hermes_copy_digest(entry.resolve()) == state[name]:
+                if pristine and _hermes_copy_digest(entry, follow_links = True) == state[name]:
                     continue
         if name in keep:
             typer.echo(f"Warning: keeping linked Hermes files in {target}.", err = True)
