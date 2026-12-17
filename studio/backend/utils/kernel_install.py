@@ -697,7 +697,6 @@ def install_kernel(
             and pinned_source_build_supported(env)
         )
         if source_built:
-            # The Unsloth Studio worker builds it for the families with no torch path (Linux ROCm).
             return skip(
                 f"Unsloth: no prebuilt mamba_ssm for {torch_desc}. Nemotron-H, Falcon-H1 and "
                 "Granite-4.0-H get it on first load (a source build with hipcc from the ROCm HIP "

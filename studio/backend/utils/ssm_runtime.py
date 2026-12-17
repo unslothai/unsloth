@@ -932,9 +932,6 @@ def _model_type_uses_causal_conv1d(model_type: str) -> bool:
 
 
 def rocm_mamba2_needs_triton_wheel(kernels: "SsmKernels") -> bool:
-    """A Mamba-2 load that cannot run without mamba_ssm, on a ROCm torch with Triton where no source
-    build can run (no hipcc, or a torch past the pinned build): there is no ROCm wheel either, so the
-    extension-free wheel (Triton kernels only) instead of a failed load."""
     if not (kernels.mamba_ssm and kernels.mamba_ssm_fatal):
         return False
     ssm_types = {t for t in kernels.model_types if t in SSM_MODEL_TYPES}
@@ -1497,7 +1494,6 @@ def ensure_ssm_runtime(
 
 
 def _rocm_mamba_ssm_hint(env: dict[str, str] | None) -> str:
-    """ROCm has no prebuilt mamba-ssm, so install-kernels cannot help: name what the source build lacked."""
     no_build = "ROCm has no prebuilt mamba-ssm and it cannot be built from source here; load a GGUF of the model instead."
     if sys.platform == "win32" or is_windows_wheel_env(env):
         return no_build

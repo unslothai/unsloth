@@ -109,8 +109,7 @@ def test_each_gate_keeps_the_cuda_wheels(capable, monkeypatch):
 
 
 def test_rocm_native_mamba2_takes_the_triton_route(capable, monkeypatch):
-    # Measured on an R9700 (gfx1201): Falcon-H1 / Zamba2 / Granite-4.0-H train and decode as fast as
-    # with hipcc-built causal-conv1d, 10-30x faster than the torch path this load fell to without hipcc.
+    # Measured on an R9700 (gfx1201): as fast as hipcc-built causal-conv1d, 10-30x faster than torch without hipcc.
     monkeypatch.setattr(
         ssm_runtime, "_torch_env", lambda: {"hip_version": "7.2", "cuda_version": None}
     )
@@ -121,7 +120,6 @@ def test_rocm_native_mamba2_takes_the_triton_route(capable, monkeypatch):
 
 @pytest.fixture
 def rocm_no_hipcc(monkeypatch):
-    """Linux ROCm torch with Triton and no hipcc: no wheel and no source build for mamba_ssm."""
     real_find_spec = ssm_runtime.importlib.util.find_spec
     monkeypatch.setattr(
         ssm_runtime.importlib.util,
@@ -137,7 +135,6 @@ def rocm_no_hipcc(monkeypatch):
 
 
 def test_rocm_without_hipcc_serves_a_fatal_mamba2_load_from_the_triton_wheel(rocm_no_hipcc):
-    # Nemotron 3 Nano's remote code imports mamba_ssm unconditionally; without this it cannot load.
     fatal_remote = _kernels(
         {"nemotron_h"}, fatal = True, remote = frozenset({("a", "b")}), remote_used = True
     )
@@ -147,17 +144,14 @@ def test_rocm_without_hipcc_serves_a_fatal_mamba2_load_from_the_triton_wheel(roc
 
 def test_rocm_triton_wheel_gates(rocm_no_hipcc, monkeypatch):
     fatal = _kernels({"nemotron_h"}, fatal = True)
-    # A load with a torch path keeps today's route; so do Mamba-1 families.
     assert not ssm_runtime.mamba2_runs_on_triton(_kernels({"nemotron_h"}))
     assert not ssm_runtime.mamba2_runs_on_triton(_kernels({"mamba"}, fatal = True))
     assert not ssm_runtime.mamba2_runs_on_triton(_kernels({"nemotron_h"}, fatal = True, ssm = False))
     monkeypatch.setenv("UNSLOTH_MAMBA_CUDA_KERNELS", "1")
     assert not ssm_runtime.mamba2_runs_on_triton(fatal)
     monkeypatch.delenv("UNSLOTH_MAMBA_CUDA_KERNELS")
-    # hipcc present: the source build gives causal-conv1d and the fast path.
     monkeypatch.setattr(ssm_runtime.shutil, "which", lambda name: "/opt/rocm/bin/hipcc")
     assert not ssm_runtime.rocm_mamba2_needs_triton_wheel(fatal)
-    # ...unless torch is past the pinned source build, which then cannot run either.
     monkeypatch.setattr(
         ssm_runtime,
         "_torch_env",

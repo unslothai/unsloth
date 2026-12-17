@@ -2030,7 +2030,6 @@ def test_a_fatal_mamba_model_on_rocm_names_the_source_build(monkeypatch, hipcc, 
     ],
 )
 def test_a_fatal_mamba_model_on_rocm_offline_does_not_blame_hipcc(monkeypatch, env, hipcc):
-    # Offline skips the Triton-only wheel download as well as the build.
     message = _fatal_rocm_message(monkeypatch, env = env, hipcc = hipcc, offline = True)
     assert "offline" in message and "reload once online" in message
     assert "hipcc" not in message and "HIP SDK" not in message
