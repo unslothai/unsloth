@@ -633,6 +633,35 @@ const CROSS_WINDOW_PARAMS_EDIT = "inferenceParams";
 // Edits only: a settings load also rewrites the value keys, with whatever the server had when it answered.
 export const CROSS_WINDOW_EDIT_KEY = "unsloth_chat_cross_window_setting_edit";
 
+// Storage notifications can arrive after this tab has already edited the same
+// key. Read the last published counter synchronously, and use the nonce to
+// break ties when two writers read it concurrently.
+type EditOrder = { revision: number; nonce: number };
+const lastEditByKey = new Map<string, EditOrder>();
+let editClock = 0;
+
+function acceptEdit(key: string, order: EditOrder | undefined): boolean {
+  if (!order) return true; // Older Studio tabs sent only a nonce.
+  editClock = Math.max(editClock, order.revision);
+  const last = lastEditByKey.get(key);
+  if (last && (last.revision > order.revision ||
+      (last.revision === order.revision && last.nonce >= order.nonce))) return false;
+  lastEditByKey.set(key, order);
+  return true;
+}
+
+function nextEditOrder(keys: string[]): EditOrder {
+  try {
+    const previous = JSON.parse(readStorageValue(CROSS_WINDOW_EDIT_KEY) ?? "null");
+    if (Number.isSafeInteger(previous?.revision)) editClock = Math.max(editClock, previous.revision);
+  } catch {
+    // A malformed previous edit must not block a new one.
+  }
+  const order = { revision: ++editClock, nonce: Math.random() };
+  for (const key of keys) acceptEdit(key, order);
+  return order;
+}
+
 async function flushSettingsPatch(keepalive = false): Promise<void> {
   if (Object.keys(pendingPatch).length === 0) return;
   const patch = pendingPatch;
@@ -953,7 +982,7 @@ function persistGlobalSetting(key: string, raw: string, pillChanged = false): vo
   }
   writeStorageValue(key, raw);
   if (changed && CROSS_WINDOW_SETTINGS.some(([crossKey]) => crossKey === key)) {
-    writeStorageValue(CROSS_WINDOW_EDIT_KEY, JSON.stringify({ key, raw, nonce: Math.random() }));
+    writeStorageValue(CROSS_WINDOW_EDIT_KEY, JSON.stringify({ key, raw, ...nextEditOrder([key]) }));
   }
 }
 
@@ -4084,7 +4113,12 @@ function broadcastParamEdit(
       // A receiver may have a different context window, or no load at all.
       rememberedMaxTokens,
       checkpoint,
-      nonce: Math.random(),
+      ...nextEditOrder([
+        ...Object.keys(values).flatMap((key) => [key, `model:${checkpoint}:${key}`]),
+        ...Object.keys(samplingHolds).map((key) => `hold:${key}`),
+        ...(hasKeys(samplingHolds) ? ["activePresetSource"] : []),
+        ...(defaults ? ["activePreset"] : []),
+      ]),
     }),
   );
 }
@@ -7535,14 +7569,18 @@ function discardSupersededParams(
   checkpoint: string,
   received: PersistedInferenceParams,
   presetKeys: readonly string[] | null,
-  samplingHolds: unknown,
+  samplingHolds: Record<string, unknown> | undefined,
+  order: EditOrder | undefined,
 ): void {
-  const keys = new Set([...Object.keys(received), ...(presetKeys ?? [])]);
-  const holds = isPlainObject(samplingHolds) ? Object.keys(samplingHolds) : [];
+  const keys = new Set(Object.keys(received));
+  const globalKeys = [...keys].filter((key) => acceptEdit(key, order));
+  const holds = Object.keys(samplingHolds ?? {});
+  const replaceSource = holds.length && acceptEdit("activePresetSource", order);
+  const replacePreset = presetKeys && acceptEdit("activePreset", order);
   for (const patch of queuedSettingsPatches()) {
-    if (patch.inferenceParams && keys.size) {
+    if (patch.inferenceParams && globalKeys.length) {
       const remaining = { ...patch.inferenceParams };
-      for (const key of keys) delete remaining[key as PersistedInferenceParamKey];
+      for (const key of globalKeys) delete remaining[key as PersistedInferenceParamKey];
       if (hasKeys(remaining)) patch.inferenceParams = remaining;
       else delete patch.inferenceParams;
     }
@@ -7564,8 +7602,8 @@ function discardSupersededParams(
       if (hasKeys(remaining)) patch.presetEditedKeys = remaining;
       else delete patch.presetEditedKeys;
     }
-    if (presetKeys) delete patch.activePreset;
-    if (holds.length) delete patch.activePresetSource;
+    if (replacePreset) delete patch.activePreset;
+    if (replaceSource) delete patch.activePresetSource;
   }
 }
 
@@ -7578,6 +7616,8 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
     let edit: {
       key?: unknown;
       raw?: unknown;
+      revision?: unknown;
+      nonce?: unknown;
       checkpoint?: unknown;
       rememberedMaxTokens?: unknown;
       forgetKeys?: unknown;
@@ -7589,12 +7629,14 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
       return;
     }
     if (!edit || typeof edit !== "object") return;
+    const order = typeof edit.revision === "number" && Number.isSafeInteger(edit.revision) &&
+      typeof edit.nonce === "number" ? { revision: edit.revision, nonce: edit.nonce } : undefined;
     if (edit.key === CROSS_WINDOW_PARAMS_EDIT && typeof edit.raw === "string") {
-      adoptParamsFromAnotherWindow(edit.raw, edit);
+      adoptParamsFromAnotherWindow(edit.raw, edit, order);
       return;
     }
     const match = CROSS_WINDOW_SETTINGS.find(([key]) => key === edit.key);
-    if (!match || typeof edit.raw !== "string") return;
+    if (!match || typeof edit.raw !== "string" || !acceptEdit(match[0], order)) return;
     const [, field, parse] = match;
     const state = useChatRuntimeStore.getState();
     const value = parse(edit.raw);
@@ -7749,6 +7791,7 @@ function adoptParamsFromAnotherWindow(
     forgetKeys?: unknown;
     samplingHolds?: unknown;
   },
+  order: EditOrder | undefined,
 ): void {
   let changed: Record<string, unknown>;
   try {
@@ -7763,12 +7806,18 @@ function adoptParamsFromAnotherWindow(
   const received: PersistedInferenceParams = {};
   const adopted: PersistedInferenceParams = {};
   for (const key of PERSISTED_INFERENCE_PARAM_KEYS) {
-    if (!(key in changed)) continue;
+    if (!(key in changed) || !acceptEdit(`model:${checkpoint}:${key}`, order)) continue;
     (received as Record<string, unknown>)[key] = changed[key];
     if (!live) continue;
     if (isThreadScopedParamKey(key) && openChatHolds(key)) continue;
     (adopted as Record<string, unknown>)[key] = changed[key];
   }
+  const holds = isPlainObject(samplingHolds)
+    ? Object.fromEntries(RECOMMENDED_SAMPLING_KEYS
+        .filter((key) => typeof samplingHolds[key] === "boolean" && acceptEdit(`hold:${key}`, order))
+        .map((key) => [key, samplingHolds[key]]))
+    : undefined;
+  if (!hasKeys(received) && !hasKeys(holds ?? {})) return;
   if (live) noteReceivedParams(state, checkpoint, received);
   const windowSize = rememberedWindow(checkpoint);
   const maxIntent = !Array.isArray(forgetKeys) && rememberedMaxTokens === REMEMBERED_MAX_TOKENS_MAX;
@@ -7790,10 +7839,9 @@ function adoptParamsFromAnotherWindow(
   }
   const patch: Partial<ChatRuntimeStore> = {};
   const presetKeys = Array.isArray(forgetKeys)
-    ? Object.keys(getPresetOwnedParams(state.params)).filter((key) => forgetKeys.includes(key))
+    ? Object.keys(getPresetOwnedParams(state.params)).filter((key) => key in received && forgetKeys.includes(key))
     : null;
-  discardSupersededParams(checkpoint, received, presetKeys, samplingHolds);
-  const holds = isPlainObject(samplingHolds) ? samplingHolds : undefined;
+  discardSupersededParams(checkpoint, received, presetKeys, holds, order);
   const preset = presetKeys?.length
     ? Object.fromEntries(Object.entries(received).filter(([key]) => presetKeys.includes(key)))
     : null;

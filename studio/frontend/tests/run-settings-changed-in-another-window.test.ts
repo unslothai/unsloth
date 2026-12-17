@@ -18,7 +18,16 @@ const { CROSS_WINDOW_EDIT_KEY, CHAT_DEEP_RESEARCH_ENABLED_KEY, CHAT_TOOLS_ENABLE
 
 const MODEL = "unsloth/Qwen3-0.6B-GGUF";
 
+// Single-store scenarios reuse a captured payload to simulate a fresh edit
+// in another tab. The two-store race below delivers the original events as-is.
+let fixtureRevision = 0;
 function deliver(newValue: string | null): void {
+  const edit = newValue && JSON.parse(newValue);
+  if (edit?.revision) {
+    const current = JSON.parse(localStorageFake.get(CROSS_WINDOW_EDIT_KEY) ?? "null");
+    fixtureRevision = Math.max(fixtureRevision, current?.revision ?? 0, edit.revision) + 1;
+    newValue = JSON.stringify({ ...edit, revision: fixtureRevision });
+  }
   fireWindowEvent("storage", { key: CROSS_WINDOW_EDIT_KEY, newValue });
 }
 
@@ -790,5 +799,47 @@ test("temporary loads leave the visible preset and the pending model's choice al
     state.setCheckpoint(MODEL, null, options);
     state.setCheckpoint(id, null);
     assert.equal(useChatRuntimeStore.getState().params.temperature, 0.2);
+  }
+});
+
+test("concurrent slider edits keep the latest value and preserve independent queued writes", async () => {
+  const { flushPendingChatSettings } = await import("../src/features/chat/stores/chat-runtime-store.ts");
+  await flushPendingChatSettings();
+  const original = { window, document, localStorage };
+  const runtime = new URL("../src/features/chat/stores/chat-runtime-store.ts", import.meta.url);
+  const tab = installLocalStorageFake();
+  Object.assign(globalThis, { localStorage: original.localStorage });
+  Object.assign(window, { localStorage: original.localStorage });
+  try {
+    const other: typeof import("../src/features/chat/stores/chat-runtime-store.ts") =
+      await import(runtime.href + "?second-slider-tab");
+    const a = useChatRuntimeStore;
+    const b = other.useChatRuntimeStore;
+    for (const store of [a, b]) {
+      store.setState({
+        settingsHydrated: true, rememberParamsPerModel: true, paramsByModel: {},
+        activePresetSource: "modified", presetEditedKeys: ["temperature", "topP"],
+        params: { ...store.getState().params, checkpoint: MODEL, temperature: 0.6, topP: 0.9 },
+      });
+    }
+    settingsHttp.puts.length = 0;
+    a.getState().setParams({ ...a.getState().params, temperature: 0.2, topP: 0.7 });
+    const first = localStorageFake.get(CROSS_WINDOW_EDIT_KEY)!;
+    b.getState().setParams({ ...b.getState().params, temperature: 0.8 });
+    const second = localStorageFake.get(CROSS_WINDOW_EDIT_KEY)!;
+    fireWindowEvent("storage", { key: CROSS_WINDOW_EDIT_KEY, newValue: second });
+    tab.fireWindowEvent("storage", { key: CROSS_WINDOW_EDIT_KEY, newValue: first });
+    await flushPendingChatSettings();
+    await other.flushPendingChatSettings();
+    for (const store of [a, b]) {
+      assert.equal(store.getState().params.temperature, 0.8);
+      assert.equal(store.getState().params.topP, 0.7);
+      assert.equal(store.getState().paramsByModel[MODEL]?.temperature, 0.8);
+    }
+    const writes = settingsHttp.puts.map((put) => put.inferenceParams as Record<string, unknown> | undefined);
+    assert.deepEqual(writes.map((row) => row?.temperature).filter((v) => v !== undefined), [0.8]);
+    assert.deepEqual(writes.map((row) => row?.topP).filter((v) => v !== undefined), [0.7]);
+  } finally {
+    Object.assign(globalThis, original);
   }
 });
