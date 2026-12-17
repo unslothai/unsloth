@@ -57,10 +57,10 @@ export function ConnectorRow({
       >
         <AppIcon connectorId={connectorId} name={server.display_name} />
         <div className="flex min-w-0 flex-1 flex-col gap-[calc(2px*var(--ui-space-scale,1))]">
-          <span className="truncate text-[15px] leading-[20px] font-medium" title={server.display_name}>
+          <span className="truncate text-ui-15 leading-ui-20 font-medium" title={server.display_name}>
             {server.display_name}
           </span>
-          <ConnectionStatusLine status={line} className="min-h-[calc(20px*var(--ui-space-scale,1))] flex-wrap items-center overflow-hidden leading-[20px] [overflow-wrap:anywhere]" />
+          <ConnectionStatusLine status={line} className="min-h-[calc(20px*var(--ui-space-scale,1))] flex-wrap items-center overflow-hidden leading-ui-20 [overflow-wrap:anywhere]" />
         </div>
       </button>
       {needsSignIn && (
