@@ -8869,7 +8869,8 @@ def _manual_fit_projector_plan(
     fitter_prices_mmproj: bool = False,
     fitter_spills_sidecars: bool = False,
 ) -> tuple[str, int]:
-    """Projector: ("pin", 0) = CPU when VRAM is short, else ("reserve", MiB) (discussion 213)."""
+    """Where a --fit load's GPU vision projector goes: ("pin", 0) runs it on CPU when the load cannot fit
+    in VRAM, else ("reserve", MiB) keeps that much --fit-target headroom free (discussion 213)."""
     mib = 1024 * 1024
     reserve = (
         0
