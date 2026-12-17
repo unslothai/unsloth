@@ -501,6 +501,7 @@ from .diffusion_precision import (
     torchao_quantize_importable,
 )
 from .diffusion_te_prequant import (
+    _is_fp8_te_name,
     cached_te_pick_scope,
     fp16_te_pick_scope,
     supplied_component_pipe_kwargs,
@@ -10835,7 +10836,14 @@ class DiffusionBackend:
             "required_bytes": int(required_total),
             "checkpoint_bytes": checkpoint_bytes,
             "planned_te_bf16_auto": bool(te_bf16_auto),
-            "reused_text_encoder": "fp8" if reused_encoders else None,
+            # A reused older-snapshot INT8 file must not offer the "keep FP8" choice.
+            "reused_text_encoder": "fp8"
+            if any(
+                _is_fp8_te_name(name)
+                for c in reused_encoders
+                for name, _size in budget_te_files[c][1]
+            )
+            else None,
             "incompatible_reason": incompatible,
             "incompatible_code": incompatible_code,
             # Companion discovery failed: the file list is partial, the UI stages what it can, the

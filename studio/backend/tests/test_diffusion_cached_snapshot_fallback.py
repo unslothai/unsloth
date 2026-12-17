@@ -123,6 +123,14 @@ def test_newest_older_snapshot_tombstoned_does_not_fall_through(cache):
     assert _find(cache) is None
 
 
+def test_tombstone_without_a_snapshot_folder_blocks_an_older_copy(cache):
+    cache.snapshot(A, b"old")
+    cache.tombstone(B)
+    cache.main(C)
+    assert not (cache.repo / "snapshots" / B).exists()
+    assert _find(cache) is None
+
+
 def test_missing_refs_or_snapshots_is_none(cache):
     assert _find(cache) is None
     cache.main(B)

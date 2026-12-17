@@ -744,6 +744,48 @@ def test_qwen_gguf_auto_plan_downloads_nothing_with_cached_fp8(cached_fp8, monke
     assert grouped["total_bytes"] == 42 and grouped["reused_text_encoder"] == "fp8"
 
 
+def test_reused_int8_encoder_is_not_reported_as_fp8(cached_fp8, monkeypatch):
+    import huggingface_hub
+    from core.inference import diffusion as dmod
+
+    repo = "unsloth/Qwen-Image-2.1-GGUF"
+    gguf = "qwen-image-2.1-Q4_K_M.gguf"
+    backend = dmod.DiffusionBackend()
+    for name in ("flux2_pick_mismatch", "flux3_pick_mismatch", "speech_pick_refusal"):
+        monkeypatch.setattr(dmod, name, lambda *a, **kw: None)
+    monkeypatch.setattr(backend, "_dit_prequant_plan_source", lambda *a, **kw: None)
+    monkeypatch.setattr(backend, "_hosted_vae_plan_files", lambda *a, **kw: {})
+    monkeypatch.setattr(backend, "_pipeline_planned_denoiser_scheme", lambda *a, **kw: None)
+    monkeypatch.setattr(backend, "_reusable_from_older_snapshot", lambda *a, **kw: set())
+    monkeypatch.setattr(backend, "_estimate_download_bytes", lambda *a, **kw: (0, []))
+    monkeypatch.setattr(dmod, "resolve_diffusion_device_target", lambda **kw: CUDA_BF16)
+    monkeypatch.setattr(dmod, "_resolve_base_repo", lambda *a, **k: BASE)
+    monkeypatch.setattr(dmod, "_assert_base_repo_accessible", lambda *a, **k: None)
+    monkeypatch.setattr(
+        huggingface_hub,
+        "try_to_load_from_cache",
+        lambda repo_id, filename, **kw: str(cached_fp8)
+        if (repo_id, filename) == (repo, gguf)
+        else None,
+    )
+    monkeypatch.setattr(
+        huggingface_hub.HfApi,
+        "model_info",
+        lambda *a, **k: types.SimpleNamespace(
+            siblings = [types.SimpleNamespace(rfilename = INT8_NAME, size = 9_349_769_248)]
+        ),
+    )
+    int8_reused = tpq.TePrequantSource(
+        kind = "repo", location = REPO, filename = INT8_NAME, cached_bytes = 9_349_769_248
+    )
+    monkeypatch.setattr(
+        tpq, "te_prequant_sources_for_base", lambda *a, **kw: {"text_encoder": int8_reused}
+    )
+    plan = backend.download_plan(repo, gguf_filename = gguf, memory_verdict = False)
+    assert plan["entries"] == [] and plan["total_bytes"] == 0
+    assert plan["reused_text_encoder"] is None
+
+
 @pytest.mark.parametrize("damage", ["missing", "truncated"])
 def test_auto_does_not_download_a_replacement_after_planning(cached_fp8, monkeypatch, damage):
     import huggingface_hub

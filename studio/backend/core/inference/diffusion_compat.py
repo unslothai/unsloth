@@ -155,24 +155,28 @@ def _cached_hub_snapshot_file(
     ):
         return None
     candidates: list[tuple[int, str, bool]] = []
+    no_exist_dir = repo_dir / ".no_exist"
     try:
-        for snap in snapshots_dir.iterdir():
-            if not snap.is_dir() or snap.name == main_rev:
-                continue
-            tombstone = repo_dir / ".no_exist" / snap.name / filename
+        # EntryNotFound writes only .no_exist/<rev>, with no snapshots/<rev>: scan both.
+        revs = {p.name for p in snapshots_dir.iterdir() if p.is_dir()}
+        if no_exist_dir.is_dir():
+            revs.update(p.name for p in no_exist_dir.iterdir() if p.is_dir())
+        revs.discard(main_rev)
+        for rev in revs:
+            snap = snapshots_dir / rev
+            tombstone = no_exist_dir / rev / filename
             entry = snap / filename
             has_tombstone = tombstone.exists()
             has_entry = entry.exists() or entry.is_symlink()
             if not has_tombstone and not has_entry:
                 continue
             try:
-                stamp = max(
-                    snap.stat().st_mtime_ns,
-                    (tombstone if has_tombstone else entry).lstat().st_mtime_ns,
-                )
+                stamp = (tombstone if has_tombstone else entry).lstat().st_mtime_ns
+                if snap.is_dir():
+                    stamp = max(stamp, snap.stat().st_mtime_ns)
             except OSError:
                 continue
-            candidates.append((stamp, snap.name, has_tombstone))
+            candidates.append((stamp, rev, has_tombstone))
     except OSError:
         return None
     if not candidates:
