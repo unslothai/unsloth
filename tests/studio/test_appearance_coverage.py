@@ -30,6 +30,7 @@ def test_the_enumeration_reads_the_real_stores():
     assert "data-glass" in flags and "data-chat-wallpaper-workspace-ready" in flags
     ids, shared = cov.palettes()
     assert cov.PALETTE_MEASURED in ids and len(shared) >= 10
+    assert set(cov.PALETTE_EFFECTS) <= set(ids)
 
 
 def test_each_measured_setting_is_a_gate_mode_with_an_applied_check():
@@ -42,6 +43,7 @@ def test_each_measured_setting_is_a_gate_mode_with_an_applied_check():
         "solid+wallpaper",
         f"{am.GLASS}+wallpaper",
         "solid+palette",
+        *(cov.palette_mode(p) for p in cov.PALETTE_EFFECTS),
         f"{am.GLASS}+strength-max",
     ):
         mode = by_name[name]
@@ -73,7 +75,9 @@ def test_new_modes_run_only_at_the_short_length_on_the_variant_areas():
     long_names = {m["name"] for turns, m, _ in jobs if turns == am.LONG}
     assert long_names == {"default", am.GLASS}
     for turns, m, areas in jobs:
-        if m["name"].endswith(("+custom", "+motion", "+wallpaper", "+palette", "+strength-max")):
+        if m["name"].endswith(
+            ("+custom", "+motion", "+wallpaper", "+palette", "+strength-max")
+        ) or m["name"].startswith("solid+palette-"):
             assert turns == am.SHORT and set(areas) <= set(am.with_deps(am.VARIANT_AREAS))
 
 
@@ -88,3 +92,11 @@ def test_only_the_motion_modes_turn_motion_on():
     for name in on:
         assert not motion(by_name[by_name[name]["base"]])
         assert set(by_name[name]["set"]["custom"]) == set(cov.MOTION_MEASURED)
+
+
+def test_holiday_palette_modes_run_in_season():
+    by_name = {m["name"]: m for m in am.app_modes()}
+    for palette in cov.PALETTE_EFFECTS:
+        mode = by_name[cov.palette_mode(palette)]
+        assert mode["set"]["palette"] == palette and mode["set"]["season"] == "christmas"
+        assert cov.ROOT_FLAGS[f"data-palette={palette}"] == mode["name"]
