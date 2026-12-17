@@ -8800,7 +8800,7 @@ def test_hermes_migrates_legacy_session_only_to_its_original_home(
     fake_studio, tmp_path, monkeypatch, switch_profile, existing
 ):
     pytest.importorskip("yaml")
-    source = tmp_path / "source"
+    source = tmp_path / "profiles" / "source"
     home = tmp_path / "agents" / "hermes"
     (home / "memories").mkdir(parents = True)
     (home / "skills" / "personal").mkdir(parents = True)
@@ -8812,7 +8812,7 @@ def test_hermes_migrates_legacy_session_only_to_its_original_home(
         (home / name).write_text("first profile")
     current = tmp_path / "other" if switch_profile else source
     if existing:
-        current.mkdir()
+        current.mkdir(parents = True)
     monkeypatch.setenv("HERMES_HOME", str(current))
 
     result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
@@ -8873,14 +8873,15 @@ def test_hermes_preserves_relative_links_in_saved_directories(fake_studio, tmp_p
     assert (home / "skills" / "nested" / "SKILL.md").read_text() == "saved skill"
 
 
+@pytest.mark.parametrize("active", ["default", "new"])
 def test_hermes_legacy_origin_does_not_inherit_the_current_profile(
-    fake_studio, tmp_path, monkeypatch
+    fake_studio, tmp_path, monkeypatch, active
 ):
     pytest.importorskip("yaml")
     root = tmp_path / "source"
     profile = root / "profiles" / "new"
     profile.mkdir(parents = True)
-    (root / "active_profile").write_text("new")
+    (root / "active_profile").write_text(active)
     home = tmp_path / "agents" / "hermes"
     (home / "memories").mkdir(parents = True)
     (home / "memories" / "USER.md").write_text("previous profile")
@@ -8890,6 +8891,7 @@ def test_hermes_legacy_origin_does_not_inherit_the_current_profile(
     result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
     assert result.exit_code == 0, result.output
     assert not (profile / "memories" / "USER.md").exists()
+    assert not (root / "memories" / "USER.md").exists()
     assert (home / "memories" / "USER.md").read_text() == "previous profile"
 
 
@@ -9222,6 +9224,26 @@ def test_hermes_continue_after_no_launch_relocation(fake_studio, tmp_path, monke
     assert homes[-1] == homes[0]
     assert (homes[-1] / "memories").samefile(moved / "memories")
     assert not root.exists()
+
+
+def test_hermes_relocates_owned_sibling_references(tmp_path, monkeypatch):
+    old = _seed_hermes_user_home(monkeypatch, tmp_path)
+    saved = tmp_path / "hermes"
+    saved.mkdir()
+    start._link_hermes_user_files(saved, old)
+    (old / "SOUL.md").rename(old / "memories" / "personality.md")
+    try:
+        (old / "SOUL.md").symlink_to(saved / "memories" / "personality.md")
+        moved = tmp_path / "moved"
+        old.rename(moved)
+        old.symlink_to(moved, target_is_directory = True)
+    except OSError:
+        pytest.skip("needs symlink privilege")
+    start._link_hermes_user_files(saved, moved)
+    old.unlink()
+    assert (moved / "SOUL.md").read_text() == "Call the user Commodore.\n"
+    for name in start._HERMES_USER_FILES:
+        assert (saved / name).samefile(moved / name)
 
 
 def test_hermes_rebinds_links_between_mount_aliases(tmp_path, monkeypatch):

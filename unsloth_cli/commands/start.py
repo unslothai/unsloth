@@ -7496,7 +7496,13 @@ def _hermes_saved_source(home: Path) -> Optional[Path]:
         return Path(recorded)
     origin = _hermes_mcp_manifest(home)[0]
     if origin is not None:
-        return _hermes_user_home(origin, follow_profile = False)
+        root = _hermes_user_home(origin, follow_profile = False)
+        # Legacy manifests recorded the root even when a named profile was
+        # active. Only an explicit profile path identifies the owner of files.
+        if root.parent.name == "profiles" or not any(
+            os.path.lexists(home / name) for name in _HERMES_USER_FILES
+        ):
+            return root
     return None
 
 
@@ -7533,8 +7539,13 @@ def _hermes_session_home(
                     if _hermes_has_session(candidate, target, exact_id = exact_id):
                         return candidate
         return matches[0]
-    if previous is None:
+    if previous is None and _hermes_mcp_manifest(home)[0] is None:
         return home
+    if previous is None:
+        typer.echo(
+            f"Warning: keeping legacy Hermes files in {home} because their profile is unknown.",
+            err = True,
+        )
     digest = hashlib.sha256(os.fsencode(os.path.normcase(source)))
     while True:
         selected = home.with_name(f"hermes-{digest.hexdigest()[:16]}")
@@ -7582,7 +7593,8 @@ def _hermes_linked_entries(home: Path, source: Path, relocating: set[str]) -> se
         for name in _HERMES_USER_FILES
         if os.path.lexists(home / name) and not _same_hermes_path(home / name, source / name)
     }
-    saved.update(relocating)
+    # A generated link which already resolves to the new entry can safely
+    # change its immediate target, even when a sibling refers through it.
     if not saved:
         return set()
     # Keep custom saved layouts in place, but only block other entries
