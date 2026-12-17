@@ -1802,21 +1802,22 @@ def _think_spans_outside_tool_markup(text: str) -> list[tuple[int, int]]:
             merged.append([cs, ce])
     starts = [cs for cs, _ in merged]
 
-    def _enclosing_call_end(pos: int) -> int:
+    def _call_end(pos: int) -> int:
         i = bisect.bisect_right(starts, pos) - 1
-        if i >= 0 and pos < merged[i][1]:
-            return merged[i][1]
-        return -1
+        return merged[i][1] if i >= 0 and pos < merged[i][1] else -1
 
     next_at: dict[str, int] = {}
+    # Unclosed: end where _THINK_TAG_RE's $ does, before a final newline.
+    unclosed_end = len(text) - text.endswith("\n")
 
-    def _next(token: str, start: int) -> int:
-        # Queries per token only move forward, so a cached hit at or past start is still the next one.
-        at = next_at.get(token, -2)
-        if at != -1 and at < start:
-            at = text.find(token, start)
-            next_at[token] = at
-        return at
+    def _span_end(opener) -> int:
+        close_tag = "</think>" if text[opener.start()] == "<" else "[/THINK]"
+        # Queries per tag only move forward, so a cached hit at or past start is still the next one.
+        at = next_at.get(close_tag, -2)
+        if at != -1 and at < opener.end():
+            at = text.find(close_tag, opener.end())
+            next_at[close_tag] = at
+        return at + len(close_tag) if at != -1 else unclosed_end
 
     tail_table: list[list[int]] = []
 
@@ -1852,42 +1853,37 @@ def _think_spans_outside_tool_markup(text: str) -> list[tuple[int, int]]:
         else:
             # An opener inside a call is argument data; pairing it would swallow the next real block.
             pos = 0
-            while pos < len(text):
-                opener = _THINK_OPEN_RE.search(text, pos)
-                if opener is None:
-                    break
-                close_tag = "</think>" if opener.group(0) == "<think>" else "[/THINK]"
-                close_at = _next(close_tag, opener.end())
-                # Unclosed: end where _THINK_TAG_RE's $ does, before a final newline.
-                end = (
-                    close_at + len(close_tag) if close_at != -1 else len(text) - text.endswith("\n")
-                )
-                if _enclosing_call_end(opener.start()) != -1:
-                    if opener.start() >= suspect_until:
-                        suspect_until = end
-                    pos = opener.end()
+            while (opener := _THINK_OPEN_RE.search(text, pos)) is not None:
+                start = opener.start()
+                call_end = _call_end(start)
+                if call_end != -1:
+                    if start >= suspect_until:
+                        suspect_until = _span_end(opener)
+                    # Later openers in this call before suspect_until are skipped alike, so jump past them.
+                    pos = min(call_end, max(suspect_until, opener.end()))
                     continue
                 # Step past only this opener: the closer found may lie beyond a later, real reasoning block.
-                if opener.start() < suspect_until and _unopened_call_close(opener.end()) != -1:
+                if start < suspect_until and _unopened_call_close(opener.end()) != -1:
                     pos = opener.end()
                     continue
-                think_spans.append((opener.start(), end))
-                pos = end
+                pos = _span_end(opener)
+                think_spans.append((start, pos))
 
     # Prefilled reasoning: the template opens <think> in the prompt, so a leading span skips calls rehearsed there.
-    if has_close:
+    if has_close and merged:
         close = _THINK_CLOSE_RE.search(text)
-        if close is not None:
+        if (
+            close is not None
+            # Starts are sorted, so the last one decides whether any call follows the closer.
+            and merged[-1][0] >= close.end()
             # First opener outside calls, not a literal one in a rehearsed argument.
-            if (
-                (not think_spans or close.start() < think_spans[0][0])
-                and _enclosing_call_end(close.start()) == -1
-                # Output that opens with a call did not start inside reasoning.
-                and _enclosing_call_end(0) == -1
-                and not (close.start() < suspect_until and _unopened_call_close(close.end()) != -1)
-                and any(cs >= close.end() for cs, ce in merged)
-            ):
-                think_spans = [(0, close.end())] + think_spans
+            and (not think_spans or close.start() < think_spans[0][0])
+            and _call_end(close.start()) == -1
+            # Output that opens with a call did not start inside reasoning.
+            and _call_end(0) == -1
+            and not (close.start() < suspect_until and _unopened_call_close(close.end()) != -1)
+        ):
+            think_spans = [(0, close.end())] + think_spans
     return think_spans
 
 
