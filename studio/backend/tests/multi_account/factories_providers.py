@@ -311,6 +311,19 @@ def seed_mcp_flow(account) -> dict[str, str]:
     return {"flow_id": MCP_FLOW_ID}
 
 
+@seeder("prov-mcp-dropbox-flow")
+def seed_mcp_dropbox_flow(account) -> dict[str, str]:
+    from concurrent.futures import Future
+
+    from core.inference import mcp_connectors
+
+    params = seed_mcp_flow(account)
+    flow = mcp_connectors._flows[params["flow_id"]]
+    flow.dropbox_code_required = True
+    flow.callback = Future()
+    return params
+
+
 @seeder("prov-google-approval")
 def seed_google_approval(account) -> dict[str, str]:
     from state import tool_approvals
@@ -530,6 +543,9 @@ FACTORIES = {
     ),
     "routes.mcp_servers:GET:/oauth/flows/{flow_id}": Factory(
         "prov-mcp-flow", fragment = '"status":"waiting"'
+    ),
+    "routes.mcp_servers:POST:/oauth/flows/{flow_id}/dropbox-code": Factory(
+        "prov-mcp-dropbox-flow", {"code": "fixture-code"}, success = 204
     ),
     "routes.mcp_servers:DELETE:/oauth/flows/{flow_id}": Factory(
         "prov-mcp-flow",
