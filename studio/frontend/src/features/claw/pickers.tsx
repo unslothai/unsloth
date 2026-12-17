@@ -29,8 +29,10 @@ export function ClawModelPicker(props: ComponentProps<typeof LazyModelPicker>): 
 }
 
 export function ClawZonePicker(props: ComponentProps<typeof LazyZonePicker>): ReactElement {
+  // Beside the label as the picker is: a full-width placeholder takes a line of its own, and the
+  // row then shrinks under a section a Settings link has just scrolled to.
   return (
-    <Suspense fallback={<Skeleton className="h-9 w-full rounded-full" />}>
+    <Suspense fallback={<Skeleton className="h-9 w-32 rounded-full" />}>
       <LazyZonePicker {...props} />
     </Suspense>
   );
