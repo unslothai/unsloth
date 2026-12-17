@@ -86,7 +86,6 @@ export interface ModelsCatalogHandlers {
   onRetry: () => void;
   onInventoryChange?: () => void;
   onSwitchDevice?: () => void;
-  /** The row menu's Edit default config. */
   onConfigure?: (id: string) => void;
 }
 

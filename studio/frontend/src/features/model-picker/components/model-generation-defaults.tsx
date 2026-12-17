@@ -229,7 +229,6 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
         >
           System prompt
         </label>
-        {/* One line until it holds more: the box grows with its content. */}
         <Textarea
           id={promptId}
           rows={2}
