@@ -18,6 +18,7 @@ import {
   useRef,
   useSyncExternalStore,
 } from "react";
+import { formatSize } from "@/features/browser";
 import { getChatToolResult } from "@/features/chat";
 import { useLocale, useT } from "@/i18n";
 import { Spinner } from "@/components/ui/spinner";
@@ -37,23 +38,6 @@ type TrimmedResultState = {
 };
 
 const TrimmedResultContext = createContext<TrimmedResultState | null>(null);
-
-/** Decimal units, as file managers show sizes. */
-function formatSize(bytes: number, locale: string): string {
-  const units = ["byte", "kilobyte", "megabyte", "gigabyte"] as const;
-  let value = bytes;
-  let unit = 0;
-  while (value >= 1000 && unit < units.length - 1) {
-    value /= 1000;
-    unit++;
-  }
-  return new Intl.NumberFormat(locale, {
-    style: "unit",
-    unit: units[unit],
-    unitDisplay: "short",
-    maximumFractionDigits: value < 10 && unit > 0 ? 1 : 0,
-  }).format(value);
-}
 
 /** Where a card's full result loads early: near the viewport, so images beside the card show. */
 const MEDIA_MARGIN = "600px 0px";

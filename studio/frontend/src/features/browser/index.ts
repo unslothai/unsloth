@@ -12,6 +12,7 @@ import { type FileViewMode, type OpenFileInput, useBrowserStore } from "./store"
 export { ClearBrowsingDataDialog } from "./clear-data-dialog";
 export { BrowserToggleButton } from "./browser-toggle";
 export { canAskWhereToSave, saveLinkAs } from "./downloads";
+export { formatSize } from "./download-format";
 export { DownloadApprovalDialog } from "./download-approval";
 export { type DownloadSiteDecision, useDownloadSitesStore } from "./download-sites-store";
 export {
