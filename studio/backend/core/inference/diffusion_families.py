@@ -384,11 +384,8 @@ _ZIMAGE_RDNA_EXPLICIT_W8A8 = (
     "compiled int8 W8A8 ConvRot g256 (hosted file) measured 19.9 -> 18.0 s/image (Windows) and 19.5 -> 17.1 "
     "(Linux) against compiled weight-only int8 on gfx1151 (1024^2, 8 steps)"
 )
-# rdna_auto_w8a8 for Z-Image: gfx1151 only (RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY), the hosted INT8-ConvRot file read as
-# W8A8 exactly as an explicit int8 pick does (renders identical to it). AMD CI Dec 17 (runs 49960221774 Linux,
-# 49960277416 Windows), Z-Image-Turbo 1024^2, 8 steps, N=1, fresh processes: 16.97 vs 17.30 s/image (Linux) and 17.91
-# vs 18.61 (Windows) against AUTO's compiled bf16, peak VRAM 23.1 vs 29.2 / 24.4 vs 34.9 GiB, load no slower. The
-# undistilled base (prequant_excluded_bases) has no hosted file and keeps bf16.
+# rdna_auto_w8a8 for Z-Image: gfx1151 only, reads the hosted INT8-ConvRot file as an explicit int8 pick does (AMD CI
+# runs 49960221774 Linux, 49960277416 Windows); the undistilled base has no hosted file and keeps bf16.
 _ZIMAGE_RDNA_AUTO_W8A8 = (
     "compiled int8 W8A8 ConvRot g256 (hosted file) measured 16.97 vs 17.30 s/image (Linux) and 17.91 vs 18.61 "
     "(Windows) against compiled bf16 on gfx1151 (1024^2, 8 steps), peak VRAM 6-10 GiB lower"
