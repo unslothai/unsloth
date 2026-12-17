@@ -20,11 +20,15 @@ export {
 } from "./lib/run-display";
 export {
   getTrainingMethodLabel,
+  isGrpoSupported,
   isRawTextDatasetFormat,
   isTrainingLoraVariantSupportedOnDevice,
   isTrainingModelTypeSupportedOnDevice,
   parseBackendTrainingMethod,
+  trainingTakesContextLength,
 } from "./lib/training-methods";
+export { grpoRequestFrom, grpoValidationError } from "./lib/grpo-config";
+export { parseRlHistory } from "./lib/training-sse-stream";
 export { useTrainingHistorySidebarItems } from "./hooks/use-training-history-sidebar";
 export { useTrainingRuntimeLifecycle } from "./hooks/use-training-runtime-lifecycle";
 export { useTrainingCompletionWatch } from "./hooks/use-training-completion-watch";
@@ -60,12 +64,15 @@ export type {
   TrainingConfigState,
 } from "./types/config";
 export { getModelConfig, listLocalModels } from "./api/models-api";
+export { trainerHooksSupported, trainsOnGguf } from "./api/mappers";
 export type {
   DecisionCheckpoint,
   LocalModelInfo,
   ModelConfigResponse,
 } from "./api/models-api";
 export type {
+  RlMetricPoint,
+  RlMetrics,
   TrainingPhase,
   TrainingViewData,
   TrainingSeriesPoint,

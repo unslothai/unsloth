@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import threading
 from typing import Any
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 FAST_ACT_QUANT_ENV = "UNSLOTH_NVFP4_FAST_ACT_QUANT"
 
@@ -111,6 +112,39 @@ def describe() -> dict:
     return dict(_STATE)
 
 
+# Bump when the check changes in a way the source digest of this file does not see.
+_PERSIST_VERSION = 1
+
+
+def _persist_extra() -> dict:
+    return {"version": _PERSIST_VERSION, "tile": dict(_TILE)}
+
+
+def _store() -> Any:
+    from .diffusion_probe_cache import CardStore
+    return CardStore("nvfp4_act_quant", ("diffusion_nvfp4_act_quant.py",), extra = _persist_extra)
+
+
+# The verify() verdict per card across processes (card, driver, torch, Triton, torchao and this file in the key):
+# a returning process skips its eight Inductor compiles.
+_STORE = _store()
+
+
+def _stored(index: Any) -> Any:
+    found = None if index is None else _STORE.get(index, "verify")
+    if not isinstance(found, dict) or not isinstance(found.get("ok"), bool):
+        return None
+    return found
+
+
+def _current_index() -> Any:
+    try:
+        import torch
+        return int(torch.cuda.current_device())
+    except Exception:  # noqa: BLE001 - nothing stored or read
+        return None
+
+
 _CACHE_TAG_PREFIX = "unsloth_nvfp4_act_quant="
 _TAG_ON = "1"
 _TAG_OFF = "0"
@@ -199,9 +233,8 @@ def _eligible(
 
 def _traced(data_hp: Any) -> bool:
     """Traced call check: is_compiling() misses torchao's NVFP4 dispatch, so fake inputs also count."""
-    import torch
 
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         return True
     try:
         from torch._subclasses.fake_tensor import is_fake
@@ -339,7 +372,29 @@ def install_nvfp4_act_quant_patch(logger: Any = None) -> bool:
                 _set_compile_cache_tag(_TAG_OFF)
                 return False
             _ORIGINAL = NVFP4Tensor.to_nvfp4
-            ok, reason = verify()
+            index = _current_index()
+            stored = _stored(index)
+            if stored is not None:
+                ok, reason = stored["ok"], f"stored check: {str(stored.get('reason') or '')[:200]}"
+                if ok:
+                    _build_op()  # the patched quantiser calls the registered op
+                if isinstance(stored.get("eager_bytes_differing"), int):
+                    _STATE["eager_bytes_differing"] = stored["eager_bytes_differing"]
+                _STATE["persisted"] = True
+            else:
+                ok, reason = verify()
+                _STATE["persisted"] = False
+                # Only a finished check is stored (an exception below never is).
+                if index is not None:
+                    _STORE.put(
+                        index,
+                        "verify",
+                        {
+                            "ok": bool(ok),
+                            "reason": str(reason)[:300],
+                            "eager_bytes_differing": _STATE.get("eager_bytes_differing"),
+                        },
+                    )
         except Exception as exc:  # noqa: BLE001 - any failure keeps torchao's quantiser
             ok, reason = False, f"{type(exc).__name__}: {str(exc)[:200]}"
         _STATE["verified"] = ok

@@ -186,7 +186,6 @@ def test_idle_l4_decodes_klein_whole_on_the_card(tmp_path, card, policy):
 
 
 def test_a_vulkan_card_keeps_the_tile_ladder(tmp_path, card):
-    """AMD Vulkan (gfx1151) puts a whole klein decode partly in host RAM: 2.0-3.3x slower than 1024 px tiles."""
     card(L4_FREE_MIB)
     flags = backend_mod._offload_vae_flags(
         OFFLOAD_MODEL, _files(tmp_path), "/bin/sd-server", "vulkan", 0, family = "flux.2-klein"
@@ -286,3 +285,115 @@ def test_a_load_passes_its_family_to_the_tile_choice(tmp_path, monkeypatch, fami
     flags = list(b._state.offload_flags)
     assert "--vae-on-cpu" in flags
     assert _tile(flags) == want
+
+
+CHUNKED_TAG = next(iter(args_mod.VAE_ATTN_CHUNKED_TAGS))
+PREVIOUS_PIN = "master-982-0518b34-u0c69df2"
+
+
+def _installed(
+    tmp_path,
+    tag: str,
+    accelerator: str = "vulkan",
+) -> str:
+    import json
+
+    root = tmp_path / tag
+    (root / "bin").mkdir(parents = True)
+    binary = root / "bin" / "sd-server"
+    binary.write_text("")
+    (root / args_mod._INSTALL_RECORD).write_text(
+        json.dumps({"tag": tag, "accelerator": accelerator}), encoding = "utf-8"
+    )
+    args_mod._installed_sd_cpp_tag.cache_clear()
+    return str(binary)
+
+
+def test_only_the_chunked_build_is_allowlisted(tmp_path):
+    import importlib.util
+    from pathlib import Path
+
+    script = Path(__file__).resolve().parents[2] / "install_sd_cpp_prebuilt.py"
+    spec = importlib.util.spec_from_file_location("install_sd_cpp_prebuilt_whole_vae", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    DEFAULT_TAG = module.DEFAULT_TAG
+
+    assert DEFAULT_TAG in args_mod.VAE_ATTN_CHUNKED_TAGS
+    assert PREVIOUS_PIN not in args_mod.VAE_ATTN_CHUNKED_TAGS
+    assert args_mod.vae_attn_chunked(_installed(tmp_path, CHUNKED_TAG))
+    assert not args_mod.vae_attn_chunked(_installed(tmp_path, PREVIOUS_PIN))
+    assert not args_mod.vae_attn_chunked(None)
+    assert not args_mod.vae_attn_chunked("/bin/sd-server")
+
+
+@pytest.mark.parametrize("backend", ["cuda", "cpu", None])
+def test_chunked_build_prices_the_flux_2048_decode_lower(tmp_path, backend):
+    new = _installed(tmp_path, CHUNKED_TAG, "cuda")
+    old = _installed(tmp_path, PREVIOUS_PIN, "cuda")
+    for family in ("flux.2-klein", "flux.2-dev", "z-image", "flux.1", "flux.1-kontext", "chroma"):
+        assert dict(whole_vae_tiles(family, backend, new)) == {2048: 11264, 1536: 6336}
+        assert whole_vae_tiles(family, backend, old) == whole_vae_tiles(family)
+    assert whole_vae_tiles("qwen-image-2.1", backend, new) == whole_vae_tiles("qwen-image-2.1")
+    for family in UNMEASURED:
+        assert whole_vae_tiles(family, backend, new) == ()
+
+
+def test_vulkan_whole_rows_need_the_chunked_build(tmp_path):
+    new = _installed(tmp_path, CHUNKED_TAG)
+    old = _installed(tmp_path, PREVIOUS_PIN)
+    for family in ("flux.2-klein", "flux.2-dev"):
+        assert dict(whole_vae_tiles(family, "vulkan", new, "linux")) == {2048: 18440, 1536: 8181}
+        assert dict(whole_vae_tiles(family, "vulkan", new, "win32")) == {2048: 18440, 1536: 11061}
+        assert whole_vae_tiles(family, "vulkan", new, "darwin") == ()
+        assert whole_vae_tiles(family, "vulkan", old, "linux") == ()
+        assert whole_vae_tiles(family, "vulkan", None, "linux") == ()
+    for family in ("z-image", "flux.1", "chroma", "qwen-image-2.1", *UNMEASURED):
+        assert whole_vae_tiles(family, "vulkan", new, "linux") == ()
+
+
+@pytest.mark.parametrize("platform, side_1536", [("linux", 8181), ("win32", 11061)])
+def test_vulkan_card_on_the_chunked_build_decodes_klein_whole(
+    tmp_path, card, monkeypatch, platform, side_1536
+):
+    import sys
+
+    monkeypatch.setattr(sys, "platform", platform)
+    binary = _installed(tmp_path, CHUNKED_TAG)
+    need_2048 = int(18440 * GPU_WHOLE_VAE_MARGIN) + 2 * VAE_MIB + CARD_RESERVE_MIB
+    need_1536 = int(side_1536 * GPU_WHOLE_VAE_MARGIN) + 2 * VAE_MIB + CARD_RESERVE_MIB
+    for free, want in [
+        (need_2048, "2048"),
+        (need_2048 - 1, "1536"),
+        (need_1536, "1536"),
+        (need_1536 - 1, "1024"),
+    ]:
+        card(free, 98304)
+        flags = backend_mod._offload_vae_flags(
+            OFFLOAD_MODEL, _files(tmp_path), binary, "vulkan", 0, family = "flux.2-klein"
+        )
+        assert "--vae-on-cpu" not in flags and _tile(flags) == want, (free, flags)
+    card(need_2048, 98304)
+    flags = backend_mod._offload_vae_flags(
+        OFFLOAD_MODEL,
+        _files(tmp_path),
+        _installed(tmp_path, PREVIOUS_PIN),
+        "vulkan",
+        0,
+        family = "flux.2-klein",
+    )
+    assert _tile(flags) == "1024"
+
+
+def test_cuda_card_on_the_chunked_build_takes_2048_with_less_free_vram(tmp_path, card):
+    new = _installed(tmp_path, CHUNKED_TAG, "cuda")
+    old = _installed(tmp_path, PREVIOUS_PIN, "cuda")
+    free = int(11264 * GPU_WHOLE_VAE_MARGIN) + 2 * VAE_MIB + CARD_RESERVE_MIB
+    card(free)
+    pick = lambda b: _tile(  # noqa: E731
+        backend_mod._offload_vae_flags(
+            OFFLOAD_MODEL, _files(tmp_path), b, "cuda", 0, family = "flux.2-klein"
+        )
+    )
+    assert pick(new) == "2048"
+    assert pick(old) == "1536"

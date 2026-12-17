@@ -22,6 +22,8 @@ _logger: list = [None]
 FLUSH_DELAY_S = 0.25
 _WORK: list = [0, 0.0]
 _LIGHT_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+# Called with True when a non-GET request starts, False when one ends (diffusion_batch_idle_race preempts on it).
+_WORK_LISTENERS: list = []
 
 
 def _off() -> bool:
@@ -113,11 +115,32 @@ def settle_if_idle() -> bool:
     return True
 
 
+def add_work_listener(listener: Callable[[bool], None]) -> None:
+    with _LOCK:
+        if listener not in _WORK_LISTENERS:
+            _WORK_LISTENERS.append(listener)
+
+
+def work_in_flight() -> int:
+    """Non-GET requests in flight now."""
+    with _LOCK:
+        return int(_WORK[0])
+
+
+def _notify_work(begin: bool) -> None:
+    for listener in list(_WORK_LISTENERS):
+        try:
+            listener(begin)
+        except Exception:  # noqa: BLE001 - a listener never fails a request
+            pass
+
+
 def _work_begin() -> None:
     import time
     with _LOCK:
         _WORK[0] += 1
         _WORK[1] = time.monotonic()
+    _notify_work(True)
 
 
 def _work_end() -> None:
@@ -125,6 +148,7 @@ def _work_end() -> None:
     with _LOCK:
         _WORK[0] = max(0, _WORK[0] - 1)
         _WORK[1] = time.monotonic()
+    _notify_work(False)
 
 
 def _wait_for_quiet() -> None:

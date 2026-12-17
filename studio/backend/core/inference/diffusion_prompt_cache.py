@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import collections
+import contextlib
 import hashlib
 import inspect
 import json
@@ -34,6 +35,11 @@ _ENV_ROWS = "UNSLOTH_DIFFUSION_PROMPT_CACHE_ROWS"
 _ROW_SPLIT = {
     "Flux2KleinPipeline.encode_prompt": (
         ("Flux2KleinPipeline._get_qwen3_prompt_embeds",),
+        "str",
+        "cat",
+    ),
+    "Krea2Pipeline.encode_prompt": (
+        ("Krea2Pipeline.get_text_hidden_states",),
         "str",
         "cat",
     ),
@@ -165,6 +171,34 @@ def _nbytes(obj: Any) -> int:
     return total[0]
 
 
+_FRESH_LOCK = threading.Lock()
+_FRESH_DEPTH = [0]
+
+
+@contextlib.contextmanager
+def fresh_encodes():
+    """Encodes in scope skip the cache, process-wide: the batch race needs it, as batched encodes are not bit-exact."""
+    with _FRESH_LOCK:
+        _FRESH_DEPTH[0] += 1
+    try:
+        yield
+    finally:
+        with _FRESH_LOCK:
+            _FRESH_DEPTH[0] -= 1
+
+
+def fresh_only() -> bool:
+    return _FRESH_DEPTH[0] > 0
+
+
+def _idle_race_render() -> bool:
+    try:
+        from .diffusion_batch_idle_race import racing
+    except Exception:  # noqa: BLE001
+        return False
+    return racing()
+
+
 class PromptCache:
     def __init__(self, budget: Optional[int] = None) -> None:
         self.budget = budget_bytes() if budget is None else int(budget)
@@ -187,7 +221,20 @@ class PromptCache:
             stored = entry[0]
         return _map_tensors(stored, lambda t: _fresh(t, device))
 
+    def take_host(self, key: str) -> Any:
+        with self._lock:
+            entry = self._entries.pop(key, None)
+            if entry is None:
+                return None
+            self.bytes -= entry[1]
+            self.stats["hits"] += 1
+            return entry[0]
+
     def put(self, key: str, result: Any) -> bool:
+        if _idle_race_render():
+            # Its synthetic prompts would evict users' entries from the shared budget (salting would not help).
+            self.stats["bypassed"] += 1
+            return False
         try:
             size = _nbytes(result)
         except TypeError:
@@ -583,6 +630,14 @@ def _per_text_method(pipe: Any) -> Optional[str]:
     return None
 
 
+# text encodes the cache ran (misses, bypasses): the INT8 render check compares renders that encoded alike
+_ENCODES = [0]
+
+
+def encode_count() -> int:
+    return _ENCODES[0]
+
+
 def _wrap_encode_prompt(
     pipe: Any,
     cache: PromptCache,
@@ -592,13 +647,18 @@ def _wrap_encode_prompt(
     *,
     name: str = "encode_prompt",
 ) -> bool:
-    encode = getattr(pipe, name, None)
-    if not callable(encode):
+    original = getattr(pipe, name, None)
+    if not callable(original):
         return False
     try:
-        signature = inspect.signature(encode)
+        signature = inspect.signature(original)
     except (TypeError, ValueError):
         return False
+
+    def encode(*args: Any, **kwargs: Any) -> Any:
+        _ENCODES[0] += 1
+        return original(*args, **kwargs)
+
     try:
         skips_denoisers = _encode_skips_denoisers(type(pipe), name, pipe)
     except Exception:  # noqa: BLE001 - unprovable: the full LoRA key
@@ -672,6 +732,9 @@ def _wrap_encode_prompt(
         return merged
 
     def cached_encode_prompt(*args: Any, **kwargs: Any) -> Any:
+        if fresh_only():
+            cache.stats["bypassed"] += 1
+            return encode(*args, **kwargs)
         key = prompts = None
         try:
             key, device = make_key(args, kwargs)
@@ -701,8 +764,18 @@ def _wrap_encode_prompt(
             _warn(logger, "store", exc)
         return result
 
+    def is_cached(*args: Any, **kwargs: Any) -> bool:
+        """Whether a call with these arguments is answered here, without reaching the encoder."""
+        if fresh_only():
+            return False
+        try:
+            return cache.contains(make_key(args, kwargs)[0])
+        except Exception:  # noqa: BLE001 - unkeyable calls reach the encoder
+            return False
+
     cached_encode_prompt.__signature__ = signature
-    cached_encode_prompt.__wrapped__ = encode
+    cached_encode_prompt.__wrapped__ = original
+    cached_encode_prompt.is_cached = is_cached
     setattr(pipe, name, cached_encode_prompt)
     return True
 
@@ -913,6 +986,9 @@ def _make_h3_shim(original: Any, logger: Any) -> Any:
         if registered is None:
             return original(*args, **kwargs)
         cache, load_fp = registered
+        if fresh_only():
+            cache.stats["bypassed"] += 1
+            return original(*args, **kwargs)
         key = None
         try:
             payload = {

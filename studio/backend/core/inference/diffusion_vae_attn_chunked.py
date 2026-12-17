@@ -10,6 +10,7 @@ import math
 import os
 from typing import Any, Optional
 from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 VAE_ATTN_CHUNK_ENV = "UNSLOTH_VAE_ATTN_CHUNKED"
 VAE_ATTN_CHUNK_MB_ENV = "UNSLOTH_VAE_ATTN_CHUNK_MB"
@@ -306,12 +307,10 @@ def _is_attention_module(module: Any) -> bool:
 
 
 def _patch(module: Any, default_mb: int) -> None:
-    import torch
-
     inner = module.forward
 
     def forward(*args: Any, **kwargs: Any) -> Any:
-        if chunking_disabled() or torch.compiler.is_compiling():
+        if chunking_disabled() or _thread_compiling():
             return inner(*args, **kwargs)
         with chunked_attention_mode(score_budget_bytes(default_mb)):
             return inner(*args, **kwargs)

@@ -32,6 +32,7 @@ import torch
 from . import diffusion_int8_gemm as _gemm
 from . import diffusion_merged_quant_linear as _mql
 from .diffusion_flux3_qk_rope import is_qk_processor, qk_norm_rope
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 FLUX_CONVROT_FUSED_ENV = "UNSLOTH_DIFFUSION_FLUX_CONVROT_FUSED"
 FLUX3_SPAN_FUSED_ENV = "UNSLOTH_DIFFUSION_FLUX3_SPAN_FUSED"
@@ -43,9 +44,18 @@ _LOCK = threading.Lock()
 _STOCK: dict = {}  # (owner, attr) -> original
 # Flux3SingleTransformerBlock class -> the diffusers forward diffusion_cond_blocks records as its stock (span patch)
 _SPAN_STOCK: dict = {}
-_CALLS = {"shared": [0], "producer": [0], "block": [0], "gelu": [0], "merged": [0]}
+_CALLS = {
+    "shared": [0],
+    "producer": [0],
+    "block": [0],
+    "gelu": [0],
+    "merged": [0],
+    "fp8_shared": [0],
+}
 _F3_MERGED = "_unsloth_f3_merged_qkv_mlp"
+_F3_FP8_SHARED = "_unsloth_f3_fp8_shared_quant"
 _MERGED_FIRST_CALL = "merged_quant_linears"
+_SHARED_FIRST_CALL = "shared_fp8_act_quant"
 # FLUX.1 modules ``install`` marked (the GELU patches sit on shared diffusers classes: only these take the fused path)
 _F1_MARK = "_unsloth_f1_convrot_gelu"
 
@@ -211,12 +221,15 @@ def merge_qkv(transformer: Any, logger: Any = None) -> int:
 
 def is_replica_record(key: str, value: Any) -> bool:
     """The merged QKV buffer lives outside the module tree, so a deep copy would leave it on the source card."""
-    return key in (_QKV_ATTR, _F3_MERGED)
+    return key in (_QKV_ATTR, _F3_MERGED, _F3_FP8_SHARED)
 
 
 def rebuild_replica(source: Any, replica: Any) -> int:
-    pending = _MERGED_FIRST_CALL in (source.__dict__.get("_unsloth_first_call_hooks") or {})
+    hooks = source.__dict__.get("_unsloth_first_call_hooks") or {}
+    pending = _MERGED_FIRST_CALL in hooks
     n = merge_linears(replica) if merged_count(source) or pending else 0
+    if shared_count(source) or _SHARED_FIRST_CALL in hooks:
+        n += share_linears(replica)
     if not fused_qkv_count(source):
         return n
     return merge_qkv(replica) + n
@@ -259,7 +272,7 @@ def _flux_modules() -> tuple:
 
 def _count(kind: str) -> None:
     """Engagement census, eager calls only (a traced forward counts nothing: no side effect in the graph)."""
-    if not torch.compiler.is_compiling():
+    if not _thread_compiling():
         _CALLS[kind][0] += 1
 
 
@@ -275,8 +288,14 @@ def _has(fn: Any, key: str) -> bool:
 
 def _rotated(lin: Any) -> bool:
     """``lin`` is a swapped rotated int8 Linear whose act quant the fused rotation covers, or a native int8 Linear on
-    the ROCm RDNA W8A8 kernels (``shared_rotq_linears`` shares its rotation + act quant)."""
+    the ROCm RDNA or eager NVIDIA W8A8 kernels (``shared_rotq_linears`` shares its rotation + act quant)."""
     if _gemm.rdna_native_rotated(lin):
+        return True
+    if (
+        not _thread_compiling()
+        and _gemm.cuda_native_rotated(lin)
+        and _gemm.cuda_native_shared_rotq_on()
+    ):
         return True
     rec = _gemm._swapped_rec(lin)
     return rec is not None and bool(rec[2]) and rec[1] == 256
@@ -479,6 +498,14 @@ def _merged_run(owner: Any, key: str, linears: tuple, x: Any) -> Optional[list]:
     return _mql.run(rec, x)
 
 
+def _shared_fp8_run(owner: Any, linears: tuple, x: Any) -> Optional[list]:
+    rec = owner.__dict__.get(_F3_FP8_SHARED)
+    if rec is None or not _mql.shared_live(rec, linears, x.device):
+        return None
+    _count("fp8_shared")
+    return _mql.shared_run(rec, x)
+
+
 def _f3_merged_ready(block: Any) -> bool:
     """Traced: plain attribute reads only."""
     attn, ff = getattr(block, "attn", None), getattr(block, "ff", None)
@@ -506,6 +533,9 @@ def _f3_attn_ff(block: Any, x: Any, image_rotary_emb: Any, mod: Any) -> Optional
     if parts is None and _F3_MERGED in block.__dict__ and _f3_merged_ready(block):
         attn, ff = block.attn, block.ff
         parts = _merged_run(block, _F3_MERGED, (attn.to_q, attn.to_k, attn.to_v, ff.linear_in), x)
+    if parts is None and _F3_FP8_SHARED in block.__dict__ and _f3_merged_ready(block):
+        attn, ff = block.attn, block.ff
+        parts = _shared_fp8_run(block, (attn.to_q, attn.to_k, attn.to_v, ff.linear_in), x)
     if parts is None:
         return None
     attn, ff = block.attn, block.ff
@@ -996,7 +1026,8 @@ def retire_merged_linears(transformer: Any, logger: Any = None) -> int:
     from .diffusion_int8_fused import cancel_first_call
 
     cancel_first_call(transformer, _MERGED_FIRST_CALL)
-    n = merged_count(transformer)
+    cancel_first_call(transformer, _SHARED_FIRST_CALL)
+    n = merged_count(transformer) + shared_count(transformer)
     if not n:
         return 0
     try:
@@ -1010,6 +1041,7 @@ def retire_merged_linears(transformer: Any, logger: Any = None) -> int:
             )
     for block in transformer.modules():
         block.__dict__.pop(_F3_MERGED, None)
+        block.__dict__.pop(_F3_FP8_SHARED, None)
     if logger is not None:
         logger.info(
             "diffusion.flux_convrot_fused: retired %d merged FLUX.3 groups (placement change)", n
@@ -1052,6 +1084,74 @@ def _install_merged(transformer: Any, logger: Any = None) -> Optional[int]:
     return None
 
 
+def _shared_card_ok(transformer: Any) -> bool:
+    """CUDA cards the merge leaves alone (a ROCm build keeps its own path)."""
+    try:
+        from .rocm_bf16 import is_rocm_torch
+        return not _mql.shared_disabled() and torch.cuda.is_available() and not is_rocm_torch(torch)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def share_linears(transformer: Any, logger: Any = None) -> int:
+    """Idempotent; run before compile."""
+    if _mql.shared_disabled() or type(transformer).__name__ != "Flux3Transformer2DModel":
+        return 0
+    attn_cls, ff_cls = _CLS.get("Flux3Attention"), _CLS.get("Flux3FeedForward")
+    if attn_cls is None or ff_cls is None or not getattr(ff_cls.forward, _MARK, False):
+        return 0
+    from .diffusion_cond_blocks import _offloaded
+    from .diffusion_int8_fused import resident_cuda_cards
+
+    if not resident_cuda_cards(transformer) or _offloaded(transformer) is not None:
+        return 0
+    count = 0
+    for m in transformer.modules():
+        patched = getattr(type(m).forward, _MARK, False) or type(m) in _SPAN_STOCK
+        if (
+            type(m).__name__ not in ("Flux3ModeTransformerBlock", "Flux3SingleTransformerBlock")
+            or not patched
+            or _F3_MERGED in m.__dict__
+        ):
+            continue
+        attn, ff = getattr(m, "attn", None), getattr(m, "ff", None)
+        if (
+            type(attn) is not attn_cls
+            or type(ff) is not ff_cls
+            or getattr(attn, "fused_projections", False)
+        ):
+            continue
+        if _F3_FP8_SHARED in m.__dict__:
+            count += 1
+            continue
+        rec = _mql.share((attn.to_q, attn.to_k, attn.to_v, ff.linear_in))
+        if rec is not None:
+            m.__dict__[_F3_FP8_SHARED] = rec
+            count += 1
+    if logger is not None:
+        logger.info(
+            "diffusion.flux_convrot_fused: Q / K / V + MLP input share one fp8 act quant (four GEMMs) on %d "
+            "FLUX.3 blocks",
+            count,
+        )
+    return count
+
+
+def shared_count(transformer: Any) -> int:
+    if transformer is None:
+        return 0
+    return sum(1 for m in transformer.modules() if _F3_FP8_SHARED in m.__dict__)
+
+
+def _install_shared(transformer: Any, logger: Any = None) -> Optional[int]:
+    from .diffusion_int8_fused import resident_cuda_cards, run_on_first_call
+
+    if resident_cuda_cards(transformer):
+        return share_linears(transformer, logger)
+    run_on_first_call(transformer, _SHARED_FIRST_CALL, lambda t: share_linears(t, logger))
+    return None
+
+
 def _rotated_count(transformer: Any) -> int:
     n = 0
     for module in transformer.modules():
@@ -1061,14 +1161,20 @@ def _rotated_count(transformer: Any) -> int:
     return n
 
 
+def _cuda_native_allowed() -> bool:
+    # Offloaded weights sit on the host here, so the current card decides
+    return _gemm.cuda_native_shared_rotq_on()
+
+
 def _rotated_linears(transformer: Any) -> int:
-    """ConvRot (group 256) Linears, swapped or not, plus native RDNA W8A8 int8 Linears."""
     from .diffusion_convrot import is_rotated_linear
+    cuda_ok = _cuda_native_allowed()
     return sum(
         1
         for m in transformer.modules()
         if (is_rotated_linear(m) and int(getattr(m, "convrot_groupsize", 0) or 0) == 256)
         or _gemm.rdna_native_rotated(m)
+        or (cuda_ok and _gemm.cuda_native_rotated(m))
     )
 
 
@@ -1129,13 +1235,15 @@ def install(transformer: Any, logger: Any = None) -> dict:
     try:
         result["rotated"] = _rotated_linears(transformer)
         if not result["rotated"]:
-            if (
-                type(transformer).__name__ == "Flux3Transformer2DModel"
-                and _merge_card_ok(transformer)
-                and _merged_candidates(transformer)
+            if type(transformer).__name__ == "Flux3Transformer2DModel" and _merged_candidates(
+                transformer
             ):
-                result["patches"] = _install_patches(logger)
-                result["merged"] = _install_merged(transformer, logger)
+                if _merge_card_ok(transformer):
+                    result["patches"] = _install_patches(logger)
+                    result["merged"] = _install_merged(transformer, logger)
+                elif _shared_card_ok(transformer):
+                    result["patches"] = _install_patches(logger)
+                    result["fp8_shared"] = _install_shared(transformer, logger)
             return result
         if flux1:
             result["patches"] = _install_f1_patches()
@@ -1145,6 +1253,11 @@ def install(transformer: Any, logger: Any = None) -> dict:
         else:
             result["patches"] = _install_patches(logger)
         native = sum(1 for m in transformer.modules() if _gemm.rdna_native_rotated(m))
+        cuda_native = (
+            sum(1 for m in transformer.modules() if _gemm.cuda_native_rotated(m))
+            if _cuda_native_allowed()
+            else 0
+        )
         if native:
             result["rdna_native"] = native
             if logger is not None:
@@ -1153,7 +1266,15 @@ def install(transformer: Any, logger: Any = None) -> dict:
                     "rotation + act quant per block",
                     native,
                 )
-        if native == result["rotated"]:
+        if cuda_native:
+            result["cuda_native"] = cuda_native
+            if logger is not None:
+                logger.info(
+                    "diffusion.flux_convrot_fused: %d native int8 Linears on the eager NVIDIA W8A8 kernels share one "
+                    "rotation + act quant per block",
+                    cuda_native,
+                )
+        if native + cuda_native == result["rotated"]:
             return result
         from .diffusion_int8_fused import resident_cuda_cards, run_on_first_call
 
@@ -1165,6 +1286,33 @@ def install(transformer: Any, logger: Any = None) -> dict:
         if logger is not None:
             logger.info("diffusion.flux_convrot_fused: not installed (%s)", exc)
     return result
+
+
+def install_eager_rdna(transformer: Any, logger: Any = None) -> dict:
+    """``install`` at load for FLUX.3 when all ConvRot Linears are native (nothing to arm); bit-identical."""
+    if flux_convrot_fused_disabled():
+        uninstall()
+        return {}
+    if transformer is None or type(transformer).__name__ != "Flux3Transformer2DModel":
+        return {}
+    native = sum(1 for m in transformer.modules() if _gemm.rdna_native_rotated(m))
+    cuda_native = (
+        sum(1 for m in transformer.modules() if _gemm.cuda_native_rotated(m))
+        if _cuda_native_allowed()
+        else 0
+    )
+    if not (native + cuda_native) or (native + cuda_native) != _rotated_linears(transformer):
+        return {}
+    result = install(transformer, logger)
+    patches = result.get("patches") or {}
+    if not any(patches.values()):
+        return {}
+    out: dict = {"patches": patches}
+    if native:
+        out["rdna_native"] = native
+    if cuda_native:
+        out["cuda_native"] = cuda_native
+    return out
 
 
 def uninstall() -> None:

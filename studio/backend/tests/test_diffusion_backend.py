@@ -284,6 +284,8 @@ def test_every_third_party_bf16_pipeline_the_catalog_offers_is_mirrored():
         # MiniMax-H3-Image's in-tree loader fetches only the files it reads from the official base (its shards and
         # Studio's hosted int8 encoder), never a whole-repo snapshot, so it has no mirror.
         and repo.lower() != "minimaxai/minimax-h3-image"
+        # Ideogram 4.6 dev has no unsloth mirror yet; the gated official base loads with the user's token.
+        and repo.lower() != "ideogram-ai/ideogram-4.6-dev"
         and repo.lower() not in mirrored
     )
     assert not missing, f"catalog offers these vendor bases with no unsloth mirror: {missing}"
@@ -3077,9 +3079,21 @@ def test_unload_cancels_pipeline_construction(
         live.add(value)
         return value
 
+    holders = []
+
     def reclaim():
         gc.collect()
         reclaimed.append((len(live), backend._transition_owns_slot, backend._lock.locked()))
+        # Name the loader locals still holding a component, so a leak points at its line, not a count.
+        pinned = {id(value) for value in live}
+        frame = sys._getframe(1)
+        while frame is not None:
+            holders.extend(
+                f"{frame.f_code.co_name}.{name}"
+                for name, value in frame.f_locals.items()
+                if id(value) in pinned
+            )
+            frame = frame.f_back
 
     def park(value):
         entered.set()
@@ -3252,7 +3266,10 @@ def test_unload_cancels_pipeline_construction(
     if phase in ("validation", "preinstall"):
         assert not live and not reclaimed
     else:
-        assert reclaimed and all(item == (0, True, True) for item in reclaimed), reclaimed
+        assert reclaimed and all(item == (0, True, True) for item in reclaimed), (
+            reclaimed,
+            holders,
+        )
     if phase in ("resolution", "memory_plan", "dense_plan"):
         assert not transformer_calls and not pipelines, "cancelled planning constructed weights"
     if phase == "dense_fallback":
@@ -3818,6 +3835,43 @@ def test_single_file_load_reads_config_and_companions_from_the_mirror(
     assert _FakeTransformer.last["config"] == "unsloth/FLUX.1-dev"
     assert _FakePipeline.last["base"] == "unsloth/FLUX.1-dev"
     assert status["base_repo"] == "black-forest-labs/FLUX.1-dev"
+
+
+@pytest.mark.parametrize("offline", [True, False])
+def test_krea_offline_assembly_keeps_the_resolved_snapshot(
+    fake_runtime, monkeypatch, tmp_path, offline
+):
+    from core.inference import diffusion as dmod
+
+    repo = "krea/Krea-2-Turbo"
+    mirror = "unsloth/Krea-2-Turbo"
+    diffusers = sys.modules["diffusers"]
+    diffusers.Krea2Pipeline = _FakePipeline
+    diffusers.Krea2Transformer2DModel = _FakeTransformer
+    seen = {}
+
+    def encoder(fam, base, **kw):
+        seen["encoder"] = (base, kw["config_source"], kw["dense_source"])
+        return {}
+
+    def assemble(source, dtype, **kw):
+        seen["pipeline"] = source
+        return _FakePipe()
+
+    monkeypatch.setattr(dmod, "te_prequant_pipe_kwargs", encoder)
+    monkeypatch.setattr(dmod, "load_krea2_pipeline", assemble)
+    snapshot = str(tmp_path)
+    result = DiffusionBackend().load_pipeline(
+        repo,
+        model_kind = "pipeline",
+        local_files_only = offline,
+        _base_local_dir = snapshot,
+        _fetch_base = mirror,
+    )
+    expected = snapshot if offline else None
+    assert seen["encoder"] == (mirror, expected, expected or (mirror if offline else None))
+    assert seen["pipeline"] == (expected or mirror)
+    assert result["repo_id"] == repo
 
 
 def test_pipeline_kind_assembles_krea_and_ideogram_from_the_mirror(fake_runtime, monkeypatch):
@@ -8046,6 +8100,83 @@ def test_generate_single_image_oom_drops_the_graphs_before_raising(fake_runtime,
     assert handle.resets == 1, "the graphs stayed pinned across the raise"
 
 
+class _OomOncePipe(_CountingPipe):
+    """The first forward runs out of memory, every later one succeeds."""
+
+    def __call__(
+        self,
+        *,
+        prompt = None,
+        **kwargs,
+    ):
+        if not self.batch_attempts:
+            self.batch_attempts.append(kwargs.get("num_images_per_prompt", 1))
+            raise _FakeOutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 GiB")
+        return super().__call__(prompt = prompt, **kwargs)
+
+
+def test_generate_single_image_oom_with_graphs_retries_once_eager(fake_runtime, tmp_path):
+    """Graphs held: the reset gave their pools back, so the one image retries once, with the graphs bypassed (a
+    recapture would take the freed pools back); the next render captures again."""
+    backend = _load_zimage_backend(tmp_path)
+    pipe = _OomOncePipe()
+    object.__setattr__(backend._state, "pipe", pipe)
+
+    class _Handle:
+        def __init__(self):
+            self.cache = {"k": object()}
+            self.bypass = []
+
+        def reset(self):
+            self.cache = {}
+            return self
+
+        def set_bypass(self, on):
+            self.bypass.append(bool(on))
+            return self
+
+    handle = _Handle()
+    object.__setattr__(backend._state, "cuda_graphs", (handle,))
+
+    out = backend.generate(prompt = "p", seed = 1)
+    assert len(pipe.batch_attempts) == 2 and len(out["images"]) == 1
+    assert handle.bypass == [False, True, False], "bypassed for the retry only"
+    backend.generate(prompt = "p", seed = 2)
+    assert handle.bypass[-1] is False
+
+
+def test_generate_cancelled_single_image_oom_is_not_retried(fake_runtime, tmp_path):
+    """Stop was pressed: an OOM on the way out raises, no fresh eager retry from step 0."""
+    backend = _load_zimage_backend(tmp_path)
+
+    class _CancelThenOomPipe(_OomOncePipe):
+        def __call__(
+            self,
+            *,
+            prompt = None,
+            **kwargs,
+        ):
+            backend.cancel_generate()
+            return super().__call__(prompt = prompt, **kwargs)
+
+    pipe = _CancelThenOomPipe()
+    object.__setattr__(backend._state, "pipe", pipe)
+
+    class _Handle:
+        cache = {"k": object()}
+
+        def reset(self):
+            return self
+
+        def set_bypass(self, on):
+            return self
+
+    object.__setattr__(backend._state, "cuda_graphs", (_Handle(),))
+    with pytest.raises(RuntimeError):
+        backend.generate(prompt = "p", seed = 1)
+    assert len(pipe.batch_attempts) == 1
+
+
 def test_generate_non_oom_error_leaves_the_graphs_alone(fake_runtime, tmp_path):
     """Only an OOM justifies throwing away working graphs; a shape mismatch does not."""
     backend = _load_zimage_backend(tmp_path)
@@ -8817,6 +8948,82 @@ def test_download_plan_decides_the_widening_from_the_base_listing(monkeypatch):
     assert not any(f.startswith("transformer/") for f in companions)
     base = next(e for e in plan["entries"] if not e["repo_id"].endswith("-GGUF"))
     assert "transformer/diffusion_pytorch_model-00001-of-00003.safetensors" in base["files"]
+
+
+def test_download_plan_includes_active_hub_loras_without_downloading(tmp_path, monkeypatch):
+    from core.inference import diffusion_lora as dl
+    from models.inference import LoraSpec
+
+    repo = "org/style"
+    local = tmp_path / "local.safetensors"
+    local.write_bytes(b"local")
+    catalog = {
+        "style": dl.LoraCatalogEntry(
+            "style", "Style", "hub", "safetensors", repo_id = repo, weight_name = "style.safetensors"
+        ),
+        "local": dl.LoraCatalogEntry(
+            "local", "Local", "local", "safetensors", local_path = str(local)
+        ),
+    }
+    monkeypatch.setattr(dl, "_catalog_by_id", lambda: catalog)
+    monkeypatch.setattr(dl, "_account_allows", lambda: lambda _: True)
+    monkeypatch.setattr(
+        dl,
+        "hf_hub_download_with_xet_fallback",
+        lambda *a, **kw: pytest.fail("download during preview"),
+    )
+    monkeypatch.setattr(dl, "_pick_repo_weight_file", lambda *a, **kw: "bare.safetensors")
+    monkeypatch.setattr("core.inference.diffusion._hub_file_size", lambda *a: 123)
+    _fake_hf_api(monkeypatch, {"unsloth/some-pipeline": _FLUX_BASE_SIBLINGS})
+    backend = DiffusionBackend()
+    cached = set()
+    monkeypatch.setattr(
+        backend, "_hub_file_is_cached", lambda rid, name, *a, **kw: rid != repo or name in cached
+    )
+    monkeypatch.setattr(backend, "_reusable_from_older_snapshot", lambda *a: set())
+    specs = [
+        LoraSpec(id = "style"),
+        (repo + ":sub/other.safetensors", 0.5),
+        (repo, 0.7),
+        (repo + ":style.safetensors", 0.2),
+        ("local", 1),
+        LoraSpec(id = "disabled", weight = 0),
+    ]
+    kwargs = dict(model_kind = "pipeline", allow_device_probe = False)
+    base = "unsloth/some-pipeline"
+    before = backend.download_plan(base, **kwargs)
+    plan = backend.download_plan(base, loras = specs, **kwargs)
+    adapters = [entry for entry in plan["entries"] if entry["repo_id"] == repo]
+    assert len(adapters) == 1
+    assert set(adapters[0]["files"]) == {
+        "style.safetensors",
+        "sub/other.safetensors",
+        "bare.safetensors",
+    }
+    assert not adapters[0]["checkpoint"]
+    assert adapters[0]["bytes"] == 369
+    assert plan["required_bytes"] == before["required_bytes"] + 369
+    cached.update(adapters[0]["files"])
+    assert backend.download_plan(base, loras = specs, **kwargs)["entries"] == before["entries"]
+
+
+def test_a_local_pipeline_plans_its_new_hub_lora(tmp_path, monkeypatch):
+    from core.inference import diffusion_lora as dl
+
+    repo = "org/style"
+    (tmp_path / "model_index.json").write_text('{"_class_name": "FluxPipeline"}')
+    monkeypatch.setattr(dl, "_account_allows", lambda: lambda _: True)
+    monkeypatch.setattr(dl, "_pick_repo_weight_file", lambda *a, **kw: "style.safetensors")
+    monkeypatch.setattr("core.inference.diffusion._hub_file_size", lambda *a: 123)
+    _fake_hf_api(monkeypatch, {})
+    backend = DiffusionBackend()
+    monkeypatch.setattr(backend, "_hub_file_is_cached", lambda rid, name, *a, **kw: rid != repo)
+    monkeypatch.setattr(backend, "_reusable_from_older_snapshot", lambda *a: set())
+    plan = backend.download_plan(
+        str(tmp_path), model_kind = "pipeline", allow_device_probe = False, loras = [(repo, 0.7)]
+    )
+    assert not plan.get("plan_failed")
+    assert [(e["repo_id"], e["bytes"]) for e in plan["entries"]] == [(repo, 123)]
 
 
 def test_download_plan_pipeline_kind_is_one_entry(monkeypatch):
@@ -15463,3 +15670,46 @@ def test_load_keeps_the_lora_fuse_choice_and_reports_its_origin(
     assert backend._state.lora_fuse == expected_state
     entry = backend.status()["resolved"]["lora_fuse"]
     assert (entry["origin"], entry["value"]) == (origin, value)
+
+
+@pytest.mark.parametrize(
+    "planned, precision, expected",
+    [(True, None, True), (True, "auto", True), (False, None, False), (True, "int8", False)],
+)
+def test_cache_only_auto_replays_bf16_without_a_new_hub_probe(
+    monkeypatch, planned, precision, expected
+):
+    base = "unsloth/Qwen-Image-2.1"
+    _stub_te_run_load(monkeypatch, base = base, base_bytes = 300, cache = {}, file_bytes = {})
+    backend = DiffusionBackend()
+    backend._loading = _LoadingState(repo_id = base, base_repo = None)
+    backend._load_token = 7
+    monkeypatch.setattr(backend, "_te_bf16_auto_room", lambda *a: pytest.fail("unplanned probe"))
+    seen = {}
+    monkeypatch.setattr(backend, "load_pipeline", lambda **kwargs: seen.update(kwargs))
+    backend._run_load(
+        _load_token = 7,
+        repo_id = base,
+        model_kind = "pipeline",
+        local_files_only = True,
+        text_encoder_quant = precision,
+        planned_te_bf16_auto = planned,
+    )
+    assert seen["local_files_only"] is True
+    assert seen["_te_bf16_auto"] is expected
+    assert "planned_te_bf16_auto" not in seen
+
+
+@pytest.mark.parametrize("room", [True, False])
+def test_auto_plan_reports_its_encoder_decision_for_the_cache_only_load(monkeypatch, room):
+    from models.inference import DiffusionDownloadPlanResponse
+
+    base = "unsloth/Qwen-Image-2.1"
+    _fake_hf_api(monkeypatch, {base: _FLUX_BASE_SIBLINGS})
+    _stub_te_run_load(monkeypatch, base = base, base_bytes = 300, cache = {}, file_bytes = {})
+    backend = DiffusionBackend()
+    monkeypatch.setattr(backend, "_te_bf16_auto_room", lambda *a, **kw: room)
+    monkeypatch.setattr(backend, "_te_prequant_plan_files", lambda *a, **kw: {})
+    monkeypatch.setattr(backend, "_hosted_vae_plan_files", lambda *a, **kw: {})
+    plan = backend.download_plan(base, model_kind = "pipeline", memory_verdict = False)
+    assert DiffusionDownloadPlanResponse(**plan).planned_te_bf16_auto is room

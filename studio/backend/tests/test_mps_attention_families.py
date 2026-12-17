@@ -240,11 +240,44 @@ def test_the_guard_fixes_the_studio_measured_threshold(family, monkeypatch):
         torch.nn.functional.scaled_dot_product_attention,
     )
     monkeypatch.setitem(guard.stats, "chunked_calls", 0)
+    monkeypatch.setitem(guard.stats, "matmul_calls", 0)
     assert guard.install_mps_large_attention_guard() is True
     assert _large_cell(family, int(1.15 * STUDIO_WRONG_FROM)) >= TOL[torch.bfloat16]
     prefill = attention._version_tuple(torch.__version__)[:2] >= (2, 13)
     print(
-        f"MPS-GUARD torch={torch.__version__} family={family} chunked_calls={guard.stats['chunked_calls']}"
+        f"MPS-GUARD torch={torch.__version__} family={family} chunked_calls={guard.stats['chunked_calls']} "
+        f"matmul_calls={guard.stats['matmul_calls']}"
     )
-    # torch 2.13+ takes the prefill kernel, so nothing is split; below it the call must have been split.
-    assert (guard.stats["chunked_calls"] == 0) == prefill
+    # torch 2.13+ takes the prefill kernel, so nothing is split; below it the bf16 inference call runs as chunked
+    # matmul attention.
+    assert guard.stats["chunked_calls"] == 0
+    assert (guard.stats["matmul_calls"] == 0) == prefill
+
+
+@mps
+@pytest.mark.parametrize(
+    "family", ("z-image", "flux2-klein-4b", "qwen-image-2.1", "sd3.5-large", "ltx-video")
+)
+@pytest.mark.parametrize("dtype", (torch.float16, torch.bfloat16), ids = str)
+def test_matmul_route_matches_cpu_at_1024(family, dtype):
+    """The guard's matmul route on the real kernel, every torch: as close to the reference as MPS SDPA."""
+    from core import _mps_sdpa_guard as guard
+
+    heads, head_dim, text = FAMILIES[family]
+    tokens = _tokens(1024, text)
+    q, k, v = _qkv(heads, tokens, head_dim, dtype, seed = 2)
+    dq, dk, dv = _dev(q, k, v)
+    with torch.inference_mode():
+        rows = guard.matmul_rows(dq, dk, dv, {})
+        assert rows is not None
+        out = guard.matmul_attention(dq, dk, dv, rows).cpu()
+        sdpa = torch.nn.functional.scaled_dot_product_attention(dq, dk, dv).cpu()
+    picked = sorted({0, heads // 2, heads - 1})
+    sel = torch.linspace(0, tokens - 1, 192).long()
+    ref = _reference_rows(q, k, v, picked, sel)
+    cos = _cos(out[:, picked][:, :, sel], ref)
+    _record(family + "+matmul", 1024, dtype, tokens, heads, False, cos)
+    assert bool(torch.isfinite(out).all()) and cos >= TOL[dtype]
+    err = (out[:, picked][:, :, sel].double() - ref).abs().mean()
+    sdpa_err = (sdpa[:, picked][:, :, sel].double() - ref).abs().mean()
+    assert err <= 3 * sdpa_err + 1e-5

@@ -153,17 +153,28 @@ def _probe_cache_dir():
     return os.path.join(base, "unsloth", "bnb_shim")
 
 
+def _mapped_libraries(prefix):
+    try:
+        with open("/proc/self/maps", encoding = "utf-8", errors = "replace") as handle:
+            paths = {line.split()[-1] for line in handle if prefix in line and "/" in line}
+    except OSError:
+        return []
+    return sorted(p for p in paths if os.path.basename(p).startswith(prefix))
+
+
 def _driver_identity(rocm):
     """API version plus driver build, or None: an API version alone misses upgrades that keep it, so a stale
     verdict would outlive the fix. torch has no driver API."""
     import ctypes
 
+    mode = ctypes.DEFAULT_MODE
     if rocm:
-        names = (
-            ("amdhip64.dll", "amdhip64_6.dll", "amdhip64_7.dll")
-            if os.name == "nt"
-            else ("libamdhip64.so", "libamdhip64.so.7", "libamdhip64.so.6")
-        )
+        if os.name == "nt":
+            names = ("amdhip64.dll", "amdhip64_6.dll", "amdhip64_7.dll")
+        else:
+            # Only the runtime torch mapped (RTLD_NOLOAD): a soname lookup can load a second copy and abort (#21763).
+            names = _mapped_libraries("libamdhip64.so")
+            mode = getattr(os, "RTLD_NOLOAD", 4) | getattr(os, "RTLD_LAZY", 1)
         symbol, modules = (
             "hipDriverGetVersion",
             ("/sys/module/amdgpu/version", "/sys/module/amdgpu/srcversion"),
@@ -174,7 +185,7 @@ def _driver_identity(rocm):
     api = build = None
     for name in names:
         try:
-            library = ctypes.CDLL(name)
+            library = ctypes.CDLL(name, mode = mode)
             version = ctypes.c_int(0)
             if getattr(library, symbol)(ctypes.byref(version)) != 0 or version.value <= 0:
                 continue
@@ -427,8 +438,9 @@ def install():
     if os.environ.get("UNSLOTH_BNB_SHIM_QUIET", "0") != "1":
         print(
             f"Unsloth: bitsandbytes is unavailable ({reason}) - 4bit QLoRA uses Unsloth's own NF4 "
-            "kernels instead (UNSLOTH_BNB_SHIM=0 turns this off). 8-bit Adam / AdamW keep blockwise "
-            "8-bit state on Unsloth's Triton kernels, LLM.int8 is unsupported."
+            "kernels instead (UNSLOTH_BNB_SHIM=0 turns this off). 8-bit Adam / AdamW, Lion and "
+            "AdEMAMix keep blockwise 8-bit state on Unsloth's Triton kernels, LLM.int8 is "
+            "unsupported."
         )
     return True
 

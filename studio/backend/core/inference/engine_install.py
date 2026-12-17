@@ -27,6 +27,10 @@ from pathlib import Path
 
 PRECISIONS = ("auto", "bf16", "fp16", "int4", "int8", "fp8")
 from .engine_specs import INSTALLED_MARKER, SERVER_ENGINES, engine_names
+from .engine_strata import (
+    FULL_INSTALL_REQUIRED as STRATA_FULL_INSTALL_REQUIRED,
+    has_install_model_data,
+)
 
 ENGINE_NAMES = {"vllm": "vLLM", "sglang": "SGLang", **engine_names()}
 PROFILES = {
@@ -38,9 +42,27 @@ PROFILES = {
         "omit": ("flashinfer-cubin", "nvidia-cutlass-dsl-libs-cu12"),
         # vLLM samples with FlashInfer (nvcc JIT at first launch); Studio's SGLang flags never do.
         "flashinfer_kernels": True,
-        # Newest first; each release pins one torch build (vLLM 0.27+ needs torch 2.13, 0.20-0.26 torch 2.11).
+        # Newest first; each release pins one torch build (vLLM 0.33+ needs torch 2.14, 0.27-0.32 torch
+        # 2.13, 0.20-0.26 torch 2.11). "fallback" marks the release for a torch no lock matches.
         "releases": (
-            {"version": "0.30.0", "torch": "2.13.0", "lock": "vllm-linux-cu130-torch213"},
+            {
+                "version": "0.35.0",
+                "torch": "2.14.1",
+                "lock": "vllm-linux-cu130-torch214",
+                # vLLM 0.35.0 declares torch==2.14.0; the lock overrides it to the 2.14.1 patch
+                # release (same ABI) that SGLang 1.0.0 and a Studio on torch 2.14 use.
+                "overrides": ("torch",),
+                # Built with CUDA 13.2: its FlashAttention 2 ships sm_80 SASS plus PTX, so GPUs from
+                # Hopper (9.0) on JIT that PTX, which needs an R595 (CUDA 13.2) driver. On an older
+                # driver ("PTX was compiled with an unsupported toolchain") the fallback is used.
+                "ptx_driver": (595, 9.0),
+            },
+            {
+                "version": "0.30.0",
+                "torch": "2.13.0",
+                "lock": "vllm-linux-cu130-torch213",
+                "fallback": True,
+            },
             {"version": "0.26.0", "torch": "2.11.0", "lock": "vllm-linux-cu130"},
         ),
         # AMD: vLLM's ROCm build, Python 3.12 only; its torch loads /opt/rocm, so always isolated.
@@ -78,9 +100,22 @@ PROFILES = {
         "omit": ("outlines", "outlines-core", "flashinfer-cubin", "nvidia-cutlass-dsl-libs-cu12"),
         "releases": (
             {
+                "version": "1.0.0",
+                "torch": "2.14.1",
+                "lock": "sglang-linux-cu130-torch214",
+                "omit": (
+                    "outlines",
+                    "outlines-core",
+                    "flashinfer-cubin",
+                    "nvidia-cutlass-dsl-libs-cu12",
+                    "cuda-tile",
+                ),
+            },
+            {
                 "version": "0.5.20",
                 "torch": "2.13.0",
                 "lock": "sglang-linux-cu130-torch213",
+                "fallback": True,
                 # cuda-tile 1.6.0rc5 is sdist-only and SGLang never imports it.
                 "omit": (
                     "outlines",
@@ -196,21 +231,50 @@ def _flavor(engine: str) -> dict:
     return base
 
 
+def _fallback_release(releases: tuple) -> dict:
+    """The release an engine gets when no lock matches Studio's torch: the one marked "fallback",
+    else the newest. Newer locks are only picked by a Studio on their exact torch."""
+    return next((release for release in releases if release.get("fallback")), releases[0])
+
+
 def _release(engine: str) -> dict:
-    """The release built on Studio's own torch, so the engine can share it; otherwise the newest,
-    which then gets an isolated environment of its own."""
+    """The release built on Studio's own torch, so the engine can share it; otherwise the fallback
+    release, which then gets an isolated environment of its own."""
     from . import wsl_host
 
     flavor = _flavor(engine)
     releases = flavor["releases"]
     if wsl_host.active() or flavor["platform"] == "rocm":
-        # The WSL guest has no Studio torch to share, so it always gets the newest.
-        return releases[0]
+        # The WSL guest has no Studio torch to share, so it always gets the fallback.
+        return _fallback_release(releases)
     torch = _studio_packages().get("torch")
     for release in releases:
-        if _same_build(torch, release["torch"], flavor["cuda"]):
+        # A release may name its own CUDA flavour (torch 2.15 ships cu132 builds only).
+        cuda = release.get("cuda", flavor["cuda"])
+        if _same_build(torch, release["torch"], cuda) and _driver_admits(release):
             return release
-    return releases[0]
+    return _fallback_release(releases)
+
+
+def _driver_admits(release: dict) -> bool:
+    """False when a GPU here would JIT the release's PTX on a driver too old for its CUDA. An
+    unknown driver admits: an install asks support_reason first, which waits for the probe."""
+    gate = release.get("ptx_driver")
+    # Only a Linux x86_64 host installs these locks; elsewhere status polls must not probe the GPU.
+    if not gate or sys.platform != "linux" or platform.machine() != "x86_64":
+        return True
+    rows = _driver_rows(None, wait = False)
+    if rows is _PENDING or not rows:
+        return True
+    floor, capability = gate
+    try:
+        return not any(
+            float(row[1]) >= capability and int(row[0].strip().split(".")[0]) < floor
+            for row in rows
+            if len(row) == 2
+        )
+    except ValueError:
+        return True
 
 
 def profile(engine: str) -> dict:
@@ -595,6 +659,55 @@ def link_cuda_home(env: Path, shared: bool) -> None:
     )
     if cudart is not None and not (home / "lib64" / "libcudart.so").is_symlink():
         (home / "lib64" / "libcudart.so").symlink_to(cudart)
+    # FlashInfer 0.7 JIT modules also link -lcuda from lib64/stubs. No pip wheel ships that stub and
+    # containers mount only the driver's libcuda.so.1, so link the driver library itself.
+    stub = home / "lib64" / "stubs" / "libcuda.so"
+    driver = _driver_libcuda()
+    if driver is not None and not stub.is_symlink():
+        stub.parent.mkdir(exist_ok = True)
+        stub.symlink_to(driver)
+
+
+_LIBCUDA_DIRS = (
+    "/usr/lib/x86_64-linux-gnu",
+    "/usr/lib64",
+    "/usr/local/nvidia/lib64",
+    "/usr/lib/wsl/lib",
+)
+
+
+def _driver_libcuda() -> Path | None:
+    """The NVIDIA driver's libcuda.so.1: LD_LIBRARY_PATH driver entries, the loader cache, then the
+    usual driver directories."""
+    folders = [
+        entry for entry in (driver_library_path(dict(os.environ)) or "").split(os.pathsep) if entry
+    ]
+    ldconfig = shutil.which("ldconfig") or "/sbin/ldconfig"
+    try:
+        listing = subprocess.run(
+            [ldconfig, "-p"],
+            capture_output = True,
+            text = True,
+            encoding = "utf-8",
+            errors = "replace",
+            timeout = 10,
+        ).stdout
+        folders += [
+            str(Path(line.rsplit("=>", 1)[1].strip()).parent)
+            for line in listing.splitlines()
+            if line.strip().startswith("libcuda.so.1 ") and "x86-64" in line and "=>" in line
+        ]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    folders += _LIBCUDA_DIRS
+    return next(
+        (
+            Path(folder) / "libcuda.so.1"
+            for folder in folders
+            if (Path(folder) / "libcuda.so.1").exists()
+        ),
+        None,
+    )
 
 
 def cuda_environment(info: dict) -> dict[str, str]:
@@ -626,6 +739,10 @@ def built_for_this_gpu(engine: str, info: dict) -> bool:
     return info.get("platform", "cuda") == profile(engine)["platform"]
 
 
+def _current_install(engine: str, info: dict | None) -> bool:
+    return bool(info and info.get("profile_digest") == profile_digest(engine) and not stale(info))
+
+
 # Runs in the engine's interpreter, so it checks both layers as the engine imports them.
 _CHECK = r"""
 import importlib.metadata as metadata, json, re, sys
@@ -637,6 +754,9 @@ def normalize(name):
 omitted = set(sys.argv[2].split(",")) - {""}
 cuda = sys.argv[3]
 provided = json.loads(sys.argv[4]) if len(sys.argv) > 4 else {}
+# Packages whose locked version overrides what other locked packages declare (their own line still
+# has to match exactly).
+overridden = set(sys.argv[5].split(",")) - {""} if len(sys.argv) > 5 else set()
 problems = []
 for line in open(sys.argv[1], encoding = "utf-8"):
     match = re.match(r"([A-Za-z0-9][A-Za-z0-9_.\-]*)==([^\s;\\]+)", line)
@@ -652,7 +772,7 @@ for line in open(sys.argv[1], encoding = "utf-8"):
         continue
     for raw in metadata.requires(name) or []:
         requirement = Requirement(raw)
-        if normalize(requirement.name) in omitted or (
+        if normalize(requirement.name) in omitted | overridden or (
             requirement.marker and not requirement.marker.evaluate({"extra": ""})
         ):
             continue
@@ -741,13 +861,17 @@ def support_reason(
 
     if engine in SERVER_ENGINES:
         server = SERVER_ENGINES[engine]
-        reason = server.support_reason(gpu_platform())
-        if reason or gpu_platform() != "cuda":
+        gpu = gpu_platform()
+        reason = server.support_reason(gpu)
+        if reason:
             return reason
-        rows = _driver_rows(gpu_id, wait = wait)
-        if rows is _PENDING:
-            return "Checking for a supported NVIDIA GPU."
-        return None if rows else f"{server.name} requires an NVIDIA GPU."
+        if gpu == "cuda":
+            rows = _driver_rows(gpu_id, wait = wait)
+            if rows is _PENDING:
+                return "Checking for a supported NVIDIA GPU."
+            if not rows:
+                return f"{server.name} requires an NVIDIA GPU."
+        return server.install_reason()
     if wsl_host.active():
         # WSL itself is not a prerequisite: installing the engine sets it up.
         reason = wsl_host.support_reason()
@@ -1143,7 +1267,7 @@ def status(engine: str) -> dict:
                 }
         except (RuntimeError, ImportError):
             pass
-    outdated = bool(info and stale(info))
+    current = _current_install(engine, info)
     in_use = False
     if info and job.get("state") != "running":
         try:
@@ -1155,6 +1279,7 @@ def status(engine: str) -> dict:
             pass
     wanted = profile(engine)
     server = SERVER_ENGINES.get(engine)
+    reason = support_reason(engine, wait = False)
     return {
         "engine": engine,
         "name": ENGINE_NAMES[engine],
@@ -1163,11 +1288,9 @@ def status(engine: str) -> dict:
         "installed_version": info.get("version") if info else None,
         "installed": info is not None,
         "in_use": in_use,
-        "current": bool(
-            info and info.get("profile_digest") == profile_digest(engine) and not outdated
-        ),
+        "current": current,
         "restored": bool(
-            info and info.get("restored") and not outdated and built_for_this_gpu(engine, info)
+            info and info.get("restored") and not stale(info) and built_for_this_gpu(engine, info)
         ),
         "shared": bool(info and info.get("shared")),
         "can_rollback": bool(
@@ -1176,22 +1299,23 @@ def status(engine: str) -> dict:
             and not stale(info["previous"])
             and built_for_this_gpu(engine, info["previous"])
         ),
-        "unsupported_reason": support_reason(engine, wait = False),
+        "unsupported_reason": reason,
+        "requires_full_install": engine == "strata" and reason == STRATA_FULL_INSTALL_REQUIRED,
         "precisions": list(wanted["precisions"]),
         "platform": gpu_platform(),
         # Only priced while an install or update is on offer: the plan reads Studio's packages.
-        "download_bytes": None
-        if info and info.get("profile_digest") == profile_digest(engine) and not outdated
-        else _safe_download_bytes(engine),
+        "download_bytes": None if current else _safe_download_bytes(engine),
         "additional_disk_bytes": None,
         "job": job,
-        **_host_status(),
+        **_host_status(engine),
     }
 
 
-def _host_status() -> dict:
+def _host_status(engine: str) -> dict:
     from . import wsl_host
-    return {"host": "wsl", "wsl": wsl_host.summary()} if wsl_host.active() else {"host": "local"}
+    if engine not in SERVER_ENGINES and wsl_host.active():
+        return {"host": "wsl", "wsl": wsl_host.summary()}
+    return {"host": "local"}
 
 
 def _safe_download_bytes(engine: str) -> int | None:
@@ -1241,7 +1365,18 @@ def install_environment() -> dict[str, str]:
             "PATH",
             "LANG",
             "LC_ALL",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "SYSTEMROOT",
+            "TEMP",
+            "TMP",
             "TMPDIR",
+            "USERPROFILE",
+            "WINDIR",
+            # Windows installers read the CPU architecture and resolve tools such as tar.exe.
+            "PROCESSOR_ARCHITECTURE",
+            "PROCESSOR_ARCHITEW6432",
+            "PATHEXT",
             "SSL_CERT_FILE",
             "SSL_CERT_DIR",
             "HTTPS_PROXY",
@@ -1288,6 +1423,8 @@ def install_environment() -> dict[str, str]:
 
 def package_link_mode(destination: Path) -> str:
     """Probe Linux reflinks across the actual install paths, without keeping files."""
+    if sys.platform != "linux":
+        return "copy"
     import fcntl
 
     cache = Path(install_environment()["UV_CACHE_DIR"])
@@ -1311,6 +1448,7 @@ def _run(
     cancel: threading.Event,
     env: dict | None = None,
     *,
+    cwd: Path | None = None,
     stdin_pipe: bool = False,
 ) -> str:
     from utils.process_lifetime import (
@@ -1330,6 +1468,7 @@ def _run(
     proc = spawn_on_lifetime_thread(
         lambda: subprocess.Popen(
             argv,
+            cwd = cwd,
             env = install_environment() if env is None else env,
             stdin = subprocess.PIPE if stdin_pipe else None,
             stdout = subprocess.PIPE,
@@ -1519,6 +1658,12 @@ def _install_flashinfer_kernels(
         return False
 
 
+def _cuda_version(flavour: str) -> str:
+    """cu130 -> 13.0, cu132 -> 13.2: the CUDA a PyTorch wheel of that flavour reports."""
+    digits = flavour.removeprefix("cu")
+    return f"{int(digits[:-1])}.{int(digits[-1])}"
+
+
 def _smoke_source(engine: str) -> str:
     """Imports the engine and the precision libraries its lock carries, on the locked torch build."""
     wanted = profile(engine)
@@ -1533,7 +1678,7 @@ def _smoke_source(engine: str) -> str:
     runtime = (
         "assert torch.version.hip"
         if wanted["platform"] == "rocm"
-        else "assert torch.version.cuda == '13.0'"
+        else f"assert torch.version.cuda == {_cuda_version(wanted['cuda'])!r}"
     )
     return (
         "".join(f"import {module}\n" for module in modules)
@@ -1552,14 +1697,55 @@ def _uv_executable() -> str | None:
         return shutil.which("uv")
 
 
+def _check_install_cancelled(engine: str, cancel: threading.Event) -> None:
+    if (engine_root() / f"{engine}.cancel").exists():
+        cancel.set()
+    if cancel.is_set():
+        raise RuntimeError("Installation cancelled.")
+
+
+def _activate_install(engine: str, root: Path, directory: str, info: dict) -> tuple[str, ...]:
+    prior = installed(engine)
+    previous_directory = prior["directory"] if prior else None
+    _atomic_json(
+        root / "active.json",
+        {
+            "directory": directory,
+            **info,
+            "previous_directory": previous_directory,
+            "previous": {
+                key: value
+                for key, value in prior.items()
+                if key not in ("path", "previous", "previous_directory")
+            }
+            if prior
+            else None,
+        },
+    )
+    return (directory, previous_directory) if previous_directory else (directory,)
+
+
+def _prune_native_installs(root: Path, keep: tuple[str, ...]) -> None:
+    for old in root.glob("env-*"):
+        if old.name not in keep and old.is_dir() and not old.is_symlink():
+            if root.name == "strata" and has_install_model_data(old):
+                continue
+            shutil.rmtree(old, ignore_errors = True)
+
+
 def _install(
     engine: str,
     cancel: threading.Event,
     lease = None,
+    *,
+    repair: bool = True,
 ) -> None:
     destination = None
     try:
         with nullcontext() if lease is not None else engine_lease(engine, exclusive = True):
+            if not repair and _current_install(engine, installed(engine)):
+                _update(engine, state = "success", phase = "ready", message = "Engine installed")
+                return
             _update(engine, state = "running", phase = "creating", message = "Preparing installation")
             reason = support_reason(engine)
             if reason:
@@ -1567,7 +1753,7 @@ def _install(
             from . import wsl_host
 
             if engine in SERVER_ENGINES:
-                destination = _install_server(engine, cancel)
+                _install_server(engine, cancel)
                 return
             if wsl_host.active():
                 _install_wsl(engine, cancel)
@@ -1638,6 +1824,7 @@ def _install(
                     ",".join(profile(engine).get("omit", ())),
                     profile(engine)["cuda"] or "",
                     json.dumps(plan["provided"]),
+                    ",".join(profile(engine).get("overrides", ())),
                 ],
                 cancel,
             )
@@ -1646,19 +1833,16 @@ def _install(
 
             module = ADAPTERS[engine].module
             _run(engine, [python, "-I", "-m", module, "--help"], cancel)
-            if (engine_root() / f"{engine}.cancel").exists():
-                cancel.set()
-            if cancel.is_set():
-                raise RuntimeError("Installation cancelled.")
-            prior = installed(engine)
+            _check_install_cancelled(engine, cancel)
             if profile_digest(engine) != digest:
                 raise RuntimeError(
                     "Unsloth's engine profile changed during installation. Retry to use the updated profile."
                 )
-            _atomic_json(
-                root / "active.json",
+            keep = _activate_install(
+                engine,
+                root,
+                destination.name,
                 {
-                    "directory": destination.name,
                     "version": profile(engine)["version"],
                     "profile_digest": digest,
                     "shared": plan["shared"],
@@ -1667,22 +1851,10 @@ def _install(
                     "provided": plan["provided"],
                     **({"flashinfer_kernels": True} if kernels else {}),
                     "studio_prefix": sys.prefix,
-                    "previous_directory": prior["directory"] if prior else None,
-                    "previous": {
-                        k: v
-                        for k, v in prior.items()
-                        if k not in ("path", "previous", "previous_directory")
-                    }
-                    if prior
-                    else None,
                 },
             )
-            # Keep the active env and one previous version; every runtime lease (any Studio) is excluded.
-            keep = {destination.name, prior["directory"] if prior else None}
-            for old in root.glob("env-*"):
-                if old.name not in keep and old.is_dir() and not old.is_symlink():
-                    shutil.rmtree(old, ignore_errors = True)
             destination = None
+            _prune_native_installs(root, keep)
             _record_manifest(engine)
             _update(engine, state = "success", phase = "ready", message = "Engine installed")
     except Exception as exc:
@@ -1705,7 +1877,6 @@ def _install(
 
 
 def _install_server(engine: str, cancel: threading.Event) -> None:
-    """Install into a fresh ``env-*``; on failure the caller removes the directory."""
     server = SERVER_ENGINES[engine]
     root = engine_root() / engine
     if root.is_symlink():
@@ -1721,52 +1892,32 @@ def _install_server(engine: str, cancel: threading.Event) -> None:
             env = None,
         ):
             child_env = {**install_environment(), **(env or {})}
-            if cwd is not None:
-                argv = [sys.executable, "-I", "-c", _RUN_IN, str(cwd), *argv]
-            return _run(engine, [str(part) for part in argv], cancel, child_env)
+            return _run(engine, [str(part) for part in argv], cancel, child_env, cwd = cwd)
 
         def progress(phase, message):
             _update(engine, phase = phase, message = message)
 
         progress("installing", f"Installing {server.name}")
         server.install(destination, run, progress)
-        if (engine_root() / f"{engine}.cancel").exists():
-            cancel.set()
-        if cancel.is_set():
-            raise RuntimeError("Installation cancelled.")
+        _check_install_cancelled(engine, cancel)
         (destination / INSTALLED_MARKER).write_text(server.version, encoding = "utf-8")
-        prior = installed(engine)
-        _atomic_json(
-            root / "active.json",
+        keep = _activate_install(
+            engine,
+            root,
+            destination.name,
             {
-                "directory": destination.name,
                 "version": server.version,
                 "profile_digest": server.digest(),
                 "shared": False,
                 "platform": gpu_platform(),
-                "previous_directory": prior["directory"] if prior else None,
-                "previous": {
-                    k: v
-                    for k, v in prior.items()
-                    if k not in ("path", "previous", "previous_directory")
-                }
-                if prior
-                else None,
             },
         )
-        keep = {destination.name, prior["directory"] if prior else None}
-        for old in root.glob("env-*"):
-            if old.name not in keep and old.is_dir() and not old.is_symlink():
-                shutil.rmtree(old, ignore_errors = True)
     except BaseException:
         shutil.rmtree(destination, ignore_errors = True)
         raise
+    _prune_native_installs(root, keep)
     _record_manifest(engine)
     _update(engine, state = "success", phase = "ready", message = "Engine installed")
-    return None
-
-
-_RUN_IN = "import os, sys; os.chdir(sys.argv[1]); os.execvp(sys.argv[2], sys.argv[2:])"
 
 
 # Runs inside WSL: the parts of link_cuda_home Windows cannot inspect.
@@ -1785,6 +1936,12 @@ for name in ("bin", "nvvm", "include"):
 cudart = tree / "lib" / "libcudart.so.13"
 if cudart.exists() and not (home / "lib64" / "libcudart.so").is_symlink():
     (home / "lib64" / "libcudart.so").symlink_to(cudart)
+# FlashInfer 0.7 JIT modules link -lcuda from lib64/stubs; the WSL driver ships libcuda.so.1 here.
+driver = Path("/usr/lib/wsl/lib/libcuda.so.1")
+stub = home / "lib64" / "stubs" / "libcuda.so"
+if driver.exists() and not stub.is_symlink():
+    stub.parent.mkdir(exist_ok = True)
+    stub.symlink_to(driver)
 vendored = site / "vllm" / "third_party" / "deep_gemm"
 tag = "cpython-3" + site.parent.name.removeprefix("python3.")
 print(json.dumps({
@@ -1879,6 +2036,7 @@ def _install_wsl(engine: str, cancel: threading.Event) -> None:
                 ",".join(profile(engine).get("omit", ())),
                 profile(engine)["cuda"] or "",
                 "{}",
+                ",".join(profile(engine).get("overrides", ())),
             ]
         )
         guest_run([python, "-I", f"{destination}/smoke.py"])
@@ -1888,19 +2046,16 @@ def _install_wsl(engine: str, cancel: threading.Event) -> None:
             .strip()
             .splitlines()[-1]
         )
-        if (engine_root() / f"{engine}.cancel").exists():
-            cancel.set()
-        if cancel.is_set():
-            raise RuntimeError("Installation cancelled.")
+        _check_install_cancelled(engine, cancel)
         if profile_digest(engine) != digest:
             raise RuntimeError(
                 "Unsloth's engine profile changed during installation. Retry to use the updated profile."
             )
-        prior = installed(engine)
-        _atomic_json(
-            root / "active.json",
+        keep = _activate_install(
+            engine,
+            root,
+            directory,
             {
-                "directory": directory,
                 "version": profile(engine)["version"],
                 "profile_digest": digest,
                 "shared": False,
@@ -1910,19 +2065,9 @@ def _install_wsl(engine: str, cancel: threading.Event) -> None:
                 "host": "wsl",
                 "distro": wsl_host.distro_name(),
                 **facts,
-                "previous_directory": prior["directory"] if prior else None,
-                "previous": {
-                    k: v
-                    for k, v in prior.items()
-                    if k not in ("path", "previous", "previous_directory")
-                }
-                if prior
-                else None,
             },
         )
-        # Committed: from here a failed cleanup must never delete the environment just activated.
         destination = None
-        keep = [directory, *([prior["directory"]] if prior else [])]
         try:
             wsl_host.guest(
                 ["find", base, "-mindepth", "1", "-maxdepth", "1", "-name", "env-*"]
@@ -1975,10 +2120,12 @@ def _install_wsl_rocm(engine: str, guest_run, progress, cancel: threading.Event)
     wsl_host.write_state(rocm = wsl_host.ROCM_RELEASE)
 
 
-def start_install(engine: str) -> dict:
+def start_install(engine: str, *, repair: bool = True) -> dict:
     profile(engine)
     with _lock:
-        if _jobs.get(engine, {}).get("state") == "running":
+        if _jobs.get(engine, {}).get("state") == "running" or (
+            not repair and _current_install(engine, installed(engine))
+        ):
             return status(engine)
         lease = engine_lease(engine, exclusive = True)
         lease.__enter__()
@@ -1994,7 +2141,12 @@ def start_install(engine: str) -> dict:
                 activity = "",
                 log = [],
             )
-            threading.Thread(target = _install, args = (engine, cancel, lease), daemon = True).start()
+            threading.Thread(
+                target = _install,
+                args = (engine, cancel, lease),
+                kwargs = {"repair": repair},
+                daemon = True,
+            ).start()
         except Exception:
             lease.__exit__(None, None, None)
             raise
@@ -2012,6 +2164,24 @@ def cancel_install(engine: str) -> dict:
     return status(engine)
 
 
+def _strata_cache_data(root: Path) -> set[Path]:
+    """Strata's catalog links and prepared files kept beside an HF cache, current or saved
+    by any of the engine's environments."""
+    from .engine_strata import STRATA_CACHE_DIR, _saved_data_dir
+    from utils.hf_cache_settings import get_hf_cache_paths
+
+    caches = {get_hf_cache_paths().hub_cache}
+    if os.environ.get("HF_HUB_CACHE"):
+        caches.add(Path(os.environ["HF_HUB_CACHE"]))
+    dirs = {Path(cache) / STRATA_CACHE_DIR for cache in caches}
+    for env_path in (root, *root.glob("env-*")):
+        saved = _saved_data_dir(env_path)
+        # Only a directory Studio created; never a data dir the user picked in Strata.
+        if saved is not None and saved.name == STRATA_CACHE_DIR:
+            dirs.add(saved)
+    return dirs
+
+
 def remove(engine: str) -> dict:
     with engine_lease(engine, exclusive = True):
         root = engine_root() / engine
@@ -2019,25 +2189,28 @@ def remove(engine: str) -> dict:
             raise RuntimeError("Engine directory must not be a symbolic link.")
         from . import wsl_host
 
-        if (
-            wsl_host.active()
-            and not wsl_host.distro_ready()
-            and wsl_host.wsl_exe() is not None
-            and wsl_host.distro_name() in wsl_host.registered_distros()
-        ):
-            # Forgetting the engine now would strand its files inside the distro.
-            raise RuntimeError("WSL is not responding, so the engine cannot be removed. Try again.")
-        if wsl_host.active() and wsl_host.distro_ready():
-            # The compile caches live beside the environments, not under them.
-            wsl_host.guest(
-                [
-                    "rm",
-                    "-rf",
-                    f"{wsl_host.GUEST_ROOT}/engines/{engine}",
-                    f"{wsl_host.GUEST_ROOT}/cache/{engine}",
-                ]
-            )
+        if engine not in SERVER_ENGINES and wsl_host.active():
+            if wsl_host.distro_ready():
+                wsl_host.guest(
+                    [
+                        "rm",
+                        "-rf",
+                        f"{wsl_host.GUEST_ROOT}/engines/{engine}",
+                        f"{wsl_host.GUEST_ROOT}/cache/{engine}",
+                    ]
+                )
+            elif (
+                wsl_host.wsl_exe() is not None
+                and wsl_host.distro_name() in wsl_host.registered_distros()
+            ):
+                raise RuntimeError(
+                    "WSL is not responding, so the engine cannot be removed. Try again."
+                )
+        side_data = _strata_cache_data(root) if engine == "strata" else set()
         shutil.rmtree(root, ignore_errors = False) if root.exists() else None
+        for data in side_data:
+            if data.is_dir() and not data.is_symlink():
+                shutil.rmtree(data)
         with _lock:
             _jobs.pop(engine, None)
         (engine_root() / f"{engine}.job.json").unlink(missing_ok = True)

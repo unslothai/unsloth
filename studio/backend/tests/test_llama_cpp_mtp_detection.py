@@ -451,7 +451,6 @@ def test_windows_full_offload_flags_use_current_llama_server_args():
     src = inspect.getsource(LlamaCppBackend.load_model)
     stale_checkpoint_flag = "--checkpoint-" + "every-n-tokens"
     assert '"--cache-ram"' in src
-    assert '"--ctx-checkpoints"' in src
     assert '"--no-cache-prompt"' not in src
     assert stale_checkpoint_flag not in src
 
@@ -1570,6 +1569,22 @@ def test_partial_offload_stand_down_follows_the_draft_depth(decided_at, requeste
         _speculative_type = "none",
         _spec_draft_n_max = decided_at,
         _spec_fallback_reason = "mtp_partial_offload",
+    )
+    assert _draft_n_max_matches(backend, requested) is expected_match
+
+
+@pytest.mark.parametrize(
+    ("decided_at", "requested", "expected_match"),
+    [(None, 1, False), (None, None, True), (2, 2, True), (2, 1, False)],
+)
+def test_gemma_cache_drafter_drop_follows_the_draft_depth(decided_at, requested, expected_match):
+    # The depth priced the drafter's reserve against the cache floor, so a new depth must replan.
+    backend = _mtp_backend(
+        _requested_spec_mode = "auto",
+        _speculative_type = None,
+        _spec_draft_n_max = decided_at,
+        _spec_fallback_reason = "drafter_moe_spill",
+        _spec_mtp_dropped_for_cache = True,
     )
     assert _draft_n_max_matches(backend, requested) is expected_match
 

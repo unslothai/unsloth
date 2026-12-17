@@ -527,6 +527,87 @@ def test_the_transformers_builder_honours_keep_dense(tmp_path):
     assert wo.dtype == torch.float32
 
 
+def test_wan_plan_reuses_the_shared_encoder_after_a_cache_move(tmp_path, monkeypatch):
+    import huggingface_hub as hub
+    from huggingface_hub import constants
+    from core.inference import video
+    from utils import hf_cache_settings
+
+    old, live = tmp_path / "old", tmp_path / "live"
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(old))
+    monkeypatch.setattr(hf_cache_settings, "active_hf_hub_cache", lambda: str(live))
+    monkeypatch.setattr(video, "resolve_diffusion_device_target", lambda **kw: CUDA_BF16)
+    monkeypatch.delenv(tpq.TE_PREQUANT_MIRROR_ENV, raising = False)
+    monkeypatch.delenv("UNSLOTH_WAN_REUSE_CACHED_ENCODER", raising = False)
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_NO_MIRROR", raising = False)
+    sha = "a" * 40
+    encoder = EXPECTED_DEFAULTS["wan2.2-ti2v-5b"][2]
+    files = {
+        "model_index.json": 5,
+        "text_encoder/config.json": 11,
+        "transformer/diffusion_pytorch_model.safetensors": 23,
+        "vae/diffusion_pytorch_model.safetensors": 13,
+    }
+    info = types.SimpleNamespace(
+        sha = sha,
+        siblings = [
+            types.SimpleNamespace(rfilename = name, size = size)
+            for name, size in {**files, encoder: 31}.items()
+        ],
+    )
+
+    def listing(self, repo, **kwargs):
+        assert repo == WAN_REPO
+        return info
+
+    monkeypatch.setattr(hub.HfApi, "model_info", listing)
+    backend = video.VideoBackend()
+
+    def plan():
+        return backend.download_plan(WAN_BASES[0], model_kind = "pipeline")
+
+    def put(root, name, size):
+        repo = root / ("models--" + WAN_REPO.replace("/", "--"))
+        (repo / "refs").mkdir(parents = True, exist_ok = True)
+        (repo / "refs/main").write_text(sha)
+        path = repo / "snapshots" / sha / name
+        path.parent.mkdir(parents = True, exist_ok = True)
+        path.write_bytes(b"x" * size)
+        return path
+
+    total = sum(files.values())
+    assert plan()["total_bytes"] == total + 31
+    cached = put(old, encoder, 31)
+    cached.write_bytes(b"x" * 30)
+    assert plan()["total_bytes"] == total + 31
+    cached.write_bytes(b"x" * 31)
+    first = plan()
+    assert first["required_bytes"] == total + 31
+    assert first["total_bytes"] == total
+    assert set(first["entries"][0]["files"]) == set(files)
+    assert first["entries"][0]["checkpoint"]
+    put(live, "model_index.json", 5)
+    assert plan()["entries"][0]["files"] == first["entries"][0]["files"]
+    for name, size in files.items():
+        put(live, name, size)
+    assert plan()["entries"] == []
+    prior = _family("wan2.1-t2v-1.3b")
+    source = tpq.resolve_te_prequant_source(prior, "text_encoder", "fp8")
+    assert tpq._resolve_checkpoint_path(
+        source, None, cache_dir = str(live), local_files_only = True
+    ) == str(cached)
+    monkeypatch.setenv("UNSLOTH_WAN_REUSE_CACHED_ENCODER", "0")
+    assert plan()["total_bytes"] == 31
+    monkeypatch.delenv("UNSLOTH_WAN_REUSE_CACHED_ENCODER")
+    info.sha = "b" * 40
+    assert plan()["total_bytes"] == 31
+    info.sha = sha
+    put(live, encoder, 30)
+    assert plan()["total_bytes"] == 31
+    (live / ("models--" + WAN_REPO.replace("/", "--")) / "refs/main").write_text("b" * 40)
+    assert encoder in plan()["entries"][0]["files"]
+
+
 def test_a_wan_load_claims_the_hosted_encoder_repo_while_it_fetches():
     # The hosted file lives in a third repo; without the claim the delete-cached guard admits deleting it mid-load.
     import inspect

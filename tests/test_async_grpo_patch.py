@@ -576,6 +576,54 @@ def test_fast_inference_refusals(fast_inference_trl):
         )
 
 
+def _engine(
+    tp = 1,
+    pp = 1,
+    ep = None,
+):
+    parallel = types.SimpleNamespace(tensor_parallel_size = tp, pipeline_parallel_size = pp)
+    llm = types.SimpleNamespace(
+        llm_engine = types.SimpleNamespace(
+            vllm_config = types.SimpleNamespace(parallel_config = parallel)
+        )
+    )
+    if ep is not None:
+        llm._unsloth_expert_parallel = ep
+    return llm
+
+
+@pytest.mark.parametrize(
+    "engine, spans",
+    [
+        (dict(ep = 2), "expert parallel over 2 ranks"),
+        (dict(tp = 2), "tensor parallel over 2 ranks"),
+        (dict(pp = 2), "pipeline parallel over 2 ranks"),
+    ],
+)
+def test_engine_spanning_ranks_is_refused_before_any_server_starts(
+    fast_inference_trl, engine, spans
+):
+    mod, _ = fast_inference_trl
+    peft = _fast_inference_peft(CausalLM(FastBackbone()))
+    peft.vllm_engine = _engine(**engine)
+    with pytest.raises(ValueError, match = spans + ".*would hang"):
+        mod.AsyncGRPOTrainer(
+            peft, None, args = mod.AsyncGRPOConfig("o"), train_dataset = [{"prompt": "hi"}]
+        )
+    assert _FakeServer.started == [] and mod._calls["init"] == []
+
+
+def test_per_rank_engine_still_gets_the_in_process_server(fast_inference_trl):
+    mod, _ = fast_inference_trl
+    for engine in (_engine(), _engine(ep = 1)):
+        peft = _fast_inference_peft(CausalLM(FastBackbone()))
+        peft.vllm_engine = engine
+        mod.AsyncGRPOTrainer(
+            peft, None, args = mod.AsyncGRPOConfig("o"), train_dataset = [{"prompt": "hi"}]
+        )
+    assert len(_FakeServer.started) == 2
+
+
 def _vlm(copy_text_config):
     from transformers import Qwen2_5_VLConfig, Qwen2_5_VLForConditionalGeneration
 
@@ -1204,6 +1252,9 @@ def _run_real_topr(
     self = _real_trl_self(module, ga)
     inputs = _real_trl_inputs(log_probs_tensor.detach().tolist(), old, segment_id, advantages)
     inputs["old_log_probs"] = inputs["old_log_probs"].to(log_probs_tensor.dtype)
+    if _trl_window_normalizes(AsyncGRPOTrainer):
+        # TRL >= 1.20: the window holds `ga` micro-batches of this size.
+        return topr(self, model, inputs, num_items_in_batch = inputs["global_n_tokens"][0] * ga)
     return topr(self, model, inputs)
 
 
@@ -1388,6 +1439,15 @@ def _ga_case():
     return advantages, log_probs
 
 
+def _trl_window_normalizes(AsyncGRPOTrainer):
+    # TRL >= 1.20: get_batch_samples sums global_n_tokens over the window and compute_loss divides by that.
+    try:
+        source = inspect.getsource(sys.modules[AsyncGRPOTrainer.__module__])
+    except (OSError, TypeError, KeyError):
+        return False
+    return 'num_items_in_batch = sum((batch["global_n_tokens"]' in source
+
+
 def _real_trl_ga_grads(monkeypatch, ga_token_mean):
     module, AsyncGRPOTrainer = _trl_async_grpo_trainer()
     ns = _load()
@@ -1401,7 +1461,9 @@ def _real_trl_ga_grads(monkeypatch, ga_token_mean):
         n = len(lp)
         batches.append(_real_trl_inputs(lp, list(lp), list(range(n)), adv))
         leaves.append(torch.tensor(lp, dtype = torch.float64, requires_grad = True))
-    if ga_token_mean:
+    window = _trl_window_normalizes(AsyncGRPOTrainer)
+    num_items = sum(float(b["global_n_tokens"][0]) for b in batches)
+    if ga_token_mean and not window:
         ns["_async_grpo_ga_window_tokens"](batches)
     self = _real_trl_self(module, ga = len(batches))
     total = 0.0
@@ -1411,7 +1473,8 @@ def _real_trl_ga_grads(monkeypatch, ga_token_mean):
             log_probs = torch.cat([lp, lp.new_zeros(1)]).unsqueeze(0),
             entropy = torch.zeros(1, n + 1, dtype = lp.dtype),
         )
-        loss = compute_loss(self, model, inputs)
+        kwargs = {"num_items_in_batch": torch.tensor(num_items)} if window else {}
+        loss = compute_loss(self, model, inputs, **kwargs)
         loss.backward()
         total += loss.item()
     return total, [g for lp in leaves for g in lp.grad.tolist()], self
@@ -1428,10 +1491,37 @@ def test_ga_token_mean_matches_one_batch_on_the_installed_trl_loss(monkeypatch):
     assert grad == pytest.approx(want_grad, rel = 1e-12)
     # TRL's per-step trained-token metric still sums to the window total.
     assert self._step_trained_tokens == pytest.approx(float(n))
+    if _trl_window_normalizes(_trl_async_grpo_trainer()[1]):
+        # TRL >= 1.20 takes the window token mean itself, so Unsloth leaves the counts alone.
+        base_loss, base_grad, _ = _real_trl_ga_grads(monkeypatch, ga_token_mean = False)
+        assert base_loss == pytest.approx(want_loss, rel = 1e-12)
+        assert base_grad == pytest.approx(want_grad, rel = 1e-12)
+        return
     # TRL's own per micro-batch mean weighs the 1-token batch like the 7-token one.
     base_loss, base_grad, _ = _real_trl_ga_grads(monkeypatch, ga_token_mean = False)
     assert base_loss == pytest.approx(0.0, abs = 1e-12)
     assert base_grad[0] == pytest.approx(-0.5) and base_grad[1] == pytest.approx(0.5 / 7)
+
+
+def test_ga_window_tokens_step_aside_when_trl_normalizes_by_the_window():
+    # TRL >= 1.20 sums global_n_tokens over the window into num_items_in_batch itself.
+    check = _load()["_async_grpo_trl_normalizes_by_window"]
+
+    def trl_window(self, epoch_iterator, num_batches, device):
+        num_items_in_batch = sum((b["global_n_tokens"][0] for b in []), torch.tensor(0.0))
+        return [], num_items_in_batch
+
+    def trl_per_batch(self, epoch_iterator, num_batches, device):
+        return [], None
+
+    assert check(trl_window) is True
+    assert check(trl_per_batch) is False and check(None) is False
+
+    def unsloth_wrapper(*args):
+        return None
+
+    unsloth_wrapper._unsloth_trl_window_mean = True
+    assert check(unsloth_wrapper) is True
 
 
 def test_ga_window_tokens_leaves_single_or_unknown_batches_alone():

@@ -6,8 +6,12 @@
 from __future__ import annotations
 
 import os
+import platform
+import re
+import shutil
 import sys
 from pathlib import Path
+from typing import Optional
 
 from .engine_specs import Command, Launch, ServerEngine, register
 
@@ -24,14 +28,18 @@ import os
 os.rename(os.path.join(target, root), os.path.join(target, "src"))
 print("Downloaded TabbyAPI source")
 """
+_ARCH_STRING = re.compile(r'^\s+arch_string\s*=\s*"(\w+)"', re.M)
 
 
 class TabbyAPI(ServerEngine):
     id = "tabbyapi"
     name = "ExLlamaV3"
-    version = "220bcaa"
-    commit = "220bcaaa04cd3ac13a4fc06eff0e99016e5ecb38"
+    version = "5c1dcef"
+    commit = "5c1dcef04a1049481a7f1aad4b27a51f396f51f1"
+    # The exllamav3 that this commit's pyproject.toml installs.
+    exllamav3 = "1.7.2"
     formats = ("exl3", "safetensors")
+    systems = ("Linux", "Windows")
     exact_token_count = True
     fingerprint = (
         "/health",
@@ -50,8 +58,16 @@ class TabbyAPI(ServerEngine):
             pass
         return "cu12"
 
+    @staticmethod
+    def _python(env_path: Path) -> Path:
+        return (
+            env_path
+            / "venv"
+            / ("Scripts/python.exe" if platform.system() == "Windows" else "bin/python")
+        )
+
     def install(self, env_path, run, progress):
-        from .engine_install import _uv_executable
+        from .engine_install import _uv_executable, package_link_mode
 
         uv = _uv_executable()
         if uv is None:
@@ -70,31 +86,85 @@ class TabbyAPI(ServerEngine):
         progress("creating", "Creating the engine environment")
         run([uv, "venv", "--python", "3.12", env_path / "venv"])
         progress("installing", "Installing ExLlamaV3 and its PyTorch")
+        python = self._python(env_path)
         run(
             [
                 uv,
                 "pip",
                 "install",
+                "--link-mode",
+                package_link_mode(env_path),
                 "--python",
-                env_path / "venv" / "bin" / "python",
+                python,
                 f"{env_path / 'src'}[{self._cuda_extra()}]",
             ]
         )
         progress("checking", "Checking the installed engine")
         run(
             [
-                env_path / "venv" / "bin" / "python",
+                python,
+                "-I",
                 "-c",
-                "import exllamav3, torch; print(torch.__version__)",
+                "import exllamav3, torch\n"
+                "if not torch.cuda.is_available():\n"
+                "    raise RuntimeError('ExLlamaV3 could not initialize CUDA with the installed driver.')\n"
+                "print(torch.__version__)",
             ]
+        )
+
+    def _installed_exllamav3(self) -> Optional[tuple[str, Path]]:
+        from importlib import metadata
+        from .engine_install import installed
+
+        info = installed(self.id)
+        if not info or info.get("host") == "wsl":
+            return None
+        venv = Path(info["path"]) / "venv"
+        for site in (*venv.glob("Lib/site-packages"), *venv.glob("lib/python*/site-packages")):
+            for dist in metadata.distributions(name = "exllamav3", path = [str(site)]):
+                return dist.version, site / "exllamav3"
+        return None
+
+    def check_config(self, config: dict) -> None:
+        # exllamav3 asserts "Unknown architecture" at startup; it never checks the quant's version.
+        architectures = config.get("architectures")
+        if not (isinstance(architectures, list) and len(architectures) == 1):
+            return
+        found = self._installed_exllamav3()
+        if found is None:
+            return
+        from packaging.version import InvalidVersion, Version
+
+        version, package = found
+        try:
+            if Version(version).release >= Version(self.exllamav3).release:
+                return
+        except InvalidVersion:
+            return
+        known = set()
+        for source in (package / "architecture").glob("*.py"):
+            try:
+                known.update(_ARCH_STRING.findall(source.read_text(encoding = "utf-8")))
+            except (OSError, UnicodeDecodeError):
+                return
+        if not known or architectures[0] in known:
+            return
+        raise ValueError(
+            f"The installed ExLlamaV3 engine has exllamav3 {Version(version).public}, which does not "
+            f"support this model's architecture ({architectures[0]}). Update ExLlamaV3 in Settings "
+            f"(it brings exllamav3 {self.exllamav3}), then load the model again."
         )
 
     def command(self, launch: Launch) -> Command:
         source = launch.env_path / "src"
         model = Path(launch.model_path)
-        # TabbyAPI reads these from its working directory; the key file is per-start.
+        windows = platform.system() == "Windows"
         for name in ("templates", "sampler_overrides"):
-            if (source / name).is_dir():
+            if not (source / name).is_dir():
+                continue
+            if windows:
+                shutil.copytree(source / name, launch.workdir / name)
+            else:
                 os.symlink(source / name, launch.workdir / name)
         tokens = launch.workdir / "api_tokens.yml"
         tokens.touch(mode = 0o600)
@@ -102,7 +172,7 @@ class TabbyAPI(ServerEngine):
         cache_size = max(256, -(-int(launch.context) // 256) * 256)
         return Command(
             [
-                launch.env_path / "venv" / "bin" / "python",
+                self._python(launch.env_path),
                 source / "main.py",
                 "--host",
                 "127.0.0.1",

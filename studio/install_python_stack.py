@@ -2641,6 +2641,14 @@ def _persist_bnb_rocm_version(version: str) -> bool:
     return True
 
 
+def _rocm_torch_request_from_env() -> "bool | None":
+    """UNSLOTH_FORCE_ROCM_TORCH as this run set it; None when unset or blank."""
+    value = (os.environ.get("UNSLOTH_FORCE_ROCM_TORCH") or "").strip().lower()
+    if not value:
+        return None
+    return value in ("1", "true", "yes", "on")
+
+
 def _rocm_torch_explicitly_requested() -> bool:
     """Whether UNSLOTH_FORCE_ROCM_TORCH asked for ROCm torch whatever else the host has.
 
@@ -2648,13 +2656,24 @@ def _rocm_torch_explicitly_requested() -> bool:
     route to its AMD card but an index pin, which names a wheel family rather than a
     preference (#10450). Mirrors UNSLOTH_FORCE_VULKAN; a pin still outranks it. One torch
     install serves one vendor, so this SWAPS the stack: NVIDIA is unavailable while it is set.
+    Unset, an earlier =1 remembered in ROCM_TORCH_MARKER answers, so an update keeps it; =0 clears it.
     """
-    return (os.environ.get("UNSLOTH_FORCE_ROCM_TORCH") or "").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    )
+    from_env = _rocm_torch_request_from_env()
+    if from_env is not None:
+        return from_env
+    # A backend this run named (UNSLOTH_TORCH_BACKEND=cuda, a cu* pin) outranks the saved choice.
+    return _RECORDED_ROCM_TORCH_REQUESTED and _TORCH_BACKEND in ("", "rocm")
+
+
+def _rocm_torch_request_is_recorded_only() -> bool:
+    return _rocm_torch_request_from_env() is None and _RECORDED_ROCM_TORCH_REQUESTED
+
+
+def _sync_rocm_torch_marker() -> None:
+    """Remember UNSLOTH_FORCE_ROCM_TORCH as this run set it; unset leaves the record alone."""
+    from_env = _rocm_torch_request_from_env()
+    if from_env is not None:
+        install_manifest.set_rocm_torch_marker(from_env)
 
 
 def _has_rocm_gpu() -> bool:
@@ -4178,6 +4197,8 @@ def _ensure_cuda_torch(*, probe_only: bool = False) -> "bool | None":
         and not _is_cuda_family_leaf(_pin_family)
         and _forced_rocm_route_is_viable()
     ):
+        if not probe_only and _rocm_torch_request_is_recorded_only():
+            _safe_print(_KEEPING_RECORDED_ROCM_TORCH)
         return
     _cuda_pinned = _explicit_cuda_torch_index_url() is not None or _pin_unusable
     _cvd = os.environ.get("CUDA_VISIBLE_DEVICES")
@@ -4282,8 +4303,8 @@ def _ensure_cuda_torch(*, probe_only: bool = False) -> "bool | None":
     _torch_pkg, _vision_pkg, _audio_pkg = _cuda_repair_torch_specs(index_url, _CUDA_TORCH_PKG_SPEC)
     _safe_print(
         f"   {_why} -- reinstalling CUDA torch from {_strip_index_url_credentials(index_url)}\n"
-        f"   (set UNSLOTH_TORCH_BACKEND=rocm or cpu to keep a deliberate "
-        f"non-CUDA torch)"
+        f"   (set UNSLOTH_FORCE_ROCM_TORCH=1 to keep ROCm torch, or "
+        f"UNSLOTH_TORCH_BACKEND=cpu for a deliberate CPU torch)"
     )
     pip_install(
         "CUDA torch repair",
@@ -6481,6 +6502,10 @@ NO_TORCH = _infer_no_torch()
 
 # Read at import: install_python_stack() drops the manifest before its dependency pass.
 _RECORDED_TORCH_TAG = install_manifest.recorded_torch_flavor()
+_RECORDED_ROCM_TORCH_REQUESTED = install_manifest.recorded_rocm_torch_requested()
+_KEEPING_RECORDED_ROCM_TORCH = (
+    "   keeping ROCm torch (UNSLOTH_FORCE_ROCM_TORCH=1 from an earlier run; =0 to switch back)"
+)
 # setup.ps1 publishes an automatic /cpu the same way as a pinned one.
 _RECORDED_TORCH_TAG_PINNED = install_manifest.recorded_torch_flavor_was_pinned()
 
@@ -10142,7 +10167,7 @@ _MLX_PINS: tuple[str, ...] = ("mlx==0.32.5", "mlx-metal==0.32.5")
 _MLX_ZOO_PIN_FLOOR = "0.32.3"
 # A range, like mlx-vlm: 0.32 requires Python 3.11, so Python 3.10 resolves 0.31.3.
 _MLX_LM_SPEC = "mlx-lm>=0.31.3,<=0.32.2"
-_MLX_VLM_SPEC = "mlx-vlm>=0.6.4,<=0.8.1"
+_MLX_VLM_SPEC = "mlx-vlm>=0.6.4,<=0.8.5"
 # Exact: llguidance.mlx / llguidance.hf are the API grammar_constraint.py binds to.
 _LLGUIDANCE_PIN = "llguidance==1.8.0"
 _MLX_NAMES: tuple[str, ...] = tuple(spec.partition("==")[0] for spec in _MLX_PINS) + (
@@ -11161,6 +11186,32 @@ def _triton_kernels_step() -> None:
     )
 
 
+ZIGLANG_SPEC = "ziglang>=0.13.0"
+USER_CC_FALLBACK_ENV = "UNSLOTH_USER_CC_FALLBACK"
+
+
+def _host_has_c_compiler() -> bool:
+    return bool(
+        (os.environ.get("CC") or "").strip()
+        or shutil.which("gcc")
+        or shutil.which("clang")
+        or shutil.which("cc")
+    )
+
+
+def _ensure_user_c_compiler() -> None:
+    if not IS_LINUX or _host_has_c_compiler():
+        return
+    if (os.environ.get(USER_CC_FALLBACK_ENV) or "1").strip().lower() in ("0", "off", "false", "no"):
+        _note("no C compiler, and the user-level fallback is off -- Triton kernels need gcc")
+        return
+    if _installed_distribution_version("ziglang"):
+        return
+    _note("no C compiler found -- adding zig cc (ziglang) so Triton can build Unsloth's kernels")
+    if not pip_install_try("Installing a user-level C compiler", ZIGLANG_SPEC, constrain = False):
+        _note("could not install ziglang -- install gcc (sudo apt install gcc) for Triton kernels")
+
+
 DIFFUSERS_MAIN_ENV = "UNSLOTH_DIFFUSERS_MAIN"
 
 # Diffusers main needs 3.11+ (huggingface/diffusers 15030); 3.10 keeps 0.41.0, 3.9 0.36.0.
@@ -11934,6 +11985,7 @@ def install_python_stack() -> int:
 
     # Record the mode in a marker that survives a killed pass, or the next update may delete the venv.
     install_manifest.set_no_torch_marker(NO_TORCH)
+    _sync_rocm_torch_marker()
 
     USE_UV = _bootstrap_uv()
 
@@ -12222,6 +12274,8 @@ def install_python_stack() -> int:
     # 5. Triton kernels (no-deps, from source); not on Windows/macOS or without git. Warn only.
     if not IS_WINDOWS and not IS_MACOS:
         _triton_kernels_step()
+        if not NO_TORCH:
+            _ensure_user_c_compiler()
 
     if not IS_MACOS and not NO_TORCH:
         _progress("flash-attn")
@@ -12652,6 +12706,10 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--cuda-torch-needs-dependency-pass"]:
         # Exit 0 forces the dependency pass; exit 1 keeps the fast path.
         sys.exit(0 if _cuda_torch_needs_dependency_pass() else 1)
+    if sys.argv[1:] == ["--record-rocm-torch-request"]:
+        # setup.sh / setup.ps1 fast path: the pass that would sync the marker is skipped.
+        _sync_rocm_torch_marker()
+        sys.exit(0)
     if sys.argv[1:] == ["--xpu-torch-needs-dependency-pass"]:
         # Exit 0 forces the dependency pass; exit 1 keeps the fast path.
         sys.exit(0 if _xpu_torch_needs_dependency_pass() else 1)

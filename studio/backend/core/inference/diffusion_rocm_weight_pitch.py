@@ -18,6 +18,7 @@ import functools
 import os
 import weakref
 from typing import Any, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 PITCH_ENV = "UNSLOTH_DIFFUSION_ROCM_WEIGHT_PITCH"
 DEFAULT_PITCH = 64
@@ -188,7 +189,7 @@ def _child_hook(root_ref: Any, mod: Any, args: Any) -> None:
 
 def _must_defer(torch: Any) -> bool:
     """Re-storing weights is illegal while tracing (compile) or capturing a CUDA / HIP graph."""
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         return True
     try:
         return bool(torch.cuda.is_available() and torch.cuda.is_current_stream_capturing())

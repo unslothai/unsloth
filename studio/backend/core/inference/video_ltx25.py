@@ -10,10 +10,13 @@ import os
 import queue as _queue
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Callable, Optional
 
 from loggers import get_logger
+
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 logger = get_logger(__name__)
 
@@ -236,16 +239,47 @@ def ltx25_canvas_for_aspect(aspect_width: float, aspect_height: float) -> tuple[
 # trip; LTX2ConditionPipeline then applies the CRF and fits the result to each stage's canvas (bilinear cover + centre
 # crop), in that order.
 LTX25_FIRST_FRAME_LONG_EDGE = 1536
+LTX25_COVER_MAX_BYTES = 1 << 30
 
 
-def prepare_ltx25_first_frame(image: Any) -> Any:
-    """The start image as the condition pipeline should receive it: longer side at ``LTX25_FIRST_FRAME_LONG_EDGE``,
-    aspect kept, not yet cropped to the canvas."""
+def _ltx25_fit_size(width: int, height: int) -> tuple[int, int]:
+    scale = LTX25_FIRST_FRAME_LONG_EDGE / max(width, height)
+    return max(1, round(width * scale)), max(1, round(height * scale))
+
+
+def ltx25_cover_bytes(size: tuple[int, int], width: int, height: int) -> Optional[int]:
+    """Float32 RGB cover-resize bytes; None if the CRF's even floor leaves a zero edge (H.264 can't encode it)."""
+    import math
+
+    w, h = size[0] // 2 * 2, size[1] // 2 * 2
+    if not w or not h:
+        return None
+    scale = max(height / h, width / w)
+    return math.ceil(h * scale) * math.ceil(w * scale) * 3 * 4
+
+
+def prepare_ltx25_first_frame(
+    image: Any,
+    width: Optional[int] = None,
+    height: Optional[int] = None,
+) -> Any:
+    """Scale the long edge to ``LTX25_FIRST_FRAME_LONG_EDGE`` before CRF; with a target canvas, centre-crop first if the codec would lose an edge or the cover exceeds ``LTX25_COVER_MAX_BYTES``."""
     from PIL import Image
 
-    source_w, source_h = image.size
-    scale = LTX25_FIRST_FRAME_LONG_EDGE / max(source_w, source_h)
-    size = (max(1, round(source_w * scale)), max(1, round(source_h * scale)))
+    size = _ltx25_fit_size(*image.size)
+    if width and height:
+        cover = ltx25_cover_bytes(size, width, height)
+        if cover is None or cover > LTX25_COVER_MAX_BYTES:
+            source_w, source_h = image.size
+            if source_w * height > source_h * width:
+                keep = max(1, min(source_w, round(source_h * width / height)))
+                left = (source_w - keep) // 2
+                image = image.crop((left, 0, left + keep, source_h))
+            else:
+                keep = max(1, min(source_h, round(source_w * height / width)))
+                top = (source_h - keep) // 2
+                image = image.crop((0, top, source_w, top + keep))
+            size = _ltx25_fit_size(*image.size)
     return image if size == image.size else image.resize(size, Image.LANCZOS)
 
 
@@ -506,6 +540,44 @@ def is_ltx25_single_file_listing(names: Any) -> bool:
 def ltx25_uses_upsampler(dev: bool) -> bool:
     """Whether a load attaches the latent upsampler: only the two-stage distilled recipe runs it."""
     return not dev and two_stage_enabled()
+
+
+def ltx25_local_pipeline_folders(
+    root: Path, *, dev: bool
+) -> Optional[dict[str, tuple[str, str, str]]]:
+    from .diffusion_families import _json_dict
+    from .video_families import LTX25_FAMILY, local_ltx_pipeline_family
+
+    if local_ltx_pipeline_family(str(root)) != LTX25_FAMILY:
+        return None
+
+    index = _json_dict(root / "model_index.json") or {}
+    if index.get("_class_name") != "LTX2Pipeline":
+        return None
+    required = ("scheduler", "transformer", "vae", "audio_vae", "vocoder", "connectors")
+    for name in required:
+        spec = index.get(name)
+        if (
+            not isinstance(spec, list)
+            or len(spec) != 2
+            or not all(isinstance(part, str) and part.strip() for part in spec)
+        ):
+            return {}
+    # text_encoder and tokenizer are fixed here, not read from the manifest; latent_upsampler is absent from the official model_index.json.
+    folders = {name: (name, "diffusers", index[name][1]) for name in required}
+    folders["text_encoder"] = (
+        "text_encoder",
+        "transformers",
+        "Gemma4UnifiedForConditionalGeneration",
+    )
+    folders["tokenizer"] = ("tokenizer", "transformers", "GemmaTokenizer")
+    if ltx25_uses_upsampler(dev):
+        folders["latent_upsampler"] = (
+            LATENT_UPSAMPLER_SUBFOLDER,
+            "diffusers",
+            "LTX2LatentUpsamplerModel",
+        )
+    return folders
 
 
 def ltx25_single_file_companions(
@@ -841,12 +913,43 @@ def ltx25_te_outcome(client: Any) -> Any:
     return TEQuantOutcome(None)
 
 
+_SIDECAR_MIN_FREE_BYTES = 1 << 30
+
+
+def _sidecar_disk_problem(venv_dir: str) -> Optional[str]:
+    """Why the sidecar's folder cannot take a build (read-only or full disk), else None. Never raises."""
+    parent = os.path.dirname(os.path.abspath(venv_dir.rstrip("/\\"))) or "."
+    while parent and not os.path.isdir(parent):
+        up = os.path.dirname(parent)
+        if up == parent:
+            return None
+        parent = up
+    try:
+        if not os.access(parent, os.W_OK):
+            return f"'{parent}' is not writable (a read-only disk or folder)"
+        import shutil
+
+        free = shutil.disk_usage(parent).free
+        if free < _SIDECAR_MIN_FREE_BYTES:
+            return f"the disk holding '{parent}' is full ({free / 1024**3:.1f} GB free)"
+    except OSError:
+        return None
+    return None
+
+
 def sidecar_missing_message(venv_dir: str) -> str:
+    problem = _sidecar_disk_problem(venv_dir)
+    fix = (
+        f"Unsloth could not build it because {problem}: free disk space or set UNSLOTH_STUDIO_HOME to a writable "
+        "folder with space, then load LTX-2.5 again."
+        if problem
+        else "Re-run the Unsloth installer (or check the network so Unsloth can rebuild the sidecar), then load "
+        "LTX-2.5 again."
+    )
     return (
         "LTX-2.5's text encoder is a Gemma 4 model (Gemma4UnifiedForConditionalGeneration) that needs transformers "
         f">= {TEXT_ENCODER_MIN_TRANSFORMERS}. Unsloth keeps that in its transformers 5.10 sidecar at '{venv_dir}', "
-        "which is missing and could not be installed. Re-run the Unsloth installer (or check the network so Unsloth "
-        "can rebuild the sidecar), then load LTX-2.5 again."
+        f"which is missing and could not be installed. {fix}"
     )
 
 
@@ -876,6 +979,8 @@ CONDITIONING_STATS: dict[str, int] = {
     "connector_runs": 0,
     "connector_reuses": 0,
     "released_rows_bytes": 0,
+    # Prompts a batched render encoded in one worker request (encode_rows_once).
+    "batch_row_encodes": 0,
 }
 
 
@@ -895,10 +1000,22 @@ def expand_valid_rows(rows: Any, mask: Any, *, device: Any, dtype: Any) -> Any:
     mixing tokens, so their outputs equal the full-width ones."""
     import torch
 
-    mask = mask.to(device = device)
     batch, seq_len = mask.shape[0], mask.shape[-1]
     rows = rows.to(device = device, dtype = dtype)
     full = torch.zeros((batch, seq_len, rows.shape[-1]), device = rows.device, dtype = rows.dtype)
+    if (
+        mask.device.type == "cpu"
+        and rows.device.type in ("cpu", "cuda")
+        and rows.ndim == 2
+        and not _thread_compiling()
+        and os.environ.get("UNSLOTH_LTX25_INDEX_ROWS", "").strip() != "0"
+    ):
+        # same row-major order as compact_valid_rows; nonzero stays on the host
+        ids = mask.reshape(batch * seq_len).bool().nonzero().flatten()
+        if ids.numel() == rows.shape[0]:
+            full.flatten(0, 1).index_copy_(0, ids.to(rows.device), rows)
+            return full
+    mask = mask.to(device = device)
     full.masked_scatter_(mask.view(batch, seq_len, 1).bool(), rows)
     return full
 
@@ -944,6 +1061,8 @@ _PARK_HOST_ATTR = "_unsloth_ltx25_park_host"
 PARK_COMPANIONS_ENV = "UNSLOTH_LTX25_PARK_FOR_ENCODE"
 # "0" lends the denoiser's room once per prompt encode again, so a CFG request's two misses park and restore twice.
 ONE_LEASE_ENV = "UNSLOTH_LTX25_TE_ONE_LEASE"
+# "0" encodes a batched render's clips one worker request (one lease, one encoder onload) per clip again.
+BATCH_ONE_LEASE_ENV = "UNSLOTH_LTX25_BATCH_ONE_LEASE"
 
 
 def _module_tensors(module: Any) -> list:
@@ -1244,11 +1363,17 @@ class Ltx25TextEncoderClient:
         # Request the worker is still computing (a cancel abandons it).
         self._inflight: Optional[int] = None
         self._lock = threading.Lock()
+        self._prompt_cache = None
+        self._row_namespace = uuid.uuid4().hex
         self._cache: list[tuple[tuple, Any]] = []
         self.info: dict[str, Any] = {}
         self.last_encode: dict[str, Any] = {}
         # encode_prompt calls, one per render: the second means a render (and the server's pins) has finished.
         self.renders = 0
+        # Extra cache slots a batched render holds until its clips have read their rows (encode_rows).
+        self._hold = 0
+        # Set while a batched render's clips encode: {"counted": bool}, so the render counts once.
+        self._batch_render: Optional[dict] = None
 
     def start(self) -> None:
         import multiprocessing as mp
@@ -1322,6 +1447,8 @@ class Ltx25TextEncoderClient:
         """The next worker reply. With ``request_id``, an error for another request (one a cancel abandoned) is skipped
         rather than raised, so it cannot fail the encode that follows."""
         began = time.monotonic()
+        parts: list = []
+        offset = 0
         while True:
             if cancel is not None and cancel.is_set():
                 from .video_families import VIDEO_CANCELLED_MSG
@@ -1340,6 +1467,31 @@ class Ltx25TextEncoderClient:
                     raise TextEncoderWorkerError(
                         f"The LTX-2.5 text encoder worker timed out while {what}."
                     )
+                continue
+            if msg.get("type") == "conditioning_bytes" or "inline_rows" in msg:
+                if msg.get("id") != request_id:
+                    continue  # a cancelled request may have left a partial reply in the queue
+                if "inline_rows" in msg:
+                    count = msg.pop("inline_rows")
+                    if offset or len(parts) != 2 * (count or 1):
+                        raise TextEncoderWorkerError("Incomplete Gemma conditioning reply.")
+                    if count:
+                        msg["rows"] = list(zip(parts[::2], parts[1::2]))
+                    else:
+                        msg["embeds"], msg["mask"] = parts
+                    return msg
+                import torch
+
+                if msg["offset"] != offset:
+                    raise TextEncoderWorkerError("Out-of-order Gemma conditioning reply.")
+                if not offset:
+                    parts.append(torch.empty(msg["shape"], dtype = msg["dtype"], device = "cpu"))
+                target = parts[-1].reshape(-1).view(torch.uint8).numpy()
+                data = msg["data"]
+                target[offset : offset + data.size] = data
+                offset += data.size
+                if offset == target.size:
+                    offset = 0
                 continue
             if msg.get("type") == "error":
                 if (
@@ -1379,6 +1531,8 @@ class Ltx25TextEncoderClient:
         self._ready_error = None
         self._inflight = None
         self._cache.clear()
+        self._prompt_cache = None
+        self._row_namespace = uuid.uuid4().hex
         if proc is None:
             return
         try:
@@ -1401,6 +1555,44 @@ class Ltx25TextEncoderClient:
         self.close()
         return True
 
+    def _row_store(self, key: tuple) -> tuple:
+        store = getattr(self, "_prompt_cache", None)
+        if store is None or not key[2] or len(key[0]) != 1:
+            return None, None
+        from . import diffusion_prompt_cache as pc
+
+        if pc.fresh_only() or pc._idle_race_render():
+            return None, None
+        try:
+            return store, pc._hash({"ltx25_compact": self._row_namespace, "key": key})
+        except (ValueError, TypeError):
+            return None, None
+
+    def _trim_rows(self) -> None:
+        # Under _lock.
+        excess = len(self._cache) - self._CACHE_ENTRIES - self._hold
+        if excess <= 0:
+            return
+        # Mid-batch swaps could evict another clip's pre-probed hit; defer them to scope exit.
+        if self._batch_render is not None:
+            store, _ = self._row_store(self._cache[0][0])
+            if self._batch_render.get("promoted") or (store is not None and store.bytes):
+                return
+        for key, value in self._cache[:excess]:
+            try:
+                store, name = self._row_store(key)
+                if store is None:
+                    continue
+                rows, mask = value
+                if rows.ndim != 2 or mask.shape[0] != 1:
+                    continue
+                full = mask.numel() * rows.shape[1] * rows.element_size() + _tensor_bytes(mask)
+                if full > store.budget:
+                    store.put(name, value)
+            except Exception:  # noqa: BLE001 - an optional cache cannot fail a render
+                continue
+        del self._cache[:excess]
+
     def cached(
         self,
         prompts: list[str],
@@ -1411,7 +1603,10 @@ class Ltx25TextEncoderClient:
         compact = compact_conditioning_enabled() if compact is None else bool(compact)
         key = (tuple(prompts), int(max_sequence_length), compact)
         with self._lock:
-            return any(cached_key == key for cached_key, _ in self._cache)
+            if any(cached_key == key for cached_key, _ in self._cache):
+                return True
+            store, name = self._row_store(key)
+            return store is not None and store.contains(name)
 
     def encode(
         self,
@@ -1431,6 +1626,15 @@ class Ltx25TextEncoderClient:
                 if cached_key == key:
                     # LRU: a negative prompt hit every render is never the one evicted.
                     self._cache.append(self._cache.pop(i))
+                    return (value[0].clone(), value[1].clone()) if copy else value
+            store, name = self._row_store(key)
+            if store is not None:
+                value = store.take_host(name)
+                if value is not None:
+                    if self._batch_render is not None:
+                        self._batch_render["promoted"] = True
+                    self._cache.append((key, value))
+                    self._trim_rows()
                     return (value[0].clone(), value[1].clone()) if copy else value
             if not self.alive():
                 logger.warning("video.ltx25_te: encoder worker not running; restarting it")
@@ -1481,8 +1685,78 @@ class Ltx25TextEncoderClient:
                 "video.ltx25_te: encoded on %s %s", self.last_encode.get("device"), self.last_encode
             )
             self._cache.append((key, (embeds, mask)))
-            del self._cache[: -self._CACHE_ENTRIES]
+            self._trim_rows()
             return (embeds.clone(), mask.clone()) if copy else (embeds, mask)
+
+    def encode_rows(
+        self,
+        prompts: list[str],
+        max_sequence_length: int,
+        cancel: Optional[threading.Event] = None,
+        *,
+        compact: Optional[bool] = None,
+    ) -> None:
+        """One worker request for several prompts, each encoded alone (a batch-1 forward, as its own ``encode``) under
+        one encoder onload; each row is cached under its own one-prompt key. The caller holds cache room for them."""
+        compact = compact_conditioning_enabled() if compact is None else bool(compact)
+        with self._lock:
+            if not self.alive():
+                logger.warning("video.ltx25_te: encoder worker not running; restarting it")
+                self.start()
+            cancel = cancel if cancel is not None else self.cancel_event
+            self.wait_ready(cancel)
+            self._seq += 1
+            seq = self._seq
+            if not self.config.get("resident"):
+                _release_cached_device_memory(self.config.get("device"))
+            self._cmd.put(
+                {
+                    "type": "encode",
+                    "id": seq,
+                    "prompts": list(prompts),
+                    "rows": True,
+                    "max_sequence_length": int(max_sequence_length),
+                    "server_reserved_mib": _server_reserved_mib(self.config.get("device")),
+                    "pin_host": self.renders > 1,
+                    "compact": compact,
+                }
+            )
+            self._inflight = seq
+            while True:
+                try:
+                    msg = self._get(cancel, "encoding the prompts", request_id = seq)
+                except TextEncoderWorkerError:
+                    self._inflight = None
+                    raise
+                if msg.get("type") == "embeds" and msg.get("id") == seq:
+                    break
+            self._inflight = None
+            rows = msg.get("rows")
+            if not isinstance(rows, (list, tuple)) or len(rows) != len(prompts):
+                raise TextEncoderWorkerError(
+                    "The LTX-2.5 text encoder worker answered a per-row encode without one row per prompt."
+                )
+            self.last_encode = {
+                k: v for k, v in msg.items() if k not in ("type", "id", "rows", "embeds", "mask")
+            }
+            host = 0
+            for text, (embeds, mask) in zip(prompts, rows):
+                CONDITIONING_STATS[
+                    "compact_encodes" if getattr(embeds, "ndim", 3) == 2 else "full_encodes"
+                ] += 1
+                size = _tensor_bytes(embeds) + _tensor_bytes(mask)
+                CONDITIONING_STATS["host_bytes"] += size
+                host += size
+                self._cache.append((((text,), int(max_sequence_length), compact), (embeds, mask)))
+            self.last_encode["host_mib"] = round(host / 2**20, 2)
+            self.last_encode["rows"] = len(prompts)
+            logger.info(
+                "video.ltx25_te: encoded %d prompts on %s %s",
+                len(prompts),
+                self.last_encode.get("device"),
+                self.last_encode,
+            )
+            self._trim_rows()
 
 
 def install_remote_encode_prompt(pipe: Any, client: Ltx25TextEncoderClient) -> None:
@@ -1504,7 +1778,15 @@ def install_remote_encode_prompt(pipe: Any, client: Ltx25TextEncoderClient) -> N
         device: Any = None,
         dtype: Any = None,
     ) -> tuple[Any, Any, Any, Any]:
-        client.renders = int(getattr(client, "renders", 0) or 0) + 1
+        if isinstance(client, Ltx25TextEncoderClient):
+            from .diffusion_prompt_cache import cache_for
+            client._prompt_cache = cache_for(pipe)
+        scope = getattr(client, "_batch_render", None)
+        if scope is None or not scope.get("counted"):
+            # A batched render's clips count as the one render they are.
+            client.renders = int(getattr(client, "renders", 0) or 0) + 1
+            if scope is not None:
+                scope["counted"] = True
         device = device or pipe._execution_device
         dtype = dtype or getattr(getattr(pipe, "transformer", None), "dtype", None)
 
@@ -1522,6 +1804,11 @@ def install_remote_encode_prompt(pipe: Any, client: Ltx25TextEncoderClient) -> N
         def _hosts(*texts: list[str]) -> list:
             """Cached (read-only) tensors per prompt list, all encoded under one lease."""
             restore = _lend(*texts)
+            # Promoting one probed hit must not trim another probed hit out of the outer cache.
+            held = len(texts) if isinstance(client, Ltx25TextEncoderClient) else 0
+            if held:
+                with client._lock:
+                    client._hold += held
             try:
                 return [
                     client.encode(t, max_sequence_length, copy = False, **transport) for t in texts
@@ -1533,6 +1820,10 @@ def install_remote_encode_prompt(pipe: Any, client: Ltx25TextEncoderClient) -> N
                     stop()
                 raise
             finally:
+                if held:
+                    with client._lock:
+                        client._hold = max(0, client._hold - held)
+                        client._trim_rows()
                 if restore is not None:
                     restore()
 
@@ -1606,6 +1897,85 @@ def install_remote_encode_prompt(pipe: Any, client: Ltx25TextEncoderClient) -> N
             negative_prompt_attention_mask,
         )
 
+    import contextlib
+
+    @contextlib.contextmanager
+    def encode_rows_once(rows: list[dict]):
+        """Around a batched render's per-clip ``encode_prompt`` calls (``video_batch.per_row_encode``): ``rows`` are
+        the keyword arguments of the clips' calls that will reach this encoder. Their uncached prompts (positives, and
+        negatives under CFG) go to the worker in one request under one lease, each still encoded alone; the clips'
+        calls then read them from the client's cache. The render counts once."""
+        if (os.environ.get(BATCH_ONE_LEASE_ENV) or "").strip() == "0" or (
+            os.environ.get(ONE_LEASE_ENV) or ""
+        ).strip() == "0":
+            yield
+            return
+        texts: list[str] = []
+        lengths: set = set()
+        for row in rows:
+            if row.get("prompt_embeds") is not None:
+                continue
+            row_prompt = row.get("prompt")
+            row_prompt = [row_prompt] if isinstance(row_prompt, str) else list(row_prompt or [])
+            if len(row_prompt) != 1 or int(row.get("num_videos_per_prompt", 1) or 1) != 1:
+                # Not a one-clip call: it encodes on its own, as before.
+                continue
+            lengths.add(int(row.get("max_sequence_length", 1024)))
+            texts.append(str(row_prompt[0]).strip())
+            if (
+                row.get("do_classifier_free_guidance", True)
+                and row.get("negative_prompt_embeds") is None
+            ):
+                negative = row.get("negative_prompt") or ""
+                negative = [negative] if isinstance(negative, str) else list(negative)
+                texts.extend(str(n).strip() for n in negative)
+        is_cached = getattr(client, "cached", None)
+        encode_rows = getattr(client, "encode_rows", None)
+        if not (callable(is_cached) and callable(encode_rows) and hasattr(client, "_cache")):
+            yield
+            return
+        missing: list[str] = []
+        if len(lengths) == 1:
+            (length,) = lengths
+            for text in dict.fromkeys(texts):
+                if not is_cached([text], length):
+                    missing.append(text)
+        hold = len(missing)
+        if hold < 2:
+            # A lone cold prompt keeps a slot for its own entry so it can't evict a later clip's hit first.
+            hold = hold if len(texts) > 1 else 0
+            missing = []
+        scope = {"counted": False}
+        client._batch_render = scope
+        client._hold = hold
+        try:
+            if missing:
+                scope["counted"] = True
+                client.renders = int(getattr(client, "renders", 0) or 0) + 1
+                restore = lend_resident_dit_for_encode(pipe, client)
+                try:
+                    encode_rows(missing, length)
+                except BaseException:
+                    stop = getattr(client, "stop_if_busy", None)
+                    if restore is not None and callable(stop):
+                        stop()
+                    raise
+                finally:
+                    if restore is not None:
+                        restore()
+                CONDITIONING_STATS["batch_row_encodes"] += len(missing)
+            yield
+        finally:
+            client._batch_render = None
+            client._hold = 0
+            with client._lock:
+                if isinstance(client, Ltx25TextEncoderClient):
+                    client._trim_rows()
+                else:
+                    del client._cache[: -client._CACHE_ENTRIES]
+
+    # video_batch.per_row_encode finds this through the encode_prompt wrappers' ``__wrapped__`` chain.
+    encode_prompt._unsloth_encode_rows = encode_rows_once
     pipe.encode_prompt = encode_prompt
     pipe._unsloth_ltx25_encoder = client
 
@@ -1643,8 +2013,11 @@ def start_text_encoder(
     sources = ltx25_te_prequant_sources(te_quant, hub_repo) if te_quant else {}
     source = sources.get("text_encoder")
     if source is not None:
+        from huggingface_hub import constants
         from .diffusion_te_prequant import te_prequant_mirror_path
         te_prequant = {
+            # Also check the server's HF_HUB_CACHE; a spawned worker defaults to the current Settings folder instead.
+            "fallback_cache_dir": constants.HF_HUB_CACHE,
             "repo": source.location,
             "filename": source.filename,
             "mirror_path": te_prequant_mirror_path(source.location, source.filename),
@@ -1756,6 +2129,8 @@ def make_ancestral_scheduler(base_scheduler: Any) -> Any:
             memo[id(self)] = new
             for key, value in self.__dict__.items():
                 setattr(new, key, value if key == "noise_generator" else copy.deepcopy(value, memo))
+            # step() matches keep_tokens by token count only: an equal-count audio clone would skip its ancestral noise.
+            new.keep_tokens = None
             return new
 
         def step(self, model_output, timestep, sample, *args: Any, **kwargs: Any):  # type: ignore[override]
@@ -1838,7 +2213,8 @@ def prepare_scheduler(pipe: Any, *, dev: bool) -> str:
 
 def condition_pipe(pipe: Any) -> Any:
     """``LTX2ConditionPipeline`` over the loaded pipe's modules (built once), sharing its video processor so Studio's
-    frame conversion applies, and its remote ``encode_prompt``."""
+    frame conversion applies, and its remote ``encode_prompt``: read through the pipe at every call, so a wrapper
+    installed on it after this build (a batch's per-clip ``video_batch.per_row_encode``) applies here too."""
     cached = getattr(pipe, "_unsloth_ltx25_condition_pipe", None)
     if cached is not None:
         return cached
@@ -1853,7 +2229,11 @@ def condition_pipe(pipe: Any) -> Any:
     components = {k: v for k, v in pipe.components.items() if k in params}
     cond = LTX2ConditionPipeline(**components)
     cond.video_processor = pipe.video_processor
-    cond.encode_prompt = pipe.encode_prompt
+
+    def encode_prompt(*args: Any, **kwargs: Any) -> Any:
+        return pipe.encode_prompt(*args, **kwargs)
+
+    cond.encode_prompt = encode_prompt
     try:
         cond.set_progress_bar_config(disable = True)
     except Exception:  # noqa: BLE001 -- cosmetic
@@ -2120,8 +2500,32 @@ def _render(
 
     import torch
 
-    from .video_ltx2 import ltx23_verbatim_sigmas
+    from .video_ltx2 import ltx2_audio_timing, ltx23_verbatim_sigmas
 
+    # Batched clips (video_batch): one start frame per row, the first one the job's own.
+    images = list(image) if isinstance(image, (list, tuple)) else None
+    if images is not None and len(images) > 1:
+        if dev:
+            from .video_batch import BatchDoesNotFit
+
+            # video_batch.load_decline_reason keeps dev loads serial; never one start frame for every row.
+            raise BatchDoesNotFit("the LTX-2.5 dev DiT renders one clip per denoise")
+        from .video_batch import per_row_ltx25_conditions
+        with per_row_ltx25_conditions(condition_pipe(pipe), images):
+            return _render(
+                pipe,
+                kwargs,
+                dev = dev,
+                image = images[0],
+                upsampler = upsampler,
+                on_step = on_step,
+                cancel = cancel,
+                on_stage = on_stage,
+                fused_decision = fused_decision,
+                speed_mode = speed_mode,
+            )
+    if images is not None:
+        image = images[0] if images else None
     client = getattr(pipe, "_unsloth_ltx25_encoder", None)
     if client is not None:
         client.cancel_event = cancel
@@ -2198,6 +2602,11 @@ def _render(
         scheduler.keep_tokens = (per_frame, per_frame * latent_frames)
 
     frames = int(kwargs.get("num_frames") or 121)
+
+    def _call(params: dict[str, Any]) -> Any:
+        with ltx2_audio_timing(runner, params, call_params):
+            return runner(**params)
+
     if dev:
         call = dict(base, width = width, height = height, num_inference_steps = steps)
         call.update(_conditions(1.0))
@@ -2217,7 +2626,7 @@ def _render(
             decision = fused_decision if isinstance(fused_decision, dict) else None,
             separate = (functools.partial(stg_prefix_reuse, speed_mode = speed_mode),),
         ):
-            return runner(**call)
+            return _call(call)
 
     distilled_sigmas = steps == len(LTX25_STAGE1_SIGMAS)
     guidance_off = _guidance_off(call_params)
@@ -2233,7 +2642,7 @@ def _render(
             call["callback_on_step_end"] = cb
         _keep(width, height, frames)
         with ltx23_verbatim_sigmas(pipe):
-            return runner(**call)
+            return _call(call)
 
     if upsampler is None:
         raise RuntimeError(
@@ -2264,7 +2673,7 @@ def _render(
         # The connectors and the upsampler run before the DiT is needed again.
         companions = (getattr(pipe, "connectors", None), upsampler)
         with ltx23_verbatim_sigmas(pipe), hold_denoiser_between_calls(pipe, runner, companions):
-            video_latents, audio_latents = runner(**stage1)
+            video_latents, audio_latents = _call(stage1)
         if cancel is not None and cancel.is_set():
             from .video_families import VIDEO_CANCELLED_MSG
             raise RuntimeError(VIDEO_CANCELLED_MSG)
@@ -2274,9 +2683,10 @@ def _render(
             # Saved before the move: Module.to() swaps the parameter's storage in place, so param.device follows it.
             home = param.device
             moved = home != video_latents.device
-            if moved:
-                upsampler.to(video_latents.device)
             try:
+                if moved:
+                    # Inside the try: Module.to can move the first parameters before a later allocation fails.
+                    upsampler.to(video_latents.device)
                 # ``dtype`` reads a per-layer cast's compute dtype (fp16-card low-RAM route), else the weights'
                 stage1_latents = video_latents.to(getattr(upsampler, "dtype", None) or param.dtype)
                 if stage1_latents.shape[0] > 1:
@@ -2313,4 +2723,4 @@ def _render(
             stage2["callback_on_step_end"] = cb
         _keep(half_w * 2, half_h * 2, frames)
         with ltx23_verbatim_sigmas(pipe):
-            return runner(**stage2)
+            return _call(stage2)

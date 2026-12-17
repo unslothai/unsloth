@@ -74,6 +74,17 @@ def _prepare(qes, model, mode):
     return qes.prepare_expert_stacks_for_qat(model, ao, lora_merged = merged)
 
 
+def _masters(model, prefix):
+    """Merged QAT-LoRA masters, a non-persistent buffer beside a GPU stack or a host copy in the module's
+    __dict__ (UNSLOTH_QAT_LORA_MASTER=auto keeps a CPU stack's master on the host)."""
+    return [
+        f"{name}.{key}" if name else key
+        for name, module in model.named_modules()
+        for key in (*module._buffers, *module.__dict__)
+        if key.startswith(prefix)
+    ]
+
+
 def _case(rank, world, tmp, mode):
     from torch.distributed.device_mesh import DeviceMesh
 
@@ -82,11 +93,16 @@ def _case(rank, world, tmp, mode):
     epn = load_models_module("ep_native")
     qes = load_models_module("qat_expert_stacks")
     out = {"file": epn.__file__}
+    from _roomy_host import pin_roomy_host
+
+    # A busy runner below unsloth_zoo's system reserve refused the ~1 MB host masters; nothing to undo in a rank.
+    pin_roomy_host(types.SimpleNamespace(setattr = setattr))
     x = torch.tensor([[3, 17, 42, 99, 5, 7]])
     os.environ["UNSLOTH_EP_SIZE"] = "1"
     ref = _model()
     _prepare(qes, ref, "auto")  # one process: merged QAT-LoRA
-    out["ref_merged"] = any("_unsloth_qat_master_" in n for n, _ in ref.named_buffers())
+    prefix = load_models_module("_qat_lora_merged_experts")._MASTER
+    out["ref_merged"] = bool(_masters(ref, prefix))
     os.environ["UNSLOTH_EP_SIZE"] = str(world)
     model = _model()
     before = {n: p.detach().clone() for n, p in model.named_parameters()}
@@ -96,7 +112,7 @@ def _case(rank, world, tmp, mode):
         out["prepare"] = str(exc)
         out["unchanged"] = all(torch.equal(p, before[n]) for n, p in model.named_parameters())
         return out
-    out["masters"] = [n for n, _ in model.named_buffers() if "_unsloth_qat_master_" in n]
+    out["masters"] = _masters(model, prefix)
     try:
         epn.apply_expert_parallel(model, DeviceMesh("cpu", torch.arange(world)))
     except (ValueError, NotImplementedError) as exc:

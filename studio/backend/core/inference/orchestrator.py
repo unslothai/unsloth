@@ -353,6 +353,28 @@ class GenStreamErrorRaised(RuntimeError):
         return cls(str(chunk), public = chunk.public, openai_param = chunk.openai_param)
 
 
+def _thought_left_open(text: str) -> bool:
+    """Unclosed, or closed with nothing after (MLX closes a thought its length stop cut)."""
+    spans = getattr(text, "thought_spans", None)
+    if spans is not None:
+        if not spans:
+            return False
+        at, length = spans[-1]
+        close = at + len("<think>") + length
+    else:
+        # First run of blocks only: a later <think> can be text inside call arguments.
+        opened = text.find("<think>")
+        if opened < 0:
+            return False
+        while (close := text.find("</think>", opened)) >= 0:
+            after = text[close + len("</think>") :]
+            if not after.lstrip().startswith("<think>"):
+                return not after.strip()
+            opened = len(text) - len(after.lstrip())
+        return True
+    return not text[close + len("</think>") :].strip()
+
+
 def _summed_tool_loop_stats(total, turn):
     """Token counts sum across turns, else tool-call tokens vanish; the prompt count is the last turn, which holds the tool results."""
     if not isinstance(turn, dict):
@@ -385,6 +407,8 @@ def _summed_tool_loop_stats(total, turn):
         usage["completion_tokens_details"] = details
     summed = dict(turn)
     summed["usage"] = usage
+    # Each turn has the caller's whole max_tokens, so only the last turn's count says it bound.
+    summed["turn_completion_tokens"] = (turn.get("usage") or {}).get("completion_tokens") or 0
     timings = dict(turn.get("timings") or {})
     prior = total.get("timings") or {}
     # Folded unconditionally as in llama.cpp, so a turn with no timings keeps the running totals.
@@ -1633,6 +1657,7 @@ class InferenceOrchestrator:
         prompt_ids: Optional[list] = None,
         penalty_window: Optional[int] = None,
         grammar: Optional[str] = None,
+        forced_tools: Optional[dict] = None,
         n_probs: int = 0,
     ) -> dict:
         """Build the 'generate' command shared by the locked and dispatched paths."""
@@ -1690,6 +1715,8 @@ class InferenceOrchestrator:
             cmd["penalty_window"] = penalty_window
         if grammar is not None:
             cmd["grammar"] = grammar
+        if forced_tools:
+            cmd["forced_tools"] = forced_tools
         if n_probs:
             cmd["n_probs"] = int(n_probs)
         return cmd
@@ -1975,6 +2002,7 @@ class InferenceOrchestrator:
         prompt_ids: Optional[list] = None,
         penalty_window: Optional[int] = None,
         grammar: Optional[str] = None,
+        forced_tools: Optional[dict] = None,
         n_probs: int = 0,
     ) -> Generator[Any, None, None]:
         """Skips _gen_lock so compare-mode requests can queue; the subprocess still serializes GPU work."""
@@ -2032,6 +2060,7 @@ class InferenceOrchestrator:
             prompt_ids = prompt_ids,
             penalty_window = penalty_window,
             grammar = grammar,
+            forced_tools = forced_tools,
             n_probs = n_probs,
         )
 
@@ -2327,8 +2356,6 @@ class InferenceOrchestrator:
         from core.inference.llama_server_args import clamp_parallel_slots
 
         parallel_slots = clamp_parallel_slots(n_parallel)
-        from utils.transformers_version import needs_transformers_5
-
         from utils.hf_xet_fallback import DownloadStallError
 
         model_name = config.identifier
@@ -2346,8 +2373,6 @@ class InferenceOrchestrator:
                 raise RuntimeError("The audio runtime is being updated. Try again in a moment.")
 
         try:
-            needed_major = "5" if needs_transformers_5(model_name) else "4"
-
             sub_config = {
                 "model_name": model_name,
                 "max_seq_length": max_seq_length,
@@ -2516,11 +2541,11 @@ class InferenceOrchestrator:
                     self.active_model_name = None
                     self.models.clear()
                     return False
+                # The worker resolves and logs its transformers tier; a parent guess here
+                # read "4.x" for the default tier, which can be 5.x.
                 logger.info(
-                    "Spawning fresh inference subprocess for '%s' "
-                    "(transformers %s.x, attempt %d/3%s)",
+                    "Spawning fresh inference subprocess for '%s' (attempt %d/3%s)",
                     model_name,
-                    needed_major,
                     attempt + 1,
                     ", xet disabled" if disable_xet else "",
                 )
@@ -2916,6 +2941,8 @@ class InferenceOrchestrator:
                     "engine_kv_cache_dtype": (options or {}).get("kv_cache_dtype", "auto"),
                     "engine_seed": (options or {}).get("seed"),
                     "engine_gpu_memory_utilization": (options or {}).get("gpu_memory_utilization"),
+                    "engine_mtp": (options or {}).get("mtp", "auto"),
+                    "engine_parallel_requests": (options or {}).get("parallel_requests"),
                     "is_vision": (options or {}).get("is_vision", config.is_vision),
                     "chat_template_info": {
                         "accepts_multiple_images": bool(
@@ -2937,6 +2964,8 @@ class InferenceOrchestrator:
                     "supports_tools": bool((options or {}).get("tool_parser")),
                     "engine_tool_parser": (options or {}).get("tool_parser"),
                     "reasoning_flags": (options or {}).get("reasoning_flags"),
+                    "gguf_variant": getattr(config, "gguf_variant", None),
+                    "gguf_hf_repo": getattr(config, "gguf_hf_repo", None),
                 }
                 self.active_model_name = model
                 self.load_generation += 1
@@ -3368,7 +3397,7 @@ class InferenceOrchestrator:
                 # A plain turn carries no catalogue to read; the route answered for it.
                 tools_withheld = tool_loop and _memory_tool_withheld(thread_id, tools),
             )
-            sticky, sticky_is_checkpoint, sticky_manual, sticky_tool_answer = (
+            sticky, sticky_is_checkpoint, sticky_manual = (
                 _sticky_compaction_details(
                     thread_id,
                     request_branch,
@@ -3377,7 +3406,7 @@ class InferenceOrchestrator:
                     compaction_headroom_ratio = compaction_headroom_ratio,
                 )
                 if replay_boundary
-                else (0, False, False, False)
+                else (0, False, False)
             )
             fit_kwargs = dict(
                 max_tokens = fit_max_tokens,
@@ -3390,7 +3419,6 @@ class InferenceOrchestrator:
                 sticky_dropped = sticky,
                 sticky_is_checkpoint = sticky_is_checkpoint,
                 sticky_manual = sticky_manual,
-                sticky_tool_answer = sticky_tool_answer,
                 checkpoint_source = request_branch,
                 force_reset = force_reset,
                 **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
@@ -3687,6 +3715,7 @@ class InferenceOrchestrator:
         reasoning_is_extracted: bool = False,
         diffusion_frames: bool = False,
         perf_callback: Optional[Callable[[dict], None]] = None,
+        forced_tools: Optional[dict] = None,
     ) -> Generator[str, None, None]:
         """stats_holder is per request so concurrent streams never read each other stats; presence_penalty 0 disables it."""
         yield from self._generate_inner(
@@ -3720,6 +3749,7 @@ class InferenceOrchestrator:
             videos = videos,
             diffusion_frames = diffusion_frames,
             perf_callback = perf_callback,
+            forced_tools = forced_tools,
         )
 
     def generate_chat_batch(
@@ -3834,10 +3864,12 @@ class InferenceOrchestrator:
         disable_parallel_tool_use: bool = False,
         mcp_match_exchange: Optional[dict] = None,
         perf_callback: Optional[Callable[[dict], None]] = None,
+        client_tool_names: frozenset = frozenset(),
         **_unused,
     ):
         """Runs the safetensors tool loop in the parent, calling the worker per turn; events match
         GGUF's."""
+        from core.inference.chat_template_helpers import trailing_assistant_resume_kind
         from core.inference.llama_cpp import _compaction_reporter
         from core.inference.safetensors_agentic import run_safetensors_tool_loop
         from core.inference.tools import execute_tool
@@ -3859,6 +3891,7 @@ class InferenceOrchestrator:
             *,
             active_tools: Optional[list[dict]] = None,
             tool_protocol_active: Optional[bool] = None,
+            forced_tools: Optional[dict] = None,
         ):
             # conv already holds any system message; active_tools drops one-shot tools like render_html later.
             turn_tools = active_tools if active_tools is not None else tools
@@ -3890,6 +3923,7 @@ class InferenceOrchestrator:
                 logit_bias = logit_bias,
                 stop = stop,
                 perf_callback = perf_callback,
+                forced_tools = forced_tools,
             )
             if use_adapter is not None:
                 stream = self.generate_with_adapter_control(
@@ -3899,11 +3933,14 @@ class InferenceOrchestrator:
             else:
                 stream = self.generate_chat_response(**common_kwargs)
             close_stream = False
+            last = ""
             try:
                 for chunk in stream:
                     if isinstance(chunk, GenStreamError):
                         close_stream = True
                         raise GenStreamErrorRaised.from_chunk(chunk)
+                    if isinstance(chunk, str):
+                        last = chunk
                     yield chunk
             finally:
                 if close_stream:
@@ -3915,9 +3952,21 @@ class InferenceOrchestrator:
                             logger.debug("failed to close errored generation stream", exc_info = True)
                 # A turn that never reported (cancelled) folds in as nothing; only reporting turns are summed.
                 if stats_holder is not None:
-                    stats_holder["stats"] = _summed_tool_loop_stats(
-                        stats_holder.get("stats"), turn_stats.get("stats")
-                    )
+                    turn = turn_stats.get("stats")
+                    if isinstance(turn, dict):
+                        # Read before the loop strips call markup, which hides a call the window cut.
+                        # A prefilled thought's reply starts inside it, unless visible text resumes.
+                        if (
+                            reasoning_prefilled
+                            and getattr(last, "thought_spans", None) is None
+                            and not (
+                                continue_final_message
+                                and trailing_assistant_resume_kind(conv) == "content"
+                            )
+                        ):
+                            last = "<think>" + last
+                        turn = {**turn, "thought_cut": _thought_left_open(last)}
+                    stats_holder["stats"] = _summed_tool_loop_stats(stats_holder.get("stats"), turn)
 
         initial = list(messages)
         if system_prompt:
@@ -3994,6 +4043,64 @@ class InferenceOrchestrator:
                     _rolling_anchor_ids.add(id(message))
             return result
 
+        def _reset_preview(conversation: list, active_tools: list) -> Optional[int]:
+            from core.inference.checkpoint import fit_checkpoint_context
+            from core.inference.context_window import messages_without_unpriced_media
+            from core.inference.llama_cpp import (
+                _archive_is_degraded,
+                _can_reset_epoch,
+                _memory_tool_withheld,
+                _request_uses_checkpoint,
+            )
+            from core.inference.mcp_images import image_marker_parts
+
+            # Price each picture only while its marker survives, as the real fit does.
+            pictures = _encoded_images(loop_images, self._pil_to_base64)
+            markers = image_marker_parts(conversation) if pictures else []
+            if (
+                len(markers) != len(pictures)
+                or messages_without_unpriced_media(conversation) is not conversation
+                or not _request_uses_checkpoint(context_policy)
+                or not _can_reset_epoch(
+                    thread_id,
+                    True,
+                    tools_withheld = _memory_tool_withheld(thread_id, active_tools),
+                )
+            ):
+                return None
+
+            def _shown(fitted):
+                kept = {id(part) for part in image_marker_parts(fitted)}
+                return [picture for picture, marker in zip(pictures, markers) if id(marker) in kept]
+
+            try:
+                _, preview = fit_checkpoint_context(
+                    conversation,
+                    context_length = int(_model_info.get("context_length") or 0),
+                    max_tokens = max_new_tokens,
+                    count_tokens = lambda fitted: self.count_chat_tokens(
+                        fitted,
+                        "",
+                        images = _shown(fitted),
+                        tools = active_tools,
+                        enable_thinking = enable_thinking,
+                        reasoning_effort = reasoning_effort,
+                        preserve_thinking = preserve_thinking,
+                    )[0],
+                    protected_message_ids = _rolling_anchor_ids,
+                    can_reset = lambda: not _archive_is_degraded(),
+                    searchable = "search_conversation"
+                    in {(tool.get("function") or {}).get("name") for tool in active_tools or ()},
+                    headroom_ratio = compaction_headroom_ratio,
+                    force_reset = True,
+                )
+            except Exception:
+                logger.debug("Web result checkpoint preview failed", exc_info = True)
+                return None
+            if preview and preview.get("checkpoint_started"):
+                return preview["prompt_tokens_after"]
+            return None
+
         yield from run_safetensors_tool_loop(
             markup = markup_for_tokenizer(_model_info.get("tokenizer"), tools, _mapped_tpl),
             split_reasoning_content = replays_reasoning_content(
@@ -4038,6 +4145,11 @@ class InferenceOrchestrator:
             tool_choice = tool_choice,
             disable_parallel_tool_use = disable_parallel_tool_use,
             mcp_match_exchange = mcp_match_exchange,
+            client_tool_names = client_tool_names,
+            # Only the MLX fit resets, so only there can a page take the room it frees.
+            reset_preview = _reset_preview
+            if context_overflow == "truncate_oldest" and _model_info.get("is_mlx")
+            else None,
         )
 
     def generate_with_adapter_control(
@@ -4106,6 +4218,7 @@ class InferenceOrchestrator:
         prompt_ids: Optional[list] = None,
         penalty_window: Optional[int] = None,
         grammar: Optional[str] = None,
+        forced_tools: Optional[dict] = None,
         n_probs: int = 0,
     ) -> Generator[Any, None, None]:
         """Inner generation logic: sends the command to the subprocess and yields tokens. Serialized
@@ -4183,6 +4296,7 @@ class InferenceOrchestrator:
                 prompt_ids = prompt_ids,
                 penalty_window = penalty_window,
                 grammar = grammar,
+                forced_tools = forced_tools,
                 n_probs = n_probs,
             )
             return
@@ -4230,6 +4344,7 @@ class InferenceOrchestrator:
                 prompt_ids = prompt_ids,
                 penalty_window = penalty_window,
                 grammar = grammar,
+                forced_tools = forced_tools,
                 n_probs = n_probs,
             )
 
@@ -4657,6 +4772,13 @@ class InferenceOrchestrator:
         extra_audio_arrays: Optional[list] = None,
         speak: bool = False,
         tools: Optional[list] = None,
+        enable_thinking: Optional[bool] = None,
+        reasoning_effort: Optional[str] = None,
+        preserve_thinking: Optional[bool] = None,
+        presence_penalty: Optional[float] = None,
+        frequency_penalty: Optional[float] = None,
+        seed: Optional[int] = None,
+        logit_bias: Optional[dict] = None,
     ) -> Generator[str, None, None]:
         """Audio input generation (e.g. Gemma 3n): streams text tokens; with ``speak``, then one
         ``{"speech", "sample_rate"}`` item carrying the spoken reply."""
@@ -4678,6 +4800,19 @@ class InferenceOrchestrator:
             extra_audio_arrays = extra_audio_arrays,
             speak = speak,
             tools = tools,
+            optional_kwargs = {
+                key: value
+                for key, value in (
+                    ("enable_thinking", enable_thinking),
+                    ("reasoning_effort", reasoning_effort),
+                    ("preserve_thinking", preserve_thinking),
+                    ("presence_penalty", presence_penalty),
+                    ("frequency_penalty", frequency_penalty),
+                    ("seed", seed),
+                    ("logit_bias", logit_bias),
+                )
+                if value is not None
+            },
         )
 
     def _generate_audio_input_inner(
@@ -4699,6 +4834,7 @@ class InferenceOrchestrator:
         extra_audio_arrays: Optional[list] = None,
         speak: bool = False,
         tools: Optional[list] = None,
+        optional_kwargs: Optional[dict] = None,
     ) -> Generator[str, None, None]:
         """Shared inner logic for audio input generation (Whisper + ASR). ``stats_holder``: as in
         generate_chat_response, caller-owned and filled on gen_done with the worker's usage /
@@ -4748,6 +4884,7 @@ class InferenceOrchestrator:
                 cmd["speak"] = True
             if tools is not None:
                 cmd["tools"] = tools
+            cmd.update(optional_kwargs or {})
 
             read_one, drain, release_mailbox = self._direct_reader(request_id, cancel_event)
             try:

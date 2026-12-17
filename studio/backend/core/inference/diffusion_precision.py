@@ -21,6 +21,7 @@ from core._torchao_stub import is_stubbed, torch_is_rocm
 
 from .diffusion_nvfp4_flag import nvfp4_blocked, nvfp4_disabled_message
 from .family_profile import profile_table as _profile_table
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 TE_QUANT_FP8 = "fp8"
 TE_QUANT_NVFP4 = "nvfp4"
@@ -406,6 +407,18 @@ def _quantize_text_encoders(
             f"hosted int8 ConvRot weight-only {', '.join(hosted_int8)}; {', '.join(dense)} kept bf16",
             RESOLVED_APPLIED,
         )
+    if (
+        picked_automatically
+        and mode == TE_QUANT_INT8
+        and family == "qwen-image-2.1"
+        and present == ["text_encoder"]
+        and _hosted_te_scheme(pipe.text_encoder) == TE_QUANT_FP8
+    ):
+        return TEQuantOutcome(
+            TE_QUANT_FP8,
+            "reused the cached fp8 text encoder to avoid downloading int8 ConvRot",
+            RESOLVED_APPLIED,
+        )
     if picked_automatically and not any(
         _hosted_te_scheme(getattr(pipe, a)) == mode for a in present
     ):
@@ -730,11 +743,7 @@ def _floating_slots(module: Any) -> list:
 
 
 def _is_compiling() -> bool:
-    import torch
-
-    compiler = getattr(torch, "compiler", None)
-    fn = getattr(compiler, "is_compiling", None) or getattr(torch._dynamo, "is_compiling", None)
-    return bool(fn()) if callable(fn) else False
+    return _thread_compiling()
 
 
 def _slot_version(value: Any) -> Any:

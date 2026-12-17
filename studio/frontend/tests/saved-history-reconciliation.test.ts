@@ -309,6 +309,34 @@ test("a superseded reconciliation generation is dropped", () => {
   assert.equal(isSavedHistoryReconciliationSuperseded(threadId, second), false);
 });
 
+test("history refresh leaves a chat that is still loading to the history loader", () => {
+  let touched = false;
+  const view = {
+    threadListItem: () => ({ getState: () => ({ remoteId: "thread-1" }) }),
+    thread: () => ({
+      getState: () => ({ isLoading: true, messages: [] }),
+      export: () => {
+        touched = true;
+        return { headId: null, messages: [] };
+      },
+      import: () => {
+        touched = true;
+      },
+    }),
+  };
+  const changed = reconcileOrdinarySavedMessagesInView(
+    view,
+    "thread-1",
+    [storedAssistant("assistant-1", "Saved reply")],
+    {
+      editingMessageId: null,
+      toThreadMessage: (record) => assistantRuntime(record.id, "Saved reply"),
+    },
+  );
+  assert.equal(changed, false);
+  assert.equal(touched, false);
+});
+
 test("reconcileOrdinarySavedMessagesInView imports without writing storage", () => {
   let imported = false;
   const view = {

@@ -155,26 +155,75 @@ def _zoo_backend():
     mu._TORCH_GROUPED_MM_SUPPORTED = True
 
 
-def _base(seed = 0):
+def _base(seed = 0, set_param = None):
+    """`set_param`: set each raw packed tensor of a meta stack as transformers' loader does (one call per tensor)."""
     from unsloth_zoo.mxfp4_stacked_experts import Mxfp4StackedExperts
 
     mod = _remote()
     torch.manual_seed(seed)
     model = mod.TinyMoe(128, H, I, E, K, 2).float()
     g = torch.Generator().manual_seed(seed + 7)
+    # Every layer's stack is swapped in before any tensor loads (compressed_tensors_bnb._swap_in_stacks).
     for layer in model.layers:
         first = layer.mlp.experts[0]
-        experts = Mxfp4StackedExperts(
-            E, H, I, first.act_fn, True, dtype = torch.float32, device = "cpu"
+        layer.mlp.experts = Mxfp4StackedExperts(
+            E,
+            H,
+            I,
+            first.act_fn,
+            True,
+            dtype = torch.float32,
+            device = "cpu" if set_param is None else "meta",
         )
+    for i, layer in enumerate(model.layers):
+        experts = layer.mlp.experts
         for name, param in list(experts.named_parameters()):
             if name.endswith("scales"):  # small E8M0 scales (2^-9..2^-5) keep decoded weights small
                 value = torch.randint(118, 123, param.shape, dtype = torch.uint8, generator = g)
             else:
                 value = torch.randint(0, 256, param.shape, dtype = torch.uint8, generator = g)
-            setattr(experts, name, torch.nn.Parameter(value, requires_grad = False))
+            if set_param is None:
+                setattr(experts, name, torch.nn.Parameter(value, requires_grad = False))
+            else:
+                set_param(model, f"layers.{i}.mlp.experts.{name}", value)
+        # As compressed_tensors_bnb.finalize_packed_mxfp4_experts after the load.
         layer.mlp.experts = experts.finalize()
     return model
+
+
+def _load_cut(tpn, mesh):
+    """_base under expert parallel loading's converter cut (tp_native._ep_packed_load): each tensor transformers sets
+    goes through _cut_converter_stack, so a rank keeps only its experts once a stack is complete."""
+    owner = object()
+    info = {
+        "owner": owner,
+        "cls": torch.nn.Module,
+        "tp": mesh.size(),
+        "rank": mesh.get_local_rank(),
+        "ranks": tuple(mesh.mesh.tolist()),
+        "sharded_expert_stacks": 0,
+        "loaded_bytes": 0,
+        "kept_bytes": 0,
+        "device_map": None,
+        "converter_cut": True,
+    }
+
+    def set_param(model, target, value):
+        path, _, name = target.rpartition(".")
+        model.get_submodule(path)._parameters[name] = torch.nn.Parameter(value, requires_grad = False)
+        tpn._cut_converter_stack(model, target)
+
+    owner_token = tpn._TP_QUANTIZE_OWNER.set(owner)
+    token = tpn._EP_PACKED_LOAD.set(info)
+    try:
+        model = _base(set_param = set_param)
+    finally:
+        tpn._EP_PACKED_LOAD.reset(token)
+        tpn._TP_QUANTIZE_OWNER.reset(owner_token)
+    if info["sharded_expert_stacks"]:
+        tpn._guard_preloaded_modules(model)
+        tpn._guard_preloaded_root(model)
+    return model, info
 
 
 def _lora(model):
@@ -199,9 +248,9 @@ def _lora(model):
     return model.train()
 
 
-def _build():
+def _build(model = None):
     _, _, shims = _modules()
-    model = _base()
+    model = _base() if model is None else model
     shims.prepare_remote_moe_for_training(model, verbose = False)
     assert getattr(type(model.layers[0].mlp).forward, "_unsloth_remote_moe_shim", False)
     return _lora(model)
@@ -234,7 +283,12 @@ def _packed(model):
     return {n: p for n, p in model.named_parameters() if is_mxfp4_expert_param(p)}
 
 
-def _case_ep(rank, world, tmp):
+def _case_ep(
+    rank,
+    world,
+    tmp,
+    load_cut = False,
+):
     import torch.distributed as dist
     from torch.distributed.device_mesh import init_device_mesh
     from torch.nn.parallel import DistributedDataParallel
@@ -257,7 +311,18 @@ def _case_ep(rank, world, tmp):
     want_dir = os.path.join(tmp, f"ref_{rank}")
     ref.save_pretrained(want_dir)
 
-    model = _build()
+    held = lambda m: sum(tpn._held_bytes(p) for p in _packed(m).values())  # noqa: E731
+    cut = None
+    if load_cut:
+        loaded, info = _load_cut(tpn, mesh)
+        cut = {
+            "stacks": info["sharded_expert_stacks"],
+            "held": held(loaded),
+            "whole": held(_base()),
+        }
+        model = _build(loaded)
+    else:
+        model = _build()
     blocks = tpn.moe_blocks_with_experts(model)
     problems = [tpn.expert_shard_problem(block, world) for block in blocks]
     try:
@@ -306,6 +371,8 @@ def _case_ep(rank, world, tmp):
         "problems": problems,
         "shapes": {k: tuple(p.shape) for k, p in packed.items()},
         "bitwise": bitwise,
+        "cut": cut,
+        "zoo": sys.modules["unsloth_zoo.mxfp4_stacked_experts"].__file__,
         "ep_calls": calls,
         "adapter": (_adapter(got_dir), _adapter(want_dir)) if rank == 0 else None,
     }
@@ -363,8 +430,16 @@ def _spawn(
         return out
 
 
-def test_ep_mxfp4_stacked_experts_match_one_process():
-    results = _spawn("_case_ep")
+@pytest.mark.parametrize("load_cut", [False, True], ids = ["whole_load", "load_cut"])
+def test_ep_mxfp4_stacked_experts_match_one_process(load_cut):
+    if load_cut:
+        stacked = pytest.importorskip("unsloth_zoo.mxfp4_stacked_experts")
+        if not hasattr(stacked.Mxfp4StackedExperts, "finalize_packed"):
+            pytest.skip(
+                reason = "unsloth_zoo without Mxfp4StackedExperts.finalize_packed (the load cut needs it)"
+            )
+    results = _spawn("_case_ep", load_cut = load_cut)
+    print("arm:", [r and (r.get("zoo"), r.get("cut")) for r in results])
     for r in results:
         assert r is not None and "error" not in r and "refused" not in r, r and (
             r.get("error") or r
@@ -375,6 +450,11 @@ def test_ep_mxfp4_stacked_experts_match_one_process():
         for name, shape in r["shapes"].items():
             assert shape[0] == E // 2, (name, shape)
         assert r["bitwise"], "a rank's packed experts are not the one-process stack's rows"
+        if load_cut:
+            # Expert parallel loading keeps this rank's half of both packed stacks of both layers, not every expert.
+            cut = r["cut"]
+            assert cut["stacks"] == 4, cut
+            assert cut["held"] * 2 == cut["whole"], cut
         assert r["ep_calls"] == 2, r["ep_calls"]
         # The grouped GEMM sums a 2-expert stack per rank vs 4 in one process: fp32 rounding only.
         got, want = r["loss"]

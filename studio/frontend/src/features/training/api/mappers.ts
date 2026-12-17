@@ -4,9 +4,11 @@
 import {
   isRawTextDatasetFormat,
   toBackendTrainingType,
+  trainingTakesContextLength,
 } from "../lib/training-methods";
 import type { SystemInfoResponse } from "@/hooks/use-system";
 import { drafterEligible, drafterRequestFrom } from "../lib/drafter-config";
+import { grpoRequestFrom } from "../lib/grpo-config";
 import type { TrainingStartRequest } from "../types/api";
 import type { TrainingConfigState } from "../types/config";
 
@@ -46,12 +48,16 @@ export function trainingLoadsIn4Bit(
   config: Pick<TrainingConfigState, "trainingMethod" | "selectedModel">,
 ): boolean {
   const isCpt = config.trainingMethod === "cpt";
+  const isGrpo = config.trainingMethod === "grpo";
   const adapterMethod = config.trainingMethod !== "full";
   const isQloraMethod = config.trainingMethod === "qlora";
   const isFourBitModel = (config.selectedModel ?? "")
     .toLowerCase()
     .includes("4bit");
-  return (adapterMethod && isQloraMethod) || (isCpt && isFourBitModel);
+  // CPT and GRPO follow the checkpoint: a pre-quantized 4-bit repo trains as QLoRA.
+  return (
+    (adapterMethod && isQloraMethod) || ((isCpt || isGrpo) && isFourBitModel)
+  );
 }
 
 /** Whether a run can offload layers: LoRA on the main trainer (embedding and decision models
@@ -71,6 +77,8 @@ export function offloadSupported(
 ): boolean {
   return (
     config.trainingMethod !== "full" &&
+    // GRPO generation is not planned around swapped layers.
+    config.trainingMethod !== "grpo" &&
     !config.isEmbeddingModel &&
     (!config.isAudioModel || config.isVisionModel) &&
     config.modelType !== "embeddings" &&
@@ -91,6 +99,157 @@ export function offloadHardwareSupported(
   return devices.length === 0 || devices.some((device) => device.unified_memory !== true);
 }
 
+export function lowPrecisionSupported(
+  config: Pick<
+    TrainingConfigState,
+    | "isEmbeddingModel"
+    | "isAudioModel"
+    | "modelType"
+    | "trainingGguf"
+    | "selectedModel"
+  >,
+  system: Pick<SystemInfoResponse, "status" | "device_backend"> | null | undefined,
+  cpuTrainingHost = false,
+): boolean {
+  if (cpuTrainingHost) return false;
+  if (
+    system?.status === "ready" &&
+    system.device_backend !== "cuda" &&
+    system.device_backend !== "rocm" &&
+    system.device_backend !== "xpu"
+  ) {
+    return false;
+  }
+  return !(
+    config.isEmbeddingModel ||
+    config.isAudioModel ||
+    config.modelType === "embeddings" ||
+    config.modelType === "decision" ||
+    (config.trainingGguf != null && config.trainingGguf.model === config.selectedModel)
+  );
+}
+
+/** Core's refusal text for a LoRA precision choice on this GPU, or null when it runs or is not reported yet. */
+export function loraPrecisionRefusal(
+  system: Pick<SystemInfoResponse, "lora_precision_support"> | null | undefined,
+  choice: "fp8_lora" | "gguf_int8_base",
+): string | null {
+  const entry = system?.lora_precision_support?.[choice];
+  if (!entry || entry.supported) return null;
+  return entry.reason || "Not available on this GPU.";
+}
+
+/** INT8 Full Finetuning: a full finetune on a host whose backend reports it (NVIDIA 8.0+, Core with it). */
+export function int8FullFinetuningSupported(
+  config: Parameters<typeof lowPrecisionSupported>[0] &
+    Pick<TrainingConfigState, "trainingMethod">,
+  system:
+    | Pick<SystemInfoResponse, "status" | "device_backend" | "int8_full_finetuning">
+    | null
+    | undefined,
+  cpuTrainingHost = false,
+): boolean {
+  return (
+    config.trainingMethod === "full" &&
+    system?.int8_full_finetuning === true &&
+    lowPrecisionSupported(config, system, cpuTrainingHost)
+  );
+}
+
+export function clampQatDistill(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(1, Math.max(0, value));
+}
+
+/** QAT distillation needs a QAT scheme and a LoRA run (the adapter-off base is the teacher). */
+export function qatDistillAllowed(
+  config: Pick<TrainingConfigState, "trainingMethod" | "qatScheme">,
+): boolean {
+  return config.qatScheme !== "none" && config.trainingMethod !== "full";
+}
+
+function qatDistillActive(
+  config: Pick<TrainingConfigState, "trainingMethod" | "qatScheme" | "qatDistill">,
+): boolean {
+  return qatDistillAllowed(config) && clampQatDistill(config.qatDistill) > 0;
+}
+
+export function lowPrecisionPayload(
+  config: Pick<
+    TrainingConfigState,
+    | "trainingMethod"
+    | "loraBasePrecision"
+    | "qatScheme"
+    | "qatDistill"
+    | "fullFinetuningPrecision"
+    | "isEmbeddingModel"
+    | "isAudioModel"
+    | "modelType"
+    | "trainingGguf"
+    | "selectedModel"
+  >,
+  system: Parameters<typeof int8FullFinetuningSupported>[1] = null,
+  cpuTrainingHost = false,
+): Pick<
+  TrainingStartRequest,
+  | "lora_base_precision"
+  | "qat_scheme"
+  | "qat_distill"
+  | "full_finetuning_precision"
+> {
+  if (
+    config.trainingMethod === "grpo" ||
+    !lowPrecisionSupported(config, system, cpuTrainingHost)
+  ) {
+    return {
+      lora_base_precision: "default",
+      qat_scheme: null,
+      qat_distill: null,
+      full_finetuning_precision: "default",
+    };
+  }
+  const precision =
+    config.trainingMethod !== "full" ? config.loraBasePrecision : "default";
+  const fullPrecision = int8FullFinetuningSupported(
+    config,
+    system,
+    cpuTrainingHost,
+  )
+    ? config.fullFinetuningPrecision
+    : "default";
+  const qatScheme =
+    precision === "default" &&
+    fullPrecision === "default" &&
+    config.qatScheme !== "none"
+      ? config.qatScheme
+      : null;
+  return {
+    lora_base_precision: precision,
+    qat_scheme: qatScheme,
+    // null (not 0) when off keeps today's request: the backend then defers to UNSLOTH_QAT_DISTILL.
+    qat_distill: qatDistillActive({ ...config, qatScheme: qatScheme ?? "none" })
+      ? clampQatDistill(config.qatDistill)
+      : null,
+    full_finetuning_precision: fullPrecision,
+  };
+}
+
+export function trainsOnGguf(
+  config: Pick<TrainingConfigState, "trainingGguf" | "selectedModel">,
+): boolean {
+  return config.trainingGguf != null && config.trainingGguf.model === config.selectedModel;
+}
+
+/** Mirrors the backend's MLX and CPU refusal; true until `/api/system` answers. */
+export function trainerHooksSupported(
+  system: Pick<SystemInfoResponse, "status" | "device_backend"> | null | undefined,
+  cpuTrainingHost = false,
+): boolean {
+  if (cpuTrainingHost) return false;
+  if (!system || system.status !== "ready") return true;
+  return system.device_backend !== "mlx" && system.device_backend !== "cpu";
+}
+
 /** The offload fields, sent off wherever the controls are hidden. `gpuIndices` are the GPUs
  * training can see; with more than one, the budget goes out per card. */
 export function offloadPayload(
@@ -106,12 +265,17 @@ export function offloadPayload(
     | "offloadVramGb"
     | "offloadVramGbPerDevice"
     | "prefetchDepth"
-  >,
+  > &
+    Partial<Pick<TrainingConfigState, "offloadExpertLoraLowerRank">>,
   gpuIndices: readonly number[] = [],
   system: Parameters<typeof offloadHardwareSupported>[0] = null,
 ): Pick<
   TrainingStartRequest,
-  "offload_layers" | "offload_vram_gb" | "offload_vram_gb_per_device" | "prefetch_depth"
+  | "offload_layers"
+  | "offload_vram_gb"
+  | "offload_vram_gb_per_device"
+  | "prefetch_depth"
+  | "offload_expert_lora_lower_rank"
 > {
   const layers = !(offloadSupported(config) && offloadHardwareSupported(system))
     ? 0
@@ -136,6 +300,9 @@ export function offloadPayload(
         ? perDeviceBudgetPayload(config.offloadVramGbPerDevice, gpuIndices)
         : null,
     prefetch_depth: depth,
+    ...(layers === "auto" && config.offloadExpertLoraLowerRank
+      ? { offload_expert_lora_lower_rank: true }
+      : {}),
   };
 }
 
@@ -187,6 +354,8 @@ export function buildTrainingStartPayload(
       ? "lora"
       : config.trainingMethod;
   const isCpt = trainingMethod === "cpt";
+  // GRPO: prompt-only data, no packing or completion masking; evaluation scores the rewards on held-out prompts.
+  const isGrpo = trainingMethod === "grpo";
   const adapterMethod = trainingMethod !== "full";
   const loraVariants = adapterMethod && !isDecision;
   const _selectedModelLower = (config.selectedModel ?? "").toLowerCase();
@@ -204,6 +373,11 @@ export function buildTrainingStartPayload(
       ? [config.uploadedFile]
       : [];
   const s3Config = buildS3PayloadConfig(config);
+  const lowPrecision = lowPrecisionPayload(
+    { ...config, trainingMethod },
+    system,
+    cpuTrainingHost,
+  );
   const customFormatMapping: Record<string, unknown> | undefined =
     !isDecision && Object.keys(config.datasetManualMapping).length > 0
       ? { ...config.datasetManualMapping }
@@ -229,9 +403,16 @@ export function buildTrainingStartPayload(
     model_known_cached: config.modelKnownCached,
     model_local_path: config.modelKnownCached ? config.modelLocalPath : null,
     model_format: config.modelFormat,
-    load_in_4bit: trainingLoadsIn4Bit({ ...config, trainingMethod }),
-    // Hidden for decision runs: Laya always trains at 1024 tokens, Clef and LLMs at the recipe's length.
-    max_seq_length: isDecision && !hasLlmBackbone ? 1024 : config.contextLength,
+    load_in_4bit:
+      trainingLoadsIn4Bit({ ...config, trainingMethod }) &&
+      lowPrecision.lora_base_precision === "default" &&
+      lowPrecision.qat_scheme === null,
+    max_seq_length: trainingTakesContextLength(
+      config.modelType,
+      config.decisionLayout,
+    )
+      ? config.contextLength
+      : 1024,
     vision_image_size:
       config.isVisionModel && config.isDatasetImage === true && !isDeepseekOcr
         ? config.visionImageSize
@@ -274,7 +455,7 @@ export function buildTrainingStartPayload(
     save_total_limit: config.saveTotalLimit,
     eval_steps: config.evalSteps,
     early_stopping_patience:
-      config.evalSteps > 0 && !isDecision && !isEmbedding
+      config.evalSteps > 0 && !isDecision && !isGrpo
         ? normalizeEarlyStoppingPatience(config.earlyStoppingPatience)
         : 0,
     weight_decay: config.weightDecay,
@@ -282,7 +463,7 @@ export function buildTrainingStartPayload(
     // tests/training-start-payload-grad-norm.test.ts.
     max_grad_value: null,
     random_seed: config.randomSeed,
-    packing: isEmbedding || isDecision ? false : config.packing,
+    packing: isEmbedding || isDecision || isGrpo ? false : config.packing,
     // Laya's recipe needs torch AdamW; Clef keeps its recipe's (8-bit) optimizer.
     optim:
       isDecision && config.decisionLayout !== "clef"
@@ -295,13 +476,25 @@ export function buildTrainingStartPayload(
     lora_dropout: config.loraDropout,
     target_modules: adapterMethod ? config.targetModules : [],
     gradient_checkpointing: config.gradientCheckpointing,
+    gguf_int8_base: config.ggufInt8Base,
+    ...lowPrecision,
+    offload_optimizer_state:
+      config.offloadOptimizerState && offloadHardwareSupported(system),
+    async_checkpoint:
+      config.asyncCheckpoint &&
+      config.saveSteps > 0 &&
+      !trainsOnGguf(config) &&
+      trainerHooksSupported(system, cpuTrainingHost),
     ...offloadPayload(config, trainingGpuIndices(system?.gpu), system),
     use_rslora: loraVariants && config.loraVariant === "rslora",
     use_loftq: loraVariants && config.loraVariant === "loftq",
     use_dora: loraVariants && config.loraVariant === "dora",
+    use_pissa: loraVariants && config.loraVariant === "pissa",
+    loraplus_lr_ratio:
+      loraVariants && !isEmbedding ? config.loraPlusRatio : null,
     // CPT always trains on full sequences (no chat format masking)
     train_on_completions:
-      isEmbedding || isDecision || isCpt || isRawText
+      isEmbedding || isDecision || isCpt || isRawText || isGrpo
         ? false
         : config.trainOnCompletions,
     finetune_vision_layers: config.finetuneVisionLayers,
@@ -327,6 +520,7 @@ export function buildTrainingStartPayload(
     ...(sendsDrafter(config, system, cpuTrainingHost)
       ? { drafter: drafterRequestFrom(config) }
       : {}),
+    ...(isGrpo ? { grpo: grpoRequestFrom(config.grpo) } : {}),
   };
 }
 

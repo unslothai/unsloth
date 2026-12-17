@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import os
 from typing import Any
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 LORA_ADDMM_ENV = "UNSLOTH_DIFFUSION_LORA_ADDMM"
 _PATCHED = "_unsloth_lora_addmm"
@@ -31,10 +32,8 @@ _ENABLED = [True]
 
 
 def _count(path: int) -> None:
-    import torch
-
     # a traced write to a global is guarded on its value: every compiled call would recompile
-    if not torch.compiler.is_compiling():
+    if not _thread_compiling():
         CALLS[path] += 1
 
 
@@ -45,8 +44,19 @@ def enabled() -> bool:
 
 
 def _enabled_now() -> bool:
+    return _ENABLED[0] if _thread_compiling() else enabled()
+
+
+def _autocast_on(device_type: str) -> bool:
+    """``torch.is_autocast_enabled`` for a device type that may have no autocast (meta raises on the query)."""
     import torch
-    return _ENABLED[0] if torch.compiler.is_compiling() else enabled()
+
+    # eager only: a traced call runs on a real device, and older dynamo may not trace the availability query
+    if not _thread_compiling():
+        available = getattr(getattr(torch, "amp", None), "is_autocast_available", None)
+        if available is not None and not available(device_type):
+            return False
+    return torch.is_autocast_enabled(device_type)
 
 
 def _hooked(module: Any) -> bool:
@@ -113,10 +123,7 @@ def _forward(original: Any) -> Any:
             _count(1)
             return original(self, x, *args, **kwargs)
         device_type = x.device.type
-        if (
-            torch.is_autocast_enabled(device_type)
-            and torch.get_autocast_dtype(device_type) != x.dtype
-        ):
+        if _autocast_on(device_type) and torch.get_autocast_dtype(device_type) != x.dtype:
             # autocast would also recast the base output (a bf16 base overflows under fp16); defer to PEFT
             _count(1)
             return original(self, x, *args, **kwargs)

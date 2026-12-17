@@ -74,3 +74,31 @@ def test_rank_state_still_needs_model_and_scheduler(tmp_path):
     _rank_files(checkpoint, "unsloth_tp", [0, 1])
     (checkpoint / "scheduler.pt").unlink()
     assert not resume.is_resume_checkpoint_valid(checkpoint)
+
+
+def _inventory(checkpoint, directory, world):
+    (checkpoint / directory / "ranks.json").write_text(
+        json.dumps({"world": world, "files": [f"rank{r:05d}.pt" for r in range(world)]})
+    )
+
+
+@pytest.mark.parametrize("directory", ["unsloth_tp", "unsloth_ep"])
+def test_a_lost_last_rank_is_refused_once_the_rank_set_is_recorded(tmp_path, directory):
+    checkpoint = _checkpoint(tmp_path)
+    _rank_files(checkpoint, directory, [0, 1])
+    _inventory(checkpoint, directory, 3)
+    assert not resume.is_resume_checkpoint_valid(checkpoint)
+    _rank_files_more = checkpoint / directory / "rank00002.pt"
+    torch.save(
+        {"layout": {"world": 3}, "trainables": {"w": torch.ones(2)}, "optimizer": {}},
+        _rank_files_more,
+    )
+    assert resume.is_resume_checkpoint_valid(checkpoint)
+
+
+@pytest.mark.parametrize("content", [b"{not json", b"\xff\xfe\x00garbage"])
+def test_an_unreadable_rank_set_is_refused(tmp_path, content):
+    checkpoint = _checkpoint(tmp_path)
+    _rank_files(checkpoint, "unsloth_tp", [0, 1])
+    (checkpoint / "unsloth_tp" / "ranks.json").write_bytes(content)
+    assert not resume.is_resume_checkpoint_valid(checkpoint)

@@ -6,8 +6,8 @@ import {
   buildLocalTokenCountExtras,
   buildLocalTokenCountHistory,
   buildLocalTokenCountReasoning,
-  findLatestUserVideoBase64,
   hasUncountableChatAudio,
+  hasUncountableChatVideo,
   messagesContainImage,
 } from "../api/chat-adapter";
 import { countChatInputTokens } from "../api/chat-api";
@@ -156,6 +156,10 @@ export function setActiveBranchReader(reader: ActiveBranchReader | null): void {
   readActiveBranch = reader;
 }
 
+export function readActiveBranchNow(): readonly ThreadMessage[] | null {
+  return readActiveBranch?.() ?? null;
+}
+
 export function currentContextUsageReasoningKey(
   state = useChatRuntimeStore.getState(),
 ): string | undefined {
@@ -173,6 +177,7 @@ export function currentContextUsageSettingsKey(
   state: ReturnType<typeof useChatRuntimeStore.getState>,
   browserTools: string,
   globalSystemPromptKey: string,
+  createImageEnabled: boolean,
 ): string {
   return JSON.stringify([
     state.params.systemPrompt,
@@ -199,7 +204,7 @@ export function currentContextUsageSettingsKey(
     state.sandboxLevel,
     state.maxToolCallsPerMessage,
     browserTools,
-    localMediaToolsForTurn(state),
+    localMediaToolsForTurn({ ...state, createImageEnabled }),
   ]);
 }
 
@@ -314,7 +319,7 @@ export async function refreshContextUsage(
     if (hasUncountableChatAudio(runMessages)) return;
 
     // video counting misses server-side frames; declining also avoids hashing up to 85 MB.
-    if (findLatestUserVideoBase64(runMessages)) return;
+    if (hasUncountableChatVideo(runMessages)) return;
 
     if (
       !store.loadedIsGguf &&
@@ -347,7 +352,7 @@ export async function refreshContextUsage(
     };
 
     const payloadThreadId = threadId ?? undefined;
-    const countHistory = await buildLocalTokenCountHistory(
+    const { rolling, ...countHistory } = await buildLocalTokenCountHistory(
       runMessages,
       payloadThreadId,
     );
@@ -355,6 +360,7 @@ export async function refreshContextUsage(
     const countExtras = await buildLocalTokenCountExtras(
       payloadThreadId,
       countHistory.messages,
+      rolling,
     );
     if (!canPublish()) return;
 

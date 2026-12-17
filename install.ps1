@@ -4765,12 +4765,19 @@ function Install-UnslothStudio {
         return $code
     }
 
-    # uv reuses a damaged cached wheel on every run, --refresh included (#17375).
+    # uv reuses a damaged cached wheel on every run, --refresh included (#17375); an
+    # unreadable archive-v0 entry fails the same way (#22078). Copy failures do not
+    # count: a cache clean cannot fix an unwritable site-packages.
     function Repair-UvDamagedWheels {
         param([string]$Output, [hashtable]$Cleaned)
-        $names = @(foreach ($m in [regex]::Matches("$Output", '(?m)Failed to install: \S+ \(([A-Za-z0-9][A-Za-z0-9._-]*)(?:==| @ )[^\r\n]*\r?\n\s*(?:cause|Caused by): The wheel is invalid')) {
-            $n = $m.Groups[1].Value.ToLowerInvariant()
-            if (-not $Cleaned.ContainsKey($n) -and $Cleaned.Count -lt 50) { $Cleaned[$n] = $true; $n }
+        $patterns = @(
+            '(?m)Failed to install: \S+ \(([A-Za-z0-9][A-Za-z0-9._-]*)(?:==| @ )[^\r\n]*\r?\n\s*(?:cause|Caused by): (?:The wheel is invalid|[Ff]ailed to (?:open file|read directory)[^\r\n]*archive-v0)'
+        )
+        $names = @(foreach ($pattern in $patterns) {
+            foreach ($m in [regex]::Matches("$Output", $pattern)) {
+                $n = $m.Groups[1].Value.ToLowerInvariant()
+                if (-not $Cleaned.ContainsKey($n) -and $Cleaned.Count -lt 50) { $Cleaned[$n] = $true; $n }
+            }
         })
         if (-not $names) { return $false }
         substep "clearing damaged uv cache entries for $($names -join ', ')..." "Yellow"
@@ -6466,7 +6473,7 @@ exit 0
 
     # -- Install uv --
     Write-TauriLog "STEP" "Installing uv package manager"
-    # Below 0.13.4 uv's bundled roots still trust the compromised emSign CAs (GHSA-hq85-5cpj-mr62).
+    # Below 0.13.4 uv's bundled roots still trust the compromised emSign CAs.
     $UvMinVersion = "0.13.4"
     # The floor before that. A host that cannot download keeps a uv between the two, as install.sh
     # does with UV_OFFLINE_MIN_VERSION: an offline install makes no TLS connections.
@@ -7068,11 +7075,53 @@ exit 0
             if ($tried.ContainsKey($version)) { continue }
             $tried[$version] = $true
             $key = "cpython-$version-windows-$uvArch-none"
-            $null = Invoke-InstallCommand -Label "install uv-managed Python $key" {
+            $installed = (Invoke-InstallCommand -Label "install uv-managed Python $key" {
                 & $script:UvExe python install --no-bin --no-registry $key
-            }
+            }) -eq 0
             # Asked even when the install failed: a runtime installed earlier serves an offline machine.
             $find = Invoke-PythonSelectionProbe -Executable $script:UvExe -Arguments @('python', 'find', '--system', '--managed-python', $key)
+            # uv counts a build without python.exe as installed. Reinstall each one: a minor-version --reinstall replaces every patch.
+            if ($installed -and -not $find.Success -and -not $find.Blocked) {
+                $store = ""
+                try { $store = "$(& $script:UvExe python dir 2>$null | Select-Object -Last 1)".Trim() } catch {}
+                if ($store -and -not [System.IO.Path]::IsPathRooted($store)) {
+                    $base = if ($env:UV_WORKING_DIR) { $env:UV_WORKING_DIR }
+                        elseif ($env:UV_WORKING_DIRECTORY) { $env:UV_WORKING_DIRECTORY }
+                        else { (Get-Location -PSProvider FileSystem).ProviderPath }
+                    $store = Join-Path $base $store
+                }
+                $pattern = if ($version -match '^\d+\.\d+$') { "cpython-$version.*-windows-$uvArch-none" } else { $key }
+                $broken = @(if ($store -and (Test-Path -LiteralPath $store -PathType Container)) {
+                    Get-ChildItem -LiteralPath $store -Directory -ErrorAction SilentlyContinue | Where-Object {
+                        # uv runs the interpreter from install\ when a build has one.
+                        $exeDir = Join-Path $_.FullName 'install'
+                        if (-not (Test-Path -LiteralPath $exeDir -PathType Container)) { $exeDir = $_.FullName }
+                        # +freethreaded and +debug builds name their interpreter differently.
+                        $_.Name -like $pattern -and $_.Name -notlike '*+*' -and
+                        -not (Test-Path -LiteralPath (Join-Path $exeDir 'python.exe') -PathType Leaf)
+                    } | ForEach-Object { $_.Name }
+                })
+                # One build per call: uv refuses a whole batch over one it cannot resolve.
+                $mirrorEnv = @{ _UNSLOTH_MIRROR_SPARE = $env:_UNSLOTH_MIRROR_SPARE }
+                foreach ($pair in @(-split $env:_UNSLOTH_MIRROR_SPARE | ForEach-Object { $_.Split('|') | Select-Object -Skip 1 })) {
+                    $name = $pair.Split('=', 2)[0]
+                    $mirrorEnv[$name] = [Environment]::GetEnvironmentVariable($name)
+                }
+                foreach ($build in $broken) {
+                    substep "uv's Python $build is incomplete; reinstalling it." "Yellow"
+                    $null = Invoke-InstallCommand -Label "reinstall uv-managed Python $build" {
+                        & $script:UvExe python install --reinstall --no-bin --no-registry $build
+                    }
+                    # Remove-Item, not SetEnvironmentVariable($null): PowerShell 7.5+ keeps that as an empty value.
+                    foreach ($name in $mirrorEnv.Keys) {
+                        if ($null -eq $mirrorEnv[$name]) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
+                        else { Set-Item "Env:$name" $mirrorEnv[$name] }
+                    }
+                }
+                if ($broken.Count) {
+                    $find = Invoke-PythonSelectionProbe -Executable $script:UvExe -Arguments @('python', 'find', '--system', '--managed-python', $key)
+                }
+            }
             if ($find.Blocked) { $script:PythonPolicyBlocked = $true }
             if (-not $find.Success) {
                 if ($find.Diagnostic) { Write-StudioLine "        Python discovery failed: $(Redact-InstallOutput $find.Diagnostic)" -ForegroundColor Yellow }
@@ -7165,12 +7214,11 @@ exit 0
             Write-StudioLine "        Your existing environment was not changed." -ForegroundColor Yellow
             return (Exit-InstallFailure "Windows Application Control blocked Python $PythonRequestLabel ($PythonArch); no compatible signed Python was found")
         }
-        $_uvArchKey = if ($PythonArch -eq "arm64") { "aarch64" } else { "x86_64" }
         Write-StudioLine "[ERROR] uv could not provide Python $PythonRequestLabel ($PythonArch)." -ForegroundColor Red
         Write-StudioLine "        Unsloth uses its own managed Python; a system Python installation is not used." -ForegroundColor Yellow
         Write-StudioLine "        Offline, or downloads blocked: point UV_PYTHON_INSTALL_MIRROR at a python-build-standalone" -ForegroundColor Yellow
-        Write-StudioLine "        mirror, or run 'uv python install cpython-$PythonRequestLabel-windows-$_uvArchKey-none' once while online," -ForegroundColor Yellow
-        Write-StudioLine "        then re-run this installer. Your existing environment was not changed." -ForegroundColor Yellow
+        Write-StudioLine "        mirror, or re-run this installer once while online; it also repairs an incomplete" -ForegroundColor Yellow
+        Write-StudioLine "        uv-managed Python. Your existing environment was not changed." -ForegroundColor Yellow
         return (Exit-InstallFailure "uv could not provide Python $PythonRequestLabel ($PythonArch)")
     }
     if ($DetectedPython.Source -eq 'signed-managed') {
@@ -7206,6 +7254,9 @@ exit 0
     $script:ExistingInstall = $false
     # The release being replaced, shown next to the new one at the end (#9910).
     $script:PrevPackageVersion = ""
+    # An earlier UNSLOTH_FORCE_ROCM_TORCH=1, remembered in the venv being replaced.
+    $script:RocmTorchRecorded = $false
+
 
     function Test-VenvPythonReady {
         param([Parameter(Mandatory = $true)][string]$PythonExe)
@@ -7753,6 +7804,8 @@ exit 0
             # 2.13/2.14 install would fall to the <2.12 default on a plain re-run.
             if (-not $script:PrevTorchVer) { $script:PrevTorchVer = Get-TorchVersionFromDisk -VenvRoot $VenvDir }
         }
+        # Read before the venv moves aside, no-torch runs too; mirrors install_manifest.ROCM_TORCH_MARKER.
+        $script:RocmTorchRecorded = Test-Path -LiteralPath (Join-Path $VenvDir ".unsloth-rocm-torch-requested") -PathType Leaf
         # Record the interpreter's arch now, before the move takes $VenvPython away.
         if ((Get-HostMachineArch) -eq "arm64" -and (Test-Path -LiteralPath $VenvPython -PathType Leaf)) {
             $script:PrevVenvPlatformTag = Get-PythonPlatformTag $VenvPython
@@ -9035,8 +9088,13 @@ main()
         $mask = $env:CUDA_VISIBLE_DEVICES -replace '\s', ''
         return ($mask -eq '' -or $mask -eq '-1')
     }
+    # Unset, an earlier =1 remembered in the venv answers unless a backend is named; =0 clears it.
+    # Mirrors install_python_stack._rocm_torch_explicitly_requested and setup.ps1's copy.
     function Test-RocmTorchExplicitlyRequested {
-        return ("$env:UNSLOTH_FORCE_ROCM_TORCH".Trim() -match '^(?i)(1|true|yes|on)$')
+        $flag = "$env:UNSLOTH_FORCE_ROCM_TORCH".Trim()
+        if ($flag) { return ($flag -match '^(?i)(1|true|yes|on)$') }
+        $recorded = Get-Variable -Name RocmTorchRecorded -Scope Script -ValueOnly -ErrorAction Ignore
+        return (($recorded -eq $true) -and ("$env:UNSLOTH_TORCH_BACKEND".Trim() -match '^(?i)(rocm)?$'))
     }
     # install.sh get_torch_index_url on an NVIDIA host; "cuda-forced" = flag set but no AMD wheels.
     function Get-MixedHostTorchRoute {
@@ -9549,8 +9607,8 @@ main()
             $RocmTorchOverNvidia = $true
             $HasNvidiaSmi = $false
             if (Test-RocmTorchExplicitlyRequested) {
-                Write-StudioLine "[INFO] UNSLOTH_FORCE_ROCM_TORCH is set and an AMD GPU is present -- selecting ROCm PyTorch over CUDA." -ForegroundColor Cyan
-                Write-StudioLine "[INFO] One torch install serves one vendor: the NVIDIA card will not be available to training until this is unset and the installer re-run." -ForegroundColor Cyan
+                Write-StudioLine "[INFO] UNSLOTH_FORCE_ROCM_TORCH is set (or remembered from an earlier run) and an AMD GPU is present -- selecting ROCm PyTorch over CUDA." -ForegroundColor Cyan
+                Write-StudioLine '[INFO] One torch install serves one vendor: the NVIDIA card will not be available to training until the installer is re-run with $env:UNSLOTH_FORCE_ROCM_TORCH = "0".' -ForegroundColor Cyan
             }
             if ($nvMaskHidesAll -and $null -eq $env:HIP_VISIBLE_DEVICES) { Write-CudaMaskHidesAmdWarning }
         } else {
@@ -9911,6 +9969,7 @@ main()
         "2.11.0" = @{ "cu126" = "0.0.35";       "cu128" = "0.0.35";       "cu130" = "0.0.35" }
         "2.12.0" = @{ "cu126" = "0.0.35";       "cu128" = "0.0.35";       "cu130" = "0.0.35" }
         "2.13.0" = @{ "cu126" = "0.0.35";       "cu128" = "0.0.35";       "cu130" = "0.0.35" }
+        "2.14.0" = @{ "cu126" = "0.0.35";       "cu128" = "0.0.35";       "cu130" = "0.0.35" }
     }
 
     # Every torch STRICTLY above the floor uses the stable-ABI wheel; exact rows above still win.
@@ -10048,10 +10107,11 @@ main()
         }
     }
 
-    # Port of install.sh's cu130 torch 2.13 route (the only one prebuilt-wheels-cu13 serves).
+    # Port of install.sh's cu130 route; Windows x64 takes 2.14 (engines run in WSL, so nothing shares this torch).
     $script:Cu130TorchCeiling = "2.15.0"
-    $script:Cu130NewInstallTorchSpec = "torch>=2.13.0,<2.14.0"
-    $script:Cu130NewInstallVisionSpec = "torchvision>=0.28.0,<0.29.0"
+    $script:Cu130NewInstallTorchSpec = "torch>=2.14.0,<2.15.0"
+    $script:Cu130NewInstallVisionSpec = "torchvision>=0.29.0,<0.30.0"
+    $script:Cu130NewInstallFloor = "2.14.0"
 
     # Local facts only: decides the keep window, so a PyPI outage cannot shrink it.
     function Test-Cu130Torch213Platform {
@@ -10065,7 +10125,7 @@ main()
         return ($lines[-1].ToLowerInvariant() -eq "3.13 win-amd64")
     }
 
-    # An existing home never takes 2.13 unasked; UNSLOTH_TORCH_UPGRADE=1 (Settings > Repair) asks.
+    # An existing home never takes the new release unasked; UNSLOTH_TORCH_UPGRADE=1 (Settings > Repair) asks.
     # The PyPI check reads unsloth's metadata, so a `--package` other than unsloth keeps the default.
     function Resolve-Cu130TorchRoute {
         param([string]$IndexUrl, [string]$PythonExe, [Parameter(Mandatory = $true)][string]$DefaultSpec, [bool]$ExistingInstall, [string]$PackageName = "unsloth")
@@ -10073,7 +10133,7 @@ main()
         if (-not (Test-Cu130Torch213Platform -IndexUrl $IndexUrl -PythonExe $PythonExe)) { return $result }
         $result.PreserveSpec = "torch>=2.4,<$($script:Cu130TorchCeiling)"
         if ($PackageName -eq "unsloth" -and (-not $ExistingInstall -or $env:UNSLOTH_TORCH_UPGRADE -eq '1') -and
-                (Test-PypiUnslothAdmitsTorch -Want "2.13.0")) {
+                (Test-PypiUnslothAdmitsTorch -Want $script:Cu130NewInstallFloor)) {
             $result.NewInstall = $true
         }
         return $result
@@ -10150,7 +10210,7 @@ main()
                         (-not [string]::IsNullOrWhiteSpace($env:UNSLOTH_TORCH_INDEX_FAMILY))
     $TorchIndexUrl = Get-TorchIndexUrl
     if ($MixedHostRoute -eq "cuda-forced") {
-        Write-StudioLine "[WARN] UNSLOTH_FORCE_ROCM_TORCH is set, but no ROCm wheel index could be selected for this host." -ForegroundColor Yellow
+        Write-StudioLine "[WARN] UNSLOTH_FORCE_ROCM_TORCH is set (or remembered from an earlier run), but no ROCm wheel index could be selected for this host." -ForegroundColor Yellow
         Write-StudioLine "[WARN] Keeping the CUDA build rather than installing CPU PyTorch on a machine with a working NVIDIA GPU." -ForegroundColor Yellow
     } elseif ($MixedHostAmdArch -and (Get-TorchIndexLeafName $TorchIndexUrl) -match '^cu\d') {
         Write-MixedHostCudaNotice -Arch $MixedHostAmdArch
@@ -10441,8 +10501,8 @@ main()
 
     $_desktopMinVer = if ($env:UNSLOTH_DESKTOP_BACKEND_VERSION) { $env:UNSLOTH_DESKTOP_BACKEND_VERSION.Trim() } else { "" }
     $_unslothDesktopInstallSpec = if ($_desktopMinVer) { "unsloth>=$_desktopMinVer" } else { $null }
-    $_unslothReleaseInstallSpec = if ($_unslothDesktopInstallSpec) { $_unslothDesktopInstallSpec } else { "unsloth>=2026.11.13" }
-    $_unslothZooInstallSpec = "unsloth-zoo>=2026.11.13"
+    $_unslothReleaseInstallSpec = if ($_unslothDesktopInstallSpec) { $_unslothDesktopInstallSpec } else { "unsloth>=2026.12.9" }
+    $_unslothZooInstallSpec = "unsloth-zoo>=2026.12.7"
     # typer 0.29 imports pydantic, so `unsloth studio setup` would hold pydantic_core's .pyd open while
     # the Studio requirements re-pin pydantic, and Windows refuses to replace a loaded .pyd.
     $_typerCapSpec = "typer<0.29"
@@ -10696,14 +10756,18 @@ print(*pair)
                 substep "existing install has torch $script:PrevTorchVer -- keeping it (set UNSLOTH_TORCH_UPGRADE=1 to get the newest release)"
             }
         }
-        # A kept release that fails to reinstall falls back to the pre-route default below, never to 2.13.
+        # A kept release that fails to reinstall falls back to the pre-route default below, never to the new release.
         if (-not $script:PrevTorchPin -and $_cu130NewInstallRoute) {
             $_pinTorchSpec = $script:Cu130NewInstallTorchSpec
             $_pinVisionSpec = $script:Cu130NewInstallVisionSpec
-            substep "cu130 + Python 3.13: installing torch 2.13, which the prebuilt flash-attn / causal-conv1d / mamba-ssm wheels are built for"
+            substep "cu130 + Python 3.13: installing torch 2.14, which the prebuilt flash-attn / causal-conv1d / mamba-ssm wheels are built for"
         }
         if ($SkipTorch) {
-            substep "skipping PyTorch (--no-torch flag set)." "Yellow"
+            if ($TauriMode) {
+                substep "Chat only (no training) install: skipping PyTorch. Use Upgrade to full install in Settings to add training." "Yellow"
+            } else {
+                substep "Chat only (no training) install: skipping PyTorch (--no-torch)." "Yellow"
+            }
         } elseif ($ROCmIndexUrl) {
             Write-TauriLog "STEP" "Installing PyTorch (AMD ROCm Windows)"
             substep "installing PyTorch from $(Remove-IndexUrlCredentials $ROCmIndexUrl)..."
@@ -11288,6 +11352,10 @@ sys.exit(2 if conflict else (0 if installed else 1))
         # touches torch. Empty = unknown; always assigned so a previous session value cannot leak.
         $env:UNSLOTH_INSTALLER_TORCH_TAG = if ($SkipTorch) { "" } else {
             [string](Get-ExpectedTorchFlavorTag -TorchIndexUrl $TorchIndexUrl -ROCmIndexUrl $ROCmIndexUrl)
+        }
+        # Carry a remembered UNSLOTH_FORCE_ROCM_TORCH=1 into the replacement venv; setup.ps1 and the pass read it there.
+        if ($script:RocmTorchRecorded -and (Test-Path -LiteralPath $VenvDir -PathType Container)) {
+            try { New-Item -ItemType File -Force -Path (Join-Path $VenvDir ".unsloth-rocm-torch-requested") | Out-Null } catch {}
         }
         # Windows on ARM: torchaudio pairing, prerelease flag and index. Not UNSLOTH_WOA_TORCH_INDEX_URL,
         # which a later run would read as a pin.

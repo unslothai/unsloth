@@ -74,6 +74,10 @@ def _real_class(name: str) -> Any:
             # Studio's in-tree pipelines (MOSS-Image) define their own denoiser class.
             from core.inference.diffusion_moss_image import in_tree_class
             found = in_tree_class(name)
+        if found is None:
+            # Ideogram 4.6: the vendored class a load uses while the installed diffusers lacks one.
+            from core.inference.diffusion_ideogram4_6 import in_tree_class as ideogram46_class
+            found = ideogram46_class(name)
         return found
     except Exception:  # noqa: BLE001
         return None
@@ -261,6 +265,11 @@ def legacy_entry(
         from core.inference.diffusion_mps_glue import install_for_pipe as mps_glue
 
         patches["mps_glue"] = _engaged(mps_glue(pipe, target.device, speed, None))
+        if type(getattr(pipe, "transformer", None)).__name__ == "Flux3Transformer2DModel":
+            from core.inference.diffusion_flux_convrot_fused import install_eager_rdna
+            patches["flux_convrot_fused_load"] = (
+                False if speed == "off" else _engaged(install_eager_rdna(pipe.transformer))
+            )
         applied = ds.apply_speed_optims(
             pipe,
             target,

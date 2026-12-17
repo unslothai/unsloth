@@ -34,6 +34,7 @@ _NAMES = (
     "_mark_checkpoint_skips",
     "_mark_layer_kept",
     "_pipeline_stand_in",
+    "_stores_shared_kv",
     "_fsdp2_sharded",
 )
 

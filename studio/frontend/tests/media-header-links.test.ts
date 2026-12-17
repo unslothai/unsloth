@@ -73,7 +73,7 @@ test("the sibling link keeps its icon where the square button puts it and trails
   );
   assert.match(
     LINK,
-    /\{iconArrow && \(\s*<>[\s\S]{0,200}<span className="hidden min-w-0 truncate text-ui-13 font-medium @\[50rem\]:inline \[\[data-media-header-tight\]_&\]:hidden">\s*\{label\}\s*<\/span>\s*<ArrowRightIcon className="size-3\.5 shrink-0 opacity-60" \/>/,
+    /\{iconArrow && \(\s*<>[\s\S]{0,200}<span className="hidden min-w-0 truncate text-ui-13 font-medium @\[50rem\]:inline \[\[data-media-header-icons\]_&\]:hidden">\s*\{label\}\s*<\/span>\s*<ArrowRightIcon className="size-3\.5 shrink-0 opacity-60" \/>/,
   );
   for (const page of [IMAGES, VIDEO]) {
     assert.match(
@@ -87,7 +87,9 @@ test("media headers keep their links beside Create / Train, hiding them only whe
   const actions = readSrc("components/media-header-actions.tsx");
   assert.match(actions, /grid\.toggleAttribute\(MEDIA_HEADER_TIGHT_ATTR, step > 0\)/);
   assert.match(actions, /if \(width === undefined \|\| width <= room\)/);
-  assert.match(actions, /step === 2 && "hidden"/);
+  assert.match(actions, /step === 3 && "hidden"/);
+  // The label outlasts the compact tabs: it goes one step after them, so Video's three tabs keep "Images".
+  assert.match(actions, /grid\.toggleAttribute\(MEDIA_HEADER_ICONS_ATTR, step > 1\)/);
   assert.match(actions, /@max-\[40rem\]:hidden/);
   for (const page of [IMAGES, VIDEO, readSrc("features/audio/audio-page.tsx")]) {
     assert.match(

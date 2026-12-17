@@ -18,6 +18,7 @@ const {
   createModelConfigHandoffRequestId,
   modelConfigHandoffForDestination,
   modelConfigTarget,
+  settingsKeyedPick,
   modelConfigTargetIsResident,
   modelConfigTargetMatchesSelection,
   requestModelConfigHandoff,
@@ -144,6 +145,23 @@ test("a GGUF handoff preserves its public identity and exact variant", () => {
   assert.equal(target.displayName, "Llama-GGUF · Q4_K_M");
   assert.equal(target.ggufVariant, "Q4_K_M");
   assert.equal(target.meta.ggufFilename, "llama-q4_k_m.gguf");
+});
+
+test("an export tag stays apart from the run name so the title cannot clip it", () => {
+  const meta = { source: "local", isLora: false } as const;
+  const run = "unsloth_Qwen3-4B-Instruct-2507_1796914299";
+  const merged = modelConfigTarget("/e/merged", meta, run, "merged");
+  assert.equal(merged.displayName, `${run} · merged`);
+  assert.deepEqual(merged.nameTag, { name: run, tag: "merged" });
+  const gguf = modelConfigTarget(
+    "/e/gguf",
+    { ...meta, ggufVariant: "Q4_K_M" },
+    run,
+    "gguf",
+  );
+  assert.equal(gguf.displayName, `${run} · gguf · Q4_K_M`);
+  assert.deepEqual(gguf.nameTag, { name: run, tag: "gguf · Q4_K_M" });
+  assert.equal(modelConfigTarget("/e/solo", meta, run).nameTag, undefined);
 });
 
 test("configuration residency follows public, loader, variant, and live state", () => {
@@ -357,4 +375,45 @@ test("full checkpoints mirror remembered engine settings to API loads", () => {
   const meta = { source: "hub", isLora: false, isGguf: false, isDownloaded: true } as const;
   assert.equal(modelConfigTarget("unsloth/Qwen3.5-0.8B", meta).apiLoadable, true);
   assert.equal(modelConfigTarget("local-adapter", { ...meta, isLora: true }).apiLoadable, false);
+});
+
+test("a failed load reopens the settings its resident panel uses", () => {
+  const key = (target: ReturnType<typeof modelConfigTarget>) => [
+    target.configId ?? target.id,
+    target.ggufVariant,
+  ];
+  const cases = [
+    { id: "/hf/models--mlx-community--Qwen3.5-9B-MLX-8bit/snapshots/abc", variant: null, isGguf: false },
+    { id: "/Users/u/models/llama-Q4_K_M.gguf", variant: "Q4_K_M", isGguf: false },
+    { id: "/cache/models--unsloth--Llama-GGUF/snapshots/rev", variant: "Q4_K_M", isGguf: true },
+    { id: "unsloth/Qwen3-8B-GGUF", variant: "Q4_K_M", isGguf: true },
+  ];
+  for (const { id, variant, isGguf } of cases) {
+    const pick = settingsKeyedPick(id, {
+      source: "local",
+      isLora: false,
+      ggufVariant: variant ?? undefined,
+      isGguf,
+    });
+    const resident = residentModelConfigTarget({
+      modelId: id,
+      ggufVariant: variant,
+      isGguf,
+      isLora: false,
+      contextLength: null,
+    });
+    assert.deepEqual(key(modelConfigTarget(pick.id, pick.meta)), key(resident), id);
+  }
+  assert.equal(settingsKeyedPick(cases[1].id, { source: "local", isLora: false }).meta.isGguf, true);
+  const named = settingsKeyedPick("unsloth/Qwen3-8B-GGUF:Q4_K_M", {
+    source: "hub",
+    isLora: false,
+    ggufVariant: "Q4_K_M",
+  });
+  assert.equal(named.id, "unsloth/Qwen3-8B-GGUF");
+  assert.equal(named.meta.ggufVariant, "Q4_K_M");
+  const snapshot = settingsKeyedPick(cases[0].id, { source: "local", isLora: false });
+  const snapshotTarget = modelConfigTarget(snapshot.id, snapshot.meta);
+  assert.equal(snapshotTarget.id, cases[0].id);
+  assert.equal(snapshotTarget.configId, "mlx-community/Qwen3.5-9B-MLX-8bit");
 });

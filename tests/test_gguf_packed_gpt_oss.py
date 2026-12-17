@@ -275,6 +275,39 @@ def test_real_gpt_oss_20b_names_all_map():
     assert fed == set(params)
 
 
+@pytest.mark.parametrize(
+    "pattern, want",
+    [
+        (None, ["sliding_attention", "full_attention"] * 2),
+        (2, ["sliding_attention", "full_attention"] * 2),
+        ([False, True, False, True], ["full_attention", "sliding_attention"] * 2),
+        (4, ["sliding_attention"] * 3 + ["full_attention"]),
+        (1, ["full_attention"] * 4),
+        (0, ["sliding_attention"] * 4),
+    ],
+)
+def test_sliding_window_pattern_read_like_llama_cpp(pattern, want):
+    """An explicit `sliding_window_pattern` (flag array or period) decides the layer types; absent means period 2."""
+    from unsloth.models.gguf_packed_archs import _gpt_oss_config
+
+    metadata = {f"{_A}.{k}": v for k, v in _REAL_METADATA.items()}
+    metadata.update({f"{_A}.block_count": 4, "tokenizer.ggml.tokens": 201088})
+    metadata.pop(f"{_A}.attention.sliding_window_pattern", None)
+    if pattern is not None:
+        metadata[f"{_A}.attention.sliding_window_pattern"] = pattern
+    assert _gpt_oss_config(metadata, ())["layer_types"] == want
+
+
+def test_a_short_sliding_window_pattern_is_refused():
+    from unsloth.models.gguf_packed_archs import _gpt_oss_config
+
+    metadata = {f"{_A}.{k}": v for k, v in _REAL_METADATA.items()}
+    metadata.update({f"{_A}.block_count": 4, "tokenizer.ggml.tokens": 201088})
+    metadata[f"{_A}.attention.sliding_window_pattern"] = [True, False]
+    with pytest.raises(ValueError, match = "sliding_window_pattern"):
+        _gpt_oss_config(metadata, ())
+
+
 def test_config_from_the_gguf_metadata(fixture):
     from transformers import AutoConfig
 

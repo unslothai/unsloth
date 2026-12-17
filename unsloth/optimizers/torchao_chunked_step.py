@@ -203,4 +203,6 @@ def chunk_torchao_low_bit_step(optimizer):
 
     optimizer.step = types.MethodType(profile_hook_step(step), optimizer)
     setattr(optimizer, _MARK, True)
+    # Unhooked, for chunked state offload: accelerate swaps the instance step (no __wrapped__) under a GradScaler.
+    optimizer.__dict__[_MARK + "_fn"] = step
     return True

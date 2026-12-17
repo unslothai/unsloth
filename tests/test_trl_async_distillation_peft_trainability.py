@@ -39,6 +39,8 @@ class _Logger:
 
 
 def _lift_patch():
+    import unsloth.models.rl as rl
+
     tree = ast.parse(RL_PY.read_text(encoding = "utf-8"))
     body = [
         node
@@ -47,13 +49,8 @@ def _lift_patch():
     ]
     assert body, "rl.py has no patch_trl_async_distillation guard"
     logger = _Logger()
-    namespace = {
-        "importlib": importlib,
-        "warnings": warnings,
-        "functools": functools,
-        "torch": torch,
-        "logger": logger,
-    }
+    namespace = dict(vars(rl))
+    namespace["logger"] = logger
     exec(compile(ast.Module(body = body, type_ignores = []), str(RL_PY), "exec"), namespace)
     return namespace["patch_trl_async_distillation"], logger
 

@@ -28,6 +28,7 @@ import { useT } from "@/i18n";
 import { getCachedModelPath, revealCachedModel } from "@/features/chat";
 import {
   formatFootprintBytes,
+  pinCoversId,
   pinKey,
   usePinnedModelsStore,
 } from "@/features/model-picker";
@@ -48,8 +49,8 @@ import {
   HelpCircleIcon,
   InformationCircleIcon,
   MoreVerticalIcon,
-  PinIcon,
-  PinOffIcon,
+  StarIcon,
+  StarOffIcon,
 } from "@hugeicons/core-free-icons";
 import { Folder01Icon } from "@/lib/folder-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
@@ -101,6 +102,7 @@ import {
   DeleteConfirmDialog,
   DownloadCard,
   ModelRunActionButton,
+  useConfigureIntent,
   UpdateConfirmDialog,
 } from "./download-card";
 import {
@@ -281,6 +283,17 @@ interface GgufVariantMenuItem {
 }
 
 /** Model plus uncached companion size, with the breakdown on hover; on disk, only what Run still fetches. */
+function runSelection(variant: GgufVariantDetail): HubModelRunSelection {
+  return {
+    ggufVariant: variant.quant,
+    ggufFilename: variant.filename,
+    expectedBytes:
+      variant.download_size_bytes && variant.download_size_bytes > 0
+        ? variant.download_size_bytes
+        : variant.size_bytes,
+  };
+}
+
 function GgufVariantSizeLabel({
   label,
   footprint,
@@ -409,7 +422,10 @@ export function QuantOptionsMenu({
 }) {
   const pinnedKeys = usePinnedModelsStore((s) => s.pinned);
   const togglePinned = usePinnedModelsStore((s) => s.togglePinned);
-  const pinned = pinnedKeys.includes(pinKey(repoId, quant));
+  const toggleRepoPinned = usePinnedModelsStore((s) => s.toggleRepoPinned);
+  const pinned = quant
+    ? pinnedKeys.includes(pinKey(repoId, quant))
+    : pinCoversId(pinnedKeys, repoId);
   const deviceType = usePlatformStore((s) => s.deviceType);
   const revealLabel =
     deviceType === "mac" ? "Reveal in Finder" : "Reveal in Folder";
@@ -467,15 +483,19 @@ export function QuantOptionsMenu({
           <DropdownMenuItem
             onSelect={(e) => {
               e.stopPropagation();
-              togglePinned(repoId, quant);
+              if (quant) {
+                togglePinned(repoId, quant);
+              } else {
+                toggleRepoPinned(repoId);
+              }
             }}
           >
             <HugeiconsIcon
-              icon={pinned ? PinOffIcon : PinIcon}
+              icon={pinned ? StarOffIcon : StarIcon}
               strokeWidth={1.75}
               className="size-icon"
             />
-            <span>{pinned ? "Unpin" : "Pin"}</span>
+            <span>{pinned ? "Remove favorite" : "Favorite"}</span>
           </DropdownMenuItem>
         )}
         {downloaded && (
@@ -686,6 +706,8 @@ export function GgufDownloadCard({
   preferLocalCache = false,
   isPartial = false,
   onRun,
+  onConfigure,
+  configureIntent,
   runPending = false,
   onChange,
   showMemoryBar = true,
@@ -707,6 +729,8 @@ export function GgufDownloadCard({
   preferLocalCache?: boolean;
   isPartial?: boolean;
   onRun?: (selection: HubModelRunSelection) => void;
+  onConfigure?: (selection: HubModelRunSelection) => void;
+  configureIntent?: number;
   runPending?: boolean;
   onChange?: () => void;
   /** False for diffusion/audio/video GGUFs, which use a different planner; the llama.cpp
@@ -1082,7 +1106,8 @@ export function GgufDownloadCard({
     downloadingThisVariant ||
     cancelling ||
     downloadAction.starting);
-  const showRunAction = !hubPlan &&
+  const pleTable = selected?.is_strata_ple;
+  const showRunAction = !pleTable && !hubPlan &&
     Boolean(onRun) &&
     selected?.downloaded === true &&
     selected.partial !== true &&
@@ -1090,6 +1115,12 @@ export function GgufDownloadCard({
     !cancelling &&
     !downloadAction.starting &&
     !isLoadingThisModel;
+  useConfigureIntent(
+    configureIntent,
+    showRunAction && onConfigure && selected
+      ? () => onConfigure(runSelection(selected))
+      : null,
+  );
 
   // Keep progress visible when the variant list is unavailable, so remounts do not hide it.
   if (progress && variantListUnavailable) {
@@ -1321,7 +1352,6 @@ export function GgufDownloadCard({
                 !runPending
               }
               onDelete={(q) => q && handleDeleteVariant(q)}
-              showPin={false}
               buttonClassName="ml-0.5 size-7"
               iconClassName="size-4"
             />
@@ -1410,16 +1440,11 @@ export function GgufDownloadCard({
           <ModelRunActionButton
             label={`Configure and run ${repoId} ${selectedLabel ?? selected.quant}`}
             loading={runPending}
-            onClick={() =>
-              onRun({
-                ggufVariant: selected.quant,
-                ggufFilename: selected.filename,
-                expectedBytes:
-                  selected.download_size_bytes &&
-                  selected.download_size_bytes > 0
-                    ? selected.download_size_bytes
-                    : selected.size_bytes,
-              })
+            onClick={() => onRun(runSelection(selected))}
+            onConfigure={
+              onConfigure
+                ? () => onConfigure(runSelection(selected))
+                : undefined
             }
           />
         )}

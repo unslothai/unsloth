@@ -179,7 +179,7 @@ def _prime_formula(
     if extra is None:
         return "its forward needs an argument the parent MoE block does not hold"
     generator = torch.Generator().manual_seed(0)
-    x = torch.randn(8, hidden, generator = generator).to(weight.device, weight.dtype)
+    x = torch.randn(8, hidden, generator = generator, device = "cpu").to(weight.device, weight.dtype)
     state = rr._STATE
     fields = ("current", "in_forward", "record", "pending", "recomputed", "changed")
     old = {f: getattr(state, f) for f in fields}
@@ -266,17 +266,18 @@ def _full_router_params(module):
     except Exception:
         DTensor = None
     swapped = []
-    if DTensor is not None:
-        for name, param in list(module._parameters.items()):
-            if isinstance(param, DTensor):
-                full = torch.nn.Parameter(param.full_tensor().detach(), requires_grad = False)
-                swapped.append((name, param))
-                module._parameters[name] = full
     try:
+        # Child modules too: Gemma 4's router projects through router.proj.
+        for owner in module.modules() if DTensor is not None else ():
+            for name, param in list(owner._parameters.items()):
+                if isinstance(param, DTensor):
+                    full = torch.nn.Parameter(param.full_tensor().detach(), requires_grad = False)
+                    swapped.append((owner, name, param))
+                    owner._parameters[name] = full
         yield
     finally:
-        for name, param in swapped:
-            module._parameters[name] = param
+        for owner, name, param in swapped:
+            owner._parameters[name] = param
 
 
 def _remove_hook(module, name, extras, hook_id):

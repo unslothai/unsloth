@@ -51,6 +51,13 @@ def _stock_encode():
     return current
 
 
+def _drifted(original):
+    # Fail, never skip: a drift turns the chunked encode off for every H3 reference.
+    pytest.fail(
+        f"diffusers H3 encode_vae_condition differs from the one this shim mirrors ({ref_encode._sha(original)})"
+    )
+
+
 @pytest.fixture
 def shim(monkeypatch):
     # These compare the chunked encode with Diffusers' own, so they run its sampled posterior (the explicit switch).
@@ -58,7 +65,7 @@ def shim(monkeypatch):
     monkeypatch.setenv(ref_encode.H3_REFERENCE_LATENT_ENV, ref_encode.H3_REFERENCE_LATENT_SAMPLE)
     original = _stock_encode()
     if ref_encode._sha(original) not in ref_encode._KNOWN_SOURCES["encode_vae_condition"]:
-        pytest.skip("diffusers H3 encoder source this shim does not mirror")
+        _drifted(original)
     monkeypatch.setattr(encoders, "encode_vae_condition", original)
     assert ref_encode.install_h3_chunked_reference_encode()
     assert ref_encode.install_h3_chunked_reference_encode()
@@ -147,7 +154,7 @@ def test_conditions_take_the_posterior_mean_by_default(monkeypatch, frames):
     monkeypatch.delenv(ref_encode.H3_REFERENCE_LATENT_ENV, raising = False)
     original = _stock_encode()
     if ref_encode._sha(original) not in ref_encode._KNOWN_SOURCES["encode_vae_condition"]:
-        pytest.skip("diffusers H3 encoder source this shim does not mirror")
+        _drifted(original)
     monkeypatch.setattr(encoders, "encode_vae_condition", original)
     assert ref_encode.install_h3_chunked_reference_encode()
     installed = encoders.encode_vae_condition
@@ -169,7 +176,7 @@ def test_the_mean_installs_even_with_chunking_off(monkeypatch):
     monkeypatch.delenv(ref_encode.H3_REFERENCE_LATENT_ENV, raising = False)
     original = _stock_encode()
     if ref_encode._sha(original) not in ref_encode._KNOWN_SOURCES["encode_vae_condition"]:
-        pytest.skip("diffusers H3 encoder source this shim does not mirror")
+        _drifted(original)
     monkeypatch.setattr(encoders, "encode_vae_condition", original)
     assert ref_encode.install_h3_chunked_reference_encode()
     monkeypatch.setattr(encoders, "encode_vae_condition", original)

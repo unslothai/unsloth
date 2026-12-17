@@ -11,7 +11,7 @@ THREAD = (
 def test_composer_stop_pauses_and_delete_still_deletes():
     assert "pausePromptQueueRun(promptQueueThreadIds)" in THREAD
     assert "cancelActiveRun()" in THREAD
-    assert 'aria-label="Resume queue"' in THREAD
+    assert 'aria-label={t("chatComposer.resumeQueue")}' in THREAD
     stop = THREAD.split("function stopPromptQueueRun(threadIds?: string[])", 1)[1]
     stop = stop.split("function stopPromptQueueRunForThreadIds", 1)[0]
     assert "planUserPromptQueueStop(" not in stop

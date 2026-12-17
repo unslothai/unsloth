@@ -24,11 +24,18 @@ _NAMES = (
     "resolve_spark_tts_repo",
     "_preprocess_bicodec_dataset",
     "_remember_model_source",
+    "_audio_rows",
 )
 
 
 class _CodecReached(Exception):
     pass
+
+
+class _ArrowRows:
+    # _audio_rows' return annotation; the run stops at the BiCodec constructor, before any row is written.
+    def __init__(self, *args, **kwargs):
+        raise AssertionError("audio rows were built before the BiCodec codec was constructed")
 
 
 def _not_a_gguf_run():
@@ -101,6 +108,7 @@ def _run(
         "_tokenizer_is_empty": lambda tokenizer: False,
         "ensure_spark_tts_source": lambda root: "<source>",
         "import_sparktts_module": import_module,
+        "ArrowRows": _ArrowRows,
         "resolve_audio_columns": lambda *args: {
             "audio_col": "audio",
             "text_col": "text",

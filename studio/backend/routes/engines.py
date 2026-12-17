@@ -33,10 +33,10 @@ async def list_engines():
 
 
 @router.post("/{engine}/install", dependencies = [Depends(policy.require_owner)])
-async def install(engine: Engine):
+async def install(engine: Engine, repair: bool = True):
     try:
         await asyncio.to_thread(_reap_crashed_engine)
-        return await asyncio.to_thread(engine_install.start_install, engine)
+        return await asyncio.to_thread(engine_install.start_install, engine, repair = repair)
     except RuntimeError as exc:
         raise HTTPException(status_code = 409, detail = str(exc)) from exc
 

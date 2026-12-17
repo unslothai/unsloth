@@ -310,6 +310,50 @@ def test_writer_error_is_raised(async_on, monkeypatch, tmp_path):
         run.train()
 
 
+def test_failed_write_is_not_picked_by_auto_resume(async_on, monkeypatch, tmp_path):
+    from transformers.trainer_utils import get_last_checkpoint
+
+    m = async_on
+    real = m._atomic
+
+    def fail(write, path):
+        if "checkpoint-4" in path:
+            raise OSError("disk full")
+        return real(write, path)
+
+    monkeypatch.setattr(m, "_atomic", fail)
+    run = _trainer(tmp_path / "async", use_async = True)
+    with pytest.raises(RuntimeError, match = "background checkpoint write failed"):
+        run.train()
+    out = tmp_path / "async"
+    last = get_last_checkpoint(str(out))
+    assert os.path.basename(last) == "checkpoint-2", os.listdir(out)
+    assert os.path.isfile(os.path.join(last, "trainer_state.json"))
+    # save_total_limit rotation and the Studio checkpoint list glob checkpoint-*.
+    assert sorted(p.name for p in out.glob("checkpoint-*")) == ["checkpoint-2"], os.listdir(out)
+    assert (out / "unsloth-incomplete-checkpoint-4").is_dir(), os.listdir(out)
+
+
+def test_failed_rotation_keeps_the_complete_checkpoint(async_on, monkeypatch, tmp_path):
+    from transformers.trainer_utils import get_last_checkpoint
+
+    m = async_on
+    real = m._rotate_up_to
+
+    def fail(trainer, deferral):
+        if deferral.output_dir.endswith("checkpoint-4"):
+            raise OSError("permission denied")
+        return real(trainer, deferral)
+
+    monkeypatch.setattr(m, "_rotate_up_to", fail)
+    run = _trainer(tmp_path / "async", use_async = True, save_total_limit = 1)
+    with pytest.raises(RuntimeError, match = "background checkpoint write failed"):
+        run.train()
+    last = get_last_checkpoint(str(tmp_path / "async"))
+    assert os.path.basename(last) == "checkpoint-4", os.listdir(tmp_path / "async")
+    assert os.path.isfile(os.path.join(last, "trainer_state.json"))
+
+
 def test_writer_error_after_the_wait_began_is_raised(async_on, monkeypatch, tmp_path):
     m = async_on
     waiting = threading.Event()

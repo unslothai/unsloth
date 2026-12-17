@@ -164,9 +164,10 @@ class TestEmbeddedDraftKv:
         assert unified == 5120 * bytes_per_cell
         assert separate == 5376 * bytes_per_cell
 
-    def test_embedded_draft_kv_floored_at_f16(self):
+    def test_embedded_draft_kv_floored_at_f16_on_vulkan(self):
         # Single-layer head: quantized draft KV fits less than f16 (llama.cpp#24102), so floor at f16.
         b = _make_backend()
+        b._is_vulkan_backend = lambda _binary = None: True
         f16 = b._mtp_draft_kv_bytes(65536, draft_cache_type_k = "f16", draft_cache_type_v = "f16")
         q8 = b._mtp_draft_kv_bytes(65536, draft_cache_type_k = "q8_0", draft_cache_type_v = "q8_0")
         q4 = b._mtp_draft_kv_bytes(65536, draft_cache_type_k = "q4_0", draft_cache_type_v = "q4_0")
@@ -174,14 +175,30 @@ class TestEmbeddedDraftKv:
         assert q8 == f16 and q4 == f16
         assert f32 == pytest.approx(f16 * 2.0)
 
-    def test_draft_kv_split_axes_no_under_reserve(self):
+    def test_quantized_embedded_draft_kv_adds_dequant_off_vulkan(self):
+        # CUDA / HIP: a quantized head cache grows draft compute by about an f16 KV (A100 q4_0: +896 MiB).
         b = _make_backend()
+        b._is_vulkan_backend = lambda _binary = None: False
+        f16 = b._mtp_draft_kv_bytes(65536, draft_cache_type_k = "f16", draft_cache_type_v = "f16")
+        q4 = b._mtp_draft_kv_bytes(65536, draft_cache_type_k = "q4_0", draft_cache_type_v = "q4_0")
+        f32 = b._mtp_draft_kv_bytes(65536, draft_cache_type_k = "f32", draft_cache_type_v = "f32")
+        q4_only = b._nextn_kv_bytes(65536, _kv_bytes_per_elem("q4_0"), _kv_bytes_per_elem("q4_0"))
+        assert q4 == f16 + q4_only and f16 < q4 < 2 * f16
+        assert f32 == pytest.approx(f16 * 2.0)
+
+    @pytest.mark.parametrize("vulkan", [True, False])
+    def test_draft_kv_split_axes_no_under_reserve(self, vulkan):
+        b = _make_backend()
+        b._is_vulkan_backend = lambda _binary = None: vulkan
         both_q4 = b._mtp_draft_kv_bytes(
             131072, draft_cache_type_k = "q4_0", draft_cache_type_v = "q4_0"
         )
         k_only = b._mtp_draft_kv_bytes(131072, draft_cache_type_k = "q4_0")
         both_f16 = b._mtp_draft_kv_bytes(131072, draft_cache_type_k = "f16", draft_cache_type_v = "f16")
-        assert both_q4 == k_only == both_f16
+        if vulkan:
+            assert both_q4 == k_only == both_f16
+        else:
+            assert both_f16 < both_q4 < k_only < 2 * both_f16
 
     def test_flash_attn_off_uses_model_wide_v_width(self):
         b = _make_backend(n_layers = 2)
@@ -1124,3 +1141,95 @@ class TestAnUnsetInheritedCacheAxisIsStillF16:
         env = {"LLAMA_ARG_CACHE_TYPE_V": "q4_0"}
         assert _effective_main_cache_types(None, env) == ("f16", "q4_0")
         assert self._budget(env) is None
+
+
+def _qwen4_35b_a3b_backend():
+    """Qwen4-35B-A3B UD-Q4_K_XL header dims (GR33N, 2026-12-04)."""
+    b = _make_backend(n_kv_heads = 2, n_heads = 16, embedding_length = 2048, n_layers = 41)
+    b._architecture = "qwen4exp"
+    b._context_length = 1048576
+    b._ssm_inner_size = 4096
+    b._ssm_state_size = 128
+    b._ssm_group_count = 16
+    b._ssm_conv_kernel = 4
+    b._ssm_time_step_rank = 32
+    b._vocab_size = 248320
+    # Every fourth layer and the NextN block keep a ratio-4 compressed index cache.
+    b._compress_ratios = [0, 0, 0, 4] * 10 + [4]
+    b._indexer_key_length = 128
+    return b
+
+
+def _pin_build(monkeypatch, build):
+    monkeypatch.setattr(
+        LlamaCppBackend, "probe_build_number", classmethod(lambda cls, binary = None: build)
+    )
+
+
+class TestGdnReplayRollbackCopies:
+    # llama-server b12969 Vulkan, R9700, -c 104192 --parallel 1 -fa on, draft-mtp n_max 2:
+    # target "RS buffer size = 68.13 MiB (1 cells, 40 layers, 1 seqs 2 rs_seq replay)",
+    # "R (f32): 5.62 MiB, S (f32): 62.13 MiB",
+    # draft context "KV buffer size = 203.50 MiB" + "50.88 MiB" and no recurrent state.
+
+    def test_replay_build_reserves_no_rollback_copies(self, monkeypatch):
+        b = _qwen4_35b_a3b_backend()
+        _pin_build(monkeypatch, 12969)
+        assert b._target_keeps_rollback_copies() is False
+
+    @pytest.mark.parametrize("build", [12675, None])
+    def test_pre_replay_or_unknown_build_keeps_copies(self, monkeypatch, build):
+        b = _qwen4_35b_a3b_backend()
+        _pin_build(monkeypatch, build)
+        assert b._target_keeps_rollback_copies() is True
+
+    def test_non_gdn_recurrent_target_keeps_copies(self, monkeypatch):
+        b = _qwen4_35b_a3b_backend()
+        b._architecture = "nemotron_h_moe"
+        _pin_build(monkeypatch, 12969)
+        assert b._target_keeps_rollback_copies() is True
+
+    def test_replay_build_trades_rollback_copies_for_pending_columns(self, monkeypatch):
+        b = _qwen4_35b_a3b_backend()
+        state = b._rollback_state_bytes(1)
+        kw = dict(spec_draft_n_max = 2, n_ubatch = 512, flash_attn = True)
+        _pin_build(monkeypatch, 12675)
+        kept = {n: b._estimate_mtp_overhead_bytes(104192, n_parallel = n, **kw) for n in (1, 4)}
+        _pin_build(monkeypatch, 12969)
+        for slots in (1, 4):
+            replay = b._estimate_mtp_overhead_bytes(104192, n_parallel = slots, **kw)
+            pending = b._rs_replay_pending_bytes(slots, 2)
+            assert kept[slots] - replay == 2 * slots * state - pending
+        # 30 layers x 3 pending x f32: conv 8192 (R 5.62 vs 2.81 MiB), k 2048 + v 4096 + gate/beta 64 (S 62.13 vs 60).
+        assert b._rs_replay_pending_bytes(1, 2) / MIB == pytest.approx(2.8125 + 2.1313, abs = 1e-4)
+        rs = state + b._rs_replay_pending_bytes(1, 2)
+        assert rs / MIB == pytest.approx(5.625 + 62.13, abs = 0.005)
+
+    def test_replay_pending_columns_scale_with_draft_depth(self, monkeypatch):
+        b = _qwen4_35b_a3b_backend()
+        _pin_build(monkeypatch, 12969)
+        per_column = 30 * (8192 + 2048 + 4096 + 2 * 32) * 4
+        for n_max in (1, 2, 6):
+            assert b._target_spec_state_bytes(1, n_max) == per_column * (n_max + 1)
+        assert b._target_spec_state_bytes(1, 0) == 0
+
+        # Target KV + RS as allocated: 2035.00 + 508.75 + 68.13 MiB.
+        main = b._estimate_kv_cache_bytes(104192, "f16", n_ubatch = 512, flash_attn = True)
+        assert main / MIB == pytest.approx(2035.00 + 508.75 + 68.13, rel = 0.01)
+        # The draft KV it still charges is the one llama.cpp allocates: 203.50 + 50.88 MiB.
+        assert b._mtp_draft_kv_bytes(104192) / MIB == pytest.approx(203.50 + 50.875, abs = 0.01)
+
+    def test_dt_rank_falls_back_to_v_heads(self, monkeypatch):
+        b = _qwen4_35b_a3b_backend()
+        _pin_build(monkeypatch, 12969)
+        pinned = b._rs_replay_pending_bytes(2, 3)
+        b._ssm_time_step_rank = None
+        assert b._rs_replay_pending_bytes(2, 3) == pinned
+
+    def test_kda_replay_prices_conv_and_pending_rows(self):
+        b = _qwen4_35b_a3b_backend()
+        b._ssm_inner_size = None
+        b._kda_head_dim = 128
+        b._n_kv_heads_by_layer = [0, 0, 0, 2] * 10 + [2]
+        # 30 KDA layers: q/k/v conv (3 x n_k) + spk, spv (n_k each) + spgb (2 x n_k), n_k = 16 x 128.
+        assert b._rs_replay_pending_bytes(1, 2) == 30 * 7 * 16 * 128 * 3 * 4

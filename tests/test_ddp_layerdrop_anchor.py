@@ -56,8 +56,8 @@ def _assert_matches_reference(results, want):
                 got = results[rank]["grads"][step][i]
                 got = None if got is None else torch.tensor(got)
                 if ref is None:
-                    # No rank used it: DDP leaves None, the anchor leaves an exact zero.
-                    assert got is None or torch.count_nonzero(got) == 0, (step, i, rank)
+                    # No rank used it: None, as in one process (even an exact zero makes AdamW step it).
+                    assert got is None, (step, i, rank, got)
                 else:
                     torch.testing.assert_close(got, ref, rtol = 1e-6, atol = 1e-7)
 
@@ -68,6 +68,16 @@ def test_no_gradient_accumulation_keeps_ranks_in_step():
         assert "error" not in out, (rank, out["error"])
     # Checked before the engagement count: without the anchor the gradients are wrong.
     _assert_matches_reference(results, worker.reference(worker.PLANS_NO_GA))
+    assert [results[r]["anchored"] for r in range(2)] == [1, 0]
+
+
+def test_anchor_parameter_no_rank_used_keeps_no_gradient():
+    results = _run(anchor = True, plans = worker.PLANS_ANCHOR_UNUSED)
+    for rank, out in results.items():
+        assert "error" not in out, (rank, out["error"])
+    want = worker.reference(worker.PLANS_ANCHOR_UNUSED)
+    assert want[1][0] is None  # layer 0's weight, the anchor, in the step rank 0 anchored
+    _assert_matches_reference(results, want)
     assert [results[r]["anchored"] for r in range(2)] == [1, 0]
 
 

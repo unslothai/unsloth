@@ -121,16 +121,32 @@ Each engine has one locked release per PyTorch build it can share, newest first:
 
 | Engine | Release | PyTorch | Lock |
 |---|---|---|---|
-| vLLM | 0.30.0 | 2.13.0 (CUDA 13.0) | `vllm-linux-cu130-torch213.txt` |
+| vLLM | 0.35.0 | 2.14.1 (CUDA 13.0) | `vllm-linux-cu130-torch214.txt` |
+| vLLM | 0.30.0 (fallback) | 2.13.0 (CUDA 13.0) | `vllm-linux-cu130-torch213.txt` |
 | vLLM | 0.26.0 | 2.11.0 (CUDA 13.0) | `vllm-linux-cu130.txt` |
-| SGLang | 0.5.20 | 2.13.0 (CUDA 13.0) | `sglang-linux-cu130-torch213.txt` |
+| SGLang | 1.0.0 | 2.14.1 (CUDA 13.0) | `sglang-linux-cu130-torch214.txt` |
+| SGLang | 0.5.20 (fallback) | 2.13.0 (CUDA 13.0) | `sglang-linux-cu130-torch213.txt` |
 | SGLang | 0.5.17 | 2.11.0 (CUDA 13.0) | `sglang-linux-cu130.txt` |
 | vLLM on AMD | 0.30.0 | 2.12.0 (ROCm 7.2) | `vllm-linux-rocm723.txt` |
 
-Unsloth installs the release built on its own PyTorch, so a new install (torch 2.13) and an
-existing default install (torch 2.11) both share. Any other PyTorch (2.10, 2.12, a CUDA 12 build)
-gets the newest release in a complete isolated environment, since no vLLM or SGLang release is
-built on it. Windows hosts install the newest release inside WSL.
+Unsloth installs the release built on its own PyTorch, so an install on torch 2.14.1, a new
+install (torch 2.13) and an existing default install (torch 2.11) all share. Any other PyTorch
+(2.10, 2.12, 2.14.0, a CUDA 12 build) gets the release marked fallback in a complete isolated
+environment, since no locked release is built on it. Windows hosts install the fallback release
+inside WSL.
+
+vLLM 0.35.0 declares `torch==2.14.0`; its lock overrides that to 2.14.1 (a patch release with the
+same ABI, checked by a real install and generation on a GPU), the torch SGLang 1.0.0 requires,
+so one Unsloth torch serves both engines. The release lists `torch` under `overrides`, and the
+install check accepts the overridden pin only for that package.
+vLLM 0.35.0 is built with CUDA 13.2. Its FlashAttention 2 kernels ship sm_80 code plus PTX, so a
+Hopper or Blackwell GPU compiles that PTX at run time, which needs an R595 (CUDA 13.2) or newer
+driver. With an older driver on such a GPU, Unsloth installs the fallback release (vLLM 0.30.0,
+isolated) instead; Ampere and Ada GPUs share vLLM 0.35.0 from driver 580.
+
+FlashInfer 0.7 publishes its prebuilt kernels as one wheel per GPU architecture, which
+`flashinfer-kernels.json` does not describe yet, so the vLLM 0.35.0 environment compiles
+FlashInfer's kernels on its first launch, as before prebuilt kernels were installed.
 
 The engines cannot share Unsloth's site-packages: they pin Transformers and other
 packages at versions Unsloth does not use, and they conflict with each other. They
@@ -255,6 +271,24 @@ For an explicitly configured runtime, Studio checks NPU availability and backend
 readiness with Lemonade and lets it download the models. Unset both variables
 and restart Studio to return to automatic provisioning.
 
+## AMD ONNX (OGA) models on the NPU
+
+On Windows with an XDNA 2 NPU, the NPU list also shows AMD's ONNX Runtime GenAI
+models from Lemonade's `ryzenai-llm` recipe, next to the FastFlowLM ones:
+
+- `*-Hybrid` models (`amd/<name>-onnx-ryzenai-1.7-hybrid`) prefill the prompt on
+  the NPU and generate on the integrated Radeon GPU.
+- `*-NPU` models (`amd/<name>-onnx-ryzenai-npu`) run on the NPU alone.
+
+They need Studio's private Lemonade server. Where Studio runs FastFlowLM directly
+(the default on supported hosts), set `UNSLOTH_NPU_LEMONADE=1` in the environment
+that starts Studio, or use a custom Lemonade archive as above. Lemonade downloads them
+from Hugging Face into its own cache under the Studio home. The first load of one
+installs Lemonade's pinned `ryzenai-server`. FastFlowLM's advanced settings
+don't apply to them, and Auto context leaves the context to Lemonade's default.
+Lemonade's `*-CPU` ONNX builds aren't listed, since GGUF already covers the CPU.
+The engine is Windows only, so these models don't show up on Linux.
+
 ## Maintaining profiles
 
 Run from the repository root using uv. Seed each output file with `uv pip freeze`
@@ -263,8 +297,10 @@ which keeps each engine's own layer small.
 
 ```sh
 cd studio/backend/requirements/engines
-for lock in vllm-linux-cu130-torch213 vllm-linux-cu130 sglang-linux-cu130-torch213 sglang-linux-cu130; do
-  uv pip compile $lock.in --python-version 3.13 --python-platform x86_64-manylinux_2_34 --index-url https://pypi.org/simple --refresh --generate-hashes --excludes $lock.excludes -o $lock.txt
+for lock in vllm-linux-cu130-torch214 vllm-linux-cu130-torch213 vllm-linux-cu130 sglang-linux-cu130-torch214 sglang-linux-cu130-torch213 sglang-linux-cu130; do
+  overrides=""
+  [ -f $lock.overrides ] && overrides="--overrides $lock.overrides"
+  uv pip compile $lock.in --python-version 3.13 --python-platform x86_64-manylinux_2_34 --index-url https://pypi.org/simple --refresh --generate-hashes --excludes $lock.excludes $overrides -o $lock.txt
   python engine_compat.py $lock
 done
 ```
@@ -284,8 +320,18 @@ whose `outlines-core` pin has no Python 3.13 wheel; SGLang only imports it for
 `--grammar-backend outlines`. Every lock drops `nvidia-cutlass-dsl-libs-cu12`: CUTLASS DSL loads the newest
 CUDA flavour the driver runs, and the engines require driver 580 (CUDA 13).
 
+`engine_releases.py status` lists the newest stable vLLM and SGLang release built on each PyTorch
+minor and which of them are locked. When the first release built on a new PyTorch appears (torch
+2.15: SGLang's next release pins 2.15.0; vLLM has none yet), `engine_releases.py lock <engine>
+<torch> --cuda <flavour>` drafts and compiles its lock from the engine's newest one, with an
+`.overrides` file when the release pins another patch of that torch than Unsloth installs, and
+prints the `PROFILES` row. PyTorch 2.15 ships CUDA 13.2 builds only, so its rows carry
+`"cuda": "cu132"` and the nvcc, nvvm, cccl and crt pins move to CUDA 13.2. Until such a row
+exists, a torch 2.15 install gets the fallback release in an isolated environment.
+
 Add a release to `PROFILES` (newest first) and `PYTHON` in `engine_install.py` when
-changing the runtime baseline. SGLang's requirements explicitly pin its required Flash
+changing the runtime baseline. Move `"fallback": True` to a newer release only when Unsloth's
+default install moves to its PyTorch: it is what WSL and every unmatched PyTorch install. SGLang's requirements explicitly pin its required Flash
 Attention beta and a Transformers-compatible `kernels` release. Do not enable
 prereleases globally. Regeneration must refresh hashes when changing indexes.
 
@@ -312,7 +358,22 @@ client-owned tool calls and tool-call healing.
 The engine picker lists only the engines that load the selected model's format. An
 EXL3 checkpoint, which the Default backend cannot read, is offered ExLlamaV3. Server
 engines load a model at its stored precision and take none of the multi-GPU,
-precision, KV cache or seed options above. They run on Linux x86_64.
+precision, KV cache or seed options above. Unsloth installs ExLlamaV3 on Linux or Windows x64 with an NVIDIA GPU.
+Strata uses its native release on Windows x64 and Linux x86_64.
+On Windows and Linux it requires a supported NVIDIA or AMD GPU. For Qwen4-35B-A3B,
+the pinned Strata release includes the Qwen4 optimizations and recognizes the
+UD-IQ4_XS, UD-IQ3_XXS and UD-Q4_K_XL GGUF builds. Other quantizations may
+require the default engine. To use Strata, install it under **Settings > System >
+Inference engines**, then select it when loading the GGUF.
+
+Strata limits:
+- Pick Qwen4-35B-A3B from the Hub (`unsloth/Qwen4-35B-A3B-GGUF`). Strata 0.2.28 rejects
+  a local copy of these files ("not a model size Strata knows"), even an identical one.
+- The first load downloads Strata's engine (about 0.6 GB) and its own copy of the build
+  plus derived files into the engine folder: about 59 GB for UD-Q4_K_XL, separate from
+  the Hugging Face cache. Later loads reuse it; the first load needs the network.
+- Strata needs the full Unsloth install. A GGUF-only install (`UNSLOTH_NO_TORCH=1`)
+  cannot assign a GPU to an engine.
 
 A server you start yourself, including Project Maya, is added under
 **Settings > Connections** as a custom server. Unsloth recognises TabbyAPI, Strata

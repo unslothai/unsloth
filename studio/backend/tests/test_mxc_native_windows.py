@@ -582,3 +582,20 @@ def test_native_git_bash_is_named_and_not_reprobed(monkeypatch):
     )
     assert probed == [], "the incompatible shell was probed again"
     assert again.reason == mxc_probe.MSYS_NAMESPACE_REASON
+
+
+@pytest.mark.native_mxc
+def test_native_mxc_temp_directory_exists_inside_the_container():
+    # uv's console-script trampolines chdir to the temp dir and warn on stderr when it is missing (#23646).
+    _require_native_mxc()
+    output = tools._python_exec(
+        "import os\n"
+        "for name in ('TMP', 'TEMP'):\n"
+        "    print(name, os.path.isdir(os.environ.get(name) or ''), os.environ.get(name))\n",
+        None,
+        60,
+        "__LOCALID_native_mxc_temp",
+        tool_execution_mode = "required",
+    )
+    assert "TMP True" in output, output
+    assert "TEMP True" in output, output

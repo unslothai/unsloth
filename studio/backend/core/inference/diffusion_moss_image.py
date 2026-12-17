@@ -21,6 +21,7 @@ from loggers import get_logger
 
 # MOSS feeds its Qwen3.5 encoder text only; re-exported for callers of this module.
 from .diffusion_te_vision import drop_vision_tower  # noqa: F401
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 logger = get_logger(__name__)
 
@@ -118,7 +119,7 @@ def _length_dynamic(*tensors) -> None:
     """Marks dim 1 (text length) of refiner inputs dynamic: refine_text runs outside forward, where
     prompt-length arming misses, so the uncond length would recompile; no-op eagerly."""
     try:
-        if torch.compiler.is_compiling():
+        if _thread_compiling():
             return
         from torch._dynamo import maybe_mark_dynamic
     except Exception:  # noqa: BLE001 - no dynamo, nothing to hint
@@ -265,17 +266,17 @@ class _Block(nn.Module, _AttentionMixin):
         self.proj["ffn_down"] = nn.Linear(ffn_dim, dim, bias = False)
 
     def _linear(self, name, x):
-        run = self.__dict__.get(LINEAR_RUNNER_ATTR) if torch.compiler.is_compiling() else None
+        run = self.__dict__.get(LINEAR_RUNNER_ATTR) if _thread_compiling() else None
         return self.proj[name](x) if run is None else run(self.proj[name], x)
 
     def _qkv(self, y):
-        fused = self.__dict__.get(FUSED_QKV_ATTR) if torch.compiler.is_compiling() else None
+        fused = self.__dict__.get(FUSED_QKV_ATTR) if _thread_compiling() else None
         if fused is not None:
             linear, q, k, v, run = fused
             # only while q / k / v are still the modules it was built from (a LoRA wrapper replaces them)
             if self.proj["q"] is q and self.proj["k"] is k and self.proj["v"] is v:
                 return (linear(y) if run is None else run(linear, y)).chunk(3, -1)
-        shared = self.__dict__.get(SHARED_QKV_ATTR) if torch.compiler.is_compiling() else None
+        shared = self.__dict__.get(SHARED_QKV_ATTR) if _thread_compiling() else None
         if shared is not None:
             # None unless all three are swapped ConvRot int8 Linears (checked per call)
             out = shared(y, (self.proj["q"], self.proj["k"], self.proj["v"]))
@@ -293,7 +294,7 @@ class _Block(nn.Module, _AttentionMixin):
         dtype = _compute_dtype(self.proj["q"])
         y = y.to(dtype)
         q, k, v = self._qkv(y)
-        fused = self.__dict__.get(QK_ROPE_ATTR) if torch.compiler.is_compiling() else None
+        fused = self.__dict__.get(QK_ROPE_ATTR) if _thread_compiling() else None
         if fused is not None and q.dtype == torch.bfloat16:
             q, k, v = fused(
                 q, k, v, self.q_norm.weight, self.k_norm.weight, rope[0], rope[1], self.heads
@@ -306,7 +307,7 @@ class _Block(nn.Module, _AttentionMixin):
         x = x + self._linear("o", attn) * gate_a[:, None]
         y = self.norm2(x) * (1 + scale_f[:, None]) + shift_f[:, None]
         hidden, gate = self._linear("ffn_up_gate", y.to(dtype)).chunk(2, -1)
-        situ_down = self.__dict__.get(SITU_DOWN_ATTR) if torch.compiler.is_compiling() else None
+        situ_down = self.__dict__.get(SITU_DOWN_ATTR) if _thread_compiling() else None
         down = situ_down(self.proj["ffn_down"], gate, hidden) if situ_down is not None else None
         if down is None:
             down = self._linear("ffn_down", _situ(hidden, gate))
@@ -391,7 +392,7 @@ def _capturing(device) -> bool:
     if device.type != "cuda":
         return False
     try:
-        if torch.compiler.is_compiling():
+        if _thread_compiling():
             return False
         with torch.cuda.device(device):
             return bool(torch.cuda.is_current_stream_capturing())
@@ -442,10 +443,7 @@ def layer_major_refusal(transformer) -> Optional[str]:
         return f"{LAYER_MAJOR_ENV}=0"
     if transformer.gradient_checkpointing and torch.is_grad_enabled():
         return "gradient checkpointing"
-    if (
-        torch.compiler.is_compiling()
-        or getattr(transformer, "_compiled_call_impl", None) is not None
-    ):
+    if _thread_compiling() or getattr(transformer, "_compiled_call_impl", None) is not None:
         return "compiled denoiser"
     if not _offloaded(transformer):
         return "resident weights"

@@ -180,6 +180,31 @@ def test_quant_state_packed_layout_matches_bitsandbytes():
     assert out["roundtrip"] and out["nested"]
 
 
+def test_quant_state_nested_offset_keeps_its_dtype_under_a_bf16_default():
+    out = run(
+        """
+        shim.install()
+        import torch
+        from bitsandbytes import functional as F
+        torch.manual_seed(0)
+        x = torch.randn(8, 256, dtype = torch.bfloat16) * 3 + 0.37
+        q, st = F.quantize_4bit(x, blocksize = 64, quant_type = "nf4", compress_statistics = True)
+        packed = {"weight." + k: v for k, v in st.as_dict(packed = True).items()}
+        torch.set_default_dtype(torch.bfloat16)
+        back = F.QuantState.from_dict(packed, device = "cpu")
+        torch.set_default_dtype(torch.float32)
+        offset = float(st.offset)
+        print("OUT " + json.dumps({
+            "dtype": str(back.offset.dtype), "exact": float(back.offset) == offset,
+            "bf16_rounds": float(torch.tensor(offset, dtype = torch.bfloat16)) != offset,
+            "dequant": bool(torch.equal(F.dequantize_4bit(q, st), F.dequantize_4bit(q, back))),
+        }))
+        """
+    )
+    assert out["bf16_rounds"], out
+    assert out["dtype"] == "torch.float32" and out["exact"] and out["dequant"], out
+
+
 def test_quantize_codes_nibbles_and_odd_sizes():
     out = run(
         """
@@ -315,8 +340,9 @@ def test_optimizers_keep_8bit_state_and_int8_refuses():
         errors = {}
         for label, make in (
             ("amsgrad", lambda: bnb.optim.AdamW8bit([p], amsgrad = True)),
-            ("clipping", lambda: bnb.optim.AdamW([p], percentile_clipping = 50)),
-            ("lion", lambda: bnb.optim.Lion([p])),
+            ("clipping", lambda: bnb.optim.AdamW([p], percentile_clipping = 101)),
+            ("clipping_ademamix", lambda: bnb.optim.optimizer.Optimizer2State("ademamix", [p], percentile_clipping = 50)),
+            ("lamb", lambda: bnb.optim.LAMB8bit([p])),
             ("int8", lambda: bnb.nn.Linear8bitLt(4, 4)),
         ):
             try:
@@ -380,8 +406,11 @@ def test_optimizers_keep_8bit_state_and_int8_refuses():
     assert abs(out["moved"] - 0.1) < 1e-3 and out["fp16_moved"] > 0
     assert out["notices"] == 1 and out["sgd_notice"] == 1
     assert out["resumed_same"] and out["group_sizes"] == [1]
-    assert "amsgrad" in out["errors"]["amsgrad"] and "bitsandbytes" in out["errors"]["clipping"]
-    assert "load_in_8bit" in out["errors"]["int8"] and "bitsandbytes" in out["errors"]["lion"]
+    assert (
+        "amsgrad" in out["errors"]["amsgrad"] and "percentile_clipping" in out["errors"]["clipping"]
+    )
+    assert "bitsandbytes" in out["errors"]["clipping_ademamix"]
+    assert "load_in_8bit" in out["errors"]["int8"] and "bitsandbytes" in out["errors"]["lamb"]
     assert "8-bit state" in out["sgd_resume"]
     assert out["transposed"] == ["torch.uint8", True]
     assert out["migrated"] == ["torch.float32", 2, False]
@@ -536,3 +565,34 @@ def test_matmul_4bit_bias_grad_matches_dense():
     )
     assert out["unbatched"] == [[32], True, True], out
     assert out["batched"] == [[32], True, True], out
+
+
+def test_paged_optimizers_still_offload_their_state():
+    # Stand-in "paged" state is device memory: state offload used to skip it as if bitsandbytes paged it.
+    offload_path = os.path.join(REPO, "unsloth", "optimizers", "state_offload.py")
+    out = run(
+        f"""
+        assert shim.install() is True
+        import torch
+        import bitsandbytes as bnb
+        spec = importlib.util.spec_from_file_location("_unsloth_state_offload", {offload_path!r})
+        offload = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(offload)
+        result = {{}}
+        for name in ("PagedAdamW8bit", "PagedAdamW32bit", "PagedAdamW", "AdamW8bit"):
+            # Meta parameters: off the CPU, so only the paged check decides.
+            p = torch.nn.Parameter(torch.empty(64, 64, device = "meta"))
+            opt = getattr(bnb.optim, name)([p], lr = 1e-3)
+            result[name] = [bool(opt.is_paged), offload.offload_optimizer_state(opt) is not None]
+        # Real bitsandbytes paged state (unified memory) is still left alone.
+        real = torch.optim.AdamW([torch.nn.Parameter(torch.empty(4, device = "meta"))])
+        real.is_paged = True
+        result["real_paged"] = offload.offload_optimizer_state(real) is None
+        print("OUT " + json.dumps(result))
+        """
+    )
+    assert out["PagedAdamW8bit"] == [True, True]
+    assert out["PagedAdamW32bit"] == [True, True]
+    assert out["PagedAdamW"] == [True, True]
+    assert out["AdamW8bit"] == [False, True]
+    assert out["real_paged"] is True

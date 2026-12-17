@@ -58,6 +58,7 @@ MENTIONS = [
     "`<｜tool▁calls▁begin｜>`",
     "`<|tool_calls_section_begin|>`",
     "`<|tool_call_begin|>`",
+    "`<seed:tool_call>`",
 ]
 
 PROSE = [

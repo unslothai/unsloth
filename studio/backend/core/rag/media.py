@@ -16,6 +16,16 @@ UNSUPPORTED_MESSAGE = (
     "Images and videos need a multimodal embedding model. Pick EmbeddingGemma 2 "
     "(unsloth/embeddinggemma-2) under Settings > Embedding model, then upload again."
 )
+NO_MEDIA_PATH_MESSAGE = (
+    "Images and videos need either EmbeddingGemma 2 (unsloth/embeddinggemma-2) under "
+    "Settings > Embedding model, or a loaded chat model that can see images to describe them. "
+    "Pick one, then upload again."
+)
+
+DESCRIBE_FAILED_MESSAGE = (
+    "The loaded vision chat model could not describe this image or video, so nothing was "
+    "indexed. Check that the model is still loaded, then upload again."
+)
 
 
 PROJECTOR_FAILED_MESSAGE = (

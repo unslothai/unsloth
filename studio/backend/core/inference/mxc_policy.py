@@ -71,6 +71,13 @@ def dacl_fallback_enabled() -> bool:
         return False
 
 
+def _appcontainer_local_appdata(workdir: str) -> str:
+    # Windows derives the child's TEMP/TMP as <this>\Packages\<id>\AC\Temp but creates the
+    # profile under the real LocalAppData, so any other root names a missing TEMP (#23646).
+    host = os.environ.get("LOCALAPPDATA")
+    return os.path.realpath(host) if host and os.path.isdir(host) else workdir
+
+
 def _reject_grants_over_dacl_journal(grants: list[str]) -> None:
     # A workload that can write the journal chooses which ACLs wxc-exec rewrites on recovery.
     journal = os.path.normcase(os.path.realpath(mxc_runtime.dacl_state_path()))
@@ -585,7 +592,13 @@ def build_launch_request(
         for path in _approved_grants(getattr(plan, "approved_write_paths", ()))
         if not _within(path, workdir)
     ]
-    readwrite = [workdir, *approved_write]
+    private_temp_dir = getattr(plan, "private_temp_dir", None)
+    private_temp = (
+        [_safe_canonical_path(private_temp_dir, directory = True)]
+        if private_temp_dir is not None
+        else []
+    )
+    readwrite = [workdir, *approved_write, *private_temp]
     approved_read = [
         path
         for path in _approved_grants(getattr(plan, "approved_read_paths", ()))
@@ -614,8 +627,8 @@ def build_launch_request(
     # Downloads use the tool binaries on the isolated PATH, with no session-installed executables.
     if not rc_dir:
         workload_env = _with_session_packages(workload_env, workdir)
-    # MXC ProcessContainer validator requires LOCALAPPDATA; point it inside the session, not at the real profile
-    workload_env.setdefault("LOCALAPPDATA", workdir)
+    # Required by the MXC validator; the child sees Windows' rewrite to its package AC folder, not this value.
+    workload_env.setdefault("LOCALAPPDATA", _appcontainer_local_appdata(workdir))
     if rc_dir:
         wgetrc = os.path.join(rc_dir, "wgetrc")
         workload_env.update(
@@ -673,7 +686,7 @@ def build_launch_request(
         "launchLimitations": limitations,
         "approvedGrants": [
             {"path": path, "identity": _object_identity(path, directory = True)}
-            for path in (*approved_write, *approved_read)
+            for path in (*approved_write, *approved_read, *private_temp)
             if path in readwrite or path in readonly
         ],
     }
