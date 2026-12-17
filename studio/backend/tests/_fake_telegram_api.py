@@ -5,16 +5,7 @@
 
 It speaks the subset of the Bot API the channel uses (getMe, getUpdates long polling, sendMessage,
 sendPhoto, sendDocument, sendAnimation, sendVideo, sendChatAction, getFile and file downloads,
-deleteWebhook, inline keyboards with answerCallbackQuery and editMessageText) at `/bot<token>/<method>` and `/file/bot<token>/<path>`, plus a test control surface
-under `/_test/`:
-
-- POST /_test/text      {"text", "from_id"?, "chat_id"?, "reply_to"?}  -> queue an inbound message
-- POST /_test/document  {"path", "file_name"?, "caption"?, "mime_type"?} -> queue an inbound file
-- POST /_test/photo     {"path", "caption"?}                           -> queue an inbound photo
-- POST /_test/press     {"message_id", "data", "from_id"?}             -> press an inline button
-- POST /_test/conflict  {"on": bool}                                   -> getUpdates answers 409
-- GET  /_test/sent?after=<seq>                                         -> bot output since seq
-- GET  /_test/stats                                                    -> counters
+deleteWebhook, inline keyboards with answerCallbackQuery and editMessageText) at `/bot<token>/<method>` and `/file/bot<token>/<path>`.
 
 Everything stays in memory; files the bot uploads are written under `upload_dir`.
 """
@@ -398,8 +389,6 @@ class FakeTelegram:
                 url = urlparse(self.path)
                 parts = url.path.strip("/").split("/")
                 try:
-                    if parts[0] == "_test":
-                        return self._control(parts[1] if len(parts) > 1 else "")
                     if parts[0] == "file" and len(parts) >= 3 and parts[1] == f"bot{fake.token}":
                         fid = parts[3] if len(parts) > 3 else ""
                         p = fake._files.get(fid)
@@ -417,56 +406,6 @@ class FakeTelegram:
                     return self._send(404, {"ok": False})
                 except Exception as exc:  # surface server bugs to the test, not as a hang
                     return self._send(500, {"ok": False, "description": repr(exc)})
-
-            def _control(self, op: str):
-                params, _ = self._params()
-                if op == "text":
-                    u = fake.inject_text(
-                        params["text"],
-                        int(params.get("from_id") or OWNER_ID),
-                        params.get("chat_id"),
-                        params.get("reply_to"),
-                    )
-                elif op == "document":
-                    u = fake.inject_document(
-                        params["path"],
-                        params.get("file_name"),
-                        params.get("caption", ""),
-                        params.get("mime_type", "application/octet-stream"),
-                        int(params.get("from_id") or OWNER_ID),
-                    )
-                elif op == "photo":
-                    u = fake.inject_photo(
-                        params["path"],
-                        params.get("caption", ""),
-                        int(params.get("from_id") or OWNER_ID),
-                    )
-                elif op == "press":
-                    u = fake.press(
-                        int(params["message_id"]),
-                        params["data"],
-                        int(params.get("from_id") or OWNER_ID),
-                    )
-                elif op == "conflict":
-                    fake.conflict = bool(params.get("on"))
-                    return self._send(200, {"ok": True})
-                elif op == "sent":
-                    return self._send(200, {"sent": fake.sent_after(int(params.get("after") or 0))})
-                elif op == "stats":
-                    return self._send(
-                        200,
-                        {
-                            "calls": fake.calls,
-                            "sent": len(fake.sent),
-                            "pending_updates": len(fake._updates),
-                        },
-                    )
-                elif op == "fail":
-                    fake.fail_next[params["method"]] = int(params.get("count") or 1)
-                    return self._send(200, {"ok": True})
-                else:
-                    return self._send(404, {"ok": False})
-                return self._send(200, {"ok": True, "update": u})
 
         self.server = _QuietServer(("127.0.0.1", port), Handler)
         self.server.daemon_threads = True
@@ -550,15 +489,3 @@ def _int(v: Any) -> Optional[int]:
         return int(v)
     except (TypeError, ValueError):
         return None
-
-
-if __name__ == "__main__":
-    import sys
-
-    fake = FakeTelegram(token = sys.argv[1] if len(sys.argv) > 1 else "TEST:token")
-    print(fake.start(int(sys.argv[2]) if len(sys.argv) > 2 else 0), flush = True)
-    try:
-        while True:
-            time.sleep(3600)
-    except KeyboardInterrupt:
-        fake.stop()
