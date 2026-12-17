@@ -199,3 +199,9 @@ test("a row's Edit default config reaches the precision card of a folders-only M
   assert.match(section, /configureIntent=\{foldersOnly \? configureIntent : undefined\}/);
   assert.match(mlx, /useConfigureIntent\(\s*configureIntent,/);
 });
+
+test("with per-model memory off, the panel says Chat restores none of it", () => {
+  const panel = read("features/model-picker/components/model-generation-defaults.tsx");
+  assert.doesNotMatch(panel, /Sampling\s+still applies\./);
+  assert.match(panel, /so Chat does not\s+restore these when the model loads\. Saved sampling still applies to API\s+requests that leave it out\./);
+});

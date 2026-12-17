@@ -315,9 +315,9 @@ export function ModelGenerationDefaults({
 
       {rememberParamsPerModel ? null : (
         <p className="rounded-md border border-border bg-muted px-3 py-2 text-ui-12 leading-relaxed text-muted-foreground">
-          "Remember settings per model" is off in Settings, so the system
-          prompt, response limit and seed are stored but not restored. Sampling
-          still applies.
+          "Remember settings per model" is off in Settings, so Chat does not
+          restore these when the model loads. Saved sampling still applies to API
+          requests that leave it out.
         </p>
       )}
 
