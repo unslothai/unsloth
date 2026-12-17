@@ -49,11 +49,10 @@ def _run(tmp_path, dist, bf16):
             l for l in log.splitlines() if "CFL_RESULT" in l or "Unsloth" in l or "Error" in l
         )[-6000:]
     )
-    res = (
-        json.load(open(out, encoding = "utf-8"))
-        if os.path.exists(out)
-        else {"status": "NO_RESULT", "log": log[-4000:]}
-    )
+    if not os.path.exists(out):
+        return p.returncode, {"status": "NO_RESULT", "log": log[-4000:]}
+    with open(out, encoding = "utf-8") as f:
+        res = json.load(f)
     return p.returncode, res
 
 
