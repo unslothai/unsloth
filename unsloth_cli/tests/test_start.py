@@ -9131,6 +9131,28 @@ def test_hermes_retries_interrupted_link_relocation(tmp_path, monkeypatch, reuse
         assert (saved / name).samefile(moved / name)
 
 
+def test_hermes_continue_after_no_launch_relocation(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
+    root = _seed_hermes_user_home(monkeypatch, tmp_path)
+    homes = _record_hermes_homes(monkeypatch)
+    runner = CliRunner()
+    assert runner.invoke(start.start_app, ["hermes", "--persist"]).exit_code == 0
+    _seed_hermes_session(homes[0], "original")
+    moved = tmp_path / "moved"
+    root.rename(moved)
+    try:
+        root.symlink_to(moved, target_is_directory = True)
+    except OSError:
+        pytest.skip("needs symlink privilege")
+    monkeypatch.setenv("HERMES_HOME", str(moved))
+    assert runner.invoke(start.start_app, ["hermes", "--no-launch"]).exit_code == 0
+    root.unlink()
+    assert runner.invoke(start.start_app, ["--continue"]).exit_code == 0
+    assert homes[-1] == homes[0]
+    assert (homes[-1] / "memories").samefile(moved / "memories")
+    assert not root.exists()
+
+
 def test_hermes_rebinds_links_between_mount_aliases(tmp_path, monkeypatch):
     first = _seed_hermes_user_home(monkeypatch, tmp_path)
     saved = tmp_path / "saved"
@@ -9491,7 +9513,8 @@ def test_hermes_recipe_retains_custom_root_with_invalid_yaml(fake_studio, tmp_pa
     assert (homes[-1] / "memories").resolve() == (root / "profiles" / "work" / "memories").resolve()
 
 
-def test_hermes_bare_continue_keeps_recipe_servers(fake_studio, tmp_path, monkeypatch):
+@pytest.mark.parametrize("relocate", [False, True])
+def test_hermes_bare_continue_keeps_recipe_servers(fake_studio, tmp_path, monkeypatch, relocate):
     yaml = pytest.importorskip("yaml")
     root = _seed_hermes_user_home(monkeypatch, tmp_path)
     recipe = tmp_path / "agents" / "hermes"
@@ -9501,6 +9524,13 @@ def test_hermes_bare_continue_keeps_recipe_servers(fake_studio, tmp_path, monkey
     config = yaml.safe_load((recipe / "config.yaml").read_text())
     config["mcp_servers"] = {"local": {"command": "local-server"}}
     (recipe / "config.yaml").write_text(yaml.safe_dump(config))
+    if relocate:
+        storage = tmp_path / "storage"
+        recipe.rename(storage)
+        try:
+            recipe.symlink_to(storage, target_is_directory = True)
+        except OSError:
+            pytest.skip("needs symlink privilege")
     (root / "active_profile").write_text("work")
     monkeypatch.setenv("HERMES_HOME", str(recipe))
     seen = []
@@ -9514,6 +9544,11 @@ def test_hermes_bare_continue_keeps_recipe_servers(fake_studio, tmp_path, monkey
     for argv in (["hermes", "--persist"], ["--continue"]):
         result = runner.invoke(start.start_app, argv)
         assert result.exit_code == 0, result.output
+    if relocate:
+        recipe.unlink()
+        moved = tmp_path / "moved"
+        storage.rename(moved)
+        recipe.symlink_to(moved, target_is_directory = True)
     derived = next(recipe.parent.glob("hermes-*"))
     monkeypatch.setenv("HERMES_HOME", str(derived))
     for argv in (["hermes", "--persist", "--resume", "id"], ["--continue"]):

@@ -7224,8 +7224,8 @@ def _hermes_source_home(home: Path, *, resume: bool = False) -> Optional[tuple]:
     configured = os.environ.get("HERMES_HOME", "").strip()
     built = None
     if configured:
-        configured = str(Path(configured).expanduser().resolve(strict = False))
-        recipe = Path(configured)
+        # A saved recipe can remain at this logical path while its storage moves.
+        recipe = Path(configured).expanduser().absolute()
         origin = _hermes_mcp_manifest(recipe)[0]
         if resume:
             pinned = (_read_json_object(recipe / _HERMES_USER_FILES_MANIFEST) or {}).get("source")
@@ -7233,7 +7233,9 @@ def _hermes_source_home(home: Path, *, resume: bool = False) -> Optional[tuple]:
                 return Path(pinned), origin if origin is not None else pinned, recipe
         if origin is not None:
             # A home Unsloth built (the recipe exports HERMES_HOME=home) points back at its origin.
-            built, configured = Path(configured), origin
+            built, configured = recipe, origin
+        else:
+            configured = str(recipe.resolve(strict = False))
     source = _hermes_user_home(configured)
     if _same_hermes_path(source, home):
         configured = ""
@@ -10277,11 +10279,14 @@ def hermes(
             )
             if found is not None:
                 source, configured, built = found
-                source = source.resolve(strict = False)
                 pinned = built if resume is not None else None
                 saved = ctx.meta.get("hermes_home")
                 if isinstance(saved, str) and re.fullmatch(r"hermes(?:-[0-9a-f]{16})?", saved):
                     pinned = home.with_name(saved)
+                    # A --no-launch refresh can relocate this database's native
+                    # source without changing the last actual launch record.
+                    source = _hermes_saved_source(pinned) or source
+                source = source.resolve(strict = False)
                 selected = _hermes_session_home(home, source, pinned, resume)
                 if ctx.meta.get("unsloth_resume_hermes"):
                     # A pinned source is for this resume only. Keep the recipe's root
