@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-device served-OOM --fit-target growth, the ROCm BLAS reserve and the respawn cap (discussion 213)."""
-
 from __future__ import annotations
 
 import subprocess
@@ -100,7 +98,6 @@ def _flag(cmd, name):
 
 
 def _recovering_backend(hip = True, n_gpus = 3):
-    """Fake load_model that prices argv as the planner does and spawns via the real spawn hook; children OOM."""
     backend = LlamaCppBackend()
     backend._model_identifier = "unsloth/DeepSeek-V4.1-Flash-1214-GGUF"
     backend._server_socket_is_open = lambda: False
@@ -171,7 +168,6 @@ def test_startup_oom_device_is_not_a_served_oom():
 def test_discussion_213_respawns_grow_the_crashed_device_then_fall_back(hip_binary):
     backend, spawned = _recovering_backend()
     margins, results = _run(backend, spawned, 8)
-    # 512 planned margin + 512 MiB ROCm BLAS reserve on each device.
     assert margins[0] == "1024"
     assert margins[1:4] == ["1024,1024,2048", "1024,1024,4096", "1024,1024,8192"]
     assert margins[4:] == ["1024,1024,16384"] * 3
@@ -231,7 +227,6 @@ def test_cuda_child_gets_no_blas_reserve_but_per_device_growth(monkeypatch):
             dict(hip_child = False, n_devices = 0, oom_margins = {0: 2048}, uniform_headroom_mib = 1024),
             "2048,512",
         ),
-        # --device re-indexes the list: the reserve stays, the OOM growth is dropped.
         (
             ["--device", "ROCm1,ROCm2", "--fit-target", "512"],
             {},
@@ -318,7 +313,6 @@ def test_real_recovery_spawn_grows_only_the_crashed_device(tmp_path, monkeypatch
 
     with llama_cpp._automatic_recovery_load():
         grown, _b, _i = _real_spawn_cmd(tmp_path, backend_hook = crashed_on_device_1)
-    # Equal cards plan one broadcast value; only device 1 doubles from it, device 0 keeps it.
     (b,) = base
     assert grown == [b, max(b * 2, b + 1024)]
 
@@ -333,7 +327,6 @@ def test_a_non_oom_respawn_keeps_the_device_margin(hip_binary):
     backend.load_model(INTENT)
     assert backend._respawn_if_dead()
     grown = _fitt(spawned[-1])
-    # The next child exits for another reason (an external stop): no OOM in its log.
     backend._process = _dead_child([FOUND, READY], spawned[-1])
     real_load = backend.load_model
 
@@ -378,7 +371,6 @@ def test_a_user_fit_target_keeps_its_value_off_the_struck_device(tmp_path, hip_b
         extra_args = ("--fit-target", "8192"),
     )
     plain, _b, _i = _real_spawn_cmd(tmp_path, intent = intent)
-    # The user's reserve as given: no ROCm reserve added on top.
     assert plain == [8192]
     with llama_cpp._automatic_recovery_load():
         grown, _b, _i = _real_spawn_cmd(tmp_path, intent = intent, backend_hook = crashed_on_device_1)
@@ -416,9 +408,7 @@ def test_a_widened_mask_keeps_the_margin_on_the_gpu_that_ran_out(monkeypatch):
         backend._gpu_oom_headroom_mib(INTENT),
     )
     planned = ["/x/llama-server", "--fit", "on", "--fit-target", "2048"]
-    # Widened from GPU 2 alone to 0, 1, 2: the margin lands on ordinal 2, not 0.
     assert _fitt(backend._device_fit_target_argv(planned, {}, (0, 1, 2))) == "1024,1024,2048"
-    # A mask without GPU 2 keeps the uniform headroom the planner priced.
     assert _fitt(backend._device_fit_target_argv(planned, {}, (0, 1))) == "2048"
 
 
@@ -436,7 +426,6 @@ def test_an_unattributed_oom_restores_the_uniform_growth(monkeypatch):
     backend._gpu_oom_device = (first, 0)
     backend._note_gpu_oom_strike(INTENT, first)
     assert backend._gpu_oom_device_margins is not None
-    # The next child runs out of memory without a "current device:" line.
     second = type("P", (), {"args": ["/x/llama-server", "--fit", "on", "--fit-target", "2048"]})()
     backend._note_gpu_oom_strike(INTENT, second)
     assert backend._gpu_oom_device_margins is None

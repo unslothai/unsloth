@@ -1415,7 +1415,6 @@ def _bundled_hip_present(binary_dir: str) -> bool:
 
 
 def _bundled_hip_backend(binary_dir: str) -> bool:
-    """A HIP backend in the bundle on any OS: Linux .so or Windows ggml-hip.dll."""
     if _bundled_hip_present(binary_dir):
         return True
     try:
@@ -1427,9 +1426,7 @@ def _bundled_hip_backend(binary_dir: str) -> bool:
 def _oom_margins_for_child(
     margins: Mapping[tuple[str, int], float], child_ids: Optional[Sequence[int]]
 ) -> dict[int, float]:
-    """Saved OOM margins as ordinals of the child about to spawn. Keys are ("p", physical id) when
-    the crashed child was pinned, else ("o", ordinal) for an unpinned one. Any margin that cannot be
-    placed on the new mask drops them all, so the respawn keeps the uniform OOM headroom instead."""
+    """Re-key OOM margins ("p" physical id, "o" ordinal) onto the new mask; {} if any cannot be placed."""
     ids = [int(i) for i in child_ids] if child_ids else []
     out: dict[int, float] = {}
     for (kind, value), mib in margins.items():
@@ -2819,8 +2816,6 @@ def _fit_target_device_argv(
     uniform_headroom_mib: float = 0.0,
     user_fit_target: bool = False,
 ) -> list[str]:
-    """``cmd`` with the ROCm BLAS reserve; OOM-struck child devices grow, others drop the uniform OOM headroom.
-    A user's own --fit-target never held that headroom: it gets no reserve and keeps its value off the struck devices."""
     out = list(cmd)
     at = None
     for k in range(len(out) - 2, -1, -1):
@@ -2836,7 +2831,6 @@ def _fit_target_device_argv(
             break
     if fit in ("off", "0", "false", "no"):
         return out
-    # Knobs read os.environ, not the child env; the ROCm reserve is multi-GPU only (discussion 213).
     blas = (
         _rocm_blas_margin_mib()
         if hip_child and int(n_devices or 0) >= 2 and not user_fit_target
@@ -52292,7 +52286,6 @@ class LlamaCppBackend:
                         intent, _oom_notice = fallback
                         logger.warning(_oom_notice)
                     self._note_gpu_oom_strike(intent, proc)
-                # Any respawn of the struck load keeps its device margins, whatever this exit was.
                 _dev_margins = getattr(self, "_gpu_oom_device_margins", None)
                 if _dev_margins is not None and _dev_margins[0] == self._metal_oom_key(intent):
                     _oom_recovery = (
@@ -52593,7 +52586,6 @@ class LlamaCppBackend:
             counted = getattr(self, "_child_gpu_count", None)
             n_devices = len(child_ids) if child_ids else 0
             if not n_devices:
-                # Manual mode leaves child_ids empty; the probe's device count stands in.
                 n_devices = int(getattr(self, "_detected_gpu_count", 0) or 0)
             if not n_devices and counted is not None:
                 n_devices = counted[1]
@@ -52623,8 +52615,7 @@ class LlamaCppBackend:
     def _note_gpu_oom_device(self, key, proc) -> Optional[int]:
         named = getattr(self, "_gpu_oom_device", None)
         if not _oom_respawn_per_device_enabled() or named is None or named[0] is not proc:
-            # An OOM that names no device could be on any card: drop the targeted map so the
-            # respawn keeps the uniform headroom on all of them.
+            # An OOM naming no device could be on any card: drop per-device margins (uniform headroom).
             self._gpu_oom_device_margins = None
             return None
         device = named[1]
@@ -52646,14 +52637,12 @@ class LlamaCppBackend:
         return device
 
     def _gpu_oom_respawn_allowed(self, intent) -> bool:
-        """False once served-OOM respawns are spent; fallbacks share the count until a user load or unload."""
         count = int(getattr(self, "_gpu_oom_respawns", None) or 0) + 1
         self._gpu_oom_respawns = count
         cap = _gpu_oom_max_respawns()
         return not (cap and count > cap)
 
     def _gpu_oom_fallback(self, intent):
-        """Next served-OOM fallback: drafter off, then half the context and slots, then fewer GPU layers."""
         stage = int(getattr(self, "_gpu_oom_fallback_stage", None) or 0)
         n = int(getattr(self, "_gpu_oom_respawns", None) or 0)
         lead = f"The model ran out of GPU memory {n} times while serving, so Studio reloaded it"
