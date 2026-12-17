@@ -717,3 +717,9 @@ def test_rank_local_compile_or_vote_failure_keeps_the_collectives_aligned(name):
         assert s["grads"] == [384.0] * 3, (s0, s1)
     assert s0["votes"] == s1["votes"] > 0, (s0, s1)
     assert s0["schedule"] == s1["schedule"], (s0, s1)
+
+
+def test_late_packed_rows_are_vetoed_as_packed():
+    r = _results()
+    s = r[1]["late_packed"]
+    assert s["why"] == "packed / padding-free rows under DDP", s["why"]
