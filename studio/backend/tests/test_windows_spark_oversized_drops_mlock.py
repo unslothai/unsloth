@@ -22,7 +22,7 @@ from .test_llama_cpp_placement import _backend, _launch
 
 GIB = 1024**3
 
-# Readings from the Spark's Studio backend log (task 0356).
+# Readings from the Spark's Studio backend log.
 _SPARK_DRIVER_FREE_MIB = 63_432
 _SPARK_POOL_MIB = 112_350
 _SPARK_AVAIL_MIB = 55 * 1024
