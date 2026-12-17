@@ -172,8 +172,6 @@ def test_discussion_213_respawns_grow_the_crashed_device_then_fall_back(hip_bina
     margins, results = _run(backend, spawned, 8)
     assert margins[0] == "1024"
     assert margins[1:4] == ["1024,1024,2048", "1024,1024,4096", "1024,1024,8192"]
-    # Past the cap: drafter off, then fewer GPU layers. The user's explicit context and
-    # --parallel are never reduced (discussion 213: a chosen 1M context is sized, not shrunk).
     assert margins[4:] == ["1024,1024,16384"] * 2
     assert "--model-draft" in spawned[3] and "--model-draft" not in spawned[4]
     for cmd in spawned:
@@ -459,7 +457,6 @@ def test_an_unattributed_oom_restores_the_uniform_growth(monkeypatch):
 
 
 def test_the_context_fallback_halves_the_served_context():
-    # A Studio-derived context halves what the crashed child served (fitting may have cut it).
     backend = LlamaCppBackend()
     backend._gpu_oom_fallback_stage = 1
     backend._gpu_oom_respawns = 4
@@ -474,12 +471,10 @@ def test_the_context_fallback_halves_the_served_context():
     )
     smaller, _notice = backend._gpu_oom_fallback(asked)
     assert smaller.n_ctx == 8192 and smaller.max_seq_length_auto_derived
-    # An Auto context (0) halves what was served and stays Studio's for the next fit.
     backend._gpu_oom_fallback_stage = 1
     auto, _notice = backend._gpu_oom_fallback(
         replace(asked, n_ctx = 0, max_seq_length_auto_derived = False)
     )
     assert (auto.n_ctx, auto.max_seq_length_auto_derived) == (8192, True)
-    # The same context chosen by the user is never reduced; no other fallback is left here.
     backend._gpu_oom_fallback_stage = 1
     assert backend._gpu_oom_fallback(replace(asked, max_seq_length_auto_derived = False)) is None

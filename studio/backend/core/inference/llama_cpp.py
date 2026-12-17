@@ -52692,9 +52692,6 @@ class LlamaCppBackend:
                         f"{lead} without the draft model (speculative decoding off) to free VRAM.",
                     )
             elif stage == 2:
-                # Only Studio's own picks shrink: a context or slot count the user chose is sized,
-                # never reduced (discussion 213). Halve what the crashed child served: fitting may
-                # have cut Studio's request already.
                 asked = int(intent.n_ctx or 0)
                 explicit_ctx = asked > 0 and not intent.max_seq_length_auto_derived
                 served = int(getattr(self, "_kv_cache_context_total", 0) or 0)
