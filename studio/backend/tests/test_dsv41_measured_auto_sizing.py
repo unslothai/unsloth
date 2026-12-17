@@ -96,9 +96,18 @@ def test_stream_compute_kill_switch(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "pool, want", [(101_668, 2048.0), (65_536, 2048.0), (204_800, 4096.0), (0, 2048.0)]
+    "pool, want",
+    [
+        (101_668, 2048.0),
+        (65_536, 2048.0),
+        (204_800, 4096.0),
+        (0, 2048.0),
+        (24_576, 1024.0),
+        (16_384, 1024.0),
+        (8_192, 819.2),
+    ],
 )
-def test_unified_margin_is_two_gib_or_two_percent(pool, want):
+def test_unified_margin_tiers(pool, want):
     assert lc._unified_fit_margin_mib(pool, env = {}) == want
 
 

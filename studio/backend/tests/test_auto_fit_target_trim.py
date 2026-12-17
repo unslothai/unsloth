@@ -372,8 +372,7 @@ def test_windows_integrated_gpu_gets_no_sysmem_margin(tmp_path, monkeypatch):
     monkeypatch.setattr(B, "_sysmem_fallback_risk", staticmethod(lambda binary = None: True))
     monkeypatch.setattr(B, "_integrated_cuda_gpu_ids", staticmethod(lambda: {0}))
     _b, cmd = _launch(tmp_path, [(0, 15000, 16384)], 24 * GIB)
-    # Only the unified-memory margin: 10% of the 16 GiB pool, not the Windows sysmem margin.
-    assert _fit_target(cmd) == "1638"
+    assert _fit_target(cmd) is None
 
 
 def test_a_lowered_budget_keeps_the_budget_reserve(tmp_path, monkeypatch):
@@ -410,15 +409,13 @@ def test_a_lone_integrated_gpu_keeps_the_default_margin(tmp_path, monkeypatch, p
     monkeypatch.setattr(B, probe, staticmethod(lambda: {0}))
     _b, cmd = _launch(tmp_path, [(0, 15000, 16384)], 24 * GIB)
     assert cmd[cmd.index("--fit") + 1] == "on"
-    # No trim; the unified-memory margin keeps 10% of the 16 GiB pool for the host.
-    assert _fit_target(cmd) == "1638"
+    assert _fit_target(cmd) is None
 
 
 def test_a_picked_integrated_gpu_keeps_the_default_margin(tmp_path, monkeypatch):
     monkeypatch.setattr(B, "_integrated_cuda_gpu_ids", staticmethod(lambda: {1}))
     _b, cmd = _launch(tmp_path, [(0, 7788, 8188), (1, 15000, 16384)], 24 * GIB, gpu_ids = [1])
-    # No trim; the unified-memory margin keeps 10% of the 16 GiB pool for the host.
-    assert _fit_target(cmd) == "1638"
+    assert _fit_target(cmd) is None
 
 
 def test_a_small_card_beside_a_large_one_gets_its_own_margin(tmp_path, monkeypatch):

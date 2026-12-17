@@ -8989,13 +8989,16 @@ _UNIFIED_FIT_MARGIN_ENV = "UNSLOTH_UNIFIED_FIT_MARGIN_MIB"
 _UNIFIED_FIT_MARGIN_MIN_MIB = 2048.0
 _UNIFIED_FIT_MARGIN_POOL_FRAC = 0.02
 _UNIFIED_FIT_MARGIN_SMALL_POOL_FRAC = 0.10
+# Pools below this keep 1 GiB, not 2: the 2 GiB floor answers a 100 GiB GTT heap filled to 99.17 GiB.
+_UNIFIED_FIT_MARGIN_LARGE_POOL_MIB = 48 * 1024
+_UNIFIED_FIT_MARGIN_SMALL_MIN_MIB = 1024.0
 _DSV41_STREAM_COMPUTE_ENV = "UNSLOTH_DSV41_STREAM_COMPUTE"
 
 
 def _unified_fit_margin_mib(pool_mib: float, env: Optional[Mapping[str, str]] = None) -> float:
     """Free memory kept on a GPU that shares system RAM (APU, iGPU, GB10), so the desktop and
-    page cache are not starved: max(2 GiB, 2% of the pool). UNSLOTH_UNIFIED_FIT_MARGIN_MIB sets
-    it in MiB; 0 turns it off. Pools under 20 GiB keep at most 10% of themselves."""
+    page cache are not starved: max(2 GiB, 2% of the pool), max(1 GiB, 2%) under 48 GiB. UNSLOTH_UNIFIED_FIT_MARGIN_MIB sets
+    it in MiB; 0 turns it off. Small pools keep at most 10% of themselves."""
     raw = (os.environ if env is None else env).get(_UNIFIED_FIT_MARGIN_ENV)
     if raw is not None and str(raw).strip():
         try:
@@ -9003,7 +9006,12 @@ def _unified_fit_margin_mib(pool_mib: float, env: Optional[Mapping[str, str]] = 
         except ValueError:
             pass
     pool = max(0.0, float(pool_mib or 0.0))
-    margin = max(_UNIFIED_FIT_MARGIN_MIN_MIB, _UNIFIED_FIT_MARGIN_POOL_FRAC * pool)
+    floor = (
+        _UNIFIED_FIT_MARGIN_SMALL_MIN_MIB
+        if 0 < pool < _UNIFIED_FIT_MARGIN_LARGE_POOL_MIB
+        else _UNIFIED_FIT_MARGIN_MIN_MIB
+    )
+    margin = max(floor, _UNIFIED_FIT_MARGIN_POOL_FRAC * pool)
     # A small carve-out (an 8 GB APU, a 1.5 GB iGPU heap) cannot give up 2 GiB: at most 10% of it.
     return min(margin, _UNIFIED_FIT_MARGIN_SMALL_POOL_FRAC * pool) if pool > 0 else margin
 
