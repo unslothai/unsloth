@@ -9116,6 +9116,16 @@ def test_hermes_resume_follows_a_relocated_native_home(
         assert homes[-1] == homes[-2]
 
 
+def _seed_hermes_session(home, name):
+    db = sqlite3.connect(home / "state.db")
+    try:
+        db.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT)")
+        db.execute("INSERT INTO sessions VALUES (?, ?)", (name, name + " session"))
+        db.commit()
+    finally:
+        db.close()
+
+
 def test_hermes_direct_resume_finds_legacy_id_after_new_launch(fake_studio, tmp_path, monkeypatch):
     pytest.importorskip("yaml")
     root = _seed_hermes_user_home(monkeypatch, tmp_path)
@@ -9127,23 +9137,14 @@ def test_hermes_direct_resume_finds_legacy_id_after_new_launch(fake_studio, tmp_
         saved / start._HERMES_MCP_MANIFEST, {"origin": str(root), "servers": []}
     )
 
-    def seed(home, name):
-        db = sqlite3.connect(home / "state.db")
-        try:
-            db.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT)")
-            db.execute("INSERT INTO sessions VALUES (?, ?)", (name, name + " session"))
-            db.commit()
-        finally:
-            db.close()
-
     homes = _record_hermes_homes(monkeypatch)
-    seed(saved, "legacy")
+    _seed_hermes_session(saved, "legacy")
     runner = CliRunner()
     argv = ["hermes", "--persist"]
     assert runner.invoke(start.start_app, argv).exit_code == 0
     current = homes[-1]
     assert current != saved
-    seed(current, "new")
+    _seed_hermes_session(current, "new")
     for args, expected in (
         (["--resume", "legacy"], saved),
         (["--continue"], current),
@@ -9186,23 +9187,26 @@ def test_hermes_continue_keeps_database_when_two_profiles_become_aliases(
     for profile in (first, second):
         monkeypatch.setenv("HERMES_HOME", str(profile))
         assert runner.invoke(start.start_app, ["hermes", "--persist"]).exit_code == 0
-        (homes[-1] / "state.db").write_text(profile.name)
+        _seed_hermes_session(homes[-1], profile.name + "-id")
     first.rename(tmp_path / "previous")
     try:
         first.symlink_to(second, target_is_directory = True)
     except OSError:
         pytest.skip("needs symlink privilege")
-    monkeypatch.setenv("HERMES_HOME", str(homes[-1]))
-    for args in (["--continue"], ["hermes", "--persist", "--resume", "second-id"]):
+    primary, secondary = homes
+    argv = ["hermes", "--persist", "--resume"]
+    for origin, args, expected in (
+        (secondary, ["--continue"], secondary),
+        (secondary, argv + ["second-id"], secondary),
+        (second, argv + ["second-id"], secondary),
+        (primary, argv + ["first-id"], primary),
+        (second, argv + ["second-id"], secondary),
+        (second, argv + ["first-id session"], primary),
+    ):
+        monkeypatch.setenv("HERMES_HOME", str(origin))
         result = runner.invoke(start.start_app, args)
         assert result.exit_code == 0, result.output
-        assert (homes[-1] / "state.db").read_text() == "second"
-    monkeypatch.setenv("HERMES_HOME", str(second))
-    assert (
-        runner.invoke(start.start_app, ["hermes", "--persist", "--resume", "second-id"]).exit_code
-        == 0
-    )
-    assert (homes[-1] / "state.db").read_text() == "second"
+        assert homes[-1] == expected
 
 
 def test_hermes_bare_continue_reuses_last_profile(fake_studio, tmp_path, monkeypatch):

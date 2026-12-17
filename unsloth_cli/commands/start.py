@@ -7479,35 +7479,35 @@ def _hermes_session_home(
     home: Path,
     source: Path,
     pinned: Optional[str] = None,
+    target: Optional[str] = None,
 ) -> Path:
     # Distinct profile databases can outlive a change that aliases their sources.
-    if isinstance(pinned, str) and re.fullmatch(r"hermes(?:-[0-9a-f]{16})?", pinned):
-        saved = home.with_name(pinned)
-        if (
-            not saved.is_symlink()
-            and not _is_junction(saved)
-            and _same_hermes_path(_hermes_saved_source(saved), source)
-        ):
-            return saved
-    # A previous recipe can still be running. Never retarget its links to another profile.
     previous = _hermes_saved_source(home)
-    if previous is None or previous == source:
+    if previous is None:
         return home
-    # Prefer the exact recorded name over an alias if both have a database.
-    alias = home if _same_hermes_path(previous, source) else None
-    for candidate in sorted(home.parent.glob("hermes-*")):
-        if not re.fullmatch(r"hermes-[0-9a-f]{16}", candidate.name):
+    exact, aliases = [], []
+    for candidate in (home, *sorted(home.parent.glob("hermes-*"))):
+        if candidate != home and not re.fullmatch(r"hermes-[0-9a-f]{16}", candidate.name):
             continue
         with contextlib.suppress(OSError, RuntimeError):
             if candidate.is_symlink() or _is_junction(candidate):
                 continue
-            recorded = _hermes_saved_source(candidate)
+            recorded = previous if candidate == home else _hermes_saved_source(candidate)
             if recorded == source:
-                return candidate
-            if alias is None and _same_hermes_path(recorded, source):
-                alias = candidate
-    if alias is not None:
-        return alias
+                exact.append(candidate)
+            elif _same_hermes_path(recorded, source):
+                aliases.append(candidate)
+    matches = exact + aliases
+    if matches:
+        # A pinned recipe wins ties. For a named resume, prefer the database
+        # containing the exact ID before trying a matching session title.
+        matches.sort(key = lambda path: path.name != pinned)
+        if target and len(matches) > 1:
+            for exact_id in (True, False):
+                for candidate in matches:
+                    if _hermes_has_session(candidate, target, exact_id = exact_id):
+                        return candidate
+        return matches[0]
     digest = hashlib.sha256(os.fsencode(os.path.normcase(source)))
     while True:
         selected = home.with_name(f"hermes-{digest.hexdigest()[:16]}")
@@ -10222,7 +10222,7 @@ def hermes(
                     and _same_hermes_path(built.parent, home.parent)
                 ):
                     pinned = built.name
-                selected = _hermes_session_home(home, source, pinned)
+                selected = _hermes_session_home(home, source, pinned, resume)
                 if ctx.meta.get("unsloth_resume_hermes"):
                     # A pinned source is for this resume only. Keep the recipe's root
                     # (including the implicit empty origin) for subsequent launches.
