@@ -125,7 +125,6 @@ def _cached_hub_snapshot_file(
     *,
     allow_older_snapshots: bool = False,
 ) -> Optional[str]:
-    """``refs/main`` first; newest older snapshot only if opted in and ``refs/main`` has neither file nor tombstone."""
     if not repo_id or not filename:
         return None
     from huggingface_hub import constants, try_to_load_from_cache

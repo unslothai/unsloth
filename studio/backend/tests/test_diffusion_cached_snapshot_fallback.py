@@ -42,7 +42,6 @@ class _Cache:
             if not dangling:
                 blob.write_bytes(data)
             os.symlink(os.path.relpath(blob, entry.parent), entry)
-        # Explicit, increasing mtimes so "newest" does not depend on the filesystem clock resolution.
         self._stamp += 10
         for p in (snap, entry):
             if p.exists() or p.is_symlink():
@@ -197,7 +196,6 @@ def test_older_encoder_with_a_foreign_header_is_not_reused(tmp_path, monkeypatch
     old.mkdir(parents = True)
     new.mkdir()
     enc = _encoder().to(torch.bfloat16)
-    # A header from another scheme under the FP8 name (e.g. a partial re-upload): never reused.
     path = _container(old, FP8_NAME, enc.state_dict(), tpq.TE_PREQUANT_FORMAT, "int8")
     (repo / "refs" / "main").write_text(new.name)
     fam = get_family("qwen-image-2.1")
