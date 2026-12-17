@@ -6531,7 +6531,6 @@ def _apple_cpu_moe_threads(
     env: Mapping[str, str],
     sysctl = None,
 ) -> Optional[int]:
-    """Super + half the Performance cores for macOS CPU-MoE launches; llama.cpp's default counts Super only."""
     if sys.platform != "darwin" or str(env.get(APPLE_FAST_CORES_ENV, "")).strip() == "0":
         return None
     args = [str(arg) for arg in argv]
@@ -6549,7 +6548,7 @@ def _apple_cpu_moe_threads(
         return None
     super_cores = read("hw.perflevel0.physicalcpu") or 0
     performance_cores = read("hw.perflevel1.physicalcpu") or 0
-    # Measured on M5 Max with CPU experts: 12 threads decode 4.8-6.2% faster than 6, and 18 is 2-6% slower.
+    # Measured on M5 Max, CPU experts: 12 threads decode 4.8-6.2% faster than 6; 18 is 2-6% slower.
     threads = super_cores + performance_cores // 2
     if super_cores <= 0 or threads <= super_cores:
         return None
