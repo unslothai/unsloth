@@ -831,7 +831,7 @@ class _LocalShardMixin:
             if key == "gnorm_vec" and not restored:
                 raw[_GNORM_UNSEEDED] = True
         if not move_to_device:
-            # Host-staged load: free this parameter's device state before the next init_state allocates.
+            # Free this parameter's device state before the next init_state allocates.
             for key, value in raw.items():
                 if (
                     torch.is_tensor(value)

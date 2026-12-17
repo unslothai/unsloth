@@ -14,7 +14,6 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(_ROOT, "tests", "_shared"))
 
 N_PARAMS = 16
-# Two 8-bit moments of one 1024x1024 weight: 2 MiB.
 ONE_PARAM_8BIT = 2 << 20
 
 
