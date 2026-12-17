@@ -501,6 +501,7 @@ export function ConnectorsPage() {
     useConnectorsDeepLink.setState({ entryId: null });
     const entry = catalog.find((row) => row.id === deepEntry);
     // From the + menu: the add page first, never a sign-in window straight away.
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the deep link is consumed once
     if (entry) pickEntry(entry, false);
   });
 
