@@ -1574,7 +1574,7 @@ def test_strata_on_windows_skips_gpu_ids_windows_lists_as_another_card(monkeypat
     ]
     monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {"devices": devices})
     monkeypatch.setattr(managed_engine, "_windows_amd_adapter_names", lambda: [igpu, r9700, r9700])
-    assert managed_engine._windows_rows_matching_hip() == {1}
+    assert managed_engine._windows_rows_matching_hip() == {1: True}
 
     class Reached(Exception):
         pass
@@ -1624,7 +1624,7 @@ def test_strata_on_windows_skips_gpu_ids_windows_lists_as_another_card(monkeypat
         "_windows_amd_adapter_names",
         lambda: ["AMD Radeon RX 6500 XT", "AMD Radeon RX 7900 XTX", "AMD Radeon RX 9070 XT"],
     )
-    assert managed_engine._windows_rows_matching_hip() == {2}
+    assert managed_engine._windows_rows_matching_hip() == {2: True}
     swapped = [
         {"index": 0, "name": "AMD Radeon RX 5700 XT"},
         {"index": 1, "name": "AMD Radeon RX6500 XT"},
@@ -1649,6 +1649,22 @@ def test_strata_on_windows_skips_gpu_ids_windows_lists_as_another_card(monkeypat
         managed_engine, "_windows_amd_adapter_names", lambda: ["AMD Radeon RX 9070 XT", r9700, igpu]
     )
     assert managed_engine._windows_rows_matching_hip() is None
+    # A matching discrete card beside a matching integrated one: the default takes the discrete card.
+    four = [*swapped_with_igpu, {"index": 3, "name": r9700}]
+    monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {"devices": four})
+    monkeypatch.setattr(
+        managed_engine,
+        "_windows_amd_adapter_names",
+        lambda: ["AMD Radeon RX 9070 XT", r9700, igpu, r9700],
+    )
+    assert managed_engine._windows_rows_matching_hip() == {2: False, 3: True}
+    monkeypatch.setattr(
+        managed_engine, "resolve_requested_gpu_ids", lambda ids: list(ids) if ids else [0, 2, 3, 1]
+    )
+    seen.clear()
+    with pytest.raises(Reached):
+        managed_engine.validate_load("strata", SimpleNamespace(gpu_ids = None))
+    assert seen == [[3]]
     pair = [{"index": 0, "name": r9700}, {"index": 1, "name": igpu, "unified_memory": True}]
     monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {"devices": pair})
     monkeypatch.setattr(managed_engine, "_windows_amd_adapter_names", lambda: [igpu, r9700])

@@ -148,8 +148,9 @@ def _windows_amd_adapter_names() -> list[str] | None:
     return [line.strip() for line in done.stdout.splitlines() if line.strip()]
 
 
-def _windows_rows_matching_hip() -> set[int] | None:
-    """GPU ids where Windows's AMD adapter list and HIP name the same card; None unless only some do."""
+def _windows_rows_matching_hip() -> dict[int, bool] | None:
+    """{GPU id: is discrete} where Windows's AMD adapter list and HIP name the same card; None
+    unless only some do."""
     names = _windows_amd_adapter_names()
     if not names or len(names) < 2:
         return None
@@ -176,7 +177,7 @@ def _windows_rows_matching_hip() -> set[int] | None:
     # Only integrated ids left (or none): steering there turns a discrete default into a failing load.
     if not usable & discrete or len(usable) == len(devices):
         return None
-    return usable
+    return {gpu_id: gpu_id in discrete for gpu_id in usable}
 
 
 def _card_numbers(name: str, platform: str, gpu_ids: list[int]) -> list[int]:
@@ -227,8 +228,9 @@ def validate_load(engine: str, request) -> list[int]:
         # Before the support checks below, so they read the card the engine will run on.
         usable = _windows_rows_matching_hip()
         if usable and not request.gpu_ids:
-            gpu_ids = [i for i in resolve_requested_gpu_ids(None) if i in usable][:1] or gpu_ids
-        elif usable and not usable.issuperset(gpu_ids):
+            picks = [i for i in resolve_requested_gpu_ids(None) if i in usable]
+            gpu_ids = sorted(picks, key = lambda i: not usable[i])[:1] or gpu_ids
+        elif usable and not usable.keys() >= set(gpu_ids):
             refused = next(gpu_id for gpu_id in gpu_ids if gpu_id not in usable)
             raise ValueError(
                 f"{server.name} cannot run on GPU {refused} on this PC: Windows lists the AMD "
