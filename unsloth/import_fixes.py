@@ -170,6 +170,12 @@ if not UNSLOTH_ENABLE_LOGGING:
     )
     # torch >= 2.11: torchao logs failed _C*.so loads (ABI tag/arch) then falls back; harmless.
     logging.getLogger("torchao").addFilter(HideLoggingMessage("Failed to load "))
+    # transformers 5: a pre-quantized bitsandbytes repo whose quantised weights are all MoE expert stacks (Qwen4 MoE
+    # lists every nn.Linear in llm_int8_skip_modules) leaves replace_with_bnb_linear nothing to swap, and it then warns
+    # with a message copied from the eetq integration. The load is correct; hide that one message on that logger.
+    logging.getLogger("transformers.integrations.bitsandbytes").addFilter(
+        HideLoggingMessage("You are loading your model using eetq but no linear modules were found")
+    )
     # SyntaxWarning: invalid escape sequence '\.'
     warnings.filterwarnings("ignore", message = "invalid escape sequence", category = SyntaxWarning)
     # PYTORCH_CUDA_ALLOC_CONF is deprecated warning from torch
