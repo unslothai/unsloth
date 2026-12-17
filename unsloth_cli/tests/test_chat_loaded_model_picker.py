@@ -307,6 +307,17 @@ def test_a_warm_hub_gguf_does_not_require_local_hub_access(studio, monkeypatch):
     assert studio["loads"][0]["gguf_variant"] == "Q4_K_M"
 
 
+@pytest.mark.parametrize("engine", ["vllm", "sglang"])
+def test_a_managed_engine_gguf_skips_the_local_runtime_check(studio, monkeypatch, engine):
+    studio["status"].update(is_gguf = False, engine = engine)
+    monkeypatch.setattr(
+        chatmod, "resolve_model_config", lambda *a, **k: pytest.fail("unexpected local preflight")
+    )
+    result = _chat("\n/exit\n")
+    assert result.exit_code == 0, result.output
+    assert studio["loads"][0]["model_path"] == LOADED
+
+
 def test_native_session_rechecks_the_file_before_each_turn(studio, monkeypatch):
     studio["status"].update(
         model_identifier = None, active_model = "native.gguf", native_load_id = "load-A"

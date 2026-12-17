@@ -402,7 +402,11 @@ def chat(
             err.print("Studio cannot identify this native model. Update Studio or unload it first.")
             raise typer.Exit(code = 1)
         picker_guard = {"expected_resident": key} if key else {"require_idle": True}
-        warm_gguf = bool(resident and model == resident and status.get("is_gguf"))
+        # Managed engines report is_gguf False and need no local llama-server.
+        serves_gguf = status.get("is_gguf") or (
+            status.get("gguf_variant") and status.get("engine") not in (None, "auto")
+        )
+        warm_gguf = bool(resident and model == resident and serves_gguf)
         attach_native = warm_gguf and not status.get("model_identifier")
         if attach_native:
             if image_generator:
