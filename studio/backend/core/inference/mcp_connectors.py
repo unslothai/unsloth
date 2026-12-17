@@ -215,6 +215,13 @@ CONNECTORS: tuple[Connector, ...] = (
         ),
     ),
     _popular(
+        "linear",
+        "Linear",
+        "Find and update issues, projects and cycles.",
+        "https://mcp.linear.app/mcp",
+        "https://linear.app/docs/mcp",
+    ),
+    _popular(
         "huggingface",
         "Hugging Face",
         "Find models, datasets, Spaces and papers.",
@@ -295,6 +302,13 @@ CONNECTORS: tuple[Connector, ...] = (
         "Query and manage databases.",
         "https://mcp.supabase.com/mcp",
         "https://supabase.com/docs/guides/getting-started/mcp",
+    ),
+    _work(
+        "posthog",
+        "PostHog",
+        "Query analytics, feature flags and errors.",
+        "https://mcp.posthog.com/mcp",
+        "https://posthog.com/docs/model-context-protocol",
     ),
     _work(
         "monday",

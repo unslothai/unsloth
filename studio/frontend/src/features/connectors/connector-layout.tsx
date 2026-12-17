@@ -217,7 +217,7 @@ export function CopyField({ id, value, label }: { id: string; value: string; lab
 
 const SVG_LOGO_IDS = new Set([
   "slack", "notion", "hubspot", "zapier", "github", "atlassian", "airtable", "clickup", "intercom",
-  "webflow", "stripe", "supabase", "discord", "dropbox", "canva", "monday",
+  "webflow", "stripe", "supabase", "discord", "dropbox", "canva", "monday", "linear", "posthog",
 ]);
 
 const PNG_LOGO_IDS = new Set([
@@ -225,6 +225,8 @@ const PNG_LOGO_IDS = new Set([
 ]);
 
 const DARK_INVERT = new Set(["notion", "github", "intercom"]);
+// Multi-colour marks with a black part: `<id>-dark.svg` swaps it for white.
+const DARK_VARIANT = new Set(["posthog"]);
 
 // Bump when replacing a file under connector-logos: Studio serves them with max-age=86400.
 const LOGO_VERSION = 3;
@@ -254,19 +256,26 @@ export function ConnectorLogo({ connectorId, name, className }: {
       />
     );
   }
-  return (
-    <img
-      src={src}
-      alt=""
-      title={name}
-      draggable={false}
-      className={cn(
-        "size-5 shrink-0 object-contain",
-        connectorId === "dropbox" && "scale-[1.4]",
-        connectorId === "huggingface" && "scale-[1.25]",
-        connectorId && DARK_INVERT.has(connectorId) && "dark:invert",
-        className,
-      )}
-    />
+  const imgClass = cn(
+    "size-5 shrink-0 object-contain",
+    connectorId === "dropbox" && "scale-[1.4]",
+    connectorId === "huggingface" && "scale-[1.25]",
+    connectorId && DARK_INVERT.has(connectorId) && "dark:invert",
+    className,
   );
+  if (connectorId && DARK_VARIANT.has(connectorId)) {
+    return (
+      <>
+        <img src={src} alt="" title={name} draggable={false} className={cn(imgClass, "dark:hidden")} />
+        <img
+          src={src.replace(".svg?", "-dark.svg?")}
+          alt=""
+          title={name}
+          draggable={false}
+          className={cn(imgClass, "hidden dark:block")}
+        />
+      </>
+    );
+  }
+  return <img src={src} alt="" title={name} draggable={false} className={imgClass} />;
 }

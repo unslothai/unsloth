@@ -12,7 +12,7 @@ for its artwork on the Studio origin.
 | Hugging Face | Reuses the model hub's `public/hub/profile/logo/hf.svg`. |
 | Atlassian | Logo mark from the atlassian.com header (`#1868DB`). |
 | Airtable, Intercom, monday.com | [gilbarbara/logos](https://github.com/gilbarbara/logos): `airtable.svg`, `intercom-icon.svg`, `monday-icon.svg`. |
-| ClickUp, Canva, Supabase | [svgl](https://github.com/pheralb/svgl), `static/library/`. |
+| ClickUp, Canva, Supabase, Linear, PostHog | [svgl](https://github.com/pheralb/svgl), `static/library/`. `posthog-dark.svg` turns the black head white, as PostHog's dark wordmark does. |
 
 Single-colour glyphs (Simple Icons) are wrong for multi-colour marks: they knock out detail such as the Hugging Face face and hands.
 
