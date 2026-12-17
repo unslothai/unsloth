@@ -27,6 +27,9 @@ VAE_FILE = "Qwen-Image-2.1-vae-BF16.safetensors"
 OVERLAP_ENV = "UNSLOTH_DIFFUSION_HOSTED_FETCH_OVERLAP"
 MEET_S = 1.5
 START_S = 2.0
+# Liveness bound for the first download to begin: a cold worker spends seconds in first-load imports before any
+# download starts, which is not what the overlap windows above measure.
+FIRST_START_S = 60.0
 REAL_DOWNLOAD_WORKERS = diffusion_download_pool.download_workers
 
 
@@ -179,6 +182,7 @@ def test_gguf_hosted_encoder_overlaps_and_cancel_preempts_before_evicting_reside
     )
 
     started = threading.Barrier(3)
+    first_started = threading.Event()
     stopped: dict[str, threading.Event] = {}
     gguf_delta_flags: list[bool] = []
     lock_held_during_te: list[bool] = []
@@ -202,6 +206,7 @@ def test_gguf_hosted_encoder_overlaps_and_cancel_preempts_before_evicting_reside
         if filename in (GGUF_FILE, TE_FILE):
             if filename == TE_FILE:
                 lock_held_during_te.append(backend._lock.locked())
+            first_started.set()
             started.wait(timeout = START_S)
             assert cancel_event is not None and cancel_event.wait(timeout = 10)
             stopped[filename] = cancel_event
@@ -218,6 +223,8 @@ def test_gguf_hosted_encoder_overlaps_and_cancel_preempts_before_evicting_reside
     )
 
     def cancel_when_both_running() -> None:
+        # Count the overlap window from the first download, not from the start of the load.
+        first_started.wait(timeout = FIRST_START_S)
         try:
             started.wait(timeout = START_S)
         except threading.BrokenBarrierError:
