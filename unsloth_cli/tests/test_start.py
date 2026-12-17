@@ -1365,13 +1365,66 @@ def test_subagent_model_id_preserves_explicit_variant(monkeypatch):
     )
 
 
-def test_subagent_model_id_uses_loaded_variant(monkeypatch):
+def test_subagent_model_id_uses_loaded_variant(monkeypatch, capsys):
     monkeypatch.setattr(
         start,
         "_http_json",
         lambda *args, **kwargs: {"is_gguf": True, "gguf_variant": "Q5_K_M"},
     )
     assert start._subagent_model_id(BASE, "key", MODEL, None, None) == MODEL["id"] + ":Q5_K_M"
+    pinned = {**MODEL, "id": MODEL["id"] + ":Q5_K_M"}
+    assert start._subagent_model_id(BASE, "key", pinned, None, None) == pinned["id"]
+    # A low-disk fallback serves another quant than the one asked for.
+    asked = MODEL["id"] + ":UD-Q4_K_XL"
+    assert start._subagent_model_id(BASE, "key", pinned, asked, None) == pinned["id"]
+    assert capsys.readouterr().err == ""
+
+
+def test_pin_served_quant_ignores_another_models_status(monkeypatch):
+    status = {"is_gguf": True, "active_model": "unsloth/other-GGUF", "gguf_variant": "Q4_K_M"}
+    reads = []
+
+    def inference_status(
+        base,
+        key,
+        model_id = None,
+    ):
+        reads.append(model_id)
+        return status
+
+    def listing(*rows):
+        monkeypatch.setattr(start, "_loaded_models_response", lambda *a, **k: {"data": list(rows)})
+
+    monkeypatch.setattr(start, "_inference_status", inference_status)
+    listing({**MODEL, "loaded": True})
+    assert start._pin_served_quant(BASE, "key", MODEL, None) == MODEL
+    listed = {**MODEL, "quant": "Q8_0"}
+    assert start._pin_served_quant(BASE, "key", listed, "Q8_0")["id"] == MODEL["id"] + ":Q8_0"
+    status.clear()
+    reads.clear()
+    # A low-disk fallback: the listing names the quant that runs, not the one asked for.
+    assert start._pin_served_quant(BASE, "key", listed, "Q4_K_M")["id"] == MODEL["id"] + ":Q8_0"
+    # Each read is scoped: an unscoped one answers for the primary slot.
+    assert reads == [f"{MODEL['id']}:Q4_K_M", MODEL["id"]]
+    # Two quants of one repo loaded: the row named for the asked quant serves it.
+    q4 = {**MODEL, "id": MODEL["id"] + ":Q4_K_M", "quant": "Q4_K_M", "loaded": True}
+    listing({**listed, "loaded": True}, q4)
+    assert start._pin_served_quant(BASE, "key", listed, "Q4_K_M") == q4
+    listing({**MODEL, "loaded": True})
+    status.update(is_gguf = True, active_model = MODEL["id"], gguf_variant = "Q4_K_M")
+    assert start._pin_served_quant(BASE, "key", MODEL, None)["id"] == MODEL["id"] + ":Q4_K_M"
+
+    def unlisted(*args, **kwargs):
+        raise urllib.error.URLError("timed out")
+
+    monkeypatch.setattr(start, "_loaded_models_response", unlisted)
+    assert start._pin_served_quant(BASE, "key", MODEL, "Q4_K_M", asked = False) == MODEL
+    with pytest.raises(typer.Exit):
+        start._pin_served_quant(BASE, "key", MODEL, "Q4_K_M")
+    # An MLX folder reports its precision as gguf_variant, which the API cannot resolve as a pin.
+    status.update(is_gguf = False, is_mlx = True, gguf_variant = "bf16")
+    listing({**MODEL, "loaded": True}, {**MODEL, "id": MODEL["id"] + ":4bit", "loaded": True})
+    assert start._pin_served_quant(BASE, "key", MODEL, None) == MODEL
 
 
 def test_subagent_model_id_keeps_a_bare_id_for_an_mlx_folder(monkeypatch):
@@ -3877,12 +3930,14 @@ def test_opencode_inline_config_omits_permission_without_yolo(fake_studio):
     assert "permission" not in inline
 
 
-@pytest.mark.parametrize("first, second", [(":UD-IQ4_XS", ""), ("", ":UD-IQ4_XS")])
+# A cold resolver index lists the loaded quant without "quant"; status still names it.
+@pytest.mark.parametrize("listed", [True, False])
 def test_opencode_keeps_one_model_id_however_the_quant_was_named(
-    fake_studio, monkeypatch, first, second
+    fake_studio, monkeypatch, tmp_path, listed
 ):
     repo, quant = "unsloth/Qwen4-35B-A3B-GGUF", "UD-IQ4_XS"
-    fake_studio.state["models"] = [{"id": repo, "quant": quant, "context_length": 131072}]
+    row = {"id": repo, "context_length": 131072, **({"quant": quant} if listed else {})}
+    fake_studio.state["models"] = [row]
     inner = start._http_json
 
     def http_json(
@@ -3900,13 +3955,70 @@ def test_opencode_keeps_one_model_id_however_the_quant_was_named(
         return inner(method, url, token, payload, timeout, error)
 
     monkeypatch.setattr(start, "_http_json", http_json)
-    ids = []
-    for spelling in (first, second):
-        argv = ["opencode", "--no-launch", "--model", f"{repo}{spelling}"]
+    config_path = tmp_path / "agents" / "opencode" / "opencode.json"
+    for spelling, pinned in (
+        (None, quant),
+        ("", quant),
+        (quant, quant),
+        (quant.lower(), quant.lower()),
+    ):
+        model = [] if spelling is None else ["--model", f"{repo}:{spelling}".rstrip(":")]
+        result = CliRunner().invoke(start.start_app, ["opencode", "--no-launch", *model])
+        assert result.exit_code == 0, result.output
+        assert _opencode_inline_config(result.output)["model"] == (
+            f"{start._OPENCODE_PROVIDER}/{repo}:{pinned}"
+        )
+        models = json.loads(config_path.read_text())["provider"][start._OPENCODE_PROVIDER]["models"]
+        assert {key: entry.get("id") for key, entry in models.items()} == {
+            f"{repo}:{pinned}": None,
+            repo: f"{repo}:{pinned}",
+        }
+
+
+def test_connect_pins_a_folder_quant_only_when_named(fake_studio, monkeypatch):
+    repo, quant = "unsloth/Qwen4-35B-A3B-GGUF", "build/model-Q4_K_M"
+    fake_studio.state["models"] = [{"id": repo, "context_length": 131072}]
+    inner = start._http_json
+
+    def http_json(
+        method,
+        url,
+        token,
+        payload = None,
+        timeout = 30,
+        error = None,
+    ):
+        if url.split("?")[0].endswith("/api/inference/status"):
+            return {"is_gguf": True, "active_model": repo, "gguf_variant": quant}
+        if url.endswith("/api/inference/load"):
+            return {"status": "already_loaded", "model": repo, "display_name": repo}
+        return inner(method, url, token, payload, timeout, error)
+
+    monkeypatch.setattr(start, "_http_json", http_json)
+    for named, expected in ((["--gguf-variant", quant], f"{repo}:{quant}"), ([], repo)):
+        argv = ["opencode", "--no-launch", "--model", repo, *named]
         result = CliRunner().invoke(start.start_app, argv)
         assert result.exit_code == 0, result.output
-        ids.append(_opencode_inline_config(result.output)["model"])
-    assert ids == [f"{start._OPENCODE_PROVIDER}/{repo}:{quant}"] * 2
+        assert _opencode_inline_config(result.output)["model"] == (
+            f"{start._OPENCODE_PROVIDER}/{expected}"
+        )
+
+
+def test_connect_attaches_when_an_unasked_pin_cannot_list(fake_studio, monkeypatch):
+    fake_studio.state["models"] = [{**MODEL, "quant": "Q4_K_M"}]
+    inner = start._loaded_models_response
+    listings = []
+
+    def flaky(*args, **kwargs):
+        listings.append(args)
+        if len(listings) > 1:
+            raise urllib.error.URLError("timed out")
+        return inner(*args, **kwargs)
+
+    monkeypatch.setattr(start, "_loaded_models_response", flaky)
+    result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    assert len(listings) == 2
 
 
 def test_opencode_provider_still_lists_the_bare_id_older_sessions_saved():
@@ -3916,6 +4028,11 @@ def test_opencode_provider_still_lists_the_bare_id_older_sessions_saved():
     assert set(models) == {pinned["id"], repo}
     assert models[repo] == {**models[pinned["id"]], "id": pinned["id"]}
     assert set(start._opencode_provider(BASE, "sk-test", {"id": repo})["models"]) == {repo}
+    typed = {"id": f"{repo}:ud-iq4_xs", "quant": "UD-IQ4_XS"}
+    assert start._opencode_provider(BASE, "sk-test", typed)["models"][repo]["id"] == typed["id"]
+    assert set(start._opencode_provider(BASE, "sk-test", {"id": "llama3:latest"})["models"]) == {
+        "llama3:latest"
+    }
 
 
 def test_https_loopback_never_auto_serves(fake_studio, monkeypatch):
@@ -8345,8 +8462,11 @@ def test_write_hermes_config_preserves_non_mapping_file(hermes_config, capsys):
     assert "couldn't parse" in capsys.readouterr().err
 
 
-def test_connect_hermes_no_launch(fake_studio, tmp_path):
+def test_connect_hermes_no_launch(fake_studio, tmp_path, monkeypatch):
     yaml = pytest.importorskip("yaml")
+    # Hermes has no GGUF gate.
+    status = {"is_gguf": False, "active_model": MODEL["id"], "model_identifier": MODEL["id"]}
+    monkeypatch.setattr(start, "_model_status", lambda *args, **kwargs: status)
     result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
     assert result.exit_code == 0, result.output
     _assert_env_set(result.output, "UNSLOTH_API_KEY", "sk-unsloth-feedfacefeedface")
@@ -8357,7 +8477,6 @@ def test_connect_hermes_no_launch(fake_studio, tmp_path):
     assert config["model"]["provider"] == "custom:unsloth-studio"
     assert config["providers"]["unsloth-studio"]["base_url"] == f"{BASE}/v1"
     assert config["model"]["default"] == MODEL["id"]
-    assert not any(c[1].split("?")[0].endswith("/api/inference/status") for c in fake_studio)
 
 
 def test_hermes_keeps_the_users_mcp_servers(fake_studio, tmp_path, monkeypatch):

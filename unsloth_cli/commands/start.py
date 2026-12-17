@@ -1110,6 +1110,10 @@ def _subagent_model_id(
             pass
     if variant and _is_hub_model_id(model_id):
         return _display_model_spec(model_id, str(variant))
+    # Already pinned to the quant that runs, which a low-disk fallback can make differ from the one asked for.
+    repo, pinned = _split_repo_variant(model_id)
+    if variant and pinned and _is_hub_model_id(repo):
+        return model_id
     if variant:
         # A path load is advertised as a bare basename with no ":variant" channel, so the quant cannot be recorded and a later reload picks for itself.
         typer.echo(
@@ -2651,7 +2655,7 @@ def _pin_loaded_quant(
     sibling = any(str(m.get("id") or "").casefold().startswith(prefix) for m in loaded)
     # Pinned up front too: a sibling loaded later would take the agent's bare id mid-session.
     alone = gguf and _is_hub_model_id(model_id)
-    return {**entry, "id": pinned} if sibling or alone else entry
+    return {**entry, "id": pinned, "quant": variant} if sibling or alone else entry
 
 
 def _status_is_for(model_id: object, status: dict, allow_casefold: bool) -> bool:
@@ -2664,15 +2668,54 @@ def _status_is_for(model_id: object, status: dict, allow_casefold: bool) -> bool
     )
 
 
-def _pin_served_quant(base: str, key: str, entry: dict, variant: str) -> dict:
-    # A low-disk fallback can serve another quant than the one asked for: pin what runs.
-    named = _inference_status(base, key, f"{entry.get('id')}:{variant}")
-    # An unmatched scoped read answers with another model's status.
-    ours = _model_id_matches(named.get("active_model"), entry.get("id"), allow_casefold = True)
-    if not ours or str(named.get("gguf_variant") or "").casefold() != variant.casefold():
+def _pin_served_quant(
+    base: str,
+    key: str,
+    entry: dict,
+    variant: Optional[str],
+    asked: bool = True,
+) -> dict:
+    # A low-disk fallback can serve another quant than the one asked for, and a cold resolver index lists the row without its quant: pin what runs.
+    named = _inference_status(base, key, f"{entry.get('id')}:{variant}") if variant else {}
+
+    def ours(status: dict) -> bool:
+        # An unmatched scoped read answers with another model's status.
+        return _model_id_matches(status.get("active_model"), entry.get("id"), allow_casefold = True)
+
+    # The asked spelling is kept: an OpenCode session saved under it looks its id up exactly.
+    served = variant
+    fallback = (
+        not ours(named)
+        or str(named.get("gguf_variant") or "").casefold() != str(variant).casefold()
+    )
+    if fallback:
         named = _inference_status(base, key, entry["id"])
-        variant = named.get("gguf_variant") or variant
-    return _pin_loaded_quant(entry, _loaded_models(base, key), variant, bool(named.get("is_gguf")))
+        if named.get("active_model") and not ours(named):
+            named = {}
+        if not variant and not (ours(named) and named.get("is_gguf")):
+            return entry
+    try:
+        models = _loaded_models_response(base, key).get("data", [])
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as exc:
+        if not asked:
+            # A pin nobody asked for is not worth failing the attach over.
+            return entry
+        _fail_request(exc, "Couldn't list models")
+    if fallback:
+        # The entry's own quant describes only its slot; a loaded row named for the asked quant serves that one.
+        pinned = f"{entry.get('id')}:{variant}".casefold()
+        if variant and any(
+            str(m.get("id") or "").casefold() == pinned and m.get("loaded") is not False
+            for m in models
+        ):
+            served = variant
+        else:
+            served = named.get("gguf_variant") or entry.get("quant") or variant
+    if not served:
+        return entry
+    # Studio lists a quant only for a GGUF.
+    gguf = bool(named.get("is_gguf") or entry.get("quant"))
+    return _pin_loaded_quant(entry, models, served, gguf)
 
 
 def _resolve_model(
@@ -6161,11 +6204,17 @@ def _connect(
             infer_resident = server is None,
             require_idle = local_model_picked and server is None,
         )
-        if load.gguf_variant:
-            entry = _pin_served_quant(base, key, entry, load.gguf_variant)
-        elif entry.get("quant"):
-            # Same id as a launch that named the quant, so a resumed session still finds it.
-            entry = _pin_loaded_quant(entry, _loaded_models(base, key), entry["quant"], True)
+        # Pinned whether or not the quant was named, so a resumed session finds the same id.
+        pinned = _pin_served_quant(
+            base,
+            key,
+            entry,
+            load.gguf_variant or entry.get("quant"),
+            asked = bool(load.gguf_variant),
+        )
+        # Unless --gguf-variant names it, --continue would read a folder-qualified quant back out of the id, which cannot be split.
+        if load.gguf_variant or "/" not in str(pinned.get("quant") or ""):
+            entry = pinned
         status = _inference_status(base, key, entry["id"]) if model else {}
         # A GGUF can be active while the resolved entry is another resident model.
         if status.get("memory_warning") and _status_is_for(
@@ -7020,10 +7069,10 @@ def _opencode_provider(
             model_entry["temperature"] = True
         provider_options["body"] = request_body
     models = {model["id"]: model_entry}
-    quant = model.get("quant")
-    if quant and model["id"].endswith(f":{quant}"):
+    repo, pinned = _split_repo_variant(model["id"])
+    if pinned and pinned.casefold() == str(model.get("quant")).casefold():
         # Sessions saved before the quant was pinned still name the bare repo id.
-        models[model["id"].removesuffix(f":{quant}")] = {**model_entry, "id": model["id"]}
+        models[repo] = {**model_entry, "id": model["id"]}
     return {
         "npm": "@ai-sdk/openai-compatible",
         "name": "Unsloth Studio",
