@@ -3670,6 +3670,8 @@ class _UnslothNVFP4Linear(torch.nn.Linear):
     compiled LoRA forwards from casting activations to it. Built on each access so `.to()` / device moves stay valid.
     """
 
+    forward = _unsloth_compressed_tensors_nvfp4_forward
+
     @property
     def weight(self):
         from unsloth.kernels.nvfp4 import NVFP4QuantState
@@ -3708,6 +3710,10 @@ class _UnslothNVFP4Linear(torch.nn.Linear):
 
     def dequantize_(self):
         """Turn this layer into a plain nn.Linear holding the dense weight (PEFT merges add into `.weight`)."""
+        if "_unsloth_fp8_lora" in self.__dict__:
+            # The int8 base decodes packed codes, so restore its master before going dense.
+            from unsloth.kernels.fp8_lora import detach_fp8_lora_base
+            detach_fp8_lora_base(self)
         dtype = getattr(self, "_unsloth_nvfp4_dtype", torch.bfloat16)
         dense = None
         if dtype != torch.bfloat16:

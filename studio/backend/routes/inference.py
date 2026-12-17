@@ -7452,6 +7452,7 @@ from core.inference.tool_call_parser import _DEEPSEEK_OPEN_RE_SRC as _DS_OPEN_SR
 # strip skips non-call trigger literals instead of rescanning the whole answer per token. 0 restores
 # the old literal search. Kept out of the helper source the XML strip tests extract.
 from core.inference.tool_call_parser import _STREAM_SCAN_FAST
+from core.inference.tool_call_parser import _STREAM_TAG_MENTIONS, _StreamTagMentions
 from core.inference.tool_call_parser import _STREAM_PLAIN_ARGS, _stream_plain_args_until
 from core.inference.tool_call_parser import _STREAM_FUNCTION_MARKER as _DISPLAY_FUNCTION_MARKER
 
@@ -7831,6 +7832,7 @@ class _StreamingDisplayStrip:
         "_scanned",
         "_gemma_from",
         "_marked",
+        "_mentions",
         "_args_checked",
         "_param_skips",
         "_fast_logged",
@@ -7856,6 +7858,7 @@ class _StreamingDisplayStrip:
         self._scanned = 0
         self._gemma_from = 0
         self._marked = False
+        self._mentions = _StreamTagMentions() if _STREAM_TAG_MENTIONS else None
         self._args_checked = 0 if _STREAM_SCAN_FAST and _STREAM_PLAIN_ARGS else -1
         self._param_skips = None
         self._fast_logged = False
@@ -8007,6 +8010,8 @@ class _StreamingDisplayStrip:
             self._args_checked = _stream_plain_args_until(self._args_checked, text)
             if self._args_checked >= 0:
                 return text
+        if self._mentions is not None and self._marked and self._mentions.unchanged(text):
+            return text
         if self._hold_out is not None:
             if self._hold_clean(text):
                 return self._hold_out

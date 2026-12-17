@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""DoRA layers whose output width Inductor's pad_mm pads (e.g. Qwen4's 4-wide block_inject_weight) run their combine
-eagerly under torch.compile: the padded output's strided slice is saved for backward, and with dynamic shapes the
-compiled backward asserted its stride from the first traced length ("expected size 2==2, stride 376==512")."""
+"""DoRA layers whose output width Inductor's pad_mm pads (e.g. Qwen4's 4-wide block_inject_weight) copy the base result
+through an opaque op under torch.compile: otherwise the padded output's strided slice is saved for backward, and with
+dynamic shapes the compiled backward asserted its stride from the first traced length ("expected size 2==2, stride
+376==512"). The layer stays in the graph (no graph break)."""
 
 import importlib.util
 import os
@@ -11,6 +12,7 @@ import sys
 import pytest
 import torch
 import torch.nn.functional as F
+from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _PATH = os.path.join(_ROOT, "unsloth", "kernels", "dora.py")
@@ -77,11 +79,71 @@ def test_pad_mm_misaligned_width(monkeypatch, out_features, dtype, eager):
     assert mod._pad_mm_slices(torch.empty(2, 3, out_features, dtype = dtype)) is eager
 
 
-@pytest.mark.parametrize("out_features, breaks", [(4, True), (48, False)])
-def test_misaligned_layer_leaves_the_graph(monkeypatch, out_features, breaks):
+@pytest.mark.parametrize("out_features", [4, 48])
+@pytest.mark.parametrize("fullgraph", [False, True])
+@pytest.mark.parametrize("slice_bug", [True, False])
+def test_misaligned_layer_stays_in_the_graph(monkeypatch, out_features, fullgraph, slice_bug):
     peft, mod = _load(monkeypatch)
+    assert mod._HAS_BASE_COPY_OP
+    monkeypatch.setattr(mod, "_COPY_ON_CPU", True)
+    monkeypatch.setattr(mod, "_PAD_MM_SLICE_BUG", slice_bug)
     layer = _dora_layer(peft, out_features, torch.bfloat16, "cpu")
-    x = torch.randn(2, 5, 64, dtype = torch.bfloat16)
+    x = torch.randn(2, 5, 64, dtype = torch.bfloat16, requires_grad = True)
+    fn = _fn(layer)
+    eager = fn(x)
+    eager.float().sum().backward()
+    eager_grads = [x.grad.clone(), layer.lora_magnitude_vector["default"].weight.grad.clone()]
+    x.grad = None
+    layer.lora_magnitude_vector["default"].weight.grad = None
+    from torch._dynamo.utils import counters
+
+    graphs = []
+
+    def backend(gm, example_inputs):
+        graphs.append(gm)
+        return gm.forward
+
+    torch._dynamo.reset()
+    counters.clear()
+    traced = torch.compile(fn, backend = backend, fullgraph = fullgraph)(x)
+    torch.testing.assert_close(traced, eager)
+    traced.float().sum().backward()
+    torch.testing.assert_close(x.grad, eager_grads[0])
+    torch.testing.assert_close(layer.lora_magnitude_vector["default"].weight.grad, eager_grads[1])
+    assert sum(counters["graph_break"].values()) == 0
+    assert len(graphs) == 1
+    copied = any(
+        "dora_contiguous_base" in str(node.target) for gm in graphs for node in gm.graph.nodes
+    )
+    assert copied is (out_features == 4 and slice_bug)
+
+
+def test_base_copy_op_is_contiguous_identity():
+    from torch.library import opcheck
+
+    spec = importlib.util.spec_from_file_location("_unsloth_kernels_dora_copy_op", _PATH)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    assert mod._HAS_BASE_COPY_OP
+    padded = torch.randn(2, 7, 8, requires_grad = True)
+    base = padded[..., :4]
+    out = torch.ops.unsloth.dora_contiguous_base(base)
+    assert out.is_contiguous() and torch.equal(out, base)
+    (out * torch.arange(4.0)).sum().backward()
+    torch.testing.assert_close(padded.grad[..., :4], torch.arange(4.0).expand(2, 7, 4))
+    assert not padded.grad[..., 4:].any()
+    opcheck(
+        torch.ops.unsloth.dora_contiguous_base.default, (torch.randn(3, 8)[:, :5].requires_grad_(),)
+    )
+
+
+def test_misaligned_peft_fallback_runs_eagerly(monkeypatch):
+    peft, mod = _load(monkeypatch)
+    monkeypatch.setattr(mod, "_COPY_ON_CPU", True)
+    monkeypatch.setattr(mod, "_PAD_MM_SLICE_BUG", True)
+    layer = _dora_layer(peft, 6, torch.float32, "cpu")
+    x = torch.randn(2, 5, 64)
     fn = _fn(layer)
     eager = fn(x)
     from torch._dynamo.utils import counters
@@ -90,14 +152,19 @@ def test_misaligned_layer_leaves_the_graph(monkeypatch, out_features, breaks):
     counters.clear()
     traced = torch.compile(fn, backend = "eager")(x)
     torch.testing.assert_close(traced, eager)
-    assert (sum(counters["graph_break"].values()) > 0) is breaks
+    assert sum(counters["graph_break"].values()) > 0
 
 
-def test_misaligned_layer_stays_traced_under_fullgraph(monkeypatch):
-    # A graph break is Unsupported under fullgraph=True, so the layer keeps the traced path there.
+def test_misaligned_peft_fallback_stays_traced_under_fullgraph(monkeypatch):
     peft, mod = _load(monkeypatch)
-    layer = _dora_layer(peft, 4, torch.bfloat16, "cpu")
-    x = torch.randn(2, 5, 64, dtype = torch.bfloat16)
+    from peft.tuners.lora import dora as peft_dora
+
+    monkeypatch.setattr(mod, "_COPY_ON_CPU", True)
+    monkeypatch.setattr(mod, "_PAD_MM_SLICE_BUG", True)
+    # PEFT's dequantize_module_weight is not traceable on every torch: read the plain weight.
+    monkeypatch.setattr(peft_dora, "dequantize_module_weight", lambda module: module.weight)
+    layer = _dora_layer(peft, 6, torch.float32, "cpu")
+    x = torch.randn(2, 5, 64)
     fn = _fn(layer)
     eager = fn(x)
     torch._dynamo.reset()
@@ -105,7 +172,7 @@ def test_misaligned_layer_stays_traced_under_fullgraph(monkeypatch):
     torch.testing.assert_close(traced, eager)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "Inductor pad_mm on CUDA")
+@pytest.mark.skipif(not has_real_cuda(), reason = "Inductor pad_mm on CUDA")
 def test_misaligned_dora_compiles_backward_across_lengths(monkeypatch):
     peft, mod = _load(monkeypatch)
     torch.manual_seed(0)
@@ -130,3 +197,39 @@ def test_misaligned_dora_compiles_backward_across_lengths(monkeypatch):
         h = torch.randn(2, length, 1024, dtype = torch.float16, device = "cuda", requires_grad = True)
         compiled(h).float().sum().backward()
         assert torch.isfinite(h.grad).all()
+
+
+def test_misaligned_dora_compiles_backward_across_lengths_cpu_pad_mm(monkeypatch):
+    # Same failure on CPU: let pad_mm pad CPU matmuls (it only pads CUDA / XPU) and take the copy path.
+    pad_mm = pytest.importorskip("torch._inductor.fx_passes.pad_mm")
+    if not hasattr(pad_mm, "check_device") or not hasattr(pad_mm, "has_triton"):
+        pytest.skip(
+            reason = "pad_mm internals moved: no check_device / has_triton to let it pad CPU matmuls"
+        )
+    monkeypatch.setattr(pad_mm, "check_device", lambda a, b: True)
+    monkeypatch.setattr(pad_mm, "has_triton", lambda: True)
+    peft, mod = _load(monkeypatch)
+    monkeypatch.setattr(mod, "_COPY_ON_CPU", True)
+    monkeypatch.setattr(mod, "_PAD_MM_SLICE_BUG", True)
+    torch.manual_seed(0)
+    net = torch.nn.Sequential(torch.nn.Linear(256, 4, bias = False))
+    cfg = peft.LoraConfig(
+        r = 8, lora_alpha = 16, use_dora = True, target_modules = ["0"], init_lora_weights = False
+    )
+    layer = peft.get_peft_model(net, cfg).to(dtype = torch.float16).base_model.model[0]
+    pre = torch.nn.Linear(256, 256, bias = False).to(dtype = torch.float16)
+    dora = _fn(layer)
+
+    def fn(h):
+        return dora(F.silu(pre(h)))
+
+    torch._dynamo.reset()
+    compiled = torch.compile(
+        fn, dynamic = True, options = {"shape_padding": True, "force_shape_pad": True}
+    )
+    for length in (64, 47, 51):
+        h = torch.randn(2, length, 256, dtype = torch.float16, requires_grad = True)
+        compiled(h).float().sum().backward()
+        ref = h.detach().clone().requires_grad_(True)
+        fn(ref).float().sum().backward()
+        torch.testing.assert_close(h.grad, ref.grad, rtol = 1e-2, atol = 1e-3)

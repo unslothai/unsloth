@@ -6791,6 +6791,13 @@ def _unsloth_pre_compute_loss(self, model, inputs, *args, **kwargs):
         return qat_distill_compute_loss(
             self, model, inputs, num_items_in_batch, return_outputs = return_outputs, config = _qad
         )
+    if getattr(self, "label_smoother", None) is not None and "labels" in inputs:
+        # label_smoothing_factor: Trainer shifts only MODEL_FOR_CAUSAL_LM_MAPPING_NAMES, so causal VLMs
+        # (Qwen2.5-VL, Llama 4, ...) would score each token against itself.
+        from .fused_label_smoothing import shift_missed_label_smoothing
+        return shift_missed_label_smoothing(
+            self, model, lambda: self._old_compute_loss(model, inputs, *args, **kwargs)
+        )
     outputs = self._old_compute_loss(model, inputs, *args, **kwargs)
     return outputs
 
@@ -8138,6 +8145,7 @@ _TRAINER_INIT_ORDER = (
     "compute_metrics",
     "callbacks",
     "optimizers",
+    "optimizer_cls_and_kwargs",
 )
 
 
@@ -8387,7 +8395,15 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
             ep = ep,
         )
     backend = getattr(training_args, "context_parallel_backend", None) or layout.cp_backend
-    check_layout(layout, type(trainer), model, training_args, cp_backend = backend)
+    # The Trainer's optimizer_cls_and_kwargs overrides optim and optim_args.
+    optimizer_cls = None
+    if getattr(layout, "ep", 1) > 1:
+        override = _trainer_init_value(trainer, init, args, kwargs, "optimizer_cls_and_kwargs")
+        if isinstance(override, (tuple, list)) and override and isinstance(override[0], type):
+            optimizer_cls = override[0]
+    check_layout(
+        layout, type(trainer), model, training_args, cp_backend = backend, optimizer = optimizer_cls
+    )
     from ..parallel_capabilities import refuse_ep_shard_unaware_optimizer
 
     # A prebuilt Muon / Adafactor would step this rank's expert slices as whole parameters.
@@ -10528,7 +10544,10 @@ def _native_from_converted(model, adapter_name, folder):
 
 @contextlib.contextmanager
 def lora_relative_to_original_base(model):
-    # Merge reads the original W: s0 * [B * s / s0, -B0] @ [A; A0] (PEFT's path_initial_model_for_weight_conversion).
+    # Merge reads the original W: s0 * (B * s / s0 @ A - B0 @ A0), written as s0 * [B * s / s0 - B0, B0] @ [A; A - A0].
+    # PEFT's [B * s / s0, -B0] @ [A; A0] is the same product, but its two halves only cancel to the GEMM's rounding,
+    # which differs by CPU / BLAS kernel: an untrained export then moved near-zero weights by an ulp on some hosts.
+    # Both factor differences are exactly zero before training, so this form returns the checkpoint bit for bit.
     swapped = []
     try:
         for module in model.modules():
@@ -10543,17 +10562,22 @@ def lora_relative_to_original_base(model):
                     continue  # lora_alpha = 0: the base rewrite was a no-op
                 A, B = getattr(a, a_name), getattr(b, b_name)
                 swapped.append((module, k, module.scaling[k], a, a_name, A, b, b_name, B))
-                B_new = B.detach() * (module.scaling[k] / scaling0)
+                # At least float32: a bf16 / fp16 A - A0 or B - B0 rounds the trained difference itself.
+                # A0 / B0 go through the adapter's dtype first, so a cast after the snapshot still cancels.
+                work = torch.promote_types(torch.promote_types(A.dtype, B.dtype), torch.float32)
+                A_w, A0_w = A.detach().to(work), A0.to(A).to(work)
+                B_w, B0_w = B.detach().to(work), B0.to(B).to(work)
+                B_new = B_w * (module.scaling[k] / scaling0)
                 module.scaling[k] = scaling0
                 setattr(
                     a,
                     a_name,
-                    torch.nn.Parameter(torch.cat([A.detach(), A0.to(A)], 0), requires_grad = False),
+                    torch.nn.Parameter(torch.cat([A_w, A_w - A0_w], 0), requires_grad = False),
                 )
                 setattr(
                     b,
                     b_name,
-                    torch.nn.Parameter(torch.cat([B_new, -B0.to(B_new)], 1), requires_grad = False),
+                    torch.nn.Parameter(torch.cat([B_new - B0_w, B0_w], 1), requires_grad = False),
                 )
         yield
     finally:
