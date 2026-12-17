@@ -241,3 +241,31 @@ def test_a_keyed_cancel_stops_its_waiter_during_a_long_reload(monkeypatch):
             await asyncio.wait_for(other, 1)
 
     asyncio.run(exercise())
+
+
+def test_an_audio_run_cancel_stops_its_waiter_during_a_reload(monkeypatch):
+    from types import SimpleNamespace
+
+    backend = SimpleNamespace(crash_reload_model = MODEL)
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: backend)
+    stop = threading.Event()
+
+    async def run_in_audio_context():
+        inference_route._AUDIO_RUN_CANCEL.set(stop)
+        await inference_route._await_crash_reload()
+
+    async def exercise():
+        waiting = asyncio.create_task(run_in_audio_context())
+        other = asyncio.create_task(inference_route._await_crash_reload())
+        await asyncio.sleep(0.05)
+        try:
+            stop.set()
+            with pytest.raises(inference_route.HTTPException) as exc:
+                await asyncio.wait_for(waiting, 1)
+            assert exc.value.status_code == 409
+            assert not other.done()
+        finally:
+            backend.crash_reload_model = None
+            await asyncio.wait_for(other, 1)
+
+    asyncio.run(exercise())

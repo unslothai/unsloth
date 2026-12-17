@@ -10345,12 +10345,16 @@ async def _await_crash_reload(
     cancelled = getattr(getattr(request, "state", None), "generation_cancel_event", None)
     # Not yet registered, so a keyed cancel is only stashed, and expires before a long reload ends.
     cancel_key = _account_cancel_key(cancel_id) if cancel_id else None
+    # /audio/cancel stops an audio run through its own event.
+    audio_run = _AUDIO_RUN_CANCEL.get()
     disconnected = getattr(request, "is_disconnected", None)
     loop = asyncio.get_running_loop()
     deadline = loop.time() + _CRASH_RELOAD_WAIT_S
     # Keep the executor free for status and generation bookkeeping during a long reload.
     while True:
-        if cancelled is not None and cancelled.is_set():
+        if (cancelled is not None and cancelled.is_set()) or (
+            audio_run is not None and audio_run.is_set()
+        ):
             raise HTTPException(status_code = 409, detail = "Generation cancelled")
         if cancel_key is not None:
             with _CANCEL_LOCK:
