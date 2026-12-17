@@ -153,7 +153,7 @@ def test_krea2_w8a8_quantises_on_the_card(gfx1151, monkeypatch):
 
 
 def test_image_load_quantises_inside_the_card_scope():
-    # Read the load path as an AST, not as text: a formatter wrapping the call (as #24143 did) must not break this.
+    # AST, not text: a formatter rewrapping the call (#24143) broke the text match.
     import ast
     from pathlib import Path
 
@@ -179,7 +179,6 @@ def test_image_load_quantises_inside_the_card_scope():
     assert len(picks) == 1, [p.lineno for p in picks]
     (rdna,) = calls(picks[0].value, "rdna_w8a8_host_quant_device")
     assert "native_kwargs.get('act_int8')" in [ast.unparse(a) for a in rdna.args], ast.unparse(rdna)
-    # The denoiser is quantised inside quantise_host_linears_on(quant_device), after the device is picked.
     scopes = [
         w
         for w in ast.walk(tree)
