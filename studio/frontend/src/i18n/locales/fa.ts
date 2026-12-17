@@ -5284,6 +5284,11 @@ export const fa = {
       trainWithLora: "آموزش با LoRA",
       stableRank: "LoRA با رتبهٔ پایدارشده",
       memoryEfficient: "LoRA با مقداردهی اولیهٔ SVD",
+      pissaInit: "LoRA از بردارهای منفرد برتر",
+      pissaNeeds16bit: "به LoRA (۱۶ بیتی) نیاز دارد",
+      loraPlusRatio: "نسبت LoRA+",
+      loraPlusRatioTooltip:
+        "ماتریس‌های LoRA B با نرخ یادگیری ضرب در این نسبت آموزش می‌بینند (LoRA+). عدد 16 انتخاب مقالهٔ LoRA+ است. برای خاموش کردن LoRA+ خالی بگذارید.",
       weightDecomposed: "LoRA با ضریب‌ها",
       notSupportedAppleSilicon: "روی Apple Silicon پشتیبانی نمی‌شود",
       doraNeedsVisionLayersOff:
@@ -5425,6 +5430,8 @@ export const fa = {
           "کلیدهای دسترسی S3 را وارد کنید یا نقش IAM را فعال کنید.",
         modelRequired: "ابتدا یک مدل پایه انتخاب کنید.",
         learningRatePositive: "نرخ یادگیری بزرگ‌تر از صفر وارد کنید.",
+        loraPlusRatioRange:
+          "نسبت LoRA+ را بزرگ‌تر از 0 و حداکثر 1024 وارد کنید، یا خالی بگذارید.",
         embeddingLearningRateRange:
           "نرخ یادگیری embedding را بزرگ‌تر از 0 و کوچک‌تر از 1 وارد کنید.",
         cptLoraTargetRequired:

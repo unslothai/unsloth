@@ -5056,6 +5056,11 @@ export const it = {
       trainWithLora: "Addestra con LoRA",
       stableRank: "LoRA a rango stabilizzato",
       memoryEfficient: "LoRA inizializzata con SVD",
+      pissaInit: "LoRA dai vettori singolari principali",
+      pissaNeeds16bit: "Richiede LoRA (16 bit)",
+      loraPlusRatio: "Rapporto LoRA+",
+      loraPlusRatioTooltip:
+        "Le matrici LoRA B si addestrano al learning rate moltiplicato per questo rapporto (LoRA+). 16 è la scelta dell'articolo LoRA+. Lascia vuoto per disattivare LoRA+.",
       weightDecomposed: "LoRA con moltiplicatori",
       optimization: "Ottimizzazione",
       schedule: "Pianificazione",
@@ -5183,6 +5188,8 @@ export const it = {
         modelRequired: "Seleziona prima un modello di base.",
         learningRatePositive:
           "Inserisci un tasso di apprendimento maggiore di zero.",
+        loraPlusRatioRange:
+          "Inserisci un rapporto LoRA+ maggiore di 0 e al massimo 1024, oppure lascia vuoto.",
         embeddingLearningRateRange:
           "Inserisci un tasso di apprendimento degli embedding maggiore di 0 e minore di 1.",
         cptLoraTargetRequired:

@@ -5322,6 +5322,11 @@ export const cs = {
       trainWithLora: "Trénovat s LoRA",
       stableRank: "LoRA se stabilizovaným rankem",
       memoryEfficient: "LoRA inicializovaná pomocí SVD",
+      pissaInit: "LoRA z největších singulárních vektorů",
+      pissaNeeds16bit: "Vyžaduje LoRA (16bitové)",
+      loraPlusRatio: "Poměr LoRA+",
+      loraPlusRatioTooltip:
+        "Matice LoRA B se trénují s rychlostí učení vynásobenou tímto poměrem (LoRA+). 16 je volba článku LoRA+. Ponechte prázdné pro vypnutí LoRA+.",
       weightDecomposed: "LoRA s multiplikátory",
       notSupportedAppleSilicon: "Není podporováno na Apple Silicon",
       doraNeedsVisionLayersOff:
@@ -5463,6 +5468,8 @@ export const cs = {
           "Zadejte přístupové klíče S3 nebo zapněte roli IAM.",
         modelRequired: "Nejprve vyberte základní model.",
         learningRatePositive: "Zadejte rychlost učení větší než nula.",
+        loraPlusRatioRange:
+          "Zadejte poměr LoRA+ větší než 0 a nejvýše 1024, nebo pole ponechte prázdné.",
         embeddingLearningRateRange:
           "Zadejte rychlost učení embeddingů větší než 0 a menší než 1.",
         cptLoraTargetRequired:

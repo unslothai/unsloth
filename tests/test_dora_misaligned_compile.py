@@ -12,6 +12,7 @@ import sys
 import pytest
 import torch
 import torch.nn.functional as F
+from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _PATH = os.path.join(_ROOT, "unsloth", "kernels", "dora.py")
@@ -25,8 +26,8 @@ def _load(monkeypatch):
     monkeypatch.setattr(
         peft_dora.DoraLinearLayer, "forward", getattr(original, "_unsloth_original", original)
     )
-    monkeypatch.delenv("UNSLOTH_DORA_FACTORED_NORM", raising=False)
-    monkeypatch.delenv("UNSLOTH_DORA_TRACED_DEQUANT", raising=False)
+    monkeypatch.delenv("UNSLOTH_DORA_FACTORED_NORM", raising = False)
+    monkeypatch.delenv("UNSLOTH_DORA_TRACED_DEQUANT", raising = False)
     spec = importlib.util.spec_from_file_location("_unsloth_kernels_dora_misaligned", _PATH)
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod
@@ -37,11 +38,11 @@ def _load(monkeypatch):
 
 def _dora_layer(peft, out_features, dtype, device):
     torch.manual_seed(0)
-    net = torch.nn.Sequential(torch.nn.Linear(64, out_features, bias=False))
+    net = torch.nn.Sequential(torch.nn.Linear(64, out_features, bias = False))
     cfg = peft.LoraConfig(
-        r=8, lora_alpha=16, use_dora=True, target_modules=["0"], init_lora_weights=False
+        r = 8, lora_alpha = 16, use_dora = True, target_modules = ["0"], init_lora_weights = False
     )
-    model = peft.get_peft_model(net, cfg).to(device=device, dtype=dtype)
+    model = peft.get_peft_model(net, cfg).to(device = device, dtype = dtype)
     return model.base_model.model[0]
 
 
@@ -51,11 +52,11 @@ def _fn(layer):
         base = layer.base_layer(x)
         out = layer.lora_magnitude_vector["default"](
             x,
-            lora_A=layer.lora_A["default"],
-            lora_B=layer.lora_B["default"],
-            scaling=layer.scaling["default"],
-            base_layer=layer.base_layer,
-            base_result=base,
+            lora_A = layer.lora_A["default"],
+            lora_B = layer.lora_B["default"],
+            scaling = layer.scaling["default"],
+            base_layer = layer.base_layer,
+            base_result = base,
         )
         return 2 * torch.sigmoid((base + out) / 4)
 
@@ -75,7 +76,7 @@ def _fn(layer):
 )
 def test_pad_mm_misaligned_width(monkeypatch, out_features, dtype, eager):
     _, mod = _load(monkeypatch)
-    assert mod._pad_mm_slices(torch.empty(2, 3, out_features, dtype=dtype)) is eager
+    assert mod._pad_mm_slices(torch.empty(2, 3, out_features, dtype = dtype)) is eager
 
 
 @pytest.mark.parametrize("out_features", [4, 48])
@@ -88,7 +89,7 @@ def test_misaligned_layer_stays_in_the_graph(monkeypatch, out_features, fullgrap
     # torch >= 2.15 has no saved-slice stride bug: the plain combine, without copies
     monkeypatch.setattr(mod, "_PAD_MM_SLICE_BUG", slice_bug)
     layer = _dora_layer(peft, out_features, torch.bfloat16, "cpu")
-    x = torch.randn(2, 5, 64, dtype=torch.bfloat16, requires_grad=True)
+    x = torch.randn(2, 5, 64, dtype = torch.bfloat16, requires_grad = True)
     fn = _fn(layer)
     eager = fn(x)
     eager.float().sum().backward()
@@ -105,7 +106,7 @@ def test_misaligned_layer_stays_in_the_graph(monkeypatch, out_features, fullgrap
 
     torch._dynamo.reset()
     counters.clear()
-    traced = torch.compile(fn, backend=backend, fullgraph=fullgraph)(x)
+    traced = torch.compile(fn, backend = backend, fullgraph = fullgraph)(x)
     torch.testing.assert_close(traced, eager)
     traced.float().sum().backward()
     torch.testing.assert_close(x.grad, eager_grads[0])
@@ -126,7 +127,7 @@ def test_base_copy_op_is_contiguous_identity():
     sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
     assert mod._HAS_BASE_COPY_OP
-    padded = torch.randn(2, 7, 8, requires_grad=True)
+    padded = torch.randn(2, 7, 8, requires_grad = True)
     base = padded[..., :4]  # the strided slice pad_mm hands back
     out = torch.ops.unsloth.dora_contiguous_base(base)
     assert out.is_contiguous() and torch.equal(out, base)
@@ -151,21 +152,21 @@ def test_misaligned_peft_fallback_runs_eagerly(monkeypatch):
 
     torch._dynamo.reset()
     counters.clear()
-    traced = torch.compile(fn, backend="eager")(x)
+    traced = torch.compile(fn, backend = "eager")(x)
     torch.testing.assert_close(traced, eager)
     assert sum(counters["graph_break"].values()) > 0
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="Inductor pad_mm on CUDA")
+@pytest.mark.skipif(not has_real_cuda(), reason = "Inductor pad_mm on CUDA")
 def test_misaligned_dora_compiles_backward_across_lengths(monkeypatch):
     peft, mod = _load(monkeypatch)
     torch.manual_seed(0)
-    net = torch.nn.Sequential(torch.nn.Linear(1024, 4, bias=False))
+    net = torch.nn.Sequential(torch.nn.Linear(1024, 4, bias = False))
     cfg = peft.LoraConfig(
-        r=8, lora_alpha=16, use_dora=True, target_modules=["0"], init_lora_weights=False
+        r = 8, lora_alpha = 16, use_dora = True, target_modules = ["0"], init_lora_weights = False
     )
-    layer = peft.get_peft_model(net, cfg).to(device="cuda", dtype=torch.float16).base_model.model[0]
-    pre = torch.nn.Linear(1024, 1024, bias=False).to(device="cuda", dtype=torch.float16)
+    layer = peft.get_peft_model(net, cfg).to(device = "cuda", dtype = torch.float16).base_model.model[0]
+    pre = torch.nn.Linear(1024, 1024, bias = False).to(device = "cuda", dtype = torch.float16)
     dora = _fn(layer)
 
     def fn(h):
@@ -175,10 +176,10 @@ def test_misaligned_dora_compiles_backward_across_lengths(monkeypatch):
     # second length failed with "expected size 2==2, stride 376==512 at dim=0".
     torch._dynamo.reset()
     compiled = torch.compile(
-        fn, dynamic=True, options={"shape_padding": True, "force_shape_pad": True}
+        fn, dynamic = True, options = {"shape_padding": True, "force_shape_pad": True}
     )
     for length in (64, 47, 51, 128, 37):
-        h = torch.randn(2, length, 1024, dtype=torch.float16, device="cuda", requires_grad=True)
+        h = torch.randn(2, length, 1024, dtype = torch.float16, device = "cuda", requires_grad = True)
         compiled(h).float().sum().backward()
         assert torch.isfinite(h.grad).all()
 
@@ -188,7 +189,7 @@ def test_misaligned_dora_compiles_backward_across_lengths_cpu_pad_mm(monkeypatch
     pad_mm = pytest.importorskip("torch._inductor.fx_passes.pad_mm")
     if not hasattr(pad_mm, "check_device") or not hasattr(pad_mm, "has_triton"):
         pytest.skip(
-            reason="pad_mm internals moved: no check_device / has_triton to let it pad CPU matmuls"
+            reason = "pad_mm internals moved: no check_device / has_triton to let it pad CPU matmuls"
         )
     monkeypatch.setattr(pad_mm, "check_device", lambda a, b: True)
     monkeypatch.setattr(pad_mm, "has_triton", lambda: True)
@@ -196,12 +197,12 @@ def test_misaligned_dora_compiles_backward_across_lengths_cpu_pad_mm(monkeypatch
     monkeypatch.setattr(mod, "_COPY_ON_CPU", True)
     monkeypatch.setattr(mod, "_PAD_MM_SLICE_BUG", True)
     torch.manual_seed(0)
-    net = torch.nn.Sequential(torch.nn.Linear(256, 4, bias=False))
+    net = torch.nn.Sequential(torch.nn.Linear(256, 4, bias = False))
     cfg = peft.LoraConfig(
-        r=8, lora_alpha=16, use_dora=True, target_modules=["0"], init_lora_weights=False
+        r = 8, lora_alpha = 16, use_dora = True, target_modules = ["0"], init_lora_weights = False
     )
-    layer = peft.get_peft_model(net, cfg).to(dtype=torch.float16).base_model.model[0]
-    pre = torch.nn.Linear(256, 256, bias=False).to(dtype=torch.float16)
+    layer = peft.get_peft_model(net, cfg).to(dtype = torch.float16).base_model.model[0]
+    pre = torch.nn.Linear(256, 256, bias = False).to(dtype = torch.float16)
     dora = _fn(layer)
 
     def fn(h):
@@ -209,11 +210,11 @@ def test_misaligned_dora_compiles_backward_across_lengths_cpu_pad_mm(monkeypatch
 
     torch._dynamo.reset()
     compiled = torch.compile(
-        fn, dynamic=True, options={"shape_padding": True, "force_shape_pad": True}
+        fn, dynamic = True, options = {"shape_padding": True, "force_shape_pad": True}
     )
     for length in (64, 47, 51):
-        h = torch.randn(2, length, 256, dtype=torch.float16, requires_grad=True)
+        h = torch.randn(2, length, 256, dtype = torch.float16, requires_grad = True)
         compiled(h).float().sum().backward()
         ref = h.detach().clone().requires_grad_(True)
         fn(ref).float().sum().backward()
-        torch.testing.assert_close(h.grad, ref.grad, rtol=1e-2, atol=1e-3)
+        torch.testing.assert_close(h.grad, ref.grad, rtol = 1e-2, atol = 1e-3)

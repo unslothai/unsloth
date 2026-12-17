@@ -1580,6 +1580,7 @@ def _create_unsloth_optimizer(
     weight_decay = 0.0,
     decay_parameter_names = None,
     loraplus_lr_ratio = None,
+    pipeline_stage = False,
 ):
     lr = optimizer_kwargs["lr"]
     split_embeddings = embedding_lr is not None
@@ -1646,16 +1647,18 @@ def _create_unsloth_optimizer(
                 lora_plus_names.add(name)
 
     if loraplus_lr_ratio is not None:
-        if not lora_plus_names:
+        # A pipeline stage holds only its layers: pp_env checked the whole model for LoRA B before the split.
+        if not lora_plus_names and not pipeline_stage:
             raise ValueError(
                 "Unsloth: loraplus_lr_ratio was set but no trainable LoRA B parameter was found, "
                 "so LoRA+ would do nothing. Add LoRA adapters with get_peft_model, train "
                 "without FSDP1, or drop loraplus_lr_ratio."
             )
-        print(
-            f"Unsloth: LoRA+ enabled, lora_B lr = {lr * loraplus_lr_ratio:.2e} "
-            f"({loraplus_lr_ratio:g} x {lr:.2e}) for {len(lora_plus_names)} tensors."
-        )
+        if lora_plus_names:
+            print(
+                f"Unsloth: LoRA+ enabled, lora_B lr = {lr * loraplus_lr_ratio:.2e} "
+                f"({loraplus_lr_ratio:g} x {lr:.2e}) for {len(lora_plus_names)} tensors."
+            )
 
     if require_embedding_match and not param_groups["embeddings"] and not base_groups["embeddings"]:
         raise ValueError(
@@ -1758,6 +1761,21 @@ from .utils.nvtx_ranges import (
 )
 
 
+def _stock_create_optimizer(trainer, model = None):
+    """The optimizer the trainer builds without LoRA+ / embedding rates. A plain TRL trainer reaches
+    UnslothTrainer.create_optimizer through rl.py's routing wrapper, where super() would raise: run the wrapped one."""
+    if isinstance(trainer, UnslothTrainer):
+        parent = super(UnslothTrainer, trainer).create_optimizer
+    else:
+        method = type(trainer).create_optimizer
+        while getattr(method, "_unsloth_lr_groups", False) and hasattr(method, "__wrapped__"):
+            method = method.__wrapped__
+        parent = method.__get__(trainer)
+    if model is not None and _super_create_optimizer_takes_model():
+        return parent(model)
+    return parent()
+
+
 class UnslothTrainer(SFTTrainer):
     def create_optimizer(self, model = None):
         # The prepared model's parameters, not self.model's, are the ones to own under FSDP.
@@ -1783,6 +1801,15 @@ class UnslothTrainer(SFTTrainer):
             if model is not None and _super_create_optimizer_takes_model():
                 return super().create_optimizer(model)
             return super().create_optimizer()
+        # Pipeline parallel: this stage's parameters only (models/pp_env.py checked the whole model at init).
+        pipeline_stage = self.__dict__.get("_unsloth_pipeline_parallel") is not None
+        if (
+            pipeline_stage
+            and self.optimizer is None
+            and not any(p.requires_grad for p in target_model.parameters())
+        ):
+            # A frozen stage (adapters on later layers only) keeps the stock empty groups.
+            return _stock_create_optimizer(self, model)
 
         if self.optimizer is None:
             # Trainer.create_optimizer prefers a user optimizer_cls_and_kwargs over args.optim.
@@ -1807,10 +1834,13 @@ class UnslothTrainer(SFTTrainer):
                 optimizer_cls,
                 optimizer_kwargs,
                 embedding_learning_rate,
-                require_embedding_match = model is not None and embedding_learning_rate is not None,
+                require_embedding_match = (
+                    model is not None and embedding_learning_rate is not None and not pipeline_stage
+                ),
                 weight_decay = self.args.weight_decay,
                 decay_parameter_names = self.get_decay_parameter_names(target_model),
                 loraplus_lr_ratio = loraplus_lr_ratio,
+                pipeline_stage = pipeline_stage,
             )
         return self.optimizer
 

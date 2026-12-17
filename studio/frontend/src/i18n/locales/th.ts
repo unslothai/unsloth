@@ -5099,6 +5099,11 @@ export const th = {
       trainWithLora: "เทรนด้วย LoRA",
       stableRank: "LoRA แบบ rank-stabilized",
       memoryEfficient: "LoRA ที่เริ่มต้นด้วย SVD",
+      pissaInit: "LoRA จากเวกเตอร์เอกฐานอันดับต้น",
+      pissaNeeds16bit: "ต้องใช้ LoRA (16 บิต)",
+      loraPlusRatio: "อัตราส่วน LoRA+",
+      loraPlusRatioTooltip:
+        "เมทริกซ์ LoRA B เทรนด้วยอัตราการเรียนรู้คูณอัตราส่วนนี้ (LoRA+) ค่า 16 เป็นค่าที่บทความ LoRA+ เลือก เว้นว่างไว้เพื่อปิด LoRA+",
       weightDecomposed: "LoRA พร้อมตัวคูณ",
       notSupportedAppleSilicon: "ไม่รองรับบน Apple Silicon",
       doraNeedsVisionLayersOff: "ปิดการเทรนเลเยอร์วิชันเพื่อใช้ DoRA",
@@ -5235,6 +5240,8 @@ export const th = {
         s3CredentialsRequired: "ระบุคีย์การเข้าถึง S3 หรือเปิดใช้ IAM role",
         modelRequired: "เลือกโมเดลฐานก่อน",
         learningRatePositive: "ป้อนอัตราการเรียนรู้ที่มากกว่าศูนย์",
+        loraPlusRatioRange:
+          "ใส่อัตราส่วน LoRA+ ที่มากกว่า 0 และไม่เกิน 1024 หรือเว้นว่างไว้",
         embeddingLearningRateRange:
           "ป้อนอัตราการเรียนรู้ของ Embedding ที่มากกว่า 0 และน้อยกว่า 1",
         cptLoraTargetRequired:

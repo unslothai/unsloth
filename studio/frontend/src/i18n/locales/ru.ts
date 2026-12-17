@@ -5021,6 +5021,11 @@ export const ru = {
       trainWithLora: "Обучать с LoRA",
       stableRank: "LoRA со стабилизацией ранга",
       memoryEfficient: "LoRA с инициализацией SVD",
+      pissaInit: "LoRA из старших сингулярных векторов",
+      pissaNeeds16bit: "Требуется LoRA (16 бит)",
+      loraPlusRatio: "Коэффициент LoRA+",
+      loraPlusRatioTooltip:
+        "Матрицы LoRA B обучаются со скоростью обучения, умноженной на этот коэффициент (LoRA+). 16 — выбор статьи о LoRA+. Оставьте пустым, чтобы отключить LoRA+.",
       weightDecomposed: "LoRA с множителями",
       notSupportedAppleSilicon: "Не поддерживается на Apple Silicon",
       doraNeedsVisionLayersOff: "Отключите обучение слоёв зрения, чтобы использовать DoRA",
@@ -5183,6 +5188,8 @@ export const ru = {
           "Укажите ключи доступа S3 или включите роль IAM.",
         modelRequired: "Сначала выберите базовую модель.",
         learningRatePositive: "Введите скорость обучения больше нуля.",
+        loraPlusRatioRange:
+          "Введите коэффициент LoRA+ больше 0 и не больше 1024 или оставьте поле пустым.",
         embeddingLearningRateRange:
           "Введите скорость обучения эмбеддингов больше 0 и меньше 1.",
         cptLoraTargetRequired:

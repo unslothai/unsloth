@@ -4940,6 +4940,11 @@ export const ja = {
       trainWithLora: "LoRA でトレーニング",
       stableRank: "ランク安定化 LoRA",
       memoryEfficient: "SVD 初期化 LoRA",
+      pissaInit: "上位特異ベクトルから初期化する LoRA",
+      pissaNeeds16bit: "LoRA（16 ビット）が必要",
+      loraPlusRatio: "LoRA+ 比率",
+      loraPlusRatioTooltip:
+        "LoRA B 行列は学習率にこの比率を掛けた値で学習します（LoRA+）。16 は LoRA+ 論文の推奨値です。空欄にすると LoRA+ はオフになります。",
       weightDecomposed: "乗数付き LoRA",
       notSupportedAppleSilicon: "Apple Silicon ではサポートされていません",
       doraNeedsVisionLayersOff: "DoRA を使うにはビジョンレイヤーの学習をオフにしてください",
@@ -5094,6 +5099,8 @@ export const ja = {
           "S3 アクセスキーを指定するか、IAM ロールを有効にしてください。",
         modelRequired: "先にベースモデルを選択してください。",
         learningRatePositive: "0 より大きい学習率を入力してください。",
+        loraPlusRatioRange:
+          "0 より大きく 1024 以下の LoRA+ 比率を入力するか、空欄にしてください。",
         embeddingLearningRateRange:
           "0 より大きく 1 より小さい埋め込み学習率を入力してください。",
         cptLoraTargetRequired:

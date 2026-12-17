@@ -4995,6 +4995,11 @@ export const ar = {
       trainWithLora: "التدريب باستخدام LoRA",
       stableRank: "LoRA مستقر الرتبة",
       memoryEfficient: "LoRA مُهيّأ بـ SVD",
+      pissaInit: "LoRA من المتجهات المفردة العليا",
+      pissaNeeds16bit: "يتطلب LoRA (16 بت)",
+      loraPlusRatio: "نسبة LoRA+",
+      loraPlusRatioTooltip:
+        "تتدرّب مصفوفات LoRA B بمعدل التعلّم مضروبًا في هذه النسبة (LoRA+). القيمة 16 هي اختيار ورقة LoRA+. اتركه فارغًا لإيقاف LoRA+.",
       weightDecomposed: "LoRA مع مضاعِفات",
       notSupportedAppleSilicon: "غير مدعوم على Apple Silicon",
       doraNeedsVisionLayersOff: "أوقف تدريب طبقات الرؤية لاستخدام DoRA",
@@ -5146,6 +5151,8 @@ export const ar = {
         s3CredentialsRequired: "أدخل مفاتيح الوصول إلى S3 أو فعّل دور IAM.",
         modelRequired: "اختر نموذجًا أساسيًا أولًا.",
         learningRatePositive: "أدخل معدل تعلم أكبر من صفر.",
+        loraPlusRatioRange:
+          "أدخل نسبة LoRA+ أكبر من 0 ولا تتجاوز 1024، أو اتركها فارغة.",
         embeddingLearningRateRange:
           "أدخل معدل تعلم تضمين أكبر من 0 وأقل من 1.",
         cptLoraTargetRequired:

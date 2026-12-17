@@ -5011,6 +5011,11 @@ export const en = {
       trainWithLora: "Train with LoRA",
       stableRank: "Rank-stabilized LoRA",
       memoryEfficient: "SVD-initialized LoRA",
+      pissaInit: "LoRA from the top singular vectors",
+      pissaNeeds16bit: "Needs LoRA (16-bit)",
+      loraPlusRatio: "LoRA+ Ratio",
+      loraPlusRatioTooltip:
+        "LoRA B matrices train at the learning rate times this ratio (LoRA+). 16 is the LoRA+ paper's choice. Leave empty to turn LoRA+ off.",
       weightDecomposed: "LoRA with multipliers",
       notSupportedAppleSilicon: "Not supported on Apple Silicon",
       doraNeedsVisionLayersOff: "Turn off vision layer training to use DoRA",
@@ -5145,6 +5150,8 @@ export const en = {
         s3CredentialsRequired: "Provide S3 access keys or enable IAM role.",
         modelRequired: "Select a base model first.",
         learningRatePositive: "Enter a learning rate greater than zero.",
+        loraPlusRatioRange:
+          "Enter a LoRA+ ratio greater than 0 and at most 1024, or leave it empty.",
         embeddingLearningRateRange:
           "Enter an embedding learning rate greater than 0 and less than 1.",
         cptLoraTargetRequired:
