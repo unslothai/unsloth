@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One torchrun rank for test_fsdp2_cpu_route_lora_gloo.py: the CPU route (gloo) LoRA SFT under native FSDP2.
-
-CFL_BF16 = unset | 0 | 1 sets SFTConfig(bf16); CFL_OUT is the JSON rank 0 writes."""
-
 import json
 import os
 import sys

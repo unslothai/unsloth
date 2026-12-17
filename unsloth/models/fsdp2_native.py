@@ -1343,8 +1343,7 @@ def _is_params4bit(p):
 
 
 def _bf16_stored_weight_ids(model):
-    """Weights of the CPU route's Bf16StoredLinear: frozen projections stored in bfloat16 but upcast per call
-    to the float32 activations, so they say nothing about the compute dtype."""
+    """Ids of Bf16StoredLinear weights: stored bfloat16 but upcast per call, so no compute-dtype signal."""
     return {
         id(m.weight)
         for m in model.modules()
@@ -1356,9 +1355,7 @@ def _compute_dtype(model):
     """bfloat16 / float16 the model computes in (its config / most common 16-bit weight)."""
     stored = _bf16_stored_weight_ids(model)
     if stored:
-        # CPU route (float32 compute over a bfloat16 checkpoint): the config keeps the checkpoint dtype and the
-        # stored projections hold most 16-bit elements, yet compute is float32. A bfloat16 gather would round
-        # the float32 LoRA / head / embedding weights and hand the head bfloat16 beside float32 hidden states.
+        # Compute is float32 here: a bfloat16 gather would hand the head bf16 beside float32 hidden states.
         counts = {}
         for p in model.parameters():
             if (
