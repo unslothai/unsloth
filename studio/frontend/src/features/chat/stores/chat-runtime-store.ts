@@ -3865,7 +3865,7 @@ function presetPickForgetsKeys(params: InferenceParams): (keyof PresetOwnedParam
 }
 
 /** Every preset-owned value the installation keeps, minus the sampling an open chat captures. */
-function persistPresetDefaults(params: InferenceParams): void {
+function persistPresetDefaults(params: InferenceParams): PersistedInferenceParams {
   const chatOwnsSampling = threadCapturesSampling();
   const owned = getPresetOwnedParams(params) as Record<string, unknown>;
   const defaults = Object.fromEntries(
@@ -3876,6 +3876,7 @@ function persistPresetDefaults(params: InferenceParams): void {
   if (hasKeys(defaults)) {
     saveSettingsPatch({ inferenceParams: defaults });
   }
+  return defaults;
 }
 
 /** An edited custom preset keeps every recommended key, as the preset did. */
@@ -4001,27 +4002,34 @@ function persistParamEdit(
   changedParams: PersistedInferenceParams,
   paramsByModel: Record<string, PersistedInferenceParams> | null,
   modelId: string | undefined,
+  fromModelDefaults: boolean,
+  preset?: InferenceParams,
 ): void {
-  if (!hasKeys(changedParams)) {
-    return;
-  }
+  if (!hasKeys(changedParams) && !preset) return;
   // Only what moved: the server merges per key, so sending the rest would overwrite another
   // tab's copy of every other key.
   const rememberedChanges = recordMaxTokensAsMax(
     pickRememberedChanges(changedParams),
     modelId ? rememberedWindow(modelId) : null,
   );
-  saveSettingsPatch({
-    inferenceParams: changedParams,
-    ...(paramsByModel && modelId && hasKeys(rememberedChanges)
-      ? { inferenceParamsByModel: { [modelId]: rememberedChanges } }
-      : {}),
-  });
+  if (hasKeys(changedParams)) {
+    saveSettingsPatch({
+      inferenceParams: changedParams,
+      ...(paramsByModel && modelId && hasKeys(rememberedChanges)
+        ? { inferenceParamsByModel: { [modelId]: rememberedChanges } }
+        : {}),
+    });
+  }
+  // An unchanged preset value still clears the corresponding model override.
+  const defaults = preset ? persistPresetDefaults(preset) : undefined;
+  // A load/status replay is not a user edit in another tab.
+  if (fromModelDefaults && !defaults) return;
   writeStorageValue(
     CROSS_WINDOW_EDIT_KEY,
     JSON.stringify({
       key: CROSS_WINDOW_PARAMS_EDIT,
-      raw: JSON.stringify(changedParams),
+      raw: JSON.stringify({ ...changedParams, ...defaults }),
+      forgetKeys: defaults && Object.keys(defaults),
       // A receiver may have a different context window, or no load at all.
       rememberedMaxTokens: rememberedChanges.maxTokens,
       checkpoint: modelId,
@@ -4099,13 +4107,17 @@ function getHydratedPresetState(
   return nextState;
 }
 
+// Received edits have already been merged as canonical per-model patches.
+const receivedParamVersions = new Map<PersistedInferenceParamKey, number>();
+
 function pickLocallyEditedParams(
   params: InferenceParams,
   versions: SettingsHydrationVersions,
 ): PersistedInferenceParams {
   const edited: PersistedInferenceParams = {};
   for (const key of REMEMBERED_INFERENCE_PARAM_KEYS) {
-    if (inferenceParamMutationVersions()[key] !== versions.inferenceParams[key]) {
+    const version = inferenceParamMutationVersions()[key];
+    if (version !== versions.inferenceParams[key] && version !== receivedParamVersions.get(key)) {
       setInferenceParam(edited as InferenceParams, key, params[key]);
     }
   }
@@ -5528,11 +5540,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           sharedParams,
           checkpointChanged || fromPreset ? null : paramsByModel,
           nextParams.checkpoint,
+          fromModelDefaults,
+          fromPreset ? nextParams : undefined,
         );
-        // The row is forgotten and an unmoved value sends nothing, so the defaults need the whole preset.
-        if (fromPreset) {
-          persistPresetDefaults(nextParams);
-        }
         // Level with what was just written, or a chat opened later this session falls back to the
         // sampling from before this model loaded.
         noteThreadScopedDefaults(sharedParams);
@@ -7429,7 +7439,13 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
   window.addEventListener(AUTH_SESSION_STORED_EVENT, clearChatFullAccessOnAuthChange);
   window.addEventListener("storage", (event) => {
     if (event.key !== CROSS_WINDOW_EDIT_KEY || !event.newValue) return;
-    let edit: { key?: unknown; raw?: unknown; checkpoint?: unknown; rememberedMaxTokens?: unknown };
+    let edit: {
+      key?: unknown;
+      raw?: unknown;
+      checkpoint?: unknown;
+      rememberedMaxTokens?: unknown;
+      forgetKeys?: unknown;
+    };
     try {
       edit = JSON.parse(event.newValue);
     } catch {
@@ -7437,7 +7453,7 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
     }
     if (!edit || typeof edit !== "object") return;
     if (edit.key === CROSS_WINDOW_PARAMS_EDIT && typeof edit.raw === "string") {
-      adoptParamsFromAnotherWindow(edit.raw, edit.checkpoint, edit.rememberedMaxTokens);
+      adoptParamsFromAnotherWindow(edit.raw, edit.checkpoint, edit.rememberedMaxTokens, edit.forgetKeys);
       return;
     }
     const match = CROSS_WINDOW_SETTINGS.find(([key]) => key === edit.key);
@@ -7495,6 +7511,7 @@ function adoptParamsFromAnotherWindow(
   raw: string,
   checkpoint: unknown,
   rememberedMaxTokens: unknown,
+  forgetKeys: unknown,
 ): void {
   let changed: Record<string, unknown>;
   try {
@@ -7513,7 +7530,8 @@ function adoptParamsFromAnotherWindow(
     if (!(key in changed)) continue;
     (received as Record<string, unknown>)[key] = changed[key];
     if (!live || (isThreadScopedParamKey(key) && openChatHolds(key))) continue;
-    inferenceParamMutationVersions()[key] += 1;
+    const version = ++inferenceParamMutationVersions()[key];
+    if (!state.settingsHydrated) receivedParamVersions.set(key, version);
     (adopted as Record<string, unknown>)[key] = changed[key];
   }
   if (live) noteThreadScopedDefaults(received);
@@ -7536,7 +7554,22 @@ function adoptParamsFromAnotherWindow(
     }
   }
   const patch: Partial<ChatRuntimeStore> = {};
-  if (modelId && hasKeys(remembered)) {
+  if (modelId && state.rememberParamsPerModel && Array.isArray(forgetKeys)) {
+    const keys = new Set(
+      Object.keys(getPresetOwnedParams(state.params)).filter((key) => forgetKeys.includes(key)),
+    );
+    if ([...keys].some(isThreadScopedParamKey)) modelsShowingPresetPick.add(modelId);
+    if (!state.settingsHydrated) {
+      const pending = modelSamplingForgetsBeforeHydration.get(modelId) ?? new Set<string>();
+      const edits = modelParamEditsBeforeHydration.get(modelId);
+      for (const key of keys) {
+        pending.add(key);
+        if (edits) delete edits[key as keyof PersistedInferenceParams];
+      }
+      modelSamplingForgetsBeforeHydration.set(modelId, pending);
+    }
+    patch.paramsByModel = withoutRememberedModelKeys(state.paramsByModel, modelId, keys);
+  } else if (modelId && hasKeys(remembered)) {
     keepEditedSamplingFromForget(state, modelId, remembered);
     if (!state.settingsHydrated) {
       modelParamEditsBeforeHydration.set(modelId, {

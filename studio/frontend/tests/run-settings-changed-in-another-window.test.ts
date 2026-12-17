@@ -215,3 +215,52 @@ test("the sender's Max intent follows the receiving model's window across a swit
   deliver(max);
   assert.equal(useChatRuntimeStore.getState().params.maxTokens, 32768);
 });
+
+test("a preset reset clears even unmoved overrides and keeps unrelated memory", () => {
+  useChatRuntimeStore.setState({
+    rememberParamsPerModel: true,
+    paramsByModel: { [MODEL]: { temperature: 0.6, topP: 0.75, fastMode: true } },
+    params: { ...useChatRuntimeStore.getState().params, checkpoint: MODEL, temperature: 0.6, topP: 0.75 },
+  });
+  const sender = useChatRuntimeStore.getState();
+  sender.setParams({ ...sender.params }, { fromPreset: true });
+  const reset = localStorageFake.get(CROSS_WINDOW_EDIT_KEY) ?? null;
+  useChatRuntimeStore.setState({
+    paramsByModel: { [MODEL]: { temperature: 0.2, topP: 0.5, fastMode: true } },
+    params: { ...sender.params, temperature: 0.2 },
+  });
+  deliver(reset);
+  const state = useChatRuntimeStore.getState();
+  assert.equal(state.params.temperature, 0.6);
+  assert.deepEqual(state.paramsByModel[MODEL], { fastMode: true });
+  state.setParams({ ...state.params, temperature: 1 }, { fromModelDefaults: true });
+  assert.equal(useChatRuntimeStore.getState().params.temperature, 1);
+  assert.equal(localStorageFake.get(CROSS_WINDOW_EDIT_KEY), reset);
+});
+
+test("hydration keeps the sender's fixed cap when the receiver's slider is clamped", async () => {
+  const id = "unsloth/other-window";
+  useChatRuntimeStore.setState({
+    settingsHydrated: false, rememberParamsPerModel: true, paramsByModel: {},
+    params: { ...useChatRuntimeStore.getState().params, checkpoint: id, maxTokens: 1024 },
+  });
+  const load = (cap: number) => {
+    const state = useChatRuntimeStore.getState();
+    state.setParams({ ...state.params, maxTokens: cap }, { fromModelDefaults: true, maxTokensCap: cap });
+  };
+  load(8192);
+  settingsHttp.settings = { inferenceParamsByModel: { [id]: { maxTokens: 2048, topP: 0.81 } } };
+  settingsHttp.hold();
+  const hydrate = useChatRuntimeStore.getState().hydratePersistedSettings();
+  deliver(JSON.stringify({
+    key: "inferenceParams", checkpoint: id, raw: '{"maxTokens":16384}', rememberedMaxTokens: 16384,
+  }));
+  settingsHttp.release?.();
+  await hydrate;
+  const state = useChatRuntimeStore.getState();
+  assert.equal(state.params.maxTokens, 8192);
+  assert.equal(state.paramsByModel[id]?.maxTokens, 16384);
+  assert.equal(state.paramsByModel[id]?.topP, 0.81);
+  load(32768);
+  assert.equal(useChatRuntimeStore.getState().params.maxTokens, 16384);
+});
