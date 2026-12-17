@@ -2580,6 +2580,12 @@ def _validate_preference_request(request: TrainingStartRequest) -> None:
             f"{label} runs in one training process: use parallel_mode 'auto' or 'single' (multi-GPU "
             "preference layouts are not planned by Studio yet)."
         )
+    if request.rl_method in ("dpo", "kto") and (request.use_pissa or request.use_loftq):
+        raise _grpo_refusal(
+            f"{label} scores its reference with the adapter turned off, and PiSSA / LoftQ rewrite the base "
+            "weights into a residual, so that reference would not be the original model. Choose LoRA, "
+            "rsLoRA or DoRA (ORPO has no reference model and allows them)."
+        )
     if (
         request.rl_method == "kto"
         and request.batch_size < 2

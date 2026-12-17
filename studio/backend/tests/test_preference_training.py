@@ -489,6 +489,8 @@ def test_supervised_and_grpo_runs_carry_no_preference_settings():
             "at least 2",
         ),
         ({"preference": {"max_prompt_length": 4096}}, {}, "leaves no room"),
+        ({"load_in_4bit": False, "use_pissa": True}, {}, "PiSSA / LoftQ"),
+        ({"training_type": "KTO", "use_loftq": True}, {}, "PiSSA / LoftQ"),
     ],
 )
 def test_route_refuses_unsupported_preference_runs_with_a_400(kwargs, start_kw, expected):
@@ -509,6 +511,11 @@ def test_kto_with_apo_zero_unpaired_takes_batch_size_one():
         )
     )
     assert captured["rl_method"] == "kto"
+
+
+def test_orpo_keeps_pissa_since_it_has_no_reference():
+    captured = _start(_request(training_type = "ORPO", load_in_4bit = False, use_pissa = True))
+    assert captured["rl_method"] == "orpo"
 
 
 def test_loraplus_reaches_a_preference_run():
