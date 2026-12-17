@@ -5985,6 +5985,9 @@ class FastLlamaModel:
             except torch.OutOfMemoryError as error:
                 raise_if_expert_lora_shortfall(model, error)
                 raise
+        from ._utils import record_added_rows
+
+        record_added_rows(model, getattr(lora_config, "trainable_token_indices", None))
         if fast["pissa"]:
             record_fast_pissa(model)
         snapshot_residual_lora_init(model, init_lora_weights)

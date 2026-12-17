@@ -2907,6 +2907,9 @@ def _remember_gguf_load(
             # Base-relative: a `subfolder` reload kwarg would also move where PEFT reads the adapter.
             gguf_file = f"{os.fspath(subfolder).replace(os.sep, '/').strip('/')}/{gguf_file}"
         model._unsloth_gguf_load_args = {"gguf_file": gguf_file, "gguf_packed": packed}
+        from ._utils import track_added_rows
+
+        track_added_rows(model)
     except Exception:
         return
     _install_adapter_gguf_record()

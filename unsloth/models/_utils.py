@@ -17676,6 +17676,42 @@ def _peft_targets(target_modules, name):
     return any(name == t or name.endswith("." + t) for t in target_modules or ())
 
 
+ADDED_ROWS_KEY = "unsloth_gguf_added_rows"
+
+
+def saved_tokenizer(model):
+    module = model
+    for _ in range(8):
+        if module is None:
+            return None
+        tokenizer = getattr(module, "__dict__", {}).get("_saved_temp_tokenizer")
+        if tokenizer is not None:
+            inner = getattr(tokenizer, "tokenizer", None)
+            return inner if hasattr(inner, "init_kwargs") else tokenizer
+        module = getattr(module, "__dict__", {}).get("_modules", {}).get("model")
+    return None
+
+
+def track_added_rows(model):
+    if isinstance(model, torch.nn.Module) and "_unsloth_added_rows" not in model.__dict__:
+        model._unsloth_added_rows = []
+
+
+def record_added_rows(peft_model, trainable_token_indices):
+    get_base = getattr(peft_model, "get_base_model", None)
+    base = get_base() if callable(get_base) else peft_model
+    history = getattr(base, "__dict__", {}).get("_unsloth_added_rows")
+    if history is None:
+        return
+    init_kwargs = getattr(saved_tokenizer(base), "init_kwargs", None)
+    if not isinstance(init_kwargs, dict):
+        return
+    if history and trainable_token_indices:
+        init_kwargs[ADDED_ROWS_KEY] = [list(entry) for entry in history]
+    else:
+        init_kwargs.pop(ADDED_ROWS_KEY, None)
+
+
 def _cover_untied_new_token_rows(
     model,
     trainable_token_indices,
