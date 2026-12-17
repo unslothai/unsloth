@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Inkling 2 on Metal with #626 indexed-bias attention is priced at its compute buffer, not the dense bias."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -47,7 +45,7 @@ BUDGET_64 = int(55050 * 0.85) * MIB
 WIRED_64 = 55050 * MIB
 NATIVE = 1048576
 WEIGHTS = int(16.36 * GIB)
-# DSpark reserve, 6.24 GiB at 1M: its 4 KiB per token of draft KV plus the rest flat.
+# DSpark: 6.24 GiB at 1M, of which 4 KiB per token is draft KV.
 DSPARK_PER_TOKEN = 4096
 DSPARK = int(6.24 * GIB) - DSPARK_PER_TOKEN * 1048576
 KV_PER_TOKEN = 32768
@@ -203,7 +201,6 @@ class TestM5Max128Replay:
     def test_the_kill_switch_refuses_as_before(self, tmp_path, monkeypatch, value):
         monkeypatch.setenv(FIT_SWITCH, value)
         ceiling = _refused(tmp_path, monkeypatch, NATIVE, budget = BUDGET_128, wired = WIRED_128)
-        # The Mac's refusal named 646,144.
         assert ceiling == 646144
 
 

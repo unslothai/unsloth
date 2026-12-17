@@ -7460,7 +7460,7 @@ def _metal_build_has_indexed_bias_fa(binary: Optional[str] = None) -> bool:
 
 _METAL_FA_INDEXED_BIAS_ENV = "GGML_METAL_FA_INDEXED_BIAS"
 _C_ATOI_RE = re.compile(r"\s*([+-]?\d+)")
-# With #626, Metal builds no dense f32 bias; UNSLOTH_METAL_INKLING_INDEXED_FIT=0 restores the dense estimate.
+# #626 Metal builds have no dense f32 bias; UNSLOTH_METAL_INKLING_INDEXED_FIT=0 restores the dense estimate.
 _METAL_INKLING_INDEXED_FIT_ENV = "UNSLOTH_METAL_INKLING_INDEXED_FIT"
 
 
@@ -27448,7 +27448,7 @@ class LlamaCppBackend:
     # 48 KiB for mixed K/V types), whatever the slots, K/V type or context.
     _INKLING2_BANDED_POS_MASK_BYTES = 2
     _INKLING2_BANDED_POS_BYTES_PER_UB = 160 * 1024
-    # Metal indexed-bias flash attention (#626): bytes per cell per ub token.
+    # Metal indexed-bias FA (#626): bytes per cell per ub token.
     _INKLING2_METAL_INDEXED_BYTES = 32
 
     def _compute_activation_width(self) -> int:
