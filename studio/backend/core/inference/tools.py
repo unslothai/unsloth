@@ -24966,9 +24966,9 @@ def _full_access_missing_path_hint(
     if abs_path is None or not _is_outside_workdir(abs_path, workdir):
         return ""
     return (
-        "\nHint: that absolute path does not exist on this machine. Full access is on, "
+        f"\nHint: '{abs_path}' does not exist on this machine. Full access is on, "
         "so this is the real filesystem, not a sandbox: check the path, for example by "
-        "listing its parent folder."
+        f"listing '{os.path.dirname(abs_path) or '/'}'."
     )
 
 

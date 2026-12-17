@@ -1074,7 +1074,9 @@ def test_missing_path_hint_under_full_access_never_claims_a_sandbox():
     assert "Full access is on" in hint
     assert "relative path" not in hint
     bash_err = "cat: /var/data/report.csv: No such file or directory"
-    assert "does not exist on this machine" in _missing_path_hint(bash_err, full_access = True)
+    bash_hint = _missing_path_hint(bash_err, full_access = True)
+    assert "'/var/data/report.csv' does not exist on this machine" in bash_hint
+    assert "listing '/var/data'" in bash_hint
     workdir = "/srv/projroot/session_area"
     inside = f"FileNotFoundError: [Errno 2] No such file or directory: '{workdir}/a.csv'"
     assert _missing_path_hint(inside, workdir, full_access = True) == ""
