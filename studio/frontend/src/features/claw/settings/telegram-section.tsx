@@ -45,7 +45,6 @@ export function TelegramPairingCard({
   const now = useNow(pairing.state === "waiting" ? 1000 : null);
   const [copied, setCopied] = useState(false);
   const bot = pairing.bot_username ?? "";
-  const name = useClawStore((state) => state.status?.name) || t("claw.defaultName");
   const message = `/pair ${pairing.code ?? ""}`;
   if (pairing.state === "paired") {
     return (
@@ -71,10 +70,7 @@ export function TelegramPairingCard({
   }
   return (
     <div className="flex flex-col gap-4 px-5 py-4" data-claw-pairing="waiting">
-      <div className="flex flex-col gap-1">
-        <p className="text-ui-15 font-semibold">{t("claw.settings.pairing.title")}</p>
-        <p className="text-ui-13 text-muted-foreground">{t("claw.settings.pairing.intro", { name })}</p>
-      </div>
+      <p className="text-ui-15 font-semibold">{t("claw.settings.pairing.title")}</p>
       <div className="flex flex-col gap-5 sm:flex-row sm:items-start sm:justify-between">
         <ol className="flex min-w-0 flex-1 flex-col gap-3 text-ui-14">
           <li className="flex flex-wrap items-center gap-x-3 gap-y-2">

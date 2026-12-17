@@ -199,7 +199,7 @@ function HeartbeatCard({
   };
   const minutes = beat.every_minutes;
   const summary = !beat.enabled
-    ? t("claw.jobs.heartbeatOff", { name, minutes })
+    ? t("claw.jobs.heartbeatOff", { name })
     : beat.tasks.length === 0
       ? t("claw.jobs.heartbeatNoTasks", { minutes, name })
       : beat.tasks.length === 1

@@ -164,7 +164,7 @@ export function ClawSettingsPane(): ReactElement {
         <p className="px-5 pt-3.5 pb-1 text-ui-13 leading-snug text-muted-foreground">
           {t("claw.settings.browser.intro", { name })}
         </p>
-        <SettingsRow label={t("claw.settings.browser.chat")} description={t("claw.settings.browser.chatHint")}>
+        <SettingsRow label={t("claw.settings.browser.chat")}>
           <Switch
             checked={settings.browser.chat}
             onCheckedChange={(checked) => void save({ browser: { chat: checked } })}
@@ -183,7 +183,7 @@ export function ClawSettingsPane(): ReactElement {
       <SettingsSection title={t("claw.settings.limits.label")}>
         <SettingsRow
           label={t("claw.settings.limits.toolCalls")}
-          description={t("claw.settings.limits.toolCallsHint", { name })}
+          description={t("claw.settings.limits.toolCallsHint")}
         >
           <NumberField
             value={settings.chat.max_tool_calls}
@@ -284,11 +284,7 @@ function ApprovalsSection({
         recommendedLabel={recommended}
         onChange={(heartbeat) => void save({ approvals: { heartbeat } })}
         options={[
-          {
-            value: "ask",
-            label: t("claw.settings.approvals.ask"),
-            description: t("claw.settings.approvals.askHeartbeatHint"),
-          },
+          { value: "ask", label: t("claw.settings.approvals.ask") },
           {
             value: "deny",
             label: t("claw.settings.approvals.deny"),
@@ -407,9 +403,12 @@ function McpSection({
   }
   return (
     <SettingsSection title={t("claw.settings.mcp.label")} aside={manage}>
-      <p className="px-5 pt-3.5 pb-1 text-ui-13 leading-snug text-muted-foreground">
-        {t("claw.settings.mcp.intro", { name })}
-      </p>
+      {/* With no servers, the empty row says what to do; there is nothing to tick. */}
+      {servers?.length ? (
+        <p className="px-5 pt-3.5 pb-1 text-ui-13 leading-snug text-muted-foreground">
+          {t("claw.settings.mcp.intro", { name })}
+        </p>
+      ) : null}
       {body}
       <p className="flex items-start gap-2 px-5 py-3 text-ui-13 leading-snug text-amber-800 dark:text-amber-300" data-claw-mcp-warning="">
         <HugeiconsIcon icon={Alert02Icon} strokeWidth={1.75} className="mt-0.5 size-4 shrink-0" />
