@@ -355,6 +355,29 @@ def test_collator_packs_padded_rows_only_where_the_trainer_allows_packing(monkey
         assert bc.BUCKET_STATS["converted"] == 0
 
 
+@pytest.mark.parametrize("where", ["config", "text_config", "call", "off"])
+def test_packed_rows_with_router_aux_loss_keep_their_length(monkeypatch, where):
+    """The router load balancing loss counts every packed_seq_lengths token: no pad document then."""
+    model = _Model().train()
+    batch = _packed()
+    if where == "config":
+        model.config = types.SimpleNamespace(output_router_logits = True)
+    elif where == "text_config":
+        text = types.SimpleNamespace(output_router_logits = True)
+        model.config = types.SimpleNamespace(get_text_config = lambda: text)
+    elif where == "call":
+        batch["output_router_logits"] = True
+    out = bc.bucket_training_inputs(model, batch)
+    if where == "off":
+        assert (
+            out["packed_seq_lengths"].sum()
+            == out["input_ids"].shape[1]
+            > batch["input_ids"].shape[1]
+        )
+    else:
+        assert out is batch
+
+
 def test_packed_padded_rows_pad_only_the_total(monkeypatch):
     monkeypatch.setattr(bc, "_PACK_PADDED", True)
     out = bc.bucket_training_inputs(_Model().train(), _padded((100, 50)), pack_padded = True)

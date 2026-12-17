@@ -791,6 +791,19 @@ def _padded_to_packed(inputs, ids, mask):
     return out
 
 
+def _router_aux_loss_on(model, inputs):
+    """The MoE router auxiliary loss runs on this batch (output_router_logits per call or on the config)."""
+    if inputs.get("output_router_logits"):
+        return True
+    config = getattr(model, "config", None)
+    configs = [config]
+    try:
+        configs.append(config.get_text_config())
+    except Exception:
+        pass
+    return any(bool(getattr(c, "output_router_logits", False)) for c in configs if c is not None)
+
+
 def bucket_training_inputs(
     model,
     inputs,
@@ -845,6 +858,10 @@ def bucket_training_inputs(
             and isinstance(inputs.get("position_ids"), torch.Tensor)
             and inputs.get("cu_seqlens") is None
         )
+        if packed and _router_aux_loss_on(model, inputs):
+            # The load balancing loss counts every token of packed_seq_lengths: a pad document would join it.
+            BUCKET_STATS["kept"] += 1
+            return inputs
         if not packed and (
             not isinstance(ids, torch.Tensor)
             or ids.dim() != 2
