@@ -196,6 +196,36 @@ def test_conversations_without_a_shared_opening_need_a_prompt_column():
         pref.build_preference_dataset(ds, "dpo")
 
 
+def test_explicit_prompt_keeps_multi_turn_completions():
+    pref = _pref()
+    user = {"role": "user", "content": "2+2?"}
+    more = [{"role": "assistant", "content": "4"}, {"role": "user", "content": "double it"}]
+    ds = _dataset(
+        [
+            {
+                "prompt": [user],
+                "chosen": [user, *more, {"role": "assistant", "content": "8"}],
+                "rejected": more + [{"role": "assistant", "content": "10"}],
+            }
+        ]
+    )
+    row = pref.build_preference_dataset(ds, "dpo")[0][0]
+    assert row["prompt"] == [user]
+    assert [m["content"] for m in row["chosen"]] == ["4", "double it", "8"]
+    assert [m["content"] for m in row["rejected"]] == ["4", "double it", "10"]
+    kto = _dataset(
+        [
+            {
+                "prompt": "2+2?",
+                "completion": [user, *more, {"role": "assistant", "content": "8"}],
+                "label": True,
+            }
+        ]
+    )
+    krow = pref.build_preference_dataset(kto, "kto")[0][0]
+    assert [m["content"] for m in krow["completion"]] == ["4", "double it", "8"]
+
+
 def test_sharegpt_turns_are_normalised():
     pref = _pref()
     ds = _dataset(

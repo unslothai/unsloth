@@ -176,25 +176,52 @@ def _shared_prefix_row(
     }
 
 
+def _completion_after_prompt(value: Any, prompt_turns: list[dict]) -> list[dict]:
+    """A response next to an explicit prompt column. A conversation that repeats the prompt keeps every
+    turn after it, so multi-turn completions are not cut down to their last reply."""
+    messages = _messages(value)
+    if messages is None:
+        text = _content_text(value)
+        if not text.strip():
+            raise PreferenceConfigError("A chosen, rejected or completion response is empty.")
+        return _assistant(text)
+    if messages[-1]["role"] != "assistant":
+        raise PreferenceConfigError("A response conversation does not end on an assistant turn.")
+    if not messages[-1]["content"].strip():
+        raise PreferenceConfigError("A chosen, rejected or completion response is empty.")
+    limit = min(len(prompt_turns), len(messages) - 1)
+    shared = 0
+    while shared < limit and messages[shared] == prompt_turns[shared]:
+        shared += 1
+    if shared or messages[0]["role"] == "assistant":
+        return messages[shared:]
+    # Turns unrelated to the prompt column: only the final reply answers it.
+    return messages[-1:]
+
+
 def _paired_row(example: dict, cols: dict, system_prompt: Optional[str]) -> dict:
-    if cols.get("prompt") is None:
-        chosen_messages = _messages(example[cols["chosen"]])
-        rejected_messages = _messages(example[cols["rejected"]])
-        if chosen_messages is not None and rejected_messages is not None:
-            return _shared_prefix_row(chosen_messages, rejected_messages, system_prompt)
+    if cols.get("prompt") is not None:
+        raw = example[cols["prompt"]]
+        prompt_turns = _prompt_messages(raw, None)
+        return {
+            "prompt": _prompt_messages(raw, system_prompt),
+            "chosen": _completion_after_prompt(example[cols["chosen"]], prompt_turns),
+            "rejected": _completion_after_prompt(example[cols["rejected"]], prompt_turns),
+        }
+    chosen_messages = _messages(example[cols["chosen"]])
+    rejected_messages = _messages(example[cols["rejected"]])
+    if chosen_messages is not None and rejected_messages is not None:
+        return _shared_prefix_row(chosen_messages, rejected_messages, system_prompt)
     chosen_prompt, chosen = _split_conversation(example[cols["chosen"]])
     rejected_prompt, rejected = _split_conversation(example[cols["rejected"]])
-    if cols.get("prompt") is not None:
-        prompt = _prompt_messages(example[cols["prompt"]], system_prompt)
-    else:
-        # Implicit prompt: both conversations share it, and the last assistant turns differ.
-        shared = chosen_prompt or rejected_prompt
-        if shared is None:
-            raise PreferenceConfigError(
-                "No prompt column was found and the chosen / rejected values are plain text; set "
-                "preference.prompt_column."
-            )
-        prompt = _prompt_messages(shared, system_prompt)
+    # Implicit prompt from the one side that is a conversation; the other is a plain reply.
+    shared = chosen_prompt or rejected_prompt
+    if shared is None:
+        raise PreferenceConfigError(
+            "No prompt column was found and the chosen / rejected values are plain text; set "
+            "preference.prompt_column."
+        )
+    prompt = _prompt_messages(shared, system_prompt)
     if not chosen.strip() or not rejected.strip():
         raise PreferenceConfigError("A chosen or rejected response is empty.")
     return {"prompt": prompt, "chosen": _assistant(chosen), "rejected": _assistant(rejected)}
@@ -226,10 +253,17 @@ def build_preference_dataset(
     if "completion" in cols:
 
         def _kto_row(example):
-            completion_prompt, completion = _split_conversation(example[cols["completion"]])
             if cols.get("prompt") is not None:
-                prompt = _prompt_messages(example[cols["prompt"]], system_prompt)
-            elif completion_prompt is not None:
+                raw = example[cols["prompt"]]
+                return {
+                    "prompt": _prompt_messages(raw, system_prompt),
+                    "completion": _completion_after_prompt(
+                        example[cols["completion"]], _prompt_messages(raw, None)
+                    ),
+                    "label": label_value(example[cols["label"]]),
+                }
+            completion_prompt, completion = _split_conversation(example[cols["completion"]])
+            if completion_prompt is not None:
                 prompt = _prompt_messages(completion_prompt, system_prompt)
             else:
                 raise PreferenceConfigError(
