@@ -1837,7 +1837,7 @@ test("a stopped research claim does not keep retrying on each reload", async () 
 
 test("Stop cancels a matching research run found during either lookup", async () => {
   for (const stopOnLookup of [1, 2]) {
-    const cancelled: string[] = [];
+    const cancelled: unknown[] = [];
     let stop!: () => void;
     let lookups = 0;
     const result = await recoverRun([], [
@@ -1853,15 +1853,15 @@ test("Stop cancels a matching research run found during either lookup", async ()
           if (++lookups < stopOnLookup) return { activeRun: null, hasRun: false };
           stop();
           return {
-            activeRun: { id: "other-tab", assistantMessageId: "msg", userMessageId: "user" },
+            activeRun: { id: "other-tab", retryCount: 3, assistantMessageId: "msg", userMessageId: "user" },
             hasRun: true,
           };
         },
         createResearchRun: async () => { throw new Error("Run already claimed"); },
-        cancelResearchRun: async (id: string) => { cancelled.push(id); },
+        cancelResearchRun: async (id: string, attempt: number) => { cancelled.push([id, attempt]); },
       },
     });
-    assert.deepEqual(cancelled, ["other-tab"]);
+    assert.deepEqual(cancelled, [["other-tab", 3]]);
     assert.equal(result.shownMetadata?.researchRunId, undefined);
   }
 });

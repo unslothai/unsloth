@@ -2085,7 +2085,8 @@ function scheduleGenerationRecovery(
             }
           }
           if (researchRun && stopped) {
-            await cancelResearchRun(researchRun.id);
+            // A stopped run ID can already belong to a newer question.
+            await cancelResearchRun(researchRun.id, researchRun.retryCount ?? 0);
           } else if (researchRun) {
             // The user may have switched threads, leaving no mounted message to follow the run.
             ensureResearchRunFollowed(researchRun.id, researchRun);
@@ -2103,9 +2104,11 @@ function scheduleGenerationRecovery(
             );
           }
         } catch (error) {
-          toast.error("Deep research could not start", {
-            description: error instanceof Error ? error.message : String(error),
-          });
+          if (!stopped) {
+            toast.error("Deep research could not start", {
+              description: error instanceof Error ? error.message : String(error),
+            });
+          }
           if (
             pendingHandoff &&
             !stopped &&

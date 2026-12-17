@@ -5306,11 +5306,12 @@ export function createOpenAIStreamAdapter(
         const threadKey = resolvedThreadId;
         // Background stop/archive/delete reach the run only via this map; register before create.
         let researchRunId: string | null = null;
+        let researchAttempt = 0;
         let researchStopRequested = false;
         const researchServerCancel = () => {
           researchStopRequested = true;
           if (researchRunId) {
-            void cancelResearchRun(researchRunId).catch(() => {});
+            void cancelResearchRun(researchRunId, researchAttempt).catch(() => {});
           }
         };
         runtime.registerThreadServerCancel(threadKey, researchServerCancel);
@@ -5360,9 +5361,10 @@ export function createOpenAIStreamAdapter(
             ...researchSettings,
           });
           researchRunId = createdRun.id;
+          researchAttempt = createdRun.retryCount ?? 0;
           if (researchStopRequested) {
             // replay stop once creation supplies the missing run id.
-            void cancelResearchRun(createdRun.id).catch(() => {});
+            void cancelResearchRun(createdRun.id, researchAttempt).catch(() => {});
             return;
           }
           releaseResearchFollow = beginExternalResearchFollow(
@@ -5376,7 +5378,7 @@ export function createOpenAIStreamAdapter(
             );
             if (!detached) {
               try {
-                ingestResearchUpdate(await cancelResearchRun(createdRun.id));
+                ingestResearchUpdate(await cancelResearchRun(createdRun.id, researchAttempt));
               } catch {
                 // The durable run remains visible and can be stopped again after recovery.
               }

@@ -132,7 +132,8 @@ export const approveResearchRun = (
   planRevision: number,
   planHash: string,
 ) => mutate(id, "approve", { planRevision, planHash });
-export const cancelResearchRun = (id: string) => mutate(id, "cancel");
+export const cancelResearchRun = (id: string, expectedAttempt?: number) =>
+  mutate(id, expectedAttempt === undefined ? "cancel" : `cancel?expected_attempt=${expectedAttempt}`);
 export const retryResearchRun = (
   id: string,
   settings?: {

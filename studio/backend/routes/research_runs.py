@@ -651,9 +651,12 @@ def cancel_research_run(
     run_id: str,
     request: Request,
     current_subject: str = Depends(get_current_subject),
+    expected_attempt: int | None = None,
 ):
     _require_run(run_id)
-    status = db.request_cancel(run_id)
+    status = db.request_cancel(run_id, expected_attempt = expected_attempt)
+    if status is None:
+        raise HTTPException(status_code = 409, detail = "Research attempt changed")
     supervisor = getattr(request.app.state, "research_supervisor", None)
     if supervisor is not None and status == "cancelling":
         supervisor.cancel(run_id)

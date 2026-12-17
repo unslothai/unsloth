@@ -4920,3 +4920,21 @@ def test_recovered_preamble_requires_the_generations_successful_handoff(research
     assert metadata["generationSettled"] is True
     assert metadata["generationSeq"] == 3
     assert metadata["researchRunId"] == "run-1"
+
+
+def test_delayed_stop_does_not_cancel_a_rebound_attempt(research_home):
+    from fastapi import HTTPException
+    from routes.research_runs import cancel_research_run
+
+    _create()
+    _cancel_run()
+    current = _rebind(_new_user_message(), assistant_message_id = "assistant-2")
+    assert current["retryCount"] == 1
+    request = SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace()))
+    with pytest.raises(HTTPException) as stale:
+        cancel_research_run("run-1", request, "alice", expected_attempt = 0)
+    assert stale.value.status_code == 409
+    assert research_db.get_run("run-1")["status"] == "planning"
+    assert (
+        cancel_research_run("run-1", request, "alice", expected_attempt = 1)["status"] == "cancelling"
+    )
