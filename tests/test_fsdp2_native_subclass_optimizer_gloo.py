@@ -40,19 +40,6 @@ from test_fsdp2_native_trainer_args_gloo import (  # noqa: E402
     _targs,
 )
 
-_HELPERS = (
-    "_create_unsloth_optimizer",
-    "_embedding_weight_ids",
-    "_super_create_optimizer_takes_model",
-)
-_CONSTANTS = (
-    "_LEGACY_ROLE_ORDER",
-    "_EMBEDDING_SPLIT_MARKER",
-    "_SUPER_CREATE_OPTIMIZER_TAKES_MODEL",
-    "_LORAPLUS_WITH_Q_GALORE",
-)
-
-
 _OPTIMIZERS = "unsloth.optimizers"
 
 
@@ -128,12 +115,6 @@ def _unsloth_trainer_class():
             if isinstance(node, ast.ImportFrom):
                 for alias in node.names:
                     ns[alias.asname or alias.name] = getattr(module, alias.name)
-        elif isinstance(node, ast.FunctionDef) and node.name in _HELPERS:
-            body.append(node)
-        elif isinstance(node, ast.Assign) and any(
-            isinstance(t, ast.Name) and t.id in _CONSTANTS for t in node.targets
-        ):
-            body.append(node)
         elif isinstance(node, ast.ClassDef) and node.name == "UnslothTrainer":
             method = next(
                 n
