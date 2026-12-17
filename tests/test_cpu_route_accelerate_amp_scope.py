@@ -80,7 +80,7 @@ def test_cpu_route_trained_model_computes_like_a_fresh_load(tmp_path):
     for name in ("xpu", "npu"):
         try:
             if getattr(torch, name).is_available():
-                pytest.skip(f"{name} host: hiding CUDA leaves that accelerator selected")
+                pytest.skip(reason = f"{name} host: hiding CUDA leaves that accelerator selected")
         except Exception:
             pass
     env = {
@@ -104,7 +104,7 @@ def test_cpu_route_trained_model_computes_like_a_fresh_load(tmp_path):
         (json.loads(x[6:]) for x in out.stdout.splitlines() if x.startswith("PROBE ")), None
     )
     if probe is None and "ROCm" in out.stderr:
-        pytest.skip("ROCm runtime host without a ROCm torch keeps its install hint")
+        pytest.skip(reason = "ROCm runtime host without a ROCm torch keeps its install hint")
     assert probe is not None, out.stderr[-3000:]
     assert probe["cpu_init"], probe
     assert probe["scoped"], probe
