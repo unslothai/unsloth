@@ -323,7 +323,6 @@ def test_lr_group_presence_whole_model():
     assert _lr_group_presence(m) == (True, True)
 
 
-# Two steps of a linear schedule, saved at step 2: the checkpoint's scheduler.pt is what a 1-GPU resume loads.
 _SAVE_PROBE = (
     _PROBE.replace('save_strategy = "no"', 'save_strategy = "steps", save_steps = 2')
     .replace('lr_scheduler_type = "constant"', 'lr_scheduler_type = "linear"')
@@ -332,8 +331,7 @@ _SAVE_PROBE = (
 
 
 def test_pp_checkpoint_scheduler_covers_every_stage(tmp_path):
-    # LoRA on the last layer only: stage 0 is frozen and keeps stock (empty) groups at the base rate. scheduler.pt
-    # used to be stage 0's, so a 1-GPU resume ran LoRA B at 1x instead of loraplus_lr_ratio.
+    # Regression: scheduler.pt was stage 0's (frozen, base-rate groups), so a 1-GPU resume ran LoRA B at 1x.
     import torch
 
     if not _pp_ok():
@@ -377,7 +375,6 @@ def test_pp_scheduler_merge_takes_each_group_from_a_training_stage():
         and merged["last_epoch"] == 2
     )
     assert [x["base_lrs"] for x in merged["_schedulers"]] == [[1.0, 8.0], [1.0, 8.0]]
-    # Each group from the first stage that trains it; nothing trains a group: rank 0's entry.
     mixed = _pp_merge_group_lists([trained, frozen], [[True, False], [False, False]], 2)
     assert mixed["base_lrs"] == [1.0, 8.0]
-    assert frozen["base_lrs"] == [1.0, 1.0]  # inputs untouched
+    assert frozen["base_lrs"] == [1.0, 1.0]

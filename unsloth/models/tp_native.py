@@ -9510,9 +9510,7 @@ def _release_inference_replica(*models):
 
 
 def _pp_merge_group_lists(states, active, groups):
-    """One scheduler state_dict from every stage's: a per-group list takes entry gi from the first stage whose group gi
-    holds parameters (a frozen stage's stock groups keep the base learning rate). Nested schedulers (SequentialLR,
-    ChainedScheduler) merge the same way."""
+    """Per-group lists take entry gi from the first stage with params in group gi (frozen stages keep base lr)."""
     import copy
 
     merged = copy.deepcopy(states[0])
@@ -9542,8 +9540,7 @@ def _pp_merge_group_lists(states, active, groups):
 
 
 def _pp_whole_scheduler_state(optimizer, scheduler):
-    """Collective (pipeline parallel): the scheduler state for the 1-GPU scheduler.pt, or None when the stages'
-    optimizers have different group counts (no 1-GPU layout to describe)."""
+    """Collective: the 1-GPU scheduler.pt state, or None when a stage failed or the group counts differ."""
     from .portable_resume import _all_gather_object
 
     try:
@@ -9596,7 +9593,6 @@ def _tp_save_optimizer_and_scheduler(self, output_dir):
         else (None, None)
     )
 
-    # Collective: the 1-GPU scheduler.pt takes each group's entries from a stage that trains it.
     whole_scheduler = (
         _pp_whole_scheduler_state(optimizer, scheduler)
         if scheduler is not None and optimizer is not None and payload["layout"].get("pp", 1) > 1
