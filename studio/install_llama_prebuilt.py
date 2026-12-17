@@ -11054,7 +11054,6 @@ def _device_opens(path: str) -> bool:
 
 
 def _kfd_rocm_gfx_targets() -> list[str]:
-    """sysfs lists every GPU, but ROCr drops those whose render node this process cannot open."""
     try:
         nodes = sorted(
             (p for p in _KFD_TOPOLOGY_NODES.iterdir() if p.name.isdigit()),
@@ -11071,7 +11070,6 @@ def _kfd_rocm_gfx_targets() -> list[str]:
         version = re.search(r"\bgfx_target_version\s+(\d+)\b", props)
         raw = int(version.group(1)) if version else 0
         simd = re.search(r"\bsimd_count\s+(\d+)\b", props)
-        # Same filter as amd_kfd_gpu_gfx_targets: a zero-SIMD node is no HIP compute agent.
         if (
             not re.search(r"\bvendor_id\s+4098\b", props)
             or raw <= 0
@@ -11089,10 +11087,8 @@ def _kfd_rocm_gfx_targets() -> list[str]:
 
 
 def _host_with_kernel_rocm(host: HostInfo) -> HostInfo:
-    """Explicit ROCm only: the bundle's own HIP runtime means a kernel-listed AMD GPU is enough."""
     if host.has_rocm or not host.is_linux or not os.access(_KFD_DEVICE, os.R_OK | os.W_OK):
         return host
-    # ROCr filters before HIP: an all-hiding ROCr mask leaves no device whatever HIP says (rocminfo agrees).
     if os.environ.get("ROCR_VISIBLE_DEVICES", "x").strip() in ("", "-1"):
         return host
     targets = _kfd_rocm_gfx_targets()

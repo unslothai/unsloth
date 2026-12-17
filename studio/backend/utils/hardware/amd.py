@@ -1556,7 +1556,6 @@ def amd_node_permission_hint(*, needs_kfd: bool = True) -> Optional[str]:
 
 
 def _rocm_detectable() -> bool:
-    """Explicit ROCm needs a probed tool or an amdkfd AMD GPU (the bundle has its own runtime)."""
     roots = (os.environ.get("HIP_PATH"), os.environ.get("ROCM_PATH"), "/opt/rocm")
     for name in ("rocminfo", "amd-smi"):
         if shutil.which(name) or any(
