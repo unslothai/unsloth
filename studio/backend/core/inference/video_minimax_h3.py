@@ -1006,14 +1006,8 @@ def _fit_h3_video_frame(
 
 
 def _h3_video_track(container: Any) -> int:
-    videos = container.streams.video
-    # "0": always decode the first video stream, not the one the container marks as default.
-    if len(videos) > 1 and os.environ.get("UNSLOTH_H3_DEFAULT_VIDEO_TRACK", "1") != "0":
-        for index, stream in enumerate(videos):
-            flags = getattr(stream, "disposition", 0) or 0
-            if getattr(flags, "value", flags) & 1:  # AV_DISPOSITION_DEFAULT
-                return index
-    return 0
+    from .video_frames import default_video_track
+    return default_video_track(container, "UNSLOTH_H3_DEFAULT_VIDEO_TRACK")
 
 
 def _decode_h3_video_without_trim(blob: bytes, av: Any) -> tuple[list, float, Optional[float]]:
