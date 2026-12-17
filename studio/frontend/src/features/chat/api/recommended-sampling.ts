@@ -47,7 +47,7 @@ export async function readRecommendedSampling(
   return { status, recommendFor };
 }
 
-/** An unloaded model's own defaults: the status only describes the resident one. */
+/** An unloaded model's own recommendation, through the same resolution a load uses. */
 export async function readUnloadedRecommendedSampling(
   modelId: string,
   defaults: InferenceParams,
@@ -55,8 +55,10 @@ export async function readUnloadedRecommendedSampling(
   reasoningEnabled: boolean,
   signal?: AbortSignal,
 ): Promise<Partial<InferenceParams>> {
-  const path = modelId.split("/").map(encodeURIComponent).join("/");
-  const res = await authFetch(`/api/models/config/${path}`, { signal });
+  const res = await authFetch(
+    `/api/inference/sampling-defaults?${new URLSearchParams({ model: modelId, recommended: "true" })}`,
+    { signal },
+  );
   if (!res.ok) {
     throw new Error(
       await readFastApiError(
@@ -65,9 +67,9 @@ export async function readUnloadedRecommendedSampling(
       ),
     );
   }
-  const body = (await res.json()) as { config?: { inference?: Record<string, unknown> } };
+  const inference = (await res.json()) as Record<string, unknown>;
   return {
-    ...recommendedSampling(body.config?.inference, defaults),
+    ...recommendedSampling(inference, defaults),
     ...qwenThinking(modelId, reasoningEnabled),
   };
 }

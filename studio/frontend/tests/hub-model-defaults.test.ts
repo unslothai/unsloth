@@ -180,8 +180,9 @@ test("the panel shows each model's own defaults and leaves Chat's live Min P num
     /checkpointIds\.some\(\(id\) => statusServesModel\(read\.status, id\)\)\s*\? read\.recommendFor\(reasoningEnabled\)\s*: readUnloadedRecommendedSampling\(/,
   );
   const api = read("features/chat/api/recommended-sampling.ts");
-  assert.match(api, /authFetch\(`\/api\/models\/config\/\$\{path\}`/);
-  assert.match(api, /recommendedSampling\(body\.config\?\.inference, defaults\),\s*\.\.\.qwenThinking\(modelId, reasoningEnabled\)/);
+  // The load path's resolution (family defaults), not the training config's inference block.
+  assert.match(api, /\/api\/inference\/sampling-defaults\?\$\{new URLSearchParams\(\{ model: modelId, recommended: "true" \}\)\}/);
+  assert.match(api, /recommendedSampling\(inference, defaults\),\s*\.\.\.qwenThinking\(modelId, reasoningEnabled\)/);
   assert.match(panel, /delete patch\.minP;\s*patch\.minPMode = "server-default";/);
   assert.doesNotMatch(panel, /patch\.minP = undefined/);
 });
