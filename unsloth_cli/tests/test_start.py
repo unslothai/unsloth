@@ -8586,6 +8586,35 @@ def test_hermes_first_manifest_failure_keeps_profiles_separate(
     assert homes[0] != homes[1]
 
 
+def test_hermes_interrupted_fallback_setup_respects_native_deletions(
+    fake_studio, tmp_path, monkeypatch
+):
+    pytest.importorskip("yaml")
+    user = _seed_hermes_user_home(monkeypatch, tmp_path)
+    _deny_hermes_links(monkeypatch)
+    saved = tmp_path / "agents" / "hermes"
+    skill = Path("skills/personal/standup/SKILL.md")
+    replace = os.replace
+
+    def fail_final_write(src, dst):
+        if Path(dst) == saved / start._HERMES_USER_FILES_MANIFEST and (saved / skill).exists():
+            raise OSError(errno.ENOSPC, "disk full")
+        return replace(src, dst)
+
+    runner = CliRunner()
+    argv = ["hermes", "--no-launch"]
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", fail_final_write)
+        assert runner.invoke(start.start_app, argv).exit_code != 0
+    assert (saved / "SOUL.md").is_file() and (saved / skill).is_file()
+    (user / "SOUL.md").unlink()
+    shutil.rmtree(user / "skills" / "personal")
+    assert runner.invoke(start.start_app, argv).exit_code == 0
+    for home in (user, saved):
+        assert not (home / "SOUL.md").exists()
+        assert not (home / skill).exists()
+
+
 def test_hermes_failed_profile_refresh_preserves_manifest(fake_studio, tmp_path, monkeypatch):
     pytest.importorskip("yaml")
     root = _seed_hermes_user_home(monkeypatch, tmp_path)

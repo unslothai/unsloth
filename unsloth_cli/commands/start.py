@@ -7613,7 +7613,7 @@ def _hermes_linked_entries(home: Path, source: Path, relocating: set[str]) -> se
     return set()
 
 
-def _link_hermes_entry(entry: Path, target: Path) -> Optional[str]:
+def _link_hermes_entry(entry: Path, target: Path, state: dict) -> Optional[str]:
     # An editor may recreate the target after backup. Every fallback must
     # create a new entry exclusively, and only our own copies get a digest.
     try:
@@ -7633,6 +7633,10 @@ def _link_hermes_entry(entry: Path, target: Path) -> Optional[str]:
         else:
             shutil.copy2(entry, pending)
         digest = _hermes_copy_digest(pending)
+        # A retry must never mistake an already published fallback for saved
+        # user data and import it back into a native store that has since changed.
+        manifest = target.parent / _HERMES_USER_FILES_MANIFEST
+        _write_app_file(manifest, json.dumps({**state, target.name: digest}, indent = 2) + "\n")
         _publish_hermes_copy(pending, target)
         return digest
 
@@ -7675,7 +7679,6 @@ def _link_hermes_user_files(home: Path, source: Path) -> None:
             name: str(source / name) for name in _HERMES_USER_FILES if name not in keep
         }
         _write_app_file(manifest, json.dumps(state, indent = 2) + "\n")
-    state.pop("pending_links", None)
     for name in _HERMES_USER_FILES:
         # Link to the native name so a user can point it at another store.
         entry = source / name
@@ -7707,7 +7710,7 @@ def _link_hermes_user_files(home: Path, source: Path) -> None:
                 backup = _backup_hermes_entry(
                     target, entry, adopt = not linked and name not in state, warn = not pristine
                 )
-            digest = _link_hermes_entry(entry, target) if entry.exists() else None
+            digest = _link_hermes_entry(entry, target, state) if entry.exists() else None
             links.pop(name, None)
             state.pop(name, None)
             if digest is not None:
@@ -7721,6 +7724,7 @@ def _link_hermes_user_files(home: Path, source: Path) -> None:
                 except OSError:
                     typer.echo(f"Warning: previous Hermes files remain at {backup}.", err = True)
             typer.echo(f"Warning: couldn't link {entry} into the Hermes session: {exc}", err = True)
+    state.pop("pending_links", None)
     _write_app_file(manifest, json.dumps(state, indent = 2) + "\n")
 
 
