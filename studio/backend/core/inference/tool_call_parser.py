@@ -1614,8 +1614,6 @@ def _stream_plain_args_until(checked: int, text: str) -> int:
     return len(text)
 
 
-# A tool tag quoted in inline code (`<tool_call>`) passes without full strips; any other trigger
-# falls back. UNSLOTH_STUDIO_STREAM_TAG_MENTIONS=0 or UNSLOTH_STUDIO_STREAM_SCAN_FAST=0 turns it off.
 _STREAM_TAG_MENTIONS = (
     _STREAM_SCAN_FAST and os.environ.get("UNSLOTH_STUDIO_STREAM_TAG_MENTIONS", "1").strip() != "0"
 )
@@ -1624,7 +1622,7 @@ _MENTION_CALL = re.compile(r"call(?<!\wcall)\s*(?=:|\Z)")
 
 
 class _StreamTagMentions:
-    """Return identity only while every strip trigger is inside a completed tag mention."""
+    """Unchanged only while all triggers sit inside completed mentions; closed spans stay closed."""
 
     __slots__ = ("seen", "resume", "checks", "misses", "hits")
 
@@ -1653,8 +1651,7 @@ class _StreamTagMentions:
         if self.resume >= 0 and self._clean(text, self.resume):
             return True
         self.resume = -1
-        # Only another closing backtick can prove a new mention. Real markup fails every check, so
-        # 16 misses in a row end them; a guide quoting many tags keeps passing.
+        # 16 misses in a row (real markup) stop all checks; a new mention needs a new backtick.
         if self.misses >= 16 or text.find("`", old) < 0:
             return False
         self.checks += 1
@@ -1662,8 +1659,6 @@ class _StreamTagMentions:
         spans = _tool_healing.tag_mention_spans(text)
         if not spans or _BLOCKED_BODY_MASK in text:
             return False
-        # Use the parser's actual spans. A later append cannot unpair a closed run. Without
-        # another trigger there is no outer call that can turn a mention into argument data.
         parts = []
         prev = 0
         for lo, hi in spans:
@@ -1673,7 +1668,6 @@ class _StreamTagMentions:
         parts.append(text[prev:])
         if not self._clean("".join(parts), 0):
             return False
-        # Only the suffix after the last protected tag has to be checked on the next append.
         self.resume = max(prev, self.resume)
         self.misses = 0
         return True
