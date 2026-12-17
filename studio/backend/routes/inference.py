@@ -6900,6 +6900,7 @@ async def _select_request_tools(
         ALL_TOOLS,
         apply_full_access_tool_descriptions,
         get_enabled_mcp_tools,
+        narrow_mcp_server_scope,
         set_mcp_project_scope,
         set_mcp_server_scope,
     )
@@ -7015,6 +7016,10 @@ async def _select_request_tools(
         scheduled_server_ids = getattr(payload, "_scheduled_mcp_server_ids", None)
         if scheduled_server_ids is None:
             await set_mcp_project_scope(getattr(payload, "session_id", None))
+            # Narrows any project scope, never widens it.
+            chat_server_ids = getattr(payload, "mcp_server_ids", None)
+            if chat_server_ids is not None:
+                narrow_mcp_server_scope(chat_server_ids)
         else:
             set_mcp_server_scope(scheduled_server_ids, allow_disabled = True)
         mcp_tools = await get_enabled_mcp_tools()
@@ -16895,6 +16900,7 @@ def _gguf_memory_breakdown(
     selected_gpu_ids: Optional[list[int]] = None,
     n_cpu_moe: Optional[int] = None,
     layer_split: Optional[_ManualLayerSplit] = None,
+    load_mode: Optional[str] = None,
 ) -> Optional[_GgufMemoryBreakdown]:
     """None if nothing sizes. Files are cached; the KV and compute buffers are re-derived per call."""
     from core.inference.llama_server_args import (
@@ -17192,8 +17198,10 @@ def _gguf_memory_breakdown(
         LlamaCppBackend._clear_manual_placement_env(_lt_env)
     LlamaCppBackend._reconcile_split_mode_env(_lt_env, tensor_parallel = bool(tensor_parallel))
     lazy_table_bytes = lookup_table_bytes
+    _lt_file_bytes = None
     if engram_table_bytes is not None:
         delta = engram_table_bytes - lookup_table_bytes
+        _lt_file_bytes = max(0, LlamaCppBackend._get_gguf_size_bytes(gguf_path) + delta)
         weights_bytes += delta
         main_bytes += delta
         lookup_table_bytes = engram_table_bytes
@@ -17201,12 +17209,28 @@ def _gguf_memory_breakdown(
         lazy_table_bytes = lazy_read_bytes(
             _lt_arch, {PLE_TABLE_TENSOR: engram_table_bytes}, _lt_mode
         )
+    _lt_paged = False
     if lazy_table_bytes:
-        lookup_table_on_disk = _lt_backend.lookup_tables_stream_by_default(
+        _lt_placement: list[str] = []
+        if gpu_memory_mode == "manual" and gpu_layers is not None and gpu_layers >= 0:
+            _lt_placement = ["--gpu-layers", str(gpu_layers), "--fit", "off"]
+            _lt_moe = probe._resolve_cpu_moe_flag(
+                int(n_cpu_moe or 0), probe.n_moe_layers, probe._leading_dense_block_count or 0
+            )
+            if _lt_moe is not None:
+                _lt_placement += ["--n-cpu-moe", str(_lt_moe)]
+        # The probe, not the live backend: it read this GGUF.
+        lookup_table_on_disk, _lt_paged = probe.lookup_table_launch_placement(
+            gguf_path,
             _lt_extras,
             _lt_env,
             gpu_ids = selected_gpu_ids,
             tensor_parallel = tensor_parallel,
+            load_mode = load_mode,
+            file_bytes = _lt_file_bytes,
+            lazy_table_bytes = lazy_table_bytes if engram_table_bytes is not None else None,
+            placement_args = _lt_placement,
+            launch_reading = _lt_backend.launch_host_reading(),
         )
     if not lookup_table_on_disk and engram_table_bytes is None:
         try:
@@ -17386,7 +17410,12 @@ def _gguf_memory_breakdown(
                 )
             )
 
-        if not _lt_user and not _lt_override_moves_table() and _lt_resident_fits():
+        if (
+            not _lt_paged
+            and not _lt_user
+            and not _lt_override_moves_table()
+            and _lt_resident_fits()
+        ):
             lookup_table_on_disk = False
     if lookup_table_on_disk:
         weights_bytes = max(0, weights_bytes - lookup_table_bytes)
@@ -25005,6 +25034,7 @@ async def estimate_memory(
             n_cpu_moe = request.n_cpu_moe,
             selected_gpu_ids = pinned_gpu_ids,
             layer_split = _manual_estimate_split(request, gguf_path),
+            load_mode = request.load_mode,
         )
         breakdown = price(n_ctx = request.n_ctx or 0)
         if breakdown is None:
@@ -49411,6 +49441,9 @@ async def _mlx_count_chat_tokens(
             )
 
             await set_mcp_project_scope(getattr(payload, "session_id", None))
+            if getattr(payload, "mcp_server_ids", None) is not None:
+                from core.inference.tools import narrow_mcp_server_scope
+                narrow_mcp_server_scope(payload.mcp_server_ids)
             set_mcp_listing_context_tokens(
                 _monitor_context_length(),
                 getattr(payload, "thread_id", None),
@@ -50090,6 +50123,9 @@ async def chat_count_tokens(
         )
 
         await set_mcp_project_scope(getattr(payload, "session_id", None))
+        if getattr(payload, "mcp_server_ids", None) is not None:
+            from core.inference.tools import narrow_mcp_server_scope
+            narrow_mcp_server_scope(payload.mcp_server_ids)
         set_mcp_listing_context_tokens(
             getattr(llama_backend, "context_length", None),
             getattr(payload, "thread_id", None),

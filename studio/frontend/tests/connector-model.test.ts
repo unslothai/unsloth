@@ -12,13 +12,16 @@ import { en } from "../src/i18n/locales/en.ts";
 import type { McpServerConfig } from "../src/features/chat/api/mcp-servers-api.ts";
 import type { ConnectorEntry } from "../src/features/connectors/api.ts";
 import {
+  attentionFirst,
   canParseUrl,
+  completeConnectorUrl,
   discordInstallUrl,
   parseSlackCredentials,
   connectorEdits,
   connectorForServer,
   connectorStatus,
   isSafeAuthorizationUrl,
+  maskAccount,
   menuConnectors,
   tokenHeaders,
   googleWorkspaceMatches,
@@ -170,6 +173,32 @@ test("URL checks do not need URL.canParse, which WebKit before 17 lacks", (conte
   }
 });
 
+test("a pasted host gets a scheme; commands and other schemes are left for validation", () => {
+  assert.equal(completeConnectorUrl(" mcp.example.com/mcp "), "https://mcp.example.com/mcp");
+  assert.equal(completeConnectorUrl("localhost:8000/mcp"), "http://localhost:8000/mcp");
+  assert.equal(completeConnectorUrl("127.0.0.1:8765/mcp"), "http://127.0.0.1:8765/mcp");
+  assert.equal(completeConnectorUrl("http://example.com/mcp"), "http://example.com/mcp");
+  for (const kept of ["", "npx -y some-server", "ftp://example.com/mcp", "example", "javascript:alert(1)"]) {
+    assert.equal(completeConnectorUrl(kept), kept);
+  }
+});
+
+test("connectors that need the user lead the list and the rest keep their order", () => {
+  const status = { ok: {}, signIn: { action: "sign-in" }, failed: { action: "check" } } as const;
+  const rows: (keyof typeof status)[] = ["ok", "signIn", "ok", "failed"];
+  const sorted = attentionFirst(
+    rows.map((kind, index) => ({ kind, index })),
+    (row) => ({ tone: "muted", label: "", ...status[row.kind] }),
+  );
+  assert.deepEqual(sorted.map((row) => row.index), [1, 3, 0, 2]);
+});
+
+test("the signed-in account is masked until the user asks to see it", () => {
+  assert.equal(maskAccount("ada.lovelace@example.com"), "a••••••@example.com");
+  assert.equal(maskAccount("@studio_bot"), "@s••••••");
+  assert.equal(maskAccount("Al"), "A••");
+});
+
 test("explicit sign-in state takes precedence over provider error text", () => {
   const probe = { ok: false, toolCount: 0, error: "Access revoked", checkedAt: 1 };
   assert.equal(probeRequiresSignIn({ ...probe, signInRequired: true }), true);
@@ -198,7 +227,7 @@ test("Slack app creation includes only the selected user scopes and current Stud
     assert.equal(link.origin, "https://api.slack.com");
     assert.equal(link.searchParams.get("new_app"), "1");
     assert.deepEqual(JSON.parse(link.searchParams.get("manifest_json")!), {
-      display_information: { name: "Unsloth Studio", description: "Search and read Slack channels in Unsloth Studio" },
+      display_information: { name: "Unsloth", description: "Search and read Slack channels in Unsloth" },
       oauth_config: { redirect_urls: [callback], scopes: { user: groups.public } },
       settings: { is_mcp_enabled: true },
     });

@@ -4795,6 +4795,38 @@ def gguf_load_in_flight(hf_repo: Optional[str]):
                 _LOADS_IN_FLIGHT[key] = remaining
 
 
+# Loads of a cached snapshot path by repo; kept apart so the download gate above stays HF-only.
+_CACHED_PATH_LOADS_IN_FLIGHT: dict[str, int] = {}
+
+
+@contextlib.contextmanager
+def _cached_path_load_in_flight(repo: Optional[str]):
+    key = (repo or "").strip().lower()
+    if not key:
+        yield
+        return
+    with _LOADS_IN_FLIGHT_LOCK:
+        _CACHED_PATH_LOADS_IN_FLIGHT[key] = _CACHED_PATH_LOADS_IN_FLIGHT.get(key, 0) + 1
+    try:
+        yield
+    finally:
+        with _LOADS_IN_FLIGHT_LOCK:
+            remaining = _CACHED_PATH_LOADS_IN_FLIGHT.get(key, 1) - 1
+            if remaining <= 0:
+                _CACHED_PATH_LOADS_IN_FLIGHT.pop(key, None)
+            else:
+                _CACHED_PATH_LOADS_IN_FLIGHT[key] = remaining
+
+
+def gguf_repo_load_in_flight(repo: str) -> bool:
+    """Whether a GGUF load of ``repo`` is active, by HF repo or by a cached snapshot path."""
+    key = (repo or "").strip().lower()
+    if not key:
+        return False
+    with _LOADS_IN_FLIGHT_LOCK:
+        return _LOADS_IN_FLIGHT.get(key, 0) > 0 or _CACHED_PATH_LOADS_IN_FLIGHT.get(key, 0) > 0
+
+
 # Chat loads in flight, repo-agnostic (local paths and safetensors included). The repo-keyed counter above answers the download manager; this one answers the GPU arbiter, which must know before llama-server spawns.
 _CHAT_LOADS_IN_FLIGHT = 0
 
@@ -4859,8 +4891,13 @@ def _with_gguf_load_marker(load: Callable):
         load_cancel_event: Optional[threading.Event] = None,
     ):
         hf_repo = intent.hf_repo
+        cached_repo = None if hf_repo else hf_cache_repo_id(intent.gguf_path)
         # Must not leak: polling outside a load needs LIVE VRAM, never this snapshot.
-        with _load_probe_memo_scope(), gguf_load_in_flight(hf_repo):
+        with (
+            _load_probe_memo_scope(),
+            gguf_load_in_flight(hf_repo),
+            _cached_path_load_in_flight(cached_repo),
+        ):
             if hf_repo and _hub_download_blocks_gguf_load(
                 hf_repo,
                 intent.hf_variant,
@@ -13828,6 +13865,10 @@ class LlamaCppBackend:
     def is_loaded(self) -> bool:
         return self._process is not None and self._healthy
 
+    def launch_host_reading(self) -> Optional[tuple[Optional[int], dict[int, int]]]:
+        """(free RAM MiB, free MiB per GPU) the live child's launch read; None without one."""
+        return getattr(self, "_launch_host_reading", None) if self.is_loaded else None
+
     @property
     def crash_reload_model(self) -> Optional[str]:
         if self._crash_reload_done.is_set():
@@ -17413,17 +17454,37 @@ class LlamaCppBackend:
         tensor_parallel: Optional[bool] = None,
     ) -> bool:
         """Whether a launch on this host leaves lazily read lookup tables on disk."""
+        return self.lookup_table_launch_placement(
+            None, extra_args, env, gpu_ids = gpu_ids, tensor_parallel = tensor_parallel
+        )[0]
+
+    def lookup_table_launch_placement(
+        self,
+        model_path: Optional[str],
+        extra_args: Optional[Iterable[str]] = None,
+        env: Optional[Mapping[str, str]] = None,
+        *,
+        gpu_ids: Optional[Iterable[int]] = None,
+        tensor_parallel: Optional[bool] = None,
+        load_mode: Optional[str] = None,
+        file_bytes: Optional[int] = None,
+        lazy_table_bytes: Optional[int] = None,
+        placement_args: Sequence[str] = (),
+        launch_reading: Optional[tuple[Optional[int], Mapping[int, int]]] = None,
+    ) -> tuple[bool, bool]:
+        """``(on_disk, paged)`` for the lookup tables at launch; ``paged`` = an oversized load
+        mapped with ``--lazy-mode on``. Call on a backend that read ``model_path``'s metadata."""
         _env = dict(os.environ if env is None else env)
         try:
             binary = self._find_llama_server_binary()
             caps = self.probe_server_capabilities(binary)
             if not caps.get("supports_lazy_mode"):
-                return False
+                return False, False
             mode = _effective_lazy_mode(
                 extra_args, _env, flag = str(caps.get("lazy_mode_flag") or "--lazy-mode")
             )
             if mode != "auto":
-                return mode in ("on", "on-direct")
+                return mode in ("on", "on-direct"), False
             tensor = (
                 _effective_tensor_parallel(extra_args, False, _env)
                 if tensor_parallel is None
@@ -17438,10 +17499,10 @@ class LlamaCppBackend:
                     rows = list(self._get_gpu_memory(binary, for_llama_server = True) or ())
                 # An empty Vulkan inventory is a failed probe: it may be an iGPU, where auto is off.
                 if not rows and (vulkan or _gpu_device_node_present()):
-                    return False
+                    return False, False
             shared = {idx for idx, _free, total in rows if total <= 0} if vulkan else set()
             picked = [int(i) for i in gpu_ids] if gpu_ids else None
-            return not self._lazy_auto_resolves_off(
+            if not self._lazy_auto_resolves_off(
                 gpu_indices = picked,
                 detected_gpus = [(idx, free) for idx, free, _total in rows],
                 shared_gpu_ids = shared,
@@ -17452,9 +17513,99 @@ class LlamaCppBackend:
                 device_list = None if picked else False,
                 tensor_parallel = tensor_parallel,
                 integrated_gpu_ids = shared,
+            ):
+                return True, False
+            if not model_path or cpu_child or not rows:
+                return False, False
+            if picked:
+                rows = [row for row in rows if row[0] in picked] or rows
+            avail_mib = None
+            if launch_reading is not None:
+                launch_avail, launch_free = launch_reading
+                live_avail = self._available_system_memory_mib()
+                if launch_avail is not None and live_avail is not None:
+                    avail_mib = max(int(live_avail), int(launch_avail))
+                rows = [
+                    (idx, max(free, int(launch_free.get(idx, free))), total)
+                    for idx, free, total in rows
+                ]
+            shared = {idx for idx, _free, total in rows if total <= 0} if vulkan else set()
+            detected = [(idx, free) for idx, free, _total in rows]
+            settings = _model_memory_settings_or_none() or (False, False)
+            scrub_memory_env(_env, settings)
+            supports_load_mode = load_mode_support(caps)
+            managed, extras = apply_model_memory_policy(
+                extra_args,
+                supports_load_mode = supports_load_mode,
+                weights_in_host_memory = True,
+                gpu_offload_confirmed = False,
+                env = _env,
+                settings = settings,
             )
-        except Exception:
-            return False
+            selected, extras = apply_load_mode_policy(
+                extras,
+                supports_load_mode = supports_load_mode,
+                weights_in_host_memory = True,
+                requested_load_mode = load_mode,
+                settings = settings,
+            )
+            argv = [
+                str(binary or ""),
+                "-m",
+                str(model_path),
+                *managed,
+                *selected,
+                *(str(a) for a in placement_args),
+                *(str(a) for a in extras),
+                # Last: the launch's --device pin overrules a user one.
+                *(self._vulkan_pin_args(picked) if vulkan else ()),
+            ]
+            auto_unmapped = self._auto_load_mode_unmapped(
+                caps,
+                gpu_indices = [idx for idx, _free in detected],
+                detected_gpus = detected,
+                shared_gpu_ids = shared,
+                is_vulkan_backend = vulkan,
+                probe_integrated_cuda = False,
+                extra_args = argv,
+                env = _env,
+                device_list = False,
+                tensor_parallel = tensor,
+                integrated_gpu_ids = shared,
+            )
+            lazy: list = []
+
+            def lazy_table_flags(paged_argv: list) -> list:
+                lazy[:] = self._paged_lookup_table_flags(
+                    model_path, caps, paged_argv, _env, table_bytes = lazy_table_bytes
+                )
+                return lazy
+
+            self._page_an_oversized_unmapped_load(
+                argv,
+                _env,
+                lambda: bool(
+                    self._launch_host_shortfall_message(
+                        argv,
+                        detected,
+                        _env,
+                        avail_mib = avail_mib,
+                        shared_gpu_ids = shared,
+                        honor_opt_out = False,
+                        integrated_gpu_ids = shared,
+                        file_bytes = file_bytes,
+                    )
+                ),
+                auto_unmapped = auto_unmapped,
+                lazy_table_flags = lazy_table_flags,
+                announce = False,
+            )
+            return bool(lazy), bool(lazy)
+        except Exception:  # noqa: BLE001 -- unpriced: keep the resident answer
+            logger.debug(
+                "Lookup tables: could not tell where the launch keeps them.", exc_info = True
+            )
+            return False, False
 
     def _managed_lazy_mode_flags(
         self,
@@ -22041,10 +22192,16 @@ class LlamaCppBackend:
         return gpus
 
     @staticmethod
-    def _igpu_backed_free_mib(free_mib: int, headroom_mib: int = 0) -> int:
+    def _igpu_backed_free_mib(
+        free_mib: int,
+        headroom_mib: int = 0,
+        avail_mib: Optional[int] = None,
+    ) -> int:
         """Bounds a raw iGPU free reading by host RAM; not applicable on WSL, whose VM and adapter
         disagree."""
-        available = LlamaCppBackend._available_system_memory_mib()
+        available = (
+            LlamaCppBackend._available_system_memory_mib() if avail_mib is None else avail_mib
+        )
         total_ram = LlamaCppBackend._total_system_memory_mib()
         if available is None or total_ram is None:
             return free_mib
@@ -22053,13 +22210,13 @@ class LlamaCppBackend:
         return min(free_mib, unseen + host_backed)
 
     @staticmethod
-    def _igpu_backed_usable_mib(usable_mib: int) -> int:
+    def _igpu_backed_usable_mib(usable_mib: int, avail_mib: Optional[int] = None) -> int:
         """Post-reserve iGPU admission bound; placement keeps raw reading to avoid demotion."""
         if usable_mib <= 0:
             return 0
         raw_free_mib = usable_mib + _IGPU_HOST_RESERVE_MIB
         backed_mib = LlamaCppBackend._igpu_backed_free_mib(
-            raw_free_mib, headroom_mib = _HOST_RAM_HEADROOM_MIB
+            raw_free_mib, headroom_mib = _HOST_RAM_HEADROOM_MIB, avail_mib = avail_mib
         )
         return min(usable_mib, backed_mib)
 
@@ -22292,6 +22449,7 @@ class LlamaCppBackend:
         model_bytes: int,
         argv: list[str],
         env: Optional[Mapping[str, str]] = None,
+        avail_mib: Optional[int] = None,
     ) -> tuple[int, int]:
         """Largest shared iGPU pool only, when a pin names it or unpinned with no discrete card; selected discrete cards reduce its bytes."""
         rows = [(row[0], max(0, row[1])) for row in gpus]
@@ -22329,7 +22487,11 @@ class LlamaCppBackend:
             for idx, free in rows:
                 if idx not in shared_gpu_ids or idx not in reachable:
                     continue
-                backed = self._igpu_backed_usable_mib(free)
+                backed = (
+                    self._igpu_backed_usable_mib(free)
+                    if avail_mib is None
+                    else self._igpu_backed_usable_mib(free, avail_mib)
+                )
                 if fit_margin is not None:
                     backed = min(backed, max(0, int(free + _IGPU_HOST_RESERVE_MIB - fit_margin)))
                 if backed < free:
@@ -22353,6 +22515,7 @@ class LlamaCppBackend:
         shared_gpu_ids: Iterable[int] = (),
         honor_opt_out: bool = True,
         integrated_gpu_ids: Iterable[int] = (),
+        file_bytes: Optional[int] = None,
     ) -> Optional[str]:
         """Advisory shortfall warning, never blocks; UNSLOTH_ALLOW_HOST_OFFLOAD=1 silences only the message, never the pageable-load override."""
         argv = [str(a) for a in cmd or ()]
@@ -22371,7 +22534,9 @@ class LlamaCppBackend:
         ).strip():
             return None
         try:
-            model_bytes = self._gguf_read_bytes(model_path)
+            model_bytes = (
+                self._gguf_read_bytes(model_path) if file_bytes is None else int(file_bytes)
+            )
         except Exception:
             return None
         gpus = [] if child_has_no_gpu else list(detected_gpus or ())
@@ -22406,7 +22571,9 @@ class LlamaCppBackend:
         except Exception as e:  # noqa: BLE001 -- unverified discount: price the whole file
             logger.debug("Lazy-read discount skipped in the host preflight: %s", e)
         free_vram_mib = sum(max(0, row[1]) for row in gpus if row[0] not in shared)
-        heap_free_mib, heap_bytes = self._shared_heap_budget(gpus, shared, model_bytes, argv, _env)
+        heap_free_mib, heap_bytes = self._shared_heap_budget(
+            gpus, shared, model_bytes, argv, _env, avail_mib = avail_mib
+        )
         avail = self._available_system_memory_mib() if avail_mib is None else avail_mib
         moe_cache_expert_bytes = 0
         _lowram_fixed = _moe_cache_lowram_fixed_on()
@@ -22432,6 +22599,9 @@ class LlamaCppBackend:
                 cgroup_mib = self._cgroup_available_memory_mib()
                 if cgroup_mib is None:
                     return None
+                if avail_mib is not None:
+                    # A caller's reading already sits under the cgroup it was taken in.
+                    cgroup_mib = max(cgroup_mib, avail_mib)
                 return self._apu_ram_shortfall_message(heap_bytes, cgroup_mib)
             return self._host_offload_shortfall_message(offload_bytes, avail)
 
@@ -23094,6 +23264,8 @@ class LlamaCppBackend:
         caps: Optional[Mapping[str, object]],
         argv: Iterable[str],
         env: Optional[Mapping[str, str]] = None,
+        *,
+        table_bytes: Optional[int] = None,
     ) -> list[str]:
         """``[<lazy flag>, "on"]`` to stream the tables auto streams elsewhere: mmap prefetch skips
         only lazy ranges (llama-mmap.cpp). Empty when a lazy mode is set or nothing would stream."""
@@ -23108,7 +23280,11 @@ class LlamaCppBackend:
             argv, flags
         ):
             return []
-        if self._lazy_read_host_bytes(model_path, caps = caps, extra_args = argv, env = source_env) <= 0:
+        if table_bytes is None:
+            table_bytes = self._lazy_read_host_bytes(
+                model_path, caps = caps, extra_args = argv, env = source_env
+            )
+        if table_bytes <= 0:
             return []
         return [flag, "on"]
 
@@ -23303,6 +23479,46 @@ class LlamaCppBackend:
             limits.append(int(avail_mib) * 1024 * 1024)
         return bool(limits) and resident > min(limits)
 
+    def _host_lock_oversized(
+        self,
+        cmd: Iterable[str],
+        env: Optional[Mapping[str, str]],
+        *,
+        avail_mib: Optional[int] = None,
+    ) -> bool:
+        """Prices the whole model in host RAM for no-GPU launches, which the GPU-row checks never see."""
+        if str(os.environ.get("UNSLOTH_HOST_OVERSIZED_NO_MLOCK", "1")).strip().lower() in (
+            "0",
+            "false",
+            "no",
+            "off",
+        ):
+            return False
+        try:
+            limits = [
+                int(v)
+                for v in (
+                    self._available_system_memory_mib() if avail_mib is None else avail_mib,
+                    _windows_host_commit_headroom_mib() if sys.platform == "win32" else None,
+                )
+                if v is not None
+            ]
+            if not limits:
+                return False
+            return bool(
+                self._launch_host_shortfall_message(
+                    cmd,
+                    (),
+                    env,
+                    child_has_no_gpu = True,
+                    avail_mib = min(limits),
+                    honor_opt_out = False,
+                )
+            )
+        except Exception:  # noqa: BLE001 -- an unreadable host or GGUF keeps the lock as asked
+            logger.debug("Host lock pricing skipped.", exc_info = True)
+            return False
+
     def _page_an_oversized_unmapped_load(
         self,
         cmd: Iterable[str],
@@ -23312,6 +23528,7 @@ class LlamaCppBackend:
         auto_unmapped: bool = False,
         lazy_table_flags: Optional[Callable[[list], list]] = None,
         fit_headroom_flags: Optional[Callable[[list], list]] = None,
+        announce: bool = True,
     ) -> tuple[list, Optional[str]]:
         """Returns (cmd, note); rewrites an oversized non-pageable load to mmap so it finishes; judges effective env state, not argv; never blocks.
 
@@ -23339,7 +23556,7 @@ class LlamaCppBackend:
         if not overridden:
             return original, None
         _lock_dropped = _drop_lock and not resolve_effective_memory_state(paged, env)[0]
-        if _lock_dropped:
+        if _lock_dropped and announce:
             # Skipped on purpose, so the reload hint must not ask for the lock back.
             self._memory_mlock_applicable = False
             logger.warning(
@@ -23363,6 +23580,8 @@ class LlamaCppBackend:
             except Exception:  # noqa: BLE001 -- the mapping still applies without the margin
                 logger.debug("Fit headroom: could not read the launch's margin.", exc_info = True)
         paged = [*paged, *headroom]
+        if not announce:
+            return paged, None
         if not _reserves_ram_now:
             if lazy or headroom:
                 logger.info(
@@ -33153,7 +33372,8 @@ class LlamaCppBackend:
                     avail_mib = avail_mib,
                     honor_opt_out = False,
                 )
-            ),
+            )
+            or self._host_lock_oversized(_priced_replay, env, avail_mib = avail_mib),
         )
         cpu_binary = self._cpu_isolated_binary(binary)
         if cpu_binary is None:
@@ -44985,6 +45205,12 @@ class LlamaCppBackend:
                 _preflight_avail_mib = (
                     self._available_system_memory_mib() if _cpu_fallback_eligible else None
                 )
+                self._launch_host_reading = (
+                    _preflight_avail_mib
+                    if _preflight_avail_mib is not None
+                    else self._available_system_memory_mib(),
+                    {int(row[0]): int(row[1]) for row in _detected_gpus},
+                )
                 _reachable_gpus = self._rows_the_child_can_reach(_detected_gpus, _launch_pinned_ids)
                 # reads the argv the child gets, not the mid-fit state that produced it
                 _offload_msg = self._launch_host_shortfall_message(
@@ -45006,7 +45232,7 @@ class LlamaCppBackend:
                 # Snapshot before the override note is appended, so a re-price appends it once.
                 _host_ram_msg = _offload_msg
 
-                # Set when only the Metal check found the load oversized: no notice carries the note.
+                # Set when only the Metal or no-GPU host check flagged the load.
                 _metal_oversized_only: list = []
 
                 def _launch_is_oversized() -> bool:
@@ -45015,6 +45241,13 @@ class LlamaCppBackend:
                         return True
                     if not _detected_gpus and self._metal_load_oversized(
                         model_path, caps = server_caps, extra_args = cmd, env = env
+                    ):
+                        _metal_oversized_only.append(True)
+                        return True
+                    if (
+                        (_child_has_no_gpu or not _reachable_gpus)
+                        and not _metal_capable_host()
+                        and self._host_lock_oversized(cmd, env, avail_mib = _preflight_avail_mib)
                     ):
                         _metal_oversized_only.append(True)
                         return True

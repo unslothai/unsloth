@@ -5601,7 +5601,13 @@ class PersonalizationAppearance(BaseModel):
         "wasabi",
         "yuzu",
         "trick-or-treat",
+        "evergreen",
+        "candy-cane",
+        "gingerbread",
+        "frost-night",
+        "fireside",
     ] = "standard"
+    restorePalette: Optional[str] = Field(None, max_length = 40)
     language: Optional[str] = Field(None, max_length = 20)
     customization: PersonalizationCustomization = Field(
         default_factory = PersonalizationCustomization

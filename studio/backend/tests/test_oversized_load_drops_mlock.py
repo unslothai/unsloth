@@ -91,6 +91,20 @@ def test_an_oversized_locked_load_is_unlocked():
     assert _state(out) == (False, False)
 
 
+def test_a_silent_preview_unlocks_without_touching_the_backend(caplog):
+    """The estimate's announce=False preview must not log the override or flip the reload hint."""
+    backend = LlamaCppBackend()
+    backend._memory_mlock_applicable = True
+    with caplog.at_level("WARNING"):
+        out, note = backend._page_an_oversized_unmapped_load(
+            list(_SPARK_TAIL), {}, True, announce = False
+        )
+    assert out == ["--fit", "on", "--load-mode", "mmap", "--no-mmproj-offload"]
+    assert note is None
+    assert backend._memory_mlock_applicable is True
+    assert not [r for r in caplog.records if "page-locking" in r.getMessage()]
+
+
 def test_a_locked_load_that_fits_keeps_its_lock():
     backend = LlamaCppBackend()
     backend._memory_mlock_applicable = True
