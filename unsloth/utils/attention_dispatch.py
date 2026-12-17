@@ -1854,6 +1854,8 @@ def packed_row_static(cu_seqlens):
     """True for the cu_seqlens prepare_packed_block laid out statically (bucketed graph shapes)."""
     ref = _STATIC_PACKED_ROW[0]
     return ref is not None and ref() is cu_seqlens
+
+
 _PACKED_BLOCK_PREP = [None]
 
 
@@ -2300,7 +2302,15 @@ def _packed_attention_dims(attention, config):
 _PACKED_STATIC_OK = {}
 
 
-def _packed_static_ok_eager(device_index, dtype, head_dim, n_heads, n_kv_heads, window, impl = None):
+def _packed_static_ok_eager(
+    device_index,
+    dtype,
+    head_dim,
+    n_heads,
+    n_kv_heads,
+    window,
+    impl = None,
+):
     """Flash varlen returns the same rows and gradients for the static graph layout of a packed row
     (cu_seqlens padded with empty documents, the total as max_seqlen) as for its plain layout: one real
     forward and backward per shape and flash impl, compared bit for bit."""
@@ -2315,12 +2325,24 @@ def _packed_static_ok_eager(device_index, dtype, head_dim, n_heads, n_kv_heads, 
                 generator = torch.Generator(device = device).manual_seed(0)
                 lengths, empty = (21, 29, 14), 5
                 total = sum(lengths)
-                q = torch.randn(1, n_heads, total, head_dim, device = device, dtype = dtype, generator = generator)
+                q = torch.randn(
+                    1, n_heads, total, head_dim, device = device, dtype = dtype, generator = generator
+                )
                 k, v = (
-                    torch.randn(1, n_kv_heads, total, head_dim, device = device, dtype = dtype, generator = generator)
+                    torch.randn(
+                        1,
+                        n_kv_heads,
+                        total,
+                        head_dim,
+                        device = device,
+                        dtype = dtype,
+                        generator = generator,
+                    )
                     for _ in range(2)
                 )
-                grad = torch.randn(1, total, n_heads, head_dim, device = device, dtype = dtype, generator = generator)
+                grad = torch.randn(
+                    1, total, n_heads, head_dim, device = device, dtype = dtype, generator = generator
+                )
                 offsets = [0]
                 for length in lengths:
                     offsets.append(offsets[-1] + length)
@@ -2348,7 +2370,9 @@ def _packed_static_kernel(layer, hidden_states):
     index, impl = hidden_states.device.index, active_flash_impl()
     return all(
         _packed_varlen_ok_eager(index, hidden_states.dtype, head_dim, n_heads, n_kv_heads, w, impl)
-        and _packed_static_ok_eager(index, hidden_states.dtype, head_dim, n_heads, n_kv_heads, w, impl)
+        and _packed_static_ok_eager(
+            index, hidden_states.dtype, head_dim, n_heads, n_kv_heads, w, impl
+        )
         for w in {None, window}
     )
 

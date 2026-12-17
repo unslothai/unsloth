@@ -46,7 +46,13 @@ def _block_compile():
 def test_static_layout_probe_passes(window, heads):
     ad._PACKED_STATIC_OK.clear()
     assert ad._packed_static_ok_eager(
-        torch.cuda.current_device(), torch.bfloat16, 64, heads[0], heads[1], window, ad.active_flash_impl()
+        torch.cuda.current_device(),
+        torch.bfloat16,
+        64,
+        heads[0],
+        heads[1],
+        window,
+        ad.active_flash_impl(),
     )
 
 
@@ -63,7 +69,9 @@ def test_prepare_lays_bucketed_rows_out_statically(monkeypatch, static):
     monkeypatch.setitem(sys.modules, "unsloth.models._block_compile", bc)
     monkeypatch.setattr(bc, "packed_graph_layout", lambda total: static)
     hidden = torch.zeros(1, 112, 64, dtype = torch.bfloat16, device = "cuda")
-    lengths = torch.tensor([60, 40, 12], dtype = torch.int32)  # the collator's pad document is the last
+    lengths = torch.tensor(
+        [60, 40, 12], dtype = torch.int32
+    )  # the collator's pad document is the last
     ad._PACKED_BLOCK_PREP[0] = None
     out = ad.prepare_packed_block(_layer(), hidden, {"packed_seq_lengths": lengths})
     cu, carrier = out[packing.PACKED_BLOCK_KWARG]
@@ -78,7 +86,9 @@ def test_prepare_lays_bucketed_rows_out_statically(monkeypatch, static):
 
 
 def _attention(Q, K, V, cu, carrier):
-    config = ad.AttentionConfig(backend = ad.SDPA, n_kv_heads = K.shape[1], n_groups = Q.shape[1] // K.shape[1])
+    config = ad.AttentionConfig(
+        backend = ad.SDPA, n_kv_heads = K.shape[1], n_groups = Q.shape[1] // K.shape[1]
+    )
     context = ad.AttentionContext(
         bsz = 1,
         q_len = Q.shape[2],
@@ -86,7 +96,9 @@ def _attention(Q, K, V, cu, carrier):
         n_heads = Q.shape[1],
         head_dim = Q.shape[3],
         requires_grad = True,
-        seq_info = packing.get_packed_info_from_kwargs({packing.PACKED_BLOCK_KWARG: (cu, carrier)}, Q.device),
+        seq_info = packing.get_packed_info_from_kwargs(
+            {packing.PACKED_BLOCK_KWARG: (cu, carrier)}, Q.device
+        ),
         attention_mask = None,
         causal_mask = None,
         sliding_window = None,
@@ -118,7 +130,10 @@ def test_one_cuda_graph_serves_rows_with_the_same_buckets_and_matches_the_plain_
     for seed, lengths in enumerate(([30, 50, 48], [7, 1, 100, 20], [128], [60, 3, 3, 3, 59])):
         g = torch.Generator(device = "cuda").manual_seed(seed)
         Q = torch.randn(1, 4, total, 64, generator = g, device = "cuda", dtype = torch.bfloat16)
-        K, V = (torch.randn(1, 2, total, 64, generator = g, device = "cuda", dtype = torch.bfloat16) for _ in range(2))
+        K, V = (
+            torch.randn(1, 2, total, 64, generator = g, device = "cuda", dtype = torch.bfloat16)
+            for _ in range(2)
+        )
         grad = torch.randn(1, total, 4, 64, generator = g, device = "cuda", dtype = torch.bfloat16)
         plain_cu = torch.tensor(_offsets(lengths), dtype = torch.int32, device = "cuda")
         static_cu = torch.cat([plain_cu, plain_cu[-1:].expand(bucket - len(lengths))])
