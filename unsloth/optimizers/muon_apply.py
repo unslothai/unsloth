@@ -20,9 +20,9 @@ def _apply_kernel(
     so0,
     so1,
     so2,
-    DECAY: tl.constexpr,
-    BM: tl.constexpr,
-    BN: tl.constexpr,
+    DECAY: tl.constexpr,  # apply p * decay (rounded to the weight dtype) before the add; False when weight decay is off
+    BM: tl.constexpr,  # row tile (_BM)
+    BN: tl.constexpr,  # column tile (_BN)
 ):
     b = tl.program_id(2).to(tl.int64)
     rm = tl.program_id(0).to(tl.int64) * BM + tl.arange(0, BM)
