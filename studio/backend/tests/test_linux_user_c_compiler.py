@@ -19,6 +19,10 @@ _INSTALL_SCRIPT = Path(__file__).resolve().parents[2] / "install_python_stack.py
 _log = logging.getLogger("test_linux_cc")
 
 
+# The shim path needs os.getuid and /bin/sh; on Windows the product code never reaches it (test_non_linux_is_a_no_op).
+posix_shim = pytest.mark.skipif(os.name == "nt", reason = "writes and runs a POSIX shell shim")
+
+
 def _which_only(monkeypatch, tools: dict):
     monkeypatch.setattr(_linux_cc.shutil, "which", lambda name: tools.get(name))
 
@@ -63,6 +67,7 @@ def test_plain_cc_only_is_named_for_triton(clean_env, monkeypatch):
     assert os.environ["CC"] == "/usr/bin/cc"
 
 
+@posix_shim
 def test_no_compiler_uses_zig_cc_shim(clean_env, monkeypatch):
     _which_only(monkeypatch, {})
     zig = _fake_zig(clean_env)
@@ -79,6 +84,7 @@ def test_no_compiler_uses_zig_cc_shim(clean_env, monkeypatch):
     assert os.stat(shim).st_mtime_ns == mtime
 
 
+@posix_shim
 def test_zig_on_a_headerless_python_warns(clean_env, monkeypatch, caplog):
     _which_only(monkeypatch, {})
     zig = _fake_zig(clean_env)
@@ -89,6 +95,7 @@ def test_zig_on_a_headerless_python_warns(clean_env, monkeypatch, caplog):
     assert "Python.h" in caplog.text and "python3-dev" in caplog.text
 
 
+@posix_shim
 def test_shim_quotes_paths_with_quotes(clean_env):
     weird = clean_env / "it's here" / "zig"
     weird.parent.mkdir()
@@ -99,6 +106,7 @@ def test_shim_quotes_paths_with_quotes(clean_env):
     assert out.stdout.strip() == "ok cc x"
 
 
+@posix_shim
 def test_unwritable_first_dir_falls_back(clean_env, monkeypatch):
     blocked = clean_env / "blocked"
     blocked.write_text("a file, not a directory")
@@ -109,6 +117,7 @@ def test_unwritable_first_dir_falls_back(clean_env, monkeypatch):
     assert shim == str(clean_env / "tmpdir" / _linux_cc.SHIM_NAME)
 
 
+@posix_shim
 def test_shared_dir_writable_by_others_is_skipped(clean_env, monkeypatch):
     squatted = clean_env / "squatted"
     squatted.mkdir()

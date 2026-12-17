@@ -123,6 +123,7 @@ import {
   getChatImageSizeError,
   isChatImageFile,
   normalizeChatImage,
+  readChatImageDataURL,
 } from "./image-normalize";
 import { modelIdsMatch } from "@/features/hub/lib/model-identity";
 import { CONVERSATION_MARKDOWN_LABEL } from "./utils/conversation-markdown";
@@ -366,15 +367,6 @@ function isNativeComposing(event: Event) {
 // Mirrors thread.tsx: Chrome on WSL may never fire compositionend after IME commit.
 const IME_STUCK_TIMEOUT_MS = 2500;
 
-function fileToBase64DataURL(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result as string);
-    reader.onerror = () => reject(new Error("Failed to read image file"));
-    reader.readAsDataURL(file);
-  });
-}
-
 function useDictation(
   setText: (value: string | ((prev: string) => string)) => void,
 ) {
@@ -589,31 +581,21 @@ export function RegisterCompareHandle({
   return null;
 }
 
-type PendingImage = { id: string; file: File };
+type PendingImage = { id: string; name: string; image: string };
 
 function PendingImageThumb({
-  file,
+  name,
+  image,
   onRemove,
-}: {
-  file: File;
-  onRemove: () => void;
-}): ReactElement {
+}: Omit<PendingImage, "id"> & { onRemove: () => void }): ReactElement {
   const t = useT();
-  const [src, setSrc] = useState<string | null>(null);
-  useEffect(() => {
-    const url = URL.createObjectURL(file);
-    setSrc(url);
-    return () => URL.revokeObjectURL(url);
-  }, [file]);
-  if (!src)
-    return <div className="size-14 animate-pulse rounded-lg bg-muted" />;
   return (
     <div
       data-reload-snapshot-sensitive
       data-composer-attachment="image"
       className="relative size-14 shrink-0 overflow-hidden rounded-lg border border-[color-mix(in_oklab,var(--foreground)_calc(20%*var(--contrast-edge-gain,1)),transparent)] bg-muted"
     >
-      <img src={src} alt={file.name} className="h-full w-full object-cover" />
+      <img src={image} alt={name} className="h-full w-full object-cover" />
       <button
         type="button"
         onClick={onRemove}
@@ -1320,10 +1302,14 @@ export function SharedComposer({
           toast.error(sizeError);
           continue;
         }
-        let image: File;
         setConvertingImages((count) => count + 1);
         try {
-          image = await normalizeChatImage(file);
+          const normalized = await normalizeChatImage(file);
+          next.push({
+            id: newAttachmentId(),
+            name: normalized.name,
+            image: await readChatImageDataURL(normalized),
+          });
         } catch (error) {
           conversionError ??=
             error instanceof Error ? error.message : String(error);
@@ -1331,7 +1317,6 @@ export function SharedComposer({
         } finally {
           setConvertingImages((count) => count - 1);
         }
-        next.push({ id: crypto.randomUUID(), file: image });
       }
       if (droppedImageForUnavailable && attachUnavailableReason) {
         toast.error(attachUnavailableReason);
@@ -1501,12 +1486,8 @@ export function SharedComposer({
     }
 
     const content: CompareMessagePart[] = [];
-    for (const { file } of submittedImages) {
-      try {
-        const image = await fileToBase64DataURL(file);
-        content.push({ type: "image", image });
-      } catch {
-      }
+    for (const { image } of submittedImages) {
+      content.push({ type: "image", image });
     }
     for (const clip of submittedAudio) {
       content.push({
@@ -2967,10 +2948,11 @@ export function SharedComposer({
           data-composer-attachments=""
           className="mb-2 flex w-full flex-row flex-wrap items-center gap-2 px-1.5 pt-0.5 pb-1 empty:hidden"
         >
-          {pendingImages.map(({ id, file }) => (
+          {pendingImages.map(({ id, name, image }) => (
             <PendingImageThumb
               key={id}
-              file={file}
+              name={name}
+              image={image}
               onRemove={() => removePendingImage(id)}
             />
           ))}

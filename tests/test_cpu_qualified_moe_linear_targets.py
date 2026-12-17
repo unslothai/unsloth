@@ -123,6 +123,61 @@ def test_qualified_linear_targets_leave_routed_experts_alone(route, target_modul
     assert not stacks
 
 
+@pytest.mark.skipif(
+    not hasattr(twc, "_resolve_string_target_modules"),
+    reason = "PEFT before regex conversion",
+)
+def test_converted_moe_regex_preserves_per_layer_targets(route):
+    config = transformers.Qwen3MoeConfig(
+        vocab_size = 64,
+        hidden_size = 32,
+        intermediate_size = 64,
+        moe_intermediate_size = 16,
+        num_hidden_layers = 3,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        head_dim = 8,
+        num_experts = 4,
+        num_experts_per_tok = 2,
+    )
+    # \W separators, not dots: PEFT converts regexes with no literal dots.
+    regex = (
+        r"model\Wlayers\W(?:1\Wmlp\Wexperts\W(gate_proj|up_proj)"
+        r"|2\Wmlp\Wexperts\Wdown_proj|1\Wmlp\Wgate|1\Wself_attn\Wq_proj)"
+    )
+    model = get_peft_model(
+        transformers.Qwen3MoeForCausalLM(config),
+        LoraConfig(r = 4, lora_alpha = 8, target_modules = regex),
+    )
+    linears, stacks = _targets(model)
+    assert linears == {"model.layers.1.self_attn.q_proj"}
+    assert stacks == {
+        "model.layers.1.mlp.experts",
+        "model.layers.2.mlp.experts",
+        "model.layers.1.mlp.gate",
+    }
+    assert set(model.peft_config["default"].target_parameters) == {
+        "model.layers.1.mlp.experts.gate_up_proj",
+        "model.layers.2.mlp.experts.down_proj",
+        "model.layers.1.mlp.gate.weight",
+    }
+
+
+@pytest.mark.skipif(
+    not hasattr(twc, "_resolve_string_target_modules"), reason = "PEFT before regex conversion"
+)
+def test_shared_only_regex_leaves_no_routed_targets_or_fused_patterns(route):
+    regex = r"model\Wlayers\W1\Wmlp\Wshared_experts\W(gate_proj|up_proj|down_proj)"
+    model = get_peft_model(_deepseek_v3(), LoraConfig(r = 4, lora_alpha = 8, target_modules = regex))
+    linears, stacks = _targets(model)
+    assert linears == {
+        f"model.layers.1.mlp.shared_experts.{p}" for p in ("gate_proj", "up_proj", "down_proj")
+    }
+    assert not stacks
+    config = model.peft_config["default"]
+    assert not config.rank_pattern and not config.alpha_pattern
+
+
 def test_bare_leaf_still_reaches_the_routed_stack(route):
     model = get_peft_model(
         _deepseek_v3(), LoraConfig(r = 4, lora_alpha = 8, target_modules = ["o_proj", "down_proj"])

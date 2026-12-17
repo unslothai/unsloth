@@ -126,6 +126,7 @@ import {
   convertedImageType,
   getChatImageSizeError,
   normalizeChatImage,
+  readChatImageDataURL,
 } from "./image-normalize";
 import { chatModelLoaded } from "./lib/chat-model-loaded";
 import {
@@ -455,7 +456,10 @@ async function mcpToolOnlyEnabled(): Promise<boolean | null> {
 
 class VisionImageAdapter implements AttachmentAdapter {
   accept = CHAT_IMAGE_ACCEPT;
-  private readonly converted = new Map<string, Promise<File | null>>();
+  private readonly prepared = new Map<
+    string,
+    Promise<{ file: File; image: string } | null>
+  >();
   private readonly toolOnlyIds = new Set<string>();
 
   async *add({
@@ -544,49 +548,50 @@ class VisionImageAdapter implements AttachmentAdapter {
       status: { type: "requires-action", reason: "composer-send" },
     } satisfies PendingAttachment & { mcpToolOnly?: boolean };
     if (mcpToolOnly) this.toolOnlyIds.add(attachment.id);
-    if (convertedImageType(picked) === null) {
-      yield attachment;
-      return;
-    }
+    // The composer clears the draft before awaiting send(), so read the photo now.
+    const prepared = normalizeChatImage(picked).then(async (file) => {
+      if (mcpToolOnly && file.size > 10 * 1024 * 1024) {
+        throw new Error("The converted image is over the 10 MB limit for MCP tools.");
+      }
+      return { file, image: await readChatImageDataURL(file) };
+    });
+    // A draft switch can close the generator at the first yield, before the await below.
+    this.prepared.set(attachment.id, prepared.catch(() => null));
     yield {
       ...attachment,
       status: { type: "running", reason: "uploading", progress: 0 },
     };
-    const conversion = normalizeChatImage(picked);
-    this.converted.set(
-      attachment.id,
-      conversion.catch(() => null),
-    );
-    let file: File;
     try {
-      file = await conversion;
+      const { file } = await prepared;
+      // Removed or sent while reading: yielding again would restore the chip.
+      if (!this.prepared.has(attachment.id)) return;
+      yield { ...attachment, name: file.name, contentType: file.type, file };
     } catch (error) {
-      if (!this.converted.has(attachment.id)) {
-        return;
-      }
-      toast.error(error instanceof Error ? error.message : String(error));
+      if (!this.prepared.delete(attachment.id)) return;
       this.toolOnlyIds.delete(attachment.id);
+      toast.error(error instanceof Error ? error.message : String(error));
       throw error;
     }
-    if (mcpToolOnly && file.size > 10 * 1024 * 1024) {
-      const reason =
-        "The converted image is over the 10 MB limit for MCP tools.";
-      this.toolOnlyIds.delete(attachment.id);
-      toast.error(reason);
-      throw new Error(reason);
-    }
-    // Removed while converting: yielding again would put it back.
-    if (!this.converted.has(attachment.id)) {
-      return;
-    }
-    yield { ...attachment, name: file.name, contentType: file.type, file };
   }
 
   async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
-    const conversion = this.converted.get(attachment.id);
-    this.converted.delete(attachment.id);
+    const prepared = this.prepared.get(attachment.id);
+    this.prepared.delete(attachment.id);
     this.toolOnlyIds.delete(attachment.id);
-    const file = conversion ? await conversion : attachment.file;
+    const result = await prepared;
+    if (!result) {
+      // The composer already cleared the draft; throwing here would lose the text too.
+      toast.error(`Could not read ${attachment.name}. The message was sent without it.`);
+      return {
+        id: attachment.id,
+        type: "image",
+        name: attachment.name,
+        contentType: attachment.contentType,
+        content: [],
+        status: { type: "complete" },
+      };
+    }
+    const { file, image } = result;
     const current = await mcpToolOnlyEnabled();
     if (current !== isMcpToolOnly(attachment)) {
       const reason =
@@ -602,33 +607,16 @@ class VisionImageAdapter implements AttachmentAdapter {
       id: attachment.id,
       type: "image",
       ...toolOnly,
-      name: file?.name ?? attachment.name,
-      contentType: file?.type ?? attachment.contentType,
-      content: file
-        ? [
-            {
-              type: "image",
-              image: await this.fileToBase64DataURL(file),
-              ...toolOnly,
-            },
-          ]
-        : [],
+      name: file.name,
+      contentType: file.type,
+      content: [{ type: "image", image, ...toolOnly }],
       status: { type: "complete" },
     };
   }
 
   async remove(attachment: { id: string }): Promise<void> {
-    this.converted.delete(attachment.id);
+    this.prepared.delete(attachment.id);
     this.toolOnlyIds.delete(attachment.id);
-  }
-
-  private async fileToBase64DataURL(file: File): Promise<string> {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result as string);
-      reader.onerror = () => reject(new Error("Failed to read image file"));
-      reader.readAsDataURL(file);
-    });
   }
 }
 

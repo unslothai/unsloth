@@ -5632,6 +5632,27 @@ html.force-reduced-motion .sidebar-section-drop-line {
 .composer-plus-menu[data-more-below] .plus-menu-dock::before {
 	opacity: 1;
 }
+/* The top's counterpart to the dock fade, lighter: only the pinned heading's top edge sits under it. */
+.unsloth-plus-menu.composer-plus-menu[data-slot]::before {
+	content: "";
+	position: absolute;
+	inset-inline: 0;
+	top: 0;
+	z-index: 3;
+	height: calc(10px * var(--ui-space-scale, 1));
+	background: linear-gradient(
+		to bottom,
+		color-mix(in oklab, var(--plus-bg) 55%, transparent),
+		color-mix(in oklab, var(--plus-bg) 18%, transparent) 50%,
+		transparent
+	);
+	opacity: 0;
+	transition: opacity 160ms ease-out;
+	pointer-events: none;
+}
+.unsloth-plus-menu.composer-plus-menu[data-slot][data-more-above]::before {
+	opacity: 1;
+}
 .unsloth-plus-menu.composer-plus-menu[data-slot][data-plus-quiet] {
 	animation: none;
 }
@@ -8333,7 +8354,10 @@ html.tauri.client-windows[data-glass-clear][data-glass-menus] .composer-plus-men
   }
   /* --plus-push: the next heading's climb into the band. */
   &[data-plus-heading] > [data-slot="dropdown-menu-viewport"] {
+    --plus-cut: max(0px, calc(var(--plus-heading-line) + 12px * var(--plus-s) - var(--plus-push, 0px)));
     clip-path: inset(max(0px, calc(var(--plus-heading-line) + 12px * var(--plus-s) - var(--plus-push, 0px))) 0 0);
+    /* The fade the solid menus draw with a gradient: here rows fade out under the pinned label. */
+    mask-image: linear-gradient(to bottom, transparent var(--plus-cut), #000 calc(var(--plus-cut) + 14px * var(--plus-s)));
   }
   &[data-plus-heading]::after {
     content: attr(data-plus-heading) / "";
@@ -9270,4 +9294,16 @@ html.dark[data-glass="liquid-3d"][data-glass-cpu] :is(.unsloth-composer-surface,
 }
 .prompt-enhance-scroll::-webkit-scrollbar {
 	display: none !important;
+}
+
+/* Glass draws no drop shadows: the blur and rims carry the depth. Tripled to outrank each theme's own. */
+html[data-glass][data-glass][data-glass] {
+  --glass-lift: 0 0 #0000;
+  --glass-button-lift: 0 0 #0000;
+  --popup-shadow: 0 0 #0000;
+  --tooltip-shadow: none;
+  --tooltip-shadow-rich: none;
+}
+html[data-glass] :is(*, ::before, ::after) {
+  --tw-shadow: 0 0 #0000;
 }

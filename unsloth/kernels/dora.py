@@ -723,6 +723,8 @@ def _dora_combine(
             base_result = base_result - bias
     else:
         base_result = F.linear(x, weight.to(x.dtype))
+    base_result = _pad_mm_copy(base_result)
+    lora_result = _pad_mm_copy(lora_result)
 
     return (mag_norm_scale - 1) * base_result + mag_norm_scale * lora_result * scaling
 
@@ -774,6 +776,51 @@ def _pad_mm_slices(base_result):
     return int(base_result.shape[-1]) % align != 0
 
 
+# Dynamic-shape compiled backward asserts the stride of saved pad_mm-padded slices; copy them via an opaque op.
+_HAS_BASE_COPY_OP = bool(_OPS.get("_dora_base_copy_ready", False))
+if not _HAS_BASE_COPY_OP and hasattr(torch.library, "custom_op"):
+    try:
+
+        @torch.library.custom_op("unsloth::dora_contiguous_base", mutates_args = ())
+        def _dora_base_copy_op(base_result: torch.Tensor) -> torch.Tensor:
+            return base_result.clone(memory_format = torch.contiguous_format)
+
+        @_dora_base_copy_op.register_fake
+        def _(base_result):
+            return torch.empty_like(base_result, memory_format = torch.contiguous_format)
+
+        def _dora_base_copy_backward(ctx, grad):
+            return grad
+
+        _dora_base_copy_op.register_autograd(_dora_base_copy_backward)
+        _OPS["_dora_base_copy_ready"] = True
+        _HAS_BASE_COPY_OP = True
+    except Exception:
+        _HAS_BASE_COPY_OP = False
+
+
+_COPY_ON_CPU = False
+
+
+def _torch_minor():
+    try:
+        return tuple(int(v) for v in torch.__version__.split("+")[0].split(".")[:2])
+    except Exception:
+        return (0, 0)
+
+
+# torch 2.15+ compiles saved slices with symbolic strides (CUDA tests pass there with pad_mm forced), so no copies.
+_PAD_MM_SLICE_BUG = _torch_minor() < (2, 15)
+
+
+def _pad_mm_device(t):
+    if not _PAD_MM_SLICE_BUG:
+        return False
+    device = t.device.type
+    # pad_mm pads CUDA (ROCm included) and XPU matmuls only.
+    return device == "cuda" or device == "xpu" or _COPY_ON_CPU
+
+
 def _graph_break_is_fatal_now():
     # fullgraph=True / error_on_graph_break on the tracing root; unknown (no tracer API) counts as fatal.
     try:
@@ -792,6 +839,18 @@ _graph_break_is_fatal = (
     if hasattr(torch.compiler, "assume_constant_result")
     else _graph_break_is_fatal_now
 )
+
+
+def _pad_mm_copy(t):
+    """Under compile, a contiguous copy of a matmul output whose columns pad_mm may pad (it is saved for backward)."""
+    if (
+        _HAS_BASE_COPY_OP
+        and torch.compiler.is_compiling()
+        and _pad_mm_slices(t)
+        and _pad_mm_device(t)
+    ):
+        return torch.ops.unsloth.dora_contiguous_base(t)
+    return t
 
 
 def patch_peft_dora_factored_norm():
@@ -823,17 +882,15 @@ def patch_peft_dora_factored_norm():
         base_result = None,
         **kwargs,
     ):
-        if (
+        # Misaligned layers go eager without the copy op or in PEFT's fallback; fullgraph=True keeps them traced.
+        misaligned = (
             base_result is not None
             and torch.compiler.is_compiling()
             and _pad_mm_slices(base_result)
+            and _pad_mm_device(base_result)
             and not _graph_break_is_fatal()
-        ):
-            # Inductor's pad_mm pads this layer's output columns and hands back a strided slice, which the
-            # combine saves for backward. With dynamic shapes the compiled backward then asserts that slice's
-            # stride from the first traced length (e.g. Qwen4's 4-wide block_inject_weight on a T4:
-            # "expected size 2==2, stride 376==512"). Run this layer eagerly so the slice leaves the graph;
-            # a fullgraph=True compile keeps it traced, since the break would be Unsupported there.
+        )
+        if misaligned and not _HAS_BASE_COPY_OP:
             return _eager_dora_forward(
                 self,
                 x,
@@ -896,6 +953,17 @@ def patch_peft_dora_factored_norm():
             else:
                 weight = None
         if weight is None:
+            if misaligned:
+                return _eager_dora_forward(
+                    self,
+                    x,
+                    lora_A = lora_A,
+                    lora_B = lora_B,
+                    scaling = scaling,
+                    base_layer = base_layer,
+                    base_result = base_result,
+                    **kwargs,
+                )
             _count("fallback")
             return forward(
                 self,

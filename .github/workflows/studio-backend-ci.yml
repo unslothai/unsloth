@@ -505,7 +505,7 @@ jobs:
           # of rest-2's 2682 test-seconds, and these rest globs 1557 of rest's 4761. File roots only:
           # pytest merges a file root into an overlapping directory root, where --ignore-glob drops it.
           # So each glob here is free of *gloo* files (those are distributed-cpu-ci.yml's), and the
-          # Muon DDP / FSDP2 gloo files go first, as in rest-2 before.
+          # test_lor*[!o] skips the test_lor*_gloo.py files, which distributed-cpu-ci.yml's test_lo*gloo* runs.
           - shard: rest-4
             selection: >-
               tests/test_mu*.py
@@ -515,7 +515,7 @@ jobs:
               tests/test_fle*.py
               tests/test_off*.py
               tests/test_pef*.py
-              tests/test_lor*.py
+              tests/test_lor*[!o].py
               tests/test_pyt*.py
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

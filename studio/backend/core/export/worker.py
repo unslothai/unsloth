@@ -462,6 +462,15 @@ def _handle_load(backend, cmd: dict, resp_queue: Any) -> None:
                 "export load (4-bit is disabled for brand-new architectures)",
                 checkpoint_path,
             )
+    if load_in_4bit:
+        from core.export.export import adapter_rewrites_base
+        if adapter_rewrites_base(checkpoint_path, fetch = True, hf_token = hf_token):
+            load_in_4bit = False
+            logger.info(
+                "%s was trained with a residual LoRA init (PiSSA, ...) that is rebuilt from the base "
+                "weights on load - loading the base in 16-bit",
+                checkpoint_path,
+            )
     trust_remote_code = cmd.get("trust_remote_code", False)
     base_model = cmd.get("base_model") or None
 
