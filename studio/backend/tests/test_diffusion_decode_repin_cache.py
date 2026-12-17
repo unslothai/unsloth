@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The re-pin after the VAE decode returns the decode's cached activations first when free memory is short (#23945).
-
-SDXL single-file on a 4 GB RTX 3050 Laptop (Windows, group offload): the decode streams 1567 MiB of resident UNet
-groups, decodes, and the restore pins them back while the decode's activations still sit in the allocator cache. On
-WDDM the re-pin's cudaMalloc spills into shared system memory instead of failing, so the allocator never frees its
-cache and every render adds to host RAM. Fake memory numbers, CPU only.
-"""
+"""The re-pin after the VAE decode flushes the decode's cache first when free memory is short (#23945)."""
 
 from __future__ import annotations
 
@@ -26,8 +20,6 @@ _ENV = "UNSLOTH_DIFFUSION_DECODE_REPIN_FREE_CACHE"
 
 
 class _Card:
-    """A 4 GB card: the release frees the lent groups, the decode fills the cache, the restore pins them back."""
-
     def __init__(
         self,
         monkeypatch,
@@ -88,7 +80,6 @@ class _Card:
 
     def render(self, pipe):
         restore = dm.release_for_decode(pipe, width = 1024, height = 1024, device = "cuda:0")
-        # the decode's activations stay cached after it returns
         take = min(self.decode_cache_mib, self.free_mib)
         self.free_mib -= take
         self.cache_mib += take
@@ -112,7 +103,6 @@ def test_each_render_re_pins_into_freed_cache_not_on_top_of_it(monkeypatch):
     pipe = card.pipe()
     for _ in range(4):
         assert card.render(pipe) is not None
-    # the UNet lend re-pins after every decode (not an encoder lend), each time with the cache handed back first
     assert card.repinned == [card.repinned[0]] * 4
     assert card.flushed_before_repin == [True] * 4
     assert card.free_mib >= 0
@@ -130,7 +120,7 @@ def test_no_flush_when_the_re_pin_fits_beside_the_cache(monkeypatch):
     card = _Card(monkeypatch, free_mib = 300, decode_cache_mib = 400)
     pipe = card.pipe()
     restore = dm.release_for_decode(pipe, width = 1024, height = 1024, device = "cuda:0")
-    flushes = card.flushes  # the release's own empty_cache goes through torch.cuda directly
+    flushes = card.flushes
     card.free_mib = restore.released_mib + dm._DECODE_SLACK_MIB + 100
     card.cache_mib = 400
     restore()

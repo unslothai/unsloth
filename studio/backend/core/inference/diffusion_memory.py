@@ -7352,19 +7352,16 @@ def release_for_decode(
     return restore
 
 
-# "0": re-pin a decode lend on top of the VAE decode's cached activations, as before (no allocator flush first).
+# "0": re-pin without flushing the decode's cache first.
 DECODE_REPIN_FREE_CACHE_ENV = "UNSLOTH_DIFFUSION_DECODE_REPIN_FREE_CACHE"
-# Below this much releasable cache a flush is not worth its device sync.
 _REPIN_FREE_CACHE_MIN_MIB = 64
 
 
 def _free_decode_cache_before_repin(
     restore: Callable[..., None], device: Any, logger: Any
 ) -> Callable[..., None]:
-    """The VAE decode leaves its activations in the allocator cache, and the restore re-pins the lent groups on top of
-    them. Where the driver can back a device allocation with shared system memory (Windows WDDM), that re-pin does
-    not fail and retry after freeing the cache: it spills into host RAM, and each render adds to it (#23945). Before
-    re-pinning, hand the cache back when free memory is short of the re-pin. Skipped while a CUDA graph records."""
+    """Flush the decode's cache before a short re-pin: WDDM spills the re-pin into shared host memory instead of
+    failing and freeing the cache (#23945)."""
 
     def repin(*args: Any, **kwargs: Any) -> None:
         try:
@@ -7381,7 +7378,6 @@ def _free_decode_cache_before_repin(
 
 
 def _release_cache_for_repin(need_mib: int, device: Any, logger: Any) -> bool:
-    """Empty the allocator cache when ``need_mib`` of re-pinned groups does not fit free memory beside it."""
     if need_mib <= 0 or _env_off(DECODE_REPIN_FREE_CACHE_ENV):
         return False
     import torch
