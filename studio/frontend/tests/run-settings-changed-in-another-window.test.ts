@@ -729,3 +729,66 @@ test("Default in a saved chat releases every hold without sending chat sampling"
   assert.deepEqual(after.presetEditedKeys, []);
   assert.equal(after.activePresetSource, "builtin-default");
 });
+
+test("remote MCP toggles reconcile the local limit without overwriting the sender's cap", async () => {
+  const { CHAT_MCP_ENABLED_KEY, flushPendingChatSettings, UNLIMITED_TOOL_CALLS } = await import(
+    "../src/features/chat/stores/chat-runtime-store.ts"
+  );
+  useChatRuntimeStore.setState({ mcpEnabledForChat: false, maxToolCallsPerMessage: 50 });
+  await flushPendingChatSettings();
+  settingsHttp.puts.length = 0;
+  localStorageFake.set("unsloth_max_tool_calls_before_mcp", "5");
+  deliver(JSON.stringify({ key: CHAT_MCP_ENABLED_KEY, raw: "true" }));
+  assert.equal(useChatRuntimeStore.getState().maxToolCallsPerMessage, UNLIMITED_TOOL_CALLS);
+  await flushPendingChatSettings();
+  assert.equal(localStorageFake.get("unsloth_max_tool_calls_before_mcp"), "5");
+  localStorageFake.set("unsloth_max_tool_calls_before_mcp", "");
+  deliver(JSON.stringify({ key: CHAT_MCP_ENABLED_KEY, raw: "false" }));
+  assert.equal(useChatRuntimeStore.getState().maxToolCallsPerMessage, 5);
+  await flushPendingChatSettings();
+  for (const put of settingsHttp.puts) assert.equal(put.maxToolCallsPerMessage, undefined);
+});
+
+test("a pending MCP click survives remote defaults and conflicting Research", async () => {
+  const { CHAT_MCP_ENABLED_KEY, beginThreadScopedPairing } = await import(
+    "../src/features/chat/stores/chat-runtime-store.ts"
+  );
+  const state = useChatRuntimeStore.getState();
+  state.setActiveThreadId("mcp-pending");
+  beginThreadScopedPairing("mcp-pending");
+  state.setMcpEnabledForChat(true);
+  deliver(JSON.stringify({ key: CHAT_MCP_ENABLED_KEY, raw: "false" }));
+  assert.equal(useChatRuntimeStore.getState().mcpEnabledForChat, true);
+  deliver(JSON.stringify({ key: CHAT_DEEP_RESEARCH_ENABLED_KEY, raw: "true" }));
+  assert.equal(useChatRuntimeStore.getState().mcpEnabledForChat, true);
+  state.applyThreadScopedSettings("mcp-pending", {});
+  assert.equal(useChatRuntimeStore.getState().mcpEnabledForChat, true);
+  state.setActiveThreadId(null);
+  state.applyThreadScopedSettings(null, null);
+});
+
+test("temporary loads leave the visible preset and the pending model's choice alone", () => {
+  for (const route of ["local", "compare"]) {
+    const id = "preset/background-" + route;
+    const params = { ...useChatRuntimeStore.getState().params, checkpoint: MODEL, temperature: 0.4 };
+    useChatRuntimeStore.setState({
+      rememberParamsPerModel: true, paramsByModel: {}, params,
+      activePreset: "Visible", activePresetSource: "custom", receivedPreset: null,
+      customPresets: [{ name: "Visible", params }], presetEditedKeys: [],
+    });
+    deliver(JSON.stringify({
+      key: "inferenceParams", checkpoint: id, raw: '{"temperature":0.2}',
+      forgetKeys: ["temperature"], samplingHolds: { temperature: true },
+    }));
+    const state = useChatRuntimeStore.getState();
+    const options = { persist: false, trackQueuedSettings: false };
+    if (route === "local") state.setParams({ ...params, checkpoint: id }, { ...options, fromModelDefaults: true });
+    else state.setCheckpoint(id, null, options);
+    const background = useChatRuntimeStore.getState();
+    assert.equal(background.activePreset, "Visible");
+    assert.equal(background.receivedPreset, null);
+    state.setCheckpoint(MODEL, null, options);
+    state.setCheckpoint(id, null);
+    assert.equal(useChatRuntimeStore.getState().params.temperature, 0.2);
+  }
+});

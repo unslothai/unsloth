@@ -969,7 +969,7 @@ function persistSetting(key: string, raw: string): void {
     captureThreadScopedEdit(
       mirrored.field,
       writeGlobal,
-      isClampedPillKey(mirrored.field) ? raw === "true" : undefined,
+      pill !== undefined ? raw === "true" : undefined,
     )
   ) {
     return;
@@ -4512,6 +4512,9 @@ function readCapBeforeMcp(): number | null {
 }
 
 let capBeforeMcp: number | null = readCapBeforeMcp();
+// Only the originating tab writes the restore value and server cap. Keep the
+// received transition until hydration if the tab is still loading settings.
+let receivedMcpTransition: boolean | undefined;
 
 function saveCapBeforeMcp(value: number | null): void {
   capBeforeMcp = value;
@@ -4531,8 +4534,11 @@ function reconcileMcpToolCallCap(
   state: ChatRuntimeStore,
   previous: ChatRuntimeStore,
 ): void {
+  if (state.mcpEnabledForChat !== receivedMcpTransition) receivedMcpTransition = undefined;
   // Before hydration the cap is the built-in default, not the user's: neither save nor restore it.
   if (!state.settingsHydrated) return;
+  const received = receivedMcpTransition !== undefined;
+  receivedMcpTransition = undefined;
   const current = state.maxToolCallsPerMessage;
   let next: number;
   if (state.mcpEnabledForChat) {
@@ -4545,15 +4551,17 @@ function reconcileMcpToolCallCap(
     ) {
       return;
     }
-    saveCapBeforeMcp(current);
+    if (received) capBeforeMcp = readCapBeforeMcp() ?? current;
+    else saveCapBeforeMcp(current);
     next = UNLIMITED_TOOL_CALLS;
   } else {
     if (capBeforeMcp === null) return;
     next = capBeforeMcp;
-    saveCapBeforeMcp(null);
+    if (received) capBeforeMcp = null;
+    else saveCapBeforeMcp(null);
     if (current < UNLIMITED_TOOL_CALLS) return;
   }
-  setScalarSettingVersion("maxToolCallsPerMessage", next, current);
+  if (!received) setScalarSettingVersion("maxToolCallsPerMessage", next, current);
   useChatRuntimeStore.setState({ maxToolCallsPerMessage: next });
 }
 
@@ -5543,7 +5551,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       const incomingParams = fromModelDefaults
         ? { ...params, minPMode: withoutActiveThreadParams(state, params).minPMode }
         : params;
-      const deferred = checkpointChanged ? takeDeferredPreset(state, params.checkpoint) : undefined;
+      const deferred = checkpointChanged && options?.trackQueuedSettings !== false
+        ? takeDeferredPreset(state, params.checkpoint)
+        : undefined;
       const loadBase =
         checkpointChanged && fromModelDefaults && options?.trackQueuedSettings !== false
           ? withSelectedPreset(
@@ -5901,7 +5911,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       // A compare pane's load reaches the store only here.
       const previousWindow = rememberedWindow(modelId);
       noteLoadedContext(modelId, options?.maxTokensCap);
-      const deferred = checkpointChanged ? takeDeferredPreset(state, modelId) : undefined;
+      const deferred = checkpointChanged && options?.trackQueuedSettings !== false
+        ? takeDeferredPreset(state, modelId)
+        : undefined;
       const loadBase = checkpointChanged && options?.trackQueuedSettings !== false
         ? withSelectedPreset(state, state.params, (outgoing ?? state.paramsByModel)[modelId])
         : state.params;
@@ -7622,6 +7634,9 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
           patch.reasoningEnabled = !value;
         }
       }
+      if (patch.mcpEnabledForChat !== undefined && patch.mcpEnabledForChat !== state.mcpEnabledForChat) {
+        receivedMcpTransition = patch.mcpEnabledForChat;
+      }
       useChatRuntimeStore.setState(patch);
     } else {
       scalarSettingMutationVersions[field] += 1;
@@ -7634,7 +7649,7 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
 }
 
 function openChatHolds(key: ThreadScopedSettingKey): boolean {
-  return firstSetThreadScopedValue(heldThreadScopedParamValue(key), threadScopedOverride(key)) !== undefined;
+  return isHeldThreadScopedField(key) || threadScopedOverride(key) !== undefined;
 }
 
 function hasPinnedResearchConflict(): boolean {
