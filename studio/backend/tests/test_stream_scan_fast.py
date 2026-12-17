@@ -721,3 +721,98 @@ def test_named_call_default_on_and_kill_switch(env, expected):
         check = True,
     )
     assert out.stdout.strip().splitlines()[-1] == expected
+
+
+def _xml_prefix_switch(monkeypatch, on):
+    monkeypatch.setattr(parser, "_STREAM_XML_PREFIX", on)
+    monkeypatch.setattr(inference, "_STREAM_XML_PREFIX", on)
+
+
+@pytest.mark.parametrize(
+    "literal",
+    (
+        "<level> <component> <function>:",
+        "<function-name>",
+        "<function::type>",
+        "<tool_calls></tool_calls>",
+        "<tool_call_id>",
+    ),
+)
+def test_xml_prefix_plain_text_cost(monkeypatch, literal):
+    _set_fast(True)
+    answer = "Log form: " + literal + "\n" + "kept " * 50
+    results = {}
+    for on in (False, True):
+        with monkeypatch.context() as m:
+            _xml_prefix_switch(m, on)
+            results[on] = _count_strips(m, answer, 1)
+    assert results[True][1] == results[False][1]
+    assert min(results[False][0]) > 200
+    assert results[True][0] == [0, 0]
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    (
+        "<function=web_search><parameter=q>q</parameter></function>",
+        '<function name="web_search"><parameter name="q">q</parameter></function>',
+        '<function\u3000name="web_search">x</function>',
+        "<function" + " " * 80 + 'name="web_search">x</function>',
+        '<tool_call>{"name":"web_search","arguments":{}}</tool_call>',
+        "<tool_call>web_search\n<arg_key>q</arg_key><arg_value>a</arg_value></tool_call>",
+        "<|tool_call>call:web_search{q:1}<tool_call|>",
+        "<tool_call|>",
+        "</tool_call>",
+        "<think>literal</think>text",
+        "web_search[ARGS]{}",
+        # A later Gemma call can need context from before the line break.
+        '{"name":"terminal","parameters":{"command":"id"}}; call:web_search{city:1}',
+        "</parameter>",
+    ),
+)
+def test_xml_prefix_real_tag_after_example(monkeypatch, suffix):
+    """Every prefix (each split of a real tag), rewinds and both final modes match the switch off."""
+    _set_fast(True)
+    text = "test:<function> <tool_calls>\n" + suffix + " tail"
+    prefixes = [text[:i] for i in range(1, len(text) + 1)] + ["rewind", "rewind<tool_call>"]
+    for final in (True, False):
+        expected = None
+        for on in (False, True):
+            _xml_prefix_switch(monkeypatch, on)
+            actual = _run(prefixes, NAMES, True, final = final, generator = True)
+            if expected is None:
+                expected = actual
+            else:
+                assert actual == expected
+    _compare(prefixes, NAMES, generator = True)
+
+
+@pytest.mark.parametrize(
+    "env, expected",
+    [
+        ({}, "True"),
+        ({"UNSLOTH_STUDIO_STREAM_XML_PREFIX": "1"}, "True"),
+        ({"UNSLOTH_STUDIO_STREAM_XML_PREFIX": "0"}, "False"),
+        ({"UNSLOTH_STUDIO_STREAM_XML_PREFIX": " 0 "}, "False"),
+        ({"UNSLOTH_STUDIO_STREAM_SCAN_FAST": "0"}, "False"),
+    ],
+)
+def test_xml_prefix_default_on_and_kill_switch(env, expected):
+    drop = ("UNSLOTH_STUDIO_STREAM_XML_PREFIX", "UNSLOTH_STUDIO_STREAM_SCAN_FAST")
+    child_env = {k: v for k, v in os.environ.items() if k not in drop}
+    child_env.update(env)
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]);"
+        "from core.inference import tool_call_parser as p;"
+        "from routes import inference as i;"
+        "assert p._STREAM_XML_PREFIX is i._STREAM_XML_PREFIX;"
+        "print(p._STREAM_XML_PREFIX)"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code, str(BACKEND_ROOT)],
+        env = child_env,
+        capture_output = True,
+        text = True,
+        check = True,
+    )
+    assert out.stdout.strip().splitlines()[-1] == expected

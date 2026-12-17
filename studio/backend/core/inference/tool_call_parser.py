@@ -1585,6 +1585,14 @@ _STREAM_SCAN_FAST = os.environ.get("UNSLOTH_STUDIO_STREAM_SCAN_FAST", "1").strip
 # At end of buffer, wait for the next character. Both streaming scans overlap
 # by more than len("<function"), so a split '=' or whitespace is still seen.
 _STREAM_FUNCTION_MARKER = re.compile(r"<function(?=\W)")
+# Placeholders such as <function>:, <function-name> or <tool_calls> open no call: every
+# strip arm needs '=' or whitespace after <function, and '>' or '|>' after <tool_call.
+# UNSLOTH_STUDIO_STREAM_XML_PREFIX=0 restores the wider checks above.
+_STREAM_XML_PREFIX = (
+    _STREAM_SCAN_FAST and os.environ.get("UNSLOTH_STUDIO_STREAM_XML_PREFIX", "1").strip() != "0"
+)
+_STREAM_XML_FUNCTION = re.compile(r"<function(?=[=\s])")
+_STREAM_XML_TOOL_CALL = re.compile(r"<tool_call(?=>|\|>)")
 
 
 # Usage synopses ("COMMAND [ARGS]...") pass without full strips; real calls still fall back.
@@ -1752,7 +1760,8 @@ class _StreamTagMentions:
 def _stream_function_pos(text: str, start: int) -> int:
     if not _STREAM_SCAN_FAST:
         return text.find("<function", start)
-    match = _STREAM_FUNCTION_MARKER.search(text, start)
+    marker = _STREAM_XML_FUNCTION if _STREAM_XML_PREFIX else _STREAM_FUNCTION_MARKER
+    match = marker.search(text, start)
     return match.start() if match else -1
 
 
@@ -1769,6 +1778,9 @@ def _first_sentinel(
     for sentinel in literals:
         if sentinel == "<function":
             found = _stream_function_pos(text, start)
+        elif sentinel == "<tool_call" and _STREAM_SCAN_FAST and _STREAM_XML_PREFIX:
+            match = _STREAM_XML_TOOL_CALL.search(text, start)
+            found = match.start() if match else -1
         else:
             found = text.find(sentinel, start)
         if found >= 0 and (best < 0 or found < best):
