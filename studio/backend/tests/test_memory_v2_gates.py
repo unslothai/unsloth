@@ -951,7 +951,9 @@ def test_project_only_rechecked_inside_tool_writer(db, monkeypatch):
     from core import chat_memory
 
     monkeypatch.setattr(store.studio_db, "get_chat_thread", lambda _: {"projectId": "p"})
-    monkeypatch.setattr(store.studio_db, "get_chat_project", lambda _: {"memoryMode": "project_only"})
+    monkeypatch.setattr(
+        store.studio_db, "get_chat_project", lambda _: {"memoryMode": "project_only"}
+    )
     with pytest.raises(ValueError, match = "unavailable"):
         chat_memory.update(
             None, "editor", "Neovim", 0, "t", expected_profile = "default", tool_project = "p"
