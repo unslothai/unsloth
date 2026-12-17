@@ -6376,8 +6376,8 @@ def _full_layout(full, tensor, param, layout):
 
 
 def _local_free_bytes(device):
-    if device.type == "cuda":
-        return torch.cuda.mem_get_info(device)[0]
+    if device.type in _ACCELERATOR_TYPES:
+        return getattr(torch, device.type).mem_get_info(device)[0]
     try:
         import psutil
         free = psutil.virtual_memory().available
