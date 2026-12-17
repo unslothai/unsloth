@@ -13848,7 +13848,6 @@ class _AutoCheckpointSkip:
 
     @staticmethod
     def _smart_offloaded_bytes(device):
-        """Bytes the last training forward's smart gradient checkpointing moved to host RAM on `device` (0 if none)."""
         import sys
 
         zoo_gc = sys.modules.get("unsloth_zoo.gradient_checkpointing")
@@ -13857,7 +13856,7 @@ class _AutoCheckpointSkip:
         try:
             index = device.index if device.index is not None else torch.cuda.current_device()
             generation = zoo_gc.OFFLOAD_GENERATION
-            # One entry per offloaded checkpoint input of the current graph: (generation, device, slot, bytes, ...).
+            # Zoo meta per offloaded input: (generation, device, slot, bytes, ...).
             return sum(
                 int(meta[3])
                 for meta in list(zoo_gc.OFFLOAD_SLOT_META)
@@ -13966,9 +13965,7 @@ class _AutoCheckpointSkip:
         scale = tokens * max(1.0, max_seq / rows) ** (self._seq_exponent() - 1)
         # Persistent grads from the first backward are in the peak too; only the rest grows with length.
         step_bytes = max(0, peak - allocated_start)
-        # Checkpoint inputs smart offloading moved to host RAM are budgeted as if they stayed on the GPU. Otherwise
-        # the kept layers spend what offloading saved (plus the inputs of the layers they keep, which a resident
-        # input's measured peak already counts), and the offloaded run peaks above keeping every input on the GPU.
+        # Count offloaded checkpoint inputs as resident, or kept layers spend the saved bytes and the peak rises.
         offloaded = self.offloaded_bytes
         if offloaded is None:
             offloaded = self._smart_offloaded_bytes(device)

@@ -470,8 +470,6 @@ def _plan_with_inputs(
     input_bytes,
     layers = 8,
 ):
-    """Plan after one fake step whose checkpoint inputs stay on the GPU ("resident"), or are offloaded to host RAM
-    by smart gradient checkpointing ("offloaded", recorded where the zoo records them; "unrecorded": no zoo)."""
     import sys, types
 
     ns, found = _load()
@@ -482,7 +480,7 @@ def _plan_with_inputs(
     zoo_gc.OFFLOAD_GENERATION, zoo_gc.OFFLOAD_SLOT_META = (
         3,
         [(2, 0, 0, 7 * gib, None, None)],
-    )  # stale graph
+    )
     if where == "unrecorded":
         monkeypatch.delitem(sys.modules, "unsloth_zoo.gradient_checkpointing", raising = False)
     else:
@@ -508,8 +506,6 @@ def _plan_with_inputs(
 
 
 def test_auto_budgets_offloaded_checkpoint_inputs_as_resident(monkeypatch):
-    """Smart offloading must not hand the kept layers the memory it saves: that raised the offloaded peak above
-    keeping every checkpoint input on the GPU (Qwen3-1.7B on an L4: +0.4 GB at 8K, +0.8 GB at 16K)."""
     half = 1 << 29
     resident = len(_plan_with_inputs(monkeypatch, "resident", half).kept)
     monkeypatch.undo()
@@ -517,9 +513,9 @@ def test_auto_budgets_offloaded_checkpoint_inputs_as_resident(monkeypatch):
     monkeypatch.undo()
     unrecorded = len(_plan_with_inputs(monkeypatch, "unrecorded", half).kept)
     monkeypatch.undo()
-    # 20 GB usable, 8 GB of recomputed layers, 4 GB of inputs: (20 - 12) * 0.75 - 1 = 5 layers of 1 GB.
+    # 20 GB usable, 8 GB recomputed layers, 4 GB inputs: (20 - 12) * 0.75 - 1 = 5 layers of 1 GB.
     assert resident == offloaded == 5
-    assert unrecorded == 8  # without the zoo record the offloaded inputs are invisible, as before
+    assert unrecorded == 8
 
 
 def _fake_looped_step(monkeypatch, model, rows, order):
