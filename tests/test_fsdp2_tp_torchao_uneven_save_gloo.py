@@ -26,7 +26,7 @@ _WORLD = 4
 _ROWS, _COLS = 6, 4096
 
 
-def _worker(rank, port, out):
+def _worker(rank, port, out, opt_name):
     import torch.distributed as dist
 
     os.environ.update(MASTER_ADDR = "127.0.0.1", MASTER_PORT = str(port))
@@ -46,21 +46,38 @@ def _worker(rank, port, out):
         mesh = init_device_mesh("cpu", (2, 2), mesh_dim_names = ("dp", "tp"))
         torch.manual_seed(0)
         model = torch.nn.Sequential(torch.nn.Linear(_COLS, _ROWS, bias = False))
-        full = model[0].weight.detach().clone()
+        # Row-dependent gradients, so a wrong row order in the strided gather changes the saved moment.
+        row_scale = torch.arange(1, _ROWS + 1, dtype = torch.float32)
+        x = torch.randn(2, _COLS, generator = torch.Generator().manual_seed(1))
+        expected = 0.1 * row_scale[:, None] * x.sum(0)[None, :]
         parallelize_module(model, mesh["tp"], {"0": ColwiseParallel()})
         fully_shard(model, mesh = mesh["dp"])
         result["placements"] = [type(p).__name__ for p in model[0].weight.placements]
-        opt = ao.AdamW8bit(model.parameters(), lr = 1e-3)
+        opt = getattr(ao, opt_name)(model.parameters(), lr = 1e-3)
         assert prepare_torchao_dtensor_optimizer(opt) is True
-        model(torch.ones(2, _COLS)).float().sum().backward()
+        # ColwiseParallel returns this TP rank's output columns, i.e. its rows of the weight.
+        tp_rank, per_tp = mesh["tp"].get_local_rank(), _ROWS // 2
+        local_scale = row_scale[tp_rank * per_tp : (tp_rank + 1) * per_tp]
+        (model(x).float() * local_scale).sum().backward()
         opt.step()
         result["local"] = type(opt.state[model[0].weight]["exp_avg"].to_local()).__name__
         state = native.native_save_optimizer(model, opt)
         result["ok"] = True
         if rank == 0:
             entry = next(iter(state["state"].values()))
-            result["saved_shape"] = tuple(entry["exp_avg"].shape)
-            result["full_shape"] = tuple(full.shape)
+            saved = entry["exp_avg"]
+            saved = saved.dequantize() if hasattr(saved, "dequantize") else saved
+            saved = saved.float()
+            result["saved_shape"] = tuple(saved.shape)
+            # Every quantization block lies inside one 4096-wide row, so an unsharded step on the full gradient
+            # gives the same blocks: the strided gather must reproduce it, rows in order.
+            ref = torch.nn.Parameter(torch.zeros(_ROWS, _COLS))
+            ref.grad = expected / 0.1
+            ref_opt = getattr(ao, opt_name)([ref], lr = 1e-3)
+            ref_opt.step()
+            ref_avg = ref_opt.state[ref]["exp_avg"]
+            ref_avg = (ref_avg.dequantize() if hasattr(ref_avg, "dequantize") else ref_avg).float()
+            result["max_abs_err"] = float((saved - ref_avg).abs().max())
         out.put((rank, result))
     except BaseException as exc:
         out.put((rank, {**result, "ok": False, "error": f"{type(exc).__name__}: {str(exc)[:300]}"}))
@@ -71,16 +88,17 @@ def _worker(rank, port, out):
             pass
 
 
-def test_uneven_strided_shard_torchao_moments_save(tmp_path):
+@pytest.mark.parametrize("opt_name", ["AdamW8bit", "AdamW4bit"])
+def test_uneven_strided_shard_torchao_moments_save(opt_name):
     pytest.importorskip("torchao.optim")
     import torch.distributed as dist
 
     if not dist.is_available() or not dist.is_gloo_available():
-        pytest.skip("needs gloo")
+        pytest.skip(reason = "this torch build has no gloo backend for the CPU ranks")
     try:
         from torch.distributed.fsdp import fully_shard  # noqa: F401
     except ImportError:
-        pytest.skip("needs FSDP2 fully_shard")
+        pytest.skip(reason = "this torch predates FSDP2 fully_shard")
     import queue
 
     import torch.multiprocessing as mp
@@ -91,7 +109,7 @@ def test_uneven_strided_shard_torchao_moments_save(tmp_path):
     ctx = mp.get_context("spawn")
     out = ctx.Queue()
     port = free_port()
-    procs = [ctx.Process(target = _worker, args = (r, port, out)) for r in range(_WORLD)]
+    procs = [ctx.Process(target = _worker, args = (r, port, out, opt_name)) for r in range(_WORLD)]
     for p in procs:
         p.start()
     results = {}
@@ -112,4 +130,5 @@ def test_uneven_strided_shard_torchao_moments_save(tmp_path):
     assert results[0]["local"] != "Tensor", results[0]
     bad = {rank: r for rank, r in results.items() if not r["ok"]}
     assert not bad, bad
-    assert results[0]["saved_shape"] == results[0]["full_shape"]
+    assert results[0]["saved_shape"] == (_ROWS, _COLS)
+    assert results[0]["max_abs_err"] < 1e-6, results[0]
