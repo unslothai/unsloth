@@ -7246,24 +7246,41 @@ def _hermes_source_home(home: Path, *, resume: bool = False) -> Optional[tuple]:
     return source, configured, built
 
 
+def _hermes_parent_recipe(home: Path) -> Optional[Path]:
+    parent = (_read_json_object(home / _HERMES_MCP_MANIFEST) or {}).get("recipe")
+    return Path(parent) if isinstance(parent, str) and os.path.isabs(parent) else None
+
+
 def _with_user_hermes_mcp_servers(config: dict, home: Path, found: tuple) -> None:
     source, configured, built = found
+    if built is not None and _same_hermes_path(built, home):
+        built = _hermes_parent_recipe(home)
+    manifest = home / _HERMES_MCP_MANIFEST
+    _, carried, owned = _hermes_mcp_manifest(home)
+    state = {"origin": configured, "servers": sorted(carried), "env": sorted(owned)}
+    if built is not None:
+        state["recipe"] = str(built)
     servers = _hermes_mcp_servers(source)
     if servers is None:
+        # Keep the recipe's origin even if the native config is temporarily invalid.
+        _write_app_file(manifest, json.dumps(state) + "\n")
         return
-    if built is not None and _same_hermes_path(built, home):
-        # A derived recipe can import servers from its parent's local config.
-        parent = (_read_json_object(home / _HERMES_MCP_MANIFEST) or {}).get("recipe")
-        built = Path(parent) if isinstance(parent, str) and os.path.isabs(parent) else None
-    if built is not None and not _same_hermes_path(built, home):
-        # Servers added in that saved home (hermes mcp add in the recipe shell); the origin wins a clash.
-        inherited = _hermes_mcp_manifest(built)[1]
-        local = _hermes_mcp_servers(built) or {}
-        servers = {
-            **{n: v for n, v in local.items() if n not in inherited and n not in servers},
-            **servers,
-        }
-    carried = _hermes_mcp_manifest(home)[1]
+    # Native settings win, then the nearest recipe's local additions. Follow
+    # the chain so edits and removals reach descendants without stale copies.
+    sources = [(source, set())]
+    seen = [home]
+    while built is not None and not any(_same_hermes_path(built, path) for path in seen):
+        seen.append(built)
+        _, inherited, copied = _hermes_mcp_manifest(built)
+        local = _hermes_mcp_servers(built)
+        if local is None:
+            _write_app_file(manifest, json.dumps(state) + "\n")
+            return
+        for name, spec in local.items():
+            if name not in inherited:
+                servers.setdefault(name, spec)
+        sources.append((built, copied))
+        built = _hermes_parent_recipe(built)
     current = config.get("mcp_servers")
     # Only replace what came from the user's config; servers added in this home stay.
     kept = {
@@ -7275,12 +7292,9 @@ def _with_user_hermes_mcp_servers(config: dict, home: Path, found: tuple) -> Non
         config["mcp_servers"] = {**kept, **servers}
     else:
         config.pop("mcp_servers", None)
-    sources = ((source, set()), (built, _hermes_mcp_manifest(built)[2] if built else set()))
-    owned = _carry_hermes_mcp_env(home, config.get("mcp_servers", {}), sources)
-    state = {"origin": configured, "servers": sorted(servers), "env": owned}
-    if built is not None:
-        state["recipe"] = str(built)
-    _write_app_file(home / _HERMES_MCP_MANIFEST, json.dumps(state) + "\n")
+    state["servers"] = sorted(servers)
+    state["env"] = _carry_hermes_mcp_env(home, config.get("mcp_servers", {}), tuple(sources))
+    _write_app_file(manifest, json.dumps(state) + "\n")
 
 
 def _rename_hermes_entry(src: Path, dst: Path) -> None:

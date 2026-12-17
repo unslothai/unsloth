@@ -9256,6 +9256,27 @@ def test_hermes_failed_migration_keeps_saved_files_readable(fake_studio, tmp_pat
     assert not moved[1].exists()
 
 
+def test_hermes_recipe_retains_custom_root_with_invalid_yaml(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
+    _seed_hermes_user_home(monkeypatch, tmp_path)
+    root = tmp_path / "custom"
+    root.mkdir()
+    (root / "config.yaml").write_text("bad: [")
+    (root / "SOUL.md").write_text("custom")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    runner = CliRunner()
+    argv = ["hermes", "--persist"]
+    homes = _record_hermes_homes(monkeypatch)
+    assert runner.invoke(start.start_app, argv).exit_code == 0
+    monkeypatch.setenv("HERMES_HOME", str(homes[0]))
+    assert runner.invoke(start.start_app, argv).exit_code == 0
+    assert homes[1] == homes[0]
+    assert (homes[1] / "SOUL.md").read_text() == "custom"
+    (root / "active_profile").write_text("work")
+    assert runner.invoke(start.start_app, argv).exit_code == 0
+    assert (homes[-1] / "memories").resolve() == (root / "profiles" / "work" / "memories").resolve()
+
+
 def test_hermes_bare_continue_keeps_recipe_servers(fake_studio, tmp_path, monkeypatch):
     yaml = pytest.importorskip("yaml")
     root = _seed_hermes_user_home(monkeypatch, tmp_path)
@@ -9284,7 +9305,14 @@ def test_hermes_bare_continue_keeps_recipe_servers(fake_studio, tmp_path, monkey
     for argv in (["hermes", "--persist", "--resume", "id"], ["--continue"]):
         result = runner.invoke(start.start_app, argv)
         assert result.exit_code == 0, result.output
-    assert seen == [config["mcp_servers"]] * 4
+    (root / "active_profile").write_text("third")
+    assert runner.invoke(start.start_app, ["hermes", "--persist"]).exit_code == 0
+    assert seen == [config["mcp_servers"]] * 5
+    # Refresh the original recipe without relying on the intermediate copies.
+    config["mcp_servers"]["local"]["command"] = "updated"
+    (recipe / "config.yaml").write_text(yaml.safe_dump(config))
+    assert runner.invoke(start.start_app, ["--continue"]).exit_code == 0
+    assert seen[-1] == config["mcp_servers"]
 
 
 def test_hermes_partial_copy_does_not_block_a_retry(tmp_path, monkeypatch):
