@@ -254,7 +254,7 @@ async def test_a_restart_leaves_no_empty_reply_and_answers_once(claw, monkeypatc
     service, script, fake = claw
     script.delay = 30
     fake.inject_text("question")
-    assert await _until(lambda: service.lane.mirror is not None)
+    assert await _until(lambda: len(script.calls) == 1)  # the model is answering
     cut = service.lane.mirror.run_id
     with monkeypatch.context() as crash:
         crash.setattr(live.RunMirror, "discard_now", lambda self, error: None)

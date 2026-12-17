@@ -41,7 +41,6 @@ class Script:
             lambda m, c, t: "ok"
         )
         self.delay = 0.0
-        self.gate_cancelled = True
         self.finish_reason = None
         self.replay: dict = {}
         self.steps: list = []
@@ -80,9 +79,9 @@ class Script:
                 "timeout": timeout_s,
             }
         )
-        if self.gate_cancelled and cancel_event.is_set():
-            # Studio's lifecycle gate raises CancelledError when the request's event is already set.
-            raise asyncio.CancelledError()
+        if cancel_event.is_set():
+            # What engine.run_turn makes of the CancelledError Studio's gate raises for it.
+            raise TurnFailed("cancelled")
         for part in self.steps:
             if on_text is not None and part.get("type") == "text":
                 on_text(part["text"])  # as the engine does when the model moves on to a tool call

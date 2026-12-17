@@ -150,10 +150,13 @@ async def test_a_stopped_window_turn_keeps_what_it_streamed(claw):
     assert await _until(lambda: service.lane.mirror is not None)
     service.lane.request_stop()
     assert await _until(lambda: _inbound_statuses() == ["done"])
+    # Posted just after the message is marked done.
+    assert await _until(
+        lambda: [n["text"] for n in service.status()["notices"]][-1:] == ["Reply stopped."]
+    )
     reply = _thread_messages()[-1]
     assert reply["metadata"]["generationStatus"] == "cancelled"
     assert reply["metadata"]["incomplete"] == {"reason": "cancelled"}
-    assert [n["text"] for n in service.status()["notices"]][-1] == "Reply stopped."
     assert [m for m in fake.sent if m["method"] != "sendChatAction"] == []
 
 
