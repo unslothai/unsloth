@@ -7350,6 +7350,22 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     }),
 }));
 
+function changedPills(field: ModelPillKey, enabled: boolean): ModelPills {
+  if (field === "deepResearchEnabled" && enabled) {
+    return {
+      deepResearchEnabled: true,
+      toolsEnabled: false,
+      codeToolsEnabled: false,
+      mcpEnabledForChat: false,
+      webFetchToolsEnabled: false,
+    };
+  }
+  return {
+    [field]: enabled,
+    ...(enabled && field !== "webFetchToolsEnabled" ? { deepResearchEnabled: false } : {}),
+  };
+}
+
 // Both local and received edits must change the whole mode together. Only the
 // originating setter writes the individual preferences back to Studio.
 function pillChange(
@@ -7364,12 +7380,8 @@ function pillChange(
     useCreateImageStore.getState().setEnabled(false);
     const permissionMode = threadScopedOverride("permissionMode") ?? loadPermissionMode();
     return {
-      deepResearchEnabled: true,
-      toolsEnabled: false,
-      codeToolsEnabled: false,
+      ...changedPills(field, enabled),
       codeToolsDeclinedUnderFullAccess: false,
-      mcpEnabledForChat: false,
-      webFetchToolsEnabled: false,
       bypassPermissions: false,
       permissionMode,
       chatFullAccessPreviousMode: null,
@@ -7382,8 +7394,7 @@ function pillChange(
     };
   }
   return {
-    [field]: enabled,
-    ...(enabled && field !== "webFetchToolsEnabled" ? { deepResearchEnabled: false } : {}),
+    ...changedPills(field, enabled),
     ...(field === "codeToolsEnabled"
       ? { codeToolsDeclinedUnderFullAccess: !enabled && state.permissionMode === "full" }
       : {}),
@@ -7411,9 +7422,22 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
     const match = CROSS_WINDOW_SETTINGS.find(([key]) => key === edit.key);
     if (!match || typeof edit.raw !== "string") return;
     const [, field, parse] = match;
-    if (isThreadScopedSettingKey(field) && openChatHolds(field)) return;
     const state = useChatRuntimeStore.getState();
     const value = parse(edit.raw);
+    if (isClampedPillKey(field) || field === "mcpEnabledForChat") {
+      // Navigation restores these defaults even when the visible chat pins a
+      // different choice. Only apply the mode's live effects after the guards.
+      const defaults = changedPills(field, value === true);
+      for (const key of MODEL_PILL_KEYS) {
+        if (defaults[key] === undefined) continue;
+        scalarSettingMutationVersions[key] += 1;
+        if (isHeldThreadScopedField(key)) hydratedDefaultsByHeldField.set(key, defaults[key]);
+      }
+      if (globalThreadScopedDefaults) {
+        globalThreadScopedDefaults = { ...globalThreadScopedDefaults, ...defaults };
+      }
+      if (openChatHolds(field)) return;
+    }
     if (isClampedPillKey(field) && isPillClampedOff(state, field)) return;
     if (value === true) {
       // A side effect of the incoming edit must not erase a pinned chat choice.
@@ -7424,11 +7448,10 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
       } else if (field !== "webFetchToolsEnabled" && state.deepResearchEnabled &&
                  openChatHolds("deepResearchEnabled")) return;
     }
-    // A settings GET already in flight cannot overwrite the received edit.
-    scalarSettingMutationVersions[field] += 1;
     if (isClampedPillKey(field) || field === "mcpEnabledForChat") {
       useChatRuntimeStore.setState(pillChange(state, field, value === true));
     } else {
+      scalarSettingMutationVersions[field] += 1;
       useChatRuntimeStore.setState({
         [field]: value,
         queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
@@ -7451,19 +7474,42 @@ function adoptParamsFromAnotherWindow(raw: string, checkpoint: unknown): void {
   }
   const state = useChatRuntimeStore.getState();
   if (checkpoint !== state.params.checkpoint) return;
+  const received: PersistedInferenceParams = {};
   const adopted: PersistedInferenceParams = {};
   for (const key of PERSISTED_INFERENCE_PARAM_KEYS) {
     if (!(key in changed)) continue;
+    (received as Record<string, unknown>)[key] = changed[key];
     if (isThreadScopedParamKey(key) && openChatHolds(key)) continue;
     inferenceParamMutationVersions()[key] += 1;
     (adopted as Record<string, unknown>)[key] = changed[key];
   }
-  if (!hasKeys(adopted)) return;
-  noteThreadScopedDefaults(adopted);
-  useChatRuntimeStore.setState((current) => ({
-    params: { ...current.params, ...adopted },
-    queuedSettingsEpoch: current.queuedSettingsEpoch + 1,
-  }));
+  noteThreadScopedDefaults(received);
+  // A later defaults replay reads per-model memory before the live sliders.
+  // Merge only the received keys, without going through a persisting setter.
+  const modelId = state.params.checkpoint;
+  const remembered = modelId && state.rememberParamsPerModel
+    ? recordMaxTokensAsMax(pickRememberedChanges(received), rememberedWindow(modelId))
+    : {};
+  const patch: Partial<ChatRuntimeStore> = {};
+  if (modelId && hasKeys(remembered)) {
+    keepEditedSamplingFromForget(state, modelId, remembered);
+    if (!state.settingsHydrated) {
+      modelParamEditsBeforeHydration.set(modelId, {
+        ...modelParamEditsBeforeHydration.get(modelId),
+        ...remembered,
+      });
+    }
+    const next = {
+      ...state.paramsByModel,
+      [modelId]: { ...state.paramsByModel[modelId], ...remembered },
+    };
+    patch.paramsByModel = trackParamsByModel(state, next, modelId) ?? next;
+  }
+  if (hasKeys(adopted)) {
+    patch.params = { ...state.params, ...adopted };
+    patch.queuedSettingsEpoch = state.queuedSettingsEpoch + 1;
+  }
+  if (hasKeys(patch)) useChatRuntimeStore.setState(patch);
 }
 
 function applyRememberedModelPills(state: ChatRuntimeStore): void {

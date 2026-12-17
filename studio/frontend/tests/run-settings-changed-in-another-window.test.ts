@@ -105,3 +105,34 @@ test("remote research cannot overwrite a chat's pinned Search choice", () => {
   assert.equal(useChatRuntimeStore.getState().deepResearchEnabled, false);
   useChatRuntimeStore.getState().applyThreadScopedSettings(null, null);
 });
+
+test("remote sampling survives a model defaults replay without echoing", () => {
+  useChatRuntimeStore.setState({
+    rememberParamsPerModel: true,
+    paramsByModel: { [MODEL]: { temperature: 0.6, topP: 0.78 } },
+  });
+  const last = localStorageFake.get(CROSS_WINDOW_EDIT_KEY);
+  deliver(JSON.stringify({ key: "inferenceParams", checkpoint: MODEL, raw: '{"temperature":0.2}' }));
+  const state = useChatRuntimeStore.getState();
+  assert.deepEqual(state.paramsByModel[MODEL], { temperature: 0.2, topP: 0.78 });
+  assert.equal(localStorageFake.get(CROSS_WINDOW_EDIT_KEY), last);
+  state.setParams({ ...state.params, temperature: 0.6 }, { fromModelDefaults: true });
+  assert.equal(useChatRuntimeStore.getState().params.temperature, 0.2);
+});
+
+test("received Search and Research defaults survive navigation without changing pinned choices", () => {
+  useChatRuntimeStore.setState({ supportsTools: true, toolsEnabled: true, deepResearchEnabled: false });
+  const open = useChatRuntimeStore.getState().applyThreadScopedSettings;
+  open("first", {});
+  deliver(JSON.stringify({ key: CHAT_TOOLS_ENABLED_KEY, raw: "false" }));
+  open("second", {});
+  assert.equal(useChatRuntimeStore.getState().toolsEnabled, false);
+  open("pinned", { toolsEnabled: true });
+  deliver(JSON.stringify({ key: CHAT_DEEP_RESEARCH_ENABLED_KEY, raw: "true" }));
+  assert.equal(useChatRuntimeStore.getState().toolsEnabled, true);
+  assert.equal(useChatRuntimeStore.getState().deepResearchEnabled, false);
+  open("third", {});
+  assert.equal(useChatRuntimeStore.getState().toolsEnabled, false);
+  assert.equal(useChatRuntimeStore.getState().deepResearchEnabled, true);
+  open(null, null);
+});
