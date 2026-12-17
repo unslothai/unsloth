@@ -121,6 +121,20 @@ export function menuConnectors(
   });
 }
 
+const MENU_DEFAULT_IDS = ["gmail", "google-drive", "google-calendar", "google-docs", "google-sheets", "slack", "discord"];
+
+/** Apps the + menu offers before they are added, so a new install has somewhere to start. */
+export function menuSuggestedConnectors(
+  servers: readonly McpServerConfig[],
+  catalog: readonly ConnectorEntry[],
+  query = "",
+): ConnectorEntry[] {
+  const added = new Set(servers.flatMap((server) => connectorForServer(server, catalog)?.id ?? []));
+  return MENU_DEFAULT_IDS.flatMap((id) => catalog.filter((entry) => entry.id === id)).filter(
+    (entry) => !added.has(entry.id) && hasTerms(`${entry.name} ${entry.description}`.toLowerCase(), query),
+  );
+}
+
 export function googleWorkspaceMatches(
   catalog: readonly ConnectorEntry[],
   query = "",

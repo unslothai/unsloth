@@ -451,3 +451,11 @@ test("the + menu keeps its side and width while closing, and the panel itself ne
     assert.match(src, /<Fragment key=\{group\.heading \?\? `top-\$\{index\}`\}>\s*<PlusMenuGroup>/, file);
   }
 });
+
+test("Connected apps sits after the last + menu section, right above Skills, in both composers", () => {
+  for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
+    const src = readSrc(file);
+    assert.doesNotMatch(src, /index === 0 && connectors/, file);
+    assert.match(src, /\{connectors \? <PlusMenuGroup>\{connectors\}<\/PlusMenuGroup> : null\}\s*\{skillMatches\.length > 0/, file);
+  }
+});

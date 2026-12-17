@@ -58,10 +58,10 @@ import {
   type ConnectorAuthState,
   type ConnectorEntry,
   ConnectorLogo,
-  isRemoteServer,
   listConnectorAuthState,
   listConnectorCatalog,
   menuConnectors,
+  menuSuggestedConnectors,
   useConnectorsDeepLink,
 } from "@/features/connectors";
 
@@ -210,13 +210,12 @@ export function useMcpMenu({
         setServers(rows);
         hasLoadedServerSnapshotRef.current = true;
         setServersLoaded(true);
-        if (rows.some(isRemoteServer)) {
-          connectorCatalog ??= listConnectorCatalog().catch(() => {
-            connectorCatalog = null;
-            return [];
-          });
-          void connectorCatalog.then(setCatalog);
-        }
+        // Loaded even with no apps added: the menu suggests a few to start with.
+        connectorCatalog ??= listConnectorCatalog().catch(() => {
+          connectorCatalog = null;
+          return [];
+        });
+        void connectorCatalog.then(setCatalog);
         if (rows.some((row) => row.use_oauth)) {
           void listConnectorAuthState().then((states) => {
             if (listRefreshGenerationRef.current === generation) setAuthState(states);
@@ -455,6 +454,12 @@ export function useMcpMenu({
     useSettingsDialogStore.getState().openDialog("connectors");
   }
 
+  function openConnectorEntry(entryId: string) {
+    closeRef.current();
+    useConnectorsDeepLink.setState({ entryId });
+    useSettingsDialogStore.getState().openDialog("connectors");
+  }
+
   const renderRow = (opts: {
     key: string;
     label: string;
@@ -641,11 +646,21 @@ export function useMcpMenu({
         description,
       }),
     );
-    if (rows.length === 0 && !add) return null;
+    const suggested = menuSuggestedConnectors(servers, catalog, query).map((entry) => (
+      <DropdownMenuItem key={`suggested-${entry.id}`} data-mcp-suggested={entry.id} onSelect={() => openConnectorEntry(entry.id)}>
+        <ConnectorLogo connectorId={entry.id} name={entry.name} className="size-[calc(16px*var(--ui-space-scale,1))]" />
+        <PlusItemText label={entry.name} description={entry.description.split(". ")[0].replace(/\.$/, "")} />
+        <span className="ml-auto shrink-0 text-xs text-muted-foreground">
+          {t("settings.connectors.add")}
+        </span>
+      </DropdownMenuItem>
+    ));
+    if (rows.length === 0 && suggested.length === 0 && !add) return null;
     return (
       <>
         {query ? null : <PlusMenuSection>{t("settings.tabs.connectors")}</PlusMenuSection>}
         {rows}
+        {suggested}
         {add ? (
           <DropdownMenuItem onSelect={() => openConnectors()}>
             <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} />

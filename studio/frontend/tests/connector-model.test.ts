@@ -258,3 +258,23 @@ test("Slack imports only a labelled client pair", () => {
   assert.equal(parseSlackCredentials("Client ID: 123.456\nSigning Secret: " + secret), null);
   assert.equal(parseSlackCredentials("Client ID: 123.456\nClient Secret: " + secret + "\nOther"), null);
 });
+
+test("the + menu suggests Gmail, the Google apps, Slack and Discord until each is added", async () => {
+  const { menuSuggestedConnectors } = await import("../src/features/connectors/connector-model.ts");
+  const entry = (id: string, category = "popular") => ({
+    id, name: id, description: `${id} things. More.`, category, url: `https://${id}.example/mcp`, auth: "oauth",
+    docs_url: null, token_header: null, token_prefix: null, token_hint: null, token_url: null, needs_client: false, client_hint: null,
+  });
+  const catalog = [entry("notion"), entry("discord"), entry("slack"), entry("gmail", "google"), entry("google-drive", "google")] as never[];
+  assert.deepEqual(menuSuggestedConnectors([], catalog).map((e: { id: string }) => e.id), ["gmail", "google-drive", "slack", "discord"]);
+  const slack = { id: "s", display_name: "Slack", url: "https://slack.example/mcp", headers: {}, is_enabled: true, use_oauth: true, connector_id: "slack" } as never;
+  assert.deepEqual(menuSuggestedConnectors([slack], catalog).map((e: { id: string }) => e.id), ["gmail", "google-drive", "discord"]);
+  assert.deepEqual(menuSuggestedConnectors([], catalog, "disc").map((e: { id: string }) => e.id), ["discord"]);
+});
+
+test("an app not yet added says Add, in the + menu, its add page and the Google page", () => {
+  assert.equal(en.settings.connectors.add, "Add");
+  assert.match(readSrc("features/connectors/connector-connect.tsx"), /: !editing\s*\? t\("settings\.connectors\.add"\)/);
+  assert.match(readSrc("features/connectors/google-workspace.tsx"), /data-google-connect=\{entry\.id\}\s*>\s*\{t\("settings\.connectors\.add"\)\}/);
+  assert.match(readSrc("features/chat/mcp-composer-button.tsx"), /data-mcp-suggested=\{entry\.id\}[\s\S]{0,400}t\("settings\.connectors\.add"\)/);
+});

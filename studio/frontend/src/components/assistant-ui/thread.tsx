@@ -7928,10 +7928,9 @@ const ComposerToolsMenu: FC<{
               </Fragment>
             ))}
           </PlusMenuGroup>
-          {index === 0 && connectors ? <PlusMenuGroup>{connectors}</PlusMenuGroup> : null}
         </Fragment>
         ))}
-        {groups.length === 0 && connectors ? <PlusMenuGroup>{connectors}</PlusMenuGroup> : null}
+        {connectors ? <PlusMenuGroup>{connectors}</PlusMenuGroup> : null}
         {skillMatches.length > 0 && (query || plusPins.skills !== false) ? (
           <PlusMenuGroup>
             {query ? null : <PlusMenuSection>{t("skills.title")}</PlusMenuSection>}

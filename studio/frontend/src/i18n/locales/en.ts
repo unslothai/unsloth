@@ -1390,6 +1390,7 @@ export const en = {
       searchTools: "Search tools",
       searchConnectors: "Search apps",
       custom: "Custom app",
+      add: "Add",
       connect: "Connect",
       signIn: "Sign in",
       signOut: "Sign out",
