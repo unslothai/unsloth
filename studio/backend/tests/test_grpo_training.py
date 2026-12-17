@@ -149,6 +149,34 @@ def _chat(text):
     return [{"role": "assistant", "content": text}]
 
 
+def test_numeric_match_compares_whole_fractions():
+    spec = {"type": "numeric_match"}
+    answers = ["1/2", "1/2", "1/2", "1/2", "2", "0", "0", "1/2", "0.5", "-0.5", "1/2"]
+    completions = [
+        "3/2",
+        "2",
+        "0.5",
+        "2 / 4",
+        "1/2",
+        "1/0",
+        "0/0",
+        _chat(r"<think>work</think><answer>\frac{2}{4}</answer>"),
+        r"\boxed{\dfrac{1}{2}}",
+        r"$-\tfrac{1}{2}$",
+        "#### 5/10.",
+    ]
+    assert _score(spec, completions, answers) == [0, 0, 1, 1, 0, 0, 0, 1, 1, 1, 1]
+    assert _score(spec, [r"\frac{1}{0}", "2/4", "-1/2"], ["0", r"\boxed{\frac{1}{2}}", "1/-2"]) == [
+        0,
+        1,
+        1,
+    ]
+    assert _score(
+        {**spec, "extract": "last_number"}, ["3/2", "1 / 2", "total 1 then 2"], ["2", ".5", "2"]
+    ) == [0, 1, 1]
+    assert _score({**spec, "tolerance": 0.001}, ["1/3", "1/3"], ["0.333", "0.33"]) == [1, 0]
+
+
 def test_numeric_match_reads_gsm8k_answers_and_tolerates_formatting():
     completions = [
         _chat("<think>2+2</think><answer>1,234</answer>"),
@@ -198,6 +226,28 @@ def test_a_pathological_pattern_gives_up_instead_of_hanging():
 def test_length_penalty():
     spec = {"type": "length_penalty", "target_chars": 10}
     assert _score(spec, ["x" * 5, "x" * 10, "x" * 15, "x" * 100]) == [0.0, 0.0, -0.5, -1.0]
+
+
+def test_xml_format_duplicate_tags_do_not_earn_full_credit():
+    spec = {"type": "xml_format"}
+    think = "<think>a</think>"
+    answer = "<answer>b</answer>"
+    assert _score(
+        spec,
+        [
+            _chat(think + answer + answer),
+            think + think + answer,
+            "a</think>" + answer + "</answer>",
+            "<think>" + think + answer,
+            "prefix" + think + answer,
+            "a < b</think>" + answer,
+        ],
+    ) == [0.25, 0.25, 0.25, 0.375, 0.5, 1.0]
+    assert _score({**spec, "answer_tag": None}, [think + think, "a</think>"]) == [0.0, 1.0]
+    custom = {**spec, "think_tag": "work", "answer_tag": "final"}
+    assert _score(
+        custom, ["<work>a</work><final>b</final>", "a</work><final>b</final></final>"]
+    ) == [1.0, 0.25]
 
 
 def test_xml_format_strict_opened_and_partial():

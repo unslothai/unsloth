@@ -143,6 +143,13 @@ def _normalize_text(value: str, case_sensitive: bool) -> str:
     return value if case_sensitive else value.casefold()
 
 
+# A complete fractional answer is one number. Do not grade it by its denominator.
+_FRACTION = _re.compile(
+    r"([+-]?\d+)\s*/\s*([+-]?\d+)"
+    r"|([+-]?)\\[dt]?frac\s*\{\s*([+-]?\d+)\s*\}\s*\{\s*([+-]?\d+)\s*\}"
+)
+
+
 def parse_number(value: Any) -> Optional[float]:
     """The last number in value: commas, a currency sign and a trailing % are tolerated."""
     text = _completion_text(value) if not isinstance(value, (int, float)) else value
@@ -150,6 +157,19 @@ def parse_number(value: Any) -> Optional[float]:
         return None
     if isinstance(text, (int, float)):
         return float(text) if math.isfinite(float(text)) else None
+    if "/" in text or "frac" in text:
+        raw = text.strip().rstrip(".").strip()
+        if len(raw) >= 2 and raw[0] == raw[-1] == "$":
+            raw = raw[1:-1].strip()
+        match = _FRACTION.fullmatch(raw)
+        if match is not None:
+            top, bottom, sign, latex_top, latex_bottom = match.groups()
+            try:
+                if top is not None:
+                    return int(top) / int(bottom)
+                return (-1 if sign == "-" else 1) * int(latex_top) / int(latex_bottom)
+            except (ValueError, OverflowError, ZeroDivisionError):
+                return None
     raw = _last_number_text(text)
     if raw is None:
         return None
@@ -206,7 +226,10 @@ def _numeric_match(spec: dict) -> Callable:
         scores = []
         for completion, answer in zip(completions, _answers(kwargs, len(completions))):
             want = parse_number(extract_answer(answer, "auto")) if answer is not None else None
-            got = parse_number(extract_answer(completion, mode))
+            # parse_number already selects the last number. Preserve an isolated fraction first.
+            got = parse_number(
+                extract_answer(completion, "full" if mode == "last_number" else mode)
+            )
             if want is None or got is None:
                 scores.append(0.0)
                 continue
@@ -282,10 +305,17 @@ def _xml_format(spec: dict) -> Callable:
         + r"\s*$",
         _re.DOTALL,
     )
+    # Wildcards can swallow extra delimiters. Require the configured sequence,
+    # allowing only the first opening tag to come from the prompt.
+    expected = [marker for tag in tags for marker in (f"<{tag}>", f"</{tag}>")]
+    marker_pattern = _re.compile("|".join(_re.escape(marker) for marker in expected))
     per_tag = 0.5 / (2 * len(tags))
 
     def score(text: str) -> float:
-        if strict.match(text) or opened.match(text):
+        markers = marker_pattern.findall(text)
+        if (markers == expected and strict.match(text)) or (
+            markers == expected[1:] and opened.match(text)
+        ):
             return 1.0
         partial = 0.0
         for tag in tags:
