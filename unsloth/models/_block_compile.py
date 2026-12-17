@@ -661,7 +661,14 @@ _BUCKET_MAX_STEP = max(0, _BUCKET_MAX_STEP)
 _BUCKET_MAX_SHAPES = 32
 # padded: micro batches padded to a bucket; extra_tokens: padding tokens they added; skipped: training
 # micro batches left as they were (packed rows, a 4-D mask, unknown layout).
-BUCKET_STATS = {"padded": 0, "packed": 0, "converted": 0, "extra_tokens": 0, "kept": 0, "skipped": 0}
+BUCKET_STATS = {
+    "padded": 0,
+    "packed": 0,
+    "converted": 0,
+    "extra_tokens": 0,
+    "kept": 0,
+    "skipped": 0,
+}
 # Packed / padding-free rows ([1, total] with packed_seq_lengths) bucket too, so their attention metadata
 # has a few fixed shapes: the collator pads the total to a bucket length with one pad document (labels
 # -100, positions from 0), and the compiled block (prepare_packed_block) pads cu_seqlens to a document
@@ -723,11 +730,7 @@ def _bucketed_shape(shape):
 def packed_graph_layout(total):
     """prepare_packed_block pads a packed row of `total` tokens to the static layout: graphs may still
     engage, and the collator padded the row to a bucket length."""
-    return (
-        _PACKED_GRAPHS
-        and graph_buckets_wanted()
-        and graph_bucket_length(total) == total
-    )
+    return _PACKED_GRAPHS and graph_buckets_wanted() and graph_bucket_length(total) == total
 
 
 def _shape_cap(shape):
@@ -746,6 +749,16 @@ def graph_buckets_wanted():
     if _CUDAGRAPH_MODE == "on":
         return True
     return _CUDAGRAPH_MODE == "auto" and _CUDAGRAPH_STATE["auto"]["phase"] != "off"
+
+
+def _pack_padded_without_graphs():
+    """UNSLOTH_BLOCK_CUDAGRAPHS_PACK_PADDED keeps packing padded rows after graphs turn off (auto mode found the
+    run GPU-bound): the packed row skips the pad tokens' compute either way. Only while every packed row so far
+    ran the compiled varlen block (not the stock forward, e.g. on cards without a varlen kernel)."""
+    if not (_PACK_PADDED and _PACKED_GRAPHS and _WRAPPED_CLASSES):
+        return False
+    stats = getattr(sys.modules.get(_DISPATCH_MODULE), "PACKED_BLOCK_STATS", None)
+    return bool(stats) and stats.get("compiled", 0) > 0 and stats.get("eager", 0) == 0
 
 
 _BUCKET_PACKED_KEYS = (
@@ -806,7 +819,10 @@ def bucket_training_inputs(
     `training=None` reads `model.training`; the train dataloader's collator passes True, since the
     Trainer fetches the batches after an evaluation before switching the model back to train mode."""
     try:
-        if not isinstance(inputs, Mapping) or not graph_buckets_wanted():
+        if not isinstance(inputs, Mapping):
+            return inputs
+        wanted = graph_buckets_wanted()
+        if not wanted and not _pack_padded_without_graphs():
             return inputs
         if training is None:
             training = getattr(model, "training", False)
@@ -828,6 +844,9 @@ def bucket_training_inputs(
                 BUCKET_STATS["converted"] += 1
                 inputs = converted
                 ids, mask = inputs["input_ids"], None
+        if not wanted:
+            # Graphs are off: the packed row still skips the pad compute, just without a bucket.
+            return inputs
         lengths = inputs.get("packed_seq_lengths")
         packed = (
             _PACKED_GRAPHS

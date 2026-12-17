@@ -70,7 +70,12 @@ def _packed(lengths = (60, 40), flash = False):
         # TRL's flash kwargs: boundaries rounded up to a multiple of 16 with empty documents at the end.
         cu = torch.tensor([0, *torch.tensor(lengths).cumsum(0).tolist()], dtype = torch.int32)
         cu = torch.cat([cu, cu[-1:].expand(-cu.numel() % 16)])
-        batch.update(cu_seq_lens_q = cu, cu_seq_lens_k = cu.clone(), max_length_q = max(lengths), max_length_k = max(lengths))
+        batch.update(
+            cu_seq_lens_q = cu,
+            cu_seq_lens_k = cu.clone(),
+            max_length_q = max(lengths),
+            max_length_k = max(lengths),
+        )
     return batch
 
 
@@ -109,7 +114,9 @@ def test_packed_row_flash_kwargs_follow_the_pad_document():
     assert out["max_length_q"] == out["max_length_k"] == 60
 
 
-@pytest.mark.parametrize("case", ["packed_off", "tail_outside_documents", "exact", "auto_off", "eval"])
+@pytest.mark.parametrize(
+    "case", ["packed_off", "tail_outside_documents", "exact", "auto_off", "eval"]
+)
 def test_packed_rows_left_alone(monkeypatch, case):
     model = _Model().train()
     batch = _packed()
@@ -178,7 +185,12 @@ def _dispatch_stub(monkeypatch):
     return marked
 
 
-def _harness(monkeypatch, host = 3e-3, gpu = 1e-3, forced = False):
+def _harness(
+    monkeypatch,
+    host = 3e-3,
+    gpu = 1e-3,
+    forced = False,
+):
     calls = []
 
     def fake_compile(fn, **kwargs):
@@ -211,7 +223,14 @@ def _harness(monkeypatch, host = 3e-3, gpu = 1e-3, forced = False):
     return layers, calls
 
 
-def _step(layers, calls, marked, total, docs, static = True):
+def _step(
+    layers,
+    calls,
+    marked,
+    total,
+    docs,
+    static = True,
+):
     calls.clear()
     cu = torch.zeros(docs + 1, dtype = torch.int32)
     marked[0] = weakref.ref(cu) if static else None
@@ -305,6 +324,35 @@ def test_padded_rows_not_packed(monkeypatch, case):
     out = bc.bucket_training_inputs(_Model().train(), batch)
     assert "packed_seq_lengths" not in out
     assert bc.BUCKET_STATS["converted"] == 0
+
+
+@pytest.mark.parametrize("varlen", ["compiled", "stock", "none"])
+def test_padded_rows_stay_packed_after_graphs_turn_off(monkeypatch, varlen):
+    """Auto mode turned graphs off (GPU-bound): padded rows still become one packed row, so the pad tokens cost
+    nothing, but no pad document is added. Only while packed rows run the compiled varlen block."""
+    monkeypatch.setattr(bc, "_PACK_PADDED", True)
+    bc._CUDAGRAPH_STATE["auto"]["phase"] = "off"
+    assert not bc.graph_buckets_wanted()
+    stats = {"compiled": 0, "eager": 0, "static": 0}
+    if varlen == "compiled":
+        stats["compiled"] = 3
+    elif varlen == "stock":
+        stats.update(compiled = 3, eager = 1)
+    monkeypatch.setitem(
+        sys.modules, bc._DISPATCH_MODULE, types.SimpleNamespace(PACKED_BLOCK_STATS = stats)
+    )
+    out = bc.bucket_training_inputs(_Model().train(), _padded((100, 50)))
+    if varlen == "compiled":
+        assert out["input_ids"].shape == (1, 150)
+        assert out["packed_seq_lengths"].tolist() == [100, 50]
+        assert bc.BUCKET_STATS["converted"] == 1 and bc.BUCKET_STATS["packed"] == 0
+    else:
+        assert out["input_ids"].shape == (2, 100) and "packed_seq_lengths" not in out
+        assert bc.BUCKET_STATS["converted"] == 0
+    # Without the opt-in nothing changes once graphs are off.
+    monkeypatch.setattr(bc, "_PACK_PADDED", False)
+    plain = _padded((100, 50))
+    assert bc.bucket_training_inputs(_Model().train(), plain) is plain
 
 
 def test_packed_row_buckets_past_max_seq_length(monkeypatch):
