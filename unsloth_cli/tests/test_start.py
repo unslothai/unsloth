@@ -9237,11 +9237,15 @@ def test_hermes_continue_keeps_database_when_two_profiles_become_aliases(
     except OSError:
         pytest.skip("needs symlink privilege")
     primary, secondary = homes
+    relocated = tmp_path / "storage"
+    primary.rename(relocated)
+    primary.symlink_to(relocated, target_is_directory = True)
     argv = ["hermes", "--persist", "--resume"]
     for origin, args, expected in (
         (secondary, ["--continue"], secondary),
         (secondary, argv + ["second-id"], secondary),
         (second, argv + ["second-id"], secondary),
+        (primary, ["hermes", "--persist", "--continue"], primary),
         (primary, argv + ["first-id"], primary),
         (second, argv + ["second-id"], secondary),
         (second, argv + ["first-id session"], primary),
@@ -9494,6 +9498,21 @@ def test_hermes_fallback_reuses_unchanged_linked_skills(fake_studio, tmp_path, m
     (external / "standup" / "SKILL.md").write_text("updated")
     assert runner.invoke(start.start_app, argv).exit_code == 0
     assert (saved / "skills" / "personal" / "standup" / "SKILL.md").read_text() == "updated"
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "POSIX permissions")
+def test_hermes_refreshes_executable_skill_permissions(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
+    root = _seed_hermes_user_home(monkeypatch, tmp_path)
+    _deny_hermes_links(monkeypatch)
+    helper = Path("skills/personal/standup/helper")
+    (root / helper).write_text("helper")
+    saved = tmp_path / "agents" / "hermes" / helper
+    for mode in (0o644, 0o755, 0o644):
+        (root / helper).chmod(mode)
+        result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
+        assert result.exit_code == 0, result.output
+        assert saved.stat().st_mode & 0o777 == mode
 
 
 def test_hermes_partial_copy_does_not_block_a_retry(tmp_path, monkeypatch):

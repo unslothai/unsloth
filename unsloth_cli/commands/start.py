@@ -7412,6 +7412,8 @@ def _hermes_copy_digest(path: Path, *, follow_links: bool = False) -> str:
                 digest.update(chunk)
     else:
         raise OSError(f"unexpected entry in Hermes copy: {path}")
+    if os.name == "posix":
+        digest.update((path.stat().st_mode & 0o777).to_bytes(2, "big"))
     return digest.hexdigest()
 
 
@@ -7492,7 +7494,7 @@ def _hermes_saved_source(home: Path) -> Optional[Path]:
 def _hermes_session_home(
     home: Path,
     source: Path,
-    pinned: Optional[str] = None,
+    pinned: Optional[Path] = None,
     target: Optional[str] = None,
 ) -> Path:
     # Distinct profile databases can outlive a change that aliases their sources.
@@ -7515,7 +7517,7 @@ def _hermes_session_home(
     if matches:
         # A pinned recipe wins ties. For a named resume, prefer the database
         # containing the exact ID before trying a matching session title.
-        matches.sort(key = lambda path: path.name != pinned)
+        matches.sort(key = lambda path: not _same_hermes_path(pinned, path))
         if target and len(matches) > 1:
             for exact_id in (True, False):
                 for candidate in matches:
@@ -10257,14 +10259,10 @@ def hermes(
             if found is not None:
                 source, configured, built = found
                 source = source.resolve(strict = False)
-                pinned = ctx.meta.get("hermes_home")
-                if (
-                    resume is not None
-                    and pinned is None
-                    and built is not None
-                    and _same_hermes_path(built.parent, home.parent)
-                ):
-                    pinned = built.name
+                pinned = built if resume is not None else None
+                saved = ctx.meta.get("hermes_home")
+                if isinstance(saved, str) and re.fullmatch(r"hermes(?:-[0-9a-f]{16})?", saved):
+                    pinned = home.with_name(saved)
                 selected = _hermes_session_home(home, source, pinned, resume)
                 if ctx.meta.get("unsloth_resume_hermes"):
                     # A pinned source is for this resume only. Keep the recipe's root
