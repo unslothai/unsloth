@@ -614,8 +614,8 @@ def _new_cudagraph_state():
 
 # Auto mode: phase "probe" (graphs off, watching), "on" or "off" (final). first: the layer whose
 # call starts a forward pass; passes: forward passes seen, all with batch shape `shape` on `device`.
-# ddp: None, or the agreement session of the DDP wrapper built for this run (UNSLOTH_BLOCK_CUDAGRAPHS_DDP=1
-# only), see _auto_ddp_enroll.
+# ddp: None, or the agreement session of the DDP wrapper built for this run (off with
+# UNSLOTH_BLOCK_CUDAGRAPHS_DDP=0), see _auto_ddp_enroll.
 def _new_auto_state():
     return {
         "ddp": None,
@@ -1859,10 +1859,11 @@ def _auto_off(auto, why):
     _auto_note(f"Unsloth: block CUDA graphs stay off ({why}).")
 
 
-# DDP, opt-in: UNSLOTH_BLOCK_CUDAGRAPHS_DDP=1, set the same on every rank before Unsloth loads a model.
-# Without it any process group keeps graphs off and nothing below runs (no hook, no collective).
-# With it, every DDP wrapper is enrolled when it is built (every rank builds it together: its
-# constructor runs collectives), so every rank has the agreement hook before its first forward,
+# DDP, on by default: UNSLOTH_BLOCK_CUDAGRAPHS_DDP=0 (the same on every rank, before Unsloth loads a
+# model) keeps graphs off under any process group and nothing below runs (no hook, no collective).
+# Graphs cover only the block compute: DDP's gradient hooks fire on the real parameters after each
+# block's backward replay returns, so the bucket all_reduce is never captured. Every DDP wrapper is
+# enrolled when it is built (every rank builds it together: its constructor runs collectives), so every rank has the agreement hook before its first forward,
 # whatever its data does. The hook sits on the DDP wrapper, so it runs eagerly before DDP's own forward
 # on every rank, also when one rank compiled ddp.module (a vote of 0 there). On grad-synced
 # forwards (the forwards DDP itself needs every rank to run) it runs one all_reduce(MIN) of every rank's
@@ -1875,7 +1876,7 @@ def _auto_off(auto, why):
 # and on the others at the next check. Under DDP.join() no vote is taken and the count stands still on
 # every rank (a joined rank shadows only DDP's own collectives); a rank that forwards there turns its
 # graphs off, and the next vote after the window turns them off everywhere.
-_AUTO_DDP = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_DDP", "0").strip() == "1"
+_AUTO_DDP = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_DDP", "1").strip() != "0"
 _AUTO_DDP_RECHECK = 64
 _AUTO_DDP_MAX_PROBES = 64  # synced forwards a rank may still be probing before graphs stay off
 _AUTO_DDP_NOTE = "Unsloth: block CUDA graphs turned off on every DDP rank ({})."
@@ -2293,8 +2294,9 @@ def _auto_static_reason(layer, hidden_states):
 
 
 def _auto_distributed_reason(layer):
-    """None on one process, or in a DDP run enrolled for agreement (UNSLOTH_BLOCK_CUDAGRAPHS_DDP=1)
-    whose local rules allow graphs; any other multi-process layout keeps graphs off."""
+    """None on one process, or in a DDP run enrolled for agreement (the default;
+    UNSLOTH_BLOCK_CUDAGRAPHS_DDP=0 opts out) whose local rules allow graphs; any other multi-process
+    layout (FSDP2, DeepSpeed, tensor / context parallel) keeps graphs off."""
     if _auto_world() <= 1:
         return None
     if not _AUTO_DDP:
@@ -2496,7 +2498,7 @@ except Exception:
 
 
 def _install_ddp_enrollment():
-    """UNSLOTH_BLOCK_CUDAGRAPHS_DDP=1 only: every DDP wrapper is enrolled as it is built."""
+    """Unless UNSLOTH_BLOCK_CUDAGRAPHS_DDP=0: every DDP wrapper is enrolled as it is built."""
     if not _AUTO_DDP or _DDP is None:
         return
     init = _DDP.__init__

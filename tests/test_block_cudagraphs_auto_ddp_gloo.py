@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Block CUDA graphs auto mode under DDP (gloo, world 2, CPU). By default a process group keeps graphs
-off and no collective is added. With UNSLOTH_BLOCK_CUDAGRAPHS_DDP=1 every rank probes alone, then the
+"""Block CUDA graphs auto mode under DDP (gloo, world 2, CPU). With UNSLOTH_BLOCK_CUDAGRAPHS_DDP=0 a process
+group keeps graphs off and no collective is added. By default (the variable unset) every rank probes alone, then the
 ranks agree with one all_reduce in a grad-synced DDP forward (the hook is attached when the DDP wrapper
 is built, so a rank-local first forward cannot shift it), so graphs go on in the same forward on every
 rank or on none. A veto on one rank (GPU-bound, a shape change, a block outside the DDP module,
@@ -230,8 +230,10 @@ def _stub(bc):
 
 
 def _run_default_off(rank, res):
-    # Without UNSLOTH_BLOCK_CUDAGRAPHS_DDP=1: main's behaviour, no hook and no collective of ours.
+    # UNSLOTH_BLOCK_CUDAGRAPHS_DDP=0 (opt out): no hook and no collective of ours.
+    os.environ["UNSLOTH_BLOCK_CUDAGRAPHS_DDP"] = "0"
     bc = _stub(_load("_ublock_compile_cg_auto_ddp_default"))
+    os.environ.pop("UNSLOTH_BLOCK_CUDAGRAPHS_DDP")
     res["default_off"] = _scenario(bc, rank, "default_off")
     res["default_off"]["init_patched"] = bool(
         getattr(
@@ -408,8 +410,10 @@ def _worker(
         res = {}
         if group == "main":
             _run_default_off(rank, res)
-        os.environ["UNSLOTH_BLOCK_CUDAGRAPHS_DDP"] = "1"
+        # DDP agreement is on by default: the variable stays unset for every scenario below.
+        assert "UNSLOTH_BLOCK_CUDAGRAPHS_DDP" not in os.environ
         bc = _stub(_load())
+        res["default_ddp"] = bool(bc._AUTO_DDP)
         if group == "eval_first":
             _run_eval_first(rank, res, bc)
         elif group == "nosync_first":
@@ -537,7 +541,12 @@ def _all_plain(s):
     return all("graphs" not in step for step in s["steps"])
 
 
-def test_default_ddp_keeps_graphs_off_without_any_collective():
+def test_ddp_agreement_is_on_by_default():
+    for r in _results().values():
+        assert r["default_ddp"] is True, r
+
+
+def test_opt_out_ddp_keeps_graphs_off_without_any_collective():
     for r in _results().values():
         s = r["default_off"]
         assert s["phase"] == "off" and s["why"] == "distributed", s
