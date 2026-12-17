@@ -45772,8 +45772,13 @@ class LlamaCppBackend:
                                     if k.startswith("GGML_VK_")
                                 ),
                             )
+                        # Spawn-only respell: retries and replays rebuild from run_cmd, so the
+                        # ROCm reserve and the OOM device margin are never added twice.
+                        _spawn_argv = self._device_fit_target_argv(
+                            list(run_cmd), _attempt_env, _child_gpu_physical_ids
+                        )
                         logger.info(
-                            f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(run_cmd))}"
+                            f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(_spawn_argv))}"
                         )
                         _last_spawn_cmd = list(run_cmd)
                         # Read the spawned argv, not the intent, so every emitter is covered.
@@ -45790,7 +45795,7 @@ class LlamaCppBackend:
                                 return False
                             _spawned = _spawn_on_lifetime_thread(
                                 lambda: subprocess.Popen(
-                                    run_cmd,
+                                    _spawn_argv,
                                     stdout = subprocess.PIPE,
                                     stderr = subprocess.STDOUT,
                                     text = True,
@@ -45804,7 +45809,7 @@ class LlamaCppBackend:
                             )
                             self._process = _spawned
                             self._process_env = (_spawned, _attempt_env)
-                            self._launched_argv = list(run_cmd)
+                            self._launched_argv = list(_spawn_argv)
                             _invalidate_gpu_memory("llama-server spawned")
                             # Inside the lock: written after a sweep reaped the child,
                             # _pid_start_identity yields no start time, and the bare pid

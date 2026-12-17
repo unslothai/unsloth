@@ -281,3 +281,58 @@ def test_unload_clears_the_device_margins_and_respawn_count(hip_binary):
     backend.unload_model()
     assert backend._gpu_oom_device_margins is None
     assert backend._gpu_oom_respawns is None
+
+
+def _real_spawn_cmd(
+    tmp_path,
+    intent = None,
+    backend_hook = None,
+):
+    """The argv a real load_model hands Popen on two cards (no fake load_model)."""
+    from . import _sidecar_fit_helpers as h
+    from .test_llama_cpp_gpu_oom_respawn import _spawn_cmd
+
+    backend, gguf = h.cards(tmp_path)
+    backend._model_identifier = "test"
+    intent = intent or GgufLoadIntent(gguf_path = str(gguf), model_identifier = "test", n_ctx = 8192)
+    if backend_hook is not None:
+        backend_hook(backend, intent)
+    return h.margins(_spawn_cmd(backend, intent)), backend, intent
+
+
+def test_real_load_spawn_carries_the_rocm_reserve(tmp_path, hip_binary, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_ROCM_BLAS_MARGIN_MIB", "0")
+    off, _b, _i = _real_spawn_cmd(tmp_path)
+    monkeypatch.delenv("UNSLOTH_ROCM_BLAS_MARGIN_MIB")
+    on, backend, _i = _real_spawn_cmd(tmp_path)
+    # Equal cards: one value, which llama.cpp broadcasts to both.
+    assert on == [m + 512 for m in off]
+    # What Popen got is what the OOM drain later reads back as the crashed child's margin.
+    assert h_margins(backend._launched_argv) == on
+
+
+def test_real_recovery_spawn_grows_only_the_crashed_device(tmp_path, monkeypatch):
+    monkeypatch.setattr(llama_cpp, "_bundled_hip_present", lambda _d: False)
+    base, _b, _i = _real_spawn_cmd(tmp_path)
+
+    def crashed_on_device_1(backend, intent):
+        proc = type("P", (), {"args": ["/fake/llama-server", "--fit-target", str(base[0])]})()
+        backend._gpu_oom_device = (proc, 1)
+        backend._note_gpu_oom_strike(intent, proc)
+        key = backend._metal_oom_key(intent)
+        backend._gpu_oom_recovery = (
+            key,
+            dict(backend._gpu_oom_device_margins[1]),
+            backend._gpu_oom_headroom_mib(intent),
+        )
+
+    with llama_cpp._automatic_recovery_load():
+        grown, _b, _i = _real_spawn_cmd(tmp_path, backend_hook = crashed_on_device_1)
+    # Equal cards plan one broadcast value; only device 1 doubles from it, device 0 keeps it.
+    (b,) = base
+    assert grown == [b, max(b * 2, b + 1024)]
+
+
+def h_margins(cmd):
+    from . import _sidecar_fit_helpers as h
+    return h.margins(cmd)
