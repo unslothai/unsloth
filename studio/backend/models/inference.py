@@ -4008,6 +4008,11 @@ class ChatCompletionRequest(BaseModel):
         return self
 
 
+class ReasoningCacheRequest(BaseModel):
+    model: str = Field(min_length = 1)
+    reference: str = Field(pattern = r"^[0-9a-f]{64}$")
+
+
 class ChatCountTokensRequest(ReasoningControlsRequest):
     """Count prompt tokens for a local chat without generating."""
 
@@ -4301,6 +4306,7 @@ class CompletionUsage(BaseModel):
     total_tokens: int = 0
     # Studio tool loops: final pass's prompt + completion (total_tokens sums every pass's completion).
     context_tokens: Optional[int] = None
+    reasoning_cache_ref: Optional[str] = None
     prompt_tokens_details: Optional[dict] = Field(
         default_factory = lambda: {"cached_tokens": 0, "audio_tokens": 0}
     )
@@ -4319,6 +4325,8 @@ class CompletionUsage(BaseModel):
         data = handler(self)
         if isinstance(data, dict) and data.get("context_tokens") is None:
             data.pop("context_tokens", None)
+        if isinstance(data, dict) and data.get("reasoning_cache_ref") is None:
+            data.pop("reasoning_cache_ref", None)
         return data
 
 

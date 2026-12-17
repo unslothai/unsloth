@@ -2,8 +2,10 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { useAuiState } from "@assistant-ui/react";
+import { useEffect, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useComposerReasoning } from "@/components/assistant-ui/composer-model-picker/use-composer-reasoning";
+import { readReasoningCache } from "../api/chat-api";
 import { isExternalModelId } from "../external-providers";
 import {
   type ReasoningReplyUsage,
@@ -60,10 +62,48 @@ export function useReasoningPrefixNotice() {
         )
       : null;
 
-  if (!change) return null;
+  const reference = change?.reference;
+  const [snapshot, setSnapshot] = useState<{
+    reference: string;
+    tokens: number | null;
+  } | null>(null);
+  useEffect(() => {
+    if (!reference || !model) return;
+    const controller = new AbortController();
+    // If the backend is unreachable, still surface the template-based estimate.
+    const deadline = setTimeout(() => {
+      setSnapshot({ reference, tokens: null });
+      controller.abort();
+    }, 900);
+    const publish = (tokens: number | null) => {
+      clearTimeout(deadline);
+      if (!controller.signal.aborted) setSnapshot({ reference, tokens });
+    };
+    // Coalesce slider movement. Do not delay the setting change, focus, or Send.
+    const timer = setTimeout(() => {
+      void readReasoningCache(model, reference, controller.signal).then(
+        publish,
+        () => publish(null),
+      );
+    }, 100);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      clearTimeout(deadline);
+      setSnapshot(null);
+    };
+  }, [model, reference]);
+
+  if (
+    !change ||
+    (reference && (snapshot?.reference !== reference || snapshot.tokens === 0))
+  )
+    return null;
   return {
     from: change.from,
     to: change.to,
+    // The number in the copy describes chat size. A slot length alone cannot
+    // forecast how many tokens the scheduler will reuse for the new prompt.
     tokens: change.tokens,
     restore: () => {
       if (change.from === "on" || change.from === "off")

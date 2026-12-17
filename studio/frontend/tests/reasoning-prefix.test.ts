@@ -103,6 +103,7 @@ const lastReply = {
     enable_thinking: true,
     reasoning_effort: "medium",
   }),
+  reasoningCacheRef: "a".repeat(64),
 };
 const high = { enabled: true, effort: "high" };
 
@@ -114,6 +115,7 @@ test("High then Low still restores the setting actually sent, and undo clears th
         from: "medium",
         to: effort,
         tokens: 35612,
+        reference: lastReply.reasoningCacheRef,
       },
     );
   }
@@ -169,6 +171,20 @@ test("no generation or unusable metadata cannot propose a restore", () => {
       high,
       null,
     ),
+    null,
+  );
+});
+
+test("earlier replies without a cache handle fall back to the template estimate", () => {
+  const old = { ...lastReply, reasoningCacheRef: undefined };
+  assert.equal(reasoningPrefixNotice(QWEN38, old, high, null)?.reference, null);
+  assert.equal(
+    reasoningPrefixNotice(
+      QWEN38,
+      { ...old, reasoningCacheRef: "bad" },
+      high,
+      null,
+    )?.reference,
     null,
   );
 });

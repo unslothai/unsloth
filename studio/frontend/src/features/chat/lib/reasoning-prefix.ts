@@ -40,6 +40,7 @@ export function shouldWarnReasoningChange(
 
 export type ReasoningReplyUsage = {
   reasoningKey?: string;
+  reasoningCacheRef?: string;
   contextTokens?: number;
   totalTokens?: number;
 };
@@ -80,9 +81,14 @@ export function reasoningPrefixNotice(
     effort: effort ?? (enabled === null ? defaultEffort : null) ?? "",
   };
   if (!shouldWarnReasoningChange(groups, previous, next, tokens)) return null;
+  const reference = usage.reasoningCacheRef;
   return {
     from: reasoningOptionKey(previous, groups),
     to: reasoningOptionKey(next, groups),
     tokens,
+    reference:
+      typeof reference === "string" && /^[a-f0-9]{64}$/.test(reference)
+        ? reference
+        : null,
   };
 }

@@ -646,6 +646,7 @@ function resolveAutoInject(mode: RagAutoInject, checkpoint: string): boolean {
 }
 
 interface ServerUsage {
+  reasoning_cache_ref?: string;
   prompt_tokens: number;
   completion_tokens: number;
   total_tokens: number;
@@ -9761,6 +9762,9 @@ export function createOpenAIStreamAdapter(
                     cachedTokens,
                     cacheWriteTokens,
                     modelId: params.checkpoint,
+                    ...(!isExternalRequest && meta.usage.reasoning_cache_ref
+                      ? { reasoningCacheRef: meta.usage.reasoning_cache_ref }
+                      : {}),
                     ...(contextReasoningKey ? { reasoningKey: contextReasoningKey } : {}),
                     ...contextUsageMarkers([
                       ...threadBranchRecords(rawMessages),

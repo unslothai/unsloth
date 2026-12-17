@@ -21,6 +21,7 @@ import ctypes
 import errno
 import functools
 import hashlib
+import hmac
 import inspect
 import io
 import itertools
@@ -30,6 +31,7 @@ import math
 import mmap
 import os
 import re
+import secrets
 import struct
 from core.inference.inference_gate import holds_inference
 from core.inference.answer_stops import AnswerStops, usage_at_answer_stop
@@ -963,6 +965,9 @@ _SPEC_KIND_CAPABILITY: dict[str, str] = {
 
 # llama.h: #define LLAMA_DEFAULT_SEED 0xFFFFFFFF
 _LLAMA_RANDOM_SEED = 0xFFFFFFFF
+# A cache reference is useful only within this backend's lifetime.
+_REASONING_CACHE_KEY = secrets.token_bytes(32)
+_REASONING_CACHE_MIN_TOKENS = 8000
 
 
 _EMPTY_THINK_PROBE_LOCK = threading.Lock()
@@ -14099,6 +14104,8 @@ class LlamaCppBackend:
 
     @property
     def reasoning_prefix_groups(self) -> Optional[dict]:
+        if self._reasoning_prefix_groups and self._prompt_cache_off():
+            return None
         return self._reasoning_prefix_groups
 
     @property
@@ -49990,6 +49997,99 @@ class LlamaCppBackend:
         env = (os.environ.get("LLAMA_ARG_CACHE_PROMPT") or "").strip().lower()
         return env in _LLAMA_ARG_FALSE_VALUES
 
+    @staticmethod
+    def _sign_cache_reference(subject: str, fingerprint: str) -> str:
+        # Reject fabricated references before reading shared server state.
+        message = json.dumps([subject, fingerprint]).encode()
+        tag = hmac.digest(_REASONING_CACHE_KEY, message, "sha256").hex()[:32]
+        return fingerprint + tag
+
+    def _reasoning_cache_slots(self, subject: str) -> Optional[dict[str, tuple[int, int]]]:
+        """Opaque references to idle llama.cpp slots. Never return slot/task IDs to clients."""
+        process = getattr(self, "_process", None)
+        if process is None:
+            return None
+        try:
+            # A metrics request must not wake a server configured to sleep.
+            args = getattr(process, "args", ())
+            if _last_flag_value(args, frozenset({"--sleep-idle-seconds"})) not in (None, "-1"):
+                return None
+            response = httpx.get(
+                f"{self.base_url}/slots",
+                headers = self._auth_headers,
+                timeout = 0.25,
+                trust_env = False,
+                verify = _local_ssl_context(),
+            )
+            response.raise_for_status()
+            slots = response.json()
+            if self._process is not process or not isinstance(slots, list) or not slots:
+                return None
+            result = {}
+            for slot in slots:
+                if slot.get("is_processing") is not False:
+                    # An in-flight request may be using the very cache we are checking.
+                    return None
+                if "id_task" not in slot:
+                    continue  # unused slot
+                index, task, count = slot["id"], slot["id_task"], slot["n_prompt_tokens"]
+                if any(type(value) is not int or value < 0 for value in (index, task, count)):
+                    return None
+                if count:
+                    # Equal token counts are common. Bind the task to this account and server.
+                    identity = json.dumps([subject, process.pid, id(process), index, task, count])
+                    fingerprint = hmac.digest(
+                        _REASONING_CACHE_KEY, identity.encode(), "sha256"
+                    ).hex()[:32]
+                    result[self._sign_cache_reference(subject, fingerprint)] = (index, count)
+            return result
+        except Exception:
+            # Older engines, disabled /slots and timeouts leave the estimate available.
+            return None
+
+    def _reasoning_cache_reference(self, subject, process, metadata) -> Optional[str]:
+        """Match only the exact slot and retained length reported by this final decode."""
+        if not subject or process is None or not isinstance(metadata, dict):
+            return None
+        index, count = metadata.get("id_slot"), metadata.get("tokens_cached")
+        # The last sampled token normally has not yet been evaluated.
+        if (
+            type(index) is not int
+            or type(count) is not int
+            or count + 1 < _REASONING_CACHE_MIN_TOKENS
+        ):
+            return None
+        if process is not self._process:
+            return None
+        slots = self._reasoning_cache_slots(subject)
+        if not slots or process is not self._process:
+            return None
+        return next((ref for ref, slot in slots.items() if slot == (index, count)), None)
+
+    def reasoning_cache_tokens(self, subject: str, reference: str) -> Optional[int]:
+        """Resident length of the previous turn, not a forecast of the next cache hit."""
+        expected = self._sign_cache_reference(subject, reference[:32])
+        if not hmac.compare_digest(reference, expected):
+            return None
+        if self._prompt_cache_off():
+            return 0
+        process = self._process
+        slots = self._reasoning_cache_slots(subject)
+        if slots is None or self._process is not process:
+            return None
+        match = slots.get(reference)
+        if match:
+            return match[1]
+        # A new task ID may be a replay of the same prompt. Another long slot
+        # or the separate RAM cache could still supply a reusable prefix.
+        if any(count + 1 >= _REASONING_CACHE_MIN_TOKENS for _, count in slots.values()):
+            return None
+        try:
+            ram = _last_flag_value(getattr(process, "args", ()), _CACHE_RAM_FLAGS)
+        except ValueError:
+            return None
+        return 0 if ram == "0" else None
+
     def _slot_cached_tokens(self) -> Optional[int]:
         """Tokens GET /slots reports, None when it cannot. A restored slot counts 0 until it runs a task."""
         try:
@@ -52039,6 +52139,7 @@ class LlamaCppBackend:
         chat_template_kwargs: Optional[dict] = None,
         record_cut_thought: bool = True,
         stream_answer: bool = False,
+        reasoning_cache_subject: Optional[str] = None,
     ) -> Generator[Union[str, dict], None, None]:
         """Streams a chat completion via /v1/chat/completions (llama-server applies template and vision); yields cumulative text like InferenceBackend."""
         if not self.is_loaded:
@@ -52236,6 +52337,14 @@ class LlamaCppBackend:
             payload["stop"] = stop
             _report_stopping_word(payload)
         _apply_seeded_llama_request(payload, seed)
+        _cache_metadata = None
+        if reasoning_cache_subject:
+            payload["verbose"] = True
+            payload["response_fields"] = [
+                *payload.get("response_fields", []),
+                "id_slot",
+                "tokens_cached",
+            ]
         payload["stream_options"] = {"include_usage": True}
 
         served_by = getattr(self, "_process", None)
@@ -52292,6 +52401,7 @@ class LlamaCppBackend:
                 compact_context = compact_context,
                 chat_template_kwargs = chat_template_kwargs,
                 stream_answer = stream_answer,
+                reasoning_cache_subject = reasoning_cache_subject,
                 _allow_respawn_retry = False,
             )
 
@@ -52357,6 +52467,8 @@ class LlamaCppBackend:
                             if not isinstance(data, dict):
                                 continue
                             _report_live_llama_timings(perf_callback, data)
+                            if reasoning_cache_subject and "__verbose" in data:
+                                _cache_metadata = data["__verbose"]
                             # Diffusion frame from the shim: forward untouched, never into content.
                             if data.get("type") == "diffusion_frame":
                                 yield data
@@ -52453,6 +52565,12 @@ class LlamaCppBackend:
                     _metadata_usage = _backfill_usage_from_timings(
                         _metadata_usage, _metadata_timings
                     )
+                    if reasoning_cache_subject and _metadata_usage:
+                        ref = self._reasoning_cache_reference(
+                            reasoning_cache_subject, served_by, _cache_metadata
+                        )
+                        if ref:
+                            _metadata_usage["reasoning_cache_ref"] = ref
                     # A length-cut thought is compacted and searched next turn, not resumed.
                     _spent = (_metadata_usage or {}).get("completion_tokens") or 0
                     _metadata_usage = _with_reasoning_tokens(
@@ -52734,6 +52852,7 @@ class LlamaCppBackend:
         mcp_match_exchange: Optional[dict] = None,
         record_cut_thought: bool = True,
         client_tool_names: Optional[frozenset] = None,
+        reasoning_cache_subject: Optional[str] = None,
     ) -> Generator[dict, None, None]:
         """
         Agentic loop: let the model call tools, execute them, and continue.
@@ -53093,6 +53212,12 @@ class LlamaCppBackend:
             # Earlier passes' completions are already inside _fp, so the context is _fp + this pass only.
             if _accumulated_completion_tokens:
                 _usage["context_tokens"] = _fp + int(_fu.get("completion_tokens") or 0)
+            if reasoning_cache_subject:
+                ref = self._reasoning_cache_reference(
+                    reasoning_cache_subject, _cache_process, _cache_metadata
+                )
+                if ref:
+                    _usage["reasoning_cache_ref"] = ref
             # Keep cached_tokens (KV-cache hits) so the tool path reports them, not always 0.
             if _fu.get("prompt_tokens_details"):
                 _usage["prompt_tokens_details"] = _fu["prompt_tokens_details"]
@@ -53702,9 +53827,13 @@ class LlamaCppBackend:
 
             # Progress events feed the first-token deadline; timings stay opt-in.
             payload["return_progress"] = True
-            if on_decode_slot is not None:
+            _cache_metadata = None
+            _cache_process = getattr(self, "_process", None)
+            if on_decode_slot is not None or reasoning_cache_subject:
                 payload["verbose"] = True
                 payload["response_fields"] = ["id_slot"]
+                if reasoning_cache_subject:
+                    payload["response_fields"].append("tokens_cached")
             if _perf_callback_wants_timings(perf_callback):
                 payload["timings_per_token"] = True
             if logit_bias:
@@ -54031,6 +54160,8 @@ class LlamaCppBackend:
                                     continue
                                 if chunk_data.get("type") == "marco_reasoning_only":
                                     promote_reasoning_only = False
+                                if reasoning_cache_subject and "__verbose" in chunk_data:
+                                    _cache_metadata = chunk_data["__verbose"]
                                 if on_decode_slot is not None:
                                     slot = self.decode_slot_from_chunk(chunk_data)
                                     if slot is not None:
