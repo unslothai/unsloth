@@ -6096,6 +6096,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
             provider.maxOutputTokens,
           ) &&
           externalAtMax(state.params.checkpoint, state.params.maxTokens) &&
+          deferred?.values.maxTokens === undefined &&
           !(state.rememberParamsPerModel && state.paramsByModel[modelId]?.maxTokens !== undefined)
         ) {
           nextMaxTokens = getExternalMaxOutputTokens(

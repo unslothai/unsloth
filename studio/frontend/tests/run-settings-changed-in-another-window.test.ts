@@ -1342,3 +1342,30 @@ test("returning to an external model resolves received Max against its served wi
     useExternalProvidersStore.setState({ providers: [] });
   }
 });
+
+test("a received preset's fixed limit survives switching from an external model at Max", async () => {
+  const { useExternalProvidersStore } = await import("../src/features/chat/stores/external-providers-store.ts");
+  const { learnServedWindows } = await import("../src/features/chat/served-windows.ts");
+  const { buildExternalModelId } = await import("../src/features/chat/external-providers.ts");
+  const connection = { id: "external-deferred-cap", baseUrl: "http://gpu:8000/v1" };
+  const [a, b] = ["Qwen/Qwen3-8B", "Qwen/Qwen3-32B"].map((model) => buildExternalModelId(connection.id, model));
+  useExternalProvidersStore.setState({ providers: [{
+    ...connection, providerType: "vllm", name: "vLLM", models: ["Qwen/Qwen3-8B", "Qwen/Qwen3-32B"],
+    createdAt: 0, updatedAt: 0,
+  }] });
+  learnServedWindows(connection, [
+    { id: "Qwen/Qwen3-8B", context_length: 8192 }, { id: "Qwen/Qwen3-32B", context_length: 8192 },
+  ]);
+  useChatRuntimeStore.setState({
+    rememberParamsPerModel: true, paramsByModel: {}, receivedPreset: null,
+    activePreset: "Default", activePresetSource: "builtin-default", presetEditedKeys: [],
+    params: { ...useChatRuntimeStore.getState().params, checkpoint: b, maxTokens: 8192 },
+  });
+  deliver(JSON.stringify({
+    key: "inferenceParams", checkpoint: a, raw: '{"maxTokens":4096}',
+    forgetKeys: ["maxTokens"], samplingHolds: { maxTokens: true },
+  }));
+  useChatRuntimeStore.getState().setCheckpoint(a, null);
+  assert.equal(useChatRuntimeStore.getState().params.maxTokens, 4096);
+  useExternalProvidersStore.setState({ providers: [] });
+});
