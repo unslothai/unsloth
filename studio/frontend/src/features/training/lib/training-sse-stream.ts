@@ -126,19 +126,26 @@ export function parseRlMetrics(value: unknown): RlMetrics | null {
     }
   }
   for (const key of ["rewards", "eval_rewards"] as const) {
-    const group = raw[key];
-    if (typeof group !== "object" || group === null) continue;
-    const rewards: Record<string, number> = {};
-    for (const [name, mean] of Object.entries(group)) {
-      if (isFiniteNumber(mean)) {
-        rewards[name] = mean;
-      }
-    }
-    if (Object.keys(rewards).length > 0) {
+    const rewards = finiteRewardMeans(raw[key]);
+    if (rewards) {
       out[key] = rewards;
     }
   }
   return Object.keys(out).length > 0 ? out : null;
+}
+
+/** The finite per-reward means of a `rewards` / `eval_rewards` record; null when there are none. */
+function finiteRewardMeans(group: unknown): Record<string, number> | null {
+  if (typeof group !== "object" || group === null) {
+    return null;
+  }
+  const rewards: Record<string, number> = {};
+  for (const [name, mean] of Object.entries(group)) {
+    if (isFiniteNumber(mean)) {
+      rewards[name] = mean;
+    }
+  }
+  return Object.keys(rewards).length > 0 ? rewards : null;
 }
 
 /** A finished run's persisted GRPO history (`metrics.rl_history`): points with a positive step and metrics, by step. */
@@ -148,11 +155,15 @@ export function parseRlHistory(value: unknown): RlMetricPoint[] {
   }
   const byStep = new Map<number, RlMetricPoint>();
   for (const item of value) {
-    if (typeof item !== "object" || item === null) continue;
-    const step = (item as { step?: unknown }).step;
-    if (!isFiniteNumber(step) || step <= 0) continue;
-    const metrics = parseRlMetrics(item);
-    if (metrics) byStep.set(step, { step, ...metrics });
+    const step =
+      typeof item === "object" && item !== null
+        ? (item as { step?: unknown }).step
+        : undefined;
+    const metrics =
+      isFiniteNumber(step) && step > 0 ? parseRlMetrics(item) : null;
+    if (metrics && isFiniteNumber(step)) {
+      byStep.set(step, { step, ...metrics });
+    }
   }
   return [...byStep.values()].sort((a, b) => a.step - b.step);
 }

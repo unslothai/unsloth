@@ -9,10 +9,10 @@ import {
   getTrainingRun,
   onTrainingRunUpdated,
   parseBackendTrainingMethod,
+  parseRlHistory,
   useTrainingActions,
 } from "@/features/training";
 import { normalizeRunParallel } from "@/features/training/lib/parallel-plan";
-import { parseRlHistory } from "@/features/training/lib/training-sse-stream";
 import { translate, useT } from "@/i18n";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useEffect, useState } from "react";
