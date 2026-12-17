@@ -72,7 +72,6 @@ def test_bucket_lengths(length, bucket):
 def test_bucket_padding_bounded_and_few_shapes():
     lengths = range(65, 4097)
     shapes = {bc.graph_bucket_length(n) for n in lengths}
-    # 4 per octave from 64 to 2048 (5 octaves), then 256-token steps to 4096 (8).
     assert len(shapes) == 28 <= bc._BUCKET_MAX_SHAPES
     worst = max((bc.graph_bucket_length(n) - n) / n for n in lengths)
     assert worst < 0.25

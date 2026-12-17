@@ -1846,7 +1846,6 @@ def is_context_parallel_attention(forward, rl = False) -> bool:
 
 
 PACKED_BLOCK_STATS = {"compiled": 0, "eager": 0, "static": 0}
-# Weakref to the cu_seqlens of the latest static-layout packed row (see packed_row_static).
 _STATIC_PACKED_ROW = [None]
 
 
@@ -2258,7 +2257,6 @@ def _packed_block_kernel(layer, hidden_states) -> bool:
     if dims is None:
         return False
     head_dim, n_heads, n_kv_heads, window = dims
-    # Graphs run aten's flash varlen (FA2, or the FA4/FA3 impl active in train()); probed per impl.
     if head_dim > 256:
         return False
     index, impl = hidden_states.device.index, active_flash_impl()
@@ -2308,7 +2306,6 @@ def _packed_static_ok_eager(
     window,
     impl = None,
 ):
-    """Probe: flash varlen gives bit-identical rows and grads for the static packed layout, once per shape and impl."""
     key = (device_index, dtype, head_dim, n_heads, n_kv_heads, window, impl)
     if key not in _PACKED_STATIC_OK:
         from .hf_packed_attention import _flash_varlen, _no_saved_tensor_hooks

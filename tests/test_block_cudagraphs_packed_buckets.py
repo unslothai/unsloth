@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Packed rows in block CUDA graphs, CPU only: bucketed lengths, static cu_seqlens, auto mode probing across them."""
-
 import importlib.util
 import os
 import sys
@@ -64,7 +62,6 @@ def _packed(lengths = (60, 40), flash = False):
         "packed_seq_lengths": torch.tensor(lengths, dtype = torch.int32),
     }
     if flash:
-        # TRL's flash kwargs: boundaries rounded up to a multiple of 16 with empty documents at the end.
         cu = torch.tensor([0, *torch.tensor(lengths).cumsum(0).tolist()], dtype = torch.int32)
         cu = torch.cat([cu, cu[-1:].expand(-cu.numel() % 16)])
         batch.update(
@@ -265,7 +262,6 @@ def test_forced_graphs_keep_static_packed_rows_and_drop_plain_ones(monkeypatch):
 
 
 def test_new_graph_shape_needs_free_memory(monkeypatch):
-    """Each new batch shape records more graphs into the shared pool: graphs turn off under the memory margin."""
     marked = _dispatch_stub(monkeypatch)
     monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "on")
     layers, calls = _harness(monkeypatch, forced = True)
@@ -273,7 +269,6 @@ def test_new_graph_shape_needs_free_memory(monkeypatch):
     monkeypatch.setattr(bc, "_graph_memory_ok", lambda device: room[0])
     assert _step(layers, calls, marked, 128, 4) == ["graphs", "graphs"]
     room[0] = False
-    # A shape already recorded replays from the pool: no new memory, graphs stay on.
     assert _step(layers, calls, marked, 128, 4) == ["graphs", "graphs"]
     assert bc._CUDAGRAPH_STATE["off"] is None
     assert "graphs" not in _step(layers, calls, marked, 160, 8)
@@ -322,7 +317,6 @@ def test_padded_rows_become_one_packed_row(monkeypatch):
     assert torch.equal(out["input_ids"][0, :100], batch["input_ids"][0])
     assert torch.equal(out["input_ids"][0, 100:], batch["input_ids"][1, :60])
     assert torch.equal(out["position_ids"][0], torch.cat([torch.arange(100), torch.arange(60)]))
-    # The second row's first token is never a target (a padded row's first label is shifted away too).
     assert out["labels"][0, 100] == -100
     assert torch.equal(out["labels"][0, 101:], batch["labels"][1, 1:60])
     assert bc.BUCKET_STATS["converted"] == 1
@@ -330,8 +324,6 @@ def test_padded_rows_become_one_packed_row(monkeypatch):
 
 @pytest.mark.parametrize("verdict", [True, False, None])
 def test_collator_packs_padded_rows_only_where_the_trainer_allows_packing(monkeypatch, verdict):
-    """The SFT trainer's packing verdict (hybrid models without their varlen shim, rows that mix
-    documents, other trainers: no verdict) decides whether padded rows may become one packed row."""
     monkeypatch.setattr(bc, "_PACK_PADDED", True)
 
     class Args:
@@ -357,7 +349,6 @@ def test_collator_packs_padded_rows_only_where_the_trainer_allows_packing(monkey
 
 @pytest.mark.parametrize("where", ["config", "text_config", "call", "off"])
 def test_packed_rows_with_router_aux_loss_keep_their_length(monkeypatch, where):
-    """The router load balancing loss counts every packed_seq_lengths token: no pad document then."""
     model = _Model().train()
     batch = _packed()
     if where == "config":
@@ -402,7 +393,6 @@ def test_padded_rows_not_packed(monkeypatch, case):
     elif case == "one_row":
         batch = _padded((60,), L = 100)
     elif case == "class_labels":
-        # Sequence classification: one label per row, not per token.
         batch["labels"] = torch.tensor([1, 0])
     elif case == "pixel_values":
         batch["pixel_values"] = torch.zeros(2, 3, 8, 8)
@@ -413,7 +403,6 @@ def test_padded_rows_not_packed(monkeypatch, case):
 
 @pytest.mark.parametrize("varlen", ["compiled", "stock", "none"])
 def test_padded_rows_stay_packed_after_graphs_turn_off(monkeypatch, varlen):
-    """Graphs off (GPU-bound): padded rows still pack, but only while packed rows run the compiled varlen block."""
     monkeypatch.setattr(bc, "_PACK_PADDED", True)
     bc._CUDAGRAPH_STATE["auto"]["phase"] = "off"
     assert not bc.graph_buckets_wanted()
@@ -439,7 +428,6 @@ def test_padded_rows_stay_packed_after_graphs_turn_off(monkeypatch, varlen):
 
 
 def test_packed_row_buckets_past_max_seq_length(monkeypatch):
-    """Packed metadata lets the fast forward take an overlong row, so the limit is per document."""
     monkeypatch.setattr(bc, "_PACK_PADDED", True)
     model = _Model().train()
     model.max_seq_length = 100

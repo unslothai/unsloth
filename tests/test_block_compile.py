@@ -3368,7 +3368,6 @@ def test_checkpointed_bnb4bit_experts_leave_the_block_for_keep_base(monkeypatch)
 
 
 def test_small_bnb4bit_experts_stay_compiled_when_keep_base_saves_little(monkeypatch):
-    """Small NF4 expert stacks stay compiled: keep-base's saved dequant is smaller than what eager experts lose."""
     M = _load()
 
     class Params4bit(torch.nn.Parameter):

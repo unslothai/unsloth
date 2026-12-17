@@ -654,7 +654,6 @@ try:
 except ValueError:
     _BUCKET_MAX_STEP = 256
 _BUCKET_MAX_STEP = max(0, _BUCKET_MAX_STEP)
-# Graph sets one run may record across buckets: each is a full fwd + bwd set, all in one memory pool per device.
 _BUCKET_MAX_SHAPES = 32
 # padded: micro batches padded to a bucket; extra_tokens: padding tokens they added; skipped: training
 # micro batches left as they were (packed rows, a 4-D mask, unknown layout).
@@ -666,7 +665,6 @@ BUCKET_STATS = {
     "kept": 0,
     "skipped": 0,
 }
-# Packed rows bucket too; the total is an upper bound for max_seqlen (varlen attends per document).
 _PACKED_GRAPHS = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_PACKED", "1").strip().lower() not in (
     "0",
     "false",
@@ -737,7 +735,6 @@ def graph_buckets_wanted():
 
 
 def _pack_padded_without_graphs():
-    """Keep packing padded rows after auto mode turns graphs off, while every packed row runs the compiled varlen block."""
     if not (_PACK_PADDED and _PACKED_GRAPHS and _WRAPPED_CLASSES):
         return False
     stats = getattr(sys.modules.get(_DISPATCH_MODULE), "PACKED_BLOCK_STATS", None)
@@ -773,7 +770,6 @@ def _padded_to_packed(inputs, ids, mask):
             (value.dim() >= 2 and length in value.shape[1:])
             or (value.dim() >= 1 and value.shape[0] == batch)
         ):
-            # Per-row tensors (sequence classification labels, pixel_values) cannot follow one packed row.
             return None
         else:
             out[key] = value
@@ -792,7 +788,6 @@ def _padded_to_packed(inputs, ids, mask):
 
 
 def _router_aux_loss_on(model, inputs):
-    """The MoE router auxiliary loss runs on this batch (output_router_logits per call or on the config)."""
     if inputs.get("output_router_logits"):
         return True
     config = getattr(model, "config", None)
@@ -810,11 +805,7 @@ def bucket_training_inputs(
     training = None,
     pack_padded = False,
 ):
-    """Right-pads a training micro batch (padded rows or a packed row) to a bucket length; anything else comes back unchanged.
-    `training=None` reads `model.training`; the train dataloader's collator passes True, since the
-    Trainer fetches the batches after an evaluation before switching the model back to train mode.
-    `pack_padded`: padded rows may become one packed row (UNSLOTH_BLOCK_CUDAGRAPHS_PACK_PADDED), only
-    where the trainer found packing allowed for this model."""
+    """The train collator passes training=True: the Trainer fetches batches after an evaluation, before model.train()."""
     try:
         if not isinstance(inputs, Mapping):
             return inputs
@@ -1255,7 +1246,6 @@ def _release_graph_pool():
 
 
 def _packed_graphable(kwargs):
-    """Packed row laid out statically by prepare_packed_block: its graphs are recorded once per bucket."""
     prepared = kwargs.get(_PACKED_BLOCK_KWARG)
     if (
         not _PACKED_GRAPHS
@@ -4325,7 +4315,6 @@ def _wrap(
     }
 
     def cpp_wanted(kwargs):
-        # Packed rows off the static layout skip auto's wait; never switch inside a non-reentrant checkpoint.
         return (
             cpp["on"]
             and not _CPP_WRAPPER_BROKEN
