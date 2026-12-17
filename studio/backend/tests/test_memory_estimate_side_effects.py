@@ -383,7 +383,7 @@ class TestInertProbeFallback:
             for n in ast.walk(init)
             if isinstance(n, ast.Call) and n.lineno not in guarded
         ]
-        # Setting an Event this __init__ just created (threading.Event() above) cannot raise either.
+        # .set() on an Event this __init__ just created cannot raise either.
         own_events = {
             ast.unparse(t)
             for st in ast.walk(init)
