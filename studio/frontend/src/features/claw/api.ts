@@ -6,7 +6,6 @@
 import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 import type {
-  ClawApproval,
   ClawConversation,
   ClawJob,
   ClawJobs,
@@ -84,7 +83,6 @@ export const setTelegramToken = (token: string) =>
   call<{ bot_username: string }>("/telegram/token", json("PUT", { token }));
 export const removeTelegramToken = () => call<{ removed: true }>("/telegram/token", json("DELETE"));
 export const startTelegramPairing = () => call<ClawPairing>("/telegram/pairing", json("POST"));
-export const getTelegramPairing = () => call<ClawPairing>("/telegram/pairing");
 export const cancelTelegramPairing = () =>
   call<{ cancelled: boolean }>("/telegram/pairing", json("DELETE"));
 export const unpairTelegram = () => call<{ unpaired: true }>("/telegram/owner", json("DELETE"));
@@ -109,7 +107,6 @@ export const getClawFile = (name: string) =>
 export const saveClawFile = (name: string, text: string, etag: string | null) =>
   call<{ etag: string }>(`/files/${encodeURIComponent(name)}`, json("PUT", { text, etag }));
 
-export const listClawApprovals = () => call<{ approvals: ClawApproval[] }>("/approvals");
 export const decideClawApproval = (key: string, decision: "allow" | "deny") =>
   call<{ result: "done" | "stale" }>(`/approvals/${encodeURIComponent(key)}`, json("POST", { decision }));
 
