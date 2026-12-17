@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A bitsandbytes optimizer resumed under UNSLOTH_OFFLOAD_OPTIMIZER_STATE builds its state one parameter at a
-time: the localized (FSDP2 / TP) load_state_dict and the portable import both honour move_to_device=False, so
-the device never holds every parameter's 8-bit state at once, and the resumed step is unchanged."""
-
 import functools
 import importlib.util
 import inspect
@@ -18,7 +14,7 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(_ROOT, "tests", "_shared"))
 
 N_PARAMS = 16
-# One 1M-element weight's two 8-bit moments are 2 MiB; all 16 at once would be 32 MiB.
+# Two 8-bit moments of one 1024x1024 weight: 2 MiB.
 ONE_PARAM_8BIT = 2 << 20
 
 
@@ -41,7 +37,6 @@ def _models(name):
 
 
 def test_host_staged_loaders_take_move_to_device():
-    """The offloader only passes move_to_device=False to a loader whose signature takes it."""
     pytest.importorskip("bitsandbytes")
     offload = _state_offload()
     portable = _models("portable_resume")
@@ -68,7 +63,6 @@ def _model(seed = 0, n = N_PARAMS):
 
 
 def _first(saved, n):
-    """The checkpoint of the first n weights (the quantization workspace alone, at n = 1)."""
     keys = list(saved["state"])[:n]
     groups = [{**g, "params": [i for i in g["params"] if i in keys]} for g in saved["param_groups"]]
     return {"state": {k: saved["state"][k] for k in keys}, "param_groups": groups}
@@ -122,7 +116,6 @@ def _resume_and_step(
 
 
 def _saved(bnb):
-    """A localized AdamW8bit's own checkpoint (float32 moments), read with map_location = "cpu"."""
     from unsloth.models.fsdp2_bnb_optim import localize_bnb_optimizer
 
     model = _model()
@@ -146,8 +139,7 @@ def test_localized_bnb_resume_offloaded_builds_one_parameter_at_a_time():
     one, _, _ = _resume_and_step(bnb, _first(saved, 1), True, load, n = 1)
     peak, held, after = _resume_and_step(bnb, saved, True, load)
     print(f"localized offloaded resume: peak {peak} held {held}, one weight {one}")
-    # One weight's peak is its 8-bit moments plus the quantization workspace; holding every weight's 8-bit
-    # moments on the device at once would add 15 more weights' worth (30 MiB).
+    # Holding every weight's 8-bit moments at once would add 15 weights (30 MiB) to the peak.
     assert peak < one + 2 * ONE_PARAM_8BIT, (peak, one)
     assert held < 1 << 20, held
     _, _, reference = _resume_and_step(bnb, saved, False, load)
