@@ -9842,8 +9842,8 @@ html.webkit-cpu-paint .holiday-glint { display: none; }
 :root[data-palette="gingerbread"].dark {
 	--ginger-texture: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='360' height='360'%3E%3Cfilter id='m' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.006' numOctaves='2' seed='11' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 0.86 0 0 0 0 0.68 0 0 0 0.12 -0.05039999999999999'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23m)'/%3E%3Cfilter id='g' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.95' numOctaves='2' seed='5' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 0.86 0 0 0 0 0.68 0 0 0 0.16 -0.064'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3Cfilter id='p' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.62' numOctaves='1' seed='23' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 0.86 0 0 0 0 0.68 0 0 0 2.2 -1.584'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23p)'/%3E%3C/svg%3E");
 }
-:root[data-palette="gingerbread"] [data-slot="sidebar-inner"],
-:root[data-palette="gingerbread"] [data-slot="sidebar-inner"] .sidebar-sticky-label {
+:root[data-palette="gingerbread"]:not([data-glass]) [data-slot="sidebar-inner"],
+:root[data-palette="gingerbread"]:not([data-glass]) [data-slot="sidebar-inner"] .sidebar-sticky-label {
 	background-image: var(--ginger-texture);
 	background-size: 360px 360px;
 	background-attachment: fixed;

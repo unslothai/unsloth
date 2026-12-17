@@ -148,7 +148,15 @@ export function ColorThemeSelect() {
       aria-checked={palette === id}
       role="menuitemradio"
     >
-      <ThemeChip colors={COLOR_THEMES[id][resolved]} />
+      {isHolidayThemeId(id) ? (
+        <span
+          aria-hidden="true"
+          data-swatch={id}
+          className="holiday-preview relative block size-6 shrink-0 overflow-hidden rounded-full"
+        />
+      ) : (
+        <ThemeChip colors={COLOR_THEMES[id][resolved]} />
+      )}
       <span className="min-w-0 flex-1 truncate">{nameOf(id)}</span>
       {palette === id ? (
         <HugeiconsIcon icon={Tick02Icon} className="size-4 text-foreground" />
