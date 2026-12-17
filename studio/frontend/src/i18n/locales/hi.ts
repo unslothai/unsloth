@@ -8860,7 +8860,6 @@ export const hi = {
       backToConversation: "मौजूदा बातचीत पर वापस जाएँ",
       approvalWaiting: "{name} प्रतीक्षा कर रहा है कि आप ऊपर दी गई कार्रवाई की अनुमति दें या उसे अस्वीकार करें। अगर आप {time} के भीतर जवाब नहीं देते, तो इसे नहीं चलाया जाता।",
       approvalWaitingPanel: "{name} ब्राउज़र पैनल में आपके जवाब की प्रतीक्षा कर रहा है।",
-      preparing: "जवाब तैयार किया जा रहा है…",
     },
     commands: {
       title: "कमांड",
@@ -8883,14 +8882,7 @@ export const hi = {
       idArg: "ID",
     },
     queue: {
-      label: "कतार में आगे · {count}",
-      labelHint: "{name} मौजूदा जवाब के बाद इन सबका एक साथ जवाब देता है।",
-      sending: "भेजा जा रहा है…",
       fromTelegram: "Telegram से भेजा गया",
-      fromWindow: "इस विंडो से भेजा गया",
-      remove: "हटाएँ",
-      removeOne: "“{text}” को कतार से हटाएँ",
-      removeHint: "{name} के जवाब देने से पहले यह संदेश वापस लें",
       alreadyStarted: "इस संदेश का जवाब पहले से दिया जा रहा है। इसे खत्म करने के लिए “यह जवाब रोकें” का उपयोग करें।",
       removeFailed: "संदेश हटाया नहीं जा सका।",
       files: "{count} फ़ाइलें",

@@ -43,7 +43,16 @@ export function useClawComposerSubmit(): (() => void) | null {
       return;
     }
     if (!command) {
-      store.addPending({ clientId, text, files: files.length, inboundId: null, at: Date.now() });
+      store.addPending({
+        clientId,
+        text,
+        files: files.length,
+        inboundId: null,
+        at: Date.now(),
+        // Behind a running reply it waits; else the conversation shows it at once.
+        queued: store.status?.turn.active === true,
+        saved: false,
+      });
     }
     sendClawMessage(clientId, text, files).then(
       (result) => {

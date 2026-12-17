@@ -9103,7 +9103,6 @@ export const sv = {
       backToConversation: "Tillbaka till den aktuella konversationen",
       approvalWaiting: "{name} väntar på att du tillåter eller nekar åtgärden ovan. Om du inte svarar inom {time} körs den inte.",
       approvalWaitingPanel: "{name} väntar på ditt svar i webbläsarpanelen.",
-      preparing: "Förbereder ett svar…",
     },
     commands: {
       title: "Kommandon",
@@ -9126,14 +9125,7 @@ export const sv = {
       idArg: "ID",
     },
     queue: {
-      label: "Näst på tur · {count}",
-      labelHint: "{name} svarar på dessa tillsammans efter det aktuella svaret.",
-      sending: "Skickar…",
       fromTelegram: "Skickat från Telegram",
-      fromWindow: "Skickat från det här fönstret",
-      remove: "Ta bort",
-      removeOne: "Ta bort ”{text}” från kön",
-      removeHint: "Dra tillbaka meddelandet innan {name} svarar på det",
       alreadyStarted: "Det meddelandet besvaras redan. Använd Stoppa det här svaret för att avsluta det.",
       removeFailed: "Det gick inte att ta bort meddelandet.",
       files: "{count} filer",

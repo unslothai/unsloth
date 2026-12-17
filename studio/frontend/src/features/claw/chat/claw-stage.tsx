@@ -14,6 +14,7 @@ import { showClawThread } from "../claw-attachments";
 import { type ClawThread, ClawThreadContext } from "../claw-thread-context";
 import { useClawStore } from "../store";
 import { ClawStoppedStand } from "./claw-composer";
+import { useClawAnswering } from "./claw-queue";
 import { ClawSetupCard } from "./claw-setup-card";
 import { useClawView } from "./use-claw-view";
 
@@ -125,8 +126,10 @@ function ClawEmptyState(): ReactElement | null {
   const aui = useAui();
   const empty = useAuiState(({ thread }) => thread.isEmpty && !thread.isLoading);
   const status = useClawStore((state) => state.status);
+  // The first message shows at once, before the conversation reloads with it.
+  const sending = (useClawAnswering()?.sends.length ?? 0) > 0;
   const running = Boolean(status?.running);
-  if (!empty || !status?.thread_id) return null;
+  if (!empty || sending || !status?.thread_id) return null;
   return (
     <div
       className={cn(

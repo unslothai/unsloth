@@ -8842,7 +8842,6 @@ export const ar = {
       backToConversation: "العودة إلى المحادثة الحالية",
       approvalWaiting: "ينتظر {name} أن تسمح بالإجراء أعلاه أو ترفضه. إذا لم ترد خلال {time}، فلن يُنفَّذ.",
       approvalWaitingPanel: "ينتظر {name} ردّك في لوحة المتصفح.",
-      preparing: "جارٍ تحضير الرد…",
     },
     commands: {
       title: "الأوامر",
@@ -8865,14 +8864,7 @@ export const ar = {
       idArg: "المعرّف",
     },
     queue: {
-      label: "التالي · {count}",
-      labelHint: "يرد {name} على هذه الرسائل معًا بعد الرد الحالي.",
-      sending: "جارٍ الإرسال…",
       fromTelegram: "أُرسلت من Telegram",
-      fromWindow: "أُرسلت من هذه النافذة",
-      remove: "إزالة",
-      removeOne: "إزالة «{text}» من قائمة الانتظار",
-      removeHint: "اسحب هذه الرسالة قبل أن يرد عليها {name}",
       alreadyStarted: "يجري الرد على هذه الرسالة بالفعل. استخدم «إيقاف هذا الرد» لإنهائه.",
       removeFailed: "تعذّرت إزالة الرسالة.",
       files: "الملفات: {count}",

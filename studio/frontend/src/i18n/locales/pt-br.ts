@@ -8889,7 +8889,6 @@ export const ptBR = {
       backToConversation: "Voltar para a conversa atual",
       approvalWaiting: "{name} está aguardando você permitir ou negar a ação acima. Se você não responder em {time}, ela não será executada.",
       approvalWaitingPanel: "{name} está aguardando sua resposta no painel do navegador.",
-      preparing: "Preparando uma resposta…",
     },
     commands: {
       title: "Comandos",
@@ -8912,14 +8911,7 @@ export const ptBR = {
       idArg: "ID",
     },
     queue: {
-      label: "Próximas · {count}",
-      labelHint: "{name} responde a estas juntas depois da resposta atual.",
-      sending: "Enviando…",
       fromTelegram: "Enviada pelo Telegram",
-      fromWindow: "Enviada desta janela",
-      remove: "Remover",
-      removeOne: "Remover “{text}” da fila",
-      removeHint: "Retirar esta mensagem antes que {name} a responda",
       alreadyStarted: "Essa mensagem já está sendo respondida. Use Parar esta resposta para encerrá-la.",
       removeFailed: "Não foi possível remover a mensagem.",
       files: "{count} arquivos",

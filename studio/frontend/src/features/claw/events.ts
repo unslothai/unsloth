@@ -20,12 +20,18 @@ export interface CommandCard {
   kind: "reply" | "notice" | "error" | "help";
 }
 
+/** A message sent from this window, from Send until the conversation shows it. */
 export interface PendingSend {
   clientId: string;
   text: string;
   files: number;
+  /** The claw's id for it, once the send is answered; the conversation's message takes it. */
   inboundId: string | null;
   at: number;
+  /** A reply was running when it was sent, so it waits behind that reply. */
+  queued: boolean;
+  /** A turn took it and wrote it to the conversation. */
+  saved: boolean;
 }
 
 export interface ClawEventState {
@@ -35,6 +41,8 @@ export interface ClawEventState {
   /** Deliveries written to the conversation since the window was last looked at. */
   unseen: number;
   lastSeq: number;
+  /** The messages the running turn took: a queue snapshot read before that still lists them. */
+  savedIds: string[];
 }
 
 /** What a consumer does beside the state change. */
@@ -51,6 +59,7 @@ export type ClawEffect =
   | { kind: "turnFinished"; threadId: string | null; status: string };
 
 const MAX_CARDS = 6;
+const MAX_SAVED_IDS = 100;
 
 function withStatus(
   state: ClawEventState,
@@ -91,16 +100,28 @@ export function applyClawEvent(
       if (event.type === "job_live") effects.push({ kind: "jobsChanged" });
       break;
     case "queue": {
-      const queue = (event.queue as ClawQueued[] | undefined) ?? [];
+      // A snapshot read before a turn took a message can arrive after that turn's start.
+      const taken = new Set(next.savedIds);
+      const queue = ((event.queue as ClawQueued[] | undefined) ?? []).filter(
+        (item) => !taken.has(item.inbound_id),
+      );
       next = withStatus(next, (status) => ({ ...status, queue }));
       break;
     }
     case "inbound_saved": {
-      const ids = new Set((event.inbound_ids as string[] | undefined) ?? []);
-      next = {
-        ...next,
-        pendingSends: next.pendingSends.filter((send) => !send.inboundId || !ids.has(send.inboundId)),
-      };
+      // Taken by a turn: no longer waiting, and in the conversation once it reloads.
+      const saved = (event.inbound_ids as string[] | undefined) ?? [];
+      const ids = new Set(saved);
+      next = withStatus(
+        {
+          ...next,
+          pendingSends: next.pendingSends.map((send) =>
+            send.inboundId && ids.has(send.inboundId) ? { ...send, saved: true } : send,
+          ),
+          savedIds: [...next.savedIds, ...saved].slice(-MAX_SAVED_IDS),
+        },
+        (status) => ({ ...status, queue: status.queue.filter((item) => !ids.has(item.inbound_id)) }),
+      );
       effects.push({ kind: "historyUpdated" });
       break;
     }
@@ -119,7 +140,9 @@ export function applyClawEvent(
       break;
     }
     case "turn_finished": {
-      next = withStatus(next, (status) => ({
+      // The conversation has the messages this turn took by now. A message requeued later
+      // (/retry) waits again.
+      next = withStatus({ ...dropSaved(next), savedIds: [] }, (status) => ({
         ...status,
         turn: { active: false, started_at: null, origins: [], run_id: null, thread_id: null },
       }));
@@ -135,7 +158,10 @@ export function applyClawEvent(
     }
     case "conversation_changed": {
       const threadId = String(event.thread_id ?? "");
-      next = withStatus({ ...next, commandCards: [] }, (status) => ({ ...status, thread_id: threadId }));
+      next = withStatus({ ...dropSaved(next), commandCards: [] }, (status) => ({
+        ...status,
+        thread_id: threadId,
+      }));
       effects.push({ kind: "conversationChanged", threadId });
       break;
     }
@@ -238,6 +264,33 @@ export function applyClawEvent(
       break;
   }
   return { state: next, effects };
+}
+
+/** The claw answered a send with its id; kept until the conversation shows it. A turn may have
+ * taken it already (its inbound_saved came first), and with no id it was not queued at all. */
+export function resolvePendingSend(
+  state: Pick<ClawEventState, "pendingSends" | "savedIds">,
+  clientId: string,
+  inboundId: string | null,
+): PendingSend[] {
+  return state.pendingSends.flatMap((send) =>
+    send.clientId !== clientId
+      ? [send]
+      : inboundId === null
+        ? []
+        : [{ ...send, inboundId, saved: state.savedIds.includes(inboundId) }],
+  );
+}
+
+/** Drops the sends a turn took (the conversation shows them) or that left the queue unsaved
+ * (a turn that failed before writing them): only those still waiting, or not yet answered by
+ * the claw, stay. */
+function dropSaved(state: ClawEventState): ClawEventState {
+  const queued = new Set((state.status?.queue ?? []).map((item) => item.inbound_id));
+  const keep = (send: PendingSend) => !send.saved && (!send.inboundId || queued.has(send.inboundId));
+  return state.pendingSends.every(keep)
+    ? state
+    : { ...state, pendingSends: state.pendingSends.filter(keep) };
 }
 
 function addCard(state: ClawEventState, card: CommandCard): ClawEventState {

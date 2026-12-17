@@ -23,8 +23,10 @@ import {
   ClawSentFiles,
   ClawUserBubble,
   stopClawTurn,
+  useClawAnswering,
   useClawComposerPlaceholder,
   useClawComposerSubmit,
+  useClawPromptQueue,
   useClawTurnActive,
   useInClawThread,
 } from "@/features/claw";
@@ -2578,6 +2580,7 @@ export const Thread: FC<{
             viewportRef={viewportElRef}
           />
           <ForkChatShortcut />
+          <ClawAnsweringTurn />
           <ContextReportMount />
           <PendingCompactionStatus threadId={threadId} />
 
@@ -2835,7 +2838,7 @@ const ThreadComposerDock: FC<{
     threadId,
     activeThreadId,
   ]);
-  const queueVisible = usePromptQueueUI(
+  const localQueueVisible = usePromptQueueUI(
     (s) => {
       const entry = findPromptQueueEntry(s, promptQueueThreadIds);
       return Boolean(
@@ -2843,6 +2846,8 @@ const ThreadComposerDock: FC<{
       );
     },
   );
+  const clawQueueLength = useClawPromptQueue()?.items.length ?? 0;
+  const queueVisible = localQueueVisible || clawQueueLength > 0;
   const dockRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     const el = dockRef.current;
@@ -8127,10 +8132,29 @@ const PromptQueueStack: FC<{ queueThreadIds: string[] }> = ({
     findPromptQueueEntry(s, queueThreadIds),
   );
   const items = usePromptQueueUI((s) => s.items);
+  // The claw's queue is on the server, shared with Telegram: the same list, without local edits.
+  const clawQueue = useClawPromptQueue();
   const visibleItems = queueEntry
     ? items.filter((item) => item.runId === queueEntry.runId)
     : [];
 
+  if (clawQueue) {
+    if (clawQueue.items.length === 0) return null;
+    return (
+      <PromptQueueList
+        key={clawQueue.entry.runId}
+        entry={clawQueue.entry}
+        items={clawQueue.items}
+        onEdit={() => false}
+        onRemove={clawQueue.remove}
+        onMove={() => false}
+        onSteer={() => false}
+        onResume={() => undefined}
+        remote={true}
+        itemIcon={clawQueue.itemIcon}
+      />
+    );
+  }
   if (!queueEntry || visibleItems.length === 0) return null;
 
   return (
@@ -9938,6 +9962,59 @@ const UserMessageMedia: FC<{ align: SentMessageAlign }> = ({ align }) => (
     <UserMessageAudio align={align} />
   </>
 );
+
+/** The claw's current conversation between Send and its reload: the owner's message as a prompt,
+ * then the reply's pending state, as Chat shows a sent prompt at once. A message that waits
+ * behind a running reply shows in the prompt queue instead. */
+const ClawAnsweringTurn: FC = () => {
+  const t = useT();
+  const answering = useClawAnswering();
+  const scrollToBottom = useScrollThreadToBottom();
+  const sends = answering?.sends ?? [];
+  const ids = sends.flatMap((send) => (send.inboundId ? [send.inboundId] : []));
+  // The conversation's copy takes the send's claw id; it is among the last few messages.
+  const shown = useAuiState(({ thread }) => {
+    if (ids.length === 0) return "";
+    const recent = thread.messages.slice(-40);
+    return ids.filter((id) => recent.some((message) => message.id === id)).join(" ");
+  });
+  const lastRole = useAuiState(({ thread }) => thread.messages.at(-1)?.role ?? null);
+  const visible = sends.filter((send) => !send.inboundId || !shown.split(" ").includes(send.inboundId));
+  const newest = visible.at(-1)?.clientId;
+  useLayoutEffect(() => {
+    if (newest) scrollToBottom("auto");
+  }, [newest, scrollToBottom]);
+  // Until the reply's own message appears, which then shows the same "Working...".
+  const replyDue = visible.length > 0 || Boolean(answering?.turnHere && lastRole === "user");
+  if (!answering || !replyDue) return null;
+  return (
+    <>
+      {visible.map((send) => (
+        <div
+          key={send.clientId}
+          className="aui-user-message-root mx-auto flex w-full max-w-(--thread-content-max-width) flex-col items-end gap-y-2 pt-6 pb-4 text-ui-15p5 [font-weight:410] tracking-[0.01em] dark:tracking-[0.02em]"
+          data-claw-answering=""
+        >
+          <div
+            dir="auto"
+            className="aui-user-message-content wrap-break-word w-fit max-w-[80%] whitespace-pre-wrap rounded-xl bg-[#f5f5f5] px-4 py-2.5 text-[#0f1114] dark:bg-card dark:text-foreground"
+          >
+            {send.text ||
+              (send.files === 1
+                ? t("claw.queue.filesOne")
+                : t("claw.queue.files", { count: send.files }))}
+          </div>
+        </div>
+      ))}
+      <div
+        className="aui-assistant-message-root relative mx-auto min-w-0 w-full max-w-(--thread-content-max-width) pt-0.5 pb-4 text-ui-15p5 [font-weight:410] tracking-[0.01em] dark:tracking-[0.02em]"
+        data-claw-preparing=""
+      >
+        <GeneratingStatus />
+      </div>
+    </>
+  );
+};
 
 const UserMessage: FC = () => {
   const t = useT();

@@ -9329,7 +9329,6 @@ export const nl = {
       backToConversation: "Terug naar het huidige gesprek",
       approvalWaiting: "{name} wacht tot je de actie hierboven toestaat of weigert. Als je niet binnen {time} antwoordt, wordt ze niet uitgevoerd.",
       approvalWaitingPanel: "{name} wacht op je antwoord in het browserpaneel.",
-      preparing: "Antwoord wordt voorbereid…",
     },
     commands: {
       title: "Opdrachten",
@@ -9352,14 +9351,7 @@ export const nl = {
       idArg: "ID",
     },
     queue: {
-      label: "Hierna · {count}",
-      labelHint: "{name} beantwoordt deze samen na het huidige antwoord.",
-      sending: "Verzenden…",
       fromTelegram: "Verzonden vanuit Telegram",
-      fromWindow: "Verzonden vanuit dit venster",
-      remove: "Verwijderen",
-      removeOne: "“{text}” uit de wachtrij verwijderen",
-      removeHint: "Trek dit bericht in voordat {name} het beantwoordt",
       alreadyStarted: "Dat bericht wordt al beantwoord. Gebruik Dit antwoord stoppen om het te beëindigen.",
       removeFailed: "Kan het bericht niet verwijderen.",
       files: "{count} bestanden",

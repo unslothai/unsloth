@@ -8962,7 +8962,6 @@ export const th = {
       backToConversation: "กลับไปยังการสนทนาปัจจุบัน",
       approvalWaiting: "{name} กำลังรอให้คุณอนุญาตหรือปฏิเสธการกระทำด้านบน หากคุณไม่ตอบภายใน {time} การกระทำนั้นจะไม่ถูกรัน",
       approvalWaitingPanel: "{name} กำลังรอคำตอบของคุณในแผงเบราว์เซอร์",
-      preparing: "กำลังเตรียมคำตอบ…",
     },
     commands: {
       title: "คำสั่ง",
@@ -8985,14 +8984,7 @@ export const th = {
       idArg: "ID",
     },
     queue: {
-      label: "ถัดไป · {count}",
-      labelHint: "{name} จะตอบข้อความเหล่านี้พร้อมกันหลังจากการตอบปัจจุบัน",
-      sending: "กำลังส่ง…",
       fromTelegram: "ส่งจาก Telegram",
-      fromWindow: "ส่งจากหน้าต่างนี้",
-      remove: "นำออก",
-      removeOne: "นำ “{text}” ออกจากคิว",
-      removeHint: "ถอนข้อความนี้ก่อนที่ {name} จะตอบ",
       alreadyStarted: "กำลังตอบข้อความนั้นอยู่แล้ว ใช้ หยุดการตอบนี้ เพื่อจบการตอบ",
       removeFailed: "นำข้อความออกไม่สำเร็จ",
       files: "{count} ไฟล์",

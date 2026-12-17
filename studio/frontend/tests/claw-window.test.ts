@@ -7,9 +7,12 @@ import { validateClawSearch } from "../src/features/claw/claw-search.ts";
 import { isClawCommand } from "../src/features/claw/commands.ts";
 import {
   type ClawEventState,
+  type PendingSend,
   applyClawEvent,
   openApprovals,
 } from "../src/features/claw/events.ts";
+import { clawMessagePlaces } from "../src/features/claw/queue.ts";
+import { resolvePendingSend } from "../src/features/claw/events.ts";
 import type { ClawApproval, ClawStatus } from "../src/features/claw/types.ts";
 import { readSrc } from "./helpers/kit.ts";
 
@@ -55,7 +58,28 @@ function status(overrides: Partial<ClawStatus> = {}): ClawStatus {
 }
 
 function state(overrides: Partial<ClawEventState> = {}): ClawEventState {
-  return { status: status(), pendingSends: [], commandCards: [], unseen: 0, lastSeq: 10, ...overrides };
+  return {
+    status: status(),
+    pendingSends: [],
+    commandCards: [],
+    unseen: 0,
+    lastSeq: 10,
+    savedIds: [],
+    ...overrides,
+  };
+}
+
+function send(overrides: Partial<PendingSend> = {}): PendingSend {
+  return {
+    clientId: "c1",
+    text: "Hi",
+    files: 0,
+    inboundId: null,
+    at: 1,
+    queued: false,
+    saved: false,
+    ...overrides,
+  };
 }
 
 const approval: ClawApproval = {
@@ -81,24 +105,136 @@ test("events past the last one seen move the cursor; the input state is left alo
   assert.equal(before.lastSeq, 10);
 });
 
-test("the queue strip follows queue events", () => {
+test("the waiting messages follow queue events", () => {
   const queue = [{ inbound_id: "i1", channel: "telegram" as const, text: "hi", files: 0, created_at: 1 }];
   const { state: after } = applyClawEvent(state(), { seq: 11, type: "queue", queue });
   assert.deepEqual(after.status?.queue, queue);
 });
 
-test("a saved message clears its pending send and reloads the thread", () => {
-  const pendingSends = [
-    { clientId: "a", text: "one", files: 0, inboundId: "i1", at: 1 },
-    { clientId: "b", text: "two", files: 0, inboundId: null, at: 2 },
-  ];
-  const result = applyClawEvent(state({ pendingSends }), {
+test("a saved message marks its pending send, leaves the queue and reloads the thread", () => {
+  const pendingSends = [send({ clientId: "a", inboundId: "i1" }), send({ clientId: "b" })];
+  const queue = [{ inbound_id: "i1", channel: "studio" as const, text: "one", files: 0, created_at: 1 }];
+  const result = applyClawEvent(state({ pendingSends, status: status({ queue }) }), {
     seq: 11,
     type: "inbound_saved",
     inbound_ids: ["i1"],
   });
-  assert.deepEqual(result.state.pendingSends.map((send) => send.clientId), ["b"]);
+  assert.deepEqual(
+    result.state.pendingSends.map((pending) => [pending.clientId, pending.saved]),
+    [["a", true], ["b", false]],
+  );
+  assert.deepEqual(result.state.status?.queue, []);
   assert.deepEqual(result.effects, [{ kind: "historyUpdated" }]);
+  // Shown until the turn ends: the conversation has it by then.
+  const done = applyClawEvent(result.state, { seq: 12, type: "turn_finished", status: "completed" });
+  assert.deepEqual(done.state.pendingSends.map((pending) => pending.clientId), ["b"]);
+  assert.deepEqual(done.state.savedIds, []);
+});
+
+// What the lane emits for a message (core/claw/lane.py): the arrival's queue snapshot, then, as a
+// turn takes it, a snapshot without it, inbound_saved and turn_started (twice: before and once
+// its run exists). The snapshots are read off the event loop, so they can come late.
+const waitingRow = { inbound_id: "i1", channel: "studio" as const, text: "Hi", files: 0, created_at: 1 };
+type Step = { event?: Record<string, unknown>; resolve?: string; refetch?: Partial<ClawStatus> };
+
+function replay(start: ClawEventState, steps: Step[]): string[][] {
+  let current = start;
+  const seen: string[][] = [];
+  let seq = 11;
+  for (const step of steps) {
+    if (step.event) {
+      current = applyClawEvent(current, { seq: seq++, ...step.event } as never).state;
+    }
+    if (step.resolve) {
+      current = { ...current, pendingSends: resolvePendingSend(current, "c1", step.resolve) };
+    }
+    if (step.refetch && current.status) {
+      current = { ...current, status: { ...current.status, ...step.refetch } };
+    }
+    const places = clawMessagePlaces(current.status, current.pendingSends);
+    seen.push(places.waiting.map((item) => item.text));
+    // Never in both places, and this window's send is somewhere until the conversation has it.
+    assert.ok(
+      places.answering.every((pending) => !places.waiting.some((item) => item.id === pending.clientId)),
+    );
+  }
+  return seen;
+}
+
+test("a message sent while nothing runs is never shown as waiting, whatever the event order", () => {
+  const active = (runId: string | null) => ({ type: "turn_started", run_id: runId, thread_id: "t1" });
+  const orders: Step[][] = [
+    // As usual: the snapshots in order, the send answered before the turn takes it.
+    [
+      { event: { type: "queue", queue: [waitingRow] } },
+      { resolve: "i1" },
+      { event: { type: "queue", queue: [] } },
+      { event: { type: "inbound_saved", inbound_ids: ["i1"] } },
+      { event: active(null) },
+      { event: active("claw-1") },
+    ],
+    // The arrival's snapshot comes after the turn took the message and started.
+    [
+      { event: { type: "inbound_saved", inbound_ids: ["i1"] } },
+      { event: active(null) },
+      { event: { type: "queue", queue: [waitingRow] } },
+      { resolve: "i1" },
+      { event: { type: "queue", queue: [] } },
+    ],
+    // The send's answer comes after the turn's start; a status read lands mid-turn.
+    [
+      { event: { type: "queue", queue: [waitingRow] } },
+      { event: { type: "inbound_saved", inbound_ids: ["i1"] } },
+      { event: active(null) },
+      { refetch: { queue: [] } },
+      { resolve: "i1" },
+      { event: active("claw-1") },
+    ],
+  ];
+  for (const steps of orders) {
+    const start = state({ pendingSends: [send()] });
+    assert.deepEqual(clawMessagePlaces(start.status, start.pendingSends).waiting, []);
+    assert.deepEqual(clawMessagePlaces(start.status, start.pendingSends).answering.length, 1);
+    for (const waiting of replay(start, steps)) assert.deepEqual(waiting, []);
+  }
+});
+
+test("a message sent behind a running reply waits, from Send until a turn takes it", () => {
+  const busy = status({
+    turn: { active: true, started_at: 1, origins: ["studio"], run_id: "claw-1", thread_id: "t1" },
+  });
+  const start = state({ status: busy, pendingSends: [send({ queued: true })] });
+  const seen = replay(start, [
+    { resolve: "i1" },
+    { event: { type: "queue", queue: [waitingRow] } },
+    { event: { type: "turn_finished", status: "completed" } },
+    { event: { type: "queue", queue: [] } },
+    { event: { type: "inbound_saved", inbound_ids: ["i1"] } },
+    { event: { type: "turn_started", run_id: null, thread_id: "t1" } },
+  ]);
+  assert.deepEqual(seen, [["Hi"], ["Hi"], [], [], [], []]);
+  assert.deepEqual(clawMessagePlaces(start.status, start.pendingSends).waiting.map((w) => w.id), ["c1"]);
+  // Not withdrawable until the claw has it; one row (one key) throughout.
+  const answered = { ...start, pendingSends: resolvePendingSend(start, "c1", "i1") };
+  const listed = applyClawEvent(answered, { seq: 11, type: "queue", queue: [waitingRow] }).state;
+  const row = clawMessagePlaces(listed.status, listed.pendingSends).waiting;
+  assert.deepEqual(row.map((item) => [item.id, item.inboundId]), [["c1", "i1"]]);
+  assert.deepEqual(clawMessagePlaces(start.status, start.pendingSends).waiting[0]?.inboundId, null);
+});
+
+test("Telegram messages wait only behind a running reply, and a withdrawn one leaves at once", () => {
+  const telegram = { ...waitingRow, inbound_id: "t9", channel: "telegram" as const, text: "Also" };
+  const idle = status({ queue: [telegram] });
+  assert.deepEqual(clawMessagePlaces(idle, []).waiting, []);
+  const busy = status({
+    queue: [telegram],
+    turn: { active: true, started_at: 1, origins: ["telegram"], run_id: null, thread_id: "t1" },
+  });
+  assert.deepEqual(
+    clawMessagePlaces(busy, []).waiting.map((item) => [item.channel, item.text]),
+    [["telegram", "Also"]],
+  );
+  assert.deepEqual(clawMessagePlaces(busy, [], ["t9"]).waiting, []);
 });
 
 test("a turn's start and end mark the claw busy and reload the thread", () => {
@@ -137,18 +273,25 @@ test("a turn is busy from its start, before its run exists", () => {
   const live = applyClawEvent(early.state, { seq: 2, time: 900, type: "turn_started", run_id: "claw-1", thread_id: "t1" });
   assert.equal(live.state.status?.turn.run_id, "claw-1");
   assert.equal(live.state.status?.turn.started_at, 100);
-  const composer = readSrc("features/claw/chat/claw-composer.tsx");
-  assert.match(composer, /status\?\.turn\.active === true &&\s*!status\.turn\.run_id/);
+  // Until the reply's message appears, the thread shows Chat's pending reply under the prompt.
+  const thread = readSrc("components/assistant-ui/thread.tsx");
+  assert.match(thread, /answering\?\.turnHere && lastRole === "user"/);
+  assert.match(thread, /data-claw-preparing=""[\s\S]{0,40}<GeneratingStatus \/>/);
 });
 
 test("the header's meter is the claw's own figure, and every waiting message can be withdrawn", () => {
   const header = readSrc("features/claw/chat/claw-header.tsx");
   assert.match(header, /state\.status\?\.context_tokens/);
   assert.doesNotMatch(header, /meterHost/);
+  // Chat's prompt queue shows the claw's waiting messages: no list of the claw's own.
   const composer = readSrc("features/claw/chat/claw-composer.tsx");
-  // No channel check around the Remove button: Telegram messages can be withdrawn too.
-  assert.doesNotMatch(composer, /item\.channel === "studio" \?/);
-  assert.match(composer, /data-claw-unqueue/);
+  assert.doesNotMatch(composer, /data-claw-queue|unqueueClawMessage/);
+  const thread = readSrc("components/assistant-ui/thread.tsx");
+  assert.match(thread, /onRemove=\{clawQueue\.remove\}[\s\S]{0,200}remote=\{true\}/);
+  // Every one can be withdrawn once the claw has it, whichever channel sent it.
+  const queue = readSrc("features/claw/chat/claw-queue.tsx");
+  assert.match(queue, /canRemove: item\.inboundId !== null,/);
+  assert.doesNotMatch(queue, /channel === "studio"/);
 });
 
 test("a new conversation switches the window and clears command cards", () => {

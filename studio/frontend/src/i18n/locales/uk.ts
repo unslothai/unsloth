@@ -9302,7 +9302,6 @@ export const uk = {
       backToConversation: "Назад до поточної розмови",
       approvalWaiting: "{name} чекає, доки ви дозволите або відхилите дію вище. Якщо ви не відповісте протягом {time}, її не буде виконано.",
       approvalWaitingPanel: "{name} чекає вашої відповіді на панелі браузера.",
-      preparing: "Готується відповідь…",
     },
     commands: {
       title: "Команди",
@@ -9325,14 +9324,7 @@ export const uk = {
       idArg: "ID",
     },
     queue: {
-      label: "Далі · {count}",
-      labelHint: "{name} відповість на них разом після поточної відповіді.",
-      sending: "Надсилання…",
       fromTelegram: "Надіслано з Telegram",
-      fromWindow: "Надіслано з цього вікна",
-      remove: "Вилучити",
-      removeOne: "Вилучити «{text}» з черги",
-      removeHint: "Відкликати це повідомлення, доки {name} на нього не відповів",
       alreadyStarted: "На це повідомлення вже відповідають. Щоб завершити відповідь, натисніть «Зупинити цю відповідь».",
       removeFailed: "Не вдалося вилучити повідомлення.",
       files: "Файлів: {count}",

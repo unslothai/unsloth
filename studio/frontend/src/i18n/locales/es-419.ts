@@ -9358,7 +9358,6 @@ export const es419 = {
       backToConversation: "Volver a la conversación actual",
       approvalWaiting: "{name} espera a que permitas o deniegues la acción de arriba. Si no respondes en {time}, no se ejecuta.",
       approvalWaitingPanel: "{name} espera tu respuesta en el panel del navegador.",
-      preparing: "Preparando una respuesta…",
     },
     commands: {
       title: "Comandos",
@@ -9381,14 +9380,7 @@ export const es419 = {
       idArg: "ID",
     },
     queue: {
-      label: "A continuación · {count}",
-      labelHint: "{name} los responde juntos después de la respuesta actual.",
-      sending: "Enviando…",
       fromTelegram: "Enviado desde Telegram",
-      fromWindow: "Enviado desde esta ventana",
-      remove: "Quitar",
-      removeOne: "Quitar «{text}» de la cola",
-      removeHint: "Retirar este mensaje antes de que {name} lo responda",
       alreadyStarted: "Ya se está respondiendo ese mensaje. Usa Detener esta respuesta para terminarla.",
       removeFailed: "No se pudo quitar el mensaje.",
       files: "{count} archivos",

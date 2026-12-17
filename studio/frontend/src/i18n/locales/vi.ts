@@ -9258,7 +9258,6 @@ export const vi = {
       backToConversation: "Quay lại cuộc trò chuyện hiện tại",
       approvalWaiting: "{name} đang chờ bạn cho phép hoặc từ chối hành động ở trên. Nếu bạn không trả lời trong {time}, hành động sẽ không được chạy.",
       approvalWaitingPanel: "{name} đang chờ bạn trả lời trong bảng trình duyệt.",
-      preparing: "Đang chuẩn bị câu trả lời…",
     },
     commands: {
       title: "Lệnh",
@@ -9281,14 +9280,7 @@ export const vi = {
       idArg: "ID",
     },
     queue: {
-      label: "Tiếp theo · {count}",
-      labelHint: "{name} sẽ trả lời các tin nhắn này cùng lúc sau câu trả lời hiện tại.",
-      sending: "Đang gửi…",
       fromTelegram: "Gửi từ Telegram",
-      fromWindow: "Gửi từ cửa sổ này",
-      remove: "Gỡ",
-      removeOne: "Gỡ “{text}” khỏi hàng đợi",
-      removeHint: "Rút lại tin nhắn này trước khi {name} trả lời",
       alreadyStarted: "Tin nhắn đó đang được trả lời. Dùng Dừng câu trả lời này để kết thúc.",
       removeFailed: "Không thể gỡ tin nhắn.",
       files: "{count} tệp",

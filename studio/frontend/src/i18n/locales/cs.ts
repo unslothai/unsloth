@@ -9275,7 +9275,6 @@ export const cs = {
       backToConversation: "Zpět do aktuální konverzace",
       approvalWaiting: "{name} čeká, až výše uvedenou akci povolíte nebo zamítnete. Pokud neodpovíte do {time}, akce se neprovede.",
       approvalWaitingPanel: "{name} čeká na vaši odpověď v panelu prohlížeče.",
-      preparing: "Připravuje se odpověď…",
     },
     commands: {
       title: "Příkazy",
@@ -9298,14 +9297,7 @@ export const cs = {
       idArg: "ID",
     },
     queue: {
-      label: "Na řadě · {count}",
-      labelHint: "{name} na ně odpoví společně po aktuální odpovědi.",
-      sending: "Odesílání…",
       fromTelegram: "Odesláno z Telegramu",
-      fromWindow: "Odesláno z tohoto okna",
-      remove: "Odebrat",
-      removeOne: "Odebrat „{text}“ z fronty",
-      removeHint: "Stáhnout tuto zprávu dřív, než na ni {name} odpoví",
       alreadyStarted: "Na tuto zprávu už se odpovídá. Ukončíte ji tlačítkem Zastavit tuto odpověď.",
       removeFailed: "Zprávu se nepodařilo odebrat.",
       files: "Soubory: {count}",

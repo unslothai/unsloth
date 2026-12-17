@@ -8756,7 +8756,6 @@ export const ja = {
       backToConversation: "現在の会話に戻る",
       approvalWaiting: "{name} は上の操作の許可または拒否を待っています。{time} 以内に回答しない場合、その操作は実行されません。",
       approvalWaitingPanel: "{name} はブラウザパネルであなたの回答を待っています。",
-      preparing: "返信を準備しています…",
     },
     commands: {
       title: "コマンド",
@@ -8779,14 +8778,7 @@ export const ja = {
       idArg: "ID",
     },
     queue: {
-      label: "次に返信 · {count}",
-      labelHint: "{name} は現在の返信の後に、これらにまとめて返信します。",
-      sending: "送信しています…",
       fromTelegram: "Telegram から送信",
-      fromWindow: "このウィンドウから送信",
-      remove: "削除",
-      removeOne: "「{text}」をキューから削除",
-      removeHint: "{name} が返信する前にこのメッセージを取り下げます",
       alreadyStarted: "そのメッセージにはすでに返信中です。終了するには「この返信を停止」を使ってください。",
       removeFailed: "メッセージを削除できませんでした。",
       files: "{count} 個のファイル",

@@ -9225,7 +9225,6 @@ export const fa = {
       backToConversation: "بازگشت به گفتگوی کنونی",
       approvalWaiting: "{name} منتظر است که به اقدام بالا اجازه دهید یا آن را رد کنید. اگر ظرف {time} پاسخ ندهید، اجرا نمی‌شود.",
       approvalWaitingPanel: "{name} منتظر پاسخ شما در پنل مرورگر است.",
-      preparing: "در حال آماده کردن پاسخ…",
     },
     commands: {
       title: "فرمان‌ها",
@@ -9248,14 +9247,7 @@ export const fa = {
       idArg: "شناسه",
     },
     queue: {
-      label: "در نوبت · {count}",
-      labelHint: "{name} پس از پاسخ کنونی به این‌ها با هم پاسخ می‌دهد.",
-      sending: "در حال ارسال…",
       fromTelegram: "ارسال‌شده از Telegram",
-      fromWindow: "ارسال‌شده از این پنجره",
-      remove: "حذف",
-      removeOne: "حذف «{text}» از صف",
-      removeHint: "این پیام را پیش از آنکه {name} به آن پاسخ دهد پس بگیرید",
       alreadyStarted: "در حال پاسخ دادن به این پیام است. برای پایان دادن به آن از «توقف این پاسخ» استفاده کنید.",
       removeFailed: "حذف پیام ممکن نشد.",
       files: "{count} فایل",

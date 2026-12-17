@@ -13,6 +13,7 @@ import {
   type ClawEventState,
   type CommandCard,
   type PendingSend,
+  resolvePendingSend,
 } from "./events";
 import type { ClawEvent, ClawStatus } from "./types";
 
@@ -29,10 +30,13 @@ interface ClawStore extends ClawEventState {
   /** The saved id of the chat Chat shows, so leaving it for the Claw window can come back to it
    * (a new chat keeps a local id in the runtime while its first reply streams). */
   chatThreadId: string | null;
+  /** Waiting messages the owner removed, hidden while the claw confirms. */
+  withdrawing: string[];
   setStatus: (status: ClawStatus) => void;
   apply: (event: ClawEvent) => void;
   addPending: (send: PendingSend) => void;
   resolvePending: (clientId: string, inboundId: string | null) => void;
+  setWithdrawing: (inboundId: string, on: boolean) => void;
   dropPending: (clientId: string) => void;
   addCard: (card: Omit<CommandCard, "id"> & { id?: string }) => void;
   dismissCard: (id: string) => void;
@@ -86,6 +90,8 @@ export const useClawStore = create<ClawStore>()((set, get) => ({
   commandCards: [],
   unseen: 0,
   lastSeq: 0,
+  savedIds: [],
+  withdrawing: [],
   connection: "idle",
   unavailable: false,
   runThreads: {},
@@ -108,6 +114,7 @@ export const useClawStore = create<ClawStore>()((set, get) => ({
       commandCards: state.commandCards,
       unseen: state.unseen,
       lastSeq: state.lastSeq,
+      savedIds: state.savedIds,
     });
     dispatch(effects);
     for (const effect of effects) {
@@ -115,10 +122,17 @@ export const useClawStore = create<ClawStore>()((set, get) => ({
     }
   },
   addPending: (send) => set((state) => ({ pendingSends: [...state.pendingSends, send] })),
-  // Once the claw has it, its queue (or the conversation) shows the message instead.
-  resolvePending: (clientId) =>
+  resolvePending: (clientId, inboundId) =>
+    set((state) => ({ pendingSends: resolvePendingSend(state, clientId, inboundId) })),
+  setWithdrawing: (inboundId, on) =>
     set((state) => ({
-      pendingSends: state.pendingSends.filter((send) => send.clientId !== clientId),
+      withdrawing: on
+        ? [...state.withdrawing, inboundId]
+        : state.withdrawing.filter((id) => id !== inboundId),
+      // A withdrawn send of this window's is gone for good.
+      pendingSends: on
+        ? state.pendingSends.filter((send) => send.inboundId !== inboundId)
+        : state.pendingSends,
     })),
   dropPending: (clientId) =>
     set((state) => ({ pendingSends: state.pendingSends.filter((s) => s.clientId !== clientId) })),

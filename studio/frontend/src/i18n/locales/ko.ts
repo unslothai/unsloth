@@ -8795,7 +8795,6 @@ export const ko = {
       backToConversation: "현재 대화로 돌아가기",
       approvalWaiting: "{name}이(가) 위 동작의 허용 또는 거부를 기다리고 있습니다. {time} 안에 응답하지 않으면 실행되지 않습니다.",
       approvalWaitingPanel: "{name}이(가) 브라우저 패널에서 응답을 기다리고 있습니다.",
-      preparing: "답변을 준비하고 있습니다…",
     },
     commands: {
       title: "명령",
@@ -8818,14 +8817,7 @@ export const ko = {
       idArg: "ID",
     },
     queue: {
-      label: "다음 차례 · {count}",
-      labelHint: "{name}이(가) 현재 답변 후 이 메시지들에 함께 답합니다.",
-      sending: "보내는 중…",
       fromTelegram: "Telegram에서 보냄",
-      fromWindow: "이 창에서 보냄",
-      remove: "삭제",
-      removeOne: "대기열에서 “{text}” 삭제",
-      removeHint: "{name}이(가) 답하기 전에 이 메시지를 철회합니다",
       alreadyStarted: "이 메시지에는 이미 답하는 중입니다. 끝내려면 이 답변 중지를 사용하세요.",
       removeFailed: "메시지를 삭제하지 못했습니다.",
       files: "파일 {count}개",

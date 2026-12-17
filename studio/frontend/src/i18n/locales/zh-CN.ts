@@ -8692,7 +8692,6 @@ export const zhCN = {
       backToConversation: "返回当前对话",
       approvalWaiting: "{name} 正在等待你允许或拒绝上方的操作。如果你在 {time} 内未回答，该操作将不会运行。",
       approvalWaitingPanel: "{name} 正在等待你在浏览器面板中回答。",
-      preparing: "正在准备回复…",
     },
     commands: {
       title: "命令",
@@ -8715,14 +8714,7 @@ export const zhCN = {
       idArg: "ID",
     },
     queue: {
-      label: "接下来 · {count}",
-      labelHint: "{name} 会在当前回复之后一并回答这些消息。",
-      sending: "正在发送…",
       fromTelegram: "从 Telegram 发送",
-      fromWindow: "从此窗口发送",
-      remove: "移除",
-      removeOne: "从队列中移除“{text}”",
-      removeHint: "在 {name} 回答之前撤回这条消息",
       alreadyStarted: "这条消息已在回复中。使用“停止此次回复”来结束。",
       removeFailed: "无法移除这条消息。",
       files: "{count} 个文件",

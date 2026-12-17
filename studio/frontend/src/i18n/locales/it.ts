@@ -8936,7 +8936,6 @@ export const it = {
       backToConversation: "Torna alla conversazione attuale",
       approvalWaiting: "{name} aspetta che tu consenta o neghi l'azione qui sopra. Se non rispondi entro {time}, non viene eseguita.",
       approvalWaitingPanel: "{name} aspetta la tua risposta nel pannello del browser.",
-      preparing: "Preparazione della risposta…",
     },
     commands: {
       title: "Comandi",
@@ -8959,14 +8958,7 @@ export const it = {
       idArg: "ID",
     },
     queue: {
-      label: "Prossimi · {count}",
-      labelHint: "{name} risponde a questi insieme dopo la risposta attuale.",
-      sending: "Invio…",
       fromTelegram: "Inviato da Telegram",
-      fromWindow: "Inviato da questa finestra",
-      remove: "Rimuovi",
-      removeOne: "Rimuovi «{text}» dalla coda",
-      removeHint: "Ritira questo messaggio prima che {name} risponda",
       alreadyStarted: "A quel messaggio si sta già rispondendo. Usa Interrompi questa risposta per terminarla.",
       removeFailed: "Impossibile rimuovere il messaggio.",
       files: "{count} file",

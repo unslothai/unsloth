@@ -9315,7 +9315,6 @@ export const pl = {
       backToConversation: "Wróć do bieżącej rozmowy",
       approvalWaiting: "{name} czeka, aż zezwolisz na działanie powyżej lub odmówisz. Jeśli nie odpowiesz w ciągu {time}, nie zostanie ono wykonane.",
       approvalWaitingPanel: "{name} czeka na Twoją odpowiedź w panelu przeglądarki.",
-      preparing: "Przygotowywanie odpowiedzi…",
     },
     commands: {
       title: "Polecenia",
@@ -9338,14 +9337,7 @@ export const pl = {
       idArg: "ID",
     },
     queue: {
-      label: "Następne · {count}",
-      labelHint: "{name} odpowie na nie razem po bieżącej odpowiedzi.",
-      sending: "Wysyłanie…",
       fromTelegram: "Wysłano z Telegrama",
-      fromWindow: "Wysłano z tego okna",
-      remove: "Usuń",
-      removeOne: "Usuń „{text}” z kolejki",
-      removeHint: "Wycofaj tę wiadomość, zanim {name} na nią odpowie",
       alreadyStarted: "Na tę wiadomość już trwa odpowiedź. Użyj Zatrzymaj tę odpowiedź, aby ją zakończyć.",
       removeFailed: "Nie udało się usunąć wiadomości.",
       files: "Pliki: {count}",

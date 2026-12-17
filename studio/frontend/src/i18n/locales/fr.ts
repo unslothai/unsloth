@@ -8959,7 +8959,6 @@ export const fr = {
       backToConversation: "Retour à la conversation actuelle",
       approvalWaiting: "{name} attend que vous autorisiez ou refusiez l'action ci-dessus. Sans réponse dans les {time}, elle n'est pas exécutée.",
       approvalWaitingPanel: "{name} attend votre réponse dans le panneau du navigateur.",
-      preparing: "Préparation d'une réponse…",
     },
     commands: {
       title: "Commandes",
@@ -8982,14 +8981,7 @@ export const fr = {
       idArg: "ID",
     },
     queue: {
-      label: "À suivre · {count}",
-      labelHint: "{name} y répond ensemble après la réponse en cours.",
-      sending: "Envoi…",
       fromTelegram: "Envoyé depuis Telegram",
-      fromWindow: "Envoyé depuis cette fenêtre",
-      remove: "Retirer",
-      removeOne: "Retirer « {text} » de la file d'attente",
-      removeHint: "Retirer ce message avant que {name} y réponde",
       alreadyStarted: "Ce message est déjà en cours de réponse. Utilisez Arrêter cette réponse pour y mettre fin.",
       removeFailed: "Impossible de retirer le message.",
       files: "{count} fichiers",

@@ -9262,7 +9262,6 @@ export const id = {
       backToConversation: "Kembali ke percakapan saat ini",
       approvalWaiting: "{name} menunggu Anda mengizinkan atau menolak tindakan di atas. Jika Anda tidak menjawab dalam {time}, tindakan itu tidak dijalankan.",
       approvalWaitingPanel: "{name} menunggu jawaban Anda di panel browser.",
-      preparing: "Menyiapkan balasan…",
     },
     commands: {
       title: "Perintah",
@@ -9285,14 +9284,7 @@ export const id = {
       idArg: "ID",
     },
     queue: {
-      label: "Berikutnya · {count}",
-      labelHint: "{name} menjawab pesan-pesan ini sekaligus setelah balasan saat ini.",
-      sending: "Mengirim…",
       fromTelegram: "Dikirim dari Telegram",
-      fromWindow: "Dikirim dari jendela ini",
-      remove: "Hapus",
-      removeOne: "Hapus “{text}” dari antrean",
-      removeHint: "Tarik pesan ini sebelum {name} menjawabnya",
       alreadyStarted: "Pesan itu sudah sedang dijawab. Gunakan Hentikan balasan ini untuk mengakhirinya.",
       removeFailed: "Pesan tidak dapat dihapus.",
       files: "{count} file",

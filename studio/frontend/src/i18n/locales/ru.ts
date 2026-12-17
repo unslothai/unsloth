@@ -8886,7 +8886,6 @@ export const ru = {
       backToConversation: "Вернуться к текущей беседе",
       approvalWaiting: "{name} ждёт, пока вы разрешите или запретите действие выше. Если вы не ответите в течение {time}, оно не будет выполнено.",
       approvalWaitingPanel: "{name} ждёт вашего ответа в панели браузера.",
-      preparing: "Готовится ответ…",
     },
     commands: {
       title: "Команды",
@@ -8909,14 +8908,7 @@ export const ru = {
       idArg: "ID",
     },
     queue: {
-      label: "Далее · {count}",
-      labelHint: "{name} ответит на них вместе после текущего ответа.",
-      sending: "Отправка…",
       fromTelegram: "Отправлено из Telegram",
-      fromWindow: "Отправлено из этого окна",
-      remove: "Удалить",
-      removeOne: "Удалить «{text}» из очереди",
-      removeHint: "Отозвать это сообщение, пока {name} на него не ответил",
       alreadyStarted: "На это сообщение уже отвечают. Чтобы прервать ответ, нажмите «Остановить ответ».",
       removeFailed: "Не удалось удалить сообщение.",
       files: "Файлов: {count}",

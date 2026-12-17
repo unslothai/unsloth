@@ -9253,7 +9253,6 @@ export const tr = {
       backToConversation: "Geçerli konuşmaya dön",
       approvalWaiting: "{name}, yukarıdaki işleme izin vermenizi veya reddetmenizi bekliyor. {time} içinde yanıt vermezseniz işlem çalıştırılmaz.",
       approvalWaitingPanel: "{name}, tarayıcı panelinde yanıtınızı bekliyor.",
-      preparing: "Yanıt hazırlanıyor…",
     },
     commands: {
       title: "Komutlar",
@@ -9276,14 +9275,7 @@ export const tr = {
       idArg: "ID",
     },
     queue: {
-      label: "Sırada · {count}",
-      labelHint: "{name}, geçerli yanıttan sonra bunları birlikte yanıtlar.",
-      sending: "Gönderiliyor…",
       fromTelegram: "Telegram'dan gönderildi",
-      fromWindow: "Bu pencereden gönderildi",
-      remove: "Kaldır",
-      removeOne: "“{text}” mesajını kuyruktan kaldır",
-      removeHint: "{name} yanıtlamadan önce bu mesajı geri çek",
       alreadyStarted: "Bu mesaj zaten yanıtlanıyor. Bitirmek için “Bu yanıtı durdur” düğmesini kullanın.",
       removeFailed: "Mesaj kaldırılamadı.",
       files: "{count} dosya",

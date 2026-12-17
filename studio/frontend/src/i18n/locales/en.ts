@@ -8907,7 +8907,6 @@ export const en = {
       backToConversation: "Back to the current conversation",
       approvalWaiting: "{name} is waiting for you to allow or deny the action above. If you don't answer within {time}, it isn't run.",
       approvalWaitingPanel: "{name} is waiting for your answer in the browser panel.",
-      preparing: "Preparing a reply…",
     },
     commands: {
       title: "Commands",
@@ -8930,14 +8929,7 @@ export const en = {
       idArg: "ID",
     },
     queue: {
-      label: "Up next · {count}",
-      labelHint: "{name} answers these together after the current reply.",
-      sending: "Sending…",
       fromTelegram: "Sent from Telegram",
-      fromWindow: "Sent from this window",
-      remove: "Remove",
-      removeOne: "Remove “{text}” from the queue",
-      removeHint: "Withdraw this message before {name} answers it",
       alreadyStarted: "That message is already being answered. Use Stop this reply to end it.",
       removeFailed: "Couldn't remove the message.",
       files: "{count} files",

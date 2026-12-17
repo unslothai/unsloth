@@ -8868,7 +8868,6 @@ export const zhTW = {
       backToConversation: "返回目前的對話",
       approvalWaiting: "{name} 正在等候您允許或拒絕上方的動作。如果您未在 {time} 內回覆，就不會執行。",
       approvalWaitingPanel: "{name} 正在等候您在瀏覽器面板中回覆。",
-      preparing: "正在準備回覆…",
     },
     commands: {
       title: "指令",
@@ -8891,14 +8890,7 @@ export const zhTW = {
       idArg: "ID",
     },
     queue: {
-      label: "接下來 · {count}",
-      labelHint: "{name} 會在目前的回覆之後一併回答這些訊息。",
-      sending: "正在傳送…",
       fromTelegram: "從 Telegram 傳送",
-      fromWindow: "從這個視窗傳送",
-      remove: "移除",
-      removeOne: "從佇列中移除「{text}」",
-      removeHint: "在 {name} 回答之前撤回這則訊息",
       alreadyStarted: "這則訊息已在回覆中。使用「停止這次回覆」來結束。",
       removeFailed: "無法移除這則訊息。",
       files: "{count} 個檔案",

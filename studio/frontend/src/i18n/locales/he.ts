@@ -8928,7 +8928,6 @@ export const he = {
       backToConversation: "חזרה לשיחה הנוכחית",
       approvalWaiting: "{name} ממתין שתאשר או תדחה את הפעולה שלמעלה. אם לא תענה תוך {time}, היא לא תורץ.",
       approvalWaitingPanel: "{name} ממתין לתשובה שלך בחלונית הדפדפן.",
-      preparing: "מכין תשובה…",
     },
     commands: {
       title: "פקודות",
@@ -8951,14 +8950,7 @@ export const he = {
       idArg: "מזהה",
     },
     queue: {
-      label: "הבא בתור · {count}",
-      labelHint: "{name} עונה עליהן יחד אחרי התשובה הנוכחית.",
-      sending: "שולח…",
       fromTelegram: "נשלח מ-Telegram",
-      fromWindow: "נשלח מהחלון הזה",
-      remove: "הסרה",
-      removeOne: "הסרת „{text}” מהתור",
-      removeHint: "משיכת ההודעה לפני ש-{name} עונה עליה",
       alreadyStarted: "כבר עונים על ההודעה הזו. השתמש ב„עצירת התשובה הזו” כדי לסיים אותה.",
       removeFailed: "לא ניתן להסיר את ההודעה.",
       files: "{count} קבצים",
