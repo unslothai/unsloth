@@ -178,3 +178,36 @@ def test_this_suite_imports_its_own_tree():
     from pathlib import Path
     backend = Path(__file__).resolve().parents[1]
     assert Path(H.__file__).resolve().is_relative_to(backend), H.__file__
+
+
+def _real_gfx1151() -> bool:
+    try:
+        return bool(
+            torch.version.hip
+            and torch.cuda.is_available()
+            and wp.pitch(wp._arch(torch.device("cuda", 0))) > 0
+        )
+    except Exception:  # noqa: BLE001
+        return False
+
+
+@pytest.mark.skipif(not _real_gfx1151(), reason = "needs a ROCm gfx11 device with the row pitch on")
+def test_real_card_keeps_the_pitch_through_the_pipeline_move(monkeypatch, tmp_path):
+    for name in (PITCH_ENV, H.H3_VAE_FAST_ENV, wp.PITCH_ENV, tunableop.TUNABLEOP_ENV):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setattr(H, "cuda_fast_path_available", lambda vae = None: False)
+    monkeypatch.setattr(tunableop, "is_active", lambda: False)
+    monkeypatch.setattr(tunableop, "results_file", lambda arch: tmp_path / f"{arch}_none.csv")
+    monkeypatch.setattr(H.sys, "platform", "linux")
+    torch.manual_seed(0)
+    ref_vae = AutoencoderKLMiniMaxH3().to("cuda")
+    vae = AutoencoderKLMiniMaxH3()
+    vae.load_state_dict(ref_vae.state_dict())
+    assert H.place_rocm_decoder_pitch(vae, "cuda", speed_mode = "default") == 4
+    vae.to("cuda")
+    for block in vae.decoder.transformer_blocks:
+        assert block.to_q.weight.is_cuda and _padded(block.to_q) and _padded(block.ff)
+    assert LEVER in H.apply_h3_vae_speedups(vae, speed_mode = "default", consumer_gpu = True)
+    x = torch.randn(1, 3, 1024, dtype = torch.bfloat16, device = "cuda")
+    with torch.no_grad():
+        torch.testing.assert_close(vae.decoder(x), ref_vae.decoder(x), rtol = 1e-2, atol = 1e-2)
