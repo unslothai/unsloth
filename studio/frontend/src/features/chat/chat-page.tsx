@@ -4010,7 +4010,9 @@ export function ChatPage({
           : activeThreadId
         : null;
   useEffect(() => {
-    if (!active || !unroutedThreadId) return;
+    // Temporary export creates the row before attachments and messages are
+    // saved. Wait for saveTemporaryChat to clear incognito on success.
+    if (!active || incognito || !unroutedThreadId) return;
     let routed = false;
     const routeToThread = () => {
       if (routed) return;
@@ -4043,7 +4045,7 @@ export function ChatPage({
       routed = true;
       unsubscribe();
     };
-  }, [active, navigate, unroutedThreadId, view, nativeAttachmentTargetKey]);
+  }, [active, incognito, navigate, unroutedThreadId, view, nativeAttachmentTargetKey]);
   // Remembered per saved chat, so a revisit after another project cannot adopt that project's files.
   if (projectChatShownId) {
     nativeAttachmentScopesByThread.current.set(

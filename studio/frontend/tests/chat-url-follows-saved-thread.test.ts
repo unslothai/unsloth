@@ -9,7 +9,7 @@ import { readSrc } from "./helpers/kit.ts";
 
 const page = readSrc("features/chat/chat-page.tsx");
 const start = page.indexOf("const unroutedThreadId =");
-const endMarker = "}, [active, navigate, unroutedThreadId, view, nativeAttachmentTargetKey]);";
+const endMarker = "}, [active, incognito, navigate, unroutedThreadId, view, nativeAttachmentTargetKey]);";
 const end = page.indexOf(endMarker, start);
 
 type Search = Record<string, string | undefined>;
@@ -23,6 +23,7 @@ function openChat({
   view,
   search,
   active = true,
+  incognito = false,
   activeThreadId = null,
   newChatShownId = null,
   projectChatShownId = null,
@@ -31,6 +32,7 @@ function openChat({
   view: Record<string, string | undefined>;
   search: Search;
   active?: boolean;
+  incognito?: boolean;
   activeThreadId?: string | null;
   newChatShownId?: string | null;
   projectChatShownId?: string | null;
@@ -53,6 +55,7 @@ function openChat({
     "view",
     "search",
     "active",
+    "incognito",
     "activeThreadId",
     "newChatShownId",
     "projectChatShownId",
@@ -69,6 +72,7 @@ function openChat({
     view,
     search,
     active,
+    incognito,
     activeThreadId,
     newChatShownId,
     projectChatShownId,
@@ -231,4 +235,29 @@ test("the first confirmed local ID keeps the editor preview paired", () => {
     assert.notEqual(editorPreviewScope(chat.preview.current, undefined, "other", true).key, key);
     chat.leave();
   }
+});
+
+test("a temporary export routes only after uploads and message sync succeed", async () => {
+  const draft = {
+    view: { mode: "single", newThreadNonce: "temporary" },
+    search: { new: "temporary" },
+    newChatShownId: "__LOCALID_temp",
+  };
+  const pending = openChat({ ...draft, incognito: true });
+  pending.save(draft.newChatShownId);
+  await settle();
+  assert.equal(pending.navigations.length, 0);
+  pending.leave();
+
+  const stored = [draft.newChatShownId];
+  const retry = openChat({ ...draft, stored, incognito: true });
+  await settle();
+  assert.equal(retry.navigations.length, 0);
+  retry.leave();
+
+  const saved = openChat({ ...draft, stored, incognito: false });
+  await settle();
+  assert.equal(saved.navigations.length, 1);
+  assert.equal(saved.navigations[0].search(draft.search).thread, draft.newChatShownId);
+  saved.leave();
 });
