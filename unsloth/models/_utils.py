@@ -6791,6 +6791,13 @@ def _unsloth_pre_compute_loss(self, model, inputs, *args, **kwargs):
         return qat_distill_compute_loss(
             self, model, inputs, num_items_in_batch, return_outputs = return_outputs, config = _qad
         )
+    if getattr(self, "label_smoother", None) is not None and "labels" in inputs:
+        # label_smoothing_factor: Trainer shifts only MODEL_FOR_CAUSAL_LM_MAPPING_NAMES, so causal VLMs
+        # (Qwen2.5-VL, Llama 4, ...) would score each token against itself.
+        from .fused_label_smoothing import shift_missed_label_smoothing
+        return shift_missed_label_smoothing(
+            self, model, lambda: self._old_compute_loss(model, inputs, *args, **kwargs)
+        )
     outputs = self._old_compute_loss(model, inputs, *args, **kwargs)
     return outputs
 
