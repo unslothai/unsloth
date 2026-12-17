@@ -614,7 +614,7 @@ export function usePlusMenuSearch(
 export { plusHeadingLabel, plusMenuGroups } from "@/features/chat/stores/plus-menu-prefs-store";
 
 const COMPOSER_SURFACE = ".unsloth-composer-surface";
-const PANEL_GAP = 7;
+const PANEL_GAP = 6;
 
 export interface PlusMenuPlacement {
   width: number;
