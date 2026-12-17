@@ -7205,13 +7205,23 @@ def _hermes_mcp_servers(home: Path) -> Optional[dict]:
     return servers if isinstance(servers, dict) else {}
 
 
+def _same_hermes_path(first: Optional[Path], second: Path) -> bool:
+    # Existing paths may differ in case or Unicode spelling on the same volume.
+    if first is None:
+        return False
+    try:
+        return first.samefile(second)
+    except OSError:
+        # A first launch can select a directory before it exists.
+        return first.resolve(strict = False) == second.resolve(strict = False)
+
+
 def _hermes_source_home(home: Path, *, resume: bool = False) -> Optional[tuple]:
     resumed = _agent_ctx.meta.get("unsloth_resume_hermes") if _agent_ctx else None
     if resumed and os.path.isabs(resumed):
         recipe = _agent_ctx.meta.get("hermes_recipe")
         built = Path(recipe) if isinstance(recipe, str) and os.path.isabs(recipe) else None
         return Path(resumed), resumed, built
-    home_key = home.resolve(strict = False)
     configured = os.environ.get("HERMES_HOME", "").strip()
     built = None
     if configured:
@@ -7226,21 +7236,20 @@ def _hermes_source_home(home: Path, *, resume: bool = False) -> Optional[tuple]:
             # A home Unsloth built (the recipe exports HERMES_HOME=home) points back at its origin.
             built, configured = Path(configured), origin
     source = _hermes_user_home(configured)
-    if source.resolve(strict = False) == home_key:
+    if _same_hermes_path(source, home):
         configured = ""
         source = _hermes_user_home()
-        if source.resolve(strict = False) == home_key:
+        if _same_hermes_path(source, home):
             return None
     return source, configured, built
 
 
 def _with_user_hermes_mcp_servers(config: dict, home: Path, found: tuple) -> None:
-    home_key = home.resolve(strict = False)
     source, configured, built = found
     servers = _hermes_mcp_servers(source)
     if servers is None:
         return
-    if built is not None and built.resolve(strict = False) != home_key:
+    if built is not None and not _same_hermes_path(built, home):
         # Servers added in that saved home (hermes mcp add in the recipe shell); the origin wins a clash.
         inherited = _hermes_mcp_manifest(built)[1]
         local = _hermes_mcp_servers(built) or {}
@@ -7419,7 +7428,7 @@ def _hermes_resume_legacy(home: Path, selected: Path, configured: str, target: s
         return False
     previous = _hermes_user_home(origin, follow_profile = False)
     current = _hermes_user_home(configured, follow_profile = False)
-    if previous.resolve(strict = False) != current.resolve(strict = False):
+    if not _same_hermes_path(previous, current):
         return False
     if not (selected / "state.db").is_file():
         return True
@@ -7433,17 +7442,17 @@ def _hermes_resume_legacy(home: Path, selected: Path, configured: str, target: s
 def _hermes_saved_source(home: Path) -> Optional[Path]:
     recorded = (_read_json_object(home / _HERMES_USER_FILES_MANIFEST) or {}).get("source")
     if isinstance(recorded, str):
-        return Path(recorded).resolve(strict = False)
+        return Path(recorded)
     origin = _hermes_mcp_manifest(home)[0]
     if origin is not None:
-        return _hermes_user_home(origin, follow_profile = False).resolve(strict = False)
+        return _hermes_user_home(origin, follow_profile = False)
     return None
 
 
 def _hermes_session_home(home: Path, source: Path) -> Path:
     # A previous recipe can still be running. Never retarget its links to another profile.
     previous = _hermes_saved_source(home)
-    if previous is None or previous == source:
+    if previous is None or _same_hermes_path(previous, source):
         return home
     suffix = hashlib.sha256(os.fsencode(os.path.normcase(source))).hexdigest()[:16]
     selected = home.with_name(f"hermes-{suffix}")
@@ -7457,7 +7466,7 @@ def _hermes_session_home(home: Path, source: Path) -> Path:
                 if (
                     not candidate.is_symlink()
                     and not _is_junction(candidate)
-                    and _hermes_saved_source(candidate) == source
+                    and _same_hermes_path(_hermes_saved_source(candidate), source)
                 ):
                     return candidate
     return selected
@@ -7469,8 +7478,7 @@ def _hermes_linked_entries(home: Path, source: Path) -> set[str]:
     saved = {
         name
         for name in _HERMES_USER_FILES
-        if os.path.lexists(home / name)
-        and (home / name).resolve(strict = False) != (source / name).resolve(strict = False)
+        if os.path.lexists(home / name) and not _same_hermes_path(home / name, source / name)
     }
     if not saved:
         return set()
@@ -7535,7 +7543,7 @@ def _link_hermes_user_files(home: Path, source: Path) -> None:
         try:
             if name != "SOUL.md":
                 entry.mkdir(parents = True, exist_ok = True, mode = 0o700)
-            if entry == target.resolve(strict = False):
+            if _same_hermes_path(entry, target):
                 continue
             if target.is_symlink() or _is_junction(target):
                 _backup_hermes_entry(target, entry)
@@ -7577,7 +7585,7 @@ def _carry_hermes_mcp_env(home: Path, servers: dict, sources: tuple) -> list:
     carried, local = [], set(found)
     # A saved home's own copies are skipped so a key removed at the origin stays removed.
     for source, skip in sources:
-        if source is None or source.resolve(strict = False) == home.resolve(strict = False):
+        if source is None or _same_hermes_path(source, home):
             continue
         try:
             lines = (source / ".env").read_text(encoding = "utf-8").splitlines()

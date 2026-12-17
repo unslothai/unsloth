@@ -8910,6 +8910,30 @@ def test_hermes_direct_resume_uses_recipe_profile(fake_studio, tmp_path, monkeyp
 
 
 @pytest.mark.parametrize("secondary", [False, True])
+def test_hermes_profile_alias_reuses_the_saved_home(tmp_path, monkeypatch, secondary):
+    home = tmp_path / "hermes"
+    home.mkdir()
+    source = tmp_path / "Profile"
+    source.mkdir()
+    alias = tmp_path / "profile"
+    if secondary:
+        start._write_private_json(
+            home / start._HERMES_USER_FILES_MANIFEST, {"source": str(tmp_path / "first")}
+        )
+    saved = start._hermes_session_home(home, source)
+    saved.mkdir(exist_ok = True)
+    start._write_private_json(saved / start._HERMES_USER_FILES_MANIFEST, {"source": str(source)})
+    # Simulate case-insensitive lookup without changing the spelling returned by resolve().
+    stat = Path.stat
+
+    def lookup(path, *args, **kwargs):
+        return stat(source if path == alias else path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", lookup)
+    assert start._hermes_session_home(home, alias) == saved
+
+
+@pytest.mark.parametrize("secondary", [False, True])
 def test_hermes_resume_follows_a_relocated_native_home(
     fake_studio, tmp_path, monkeypatch, secondary
 ):
