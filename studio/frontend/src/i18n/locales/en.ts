@@ -1448,6 +1448,8 @@ export const en = {
       client: "Create a web client, enable AI agent access and add this redirect URL.",
       paste: "Add your client credentials",
       toolsFailed: "Couldn't load this connector's tools.",
+      showAccount: "Show account",
+      hideAccount: "Hide account",
       showSecret: "Show client secret",
       hideSecret: "Hide client secret",
       desktopClient: "Create a Desktop app client and enable AI agent access.",

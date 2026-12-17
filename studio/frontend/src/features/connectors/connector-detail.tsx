@@ -15,7 +15,9 @@ import { SignInWaiting } from "./connector-connect";
 import {
   ConnectorAddress, ConnectorError, ConnectorLogo, ConnectorSearch, FieldRow, SubpageHeader,
 } from "./connector-layout";
-import { type ConnectorProbe, type ConnectorStatus, discordInstallUrl, filterTools, setToolsEnabled, toolsSummary } from "./connector-model";
+import { type ConnectorProbe, type ConnectorStatus, discordInstallUrl, filterTools, maskAccount, setToolsEnabled, toolsSummary } from "./connector-model";
+import { ViewIcon, ViewOffSlashIcon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import type { SignInState } from "./use-connector-sign-in";
 
 function ToolRow({ tool, enabled, disabled, onChange }: {
@@ -109,6 +111,7 @@ export function ConnectorDetail({
   const waiting = signIn && signIn.status !== "failed";
   const accountBusy = busy || Boolean(waiting);
   const [query, setQuery] = useState("");
+  const [accountShown, setAccountShown] = useState(false);
   const searchable = Boolean(tools && tools.length > 5);
   const filter = searchable ? query.trim() : "";
   const visible = filterTools(tools ?? [], filter);
@@ -185,7 +188,23 @@ export function ConnectorDetail({
                 label={t("settings.tabs.profile")}
                 description={
                   signedIn
-                    ? account ? `${t("settings.connectors.signedIn")} · ${account}` : t("settings.connectors.signedIn")
+                    ? account ? (
+                      <>
+                        {t("settings.connectors.signedIn")} ·{" "}
+                        <button
+                          type="button"
+                          data-connector-account={accountShown ? "shown" : "hidden"}
+                          aria-pressed={accountShown}
+                          title={t(accountShown ? "settings.connectors.hideAccount" : "settings.connectors.showAccount")}
+                          aria-label={t(accountShown ? "settings.connectors.hideAccount" : "settings.connectors.showAccount")}
+                          onClick={() => setAccountShown(!accountShown)}
+                          className="inline-flex items-center gap-1 rounded-sm align-bottom text-foreground hover:underline focus-visible:outline-ring"
+                        >
+                          <span dir="ltr">{accountShown ? account : maskAccount(account)}</span>
+                          <HugeiconsIcon icon={accountShown ? ViewOffSlashIcon : ViewIcon} className="size-3" />
+                        </button>
+                      </>
+                    ) : t("settings.connectors.signedIn")
                     : authState === "expired"
                       ? t("settings.connectors.expired")
                       : t("settings.connectors.signedOut")

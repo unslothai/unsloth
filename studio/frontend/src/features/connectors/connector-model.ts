@@ -84,6 +84,14 @@ export function completeConnectorUrl(value: string): string {
   return `${local ? "http" : "https"}://${trimmed}`;
 }
 
+// Keeps enough to recognise the account in a screenshot or over a shoulder, not enough to read it.
+export function maskAccount(account: string): string {
+  const at = account.lastIndexOf("@");
+  const [name, domain] = at > 0 ? [account.slice(0, at), account.slice(at)] : [account, ""];
+  const lead = name.startsWith("@") ? 2 : 1;
+  return `${name.slice(0, lead)}${"•".repeat(Math.min(6, Math.max(2, name.length - lead)))}${domain}`;
+}
+
 export function canParseUrl(value: string): boolean {
   return parseUrl(value) !== null;
 }

@@ -21,6 +21,7 @@ import {
   connectorForServer,
   connectorStatus,
   isSafeAuthorizationUrl,
+  maskAccount,
   menuConnectors,
   tokenHeaders,
   googleWorkspaceMatches,
@@ -190,6 +191,12 @@ test("connectors that need the user lead the list and the rest keep their order"
     (row) => ({ tone: "muted", label: "", ...status[row.kind] }),
   );
   assert.deepEqual(sorted.map((row) => row.index), [1, 3, 0, 2]);
+});
+
+test("the signed-in account is masked until the user asks to see it", () => {
+  assert.equal(maskAccount("ada.lovelace@example.com"), "a••••••@example.com");
+  assert.equal(maskAccount("@studio_bot"), "@s••••••");
+  assert.equal(maskAccount("Al"), "A••");
 });
 
 test("explicit sign-in state takes precedence over provider error text", () => {
