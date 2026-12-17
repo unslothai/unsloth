@@ -251,8 +251,21 @@ def _oauth_client(
     return client_id, client_secret or None
 
 
+_MASKED_TOKEN_CONNECTORS = ("discord", "github")
+
+
+def _masked_token_unchanged(row: dict, url: str, use_oauth: bool, headers: dict | None) -> bool:
+    # The MCP editor echoes the redacted header on both Test and Save.
+    return (
+        row.get("connector_id") in _MASKED_TOKEN_CONNECTORS
+        and url == row["url"]
+        and not use_oauth
+        and headers == {"Authorization": ""}
+    )
+
+
 def _visible_headers(row: dict, include_headers: bool) -> dict | None:
-    if row.get("connector_id") in ("discord", "github"):
+    if row.get("connector_id") in _MASKED_TOKEN_CONNECTORS:
         return {"Authorization": ""} if include_headers else None
     # A managed editor row's headers carry the editor's capability token, which no client needs.
     if include_headers and row.get("builtin_id") not in editors.EDITORS:
@@ -761,6 +774,13 @@ async def update_mcp_server(
     if not old:
         raise HTTPException(status_code = 404, detail = "MCP server not found")
     changes = _changes_from_payload(payload)
+    if _masked_token_unchanged(
+        old,
+        changes.get("url", old["url"]),
+        changes.get("use_oauth", old["use_oauth"]),
+        payload.headers,
+    ):
+        changes["headers_json"] = old.get("headers_json")
     if old.get("builtin_id"):
         _require_managed_access(via_api_key, no_credential)
         if payload.model_fields_set != {"is_enabled"} or payload.is_enabled is not False:
@@ -772,7 +792,7 @@ async def update_mcp_server(
         changes["connector_id"] = None
         changes.setdefault("oauth_client_id", None)
         changes.setdefault("oauth_client_secret", None)
-        if old.get("connector_id") in ("discord", "github"):
+        if old.get("connector_id") in _MASKED_TOKEN_CONNECTORS:
             changes.setdefault("headers_json", None)
         if old.get("connector_id") == "slack":
             changes["slack_permissions"] = None
@@ -1079,10 +1099,10 @@ async def test_mcp_server(
     headers = _normalize_headers(payload.headers)
     use_oauth = payload.use_oauth and not is_stdio(url)
     client_id, client_secret = _oauth_client(payload.oauth_client_id, payload.oauth_client_secret)
-    saved = (
-        mcp_servers_db.get_server(payload.server_id) if use_oauth and payload.server_id else None
-    )
-    if not saved or saved.get("url") != url:
+    saved = mcp_servers_db.get_server(payload.server_id) if payload.server_id else None
+    if saved and _masked_token_unchanged(saved, url, use_oauth, headers):
+        headers = parse_server_headers(saved)
+    if not use_oauth or not saved or saved.get("url") != url:
         saved = {}
     if client_id and not client_secret and saved.get("oauth_client_id") == client_id:
         client_secret = saved.get("oauth_client_secret")
