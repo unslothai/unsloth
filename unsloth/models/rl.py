@@ -6493,6 +6493,29 @@ def release_tree_namespace_patches():
     return restored
 
 
+# AsyncGRPO patches once at trainer init: model -> [epoch, {args: patch}], re-run before its next forward after a release.
+_TREE_REPATCH = weakref.WeakKeyDictionary()
+
+
+@torch.compiler.disable
+def _tree_repatch_hook(module, args):
+    state = _TREE_REPATCH.get(module)
+    if state is not None and state[0] != _TREE_NAMESPACE_EPOCH[0]:
+        state[0] = _TREE_NAMESPACE_EPOCH[0]
+        for patch_args, patch in list(state[1].items()):
+            patch(module, *patch_args)
+
+
+def _keep_tree_patched(model, patch, *args):
+    if not isinstance(model, torch.nn.Module):
+        return
+    state = _TREE_REPATCH.get(model)
+    if state is None:
+        state = _TREE_REPATCH[model] = [_TREE_NAMESPACE_EPOCH[0], {}]
+        model.register_forward_pre_hook(_tree_repatch_hook)
+    state[1][args] = patch
+
+
 def _stock_patch_tree(original, model, *args):
     # TRL's own patch_tree_* writes into sys.modules[type(model).forward.__module__], which for an Unsloth-compiled
     # model is transformers' modeling module: record what it replaced, so the next compile reads the real source.
@@ -6653,6 +6676,7 @@ def _unsloth_patch_tree_gdn(original):
     # while its gated DeltaNet layers read the compiled one (so the scan would silently run across samples).
     # Patch the namespace each layer actually reads instead.
     def patch_tree_gdn(model):
+        _keep_tree_patched(model, patch_tree_gdn)
         target = model.get_base_model() if hasattr(model, "get_base_model") else model
         stock = _stock_patch_tree(original, target)
         plan = _tree_gdn_plan(target, (_TREE_GDN_NAMES,))
@@ -6744,6 +6768,7 @@ def _unsloth_patch_tree_recurrent(original):
     # an Unsloth-compiled model's layers keep reading unpatched functions from the compiled namespace. Patch the
     # namespace each layer actually reads, as for patch_tree_gdn.
     def patch_tree_recurrent(model, layer_type):
+        _keep_tree_patched(model, patch_tree_recurrent, layer_type)
         target = model.get_base_model() if hasattr(model, "get_base_model") else model
         stock = _stock_patch_tree(original, target, layer_type)
         families = _TREE_RECURRENT_FAMILIES.get(layer_type)

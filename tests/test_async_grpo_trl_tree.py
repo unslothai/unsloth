@@ -88,6 +88,8 @@ NAMES = (
     "_tree_gdn_callers",
     "_tree_gdn_plan",
     "record_tree_namespace_patch",
+    "_tree_repatch_hook",
+    "_keep_tree_patched",
     "_stock_patch_tree",
     "_patch_tree_gdn_namespace",
     "_unsloth_patch_tree_gdn",
