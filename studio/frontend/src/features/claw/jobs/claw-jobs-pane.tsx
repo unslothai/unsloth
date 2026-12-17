@@ -183,7 +183,7 @@ function HeartbeatCard({ data, reload }: { data: ClawJobs; reload: () => void })
       <HugeiconsIcon icon={FavouriteIcon} strokeWidth={1.75} className="size-5 text-rose-500" />
       <div className="flex min-w-0 flex-1 flex-col">
         <span className="text-ui-15 font-semibold">{t("claw.jobs.heartbeat")}</span>
-        <span className="truncate text-ui-13 text-muted-foreground">
+        <span className="line-clamp-2 text-ui-13 text-muted-foreground">
           {beat.running ? (
             <span className="flex items-center gap-1.5">
               <Spinner className="size-3" />

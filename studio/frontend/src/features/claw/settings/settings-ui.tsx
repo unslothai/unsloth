@@ -55,7 +55,8 @@ export function SettingsRow({
           description && "pb-0",
         )}
       >
-        <span className="flex items-center gap-1.5 text-ui-15 text-foreground">
+        {/* Shrinks before the control wraps under it; a wide control still takes its own line. */}
+        <span className="flex min-w-0 flex-[1_1_12rem] items-center gap-1.5 text-ui-15 text-foreground">
           {label}
           {hint ? (
             <Tooltip>

@@ -88,7 +88,7 @@ export function ClawConversationMenu({ compact }: { compact: boolean }): ReactEl
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="end"
-        className="app-user-menu menu-soft-surface max-h-[60vh] w-64 overflow-y-auto rounded-[14px] border-0 font-heading ring-0"
+        className="app-user-menu menu-soft-surface max-h-[min(60vh,var(--radix-dropdown-menu-content-available-height))] w-64 overflow-y-auto rounded-[14px] border-0 font-heading ring-0"
       >
         {items === null && !failed ? (
           <div className="flex items-center justify-center p-3">

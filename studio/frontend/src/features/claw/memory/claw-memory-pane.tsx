@@ -149,7 +149,7 @@ export function ClawMemoryPane(): ReactElement {
           );
         })}
       </div>
-      <div className="flex min-h-[22rem] flex-1 flex-col overflow-hidden rounded-[20px] border border-border dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.05*var(--contrast-wash-gain,1)))]">
+      <div className="flex min-h-[calc(22rem*var(--ui-space-scale,1))] flex-1 flex-col overflow-hidden rounded-[20px] border border-border dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.05*var(--contrast-wash-gain,1)))]">
         <div className="flex items-center gap-3 border-b border-border/60 px-4 py-2">
           <span className="font-mono text-ui-13 font-semibold">{selected}</span>
           <span className="truncate text-ui-12 text-muted-foreground">

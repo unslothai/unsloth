@@ -16,6 +16,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { type FC, type ReactNode, useEffect, useState } from "react";
 import { authFetch } from "@/features/auth";
 import { useT } from "@/i18n";
+import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
 import { cn } from "@/lib/utils";
 import { clawSentFileUrl, clawWorkspaceFileUrl } from "../api";
 import { useInClawThread } from "../claw-thread-context";
@@ -62,15 +63,16 @@ function useClawFileUrl(url: string | null): string | null {
   return objectUrl;
 }
 
+/** Read with the session's credentials, then saved as Studio saves files (a native dialog in the
+ * desktop app). */
 async function download(url: string, name: string): Promise<void> {
   const response = await authFetch(url);
   if (!response.ok) return;
-  const objectUrl = URL.createObjectURL(await response.blob());
-  const link = document.createElement("a");
-  link.href = objectUrl;
-  link.download = name;
-  link.click();
-  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000);
+  try {
+    await downloadFile(await response.blob(), name);
+  } catch (error) {
+    if (!isDownloadCancelled(error)) throw error;
+  }
 }
 
 function sizeLabel(bytes: number | undefined): string {
