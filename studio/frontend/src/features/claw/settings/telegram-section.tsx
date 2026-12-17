@@ -12,6 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { useT } from "@/i18n";
+import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { openLink } from "@/lib/open-link";
 import {
   cancelTelegramPairing,
@@ -100,7 +101,8 @@ export function TelegramPairingCard({
                 aria-label={t("claw.settings.pairing.copy")}
                 title={copied ? t("claw.settings.pairing.copied") : t("claw.settings.pairing.copy")}
                 onClick={() => {
-                  void navigator.clipboard?.writeText(message).then(() => {
+                  void copyToClipboard(message).then((ok) => {
+                    if (!ok) return;
                     setCopied(true);
                     window.setTimeout(() => setCopied(false), 1500);
                   });
