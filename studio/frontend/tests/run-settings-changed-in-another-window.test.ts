@@ -460,3 +460,32 @@ test("the sampling footer releases both moved and unchanged recommendations", ()
   assert.deepEqual(state.presetEditedKeys, ["topK"]);
   assert.equal(localStorageFake.get(CROSS_WINDOW_EDIT_KEY), release);
 });
+
+test("a custom preset's numeric limit stays fixed at the sender's context size", async () => {
+  const { mergeBackendRecommendedInference } = await import(
+    "../src/features/chat/presets/preset-policy.ts"
+  );
+  useChatRuntimeStore.setState({
+    rememberParamsPerModel: true, paramsByModel: {},
+    activePreset: "Default", activePresetSource: "builtin-default", presetEditedKeys: [],
+    params: { ...useChatRuntimeStore.getState().params, checkpoint: MODEL, maxTokens: 1024 },
+  });
+  const state = useChatRuntimeStore.getState();
+  state.setParams(state.params, { fromModelDefaults: true, maxTokensCap: 8192 });
+  state.setParams({ ...state.params, maxTokens: 8192 }, { fromPreset: true, pinsSampling: true });
+  const preset = localStorageFake.get(CROSS_WINDOW_EDIT_KEY)!;
+  assert.equal(JSON.parse(preset).rememberedMaxTokens, 8192);
+  state.setParams({ ...state.params, maxTokens: 32768 }, { fromModelDefaults: true, maxTokensCap: 32768 });
+  deliver(preset);
+  const after = useChatRuntimeStore.getState();
+  assert.equal(after.params.maxTokens, 8192);
+  const replay = mergeBackendRecommendedInference({
+    current: after.params,
+    response: { is_gguf: true, context_length: 32768 },
+    modelId: MODEL,
+    presetSource: after.activePresetSource,
+    presetEditedKeys: after.presetEditedKeys,
+    loadedContextLength: 32768,
+  });
+  assert.equal(replay.maxTokens, 8192);
+});

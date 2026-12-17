@@ -4039,7 +4039,14 @@ function persistParamEdit(
           key,
           state.activePresetSource === "custom" || state.presetEditedKeys.includes(key),
         ]));
-  broadcastParamEdit(modelId, { ...changedParams, ...defaults }, samplingHolds, rememberedChanges.maxTokens, defaults);
+  // Presets store a literal token limit, even when it equals the sender's window.
+  broadcastParamEdit(
+    modelId,
+    { ...changedParams, ...defaults },
+    samplingHolds,
+    defaults ? defaults.maxTokens : rememberedChanges.maxTokens,
+    defaults,
+  );
 }
 
 function broadcastParamEdit(
@@ -7585,7 +7592,7 @@ function adoptParamsFromAnotherWindow(
   }
   if (live) noteThreadScopedDefaults(received);
   const windowSize = rememberedWindow(checkpoint);
-  const maxIntent = rememberedMaxTokens === REMEMBERED_MAX_TOKENS_MAX;
+  const maxIntent = !Array.isArray(forgetKeys) && rememberedMaxTokens === REMEMBERED_MAX_TOKENS_MAX;
   if (windowSize !== null && typeof adopted.maxTokens === "number") {
     adopted.maxTokens = maxIntent ? windowSize : Math.min(adopted.maxTokens, windowSize);
   }
