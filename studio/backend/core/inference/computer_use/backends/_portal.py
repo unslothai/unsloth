@@ -120,9 +120,7 @@ def _desktop_name() -> str:
 
 @contextlib.contextmanager
 def _identifiable():
-    """The portal names a caller by opening /proc/<pid>/root on its first call, then caches that per bus
-    connection. tools.py clears PR_SET_DUMPABLE, which makes that root unreadable (AccessDenied, see
-    flatpak/xdg-desktop-portal#785), so lift the flag for that one call only."""
+    """Lift PR_SET_DUMPABLE (tools.py clears it) so the portal can read /proc/<pid>/root on first call."""
     with _dumpable_lock:
         try:
             prctl = ctypes.CDLL(None).prctl if sys.platform == "linux" else None

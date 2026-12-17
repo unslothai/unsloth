@@ -115,7 +115,6 @@ class FakePortal:
         return path
 
     def _identify(self, sender: str) -> "str | None":
-        """As xdg-desktop-portal's open_flatpak_info: open the caller's /proc root, cached per sender."""
         if sender in self.identified:
             return None
         reply = self.lookup.send_and_get_reply(message_bus.GetConnectionUnixProcessID(sender))
@@ -685,7 +684,6 @@ print(json.dumps(seen))
 
 @pytest.mark.parametrize("state, dumpable", [("hardened", 0), ("plain", 1)])
 def test_the_portal_can_name_a_server_the_python_tool_hardened(bus, state, dumpable):
-    # #24115: a non-dumpable caller's /proc root is unreadable, so the portal refused every call.
     env = dict(os.environ, PYTHONPATH = os.pathsep.join(sys.path))
     run = subprocess.run(
         [sys.executable, "-c", _HARDENED_CLIENT, state],
