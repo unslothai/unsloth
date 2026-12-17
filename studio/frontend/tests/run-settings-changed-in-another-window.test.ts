@@ -417,3 +417,46 @@ test("a pending chat edit and a newer received default both survive stale hydrat
   assert.equal(useChatRuntimeStore.getState().params.temperature, 0.2);
   state.applyThreadScopedSettings(null, null);
 });
+
+test("an edit before a switch does not fence the next model's remembered temperature", async () => {
+  const other = "unsloth/other-before-hydration";
+  useChatRuntimeStore.setState({
+    settingsHydrated: false, rememberParamsPerModel: true, paramsByModel: {},
+    activeThreadId: null,
+    params: { ...useChatRuntimeStore.getState().params, checkpoint: MODEL, temperature: 0.6 },
+  });
+  settingsHttp.settings = {
+    rememberParamsPerModel: true, inferenceParams: { temperature: 0.5 },
+    inferenceParamsByModel: { [other]: { temperature: 1 } },
+  };
+  settingsHttp.hold();
+  const hydrate = useChatRuntimeStore.getState().hydratePersistedSettings();
+  deliver(JSON.stringify({ key: "inferenceParams", checkpoint: MODEL, raw: '{"temperature":0.2}' }));
+  const state = useChatRuntimeStore.getState();
+  state.setParams({ ...state.params, checkpoint: other, temperature: 0.6 }, { fromModelDefaults: true });
+  settingsHttp.release?.();
+  await hydrate;
+  const after = useChatRuntimeStore.getState();
+  assert.equal(after.params.temperature, 1);
+  assert.equal(after.paramsByModel[MODEL]?.temperature, 0.2);
+});
+
+test("the sampling footer releases both moved and unchanged recommendations", () => {
+  useChatRuntimeStore.setState({
+    rememberParamsPerModel: false, activePreset: "Default", activePresetSource: "modified",
+    presetEditedKeys: ["temperature", "topP", "topK"],
+    params: { ...useChatRuntimeStore.getState().params, checkpoint: MODEL, temperature: 0.2, topP: 0.9 },
+  });
+  const receiver = useChatRuntimeStore.getState();
+  receiver.setParams({ ...receiver.params, temperature: 0.6, topP: 0.9 });
+  const numbers = localStorageFake.get(CROSS_WINDOW_EDIT_KEY)!;
+  receiver.releasePresetEditedKeys(["temperature", "topP"]);
+  const release = localStorageFake.get(CROSS_WINDOW_EDIT_KEY)!;
+  useChatRuntimeStore.setState(receiver);
+  deliver(numbers);
+  deliver(release);
+  const state = useChatRuntimeStore.getState();
+  assert.equal(state.params.temperature, 0.6);
+  assert.deepEqual(state.presetEditedKeys, ["topK"]);
+  assert.equal(localStorageFake.get(CROSS_WINDOW_EDIT_KEY), release);
+});

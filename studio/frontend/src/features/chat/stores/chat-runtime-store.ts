@@ -4039,16 +4039,26 @@ function persistParamEdit(
           key,
           state.activePresetSource === "custom" || state.presetEditedKeys.includes(key),
         ]));
+  broadcastParamEdit(modelId, { ...changedParams, ...defaults }, samplingHolds, rememberedChanges.maxTokens, defaults);
+}
+
+function broadcastParamEdit(
+  checkpoint: string | undefined,
+  values: PersistedInferenceParams,
+  samplingHolds: Partial<Record<RecommendedSamplingKey, boolean>>,
+  rememberedMaxTokens?: number,
+  defaults?: PersistedInferenceParams,
+): void {
   writeStorageValue(
     CROSS_WINDOW_EDIT_KEY,
     JSON.stringify({
       key: CROSS_WINDOW_PARAMS_EDIT,
-      raw: JSON.stringify({ ...changedParams, ...defaults }),
+      raw: JSON.stringify(values),
       forgetKeys: defaults && Object.keys(defaults),
       samplingHolds,
       // A receiver may have a different context window, or no load at all.
-      rememberedMaxTokens: rememberedChanges.maxTokens,
-      checkpoint: modelId,
+      rememberedMaxTokens,
+      checkpoint,
       nonce: Math.random(),
     }),
   );
@@ -4125,7 +4135,10 @@ function getHydratedPresetState(
 }
 
 // Received edits have already been merged as canonical per-model patches.
-const receivedParamVersions = new Map<PersistedInferenceParamKey, number>();
+const receivedParamVersions = new Map<
+  PersistedInferenceParamKey,
+  { version: number; checkpoint: string }
+>();
 const releasedBeforeHydration = new Set<RecommendedSamplingKey>();
 
 function pickLocallyEditedParams(
@@ -4135,7 +4148,7 @@ function pickLocallyEditedParams(
   const edited: PersistedInferenceParams = {};
   for (const key of REMEMBERED_INFERENCE_PARAM_KEYS) {
     const version = inferenceParamMutationVersions()[key];
-    if (version !== versions.inferenceParams[key] && version !== receivedParamVersions.get(key)) {
+    if (version !== versions.inferenceParams[key] && version !== receivedParamVersions.get(key)?.version) {
       setInferenceParam(edited as InferenceParams, key, params[key]);
     }
   }
@@ -4265,7 +4278,7 @@ function getHydratedSettingsState(
   for (const key of PERSISTED_INFERENCE_PARAM_KEYS) {
     const value = settings.inferenceParams?.[key];
     if (value !== undefined && isHeldThreadScopedField(key)) {
-      if ((receivedParamVersions.get(key) ?? 0) <= versions.inferenceParams[key]) {
+      if ((receivedParamVersions.get(key)?.version ?? 0) <= versions.inferenceParams[key]) {
         hydratedDefaultsByHeldField.set(key, value);
       }
       continue;
@@ -4429,9 +4442,14 @@ function getHydratedSettingsState(
     const replayed = { ...params };
     for (const key of REMEMBERED_INFERENCE_PARAM_KEYS) {
       const value = remembered[key];
+      const version = inferenceParamMutationVersions()[key];
+      const received = receivedParamVersions.get(key);
+      // A newer installation default must not prevent a different model
+      // from restoring its own remembered value after a mid-request switch.
       if (
         value !== undefined &&
-        inferenceParamMutationVersions()[key] === versions.inferenceParams[key]
+        (version === versions.inferenceParams[key] ||
+          (received?.version === version && received.checkpoint !== checkpoint))
       ) {
         setInferenceParam(replayed, key, value);
       }
@@ -5679,7 +5697,11 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       if (getPresetSource(state.activePreset) === "custom") return state;
       const released = state.presetEditedKeys.filter((key) => keys.includes(key));
       if (released.length === 0) return state;
-      saveSettingsPatch({ presetEditedKeys: keptKeysMap(released, false) });
+      const releasedHolds = keptKeysMap(released, false);
+      saveSettingsPatch({ presetEditedKeys: releasedHolds });
+      // The sampling footer restores the numbers first. Release holds even
+      // for sliders already at their recommendation, which sent no edit.
+      broadcastParamEdit(state.params.checkpoint, {}, releasedHolds);
       return {
         presetEditedKeys: state.presetEditedKeys.filter(
           (key) => !keys.includes(key),
@@ -7557,7 +7579,7 @@ function adoptParamsFromAnotherWindow(
     if (!live) continue;
     // Protect the installation default even when this chat owns the slider.
     const version = ++inferenceParamMutationVersions()[key];
-    if (!state.settingsHydrated) receivedParamVersions.set(key, version);
+    if (!state.settingsHydrated) receivedParamVersions.set(key, { version, checkpoint });
     if (isThreadScopedParamKey(key) && openChatHolds(key)) continue;
     (adopted as Record<string, unknown>)[key] = changed[key];
   }
