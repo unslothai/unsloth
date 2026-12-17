@@ -7844,11 +7844,13 @@ export const sv = {
   },
   chatPage: {
     reasoningPrefix: {
-      title: "Läsa om hela chatten?",
-      thinkingBody: "Den här modellen skriver tänkinställningen i början av sin prompt, så nästa svar måste först bearbeta chatten igen från början (cirka {tokens} token).",
-      effortBody: "Den här modellen skriver resonemangsnivån i början av sin prompt, så nästa svar måste först bearbeta chatten igen från början (cirka {tokens} token).",
-      keep: "Behåll nuvarande inställning",
-      change: "Ändra ändå",
+      effort: "Ansträngningsnivån ”{effort}” kan fördröja nästa svar",
+      thinkingOn: "Att slå på tänkande kan fördröja nästa svar",
+      thinkingOff: "Att stänga av tänkande kan fördröja nästa svar",
+      body: "Modellen kan behöva bearbeta hela chatten igen ({tokens} token).",
+      restore: "Återställ ”{effort}”",
+      restoreOn: "Slå på tänkande igen",
+      restoreOff: "Stäng av tänkande igen",
     },
     newChat: "Ny chatt",
     projectLocation: "Projektplats",

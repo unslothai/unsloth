@@ -7670,11 +7670,13 @@ export const en = {
   },
   chatPage: {
     reasoningPrefix: {
-      title: "Re-read the whole chat?",
-      thinkingBody: "This model writes the thinking setting at the start of its prompt, so the next reply has to process the chat again from the beginning (about {tokens} tokens) before it starts.",
-      effortBody: "This model writes the reasoning effort at the start of its prompt, so the next reply has to process the chat again from the beginning (about {tokens} tokens) before it starts.",
-      keep: "Keep current setting",
-      change: "Change anyway",
+      effort: "{effort} effort may delay the next reply",
+      thinkingOn: "Turning Thinking on may delay the next reply",
+      thinkingOff: "Turning Thinking off may delay the next reply",
+      body: "The model may need to reprocess the entire chat ({tokens} tokens).",
+      restore: "Restore {effort}",
+      restoreOn: "Turn Thinking back on",
+      restoreOff: "Turn Thinking back off",
     },
     newChat: "New chat",
     projectLocation: "Project location",

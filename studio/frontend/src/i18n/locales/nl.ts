@@ -8067,11 +8067,13 @@ export const nl = {
   },
   chatPage: {
     reasoningPrefix: {
-      title: "De hele chat opnieuw lezen?",
-      thinkingBody: "Dit model zet de denkinstelling aan het begin van zijn prompt, dus het volgende antwoord moet de chat eerst opnieuw vanaf het begin verwerken (ongeveer {tokens} tokens).",
-      effortBody: "Dit model zet de redeneerinspanning aan het begin van zijn prompt, dus het volgende antwoord moet de chat eerst opnieuw vanaf het begin verwerken (ongeveer {tokens} tokens).",
-      keep: "Huidige instelling behouden",
-      change: "Toch wijzigen",
+      effort: "Het inspanningsniveau ‘{effort}’ kan het volgende antwoord vertragen",
+      thinkingOn: "Denken inschakelen kan het volgende antwoord vertragen",
+      thinkingOff: "Denken uitschakelen kan het volgende antwoord vertragen",
+      body: "Het model moet mogelijk de hele chat opnieuw verwerken ({tokens} tokens).",
+      restore: "‘{effort}’ herstellen",
+      restoreOn: "Denken weer inschakelen",
+      restoreOff: "Denken weer uitschakelen",
     },
     newChat: "Nieuwe chat",
     projectLocation: "Projectlocatie",

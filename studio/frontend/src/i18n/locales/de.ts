@@ -7688,11 +7688,13 @@ export const de = {
   },
   chatPage: {
     reasoningPrefix: {
-      title: "Den ganzen Chat neu lesen?",
-      thinkingBody: "Dieses Modell schreibt die Denk-Einstellung an den Anfang seines Prompts, daher muss die nächste Antwort den Chat erst wieder von vorn verarbeiten (etwa {tokens} Tokens).",
-      effortBody: "Dieses Modell schreibt den Denkaufwand an den Anfang seines Prompts, daher muss die nächste Antwort den Chat erst wieder von vorn verarbeiten (etwa {tokens} Tokens).",
-      keep: "Aktuelle Einstellung behalten",
-      change: "Trotzdem ändern",
+      effort: "Die Stufe „{effort}“ kann die nächste Antwort verzögern",
+      thinkingOn: "Das Einschalten von „Denken“ kann die nächste Antwort verzögern",
+      thinkingOff: "Das Ausschalten von „Denken“ kann die nächste Antwort verzögern",
+      body: "Das Modell muss möglicherweise den gesamten Chat erneut verarbeiten ({tokens} Tokens).",
+      restore: "„{effort}“ wiederherstellen",
+      restoreOn: "Denken wieder einschalten",
+      restoreOff: "Denken wieder ausschalten",
     },
     newChat: "Neuer Chat",
     projectLocation: "Projektspeicherort",

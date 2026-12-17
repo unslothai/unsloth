@@ -7539,11 +7539,13 @@ export const ko = {
   },
   chatPage: {
     reasoningPrefix: {
-      title: "채팅 전체를 다시 읽을까요?",
-      thinkingBody: "이 모델은 사고 설정을 프롬프트 맨 앞에 쓰므로, 다음 답변 전에 채팅을 처음부터 다시 처리해야 합니다(약 {tokens}개 토큰).",
-      effortBody: "이 모델은 추론 수준을 프롬프트 맨 앞에 쓰므로, 다음 답변 전에 채팅을 처음부터 다시 처리해야 합니다(약 {tokens}개 토큰).",
-      keep: "현재 설정 유지",
-      change: "그래도 변경",
+      effort: "추론 수준을 ‘{effort}’으로 설정하면 다음 답변이 늦어질 수 있습니다",
+      thinkingOn: "생각을 켜면 다음 답변이 늦어질 수 있습니다",
+      thinkingOff: "생각을 끄면 다음 답변이 늦어질 수 있습니다",
+      body: "모델이 전체 채팅({tokens}개 토큰)을 다시 처리해야 할 수 있습니다.",
+      restore: "‘{effort}’ 복원",
+      restoreOn: "생각 다시 켜기",
+      restoreOff: "생각 다시 끄기",
     },
     newChat: "새 채팅",
     projectLocation: "프로젝트 위치",

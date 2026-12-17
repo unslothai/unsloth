@@ -7613,11 +7613,13 @@ export const zhTW = {
   },
   chatPage: {
     reasoningPrefix: {
-      title: "要重新讀取整個對話嗎？",
-      thinkingBody: "此模型會把思考設定寫在提示詞開頭，因此下一則回覆開始前需要從頭重新處理整個對話（約 {tokens} 個 token）。",
-      effortBody: "此模型會把推理強度寫在提示詞開頭，因此下一則回覆開始前需要從頭重新處理整個對話（約 {tokens} 個 token）。",
-      keep: "保留目前設定",
-      change: "仍要變更",
+      effort: "將推理強度設為「{effort}」可能會延遲下一則回覆",
+      thinkingOn: "開啟思考可能會延遲下一則回覆",
+      thinkingOff: "關閉思考可能會延遲下一則回覆",
+      body: "模型可能需要重新處理整個對話（{tokens} 個 token）。",
+      restore: "還原為「{effort}」",
+      restoreOn: "重新開啟思考",
+      restoreOff: "重新關閉思考",
     },
     newChat: "新聊天",
     projectLocation: "專案位置",

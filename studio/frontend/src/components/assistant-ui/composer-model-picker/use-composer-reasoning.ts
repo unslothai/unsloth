@@ -21,16 +21,15 @@ import {
 } from "@/features/chat/stores/compare-reasoning-store";
 import { useExternalProvidersStore } from "@/features/chat/stores/external-providers-store";
 import { applyQwenThinkingParams } from "@/features/chat/utils/qwen-params";
-import { type TranslationKey, useT } from "@/i18n";
+import { useT } from "@/i18n";
 import { useEffect, useSyncExternalStore } from "react";
 import {
   OFF_LEVEL,
   type SliderLevel,
-  effortLabel,
+  localizedEffortLabel,
   sliderLevels,
   sliderValue,
 } from "./picker-model";
-import { guardReasoningChange } from "@/features/chat/lib/reasoning-prefix-guard";
 
 export interface ComposerReasoning {
   disabled: boolean;
@@ -50,16 +49,6 @@ export interface ComposerReasoning {
   setPreserve: (next: boolean) => void;
   chipLabel: string | null;
 }
-
-const EFFORT_TEXT: Readonly<Record<string, TranslationKey>> = {
-  [OFF_LEVEL]: "composerModelPicker.effort.off",
-  none: "composerModelPicker.effort.none",
-  minimal: "composerModelPicker.effort.minimal",
-  low: "composerModelPicker.effort.low",
-  medium: "composerModelPicker.effort.medium",
-  high: "composerModelPicker.effort.high",
-  max: "composerModelPicker.effort.max",
-};
 
 export interface ComposerReasoningPane {
   key: ComparePaneKey;
@@ -192,18 +181,8 @@ export function useComposerReasoning(
     (style === "reasoning_effort" || style === "enable_thinking_effort");
   const offStop = isEffort && supportsOff && !lockedOn;
   const t = useT();
-  const effortText = (level: string) => {
-    const label = effortLabel(level, externalSelection?.modelId);
-    if (level === "xhigh") {
-      return t(
-        label === "Max"
-          ? "composerModelPicker.effort.max"
-          : "composerModelPicker.effort.extraHigh",
-      );
-    }
-    const key = EFFORT_TEXT[level];
-    return key ? t(key) : label;
-  };
+  const effortText = (level: string) =>
+    localizedEffortLabel(t, level, externalSelection?.modelId);
   const levels = isEffort
     ? sliderLevels(ladder, offStop, externalSelection?.modelId).map(
         (level) => ({ ...level, label: effortText(level.value) }),
@@ -237,19 +216,17 @@ export function useComposerReasoning(
     });
   };
 
-  const guard: typeof guardReasoningChange = (change, apply) =>
-    pane ? apply() : guardReasoningChange(change, apply);
   const setValue = (next: string) => {
     if (next === OFF_LEVEL) {
-      guard({ enabled: false }, turnOff);
+      turnOff();
       return;
     }
-    const effort = next as ReasoningEffort;
-    guard({ enabled: true, effort }, () => turnOn(effort));
+    turnOn(next as ReasoningEffort);
   };
   const setEnabled = (next: boolean) => {
     if (lockedOn) return;
-    guard({ enabled: next }, next ? () => turnOn() : turnOff);
+    if (next) turnOn();
+    else turnOff();
   };
   const supportsFast =
     !pane &&
@@ -261,12 +238,10 @@ export function useComposerReasoning(
   };
   const setPreserve = (next: boolean) => {
     if (next && externalSelection === null) {
-      guard({ enabled: true }, () =>
-        applyQwenThinkingParams(true, () => {
-          setPreserveThinking(true);
-          setReasoningEnabled(true);
-        }),
-      );
+      applyQwenThinkingParams(true, () => {
+        setPreserveThinking(true);
+        setReasoningEnabled(true);
+      });
     } else {
       setPreserveThinking(next);
     }

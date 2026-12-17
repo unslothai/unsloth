@@ -8002,11 +8002,13 @@ export const id = {
   },
   chatPage: {
     reasoningPrefix: {
-      title: "Baca ulang seluruh chat?",
-      thinkingBody: "Model ini menulis pengaturan berpikir di awal prompt-nya, jadi balasan berikutnya harus memproses ulang chat dari awal (sekitar {tokens} token) sebelum mulai.",
-      effortBody: "Model ini menulis tingkat penalaran di awal prompt-nya, jadi balasan berikutnya harus memproses ulang chat dari awal (sekitar {tokens} token) sebelum mulai.",
-      keep: "Pertahankan pengaturan saat ini",
-      change: "Tetap ubah",
+      effort: "Tingkat upaya “{effort}” dapat memperlambat balasan berikutnya",
+      thinkingOn: "Mengaktifkan mode Berpikir dapat memperlambat balasan berikutnya",
+      thinkingOff: "Menonaktifkan mode Berpikir dapat memperlambat balasan berikutnya",
+      body: "Model mungkin perlu memproses ulang seluruh chat ({tokens} token).",
+      restore: "Kembali ke “{effort}”",
+      restoreOn: "Aktifkan lagi mode Berpikir",
+      restoreOff: "Nonaktifkan lagi mode Berpikir",
     },
     newChat: "Chat baru",
     projectLocation: "Lokasi proyek",

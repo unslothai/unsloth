@@ -7674,11 +7674,13 @@ export const es = {
   },
   chatPage: {
     reasoningPrefix: {
-      title: "¿Volver a leer todo el chat?",
-      thinkingBody: "Este modelo escribe el ajuste de razonamiento al principio de su prompt, así que la próxima respuesta tendrá que procesar de nuevo el chat desde el principio (unos {tokens} tokens) antes de empezar.",
-      effortBody: "Este modelo escribe el esfuerzo de razonamiento al principio de su prompt, así que la próxima respuesta tendrá que procesar de nuevo el chat desde el principio (unos {tokens} tokens) antes de empezar.",
-      keep: "Mantener el ajuste actual",
-      change: "Cambiar de todos modos",
+      effort: "El nivel de esfuerzo «{effort}» puede retrasar la próxima respuesta",
+      thinkingOn: "Activar el razonamiento puede retrasar la próxima respuesta",
+      thinkingOff: "Desactivar el razonamiento puede retrasar la próxima respuesta",
+      body: "Es posible que el modelo tenga que volver a procesar todo el chat ({tokens} tokens).",
+      restore: "Restaurar «{effort}»",
+      restoreOn: "Reactivar el razonamiento",
+      restoreOff: "Volver a desactivar el razonamiento",
     },
     newChat: "Nuevo chat",
     projectLocation: "Ubicación del proyecto",

@@ -7995,11 +7995,13 @@ export const tr = {
   },
   chatPage: {
     reasoningPrefix: {
-      title: "Tüm sohbet yeniden okunsun mu?",
-      thinkingBody: "Bu model düşünme ayarını isteminin başına yazar; bu yüzden sonraki yanıt başlamadan önce sohbeti baştan yeniden işlemesi gerekir (yaklaşık {tokens} token).",
-      effortBody: "Bu model akıl yürütme düzeyini isteminin başına yazar; bu yüzden sonraki yanıt başlamadan önce sohbeti baştan yeniden işlemesi gerekir (yaklaşık {tokens} token).",
-      keep: "Mevcut ayarı koru",
-      change: "Yine de değiştir",
+      effort: "“{effort}” çaba düzeyi sonraki yanıtı geciktirebilir",
+      thinkingOn: "Düşünmeyi açmak sonraki yanıtı geciktirebilir",
+      thinkingOff: "Düşünmeyi kapatmak sonraki yanıtı geciktirebilir",
+      body: "Modelin tüm sohbeti yeniden işlemesi gerekebilir ({tokens} token).",
+      restore: "“{effort}” düzeyine dön",
+      restoreOn: "Düşünmeyi tekrar aç",
+      restoreOff: "Düşünmeyi tekrar kapat",
     },
     newChat: "Yeni sohbet",
     projectLocation: "Proje konumu",

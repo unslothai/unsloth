@@ -488,6 +488,33 @@ export function effortLabel(level: string, modelId?: string | null): string {
     : "Extra High";
 }
 
+const EFFORT_TEXT: Readonly<Record<string, TranslationKey>> = {
+  [OFF_LEVEL]: "composerModelPicker.effort.off",
+  none: "composerModelPicker.effort.none",
+  minimal: "composerModelPicker.effort.minimal",
+  low: "composerModelPicker.effort.low",
+  medium: "composerModelPicker.effort.medium",
+  high: "composerModelPicker.effort.high",
+  max: "composerModelPicker.effort.max",
+};
+
+export function localizedEffortLabel(
+  t: (key: TranslationKey) => string,
+  level: string,
+  modelId?: string | null,
+): string {
+  const label = effortLabel(level, modelId);
+  if (level === "xhigh") {
+    return t(
+      label === "Max"
+        ? "composerModelPicker.effort.max"
+        : "composerModelPicker.effort.extraHigh",
+    );
+  }
+  const key = EFFORT_TEXT[level];
+  return key ? t(key) : label;
+}
+
 export function sliderLevels(
   levels: readonly string[],
   supportsOff: boolean,

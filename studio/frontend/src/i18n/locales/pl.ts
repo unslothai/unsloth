@@ -8055,11 +8055,13 @@ export const pl = {
   },
   chatPage: {
     reasoningPrefix: {
-      title: "Przeczytać cały czat od nowa?",
-      thinkingBody: "Ten model zapisuje ustawienie myślenia na początku promptu, więc następna odpowiedź musi najpierw przetworzyć czat od początku (około {tokens} tokenów).",
-      effortBody: "Ten model zapisuje poziom rozumowania na początku promptu, więc następna odpowiedź musi najpierw przetworzyć czat od początku (około {tokens} tokenów).",
-      keep: "Zachowaj obecne ustawienie",
-      change: "Zmień mimo to",
+      effort: "Poziom wysiłku „{effort}” może opóźnić kolejną odpowiedź",
+      thinkingOn: "Włączenie myślenia może opóźnić kolejną odpowiedź",
+      thinkingOff: "Wyłączenie myślenia może opóźnić kolejną odpowiedź",
+      body: "Model może potrzebować ponownie przetworzyć cały czat ({tokens} tokenów).",
+      restore: "Przywróć „{effort}”",
+      restoreOn: "Włącz ponownie myślenie",
+      restoreOff: "Wyłącz ponownie myślenie",
     },
     newChat: "Nowy czat",
     projectLocation: "Lokalizacja projektu",
