@@ -53,7 +53,7 @@ def _run(refresh):
     sr = _load()
     p = torch.nn.Parameter(torch.ones(4))
     inner = torch.optim.AdamW([p], lr = 0.1)
-    wrapper = _Scaled(inner)  # prepare() before the scheduler, as transformers 5 orders it
+    wrapper = _Scaled(inner)
     calls = []
     _hook(inner, calls)
     if refresh:
@@ -120,7 +120,7 @@ for refresh in (False, True):
 
 
 def test_real_accelerated_optimizer_with_a_grad_scaler():
-    """Through accelerate's real AcceleratedOptimizer and a CPU GradScaler (own process: global state)."""
+    """Own process: Accelerator state is process-global."""
     if not hasattr(torch, "amp") or not hasattr(torch.amp, "GradScaler"):
         pytest.skip("torch.amp.GradScaler needs torch >= 2.3")
     out = subprocess.run(
