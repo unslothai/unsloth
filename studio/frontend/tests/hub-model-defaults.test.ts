@@ -177,7 +177,7 @@ test("the panel shows each model's own defaults and leaves Chat's live Min P num
   // The resident model's status, or else the edited model's own config: never another model's numbers.
   assert.match(
     panel,
-    /checkpointIds\.some\(\(id\) => statusServesModel\(read\.status, id\)\)\s*\? read\.recommendFor\(reasoningEnabled\)\s*: fetchTemplateReasoningSupport\(/,
+    /checkpointIds\.some\(\(id\) => statusServesModel\(read\.status, id\)\) &&\s*\(!variant \|\|\s*\(read\.status\.gguf_variant \?\? ""\)\.toLowerCase\(\) === variant\.toLowerCase\(\)\)\s*\? read\.recommendFor\(reasoningEnabled\)\s*: fetchTemplateReasoningSupport\(/,
   );
   const api = read("features/chat/api/recommended-sampling.ts");
   // The load path's resolution (family defaults), not the training config's inference block.

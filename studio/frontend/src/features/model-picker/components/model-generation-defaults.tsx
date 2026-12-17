@@ -122,8 +122,11 @@ export function ModelGenerationDefaults({
     const reasoningEnabled = useChatRuntimeStore.getState().reasoningEnabled;
     readRecommendedSampling(modelId, DEFAULT_INFERENCE_PARAMS, resolveQwenThinkingParams)
       .then((read) =>
-        // The status falls back to the resident model, whose recommendation is not this one's.
-        checkpointIds.some((id) => statusServesModel(read.status, id))
+        // The status falls back to the resident model, whose recommendation is not this one's;
+        // another quant of the same repo has its own (a low-bit one guards against loops).
+        checkpointIds.some((id) => statusServesModel(read.status, id)) &&
+        (!variant ||
+          (read.status.gguf_variant ?? "").toLowerCase() === variant.toLowerCase())
           ? read.recommendFor(reasoningEnabled)
           : fetchTemplateReasoningSupport(modelId, null, controller.signal)
               .catch(() => null)
