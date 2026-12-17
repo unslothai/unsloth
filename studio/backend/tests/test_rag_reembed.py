@@ -527,6 +527,42 @@ def test_frequent_refresh_does_not_rescan_every_remaining_document(models, tmp_p
     assert calls["scan"] <= 3
 
 
+@pytest.mark.parametrize("add_upload", [False, True], ids = ["archive_only", "mixed"])
+def test_refresh_keeps_uploads_ahead_of_new_archives(models, tmp_path, monkeypatch, add_upload):
+    monkeypatch.setattr(reembed, "_RESCAN_SECONDS", 0.0)
+    monkeypatch.setitem(WIDTHS, OLD, WIDTHS[NEW])
+    scope = store.kb_scope("K20c")
+    archive = store.conversation_archive_scope("T20c")
+    _ingest(tmp_path, scope, "a.txt", "waiting upload")
+    _ingest(tmp_path, scope, "b.txt", "first upload")
+    _ingest(tmp_path, archive, "c.txt", "waiting archive")
+    calls = _count_scans(monkeypatch)
+
+    def add_documents_during_encode(texts):
+        if texts == ["first upload"]:
+            if add_upload:
+                _ingest(tmp_path, scope, "d.txt", "new upload")
+            _ingest(tmp_path, archive, "e.txt", "new archive")
+        return False
+
+    models.update(model = NEW, fail = add_documents_during_encode)
+    expected = (
+        ["first upload"]
+        + (["new upload"] if add_upload else [])
+        + [
+            "waiting upload",
+            "new archive",
+            "waiting archive",
+        ]
+    )
+
+    job = _run_job()
+
+    assert (job["status"], job["done"]) == ("completed", len(expected))
+    assert [t for m, [t] in models["encoded"] if m == NEW] == expected
+    assert calls["scan"] == 3
+
+
 def test_refresh_notices_a_new_document_reusing_the_deleted_max_rowid(
     models, tmp_path, monkeypatch
 ):

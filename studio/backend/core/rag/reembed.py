@@ -221,7 +221,12 @@ def _run(job: _Job) -> None:
         failed_before = (d["id"], identity) in failed
         return not failed_before and (d["id"], d["embedding_model"], identity) not in refused
 
-    queue: collections.deque = collections.deque()
+    documents: collections.deque[str] = collections.deque()
+    archives: collections.deque[str] = collections.deque()
+
+    def queue_for(d: dict) -> collections.deque[str]:
+        return archives if d["scope"].startswith(store.CONVERSATION_ARCHIVE_PREFIX) else documents
+
     queued_ids: set[str] = set()
     scanned_for, scanned_at, last_rowid, last_top_id = None, 0.0, 0, None
     vec_rowids: dict[str, dict[str, list[int]]] = {}
@@ -237,7 +242,8 @@ def _run(job: _Job) -> None:
             try:
                 doc = None
                 if identity == scanned_for:
-                    while queue and doc is None:
+                    while (documents or archives) and doc is None:
+                        queue = documents or archives
                         doc = _stale_document(conn, queue[0], identity)
                         if doc is None or not pending(doc, identity):
                             doc = None
@@ -279,9 +285,12 @@ def _run(job: _Job) -> None:
                                 raise _Stopped
                             last_rowid, last_top_id = through_rowid, top_id
                             if added:
-                                queued_ids.update(d["id"] for d in added)
-                                queue.extendleft(reversed([d["id"] for d in added]))
-                                doc = added[0]
+                                # Keep the snapshot's document-before-archive priority.
+                                for d in reversed(added):
+                                    queue_for(d).appendleft(d["id"])
+                                    queued_ids.add(d["id"])
+                                if queue_for(added[0]) is (documents or archives):
+                                    doc = added[0]
                         scanned_at = time.monotonic()
                 if doc is None:
                     # Also once the snapshot runs out: documents that went stale meanwhile follow.
@@ -290,8 +299,12 @@ def _run(job: _Job) -> None:
                     ).fetchone()
                     last_rowid, last_top_id = (top["rowid"], top["id"]) if top else (0, None)
                     stale = [d for d in _stale_documents(conn, identity) if pending(d, identity)]
-                    queue = collections.deque(d["id"] for d in stale)
-                    queued_ids = set(queue)
+                    documents.clear()
+                    archives.clear()
+                    queued_ids.clear()
+                    for d in stale:
+                        queue_for(d).append(d["id"])
+                        queued_ids.add(d["id"])
                     scanned_for, scanned_at = identity, time.monotonic()
                     doc = stale[0] if stale else None
                 else:
@@ -300,7 +313,7 @@ def _run(job: _Job) -> None:
                 conn.close()
             if job.identity is not None and not _upgraded_from_llama(stale, job.identity):
                 raise _Stopped
-            job.remaining = len(queue)
+            job.remaining = len(queued_ids)
             if doc is None:
                 job.status = "completed"
                 return
