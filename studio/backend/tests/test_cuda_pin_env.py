@@ -1082,13 +1082,12 @@ def test_qwen38_near_slot_q8_plan_gets_dense_mask_and_verify6(slots):
 
 
 def test_qwen38_near_slot_f16_plan_gets_no_pins():
-    # f16 KV: VERIFY6 is a q8_0 kernel and the rows path measured flat (32 GB, 3 slots).
+    # f16 KV gets no pins: VERIFY6 is a q8_0 kernel and the rows pin measured flat.
     assert _near_pin(_near_cmd(kv = None)) is None
     assert _near_pin(_near_cmd(kv = "f16")) is None
 
 
 def test_qwen38_near_slot_pins_need_the_rule_to_have_decided():
-    # Slots the user (or the strict rule) chose keep today's env.
     assert _near_pin(_near_cmd(), slots = None) is None
     # The argv no longer carries the rule's slot count (a fallback restored the ask).
     assert _near_pin(_near_cmd("4"), slots = 2) is None

@@ -604,19 +604,14 @@ def test_the_drafter_slot_reach_prices_compute_scratch_at_its_kv_type(tmp_path):
 @pytest.mark.parametrize(
     "cands, near, kept",
     [
-        # 24 GB Qwen3.8-27B: 2 slots at 139264 vs one slot's 143104 (-2.7%).
         ([(1, 143104, 159232, 159232)], [(2, 139264, 159232, 159232)], [2, 1]),
-        # Within 5% of one slot: 3 slots too.
         (
             [(1, 262144, 262144, 262144)],
             [(3, 256000, 262144, 262144), (2, 261120, 262144, 262144)],
             [3, 2, 1],
         ),
-        # 2 slots cost 11%: never offered.
         ([(1, 217088, 217088, 331264)], [(2, 193792, 217088, 331264)], [1]),
-        # No one-slot row: nothing to measure against.
         ([], [(2, 251648, 262144, 262144)], []),
-        # A strict row is never duplicated.
         ([(2, 262144, 262144, 262144), (1, 262144, 262144, 262144)], [(2, 1, 1, 1)], [2, 1]),
     ],
 )
@@ -681,15 +676,11 @@ def _slots_ctx(result):
 @pytest.mark.parametrize(
     "switch, gb_per_slot, want",
     [
-        # Two slots hold the drafter at 7936 of 8192 (-3.1%): Qwen3.8 keeps them by default.
         (None, 2.9, ("2", "7936")),
         ("on", 2.9, ("2", "7936")),
-        # Kill switch: the old pick, one slot at the full context.
         ("0", 2.9, ("1", "8192")),
         ("off", 2.9, ("1", "8192")),
-        # Two slots at 7680 (-6.25%) are past the share: one slot either way.
         (None, 3.0, ("1", "8192")),
-        # Two slots at the full context: the strict rule already takes them.
         (None, 2.0, ("2", "8192")),
         ("0", 2.0, ("2", "8192")),
     ],
@@ -709,7 +700,6 @@ def test_qwen38_keeps_a_near_slot_for_a_small_context_cost(
 
 @pytest.mark.parametrize("switch", [None, "on", "0"])
 def test_the_near_slot_rule_leaves_other_models_alone(tmp_path, monkeypatch, switch):
-    # Gemma-4 (and every non-Qwen3.8 model) keeps the strict pick even with the switch on.
     if switch is None:
         monkeypatch.delenv("UNSLOTH_MTP_SLOT_NEAR", raising = False)
     else:
@@ -740,11 +730,8 @@ _NEAR_PINS = ("GGML_CUDA_FA_Q8_VERIFY6", "LLAMA_KV_ROWS_DISABLE")
 @pytest.mark.parametrize(
     "switch, kv, slots, pins",
     [
-        # q8_0 KV at 2 slots: the dense unified mask so the VERIFY6 kernel still runs.
         (None, "q8_0", "2", {"GGML_CUDA_FA_Q8_VERIFY6": "1", "LLAMA_KV_ROWS_DISABLE": "1"}),
-        # f16 KV: 2 slots, no pins.
         (None, None, "2", {}),
-        # Kill switch: one slot, the existing one-slot VERIFY6 pin only.
         ("0", "q8_0", "1", {"GGML_CUDA_FA_Q8_VERIFY6": "1"}),
         ("0", None, "1", {}),
     ],

@@ -5910,7 +5910,7 @@ def _mtp_slot_pick(
     goal: int,
     share: float = 0.0,
 ) -> int:
-    """Most slots that reach the best context (less ``share`` of it) or ``goal`` (with no goal, the most slots)."""
+    """``cands`` are (slots, ctx) pairs, most slots first."""
     if not cands:
         return 0
     best = max(c for _s, c in cands)
@@ -5925,8 +5925,6 @@ def _mtp_slot_near_admit(
     near: Sequence[tuple[int, int, int, int]],
     share: Optional[float] = None,
 ) -> list[tuple[int, int, int, int]]:
-    """``cands`` plus each ``near`` (slots, ctx, target ctx, reach) row whose drafter context is within ``share``
-    (default _MTP_SLOT_NEAR_CTX_SHARE) of the one-slot row's, most slots first; ``cands`` unchanged without one."""
     share = _MTP_SLOT_NEAR_CTX_SHARE if share is None else share
     one = max((c for s, c, _t, _r in cands if s == 1), default = 0)
     if one <= 0:
@@ -6105,12 +6103,8 @@ _MLA_MTP_FAST_ARCHS = frozenset({"glm5next", "glm5-next"})
 _FAST_MTP_MIN_CTX = 65536
 # Max share of the target-only Auto context a drafter may take at one slot.
 _MTP_SLOT_CTX_TRIM = 0.10
-# Qwen3.8 MTP: a multi-slot drafter plan may also hold up to this share less context than the one-slot drafter plan
-# (still within _MTP_SLOT_CTX_TRIM of the target-only context). Without it a multi-slot plan must keep the whole
-# target-only context while one slot may give up 10%, so 24 / 32 GB cards serve Qwen3.8-27B with 1 slot and a second
-# request (or the chat title request) waits for, or evicts, the chat's slot. RTX 5090, Windows: two-chat aggregate
-# 1.77-1.87x, second-request TTFT 3.82 -> 0.19 s, for 2.8-4.3% of context. Qwen3.8 on CUDA only (Gemma-4 lost
-# 1-2.4% single stream with 2 slots); UNSLOTH_MTP_SLOT_NEAR=0 turns it off.
+# Multi-slot drafter plans may trim this share more context than the one-slot plan (24/32 GB cards would
+# otherwise serve 1 slot). Qwen3.8 only: Gemma-4 lost 1-2.4% single stream with 2 slots.
 _MTP_SLOT_NEAR_ENV = "UNSLOTH_MTP_SLOT_NEAR"
 _MTP_SLOT_NEAR_CTX_SHARE = 0.05
 _EMBEDDED_MTP_CTX_LOSS_MAX = 0.15
@@ -11519,8 +11513,7 @@ def _cuda_pin_env(
         and _CUDA_FA_Q8_VERIFY6_ENV not in env
     ):
         added[_CUDA_FA_Q8_VERIFY6_ENV] = "1"
-    # The near-slot rule's Qwen3.8 plan: --kv-unified turns on the K/V-rows FA op, which the VERIFY6 kernel
-    # declines, so q8_0 KV lost 7.7% at 16K depth (RTX 5090). The dense unified mask plus VERIFY6 is flat (+1.7%).
+    # --kv-unified enables the K/V-rows FA op, which VERIFY6 declines (q8_0 KV lost 7.7% at 16K): rows stay off.
     if (
         qwen38_gqa6
         and qwen38_slot_near_slots is not None
@@ -35467,7 +35460,6 @@ class LlamaCppBackend:
                 _spec_dropped_moe_spill = False
                 _mtp_slots_asked: Optional[int] = None
                 _mtp_slots_target_ctx: Optional[int] = None
-                # Slots the Qwen3.8 near-slot rule kept (UNSLOTH_MTP_SLOT_NEAR), None if it did not decide.
                 _mtp_slot_near_slots: Optional[int] = None
                 # The default slot count before the small-card host-RAM cut, None if not cut.
                 _host_ram_slots_asked: Optional[int] = None
@@ -37427,8 +37419,6 @@ class LlamaCppBackend:
                         if _target_fits_somewhere and not _both_fit_somewhere and _slots_reducible:
                             _mtp_slots = _mtp_slots_ctx = 0
                             _slot_cands = []
-                            # Qwen3.8: multi-slot rows the zero-loss rule refuses but that stay
-                            # within the one-slot trim, offered by _mtp_slot_near_admit below.
                             _slot_near_on = (
                                 not explicit_ctx
                                 and _moe_switch(_MTP_SLOT_NEAR_ENV) != "off"
