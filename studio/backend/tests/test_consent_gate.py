@@ -573,7 +573,9 @@ class TestConsentGate:
         assert d.blocked is True
         assert d.block_cause == "unscannable"
 
-    def test_offline_mode_fails_closed_when_auto_map_python_file_is_missing(self, monkeypatch, tmp_path):
+    def test_offline_mode_fails_closed_when_auto_map_python_file_is_missing(
+        self, monkeypatch, tmp_path
+    ):
         (tmp_path / "config.json").write_text(
             json.dumps(
                 {
