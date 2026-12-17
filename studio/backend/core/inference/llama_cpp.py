@@ -48230,7 +48230,6 @@ class LlamaCppBackend:
                             "MTP speculative decoding crashed on the first decode "
                             "under tensor parallelism; retrying without it."
                         )
-                # Fit refusal with the sidecar reserve: retry once without it, keeping the drafter.
                 if (
                     not healthy
                     and _sidecar_fit_reserve_mib
