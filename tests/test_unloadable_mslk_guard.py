@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""An installed mslk whose library does not load must not fail `import unsloth`.
-
-Kaggle's T4 image ships a cu130 torch; installing xFormers from the cu128 index beside it brings
-mslk 1.1.1+cu128, whose mslk.so needs libnvrtc.so.12. torchao 0.18 imports mslk unguarded once
-find_spec finds it (reached from `import transformers`), so the OSError ended the import.
-CPU only: a fake mslk raises the same error.
-"""
-
 import ast
 import importlib
 import importlib.util
@@ -76,7 +68,6 @@ def test_unloadable_mslk_reads_as_absent(fake_mslk):
     with pytest.warns(UserWarning, match = "install-kernels xformers"):
         assert _guard()() is True
     assert _torchao_is_mslk_available() is False
-    # xFormers 0.0.36+ catches ImportError and reports itself unusable; Unsloth then uses SDPA.
     with pytest.raises(ImportError):
         import mslk  # noqa: F401
 
