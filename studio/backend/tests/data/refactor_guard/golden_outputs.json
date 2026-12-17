@@ -73,6 +73,7 @@
     "_signal_inside_leading_wrapperless_gemma": "e9c793697879341c595260af1a0b17e13013cc7effcbcd0d03db7a17c7506b56",
     "_skip_mistral_call_id": "f36d3eba08b1bd2b9afba89c6518321660b37057739f32524b8a4858e4e966ff",
     "_slot_gemma_values": "327708a56f0c99e82612fef155dd78d96974cb728056c2e45d4ad8148cc6e031",
+    "_stream_function_pos": "23142f63b1e77271711452f9f01ccfb859b16d3058b50c92255b1a27c1795420",
     "_string_content_spans": "375eb3c07995d7270bb04a62771cfd88d322a16dc268239bc073c653864cfedf",
     "_strip_function_xml_calls": "2bf0c1de46a354a9f734b2103b3e6acecf64c86d3c62b276ff3db266fbc4bb05",
     "_strip_gemma_wrapperless_calls": "544ea27db2d8762dee740eb103573158632733f1e109ace9724a3f05b4c226e5",

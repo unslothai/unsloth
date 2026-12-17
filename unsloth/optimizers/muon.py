@@ -1200,19 +1200,23 @@ def _check_muon_shapes(params):
 
 def _embedding_weight_ids(model):
     ids = set()
+
+    def add_weight(module):
+        if getattr(module, "token_adapter", None) is not None:
+            return
+        weight = getattr(module, "weight", None)
+        if weight is not None:
+            ids.add(id(weight))
+
     for owner in (model, getattr(model, "module", None)):
         if owner is None:
             continue
         for getter in ("get_input_embeddings", "get_output_embeddings"):
             try:
-                weight = getattr(getattr(owner, getter)(), "weight", None)
+                add_weight(getattr(owner, getter)())
             except Exception:
                 continue
-            if weight is not None:
-                ids.add(id(weight))
-        weight = getattr(getattr(owner, "lm_head", None), "weight", None)
-        if weight is not None:
-            ids.add(id(weight))
+        add_weight(getattr(owner, "lm_head", None))
     return ids
 
 
@@ -1229,9 +1233,40 @@ def _is_norm(module):
     return isinstance(module, _NORM_TYPES) or "norm" in type(module).__name__.lower()
 
 
-def _adamw_only_ids(model, legacy = False):
-    # legacy: routing from before norms and biases moved to AdamW, for old checkpoints.
+def _task_head_weight_ids(model):
+    """Direct linear readouts of task models (score / classifier / qa_outputs), like lm_head an output layer."""
+    ids = set()
+    for module in model.modules():
+        name = type(module).__name__
+        for suffix, attrs in _TASK_HEADS:
+            if not name.endswith(suffix):
+                continue
+            for attr in attrs:
+                head = getattr(module, attr, None)
+                # Only the model's own attribute: inner MoE router "score" layers stay on Muon.
+                if isinstance(head, torch.nn.Linear):
+                    ids.add(id(head.weight))
+    return ids
+
+
+_TASK_HEADS = (
+    ("ForSequenceClassification", ("score", "classifier")),
+    ("ForTokenClassification", ("score", "classifier")),
+    ("ForQuestionAnswering", ("qa_outputs",)),
+)
+
+
+def _adamw_only_ids(
+    model,
+    legacy = False,
+    heads = None,
+):
+    # legacy: routing from before norms, biases and task heads moved to AdamW; heads = False: before task heads only.
     ids = set(_embedding_weight_ids(model))
+    if heads is None:
+        heads = not legacy
+    if heads:
+        ids |= _task_head_weight_ids(model)
     for module in model.modules():
         if isinstance(module, torch.nn.Embedding) or (not legacy and _is_norm(module)):
             ids.update(id(p) for p in module.parameters(recurse = False))
@@ -1472,9 +1507,20 @@ def _spec_covers(spec, shape):
     return covered == n
 
 
-def _owner_block_spec(p, spec, is_sr):
-    """Valid 2-D fused block spec for _owner_ns_mesh, matching _split_fused's coverage and SR gates."""
+def _q8_row_blocks(spec):
+    return spec[0] == 0 and all(s.step in (None, 1) for s in spec[1])
+
+
+def _owner_block_spec(
+    p,
+    spec,
+    is_sr,
+    eight = False,
+):
+    """Valid 2-D fused block spec for _owner_ns_mesh, matching _split_fused's coverage, 8-bit and SR gates."""
     if spec is None or not _spec_covers(spec, tuple(p.shape)):
+        return None
+    if eight and not _q8_row_blocks(spec):
         return None
     tp_parts = getattr(p, "_unsloth_tp_parts", None)
     if tp_parts is not None and len(tp_parts[1]) > 1:
@@ -1570,7 +1616,9 @@ class UnslothMuon(torch.optim.Optimizer):
             adamw_defaults["lr"] = adamw_lr
         adamw_ids = set(adamw_param_ids)
         legacy_ids = getattr(adamw_param_ids, "legacy", None)
-        legacy_layout = []
+        if legacy_ids is None or isinstance(legacy_ids, (set, frozenset)):
+            legacy_ids = (legacy_ids,)
+        legacy_layouts = [[] for _ in legacy_ids]
         self._route_defaults = {True: dict(muon_defaults), False: dict(adamw_defaults)}
         self._adamw_ids = adamw_ids
 
@@ -1588,15 +1636,17 @@ class UnslothMuon(torch.optim.Optimizer):
             members = [members] if isinstance(members, torch.Tensor) else list(members)
             if "use_muon" in group:
                 split = {bool(group.pop("use_muon")): members}
-                legacy_split = split
+                legacy_splits = [split] * len(legacy_ids)
             else:
                 split = {True: [], False: []}
-                legacy_split = {True: [], False: []}
+                legacy_splits = [{True: [], False: []} for _ in legacy_ids]
                 for p in members:
                     split[_is_muon_shape(p) and id(p) not in adamw_ids].append(p)
-                    old = legacy_ids if legacy_ids is not None else adamw_ids
-                    legacy_split[_is_muon_shape(p) and id(p) not in old].append(p)
-            legacy_layout += [(m, legacy_split[m]) for m in (True, False) if legacy_split.get(m)]
+                    for old, legacy_split in zip(legacy_ids, legacy_splits):
+                        old = old if old is not None else adamw_ids
+                        legacy_split[_is_muon_shape(p) and id(p) not in old].append(p)
+            for layout, legacy_split in zip(legacy_layouts, legacy_splits):
+                layout += [(m, legacy_split[m]) for m in (True, False) if legacy_split.get(m)]
             for use_muon in (True, False):
                 members = split.get(use_muon)
                 if not members:
@@ -1616,10 +1666,11 @@ class UnslothMuon(torch.optim.Optimizer):
             )
         defaults = {"lr": lr, "weight_decay": weight_decay}
         super().__init__(groups, defaults)
-        layout = [len(m) for _, m in legacy_layout]
-        self._legacy_layout = (
-            legacy_layout if layout != [len(g["params"]) for g in groups] else None
-        )
+        sizes = [len(g["params"]) for g in groups]
+        # Newest first: a checkpoint loads through the first layout whose group sizes match it.
+        self._legacy_layouts = [
+            layout for layout in legacy_layouts if [len(m) for _, m in layout] != sizes
+        ]
 
     def __setstate__(self, state):
         super().__setstate__(state)
@@ -1633,7 +1684,7 @@ class UnslothMuon(torch.optim.Optimizer):
         self.__dict__.setdefault("_ns_replicated", {})
         self.__dict__.setdefault("_adamw_ids", set())
         self.__dict__.setdefault("_route_defaults", _default_routes())
-        self.__dict__.setdefault("_legacy_layout", None)
+        self.__dict__.setdefault("_legacy_layouts", [])
 
     def add_param_group(self, param_group):
         routes = self.__dict__.get("_route_defaults")
@@ -1676,13 +1727,10 @@ class UnslothMuon(torch.optim.Optimizer):
     def load_state_dict(self, state_dict):
         """Keep each group's route: torch replaces groups with saved ones, which may lack use_muon."""
         saved = [len(g["params"]) for g in state_dict["param_groups"]]
-        legacy = self.__dict__.get("_legacy_layout")
-        if (
-            legacy
-            and saved != [len(g["params"]) for g in self.param_groups]
-            and saved == [len(m) for _, m in legacy]
-        ):
-            return self._load_legacy(state_dict, legacy)
+        if saved != [len(g["params"]) for g in self.param_groups]:
+            for legacy in self.__dict__.get("_legacy_layouts", []):
+                if saved == [len(m) for _, m in legacy]:
+                    return self._load_legacy(state_dict, legacy)
         self._load(state_dict)
 
     def _load_legacy(self, state_dict, legacy):
@@ -2161,12 +2209,7 @@ class UnslothMuon(torch.optim.Optimizer):
             views = None
             q8 = isinstance(buf, _Q8Momentum)
             if q8 and spec is not None:
-                if not (
-                    p.ndim == 2
-                    and spec[0] == 0
-                    and buf[1].shape[0] == p.shape[0]
-                    and all(s.step in (None, 1) for s in spec[1])
-                ):
+                if not (p.ndim == 2 and buf[1].shape[0] == p.shape[0] and _q8_row_blocks(spec)):
                     spec = None
             if (
                 spec is not None
@@ -2478,10 +2521,10 @@ class UnslothMuon(torch.optim.Optimizer):
         rounding = sr is not None and any(id(p) in sr_steps for p, _, _ in items)
         # CPU adds round by layout, so tall replies use the single-process strides; CUDA keeps contiguous rows.
         columns = host.type == "cpu" and device.type == "cpu"
-        split_on = not eight and bool(self.__dict__.get("fused_blocks")) and _split_fused_on()
+        split_on = bool(self.__dict__.get("fused_blocks")) and _split_fused_on()
         block_specs = [
             _owner_block_spec(
-                p, self.fused_blocks.get(id(p)) if split_on else None, id(p) in sr_steps
+                p, self.fused_blocks.get(id(p)) if split_on else None, id(p) in sr_steps, eight
             )
             for p, _, _ in items
         ]
@@ -4286,7 +4329,10 @@ def _parse_optim_args(optim_args):
 
 def adamw_param_ids_for(model):
     ids = _AdamwIds(_adamw_only_ids(model))
-    ids.legacy = frozenset(_adamw_only_ids(model, legacy = True))
+    ids.legacy = (
+        frozenset(_adamw_only_ids(model, heads = False)),
+        frozenset(_adamw_only_ids(model, legacy = True)),
+    )
     return ids
 
 
@@ -4323,7 +4369,7 @@ def get_muon_cls_and_kwargs(args, model):
         print(
             "Unsloth: using Muon (optim = 'muon'): Newton-Schulz orthogonalized momentum for 2-D hidden "
             "weights (LoRA A / B included) and 3-D expert stacks (fused q / k / v and gate / up blocks each on "
-            "their own), AdamW for embeddings, lm_head, norms "
+            "their own), AdamW for embeddings, lm_head, classifier heads, norms "
             f"and biases. Muon lr is scaled by adjust_lr_fn = {kwargs.get('adjust_lr_fn', 'match_rms_adamw')!r}."
         )
     return UnslothMuon, kwargs

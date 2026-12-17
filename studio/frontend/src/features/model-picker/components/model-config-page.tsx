@@ -5,7 +5,11 @@ import "@/i18n/en/surfaces";
 import { AdvancedGpuSlider } from "./advanced-gpu-slider";
 // eslint-disable-next-line no-restricted-imports -- leaf import; the UI barrels would cycle.
 import { VramBudgetControl } from "@/features/settings/components/vram-budget-control";
-import { ArrowTurnBackwardIcon, Cancel01Icon } from "@hugeicons/core-free-icons";
+import {
+  ArrowTurnBackwardIcon,
+  Cancel01Icon,
+  DragDropVerticalIcon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { InferenceEnginePicker } from "./inference-engines";
 import { engineForModel, ggufOnManagedEngine } from "@/lib/managed-engine";
@@ -880,12 +884,85 @@ function GpuMemorySettings({
         : [...orderedGpuIds, index],
     );
   };
-  const orderedPinnableDevices = [
-    ...orderedGpuIds
-      .map((id) => pinnableDevices.find((d) => d.index === id))
-      .filter((d): d is SystemGpuDevice => d !== undefined),
-    ...pinnableDevices.filter((d) => !orderedGpuIds.includes(d.index)),
-  ];
+  const [dragOrder, setDragOrder] = useState<number[] | null>(null);
+  const [draggingId, setDraggingId] = useState<number | null>(null);
+  const gpuListRef = useRef<HTMLDivElement>(null);
+  const shownGpuOrder = dragOrder ?? orderedGpuIds;
+  const gpuDrag = useRef<{ row: HTMLElement; grab: number; clientY: number } | null>(null);
+  const placeDraggedGpu = () => {
+    const list = gpuListRef.current;
+    const drag = gpuDrag.current;
+    if (!list || !drag) return;
+    const rows = [...list.querySelectorAll<HTMLElement>("[data-gpu-row]")].filter((el) =>
+      shownGpuOrderRef.current.includes(Number(el.dataset.gpuRow)),
+    );
+    const min = Math.min(...rows.map((el) => el.offsetTop));
+    const max = Math.max(...rows.map((el) => el.offsetTop + el.offsetHeight)) - drag.row.offsetHeight;
+    const pointerTop = drag.clientY - list.getBoundingClientRect().top - drag.grab;
+    const top = Math.min(max, Math.max(min, pointerTop));
+    drag.row.style.transform = `translateY(${top - drag.row.offsetTop}px)`;
+    // Slot from the unclamped pointer: clamped centres tie at the ends.
+    return { rows, center: pointerTop + drag.row.offsetHeight / 2 };
+  };
+  const shownGpuOrderRef = useRef(shownGpuOrder);
+  shownGpuOrderRef.current = shownGpuOrder;
+  // Same frame as the reorder, so the row never flashes at its new slot.
+  useLayoutEffect(() => {
+    placeDraggedGpu();
+  });
+  // Not motion's Reorder: its layout projection misplaced the cards inside the scrolling panel.
+  const startGpuDrag = (id: number, event: React.PointerEvent<HTMLButtonElement>) => {
+    const list = gpuListRef.current;
+    const row = list?.querySelector<HTMLElement>(`[data-gpu-row="${id}"]`);
+    if (!list || !row) return;
+    const handle = event.currentTarget;
+    handle.setPointerCapture(event.pointerId);
+    gpuDrag.current = {
+      row,
+      grab: event.clientY - row.getBoundingClientRect().top,
+      clientY: event.clientY,
+    };
+    let order = [...orderedGpuIds];
+    setDraggingId(id);
+    const move = (e: PointerEvent) => {
+      if (!gpuDrag.current) return;
+      gpuDrag.current.clientY = e.clientY;
+      const placed = placeDraggedGpu();
+      if (!placed) return;
+      const others = order.filter((gpu) => gpu !== id);
+      const at = placed.rows.filter(
+        (el) => Number(el.dataset.gpuRow) !== id && el.offsetTop + el.offsetHeight / 2 < placed.center,
+      ).length;
+      const next = [...others.slice(0, at), id, ...others.slice(at)];
+      if (next.some((gpu, i) => gpu !== order[i])) {
+        order = next;
+        setDragOrder(next);
+      }
+    };
+    const end = () => {
+      if (!gpuDrag.current) return;
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", end);
+      handle.removeEventListener("pointercancel", end);
+      handle.removeEventListener("lostpointercapture", end);
+      gpuDrag.current = null;
+      row.style.transform = "";
+      setDraggingId(null);
+      commitDragOrder(order);
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", end);
+    handle.addEventListener("pointercancel", end);
+    handle.addEventListener("lostpointercapture", end);
+  };
+  const commitDragOrder = (next: number[]) => {
+    setDragOrder(null);
+    if (next.every((id, i) => id === orderedGpuIds[i])) return;
+    commitGpuIds(
+      next,
+      splitIsCustom ? next.map((id) => tensorSplit[orderedGpuIds.indexOf(id)]) : null,
+    );
+  };
   const moveGpu = (index: number, delta: -1 | 1) => {
     const from = orderedGpuIds.indexOf(index);
     const to = from + delta;
@@ -1000,85 +1077,141 @@ function GpuMemorySettings({
               </button>
             )}
           </div>
-          <div className="flex flex-col gap-2">
-            {orderedPinnableDevices.map((d, position) => (
-              <div
-                key={d.index}
-                className="flex items-center justify-between gap-3"
-              >
-                <span className="min-w-0 break-words text-ui-12 text-muted-foreground">
-                  {t("modelConfigPage.gpus.device", { index: d.index, name: d.name })}
-                  {d.memoryTotalGb
-                    ? ` · ${Math.round(d.memoryTotalGb)} GiB`
-                    : ""}
-                  {(d.pcieLinkWidth || d.pcieLinkGen) ? (
-                    <span className="whitespace-nowrap">
-                      {" · PCIe"}{d.pcieLinkGen ? ` Gen${d.pcieLinkGen}` : ""}
-                      {d.pcieLinkWidth ? ` ×${d.pcieLinkWidth}` : ""}
-                    </span>
-                  ) : null}
-                </span>
-                {showSplit && isGpuChecked(d.index) && (
-                  <div className="ml-auto flex shrink-0 items-center gap-1">
-                    <NumericValueInput
-                      value={splitShares[orderedGpuIds.indexOf(d.index)] ?? 0}
-                      min={0}
-                      max={splitScale}
-                      step={1}
-                      onChange={(v) => setSplitShare(d.index, v)}
-                      derived={!splitIsCustom}
-                      ariaLabel={
-                        splitIsPercent
-                          ? t("modelConfigPage.gpus.sharePercentAria", { index: d.index })
-                          : t("modelConfigPage.gpus.splitWeightAria", { index: d.index })
-                      }
-                      className="panel-field h-7 w-[calc(52px*var(--ui-space-scale,1))] shrink-0"
-                      fixedWidth={true}
-                      size={4}
-                    />
-                    <span className="w-[3.25em] text-ui-12 text-muted-foreground">
-                      {splitIsPercent ? "%" : t("modelConfigPage.gpus.share")}
-                    </span>
+          <div ref={gpuListRef} className="relative flex flex-col gap-1.5">
+            {[
+              ...shownGpuOrder
+                .map((id) => pinnableDevices.find((d) => d.index === id))
+                .filter((d): d is SystemGpuDevice => d !== undefined),
+              ...pinnableDevices.filter((d) => !orderedGpuIds.includes(d.index)),
+            ].map((d) => {
+              const checked = isGpuChecked(d.index);
+              const details = [
+                d.memoryTotalGb ? `${Math.round(d.memoryTotalGb)} GiB` : "",
+                d.pcieLinkWidth || d.pcieLinkGen
+                  ? `PCIe${d.pcieLinkGen ? ` Gen${d.pcieLinkGen}` : ""}${d.pcieLinkWidth ? ` ×${d.pcieLinkWidth}` : ""}`
+                  : "",
+              ].filter(Boolean).join(" · ");
+              // Not for diffusion: that runner orders GPUs by id, so a drag would move only the row.
+              const reorderable = checked && !singleGpuInUse && !isDiffusion;
+              return (
+                <GpuRow
+                  key={d.index}
+                  value={d.index}
+                  draggable={reorderable}
+                  dimmed={!checked}
+                  dragging={draggingId === d.index}
+                  onDragStart={(e) => startGpuDrag(d.index, e)}
+                  handleLabel={t("modelConfigPage.gpus.orderAria", { index: d.index })}
+                  onHandleKey={(delta) => moveGpu(d.index, delta)}
+                >
+                  <div
+                    className="min-w-0 flex-1"
+                    title={t("modelConfigPage.gpus.device", { index: d.index, name: d.name })}
+                  >
+                    <div className="truncate text-ui-13 text-foreground">
+                      {gpuShortName(d.name)}
+                    </div>
+                    <div className="truncate text-ui-11 text-muted-foreground">
+                      {`GPU ${d.index}${details ? ` · ${details}` : ""}`}
+                    </div>
                   </div>
-                )}
-                {/* Not for diffusion: that runner uses the lowest id, or splits in id
-                    order, so the arrows would move a row without moving the model, under
-                    help text promising the opposite. */}
-                {isGpuChecked(d.index) && !singleGpuInUse && !isDiffusion && (
-                  <div className="flex shrink-0 items-center gap-0.5">
-                    <button
-                      type="button"
-                      className="rounded px-1 text-ui-12 text-muted-foreground hover:text-foreground disabled:opacity-30"
-                      aria-label={t("modelConfigPage.gpus.moveEarlier", { index: d.index })}
-                      disabled={position === 0}
-                      onClick={() => moveGpu(d.index, -1)}
-                    >
-                      ↑
-                    </button>
-                    <button
-                      type="button"
-                      className="rounded px-1 text-ui-12 text-muted-foreground hover:text-foreground disabled:opacity-30"
-                      aria-label={t("modelConfigPage.gpus.moveLater", { index: d.index })}
-                      disabled={position >= orderedGpuIds.length - 1}
-                      onClick={() => moveGpu(d.index, 1)}
-                    >
-                      ↓
-                    </button>
-                  </div>
-                )}
-                <Switch
-                  className="shrink-0"
-                  checked={isGpuChecked(d.index)}
-                  onCheckedChange={() => toggleGpu(d.index)}
-                  disabled={isGpuChecked(d.index) && singleGpuInUse}
-                />
-              </div>
-            ))}
+                  {showSplit && checked && (
+                    <div className="flex shrink-0 items-center gap-1">
+                      <NumericValueInput
+                        value={splitShares[orderedGpuIds.indexOf(d.index)] ?? 0}
+                        min={0}
+                        max={splitScale}
+                        step={1}
+                        onChange={(v) => setSplitShare(d.index, v)}
+                        derived={!splitIsCustom}
+                        ariaLabel={
+                          splitIsPercent
+                            ? t("modelConfigPage.gpus.sharePercentAria", { index: d.index })
+                            : t("modelConfigPage.gpus.splitWeightAria", { index: d.index })
+                        }
+                        className="panel-field h-7 w-[calc(48px*var(--ui-space-scale,1))] shrink-0"
+                        fixedWidth={true}
+                        size={4}
+                      />
+                      {splitIsPercent && (
+                        <span className="text-ui-12 text-muted-foreground">%</span>
+                      )}
+                    </div>
+                  )}
+                  <Switch
+                    className="shrink-0"
+                    checked={checked}
+                    onCheckedChange={() => toggleGpu(d.index)}
+                    disabled={checked && singleGpuInUse}
+                  />
+                </GpuRow>
+              );
+            })}
           </div>
         </div>
       )}
     </>
   );
+}
+
+function GpuRow({
+  value,
+  draggable,
+  dimmed,
+  dragging,
+  onDragStart,
+  handleLabel,
+  onHandleKey,
+  children,
+}: {
+  value: number;
+  draggable: boolean;
+  dimmed: boolean;
+  dragging: boolean;
+  onDragStart: (event: React.PointerEvent<HTMLButtonElement>) => void;
+  handleLabel: string;
+  onHandleKey: (delta: -1 | 1) => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <div
+      data-gpu-row={value}
+      className={cn(
+        "group/gpu relative flex items-center gap-3 rounded-lg border border-border/60 bg-background py-2 pr-2 pl-3",
+        dimmed && "opacity-60",
+        dragging && "z-10 shadow-[0_6px_20px_rgb(0_0_0/0.16)]",
+      )}
+    >
+      {children}
+      {draggable ? (
+        <button
+          type="button"
+          aria-label={handleLabel}
+          onPointerDown={(e) => {
+            e.preventDefault();
+            onDragStart(e);
+          }}
+          onKeyDown={(e) => {
+            if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+            e.preventDefault();
+            onHandleKey(e.key === "ArrowUp" ? -1 : 1);
+          }}
+          className={cn(
+            "flex h-7 w-5 shrink-0 cursor-grab touch-none items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 active:cursor-grabbing group-hover/gpu:opacity-100 group-focus-within/gpu:opacity-100",
+            dragging && "opacity-100",
+          )}
+        >
+          <HugeiconsIcon icon={DragDropVerticalIcon} strokeWidth={1.75} className="size-4" />
+        </button>
+      ) : (
+        <span aria-hidden="true" className="w-5 shrink-0" />
+      )}
+    </div>
+  );
+}
+
+function gpuShortName(name: string): string {
+  return name.replace(/^(NVIDIA|AMD|Intel\(R\)|Intel)\s+/i, "");
 }
 
 const MLX_KV_QUANT_AUTO = "auto";
@@ -2305,10 +2438,10 @@ function GgufAdvancedSettings({
       />
 
       {!isDiffusion && (
-        <VisionRow config={config} update={update} hint={GGUF_VISION_HINT} />
+        <EngramTableRow config={config} update={update} source={engramSource} />
       )}
       {!isDiffusion && (
-        <EngramTableRow config={config} update={update} source={engramSource} />
+        <VisionRow config={config} update={update} hint={GGUF_VISION_HINT} />
       )}
       </AdvancedGroup>
       )}
@@ -4827,11 +4960,6 @@ export function ModelConfigPage({
               }
             />
 
-            {/* --lora is owner-only; a LoRA run already gets its own adapter from Studio, so a second copy would apply twice. */}
-            {isAccountOwner && !target.meta.isLora && !resolvedIsDiffusion && !onManagedEngine && (
-              <LoraAdapterRow config={config} update={update} />
-            )}
-
             <AdvancedSettingsToggle
               checked={advancedExpanded}
               onCheckedChange={toggleAdvanced}
@@ -4873,6 +5001,11 @@ export function ModelConfigPage({
                     : null
                 }
               />
+            )}
+
+            {/* --lora is owner-only; a LoRA run already gets its own adapter from Studio, so a second copy would apply twice. */}
+            {showAdvanced && isAccountOwner && !target.meta.isLora && !resolvedIsDiffusion && !onManagedEngine && (
+              <LoraAdapterRow config={config} update={update} />
             )}
           </>
         )}

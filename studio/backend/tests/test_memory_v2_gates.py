@@ -744,7 +744,7 @@ def test_upgrade_from_each_version_and_interrupted_upgrade(db):
     conn = _conn(db)
     store.ensure_schema(conn)
     conn.commit()
-    for version in ("1", "2", "3"):
+    for version in ("1", "2", "3", "4"):
         conn.execute("DROP TABLE IF EXISTS memory_pending")
         conn.execute("DROP TABLE IF EXISTS memory_dirty")
         store._meta_set(conn, "schema_version", version)
@@ -921,3 +921,38 @@ def test_scheduled_and_interactive_recall_obey_smallest_budget(db, ranked):
         _scheduled_memory_limit = 8192,
     )
     assert not chat_memory.apply_to_request(payload, resident_context_length = 1024)
+
+
+@pytest.mark.parametrize("mode", ["off", "project_only"])
+def test_project_capture_respects_mode_at_save_and_at_write(db, mode):
+    conn = _conn(db)
+    store.ensure_schema(conn)
+    _thread(conn, "t", "p")
+    conn.execute("UPDATE chat_projects SET memory_mode=? WHERE id='p'", (mode,))
+    _message(conn, "private", "t", "I prefer dark mode.")
+    _message(conn, "project", "t", "This project uses Rust.")
+    _ready(conn)
+    assert dreaming.run_once(budget_seconds = None)["errors"] == 0
+    assert not _facts(conn)
+    records = store.list_records(conn, scopes = [("project", "p")], profile = "default")
+    assert len(records) == int(mode == "project_only")
+    _message(conn, "before", "t", "I prefer tea.")
+    conn.execute("UPDATE chat_projects SET memory_mode='default' WHERE id='p'")
+    _message(conn, "during", "t", "I prefer coffee.")
+    conn.execute("UPDATE chat_projects SET memory_mode=? WHERE id='p'", (mode,))
+    conn.execute("UPDATE chat_projects SET memory_mode='default' WHERE id='p'")
+    _ready(conn)
+    assert dreaming.run_once(budget_seconds = None)["errors"] == 0
+    assert not _facts(conn)
+    conn.close()
+
+
+def test_project_only_rechecked_inside_tool_writer(db, monkeypatch):
+    from core import chat_memory
+
+    monkeypatch.setattr(store.studio_db, "get_chat_thread", lambda _: {"projectId": "p"})
+    monkeypatch.setattr(store.studio_db, "get_chat_project", lambda _: {"memoryMode": "project_only"})
+    with pytest.raises(ValueError, match = "unavailable"):
+        chat_memory.update(
+            None, "editor", "Neovim", 0, "t", expected_profile = "default", tool_project = "p"
+        )

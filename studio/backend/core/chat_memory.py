@@ -36,9 +36,25 @@ def _memory_status(thread_id):
     thread = studio_db.get_chat_thread(thread_id)
     if not thread:
         return "missing_thread", None
+    mode = project_mode(thread.get("projectId"))
+    if mode == "off":
+        return "project_disabled", None
     if studio_db.get_app_setting("memory_disabled:" + thread_id, False):
         return "thread_disabled", None
-    return "enabled", thread
+    return "enabled", {**thread, "memoryMode": mode}
+
+
+def project_mode(project_id):
+    project = studio_db.get_chat_project(project_id) if project_id else None
+    return (project or {}).get("memoryMode") or "default"
+
+
+def _scopes(thread):
+    if not thread.get("projectId"):
+        return ("personal",)
+    if thread.get("memoryMode") == "project_only":
+        return ("project",)
+    return ("personal", "project")
 
 
 def thread_context(thread_id):
@@ -145,7 +161,12 @@ def update(
         if thread_id and not user_edit and expected_profile is not None:
             # Tool calls can arrive after the chat or consent changed.
             thread = thread_context(thread_id)
-            if not thread or thread.get("archived") or thread.get("projectId") != tool_project:
+            if (
+                not thread
+                or thread.get("archived")
+                or thread.get("projectId") != tool_project
+                or ("project" if project_id else "personal") not in _scopes(thread)
+            ):
                 raise ValueError("Memory is unavailable for this chat.")
         if (
             project_id
@@ -286,7 +307,7 @@ def context(
     if not thread:
         return dict(text = "", omitted = 0, status = status, facts = [], saved_here = [])
     project = thread.get("projectId")
-    scopes = [("personal", None)] + ([("project", project)] if project else [])
+    scopes = [(scope, project if scope == "project" else None) for scope in _scopes(thread)]
     try:
         conn = _connection()
     except memory_store.UnsupportedSchemaVersion:
@@ -456,15 +477,26 @@ def offer(thread_id):
             return []
         try:
             profile, _ = _profile_for_thread(conn, thread_id)
-            revisions = {"personal": _scope_state(conn, None, profile)[0]}
-            if project:
-                revisions["project"] = _scope_state(conn, project, profile)[0]
+            revisions = {
+                scope: _scope_state(conn, project if scope == "project" else None, profile)[0]
+                for scope in _scopes(thread)
+            }
             _snapshot.set((thread_id, project, profile, revisions, set()))
         finally:
             conn.close()
     tool = json.loads(json.dumps(TOOL))
     function = tool["function"]
-    if project:
+    scope = function["parameters"]["properties"]["scope"]
+    scope["enum"] = list(_scopes(thread))
+    if project and thread.get("memoryMode") == "project_only":
+        scope["description"] = "Always project: this project keeps its memory separate."
+        function["description"] += (
+            " This chat belongs to a project whose memory is project-only: personal memory is "
+            "neither read nor written here. Save durable facts, preferences included, in project "
+            "scope; they apply only to this project's chats. Do not ask the user to choose a "
+            "memory scope."
+        )
+    elif project:
         function["description"] += (
             " This chat belongs to a project. If the user names a scope (e.g. only for this "
             "project, or for all chats), use it, even for a preference. Otherwise choose scope "
@@ -473,7 +505,6 @@ def offer(thread_id):
             "project facts. Do not ask the user to choose a memory scope."
         )
     else:
-        function["parameters"]["properties"]["scope"]["enum"] = ["personal"]
         function["description"] += (
             " This chat has no project. Save durable user preferences in personal memory. "
             "Do not ask the user to choose a memory scope. Do not save project-only facts "
@@ -495,8 +526,9 @@ def execute(arguments, thread_id):
     ):
         return "Error: Memory is unavailable for this chat."
     scope = arguments.get("scope")
-    if scope not in ("personal", "project") or (scope == "project" and not snapshot[1]):
-        return "Error: Choose personal or the current project memory."
+    scopes = _scopes(thread)
+    if scope not in scopes:
+        return "Error: This chat can only save to " + " or ".join(scopes) + " memory."
     if "value" not in arguments:
         return "Error: Supply value, or null to forget a fact."
     key = arguments.get("key")
@@ -505,6 +537,9 @@ def execute(arguments, thread_id):
     project_id = snapshot[1] if scope == "project" else None
     turn = current_turn()
     message_id = turn[1] if turn and turn[0] == thread_id else None
+    # The project's memory mode changed after this reply read its memory.
+    if scope not in revisions:
+        return "Error: Memory settings changed during this reply. Answer without saving."
     previous_revision = revisions[scope]
     try:
         if isinstance(value, str) and key == "fictional_dog_name" and extraction.dog_name(value):

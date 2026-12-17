@@ -500,6 +500,13 @@
 	--icon-btn-inset: calc((2rem * var(--ui-space-scale, 1) - var(--icon-size)) / 2);
 }
 
+:root:not([data-palette], .dark) {
+	--composer-shadow: 0 0 0 1px rgba(0, 0, 0, 0.02), 0 2px 8px -2px rgba(0, 0, 0, 0.08), 0 4px 22px rgba(0, 0, 0, 0.04);
+}
+:root:not([data-palette], .dark) .plus-announcement-surface {
+	--composer-shadow: 0 2px 8px -2px rgba(0, 0, 0, 0.16);
+}
+
 /* SF Pro can't be bundled; Inter stays as the fallback. */
 html.client-mac {
 	--font-sans-default: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", "Inter Variable", ui-sans-serif, sans-serif;
@@ -4053,6 +4060,11 @@ html[data-chat-font] .aui-root {
 		border: 1px solid rgb(0 0 0 / 0.08) !important;
 		box-shadow: 0 8px 28px -6px rgb(0 0 0 / 0.18);
 	}
+	/* Ring, not border: Chromium floors borders to one device pixel at fractional zoom. */
+	html:not(.dark) .unsloth-plus-menu.composer-plus-menu[data-slot] {
+		border-width: 0 !important;
+		box-shadow: 0 0 0 1px rgb(0 0 0 / 0.07) !important;
+	}
 	.dark .unsloth-plus-menu.composer-plus-menu[data-slot] {
 		background-color: var(--plus-bg);
 		border-color: rgb(255 255 255 / 0.08) !important;
@@ -4088,7 +4100,7 @@ html[data-chat-font] .aui-root {
 	}
 	.unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]):not(.text-primary):not(:hover, :focus, [data-highlighted], [data-state="open"]),
 	html:not(.dark) .unsloth-plus-menu.plus-sub :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"]):not(.text-primary):not([data-disabled]):not(:hover, :focus, [data-highlighted], [data-state="open"]) {
-		color: color-mix(in oklab, var(--popover-foreground) 80%, transparent);
+		color: color-mix(in oklab, var(--popover-foreground) 86%, transparent);
 	}
 	.dark .unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]):not(.text-primary) {
 		color: color-mix(in oklab, var(--popover-foreground) 74%, transparent);
@@ -4102,10 +4114,14 @@ html[data-chat-font] .aui-root {
 		z-index: 1;
 		background-color: inherit;
 		padding: calc(10px * var(--plus-s)) calc(10px * var(--plus-s)) calc(5px * var(--plus-s));
-		font-size: calc(var(--plus-font) - 1px * var(--plus-s));
+		font-size: calc(var(--plus-font) - 1.5px * var(--plus-s));
 		line-height: calc(var(--plus-font) * 18 / 13);
 		font-weight: 400;
-		color: color-mix(in oklab, var(--foreground) 49%, transparent);
+		color: color-mix(in oklab, var(--foreground) 54%, transparent);
+	}
+	/* Feeds the sticky heading's `background-color: inherit`. */
+	.unsloth-plus-menu.composer-plus-menu .plus-menu-group {
+		background-color: inherit;
 	}
 	.plus-menu-empty {
 		padding: calc(10px * var(--plus-s, 1)) calc(10px * var(--plus-s, 1)) calc(6px * var(--plus-s, 1));
@@ -4147,7 +4163,7 @@ html[data-chat-font] .aui-root {
 	.plus-item-label {
 		flex-shrink: 0;
 		white-space: nowrap;
-		font-weight: 500;
+		font-weight: 400;
 	}
 	/* Outranks the hover rule's `* { color: inherit }`, so the description stays muted. */
 	.unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]) .plus-item-desc {
@@ -4156,7 +4172,7 @@ html[data-chat-font] .aui-root {
 		text-overflow: ellipsis;
 		white-space: nowrap;
 		font-weight: 400;
-		color: var(--plus-description, var(--muted-foreground)) !important;
+		color: var(--plus-description, color-mix(in oklab, var(--popover-foreground) 40%, transparent)) !important;
 	}
 	.dark .unsloth-plus-menu.composer-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]) .plus-item-desc {
 		color: var(--plus-description, color-mix(in oklab, var(--popover-foreground) 37%, transparent)) !important;
@@ -4178,7 +4194,7 @@ html[data-chat-font] .aui-root {
 		letter-spacing: 0.01em;
 		white-space: nowrap;
 		color: inherit;
-		background: rgb(0 0 0 / calc(0.05 * var(--contrast-wash-gain, 1)));
+		background: rgb(0 0 0 / calc(0.07 * var(--contrast-wash-gain, 1)));
 	}
 	.dark .unsloth-plus-menu.composer-plus-menu .plus-item-kbd {
 		background: rgb(255 255 255 / calc(0.07 * var(--contrast-wash-gain, 1)));
@@ -5578,6 +5594,7 @@ html.force-reduced-motion .sidebar-section-drop-line {
 .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"] {
 	margin-top: 0;
 	padding-top: calc(3px * var(--ui-space-scale, 1));
+	scroll-padding-block: calc(34px * var(--ui-space-scale, 1)) calc(52px * var(--ui-space-scale, 1));
 	background-color: inherit;
 	mask-image: none;
 }
@@ -5588,26 +5605,35 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	z-index: 2;
 	height: 0;
 }
-.composer-plus-menu[data-more-below] .plus-menu-dock::before {
+.composer-plus-menu .plus-menu-dock::before {
 	content: "";
 	position: absolute;
 	inset-inline: calc(-8px * var(--ui-space-scale, 1));
 	bottom: 0;
-	height: calc(24px * var(--ui-space-scale, 1));
+	height: calc(44px * var(--ui-space-scale, 1));
+	/* Eased: a linear ramp reads as a hard band. */
 	background: linear-gradient(
 		to bottom,
 		transparent 0,
-		color-mix(in oklab, var(--plus-bg) 5%, transparent) calc((100% - 4px * var(--ui-space-scale, 1)) * 0.19),
-		color-mix(in oklab, var(--plus-bg) 15%, transparent) calc((100% - 4px * var(--ui-space-scale, 1)) * 0.34),
-		color-mix(in oklab, var(--plus-bg) 30%, transparent) calc((100% - 4px * var(--ui-space-scale, 1)) * 0.47),
-		color-mix(in oklab, var(--plus-bg) 48%, transparent) calc((100% - 4px * var(--ui-space-scale, 1)) * 0.59),
-		color-mix(in oklab, var(--plus-bg) 66%, transparent) calc((100% - 4px * var(--ui-space-scale, 1)) * 0.7),
-		color-mix(in oklab, var(--plus-bg) 81%, transparent) calc((100% - 4px * var(--ui-space-scale, 1)) * 0.8),
-		color-mix(in oklab, var(--plus-bg) 93%, transparent) calc((100% - 4px * var(--ui-space-scale, 1)) * 0.9),
-		var(--plus-bg) calc(100% - 4px * var(--ui-space-scale, 1)),
+		color-mix(in oklab, var(--plus-bg) 3%, transparent) 12%,
+		color-mix(in oklab, var(--plus-bg) 10%, transparent) 24%,
+		color-mix(in oklab, var(--plus-bg) 22%, transparent) 36%,
+		color-mix(in oklab, var(--plus-bg) 38%, transparent) 48%,
+		color-mix(in oklab, var(--plus-bg) 56%, transparent) 60%,
+		color-mix(in oklab, var(--plus-bg) 73%, transparent) 72%,
+		color-mix(in oklab, var(--plus-bg) 87%, transparent) 84%,
+		color-mix(in oklab, var(--plus-bg) 96%, transparent) 94%,
 		var(--plus-bg)
 	);
+	opacity: 0;
+	transition: opacity 160ms ease-out;
 	pointer-events: none;
+}
+.composer-plus-menu[data-more-below] .plus-menu-dock::before {
+	opacity: 1;
+}
+.unsloth-plus-menu.composer-plus-menu[data-slot][data-plus-quiet] {
+	animation: none;
 }
 /* No heading on top: the first row takes the inset a heading would give it. */
 .unsloth-plus-menu.composer-plus-menu[data-slot][data-plus-flat] > [data-slot="dropdown-menu-viewport"] {
@@ -5619,6 +5645,8 @@ html.force-reduced-motion .sidebar-section-drop-line {
 /* Anchored to the panel, not the scrolling viewport, so the scrollbar never clips it. */
 .unsloth-plus-menu.composer-plus-menu[data-slot] {
 	position: relative;
+	/* Not a scroll container: the viewport bleeds past the foot. */
+	overflow: clip;
 }
 .unsloth-plus-menu.composer-plus-menu [data-slot="dropdown-menu-item"].plus-customize-btn {
 	position: absolute;
@@ -5639,24 +5667,29 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	height: calc(16px * var(--ui-space-scale, 1)) !important;
 }
 .unsloth-plus-menu.composer-plus-menu[data-slot][data-scrollable] > [data-slot="dropdown-menu-viewport"] {
-	padding-right: calc(4px * var(--ui-space-scale, 1));
+	padding-right: calc(4px * var(--ui-space-scale, 1) - 2px);
 }
 .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar {
-	width: 16px;
+	width: 21px;
 }
 .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-track {
 	/* Clear the settings button, including the viewport’s negative bottom margin. */
-	margin-block: calc(11px * var(--plus-s)) calc(54px * var(--plus-s));
+	margin-block: calc(15px * var(--plus-s)) calc(54px * var(--plus-s));
 	background: transparent;
 }
 .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-thumb {
-	border-inline: 4px solid transparent;
-	/* The inline borders subtract 4px only from the horizontal radius. */
-	border-radius: 8px / 4px;
-	background: rgb(99 99 99 / calc(0.4 * var(--contrast-wash-gain, 1))) padding-box;
+	border-style: solid;
+	border-color: transparent;
+	border-width: 0 12px 0 1px;
+	/* Each side's border comes off that side's horizontal radius, leaving a 4px pill. */
+	border-radius: 5px 16px 16px 5px / 4px;
+	background: rgb(99 99 99 / calc(0.15 * var(--contrast-wash-gain, 1))) padding-box;
 }
 .dark .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-thumb {
 	background-color: rgb(164 164 164 / calc(0.4 * var(--contrast-wash-gain, 1)));
+}
+.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"] {
+	scrollbar-color: rgb(99 99 99 / 0.15) transparent;
 }
 /* Chromium ignores ::-webkit-scrollbar while the standard properties are set. */
 @supports selector(::-webkit-scrollbar) {
@@ -8298,13 +8331,15 @@ html.tauri.client-windows[data-glass-clear][data-glass-menus] .composer-plus-men
   &[data-plus-sections] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-track {
     margin-block-start: calc(var(--plus-heading-line) + 12px * var(--plus-s));
   }
+  /* --plus-push: the next heading's climb into the band. */
   &[data-plus-heading] > [data-slot="dropdown-menu-viewport"] {
-    clip-path: inset(calc(var(--plus-heading-line) + 12px * var(--plus-s)) 0 0);
+    clip-path: inset(max(0px, calc(var(--plus-heading-line) + 12px * var(--plus-s) - var(--plus-push, 0px))) 0 0);
   }
   &[data-plus-heading]::after {
     content: attr(data-plus-heading) / "";
     position: absolute;
     top: calc(7px * var(--plus-s));
+    translate: 0 calc(-1 * var(--plus-push, 0px));
     inset-inline: calc(18px * var(--plus-s));
     font-size: calc(var(--plus-font) - 1px * var(--plus-s));
     line-height: var(--plus-heading-line);
@@ -8329,6 +8364,12 @@ html.tauri.client-windows[data-glass-clear][data-glass-menus] .composer-plus-men
   & [role="menuitem"]:not(.text-primary, .plus-customize-btn) {
     color: var(--popover-foreground);
   }
+}
+/* Frosted glass only: --glass-menu-fill at 85% of the menu floor, so strength and the readability
+   floor still apply. The Windows Transparent material has no data-glass, so it keeps the fill above. */
+html[data-glass][data-glass-menus] .composer-plus-menu[data-slot] {
+  --plus-tint: color-mix(in srgb, var(--plus-bg) 15%, transparent);
+  background-color: color-mix(in srgb, var(--glass-page-popover) min(96%, calc(max(min(100%, calc(var(--glass-tint) + 30%)), var(--glass-read-floor, 0%), calc(var(--glass-menu-floor) * 0.85)) * var(--glass-opacity, 1))), transparent);
 }
 /* Its fill is pinned (layered !important) to a surface resolved on <html>. */
 html[data-glass][data-glass-menus] .browser-menu[data-slot] {

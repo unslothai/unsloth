@@ -21,7 +21,7 @@ import type {
 } from "../api/models-api";
 import type { DrafterCapability } from "./api";
 
-export type LoraVariant = "lora" | "rslora" | "loftq" | "dora";
+export type LoraVariant = "lora" | "rslora" | "loftq" | "dora" | "pissa";
 
 export interface ModelCacheReferenceOptions {
   knownCached?: boolean;
@@ -125,6 +125,7 @@ export interface TrainingConfigState {
   loraAlpha: number;
   loraDropout: number;
   loraVariant: LoraVariant;
+  loraPlusRatio: number | null;
   batchSize: number;
   gradientAccumulation: number;
   weightDecay: number;
@@ -295,6 +296,7 @@ export interface TrainingConfigActions {
   setLoraAlpha: (alpha: number) => void;
   setLoraDropout: (dropout: number) => void;
   setLoraVariant: (variant: LoraVariant) => void;
+  setLoraPlusRatio: (ratio: number | null) => void;
   setBatchSize: (value: number) => void;
   setGradientAccumulation: (value: number) => void;
   setWeightDecay: (value: number) => void;

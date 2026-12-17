@@ -304,6 +304,13 @@ class TrainingStartRequest(BaseModel):
             raise ValueError("early_stopping_patience must be a number, not a boolean")
         return value
 
+    @field_validator("loraplus_lr_ratio", mode = "before")
+    @classmethod
+    def _reject_boolean_loraplus(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("loraplus_lr_ratio must be a number, not a boolean")
+        return value
+
     @field_validator("eval_steps", mode = "before")
     @classmethod
     def _normalize_eval_steps(cls, value: Any) -> Any:
@@ -633,6 +640,15 @@ class TrainingStartRequest(BaseModel):
         "Must be in (0, 1). Should be 2-10x smaller than the main learning rate.",
     )
 
+    loraplus_lr_ratio: Optional[float] = Field(
+        None,
+        gt = 0,
+        le = 1024,
+        allow_inf_nan = False,
+        description = "LoRA+ learning rate ratio: the LoRA B matrices train at learning_rate times this "
+        "(16 is the LoRA+ paper's choice). Unset or null turns LoRA+ off.",
+    )
+
     use_lora: bool = Field(True, description = "Use LoRA (derived from training_type)")
     lora_r: int = Field(16, description = "LoRA rank")
     lora_alpha: int = Field(16, description = "LoRA alpha")
@@ -760,6 +776,11 @@ class TrainingStartRequest(BaseModel):
     use_rslora: bool = Field(False, description = "Use RSLoRA")
     use_loftq: bool = Field(False, description = "Use LoftQ")
     use_dora: bool = Field(False, description = "Use DoRA")
+    use_pissa: bool = Field(
+        False,
+        description = "Initialize LoRA with PiSSA (the base weights' top singular vectors); the base "
+        "becomes the residual, so it needs a 16-bit (not 4-bit) model",
+    )
     train_on_completions: bool = Field(
         True, description = "Train on assistant completions where supported"
     )
@@ -971,14 +992,17 @@ class TrainingStartRequest(BaseModel):
                 ("use_rslora", self.use_rslora),
                 ("use_loftq", self.use_loftq),
                 ("use_dora", self.use_dora),
+                ("use_pissa", getattr(self, "use_pissa", False)),
             )
             if enabled
         ]
         if len(active) > 1:
             raise ValueError(
                 f"Only one LoRA variant may be enabled at a time; got {active}. "
-                "use_rslora, use_loftq, and use_dora are mutually exclusive."
+                "use_rslora, use_loftq, use_dora, and use_pissa are mutually exclusive."
             )
+        if getattr(self, "loraplus_lr_ratio", None) is not None:
+            active.append("loraplus_lr_ratio")
         # getattr: model_construct() leaves required fields unset and this still runs.
         if getattr(self, "training_type", None) == "Full Finetuning" and active:
             raise ValueError(

@@ -344,6 +344,42 @@ def test_an_anonymous_token_reaches_every_hub_call_as_false(fam, monkeypatch, tm
     assert seen == [("plan", False), (FILE, False), ("vae/config.json", False), ("dense", False)]
 
 
+def test_offline_pipeline_keeps_the_hosted_vae_after_a_cache_move(fam, tiny, monkeypatch):
+    from huggingface_hub import constants
+    from safetensors.torch import load_file, save_file
+
+    from core.inference.diffusion_te_prequant import TE_PREQUANT_MIRROR_ENV
+
+    monkeypatch.delenv(TE_PREQUANT_MIRROR_ENV, raising = False)
+    previous, active = tiny.tmp / "previous", tiny.tmp / "active"
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(previous))
+
+    def stage(root, weights):
+        repo = root / ("models--" + REPO.replace("/", "--"))
+        (repo / "refs").mkdir(parents = True)
+        revision = "a" * 40
+        (repo / "refs/main").write_text(revision)
+        path = repo / "snapshots" / revision / FILE
+        path.parent.mkdir(parents = True)
+        save_file(weights, str(path))
+
+    # A hosted pipeline stages only the base config. A dense fallback cannot load it.
+    (Path(tiny.base) / "vae/diffusion_pytorch_model.safetensors").unlink()
+    kwargs = _kwargs(fam, tiny, cache_dir = str(active), local_files_only = True)
+    assert hv.hosted_vae_pipe_kwargs(fam, BASE, **kwargs) == {}
+    weights = load_file(tiny.hosted)
+    key = next(iter(weights))
+    stage(previous, weights)
+    module = hv.hosted_vae_pipe_kwargs(fam, BASE, **kwargs)["vae"]
+    assert torch.equal(module.state_dict()[key], weights[key])
+
+    # The active root still wins if the same file is present in both.
+    weights[key] = torch.full_like(weights[key], 7)
+    stage(active, weights)
+    module = hv.hosted_vae_pipe_kwargs(fam, BASE, **kwargs)["vae"]
+    assert torch.equal(module.state_dict()[key], weights[key])
+
+
 @pytest.fixture
 def gguf_cache(monkeypatch, tiny):
     from huggingface_hub import constants

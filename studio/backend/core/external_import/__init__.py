@@ -48,6 +48,7 @@ class SourceProject:
     sessions: list[Path]
     instructions: str = ""
     archived: bool = False
+    memory_mode: str = "default"
     # {session: slug an earlier build filed it under}; its chat moves here unless the user moved it.
     moved_from: dict[Path, str] = field(default_factory = dict)
     # The name an earlier build gave this project; a project still carrying it is renamed.
@@ -632,6 +633,7 @@ def _import_project(
                 "name": name,
                 "instructions": existing.get("instructions") or project.instructions,
                 "archived": bool(existing.get("archived")) if existing else project.archived,
+                "memoryMode": project.memory_mode,
                 "createdAt": existing.get("createdAt") or now_ms,
                 "updatedAt": existing.get("updatedAt") or now_ms,
             }

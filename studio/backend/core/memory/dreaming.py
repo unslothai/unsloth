@@ -191,9 +191,9 @@ def _capture_unit(conn, rows: list, counts: dict, identity) -> None:
     flags = _flags(conn)
     thread_id = rows[0]["thread_id"]
     thread = conn.execute(
-        "SELECT t.archived, t.project_id, "
-        "(SELECT p.archived = 0 FROM chat_projects p WHERE p.id = t.project_id) AS project_ok "
-        "FROM chat_threads t WHERE t.id=?",
+        "SELECT t.archived, t.project_id, p.archived = 0 AND p.memory_mode <> 'off' AS project_ok, "
+        "p.memory_mode FROM chat_threads t LEFT JOIN chat_projects p ON p.id = t.project_id "
+        "WHERE t.id=?",
         (thread_id,),
     ).fetchone()
     disabled = (
@@ -235,6 +235,8 @@ def _capture_unit(conn, rows: list, counts: dict, identity) -> None:
             message_id = message["id"],
             profile = row["profile"],
         )
+        if thread["memory_mode"] == "project_only":
+            operations = [op for op in operations if op.scope == "project"]
         conn.execute("SAVEPOINT capture_turn")
         try:
             results = (

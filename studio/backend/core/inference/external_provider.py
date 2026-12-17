@@ -119,6 +119,8 @@ _GEMINI_DUMMY_THOUGHT_SIGNATURE = "skip_thought_signature_validator"
 _served_windows: dict[tuple[str, str, str, str], tuple[float, Optional[int]]] = {}
 # Gateway catalogue windows, display only: no include_usage (Mistral rejects it) and no max_tokens sizing.
 _listed_windows: dict[tuple[str, str, str, str], tuple[float, Optional[int]]] = {}
+_progress_servers: dict[tuple[str, str, str, str], tuple[float, bool]] = {}
+_PROMPT_PROGRESS_OWNERS = frozenset({"llamacpp", "strata"})
 _served_templates: dict[tuple[str, str, str, str], tuple[float, Optional[str]]] = {}
 _served_engines: dict[tuple[str, str, str], tuple[float, Optional[str], Optional[str]]] = {}
 _served_versions: dict[tuple[str, str], tuple[float, bool]] = {}
@@ -256,6 +258,32 @@ def _append_provider_path(base_url: str, endpoint: str) -> str:
     path = f"{parts.path.rstrip('/')}/{endpoint_path.lstrip('/')}"
     query = "&".join(q for q in (parts.query, endpoint_query) if q)
     return urlunsplit((parts.scheme, parts.netloc, path, query, parts.fragment))
+
+
+_MAX_LISTED_VOICES = 500
+
+
+def parse_voice_listing(data: Any) -> list[dict[str, str]]:
+    entries = data.get("voices") if isinstance(data, dict) else data
+    if not isinstance(entries, list):
+        return []
+    voices: dict[str, dict[str, str]] = {}
+    for entry in entries:
+        if isinstance(entry, str):
+            voice_id, name = entry, entry
+        elif isinstance(entry, dict):
+            voice_id = entry.get("id") or entry.get("voice_id") or entry.get("name")
+            name = entry.get("name") or voice_id
+        else:
+            continue
+        if not isinstance(voice_id, str) or not voice_id.strip():
+            continue
+        voice_id = voice_id.strip()[:200]
+        name = name.strip()[:200] if isinstance(name, str) and name.strip() else voice_id
+        voices.setdefault(voice_id, {"id": voice_id, "name": name})
+        if len(voices) >= _MAX_LISTED_VOICES:
+            break
+    return list(voices.values())
 
 
 def _native_server_path(base_url: str, endpoint: str) -> str:
@@ -1912,9 +1940,11 @@ class ExternalProviderClient:
         thread_id: Optional[str] = None,
         read_timeout: Optional[float] = None,
         on_prompt: Optional[Callable[[dict[str, Any]], None]] = None,
+        prompt_progress: bool = False,
     ) -> AsyncGenerator[str, None]:
         """tool_choice none disables all tools so they cannot bill or leak; top_k and penalties are opt-in.
-        read_timeout widens the read timeout for a server that is silent while it reads a long prompt."""
+        read_timeout widens the read timeout for a server that is silent while it reads a long prompt.
+        prompt_progress asks a llama.cpp-compatible server for prompt_progress chunks."""
         self.set_header_context(thread_id, model)
 
         if self.provider_type == "github_copilot":
@@ -2096,6 +2126,8 @@ class ExternalProviderClient:
             )
         ):
             body["stream_options"] = {"include_usage": True}
+        if stream and prompt_progress and await self._streams_prompt_progress(model):
+            body["return_progress"] = True
         if max_tokens is not None:
             # Newer OpenAI models reject max_tokens; MiniMax counts thinking against it.
             if (
@@ -7577,6 +7609,40 @@ class ExternalProviderClient:
                 raise asyncio.CancelledError
         return audio, media_type or f"audio/{response_format}"
 
+    async def list_voices(
+        self,
+        model: Optional[str] = None,
+        require_clone: bool = False,
+    ) -> list[dict[str, str]]:
+        voices: list[dict[str, str]] = []
+        saved_voices = not require_clone
+        if model:
+            try:
+                _, models = await self._models_payload(self._timeout)
+            except (httpx.HTTPError, ValueError):
+                models = []
+            for entry in models:
+                if entry.get("id") == model:
+                    voices += parse_voice_listing(entry.get("audio_voices"))
+                    # Studio's saved voices are clone references; a model without clone rejects them.
+                    workflows = entry.get("audio_workflows")
+                    if isinstance(workflows, list):
+                        saved_voices = "clone" in workflows
+                    break
+        if not saved_voices:
+            return parse_voice_listing(voices)
+        try:
+            response = await _client().get(
+                _append_provider_path(self.base_url, "/audio/voices"),
+                headers = self._auth_headers(),
+                timeout = self._timeout,
+            )
+            response.raise_for_status()
+            voices += parse_voice_listing(response.json())
+        except (httpx.HTTPError, ValueError):
+            pass
+        return parse_voice_listing(voices)
+
     async def create_images(self, prompt: str, model: str, n: int, size: str) -> list[str]:
         response = await _client().post(
             _append_provider_path(self.base_url, "/images/generations"),
@@ -7940,6 +8006,11 @@ class ExternalProviderClient:
         entry = matched or (entries[0] if len(entries) == 1 else None)
         if entry is None:
             return None
+        key = (self.provider_type, self.base_url, self._credential_digest(), model)
+        _progress_servers[key] = (
+            time.monotonic() + _SERVED_WINDOW_TTL_S,
+            entry.get("owned_by") in _PROMPT_PROGRESS_OWNERS,
+        )
         window = _reported_window(entry)
         parent = entry.get("parent")
         if window is None and isinstance(parent, str) and parent in by_id:
@@ -8002,6 +8073,21 @@ class ExternalProviderClient:
         cached = _served_windows.get(key)
         return cached[1] if cached is not None and cached[0] > time.monotonic() else None
 
+    async def _streams_prompt_progress(self, model: str) -> bool:
+        """Only servers known to read return_progress: strict endpoints 400 on unknown fields."""
+        if self.provider_type == "llama_cpp":
+            return True
+        if self.provider_type != "custom" or self.api_type != "chat_completions":
+            return False
+        if self._engine is not None:
+            return self._engine.prompt_progress
+        key = (self.provider_type, self.base_url, self._credential_digest(), model)
+        cached = _progress_servers.get(key)
+        if cached is None or cached[0] <= time.monotonic():
+            await self.served_context_window(model)
+            cached = _progress_servers.get(key)
+        return cached is not None and cached[0] > time.monotonic() and cached[1]
+
     async def served_context_window(self, model: str) -> Optional[int]:
         """cache served windows and missing results for one minute to limit silent-server reads."""
         if self.provider_type not in _SERVED_WINDOW_PROVIDERS:
@@ -8030,7 +8116,7 @@ class ExternalProviderClient:
             elif key in _ollama_last_windows or not failed:
                 # /api/ps lists a model only while it is loaded.
                 return _ollama_last_windows.get(key)
-        for cache in (_served_windows, _listed_windows):
+        for cache in (_served_windows, _listed_windows, _progress_servers):
             for stale in [k for k, (expiry, _) in cache.items() if expiry <= now]:
                 del cache[stale]
         _served_windows[key] = (now + _SERVED_WINDOW_TTL_S, window)

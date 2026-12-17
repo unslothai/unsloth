@@ -586,7 +586,8 @@ def db(tmp_path, monkeypatch):
     conn.executescript(
         """
         CREATE TABLE IF NOT EXISTS chat_projects(
-            id TEXT PRIMARY KEY, name TEXT, archived INTEGER NOT NULL DEFAULT 0
+            id TEXT PRIMARY KEY, name TEXT, archived INTEGER NOT NULL DEFAULT 0,
+            memory_mode TEXT NOT NULL DEFAULT 'default'
         );
         CREATE TABLE IF NOT EXISTS chat_threads(
             id TEXT PRIMARY KEY, title TEXT, model_type TEXT, project_id TEXT,

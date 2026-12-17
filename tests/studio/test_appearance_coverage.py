@@ -37,6 +37,8 @@ def test_each_measured_setting_is_a_gate_mode_with_an_applied_check():
     for name in (
         "solid+custom",
         f"{am.GLASS}+custom",
+        "solid+motion",
+        f"{am.GLASS}+motion",
         "solid+wallpaper",
         f"{am.GLASS}+wallpaper",
         "solid+palette",
@@ -71,5 +73,18 @@ def test_new_modes_run_only_at_the_short_length_on_the_variant_areas():
     long_names = {m["name"] for turns, m, _ in jobs if turns == am.LONG}
     assert long_names == {"default", am.GLASS}
     for turns, m, areas in jobs:
-        if m["name"].endswith(("+custom", "+wallpaper", "+palette", "+strength-max")):
+        if m["name"].endswith(("+custom", "+motion", "+wallpaper", "+palette", "+strength-max")):
             assert turns == am.SHORT and set(areas) <= set(am.with_deps(am.VARIANT_AREAS))
+
+
+def test_only_the_motion_modes_turn_motion_on():
+    by_name = {m["name"]: m for m in am.app_modes()}
+
+    def motion(mode):
+        return (mode["set"].get("custom") or {}).get("reduceMotion", "on") != "on"
+
+    on = {name for name, m in by_name.items() if motion(m)}
+    assert on == {"solid+motion", f"{am.GLASS}+motion"}
+    for name in on:
+        assert not motion(by_name[by_name[name]["base"]])
+        assert set(by_name[name]["set"]["custom"]) == set(cov.MOTION_MEASURED)

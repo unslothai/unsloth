@@ -120,6 +120,9 @@ const useBrowserAgentStore: any = { getState: () => state.browserAgent };
 // The composer's Skills switch (#13687), unset as on a fresh install: skillsForTools() then
 // offers the skill snapshot, the same list the request reads.
 const useSkillsSwitchStore: any = { getState: () => ({ on: null }) };
+// The composer's Create image switch (#23782), off as on a fresh install. The count and the
+// request both read useCreateImageStore for localMediaToolsForTurn, so parity holds either way.
+const useCreateImageStore: any = { getState: () => ({ enabled: false }) };
 // No global system prompt, as on a fresh install; the count and the request both read it.
 const useGlobalSystemPromptStore: any = {
   getState: () => ({ systemPrompt: "", systemVariables: "" }),

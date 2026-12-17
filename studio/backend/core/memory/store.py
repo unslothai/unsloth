@@ -25,7 +25,7 @@ import uuid
 
 from storage import studio_db
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 MAX_FACT_CHARS = 1200
 MAX_KEY_CHARS = 64
 MAX_RECORDS_PER_SCOPE = 2000
@@ -253,6 +253,11 @@ END;
 # in that same transaction. A retired id (deleted, imported or forked) never
 # queues. Runs before the epoch stamp in one trigger, so order is fixed.
 _ADMISSION = """
+-- A queued turn must not inherit broader consent after a mode change.
+CREATE TRIGGER IF NOT EXISTS memory_project_mode_changed
+AFTER UPDATE OF memory_mode ON chat_projects WHEN NEW.memory_mode IS NOT OLD.memory_mode BEGIN
+    DELETE FROM memory_pending WHERE project_id = NEW.id;
+END;
 DROP TRIGGER IF EXISTS memory_stamp_source;
 CREATE TRIGGER memory_stamp_source
 AFTER INSERT ON chat_messages WHEN NEW.role='user' BEGIN
@@ -271,7 +276,8 @@ AFTER INSERT ON chat_messages WHEN NEW.role='user' BEGIN
       AND IFNULL((SELECT value_json FROM app_settings
           WHERE key='memory_disabled:' || t.id), 'false') <> 'true'
       AND (t.project_id IS NULL OR EXISTS(
-          SELECT 1 FROM chat_projects p WHERE p.id=t.project_id AND p.archived=0))
+          SELECT 1 FROM chat_projects p WHERE p.id=t.project_id AND p.archived=0
+            AND p.memory_mode <> 'off'))
       AND IFNULL(b.can_write, 1) = 1
       AND NOT EXISTS(SELECT 1 FROM memory_source_epochs e
           WHERE e.message_id = NEW.id AND e.epoch = 0)

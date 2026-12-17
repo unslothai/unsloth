@@ -87,8 +87,11 @@ def test_private_lookup_expires_and_transient_offline_retries_immediately(hub):
     assert set(GV._hf_update_requirements("org/loading")) == {"ud-q4_k_xl"}
 
 
-@pytest.mark.parametrize("transport_error", [httpx.ConnectTimeout, httpx.ProxyError])
-def test_connection_cooldown_is_per_endpoint_and_expires(hub, monkeypatch, transport_error):
+@pytest.mark.parametrize("flavour", ["httpx", "httpx2"])
+@pytest.mark.parametrize("error", ["ConnectTimeout", "ProxyError", "ReadError"])
+def test_connection_cooldown_is_per_endpoint_and_expires(hub, monkeypatch, flavour, error):
+    # ProxyError / ReadError reach only the update check's own TransportError test, not connection_failed.
+    transport_error = getattr(pytest.importorskip(flavour), error)
     newer = "https://other-hf-mirror.example"
     hub.replies.update({repo: transport_error("offline") for repo in ("org/old", "org/new")})
     lookup = HfApi.model_info

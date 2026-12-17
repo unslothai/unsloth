@@ -516,6 +516,61 @@ def test_custom_chat_without_tools_discovers_support_for_requested_controls(
     assert seen.count("/health") == 1
 
 
+def _live_child_cmdlines(pid: int) -> list:
+    import psutil
+
+    live = []
+    for proc in psutil.Process(pid).children(recursive = True):
+        try:
+            cmdline = " ".join(proc.cmdline())
+        except psutil.NoSuchProcess:
+            # ZombieProcess subclasses NoSuchProcess: a detaching launcher can exit before the supervisor reaps it.
+            continue
+        live.append((proc, cmdline))
+    return live
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason = "unreaped zombie children are Linux/POSIX-specific"
+)
+def test_live_child_cmdlines_skips_zombie_children():
+    import psutil
+
+    zombie = subprocess.Popen([sys.executable, "-c", "pass"])
+    alive = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import time; print('ready', flush = True); time.sleep(60)",
+            "--live-child-marker",
+        ],
+        stdout = subprocess.PIPE,
+        text = True,
+    )
+    try:
+        assert alive.stdout.readline() == "ready\n"
+        zproc = psutil.Process(zombie.pid)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and zproc.status() != psutil.STATUS_ZOMBIE:
+            time.sleep(0.01)
+        assert zproc.status() == psutil.STATUS_ZOMBIE
+
+        by_pid = {proc.pid: cmd for proc, cmd in _live_child_cmdlines(os.getpid())}
+        assert zombie.pid not in by_pid
+        assert "--live-child-marker" in by_pid[alive.pid]
+    finally:
+        if alive.stdout is not None:
+            alive.stdout.close()
+        alive.terminate()
+        try:
+            alive.wait(timeout = 5)
+        except subprocess.TimeoutExpired:
+            alive.kill()
+            alive.wait(timeout = 5)
+        finally:
+            zombie.wait(timeout = 5)
+
+
 @pytest.mark.skipif(
     sys.platform != "linux", reason = "the supervisor adopts through a Linux subreaper"
 )
@@ -551,14 +606,17 @@ def test_a_launcher_that_detaches_its_server_is_still_owned_and_stopped(
     engine.start("org/model", 4096, [0], env, model_path = str(gguf))
     try:
         assert engine.phase == "ready"
-        tree = psutil.Process(engine.process.pid).children(recursive = True)
-        server = [p for p in tree if "fake_engine_server.py" in " ".join(p.cmdline())]
+        live = _live_child_cmdlines(engine.process.pid)
+        server = [p for p, cmd in live if "fake_engine_server.py" in cmd]
         assert len(server) == 1
-        assert engine.key not in " ".join(" ".join(p.cmdline()) for p in tree)
+        assert engine.key not in " ".join(cmd for _, cmd in live)
         assert httpx.get(engine.base_url + "/v1/models", headers = engine.headers).status_code == 200
     finally:
         engine.stop()
-    assert not psutil.pid_exists(server[0].pid) or server[0].status() == psutil.STATUS_ZOMBIE
+    try:
+        assert server[0].status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        pass
 
 
 @pytest.mark.parametrize("during_spawn", [False, True])
