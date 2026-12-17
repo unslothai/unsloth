@@ -1425,7 +1425,7 @@ def test_an_already_loaded_zoo_module_wins_over_the_light_package(monkeypatch, f
     assert shim._load_optional("unsloth_zoo.hf_xet_health") is loaded
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "requires writer fd evidence")
+@pytest.mark.skipif(sys.platform not in ("linux", "darwin"), reason = "requires writer fd evidence")
 @pytest.mark.parametrize("protected", [False, True])
 @pytest.mark.parametrize("linked_cache", [False, True])
 def test_a_stopped_download_does_not_leave_its_partial_behind(
@@ -1523,7 +1523,7 @@ def test_direct_http_preparation_spares_fresh_nonce_without_marker(tmp_path):
     assert nonce.exists() and not legacy.exists() and not abandoned.exists()
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "requires writer fd evidence")
+@pytest.mark.skipif(sys.platform not in ("linux", "darwin"), reason = "requires writer fd evidence")
 @pytest.mark.parametrize("case", ["not_our_child", "replaced"])
 def test_cancel_cleanup_keeps_files_it_cannot_prove_are_its_workers(tmp_path, case):
     import subprocess

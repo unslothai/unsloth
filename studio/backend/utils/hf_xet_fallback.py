@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import threading
 import time
 from contextlib import nullcontext
@@ -913,17 +914,23 @@ class _DownloadCancellation:
         if not self.event.is_set():
             return False
         worker = self.worker
-        if worker is None or not os.path.isdir("/proc/self/fd"):
+        proc_fds = os.path.isdir("/proc/self/fd")
+        if worker is None or not (proc_fds or sys.platform == "darwin"):
             return True
         try:
             from hub.utils.hf_cache_state import partial_is_process_unique
             if worker.is_running():
                 for handle in worker.open_files():
                     path = Path(handle.path)
-                    if not partial_is_process_unique(path.name) or handle.mode == "r":
+                    if (
+                        not partial_is_process_unique(path.name)
+                        or getattr(handle, "mode", "w") == "r"
+                    ):
                         continue
-                    # The inode the writer holds, not whatever the name points at later.
-                    info = os.stat(f"/proc/{worker.pid}/fd/{handle.fd}")
+                    # The inode the writer holds; macOS has no fd path, but the nonce name is private to the open writer.
+                    info = (
+                        os.stat(f"/proc/{worker.pid}/fd/{handle.fd}") if proc_fds else path.stat()
+                    )
                     if worker.is_running() and info.st_ino:
                         self.files[path] = (worker, info)
         except Exception:  # A disappearing child must never prevent cancellation.
