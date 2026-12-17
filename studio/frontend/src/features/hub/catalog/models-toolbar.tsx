@@ -305,7 +305,7 @@ export const ModelsToolbar = memo(function ModelsToolbar({
       <div
         data-tour="hub-tabs"
         className={cn(
-          "hub-menu-trigger relative col-span-full inline-flex w-full shrink-0 items-center lg:w-[calc(320px*var(--ui-space-scale,1))]",
+          "hub-menu-trigger relative col-span-full inline-flex w-full shrink-0 items-center lg:w-[calc(340px*var(--ui-space-scale,1))]",
           mobile ? "gap-4 border-b border-border" : "hub-tab-toggle h-9 rounded-full",
         )}
         role="radiogroup"
