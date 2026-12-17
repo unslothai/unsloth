@@ -460,6 +460,7 @@ type NavRowDef = {
   badge?: string;
   dot?: boolean;
   newAction?: { label: string; run: () => void };
+  to?: ComponentProps<typeof Link>["to"];
   onClick: () => void;
   onIntent?: () => void;
   className?: string;
@@ -738,6 +739,7 @@ function NavItem({
   label,
   active,
   disabled,
+  to,
   onClick,
   children,
   dataTour,
@@ -757,6 +759,7 @@ function NavItem({
   label: string;
   active: boolean;
   disabled?: boolean;
+  to?: ComponentProps<typeof Link>["to"];
   onClick: () => void;
   children?: ReactNode;
   dataTour?: string;
@@ -786,40 +789,83 @@ function NavItem({
           ),
         }
       : (tooltip ?? label);
+  const navButtonClassName =
+    "sidebar-nav-btn h-[calc(33px*var(--ui-space-scale,1))] rounded-full gap-[calc(8.5px*var(--ui-space-scale,1))] pl-3 pr-2.5 font-medium group-data-[collapsible=icon]:!p-0 group-data-[collapsible=icon]:!size-[calc(28px*var(--ui-space-scale,1))] group-data-[collapsible=icon]:my-[calc(2.5px*var(--ui-space-scale,1))] group-data-[collapsible=icon]:mx-auto";
+  const buttonContent = (
+    <>
+      <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-icon! shrink-0 translate-x-0.5 group-data-[collapsible=icon]:translate-x-0 group-hover/menu-button:animate-icon-pop" />
+      <span className="text-ui-14p5 leading-ui-19 tracking-nav">{label}</span>
+      {badge && (
+        <span className={cn(NAV_TAG, "group-data-[collapsible=icon]:hidden")}>{badge}</span>
+      )}
+      {trailing}
+      {waiting ? (
+        <>
+          <span className="sr-only"> {waiting}</span>
+          <ApprovalMark className="ml-auto mr-1.5 size-3.5 group-data-[collapsible=icon]:hidden" />
+        </>
+      ) : (
+        spinner && (
+          // mr-1.5 plus the row's pr-2.5 makes 16px, matching the chat row spinner column.
+          <Spinner className="ml-auto mr-1.5 size-3.5 shrink-0 text-muted-foreground group-data-[collapsible=icon]:hidden" />
+        )
+      )}
+    </>
+  );
   const row = (
     <div className="relative">
-      <SidebarMenuButton
-        tooltip={flyout ? undefined : rowTooltip}
-        interactiveTooltip={Boolean(tooltip && tooltipAction)}
-        alwaysTooltip={alwaysTooltip && Boolean(tooltip)}
-        disabled={disabled}
-        onClick={onClick}
-        onPointerEnter={disabled ? undefined : onIntent}
-        onFocus={disabled ? undefined : onIntent}
-        isActive={active}
-        data-tour={dataTour}
-        data-testid={testId}
-        data-spinner={spinner && !waiting ? "true" : undefined}
-        className="sidebar-nav-btn h-[calc(33px*var(--ui-space-scale,1))] rounded-full gap-[calc(8.5px*var(--ui-space-scale,1))] pl-3 pr-2.5 font-medium group-data-[collapsible=icon]:!p-0 group-data-[collapsible=icon]:!size-[calc(28px*var(--ui-space-scale,1))] group-data-[collapsible=icon]:my-[calc(2.5px*var(--ui-space-scale,1))] group-data-[collapsible=icon]:mx-auto"
-      >
-        <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-icon! shrink-0 translate-x-0.5 group-data-[collapsible=icon]:translate-x-0 group-hover/menu-button:animate-icon-pop" />
-        <span className="text-ui-14p5 leading-ui-19 tracking-nav">{label}</span>
-        {badge && (
-          <span className={cn(NAV_TAG, "group-data-[collapsible=icon]:hidden")}>{badge}</span>
-        )}
-        {trailing}
-        {waiting ? (
-          <>
-            <span className="sr-only"> {waiting}</span>
-            <ApprovalMark className="ml-auto mr-1.5 size-3.5 group-data-[collapsible=icon]:hidden" />
-          </>
-        ) : (
-          spinner && (
-            // mr-1.5 plus pr-2.5 is 16px, matching the chat row spinner column.
-            <Spinner className="ml-auto mr-1.5 size-3.5 shrink-0 text-muted-foreground group-data-[collapsible=icon]:hidden" />
-          )
-        )}
-      </SidebarMenuButton>
+      {to && !disabled ? (
+        <SidebarMenuButton
+          asChild
+          tooltip={flyout ? undefined : rowTooltip}
+          interactiveTooltip={Boolean(tooltip && tooltipAction)}
+          alwaysTooltip={alwaysTooltip && Boolean(tooltip)}
+          onPointerEnter={onIntent}
+          onFocus={onIntent}
+          isActive={active}
+          data-tour={dataTour}
+          data-testid={testId}
+          data-spinner={spinner && !waiting ? "true" : undefined}
+          className={navButtonClassName}
+        >
+          <Link
+            to={to}
+            onClick={(event) => {
+              // Let middle-click, modifier-click, and non-primary clicks open a new tab natively.
+              if (
+                event.metaKey ||
+                event.ctrlKey ||
+                event.shiftKey ||
+                event.altKey ||
+                event.button !== 0
+              ) {
+                return;
+              }
+              event.preventDefault();
+              onClick();
+            }}
+          >
+            {buttonContent}
+          </Link>
+        </SidebarMenuButton>
+      ) : (
+        <SidebarMenuButton
+          tooltip={flyout ? undefined : rowTooltip}
+          interactiveTooltip={Boolean(tooltip && tooltipAction)}
+          alwaysTooltip={alwaysTooltip && Boolean(tooltip)}
+          disabled={disabled}
+          onClick={onClick}
+          onPointerEnter={disabled ? undefined : onIntent}
+          onFocus={disabled ? undefined : onIntent}
+          isActive={active}
+          data-tour={dataTour}
+          data-testid={testId}
+          data-spinner={spinner && !waiting ? "true" : undefined}
+          className={navButtonClassName}
+        >
+          {buttonContent}
+        </SidebarMenuButton>
+      )}
       {waiting ? (
         <ApprovalMark
           testId="nav-approval"
@@ -3412,6 +3458,7 @@ export function AppSidebar() {
       icon: ProjectIcon,
       label: t("shell.navigation.projects"),
       active: pathname === "/projects" || pathname.startsWith("/projects/"),
+      to: "/projects",
       onClick: () => {
         navigateFromRow({ to: "/projects" });
         closeMobileIfOpen();
@@ -3453,6 +3500,7 @@ export function AppSidebar() {
       icon: LibrariesIcon,
       label: t("shell.navigation.library"),
       active: pathname === "/library" || allFavorites,
+      to: "/library",
       onClick: () => {
         navigateFromRow({ to: "/library" });
         closeMobileIfOpen();
@@ -3465,6 +3513,7 @@ export function AppSidebar() {
       icon: DashboardCircleIcon,
       label: t("shell.navigation.hub"),
       active: pathname === "/hub" || pathname.startsWith("/hub/"),
+      to: "/hub",
       onClick: () => {
         navigateFromRow({ to: "/hub" });
         closeMobileIfOpen();
@@ -3479,6 +3528,7 @@ export function AppSidebar() {
       badge: t("shell.navigation.newBadge"),
       description: t("shell.navigation.imagesDescription"),
       active: onPage("images") && !allFavorites,
+      to: "/images",
       onClick: () => {
         useCreateView.getState().setFavorites(false);
         navigateFromRow({ to: "/images" });
@@ -3492,6 +3542,7 @@ export function AppSidebar() {
       icon: TestTubeOutlineIcon,
       label: t("shell.navigation.train"),
       active: pathname === "/studio" || pathname.startsWith("/studio/"),
+      to: trainBlocked ? undefined : "/studio",
       disabled: trainBlocked && !fullInstall,
       tooltip: fullInstall
         ? "Training is not installed. It needs at least 5 GB of disk space."
@@ -3524,6 +3575,7 @@ export function AppSidebar() {
       badge: t("shell.navigation.newBadge"),
       description: t("shell.navigation.videoDescription"),
       active: onPage("video") && !allFavorites,
+      to: "/video",
       onClick: () => {
         useCreateView.getState().setFavorites(false);
         navigateFromRow({ to: "/video" });
@@ -3539,6 +3591,7 @@ export function AppSidebar() {
       badge: t("shell.navigation.newBadge"),
       description: t("shell.navigation.audioDescription"),
       active: onPage("audio") && !allFavorites,
+      to: "/audio",
       onClick: () => {
         useCreateView.getState().setFavorites(false);
         navigateFromRow({ to: "/audio" });
@@ -3552,6 +3605,7 @@ export function AppSidebar() {
       icon: ChefHatIcon,
       label: t("shell.navigation.recipes"),
       active: isRecipesRoute,
+      to: "/data-recipes",
       onClick: () => {
         navigateFromRow({ to: "/data-recipes" });
         closeMobileIfOpen();
@@ -3570,6 +3624,7 @@ export function AppSidebar() {
       label: t("shell.navigation.export"),
       description: t("shell.navigation.exportDescription"),
       active: pathname === "/export" || pathname.startsWith("/export/"),
+      to: "/export",
       spinner: exportInProgress,
       onClick: () => {
         navigateFromRow({ to: "/export" });
@@ -3588,6 +3643,7 @@ export function AppSidebar() {
       icon: ApiIcon,
       label: t("shell.navigation.api"),
       active: pathname === "/api-monitor" || pathname.startsWith("/api-monitor/"),
+      to: "/api-monitor",
       onClick: () => {
         navigateFromRow({ to: "/api-monitor" });
         closeMobileIfOpen();
@@ -3600,6 +3656,7 @@ export function AppSidebar() {
       icon: scheduledNotice ? CLOCK_NOTICE_ICON : Clock01Icon,
       label: t("shell.navigation.tasks"),
       active: pathname === "/tasks",
+      to: "/tasks",
       dot: scheduledNotice,
       onClick: () => {
         navigateFromRow({ to: "/tasks" });
@@ -3638,6 +3695,7 @@ export function AppSidebar() {
       icon: AiTranslateIcon,
       label: t("shell.navigation.translate"),
       active: pathname === "/translate",
+      to: "/translate",
       onClick: () => {
         navigateFromRow({ to: "/translate" });
         closeMobileIfOpen();
@@ -3650,6 +3708,7 @@ export function AppSidebar() {
       icon: ActivityIcon,
       label: t("shell.navigation.monitor"),
       active: pathname === "/monitor",
+      to: "/monitor",
       onClick: () => {
         navigateFromRow({ to: "/monitor" });
         closeMobileIfOpen();
@@ -3662,6 +3721,7 @@ export function AppSidebar() {
       icon: MaskTheater02Icon,
       label: t("shell.navigation.characters"),
       active: pathname === "/characters" || pathname.startsWith("/characters/"),
+      to: "/characters",
       onClick: () => {
         navigateFromRow({ to: "/characters" });
         closeMobileIfOpen();
@@ -3699,6 +3759,7 @@ export function AppSidebar() {
       icon: AssistantIcon,
       label: t("shell.navigation.assistants"),
       active: pathname === "/assistants",
+      to: "/assistants",
       onClick: () => {
         navigateFromRow({ to: "/assistants" });
         closeMobileIfOpen();
@@ -6569,6 +6630,7 @@ export function AppSidebar() {
               }
               // An action, so never active: the active pill looks like a stuck hover on a blank new chat.
               active={false}
+              to="/chat"
               onClick={() => openNewChat(null)}
             />
             {/* Hidden when the header has a search button, except in the collapsed rail. */}
@@ -6640,6 +6702,7 @@ export function AppSidebar() {
                     }
                     spinner={rowState.spinner}
                     testId={`nav-row-${id}`}
+                    to={row.to}
                     onClick={row.onClick}
                     onIntent={row.onIntent}
                     className={row.className}
