@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+"""UNSLOTH_RESIDENT_UBATCH_VK_UMA: auto (large AMD APUs, default), 1 (any Vulkan GPU or AMD APU), 0 (off)."""
+
 from __future__ import annotations
 
 import sys
@@ -45,6 +47,7 @@ def _as(
     vulkan = False,
     apu = False,
 ):
+    """Make every backend the launch helpers build a Vulkan one and / or an AMD APU."""
     real = placement._backend
     force_vulkan = vulkan
 

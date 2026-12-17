@@ -33637,7 +33637,9 @@ class LlamaCppBackend:
         vulkan_binary: Optional[str] = None,
         large_only: bool = False,
     ) -> bool:
-        """Vulkan reports Strix Halo as total 0, so shared devices match by large-APU probe name."""
+        """AMD APU for the resident raise; ``large_only`` admits only Strix Halo class.
+
+        Vulkan reports Strix Halo as total 0 (host RAM), so shared devices need a large-APU probe name."""
         detected = list(detected_gpus or ())
         if not detected or _metal_capable_host():
             return False
