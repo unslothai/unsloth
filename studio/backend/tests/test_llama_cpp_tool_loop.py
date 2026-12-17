@@ -173,6 +173,9 @@ def _make_backend(
     backend._reasoning_always_on = False
     backend._reasoning_style = "enable_thinking"
     backend._supports_preserve_thinking = False
+    # As __init__ sets it: no crash reload pending.
+    backend._crash_reload_done = threading.Event()
+    backend._crash_reload_done.set()
 
     @contextlib.contextmanager
     def fake_stream_with_retry(
