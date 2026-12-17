@@ -533,17 +533,18 @@ def test_x1_equal_time_turns_all_capture_and_failures_retry(db, monkeypatch):
     def boom(*args, **kwargs):
         raise sqlite3.OperationalError("injected")
 
+    clock = store.now_ns()
+    monkeypatch.setattr(store, "now_ns", lambda: clock)
     monkeypatch.setattr(extraction, "apply_capture", boom)
     result = dreaming.run_once(budget_seconds = None)
     assert result["retrying"] == 1 and result["added"] == 0
     row = conn.execute(
         "SELECT attempts, retry_at FROM memory_pending WHERE message_id='late'"
     ).fetchone()
-    assert row["attempts"] == 1 and row["retry_at"] > store.now_ns()
+    assert row["attempts"] == 1 and row["retry_at"] == clock + 10**9
     assert store.status(conn)["retrying"] == 1
     monkeypatch.setattr(extraction, "apply_capture", real)
-    conn.execute("UPDATE memory_pending SET retry_at=0")
-    conn.commit()
+    clock = row["retry_at"]
     assert dreaming.run_once(budget_seconds = None)["added"] == 1
     conn.close()
 
