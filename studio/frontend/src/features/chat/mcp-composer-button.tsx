@@ -579,7 +579,7 @@ export function useMcpMenu({
 
   const renderBody = (onClose: () => void) => {
     closeRef.current = onClose;
-    const appRows = renderAppRows("");
+    const appRows = renderAppRows("", true);
     return (
       <>
         {anyListed ? <DropdownMenuLabel>MCP Servers</DropdownMenuLabel> : null}
@@ -637,7 +637,8 @@ export function useMcpMenu({
       </>
     );
   };
-  function renderAppRows(query: string) {
+  /** `compact` for the MCP submenu: too narrow for the one-line description layout. */
+  function renderAppRows(query: string, compact = false) {
     return rankMenuConnectors(menuConnectors(servers, catalog, query), recentConnectorIds, query).map(({ server, entry, description }) =>
       renderRow({
         key: server.id,
@@ -654,7 +655,7 @@ export function useMcpMenu({
             className="size-[calc(16px*var(--ui-space-scale,1))]"
           />
         ),
-        description,
+        description: compact ? undefined : description,
       }),
     );
   }

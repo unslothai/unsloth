@@ -203,6 +203,8 @@ export const PLUS_ITEM_LABELS: Record<PlusMenuItemId, string> = {
   projects: "Projects",
   characters: "Characters",
   assistants: "Assistants",
+  connectedApps: "Connected apps",
+  skillList: "Skill list",
 };
 
 export const PLUS_ITEM_DESCRIPTIONS = {
@@ -619,7 +621,7 @@ export function usePlusMenuSearch(
   return { query, onKeyDown, reset, restoreDraft, contentRef, contentProps };
 }
 
-export { plusHeadingLabel, plusMenuGroups } from "@/features/chat/stores/plus-menu-prefs-store";
+export { PLUS_MENU_SECTIONS, plusHeadingLabel, plusMenuGroups, plusRowSegments } from "@/features/chat/stores/plus-menu-prefs-store";
 
 const COMPOSER_SURFACE = ".unsloth-composer-surface";
 const PANEL_GAP = 6;
