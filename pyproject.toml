@@ -193,6 +193,7 @@ studio = [
     "pymupdf==1.27.2.3 ; sys_platform != 'win32' or platform_machine != 'ARM64'",
     "pymupdf==1.28.2 ; sys_platform == 'win32' and platform_machine == 'ARM64'",
     "pymupdf4llm==0.3.4",
+    "fonttools>=4.22",
     "python-docx==1.2.0",
     "markdown-it-py>=3.0",
 ]

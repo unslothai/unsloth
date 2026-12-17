@@ -4421,7 +4421,10 @@ class ResponsesFunctionCallOutputInputItem(BaseModel):
 
     type: Literal["function_call_output"]
     id: Optional[str] = None
-    call_id: str
+    # Codex sends untrusted context (e.g. goal_objective) as a named output with no call_id.
+    call_id: Optional[str] = None
+    name: Optional[str] = None
+    namespace: Optional[str] = None
     output: Union[str, list] = Field(
         ..., description = "String or content-array result of the tool call."
     )

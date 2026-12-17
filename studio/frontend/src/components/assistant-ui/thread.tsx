@@ -256,7 +256,7 @@ import {
   sortProjectsByActivity,
   useChatProjects,
 } from "@/features/chat/hooks/use-chat-projects";
-import { NewProjectDialog } from "@/features/chat/components/new-project-dialog";
+import { NewProjectDialog } from "@/features/chat/components/lazy-project-dialogs";
 import { ResearchMessage } from "@/features/chat/components/research-message";
 import {
   DeepResearchComposerButton,
@@ -548,6 +548,7 @@ import {
   PlusItemText,
   plusOffText,
   PlusMenuFooter,
+  PlusMenuSettingsButton,
   PlusSubContent,
   PlusMenuGroup,
   PlusMenuQueryContext,
@@ -7896,6 +7897,7 @@ const ComposerToolsMenu: FC<{
             : undefined
         }
         className="unsloth-plus-menu composer-plus-menu w-[calc(420px*var(--ui-space-scale,1))]"
+        outside={imagePickerOpen ? null : <PlusMenuSettingsButton />}
         ref={search.contentRef}
         data-plus-flat={flatMenu || query ? "" : undefined}
         data-plus-quiet={noResults ? "" : undefined}

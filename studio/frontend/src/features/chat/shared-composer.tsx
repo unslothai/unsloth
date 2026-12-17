@@ -45,6 +45,7 @@ import {
   PlusItemText,
   plusOffText,
   PlusMenuFooter,
+  PlusMenuSettingsButton,
   PlusSubContent,
   PlusMenuGroup,
   PlusMenuQueryContext,
@@ -208,7 +209,7 @@ import {
 } from "./stores/compare-reasoning-store";
 import { resyncInferenceStatusAfterServerModelChange } from "./hooks/use-chat-model-runtime";
 import { KnowledgeBaseComposerButton } from "@/features/rag/components/knowledge-base-composer-button";
-import { NewProjectDialog } from "./components/new-project-dialog";
+import { NewProjectDialog } from "./components/lazy-project-dialogs";
 import { ChatAudioUploadMount } from "./components/chat-audio-upload-mount";
 import { useChatProjects } from "./hooks/use-chat-projects";
 import { useChatAudioUpload } from "./hooks/use-chat-audio-upload";
@@ -3053,6 +3054,7 @@ export function SharedComposer({
             : undefined
         }
                 className="unsloth-plus-menu composer-plus-menu w-[calc(420px*var(--ui-space-scale,1))]"
+                outside={imagePickerOpen ? null : <PlusMenuSettingsButton />}
                 ref={search.contentRef}
                 data-plus-flat={flatMenu || query ? "" : undefined}
                 data-plus-quiet={noResults ? "" : undefined}

@@ -216,7 +216,12 @@ test("Composer settings in the + menu opens Settings at the Chat menu section", 
   );
   for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
     assert.match(readSrc(file), /<PlusMenuFooter \/>/);
+    assert.match(readSrc(file), /outside=\{imagePickerOpen \? null : <PlusMenuSettingsButton \/>\}/, file);
   }
+  const parts = readSrc("components/assistant-ui/plus-menu-parts.tsx");
+  const footer = parts.slice(parts.indexOf("export function PlusMenuFooter"), parts.indexOf("export function PlusMenuSettingsButton"));
+  assert.ok(footer.length > 0 && !footer.includes("plus-customize-btn"));
+  assert.match(readSrc("components/ui/dropdown-menu.tsx"), /\{children\}\s*<\/div>\s*\{outside\}\s*<\/DropdownMenuPrimitive\.Content>/);
   assert.match(readSrc("features/settings/tabs/chat-tab.tsx"), /scrollTarget !== "chat-menu"/);
 });
 
