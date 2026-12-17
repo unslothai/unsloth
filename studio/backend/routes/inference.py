@@ -7466,8 +7466,11 @@ from core.inference.tool_call_parser import _DEEPSEEK_OPEN_RE_SRC as _DS_OPEN_SR
 from core.inference.tool_call_parser import _STREAM_SCAN_FAST
 from core.inference.tool_call_parser import _STREAM_TAG_MENTIONS, _StreamTagMentions
 from core.inference.tool_call_parser import (
+    _DEEPSEEK_TOOL_PREFIX,
     _STREAM_NAMED_CALL,
+    _STREAM_NONCALL_MARKERS,
     _STREAM_PLAIN_ARGS,
+    _stream_args_until,
     _stream_plain_args_until,
 )
 from core.inference.tool_call_parser import _STREAM_FUNCTION_MARKER as _DISPLAY_FUNCTION_MARKER
@@ -7916,6 +7919,9 @@ class _StreamingDisplayStrip:
             if sentinel == "<function":
                 if _DISPLAY_FUNCTION_MARKER.search(text, start) is not None:
                     return True
+            elif sentinel == "<｜" and _STREAM_NONCALL_MARKERS:
+                if text.find(_DEEPSEEK_TOOL_PREFIX, start) >= 0:
+                    return True
             elif text.find(sentinel, start) >= 0:
                 return True
         if self._param_skips is None and text.find("</param", start) >= 0:
@@ -8026,7 +8032,7 @@ class _StreamingDisplayStrip:
                 self._param_skips += 1
                 return text
         if self._marked and self._args_checked >= 0:
-            self._args_checked = _stream_plain_args_until(self._args_checked, text)
+            self._args_checked = _stream_args_until(self._args_checked, text, self._names)
             if self._args_checked >= 0:
                 return text
         if self._mentions is not None and self._marked and self._mentions.unchanged(text):
