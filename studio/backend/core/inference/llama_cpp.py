@@ -5905,15 +5905,37 @@ def _kv_step_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
     }
 
 
-def _mtp_slot_pick(cands: Sequence[tuple[int, int]], goal: int) -> int:
-    """Most slots that reach the best context or ``goal`` (with no goal, the most slots)."""
+def _mtp_slot_pick(
+    cands: Sequence[tuple[int, int]],
+    goal: int,
+    share: float = 0.0,
+) -> int:
+    """Most slots that reach the best context (less ``share`` of it) or ``goal`` (with no goal, the most slots)."""
     if not cands:
         return 0
     best = max(c for _s, c in cands)
     for s, c in cands:
-        if goal <= 0 or c >= best or c >= goal:
+        if goal <= 0 or c >= best * (1 - share) or c >= goal:
             return s
     return cands[-1][0]
+
+
+def _mtp_slot_near_admit(
+    cands: Sequence[tuple[int, int, int, int]],
+    near: Sequence[tuple[int, int, int, int]],
+    share: Optional[float] = None,
+) -> list[tuple[int, int, int, int]]:
+    """``cands`` plus each ``near`` (slots, ctx, target ctx, reach) row whose drafter context is within ``share``
+    (default _MTP_SLOT_NEAR_CTX_SHARE) of the one-slot row's, most slots first; ``cands`` unchanged without one."""
+    share = _MTP_SLOT_NEAR_CTX_SHARE if share is None else share
+    one = max((c for s, c, _t, _r in cands if s == 1), default = 0)
+    if one <= 0:
+        return list(cands)
+    have = {row[0] for row in cands}
+    extra = [
+        row for row in near if row[0] > 1 and row[0] not in have and row[1] >= one * (1 - share)
+    ]
+    return sorted([*cands, *extra], key = lambda row: -row[0])
 
 
 def _kv_step_target_ctx(
@@ -6083,6 +6105,14 @@ _MLA_MTP_FAST_ARCHS = frozenset({"glm5next", "glm5-next"})
 _FAST_MTP_MIN_CTX = 65536
 # Max share of the target-only Auto context a drafter may take at one slot.
 _MTP_SLOT_CTX_TRIM = 0.10
+# Qwen3.8 MTP: a multi-slot drafter plan may also hold up to this share less context than the one-slot drafter plan
+# (still within _MTP_SLOT_CTX_TRIM of the target-only context). Without it a multi-slot plan must keep the whole
+# target-only context while one slot may give up 10%, so 24 / 32 GB cards serve Qwen3.8-27B with 1 slot and a second
+# request (or the chat title request) waits for, or evicts, the chat's slot. RTX 5090, Windows: two-chat aggregate
+# 1.77-1.87x, second-request TTFT 3.82 -> 0.19 s, for 2.8-4.3% of context. Qwen3.8 on CUDA only (Gemma-4 lost
+# 1-2.4% single stream with 2 slots); UNSLOTH_MTP_SLOT_NEAR=0 turns it off.
+_MTP_SLOT_NEAR_ENV = "UNSLOTH_MTP_SLOT_NEAR"
+_MTP_SLOT_NEAR_CTX_SHARE = 0.05
 _EMBEDDED_MTP_CTX_LOSS_MAX = 0.15
 # Floor for a small Auto trim: a ~0.1 GB miss at 64K costs a few K tokens, not 1.3-1.9x speed.
 _DRAFTER_TRIM_CTX_FLOOR = 32768
@@ -11375,6 +11405,7 @@ def _cuda_pin_env(
     qwen4: bool,
     inkling2: bool = False,
     qwen38_gqa6: bool = False,
+    qwen38_slot_near_slots: Optional[int] = None,
     cpu_share: bool = False,
     gpu_total_mib: Optional[float] = None,
     switch_env: Optional[Mapping[str, str]] = None,
@@ -11488,6 +11519,22 @@ def _cuda_pin_env(
         and _CUDA_FA_Q8_VERIFY6_ENV not in env
     ):
         added[_CUDA_FA_Q8_VERIFY6_ENV] = "1"
+    # The near-slot rule's Qwen3.8 plan: --kv-unified turns on the K/V-rows FA op, which the VERIFY6 kernel
+    # declines, so q8_0 KV lost 7.7% at 16K depth (RTX 5090). The dense unified mask plus VERIFY6 is flat (+1.7%).
+    if (
+        qwen38_gqa6
+        and qwen38_slot_near_slots is not None
+        and _extra_args_n_parallel(cmd, env) == qwen38_slot_near_slots > 1
+        and _extra_args_requests_mtp(cmd, env)
+        and _extra_args_spec_draft_n_max(cmd) == 2
+        and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
+        and _moe_switch(_MTP_SLOT_NEAR_ENV, switch_env) != "off"
+        and _moe_switch(_QWEN38_VERIFY6_ENV, switch_env) != "off"
+        and _CUDA_FA_Q8_VERIFY6_ENV not in env
+        and _KV_ROWS_DISABLE_ENV not in env
+    ):
+        added[_CUDA_FA_Q8_VERIFY6_ENV] = "1"
+        added[_KV_ROWS_DISABLE_ENV] = "1"
     if (
         cpu_share
         # Linux only: elsewhere an opt-in share would spin one unpinned busy worker per logical CPU.
@@ -35420,6 +35467,8 @@ class LlamaCppBackend:
                 _spec_dropped_moe_spill = False
                 _mtp_slots_asked: Optional[int] = None
                 _mtp_slots_target_ctx: Optional[int] = None
+                # Slots the Qwen3.8 near-slot rule kept (UNSLOTH_MTP_SLOT_NEAR), None if it did not decide.
+                _mtp_slot_near_slots: Optional[int] = None
                 # The default slot count before the small-card host-RAM cut, None if not cut.
                 _host_ram_slots_asked: Optional[int] = None
                 # The projector runs on the CPU and so allocates no VRAM:
@@ -37378,6 +37427,16 @@ class LlamaCppBackend:
                         if _target_fits_somewhere and not _both_fit_somewhere and _slots_reducible:
                             _mtp_slots = _mtp_slots_ctx = 0
                             _slot_cands = []
+                            # Qwen3.8: multi-slot rows the zero-loss rule refuses but that stay
+                            # within the one-slot trim, offered by _mtp_slot_near_admit below.
+                            _slot_near_on = (
+                                not explicit_ctx
+                                and _moe_switch(_MTP_SLOT_NEAR_ENV) != "off"
+                                and self._is_qwen38_gqa6_model(model_path)
+                                # Measured on CUDA only; ROCm / Vulkan keep the strict pick.
+                                and self._mtp_draft_gpu_backend(binary) == "cuda"
+                            )
+                            _slot_near = []
                             for _s in range(n_parallel - 1, 0, -1):
                                 _keep = 1 - (
                                     _MTP_SLOT_CTX_TRIM if _s == 1 and not explicit_ctx else 0
@@ -37395,7 +37454,19 @@ class LlamaCppBackend:
                                                 _slot_ctx_reach(_n, _budget_c, _s, _ckpts_c),
                                             )
                                         )
+                                    elif _slot_near_on and _c >= _ctx_c * (1 - _MTP_SLOT_CTX_TRIM):
+                                        _slot_near.append(
+                                            (
+                                                _s,
+                                                _c,
+                                                _ctx_c,
+                                                _slot_ctx_reach(_n, _budget_c, _s, _ckpts_c),
+                                            )
+                                        )
                                     break
+                            _slot_strict_cands = list(_slot_cands)
+                            if _slot_near_on:
+                                _slot_cands = _mtp_slot_near_admit(_slot_cands, _slot_near)
                             if _slot_cands:
                                 _slot_goal = (
                                     0
@@ -37414,12 +37485,33 @@ class LlamaCppBackend:
                                         for _s, _c, _t, _r in _slot_cands
                                     ],
                                     _slot_goal,
+                                    _MTP_SLOT_NEAR_CTX_SHARE if _slot_near_on else 0.0,
                                 )
                                 for _s, _c, _t, _r in _slot_cands:
                                     if _s == _slot_pick:
                                         _mtp_slots, _mtp_slots_ctx = _s, _c
                                         _mtp_slots_target_ctx = _t
                                         break
+                                if _slot_near_on and _mtp_slots > 1:
+                                    _slot_strict_pick = _mtp_slot_pick(
+                                        [
+                                            (_s, min(_r, _reach_cap) if _reach_cap else _r)
+                                            for _s, _c, _t, _r in _slot_strict_cands
+                                        ],
+                                        _slot_goal,
+                                    )
+                                    if _mtp_slots != _slot_strict_pick:
+                                        _mtp_slot_near_slots = _mtp_slots
+                                        logger.info(
+                                            "Auto: %d serving slots fit with the drafter at context %d, "
+                                            "within %.0f%% of one slot's; keeping them over %d (set %s=0 "
+                                            "to keep the old pick).",
+                                            _mtp_slots,
+                                            _mtp_slots_ctx,
+                                            _MTP_SLOT_NEAR_CTX_SHARE * 100,
+                                            _slot_strict_pick,
+                                            _MTP_SLOT_NEAR_ENV,
+                                        )
                             if _mtp_slots:
                                 logger.info(
                                     "Auto: serving slots reduced %d -> %d so the drafter fits "
@@ -42911,6 +43003,7 @@ class LlamaCppBackend:
                     if _mtp_slots_asked is not None:
                         n_parallel = _mtp_slots_asked
                         _mtp_slots_asked = _mtp_slots_target_ctx = None
+                        _mtp_slot_near_slots = None
                         _effective_ubatch = _ubatch_for_slots(n_parallel)
                         _compute_buffer_pipeline = _layer_compute_buffer(n_parallel)
                         _spec_dropped_no_vram = True
@@ -46695,6 +46788,7 @@ class LlamaCppBackend:
                                 qwen4 = self._is_qwen4_model(model_path),
                                 inkling2 = self._is_inkling2_model(model_path),
                                 qwen38_gqa6 = self._is_qwen38_gqa6_model(model_path),
+                                qwen38_slot_near_slots = _mtp_slot_near_slots,
                                 qwen35moe = self._is_qwen35moe_model(model_path),
                                 lib_dir = _llama_lib_dir(binary) if binary else None,
                                 cpu_share = "--moe-cache-cpu-share"
@@ -46731,6 +46825,7 @@ class LlamaCppBackend:
                                             _MTP_VERIFY_KV_ENV,
                                             _LLAMA_DFLASH2_CONV_FUSE_ENV,
                                             _LLAMA_DFLASH2_HEAD_VIEW_ENV,
+                                            _KV_ROWS_DISABLE_ENV,
                                         )
                                     )
                                 ),
