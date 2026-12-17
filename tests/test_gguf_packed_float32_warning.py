@@ -84,7 +84,6 @@ def test_float32_without_packed_experts_is_quiet():
 
 
 def _fake_zoo_cpu(monkeypatch, native_bf16):
-    """The CPU route on a host with or without native bf16, as unsloth-zoo with `_cpu_float32_experts` sees it."""
     moe_utils = pytest.importorskip("unsloth_zoo.temporary_patches.moe_utils")
     if not hasattr(moe_utils, "_cpu_float32_experts"):
         pytest.skip(reason = "this unsloth_zoo computes CPU experts in bfloat16 everywhere")
@@ -95,7 +94,6 @@ def _fake_zoo_cpu(monkeypatch, native_bf16):
 
 
 def test_float32_on_cpu_without_native_bf16_is_quiet(monkeypatch):
-    # unsloth-zoo computes quantized experts in float32 there, so the 16-bit warning would be wrong.
     _fake_zoo_cpu(monkeypatch, native_bf16 = False)
     census, hits = _convert(torch.float32)
     assert census["packed_experts"] == 1 and hits == []
