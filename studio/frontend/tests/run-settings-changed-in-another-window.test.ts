@@ -1006,3 +1006,54 @@ test("a clamped received limit follows the window only up to the fixed value wit
   after.setParams({ ...after.params, maxTokens: 1024 });
   assert.equal(windowSize(32768), 1024);
 });
+
+test("a preset's fixed limit survives clamping without becoming a model override", () => {
+  useChatRuntimeStore.setState({
+    rememberParamsPerModel: true, paramsByModel: { [MODEL]: { maxTokens: 4096 } },
+    activePreset: "Default", activePresetSource: "builtin-default", presetEditedKeys: [],
+    params: { ...useChatRuntimeStore.getState().params, checkpoint: MODEL, maxTokens: 8192 },
+  });
+  const load = (maxTokensCap: number) => {
+    const state = useChatRuntimeStore.getState();
+    state.setParams(state.params, { fromModelDefaults: true, maxTokensCap });
+    return useChatRuntimeStore.getState().params.maxTokens;
+  };
+  load(8192);
+  deliver(JSON.stringify({
+    key: "inferenceParams", checkpoint: MODEL, raw: '{"maxTokens":16384}',
+    forgetKeys: ["maxTokens"], samplingHolds: { maxTokens: true }, rememberedMaxTokens: 16384,
+  }));
+  assert.equal(useChatRuntimeStore.getState().params.maxTokens, 8192);
+  assert.equal(load(32768), 16384);
+  assert.equal(useChatRuntimeStore.getState().paramsByModel[MODEL]?.maxTokens, undefined);
+});
+
+test("a slider edit during initial settings load is announced and outranks delayed notifications", async () => {
+  const { flushPendingChatSettings } = await import("../src/features/chat/stores/chat-runtime-store.ts");
+  await flushPendingChatSettings();
+  settingsHttp.puts.length = 0;
+  useChatRuntimeStore.setState({
+    settingsHydrated: false, rememberParamsPerModel: true, paramsByModel: {}, receivedPreset: null,
+    activePreset: "Default", activePresetSource: "modified", presetEditedKeys: ["temperature"],
+    params: { ...useChatRuntimeStore.getState().params, checkpoint: MODEL, temperature: 0.6 },
+  });
+  settingsHttp.settings = { rememberParamsPerModel: true, inferenceParams: { temperature: 0.6 } };
+  settingsHttp.hold();
+  const state = useChatRuntimeStore.getState();
+  const hydrate = state.hydratePersistedSettings();
+  const older = JSON.stringify({
+    key: "inferenceParams", checkpoint: MODEL, raw: '{"temperature":0.2}',
+    samplingHolds: { temperature: true }, revision: 20000, nonce: 0.3,
+  });
+  localStorageFake.set(CROSS_WINDOW_EDIT_KEY, older);
+  state.setParams({ ...state.params, temperature: 0.8 });
+  const edit = JSON.parse(localStorageFake.get(CROSS_WINDOW_EDIT_KEY)!);
+  fireWindowEvent("storage", { key: CROSS_WINDOW_EDIT_KEY, newValue: older });
+  settingsHttp.release?.();
+  await hydrate;
+  await flushPendingChatSettings();
+  assert.equal(JSON.parse(edit.raw).temperature, 0.8);
+  assert.equal(useChatRuntimeStore.getState().params.temperature, 0.8);
+  assert.equal(useChatRuntimeStore.getState().paramsByModel[MODEL]?.temperature, 0.8);
+  assert.ok(settingsHttp.puts.some((put) => (put.inferenceParams as {temperature?: number})?.temperature === 0.8));
+});

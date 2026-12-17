@@ -974,6 +974,7 @@ function mirrorSettingToBackend(key: string, raw: string): void {
 
 function drainPreHydrationPatch(): void {
   if (!preHydrationPatch) return;
+  if (!useChatRuntimeStore.getState().rememberParamsPerModel) delete preHydrationPatch.inferenceParamsByModel;
   mergePatch(pendingPatch, preHydrationPatch);
   preHydrationPatch = null;
 }
@@ -982,6 +983,7 @@ function flushPreHydrationSettings(): void {
   if (!preHydrationPatch) return;
   const patch = preHydrationPatch;
   preHydrationPatch = null;
+  if (!useChatRuntimeStore.getState().rememberParamsPerModel) delete patch.inferenceParamsByModel;
   saveSettingsPatch(patch);
 }
 
@@ -4080,12 +4082,19 @@ function persistParamEdit(
     modelId ? rememberedWindow(modelId) : null,
   );
   if (hasKeys(changedParams)) {
-    saveSettingsPatch({
+    const patch: SettingsPatch = {
       inferenceParams: changedParams,
-      ...(paramsByModel && modelId && hasKeys(rememberedChanges)
+      ...((paramsByModel || !state.settingsHydrated) && modelId && hasKeys(rememberedChanges)
         ? { inferenceParamsByModel: { [modelId]: rememberedChanges } }
         : {}),
-    });
+    };
+    if (state.settingsHydrated) saveSettingsPatch(patch);
+    else {
+      // Announce the user edit now, but defer the backend write until the
+      // initial read establishes whether this installation keeps model rows.
+      preHydrationPatch ??= {};
+      mergePatch(preHydrationPatch, patch);
+    }
   }
   // An unchanged preset value still clears the corresponding model override.
   const defaults = preset ? persistPresetDefaults(preset.values) : undefined;
@@ -4241,9 +4250,17 @@ let loadedContext: { checkpoint: string; cap: number } | null = null;
 let receivedTokenLimit: { checkpoint: string; value: number } | null = null;
 
 function liveReceivedLimit(state: ChatRuntimeStore, cap: number | undefined): number | undefined {
-  if (state.rememberParamsPerModel || cap === undefined ||
-      receivedTokenLimit?.checkpoint !== state.params.checkpoint) return undefined;
-  return Math.min(receivedTokenLimit.value, cap);
+  if (cap === undefined) return undefined;
+  const checkpoint = state.params.checkpoint;
+  if (receivedTokenLimit?.checkpoint !== checkpoint && state.receivedPreset?.maxTokens === undefined) {
+    return undefined;
+  }
+  // Preset picks remove their keys from model memory. A later model-specific
+  // edit, when present, still outranks the preset's literal limit.
+  const limit = state.rememberParamsPerModel
+    ? state.paramsByModel[checkpoint]?.maxTokens ?? state.receivedPreset?.maxTokens
+    : receivedTokenLimit?.checkpoint === checkpoint ? receivedTokenLimit.value : undefined;
+  return limit === undefined ? undefined : Math.min(limit, cap);
 }
 
 function noteLoadedContext(checkpoint: string, cap: number | undefined): void {
@@ -5659,8 +5676,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           effective,
           options?.trackQueuedSettings !== false,
         );
-      const persistingGlobally =
-        options?.persist !== false && state.settingsHydrated;
+      const persistingGlobally = options?.persist !== false &&
+        (state.settingsHydrated || (!fromModelDefaults && !options?.fromPreset));
       // Chat-owned sampling edits reach neither defaults nor model memory, even pre-hydration.
       const sharedParams =
         options?.persist !== false
