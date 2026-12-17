@@ -195,7 +195,7 @@ import {
   regenerateChatTitleWithToast,
   sandboxSessionIdsHolding,
 } from "@/features/chat/components/chat-row-menu";
-import { EditProjectDialog } from "@/features/chat/components/edit-project-dialog";
+import { EditProjectDialog } from "@/features/chat/components/lazy-project-dialogs";
 import {
   showForkCreatedToast,
   showForkFailedToast,
@@ -289,7 +289,7 @@ import {
   resetInputIme,
 } from "@/features/chat/utils/composer-preferences";
 import { sandboxSessionIdFor } from "@/components/assistant-ui/sandbox-files";
-import { NewProjectDialog } from "@/features/chat/components/new-project-dialog";
+import { NewProjectDialog } from "@/features/chat/components/lazy-project-dialogs";
 import {
   sidebarNavRowPinned,
   useAppearanceCustomStore,
