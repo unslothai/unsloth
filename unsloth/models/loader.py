@@ -754,7 +754,7 @@ def _resize_vocab(model, new_size):
 
 
 def _replay_added_rows(model, gguf_load = False):
-    """Rebuild the added rows from the tokenizer's recipe; PEFT saves only trained ones on a GGUF base."""
+    """Rebuild the added rows from the tokenizer's recipe; PEFT saves only the trained ones on a GGUF base."""
     # gguf_load: _remember_gguf_load runs after from_pretrained returns, so callers pass the flag.
     if not gguf_load and "_unsloth_added_rows" not in getattr(model, "__dict__", {}):
         return False
