@@ -7,6 +7,7 @@ import {
   type GrpoConfig,
   type GrpoLossType,
   type GrpoReward,
+  type GrpoRewardOptions,
 } from "@/config/training";
 import type { TranslationKey } from "@/i18n";
 import type { GrpoRewardRequest, GrpoTrainingRequest } from "../types/api";
@@ -17,7 +18,11 @@ function blankToNull(value: string): string | null {
 }
 
 function rewardRequest(reward: GrpoReward): GrpoRewardRequest {
-  const out: GrpoRewardRequest = { type: reward.type, weight: reward.weight };
+  const out: GrpoRewardRequest = {
+    ...reward.options,
+    type: reward.type,
+    weight: reward.weight,
+  };
   if (reward.type === "regex_match") {
     out.pattern = reward.pattern ?? "";
   }
@@ -67,6 +72,23 @@ function text(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
+const EXTRACT_MODES: readonly NonNullable<GrpoRewardOptions["extract"]>[] = [
+  "auto", "full", "xml_answer", "boxed", "hash", "last_line", "last_number",
+];
+
+function optionsFrom(v: Record<string, unknown>): GrpoRewardOptions | undefined {
+  const options: GrpoRewardOptions = {};
+  const extract = EXTRACT_MODES.find((mode) => mode === v.extract);
+  if (extract) options.extract = extract;
+  if (typeof v.case_sensitive === "boolean") options.case_sensitive = v.case_sensitive;
+  if (typeof v.full_match === "boolean") options.full_match = v.full_match;
+  if (typeof v.think_tag === "string") options.think_tag = v.think_tag;
+  if (typeof v.answer_tag === "string" || v.answer_tag === null) {
+    options.answer_tag = v.answer_tag;
+  }
+  return Object.keys(options).length ? options : undefined;
+}
+
 function rewardFrom(value: unknown): GrpoReward | null {
   if (typeof value !== "object" || value === null) return null;
   const v = value as Record<string, unknown>;
@@ -80,6 +102,8 @@ function rewardFrom(value: unknown): GrpoReward | null {
   if (type === "length_penalty" && targetChars != null) {
     reward.targetChars = targetChars;
   }
+  const options = optionsFrom(v);
+  if (options) reward.options = options;
   return reward;
 }
 

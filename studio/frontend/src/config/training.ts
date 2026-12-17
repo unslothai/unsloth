@@ -173,6 +173,16 @@ export interface GrpoReward {
   tolerance?: number;
   /** length_penalty only. */
   targetChars?: number;
+  /** Request fields the UI has no control for (API runs, YAML), sent back unchanged. */
+  options?: GrpoRewardOptions;
+}
+
+export interface GrpoRewardOptions {
+  extract?: "auto" | "full" | "xml_answer" | "boxed" | "hash" | "last_line" | "last_number";
+  case_sensitive?: boolean;
+  full_match?: boolean;
+  think_tag?: string;
+  answer_tag?: string | null;
 }
 
 export type GrpoLossType = "grpo" | "bnpo" | "dr_grpo" | "dapo";

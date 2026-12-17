@@ -186,7 +186,7 @@ export function GrpoSection(): ReactElement | null {
           onChange={(event) =>
             setGrpo({ beta: nullableNumber(event.target.value) })
           }
-          className="w-40 font-mono"
+          className="w-48 font-mono"
         />
       </ParamsRow>
       <ParamsRow label={t("studio.params.grpoLossType")}>
@@ -238,7 +238,7 @@ export function GrpoSection(): ReactElement | null {
                   vllmGpuMemoryUtilization: nullableNumber(event.target.value),
                 })
               }
-              className="w-40 font-mono"
+              className="w-48 font-mono"
             />
           </ParamsRow>
           <ParamsRow label={t("studio.params.grpoImportanceSampling")}>

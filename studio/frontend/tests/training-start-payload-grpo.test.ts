@@ -347,6 +347,24 @@ test("RL history keeps one record per step, in step order", () => {
   ]);
 });
 
+test("GRPO keeps reward options the UI has no control for", () => {
+  const saved = {
+    rewards: [
+      { type: "regex_match", weight: 1, pattern: "^\\d+$", full_match: true },
+      { type: "exact_match", weight: 2, extract: "boxed", case_sensitive: true },
+      { type: "xml_format", weight: 0.5, think_tag: "reason", answer_tag: null },
+      { type: "numeric_match", weight: 1, extract: "bogus" },
+    ],
+  };
+  const request = grpoRequestFrom(grpoConfigFrom(saved));
+  assert.deepEqual(request.rewards, [
+    { type: "regex_match", weight: 1, pattern: "^\\d+$", full_match: true },
+    { type: "exact_match", weight: 2, extract: "boxed", case_sensitive: true },
+    { type: "xml_format", weight: 0.5, think_tag: "reason", answer_tag: null },
+    { type: "numeric_match", weight: 1 },
+  ]);
+});
+
 test("GRPO history replay merges by step in one pass", () => {
   const current = [
     { step: 1, reward: 0.5 },

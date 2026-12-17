@@ -3,6 +3,7 @@
 
 import type { ParallelModeChoice } from "./parallel";
 import type { ModelInventoryFormat } from "@/features/hub";
+import type { GrpoRewardOptions } from "@/config/training";
 import type {
   FullFinetuningPrecision,
   GgufInt8Base,
@@ -113,7 +114,7 @@ export interface TrainingStartRequest {
   grpo?: GrpoTrainingRequest;
 }
 
-export interface GrpoRewardRequest {
+export interface GrpoRewardRequest extends GrpoRewardOptions {
   type: "exact_match" | "numeric_match" | "regex_match" | "length_penalty" | "xml_format";
   weight: number;
   pattern?: string;
