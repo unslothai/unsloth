@@ -29438,6 +29438,7 @@ class LlamaCppBackend:
         try:
             from utils.models.model_config import (
                 _iter_hf_cache_snapshots,
+                colocated_split_shards,
                 dspark_preference_key,
             )
 
@@ -29454,8 +29455,11 @@ class LlamaCppBackend:
                     if _is_dspark_drafter_path(name)
                 )
             for candidate in sorted(candidates, key = lambda p: dspark_preference_key(p.name)):
-                if candidate.is_file():
-                    return str(candidate)
+                # An offline snapshot can hold only part of a split download; llama-server then fails
+                # on the missing sibling, so skip incomplete sets and fall back to the next quant.
+                shards, complete = colocated_split_shards(candidate)
+                if complete and shards and shards[0].is_file():
+                    return str(shards[0])
         except Exception as exc:
             logger.debug("Cached DSpark drafter lookup failed for %s: %s", hf_repo, exc)
         return None
