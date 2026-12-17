@@ -450,6 +450,15 @@ export function plusRowSegments(rows: readonly string[]): { section: boolean; ke
 }
 
 /** The ids now on move to the front, so the ones switched off keep the order they were last on in. */
+/** Examples turned on since `before`; with no `before` (first load) only ones never recorded, so a reload reorders nothing. */
+export function newlyEnabledExamples(
+  before: readonly string[] | null,
+  now: readonly string[],
+  used: readonly string[],
+): string[] {
+  return now.filter((id) => !(before ?? used).includes(id));
+}
+
 export function noteMcpExamples(ids: readonly string[]): void {
   const used = usePlusMenuPrefsStore.getState().usedMcpExamples;
   const next = [...ids, ...used.filter((id) => !ids.includes(id))].slice(0, RECENT_CONNECTORS_MAX);

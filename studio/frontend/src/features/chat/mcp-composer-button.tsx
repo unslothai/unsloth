@@ -87,7 +87,7 @@ import {
 } from "./mcp-server-url";
 import { useChatActive } from "./runtime-provider";
 import { useChatRuntimeStore } from "./stores/chat-runtime-store";
-import { noteConnectorUse, noteMcpExamples, usePlusMenuPrefsStore } from "./stores/plus-menu-prefs-store";
+import { noteConnectorUse, newlyEnabledExamples, noteMcpExamples, usePlusMenuPrefsStore } from "./stores/plus-menu-prefs-store";
 import {
   useEnabledMcpServersStore,
   useMcpServersDialogStore,
@@ -583,9 +583,15 @@ export function useMcpMenu({
     (id) => exampleIds.includes(id) && !mainExamples.includes(id),
   );
   const examplesOnKey = examplesOn.join(",");
+  const examplesOnSeen = useRef<string[] | null>(null);
   useEffect(() => {
-    if (examplesOnKey) noteMcpExamples(examplesOnKey.split(","));
-  }, [examplesOnKey]);
+    if (!serversLoaded) return;
+    const now = examplesOnKey ? examplesOnKey.split(",") : [];
+    const before = examplesOnSeen.current;
+    examplesOnSeen.current = now;
+    const added = newlyEnabledExamples(before, now, usePlusMenuPrefsStore.getState().usedMcpExamples);
+    if (added.length > 0) noteMcpExamples(added);
+  }, [examplesOnKey, serversLoaded]);
   const renderPresetRow = (preset: McpPreset) => {
     const norm = normalizeMcpUrl(preset.url);
     return renderRow({

@@ -362,3 +362,26 @@ test("MCP submenu: Unsloth always; then what is on, the 3 most recently used, an
   noteMcpExamples(["unreal", "context7"]);
   assert.equal(usePlusMenuPrefsStore.getState().usedMcpExamples, before);
 });
+
+test("only an example turned on counts as a use: not the whole enabled set, not turning one off, not a reload", async () => {
+  const { newlyEnabledExamples, noteMcpExamples, usePlusMenuPrefsStore } = await import(
+    "../src/features/chat/stores/plus-menu-prefs-store.ts"
+  );
+  usePlusMenuPrefsStore.setState({ usedMcpExamples: [] });
+  let seen: string[] | null = null;
+  const observe = (now: string[]) => {
+    const added = newlyEnabledExamples(seen, now, usePlusMenuPrefsStore.getState().usedMcpExamples);
+    seen = now;
+    if (added.length > 0) noteMcpExamples(added);
+  };
+  observe([]);
+  observe(["context7"]);
+  observe(["context7", "huggingface"]);
+  observe(["huggingface"]);
+  observe([]);
+  assert.deepEqual(usePlusMenuPrefsStore.getState().usedMcpExamples, ["huggingface", "context7"]);
+  seen = null;
+  observe(["context7", "huggingface"]);
+  assert.deepEqual(usePlusMenuPrefsStore.getState().usedMcpExamples, ["huggingface", "context7"]);
+  assert.match(readSrc("features/chat/mcp-composer-button.tsx"), /newlyEnabledExamples\(before, now,/);
+});
