@@ -129,7 +129,6 @@ export function googleWorkspaceMatches(
   return google.length > 0 && hasTerms(`google workspace ${google.map(searchable).join(" ")}`, query);
 }
 
-// Google apps shown as their own tiles; all of them open the shared Google Workspace setup.
 const GOOGLE_TILE_IDS = ["gmail", "google-drive", "google-calendar"];
 
 export function googleAppTiles(

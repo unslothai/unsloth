@@ -1154,7 +1154,6 @@ def test_editing_a_connector_keeps_its_masked_token(studio, connector_id):
     entry = mcp_connectors.get_connector(connector_id)
     original = {"Authorization": entry.token_prefix + "original"}
     row = _add(display_name = entry.name, url = entry.url, connector_id = entry.id, headers = original)
-    # Manage MCP servers submits the displayed header even for a rename.
     edited = _update(
         row.id, display_name = "Renamed", url = row.url, use_oauth = False, headers = row.headers
     )

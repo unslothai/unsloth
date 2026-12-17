@@ -3,7 +3,7 @@
 
 import type { IconSvgElement } from "@hugeicons/react";
 
-// A plug whose cord loops round it, the Connectors mark. The last two paths are fillets where the cord leaves the plug.
+// The last two paths are fillets where the cord leaves the plug.
 export const ConnectorPlugIcon: IconSvgElement = [
   [
     "path",

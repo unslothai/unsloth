@@ -36,7 +36,6 @@ _SLACK_OAUTH = {
     "token_endpoint": "https://slack.com/api/oauth.v2.user.access",
     "token_endpoint_auth_methods_supported": ["client_secret_post"],
 }
-# Also sent to the setup form so the app manifest and the OAuth request cannot drift.
 SLACK_SCOPES = {
     "public": ["channels:read", "channels:history", "search:read.public"],
     "private": ["groups:read", "groups:history", "search:read.private"],
@@ -62,7 +61,6 @@ def slack_scopes(row: dict) -> list[str]:
 
 
 def slack_tools(scopes) -> frozenset[str]:
-    # Slack enforces channel visibility for the shared read/search tools.
     names = {
         "slack_search_public",
         "slack_search_channels",
@@ -79,8 +77,7 @@ def slack_tools(scopes) -> frozenset[str]:
 
 
 def slack_grant_matches(scope: Optional[str], requested: list[str]) -> bool:
-    # OAuth uses spaces, Slack may return comma-separated scopes. A broader grant
-    # would let the same read_channel tool reach conversations the user excluded.
+    # A broader grant would let read_channel reach conversations the user excluded.
     return set((scope or "").replace(",", " ").split()) == set(requested)
 
 
@@ -786,8 +783,7 @@ async def start_sign_in(
 
 
 async def _scoped_sign_in(url: str, flow: SignInFlow, oauth: dict) -> None:
-    """Authorize explicitly. SDK discovery on a 401 replaces our selected scopes
-    with the provider's full advertised list, even for a pre-registered app."""
+    """Authorize explicitly: SDK discovery on a 401 replaces our scopes with the provider's full list."""
 
     from mcp.shared.auth import OAuthMetadata
     from core.inference.mcp_client import (

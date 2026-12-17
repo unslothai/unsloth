@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Read-only, in-process MCP adapters for providers with REST APIs."""
-
 from __future__ import annotations
 
 import json
@@ -97,7 +95,6 @@ class _Discord:
         return json.loads(raw)
 
     async def verify(self):
-        # Fetch the public application ID with bot auth so setup never has to parse a token.
         app = await self.request("/applications/@me")
         # GATEWAY_MESSAGE_CONTENT and GATEWAY_MESSAGE_CONTENT_LIMITED.
         return {

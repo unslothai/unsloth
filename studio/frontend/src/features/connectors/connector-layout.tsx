@@ -24,7 +24,6 @@ export function SetupStep({ n, title, children, link }: {
   link?: { label: string; url: string };
 }) {
   return (
-    // Laid out like SettingsRow: text on the left, the button in its own column on the title line.
     <li className={cn("flex flex-wrap justify-end gap-x-6 gap-y-2 py-4", children ? "items-start" : "items-center")}>
       <div className="flex min-w-[calc(11rem*var(--ui-space-scale,1))] flex-1 basis-0 gap-3">
         {/* -my-0.5 centres the 24px badge on the title's 20px line without moving that line. */}
