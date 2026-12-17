@@ -82,3 +82,19 @@ test("a unified device cannot spill its weights back into the same RAM", async (
     { memoryTotalGb: 16, systemRamAvailableGb: 16, budgetKnown: true },
   ), false);
 });
+
+test("the Hub and picker count only RAM outside a shared GGUF pool", async () => {
+  const { hfModelFitsDevice } = await import(
+    "../src/features/model-picker/components/model-selector/recommended-fit.ts"
+  );
+  const { systemRamAvailableOutsideSharedPoolGb } = await import("../src/hooks/gpu-vram.ts");
+  const row = { id: "org/model-GGUF", estimatedSizeBytes: 7 * 1024 ** 3, isGguf: true };
+  for (const available of [8, 12]) {
+    const systemRamAvailableGb = systemRamAvailableOutsideSharedPoolGb(available, 8);
+    const gpu = { memoryTotalGb: 8, systemRamAvailableGb, budgetKnown: true };
+    const fit = classifyGgufFit(row.estimatedSizeBytes, { gpuGb: 8, systemRamGb: systemRamAvailableGb });
+    assert.equal(fit, available === 8 ? "oom" : "partial");
+    assert.equal(hfModelFitsDevice(row, gpu, { hostPooledMemory: true }), fit !== "oom");
+    assert.equal(hfModelFitsDevice(row, gpu, { hostPooledMemory: true, mediaLoad: true }), false);
+  }
+});

@@ -317,7 +317,10 @@ export function hfModelFitsDevice(
     budgetFraction: opts.budgetFraction,
     gpuCount: opts.gpuCount,
     mediaLoad: opts.mediaLoad,
-    hostPooledMemory: opts.hostPooledMemory || isMlxId(model.id),
+    // For llama.cpp the hook already removed the GPU-visible pool from free RAM.
+    // The remaining host memory can still accept offloaded layers on an iGPU.
+    hostPooledMemory:
+      isMlxId(model.id) || (opts.hostPooledMemory && (!isGguf || opts.mediaLoad)),
   });
 }
 
