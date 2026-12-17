@@ -6487,12 +6487,10 @@ def _restricted_cpu_count(affinity_count: Optional[int], logical: Optional[int])
     return min(allowed) if allowed else None
 
 
-# "0" keeps llama.cpp's default thread count on M5 Pro / Max CPU-MoE launches.
 APPLE_FAST_CORES_ENV = "UNSLOTH_APPLE_FAST_CORES"
 
 
 def _apple_sysctl(name: str, as_str: bool = False):
-    """One sysctlbyname read on macOS; None on any failure or a non-positive integer."""
     try:
         libc = ctypes.CDLL(None)
         if as_str:
@@ -6511,7 +6509,6 @@ def _apple_sysctl(name: str, as_str: bool = False):
 
 
 def _argv_puts_moe_experts_on_cpu(argv: Iterable[str], env: Mapping[str, str]) -> bool:
-    """--cpu-moe, --n-cpu-moe N > 0 (or their LLAMA_ARG_* twins) or an -ot sending exps tensors to host memory."""
     args = [str(a) for a in argv]
     if _args_put_experts_on_cpu(args, env):
         return True
@@ -6534,14 +6531,7 @@ def _apple_cpu_moe_threads(
     env: Mapping[str, str],
     sysctl = None,
 ) -> Optional[int]:
-    """--threads for a macOS launch whose MoE experts run on the CPU: Super + half the Performance cores.
-
-    llama.cpp's default reads hw.perflevel0.physicalcpu only: the 6 Super cores of an M5 Max (6 Super + 12
-    Performance). Qwen4-35B-A3B UD-Q4_K_XL with --n-cpu-moe 20 on an M5 Max decoded 4.8-6.2% faster at 12
-    threads than at 6, and 2-6% slower at 18; a fully resident Qwen3.5-9B was flat. So M5 Pro / Max (perflevel0
-    "Super", perflevel1 "Performance") get perflevel0 + perflevel1 // 2, capped by UNSLOTH_CPU_THREADS. None keeps
-    llama.cpp's default: not macOS, UNSLOTH_APPLE_FAST_CORES=0, a -C / --cpu-mask, no CPU experts, or any other
-    chip (M1-M4 and base M5 name perflevel1 "Efficiency")."""
+    """Super + half the Performance cores for macOS CPU-MoE launches; llama.cpp's default counts Super only."""
     if sys.platform != "darwin" or str(env.get(APPLE_FAST_CORES_ENV, "")).strip() == "0":
         return None
     args = [str(arg) for arg in argv]
@@ -6559,6 +6549,7 @@ def _apple_cpu_moe_threads(
         return None
     super_cores = read("hw.perflevel0.physicalcpu") or 0
     performance_cores = read("hw.perflevel1.physicalcpu") or 0
+    # Measured on M5 Max with CPU experts: 12 threads decode 4.8-6.2% faster than 6, and 18 is 2-6% slower.
     threads = super_cores + performance_cores // 2
     if super_cores <= 0 or threads <= super_cores:
         return None
@@ -43775,7 +43766,6 @@ class LlamaCppBackend:
                     # planner reads n_threads.
                     launch_threads = _small_smt_host_threads(extra_args)
                 if launch_threads is None and not threads_overridden:
-                    # M5 Pro / Max with MoE experts on the CPU: Super + half the Performance cores.
                     launch_threads = _apple_cpu_moe_threads(
                         [*cmd, *(str(a) for a in extra_args or ())], os.environ
                     )

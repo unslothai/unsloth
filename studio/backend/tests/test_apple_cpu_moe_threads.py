@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""M5 Pro / Max launches with MoE experts on the CPU run Super + half the Performance cores."""
-
 import ast
 from pathlib import Path
 
@@ -63,10 +61,10 @@ def darwin(monkeypatch):
 @pytest.mark.parametrize(
     "table, expected",
     [
-        (M5_MAX, 12),  # measured: +4.8-6.2% decode over 6, 18 is 2-6% slower
+        (M5_MAX, 12),
         (M5_PRO_15, 10),
         (M5_PRO_18, 12),
-        (M5_BASE, None),  # efficiency cores never count
+        (M5_BASE, None),
         (M4_MAX, None),
         (ONE_LEVEL_VM, None),
         (UNNAMED, None),
@@ -102,7 +100,7 @@ def test_cpu_expert_plans_engage(darwin, argv, env):
         (RESIDENT, {}),
         (["--n-cpu-moe", "0"], {}),
         (["-ot", "exps=MTL0"], {}),
-        (["-ot", "token_embd=CPU"], {}),  # not an expert tensor
+        (["-ot", "token_embd=CPU"], {}),
         ([], {"LLAMA_ARG_N_CPU_MOE": "0"}),
     ],
 )
@@ -142,8 +140,6 @@ def test_sysctl_failure_is_none(darwin):
 
 
 def test_launch_wiring_keeps_user_precedence():
-    """Only reached with no user -t and no other chosen count (n_threads already holds UNSLOTH_CPU_THREADS), on
-    Studio's argv plus the user's extras, and emitted through the --threads append a user -t skips."""
     src = Path(lc.__file__).read_text(encoding = "utf-8")
     hits = []
     for node in ast.walk(ast.parse(src)):
