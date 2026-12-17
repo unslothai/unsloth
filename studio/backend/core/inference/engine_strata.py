@@ -127,12 +127,6 @@ def has_install_model_data(env_path: Path) -> bool:
         return True
 
 
-def _profile(env_path: Path, build: str) -> Path:
-    # Strata keeps profiles beside its components folder, which command() moves on Windows.
-    root = env_path if platform.system() == "Windows" else env_path / "share/strata"
-    return root / "install" / f"strata-{_FAMILY}-{build.lower()}.json"
-
-
 def _auto_drafts(gpu_ids: list) -> bool:
     # Strata's auto leaves the draft layer off below 6 GiB (qwen4_fit.mtp_auto_on and setup.effective_vram_gb).
     from utils.hardware import nvidia
@@ -150,8 +144,9 @@ def _auto_drafts(gpu_ids: list) -> bool:
 
 def _prepared_in(data: Path, env_path: Path, build: str) -> bool:
     # A prepared profile can outlive its download.
+    profile = env_path / "share/strata/install" / f"strata-{_FAMILY}-{build.lower()}.json"
     try:
-        args = json.loads(_profile(env_path, build).read_text(encoding = "utf-8")).get("args")
+        args = json.loads(profile.read_text(encoding = "utf-8")).get("args")
         native = Path(args[args.index("--native") + 1])
         return native.is_absolute() and native.is_relative_to(data) and native.is_file()
     except (AttributeError, IndexError, OSError, TypeError, ValueError):
@@ -472,7 +467,8 @@ class Strata(ServerEngine):
                 model_args += ["--model-path", cached / Path(gguf_file).name]
                 data = keep or linked
                 # Strata's auto skips the draft layer when the model files are already present.
-                if mtp == "auto" and not _profile(launch.env_path, build).is_file():
+                layer = data / "models" / _FAMILY / "prepared" / build / "mtp-rt" / "dense.bin"
+                if mtp == "auto" and not layer.is_file():
                     mtp = "on" if _auto_drafts(launch.gpu_ids) else mtp
         else:
             model_args = ["--model-path", launch.model_path]

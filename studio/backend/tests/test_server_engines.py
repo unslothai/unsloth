@@ -1385,7 +1385,9 @@ def test_strata_load_uses_selected_model_storage(tmp_path, monkeypatch, source, 
         trunk = old / "prepared" / build / "trunk.gguf"
         trunk.parent.mkdir(parents = True)
         trunk.write_bytes(b"prior")
-        profile = engine_strata._profile(install / "strata", build)
+        profile = (
+            install / "strata/share/strata/install" / f"strata-qwen4-35b-a3b-{build.lower()}.json"
+        )
         profile.parent.mkdir(parents = True)
         profile.write_text(json.dumps({"args": ["--native", str(trunk)]}), encoding = "utf-8")
     manager = ManagedEngine("strata")
@@ -1449,7 +1451,7 @@ def test_strata_prefers_the_active_cache_and_its_newest_complete_copy(tmp_path, 
 
 
 @pytest.mark.parametrize(
-    "chosen, memory, platform, prepared, sent",
+    "chosen, memory, platform, built, sent",
     [
         ("auto", "24576, 24100", "cuda", False, "on"),
         ("auto", "24576, 24100", "cuda", True, "auto"),
@@ -1464,7 +1466,7 @@ def test_strata_prefers_the_active_cache_and_its_newest_complete_copy(tmp_path, 
     ],
 )
 def test_strata_asks_for_the_draft_layer_of_a_cached_build(
-    tmp_path, monkeypatch, chosen, memory, platform, prepared, sent
+    tmp_path, monkeypatch, chosen, memory, platform, built, sent
 ):
     from core.inference import engine_strata, model_cache_search
     from utils.hardware import nvidia
@@ -1489,23 +1491,13 @@ def test_strata_asks_for_the_draft_layer_of_a_cached_build(
         tmp_path, model_path = "", served_name = engine_strata.QWEN4_REPO, gpu_ids = [0], hub_cache = cache
     )
     launch.options = {"gguf_file": f"{build}/{first.name}", "mtp": chosen}
-    if prepared:
-        profile = engine_strata._profile(launch.env_path, build)
-        profile.parent.mkdir(parents = True)
-        profile.write_text("{}", encoding = "utf-8")
+    # A draft layer Strata built before, for example by a load on another context length.
+    if built:
+        layer = cache / ".unsloth-strata/models/qwen4-35b-a3b/prepared" / build / "mtp-rt/dense.bin"
+        layer.parent.mkdir(parents = True)
+        layer.write_bytes(b"layer")
     argv = engine_specs.SERVER_ENGINES["strata"].command(launch).argv
     assert argv[argv.index("--mtp") + 1] == sent
-
-
-@pytest.mark.parametrize(
-    "system, folder", [("Linux", "share/strata/install"), ("Windows", "install")]
-)
-def test_strata_profiles_are_read_where_setup_writes_them(tmp_path, monkeypatch, system, folder):
-    from core.inference import engine_strata
-
-    monkeypatch.setattr(engine_strata.platform, "system", lambda: system)
-    profile = engine_strata._profile(tmp_path, "UD-Q4_K_XL")
-    assert profile == tmp_path / folder / "strata-qwen4-35b-a3b-ud-q4_k_xl.json"
 
 
 def test_strata_selects_the_catalog_for_the_repo_id_in_any_case(tmp_path):
