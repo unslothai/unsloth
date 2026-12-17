@@ -2170,16 +2170,19 @@ export function useChatModelRuntime() {
           );
           // What the outgoing model loaded with, not an unapplied control value.
           const previousPin = rollbackState.loadedCustomContextLength;
-          const rollbackMaxSeqLength = previousIsGguf
-            ? resolveFitMaxSeqLength(
-                previousIsGguf,
-                rollbackState.loadedGpuMemoryMode ?? "auto",
-                rollbackState.loadedGpuLayers ?? GPU_LAYERS_AUTO,
-                rollbackState.loadedCustomContextLength,
-                rollbackState.loadedContextLength ?? 0,
-              )
-            : (previousPin ??
-              unpinnedLoadContext(false, previousIsMlx, previousMaxSeqLength));
+          // Strata's status echoes the request back as a pin, so an Auto load must roll back as 0.
+          const rollbackMaxSeqLength = isGgufEngine(rollbackState.loadedEngine)
+            ? (previousPin ?? 0)
+            : previousIsGguf
+              ? resolveFitMaxSeqLength(
+                  previousIsGguf,
+                  rollbackState.loadedGpuMemoryMode ?? "auto",
+                  rollbackState.loadedGpuLayers ?? GPU_LAYERS_AUTO,
+                  rollbackState.loadedCustomContextLength,
+                  rollbackState.loadedContextLength ?? 0,
+                )
+              : (previousPin ??
+                unpinnedLoadContext(false, previousIsMlx, previousMaxSeqLength));
           // Do not re-read the raw stored token here: it would undo the credential preparation.
           const previousModelRequiresTrustRemoteCode =
             stateBeforeUnload.modelRequiresTrustRemoteCode;
