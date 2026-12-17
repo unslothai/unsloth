@@ -10973,16 +10973,10 @@ _QWEN4_PROMPT_GROUP_BATCH = 3072
 _QWEN4_PROMPT_GROUP_MAX_CTX = 32768
 
 
-# ROCm (HIP) pins for one discrete RDNA3.0 / RDNA4 GPU, on by default where measured; each library reads its own
-# variable, so an older build ignores it. AMD APUs plan as "unified" and never get here.
-# unslothai/llama.cpp#589 (o1 r33): one host-to-device copy for a graph's input tensors instead of one per tensor.
-# Bit-identical text. Qwen4-35B-A3B decode: R9700 (gfx1201) Q4_K_XL +1.5% to +1.7% in every round, RX 7900 XTX
-# (gfx1100) UD-IQ3_XXS +2.5% at empty context; Qwen3.8-27B +0.1% to +0.35%. Kill switch: UNSLOTH_HIP_INPUT_BATCH=0.
+# Default-on ROCm pins for one discrete RDNA3.0 / RDNA4 GPU (AMD APUs plan as "unified"): unslothai/llama.cpp#589
+# input batching (every model) and #680 MoE scale reduce (Gemma-4), both bit-exact; set only if the HIP library reads it.
 _HIP_INPUT_BATCH_SWITCH = "UNSLOTH_HIP_INPUT_BATCH"
 _CUDA_INPUT_BATCH_ENV = "GGML_CUDA_INPUT_BATCH"
-# unslothai/llama.cpp#680 on HIP (Gemma-4 26B-A4B UD-Q4_K_XL, mode 2: 0 of 5767168 values differ). pp8192 ABBA:
-# RX 7900 XTX (gfx1100) +2.99%, R9700 (gfx1201) +4.06%, RX 9060 XT (gfx1200, spilled) +4.4% (one full round).
-# Same kill switch as CUDA: UNSLOTH_GEMMA_MOE_SCALE_REDUCE=0.
 _HIP_PIN_ARCH_PREFIXES = ("gfx110", "gfx120")
 
 
@@ -11022,7 +11016,6 @@ def _hip_pin_env(
         and _lib_reads_env(lib_dir, hip_libs, _CUDA_MOE_SCALE_REDUCE_ENV)
     ):
         added[_CUDA_MOE_SCALE_REDUCE_ENV] = "1"
-    # The arch probe (ROCm torch) runs last, only when the library would act on something.
     if not added or not _hip_pin_arch_measured(arch() if callable(arch) else arch):
         return None
     return {**env, **added}
