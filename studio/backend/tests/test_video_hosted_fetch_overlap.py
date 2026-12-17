@@ -45,7 +45,10 @@ def _h3_backend(monkeypatch, events: list, *, barrier: threading.Barrier) -> tup
     monkeypatch.setattr(backend, "_estimate_download_bytes", lambda *a, **k: 1)
     monkeypatch.setattr(backend, "_h3_te_base_index_source", lambda *a, **k: H3_BASE)
     monkeypatch.setattr(backend, "_denoiser_prequant_verified", lambda *a, **k: True)
-    monkeypatch.setattr(backend, "_denoiser_prequant_source_list", lambda *a, **k: [DIT])
+    # On the class: _denoiser_prequant_repo_ids reads it there, else the test probes the real Hub.
+    monkeypatch.setattr(
+        VideoBackend, "_denoiser_prequant_source_list", staticmethod(lambda *a, **k: [DIT])
+    )
     monkeypatch.setattr(backend, "_h3_te_quant_scheme_verified", lambda *a, **k: "int8")
     monkeypatch.setattr(backend, "_fetch_te_prequant", lambda *a, **k: ())
     # The RAM gate of the test host must not decide the case.
@@ -182,3 +185,85 @@ def test_overlap_gate(monkeypatch):
 
     monkeypatch.setattr(diffusion_download_pool, "download_workers", boom)
     assert _gate() == 1
+
+
+def _stall_until(event: threading.Event, started: threading.Barrier) -> None:
+    started.wait(timeout = MEET_S)
+    assert event.wait(timeout = 10), "the download was never stopped"
+
+
+def test_load_cancel_stops_both_overlapped_downloads(monkeypatch):
+    monkeypatch.delenv(OVERLAP_ENV, raising = False)
+    backend, seen = _h3_backend(monkeypatch, [], barrier = threading.Barrier(1))
+    started = threading.Barrier(3)
+    stopped: dict = {}
+
+    def fetch_h3_te(
+        _scheme,
+        _token,
+        *,
+        cancel_event = None,
+        **_kw,
+    ):
+        _stall_until(cancel_event, started)
+        stopped["te"] = cancel_event
+        raise RuntimeError(video_mod.VIDEO_CANCELLED_MSG)
+
+    def fetch_dit(
+        _sources,
+        _token,
+        *,
+        cancel_event = None,
+        **_kw,
+    ):
+        _stall_until(cancel_event, started)
+        stopped["dit"] = cancel_event
+
+    monkeypatch.setattr(backend, "_fetch_h3_te_quant", fetch_h3_te)
+    monkeypatch.setattr(backend, "_fetch_denoiser_prequant", fetch_dit)
+    cancel = backend._cancel_event
+
+    def cancel_once_both_run():
+        started.wait(timeout = MEET_S)
+        cancel.set()
+
+    threading.Thread(target = cancel_once_both_run, daemon = True).start()
+    _load(backend)
+    assert stopped["te"] is stopped["dit"] and stopped["te"] is not cancel
+    assert "base_after" not in seen
+    assert backend._loading.error == video_mod.VIDEO_CANCELLED_MSG
+
+
+def test_first_error_stops_the_sibling_download_and_is_surfaced(monkeypatch):
+    monkeypatch.delenv(OVERLAP_ENV, raising = False)
+    backend, seen = _h3_backend(monkeypatch, [], barrier = threading.Barrier(1))
+    started = threading.Barrier(2)
+    stopped: dict = {}
+
+    def fetch_h3_te(
+        _scheme,
+        _token,
+        *,
+        cancel_event = None,
+        **_kw,
+    ):
+        _stall_until(cancel_event, started)
+        stopped["te"] = True
+        raise RuntimeError(video_mod.VIDEO_CANCELLED_MSG)
+
+    def fetch_dit(
+        _sources,
+        _token,
+        *,
+        cancel_event = None,
+        **_kw,
+    ):
+        started.wait(timeout = MEET_S)
+        raise OSError("denoiser download failed")
+
+    monkeypatch.setattr(backend, "_fetch_h3_te_quant", fetch_h3_te)
+    monkeypatch.setattr(backend, "_fetch_denoiser_prequant", fetch_dit)
+    _load(backend)
+    assert stopped.get("te") is True
+    assert "base_after" not in seen
+    assert backend._loading.error == "denoiser download failed"
