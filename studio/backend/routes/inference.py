@@ -10358,6 +10358,7 @@ async def _await_crash_reload(
             raise HTTPException(status_code = 409, detail = "Generation cancelled")
         if cancel_key is not None:
             with _CANCEL_LOCK:
+                _prune_pending(time.monotonic())
                 stashed = _PENDING_CANCELS.pop(cancel_key, None) is not None
             if stashed:
                 raise HTTPException(status_code = 409, detail = "Generation cancelled")

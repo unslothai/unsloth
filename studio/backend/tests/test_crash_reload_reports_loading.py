@@ -269,3 +269,22 @@ def test_an_audio_run_cancel_stops_its_waiter_during_a_reload(monkeypatch):
             await asyncio.wait_for(other, 1)
 
     asyncio.run(exercise())
+
+
+def test_an_expired_keyed_cancel_does_not_stop_a_later_waiter(monkeypatch):
+    from types import SimpleNamespace
+
+    backend = SimpleNamespace(crash_reload_model = MODEL)
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: backend)
+    inference_route._PENDING_CANCELS[inference_route._account_cancel_key("old-stop-1234")] = (
+        time.monotonic() - inference_route._PENDING_CANCEL_TTL_S - 1
+    )
+
+    async def exercise():
+        waiting = asyncio.create_task(inference_route._await_crash_reload(None, "old-stop-1234"))
+        await asyncio.sleep(0.3)
+        assert not waiting.done()
+        backend.crash_reload_model = None
+        await asyncio.wait_for(waiting, 1)
+
+    asyncio.run(exercise())

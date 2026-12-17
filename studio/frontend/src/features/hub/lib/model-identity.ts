@@ -121,14 +121,17 @@ export function keepRecoveringCopies<
   checkpoint: string,
   variant: string | null | undefined,
 ): readonly T[] {
-  const kept = before.filter(
-    (m) =>
-      m.checkpoint &&
-      m.quant &&
-      ggufVariantsMatch(m.quant, variant) &&
-      modelIdsMatch(withoutNamedQuant(m.checkpoint, m.quant), checkpoint) &&
-      !after.some((n) => n.checkpoint === m.checkpoint),
-  );
+  const kept = before
+    .filter(
+      (m) =>
+        m.checkpoint &&
+        m.quant &&
+        ggufVariantsMatch(m.quant, variant) &&
+        modelIdsMatch(withoutNamedQuant(m.checkpoint, m.quant), checkpoint),
+    )
+    // Qualified even if it was bare: a sibling quant loaded mid-reload would take the bare repo id.
+    .map((m) => ({ ...m, checkpoint: pinnedCheckpoint(m.checkpoint as string, m.quant) }))
+    .filter((m) => !after.some((n) => n.checkpoint === m.checkpoint));
   return kept.length ? [...after, ...kept] : after;
 }
 
