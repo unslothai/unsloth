@@ -1199,9 +1199,11 @@ def test_prepare_grpo_dataset_keeps_alpaca_instructions():
             {"instruction": "Square", "input": "7", "output": "49"},
         ]
     )
-    info, evaluation = _prepare_harness()._prepare_grpo_dataset(
+    host = _prepare_harness()
+    info, evaluation = host._prepare_grpo_dataset(
         train, _grpo(system_prompt = "Math"), eval_dataset = held
     )
+    assert "prompt column 'instruction + input'" in host.progress[-1]["status_message"]
     prompts = info["dataset"]["prompt"]
     assert [p[-1]["content"] for p in prompts] == ["Double\n\n7", "Triple\n\n7"]
     assert prompts[0][0] == {"role": "system", "content": "Math"}
