@@ -3580,8 +3580,10 @@ const Composer: FC<{
   const inputId = useId();
   const uiSpaceScale = useUiSpaceScale();
   // A conversation opening from the URL reads empty until it attaches; it must not get the new-chat floor.
+  // Nor does a claw conversation: its composer stays docked at the bottom, empty or not.
   const threadEmpty = useAuiState(
     ({ thread, threads }) =>
+      !inClawThread &&
       thread.isEmpty &&
       !thread.isLoading &&
       (threadId == null || threads.mainThreadId === threadId),
