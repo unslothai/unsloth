@@ -10,6 +10,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import math
 import os
 import secrets
 import subprocess
@@ -240,6 +241,7 @@ class LoadReplicas:
     note: Optional[str] = None
     # The primary and its same-model cards: the only cards the verdict's key covers.
     measure_cards: tuple[int, ...] = ()
+    load_account: Optional[dict[str, Any]] = None
 
 
 def plan_for_load(
@@ -335,7 +337,40 @@ def reset_card_peaks() -> None:
         torch.cuda.reset_peak_memory_stats(o)
 
 
-def replica_serves(kwargs: Mapping[str, Any]) -> bool:
+def _active_lora_signature(loras: Any) -> Optional[tuple[tuple[str, float], ...]]:
+    """Normalized ``((id, weight), ...)`` of unique non-zero adapters, or ``None`` when malformed."""
+    out: list[tuple[str, float]] = []
+    seen: set[str] = set()
+    for entry in loras or ():
+        if isinstance(entry, Mapping):
+            lora_id = entry.get("id")
+            weight = entry.get("weight")
+        else:
+            weight = getattr(entry, "weight", None)
+            if weight is not None:
+                lora_id = getattr(entry, "id", None)
+            else:
+                try:
+                    lora_id, weight = entry
+                except (TypeError, ValueError):
+                    return None
+        try:
+            w = float(weight)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(w):
+            return None
+        if w == 0.0:
+            continue
+        lid = str(lora_id or "")
+        if not lid or lid in seen:
+            return None
+        seen.add(lid)
+        out.append((lid, w))
+    return tuple(out)
+
+
+def replica_serves(kwargs: Mapping[str, Any], load_loras: Sequence[Any] = ()) -> bool:
     for name in _PRIMARY_ONLY_ARGS:
         if kwargs.get(name):
             return False
@@ -345,19 +380,13 @@ def replica_serves(kwargs: Mapping[str, Any]) -> bool:
             return False
     except (TypeError, ValueError):
         return False
-    for entry in kwargs.get("loras") or ():
-        weight = getattr(entry, "weight", None)
-        if weight is None:
-            try:
-                _lid, weight = entry
-            except (TypeError, ValueError):
-                return False
-        try:
-            if float(weight) != 0:
-                return False
-        except (TypeError, ValueError):
-            return False
-    return True
+    req_sig = _active_lora_signature(kwargs.get("loras"))
+    if req_sig is None:
+        return False
+    expected_sig = _active_lora_signature(load_loras)
+    if expected_sig is None:
+        return False
+    return req_sig == expected_sig
 
 
 def collapse_split_onto_primary(pipe: Any, ordinal: int) -> list[str]:
@@ -570,16 +599,26 @@ class ReplicaProcess:
         env["PYTHONPATH"] = f"{cwd}{os.pathsep}{existing}" if existing else cwd
         return env
 
-    def start(self, load_kwargs: Mapping[str, Any], closed: Callable[[], bool]) -> dict[str, Any]:
+    def start(
+        self,
+        load_kwargs: Mapping[str, Any],
+        closed: Callable[[], bool],
+        account: Optional[Mapping[str, Any]] = None,
+    ) -> dict[str, Any]:
         try:
-            return self._start(load_kwargs, closed)
+            return self._start(load_kwargs, closed, account = account)
         except BaseException:
             # Cancelled mid-start: the lane is already cleared, so nobody else stops this child.
             if self._stopped.is_set() or closed():
                 self.stop()
             raise
 
-    def _start(self, load_kwargs: Mapping[str, Any], closed: Callable[[], bool]) -> dict[str, Any]:
+    def _start(
+        self,
+        load_kwargs: Mapping[str, Any],
+        closed: Callable[[], bool],
+        account: Optional[Mapping[str, Any]] = None,
+    ) -> dict[str, Any]:
         from multiprocessing.connection import Listener
 
         key = secrets.token_bytes(32)
@@ -658,7 +697,11 @@ class ReplicaProcess:
             self.conn = accepted["conn"]
         finally:
             listener.close()
-        self.conn.send(("load", dict(load_kwargs)))
+        self.conn.send(
+            ("load", dict(load_kwargs), dict(account))
+            if account is not None
+            else ("load", dict(load_kwargs))
+        )
         reply = self._wait_reply(None, LOAD_TIMEOUT_S, closed)
         if reply[0] != "loaded":
             raise ReplicaFailure(
@@ -797,12 +840,14 @@ class _PrimaryOwner:
         free_card: Optional[Callable[[int], list[str]]] = None,
         track_cancel: Optional[Callable[[threading.Event], Callable[[], None]]] = None,
         restore_card: Optional[Callable[[int, list[str]], Any]] = None,
+        load_account: Optional[Mapping[str, Any]] = None,
     ) -> None:
         self._primary = primary
         self._load_kwargs = dict(load_kwargs)
         self._free_card = free_card
         self._track_cancel = track_cancel
         self._restore_card = restore_card
+        self._load_account = dict(load_account) if load_account is not None else None
         # Reserved before a retired server leaves its lane, so teardown waits for its card to be free.
         self._stopping_cond = threading.Condition()
         self._stopping: list[Any] = []
@@ -837,7 +882,11 @@ class _PrimaryOwner:
                     )
             logger.info("%s: starting a one-card copy on cuda:%s", LOG_NAME, lane.ordinal)
             started = time.monotonic()
-            info = server.start(self._load_kwargs, lambda: pool.closed)
+            info = (
+                server.start(self._load_kwargs, lambda: pool.closed, account = self._load_account)
+                if self._load_account is not None
+                else server.start(self._load_kwargs, lambda: pool.closed)
+            )
         except BaseException:
             if moved:
                 self._restore_after_failed_start(pool, lane, server, moved)
@@ -913,15 +962,51 @@ class ImageReplicaPool(ReplicaPool):
         free_card: Optional[Callable[[int], list[str]]] = None,
         track_cancel: Optional[Callable[[threading.Event], Callable[[], None]]] = None,
         restore_card: Optional[Callable[[int, list[str]], Any]] = None,
+        load_account: Optional[Mapping[str, Any]] = None,
     ) -> None:
         super().__init__(
-            _PrimaryOwner(primary, load_kwargs, free_card, track_cancel, restore_card),
+            _PrimaryOwner(
+                primary,
+                load_kwargs,
+                free_card,
+                track_cancel,
+                restore_card,
+                load_account = load_account,
+            ),
             state,
             plan,
             token,
         )
         self.started: dict[int, dict[str, Any]] = {}
         self.collapsed: dict[int, list[str]] = {}
+
+    def _pinned_load_lora_signature(self) -> tuple[tuple[str, float], ...]:
+        """The load's requested/baked adapter signature (matches ``DiffusionBackend.generate``'s pin)."""
+        state = getattr(self, "state", None)
+        pipe = getattr(state, "pipe", None)
+        raw: Any = None
+        if pipe is not None:
+            if getattr(pipe, "_unsloth_loras_baked", False):
+                raw = getattr(pipe, "_unsloth_baked_lora_specs", None)
+            if raw is None and hasattr(pipe, "_unsloth_load_lora_specs"):
+                raw = getattr(pipe, "_unsloth_load_lora_specs", ())
+        if raw is None:
+            owner_kwargs = getattr(getattr(self, "_owner", None), "_load_kwargs", None) or {}
+            raw = owner_kwargs.get("loras")
+        return _active_lora_signature(raw) or ()
+
+    def _served_lora_signature(self) -> tuple[tuple[str, float], ...]:
+        """Adapters a replica of this load holds without mutating state across requests."""
+        state = getattr(self, "state", None)
+        pipe = getattr(state, "pipe", None)
+        if (
+            pipe is not None
+            and not getattr(pipe, "_unsloth_loras_baked", False)
+            and not getattr(pipe, "_unsloth_quant_file_loras_baked", False)
+            and "compiled" in (getattr(state, "speed_optims", ()) or ())
+        ):
+            return ()
+        return self._pinned_load_lora_signature()
 
     def check_dispatch(self, kwargs: Mapping[str, Any]) -> None:
         """The primary's generate checks: the request's expected load and the queue's checkpoint pin hold for this
@@ -937,6 +1022,12 @@ class ImageReplicaPool(ReplicaPool):
         expected = kwargs.get("expected_load")
         if expected is not None and expected != loaded_id:
             raise DiffusionModelReplacedError(expected, loaded_id)
+        expected_loras = kwargs.get("expected_load_loras")
+        if (
+            expected_loras is not None
+            and tuple(expected_loras) != self._pinned_load_lora_signature()
+        ):
+            raise DiffusionModelReplacedError(expected or loaded_id, loaded_id)
         require_pinned_checkpoint(loaded_id, getattr(state, "gguf_filename", None))
 
     def note_collapsed(self, ordinal: int, names: Sequence[str]) -> None:
@@ -980,7 +1071,10 @@ class ImageReplicaPool(ReplicaPool):
             self.started[int(ordinal)] = {"load_s": round(float(seconds), 1), **dict(info or {})}
 
     def run_request(self, kwargs: dict[str, Any]) -> Any:
-        return self.run(kwargs, primary_only = not replica_serves(kwargs))
+        return self.run(
+            kwargs,
+            primary_only = not replica_serves(kwargs, self._served_lora_signature()),
+        )
 
     def _is_replica_failure(self, exc: BaseException, server: Any) -> bool:
         if isinstance(exc, ReplicaFailure):
