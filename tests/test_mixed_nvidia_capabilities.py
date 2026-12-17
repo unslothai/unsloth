@@ -1095,3 +1095,22 @@ def test_bf16_autocast_ignores_a_stale_gfx10_map_entry(monkeypatch):
         at_train_start = True,
         amp_bf16 = True,
     )
+
+
+def test_an_8bit_model_is_never_replicated(monkeypatch):
+    """Transformers skips DataParallel for an 8-bit model, so n_gpu > 1 adds no gfx10 replica."""
+    import torch
+
+    model = _ParamsOn("cuda:0", dtype = torch.bfloat16)
+    model.is_loaded_in_8bit = True
+    _check_placement(
+        monkeypatch,
+        [(12, 0)] * 3,
+        None,
+        None,
+        archs = R9700_AND_IGPU,
+        device_type = "hip",
+        model = model,
+        at_train_start = True,
+        n_gpu = 3,
+    )

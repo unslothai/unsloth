@@ -2362,8 +2362,10 @@ def _trainer_amp_bf16(trainer):
 
 def _trainer_replicas(trainer):
     """GPU indices a single-process Trainer replicates the model onto with DataParallel (n_gpu > 1:
-    every visible card), else ()."""
+    every visible card), else (). Transformers never wraps an 8-bit model."""
     try:
+        if getattr(getattr(trainer, "model", None), "is_loaded_in_8bit", False):
+            return ()
         n_gpu = getattr(getattr(trainer, "args", None), "n_gpu", 1)
         return tuple(range(n_gpu)) if type(n_gpu) is int and n_gpu > 1 else ()
     except Exception:
