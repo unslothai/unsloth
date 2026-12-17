@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { useT } from "@/i18n";
+import { type OnceLoader, onceLoader } from "@/lib/once-loader";
+import { toast } from "@/lib/toast";
 import {
   type ComponentProps,
-  lazy,
-  Suspense,
   useEffect,
+  useEffectEvent,
   useState,
 } from "react";
 import type { EditProjectDialog as EditProjectDialogImpl } from "./edit-project-dialog";
@@ -13,43 +15,64 @@ import type { NewProjectDialog as NewProjectDialogImpl } from "./new-project-dia
 
 // The sidebar, composer and chat page all hold these dialogs, but none opens on the first screen:
 // load each on its first open instead of in the startup bundle.
-const LazyNewProjectDialog = lazy(() =>
-  import("./new-project-dialog").then((module) => ({
-    default: module.NewProjectDialog,
-  })),
+const newProjectDialog = onceLoader(() =>
+  import("./new-project-dialog").then((module) => module.NewProjectDialog),
 );
 
-const LazyEditProjectDialog = lazy(() =>
-  import("./edit-project-dialog").then((module) => ({
-    default: module.EditProjectDialog,
-  })),
+const editProjectDialog = onceLoader(() =>
+  import("./edit-project-dialog").then((module) => module.EditProjectDialog),
 );
 
-/** True from the first request on, so a loaded dialog stays mounted and keeps its close animation. */
-function useMountOnceRequested(requested: boolean): boolean {
-  const [loaded, setLoaded] = useState(requested);
+/** The dialog once requested and loaded; stays mounted after that so closing keeps its animation.
+ * Not React.lazy: a failed chunk (a tab left open across a Studio update) would throw out of the
+ * sidebar with no boundary above it, and lazy() caches the failure. Here it closes and retries. */
+function useLoadedDialog<C>(
+  loader: OnceLoader<C>,
+  requested: boolean,
+  close: () => void,
+): C | null {
+  const t = useT();
+  const [loaded, setLoaded] = useState<C | null>(loader.current);
+  const onFailed = useEffectEvent(() => {
+    toast.error(t("settings.dialog.panelFailed"));
+    close();
+  });
   useEffect(() => {
-    if (requested) setLoaded(true);
-  }, [requested]);
-  return requested || loaded;
+    if (!requested || loaded) return;
+    let live = true;
+    loader.load().then(
+      (component) => {
+        if (live) setLoaded(() => component);
+      },
+      () => {
+        if (live) {
+          onFailed();
+        }
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [loader, requested, loaded]);
+  return loaded;
 }
 
 export function NewProjectDialog(
   props: ComponentProps<typeof NewProjectDialogImpl>,
 ) {
-  return useMountOnceRequested(props.open) ? (
-    <Suspense fallback={null}>
-      <LazyNewProjectDialog {...props} />
-    </Suspense>
-  ) : null;
+  const Dialog = useLoadedDialog(newProjectDialog, props.open, () =>
+    props.onOpenChange(false),
+  );
+  return Dialog ? <Dialog {...props} /> : null;
 }
 
 export function EditProjectDialog(
   props: ComponentProps<typeof EditProjectDialogImpl>,
 ) {
-  return useMountOnceRequested(props.project !== null) ? (
-    <Suspense fallback={null}>
-      <LazyEditProjectDialog {...props} />
-    </Suspense>
-  ) : null;
+  const Dialog = useLoadedDialog(
+    editProjectDialog,
+    props.project !== null,
+    () => props.onOpenChange(false),
+  );
+  return Dialog ? <Dialog {...props} /> : null;
 }
