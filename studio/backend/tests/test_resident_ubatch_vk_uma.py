@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""UNSLOTH_RESIDENT_UBATCH_VK_UMA=1: the priced resident MoE ubatch raise on Vulkan and AMD APUs.
-
-Unset, a Vulkan launch and an AMD APU launch keep 512 exactly as before (the per-arch "on" switch
-still forces Vulkan).
-"""
+"""UNSLOTH_RESIDENT_UBATCH_VK_UMA: auto (large AMD APUs, default), 1 (any Vulkan GPU or AMD APU), 0 (off)."""
 
 from __future__ import annotations
 
@@ -24,7 +20,7 @@ from test_inkling_resident_ubatch import (  # noqa: E402
     _auto_qwen4,
     _ctx,
     _cuda_rows,  # noqa: F401 - fixture
-    _TIGHT,  # 12 GB free, +4 GiB per doubling: the 2048 raise does not fit
+    _TIGHT,
     _inkling_host,  # noqa: F401 - fixture
     _inkling_launch,
     _inkling_log,  # noqa: F401 - fixture
@@ -161,7 +157,6 @@ def test_an_amd_apu_takes_the_raise_with_the_switch(tmp_path, _host, _inkling_lo
 
 
 def test_the_opt_in_never_trades_auto_context(tmp_path, _host, _inkling_log, _cuda_rows):
-    """Where the shipped rule would shrink Auto context for 2048, the opt-in keeps both."""
     _as(_host, apu = True)
     (tmp_path / "off").mkdir()
     _backend, kept = _auto_qwen4(tmp_path / "off")
@@ -175,7 +170,6 @@ def test_the_opt_in_never_trades_auto_context(tmp_path, _host, _inkling_log, _cu
 
 
 def test_a_discrete_hip_card_is_unchanged_by_the_switch(tmp_path, _host, _inkling_log):
-    """The shipped rule already covers it: same argv, and no opt-in line."""
     _backend, base = _qwen4(tmp_path)
     _host.setenv(_ENV, "1")
     (tmp_path / "b").mkdir()
@@ -194,7 +188,6 @@ def test_the_apu_gate(monkeypatch):
 
     assert gate([0], [(0, 90_000)]) is True
     assert gate(None, [(0, 90_000)]) is True
-    # Nothing detected, or a Vulkan total-0 iGPU (host RAM as VRAM) chosen.
     assert gate([0], []) is False
     assert gate([0], [(0, 90_000)], {0}) is False
     assert gate(None, [(0, 8_000), (1, 8_000)], {1}) is False
@@ -208,8 +201,6 @@ def test_the_apu_gate(monkeypatch):
     assert gate([0], [(0, 90_000)]) is False
 
 
-# o1 r58: the opt-in never trades context, so a 2048 that misses the planned context steps down the
-# halving ladder (Qwen4 1024) instead of staying at 512; Vulkan also caps the cell-wide KQ mask.
 _STEP = dict(size_gib = 8, memory = [(0, 12_000, 16_000)], raise_cost_mib = 1536)
 
 
@@ -220,7 +211,6 @@ def test_the_ladder_helpers():
     assert steps(1024, 512) == []
     assert steps(4096, 512) == [2048, 1024]
     assert steps(2048, 1024) == []
-    # 1M cells x 2048 rows x 2 bytes is exactly 4 GiB: over RADV's 0xfffffffc buffer cap.
     assert fits(1_048_576, 1024) is True
     assert fits(1_048_576, 2048) is False
     assert fits(786_432, 2048) is True
@@ -252,7 +242,6 @@ def test_the_step_down_is_off_without_the_switch(tmp_path, _host, _inkling_log):
 
 
 def test_a_discrete_card_never_steps_down(tmp_path, _host, _inkling_log):
-    """The shipped discrete rule is untouched by the switch: 2048 or 512, never 1024."""
     _host.setenv(_ENV, "1")
     _backend, cmd = _qwen4(tmp_path, **_STEP)
 
@@ -261,7 +250,6 @@ def test_a_discrete_card_never_steps_down(tmp_path, _host, _inkling_log):
 
 
 def test_vulkan_caps_the_kq_mask_at_1m_cells(tmp_path, _host, _inkling_log):
-    """Plenty of memory, but 1M cells x 2048 rows of f16 mask is one 4 GiB tensor on Vulkan."""
     _as(_host, vulkan = True, apu = True)
     _host.setenv(_ENV, "1")
     backend, cmd = _qwen4(tmp_path, n_ctx = 1_048_576, context_length = 1_048_576, kv_per_cell = 8)
@@ -273,7 +261,6 @@ def test_vulkan_caps_the_kq_mask_at_1m_cells(tmp_path, _host, _inkling_log):
 
 
 def test_hip_apu_keeps_2048_at_1m_cells(tmp_path, _host, _inkling_log):
-    """The mask cap is Vulkan only: the same 1M launch on HIP takes 2048."""
     _as(_host, apu = True)
     _host.setenv(_ENV, "1")
     backend, cmd = _qwen4(tmp_path, n_ctx = 1_048_576, context_length = 1_048_576, kv_per_cell = 8)
@@ -282,10 +269,7 @@ def test_hip_apu_keeps_2048_at_1m_cells(tmp_path, _host, _inkling_log):
     assert not any("stepping down" in line for line in _inkling_log), _inkling_log
 
 
-# o1 r65 (row 13c VOID on AMD CI Windows): Strix Halo under Windows Vulkan reports total 0, so Studio
-# files it as a shared (host-RAM) device and the r58 gate refused the very APU it targets; argv stayed
-# identical. A total-0 device now counts when the Vulkan probe names a large AMD APU.
-_STRIX_WIN = [(0, 98_413, 0)]  # AMD CI gfx1151 Windows: Vulkan free 98413 MiB, total 0
+_STRIX_WIN = [(0, 98_413, 0)]  # AMD CI gfx1151 on Windows: Vulkan reports total 0
 
 
 def _probe_names(backend, names):
@@ -297,23 +281,19 @@ def _probe_names(backend, names):
 def test_the_apu_gate_admits_a_named_vulkan_strix_halo(monkeypatch):
     backend = llama_cpp_module.LlamaCppBackend()
     monkeypatch.setattr(llama_cpp_module, "_metal_capable_host", lambda: False)
-    backend._amd_apu_wants_unified_memory = lambda *args, **kwargs: False  # no ROCm torch
+    backend._amd_apu_wants_unified_memory = lambda *args, **kwargs: False
     backend._integrated_cuda_unified_memory = lambda *args, **kwargs: False
     gate = backend._amd_apu_for_resident_ubatch
     _probe_names(backend, {0: "AMD Radeon(TM) 8060S Graphics"})
 
     assert gate([0], [(0, 98_413)], {0}, vulkan_binary = "x") is True
     assert gate(None, [(0, 98_413)], {0}, vulkan_binary = "x") is True
-    # Not Vulkan (no binary passed): a shared device stays out, as in r58.
     assert gate([0], [(0, 98_413)], {0}) is False
-    # A desktop iGPU on host RAM stays out.
     _probe_names(backend, {0: "AMD Radeon(TM) 780M Graphics"})
     assert gate([0], [(0, 30_000)], {0}, vulkan_binary = "x") is False
-    # A mixed pick (named APU + discrete) stays out.
     _probe_names(backend, {0: "AMD Radeon(TM) 8060S Graphics", 1: "AMD Radeon RX 7900 XTX"})
     assert gate(None, [(0, 98_413), (1, 20_000)], {0}, vulkan_binary = "x") is False
 
-    # A failing probe never raises.
     def boom(_binary = None):
         raise RuntimeError("probe")
 
@@ -363,13 +343,12 @@ def test_windows_vulkan_strix_halo_takes_the_raise_with_the_switch(tmp_path, _ho
 
 
 def test_windows_vulkan_strix_halo_at_1m_steps_to_1024(tmp_path, _host, _inkling_log):
-    """The AMD CI plan: Auto 1M on Vulkan; the KQ-mask cap takes 2048 -> 1024, context kept."""
     _strix_win(_host)
     kw = dict(n_ctx = 1_048_576, context_length = 1_048_576, kv_per_cell = 8)
     (tmp_path / "off").mkdir()
     _host.setenv(_ENV, "0")
     _b, off = _qwen4(tmp_path / "off", **kw)
-    _host.delenv(_ENV)  # default on for a large AMD APU
+    _host.delenv(_ENV)
     (tmp_path / "on").mkdir()
     _b, cmd = _qwen4(tmp_path / "on", **kw)
 
@@ -390,8 +369,7 @@ def test_windows_vulkan_desktop_igpu_is_unchanged_by_the_switch(tmp_path, _host,
     assert not any("admitted by" in line for line in _inkling_log), _inkling_log
 
 
-# Default on for a large AMD APU (AMD CI gfx1151: Windows Vulkan pp8k +5.9%, Linux HIP pp8k +11-17%);
-# UNSLOTH_RESIDENT_UBATCH_VK_UMA=0 restores 512.
+# Default on for large AMD APUs (AMD CI gfx1151 pp8k: +5.9% Windows Vulkan, +11-17% Linux HIP).
 
 
 def test_windows_vulkan_strix_halo_takes_the_raise_by_default(tmp_path, _host, _inkling_log):
@@ -434,8 +412,6 @@ def test_hip_large_apu_takes_the_raise_by_default(tmp_path, _host, _inkling_log)
 
 
 def test_default_leaves_a_small_apu_and_a_discrete_vulkan_card_alone(tmp_path, _host, _inkling_log):
-    # A HIP APU that is not a large one (Strix Point class) and a discrete Vulkan card keep 512
-    # unless the switch is set to on.
     _as(_host, apu = True)
     _b, cmd = _qwen4(tmp_path)
     assert _ubatch_values(cmd) == [], cmd

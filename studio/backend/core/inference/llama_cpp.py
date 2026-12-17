@@ -10454,14 +10454,10 @@ _CTX_OVERRIDE_ENVS = ("LLAMA_ARG_CTX_SIZE", "LLAMA_ARG_FIT_CTX", "LLAMA_ARG_KV_U
 # "on" = raise without the headroom gate, "off" = never raise, else auto.
 _INKLING_UBATCH_ENV = "UNSLOTH_INKLING_UBATCH"
 _QWEN4_UBATCH_ENV = "UNSLOTH_QWEN4_UBATCH"
-# The priced resident raise on a large AMD APU (Strix Halo, on Vulkan or HIP), which the discrete-GPU
-# gate skips: on by default. "0" turns it off; an explicit on value also admits any Vulkan GPU and
-# any AMD APU, as the original opt-in did.
 _RESIDENT_UBATCH_VK_UMA_ENV = "UNSLOTH_RESIDENT_UBATCH_VK_UMA"
 
 
 def _resident_ubatch_vk_uma_mode(env: Optional[Mapping[str, str]] = None) -> str:
-    """ "on" for an explicit on value, "off" for 0 / off / false / no, else "auto" (large APUs)."""
     raw = str((os.environ if env is None else env).get(_RESIDENT_UBATCH_VK_UMA_ENV) or "")
     raw = raw.strip().lower()
     if raw in _MOE_SWITCH_ON:
@@ -10472,24 +10468,19 @@ def _resident_ubatch_vk_uma_mode(env: Optional[Mapping[str, str]] = None) -> str
 
 
 def _resident_ubatch_vk_uma(env: Optional[Mapping[str, str]] = None) -> bool:
-    """True only for an explicit on value of UNSLOTH_RESIDENT_UBATCH_VK_UMA."""
     return _resident_ubatch_vk_uma_mode(env) == "on"
 
 
-# Vulkan holds a tensor in one buffer: RADV caps maxBufferSize / maxMemoryAllocationSize at 0xfffffffc and
-# maxStorageBufferRange at 0xffffffff (AMD Windows the same 4 GiB class), and ggml_backend_vk_device_supports_op
-# refuses an op whose tensor passes them. The cell-wide f16 KQ mask is context x micro-batch x 2 bytes, so
-# 1M cells at ub 2048 is exactly 4 GiB: that attention would leave the GPU (or the buffer would not allocate).
+# ggml_backend_vk_device_supports_op refuses a tensor over RADV's 0xfffffffc buffer cap.
+# The cell-wide f16 KQ mask is n_ctx x ub x 2 bytes: 1M cells at ub 2048 is exactly 4 GiB.
 _VK_MAX_TENSOR_BYTES = 0xFFFFFFFC
 
 
 def _vk_kq_mask_fits(n_ctx: int, n_ubatch: int) -> bool:
-    """Whether the cell-wide f16 KQ mask of n_ctx cells x n_ubatch rows fits one Vulkan buffer."""
     return int(n_ctx) * int(n_ubatch) * 2 <= _VK_MAX_TENSOR_BYTES
 
 
 def _resident_ubatch_steps(target: int, current: int) -> list[int]:
-    """Opt-in step-down ladder below a resident target: halve while above the current micro-batch."""
     steps: list[int] = []
     ub = int(target) // 2
     while ub > int(current):
@@ -33647,15 +33638,9 @@ class LlamaCppBackend:
         vulkan_binary: Optional[str] = None,
         large_only: bool = False,
     ) -> bool:
-        """An AMD APU (Strix Halo / Strix Point), for the resident raise; ``large_only`` admits only a
-        large one (Strix Halo class), the default-on case.
+        """AMD APU for the resident raise; ``large_only`` admits only Strix Halo class.
 
-        HIP: the ROCm unified-memory classification. Vulkan: Strix Halo reports total 0 there (its
-        memory is host RAM, already priced by the RAM guard from the raised compute buffer), so a
-        chosen total-0 device counts only when the Vulkan probe names a large AMD APU, the signal
-        _vulkan_auto_gpu_memory adopts it by. A desktop iGPU, a mixed iGPU + discrete pick and an
-        integrated CUDA SoC stay out.
-        """
+        Vulkan reports Strix Halo as total 0 (host RAM), so shared devices need a large-APU probe name."""
         detected = list(detected_gpus or ())
         if not detected or _metal_capable_host():
             return False
@@ -40995,14 +40980,12 @@ class LlamaCppBackend:
                         _res_arch or "", (None, "MoE", None)
                     )
                     _res_ub_switch = _moe_switch(_res_env) if _res_env else "off"
-                    # Explicit on: any Vulkan GPU or AMD APU; auto (default): a large AMD APU only;
-                    # off: the two gates below read exactly as before.
+                    # on: any Vulkan GPU or AMD APU; auto (default): large APUs only; off: gates below unchanged.
                     _res_vk_uma_mode = _resident_ubatch_vk_uma_mode()
                     _res_vk_uma = _res_vk_uma_mode == "on"
                     _res_apu_cache: list = []
 
                     def _res_apu() -> bool:
-                        # No raise to admit (not a listed MoE, or its own switch off): skip the probes.
                         if _res_vk_uma_mode == "off" or _res_ub_switch == "off":
                             return False
                         if not _res_apu_cache:
@@ -41235,9 +41218,7 @@ class LlamaCppBackend:
                                     _res_cost_mib,
                                     _res_budget_mib,
                                 ) = _res_fit_at(effective_ctx)
-                        # Opt-in launches never trade context: the largest micro-batch on the halving
-                        # ladder (Qwen4 2048 -> 1024) that fits the planned context, and on Vulkan only
-                        # one whose cell-wide KQ mask still fits one buffer.
+                        # Opt-in never trades context: step down the ladder until the planned context fits.
                         if _res_by_opt_in and _res_grows and _res_ub_switch != "on":
                             _res_target = int(_effective_ubatch or 0)
                             if is_vulkan_backend and not _vk_kq_mask_fits(
