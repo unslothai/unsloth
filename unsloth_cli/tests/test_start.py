@@ -10852,6 +10852,84 @@ def test_no_yolo_openclaw_leaves_fresh_config_untouched(fake_studio, tmp_path):
     assert not (state / "exec-approvals.json").exists()
 
 
+OPENCLAW_APPROVAL_PLUGIN_REF = "${OPENCLAW_STATE_DIR}/unsloth-exec-approval.mjs"
+
+
+@pytest.mark.parametrize("plugins", [{"enabled": False}, {"deny": ["unsloth-exec-approval"]}])
+def test_openclaw_stops_if_approval_plugin_is_disabled(fake_studio, tmp_path, plugins):
+    path = tmp_path / "agents" / "openclaw" / "openclaw.json"
+    path.parent.mkdir(parents = True, exist_ok = True)
+    path.write_text(json.dumps({"plugins": plugins}))
+    argv = ["openclaw", "--no-launch"]
+    assert CliRunner().invoke(start.start_app, [*argv, "--yolo"]).exit_code == 0
+    before = path.read_bytes()
+    result = CliRunner().invoke(start.start_app, argv)
+    assert result.exit_code == 1
+    assert "cannot ask before running shell commands" in result.output
+    assert path.read_bytes() == before
+
+
+def test_write_openclaw_config_non_yolo_asks_before_exec(tmp_path):
+    path = tmp_path / "openclaw.json"
+    start.write_openclaw_config(BASE, "sk-unsloth-abc", MODEL, path, yolo = False)
+    plugins = json.loads(path.read_text())["plugins"]
+    assert plugins["load"]["paths"] == [OPENCLAW_APPROVAL_PLUGIN_REF]
+    assert plugins["entries"]["unsloth-exec-approval"] == {"enabled": True}
+    source = (tmp_path / "unsloth-exec-approval.mjs").read_text()
+    assert '"before_tool_call"' in source
+    assert "requireApproval" in source
+    assert '{ matcher: ["exec"] }' in source
+    assert '"allow-always"' not in source
+
+
+def test_write_openclaw_config_yolo_has_no_approval_plugin(tmp_path):
+    path = tmp_path / "openclaw.json"
+    start.write_openclaw_config(BASE, "sk-unsloth-abc", MODEL, path, yolo = True)
+    assert "plugins" not in json.loads(path.read_text())
+    assert not (tmp_path / "unsloth-exec-approval.mjs").exists()
+
+
+def test_write_openclaw_config_plain_then_yolo_drops_approval_plugin(tmp_path):
+    path = tmp_path / "openclaw.json"
+    path.write_text(
+        json.dumps(
+            {
+                "plugins": {
+                    "load": {"paths": ["/opt/mine.mjs"]},
+                    "entries": {"mine": {"enabled": True}},
+                }
+            }
+        )
+    )
+    start.write_openclaw_config(BASE, "sk-unsloth-abc", MODEL, path, yolo = False)
+    start.write_openclaw_config(BASE, "sk-unsloth-abc", MODEL, path, yolo = True)
+    plugins = json.loads(path.read_text())["plugins"]
+    assert plugins == {"load": {"paths": ["/opt/mine.mjs"]}, "entries": {"mine": {"enabled": True}}}
+    assert not (tmp_path / "unsloth-exec-approval.mjs").exists()
+
+
+def test_write_openclaw_config_approval_plugin_is_idempotent_and_allowlisted(tmp_path):
+    path = tmp_path / "openclaw.json"
+    path.write_text(json.dumps({"plugins": {"allow": ["memory-core"]}}))
+    for _ in range(2):
+        start.write_openclaw_config(BASE, "sk-unsloth-abc", MODEL, path, yolo = False)
+    plugins = json.loads(path.read_text())["plugins"]
+    assert plugins["load"]["paths"] == [OPENCLAW_APPROVAL_PLUGIN_REF]
+    assert plugins["allow"] == ["memory-core", "unsloth-exec-approval"]
+
+
+@pytest.mark.parametrize("yolo", [False, True])
+def test_openclaw_launch_asks_before_exec_unless_yolo(fake_studio, tmp_path, yolo):
+    args = ["openclaw", "--no-launch", *(["--yolo"] if yolo else [])]
+    result = CliRunner().invoke(start.start_app, args)
+    assert result.exit_code == 0, result.output
+    state = tmp_path / "agents" / "openclaw"
+    config = json.loads((state / "openclaw.json").read_text())
+    paths = config.get("plugins", {}).get("load", {}).get("paths", [])
+    assert (OPENCLAW_APPROVAL_PLUGIN_REF in paths) is not yolo
+    assert (state / "unsloth-exec-approval.mjs").exists() is not yolo
+
+
 def test_write_opencode_config_yolo_unit(tmp_path):
     path = tmp_path / "opencode.json"
     start.write_opencode_config(BASE, "sk-unsloth-abc", MODEL, path, yolo = True)
@@ -10936,7 +11014,8 @@ def test_no_launch_rerun_clears_stale_openclaw_yolo_state(fake_studio, tmp_path)
     plain = CliRunner().invoke(start.start_app, ["openclaw", "--no-launch"])
     assert plain.exit_code == 0, plain.output
     config = json.loads((state / "openclaw.json").read_text())
-    assert config["tools"]["exec"] == {"security": "allowlist", "ask": "on-miss"}
+    assert "tools" not in config
+    assert (state / "unsloth-exec-approval.mjs").exists()
     assert not (state / "exec-approvals.json").exists()
     assert "unsloth" in config["models"]["providers"]
 
@@ -10946,7 +11025,8 @@ def test_write_openclaw_config_yolo_then_plain_unit(tmp_path):
     start.write_openclaw_config(BASE, "sk-unsloth-abc", MODEL, path, yolo = True)
     start.write_openclaw_config(BASE, "sk-unsloth-abc", MODEL, path, yolo = False)
     config = json.loads(path.read_text())
-    assert config["tools"]["exec"] == {"security": "allowlist", "ask": "on-miss"}
+    assert "tools" not in config
+    assert config["plugins"]["entries"]["unsloth-exec-approval"] == {"enabled": True}
     assert not (path.parent / "exec-approvals.json").exists()
 
 
@@ -10999,7 +11079,7 @@ def test_openclaw_non_yolo_leaves_no_permissive_values(tmp_path):
     path = tmp_path / "openclaw.json"
     start.write_openclaw_config(BASE, "sk-unsloth-abc", MODEL, path, yolo = True)
     start.write_openclaw_config(BASE, "sk-unsloth-abc", MODEL, path, yolo = False)
-    exec_policy = json.loads(path.read_text())["tools"]["exec"]
+    exec_policy = json.loads(path.read_text()).get("tools", {}).get("exec", {})
     assert exec_policy.get("security") != "full"
     assert exec_policy.get("ask") != "off"
     assert not (path.parent / "exec-approvals.json").exists()
@@ -11126,11 +11206,17 @@ def test_openclaw_non_yolo_preserves_auto_host_permissive(tmp_path):
 def test_openclaw_non_yolo_resets_only_gateway_yolo_fingerprint(tmp_path):
     path = tmp_path / "openclaw.json"
     path.write_text(
-        json.dumps({"tools": {"exec": {"host": "gateway", "security": "full", "ask": "off"}}})
+        json.dumps(
+            {
+                "tools": {
+                    "exec": {"host": "gateway", "security": "full", "ask": "off", "timeout": 30}
+                }
+            }
+        )
     )
     start.write_openclaw_config(BASE, "sk-unsloth-abc", MODEL, path, yolo = False)
     config = json.loads(path.read_text())
-    assert config["tools"]["exec"] == {"security": "allowlist", "ask": "on-miss"}
+    assert config["tools"]["exec"] == {"timeout": 30}
 
 
 def test_openclaw_non_yolo_preserves_full_mode(tmp_path):

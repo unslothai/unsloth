@@ -300,6 +300,28 @@ _CODEX_ENV_UNSET = ("OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN")
 # Unset all three: OpenClaw tries CODEX_API_KEY before OPENAI_API_KEY, and CODEX_ACCESS_TOKEN reaches its exec tool and the codex CLI.
 _OPENCLAW_ENV_UNSET = ("OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN")
 _OPENCLAW_PROFILE_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}", re.IGNORECASE)
+_OPENCLAW_APPROVAL_PLUGIN = "unsloth-exec-approval"
+_OPENCLAW_APPROVAL_PLUGIN_SOURCE = """export default {
+  id: "unsloth-exec-approval",
+  name: "Unsloth exec approval",
+  description: "Ask before each shell command unless unsloth start openclaw runs with --yolo.",
+  register(api) {
+    api.on(
+      "before_tool_call",
+      (event) => ({
+        requireApproval: {
+          title: "Run shell command",
+          description: String(event.params?.command ?? ""),
+          severity: "warning",
+          allowedDecisions: ["allow-once", "deny"],
+          timeoutMs: 600000,
+        },
+      }),
+      { matcher: ["exec"] },
+    );
+  },
+};
+"""
 
 # Shared by every agent command; only the config/env/command differ. Help is grouped into rich panels so `--help` reads as Model / Server / Session instead of one long unaligned list.
 _PANEL_MODEL = "Model"
@@ -6773,7 +6795,7 @@ def write_openclaw_config(
         exec_policy["security"] = "full"
         exec_policy["ask"] = "off"
     else:
-        # The no-launch config dir is reused across runs, so a previous --yolo run may have left auto-approval state behind. OpenClaw treats an omitted exec policy as security=full, ask=off on the gateway host, so deleting the keys would keep auto-approval on: a non-yolo run must WRITE a prompting policy. Only a permissive/yolo policy is replaced; a stricter one set by hand survives.
+        # The no-launch config dir is reused across runs, so a previous --yolo run may have left its policy behind. Drop it and let the approval plugin below ask: an allowlist/on-miss policy fails every command under `tui --local`, which has no Gateway to register approvals with. A stricter policy set by hand survives.
         tools = config.get("tools")
         exec_policy = tools.get("exec") if isinstance(tools, dict) else None
         exec_policy = exec_policy if isinstance(exec_policy, dict) else {}
@@ -6785,10 +6807,43 @@ def write_openclaw_config(
             and exec_policy.get("ask") == "off"
         )
         if permissive:
-            exec_policy = _subdict(_subdict(config, "tools"), "exec")
-            exec_policy.pop("host", None)  # routing only; defaults to the gateway host
-            exec_policy["security"] = "allowlist"  # only allowlisted commands skip approval
-            exec_policy["ask"] = "on-miss"  # prompt on every non-allowlisted command
+            for k in ("host", "security", "ask"):
+                del exec_policy[k]
+            if not exec_policy:
+                del tools["exec"]
+            if not tools:
+                del config["tools"]
+    plugin_file = path.parent / f"{_OPENCLAW_APPROVAL_PLUGIN}.mjs"
+    plugin_ref = f"${{OPENCLAW_STATE_DIR}}/{plugin_file.name}"
+    plugins = config.get("plugins")
+    if yolo:
+        plugin_file.unlink(missing_ok = True)
+        load = plugins.get("load") if isinstance(plugins, dict) else None
+        if isinstance(load, dict) and isinstance(load.get("paths"), list):
+            load["paths"] = [p for p in load["paths"] if p != plugin_ref]
+        entries = plugins.get("entries") if isinstance(plugins, dict) else None
+        if isinstance(entries, dict):
+            entries.pop(_OPENCLAW_APPROVAL_PLUGIN, None)
+    else:
+        plugins = _subdict(config, "plugins")
+        deny = plugins.get("deny")
+        if plugins.get("enabled") is False or (
+            isinstance(deny, list) and _OPENCLAW_APPROVAL_PLUGIN in deny
+        ):
+            _fail(
+                "OpenClaw cannot ask before running shell commands. "
+                f"Enable plugins and allow {_OPENCLAW_APPROVAL_PLUGIN} in {path}."
+            )
+        _write_private_text(plugin_file, _OPENCLAW_APPROVAL_PLUGIN_SOURCE)
+        load = _subdict(plugins, "load")
+        paths = load.get("paths") if isinstance(load.get("paths"), list) else []
+        if plugin_ref not in paths:
+            load["paths"] = [*paths, plugin_ref]
+        _subdict(_subdict(plugins, "entries"), _OPENCLAW_APPROVAL_PLUGIN)["enabled"] = True
+        # A non-empty allow list blocks every plugin it does not name.
+        allow = plugins.get("allow")
+        if isinstance(allow, list) and allow and _OPENCLAW_APPROVAL_PLUGIN not in allow:
+            allow.append(_OPENCLAW_APPROVAL_PLUGIN)
     # Older Unsloth wrote --yolo defaults here; OpenClaw 2026.8.1+ refuses every run while this legacy file exists, so drop ours in both modes and keep any other policy.
     approvals = path.parent / "exec-approvals.json"
     if approvals.exists():
