@@ -5145,6 +5145,7 @@ class TestLinuxUncoveredRocmGpuTakesVulkan:
             "UNSLOTH_ROCM_GFX_ARCH",
             "UNSLOTH_LLAMA_CPP_BACKEND",
             "UNSLOTH_FORCE_VULKAN",
+            "HSA_OVERRIDE_GFX_VERSION",
         ):
             monkeypatch.delenv(var, raising = False)
         monkeypatch.setenv("UNSLOTH_VULKAN_DEVICE_PROBE", "0")
