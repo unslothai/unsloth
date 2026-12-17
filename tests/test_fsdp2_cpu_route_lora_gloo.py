@@ -68,7 +68,6 @@ def test_fsdp2_cpu_route_lora_trains_like_ddp(tmp_path, bf16):
     assert rc == 0
     assert fsdp["bf16_stored"] > 0, fsdp
     assert fsdp["unsloth_file"].startswith(ROOT + os.sep), fsdp["unsloth_file"]
-    # CPU route computes in float32: the CE head and hidden states must both be float32.
     assert fsdp["ce"] and all(
         pair == ["torch.float32", "torch.float32"] for pair in fsdp["ce"]
     ), fsdp["ce"]

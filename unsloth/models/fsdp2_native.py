@@ -1343,7 +1343,6 @@ def _is_params4bit(p):
 
 
 def _bf16_stored_weight_ids(model):
-    """Ids of Bf16StoredLinear weights: stored bfloat16 but upcast per call, so no compute-dtype signal."""
     return {
         id(m.weight)
         for m in model.modules()
@@ -1355,7 +1354,7 @@ def _compute_dtype(model):
     """bfloat16 / float16 the model computes in (its config / most common 16-bit weight)."""
     stored = _bf16_stored_weight_ids(model)
     if stored:
-        # Compute is float32 here: a bfloat16 gather would hand the head bf16 beside float32 hidden states.
+        # Stored-bf16 weights run in float32; counting them would give the head bf16 beside float32 hidden states.
         counts = {}
         for p in model.parameters():
             if (
