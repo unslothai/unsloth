@@ -24953,7 +24953,7 @@ def _full_access_missing_path_hint(
     error_lines: list[str], abs_path: str | None, workdir: str | None
 ) -> str:
     """Full access runs on the host, so never say "sandbox": models then refuse the user's files."""
-    for line in error_lines:
+    for line in error_lines if sys.platform == "win32" else ():
         mangled = _MANGLED_DRIVE_PATH_RE.search(line)
         if mangled:
             drive = mangled.group(1)[0].upper()

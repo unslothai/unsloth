@@ -1084,8 +1084,9 @@ def test_missing_path_hint_under_full_access_never_claims_a_sandbox():
     assert _missing_path_hint("", full_access = True) == ""
 
 
-def test_full_access_hint_names_a_windows_path_bash_unquoted():
+def test_full_access_hint_names_a_windows_path_bash_unquoted(monkeypatch):
     # `dir /s E:\Games\X` under Git Bash: the switch reads as a path and the backslashes vanish.
+    monkeypatch.setattr(sys, "platform", "win32")
     err = (
         "Exit code 2:\n"
         "dir: cannot access '/s': No such file or directory\n"
@@ -1252,6 +1253,28 @@ def test_bash_exec_missing_path_hint():
         "cat /mnt/data/definitely_missing.txt", timeout = 60, output_callback = lambda _t: None
     )
     assert streamed == baseline
+
+
+def test_bash_exec_missing_path_hint_under_full_access():
+    result = _bash_exec("cat /mnt/data/definitely_missing.txt", timeout = 60, disable_sandbox = True)
+    assert "No such file or directory" in result
+    assert "Full access is on" in result
+    assert "in this sandbox" not in result
+
+
+def test_mangled_drive_hint_is_windows_only():
+    err = "cat: a:b: No such file or directory"
+    assert "backslashes" not in _missing_path_hint(err, full_access = True)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason = "Git Bash on a Windows host (#23910)")
+def test_bash_exec_full_access_unquoted_windows_path_hint():
+    result = _bash_exec(
+        "dir /s E:\\Games\\HarryPotterOrderOfPhoenix", timeout = 60, disable_sandbox = True
+    )
+    assert "E:GamesHarryPotterOrderOfPhoenix" in result
+    assert "drops unquoted backslashes" in result
+    assert "in this sandbox" not in result
 
 
 def test_bash_exec_local_failure_gets_no_hint():
