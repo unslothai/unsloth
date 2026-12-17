@@ -385,3 +385,9 @@ test("only an example turned on counts as a use: not the whole enabled set, not 
   assert.deepEqual(usePlusMenuPrefsStore.getState().usedMcpExamples, ["huggingface", "context7"]);
   assert.match(readSrc("features/chat/mcp-composer-button.tsx"), /newlyEnabledExamples\(before, now,/);
 });
+
+test("every app page's header tile has the same 10px corners, Google Workspace included", () => {
+  for (const file of ["features/connectors/google-workspace.tsx", "features/connectors/connector-connect.tsx", "features/connectors/connector-detail.tsx"]) {
+    assert.match(readSrc(file), /flex size-12 shrink-0 items-center justify-center rounded-\[10px\] border/, file);
+  }
+});
