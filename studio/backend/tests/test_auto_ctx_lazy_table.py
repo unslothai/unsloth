@@ -20,9 +20,11 @@ if _TESTS_DIR not in sys.path:
 
 import test_llama_cpp_placement as placement  # noqa: E402
 
+import core.inference.llama_cpp as lc  # noqa: E402
 from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 
 GIB = 1024**3
+_REAL_KV_PROBE = lc._kv_host_fallback_available
 _NAMED = {
     "per_layer_token_embd.weight": int(103.0 * GIB),
     "token_embd.weight": int(0.51 * GIB),
@@ -36,7 +38,10 @@ SPARK = dict(vulkan = False, memory = [(0, 50_225, 65_536)], ram_gib = 64, integ
 @pytest.fixture(autouse = True)
 def _env(monkeypatch):
     monkeypatch.delenv("UNSLOTH_AUTO_CTX_EXCLUDE_LAZY", raising = False)
+    monkeypatch.delenv("LLAMA_KV_HOST_FALLBACK", raising = False)
     monkeypatch.setattr(LlamaCppBackend, "_INTEGRATED_CUDA_IDS", {})
+    # A llama.cpp with #502 (Vulkan K/V host fallback) unless a test says otherwise.
+    monkeypatch.setattr(lc, "_kv_host_fallback_available", lambda _binary, env = None: True)
 
 
 def _auto_ctx(tmp_path, *, vulkan, memory, ram_gib, integrated_cuda):
@@ -93,3 +98,71 @@ def test_an_explicit_context_is_unchanged(tmp_path):
     backend._gguf_tensor_scan = lambda _p: ("deepseek41", dict(_NAMED), int(106 * GIB))
     cmd = placement._launch(backend, gguf, n_ctx = 131072)["cmd"]
     assert cmd[cmd.index("-c") + 1] == "131072"
+
+
+def _no_kv_host_fallback(monkeypatch):
+    # The shipped b13171-mix-b01aa90 build: no LLAMA_KV_HOST_FALLBACK in libllama.
+    monkeypatch.setattr(lc, "_kv_host_fallback_available", lambda _binary, env = None: False)
+
+
+def test_vulkan_without_the_kv_host_fallback_keeps_the_old_context(tmp_path, monkeypatch):
+    # Without llama.cpp#502 a 1M x4 Vulkan plan puts a K cache layer past one 4 GiB SET_ROWS and the
+    # load falls to the CPU, so the Vulkan plan stays where it was.
+    _no_kv_host_fallback(monkeypatch)
+    ctx, _backend = _auto_ctx(tmp_path, **GFX1151)
+    assert ctx == 8192
+
+
+def test_integrated_cuda_does_not_need_the_kv_host_fallback(tmp_path, monkeypatch):
+    _no_kv_host_fallback(monkeypatch)
+    ctx, _backend = _auto_ctx(tmp_path, **SPARK)
+    assert ctx >= 32768, ctx
+
+
+def _fake_server(tmp_path, payload: bytes) -> str:
+    server = tmp_path / "llama-server"
+    server.write_bytes(b"\x7fELF" + payload)
+    return str(server)
+
+
+def test_the_marker_is_read_from_the_build(tmp_path):
+    marked = tmp_path / "with"
+    plain = tmp_path / "without"
+    marked.mkdir()
+    plain.mkdir()
+    with_502 = _fake_server(marked, b"\0LLAMA_KV_HOST_FALLBACK\0")
+    without = _fake_server(plain, b"\0LLAMA_MOE_CACHE_PROMPT_REUSE\0")
+    real = _REAL_KV_PROBE
+    assert real(with_502, env = {}) is True
+    assert real(without, env = {}) is False
+    assert real(None, env = {}) is False
+    # llama.cpp reads LLAMA_KV_HOST_FALLBACK with atoi: 0 turns the fallback off, so the load would abort.
+    assert real(with_502, env = {"LLAMA_KV_HOST_FALLBACK": "0"}) is False
+    assert real(with_502, env = {"LLAMA_KV_HOST_FALLBACK": "1"}) is True
+    # A shared-library build carries it in libllama beside the server.
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (shared / "libllama.so").write_bytes(b"\x7fELF\0LLAMA_KV_HOST_FALLBACK\0")
+    assert real(_fake_server(shared, b"\0libllama.so\0"), env = {}) is True
+
+
+@pytest.mark.parametrize(
+    "payload, want_old",
+    [(b"\0LLAMA_KV_HOST_FALLBACK\0", False), (b"\0", True)],
+    ids = ["502", "b13171"],
+)
+def test_vulkan_plan_follows_the_marker_in_the_build(tmp_path, monkeypatch, payload, want_old):
+    real = _REAL_KV_PROBE
+    build = tmp_path / "build"
+    build.mkdir()
+    server = _fake_server(build, payload)
+    seen = []
+
+    def _probe(binary, env = None):
+        seen.append(binary)
+        return real(server, env = env)
+
+    monkeypatch.setattr(lc, "_kv_host_fallback_available", _probe)
+    ctx, _backend = _auto_ctx(tmp_path, **GFX1151)
+    assert seen, "the Vulkan plan never asked for the #502 marker"
+    assert (ctx == 8192) is want_old, ctx

@@ -7985,6 +7985,38 @@ def _llama_build_has_dflash2_tap_fix(binary: Optional[str]) -> bool:
         return False
 
 
+# unslothai/llama.cpp#502: a K/V cache layer one SET_ROWS cannot write on the device (Vulkan past
+# its 4 GiB storage buffer range) stays in system memory instead of aborting the load. Its getenv
+# kill switch is the only trace, in libllama or a static server.
+_KV_HOST_FALLBACK_ENV = "LLAMA_KV_HOST_FALLBACK"
+_KV_HOST_FALLBACK_RE = re.compile(re.escape(_KV_HOST_FALLBACK_ENV.encode()))
+
+
+def _kv_host_fallback_available(
+    binary: Optional[str], env: Optional[Mapping[str, str]] = None
+) -> bool:
+    """Whether the server keeps a cache layer Vulkan cannot write in one op in system memory (#502);
+    fails closed."""
+    if not binary:
+        return False
+    raw = str((os.environ if env is None else env).get(_KV_HOST_FALLBACK_ENV) or "").strip()
+    if raw:
+        # llama.cpp reads it with atoi: only a value that parses to 0 turns the fallback off.
+        match = re.match(r"[+-]?\d+", raw)
+        if match and int(match.group(0)) == 0:
+            return False
+    try:
+        if _lib_dir_matches(_llama_lib_dir(binary), _LLAMA_LIB_GLOBS, _KV_HOST_FALLBACK_RE):
+            return True
+        server = _resolve_llama_binary(binary)
+        st = server.stat()
+        return server.is_file() and _lib_matches(
+            str(server), st.st_mtime_ns, st.st_size, _KV_HOST_FALLBACK_RE
+        )
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _dflash2_stream_mean_forced(env: Optional[Mapping[str, str]] = None) -> bool:
     raw = str((os.environ if env is None else env).get(_DFLASH2_TAP_FIX_ENV) or "").strip()
     m = re.match(r"[+-]?\d+", raw)
@@ -35955,6 +35987,10 @@ class LlamaCppBackend:
                         # Lazily read tables the resident size still counts: on a unified-memory
                         # GPU the host-input discount is 0, so the whole table was "dense".
                         if not _auto_ctx_excludes_lazy_enabled():
+                            return 0
+                        # The larger Vulkan context puts a cache layer past one 4 GiB write; without
+                        # llama.cpp#502 that layer aborts the load, so keep the old sizing there.
+                        if is_vulkan_backend and not _kv_host_fallback_available(binary):
                             return 0
                         try:
                             lazy = self._lazy_read_host_bytes(
