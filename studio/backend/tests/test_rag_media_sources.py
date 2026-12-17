@@ -200,7 +200,7 @@ def test_video_labels_use_decoded_frame_times_relative_to_stream_start(
         "[Video] sparse.mkv at 0:02.100",
         "[Video] sparse.mkv at 0:03.000",
     ]
-    stored = {"stored_path": str(path)}
+    stored = {"stored_path": str(path), "filename": "sparse.mkv"}
     for stamps in (labels, [f"[Video] sparse.mkv at 0:0{i}" for i in range(3)]):
         rows = [{"text": stamp, "kind": "video"} for stamp in stamps]
         vectors, _ = reembed._media_vectors(rows, stored, None, None)
@@ -365,7 +365,9 @@ def test_reembed_reloads_pixels_for_media_documents(rag_home, stub_media, tmp_pa
         rows = conn.execute(
             "SELECT id, text, kind FROM chunks WHERE document_id=?", (doc_id,)
         ).fetchall()
-        stored = conn.execute("SELECT stored_path FROM documents WHERE id=?", (doc_id,)).fetchone()
+        stored = conn.execute(
+            "SELECT stored_path, filename FROM documents WHERE id=?", (doc_id,)
+        ).fetchone()
     finally:
         conn.close()
     stub_media.clear()
@@ -389,7 +391,9 @@ def test_reembed_falls_back_to_label_text_without_a_media_embedder(
         rows = conn.execute(
             "SELECT id, text, kind FROM chunks WHERE document_id=?", (doc_id,)
         ).fetchall()
-        stored = conn.execute("SELECT stored_path FROM documents WHERE id=?", (doc_id,)).fetchone()
+        stored = conn.execute(
+            "SELECT stored_path, filename FROM documents WHERE id=?", (doc_id,)
+        ).fetchone()
     finally:
         conn.close()
     assert reembed._media_vectors(rows, stored, None, None) == (None, None)
@@ -408,7 +412,9 @@ def test_reembed_keeps_frames_with_their_stored_timestamps(
         rows = conn.execute(
             "SELECT id, text, kind FROM chunks WHERE document_id=? ORDER BY chunk_index", (doc_id,)
         ).fetchall()
-        stored = conn.execute("SELECT stored_path FROM documents WHERE id=?", (doc_id,)).fetchone()
+        stored = conn.execute(
+            "SELECT stored_path, filename FROM documents WHERE id=?", (doc_id,)
+        ).fetchone()
     finally:
         conn.close()
     assert [r["text"] for r in rows] == [
@@ -420,6 +426,47 @@ def test_reembed_keeps_frames_with_their_stored_timestamps(
     monkeypatch.setattr(config, "VIDEO_FRAME_INTERVAL_S", 1.0)
     vectors, _ = reembed._media_vectors(rows, stored, None, None)
     assert len(vectors) == 2
+
+
+def test_reembed_reads_frame_times_after_a_file_name_that_contains_one(
+    rag_home, stub_media, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(config, "VIDEO_FRAME_INTERVAL_S", 1.0)
+    monkeypatch.setattr(config, "VIDEO_MAX_FRAMES", 2)
+    name = "Finish at 0:12.345: replay.mp4"
+    path = _mp4(tmp_path / "replay.mp4", seconds = 3)
+    doc_id, job_id = ingestion.start_ingestion(store.kb_scope("K1"), "K1", None, name, path)
+    assert _wait(job_id)["status"] == "completed"
+    conn = rag_db.get_connection()
+    try:
+        rows = conn.execute(
+            "SELECT id, text, kind FROM chunks WHERE document_id=? ORDER BY chunk_index", (doc_id,)
+        ).fetchall()
+        stored = conn.execute(
+            "SELECT stored_path, filename FROM documents WHERE id=?", (doc_id,)
+        ).fetchone()
+    finally:
+        conn.close()
+    assert rows[0]["text"] == f"[Video] {name} at 0:00.000"
+    vectors, _ = reembed._media_vectors(rows, stored, None, None)
+    assert len(vectors) == 2
+    # Rows written before millisecond labels hold the requested sample time.
+    legacy = [
+        {"text": f"[Video] {name} at {item.sample_stamp}", "kind": "video"}
+        for item in media.items(path, name)
+    ]
+    vectors, _ = reembed._media_vectors(legacy, stored, None, None)
+    assert len(vectors) == 2
+    # A linked-folder rename updates the filename but leaves rows indexed under the old one.
+    for old_name, new_name in (("replay.mp4", name), ("replay.mp4 copy", "replay.mp4")):
+        before_rename = [
+            {"text": row["text"].replace(name, old_name), "kind": "video"} for row in rows
+        ]
+        renamed = {"stored_path": stored["stored_path"], "filename": new_name}
+        vectors, _ = reembed._media_vectors(before_rename, renamed, None, None)
+        assert len(vectors) == 2
+    monkeypatch.setattr(config, "VIDEO_FRAME_INTERVAL_S", 2.0)
+    assert reembed._media_vectors(rows, stored, None, None) == (None, None)
 
 
 def test_pick_mmproj_prefers_configured_variant(monkeypatch):
@@ -887,7 +934,9 @@ def test_described_video_frames_reembed_from_pixels(
         rows = conn.execute(
             "SELECT id, text, kind FROM chunks WHERE document_id=? ORDER BY chunk_index", (doc_id,)
         ).fetchall()
-        stored = conn.execute("SELECT stored_path FROM documents WHERE id=?", (doc_id,)).fetchone()
+        stored = conn.execute(
+            "SELECT stored_path, filename FROM documents WHERE id=?", (doc_id,)
+        ).fetchone()
     finally:
         conn.close()
     assert rows[1]["text"] == "[Video] talk.mp4 at 0:01.500: A man at 3:00: a desk."

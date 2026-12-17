@@ -113,8 +113,12 @@ def stale_counts() -> dict:
 _STAMP = re.compile(r" at (\d+:\d{2}(?::\d{2})?(?:\.\d{3})?)(?=: |$)")
 
 
-def _frame_stamp(text: str) -> str | None:
-    match = _STAMP.search(text)
+def _frame_stamp(text: str, label: str) -> str | None:
+    # The file name can contain " at 0:12: ", so read the time right after it. Rows of a linked
+    # file renamed since indexing still carry the old name; for those the first time is kept.
+    prefix = f"[Video] {label}"
+    anchored = _STAMP.match(text, len(prefix)) if text.startswith(prefix) else None
+    match = anchored or _STAMP.search(text)
     return match.group(1) if match else None
 
 
@@ -124,17 +128,19 @@ def _media_vectors(rows, stored, model: str, on_progress):
     from . import media
 
     path = stored["stored_path"] if stored else None
+    # The label ingestion wrote into each stored row.
+    label = (stored["filename"] if stored else None) or os.path.basename(path or "")
     try:
         items = media.items(path, "") if path and os.path.isfile(path) else []
         if len(items) != len(rows):
             return None, None
         if rows[0]["kind"] == "video":
             for row, item in zip(rows, items):
-                stamp = _frame_stamp(row["text"])
+                stamp = _frame_stamp(row["text"], label)
                 # Older rows stored the requested sample time to whole seconds.
                 if stamp is None:
                     return None, None
-                expected = _frame_stamp(item.text) if "." in stamp else item.sample_stamp
+                expected = _frame_stamp(item.text, "") if "." in stamp else item.sample_stamp
                 if stamp != expected:
                     return None, None
         return ingestion.embed_media([item.jpeg for item in items], model, on_progress)
@@ -150,7 +156,7 @@ def _reembed_document(job: _Job, doc: dict, model: str, vec_rowids: dict) -> boo
             (doc["id"],),
         ).fetchall()
         stored = conn.execute(
-            "SELECT stored_path FROM documents WHERE id=?", (doc["id"],)
+            "SELECT stored_path, filename FROM documents WHERE id=?", (doc["id"],)
         ).fetchone()
         # One partition scan per scope and job, not per document: vec0 does not index chunk_id.
         if doc["scope"] not in vec_rowids:
