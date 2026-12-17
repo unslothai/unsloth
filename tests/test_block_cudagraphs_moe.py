@@ -7,6 +7,7 @@ import sys
 
 import pytest
 import torch
+from torch_version_tag import drop_rocm_tag  # tests/_shared, on sys.path via tests/conftest.py
 
 _DIR = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "unsloth", "models"
@@ -187,6 +188,7 @@ def gemm_check(monkeypatch):
     monkeypatch.setattr(bc, "_MOE_GRAPHS_FORCE", False)
     monkeypatch.setattr(bc, "_moe_expert_device", lambda layer: torch.device("cuda", 0))
     monkeypatch.setattr(bc.torch.version, "hip", None)
+    drop_rocm_tag(monkeypatch, bc.torch)
     state = {"cap": (12, 0), "zoo": _FakeMoeUtils()}
     monkeypatch.setattr(bc.torch.cuda, "get_device_capability", lambda index = None: state["cap"])
     pkg = type(sys)("unsloth_zoo")

@@ -5,6 +5,7 @@ import functools
 
 import pytest
 import torch
+from fake_torch_build import set_torch_build  # tests/_shared, on sys.path via tests/conftest.py
 
 from unsloth.models._block_compile import _enters_cuda_stream
 
@@ -68,7 +69,7 @@ def test_patch_block_compile_routes_stream_block_by_backend(monkeypatch, capsys,
     for key in ("UNSLOTH_BLOCK_COMPILE", "UNSLOTH_COMPILE_DISABLE", "UNSLOTH_FORCE_FLOAT32"):
         monkeypatch.delenv(key, raising = False)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
-    monkeypatch.setattr(torch.version, "hip", hip)
+    set_torch_build(monkeypatch, hip)
     monkeypatch.setattr(M, "_torch_supported", lambda: True)
     reached = []
 
