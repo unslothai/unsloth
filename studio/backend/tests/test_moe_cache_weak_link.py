@@ -273,7 +273,6 @@ def test_an_unreachable_weak_link_share_keeps_the_default_share():
 
 
 def test_a_q8_0_walk_after_the_weak_link_step_keeps_the_f16_context():
-    # q8_0 reaches 0.875 only at a shorter context: the step keeps the f16 plan's context at the default share.
     q8_cap_of, calls = _fake_cap(_linear_share(0.898))
     got, share = lc._weak_link_cache_cap(
         q8_cap_of, lc._QWEN4_SPILL_CTX_CACHE_SHARE_WEAK_LINK, 207872, keep_ctx = 143104

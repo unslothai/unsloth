@@ -92,16 +92,11 @@ PROFILES = {
     "x8c48_txt": {"width": 8, "cpus": 48, "phys": 24, "disable_vision": True},
     "x8": {"width": 8},
     "x4": {"width": 4, "prebuilt": True},
-    # The same card with f16 pinned: the KV cache cannot step, so the 0.75 fallback keeps the context.
     "x4_kv_f16": {"width": 4, "prebuilt": True, "kv": "f16"},
-    # The same card where q8_0 does not decode near f16 (no #501 build): the weak-link KV step stays off.
     "x4_cudastep_off": {"width": 4, "prebuilt": True, "env": {"UNSLOTH_QWEN4_KV_CUDA_STEP": "off"}},
-    # The same card with VRAM another process holds: at 182 MiB f16 and q8_0 tie at the slot floor and only q8_0
-    # holds the weak-link share; from 192 MiB neither does and the 0.75 fallback plans as before.
     "x4_used182": {"width": 4, "prebuilt": True, "vram_used_mib": 182},
     "x4_used256": {"width": 4, "prebuilt": True, "vram_used_mib": 256},
     "x4_used512": {"width": 4, "prebuilt": True, "vram_used_mib": 512},
-    # Four chosen slots: f16 reaches the 131,072 slot floor, where the KV pick stops before walking q8_0.
     "x4_np4_used1792": {"width": 4, "prebuilt": True, "n_parallel": 4, "vram_used_mib": 1792},
     "x8_share_off": {"width": 8, "env": {"UNSLOTH_MOE_CACHE_CPU_SHARE": "off"}},
     # Text-only load on a 32-thread desktop (the RTX 3060 / 4070 / 5070 Vast boxes).
@@ -689,7 +684,6 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     import subprocess as sp
 
     vendor, spec, total, free = fake_gpu(cell)
-    # VRAM another process already holds on the card (nvidia-smi's free column and the free figure).
     held = PROFILES[cell["profile"]].get("vram_used_mib", 0)
     if held:
         free -= held
@@ -848,7 +842,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         model_path = os.path.join(dst, os.path.basename(model_path))
     os.environ.update(prof.get("env", {}))  # this cell's forked process only
     if prof.get("prebuilt"):
-        # A managed unslothai CUDA prebuilt that carries #501 (q8_0 KV decodes near f16); the rest have no marker.
+        # Managed unslothai CUDA prebuilt with #501 (q8_0 KV decodes near f16).
         import utils.llama_cpp_freshness as _fresh
         _fresh.read_install_marker = lambda _binary = None: {
             "binary_repo": "unslothai/llama.cpp",

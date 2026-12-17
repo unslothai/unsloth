@@ -5723,8 +5723,7 @@ def _weak_link_cache_cap(
     want: int,
     keep_ctx: int = 0,
 ) -> tuple[int, Optional[float]]:
-    """Weak-link share where it holds above the slot floor; else the default share keeps the context. A q8_0 walk
-    after the weak-link KV step passes the f16 plan's context as ``keep_ctx`` and never plans below it."""
+    """Weak-link share if it holds above the slot floor, else the default share; keep_ctx is a q8_0 context floor."""
     got, got_share = cap_of(want)
     if keep_ctx > 0 and got < min(want, keep_ctx):
         return cap_of(min(want, keep_ctx), min_share = _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA)
@@ -33473,9 +33472,7 @@ class LlamaCppBackend:
             _spill_cache_cap: dict[str, Any] = {}
             # Per KV type ("f16" / "q8_0"): whether the cache cap reached its context floor below the share.
             _spill_cache_floor_kv: dict[str, bool] = {}
-            # Per KV walk: whether the spilled-MoE cache cap held the weak-link share.
             _weak_link_met: dict[str, bool] = {}
-            # "ctx": the f16 plan's context a weak-link q8_0 step keeps (0 = none).
             _weak_link_keep: dict[str, int] = {}
             # The spill raise was kept only because the expert cache would serve its evictions.
             _raise_rides_cache = False
@@ -37280,7 +37277,6 @@ class LlamaCppBackend:
                             )
 
                         def _kv_can_step() -> bool:
-                            # Whether Auto may step the KV cache below f16 (read at call time).
                             return bool(
                                 _kv_step_enabled()
                                 and not _kv_step_user_type
@@ -37680,7 +37676,6 @@ class LlamaCppBackend:
                                                     _weak_link_cache_cap,
                                                     _cache_cap_of,
                                                     _cache_share,
-                                                    # The weak-link q8_0 step keeps the f16 plan's context.
                                                     keep_ctx = _weak_link_keep.get("ctx", 0)
                                                     if (cache_type_kv or "f16") == "q8_0"
                                                     else 0,
@@ -38043,7 +38038,7 @@ class LlamaCppBackend:
                                 )
                             ):
                                 _f16_reach = dict(_kv_step_reaches).get("f16", 0)
-                                # Walked afresh: q8_0 keeps the f16 context and gives the expert cache what f16 took.
+                                # Set before the q8_0 walk, which reads it.
                                 _weak_link_keep["ctx"] = _f16_reach
                                 _q8_reach = _kv_step_reach("q8_0") if _f16_reach > 0 else 0
                                 if 0 < _f16_reach <= _q8_reach:
