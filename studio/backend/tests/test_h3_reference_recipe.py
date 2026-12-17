@@ -275,6 +275,38 @@ def test_rotation_quarter_turns(rotation, turns):
 
 
 @pytest.mark.parametrize(
+    "width,full_range,expected", [(158, False, (214, 104, 20)), (160, True, (202, 105, 31))]
+)
+def test_h3_reference_video_bt709(width, full_range, expected, monkeypatch):
+    import io
+
+    monkeypatch.delenv("UNSLOTH_H3_REF_VIDEO_BT709", raising = False)
+    buf = io.BytesIO()
+    with av.open(buf, "w", format = "mp4") as out:
+        stream = out.add_stream("libx264", rate = 24, options = {"crf": "0"})
+        stream.width, stream.height, stream.pix_fmt = width, 96, "yuv420p"
+        stream.codec_context.colorspace = 1
+        stream.codec_context.color_range = 2 if full_range else 1
+        frame = av.VideoFrame(width, 96, "yuv420p")
+        frame.colorspace = 1
+        frame.color_range = stream.codec_context.color_range
+        # Expected RGB is the BT.709 inverse of these fixed codes, not a snapshot of Studio's output.
+        for plane, code in zip(frame.planes, (120, 80, 180)):
+            plane.update(bytes([code]) * plane.buffer_size)
+        for index in range(48):
+            frame.pts = index
+            for packet in stream.encode(frame):
+                out.mux(packet)
+        for packet in stream.encode():
+            out.mux(packet)
+
+    frames, _, _ = VM.decode_h3_reference_video(buf.getvalue(), decode_audio = False)
+    assert len(frames) == 48
+    for image in frames:
+        np.testing.assert_allclose(image.getpixel((64, 48)), expected, atol = 2)
+
+
+@pytest.mark.parametrize(
     "size", [(640, 352), (720, 400)]
 )  # 720 is off the 32 px grid: padded for the conversion
 def test_yuv_frames_go_through_float_rgb(tmp_path, size):

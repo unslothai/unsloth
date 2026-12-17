@@ -1394,7 +1394,8 @@ def test_the_fit_prices_the_effective_checkpoint_count():
         compact
     )
     assert "host_only_bytes=(_cpu_draft_fit_bytesor0)+_ckpt_host_bytes," in compact
-    assert "def_kv_bytes(ctx:int,ctx_checkpoints:int=0)->int:" in compact
+    kv_def = compact[compact.index("def_kv_bytes(") :]
+    assert "ctx_checkpoints:int=0" in kv_def[: kv_def.index(")->int:")]
 
 
 def test_an_inherited_loader_mode_wins_over_the_fits_pick():

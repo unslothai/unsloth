@@ -31,7 +31,7 @@ export function applyQwenThinkingParams(thinkingOn: boolean, applyMode?: () => v
       ...chatSamplingKeys(resolveQwenThinkingParams(model, !thinkingOn, activeGgufVariant) ?? {}),
     ]);
     if (params === null) return;
-    store.setParams({ ...store.params, ...params });
+    store.setParams({ ...store.params, ...params }, { fromThinkingMode: true });
   };
   if (!deferWhileThreadSettingsLoad(apply)) apply();
 }

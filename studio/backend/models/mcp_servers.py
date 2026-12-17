@@ -28,6 +28,18 @@ OAuthCallbackHost = Optional[Literal[OAUTH_CALLBACK_HOSTS]]
 
 McpImageInputMappings = Annotated[list[McpImageInputMapping], AfterValidator(_one_field_per_tool)]
 
+OAuthFlow = Optional[Literal["web"]]
+
+DisabledTools = Annotated[
+    list[Annotated[StrictStr, Field(min_length = 1, max_length = 256)]],
+    Field(max_length = 1024),
+]
+
+
+SlackPermissions = Annotated[
+    list[Literal["private", "messages", "send", "upload"]], Field(max_length = 4)
+]
+
 
 class McpServerCreate(BaseModel):
     display_name: str
@@ -39,6 +51,10 @@ class McpServerCreate(BaseModel):
     oauth_client_secret: Optional[str] = None
     oauth_callback_host: OAuthCallbackHost = None
     image_input_mappings: McpImageInputMappings = Field(default_factory = list, max_length = 64)
+    connector_id: Optional[StrictStr] = Field(None, max_length = 64)
+    oauth_flow: OAuthFlow = None
+    slack_permissions: Optional[SlackPermissions] = None
+    disabled_tools: DisabledTools = Field(default_factory = list)
 
 
 class McpServerUpdate(BaseModel):
@@ -52,6 +68,9 @@ class McpServerUpdate(BaseModel):
     oauth_client_secret: Optional[str] = None
     oauth_callback_host: OAuthCallbackHost = None
     image_input_mappings: Optional[McpImageInputMappings] = Field(None, max_length = 64)
+    oauth_flow: OAuthFlow = None
+    slack_permissions: Optional[SlackPermissions] = None
+    disabled_tools: Optional[DisabledTools] = None
 
 
 class McpServerResponse(BaseModel):
@@ -68,6 +87,10 @@ class McpServerResponse(BaseModel):
     image_input_mappings: list[McpImageInputMapping] = Field(default_factory = list)
     # False when no mapping matches a cached tool schema any more; true while the tools are unknown.
     image_mappings_active: bool = False
+    connector_id: Optional[str] = None
+    oauth_flow: OAuthFlow = None
+    slack_permissions: Optional[SlackPermissions] = None
+    disabled_tools: list[str] = Field(default_factory = list)
     probe_error: Optional[str] = None
     created_at: str
     updated_at: str
@@ -155,7 +178,14 @@ class McpStdioEncodeResponse(BaseModel):
     url: str
 
 
+class DiscordApp(BaseModel):
+    application_id: str
+    message_content: bool
+
+
 class McpServerProbeResult(BaseModel):
+    discord_app: Optional[DiscordApp] = None
+    sign_in_required: bool = False
     ok: bool
     tool_count: int = 0
     error: Optional[str] = None
@@ -187,6 +217,22 @@ class McpServerImportResult(BaseModel):
     errors: list[str] = Field(default_factory = list)
 
 
+class McpLocalServer(BaseModel):
+    """A server found in another app's config; never its address, arguments or credentials."""
+
+    source: str
+    app: str
+    name: str
+    kind: Literal["remote", "command"]
+    target: str
+    auth: Literal["oauth", "token"]
+
+
+class McpLocalImportRequest(BaseModel):
+    source: StrictStr
+    names: list[StrictStr] = Field(min_length = 1, max_length = 100)
+
+
 class McpUiResourceResponse(BaseModel):
     uri: str
     mime_type: str
@@ -211,3 +257,57 @@ class McpUiToolCallResult(BaseModel):
     structured_content: Optional[dict] = None
     is_error: bool = False
     meta: Optional[dict] = None
+
+
+class McpConnectorResponse(BaseModel):
+    id: str
+    name: str
+    description: str
+    category: str
+    url: str
+    auth: Literal["oauth", "token", "none"]
+    docs_url: Optional[str] = None
+    token_header: Optional[str] = None
+    token_prefix: Optional[str] = None
+    token_hint: Optional[str] = None
+    token_url: Optional[str] = None
+    needs_client: bool = False
+    client_hint: Optional[str] = None
+    slack_scopes: Optional[dict[str, list[str]]] = None
+
+
+class McpGoogleApproval(BaseModel):
+    session_id: StrictStr
+    decision: Literal["allow", "deny", "dismiss"]
+
+
+class McpGoogleClientUpdate(BaseModel):
+    previous_client_id: StrictStr = Field(min_length = 1)
+    client_id: StrictStr = Field(min_length = 1)
+    client_secret: StrictStr
+
+
+class McpOAuthStart(BaseModel):
+    callback_url: StrictStr = Field(min_length = 1, max_length = 2048)
+    fresh: bool = False
+
+
+class McpDropboxCode(BaseModel):
+    code: StrictStr = Field(min_length = 1, max_length = 1024, repr = False)
+
+
+class McpOAuthFlowResponse(BaseModel):
+    dropbox_code_required: bool = False
+    flow_id: str
+    server_id: str
+    status: Literal["starting", "waiting", "finishing", "connected", "failed", "cancelled"]
+    authorization_url: Optional[str] = None
+    error: Optional[str] = None
+    needs_client: bool = False
+    tool_count: Optional[int] = None
+
+
+class McpAuthState(BaseModel):
+    server_id: str
+    state: Literal["signed_in", "signed_out", "expired", "not_applicable"]
+    account: Optional[str] = None

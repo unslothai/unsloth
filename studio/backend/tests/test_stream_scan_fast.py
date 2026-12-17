@@ -133,7 +133,9 @@ _CALL_WORDS = [
 ]
 
 
-def test_call_prefix_every_prefix_matches_old_path():
+@pytest.mark.parametrize("expression", ["named", "legacy"])
+def test_call_prefix_every_prefix_matches_old_path(monkeypatch, expression):
+    _use_expression(monkeypatch, expression == "named")
     rng = random.Random(94106)
     for i in range(900):
         gate = GATES[i % 3]
@@ -505,6 +507,15 @@ def test_plain_args_default_on_and_switches(env, expected):
 _SYNOPSIS = "Usage: kt [OPTIONS] COMMAND [ARGS]...\n\nOptions:\n  --help  Show this message.\n"
 
 
+def _args_may_strip(text, gate) -> bool:
+    if not (parser._STREAM_SCAN_FAST and parser._STREAM_NONCALL_MARKERS):
+        return True
+    return any(
+        parser._args_prefix_may_promote(m.start(), text, gate)
+        for m in parser._PLAIN_ARGS_WORD_PREFIX_RE.finditer(text)
+    )
+
+
 def _plain_args_states(seq, gate):
     display = inference._StreamingDisplayStrip(auto_heal_tool_calls = True, enabled_tool_names = gate)
     prep = parser.StreamingMarkupStripper(gate)
@@ -562,7 +573,10 @@ def test_plain_args_real_call_after_synopsis(monkeypatch, gate, tail):
     _set_plain_args(monkeypatch, True)
     actual, display_checked, prep_checked = _plain_args_states(seq, gate)
     assert actual == expected
-    assert display_checked == prep_checked == -1
+    if not tail.startswith("\nweb_search[ARGS]") or _args_may_strip(text, gate):
+        assert display_checked == prep_checked == -1
+    else:
+        assert display_checked == prep_checked == len(text)
     for raw, (shown, _) in zip(seq, actual):
         assert shown == inference._strip_tool_xml_for_display(
             raw, auto_heal_tool_calls = True, enabled_tool_names = gate
@@ -582,7 +596,10 @@ def test_plain_args_adjacent_word_falls_back(monkeypatch, gate, word):
     _set_plain_args(monkeypatch, True)
     actual, display_checked, prep_checked = _plain_args_states(seq, gate)
     assert actual == expected
-    assert display_checked == prep_checked == -1
+    if _args_may_strip(text, gate):
+        assert display_checked == prep_checked == -1
+    else:
+        assert display_checked == prep_checked == len(text)
     assert parser._stream_plain_args_until(0, "Run " + word) == -1
     assert parser._stream_plain_args_until(0, "kt COMMAND [ARGS]...") == len("kt COMMAND [ARGS]...")
 
@@ -617,7 +634,90 @@ def test_plain_args_split_literal_across_deltas(monkeypatch, gate, tail):
         _set_plain_args(monkeypatch, True)
         actual, display_checked, prep_checked = _plain_args_states(seq, gate)
         assert actual == expected, seq
-        if tail:
+        if tail == "web_search[ARGS]{}" and not _args_may_strip(text, gate):
+            assert display_checked == prep_checked == len(text), seq
+        elif tail:
             assert display_checked == -1 and prep_checked == -1, seq
         else:
             assert display_checked == prep_checked == len(text), seq
+
+
+def _use_expression(monkeypatch, named: bool) -> None:
+    monkeypatch.setattr(
+        inference,
+        "_DISPLAY_GEMMA_STREAM_RE",
+        inference._DISPLAY_GEMMA_NAMED_RE if named else inference._DISPLAY_GEMMA_LEGACY_RE,
+    )
+
+
+def test_nameless_brace_stays_incremental_and_named_call_still_strips(monkeypatch):
+    _set_fast(True)
+    _use_expression(monkeypatch, True)
+    text = 'return f"Tool call: {name}({args})"\ncall \t:\n {x}\n' + "body " * 20 + "\n"
+    strip = inference._StreamingDisplayStrip(auto_heal_tool_calls = True, enabled_tool_names = NAMES)
+    for j in range(1, len(text) + 1):
+        assert strip.strip(text[:j]) == text[:j]
+        assert not strip._marked
+    for suffix in (
+        "call: web_search {q:1}",
+        "call:\u2000\u03bb-1.x\n {q:2}",
+        "call: {call: web_search{q:1}}",
+        "call: {x}<tool_call>{}</tool_call>",
+        "call: {x}</parameter>",
+    ):
+        answer = text + suffix
+        seq = [answer[:j] for j in range(1, len(answer) + 1)]
+        for gate in GATES:
+            _compare(seq + ["reset", "call :", "call : web_search ", "call : web_search {"], gate)
+    assert strip.strip(text + "call: web_search {q:1}") == text
+    assert strip._marked
+
+
+def test_long_fstring_fixture_needs_no_full_scan(monkeypatch):
+    source = (BACKEND_ROOT / "core" / "inference" / "api_monitor.py").read_text(encoding = "utf-8")
+    trigger = source.index('f"Tool call: {name}"')
+    text = source[: trigger + 6000]
+    _set_fast(True)
+    results = {}
+    for named in (True, False):
+        with monkeypatch.context() as m:
+            _use_expression(m, named)
+            with m.context() as spies:
+                results[named] = _count_strips(spies, text, 8)
+    (named_calls, named_out), (legacy_calls, legacy_out) = results[True], results[False]
+    assert named_out == legacy_out
+    assert all(
+        prepped == shown == text[:end]
+        for end, (prepped, shown) in zip(range(8, len(text) + 8, 8), named_out)
+    )
+    assert named_calls == [0, 0]
+    assert legacy_calls[0] > 6000 // 8 - 20
+    assert legacy_calls[1] == 0
+
+
+@pytest.mark.parametrize(
+    "env, expected",
+    [
+        ({}, "True"),
+        ({"UNSLOTH_STUDIO_STREAM_NAMED_CALL": "1"}, "True"),
+        ({"UNSLOTH_STUDIO_STREAM_NAMED_CALL": ""}, "True"),
+        ({"UNSLOTH_STUDIO_STREAM_NAMED_CALL": "0"}, "False"),
+        ({"UNSLOTH_STUDIO_STREAM_NAMED_CALL": " 0 "}, "False"),
+    ],
+)
+def test_named_call_default_on_and_kill_switch(env, expected):
+    child_env = {k: v for k, v in os.environ.items() if k != "UNSLOTH_STUDIO_STREAM_NAMED_CALL"}
+    child_env.update(env)
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]);"
+        "from routes import inference as i;"
+        "print(i._DISPLAY_GEMMA_STREAM_RE is i._DISPLAY_GEMMA_NAMED_RE)"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code, str(BACKEND_ROOT)],
+        env = child_env,
+        capture_output = True,
+        text = True,
+        check = True,
+    )
+    assert out.stdout.strip().splitlines()[-1] == expected

@@ -5982,7 +5982,8 @@ class FastBaseModel:
                     model, text_intent = bool(text_only) if text_intent is None else bool(text_intent)
                 )
                 # After extraction, so a discarded vision / audio tower on an older card does not count.
-                check_mixed_gpu_placement(model, dtype)
+                # Forced float32 loads bf16 only to cast to float16 later, so pass no dtype here.
+                check_mixed_gpu_placement(model, None if do_forced_float32 else dtype)
                 # Save the standalone decoder under its own names, not the composite prefix it was read from.
                 _drop_text_only_key_mapping(model, _text_key_mapping)
                 _inherit_gradient_checkpointing_support(model)
@@ -7424,6 +7425,9 @@ class FastBaseModel:
             except torch.OutOfMemoryError as error:
                 raise_if_expert_lora_shortfall(model, error)
                 raise
+        from ._utils import record_added_rows
+
+        record_added_rows(model, getattr(lora_config, "trainable_token_indices", None))
         if fast["pissa"]:
             record_fast_pissa(model)
         snapshot_residual_lora_init(model, init_lora_weights)

@@ -773,7 +773,15 @@ class _LocalShardMixin:
             out[key] = full.view(p.shape)
         return out
 
-    def _import_state(self, group, p, gindex, pindex, saved):
+    def _import_state(
+        self,
+        group,
+        p,
+        gindex,
+        pindex,
+        saved,
+        move_to_device = True,
+    ):
         DTensor = _dtensor_class()
         self.state[p] = {}
         self.init_state(group, p, gindex, pindex)
@@ -822,8 +830,23 @@ class _LocalShardMixin:
             # An all-zero history is no history (torch's load template and early saves hand back zeros): seed it.
             if key == "gnorm_vec" and not restored:
                 raw[_GNORM_UNSEEDED] = True
+        if not move_to_device:
+            # Free this parameter's device state before the next init_state allocates.
+            for key, value in raw.items():
+                if (
+                    torch.is_tensor(value)
+                    and value.device.type != "cpu"
+                    and not getattr(value, "is_paged", False)
+                ):
+                    raw[key] = value.cpu()
 
-    def load_state_dict(self, state_dict, *args, **kwargs):
+    def load_state_dict(
+        self,
+        state_dict,
+        *args,
+        move_to_device = True,
+        **kwargs,
+    ):
         """Inverse of state_dict(); also reads exp_avg / exp_avg_sq (a torch Adam checkpoint)."""
         saved_groups = state_dict["param_groups"]
         torch.optim.Optimizer.load_state_dict(self, {"state": {}, "param_groups": saved_groups})
@@ -840,7 +863,7 @@ class _LocalShardMixin:
         with torch.no_grad():
             for saved_id, saved in state_dict["state"].items():
                 if saved_id in slot_of:
-                    self._import_state(*slot_of[saved_id], saved)
+                    self._import_state(*slot_of[saved_id], saved, move_to_device = move_to_device)
 
 
 # Module functions, not methods: portable_resume imports state into a plain (not localized) bitsandbytes optimizer

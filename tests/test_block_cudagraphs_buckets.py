@@ -60,7 +60,8 @@ def _block_env(monkeypatch):
         (1000, 1024),
         (1025, 1280),
         (2048, 2048),
-        (2049, 2560),
+        (2049, 2304),
+        (4097, 4352),
     ],
 )
 def test_bucket_lengths(length, bucket):
@@ -71,10 +72,16 @@ def test_bucket_lengths(length, bucket):
 def test_bucket_padding_bounded_and_few_shapes():
     lengths = range(65, 4097)
     shapes = {bc.graph_bucket_length(n) for n in lengths}
-    # 4 per octave from 64 to 4096: 6 octaves.
-    assert len(shapes) == 24 <= bc._BUCKET_MAX_SHAPES
+    assert len(shapes) == 28 <= bc._BUCKET_MAX_SHAPES
     worst = max((bc.graph_bucket_length(n) - n) / n for n in lengths)
     assert worst < 0.25
+    assert max(bc.graph_bucket_length(n) - n for n in range(65, 16385)) < 256
+
+
+def test_uncapped_step_keeps_octave_buckets(monkeypatch):
+    monkeypatch.setattr(bc, "_BUCKET_MAX_STEP", 0)
+    assert bc.graph_bucket_length(2049) == 2560
+    assert len({bc.graph_bucket_length(n) for n in range(65, 4097)}) == 24
 
 
 def test_buckets_off_keeps_length(monkeypatch):
@@ -287,6 +294,8 @@ def test_collator_not_wrapped(monkeypatch, why):
 
     if why == "graphs_off":
         monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "off")
+    # Padding-free collators wrap only while packed graphs are on (see the packed buckets test).
+    monkeypatch.setattr(bc, "_PACKED_GRAPHS", False)
     trainer = Trainer()
     trainer.args = Args()
     trainer.data_collator = collator = Collator()

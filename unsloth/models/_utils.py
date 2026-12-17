@@ -68,6 +68,7 @@ __all__ = [
     "apply_unsloth_gradient_checkpointing",
     "_unsloth_install_pretrain_detector",
     "_unsloth_reset_stray_compile_cache",
+    "UnsupportedBf16PlacementError",
     "patch_compiled_autograd",
     "process_vision_info",
     "unsloth_compile_transformers",
@@ -182,6 +183,7 @@ from ..device_type import (
     apply_gfx101x_triton_workaround,
     apply_pre_volta_compile_workaround,
     arch_breaks_compile,
+    arch_lacks_bf16,
     cuda_bf16_capability,
     distributed_launch,
     gfx101x_triton_workaround_applied,
@@ -666,10 +668,7 @@ def _unsloth_reset_stray_compile_cache(self):
     if model is None:
         return
     # The model may have moved (.to(), Trainer placement) since the load-time check.
-    try:
-        check_mixed_gpu_placement(model, live = True)
-    except Exception:
-        pass
+    _unsloth_check_live_placement(self)
     # The detector hook can sit on any wrapper in the chain, and the probe may have run on a different one than self.model, so walk the chain.
     markers = []
     seen = False
@@ -2602,6 +2601,12 @@ def _placed_gpu_indices(model, live = False):
         indices = {i for i in (_cuda_index(v) for v in device_map.values()) if i is not None}
         if not live:
             return indices
+    return indices | _param_gpu_indices(model)
+
+
+def _param_gpu_indices(model):
+    """GPU indices the parameters sit on now (a stale hf_device_map entry is not one)."""
+    indices = set()
     try:
         devices = {p.device for p in model.parameters()}
     except Exception:
@@ -2620,8 +2625,6 @@ def _placed_gpu_indices(model, live = False):
 
 
 def _bf16_weights_on(model, indices):
-    """torch.bfloat16 when a parameter of that dtype sits on one of these GPU indices, else None. The
-    live check has no load-time dtype, and a Trainer may have placed a bf16 model on an older card."""
     try:
         current = None
         for p in model.parameters():
@@ -2632,27 +2635,71 @@ def _bf16_weights_on(model, indices):
                 if current is None:
                     current = torch.cuda.current_device()
                 index = current
-            if index in indices:
+            if indices is None or index in indices:
                 return torch.bfloat16
     except Exception:
         pass
     return None
 
 
+def _trainer_amp_bf16(trainer):
+    """True when the Trainer autocasts to bf16, even over fp32 weights."""
+    try:
+        if getattr(getattr(trainer, "args", None), "bf16", False) is True:
+            return True
+        return str(getattr(getattr(trainer, "accelerator", None), "mixed_precision", "")) == "bf16"
+    except Exception:
+        return False
+
+
+def _trainer_replicas(trainer):
+    """Cards DataParallel replicates onto (n_gpu > 1: every visible one); none for 8-bit models."""
+    try:
+        if getattr(getattr(trainer, "model", None), "is_loaded_in_8bit", False):
+            return ()
+        n_gpu = getattr(getattr(trainer, "args", None), "n_gpu", 1)
+        return tuple(range(n_gpu)) if type(n_gpu) is int and n_gpu > 1 else ()
+    except Exception:
+        return ()
+
+
+def _unsloth_check_live_placement(trainer):
+    model = getattr(trainer, "model", None)
+    if model is None:
+        return
+    try:
+        check_mixed_gpu_placement(
+            model,
+            live = True,
+            amp_bf16 = _trainer_amp_bf16(trainer),
+            replicas = _trainer_replicas(trainer),
+        )
+    except UnsupportedBf16PlacementError:
+        raise
+    except Exception:
+        pass
+
+
+class UnsupportedBf16PlacementError(RuntimeError):
+    """bf16 weights on a gfx10 card: train-start hooks re-raise it instead of swallowing it."""
+
+
 def check_mixed_gpu_placement(
     model,
     dtype = None,
     live = False,
+    amp_bf16 = False,
+    replicas = (),
 ):
     """bf16 and the compile switches answer for the current device; check where the load really
     put the weights. A card that cannot compile turns Dynamo off before the first forward, and
     bf16 weights on a card without bf16 get a warning. A sole current-device placement is checked
-    too: the current device may have changed since import. One-GPU hosts never walk anything; the
-    capability reads hit the per-device cache. live: called when training starts, after a later
-    .to() or Trainer placement, so the parameters are read too (see _placed_gpu_indices)."""
-    if DEVICE_TYPE not in ("cuda", "hip") or DEVICE_COUNT <= 1:
+    too: the current device may have changed since import; live=True also reads the parameters."""
+    single = DEVICE_COUNT <= 1
+    if DEVICE_TYPE not in ("cuda", "hip") or (single and DEVICE_TYPE != "hip"):
         return
-    indices = sorted(_placed_gpu_indices(model, live = live))
+    replicas = set(replicas) if DEVICE_TYPE == "hip" else set()
+    indices = sorted(_placed_gpu_indices(model, live = live) | replicas)
     if not indices:
         return
 
@@ -2664,14 +2711,15 @@ def check_mixed_gpu_placement(
 
     try:
         if DEVICE_TYPE == "hip":
-            no_compile = [
-                i
-                for i in indices
-                if arch_breaks_compile(
-                    getattr(torch.cuda.get_device_properties(i), "gcnArchName", "")
-                )
-            ]
-            no_bf16 = []
+            # Per card: one unreadable card must not hide a gfx10 beside it (#7922).
+            archs = {}
+            for i in indices:
+                try:
+                    archs[i] = getattr(torch.cuda.get_device_properties(i), "gcnArchName", "")
+                except Exception:
+                    archs[i] = ""
+            no_compile = [i for i in indices if arch_breaks_compile(archs[i])]
+            no_bf16 = [i for i in indices if arch_lacks_bf16(archs[i])]
         else:
             caps = {i: tuple(torch.cuda.get_device_capability(i)) for i in indices}
             no_compile = [i for i in indices if caps[i][0] < 7]
@@ -2680,13 +2728,31 @@ def check_mixed_gpu_placement(
         return
     import torch._dynamo as torch_dynamo
 
-    if no_compile and not torch_dynamo.config.disable and apply_pre_volta_compile_workaround(0):
+    if (
+        no_compile
+        and not single
+        and not torch_dynamo.config.disable
+        and apply_pre_volta_compile_workaround(0)
+    ):
         print(
             f"Unsloth: the model has layers on {', '.join(map(_name, no_compile))}, which cannot run "
             "torch.compile, so training runs without it."
         )
     if no_bf16 and dtype is None and live:
-        dtype = _bf16_weights_on(model, set(no_bf16))
+        # A replica holds every parameter, so any bf16 one counts.
+        dtype = _bf16_weights_on(model, None if replicas & set(no_bf16) else set(no_bf16))
+    if no_bf16 and live and amp_bf16 and DEVICE_TYPE == "hip":
+        running = replicas | _param_gpu_indices(model)
+        running = [i for i in no_bf16 if i in running]
+        if running:
+            no_bf16, dtype = running, torch.bfloat16
+    if no_bf16 and dtype == torch.bfloat16 and DEVICE_TYPE == "hip":
+        # gfx10 has no bf16 dot: Triton ends the process with no Python error (#7922), so stop here.
+        raise UnsupportedBf16PlacementError(
+            f"Unsloth: the model has bfloat16 layers on {', '.join(map(_name, no_bf16))}, which has "
+            "no bfloat16 and crashes in Triton. Load with dtype = torch.float16 and train with "
+            "fp16 = True, or hide that GPU with HIP_VISIBLE_DEVICES."
+        )
     if no_bf16 and dtype == torch.bfloat16:
         print(
             f"Unsloth: the model has bfloat16 layers on {', '.join(map(_name, no_bf16))}, which has "
@@ -5214,6 +5280,7 @@ def _cache_device_capability(get_device_capability):
 SUPPORTS_BFLOAT16 = False
 # {device index: bf16} on a one-process host whose NVIDIA cards differ, else None (SUPPORTS_BFLOAT16 holds).
 _BF16_BY_DEVICE = None
+_BF16_LACKING_DEVICES = frozenset()
 HAS_FLASH_ATTENTION = False
 HAS_FLASH_ATTENTION_SOFTCAPPING = False
 
@@ -5289,6 +5356,17 @@ elif DEVICE_TYPE == "cuda":
         HAS_FLASH_ATTENTION = False
 elif DEVICE_TYPE == "hip":
     SUPPORTS_BFLOAT16 = torch.cuda.is_bf16_supported()
+    _lacking = set()
+    for _bf16_i in range(DEVICE_COUNT):
+        try:
+            if arch_lacks_bf16(
+                getattr(torch.cuda.get_device_properties(_bf16_i), "gcnArchName", "")
+            ):
+                _lacking.add(_bf16_i)
+        except Exception:
+            pass
+    _BF16_LACKING_DEVICES = frozenset(_lacking)
+    del _lacking
     if os.environ.get("UNSLOTH_ROCM_FLASH_ATTN_DIFFUSION_ONLY") == "1":
         # Studio's diffusion-only Triton flash-attn: keep LLM attention on SDPA.
         import transformers.utils.import_utils
@@ -6300,12 +6378,24 @@ def is_bfloat16_supported():
     # unsloth_zoo probe sees it. Cheap (device properties only).
     if DEVICE_TYPE == "xpu" and zoo_shares_xpu_bf16():
         return xpu_supports_native_bf16()
+    if DEVICE_TYPE == "hip":
+        return torch.cuda.is_bf16_supported()
     if _BF16_BY_DEVICE is None:
         return SUPPORTS_BFLOAT16
     try:
         return _BF16_BY_DEVICE.get(torch.cuda.current_device(), SUPPORTS_BFLOAT16)
     except Exception:
         return SUPPORTS_BFLOAT16
+
+
+def _gpu_lacks_bf16(device = None):
+    if DEVICE_TYPE != "hip" or getattr(device, "type", None) != "cuda":
+        return False
+    try:
+        index = device.index if device.index is not None else torch.cuda.current_device()
+    except Exception:
+        return False
+    return index in _BF16_LACKING_DEVICES
 
 
 def _requested_float32(dtype):
@@ -6790,6 +6880,13 @@ def _unsloth_pre_compute_loss(self, model, inputs, *args, **kwargs):
         return_outputs = kwargs.get("return_outputs", args[0] if args else False)
         return qat_distill_compute_loss(
             self, model, inputs, num_items_in_batch, return_outputs = return_outputs, config = _qad
+        )
+    if getattr(self, "label_smoother", None) is not None and "labels" in inputs:
+        # label_smoothing_factor: Trainer shifts only MODEL_FOR_CAUSAL_LM_MAPPING_NAMES, so causal VLMs
+        # (Qwen2.5-VL, Llama 4, ...) would score each token against itself.
+        from .fused_label_smoothing import shift_missed_label_smoothing
+        return shift_missed_label_smoothing(
+            self, model, lambda: self._old_compute_loss(model, inputs, *args, **kwargs)
         )
     outputs = self._old_compute_loss(model, inputs, *args, **kwargs)
     return outputs
@@ -9971,6 +10068,14 @@ def unsloth_compile_transformers(
         return model_types, False
 
     supports_sdpa = [True]
+
+    # Restore the kernels GRPO's tree wrappers replaced: the compiler reads these modules' functions as their source.
+    import sys
+
+    rl = sys.modules.get(__name__.rsplit(".", 1)[0] + ".rl")
+    release = getattr(rl, "release_tree_namespace_patches", None)
+    if callable(release):
+        release()
 
     # Run patches BEFORE the compiler so class replacements (GptOssTopKRouter, GptOssExperts) are in place before it caches references to them.
     _run_temporary_patches("pre_compile")
@@ -13423,6 +13528,11 @@ def _pipeline_stand_in(layer):
     return bool(getattr(layer, "_unsloth_pipeline_stand_in", False))
 
 
+def _stores_shared_kv(layer):
+    """Stores K/V for later layers (store_full_length_kv); must stay checkpointed or readers' reentrant recompute nests backward."""
+    return getattr(getattr(layer, "self_attn", None), "store_full_length_kv", False) is True
+
+
 def _fsdp2_sharded(model):
     try:
         from torch.distributed.fsdp import FSDPModule
@@ -13493,6 +13603,7 @@ class _AutoCheckpointSkip:
         self.optimizers = []
         self.fresh_grads = None
         self.grad_bytes = None
+        self.offloaded_bytes = None
         self.fsdp_params = {}
         self.pp_multi = None
 
@@ -13533,6 +13644,7 @@ class _AutoCheckpointSkip:
             if i not in swapped
             and hasattr(layer, "gradient_checkpointing")
             and not _pipeline_stand_in(layer)
+            and not _stores_shared_kv(layer)
         ]
         if not eligible:
             return None
@@ -13835,7 +13947,27 @@ class _AutoCheckpointSkip:
             self.grad_bytes = self._fresh_grad_bytes(device)
         if device is not None:
             self.step_peak = torch.cuda.max_memory_allocated(device)
+            self.offloaded_bytes = self._smart_offloaded_bytes(device)
         self.stepped = True
+
+    @staticmethod
+    def _smart_offloaded_bytes(device):
+        import sys
+
+        zoo_gc = sys.modules.get("unsloth_zoo.gradient_checkpointing")
+        if zoo_gc is None or device is None:
+            return 0
+        try:
+            index = device.index if device.index is not None else torch.cuda.current_device()
+            generation = zoo_gc.OFFLOAD_GENERATION
+            # Zoo meta per offloaded input: (generation, device, slot, bytes, ...).
+            return sum(
+                int(meta[3])
+                for meta in list(zoo_gc.OFFLOAD_SLOT_META)
+                if meta is not None and meta[0] == generation and meta[1] == index
+            )
+        except Exception:
+            return 0
 
     def _fresh_grad_bytes(self, device):
         return sum(
@@ -13937,6 +14069,11 @@ class _AutoCheckpointSkip:
         scale = tokens * max(1.0, max_seq / rows) ** (self._seq_exponent() - 1)
         # Persistent grads from the first backward are in the peak too; only the rest grows with length.
         step_bytes = max(0, peak - allocated_start)
+        # Count offloaded checkpoint inputs as resident, or kept layers spend the saved bytes and the peak rises.
+        offloaded = self.offloaded_bytes
+        if offloaded is None:
+            offloaded = self._smart_offloaded_bytes(device)
+        step_bytes += offloaded
         grad_bytes = (
             self.grad_bytes if self.grad_bytes is not None else self._fresh_grad_bytes(device)
         )
@@ -14265,6 +14402,7 @@ class _AutoCheckpointSkip:
             if i not in swapped
             and hasattr(layer, "gradient_checkpointing")
             and not _pipeline_stand_in(layer)
+            and not _stores_shared_kv(layer)
         ]
 
     def _pp_step_rows(self):
@@ -14382,7 +14520,10 @@ class _AutoCheckpointSkip:
             [
                 i
                 for i in indices
-                if i in real and i not in swapped and hasattr(real[i], "gradient_checkpointing")
+                if i in real
+                and i not in swapped
+                and hasattr(real[i], "gradient_checkpointing")
+                and not _stores_shared_kv(real[i])
             ]
             for _, indices in multi["stages"]
         ]
@@ -14761,6 +14902,7 @@ def _mark_checkpoint_skips(model, layers):
         if i not in swapped
         and hasattr(layer, "gradient_checkpointing")
         and not _pipeline_stand_in(layer)
+        and not _stores_shared_kv(layer)
     ]
     if layers == "max":
         chosen = eligible
@@ -16981,6 +17123,26 @@ def get_moe_target_parameters(
             moe_params.append(down_name)
 
     if moe_params:
+        if isinstance(target_modules, str) and parameter_names and "experts" in target_modules:
+            from ..import_fixes import _scope_moe_regex_parameters
+
+            # Explicit expert regexes can select different projections in different layers.
+            aliases = {
+                target: [
+                    target.rpartition(".")[0] + "." + leaf for leaf in ("gate_proj", "up_proj")
+                ]
+                if target.endswith(".gate_up_proj")
+                else []
+                for target in moe_params
+            }
+            moe_params = _scope_moe_regex_parameters(
+                target_modules,
+                moe_params,
+                parameter_names,
+                aliases,
+                path_prefix = path_prefix,
+                inferred = True,
+            )
         print(
             f"Unsloth: Detected MoE model with {num_experts = } and {target_modules = }. Enabling LoRA on MoE parameters: {moe_params}"
         )
@@ -17512,6 +17674,42 @@ def _peft_targets(target_modules, name):
     if isinstance(target_modules, str):
         return target_modules != "all-linear" and re.fullmatch(target_modules, name) is not None
     return any(name == t or name.endswith("." + t) for t in target_modules or ())
+
+
+ADDED_ROWS_KEY = "unsloth_gguf_added_rows"
+
+
+def saved_tokenizer(model):
+    module = model
+    for _ in range(8):
+        if module is None:
+            return None
+        tokenizer = getattr(module, "__dict__", {}).get("_saved_temp_tokenizer")
+        if tokenizer is not None:
+            inner = getattr(tokenizer, "tokenizer", None)
+            return inner if hasattr(inner, "init_kwargs") else tokenizer
+        module = getattr(module, "__dict__", {}).get("_modules", {}).get("model")
+    return None
+
+
+def track_added_rows(model):
+    if isinstance(model, torch.nn.Module) and "_unsloth_added_rows" not in model.__dict__:
+        model._unsloth_added_rows = []
+
+
+def record_added_rows(peft_model, trainable_token_indices):
+    get_base = getattr(peft_model, "get_base_model", None)
+    base = get_base() if callable(get_base) else peft_model
+    history = getattr(base, "__dict__", {}).get("_unsloth_added_rows")
+    if history is None:
+        return
+    init_kwargs = getattr(saved_tokenizer(base), "init_kwargs", None)
+    if not isinstance(init_kwargs, dict):
+        return
+    if history and trainable_token_indices:
+        init_kwargs[ADDED_ROWS_KEY] = [list(entry) for entry in history]
+    else:
+        init_kwargs.pop(ADDED_ROWS_KEY, None)
 
 
 def _cover_untied_new_token_rows(

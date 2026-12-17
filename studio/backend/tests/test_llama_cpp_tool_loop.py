@@ -173,6 +173,9 @@ def _make_backend(
     backend._reasoning_always_on = False
     backend._reasoning_style = "enable_thinking"
     backend._supports_preserve_thinking = False
+    # As __init__ sets it: no crash reload pending.
+    backend._crash_reload_done = threading.Event()
+    backend._crash_reload_done.set()
 
     @contextlib.contextmanager
     def fake_stream_with_retry(
@@ -4760,7 +4763,8 @@ def test_gguf_oversized_disabled_name_json_is_preserved(monkeypatch):
     """An oversized still-open JSON answer with a non-enabled name streams as content, not a phantom drain."""
 
     cap = 16384
-    big = "A" * (cap + 5000)
+    # Varied text: one character repeated this long is what the degenerate-output guard cuts.
+    big = ("oversized argument text " * cap)[: cap + 5000]
     answer = '{"name":"Alice","parameters":{"bio":"' + big
     first_stream = [_sse({"content": answer[i : i + 2000]}) for i in range(0, len(answer), 2000)]
     first_stream.append(_done())
@@ -5423,7 +5427,8 @@ def test_gguf_oversized_bare_json_not_leaked_and_executes(monkeypatch):
     """An oversized bare-JSON call drains rather than streams, and still executes via the safety net."""
 
     cap = 16384
-    big = "A" * (cap + 5000)
+    # Varied text: one character repeated this long is what the degenerate-output guard cuts.
+    big = ("oversized argument text " * cap)[: cap + 5000]
     full = '{"name":"web_search","parameters":{"query":"' + big + '"}}'
     first_stream = [_sse({"content": full[i : i + 2000]}) for i in range(0, len(full), 2000)]
     first_stream.append(_done())
@@ -5976,8 +5981,9 @@ def test_ordinary_json_answer_streams_no_tool_args(monkeypatch):
 def test_provisional_text_card_closed_when_parse_fails(monkeypatch):
     """A text-sniffed provisional card must close with tool_end when its drained text fails to parse."""
 
-    call_text = '<tool_call>{"name": "python", "arguments": {"code": "' + "x" * (
-        _PROVISIONAL_ARGS_MIN_CHARS + 64
+    call_text = (
+        '<tool_call>{"name": "python", "arguments": {"code": "'
+        + ("x = x + 1; " * _PROVISIONAL_ARGS_MIN_CHARS)[: _PROVISIONAL_ARGS_MIN_CHARS + 64]
     )
     chunks = [call_text[i : i + 48] for i in range(0, len(call_text), 48)]
     stream = [_sse({"content": chunk}) for chunk in chunks] + [_done()]

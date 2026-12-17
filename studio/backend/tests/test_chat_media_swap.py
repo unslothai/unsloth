@@ -974,6 +974,25 @@ def test_transformers_reload_preserves_inherited_precision(monkeypatch):
     assert swap._transformers_load.launch.max_seq_length == 8192
 
 
+def test_transformers_recipe_drops_one_shot_admission_checks(monkeypatch):
+    from types import SimpleNamespace
+    from models.inference import LoadRequest, LoadResponse
+    from routes import inference
+
+    backend = SimpleNamespace(active_model_name = "text", models = {"text": {}}, _proc = object())
+    monkeypatch.setattr(inference, "_peek_inference_backend", lambda: backend)
+    monkeypatch.setattr(swap, "_transformers_load", None)
+    request = LoadRequest(model_path = "text", expected_resident = ("old", None), require_idle = True)
+    response = LoadResponse(status = "loaded", model = "text", display_name = "Text", inference = {})
+
+    swap.remember_transformers_load(request, response, True)
+
+    launch = swap._transformers_load.launch
+    assert launch.expected_resident is None
+    assert launch.require_idle is False
+    assert launch.model_path == "text"
+
+
 def test_image_swap_gate_is_not_a_chat_load_for_its_own_admission():
     from core.inference.gpu_residency import chat_load_in_flight
     async def check():

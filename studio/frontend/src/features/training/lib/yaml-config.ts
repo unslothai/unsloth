@@ -5,6 +5,8 @@ import * as yaml from "js-yaml";
 import type { BackendModelConfig } from "../api/models-api";
 import type { TrainingConfigState } from "../types/config";
 import { drafterRequestFrom } from "./drafter-config";
+import { grpoRequestFrom } from "./grpo-config";
+import { preferenceRequestFrom } from "./preference-config";
 
 const EXPECTED_TOP_KEYS = new Set(["training", "lora", "logging", "inference"]);
 
@@ -108,6 +110,13 @@ export function serializeConfigToYaml(
   // Only when on, so a file exported without the feature reads exactly as before.
   if (state.drafterEnabled) {
     training.drafter = drafterRequestFrom(state);
+  }
+  if (state.trainingMethod === "grpo") {
+    training.grpo = grpoRequestFrom(state.grpo);
+  }
+  if (state.trainingMethod === "preference") {
+    training.preference_method = state.preference.method;
+    training.preference = preferenceRequestFrom(state.preference);
   }
 
   if (includeVisionImageSize) {

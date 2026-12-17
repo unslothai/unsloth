@@ -391,6 +391,50 @@ def test_selected_generator_replacement_during_admission_refuses_render(
     assert keepwarm["end"] == 1
 
 
+_LOOSE = {"repo_id": "/models", "gguf_filename": "art.safetensors"}
+
+
+@pytest.mark.parametrize(
+    "resident, selected, renders",
+    [
+        (_LOOSE, "/models:art.safetensors", True),
+        (_LOOSE, "/models:other.safetensors", False),
+        (_LOOSE, "/other:art.safetensors", False),
+        (_LOOSE, "/models", True),
+        ({"repo_id": "/models", "gguf_filename": "art.gguf"}, "/models:art.gguf", True),
+        ({**_LOOSE, "display_repo_id": "org/art"}, "org/art:art.safetensors", True),
+        ({**_LOOSE, "display_repo_id": "org/art"}, "Org/Art:art.safetensors", True),
+        ({**_LOOSE, "display_repo_id": "org/art"}, "org/art:Art.safetensors", os.name == "nt"),
+        (_LOOSE, "/models:Art.safetensors", os.name == "nt"),
+        ({**_LOOSE, "gguf_filename": " art.safetensors"}, "/models: art.safetensors", True),
+        ({**_LOOSE, "gguf_filename": " art.safetensors"}, "/models:art.safetensors", False),
+        ({**_LOOSE, "gguf_filename": "art.safetensors "}, "/models:art.safetensors ", True),
+        ({**_LOOSE, "repo_id": "/models "}, "/models :art.safetensors", True),
+        ({**_LOOSE, "repo_id": "/models "}, "/models:art.safetensors", False),
+        ({"repo_id": "/models", "gguf_filename": None}, "/models:art.safetensors", False),
+    ],
+)
+def test_an_unindexed_selected_generator_matches_the_loaded_file(
+    engine, server_loop, keepwarm, monkeypatch, tmp_path, resident, selected, renders
+):
+    from core.inference import chat_media_swap, media_auto_switch
+
+    monkeypatch.setattr(media_auto_switch, "_resolve_pick", lambda *_: None)
+    engine.status_dict.update(resident)
+    token = chat_media_swap.request_image_model.set(selected)
+    try:
+        result = tool.run_generate_image({"prompt": "kite"}, workdir = str(tmp_path))
+    finally:
+        chat_media_swap.request_image_model.reset(token)
+
+    if renders:
+        assert result.startswith("Generated")
+        assert engine.calls[0]["expected_load"].repo_id == resident["repo_id"]
+    else:
+        assert result.startswith("Error: a different image model is loaded")
+        assert engine.calls == []
+
+
 def test_omitted_settings_are_not_sent_and_sizes_snap(engine, server_loop, monkeypatch, tmp_path):
     response = _response(tmp_path, monkeypatch)
 

@@ -22,6 +22,8 @@ _PATTERNS = tuple(
             r"|cannot (?:read|open) espeak data|needs an audio runtime built with espeak",
         ),
         ("runtime_missing", r"the audio runtime is not installed"),
+        # Unsloth's audio.cpp builds drop cuFFT, so NeuTTS / MioTTS / Plapre codecs refuse CUDA.
+        ("cufft_unsupported", r"cufft is not supported"),
         (
             "family_unknown_to_runtime",
             r"unsupported model family hint:|no registered model loader can load"
@@ -48,10 +50,12 @@ _PATTERNS = tuple(
     )
 )
 _CODES = frozenset(code for code, _ in _PATTERNS) | {"runtime_stopped"}
-_STATUS = {"file_incomplete": 422}  # else 503
+_STATUS = {"file_incomplete": 422, "cufft_unsupported": 400}  # else 503
 
 # Messages that already come from Unsloth Studio, so no runtime line is appended.
-_STUDIO_CODES = frozenset({"runtime_missing", "family_unknown_to_runtime", "espeak_missing"})
+_STUDIO_CODES = frozenset(
+    {"runtime_missing", "family_unknown_to_runtime", "espeak_missing", "cufft_unsupported"}
+)
 
 _UPDATE = "Update it from the update banner in Unsloth Studio, or run `unsloth studio update`."
 _MESSAGES = {
@@ -60,6 +64,9 @@ _MESSAGES = {
     "family_unknown_to_runtime": "{name} needs a newer audio runtime than the one installed. "
     + _UPDATE,
     "espeak_missing": "{name} needs an audio runtime built with eSpeak-ng. " + _UPDATE,
+    "cufft_unsupported": "{name} can't run on an NVIDIA GPU in Unsloth's audio runtime: its audio "
+    "codec needs cuFFT, which isn't included. Set the audio device to CPU in Unsloth Studio, or set "
+    "UNSLOTH_AUDIO_CPP_BACKEND=cpu.",
     "gpu_unavailable": "The audio runtime could not use the GPU. Set the audio device to CPU in "
     "Unsloth Studio, or set UNSLOTH_AUDIO_CPP_BACKEND=cpu.",
     "out_of_memory": "{name} ran out of memory. Free GPU memory, choose a smaller variant, or set "

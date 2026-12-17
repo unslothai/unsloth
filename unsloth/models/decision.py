@@ -25,6 +25,7 @@ from transformers import Trainer, TrainingArguments
 from transformers.training_args import ParallelMode
 
 from ._utils import (
+    _gpu_lacks_bf16,
     _mark_full_finetuning,
     apply_unsloth_gradient_checkpointing,
     is_bfloat16_supported,
@@ -96,7 +97,11 @@ def _pin_device_map(kwargs) -> None:
 
 def _amp_dtype(device):
     if device.type in ("cuda", "xpu"):
-        return torch.bfloat16 if is_bfloat16_supported() else torch.float16
+        return (
+            torch.bfloat16
+            if is_bfloat16_supported() and not _gpu_lacks_bf16(device)
+            else torch.float16
+        )
     return None
 
 

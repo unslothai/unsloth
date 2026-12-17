@@ -390,6 +390,9 @@ def flattened_rgb(image, background = None):
         background = (0, 0, 0) if light else (255, 255, 255)
     canvas = Image.new("RGB", rgba.size, background)
     canvas.paste(rgba, mask = alpha)
+    # Keep the profile, as the opaque paths do: LTX-2.5 converts tagged Start frames to sRGB.
+    if rgba.info.get("icc_profile"):
+        canvas.info["icc_profile"] = rgba.info["icc_profile"]
     return canvas
 
 

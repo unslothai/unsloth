@@ -161,7 +161,7 @@ test("both panels draw each heading from the saved layout, under its own name, a
   for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
     const src = readSrc(file);
     assert.match(src, /\.filter\(\(group\) => group\.rows\.length > 0\);/, file);
-    assert.match(src, /\{query \|\| !group\.heading \? null : \(\s*<PlusMenuSection>\{plusHeadingLabel\(group\.heading, /, file);
+    assert.match(src, /\{query \|\| !group\.heading \|\| at !== headingAt \? null : \(\s*<PlusMenuSection>\{plusHeadingLabel\(group\.heading, /, file);
     assert.match(src, /const flatMenu = !groups\[0\]\?\.heading;/, file);
     assert.ok(!src.includes("<PlusMenuSection>Add</PlusMenuSection>"), file);
   }
@@ -216,7 +216,12 @@ test("Composer settings in the + menu opens Settings at the Chat menu section", 
   );
   for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
     assert.match(readSrc(file), /<PlusMenuFooter \/>/);
+    assert.match(readSrc(file), /outside=\{imagePickerOpen \? null : <PlusMenuSettingsButton \/>\}/, file);
   }
+  const parts = readSrc("components/assistant-ui/plus-menu-parts.tsx");
+  const footer = parts.slice(parts.indexOf("export function PlusMenuFooter"), parts.indexOf("export function PlusMenuSettingsButton"));
+  assert.ok(footer.length > 0 && !footer.includes("plus-customize-btn"));
+  assert.match(readSrc("components/ui/dropdown-menu.tsx"), /\{children\}\s*<\/div>\s*\{outside\}\s*<\/DropdownMenuPrimitive\.Content>/);
   assert.match(readSrc("features/settings/tabs/chat-tab.tsx"), /scrollTarget !== "chat-menu"/);
 });
 
@@ -388,7 +393,7 @@ test("from the panel's rows a submenu clears the words it sits over, else overla
 
 test("Memory sits in Chat, with Character and Assistant Chat above Compare chat; the first headed default moves there", () => {
   assert.deepEqual(section(PLUS_MENU_ORDER, "heading:chat"), [
-    "enhancePrompt", "savedPrompts", "memory", "characters", "assistants", "compareChat", "exportChat",
+    "enhancePrompt", "savedPrompts", "memory", "characters", "assistants", "compareChat", "exportChat", "connectedApps", "skillList",
   ]);
   const headedV1: Order = [
     "heading:add", "addFiles", "library", "projects",
@@ -398,7 +403,9 @@ test("Memory sits in Chat, with Character and Assistant Chat above Compare chat;
   assert.deepEqual(normalizePlusMenuOrder(headedV1), PLUS_MENU_ORDER);
   assert.deepEqual(normalizePlusMenuOrder(headedV1.filter((id) => id !== "assistants")), PLUS_MENU_ORDER);
   const moved = [...headedV1.slice(1, 4), headedV1[0], ...headedV1.slice(4)];
-  assert.deepEqual(normalizePlusMenuOrder(moved), moved);
+  // An arrangement of its own keeps it; entries added since slot in after their default predecessor.
+  const exportAt = moved.indexOf("exportChat") + 1;
+  assert.deepEqual(normalizePlusMenuOrder(moved), [...moved.slice(0, exportAt), "connectedApps", "skillList", ...moved.slice(exportAt)]);
 });
 
 test("+ menu search also matches each row's label in the UI language, in both composers", async () => {
@@ -443,6 +450,33 @@ test("the + menu keeps its side and width while closing, and the panel itself ne
   for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
     const src = readSrc(file);
     assert.match(src, /usePlusCloseOnNoResults\(noResults, \(\) => setPlusMenuOpen\(false\)\);/, file);
-    assert.match(src, /<PlusMenuGroup key=\{group\.heading/, file);
+    assert.match(src, /<Fragment key=\{group\.heading \?\? `top-\$\{index\}`\}>\s*\{segments\.map\(\(segment, at\) =>/, file);
   }
+});
+
+test("the + menu only trims its right padding when the scrollbar takes width, so overlay scrollbars keep even sides", () => {
+  assert.match(readSrc("components/assistant-ui/plus-menu-parts.tsx"), /"data-scrollbar-space",\s*viewport\.offsetWidth > viewport\.clientWidth,/);
+  assert.match(readSrc("index.css"), /composer-plus-menu\[data-slot\]\[data-scrollable\]\[data-scrollbar-space\] > \[data-slot="dropdown-menu-viewport"\] \{\s*padding-right:/);
+});
+
+test("Connected apps and the skill list are menu entries: ordered and pinned like rows, drawn as their own section", async () => {
+  const store = await import("../src/features/chat/stores/plus-menu-prefs-store.ts");
+  assert.deepEqual(store.PLUS_MENU_ORDER.slice(-2), ["connectedApps", "skillList"]);
+  assert.deepEqual(store.plusRowSegments(["memory", "connectedApps", "compareChat", "exportChat", "skillList"]), [
+    { section: false, keys: ["memory"] },
+    { section: true, keys: ["connectedApps"] },
+    { section: false, keys: ["compareChat", "exportChat"] },
+    { section: true, keys: ["skillList"] },
+  ]);
+  for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
+    const src = readSrc(file);
+    assert.match(src, /\(!!query \|\| plusPins\[key as PlusMenuItemId\] !== false\) &&\s*\(key === "connectedApps" \? connectors != null : skillMatches\.length > 0 \|\| addSkillShown\);/, file);
+    assert.match(src, /PLUS_MENU_SECTIONS\.has\(key\) \? sectionShown\(key\) :/, file);
+    assert.match(src, /<PlusMenuGroup key=\{segment\.keys\[0\]\}>\{sectionNode\(segment\.keys\[0\]\)\}<\/PlusMenuGroup>/, file);
+    assert.match(src, /<PlusAddSkillRow onAdd=\{\(\) => afterPlusPanelCloses\(\(\) => \{ setSkillsDialogNew\(true\); setSkillsDialogOpen\(true\); \}\)\} \/>/, file);
+    assert.match(src, /if \(!open\) setSkillsDialogNew\(false\);\s*\}\}\s*startNew=\{skillsDialogNew\}/, file);
+  }
+  const settings = readSrc("features/settings/tabs/chat-tab.tsx");
+  assert.match(settings, /id: "connectedApps",\s*labelKey: "settings\.chat\.menu\.connectedApps",/);
+  assert.match(settings, /id: "skillList",\s*labelKey: "settings\.chat\.menu\.skillList",/);
 });

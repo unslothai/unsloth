@@ -1148,6 +1148,7 @@
       "_LLAMA3_PY_CALL_RE": "'<\\\\|python_tag\\\\|>\\\\s*([\\\\w\\\\.\\\\-]+)\\\\s*\\\\.\\\\s*call\\\\s*\\\\(' flags=32",
       "_LLAMA3_WS_RE": "'\\\\s*' flags=32",
       "_LOOKUP_VERB": "'(?i)\\\\b(?:search|look(?:ing)?\\\\s+up|google|query|browse|check)\\\\b' flags=34",
+      "_MENTION_CALL": "'call(?<!\\\\wcall)\\\\s*(?=:|\\\\Z)' flags=32",
       "_MINIMAX_INVOKE_OPEN_RE": "'<invoke\\\\s+name=\"([\\\\w\\\\.\\\\-]+)\">' flags=32",
       "_MISTRAL_V11_NAME_RE": "'\\\\s*([\\\\w\\\\.\\\\-]+)\\\\s*' flags=32",
       "_ONE_STRING_ARG_CALL_RE": "'\\\\A\\\\s*\\\\{\\\\s*\"name\"\\\\s*:\\\\s*\"([\\\\w.\\\\-]+)\"\\\\s*,\\\\s*\"(?:arguments|parameters)\"\\\\s*:\\\\s*\\\\{\\\\s*\"([A-Za-z_][\\\\w\\\\-]*)\"\\\\s*:\\\\s*\"(.*)\"\\\\s*\\\\}\\\\s*\\\\}\\\\s*\\\\Z' flags=48",
@@ -1158,6 +1159,7 @@
       "_OUTER_ENVELOPE_CLOSED_PATS[2]": "'<\\\\|tool_call>.*?<tool_call\\\\|>' flags=48",
       "_OUTER_ENVELOPE_OPEN_RE": "'<tool_call>|<function(?:=|\\\\s+name=\")|<\\\\|tool_call>|<\\\\|python_tag\\\\|>(?=\\\\s*(?:\\\\{|[A-Za-z_][\\\\w.]*\\\\())' flags=32",
       "_PLAIN_ARGS_AMBIGUOUS": "'(?<=[\\\\w-])\\\\[ARGS\\\\]|call(?<!\\\\wcall)' flags=32",
+      "_PLAIN_ARGS_WORD_PREFIX_RE": "'(?<=[\\\\w-])\\\\[ARGS\\\\]' flags=32",
       "_QUOTED": "'\\\\\"[^\\\\\"\\\\n]*\\\\\"|“[^”\\\\n]*”|`[^`\\\\n]*`|(?<!\\\\w)\\'(?:[^\\'\\\\n]|(?<=\\\\w)\\'(?=\\\\w))*\\'(?!\\\\w)' flags=32",
       "_SECOND_KEY_RE": "'\"[\\\\s}\\\\]]*,\\\\s*(?:\"[A-Za-z_][\\\\w\\\\-]*\"|\\\\\\'[A-Za-z_][\\\\w\\\\-]*\\\\\\'|[A-Za-z_][\\\\w\\\\-]*)\\\\s*:' flags=32",
       "_SENTENCE_END": "'[.!?。！？\\\\n]' flags=32",
@@ -1198,6 +1200,7 @@
       "re.compile('\"[\\\\s}\\\\]]*,\\\\s*(?:\"[A-Za-z_][\\\\w\\\\-]*\"|\\\\\\'[A-Za-z_][\\\\w\\\\-]*\\\\\\'|[A-Za-z_][\\\\w\\\\-]*)\\\\s*:')": 1,
       "re.compile('\"name\"\\\\s*:\\\\s*\"([^\"]+)\"')": 1,
       "re.compile('(?:^|[{,\\\\[])\\\\s*[A-Za-z_][\\\\w.\\\\-]*\\\\s*:\\\\s*<\\\\|\"\\\\|>')": 1,
+      "re.compile('(?<=[\\\\w-])\\\\[ARGS\\\\]')": 1,
       "re.compile('(?<=[\\\\w-])\\\\[ARGS\\\\]|call(?<!\\\\wcall)')": 1,
       "re.compile('(?i)\\\\W*if\\\\s+(?:so|yes)\\\\b')": 1,
       "re.compile('(?i)\\\\b(?:search|look(?:ing)?\\\\s+up|google|query|browse|check)\\\\b')": 1,
@@ -1260,6 +1263,7 @@
       "re.compile('`+')": 1,
       "re.compile('```[\\\\s\\\\r\\\\n]*' + re.escape(_DEEPSEEK_CALL_END))": 1,
       "re.compile('call(?<!\\\\wcall)\\\\s*(?::\\\\s*[\\\\w\\\\.\\\\-]*)?$')": 1,
+      "re.compile('call(?<!\\\\wcall)\\\\s*(?=:|\\\\Z)')": 1,
       "re.compile('call(?<!\\\\wcall)\\\\s*:\\\\s*([\\\\w\\\\.\\\\-]+)\\\\s*\\\\{')": 1,
       "re.compile('call\\\\s*:')": 1,
       "re.compile('true|false|null')": 1,
@@ -1430,6 +1434,9 @@
         "kind": "assign"
       },
       "_DEEPSEEK_SEP": {
+        "kind": "assign"
+      },
+      "_DEEPSEEK_TOOL_PREFIX": {
         "kind": "assign"
       },
       "_EMBEDDED_MARKER_RE": {
@@ -1650,6 +1657,12 @@
       "_MAX_GEMMA_PREFIX_TAIL": {
         "kind": "assign"
       },
+      "_MENTION_CALL": {
+        "kind": "assign"
+      },
+      "_MENTION_TRIGGERS": {
+        "kind": "assign"
+      },
       "_MINIMAX_BLOCK_CLOSE": {
         "kind": "assign"
       },
@@ -1707,6 +1720,9 @@
           }
         }
       },
+      "_NONCALL_ARGS_OTHER": {
+        "kind": "assign"
+      },
       "_ONE_STRING_ARG_CALL_RE": {
         "kind": "assign"
       },
@@ -1752,6 +1768,9 @@
       "_PLAIN_ARGS_OVERLAP": {
         "kind": "assign"
       },
+      "_PLAIN_ARGS_WORD_PREFIX_RE": {
+        "kind": "assign"
+      },
       "_QUOTED": {
         "kind": "assign"
       },
@@ -1767,6 +1786,12 @@
       "_SENTENCE_END": {
         "kind": "assign"
       },
+      "_SENTINEL_FINDS": {
+        "kind": "assign"
+      },
+      "_SENTINEL_FINDS_NARROW": {
+        "kind": "assign"
+      },
       "_SENTINEL_MAX_LEN": {
         "kind": "assign"
       },
@@ -1776,14 +1801,42 @@
       "_STREAM_FUNCTION_MARKER": {
         "kind": "assign"
       },
+      "_STREAM_NAMED_CALL": {
+        "kind": "assign"
+      },
+      "_STREAM_NONCALL_MARKERS": {
+        "kind": "assign"
+      },
       "_STREAM_PLAIN_ARGS": {
         "kind": "assign"
       },
       "_STREAM_SCAN_FAST": {
         "kind": "assign"
       },
+      "_STREAM_TAG_MENTIONS": {
+        "kind": "assign"
+      },
       "_STRIP_SENTINELS": {
         "kind": "assign"
+      },
+      "_StreamTagMentions": {
+        "bases": [],
+        "decorators": [],
+        "kind": "class",
+        "methods": {
+          "__init__": {
+            "decorators": [],
+            "signature": "self"
+          },
+          "_clean": {
+            "decorators": [],
+            "signature": "self, text: str, start: int"
+          },
+          "unchanged": {
+            "decorators": [],
+            "signature": "self, text: str"
+          }
+        }
       },
       "_TC_END_TAG_RE": {
         "kind": "assign"
@@ -1800,6 +1853,9 @@
       "_TC_PARAM_START_RE": {
         "kind": "assign"
       },
+      "_THINK_PREFIX_TO_EXACT": {
+        "kind": "assign"
+      },
       "_TOOL_ALL_PATS": {
         "kind": "assign"
       },
@@ -1808,6 +1864,11 @@
       },
       "_YOUR_INPUT": {
         "kind": "assign"
+      },
+      "_args_prefix_may_promote": {
+        "decorators": [],
+        "kind": "def",
+        "signature": "start_idx: int, text: str, enabled_tool_names"
       },
       "_balanced_brace_end": {
         "kind": "assign"
@@ -2227,6 +2288,11 @@
         "kind": "def",
         "signature": "body: str"
       },
+      "_stream_args_until": {
+        "decorators": [],
+        "kind": "def",
+        "signature": "checked: int, text: str, enabled_tool_names=None"
+      },
       "_stream_function_pos": {
         "decorators": [],
         "kind": "def",
@@ -2464,7 +2530,7 @@
       "_EXAMPLE_CLOSE_RE": "'\\\\s*(?:</tool_call>|<\\\\|end_message\\\\|>)' flags=32",
       "_EXAMPLE_TAG_RE": "'(<parameter=[\\\\w-]+>)|(</parameter>)|(</function>)' flags=32",
       "_FUNC_CLOSE_TAG_RE": "'</function>' flags=32",
-      "_GEMMA_NEXT_KEY_RE": "'\\\\s*[A-Za-z_][\\\\w.\\\\-]*\\\\s*:' flags=32",
+      "_GEMMA_NEXT_KEY_RE": "'\\\\s*(?:\"[^\"\\\\\\\\]*(?:\\\\\\\\.[^\"\\\\\\\\]*)*\"|[A-Za-z_][\\\\w.\\\\-]*)\\\\s*:' flags=32",
       "_JSON_STRING_BODY_RE": "'[^\"\\\\\\\\]*(?:\\\\\\\\.[^\"\\\\\\\\]*)*' flags=48",
       "_LINE_START_PARAM_RE": "'^[ \\\\t]*<parameter=' flags=40",
       "_MISTRAL_ARRAY_RE": "'\\\\[TOOL_CALLS\\\\]\\\\s*(?=\\\\[)' flags=32",
@@ -2548,10 +2614,10 @@
       "re.compile('\\\\[TOOL_CALLS\\\\]\\\\s*(?=\\\\[)')": 1,
       "re.compile('\\\\[TOOL_CALLS\\\\]\\\\s*([\\\\w-]+)(?:\\\\[CALL_ID\\\\][\\\\w-]+)?(?:\\\\[ARGS\\\\])?\\\\s*(?=\\\\{)')": 1,
       "re.compile('\\\\[TOOL_CALLS\\\\]\\\\s*[\\\\w-]+(?:\\\\[CALL_ID\\\\][\\\\w-]+)?(?:\\\\[ARGS\\\\])?\\\\s*' + _BRACKETED_JSON_ONE_LEVEL, re.DOTALL)": 1,
+      "re.compile('\\\\s*(?:\"[^\"\\\\\\\\]*(?:\\\\\\\\.[^\"\\\\\\\\]*)*\"|[A-Za-z_][\\\\w.\\\\-]*)\\\\s*:')": 1,
       "re.compile('\\\\s*(?:</tool_call>|<\\\\|end_message\\\\|>)')": 1,
       "re.compile('\\\\s*</function>\\\\s*$')": 1,
       "re.compile('\\\\s*</tool_call>')": 1,
-      "re.compile('\\\\s*[A-Za-z_][\\\\w.\\\\-]*\\\\s*:')": 1,
       "re.compile('^[ \\\\t]*(?:>[ \\\\t]*)*(?:(?P<bt>```+)[^`\\\\n]*$.*?(?:^[ \\\\t]*(?:>[ \\\\t]*)*(?P=bt)`*[ \\\\t\\\\r]*$|\\\\Z)|(?P<tl>~~~+)[^\\\\n]*$.*?(?:^[ \\\\t]*(?:>[ \\\\t]*)*(?P=tl)~*[ \\\\t\\\\r]*$|\\\\Z))|``(?:[^`]|`(?!`))*?``|`[^`\\\\n]*`', re.DOTALL | re.MULTILINE)": 1,
       "re.compile('^[ \\\\t]*<parameter=', re.MULTILINE)": 1,
       "re.compile(re.escape(_FUNC_CLOSE_TAG))": 1,
