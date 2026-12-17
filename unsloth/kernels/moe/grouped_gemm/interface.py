@@ -1212,7 +1212,7 @@ def _dW_accumulate_target(ctx, X, autotune):
         return None
     if getattr(param, "_unsloth_dw_side_stream", False):
         return None
-    if X.device.type != "cuda":
+    if X.device.type == "xpu":
         return None  # torch.xpu has no default_stream(), so a side stream cannot be ruled out: keep the returned-gradient path
     if torch.cuda.current_stream(X.device) != torch.cuda.default_stream(X.device):
         return None
