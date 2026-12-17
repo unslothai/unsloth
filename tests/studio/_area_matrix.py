@@ -95,16 +95,13 @@ RECHECKS = int(os.environ.get("LONG_THREAD_AREAS_RECHECKS", "2"))
 RECHECK_PAGES = int(os.environ.get("LONG_THREAD_AREAS_RECHECK_PAGES", "10"))
 # Costs main already has, as `mode:area=ratio`, `mode:*=ratio`, `length:area=ratio` or
 # `count:area=elements` (elements restyled at LONG turns, replacing the length ratio for that area).
-# Ceilings, not targets: these may not rise. message_click: its few frames each redraw every glass
-# surface, 2.2-4.0x locally. api_monitor: 2.5x, as Reduce motion cuts its 300 ms fade (1.2-1.8x
-# locally; with the fade back it reads 3.0-3.9x).
+# Ceilings, not targets: they may not rise. api_monitor's 2.5x covers Reduce motion cutting its 300 ms fade.
+# message_click has none: reset() presses no Escape for disclosures (see OVER).
 # glass-motion.ts no longer swaps the blur for its fill on a press: that swap and swap back cost more
 # than the press's own frame or two (a bare hold read 110-170 ms in frosted / liquid-3d).
 # LONG_THREAD_AREAS_KNOWN="" holds main to the plain limits.
 _GLASS_MODES = ("frosted", "blurred", "liquid", GLASS)
-KNOWN_DEFAULT = ",".join(
-    [f"{m}:message_click=5" for m in _GLASS_MODES] + [f"{m}:api_monitor=2.5" for m in _GLASS_MODES]
-)
+KNOWN_DEFAULT = ",".join(f"{m}:api_monitor=2.5" for m in _GLASS_MODES)
 KNOWN = os.environ.get("LONG_THREAD_AREAS_KNOWN", KNOWN_DEFAULT)
 
 # After an open or close is visible: room for its animation, so its frames are in the window.
@@ -156,6 +153,14 @@ def modes(materials: list[str], lens_modes: list[str]) -> list[dict]:
         )
         out.append(
             {
+                "name": f"{name}+motion",
+                "base": base,
+                "set": {**setting, "custom": dict(cov.MOTION_MEASURED)},
+                "expect": cov.MOTION_EXPECT,
+            }
+        )
+        out.append(
+            {
                 "name": f"{name}+wallpaper",
                 "base": base,
                 "set": {**setting, "wallpaper": dict(cov.WALLPAPER_MEASURED)},
@@ -170,6 +175,16 @@ def modes(materials: list[str], lens_modes: list[str]) -> list[dict]:
             "expect": [f"data-palette={cov.PALETTE_MEASURED}"],
         }
     )
+    for palette in cov.PALETTE_EFFECTS:
+        out.append(
+            {
+                "name": cov.palette_mode(palette),
+                "base": "default",
+                # Holiday palettes only stay on (and dress the app) in season (holiday/season.ts).
+                "set": {**DEFAULT, "palette": palette, "season": "christmas"},
+                "expect": [f"data-palette={palette}"],
+            }
+        )
     out.append(
         {
             "name": f"{GLASS}+strength-max",
@@ -796,7 +811,19 @@ def serve_app(dist: Path) -> tuple[http.server.ThreadingHTTPServer, str]:
 # --- page side ------------------------------------------------------------------------------------
 
 # Open surfaces; not the bare popper wrapper, which a tooltip (focus returning to a trigger) also uses.
-OVER = '[role=dialog],[role=alertdialog],[role=menu],[role=listbox],[cmdk-root],[data-slot$="-content"][data-state="open"]'
+# Expanded sections are open content, not layers Escape dismisses. Counting them made reset() press
+# Escape before every area, and each key holds the glass blur (glass-motion.ts) into the next window.
+DISCLOSURES = (
+    "collapsible-content",
+    "accordion-content",
+    "reasoning-content",
+    "tool-fallback-content",
+    "tool-group-content",
+)
+OVER = (
+    '[role=dialog],[role=alertdialog],[role=menu],[role=listbox],[cmdk-root],[data-slot$="-content"][data-state="open"]'
+    + "".join(f':not([data-slot="{d}"])' for d in DISCLOSURES)
+)
 PROBE = (
     """() => {
   const OVER = '%s';
@@ -973,6 +1000,24 @@ def auth_token(claims: dict | None = None) -> str:
     return f"gate.{payload}.gate"
 
 
+# Out of season the app swaps a holiday palette back to the normal theme (holiday-store.ts
+# useHolidaySeason) and drops its decor, so a holiday mode always runs on Dec 20 12:00 of this year
+# (season.ts phaseOn: Dec 1 - Jan 6), weeks from a phase boundary and off the fixed-greeting days.
+# The clock keeps ticking; only Date moves (performance.now and timers are untouched).
+CHRISTMAS_SHIM = """(() => {
+  const Real = Date;
+  const now = new Real();
+  const offset = new Real(now.getFullYear(), 11, 20, 12).getTime() - now.getTime();
+  const shifted = () => Real.now() + offset;
+  // A Proxy, not a subclass: Date() called without new must still return a string.
+  globalThis.Date = new Proxy(Real, {
+    construct: (t, a, nt) => Reflect.construct(t, a.length ? a : [shifted()], nt),
+    apply: () => new Real(shifted()).toString(),
+    get: (t, p, r) => (p === "now" ? shifted : Reflect.get(t, p, r)),
+  });
+})"""
+
+
 def material_storage(mode: dict) -> str:
     state = {
         "material": mode["material"],
@@ -1052,6 +1097,8 @@ class Page:
             init["unsloth_appearance_customization"] = custom_storage(mode["set"]["custom"])
         if mode["set"].get("palette"):
             init["palette"] = mode["set"]["palette"]
+        if mode["set"].get("season") == "christmas":
+            self.ctx.add_init_script(f"{CHRISTMAS_SHIM}()")
         self.ctx.add_init_script(
             "(() => { const v = %s; for (const k in v) localStorage.setItem(k, v[k]); })()"
             % json.dumps(init)
@@ -1097,6 +1144,20 @@ class Page:
                     raise RuntimeError(
                         f"mode {mode['name']}: the blurred wallpaper never baked (live filter still on the artwork)"
                     ) from exc
+        if mode["set"].get("season") == "christmas":
+            # data-palette comes from localStorage before the app reads the clock, so wait for the
+            # composer frost instead: it is written only in season, idle-deferred, and restyles all
+            # of <html>, so it must land before the sweep, not inside an area's window.
+            try:
+                page.wait_for_function(
+                    "() => ['--holiday-frost-bl', '--holiday-frost-tr'].every((v) =>"
+                    " document.documentElement.style.getPropertyValue(v))",
+                    timeout = 30_000,
+                )
+            except Exception as exc:  # noqa: BLE001
+                raise RuntimeError(
+                    f"mode {mode['name']}: the holiday frost never applied (season not in effect)"
+                ) from exc
         if mode.get("expect"):
             # A setting that did not reach the page would measure the default look and pass silently.
             want = list(mode["expect"])

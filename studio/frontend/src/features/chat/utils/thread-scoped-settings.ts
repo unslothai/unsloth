@@ -40,11 +40,11 @@ export function isThreadSamplingEditMarker(key: string): key is ThreadSamplingEd
 
 export interface ThreadScopedSettings
   extends Partial<Record<ThreadSamplingEditMarker, boolean>> {
+  codexFastMode?: boolean;
   reasoningEnabled?: boolean;
   reasoningEffort?: ReasoningEffort;
   toolsEnabled?: boolean;
   codeToolsEnabled?: boolean;
-  imageToolsEnabled?: boolean;
   webFetchToolsEnabled?: boolean;
   deepResearchEnabled?: boolean;
   mcpEnabledForChat?: boolean;
@@ -96,10 +96,10 @@ export function isThreadScopedParamKey(
 }
 
 const THREAD_SCOPED_BOOLEAN_KEYS = [
+  "codexFastMode",
   "reasoningEnabled",
   "toolsEnabled",
   "codeToolsEnabled",
-  "imageToolsEnabled",
   "webFetchToolsEnabled",
   "deepResearchEnabled",
   "mcpEnabledForChat",

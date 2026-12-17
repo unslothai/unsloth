@@ -1253,6 +1253,10 @@ def _dense_weight(module):
 def _dequantize_onthefly_(module):
     """Turn an on-the-fly FP4 layer into a plain nn.Linear holding the weight it decodes to (PEFT merge_and_unload,
     PiSSA / OLoRA / LoftQ inits). compressed-tensors' decompressor skips modules without a quantization scheme."""
+    if "_unsloth_fp8_lora" in module.__dict__:
+        # The int8 base decodes packed codes and may offload weight_packed to host RAM; restore and detach first.
+        from unsloth.kernels.fp8_lora import detach_fp8_lora_base
+        detach_fp8_lora_base(module)
     with torch.inference_mode(False), torch.no_grad():
         W = _dense_weight(module)
     for name in ("forward", "dequantize_"):

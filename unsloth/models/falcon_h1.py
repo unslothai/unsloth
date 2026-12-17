@@ -487,6 +487,7 @@ def _FalconH1_fast_forward_inference(
         cache_position = None,
         attention_mask = None,
         mamba_attention_mask = None,
+        **kwargs,
     ):
         input_ids = input_ids[:, : self.max_seq_length]
         bsz, q_len = input_ids.shape

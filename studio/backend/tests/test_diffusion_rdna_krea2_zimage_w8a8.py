@@ -56,8 +56,10 @@ def gfx1151(monkeypatch, request):
 def test_explicit_int8_runs_w8a8_on_gfx1151(gfx1151, family):
     assert tq.rdna_explicit_int8_reason(_target(), family) is not None
     assert tq.rdna_explicit_w8a8_reason(_target(), family)
-    # AUTO is untouched: it keeps its own table (bf16 on gfx1151 for both)
-    assert tq.rdna_auto_w8a8_reason(_target(), family) is None
+    # AUTO keeps its own table: Z-Image keeps bf16; Krea-2 takes W8A8 only through its cached-build row
+    # (test_diffusion_rdna_auto_w8a8_krea2_cached.py)
+    if family not in tq.RDNA_AUTO_W8A8_CACHED_BUILD:
+        assert tq.rdna_auto_w8a8_reason(_target(), family) is None
 
 
 @pytest.mark.parametrize("family", FAMILIES)
@@ -115,7 +117,7 @@ def test_other_families_are_unchanged():
         "ltx-2.5",
     } == set(FAMILIES)
     for family in FAMILIES:
-        assert family not in tq._FAMILY_RDNA_AUTO_W8A8
+        assert (family in tq._FAMILY_RDNA_AUTO_W8A8) == (family in tq.RDNA_AUTO_W8A8_CACHED_BUILD)
 
 
 def test_krea2_w8a8_quantises_on_the_card(gfx1151, monkeypatch):

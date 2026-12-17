@@ -172,6 +172,9 @@ def unify_trainable_dtypes(accelerator, model):
     plugin = getattr(getattr(accelerator, "state", None), "fsdp_plugin", None)
     if plugin is None:
         return False
+    if getattr(plugin, "mixed_precision_policy", None) is None:
+        # The policy installed below would gather float8 weights as `half`: refuse before changing anything.
+        refuse_float8_weights(accelerator, model, param_dtype = half)
     for p in trainable:
         if p.dtype != torch.float32:
             p.data = p.data.to(torch.float32)
@@ -204,6 +207,47 @@ def _fsdp2_checks_frozen_dtypes():
         return False
 
 
+_FLOAT8_DTYPES = tuple(
+    getattr(torch, name)
+    for name in (
+        "float8_e4m3fn",
+        "float8_e5m2",
+        "float8_e4m3fnuz",
+        "float8_e5m2fnuz",
+        "float8_e8m0fnu",
+    )
+    if hasattr(torch, name)
+)
+
+
+def refuse_float8_weights(
+    accelerator,
+    model,
+    frozen_checked = None,
+    param_dtype = None,
+):
+    float8 = [name for name, p in model.named_parameters() if p.dtype in _FLOAT8_DTYPES]
+    if not float8:
+        return
+    plugin = getattr(getattr(accelerator, "state", None), "fsdp_plugin", None)
+    if plugin is None:
+        return
+    if frozen_checked is None:
+        frozen_checked = _fsdp2_checks_frozen_dtypes()
+    if param_dtype is None:
+        param_dtype = getattr(getattr(plugin, "mixed_precision_policy", None), "param_dtype", None)
+    cast = param_dtype is not None and param_dtype not in _FLOAT8_DTYPES
+    if not frozen_checked and not cast:
+        return
+    to = "float32" if frozen_checked else str(param_dtype).replace("torch.", "")
+    raise RuntimeError(
+        f"Unsloth: accelerate's FSDP2 wrap would turn {len(float8)} float8 weights (e.g. {float8[0]}) "
+        f"into {to} without their scales, so the FP8 layers would compute on unscaled values. Use "
+        "Unsloth's native FSDP2 (UNSLOTH_FSDP2=1 UNSLOTH_FSDP2_BACKEND=native), which keeps float8 "
+        "weights next to their scales, or load a 16-bit checkpoint."
+    )
+
+
 def unify_frozen_dtypes(
     accelerator,
     model,
@@ -222,6 +266,7 @@ def unify_frozen_dtypes(
     plugin = getattr(getattr(accelerator, "state", None), "fsdp_plugin", None)
     if plugin is None:
         return False
+    refuse_float8_weights(accelerator, model, frozen_checked)
     if (
         getattr(plugin, "mixed_precision_policy", None) is None
         and str(getattr(accelerator, "mixed_precision", "no")) == "no"
@@ -672,6 +717,7 @@ def install_fsdp2_prepare_hook():
         # uint8 storage first: float-packed 4-bit weights would count as frozen 16-bit weights.
         with fsdp2_qlora_wrap(model, original, shard_absmax = shard_absmax) as qlora:
             fill_fsdp2_mixed_precision(accelerator)
+            refuse_float8_weights(accelerator, model)
             unify_trainable_dtypes(accelerator, model)
             unify_frozen_dtypes(accelerator, model)
             model = original(accelerator, model, *args, **kwargs)

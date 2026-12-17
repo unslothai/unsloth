@@ -3933,6 +3933,7 @@ def _rocm_windows_engine_counter_ps(instances: str) -> str:
 
 _PDH_FMT_DOUBLE_NOCAP100 = 0x00000200 | 0x00008000
 _PDH_MORE_DATA = 0x800007D2
+_PDH_NO_DATA = 0x800007D5
 # A rate over a few milliseconds is noise; inside this the last collect answers.
 _ROCM_WIN_PDH_MIN_INTERVAL_S = 1.0
 _rocm_win_pdh_lock = threading.Lock()
@@ -3988,12 +3989,19 @@ def _rocm_windows_pdh_samples(pdh, counter) -> list[tuple[str, float]]:
     status = pdh.PdhGetFormattedCounterArrayW(
         counter, _PDH_FMT_DOUBLE_NOCAP100, ctypes.byref(size), ctypes.byref(count), None
     )
-    if status != _PDH_MORE_DATA:
+    # An empty sample keeps the query live. Formatting errors must reach the
+    # adapter's cleanup path so the NPU can fall back to Get-Counter.
+    if status == _PDH_NO_DATA or (status == 0 and count.value == 0):
         return []
+    if status != _PDH_MORE_DATA:
+        raise OSError("PdhGetFormattedCounterArrayW sizing failed")
     buf = ctypes.create_string_buffer(size.value)
-    if pdh.PdhGetFormattedCounterArrayW(
+    status = pdh.PdhGetFormattedCounterArrayW(
         counter, _PDH_FMT_DOUBLE_NOCAP100, ctypes.byref(size), ctypes.byref(count), buf
-    ):
+    )
+    if status == _PDH_NO_DATA:
+        return []
+    if status:
         raise OSError("PdhGetFormattedCounterArrayW failed")
     items = ctypes.cast(buf, ctypes.POINTER(_Item))
     # CStatus 0 / 1: valid / new data; anything else is no reading for that instance.
@@ -4046,7 +4054,10 @@ def _rocm_windows_adapter_engine_samples(luid: int) -> Optional[list[tuple[str, 
 def _rocm_windows_pdh_prune(live: set[int]) -> None:
     # A driver restart moves every LUID.
     with _rocm_win_pdh_lock:
-        for luid in [luid for luid in _rocm_win_pdh_queries if luid not in live]:
+        # The GPU inventory does not include a separately monitored NPU.
+        for luid in [
+            luid for luid in _rocm_win_pdh_queries if luid not in live and luid != _npu_luid
+        ]:
             entry = _rocm_win_pdh_queries.pop(luid)
             try:
                 _rocm_windows_pdh().PdhCloseQuery(entry[0])
@@ -4160,7 +4171,7 @@ _npu_luid_at = 0.0
 _npu_load_cache: Optional[tuple[float, float, Optional[float]]] = None
 
 
-def _npu_engine_load(luid: int) -> Optional[float]:
+def _npu_powershell_samples(luid: int) -> list[tuple[str, float]]:
     ps = (
         f"$s=(Get-Counter '\\GPU Engine(*luid_0x{luid >> 32:08x}_0x{luid & 0xFFFFFFFF:08x}*)"
         "\\Utilization Percentage' -ErrorAction SilentlyContinue).CounterSamples;"
@@ -4169,19 +4180,30 @@ def _npu_engine_load(luid: int) -> Optional[float]:
     stdout = _rocm_windows_counter_stdout_uncached(ps)
     if stdout is None:
         raise RuntimeError("GPU Engine counters unreadable")
-    by_engine: dict[str, float] = {}
+    samples = []
     for line in stdout.splitlines():
         instance, sep, raw = line.strip().rpartition("|")
-        if not sep or _engine_instance_luid(instance) != luid:
+        if sep:
+            try:
+                samples.append((instance, float(raw)))
+            except ValueError:
+                continue
+    return samples
+
+
+def _npu_engine_load(luid: int) -> Optional[float]:
+    # None indicates a query failure. An empty successful sample needs no second probe.
+    samples = _rocm_windows_adapter_engine_samples(luid)
+    if samples is None:
+        samples = _npu_powershell_samples(luid)
+    by_engine: dict[str, float] = {}
+    for instance, value in samples:
+        if _engine_instance_luid(instance) != luid:
             continue
-        engine = re.search(r"_eng_(\d+)", instance)
-        try:
-            value = float(raw)
-        except ValueError:
-            continue
+        engine = re.search(r"_phys_\d+_eng_\d+_", instance)
         if engine is None or value != value or value == float("inf") or value < 0:
             continue
-        by_engine[engine.group(1)] = by_engine.get(engine.group(1), 0.0) + value
+        by_engine[engine.group(0)] = by_engine.get(engine.group(0), 0.0) + value
     # Per engine, processes add up; the adapter is as busy as its busiest engine, as in Task Manager.
     return round(min(max(by_engine.values()), 100.0), 1) if by_engine else None
 
@@ -6787,7 +6809,13 @@ def _stored_weight_quant_method(config) -> Optional[str]:
     method = str(quant.get("quant_method") or "").lower()
     if method == "fp8":
         nf4_off = os.environ.get("UNSLOTH_FP8_TO_NF4", "").strip().lower() in _OFF
-        packed = str(quant.get("expert_dtype") or "").lower() in _PACKED_EXPERT_DTYPES
+        # DeepSeek-V4's config.json names expert_dtype next to quantization_config, not inside it.
+        experts = (
+            quant.get("expert_dtype")
+            or getattr(config, "expert_dtype", None)
+            or getattr(getattr(config, "text_config", None), "expert_dtype", None)
+        )
+        packed = str(experts or "").lower() in _PACKED_EXPERT_DTYPES
         if quant.get("weight_block_size") and not (nf4_off or packed):
             return None if quant.get("dequantize") else "fp8_block"
         # dequantize: transformers expands it to 16 bit, and 4-bit is dropped.
