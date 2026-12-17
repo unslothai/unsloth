@@ -4047,14 +4047,16 @@ function persistParamEdit(
   const sharedKeys = RECOMMENDED_SAMPLING_KEYS.filter(
     (key) => key in shared || (key === "minP" && "minPMode" in shared),
   );
-  const samplingHolds = preset
-    ? keptKeysMap(sharedKeys, preset.pinsSampling)
-    : state.activePresetSource === "builtin-default" && sharedKeys.length
-      ? keptKeysMap(RECOMMENDED_SAMPLING_KEYS, false)
-      : Object.fromEntries(sharedKeys.map((key) => [
-          key,
-          state.activePresetSource === "custom" || state.presetEditedKeys.includes(key),
-        ]));
+  const releaseAll = preset
+    ? !preset.pinsSampling
+    : state.activePresetSource === "builtin-default" && sharedKeys.length > 0;
+  const samplingHolds = releaseAll
+    ? keptKeysMap(RECOMMENDED_SAMPLING_KEYS, false)
+    : Object.fromEntries(sharedKeys.map((key) => [
+        key,
+        preset?.pinsSampling === true || state.activePresetSource === "custom" ||
+          state.presetEditedKeys.includes(key),
+      ]));
   // Presets store a literal token limit, even when it equals the sender's window.
   broadcastParamEdit(
     modelId,
@@ -5588,7 +5590,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       // An edit belongs to the model the params now describe, so a call moving checkpoint and
       // sliders at once files them under the destination.
       const fromPreset = options?.fromPreset === true;
-      if (fromPreset) presetForgottenKeys = presetPickForgetsKeys(state.params);
+      if (fromPreset) {
+        deferredPreset = null;
+        presetForgottenKeys = presetPickForgetsKeys(state.params);
+      }
       const paramsByModel = fromPreset
         ? forgetModelParams(state, outgoing, nextParams.checkpoint)
         : getParamsByModelAfterEdit(
@@ -7689,10 +7694,12 @@ function applyReceivedSamplingPolicy(
 
 // A preset clears model overrides. Keep its shared defaults outside model
 // memory until that model is selected, without changing the current sliders.
-const deferredPresets = new Map<string, {
+// Selection is global. A newer pick in any tab supersedes the pending one.
+let deferredPreset: {
+  checkpoint: string;
   values: PersistedInferenceParams;
   holds: Record<string, unknown>;
-}>();
+} | null = null;
 
 function noteReceivedParams(
   state: ChatRuntimeStore,
@@ -7708,9 +7715,9 @@ function noteReceivedParams(
 }
 
 function takeDeferredPreset(state: ChatRuntimeStore, modelId: string) {
-  const preset = deferredPresets.get(modelId);
-  if (!preset) return;
-  deferredPresets.delete(modelId);
+  const preset = deferredPreset;
+  if (preset?.checkpoint !== modelId) return;
+  deferredPreset = null;
   if (!state.rememberParamsPerModel) return;
   modelsShowingPresetPick.add(modelId);
   const policy: Partial<ChatRuntimeStore> = {};
@@ -7775,11 +7782,12 @@ function adoptParamsFromAnotherWindow(
   const preset = presetKeys?.length
     ? Object.fromEntries(Object.entries(received).filter(([key]) => presetKeys.includes(key)))
     : null;
+  if (preset) deferredPreset = null;
   if (live) {
     applyReceivedSamplingPolicy(state, patch, adopted, holds, preset);
   } else if (modelId && state.rememberParamsPerModel) {
-    const prior = deferredPresets.get(modelId);
-    if (presetKeys?.length || prior) {
+    const prior = deferredPreset?.checkpoint === modelId ? deferredPreset : null;
+    if (preset || prior) {
       // Only preset defaults need a separate copy. Later slider edits are
       // already in model memory, which replays over these values on load.
       const values: PersistedInferenceParams = { ...prior?.values, ...preset };
@@ -7789,7 +7797,7 @@ function adoptParamsFromAnotherWindow(
           if (key in received || holds?.[key] === false) delete values[key];
         }
       }
-      deferredPresets.set(modelId, { values, holds: { ...prior?.holds, ...holds } });
+      deferredPreset = { checkpoint: modelId, values, holds: { ...prior?.holds, ...holds } };
     }
   }
   if (modelId && state.rememberParamsPerModel && presetKeys) {

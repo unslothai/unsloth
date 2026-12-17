@@ -679,3 +679,53 @@ test("consuming a deferred preset fences a stale hydration response", async () =
   assert.equal(after.paramsByModel[id]?.temperature, undefined);
   assert.ok(after.presetEditedKeys.includes("temperature"));
 });
+
+test("a newer preset selection supersedes one waiting for a different model", () => {
+  for (const source of ["local", "remote"]) {
+    const id = "preset/superseded-" + source;
+    const params = { ...useChatRuntimeStore.getState().params, checkpoint: MODEL, temperature: 0.4 };
+    useChatRuntimeStore.setState({
+      rememberParamsPerModel: true, paramsByModel: {}, params,
+      activePreset: "Default", activePresetSource: "builtin-default", presetEditedKeys: [],
+      customPresets: [{ name: "Latest", params }],
+    });
+    const pick = (checkpoint: string, temperature: number) => deliver(JSON.stringify({
+      key: "inferenceParams", checkpoint, raw: JSON.stringify({ temperature }),
+      forgetKeys: ["temperature"], samplingHolds: { temperature: true },
+    }));
+    pick(id, 0.2);
+    const state = useChatRuntimeStore.getState();
+    if (source === "local") {
+      state.setParams(params, { fromPreset: true, pinsSampling: true });
+      state.setActivePreset("Latest");
+      state.setActivePresetSource("custom");
+    } else {
+      pick(MODEL, 0.4);
+    }
+    state.setParams({ ...params, checkpoint: id, temperature: 0.6 }, { fromModelDefaults: true });
+    const after = useChatRuntimeStore.getState();
+    assert.equal(after.params.temperature, 0.4);
+    if (source === "local") assert.equal(after.activePresetSource, "custom");
+  }
+});
+
+test("Default in a saved chat releases every hold without sending chat sampling", () => {
+  const state = useChatRuntimeStore.getState();
+  state.setActiveThreadId("default-chat");
+  state.applyThreadScopedSettings("default-chat", { temperature: 0.4 });
+  const sender = useChatRuntimeStore.getState();
+  sender.setParams({ ...sender.params, temperature: 0.6 }, { fromPreset: true, pinsSampling: false });
+  const event = localStorageFake.get(CROSS_WINDOW_EDIT_KEY)!;
+  assert.equal(JSON.parse(JSON.parse(event).raw).temperature, undefined);
+  sender.applyThreadScopedSettings(null, null);
+  sender.setActiveThreadId(null);
+  useChatRuntimeStore.setState({
+    activePreset: "Default", activePresetSource: "modified", presetEditedKeys: ["temperature", "maxTokens"],
+    params: { ...state.params, temperature: 0.2 },
+  });
+  deliver(event);
+  const after = useChatRuntimeStore.getState();
+  assert.equal(after.params.temperature, 0.2);
+  assert.deepEqual(after.presetEditedKeys, []);
+  assert.equal(after.activePresetSource, "builtin-default");
+});
