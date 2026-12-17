@@ -1079,6 +1079,7 @@ function readThreadScopedSettings(
 /** The defaults new chats fall back to: an NPU model's forced-off pills are not the installation's. */
 function readInstallationDefaults(state: ChatRuntimeStore): ThreadScopedSettings {
   const settings = readThreadScopedSettings(state);
+  settings.codexFastMode = false;
   if (npuPillDefault(state.params.checkpoint, "toolsEnabled") === undefined) return settings;
   const out: Record<string, unknown> = { ...settings };
   for (const key of ["toolsEnabled", "codeToolsEnabled"] as const) {
@@ -2329,7 +2330,10 @@ function heldThreadScopedChanges(
   for (const edit of held) {
     edited[edit.field] =
       edit.value !== undefined &&
-      (edit.field === "reasoningEffort" || isThreadSamplingEditMarker(edit.field) ||
+      (edit.field === "reasoningEffort" ||
+        // Chat switches already cleared the live speed; read the held value.
+        edit.field === "codexFastMode" ||
+        isThreadSamplingEditMarker(edit.field) ||
         (isClampedPillKey(edit.field) &&
           (live.modelLoading || isPillClampedOff(live, edit.field))))
         ? edit.value
@@ -3101,6 +3105,9 @@ type ChatRuntimeStore = {
   modelRequiresTrustRemoteCode: boolean;
   supportsReasoning: boolean;
   reasoningAlwaysOn: boolean;
+  codexFastMode: boolean;
+  setCodexFastMode: (enabled: boolean) => void;
+  resetDraftCodexFastMode: () => void;
   reasoningEnabled: boolean;
   lastOpenRouterChosenModel: string | null;
   reasoningStyle: ReasoningStyle;
@@ -3394,7 +3401,7 @@ type ChatRuntimeStore = {
       maxTokensCap?: number;
     },
   ) => void;
-  setActiveThreadId: (threadId: string | null) => void;
+  setActiveThreadId: (threadId: string | null, options?: { draftMaterialized?: boolean }) => void;
   applyThreadScopedSettings: (
     threadId: string | null,
     settings: ThreadScopedSettings | null,
@@ -5297,6 +5304,16 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     false,
   ),
   searchImages: loadBool(CHAT_SEARCH_IMAGES_KEY, false),
+  codexFastMode: false,
+  setCodexFastMode: (codexFastMode) => {
+    captureThreadScopedEdit("codexFastMode", null, codexFastMode);
+    set((state) => ({ codexFastMode, queuedSettingsEpoch: state.queuedSettingsEpoch + 1 }));
+  },
+  resetDraftCodexFastMode: () => {
+    // Flush first: the pending write reads the live value this clears.
+    flushThreadScopedSettingsWrite();
+    set({ codexFastMode: false });
+  },
   mcpEnabledForChat: loadBool(CHAT_MCP_ENABLED_KEY, false),
   // mirrors permissionMode so both controls agree on load.
   confirmToolCalls:
@@ -6203,8 +6220,11 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     }
   },
   // Re-apply the incoming thread's usage: background runs never wrote the visible value.
-  setActiveThreadId: (activeThreadId) =>
+  setActiveThreadId: (activeThreadId, options) =>
     set((state) => {
+      if (activeThreadId !== state.activeThreadId && threadSettingsWriteThreadId !== null) {
+        flushThreadScopedSettingsWrite();
+      }
       if (activeThreadId) chatFullAccessDecidedSinceOpen.delete(activeThreadId);
       const own = activeThreadId
         ? (state.contextUsageByThreadId[activeThreadId] ?? null)
@@ -6212,6 +6232,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       return {
         ...chatFullAccessPermissionPatch(state, state.chatFullAccessGrants, activeThreadId),
         activeThreadId,
+        // A draft's first send keeps its speed.
+        ...(activeThreadId !== state.activeThreadId && !options?.draftMaterialized
+          ? { codexFastMode: false }
+          : {}),
         chatFullAccessPendingRunId: null,
         activeThreadEpoch: state.activeThreadEpoch + 1,
         contextUsage:
@@ -6226,6 +6250,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       flushThreadScopedSettingsWrite();
       // Edits made while this chat's snapshot was in flight are kept and stored on the chat.
       const heldFields = new Set<string>();
+      if (threadId !== null && threadScopedSettingsThreadId === null &&
+          threadId === state.activeThreadId && state.codexFastMode && !settings?.codexFastMode) {
+        heldFields.add("codexFastMode");
+      }
       const heldMarkers: ThreadScopedSettings = {};
       let heldEffort: ReasoningEffort | undefined;
       const heldPills: Partial<Record<ClampedPillKey, boolean>> = {};

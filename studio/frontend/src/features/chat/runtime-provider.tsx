@@ -3209,7 +3209,9 @@ function useStudioRuntimeAdapters(
                 visibleThreadId === remoteId) &&
               store.activeThreadId !== remoteId
             ) {
-              store.setActiveThreadId(remoteId);
+              store.setActiveThreadId(remoteId, {
+                draftMaterialized: store.activeThreadId === null,
+              });
             }
           }
           const existingMessage = await getStoredChatMessage(
@@ -3598,6 +3600,8 @@ function ThreadNewChatSwitch({
     );
     if (!returningToOwnChat) {
       switchState.nonceThread = null;
+      // Both drafts have no thread id, so setActiveThreadId cannot see this switch.
+      useChatRuntimeStore.getState().resetDraftCodexFastMode();
     }
     const shouldClearAttachments = switchState.hasSwitched;
     const clearAfterSwitch =

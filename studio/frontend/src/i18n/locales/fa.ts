@@ -8949,6 +8949,7 @@ export const fa = {
       alwaysOn: "همیشه روشن",
       loadFirst: "ابتدا یک مدل بارگذاری کنید",
       preserveThinking: "حفظ تفکر",
+      codexFastHint: "حالت سریع سهم بیشتری از سهمیهٔ اشتراک شما مصرف می‌کند",
       fastMode: "حالت سریع",
       effort: "میزان تلاش",
     },
