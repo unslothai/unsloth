@@ -298,3 +298,38 @@ def test_fast_language_model_decides_the_delegation_after_the_default():
         and any(getattr(t, "id", None) == "_gguf_packed_offload" for t in n.targets)
     ]
     assert assign and default < min(assign)
+
+
+def _adapter(tmp_path, base):
+    import json
+
+    adapter = tmp_path / "adapter"
+    adapter.mkdir()
+    (adapter / "adapter_config.json").write_text(
+        json.dumps({"peft_type": "LORA", "base_model_name_or_path": str(base)})
+    )
+    return adapter
+
+
+def test_an_adapter_trained_on_a_gguf_checks_its_base(tmp_path, card, capsys):
+    # Studio's export reload passes the LoRA folder with the base's gguf_file; FastLanguageModel swaps in the base
+    # only later. Sizing against the adapter folder found no file, so a GGUF larger than the card loaded without
+    # offload_layers and accelerate's placement spilled packed expert stacks to its disk offload, which rebuilds
+    # them as plain tensors ("a GGUF expert stack needs its ggml_type and column count").
+    base = tmp_path / "UD-IQ4_XS"
+    base.mkdir()
+    first = _sparse(base / "m-00001-of-00002.gguf", 6 * GIB)
+    _sparse(base / "m-00002-of-00002.gguf", 4 * GIB)
+    kwargs = _kwargs(first, local_files_only = True)
+    assert _call(_adapter(tmp_path, base), kwargs) is True
+    assert kwargs["offload_layers"] == "auto"
+    assert "m-00001-of-00002.gguf` is 10.0 GiB" in capsys.readouterr().out
+
+
+def test_an_adapter_whose_base_fits_loads_as_before(tmp_path, card):
+    base = tmp_path / "base"
+    base.mkdir()
+    path = _sparse(base / "small.gguf", 2 * GIB)
+    kwargs = _kwargs(path, local_files_only = True)
+    assert _call(_adapter(tmp_path, base), kwargs) is False
+    assert "offload_layers" not in kwargs
