@@ -8539,16 +8539,17 @@ def _codex_app_session(base: str, explicit_key: Optional[str], entry: dict) -> N
             signal.signal(signal.SIGINT, previous_sigint)
 
 
-def _quit_claude_desktop(ask: bool) -> bool:
+def _quit_claude_desktop() -> bool:
     try:
-        if ask and _claude_desktop.pids():
+        if _claude_desktop.pids():
             if not sys.stdin.isatty():
                 _fail(
                     "Claude Desktop is open. Quit it before running this command non-interactively."
                 )
             if not typer.confirm("Claude Desktop is open. Quit it to continue?", default = True):
                 _fail("Left Claude Desktop as is.")
-        return _claude_desktop.quit_app()
+            return _claude_desktop.quit_app()
+        return True
     except (OSError, subprocess.SubprocessError) as exc:
         _fail(str(exc))
 
@@ -8627,7 +8628,7 @@ def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry:
             )
 
     try:
-        if not _quit_claude_desktop(ask = True):
+        if not _quit_claude_desktop():
             _fail("Claude Desktop didn't quit. Quit it and re-run.")
         if record.get("key_id") is not None:
             previous_key = _claude_desktop.profile_key()
@@ -8673,29 +8674,18 @@ def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry:
         previous_sigint = signal.signal(signal.SIGINT, signal.SIG_IGN)
         try:
             # Studio's Agents tab may have disconnected or taken the app over meanwhile.
-            owned = lambda: (_claude_desktop.state().get("owner") or {}).get("pid") == os.getpid()
-            held, closed = owned(), False
-            if held:
-                with contextlib.suppress(SystemExit, typer.Exit):
-                    closed = _quit_claude_desktop(ask = False) and owned()
             try:
                 revoke_session_key()
-                if closed:
-                    _claude_desktop.disconnect()
+                current = _claude_desktop.state()
+                if (current.get("owner") or {}).get("pid") == os.getpid():
+                    if _claude_desktop.restore_when_closed(current):
+                        typer.echo("Switched Claude Desktop back; open it again to use your usual Claude.")
+                    else:
+                        typer.echo("Claude Desktop is still open. Your previous profile will be restored when it quits.")
             except OSError as exc:
                 _fail(f"Could not restore Claude Desktop. Retry disconnect: {exc}")
             finally:
                 _shutdown_auto_served()
-            with contextlib.suppress(OSError):
-                if held and not closed:
-                    typer.echo(
-                        "Claude Desktop is still open, so it was left on Unsloth. Quit it, then "
-                        "run this command again or use Disconnect in Unsloth → Settings → Agents."
-                    )
-                elif closed:
-                    typer.echo(
-                        "Switched Claude Desktop back; open it again to use your usual Claude."
-                    )
         finally:
             signal.signal(signal.SIGINT, previous_sigint)
 

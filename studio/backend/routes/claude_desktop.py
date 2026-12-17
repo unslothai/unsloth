@@ -91,8 +91,10 @@ def _fail(detail: str) -> None:
 
 def _quit(allowed: bool) -> None:
     try:
-        if not allowed and desktop.pids():
-            _fail("Claude Desktop is open. Quit it, then try again.")
+        if not allowed:
+            if desktop.pids():
+                _fail("Claude Desktop is open. Quit it, then try again.")
+            return
         closed = desktop.quit_app()
     except OSError as exc:
         _fail(str(exc))
@@ -134,9 +136,7 @@ def recover() -> None:
         holder = _holder(record)
         if not holder or _alive(holder) or not _revoke(record):
             return
-        # Revoke before waiting for Claude. The CLI may take over while it quits.
-        if desktop.quit_app(30) and desktop.state() == record:
-            desktop.disconnect()
+        if desktop.restore_when_closed(record):
             logger.info("Switched Claude Desktop back from an Unsloth session that did not exit.")
 
 
@@ -147,18 +147,8 @@ def shutdown() -> None:
         holder = record.get("studio")
         if not isinstance(holder, dict) or holder.get("pid") != os.getpid():
             return
-        # First, so the key never outlives this Studio even when Claude Desktop will not close.
-        if not _revoke(record):
-            return
-        # The desktop shell kills a backend still quitting after 5 seconds; Claude takes longer.
-        if os.name == "nt":
-            # A child process dies with this one there, and only a forced close quits Claude.
-            if desktop.quit_app(10, force = True):
-                desktop.disconnect()
-        elif desktop.pids():
-            desktop.switch_back_later(os.getpid())
-        else:
-            desktop.disconnect()
+        if _revoke(record):
+            desktop.restore_when_closed(record)
 
 
 def _connect(base: str, username: str, generation: Optional[str], quit: bool) -> None:

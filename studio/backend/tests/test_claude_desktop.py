@@ -159,7 +159,7 @@ def client(library, monkeypatch):
     monkeypatch.setattr(desktop, "policy_error", lambda: None)
     calls["running"] = []
     monkeypatch.setattr(desktop, "pids", lambda: calls["running"])
-    monkeypatch.setattr(desktop, "quit_app", lambda timeout = 30, force = False: True)
+    monkeypatch.setattr(desktop, "quit_app", lambda timeout = 30: True)
     monkeypatch.setattr(
         desktop, "open_app", lambda: calls.__setitem__("opened", calls["opened"] + 1)
     )
@@ -237,8 +237,8 @@ def test_connect_needs_a_loaded_model_with_enough_context(client, model, detail)
 
 def test_connect_is_refused_while_claude_will_not_quit(client, monkeypatch):
     http, calls = client
-    monkeypatch.setattr(desktop, "quit_app", lambda timeout = 30, force = False: False)
-    assert http.post("/claude-desktop/connect").status_code == 409
+    monkeypatch.setattr(desktop, "quit_app", lambda timeout = 30: False)
+    assert http.post("/claude-desktop/connect", json = {"quit": True}).status_code == 409
     assert "minted" not in calls
 
 
@@ -250,7 +250,7 @@ def test_an_open_claude_is_only_quit_when_the_user_agreed(client, monkeypatch, a
     calls["running"] = [4242]
     quits = []
     monkeypatch.setattr(
-        desktop, "quit_app", lambda timeout = 30, force = False: quits.append(1) or True
+        desktop, "quit_app", lambda timeout = 30: quits.append(1) or True
     )
 
     assert http.get("/claude-desktop").json()["running"] is True
@@ -288,96 +288,58 @@ def test_studio_quitting_leaves_a_switch_it_does_not_hold(client):
     assert calls["revoked"] == []
 
 
-def test_studio_quitting_hands_an_open_claude_to_a_process_that_outlives_it(client, monkeypatch):
+@pytest.mark.parametrize("operation", ["shutdown", "recover"])
+def test_automatic_cleanup_revokes_then_waits_without_quitting(client, monkeypatch, operation):
     http, calls = client
-    http.post("/claude-desktop/connect")
-    calls["running"] = [4242]
-    later = []
-    monkeypatch.setattr(route, "os", SimpleNamespace(name = "posix", getpid = os.getpid))
-    monkeypatch.setattr(
-        desktop, "quit_app", lambda timeout = 30, force = False: pytest.fail("waited for Claude")
-    )
-    monkeypatch.setattr(desktop, "switch_back_later", later.append)
-
-    route.shutdown()
-
-    assert later == [os.getpid()]
-    assert calls["revoked"] == [9]
-    assert desktop.connected()
-
-
-def test_the_later_switch_back_waits_for_claude_then_disconnects(library, monkeypatch):
-    desktop.connect(BASE, "key", "model", studio = {"pid": 4242, "started": 1.0})
-    monkeypatch.setattr(desktop, "quit_app", lambda timeout, force = False: False)
-    assert not desktop.switch_back(4242)
-    assert desktop.connected()
-
-    monkeypatch.setattr(desktop, "quit_app", lambda timeout, force = False: True)
-    assert desktop.switch_back(4242)
-    assert not desktop.connected()
-    assert not library.exists() or list(library.iterdir()) == []
-
-
-@pytest.mark.parametrize("taken_over", ["before", "while_quitting"])
-def test_the_later_switch_back_leaves_a_switch_made_meanwhile(library, monkeypatch, taken_over):
-    desktop.connect(BASE, "key", "model", studio = {"pid": 4242, "started": 1.0})
-    take_over = lambda: desktop.connect(
-        BASE, "key-2", "model", studio = {"pid": 4343, "started": 2.0}
-    )
-    if taken_over == "before":
-        take_over()
-        monkeypatch.setattr(
-            desktop, "quit_app", lambda timeout, force = False: pytest.fail("quit the new session")
-        )
+    if operation == "shutdown":
+        http.post("/claude-desktop/connect")
     else:
-        monkeypatch.setattr(desktop, "quit_app", lambda timeout, force = False: take_over() or True)
-
-    assert not desktop.switch_back(4242)
-    assert desktop.connected()
-    assert desktop.state()["studio"]["pid"] == 4343
-
-
-def test_studio_quitting_on_windows_forces_claude_closed_itself(client, monkeypatch):
-    http, calls = client
-    http.post("/claude-desktop/connect")
+        desktop.connect(BASE, "key", "model", key_id = 9, owner = DEAD)
     calls["running"] = [4242]
-    quits = []
-    monkeypatch.setattr(route, "os", SimpleNamespace(name = "nt", getpid = os.getpid))
-    monkeypatch.setattr(desktop, "quit_app", lambda timeout, force: quits.append(force) or True)
-    monkeypatch.setattr(
-        desktop, "switch_back_later", lambda pid: pytest.fail("a child dies with Studio")
-    )
+    monkeypatch.setattr(desktop, "quit_app", lambda: pytest.fail("unprompted quit"))
+    spawned = []
 
-    route.shutdown()
+    def spawn(command, **options):
+        assert calls["revoked"] == [9]
+        assert options["start_new_session"]
+        spawned.append(command)
 
-    assert quits == [True]
+    monkeypatch.setattr(desktop.subprocess, "Popen", spawn)
+    getattr(route, operation)()
+    assert desktop.connected()
+    assert len(spawned) == 1
+    assert spawned[0][1:3] == ["-I", desktop.__file__]
+    monkeypatch.setattr(desktop.time, "sleep", lambda _: calls["running"].clear())
+    desktop._wait_for_close(spawned[0][-1])
     assert not desktop.connected()
-    assert calls["revoked"] == [9]
 
 
-@pytest.mark.parametrize("force", [False, True])
-def test_a_forced_quit_on_windows_does_not_ask_first(monkeypatch, force):
+def test_deferred_restore_leaves_a_new_session_with_the_same_pid(library, monkeypatch):
+    holder = {"pid": 4242, "started": 1.0}
+    desktop.connect(BASE, "old", "model", studio = holder, key_id = 1)
+    digest = desktop._session_digest(desktop.state())
+
+    def switch_session():
+        desktop.connect(BASE, "new", "model", studio = holder, key_id = 2)
+        return []
+
+    monkeypatch.setattr(desktop, "pids", switch_session)
+    desktop._wait_for_close(digest)
+    assert desktop.connected()
+    assert desktop.state()["key_id"] == 2
+
+
+def test_windows_quit_never_escalates_to_force(monkeypatch):
     commands = []
     monkeypatch.setattr(desktop, "os", SimpleNamespace(name = "nt"))
     monkeypatch.setattr(desktop, "sys", SimpleNamespace(platform = "win32"))
-    monkeypatch.setattr(desktop, "pids", lambda: [] if commands else [4242])
+    monkeypatch.setattr(desktop, "pids", lambda: [4242])
     monkeypatch.setattr(desktop, "_run", lambda command, timeout: commands.append(command))
-
-    assert desktop.quit_app(10, force)
-    assert ("/F" in commands[0]) is force
-
-
-def test_the_later_switch_back_is_started_outside_this_process_group(monkeypatch):
-    spawned = []
-    monkeypatch.setattr(
-        desktop.subprocess, "Popen", lambda command, **options: spawned.append((command, options))
-    )
-
-    desktop.switch_back_later(4242)
-
-    command, options = spawned[0]
-    assert command[1:] == ["-I", desktop.__file__, "4242"]
-    assert options["start_new_session"]
+    ticks = iter([0, 6, 11])
+    monkeypatch.setattr(desktop.time, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(desktop.time, "sleep", lambda _: None)
+    assert not desktop.quit_app(10)
+    assert commands == [["taskkill", "/PID", "4242"]]
 
 
 DEAD = {"pid": 2**22 + 7, "started": 1.0}
@@ -435,19 +397,6 @@ def test_a_switch_that_fails_before_it_is_recorded_revokes_the_new_key(client, l
     assert calls["opened"] == 0
 
 
-def test_studio_quitting_revokes_the_key_even_when_claude_will_not_close(client, monkeypatch):
-    http, calls = client
-    http.post("/claude-desktop/connect")
-    calls["running"] = [4242]
-    monkeypatch.setattr(route, "os", SimpleNamespace(name = "nt", getpid = os.getpid))
-    monkeypatch.setattr(desktop, "quit_app", lambda timeout, force: False)
-
-    route.shutdown()
-
-    assert desktop.connected()
-    assert calls["revoked"] == [9]
-
-
 def test_only_this_computer_may_switch_the_app(client, monkeypatch):
     http, _ = client
     monkeypatch.setattr(route.client_ip, "is_direct_local_request", lambda request: False)
@@ -501,12 +450,11 @@ def test_recovery_leaves_a_switch_made_while_claude_was_quitting(client, monkeyp
     _, calls = client
     desktop.connect(BASE, "old", "model", key_id = 3, owner = {"pid": 2**22 + 7, "started": 1.0})
 
-    def quit_while_the_cli_switches(timeout = 30, force = False):
+    def check_while_the_cli_switches():
         desktop.connect(BASE, "new", "model", key_id = 4, owner = {"pid": os.getpid()})
-        return True
+        return []
 
-    monkeypatch.setattr(desktop, "quit_app", quit_while_the_cli_switches)
-
+    monkeypatch.setattr(desktop, "pids", check_while_the_cli_switches)
     route.recover()
 
     assert desktop.connected()
@@ -553,13 +501,4 @@ def test_recovery_leaves_another_installations_session(client, monkeypatch):
     monkeypatch.setattr(route.storage, "revoke_matching_api_key", lambda *args: False)
     monkeypatch.setattr(desktop, "quit_app", lambda timeout: pytest.fail("foreign session"))
     route.recover()
-    assert desktop.connected()
-
-
-def test_recovery_revokes_before_waiting_for_quit(client, monkeypatch):
-    _, calls = client
-    desktop.connect(BASE, "key", "model", key_id = 3, owner = DEAD)
-    monkeypatch.setattr(desktop, "quit_app", lambda timeout: False)
-    route.recover()
-    assert calls["revoked"] == [3]
     assert desktop.connected()

@@ -1291,12 +1291,15 @@ def test_claude_app_switches_the_app_while_running_and_back_on_exit(studio, clau
 
 def test_claude_app_stays_switched_while_the_app_will_not_quit(studio, claude_desktop, monkeypatch):
     desktop = start._claude_desktop
-    answers = iter([True, False])
-    monkeypatch.setattr(desktop, "quit_app", lambda timeout = 30: next(answers))
+    studio["while_running"] = lambda: monkeypatch.setattr(desktop, "pids", lambda: [123])
+    monkeypatch.setattr(desktop, "quit_app", lambda: pytest.fail("unprompted quit"))
+    spawned = []
+    monkeypatch.setattr(desktop.subprocess, "Popen", lambda command, **kw: spawned.append(command))
 
     result = CliRunner().invoke(start.start_app, ["claude", "--app"])
 
     assert "still open" in result.output
+    assert len(spawned) == 1
     assert desktop.connected()
     assert desktop.state()["key_id"] == 7
     assert APP_KEY not in studio["keys"]
@@ -1392,7 +1395,7 @@ def test_claude_app_leaves_the_app_alone_once_studio_took_it(
     result = CliRunner().invoke(start.start_app, ["claude", "--app"])
 
     assert result.exit_code == 0, result.output
-    assert len(quits) == 1
+    assert quits == []
     assert desktop.connected() is (studio_took_it == "connected")
 
 

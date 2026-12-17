@@ -4,6 +4,7 @@
 """Stdlib only: the CLI imports it. Profile format from @maxkongerskov, #21701 and #21878."""
 
 import contextlib
+import hashlib
 import json
 import os
 import shutil
@@ -256,8 +257,8 @@ def _linux_main_pid(running: list) -> Optional[int]:
     return None
 
 
-def quit_app(timeout: float = 30, force: bool = False) -> bool:
-    """Ask Claude Desktop to quit. True once it is closed. `force` skips the asking on Windows."""
+def quit_app(timeout: float = 30) -> bool:
+    """Request a graceful quit only after the user agrees."""
     running = pids()
     if not running:
         return True
@@ -265,8 +266,6 @@ def quit_app(timeout: float = 30, force: bool = False) -> bool:
         command = ["osascript", "-e", f'quit app id "{_BUNDLE}"']
     elif os.name == "nt":
         command = ["taskkill", *(arg for pid in running for arg in ("/PID", str(pid)))]
-        if force:
-            command += ["/T", "/F"]
     else:
         command = ["kill", "-TERM", str(_linux_main_pid(running) or running[0])]
     deadline = time.monotonic() + timeout
@@ -276,11 +275,6 @@ def quit_app(timeout: float = 30, force: bool = False) -> bool:
         if not pids():
             return True
         time.sleep(0.3)
-        # On Windows a close request only hides the window in the system tray.
-        if os.name == "nt" and "/F" not in command and time.monotonic() > deadline - timeout + 5:
-            command = [*command, "/T", "/F"]
-            with contextlib.suppress(OSError, subprocess.SubprocessError):
-                _run(command, timeout)
     return False
 
 
@@ -305,23 +299,38 @@ def open_app() -> None:
     )
 
 
-def switch_back(pid: int, timeout: float = 60) -> bool:
-    held = lambda: (state().get("studio") or {}).get("pid") == pid
-    if held() and quit_app(timeout) and held():
-        disconnect()
-        return True
-    return False
+def _session_digest(record: dict) -> str:
+    return hashlib.sha256(json.dumps(record, sort_keys = True).encode()).hexdigest()
 
 
-def switch_back_later(pid: int) -> None:
-    """The same from a process that outlives this one: Claude Desktop can take a while to quit."""
+def restore_when_closed(record: dict) -> bool:
+    """The app saves its profile on exit. Never close it during automatic cleanup."""
+    if not record or state() != record:
+        return False
+    if not pids():
+        if state() == record:
+            disconnect()
+            return True
+        return False
+    # A Windows job may reap the helper with Studio. Startup recovery retries in that case.
     subprocess.Popen(
-        [sys.executable, "-I", __file__, str(pid)],
+        [sys.executable, "-I", __file__, _session_digest(record)],
         stdin = subprocess.DEVNULL,
         stdout = subprocess.DEVNULL,
         stderr = subprocess.DEVNULL,
         start_new_session = True,
+        creationflags = _NO_WINDOW,
     )
+    return False
+
+
+def _wait_for_close(digest: str) -> None:
+    while _session_digest(state()) == digest:
+        if not pids():
+            if _session_digest(state()) == digest:
+                disconnect()
+            return
+        time.sleep(2)
 
 
 def _managed_keys() -> set:
@@ -375,4 +384,4 @@ def policy_error() -> Optional[str]:
 
 
 if __name__ == "__main__":
-    switch_back(int(sys.argv[1]))
+    _wait_for_close(sys.argv[1])
