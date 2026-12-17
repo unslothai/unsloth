@@ -1,10 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""accelerate's mixed-precision prepare wraps `model.forward` in autocast and never takes it off, so after
-`trainer.train()` the live model kept computing its float32 modules in 16 bits while a reload of the saved
-checkpoint did not: Inkling 2 LoRA logits differed by 6 to 12% from the reloaded adapter with equal weights.
-The Trainer now keeps the wrapper for its own train / evaluate / predict and the live model is left as loaded.
-Runs on CPU (bf16 autocast) with the real Trainer and Accelerator."""
 
 import ast
 import importlib.util
@@ -28,8 +23,6 @@ def _scope():
 
 
 class _MixedPrecisionToy(torch.nn.Module):
-    """A bf16 projection feeding a float32 gate that casts its own input, like Inkling 2's loop gates."""
-
     def __init__(self):
         super().__init__()
         torch.manual_seed(0)
@@ -98,7 +91,6 @@ def scoped_trainer_class():
     saved = {
         n: Trainer.__dict__[n] for n in ("train", "evaluate", "predict") if n in Trainer.__dict__
     }
-    # Without the module (the tree before the fix) the stock Trainer runs, which shows the bug.
     if (_ROOT / "unsloth" / "_accelerate_amp_scope.py").exists():
         _scope().install_accelerate_amp_scope(Trainer)
     yield Trainer
@@ -112,7 +104,6 @@ def test_trained_model_computes_like_a_fresh_load(tmp_path, scoped_trainer_class
     before = _logits(model, x)
     trainer = _trainer(model, tmp_path)
     trainer.train()
-    # The Trainer itself trained under bf16 autocast, as before.
     assert any(model.autocast_seen), "training did not run under autocast"
     model.autocast_seen.clear()
     after = _logits(model, x)

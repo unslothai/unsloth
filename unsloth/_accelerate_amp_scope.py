@@ -1,19 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Keep accelerate's mixed-precision forward wrapper inside the Trainer.
-
-With bf16 / fp16 training, `Accelerator.prepare_model` replaces `model.forward` with an autocast +
-`convert_outputs_to_fp32` wrapper and never removes it, so after `trainer.train()` every plain `model(...)`
-still runs under autocast. A model saved and loaded again has no such wrapper. For checkpoints that keep
-modules in float32 on purpose (Inkling 2's loop gates and router, float32 norms, a 4-bit base's float32
-parts) autocast computes those in 16 bits, so the trained model's logits differed from its own reloaded
-checkpoint by 6 to 12% (relative max) with identical weights.
-
-Trainer.train / evaluate / predict still run under the wrapper exactly as before: it is put back on entry
-and taken off again when the outermost call returns. Outside the Trainer the live model computes like the
-checkpoint it saves. UNSLOTH_KEEP_ACCELERATE_AUTOCAST=1 restores the old behaviour.
-"""
+"""Scope accelerate's autocast forward wrapper to Trainer.train/evaluate/predict, so the live model matches its checkpoint."""
 
 import functools
 import os
@@ -39,7 +27,7 @@ def _is_amp_wrapper(fn):
 
 
 def _amp_inner(fn):
-    """The forward one accelerate wrapper wraps, bound like `_original_forward`; None if unrecognised."""
+    """Inner forward of an accelerate wrapper, bound like `fn`; None if unrecognised."""
     f = getattr(fn, "__func__", fn)
     inner = getattr(
         getattr(getattr(f, "__wrapped__", None), "model_forward", None), "__wrapped__", None
@@ -50,20 +38,17 @@ def _amp_inner(fn):
 
 
 def strip_accelerate_amp_forward(model):
-    """Take accelerate's autocast forward off `model`, remembering it. Returns True if one was removed."""
     d = getattr(model, "__dict__", None)
     if d is None or "_original_forward" not in d or not _is_amp_wrapper(d.get("forward")):
         return False
     wrapped, original = d["forward"], d.pop("_original_forward")
-    # accelerate < 1.16 re-wraps an already prepared model on a second train(), so `_original_forward` can
-    # itself be a wrapper: peel down to the forward the model had before any of them.
+    # accelerate < 1.16 re-wraps on a second train(): peel back to the model's own forward.
     while _is_amp_wrapper(original):
         inner = _amp_inner(original)
         if inner is None:
             break
         original = inner
-    # A bound class forward goes back to plain attribute lookup; anything else (an Unsloth or user forward
-    # set on the instance before training) is put back as it was.
+    # Drop only a class-bound forward; one set on the instance before training is put back.
     if getattr(original, "__self__", None) is model and getattr(
         original, "__func__", None
     ) is getattr(type(model), "forward", None):
@@ -75,13 +60,12 @@ def strip_accelerate_amp_forward(model):
 
 
 def restore_accelerate_amp_forward(model):
-    """Put a stripped wrapper back, unless the forward was replaced since. Returns True if restored."""
     d = getattr(model, "__dict__", None)
     if d is None or _STASH not in d:
         return False
     wrapped, original, expected = d.pop(_STASH)
     if d.get("forward") is not expected:
-        return False  # someone installed another forward meanwhile: keep theirs, drop the stale wrapper
+        return False  # forward replaced meanwhile: keep theirs, drop the stale wrapper
     d["forward"] = wrapped
     d["_original_forward"] = original
     return True
