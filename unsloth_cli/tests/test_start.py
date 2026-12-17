@@ -9051,6 +9051,31 @@ def test_hermes_relocation_preserves_native_link_through_saved_memories(
     assert (moved / "memories").resolve() == store.resolve()
 
 
+def test_hermes_rebinds_links_between_mount_aliases(tmp_path, monkeypatch):
+    first = _seed_hermes_user_home(monkeypatch, tmp_path)
+    saved = tmp_path / "saved"
+    saved.mkdir()
+    start._link_hermes_user_files(saved, first)
+    current = tmp_path / "current"
+    first.rename(current)
+    try:
+        first.symlink_to(current, target_is_directory = True)
+    except OSError:
+        pytest.skip("needs symlink privilege")
+    resolve = Path.resolve
+
+    def mount_path(path, *args, **kwargs):
+        # Bind mounts retain distinct resolved names but share filesystem identity.
+        return path if path == first else resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", mount_path)
+    start._link_hermes_user_files(saved, current)
+    first.unlink()
+    first.mkdir()
+    for name in start._HERMES_USER_FILES:
+        assert (saved / name).samefile(current / name)
+
+
 @pytest.mark.parametrize("secondary", [False, True])
 def test_hermes_resume_follows_a_relocated_native_home(
     fake_studio, tmp_path, monkeypatch, secondary
@@ -9375,6 +9400,10 @@ def test_hermes_bare_continue_keeps_recipe_servers(fake_studio, tmp_path, monkey
     config["mcp_servers"]["local"]["command"] = "updated"
     (recipe / "config.yaml").write_text(yaml.safe_dump(config))
     assert runner.invoke(start.start_app, ["--continue"]).exit_code == 0
+    assert seen[-1] == config["mcp_servers"]
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    result = runner.invoke(start.start_app, ["hermes", "--persist", "--resume", "id"])
+    assert result.exit_code == 0, result.output
     assert seen[-1] == config["mcp_servers"]
 
 

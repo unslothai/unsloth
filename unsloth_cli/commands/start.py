@@ -7253,7 +7253,7 @@ def _hermes_parent_recipe(home: Path) -> Optional[Path]:
 
 def _with_user_hermes_mcp_servers(config: dict, home: Path, found: tuple) -> None:
     source, configured, built = found
-    if built is not None and _same_hermes_path(built, home):
+    if built is None or _same_hermes_path(built, home):
         built = _hermes_parent_recipe(home)
     manifest = home / _HERMES_MCP_MANIFEST
     _, carried, owned = _hermes_mcp_manifest(home)
@@ -7602,7 +7602,7 @@ def _link_hermes_user_files(home: Path, source: Path) -> None:
         moved = (
             isinstance(previous, str)
             and Path(previous) != source
-            and Path(previous).resolve(strict = False) == source
+            and _same_hermes_path(Path(previous), source)
         )
         source.mkdir(parents = True, exist_ok = True, mode = 0o700)
         keep = _hermes_linked_entries(home, source)
