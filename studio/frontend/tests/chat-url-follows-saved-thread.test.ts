@@ -8,7 +8,7 @@ import { readSrc } from "./helpers/kit.ts";
 
 const page = readSrc("features/chat/chat-page.tsx");
 const start = page.indexOf("const unroutedThreadId =");
-const endMarker = "}, [active, navigate, unroutedThreadId]);";
+const endMarker = "}, [active, navigate, unroutedThreadId, view, nativeAttachmentTargetKey]);";
 const end = page.indexOf(endMarker, start);
 
 type Search = Record<string, string | undefined>;
@@ -41,9 +41,12 @@ function openChat({
   );
   const rows = new Set(stored);
   const listeners = new Set<(detail: { thread?: { id: string } }) => void>();
+  const scopes = new Map<string, string>();
   const navigations: Navigation[] = [];
   let cleanup: (() => void) | undefined;
   const run = new Function(
+    "nativeAttachmentScopesByThread",
+    "nativeAttachmentTargetKey",
     "view",
     "search",
     "active",
@@ -57,6 +60,8 @@ function openChat({
     stripTypeScriptTypes(page.slice(start, end + endMarker.length)),
   );
   run(
+    { current: scopes },
+    `single:${view.newThreadNonce ?? "new"}`,
     view,
     search,
     active,
@@ -74,6 +79,7 @@ function openChat({
     },
   );
   return {
+    scopes,
     navigations,
     save(id: string) {
       rows.add(id);
@@ -187,4 +193,17 @@ test("leaving the chat before its first save stops the URL update", async () => 
   chat.save("t7");
   await settle();
   assert.equal(chat.navigations.length, 0);
+});
+
+test("the saved thread consumes native drops still registering for its draft", () => {
+  const chat = openChat({
+    view: { mode: "single", newThreadNonce: "draft" },
+    search: { new: "draft" },
+    newChatShownId: "saved",
+  });
+  chat.save("other");
+  assert.equal(chat.scopes.size, 0);
+  chat.save("saved");
+  assert.equal(chat.scopes.get("saved"), "single:draft");
+  chat.leave();
 });

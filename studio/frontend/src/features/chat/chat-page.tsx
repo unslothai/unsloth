@@ -4000,6 +4000,11 @@ export function ChatPage({
     const routeToThread = () => {
       if (routed) return;
       routed = true;
+      // Native drops can finish registering after the URL changes. Keep this
+      // draft's unique target so both callbacks and the composer use it.
+      if (view.mode === "single" && view.newThreadNonce) {
+        nativeAttachmentScopesByThread.current.set(unroutedThreadId, nativeAttachmentTargetKey);
+      }
       navigate({
         to: "/chat",
         search: (prev) => ({ ...prev, new: undefined, thread: unroutedThreadId }),
@@ -4018,7 +4023,7 @@ export function ChatPage({
       routed = true;
       unsubscribe();
     };
-  }, [active, navigate, unroutedThreadId]);
+  }, [active, navigate, unroutedThreadId, view, nativeAttachmentTargetKey]);
   // Remembered per saved chat, so a revisit after another project cannot adopt that project's files.
   if (projectChatShownId) {
     nativeAttachmentScopesByThread.current.set(
