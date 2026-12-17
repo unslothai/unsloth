@@ -461,7 +461,9 @@ def test_a_widget_call_waits_for_the_same_answer_the_model_s_would(
 def test_widget_preserves_non_object_structured_content(routes, monkeypatch, value):
     routes.warm([_APP])
     monkeypatch.setattr(
-        routes, "call_tool_structured_sync", lambda **kw: _structured_result(_result(structured = value))
+        routes,
+        "call_tool_structured_sync",
+        lambda **kw: _structured_result(_result(structured = value)),
     )
     response = _call(routes, tool_name = "get_stats", permission_mode = "ask", approved = True)
     encoded = json.loads(response.model_dump_json())["structured_content"]

@@ -455,7 +455,9 @@ def test_unwrapped_json_mirror_is_not_duplicated(value):
 def test_unwrapped_split_list_only_drops_complete_mirrors():
     rows = [{"id": 1}, {"id": 2}]
     first, second = map(_text, map(json.dumps, rows))
-    assert _flatten_result(_result(first, second, structured = rows)) == f"{first.text}\n{second.text}"
+    assert (
+        _flatten_result(_result(first, second, structured = rows)) == f"{first.text}\n{second.text}"
+    )
     assert _flatten_result(_result(first, structured = rows)) == f"{first.text}\n{rows}"
     assert _flatten_result(_result(_text("[true]"), structured = [1])) == "[true]\n[1]"
 
@@ -464,9 +466,24 @@ def test_unwrapped_split_list_only_drops_complete_mirrors():
     "connector, tool, payload, summary",
     [
         ("google-drive", "search_files", {}, "Google Drive returned 0 files on this page."),
-        ("google-drive", "search_files", {"files": []}, "Google Drive returned 0 files on this page."),
-        ("google-drive", "list_recent_files", {"files": [{}]}, "Google Drive returned 1 file on this page."),
-        ("notion", "notion-search", {"results": [{}] * 7, "has_more": True}, "Notion returned 7 results on this page."),
+        (
+            "google-drive",
+            "search_files",
+            {"files": []},
+            "Google Drive returned 0 files on this page.",
+        ),
+        (
+            "google-drive",
+            "list_recent_files",
+            {"files": [{}]},
+            "Google Drive returned 1 file on this page.",
+        ),
+        (
+            "notion",
+            "notion-search",
+            {"results": [{}] * 7, "has_more": True},
+            "Notion returned 7 results on this page.",
+        ),
         ("notion", "notion-search", {"results": []}, "Notion returned 0 results on this page."),
         ("notion", "notion-search", {}, ""),
         ("notion", "notion-search", {"results": "bad"}, ""),
