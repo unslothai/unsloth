@@ -337,7 +337,7 @@ def start_remote_access(app_state) -> dict:
     port, origin_host = _settings_tunnel_origin(app_state)
     if get_studio_tunnel_control_token() != admission:
         raise RuntimeError("server_lifecycle_changed")
-    # can_start under a launch-managed policy means retrying the launch's own failed tunnel.
+    # Under a launch policy, can_start only means retrying its own failed tunnel.
     owner = "launch" if getattr(app_state, "remote_access_launch_managed", False) else "settings"
 
     def _start() -> None:
@@ -426,7 +426,7 @@ def stop_remote_access(app_state) -> dict:
 
 def maybe_auto_start_remote_access(app_state) -> bool:
     """Schedule persisted auto-start when current launch policy permits it."""
-    # A launch tunnel that failed at boot is retryable; auto-starting it would re-hit a rate limit.
+    # A failed launch tunnel restarts only by a manual Retry, never by Settings auto-start.
     if getattr(app_state, "remote_access_launch_managed", False):
         return False
     if not get_remote_access_auto_start():
