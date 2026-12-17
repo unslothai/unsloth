@@ -51,6 +51,10 @@ H3_ROCM_SINGLE_FRAME_ENV = "UNSLOTH_H3_ROCM_SINGLE_FRAME_ENCODER"
 LEVER_MPS_SINGLE_FRAME_ENCODER = "mps_single_frame_encoder"
 H3_MPS_SINGLE_FRAME_ENV = "UNSLOTH_H3_MPS_SINGLE_FRAME_ENCODER"
 H3_VAE_LEVER_CALLS_ATTR = "_unsloth_h3_vae_lever_calls"
+# ROCm gfx1151: the ViT decoder's 16-bit Linears (K 1024 / 2048 / 4096 / 8192) take the denoiser's K + 64 row pitch
+# (diffusion_rocm_weight_pitch) on the first decode. "0" keeps them contiguous.
+LEVER_ROCM_WEIGHT_PITCH = "rocm_weight_pitch"
+H3_VAE_ROCM_PITCH_ENV = "UNSLOTH_H3_VAE_ROCM_PITCH"
 
 
 _TILE_BATCH_MAX = 4
@@ -1865,6 +1869,21 @@ def _install_rocm_single_frame_encoder(vae: Any) -> int:
     return _install_single_frame_encoder(vae)[1]
 
 
+def _install_rocm_decoder_pitch(vae: Any, logger: Any = None) -> bool:
+    """Arm the gfx11 Linear row pitch on the video VAE's ViT decoder: it pads on the first decode. Not the H3-Image VAE,
+    whose ROCm tile graphs could capture the contiguous weights before the pad."""
+    if _env(H3_VAE_ROCM_PITCH_ENV) in _FALSE or not _on_rocm():
+        return False
+    if type(vae).__name__ != "AutoencoderKLMiniMaxH3":
+        return False
+    decoder = getattr(vae, "decoder", None)
+    if decoder is None or not hasattr(decoder, "transformer_blocks"):
+        return False
+    from . import diffusion_rocm_weight_pitch as rocm_weight_pitch
+
+    return rocm_weight_pitch.install(decoder, logger, family = "minimax-h3 vae") > 0
+
+
 def _install_single_frame_encoder(vae: Any) -> tuple:
     """``(lever, wrapped conv count)``; ``(None, 0)`` when no single-frame lever applies."""
     lever = _single_frame_lever()
@@ -1962,6 +1981,12 @@ def apply_h3_vae_speedups(
                     "video.h3_vae_fast: single_frame_encoder failed, keeping the stock path: %s",
                     exc,
                 )
+        try:
+            if _install_rocm_decoder_pitch(vae, logger):
+                engaged.append(LEVER_ROCM_WEIGHT_PITCH)
+        except Exception as exc:  # noqa: BLE001 - optimisation only
+            if logger is not None:
+                logger.warning("video.h3_vae_fast: decoder weight pitch not armed: %s", exc)
     if not planned or not cuda_fast_path_available(vae):
         # not bitwise, so off when the plan is empty (speed_mode="off")
         try:
