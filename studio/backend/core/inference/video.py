@@ -2648,6 +2648,7 @@ def _reuse_video_snapshot_files(
                     [ExpectedFile(name, size, digest)],
                     hub_cache = root,
                     protected_blob_hashes = protected,
+                    cancel = cancel.is_set,
                 )
     except Exception as exc:  # noqa: BLE001 -- the original Hub pull remains authoritative
         logger.debug("Video snapshot reuse skipped: %s", exc)
