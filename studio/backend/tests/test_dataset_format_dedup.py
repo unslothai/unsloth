@@ -58,3 +58,14 @@ def test_resolvable_path_beats_metadata_named_column(tmp_path):
     utils_result = format_detection.detect_vlm_dataset_structure(dataset)
     assert hub_result == utils_result
     assert utils_result["image_column"] == "photo"
+
+
+def test_image_url_detection_uses_path_before_query_and_fragment():
+    for value, expected in [
+        ("https://example.org/chart.PNG#view", True),
+        ("https://example.org/post?next=chart.png", False),
+        ("https://example.org/chart.jpg?size=2", True),
+        ("local.png", True),
+    ]:
+        result = format_detection.detect_multimodal_dataset([{"asset": value}])
+        assert result["is_image"] is expected

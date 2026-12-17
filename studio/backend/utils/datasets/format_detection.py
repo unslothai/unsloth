@@ -805,12 +805,9 @@ def _is_image_value(value) -> bool:
     _IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tiff", ".svg")
     if isinstance(value, str) and len(value) < 1000:
         lower = value.strip().lower()
-        if lower.startswith(("http://", "https://")) and any(
-            lower.split("?")[0].endswith(ext) for ext in _IMAGE_EXTS
-        ):
-            return True
-        if any(lower.endswith(ext) for ext in _IMAGE_EXTS):
-            return True
+        if lower.startswith(("http://", "https://")):
+            lower = lower.partition("#")[0].partition("?")[0]
+        return lower.endswith(_IMAGE_EXTS)
 
     return False
 
