@@ -9,6 +9,8 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from core.claw.config import _merge
+
 
 class _Strict(BaseModel):
     model_config = ConfigDict(extra = "forbid")
@@ -136,14 +138,4 @@ def _known(data: dict) -> dict:
         if isinstance(value, dict) and isinstance(sub, type) and issubclass(sub, BaseModel):
             value = {k: v for k, v in value.items() if k in sub.model_fields}
         out[key] = value
-    return out
-
-
-def _merge(base: dict, patch: dict) -> dict:
-    out = dict(base)
-    for key, value in patch.items():
-        if isinstance(value, dict) and isinstance(out.get(key), dict):
-            out[key] = _merge(out[key], value)
-        else:
-            out[key] = value
     return out
