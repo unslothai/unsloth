@@ -48508,6 +48508,17 @@ class LlamaCppBackend:
                     )
                     if _preempt_mib > 0:
                         cmd.extend(["--preempt-ram", str(_preempt_mib)])
+                        # Swap parks only: a recompute park re-prefills a generating sequence and is not
+                        # token-exact on GPU, so Studio never asks for it (argv here, env at spawn).
+                        if extra_args and any(
+                            a.split("=", 1)[0] == "--preempt-recompute" for a in extra_args
+                        ):
+                            logger.warning(
+                                "Ignoring --preempt-recompute: Studio parks by swapping only."
+                            )
+                            extra_args = [
+                                a for a in extra_args if a.split("=", 1)[0] != "--preempt-recompute"
+                            ]
                         logger.info(
                             "Server-side parking: --preempt-ram %d MiB; %d slots each may use the "
                             "whole context.",
@@ -49355,6 +49366,9 @@ class LlamaCppBackend:
 
                 # Library paths so llama-server finds its shared libs and CUDA DLLs.
                 env = self._llama_server_env_for_binary(binary)
+                if "--preempt-ram" in cmd:
+                    # Swap parks only (see --preempt-ram above): never inherit a recompute opt-in.
+                    env.pop("LLAMA_ARG_PREEMPT_RECOMPUTE", None)
                 # A tensor-spill plan can replace the fitter's placement and omit the cache.
                 if self._moe_cache_flags and _moe_cache_on_mmap_rocm:
                     _mapped_peak = self._host_peak_estimate_bytes

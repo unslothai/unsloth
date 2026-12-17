@@ -818,3 +818,17 @@ def test_a_user_preempt_ram_zero_opts_out(tmp_path, monkeypatch, _moe_cache_host
         tmp_path, monkeypatch, preempt_caps = True, extra_args = ["--preempt-ram", "0"]
     )
     assert placement._launched(result, "--parallel") == "2", result["cmd"]
+
+
+def test_a_parking_launch_never_asks_for_recompute(
+    tmp_path, monkeypatch, _moe_cache_host, _floor_case
+):
+    """Swap parks only: neither the argv nor the child env carries --preempt-recompute, even when the user's
+    extras or environment do."""
+    monkeypatch.setenv("LLAMA_ARG_PREEMPT_RECOMPUTE", "1")
+    _, result = _spilled_with_caps(
+        tmp_path, monkeypatch, preempt_caps = True, extra_args = ["--preempt-recompute"]
+    )
+    assert int(placement._launched(result, "--preempt-ram")) > 0
+    assert "--preempt-recompute" not in result["cmd"]
+    assert "LLAMA_ARG_PREEMPT_RECOMPUTE" not in (result.get("env") or {})
