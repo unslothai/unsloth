@@ -137,8 +137,12 @@ class _Dropbox:
         return raw
 
     async def verify(self):
-        if not (await self.request("/users/get_current_account")).get("account_id"):
+        account = await self.request("/users/get_current_account")
+        if not account.get("account_id"):
             raise ValueError("Dropbox account verification failed.")
+        name = (account.get("name") or {}).get("display_name")
+        label = account.get("email") or name
+        return label[:120] if isinstance(label, str) and label.strip() else None
 
 
 def provider_api(url, headers, use_oauth, oauth):

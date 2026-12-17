@@ -75,7 +75,7 @@ function ToolRow({ tool, enabled, disabled, onChange }: {
 }
 
 export function ConnectorDetail({
-  server, entry, discordApp, status, authState, tools, toolsLoading, busy, checking, signIn,
+  server, entry, discordApp, status, authState, account, tools, toolsLoading, busy, checking, signIn,
   signInPrompted, onBack, fromGoogle, onEnabledChange, onSignIn, onSignOut, onCheck, onEdit,
   onDelete, onToolsChange, onReopen, onCancelSignIn,
 }: {
@@ -84,6 +84,7 @@ export function ConnectorDetail({
   discordApp?: ConnectorProbe["discordApp"];
   status: ConnectorStatus;
   authState: ConnectorAuthState | undefined;
+  account?: string;
   tools: McpServerToolInfo[] | null | undefined;
   toolsLoading: boolean;
   busy: boolean;
@@ -141,11 +142,10 @@ export function ConnectorDetail({
                 {entry?.id === "slack" ? t("settings.connectors.slackAccess") : t("settings.apiKeys.audioApi.edit")}
               </Button>
             )}
-            {!server.is_enabled && (
-              <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => onEnabledChange(true)}>
-                {t("settings.connectors.use")}
-              </Button>
-            )}
+            <label className="flex items-center gap-2 text-sm text-muted-foreground">
+              {t("settings.connectors.use")}
+              <Switch checked={server.is_enabled} disabled={busy} onCheckedChange={onEnabledChange} />
+            </label>
             {canCheck && (
               <Button type="button" size="sm" variant="outline" disabled={busy || checking} onClick={onCheck}>
                 {checking ? <Spinner className="size-3.5" /> : <RefreshCwIcon className="size-3.5" />}
@@ -185,7 +185,7 @@ export function ConnectorDetail({
                 label={t("settings.tabs.profile")}
                 description={
                   signedIn
-                    ? t("settings.connectors.signedIn")
+                    ? account ? `${t("settings.connectors.signedIn")} · ${account}` : t("settings.connectors.signedIn")
                     : authState === "expired"
                       ? t("settings.connectors.expired")
                       : t("settings.connectors.signedOut")

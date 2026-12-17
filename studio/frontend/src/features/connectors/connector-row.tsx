@@ -4,6 +4,7 @@
 import { useT } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { Switch } from "@/components/ui/switch";
 import { ConnectionStatusLine } from "@/features/chat";
 import type { McpServerConfig } from "@/features/chat";
 import { TrashIcon } from "@/lib/hugeicons-derived";
@@ -73,17 +74,26 @@ export function ConnectorRow({
           {signInLabel}
         </Button>
       )}
-      {!server.is_enabled && !needsSignIn && (
+      {status.action === "check" && (
         <Button
           type="button"
           size="sm"
           variant="outline"
-          className="h-8 px-3 text-xs"
-          disabled={busy}
-          onClick={() => onEnabledChange(true)}
+          className="h-8 px-3 text-xs @max-[430px]:hidden"
+          disabled={busy || checking}
+          onClick={onCheck}
         >
-          {t("settings.connectors.use")}
+          {t("settings.connectors.check")}
         </Button>
+      )}
+      {!needsSignIn && (
+        <Switch
+          aria-label={`${t("settings.connectors.use")} · ${server.display_name}`}
+          title={t("settings.connectors.use")}
+          checked={server.is_enabled}
+          disabled={busy}
+          onCheckedChange={onEnabledChange}
+        />
       )}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>

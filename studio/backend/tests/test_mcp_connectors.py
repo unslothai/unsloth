@@ -363,6 +363,281 @@ def test_a_server_without_client_registration_asks_for_an_oauth_app(studio, monk
     assert "Create an OAuth app" in flow.error and "Registration failed" not in flow.error
 
 
+def test_a_signed_in_chat_keeps_one_connection_and_a_new_sign_in_replaces_it(studio, oauth_server):
+    url = f"{oauth_server}/mcp"
+    server_id = _create(url)
+    asyncio.run(_sign_in(server_id, oauth_server))
+    kwargs = _kwargs(server_id)
+    assert mcp_client._poolable_oauth(kwargs)
+
+    def sessions():
+        return [session for key, session in mcp_client._mcp_sessions.items() if key[0] == url]
+
+    def whoami(scope, oauth):
+        return mcp_client.call_tool_sync(
+            url, None, "whoami", {}, timeout = 60, use_oauth = True, scope = scope, **oauth
+        )
+
+    try:
+        first = whoami("chat-1", kwargs)
+        (kept,) = sessions()
+        assert "signed in as test-user" in first and whoami("chat-1", kwargs) == first
+        assert sessions() == [kept]
+        assert "signed in as test-user" in whoami(None, kwargs) and sessions() == [kept]
+
+        asyncio.run(_sign_in(server_id, oauth_server, fresh = True))
+        assert kept.closed.is_set() and not sessions()
+        again = _kwargs(server_id)
+        assert again["oauth_session"] != kwargs["oauth_session"]
+        assert "signed in as test-user" in whoami("chat-1", again)
+
+        asyncio.run(routes.sign_out_mcp_server(server_id, current_subject = "u"))
+        assert not sessions()
+        assert "Sign in" in whoami("chat-1", _kwargs(server_id)) and not sessions()
+    finally:
+        mcp_client.close_mcp_sessions(url)
+
+
+def test_scoped_and_local_callback_sign_ins_still_connect_per_call():
+    web = {"oauth_flow": "web", "oauth_session": "s"}
+    assert mcp_client._poolable_oauth(web)
+    for oauth in (
+        {},
+        {"oauth_session": "s"},
+        {**web, "oauth_scopes": ["x"]},
+        {**web, "oauth_isolated": True},
+    ):
+        assert not mcp_client._poolable_oauth(oauth)
+        with pytest.raises(ValueError):
+            mcp_client._McpSession("https://x.example/mcp", None, True, oauth)
+    plain = mcp_client._session_key("https://x.example/mcp", None, "chat")
+    assert mcp_client._session_key("https://x.example/mcp", None, "chat", web) != plain
+
+
+def test_an_old_remote_tool_list_is_refreshed_in_the_background(studio, monkeypatch):
+    names = ["search"]
+
+    async def discover(server):
+        return mcp_client.McpToolList({"name": name, "inputSchema": {}} for name in names)
+
+    monkeypatch.setattr(tools_module, "_discover_mcp_tools", discover)
+    server_id = _add(display_name = "Open", url = "https://open.example/mcp").id
+    local_id = _add(display_name = "Local", url = "http://127.0.0.1:9/mcp", is_enabled = False).id
+    row = mcp_servers_db.get_server(server_id)
+
+    async def send():
+        tools_module._refresh_stale_mcp_tools([row, mcp_servers_db.get_server(local_id)])
+        await asyncio.gather(*tools_module._mcp_tool_refreshes.values())
+        return [tool["name"] for tool in mcp_client.get_cached_tools(server_id)]
+
+    mcp_client.cache_tools(server_id, asyncio.run(discover(row)))
+    names.append("added_later")
+    assert asyncio.run(send()) == ["search"]
+    monkeypatch.setattr(mcp_client, "TOOL_REFRESH_SECONDS", -1.0)
+    assert asyncio.run(send()) == ["search", "added_later"]
+    assert mcp_client.get_cached_tools(local_id) is None
+
+    async def down(server):
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(tools_module, "_discover_mcp_tools", down)
+    assert asyncio.run(send()) == ["search", "added_later"]
+    mcp_client.invalidate_tool_cache(server_id)
+    assert not mcp_client.tools_stale(server_id)
+
+
+def test_a_legacy_sse_server_connects_without_an_sse_address(studio):
+    port = _free_port()
+    script = (
+        "from fastmcp import FastMCP\n"
+        "server = FastMCP('Legacy')\n"
+        "@server.tool()\n"
+        "def ping() -> str:\n"
+        "    return 'pong'\n"
+        f"server.run(transport = 'sse', host = '127.0.0.1', port = {port}, path = '/legacy', show_banner = False)\n"
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", script], stdout = subprocess.DEVNULL, stderr = subprocess.DEVNULL
+    )
+    url = f"http://127.0.0.1:{port}/legacy"
+    try:
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            try:
+                httpx.post(url, timeout = 1)
+                break
+            except httpx.HTTPError:
+                time.sleep(0.2)
+        else:
+            pytest.skip("SSE fixture server did not start")
+        tools = asyncio.run(mcp_client.list_tools_async(url, None, timeout = 20))
+        assert [tool["name"] for tool in tools] == ["ping"]
+        assert mcp_client._endpoint(url) in mcp_client._SSE_ENDPOINTS
+        assert "pong" in mcp_client.call_tool_sync(url, None, "ping", {}, timeout = 20, scope = "chat")
+    finally:
+        mcp_client.close_mcp_sessions(url)
+        mcp_client._SSE_ENDPOINTS.discard(mcp_client._endpoint(url))
+        proc.kill()
+        proc.wait(timeout = 10)
+
+
+def test_a_wrong_address_is_not_remembered_as_an_sse_server(studio, oauth_server):
+    url = f"{oauth_server}/nothing-here"
+    with pytest.raises(Exception) as caught:
+        asyncio.run(mcp_client.list_tools_async(url, None, timeout = 10))
+    assert mcp_client._endpoint(url) not in mcp_client._SSE_ENDPOINTS
+    assert "(HTTP 404)" in mcp_client.connection_error_detail(caught.value, url)
+
+
+def test_the_signed_in_account_is_read_from_a_jwt_access_token(studio, oauth_server):
+    import base64
+
+    def jwt(claims):
+        body = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+        return f"e30.{body}.sig"
+
+    label = mcp_client.token_account_label
+    assert label(jwt({"sub": "u_1", "email": "ada@example.com"})) == "ada@example.com"
+    assert label(jwt({"preferred_username": "ada", "name": "Ada L"})) == "ada"
+    for opaque in (None, "", "opaque-token", "a.b.c", jwt({"sub": "u_1"}), jwt(["email"])):
+        assert label(opaque) is None
+
+    server_id = _create(f"{oauth_server}/mcp")
+    asyncio.run(_sign_in(server_id, oauth_server))
+    (state,) = asyncio.run(routes.list_auth_state(current_subject = "u"))
+    assert state.state == "signed_in" and state.account is None
+    kwargs = _kwargs(server_id)
+    adapter = mcp_client._oauth(f"{oauth_server}/mcp", **kwargs).token_storage_adapter
+    token = OAuthToken(access_token = jwt({"email": "ada@example.com"}), refresh_token = "r")
+    asyncio.run(adapter.set_tokens(token))
+    (state,) = asyncio.run(routes.list_auth_state(current_subject = "u"))
+    assert state.account == "ada@example.com"
+
+
+def test_servers_from_other_apps_are_listed_without_secrets_and_imported(
+    studio, monkeypatch, tmp_path
+):
+    from core.inference import mcp_local_configs
+
+    home = tmp_path / "home"
+    (home / ".cursor").mkdir(parents = True)
+    (home / ".codex").mkdir()
+    (home / ".cursor" / "mcp.json").write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "tracker": {"url": "https://tracker.example/mcp?key=in-url"},
+                    "search": {
+                        "url": "https://search.example/mcp",
+                        "headers": {"Authorization": "Bearer ${env:SEARCH_TOKEN}"},
+                    },
+                    "broken": {"url": "https://x.example/mcp", "headers": {"A": "${input:ask}"}},
+                    "files": {"command": "npx", "args": ["-y", "fs-server", "/Users/me/private"]},
+                }
+            }
+        )
+    )
+    (home / ".codex" / "config.toml").write_text(
+        '[mcp_servers.figma]\nurl = "https://mcp.figma.example/mcp"\n'
+        'bearer_token_env_var = "FIGMA_TOKEN"\n'
+    )
+    monkeypatch.setattr(mcp_local_configs.Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setenv("SEARCH_TOKEN", "s3cret")
+    monkeypatch.setenv("FIGMA_TOKEN", "f1gma")
+    monkeypatch.setattr(routes, "stdio_mcp_enabled", lambda: True)
+
+    found = routes.list_local_mcp_servers(current_subject = "u")
+    listed = {(item["source"], item["name"]): item for item in found}
+    assert set(listed) == {
+        ("cursor", "tracker"),
+        ("cursor", "search"),
+        ("cursor", "files"),
+        ("codex", "figma"),
+    }
+    assert listed["cursor", "tracker"]["target"] == "tracker.example"
+    assert listed["cursor", "tracker"]["auth"] == "oauth"
+    assert listed["cursor", "search"]["auth"] == listed["codex", "figma"]["auth"] == "token"
+    assert listed["cursor", "files"] == {
+        "source": "cursor",
+        "app": "Cursor",
+        "name": "files",
+        "kind": "command",
+        "target": "npx",
+        "auth": "oauth",
+    }
+    assert not any(
+        secret in json.dumps(found) for secret in ("s3cret", "f1gma", "in-url", "private")
+    )
+
+    def bring(source, *names):
+        request = routes.McpLocalImportRequest(source = source, names = list(names))
+        return asyncio.run(routes.import_local_mcp_servers(request, current_subject = "u"))
+
+    result = bring("cursor", "tracker", "search")
+    rows = {row.display_name: mcp_servers_db.get_server(row.id) for row in result.created}
+    assert rows["tracker"]["use_oauth"] and rows["tracker"]["oauth_flow"] == "web"
+    assert not rows["search"]["use_oauth"]
+    assert json.loads(rows["search"]["headers_json"]) == {"Authorization": "Bearer s3cret"}
+    figma = bring("codex", "figma").created[0]
+    assert json.loads(mcp_servers_db.get_server(figma.id)["headers_json"]) == {
+        "Authorization": "Bearer f1gma"
+    }
+    left = {
+        (item["source"], item["name"])
+        for item in routes.list_local_mcp_servers(current_subject = "u")
+    }
+    assert left == {("cursor", "files")}
+    assert bring("cursor", "tracker").skipped == ["tracker"]
+    with pytest.raises(HTTPException) as missing:
+        bring("cursor", "nope")
+    assert missing.value.status_code == 404
+
+    for blocked in ({"via_api_key": True}, {"no_credential": True}):
+        assert routes.list_local_mcp_servers(current_subject = "u", **blocked) == []
+        with pytest.raises(HTTPException) as refused:
+            request = routes.McpLocalImportRequest(source = "cursor", names = ["files"])
+            asyncio.run(routes.import_local_mcp_servers(request, current_subject = "u", **blocked))
+        assert refused.value.status_code == 403
+    monkeypatch.setattr(routes, "stdio_mcp_enabled", lambda: False)
+    assert routes.list_local_mcp_servers(current_subject = "u") == []
+
+
+def test_pasted_configs_fill_environment_references_only_for_a_local_owner(studio, monkeypatch):
+    from core.inference.mcp_config_import import parse_mcp_config
+
+    config = {
+        "mcpServers": {
+            "a": {"url": "https://a.example/mcp", "headers": {"X": "Bearer ${TOKEN}"}},
+            "b": {"url": "${BASE:-https://b.example}/mcp"},
+            "c": {"url": "https://c.example/mcp", "headers": {"X": "${MISSING}"}},
+            "d": {"command": "run", "args": ["${workspaceFolder}"]},
+        }
+    }
+    entries, errors = parse_mcp_config(config, {"TOKEN": "t0k"})
+    assert [(e.display_name, e.url, e.headers) for e in entries] == [
+        ("a", "https://a.example/mcp", {"X": "Bearer t0k"}),
+        ("b", "https://b.example/mcp", None),
+    ]
+    assert errors == [
+        "c: ${MISSING} is not set where Unsloth Studio runs.",
+        "d: only environment variable references can be imported.",
+    ]
+    assert parse_mcp_config(config) == (
+        [],
+        [f"{name}: VS Code variable references are not supported by import." for name in "abcd"],
+    )
+
+    monkeypatch.setenv("TOKEN", "t0k")
+    payload = routes.McpServerImportRequest(config = {"mcpServers": {"a": config["mcpServers"]["a"]}})
+    remote = asyncio.run(routes.import_mcp_servers(payload, current_subject = "u", via_api_key = True))
+    assert not remote.created and "not supported" in remote.errors[0]
+    monkeypatch.setattr(routes, "stdio_mcp_enabled", lambda: True)
+    local = asyncio.run(routes.import_mcp_servers(payload, current_subject = "u"))
+    assert json.loads(mcp_servers_db.get_server(local.created[0].id)["headers_json"]) == {
+        "X": "Bearer t0k"
+    }
+
+
 @pytest.mark.parametrize("status", [429, 503])
 def test_a_refresh_the_provider_could_not_serve_keeps_the_saved_login(studio, oauth_server, status):
     url = f"{oauth_server}/mcp"

@@ -12,6 +12,7 @@ import { en } from "../src/i18n/locales/en.ts";
 import type { McpServerConfig } from "../src/features/chat/api/mcp-servers-api.ts";
 import type { ConnectorEntry } from "../src/features/connectors/api.ts";
 import {
+  attentionFirst,
   canParseUrl,
   completeConnectorUrl,
   discordInstallUrl,
@@ -179,6 +180,16 @@ test("a pasted host gets a scheme; commands and other schemes are left for valid
   for (const kept of ["", "npx -y some-server", "ftp://example.com/mcp", "example", "javascript:alert(1)"]) {
     assert.equal(completeConnectorUrl(kept), kept);
   }
+});
+
+test("connectors that need the user lead the list and the rest keep their order", () => {
+  const status = { ok: {}, signIn: { action: "sign-in" }, failed: { action: "check" } } as const;
+  const rows: (keyof typeof status)[] = ["ok", "signIn", "ok", "failed"];
+  const sorted = attentionFirst(
+    rows.map((kind, index) => ({ kind, index })),
+    (row) => ({ tone: "muted", label: "", ...status[row.kind] }),
+  );
+  assert.deepEqual(sorted.map((row) => row.index), [1, 3, 0, 2]);
 });
 
 test("explicit sign-in state takes precedence over provider error text", () => {

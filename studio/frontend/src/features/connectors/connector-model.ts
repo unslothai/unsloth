@@ -208,6 +208,14 @@ export function connectorStatus(
   };
 }
 
+// Connectors that need the user (sign-in, a failed check) lead the list; the rest keep their order.
+export function attentionFirst<T>(rows: readonly T[], statusOf: (row: T) => ConnectorStatus): T[] {
+  const needs = (row: T) => (statusOf(row).action ? 0 : 1);
+  return rows.map((row, index) => ({ row, index })).sort(
+    (a, b) => needs(a.row) - needs(b.row) || a.index - b.index,
+  ).map(({ row }) => row);
+}
+
 function offToolCount(server: McpServerConfig, probe: ConnectorProbe): number {
   const disabled = new Set(server.disabled_tools);
   return probe.toolNames

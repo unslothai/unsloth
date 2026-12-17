@@ -7,8 +7,24 @@ Open **Settings → Connectors** to add a catalog service such as Notion or GitH
 local commands, multiple HTTP headers and JSON import.
 
 A connected service is on in every chat with MCP enabled; a project's explicit server
-selection still applies. Turning a service off in the composer's **MCP** menu blocks the
-whole server, including tools it adds later, in every chat that uses it.
+selection still applies. Turning a service off, with its switch in Connectors or in the
+composer's **MCP** menu, blocks the whole server, including tools it adds later, in every
+chat that uses it. Connectors that need a sign-in or failed their last check are listed first.
+
+**From your other apps** lists remote servers already set up in Claude Code, Claude, Cursor
+or Codex on the computer running Studio. **Connect** copies one over; its address and any
+token are read on the backend and never shown. The list appears only to the owner in a
+local Studio session, with Remote and LAN access off. A pasted config may use `${NAME}`,
+`${NAME:-default}` or `${env:NAME}` under the same conditions; the values come from the
+environment Studio was started in.
+
+Studio re-reads a remote server's tool list in the background once it is ten minutes old,
+so a tool added on the provider's side shows up on the following message. A chat keeps one
+connection per signed-in connector instead of reconnecting for every tool call (Slack and
+Google Workspace still reconnect, to check the granted permissions each time). An older
+server that only speaks SSE is detected on the first connection, whatever its address.
+When a tool call fails because a connector needs a sign-in, the chat shows a **Sign in**
+button at that call.
 
 Open a connector to choose its tools. A disabled tool is unavailable to the model and to
 embedded MCP apps. **Select none** and **Select all** cover the current list, including

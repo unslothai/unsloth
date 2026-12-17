@@ -1384,6 +1384,7 @@ export const en = {
     connectors: {
       intro: "Choose which apps and tools to use in chat.",
       yours: "Your connectors",
+      found: "From your other apps",
       popular: "Popular",
       authentication: "Authentication",
       customHint: "Enter the address of your MCP server.",
