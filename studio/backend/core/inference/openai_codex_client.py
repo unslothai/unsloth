@@ -482,6 +482,7 @@ def _subscription_headers(token: str, account: str) -> dict[str, str]:
         "Accept": "application/json",
     }
 
+
 async def subscription_usage(provider_id: str) -> list[dict]:
     token, account = await codex_auth.resolve_access(provider_id)
     async with _create_http_client() as client:
@@ -510,11 +511,13 @@ async def subscription_usage(provider_id: str) -> list[dict]:
         reset = window.get("reset_at")
         if type(used) not in (int, float) or not 0 <= used <= 100:
             continue
-        windows.append({
-            "used_percent": used,
-            "seconds": duration if type(duration) is int and duration > 0 else None,
-            "reset_at": reset if type(reset) is int and 0 < reset < 10**11 else None,
-        })
+        windows.append(
+            {
+                "used_percent": used,
+                "seconds": duration if type(duration) is int and duration > 0 else None,
+                "reset_at": reset if type(reset) is int and 0 < reset < 10**11 else None,
+            }
+        )
     return windows
 
 

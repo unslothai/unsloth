@@ -3653,19 +3653,25 @@ def test_subscription_usage_refreshes_and_filters_account_data(monkeypatch):
         if request.headers["authorization"] == "Bearer old":
             return httpx.Response(401)
         assert request.headers["authorization"] == "Bearer new"
-        return httpx.Response(200, json = {
-            "email": "private",
-            "rate_limit": {
-                "primary_window": {
-                    "used_percent": 0, "limit_window_seconds": 18000, "reset_at": 1800000000,
+        return httpx.Response(
+            200,
+            json = {
+                "email": "private",
+                "rate_limit": {
+                    "primary_window": {
+                        "used_percent": 0,
+                        "limit_window_seconds": 18000,
+                        "reset_at": 1800000000,
+                    },
+                    "secondary_window": {"used_percent": 91, "private": "secret"},
                 },
-                "secondary_window": {"used_percent": 91, "private": "secret"},
             },
-        })
+        )
 
     monkeypatch.setattr(codex_auth, "resolve_access", resolve)
     monkeypatch.setattr(
-        codex_client, "_create_http_client",
+        codex_client,
+        "_create_http_client",
         lambda: httpx.AsyncClient(transport = httpx.MockTransport(handle)),
     )
     assert asyncio.run(codex_client.subscription_usage("provider")) == [
@@ -3679,9 +3685,11 @@ def test_subscription_usage_route_requires_ui_and_redacts_failures(monkeypatch):
     from routes import openai_codex_auth as routes
 
     def call(api_key = False):
-        return asyncio.run(routes.get_subscription_usage(
-            "provider", Response(), _credential = ("user", "session"), via_api_key = api_key
-        ))
+        return asyncio.run(
+            routes.get_subscription_usage(
+                "provider", Response(), _credential = ("user", "session"), via_api_key = api_key
+            )
+        )
 
     with pytest.raises(HTTPException) as denied:
         call(True)
