@@ -2331,7 +2331,10 @@ function heldThreadScopedChanges(
   for (const edit of held) {
     edited[edit.field] =
       edit.value !== undefined &&
-      (edit.field === "reasoningEffort" || isThreadSamplingEditMarker(edit.field) ||
+      (edit.field === "reasoningEffort" ||
+        // Switching chats clears the live speed before the pending settings read is cleaned up.
+        edit.field === "codexFastMode" ||
+        isThreadSamplingEditMarker(edit.field) ||
         (isClampedPillKey(edit.field) &&
           (live.modelLoading || isPillClampedOff(live, edit.field))))
         ? edit.value

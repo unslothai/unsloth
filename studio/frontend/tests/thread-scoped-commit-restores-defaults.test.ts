@@ -41,6 +41,7 @@ interface StoreModule {
   useChatRuntimeStore: {
     getState: () => Record<string, (...args: never[]) => unknown> & {
       params: Record<string, unknown>;
+      codexFastMode: boolean;
     };
   };
   beginThreadScopedPairing: (threadId: string) => void;
@@ -81,13 +82,15 @@ test("a chat left mid-read keeps its edits, and the next chat gets the defaults"
     systemPrompt: EDITED_PROMPT,
   } as never);
 
+  state().setCodexFastMode(true as never);
   state().setActiveThreadId(CHAT_B as never);
+  assert.equal(state().codexFastMode, false);
   await commitHeldThreadScopedEditsToTheirThread();
   await settle();
 
   assert.deepEqual(
     threadRows.writesFor(CHAT_A).map((write) => write.settingsPatch),
-    [{ temperature: EDITED_TEMPERATURE, systemPrompt: EDITED_PROMPT }],
+    [{ temperature: EDITED_TEMPERATURE, systemPrompt: EDITED_PROMPT, codexFastMode: true }],
     "the held edits did not reach the chat they were made in",
   );
 
@@ -105,6 +108,7 @@ test("a chat left mid-read keeps its edits, and the next chat gets the defaults"
     "",
     "chat A's system prompt followed the user into chat B",
   );
+  assert.equal(state().codexFastMode, false);
   const pinned = threadRows.rows.get(CHAT_B) ?? {};
   assert.notEqual(
     pinned.temperature,
