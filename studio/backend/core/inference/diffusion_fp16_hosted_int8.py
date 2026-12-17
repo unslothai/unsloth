@@ -28,9 +28,8 @@ FP16_CARD_HOSTED_INT8_ENV = "UNSLOTH_FP16_CARD_HOSTED_INT8"
 FP16_CARD_HOSTED_INT8_ZIMAGE_ENV = "UNSLOTH_FP16_CARD_HOSTED_INT8_ZIMAGE"
 # Families whose hosted read was scored on a T4 against a dense float16 reference (Qwen-Image-2.1 16 prompts, FLUX.3
 # klein 8, Z-Image-Turbo 16; MOSS-Image against float32, see below). Others keep the at-load build until measured: the
-# hosted codes are not the at-load codes (see the module docstring). Z-Image-Turbo on a T4: cold load 142.9 -> 78.7 s,
-# 4.3 GiB less host peak, LPIPS 0.0701 -> 0.0668; its own switch UNSLOTH_FP16_CARD_HOSTED_INT8_ZIMAGE=0 keeps the
-# at-load build. The undistilled Tongyi-MAI/Z-Image is not the family's Hub base, so _official_hub_base keeps it out.
+# hosted codes are not the at-load codes (see the module docstring). The undistilled Tongyi-MAI/Z-Image is not the
+# family's Hub base, so _official_hub_base keeps it out.
 FP16_CARD_HOSTED_INT8_FAMILIES = frozenset(
     {"qwen-image-2.1", "flux.3-klein", "moss-image", "z-image"}
 )

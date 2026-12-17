@@ -302,12 +302,9 @@ def test_only_the_released_repo_takes_the_hosted_dit(turing, monkeypatch, tmp_pa
 
 
 def test_z_image_turbo_admitted_on_turing_and_undistilled_base_excluded(turing, monkeypatch):
-    """Z-Image-Turbo takes its hosted int8 ConvRot file on Turing (AUTO and explicit int8); undistilled base and
-    the per-family kill switch keep the at-load build."""
     monkeypatch.delenv(FH.FP16_CARD_HOSTED_INT8_ZIMAGE_ENV, raising = False)
     fam = _fam(ZIMAGE)
     assert FH.fp16_card_hosted_int8_reason(fam, "int8", T4) is not None
-    # AUTO on Turing resolves to int8 via turing_auto_int8, so the download plan stages the hosted file too.
     assert (
         FH.fp16_card_hosted_int8_planned_scheme(fam, T4, None, kind = "pipeline", base = ZIMAGE[0])
         == "int8"
@@ -317,13 +314,11 @@ def test_z_image_turbo_admitted_on_turing_and_undistilled_base_excluded(turing, 
         == "int8"
     )
     assert FH.fp16_card_hosted_int8_reason(fam, "int8", L4) is None
-    # Released Turbo + mirror take the hosted file; undistilled base and fine-tunes stay excluded.
     for official in ("Tongyi-MAI/Z-Image-Turbo", "unsloth/Z-Image-Turbo"):
         assert FH._official_hub_base(fam, official)
     for excluded in ("Tongyi-MAI/Z-Image", "someone/Z-Image-Turbo"):
         assert not FH._official_hub_base(fam, excluded)
         assert FH.fp16_card_hosted_int8_plan_source(fam, "int8", T4, base = excluded) is None
-    # Per-family kill switch turns off z-image only; qwen-image-2.1 and flux.3-klein stay on.
     monkeypatch.setenv(FH.FP16_CARD_HOSTED_INT8_ZIMAGE_ENV, "0")
     assert FH.fp16_card_hosted_int8_reason(fam, "int8", T4) is None
     assert FH.fp16_card_hosted_int8_reason(_fam(QWEN21), "int8", T4) is not None
