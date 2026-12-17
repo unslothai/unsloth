@@ -2479,6 +2479,7 @@ export function ModelsPage() {
                   key={defaultConfig.request.requestId}
                   onBack={closeDefaultConfig}
                   backLabel="Back to model"
+                  endPadding="pb-6"
                   compact={true}
                 >
                   <ModelDefaultsPanel
@@ -2519,6 +2520,7 @@ export function ModelsPage() {
                   key={defaultConfig.request.requestId}
                   onBack={closeDefaultConfig}
                   backLabel="Back to model"
+                  endPadding="pb-6"
                 >
                   <ModelDefaultsPanel
                     request={defaultConfig.request}

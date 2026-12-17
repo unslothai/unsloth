@@ -31,10 +31,13 @@ export function HubDetailShell({
   onBack,
   backLabel = "Back to Hub",
   compact = false,
+  endPadding = "pb-20",
   children,
 }: {
   onBack: () => void;
   backLabel?: string;
+  /** Room under the content; the default config view ends on its own footer, so it needs little. */
+  endPadding?: string;
   compact?: boolean;
   children: ReactNode;
 }) {
@@ -96,7 +99,7 @@ export function HubDetailShell({
             </button>
           </div>
         </div>
-        <div className={cn(measure, "pb-20", compact && "lg:pt-4")}>
+        <div className={cn(measure, endPadding, compact && "lg:pt-4")}>
           {children}
         </div>
       </div>

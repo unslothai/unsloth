@@ -7,13 +7,6 @@
 import "@/i18n/en/surfaces";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { ParamSlider, useChatRuntimeStore } from "@/features/chat";
 // eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
@@ -117,6 +110,9 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
     seed ?? (rememberedSeed === null ? "" : String(rememberedSeed));
   const typedSeed = parseSeed(shownSeed);
 
+  // A number being typed commits on blur, which a disabled Save would swallow: enable it while
+  // a field has focus, so the click that blurs the field also saves it.
+  const [editing, setEditing] = useState(false);
   const dirty =
     Object.keys(sampling).length > 0 ||
     prompt !== null ||
@@ -126,7 +122,7 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
   const hasSaved = Boolean(saved) || remembered !== undefined;
 
   const save = async () => {
-    if (!loaded || typedSeed === "invalid") return;
+    if (!loaded || typedSeed === "invalid" || !dirty) return;
     setBusy(true);
     try {
       const nextSampling: SavedSampling = { ...saved, ...sampling };
@@ -189,6 +185,10 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
     <section
       data-model-generation-defaults=""
       aria-label="Prompt and generation"
+      onFocus={(event) => {
+        if (event.target instanceof HTMLInputElement) setEditing(true);
+      }}
+      onBlur={() => setEditing(false)}
       className="flex flex-col gap-5"
     >
       <div>
@@ -209,19 +209,21 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
         </p>
       )}
 
-      <div className="flex flex-col gap-1.5">
+      <div className="flex items-start gap-3">
         <label
           htmlFor={promptId}
-          className="text-ui-13 font-medium leading-[1.25] tracking-nav text-nav-fg"
+          className={`${SLIDER_LABEL} shrink-0 pt-2 text-ui-13 font-medium leading-[1.25] tracking-nav text-nav-fg`}
         >
           System prompt
         </label>
+        {/* One line until it holds more: the box grows with its content. */}
         <Textarea
           id={promptId}
+          rows={1}
           value={shownPrompt}
           disabled={!loaded || busy}
           placeholder="Example: Only answer in rhymes"
-          className="min-h-24"
+          className="max-h-48 min-h-0 flex-1 overflow-y-auto rounded-lg px-3 py-1.5"
           onChange={(event) => setPrompt(event.target.value)}
         />
       </div>
@@ -266,31 +268,7 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
         format={(v) => (v === 0 ? t("runSettings.off") : undefined)}
         info={t("runSettings.sampling.topKInfo")}
       />
-      <div className="space-y-2">
-        <Select
-          value={customMinP ? "custom" : "server-default"}
-          disabled={!loaded || busy}
-          onValueChange={(mode) => {
-            if (mode !== "custom" && mode !== "server-default") return;
-            setMinPMode(mode);
-            setSampling(({ minP: _drop, ...rest }) => rest);
-          }}
-        >
-          <SelectTrigger
-            aria-label={t("runSettings.sampling.minPMode")}
-            className="w-full"
-          >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="server-default">
-              {t("runSettings.sampling.serverDefault")}
-            </SelectItem>
-            <SelectItem value="custom">
-              {t("runSettings.sampling.custom")}
-            </SelectItem>
-          </SelectContent>
-        </Select>
+      <div className="space-y-1">
         <ParamSlider
           inline={true}
           labelClassName={SLIDER_LABEL}
@@ -300,10 +278,36 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
           min={0}
           max={1}
           step={0.01}
-          disabled={!(loaded && customMinP) || busy}
-          onChange={touch("minP")}
+          disabled={!loaded || busy}
+          // Unset, the server picks it (the model's recommendation, else llama.cpp's); moving it sets one.
+          format={customMinP ? undefined : () => "Auto"}
+          onChange={(next) => {
+            setMinPMode("custom");
+            touch("minP")(next);
+          }}
           info={t("runSettings.sampling.minPInfo")}
         />
+        {/* Always laid out: appearing on the blur that commits a typed value, it moved Save from
+            under the click that caused the blur. */}
+        <div
+          className={
+            customMinP ? "flex justify-end" : "invisible flex justify-end"
+          }
+        >
+          <button
+            type="button"
+            disabled={!(loaded && customMinP) || busy}
+            tabIndex={customMinP ? undefined : -1}
+            aria-hidden={customMinP ? undefined : true}
+            className="text-ui-11 text-muted-foreground underline-offset-2 hover:text-foreground hover:underline disabled:opacity-50"
+            onClick={() => {
+              setMinPMode("server-default");
+              setSampling(({ minP: _drop, ...rest }) => rest);
+            }}
+          >
+            Back to Auto
+          </button>
+        </div>
       </div>
       <ParamSlider
         inline={true}
@@ -374,7 +378,9 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
           size="sm"
           variant="dark"
           className="bg-control-accent text-control-accent-foreground hover:bg-control-accent/85"
-          disabled={!(loaded && dirty) || busy || typedSeed === "invalid"}
+          disabled={
+            !(loaded && (dirty || editing)) || busy || typedSeed === "invalid"
+          }
           onClick={() => void save()}
         >
           {t("common.save")}
