@@ -941,6 +941,29 @@ async def test_turning_the_heartbeat_on_again_waits_one_interval(claw):
 
 
 @pytest.mark.asyncio
+async def test_the_heartbeat_reads_back_the_state_it_saved(claw):
+    """job_done saved the heartbeat's state in jobs/heartbeat/STATE.md, and no run read it."""
+    service, script, fake = claw
+    fake.inject_text("/heartbeat on")
+    await _sent(fake, 0)
+    workspace.heartbeat_add("Tell me when the render passes 50%")
+    briefs = []
+
+    def reply(messages, context, thread):
+        briefs.append(messages[-1]["content"])
+        tools.execute("job_done", {"notify": False, "message": "", "state": "Render at 40%."})
+        return "ok"
+
+    script.reply = reply
+    _run_job(service, "heartbeat")
+    await _job_finished(service, "heartbeat", 1)
+    _run_job(service, "heartbeat")
+    await _job_finished(service, "heartbeat", 2)
+    assert "PREVIOUS STATE:\nFirst check, no state yet." in briefs[0]
+    assert "PREVIOUS STATE:\nRender at 40%." in briefs[1]
+
+
+@pytest.mark.asyncio
 async def test_timeout_does_not_kill_the_lane(claw):
     """2026-12-12: a timed-out turn left its event set, the retry hit Studio's gate with it, and
     the CancelledError ended the chat lane; nothing was answered after that."""

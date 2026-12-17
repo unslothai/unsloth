@@ -131,7 +131,8 @@ class JobRunner:
             )
             context = claw.context(kind, job["slug"])
             if kind == "heartbeat":
-                user = jobs.heartbeat_user_message(
+                user = await asyncio.to_thread(
+                    jobs.heartbeat_user_message,
                     tasks,
                     started,
                     job["timezone"],

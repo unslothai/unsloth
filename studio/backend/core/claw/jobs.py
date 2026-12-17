@@ -469,7 +469,13 @@ def heartbeat_user_message(
     last = (
         f"\n\nLast heartbeat message the owner received: {last_delivered}" if last_delivered else ""
     )
-    return f"[Heartbeat · {_local(now_ms, tz)} {tz}]\n\nActive tasks:\n{listing}{last}\n\nCheck them now, then call job_done."
+    # What the last check found, from its job_done state, as a job's run gets its own.
+    state = workspace.read_job_state(HEARTBEAT_SLUG)
+    return (
+        f"[Heartbeat · {_local(now_ms, tz)} {tz}]\n\nActive tasks:\n{listing}{last}\n\n"
+        f"PREVIOUS STATE:\n{state or 'First check, no state yet.'}\n\n"
+        "Check the active tasks now, then call job_done."
+    )
 
 
 _ERROR_REPLY = re.compile(
