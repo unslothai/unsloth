@@ -1,0 +1,393 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""End-to-end check of the Claw window against the scripted Studio in claw_fake_studio.py.
+
+Starts that Studio on a free port with a fresh home and a fake Telegram, then drives the window
+in Chromium: Telegram setup and pairing, chat from the window, a Telegram message shown live,
+approvals answered in the window and on Telegram, a job run and its report, memory editing with
+a conflict, files in both directions, a window opened while an approval waits, the browser host,
+and Stop and Start. Needs a built frontend:
+
+    cd studio/frontend && npx vite build --outDir /tmp/claw-dist
+    python tests/studio/playwright_claw_window.py --frontend /tmp/claw-dist [--shots DIR]
+
+The scripted Studio runs with STUDIO_PYTHON (default: this interpreter), which needs the Studio
+backend's dependencies; this script needs Playwright.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from pathlib import Path
+
+from playwright.sync_api import Page, sync_playwright
+
+ROOT = Path(__file__).resolve().parents[2]
+HARNESS = ROOT / "tests" / "studio" / "claw_fake_studio.py"
+TOKEN = "123456789:FAKE_token_for_the_claw_window_harness_xx"
+PASSWORD = "claw-window-Check-1"
+
+
+class Studio:
+    def __init__(self, frontend: str) -> None:
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            self.port = probe.getsockname()[1]
+        self.base = f"http://127.0.0.1:{self.port}"
+        self.home = tempfile.mkdtemp(prefix = "claw-window-home-")
+        env = {
+            **os.environ,
+            "UNSLOTH_STUDIO_HOME": self.home,
+            "CUDA_VISIBLE_DEVICES": "",
+            "LANG": "en_US.UTF-8",
+            "LANGUAGE": "en_US",
+            "LC_ALL": "en_US.UTF-8",
+        }
+        python = os.environ.get("STUDIO_PYTHON", sys.executable)
+        self.log = open(Path(self.home) / "studio.log", "w")
+        self.process = subprocess.Popen(
+            [python, str(HARNESS), "--port", str(self.port), "--frontend", frontend],
+            env = env,
+            stdout = self.log,
+            stderr = subprocess.STDOUT,
+        )
+        self.token = ""
+        deadline = time.time() + 120
+        while time.time() < deadline:
+            try:
+                if self.http("GET", "/api/health")[0] == 200:
+                    return
+            except OSError:
+                pass
+            time.sleep(1)
+        raise RuntimeError(f"Studio did not start; see {self.log.name}")
+
+    def http(
+        self,
+        method: str,
+        path: str,
+        body = None,
+        form = None,
+    ):
+        data, headers = None, {}
+        if form is not None:
+            data = urllib.parse.urlencode(form).encode()
+        elif body is not None:
+            data = json.dumps(body).encode()
+            headers["Content-Type"] = "application/json"
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        request = urllib.request.Request(self.base + path, data, headers, method = method)
+        try:
+            with urllib.request.urlopen(request, timeout = 30) as response:
+                raw = response.read()
+                return response.status, json.loads(raw) if raw else None
+        except urllib.error.HTTPError as error:
+            raw = error.read()
+            return error.code, json.loads(raw) if raw[:1] in (b"{", b"[") else raw
+
+    def sign_in(self) -> str:
+        bootstrap = (Path(self.home) / "auth" / ".bootstrap_password").read_text().strip()
+        _, body = self.http(
+            "POST", "/api/auth/login", {"username": "unsloth", "password": bootstrap}
+        )
+        self.token = body["access_token"]
+        _, body = self.http(
+            "POST",
+            "/api/auth/change-password",
+            {"current_password": bootstrap, "new_password": PASSWORD},
+        )
+        self.token = body["access_token"]
+        return body.get("refresh_token") or ""
+
+    def script(self, steps: list[dict]) -> None:
+        self.http("POST", "/__test__/claw/script", {"steps": steps})
+
+    def telegram(self, **body):
+        return self.http("POST", "/__test__/claw/telegram", body)
+
+    def sent(self, after: int = 0) -> list[dict]:
+        return self.http("GET", f"/__test__/claw/telegram/sent?after={after}")[1]["sent"]
+
+    def status(self) -> dict:
+        return self.http("GET", "/api/claw/status")[1]
+
+    def stop(self) -> None:
+        self.process.terminate()
+        try:
+            self.process.wait(timeout = 20)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+        self.log.close()
+
+
+def _png(width: int, height: int, rgb: tuple[int, int, int]) -> bytes:
+    """A plain one-colour PNG, without an imaging library."""
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+    row = b"\x00" + bytes(rgb) * width
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    pixels = zlib.compress(row * height)
+    return (
+        b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", pixels) + chunk(b"IEND", b"")
+    )
+
+
+def wait_for(
+    check,
+    what: str,
+    timeout: float = 30,
+):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        value = check()
+        if value:
+            return value
+        time.sleep(0.3)
+    raise AssertionError(f"timed out waiting for {what}")
+
+
+def prompts(studio: Studio, after: int) -> list[dict]:
+    return [m for m in studio.sent(after) if "inline_keyboard" in str(m.get("reply_markup"))]
+
+
+def edits(studio: Studio, after: int) -> list[str]:
+    return [m.get("text", "") for m in studio.sent(after) if m["method"] == "editMessageText"]
+
+
+def send(page: Page, text: str) -> None:
+    box = page.locator(".aui-composer-input").first
+    box.click()
+    box.fill(text)
+    page.keyboard.press("Enter")
+
+
+def to_bottom(page: Page) -> None:
+    page.evaluate(
+        "() => document.querySelectorAll('.aui-thread-viewport')"
+        ".forEach((v) => { v.scrollTop = v.scrollHeight; })"
+    )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description = __doc__.splitlines()[0])
+    parser.add_argument("--frontend", required = True, help = "a built Studio frontend")
+    parser.add_argument("--shots", default = None, help = "save screenshots here")
+    args = parser.parse_args()
+    shots = Path(args.shots) if args.shots else None
+    if shots:
+        shots.mkdir(parents = True, exist_ok = True)
+    studio = Studio(args.frontend)
+    try:
+        refresh = studio.sign_in()
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+            context = browser.new_context(
+                viewport = {"width": 1440, "height": 900}, locale = "en-US"
+            )
+            page = context.new_page()
+            errors: list[str] = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(studio.base + "/login")
+            page.evaluate(
+                "([t, r]) => { localStorage.setItem('unsloth_auth_token', t);"
+                " if (r) localStorage.setItem('unsloth_refresh_token', r); }",
+                [studio.token, refresh],
+            )
+
+            def shot(name: str) -> None:
+                if shots:
+                    page.evaluate("() => document.activeElement && document.activeElement.blur()")
+                    page.mouse.move(1, 1)
+                    page.screenshot(path = str(shots / f"{name}.png"))
+
+            run(studio, page, shot)
+            assert not errors, f"page errors: {errors[:5]}"
+            browser.close()
+        print("Claw window check passed.")
+    finally:
+        studio.stop()
+
+
+def run(studio: Studio, page: Page, shot) -> None:
+    # Telegram setup and pairing, all from the window.
+    assert studio.http("POST", "/api/claw/start", {})[0] == 200
+    page.goto(studio.base + "/claw?pane=settings")
+    page.locator("[data-claw-token]").fill(TOKEN)
+    page.locator("[data-claw-token]").press("Enter")
+    page.wait_for_selector("[data-claw-pairing=waiting]", timeout = 20_000)
+    code = studio.http("GET", "/api/claw/telegram/pairing")[1]["code"]
+    studio.telegram(text = f"/start {code}")
+    page.wait_for_selector("[data-claw-pairing=paired]", timeout = 30_000)
+    shot("settings-paired")
+
+    # Chat from the window, then a Telegram message shown live with its badge.
+    page.goto(studio.base + "/claw")
+    page.wait_for_selector("[data-claw-stage=chat]")
+    studio.script([{"text": "Hello from the claw."}])
+    send(page, "Hi!")
+    page.get_by_text("Hello from the claw.").wait_for(timeout = 20_000)
+    studio.script([{"text": "391"}])
+    mark = len(studio.sent())
+    studio.telegram(text = "What is 17 times 23?")
+    page.get_by_text("What is 17 times 23?").wait_for(timeout = 20_000)
+    page.locator("[data-claw-channel=telegram]").first.wait_for(timeout = 20_000)
+    wait_for(
+        lambda: any(m.get("text") == "391" for m in studio.sent(mark)), "the reply on Telegram"
+    )
+    shot("chat")
+
+    # Approvals: allowed in the window (Telegram's prompt is edited), denied on Telegram.
+    studio.http("PATCH", "/api/claw/settings", {"approvals": {"mode": "all"}})
+    studio.script(
+        [
+            {"tool": "terminal", "args": {"command": "rm -rf out/old"}, "result": "removed"},
+            {"text": "Removed."},
+        ]
+    )
+    mark = len(studio.sent())
+    studio.telegram(text = "Clean out/old")
+    wait_for(lambda: prompts(studio, mark), "the Telegram approval prompt")
+    page.get_by_role("button", name = "Allow", exact = True).first.click(timeout = 20_000)
+    edited = wait_for(lambda: edits(studio, mark), "the edited Telegram prompt")
+    assert edited[0].startswith("Allowed in Studio"), edited
+    page.get_by_text("Removed.").wait_for(timeout = 20_000)
+    studio.script(
+        [
+            {"tool": "terminal", "args": {"command": "git push --force"}, "result": "pushed"},
+            {"text": "Not pushed."},
+        ]
+    )
+    mark = len(studio.sent())
+    studio.telegram(text = "Force push")
+    ask = wait_for(lambda: prompts(studio, mark), "the second approval prompt")[0]
+    deny = [b for b in ask["reply_markup"]["inline_keyboard"][0] if "Deny" in b["text"]][0]
+    studio.telegram(press = {"message_id": ask["message_id"], "data": deny["callback_data"]})
+    page.get_by_text("Not pushed.").wait_for(timeout = 20_000)
+    assert page.get_by_role("button", name = "Allow", exact = True).count() == 0
+    studio.http("PATCH", "/api/claw/settings", {"approvals": {"mode": "risky"}})
+
+    # A job: added by the claw, run from the Jobs tab, its report in the conversation and on
+    # Telegram.
+    studio.script(
+        [
+            {
+                "call": "job",
+                "args": {
+                    "action": "add",
+                    "name": "gguf-watch",
+                    "schedule": "weekdays 09:00",
+                    "goal": "List new GGUF uploads; notify when there are new ones.",
+                },
+            },
+            {"text": "Job added."},
+        ]
+    )
+    send(page, "Watch for new GGUF uploads on weekdays at 9.")
+    page.get_by_text("Job added.").wait_for(timeout = 20_000)
+    page.goto(studio.base + "/claw?pane=jobs")
+    row = page.locator("[data-claw-job=gguf-watch]")
+    row.wait_for(timeout = 20_000)
+    studio.script([{"job_done": {"notify": True, "message": "2 new GGUF uploads.", "state": "x"}}])
+    mark = len(studio.sent())
+    row.get_by_role("button", name = "Run").click()
+    wait_for(
+        lambda: any("2 new GGUF uploads." in (m.get("text") or "") for m in studio.sent(mark)),
+        "the job report on Telegram",
+    )
+    shot("jobs")
+    page.goto(studio.base + "/claw")
+    page.locator("[data-claw-delivery]").first.wait_for(timeout = 20_000)
+
+    # Memory: a save, then a conflict with a change made meanwhile.
+    page.goto(studio.base + "/claw?pane=memory")
+    editor = page.locator("[data-claw-editor]")
+    editor.wait_for(timeout = 20_000)
+    editor.fill("# User\n\n- Name: Ana\n")
+    page.get_by_role("button", name = "Save", exact = True).first.click()
+    wait_for(
+        lambda: "Ana" in studio.http("GET", "/api/claw/files/USER.md")[1]["text"],
+        "the saved memory file",
+    )
+    editor.fill("# User\n\n- Name: Ana Silva\n")
+    current = studio.http("GET", "/api/claw/files/USER.md")[1]
+    studio.http(
+        "PUT",
+        "/api/claw/files/USER.md",
+        {"text": current["text"] + "- Pets: a cat\n", "etag": current["etag"]},
+    )
+    page.get_by_role("button", name = "Save", exact = True).first.click()
+    page.wait_for_selector("[data-claw-conflict]", timeout = 10_000)
+    shot("memory-conflict")
+
+    # Files both ways.
+    image = Path(tempfile.mkdtemp(prefix = "claw-window-file-")) / "sample.png"
+    image.write_bytes(_png(320, 200, (225, 29, 72)))
+    page.goto(studio.base + "/claw")
+    page.wait_for_selector("[data-claw-stage=chat]")
+    studio.script(
+        [
+            {"write": "out/plot.png", "image": [320, 200, "#2563eb"]},
+            {"send_file": "out/plot.png", "caption": "The plot"},
+            {"text": "Here it is."},
+        ]
+    )
+    with page.expect_file_chooser() as chooser:
+        page.get_by_role("button", name = "Add photos & files").first.click()
+    chooser.value.set_files(str(image))
+    send(page, "Plot this.")
+    page.get_by_text("Here it is.").wait_for(timeout = 20_000)
+    page.locator("[data-claw-files=sent-by-claw]").first.wait_for(timeout = 20_000)
+    page.locator("[data-claw-files=sent-by-owner]").first.wait_for(timeout = 20_000)
+    to_bottom(page)
+    shot("files")
+
+    # A window opened while an approval waits shows that turn.
+    studio.http("PATCH", "/api/claw/settings", {"approvals": {"mode": "all"}})
+    studio.script(
+        [
+            {"text": "Waiting on you."},
+            {"tool": "terminal", "args": {"command": "ls"}, "result": "a"},
+        ]
+    )
+    studio.http("POST", "/api/claw/messages", form = {"client_id": uuid.uuid4().hex, "text": "ls"})
+    wait_for(lambda: studio.status()["approvals"], "the approval request")
+    page.reload()
+    page.get_by_text("Waiting on you.").wait_for(timeout = 20_000)
+    key = studio.status()["approvals"][0]["key"]
+    studio.http("POST", f"/api/claw/approvals/{key}", {"decision": "deny"})
+    wait_for(lambda: not studio.status()["turn"]["active"], "the denied turn to end")
+    studio.http("PATCH", "/api/claw/settings", {"approvals": {"mode": "risky"}})
+
+    # The open window hosts the claw's browser.
+    wait_for(lambda: studio.status()["browser"]["host_live"], "the browser host")
+
+    # Stop and Start from the header.
+    header = page.locator("[data-claw-header]")
+    header.get_by_role("button", name = "Stop", exact = True).click()
+    wait_for(lambda: not studio.status()["running"], "the claw to stop")
+    page.get_by_text("The claw is stopped.").wait_for(timeout = 10_000)
+    shot("stopped")
+    header.get_by_role("button", name = "Start", exact = True).click()
+    wait_for(lambda: studio.status()["running"], "the claw to start")
+
+
+if __name__ == "__main__":
+    main()
