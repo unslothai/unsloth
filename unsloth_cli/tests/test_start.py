@@ -9354,7 +9354,31 @@ def test_hermes_setup_uses_one_profile(fake_studio, tmp_path, monkeypatch):
     assert "first" in yaml.safe_load((home / "config.yaml").read_text())["mcp_servers"]
 
 
-def test_hermes_saved_soul_link_keeps_its_memory_file(fake_studio, tmp_path, monkeypatch):
+def test_hermes_keeps_a_fallback_skill_used_as_native_source(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
+    root = _seed_hermes_user_home(monkeypatch, tmp_path)
+    runner = CliRunner()
+    argv = ["hermes", "--no-launch"]
+    with monkeypatch.context() as patch:
+        _deny_hermes_links(patch)
+        assert runner.invoke(start.start_app, argv).exit_code == 0
+    skill = Path("skills/personal/standup/SKILL.md")
+    saved = tmp_path / "agents" / "hermes" / skill
+    native = root / skill
+    native.unlink()
+    try:
+        native.symlink_to(saved)
+    except OSError:
+        pytest.skip("needs symlink privilege")
+    result = runner.invoke(start.start_app, argv)
+    assert result.exit_code == 0, result.output
+    assert native.read_text() == saved.read_text() == "standup\n"
+
+
+@pytest.mark.parametrize("same_inode", [False, True])
+def test_hermes_saved_soul_link_keeps_its_memory_file(
+    fake_studio, tmp_path, monkeypatch, same_inode
+):
     pytest.importorskip("yaml")
     root = _seed_hermes_user_home(monkeypatch, tmp_path)
     home = tmp_path / "agents" / "hermes"
@@ -9363,6 +9387,9 @@ def test_hermes_saved_soul_link_keeps_its_memory_file(fake_studio, tmp_path, mon
     (root / "memories" / "personality.md").write_text("different")
     try:
         (home / "SOUL.md").symlink_to("memories/personality.md")
+        if same_inode:
+            (root / "SOUL.md").unlink()
+            os.link(home / "memories" / "personality.md", root / "SOUL.md")
     except OSError:
         pytest.skip("needs symlink privilege")
     result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])

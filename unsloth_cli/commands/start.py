@@ -7497,11 +7497,20 @@ def _hermes_linked_entries(home: Path, source: Path) -> set[str]:
         for name in _HERMES_USER_FILES:
             path = folder / name
             if folder == home and name not in saved:
+                # A matching inode can still be reached through a saved sibling.
+                if path.is_symlink() and path.parent / path.readlink() != source / name:
+                    return saved
                 continue
             if path.is_symlink() or _is_junction(path):
                 if folder == home and len(saved) == 1:
                     # An isolated top-level link can be backed up as a link.
                     continue
+                if folder == source and path.is_symlink() and path.is_file():
+                    # A direct file link outside the saved home is independent.
+                    # Intermediate links may still depend on a saved directory.
+                    dest = path.parent / path.readlink()
+                    if dest == path.resolve() and not dest.is_relative_to(home.resolve()):
+                        continue
                 return saved
             if any(child.is_symlink() or _is_junction(child) for child in path.rglob("*")):
                 return saved
@@ -7562,7 +7571,7 @@ def _link_hermes_user_files(home: Path, source: Path) -> None:
                 pristine = _hermes_copy_digest(target) == state[name]
                 if pristine and _hermes_copy_digest(entry.resolve()) == state[name]:
                     continue
-        if name in keep and not pristine:
+        if name in keep:
             typer.echo(f"Warning: keeping linked Hermes files in {target}.", err = True)
             continue
         backup = None
