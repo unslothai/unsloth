@@ -3347,6 +3347,8 @@ type ChatRuntimeStore = {
       trackQueuedSettings?: boolean;
       minPChoiceEdited?: boolean;
       fromModelDefaults?: boolean;
+      /** Think can differ between tabs. Apply its sampling here, including to a pinned chat. */
+      fromThinkingMode?: boolean;
       maxTokensCap?: number;
       migrateOwnedGlobalQwenDefaults?: boolean;
       /** A preset pick or save: not an edit of the loaded model, so its remembered params are dropped
@@ -4087,7 +4089,7 @@ function persistParamEdit(
   state: ChatRuntimeStore,
   paramsByModel: Record<string, PersistedInferenceParams> | null,
   modelId: string | undefined,
-  fromModelDefaults: boolean,
+  derived: boolean,
   preset?: { values: InferenceParams; pinsSampling: boolean },
 ): void {
   if (!hasKeys(changedParams) && !preset) return;
@@ -4114,8 +4116,8 @@ function persistParamEdit(
   }
   // An unchanged preset value still clears the corresponding model override.
   const defaults = preset ? persistPresetDefaults(preset.values) : undefined;
-  // A load/status replay is not a user edit in another tab.
-  if (fromModelDefaults && !defaults) return;
+  // A load, status refresh or Think toggle can derive values specific to this tab.
+  if (derived && !defaults) return;
   // Presets only share the keys that the current chat doesn't own. A
   // return to Default releases every hold, including sliders restored earlier.
   const shared = defaults ?? changedParams;
@@ -4132,12 +4134,17 @@ function persistParamEdit(
         preset?.pinsSampling === true || state.activePresetSource === "custom" ||
           state.presetEditedKeys.includes(key),
       ]));
+  // An uncapped external server also treats the top of its range as Max.
   // Presets store a literal token limit, even when it equals the sender's window.
+  const limit = modelId && changedParams.maxTokens !== undefined &&
+      externalAtMax(modelId, changedParams.maxTokens)
+    ? REMEMBERED_MAX_TOKENS_MAX
+    : rememberedChanges.maxTokens;
   broadcastParamEdit(
     modelId,
     { ...changedParams, ...defaults },
     samplingHolds,
-    defaults ? defaults.maxTokens : rememberedChanges.maxTokens,
+    defaults ? defaults.maxTokens : limit,
     defaults,
   );
 }
@@ -5736,7 +5743,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           state,
           checkpointChanged || fromPreset ? null : paramsByModel,
           nextParams.checkpoint,
-          fromModelDefaults,
+          fromModelDefaults || options?.fromThinkingMode === true,
           fromPreset ? { values: nextParams, pinsSampling: options?.pinsSampling === true } : undefined,
         );
         // Level with what was just written, or a chat opened later this session falls back to the

@@ -1261,3 +1261,49 @@ test("staging and rolling back a load excludes its context length from Run edits
   deliver(JSON.stringify({ key: "inferenceParams", checkpoint: MODEL, raw: '{"maxSeqLength":8192}' }));
   assert.equal(useChatRuntimeStore.getState().params.maxSeqLength, 32768);
 });
+
+test("external Max follows a growing server window while a literal preset cap does not", async () => {
+  const { useExternalProvidersStore } = await import("../src/features/chat/stores/external-providers-store.ts");
+  const { learnServedWindows } = await import("../src/features/chat/served-windows.ts");
+  const { buildExternalModelId } = await import("../src/features/chat/external-providers.ts");
+  const model = "Qwen/Qwen3-32B";
+  const connection = { id: "external-max", baseUrl: "http://gpu:8000/v1" };
+  const checkpoint = buildExternalModelId(connection.id, model);
+  useExternalProvidersStore.setState({ providers: [{
+    ...connection, providerType: "vllm", name: "vLLM", models: [model], createdAt: 0, updatedAt: 0,
+  }] });
+  const learn = (context_length: number) => learnServedWindows(connection, [{ id: model, context_length }]);
+  for (const preset of [false, true]) {
+    learn(8192);
+    useChatRuntimeStore.setState({
+      rememberParamsPerModel: true, paramsByModel: {}, receivedPreset: null,
+      activePreset: "Default", activePresetSource: "modified", presetEditedKeys: ["maxTokens"],
+      params: { ...useChatRuntimeStore.getState().params, checkpoint, maxTokens: 4096 },
+    });
+    const receiver = useChatRuntimeStore.getState();
+    receiver.setParams({ ...receiver.params, maxTokens: 8192 }, { fromPreset: preset, pinsSampling: preset });
+    const event = localStorageFake.get(CROSS_WINDOW_EDIT_KEY)!;
+    useChatRuntimeStore.setState(receiver);
+    deliver(event);
+    learn(32768);
+    assert.equal(useChatRuntimeStore.getState().params.maxTokens, preset ? 8192 : 32768);
+  }
+  useExternalProvidersStore.setState({ providers: [] });
+});
+
+test("Think recommendations stay local while a manual edit is still announced", async () => {
+  const { applyQwenThinkingParams } = await import("../src/features/chat/utils/qwen-params.ts");
+  useChatRuntimeStore.setState({
+    rememberParamsPerModel: true, paramsByModel: {}, receivedPreset: null,
+    activePreset: "Default", activePresetSource: "builtin-default", presetEditedKeys: [],
+    params: { ...useChatRuntimeStore.getState().params, checkpoint: MODEL, temperature: 0.6, topP: 0.95 },
+  });
+  const before = localStorageFake.get(CROSS_WINDOW_EDIT_KEY);
+  applyQwenThinkingParams(false);
+  const state = useChatRuntimeStore.getState();
+  assert.equal(state.params.temperature, 0.7);
+  assert.equal(state.params.topP, 0.8);
+  assert.equal(localStorageFake.get(CROSS_WINDOW_EDIT_KEY), before);
+  state.setParams({ ...state.params, temperature: 0.3 });
+  assert.equal(JSON.parse(JSON.parse(localStorageFake.get(CROSS_WINDOW_EDIT_KEY)!).raw).temperature, 0.3);
+});
