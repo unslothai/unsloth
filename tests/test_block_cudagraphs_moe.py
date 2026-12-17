@@ -7,6 +7,7 @@ import sys
 
 import pytest
 import torch
+from torch_version_tag import drop_rocm_tag  # tests/_shared, on sys.path via tests/conftest.py
 
 _DIR = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "unsloth", "models"
@@ -24,6 +25,7 @@ def _load():
 
 
 bc = _load()
+_MOE_MIN_TORCH = bc._MOE_GRAPHS_MIN_TORCH
 
 
 class FakeQwenMoeExperts(torch.nn.Module):
@@ -54,6 +56,7 @@ class _Block(torch.nn.Module):
 def _moe_on(monkeypatch):
     monkeypatch.setattr(bc, "_MOE_GRAPHS", True)
     monkeypatch.setattr(bc, "_MOE_GRAPHS_FORCE", False)
+    monkeypatch.setattr(bc, "_MOE_GRAPHS_MIN_TORCH", "0")
     monkeypatch.setattr(bc, "_moe_gemm_reason", lambda layer: None)
     bc._CUDAGRAPH_STATE["notes"].clear()
 
@@ -131,6 +134,7 @@ def test_kill_switch_keeps_every_moe_call_plain(monkeypatch):
 
 
 def test_old_torch_keeps_moe_plain(monkeypatch):
+    monkeypatch.setattr(bc, "_MOE_GRAPHS_MIN_TORCH", _MOE_MIN_TORCH)
     monkeypatch.setattr(bc.torch, "__version__", "2.12.1+cu128")
     layer = _Block(FakeQwenMoeExperts())
     assert bc._moe_graphs_static_reason(layer) == "MoE layer"
@@ -179,10 +183,12 @@ class _FakeMoeUtils:
 @pytest.fixture
 def gemm_check(monkeypatch):
     monkeypatch.undo()
+    monkeypatch.setattr(bc, "_MOE_GRAPHS_MIN_TORCH", "0")
     monkeypatch.setattr(bc, "_MOE_GRAPHS", True)
     monkeypatch.setattr(bc, "_MOE_GRAPHS_FORCE", False)
     monkeypatch.setattr(bc, "_moe_expert_device", lambda layer: torch.device("cuda", 0))
     monkeypatch.setattr(bc.torch.version, "hip", None)
+    drop_rocm_tag(monkeypatch, bc.torch)
     state = {"cap": (12, 0), "zoo": _FakeMoeUtils()}
     monkeypatch.setattr(bc.torch.cuda, "get_device_capability", lambda index = None: state["cap"])
     pkg = type(sys)("unsloth_zoo")
@@ -266,6 +272,7 @@ def test_old_unsloth_zoo_without_the_helpers_stays_plain(gemm_check):
 
 def test_cpu_experts_stay_plain(monkeypatch):
     monkeypatch.undo()
+    monkeypatch.setattr(bc, "_MOE_GRAPHS_MIN_TORCH", "0")
     monkeypatch.setattr(bc, "_MOE_GRAPHS", True)
     monkeypatch.setattr(bc, "_MOE_GRAPHS_FORCE", False)
     assert bc._moe_graphs_static_reason(_Block(FakeQwenMoeExperts())) == "MoE layer"
@@ -273,6 +280,7 @@ def test_cpu_experts_stay_plain(monkeypatch):
 
 def test_force_skips_the_gpu_check(monkeypatch):
     monkeypatch.undo()
+    monkeypatch.setattr(bc, "_MOE_GRAPHS_MIN_TORCH", "0")
     monkeypatch.setattr(bc, "_MOE_GRAPHS", True)
     monkeypatch.setattr(bc, "_MOE_GRAPHS_FORCE", True)
     assert bc._moe_graphs_static_reason(_Block(FakeQwenMoeExperts())) is None

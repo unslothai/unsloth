@@ -1723,7 +1723,7 @@ def _moe_gemm_reason_uncached(layer):
     if not _moe_fused_experts(layer):
         return "MoE layer (per-expert loop)"
     device = _moe_expert_device(layer)
-    if device is None or device.type != "cuda" or torch.version.hip:
+    if device is None or device.type != "cuda" or is_rocm_torch(torch):
         return "MoE layer"
     index = device.index if device.index is not None else torch.cuda.current_device()
     cap = tuple(torch.cuda.get_device_capability(index))
@@ -2845,9 +2845,16 @@ _SKIP_UNLESS_FORCED = set()
 
 
 def _enters_cuda_stream(layer):
-    """Whether forward's bytecode names cuda and stream (Nemotron-H). Such blocks segfault compiled recompute on ROCm."""
-    code = getattr(getattr(type(layer), "forward", None), "__code__", None)
-    return code is not None and {"cuda", "stream"} <= set(code.co_names)
+    """Whether forward names cuda and stream. Follows __wrapped__ (transformers >= 5.23 checkpointing wrapper)."""
+    fn = getattr(type(layer), "forward", None)
+    for _ in range(16):
+        code = getattr(fn, "__code__", None)
+        if code is not None and {"cuda", "stream"} <= set(code.co_names):
+            return True
+        fn = getattr(fn, "__wrapped__", None)
+        if fn is None:
+            return False
+    return False
 
 
 def _enabled():
@@ -5804,7 +5811,7 @@ def patch_block_compile(model):
         if type(layer).__name__ in _SKIP:
             _count_layer(layer, "skipped", f"{type(layer).__name__} is not block compiled")
             continue
-        if torch.version.hip is not None and _enters_cuda_stream(layer):
+        if is_rocm_torch(torch) and _enters_cuda_stream(layer):
             cause = (
                 f"{type(layer).__name__} is not block compiled on ROCm: its forward enters "
                 "torch.cuda.stream, which crashes the compiled backward"
