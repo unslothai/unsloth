@@ -172,10 +172,9 @@ class _Telegram:
 
     async def messages(self):
         """Recent messages, newest first. No offset: any offset confirms, so Telegram would delete
-        earlier updates, while without one it returns only the oldest 100 still waiting."""
-        updates = await self.request(
-            "getUpdates", limit = 100, allowed_updates = ["message", "channel_post"]
-        )
+        earlier updates, while without one it returns only the oldest 100 still waiting. No
+        allowed_updates either: Telegram keeps it as the bot's subscription for later calls."""
+        updates = await self.request("getUpdates", limit = 100)
         self.queue_full = len(updates) >= 100
         found = [u.get("message") or u.get("channel_post") for u in updates]
         return [

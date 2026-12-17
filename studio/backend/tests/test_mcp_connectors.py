@@ -1754,7 +1754,7 @@ def test_telegram_bot_reads_recent_messages_and_replies_without_exposing_its_tok
         for r in provider_api.requests
         if r.url.path.endswith("/getUpdates")
     ]
-    assert all("offset" not in body for body in sent)
+    assert all("offset" not in body and "allowed_updates" not in body for body in sent)
     provider_api.telegram_backlog = 0
 
     provider_api.telegram_webhook = True
