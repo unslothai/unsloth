@@ -1779,7 +1779,12 @@ def _delete_engram_table_blocking(repo_id: str, precision: str, targets) -> int:
         repo_dir = Path(repo_info.repo_path) if getattr(repo_info, "repo_path", None) else None
         for snap, blob, name in matches:
             try:
-                plain = blob is None and not snap.is_symlink() and snap.is_file()
+                # No-symlink caches (Windows) record the snapshot file itself as its blob.
+                plain = (
+                    not snap.is_symlink()
+                    and snap.is_file()
+                    and (blob is None or _resolved(blob) == _resolved(snap))
+                )
                 size = snap.stat().st_size if plain else 0
                 if _unlink_snapshot_entry(snap, repo_dir):
                     deleted_bytes += size

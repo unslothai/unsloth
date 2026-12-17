@@ -120,6 +120,22 @@ def test_a_blob_another_snapshot_still_links_stays_until_the_last(tmp_path, monk
     assert sorted(p.stat().st_size for p in blobs.iterdir()) == [1]
 
 
+def test_a_no_symlink_cache_counts_the_deleted_file(tmp_path, monkeypatch):
+    snap = tmp_path / "hub" / "models--unsloth--Qwen4-35B-A3B-GGUF" / "snapshots" / "rev0"
+    (snap / "engram").mkdir(parents = True)
+    (snap / Q8).write_bytes(b"q" * 30)
+    entry = SimpleNamespace(
+        file_name = Path(Q8).name, file_path = str(snap / Q8), blob_path = str(snap / Q8)
+    )
+    revision = SimpleNamespace(files = [entry], snapshot_path = str(snap))
+    repo = SimpleNamespace(
+        repo_id = REPO, repo_type = "model", repo_path = snap.parent.parent, revisions = [revision]
+    )
+    _use(monkeypatch, repo)
+    assert _delete("Q8_0")["deleted_bytes"] == 30
+    assert not (snap / Q8).exists()
+
+
 def test_the_listing_marks_only_a_standalone_copy_deletable(tmp_path, monkeypatch):
     _repo, (snap,), _ = _cache(tmp_path, {Q8: b"q"})
     monkeypatch.setattr(et, "repo_snapshots", lambda repo_id: [snap])
