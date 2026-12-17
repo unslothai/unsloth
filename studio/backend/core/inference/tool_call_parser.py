@@ -1626,10 +1626,10 @@ _MENTION_CALL = re.compile(r"call(?<!\wcall)\s*(?=:|\Z)")
 class _StreamTagMentions:
     """Return identity only while every strip trigger is inside a completed tag mention."""
 
-    __slots__ = ("seen", "resume", "checks", "hits")
+    __slots__ = ("seen", "resume", "checks", "misses", "hits")
 
     def __init__(self):
-        self.seen = self.checks = self.hits = 0
+        self.seen = self.checks = self.misses = self.hits = 0
         self.resume = -1
 
     def _clean(self, text: str, start: int) -> bool:
@@ -1653,10 +1653,12 @@ class _StreamTagMentions:
         if self.resume >= 0 and self._clean(text, self.resume):
             return True
         self.resume = -1
-        # Only another closing backtick can prove a new mention. Bound full checks on real markup.
-        if self.checks >= 16 or text.find("`", old) < 0:
+        # Only another closing backtick can prove a new mention. Real markup fails every check, so
+        # 16 misses in a row end them; a guide quoting many tags keeps passing.
+        if self.misses >= 16 or text.find("`", old) < 0:
             return False
         self.checks += 1
+        self.misses += 1
         spans = _tool_healing.tag_mention_spans(text)
         if not spans or _BLOCKED_BODY_MASK in text:
             return False
@@ -1673,6 +1675,7 @@ class _StreamTagMentions:
             return False
         # Only the suffix after the last protected tag has to be checked on the next append.
         self.resume = max(prev, self.resume)
+        self.misses = 0
         return True
 
 

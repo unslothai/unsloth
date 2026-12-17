@@ -103,3 +103,23 @@ def test_tag_mentions_default_on_and_switches(env, expected):
         check = True,
     )
     assert out.stdout.strip() == str(expected)
+
+
+def test_many_mentions_keep_passing_and_markup_ends_checks(monkeypatch):
+    gen, display = _pair(monkeypatch, True)
+    text = ""
+    for _ in range(40):
+        text += "Wrap it in `<tool_call>` or `<function=web_search>`. "
+        assert gen.strip(text) == display.strip(text) == text
+    for obj in (gen, display):
+        assert obj._mentions.checks > 16
+        assert obj._mentions.misses == 0
+
+    gen, display = _pair(monkeypatch, True)
+    text = 'Use `<tool_call>`. <tool_call>{"name":"web_search","arguments":{}}</tool_call>'
+    for _ in range(40):
+        text += " see `x`"
+        gen.strip(text)
+        display.strip(text)
+    for obj in (gen, display):
+        assert obj._mentions.checks == obj._mentions.misses == 16
