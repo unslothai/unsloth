@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""CPU backend, stock TRL GRPO / RLOO: resuming a shuffled run continues the saved epoch's prompt order (the GPU route's
-generated trainers already make TRL's RepeatSampler resumable)."""
-
 import json
 import os
 import subprocess
@@ -95,6 +92,6 @@ def test_cpu_resume_continues_the_shuffled_epoch(tmp_path, kind, cut):
     )
     assert proc.returncode == 0, (proc.stdout + proc.stderr)[-4000:]
     orders = json.loads((tmp_path / "orders.json").read_text())
-    # 4 prompts, one per step, two epochs: the steps after the cut must see the uninterrupted run's prompts.
-    assert orders["full"][:4] != orders["full"][4:], orders  # each epoch draws its own permutation
+    # One prompt per step, 4 per epoch; the two epochs must differ or a broken resume could pass unnoticed.
+    assert orders["full"][:4] != orders["full"][4:], orders
     assert orders["resumed"] == orders["full"][cut:], orders
