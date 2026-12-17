@@ -7401,7 +7401,8 @@ def _hermes_copy_digest(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _link_hermes_memories(target: Path, entry: Path) -> None:
+@contextlib.contextmanager
+def _staged_hermes_memory_link(target: Path, entry: Path):
     # Create the link before moving persisted memories. A copy would split the store.
     with tempfile.TemporaryDirectory(dir = target.parent) as stage:
         link = Path(stage) / target.name
@@ -7410,9 +7411,7 @@ def _link_hermes_memories(target: Path, entry: Path) -> None:
         except OSError:
             if not _create_directory_junction(entry, link):
                 raise
-        if os.path.lexists(target):
-            _backup_hermes_entry(target, entry, adopt = True)
-        _rename_hermes_entry(link, target)
+        yield link
 
 
 def _hermes_has_session(
@@ -7537,10 +7536,12 @@ def _hermes_linked_entries(home: Path, source: Path) -> set[str]:
                 if path.is_symlink() and path.parent / path.readlink() != source / name:
                     return saved
                 continue
-            if path.is_symlink() or _is_junction(path):
-                if folder == home and len(saved) == 1:
-                    # An isolated top-level link can be backed up as a link.
-                    continue
+            linked = path.is_symlink() or _is_junction(path)
+            if linked and folder == home and len(saved) == 1:
+                # The external store may itself refer back through this alias.
+                # Inspect its contents without following further directory links.
+                path = path.resolve(strict = False)
+            elif linked:
                 if folder == source and path.is_symlink() and path.is_file():
                     # A direct file link outside the saved home is independent.
                     # Intermediate links may still depend on a saved directory.
@@ -7618,13 +7619,16 @@ def _link_hermes_user_files(home: Path, source: Path) -> None:
             linked = target.is_symlink() or _is_junction(target)
             if _same_hermes_path(entry, target) and not (moved and linked):
                 continue
-            if linked or (name in state and os.path.lexists(target)):
-                backup = _backup_hermes_entry(target, entry, warn = not pristine)
             if name == "memories":
-                _link_hermes_memories(target, entry)
+                with _staged_hermes_memory_link(target, entry) as link:
+                    if os.path.lexists(target):
+                        backup = _backup_hermes_entry(target, entry, adopt = not linked)
+                    _rename_hermes_entry(link, target)
                 continue
-            if backup is None and os.path.lexists(target):
-                backup = _backup_hermes_entry(target, entry, adopt = True)
+            if os.path.lexists(target):
+                backup = _backup_hermes_entry(
+                    target, entry, adopt = not linked and name not in state, warn = not pristine
+                )
             digest = _link_hermes_entry(entry, target) if entry.exists() else None
             if digest is not None:
                 state[name] = digest

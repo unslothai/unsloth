@@ -8872,22 +8872,60 @@ def test_hermes_native_soul_keeps_using_saved_directory_link(fake_studio, tmp_pa
         assert (saved / "SOUL.md").read_text() == "original"
 
 
-def test_hermes_preserves_user_created_session_link(fake_studio, tmp_path, monkeypatch):
+@pytest.mark.parametrize("concurrent", [False, True])
+def test_hermes_restores_memories_after_failed_publication(
+    fake_studio, tmp_path, monkeypatch, concurrent
+):
+    pytest.importorskip("yaml")
+    _seed_hermes_user_home(monkeypatch, tmp_path)
+    home = tmp_path / "agents" / "hermes"
+    saved = home / "memories"
+    saved.mkdir(parents = True)
+    (saved / "USER.md").write_text("original")
+    rename = start._rename_hermes_entry
+
+    def fail_link(src, dst):
+        if dst == saved and src.name == "memories":
+            if concurrent:
+                saved.mkdir()
+                (saved / "USER.md").write_text("live")
+            raise OSError(errno.ENOSPC, "disk full")
+        rename(src, dst)
+
+    monkeypatch.setattr(start, "_rename_hermes_entry", fail_link)
+    result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    assert "disk full" in result.output
+    assert (saved / "USER.md").read_text() == ("live" if concurrent else "original")
+    if concurrent:
+        assert (home / "memories.unsloth-old" / "USER.md").read_text() == "original"
+
+
+@pytest.mark.parametrize("backreference", [False, True])
+def test_hermes_preserves_user_created_session_link(
+    fake_studio, tmp_path, monkeypatch, backreference
+):
     pytest.importorskip("yaml")
     _seed_hermes_user_home(monkeypatch, tmp_path)
     saved = tmp_path / "agents" / "hermes"
     saved.mkdir(parents = True)
     store = tmp_path / "store"
     store.mkdir()
-    (store / "USER.md").write_text("saved memory")
+    (store / "MEMORY.md").write_text("saved memory")
     try:
         (saved / "memories").symlink_to(store, target_is_directory = True)
+        if backreference:
+            (store / "USER.md").symlink_to(saved / "memories" / "MEMORY.md")
     except OSError:
         pytest.skip("needs symlink privilege")
     result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
     assert result.exit_code == 0, result.output
-    assert (saved / "memories.unsloth-old").resolve() == store.resolve()
-    assert (store / "USER.md").read_text() == "saved memory"
+    if backreference:
+        assert (store / "USER.md").read_text() == "saved memory"
+        assert (saved / "memories").resolve() == store.resolve()
+    else:
+        assert (saved / "memories.unsloth-old").resolve() == store.resolve()
+    assert (store / "MEMORY.md").read_text() == "saved memory"
 
 
 def _record_hermes_homes(monkeypatch):
