@@ -1614,6 +1614,65 @@ def _stream_plain_args_until(checked: int, text: str) -> int:
     return len(text)
 
 
+_STREAM_TAG_MENTIONS = (
+    _STREAM_SCAN_FAST and os.environ.get("UNSLOTH_STUDIO_STREAM_TAG_MENTIONS", "1").strip() != "0"
+)
+_MENTION_TRIGGERS = _PLAIN_ARGS_OTHER + ("[ARGS]",)
+_MENTION_CALL = re.compile(r"call(?<!\wcall)\s*(?=:|\Z)")
+
+
+class _StreamTagMentions:
+    """Unchanged only while all triggers sit inside completed mentions; closed spans stay closed."""
+
+    __slots__ = ("seen", "resume", "checks", "misses", "hits")
+
+    def __init__(self):
+        self.seen = self.checks = self.misses = self.hits = 0
+        self.resume = -1
+
+    def _clean(self, text: str, start: int) -> bool:
+        if any(text.find(s, start) >= 0 for s in _MENTION_TRIGGERS):
+            return False
+        # A Gemma colon can follow arbitrarily much whitespace. Keep a pending word in range.
+        call = _MENTION_CALL.search(text, start)
+        if call is not None and call.end() < len(text):
+            return False
+        self.resume = max(start, len(text) - _PLAIN_ARGS_OVERLAP)
+        if call is not None:
+            self.resume = min(self.resume, call.start())
+        self.hits += 1
+        if self.hits == 1:
+            import logging
+            logging.getLogger(__name__).debug("Studio stream tag mentions: incremental hits=1")
+        return True
+
+    def unchanged(self, text: str) -> bool:
+        old, self.seen = self.seen, len(text)
+        if self.resume >= 0 and self._clean(text, self.resume):
+            return True
+        self.resume = -1
+        # 16 misses in a row (real markup) stop all checks; a new mention needs a new backtick.
+        if self.misses >= 16 or text.find("`", old) < 0:
+            return False
+        self.checks += 1
+        self.misses += 1
+        spans = _tool_healing.tag_mention_spans(text)
+        if not spans or _BLOCKED_BODY_MASK in text:
+            return False
+        parts = []
+        prev = 0
+        for lo, hi in spans:
+            parts.append(text[prev:lo])
+            parts.append(" " * (hi - lo))
+            prev = hi
+        parts.append(text[prev:])
+        if not self._clean("".join(parts), 0):
+            return False
+        self.resume = max(prev, self.resume)
+        self.misses = 0
+        return True
+
+
 def _stream_function_pos(text: str, start: int) -> int:
     if not _STREAM_SCAN_FAST:
         return text.find("<function", start)
@@ -1731,6 +1790,7 @@ class StreamingMarkupStripper:
         "_seen_head",
         "_seen_mid",
         "_seen_tail",
+        "_mentions",
         "_args_checked",
         "_gate_on",
         "_gate_out",
@@ -1765,6 +1825,7 @@ class StreamingMarkupStripper:
         self._open_at = -1
         self._open_scanned = 0
         # Length and both end samples of the last buffer, never the buffer itself: see ``_note``
+        self._mentions = _StreamTagMentions() if _STREAM_TAG_MENTIONS else None
         self._args_checked = 0 if _STREAM_SCAN_FAST and _STREAM_PLAIN_ARGS else -1
         self._seen_len = -1
         self._seen_head = ""
@@ -2026,6 +2087,8 @@ class StreamingMarkupStripper:
                 self._args_checked = _stream_plain_args_until(self._args_checked, text)
                 if self._args_checked >= 0:
                     return self._unchanged(text)
+            if self._mentions is not None and not self._floor and self._mentions.unchanged(text):
+                return self._unchanged(text)
             state = self._think_block(text, self._floor + self._first)
             if state == "open":
                 return self._unchanged(text)

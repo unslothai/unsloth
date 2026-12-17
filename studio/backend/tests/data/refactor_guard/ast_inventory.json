@@ -1148,6 +1148,7 @@
       "_LLAMA3_PY_CALL_RE": "'<\\\\|python_tag\\\\|>\\\\s*([\\\\w\\\\.\\\\-]+)\\\\s*\\\\.\\\\s*call\\\\s*\\\\(' flags=32",
       "_LLAMA3_WS_RE": "'\\\\s*' flags=32",
       "_LOOKUP_VERB": "'(?i)\\\\b(?:search|look(?:ing)?\\\\s+up|google|query|browse|check)\\\\b' flags=34",
+      "_MENTION_CALL": "'call(?<!\\\\wcall)\\\\s*(?=:|\\\\Z)' flags=32",
       "_MINIMAX_INVOKE_OPEN_RE": "'<invoke\\\\s+name=\"([\\\\w\\\\.\\\\-]+)\">' flags=32",
       "_MISTRAL_V11_NAME_RE": "'\\\\s*([\\\\w\\\\.\\\\-]+)\\\\s*' flags=32",
       "_ONE_STRING_ARG_CALL_RE": "'\\\\A\\\\s*\\\\{\\\\s*\"name\"\\\\s*:\\\\s*\"([\\\\w.\\\\-]+)\"\\\\s*,\\\\s*\"(?:arguments|parameters)\"\\\\s*:\\\\s*\\\\{\\\\s*\"([A-Za-z_][\\\\w\\\\-]*)\"\\\\s*:\\\\s*\"(.*)\"\\\\s*\\\\}\\\\s*\\\\}\\\\s*\\\\Z' flags=48",
@@ -1260,6 +1261,7 @@
       "re.compile('`+')": 1,
       "re.compile('```[\\\\s\\\\r\\\\n]*' + re.escape(_DEEPSEEK_CALL_END))": 1,
       "re.compile('call(?<!\\\\wcall)\\\\s*(?::\\\\s*[\\\\w\\\\.\\\\-]*)?$')": 1,
+      "re.compile('call(?<!\\\\wcall)\\\\s*(?=:|\\\\Z)')": 1,
       "re.compile('call(?<!\\\\wcall)\\\\s*:\\\\s*([\\\\w\\\\.\\\\-]+)\\\\s*\\\\{')": 1,
       "re.compile('call\\\\s*:')": 1,
       "re.compile('true|false|null')": 1,
@@ -1650,6 +1652,12 @@
       "_MAX_GEMMA_PREFIX_TAIL": {
         "kind": "assign"
       },
+      "_MENTION_CALL": {
+        "kind": "assign"
+      },
+      "_MENTION_TRIGGERS": {
+        "kind": "assign"
+      },
       "_MINIMAX_BLOCK_CLOSE": {
         "kind": "assign"
       },
@@ -1782,8 +1790,30 @@
       "_STREAM_SCAN_FAST": {
         "kind": "assign"
       },
+      "_STREAM_TAG_MENTIONS": {
+        "kind": "assign"
+      },
       "_STRIP_SENTINELS": {
         "kind": "assign"
+      },
+      "_StreamTagMentions": {
+        "bases": [],
+        "decorators": [],
+        "kind": "class",
+        "methods": {
+          "__init__": {
+            "decorators": [],
+            "signature": "self"
+          },
+          "_clean": {
+            "decorators": [],
+            "signature": "self, text: str, start: int"
+          },
+          "unchanged": {
+            "decorators": [],
+            "signature": "self, text: str"
+          }
+        }
       },
       "_TC_END_TAG_RE": {
         "kind": "assign"
