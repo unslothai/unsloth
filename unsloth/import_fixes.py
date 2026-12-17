@@ -10792,7 +10792,7 @@ def _transformers_imports_torchaudio_at_import():
 
 
 def disable_unloadable_mslk():
-    """Make an unloadable installed mslk behave as if uninstalled, since torchao imports it unguarded."""
+    """Make an unloadable installed mslk behave as if uninstalled."""
     if "mslk" in sys.modules:
         return False
     try:
