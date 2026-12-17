@@ -8645,14 +8645,16 @@ def test_hermes_failed_profile_refresh_preserves_manifest(fake_studio, tmp_path,
 
 
 @pytest.mark.parametrize(
-    "alias", [None, "SOUL.md", "memories", "skills", "skills/personal", "chain"]
+    "alias", [None, "SOUL.md", "memories", "skills", "skills/personal", "chain", "saved"]
 )
 def test_hermes_user_files_without_symlinks(fake_studio, tmp_path, monkeypatch, alias):
     pytest.importorskip("yaml")
     user = _seed_hermes_user_home(monkeypatch, tmp_path)
+    home = tmp_path / "agents" / "hermes"
     if alias:
-        path = user / ("skills" if alias == "chain" else alias)
-        external = tmp_path / "external"
+        path = user / {"chain": "skills", "saved": "memories"}.get(alias, alias)
+        external = home / "memories" if alias == "saved" else tmp_path / "external"
+        external.parent.mkdir(parents = True, exist_ok = True)
         path.rename(external)
         try:
             if alias == "chain":
@@ -8677,9 +8679,8 @@ def test_hermes_user_files_without_symlinks(fake_studio, tmp_path, monkeypatch, 
 
     monkeypatch.setattr(start.Path, "symlink_to", denied)
     monkeypatch.setattr(start, "_create_directory_junction", junction)
-    home = tmp_path / "agents" / "hermes"
     assert CliRunner().invoke(start.start_app, ["hermes", "--no-launch"]).exit_code == 0
-    assert junctions == ["memories", "skills"]
+    assert junctions == (["skills"] if alias == "saved" else ["memories", "skills"])
     assert not (home / "SOUL.md").is_symlink()
     (home / "memories" / "USER.md").write_text("kept\n")
     assert (user / "memories" / "USER.md").read_text() == "kept\n"

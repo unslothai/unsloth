@@ -7565,10 +7565,11 @@ def _hermes_link_target(path: Path) -> Path:
     return path.parent / value
 
 
-def _hermes_link_crosses_home(link: Path, root: Path) -> bool:
+def _hermes_link_dependencies(link: Path, root: Path) -> set[str]:
     # Resolving the final destination hides intermediate links through the
     # saved home. Inspect each link in the target and its parent directories.
     pending = [link]
+    dependencies = set()
     visited = set()
     while pending:
         current = pending.pop()
@@ -7579,11 +7580,14 @@ def _hermes_link_crosses_home(link: Path, root: Path) -> bool:
         visited.add(identity)
         dest = _hermes_link_target(current)
         for part in (dest, *dest.parents):
-            if _same_hermes_path(part, root):
-                return True
+            # Compare the parent separately so a saved link still counts
+            # even if its own target is external or currently missing.
+            for name in _HERMES_USER_FILES:
+                if part.name.casefold() == name.casefold() and _same_hermes_path(part.parent, root):
+                    dependencies.add(name)
             if part.is_symlink() or _is_junction(part):
                 pending.append(part)
-    return False
+    return dependencies
 
 
 def _hermes_linked_entries(home: Path, source: Path, relocating: set[str]) -> set[str]:
@@ -7624,12 +7628,12 @@ def _hermes_linked_entries(home: Path, source: Path, relocating: set[str]) -> se
         path = pending.pop()
         if path.is_symlink() or _is_junction(path):
             dest = path.resolve(strict = False)
-            if (
-                dest.is_relative_to(root)
-                or root.is_relative_to(dest)
-                or _hermes_link_crosses_home(path, root)
-            ):
+            if root.is_relative_to(dest):
                 return saved
+            dependencies = _hermes_link_dependencies(path, root)
+            keep.update(saved & dependencies)
+            if dependencies and path.parent == home:
+                keep.add(path.name)
             path = dest
         if path.is_dir() and path not in visited:
             visited.add(path)
