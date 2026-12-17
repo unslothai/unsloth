@@ -731,6 +731,9 @@ _TWO_IMAGES = {"init_image": "a", "reference_images": ["b"], "workflow": "refere
         ),
         ({"init_image": "a"}, [], "a smaller size."),
         ({"init_image": "a", "mask_image": "m"}, _SIZES, "a smaller size."),
+        ({"init_image": "a", "upscale": 2.0}, _SIZES, "a smaller size."),
+        # 1.0 is no upscale: the image is a reference.
+        ({"init_image": "a", "upscale": 1.0}, _SIZES, f"{_DETAIL} or a smaller size."),
         # No input images: the general text.
         ({}, _SIZES, "a smaller size, fewer steps, or a smaller batch."),
     ],

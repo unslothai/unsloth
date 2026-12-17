@@ -57773,7 +57773,7 @@ async def _input_image_memory_remedies(request: Any, backend: Any, status: Any) 
     remedies = ["fewer input images"] if request.reference_images else []
     allowed = ((status or {}).get("conditioning") or {}).get("reference_resolutions") or []
     # With no named workflow, a mask or an upscale redraws the source and takes no reference resolution.
-    redraw = request.workflow is None and (request.mask_image or request.upscale)
+    redraw = request.workflow is None and (request.mask_image or (request.upscale or 0) > 1)
     used = request.reference_resolution or DEFAULT_REFERENCE_RESOLUTION
     if allowed and not redraw and min(allowed) < used:
         remedies.append("a lower reference detail (reference_resolution in the API)")
