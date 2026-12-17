@@ -8960,6 +8960,18 @@ def test_hermes_resume_follows_a_relocated_native_home(
         assert homes[-1] == original
         assert (homes[-1] / "state.db").read_bytes() == b"session"
 
+    if secondary:
+        root.unlink()
+        root.mkdir()
+        (root / "active_profile").write_text("work")
+        for _ in range(2):
+            assert runner.invoke(start.start_app, argv).exit_code == 0
+            assert homes[-1] != original
+            assert not (homes[-1] / "state.db").exists()
+            assert (homes[-1] / "memories").resolve() == root / "profiles" / "work" / "memories"
+            assert (original / "memories").resolve() == moved / "profiles" / "work" / "memories"
+        assert homes[-1] == homes[-2]
+
 
 def test_hermes_direct_resume_finds_legacy_id_after_new_launch(fake_studio, tmp_path, monkeypatch):
     pytest.importorskip("yaml")
@@ -8999,6 +9011,15 @@ def test_hermes_direct_resume_finds_legacy_id_after_new_launch(fake_studio, tmp_
         result = runner.invoke(start.start_app, argv + args)
         assert result.exit_code == 0, result.output
         assert homes[-1] == expected
+
+    # Before profile isolation, multiple origins shared this database.
+    other = tmp_path / "other"
+    monkeypatch.setenv("HERMES_HOME", str(other))
+    for target, legacy in (("legacy", True), ("legacy session", False), ("unknown", False)):
+        result = runner.invoke(start.start_app, argv + ["--resume", target])
+        assert result.exit_code == 0, result.output
+        assert (homes[-1] == saved) == legacy
+        assert not (saved / start._HERMES_USER_FILES_MANIFEST).exists()
 
 
 def test_hermes_bare_continue_reuses_last_profile(fake_studio, tmp_path, monkeypatch):

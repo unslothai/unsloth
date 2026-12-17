@@ -7399,15 +7399,21 @@ def _link_hermes_memories(target: Path, entry: Path) -> None:
         _rename_hermes_entry(link, target)
 
 
-def _hermes_has_session(home: Path, target: str) -> bool:
-    # Only needed when both the legacy and profile databases exist. Let Hermes
-    # handle the actual resume, including following session continuations.
+def _hermes_has_session(
+    home: Path,
+    target: str,
+    *,
+    exact_id: bool = False,
+) -> bool:
+    # Let Hermes handle the actual resume, including session continuations.
     import sqlite3
     uri = (home / "state.db").absolute().as_uri() + "?mode=ro"
     try:
         with contextlib.closing(sqlite3.connect(uri, uri = True, timeout = 1)) as db:
             if db.execute("SELECT 1 FROM sessions WHERE id = ?", (target,)).fetchone():
                 return True
+            if exact_id:
+                return False
             return (
                 db.execute(
                     "SELECT 1 FROM sessions WHERE title = ? OR instr(title, ?) = 1 LIMIT 1",
@@ -7428,15 +7434,15 @@ def _hermes_resume_legacy(home: Path, selected: Path, configured: str, target: s
         return False
     previous = _hermes_user_home(origin, follow_profile = False)
     current = _hermes_user_home(configured, follow_profile = False)
-    if not _same_hermes_path(previous, current):
-        return False
-    if not (selected / "state.db").is_file():
+    same_origin = _same_hermes_path(previous, current)
+    if (selected / "state.db").is_file():
+        if not target or _hermes_has_session(selected, target):
+            return False
+    elif same_origin:
         return True
-    return (
-        bool(target)
-        and not _hermes_has_session(selected, target)
-        and _hermes_has_session(home, target)
-    )
+    # The legacy database was shared across origins. Only an exact ID can
+    # override a different last-used origin, never a title or a bare continue.
+    return bool(target) and _hermes_has_session(home, target, exact_id = not same_origin)
 
 
 def _hermes_saved_source(home: Path) -> Optional[Path]:
@@ -7454,22 +7460,24 @@ def _hermes_session_home(home: Path, source: Path) -> Path:
     previous = _hermes_saved_source(home)
     if previous is None or _same_hermes_path(previous, source):
         return home
-    suffix = hashlib.sha256(os.fsencode(os.path.normcase(source))).hexdigest()[:16]
-    selected = home.with_name(f"hermes-{suffix}")
-    if not selected.exists():
-        # A relocated profile can retain a link at its old path. Its saved
-        # directory still carries the old hash even after the manifest updates.
-        for candidate in sorted(home.parent.glob("hermes-*")):
-            if not re.fullmatch(r"hermes-[0-9a-f]{16}", candidate.name):
-                continue
-            with contextlib.suppress(OSError, RuntimeError):
-                if (
-                    not candidate.is_symlink()
-                    and not _is_junction(candidate)
-                    and _same_hermes_path(_hermes_saved_source(candidate), source)
-                ):
-                    return candidate
-    return selected
+    # A relocated profile retains its original hash. Check the recorded
+    # source even if the old path has since been reused by a new profile.
+    for candidate in sorted(home.parent.glob("hermes-*")):
+        if not re.fullmatch(r"hermes-[0-9a-f]{16}", candidate.name):
+            continue
+        with contextlib.suppress(OSError, RuntimeError):
+            if (
+                not candidate.is_symlink()
+                and not _is_junction(candidate)
+                and _same_hermes_path(_hermes_saved_source(candidate), source)
+            ):
+                return candidate
+    digest = hashlib.sha256(os.fsencode(os.path.normcase(source)))
+    while True:
+        selected = home.with_name(f"hermes-{digest.hexdigest()[:16]}")
+        if not os.path.lexists(selected):
+            return selected
+        digest.update(b"\0")
 
 
 def _hermes_linked_entries(home: Path, source: Path) -> set[str]:
@@ -7526,8 +7534,14 @@ def _link_hermes_entry(entry: Path, target: Path) -> Optional[str]:
 def _link_hermes_user_files(home: Path, source: Path) -> None:
     manifest = home / _HERMES_USER_FILES_MANIFEST
     state = _read_json_object(manifest) or {}
+    previous = state.get("source")
     state["source"] = str(source)
     try:
+        moved = (
+            isinstance(previous, str)
+            and Path(previous) != source
+            and Path(previous).resolve(strict = False) == source
+        )
         source.mkdir(parents = True, exist_ok = True, mode = 0o700)
         keep = _hermes_linked_entries(home, source)
     except (OSError, RuntimeError) as exc:
@@ -7543,9 +7557,11 @@ def _link_hermes_user_files(home: Path, source: Path) -> None:
         try:
             if name != "SOUL.md":
                 entry.mkdir(parents = True, exist_ok = True, mode = 0o700)
-            if _same_hermes_path(entry, target):
+            # Refresh links through an old alias before its pathname can be reused.
+            linked = target.is_symlink() or _is_junction(target)
+            if _same_hermes_path(entry, target) and not (moved and linked):
                 continue
-            if target.is_symlink() or _is_junction(target):
+            if linked:
                 _backup_hermes_entry(target, entry)
             elif name in state and os.path.lexists(target):
                 _backup_hermes_entry(target, entry, baseline = state[name])
