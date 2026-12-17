@@ -153,30 +153,26 @@ def test_unknown_posix_class_matches_nothing():
     assert not gitignore.Matcher(rules).is_ignored("b.md", False)
 
 
-def test_unterminated_classes_do_not_rescan_the_same_suffix(monkeypatch):
-    token = gitignore._CLASS_TOKEN
-
-    class CountingToken:
-        calls = 0
-
-        def match(self, *args):
-            self.calls += 1
-            return token.match(*args)
-
-    counting_token = CountingToken()
-    monkeypatch.setattr(gitignore, "_CLASS_TOKEN", counting_token)
-    pattern = "[" * 256 + r"\].md"
-    rules = gitignore.parse(pattern, "")
-
-    assert gitignore.Matcher(rules).is_ignored(pattern.replace("\\", ""), False)
-    assert counting_token.calls <= len(pattern)
+@pytest.mark.parametrize(
+    "pattern, ignored, kept",
+    [
+        ("[a-[:digit:]]x", "d]x", "1]x"),
+        ("[Z-/]", "Z", "A"),
+        ("[[-/]x", "[x", "ax"),
+        ("[[:digit:]-z]", "-", "a"),
+    ],
+)
+def test_ranges_follow_wildmatch(pattern, ignored, kept):
+    matcher = gitignore.Matcher(tuple(gitignore.parse(pattern, "")))
+    assert matcher.is_ignored(ignored, False)
+    assert not matcher.is_ignored(kept, False)
 
 
-def test_unterminated_outer_class_can_leave_a_closed_inner_class():
-    rules = gitignore.parse("[[:digit:]", "")
-    matcher = gitignore.Matcher(rules)
-    assert matcher.is_ignored("[d", False)
-    assert not matcher.is_ignored("[7", False)
+@pytest.mark.parametrize(
+    "pattern", ["[", "foo[", "[[:digit:]", "[a\\", "[[::]]", "[[:a:b:]]", "[" * 20000 + "\\].md"]
+)
+def test_patterns_git_aborts_on_match_nothing(pattern):
+    assert gitignore.parse(pattern, "") == []
 
 
 def _write(

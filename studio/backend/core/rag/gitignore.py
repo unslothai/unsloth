@@ -11,7 +11,6 @@ from dataclasses import dataclass
 
 MAX_GITIGNORE_BYTES = 256 * 1024
 _MAX_GLOBSTARS = 3
-_CLASS_TOKEN = re.compile(r"\[:([^\]:]*):\]|\\.|[^\]]", re.DOTALL)
 _POSIX_CLASSES = {
     "alnum": "A-Za-z0-9",
     "alpha": "A-Za-z",
@@ -36,51 +35,64 @@ class Rule:
     dir_only: bool
 
 
-def _character_class(pattern: str, start: int, unclosed: set[int]) -> tuple[str, int]:
-    """Match one character, with POSIX classes using Git's ASCII definitions."""
-    index = start + 1
-    negate = pattern[index : index + 1] in ("!", "^")
-    index += negate
-    literals = []
-    if pattern[index : index + 1] == "]":
-        literals.append(r"\]")
-        index += 1
-    choices = []
-    unknown = False
-    visited = []
-    while index not in unclosed and (match := _CLASS_TOKEN.match(pattern, index)):
-        visited.append(index)
-        token, name = match[0], match[1]
-        if name is None:
-            literals.append(token if token == "-" else re.escape(token[-1]))
-        else:
-            if literals:
-                choices.append("[" + "".join(literals) + "]")
-                literals.clear()
-            chars = _POSIX_CLASSES.get(name)
-            if chars is None:
-                unknown = True
-            else:
-                choices.append(f"[{chars}]")
-        index = match.end()
-    if index == len(pattern) or index in unclosed:
-        # Later scans can stop at these token boundaries without looking at the suffix again.
-        unclosed.update(visited)
-        return r"\[", start
-    if unknown:
-        return "(?!)", index
-    if literals:
-        choices.append("[" + "".join(literals) + "]")
-    body = "|".join(choices)
-    return (f"(?!{body})[^/]" if negate else f"(?!/)(?:{body})"), index
+def _character_class(pattern: str, start: int) -> tuple[str | None, int]:
+    """Git's wildmatch bracket expression at ``pattern[start]``: (regex, index of its "]"), or
+    (None, _) where git aborts the whole match (unclosed, unknown or malformed "[:class:]")."""
+    n = len(pattern)
+    i = start + 1
+    negate = pattern[i : i + 1] in ("!", "^")
+    i += negate
+    parts: list[str] = []
+    prev = None  # git's prev_ch: the last literal, the low end of a "-" range
+    first = True
+    while i < n and (first or pattern[i] != "]"):
+        first = False
+        c = pattern[i]
+        if c == "\\":
+            i += 1
+            if i == n:
+                return None, i
+            c = pattern[i]
+        elif c == "-" and prev is not None and i + 1 < n and pattern[i + 1] != "]":
+            i += 1
+            high = pattern[i]
+            if high == "\\":
+                i += 1
+                if i == n:
+                    return None, i
+                high = pattern[i]
+            # The low end already matched as a literal; a reversed range adds nothing.
+            if prev <= high:
+                parts.append(f"{re.escape(prev)}-{re.escape(high)}")
+            prev = None
+            i += 1
+            continue
+        elif c == "[" and pattern[i + 1 : i + 2] == ":":
+            end = pattern.find("]", i + 2)
+            if end == -1:
+                return None, i
+            if end > i + 2 and pattern[end - 1] == ":":
+                chars = _POSIX_CLASSES.get(pattern[i + 2 : end - 1])
+                if chars is None:
+                    return None, i
+                parts.append(chars)
+                prev = None
+                i = end + 1
+                continue
+        parts.append(re.escape(c))
+        prev = c
+        i += 1
+    if i == n:
+        return None, i
+    body = "".join(parts)
+    # WM_PATHNAME: neither form matches "/".
+    return (f"[^/{body}]" if negate else f"(?!/)[{body}]"), i
 
 
-def _tokens(pattern: str) -> list[tuple[str, str]]:
-    """(kind, regex) pairs: "star", "char" (one non-"/" character), or "other"."""
+def _tokens(pattern: str) -> list[tuple[str, str]] | None:
+    """(kind, regex) pairs: "star", "char" (one non-"/" character), or "other"; None if git never matches."""
     out: list[tuple[str, str]] = []
     i, n = 0, len(pattern)
-    last_bracket = pattern.rfind("]")
-    unclosed: set[int] = set()
     while i < n:
         c = pattern[i]
         if c == "*":
@@ -98,8 +110,10 @@ def _tokens(pattern: str) -> list[tuple[str, str]]:
             out.append(("star", "[^/]*"))
         elif c == "?":
             out.append(("char", "[^/]"))
-        elif c == "[" and i < last_bracket:
-            regex, i = _character_class(pattern, i, unclosed)
+        elif c == "[":
+            regex, i = _character_class(pattern, i)
+            if regex is None:
+                return None
             out.append(("char", regex))
         else:
             if c == "\\" and i + 1 < n:
@@ -110,8 +124,10 @@ def _tokens(pattern: str) -> list[tuple[str, str]]:
     return out
 
 
-def _translate(pattern: str) -> str:
+def _translate(pattern: str) -> str | None:
     tokens = _tokens(pattern)
+    if tokens is None:
+        return None
     out: list[str] = []
     i, n = 0, len(tokens)
     while i < n:
@@ -160,6 +176,8 @@ def parse(text: str, base: str) -> list[Rule]:
         anchored = "/" in line
         line = line.lstrip("/")
         body = _translate(line)
+        if body is None:
+            continue
         if not anchored:
             body = "(?:.*/)?" + body
         # Each "**/" multiplies the depths tried; real rules use one or two.
@@ -168,7 +186,7 @@ def parse(text: str, base: str) -> list[Rule]:
         try:
             regex = re.compile(f"^{body}$", re.DOTALL)
         except re.error:
-            # A malformed class like "[z-a]" matches nothing in git; it must not fail the scan.
+            # A rule the translator got wrong must not fail the scan.
             continue
         rules.append(Rule(base, regex, negate, dir_only))
     return rules
