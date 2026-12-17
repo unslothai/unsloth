@@ -24,7 +24,7 @@ const GENERAL = ["org/Coder-1", "unsloth/Coder-B", "org/Coder-2", "unsloth/Coder
 const PRIORITY = ["unsloth/Pinned-1", "unsloth/Pinned-2"];
 
 /** Hub listings held open until the test releases them, so ordering is observable. */
-function fakeHub() {
+function fakeHub(supplemental: string[] = []) {
   const requests: HubRequest[] = [];
   const unhandled: unknown[] = [];
   const fetchWithTimeout = (input: string, init?: RequestInit) =>
@@ -46,7 +46,7 @@ function fakeHub() {
           const names = url.pathname.startsWith("/api/models/")
             ? [url.pathname.slice("/api/models/".length)]
             : url.searchParams.has("filter")
-              ? []
+              ? supplemental
               : author === "unsloth"
               ? url.searchParams.get("search")
                 ? UNSLOTH
@@ -85,7 +85,11 @@ function fakeHub() {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     let left = params.limit ?? Infinity;
     for (const item of (await res.json()) as { id: string; pipeline_tag: string }[]) {
-      yield { name: item.id, task: item.pipeline_tag };
+      yield {
+        name: item.id,
+        task: item.pipeline_tag,
+        ...(supplemental.length && !params.search.tags ? { gguf: { context_length: 8192 } } : {}),
+      };
       if (--left <= 0) return;
     }
   }
@@ -386,6 +390,23 @@ test("a failed supplemental GGUF request leaves both ordinary listings usable", 
   for (const request of hub.requests) {
     request.release(kind(request) === "gguf" ? 503 : undefined);
   }
+  const rows = [nameOf((await first).value)];
+  for await (const row of iter) rows.push(nameOf(row));
+  assert.deepEqual(rows, [...UNSLOTH.slice(0, 3), "org/Coder-1", "org/Coder-2", "unsloth/Coder-D", "org/Coder-3"]);
+  assert.deepEqual(hub.unhandled, []);
+});
+
+test("failed supplemental context metadata keeps owner and general results", { timeout: 5000 }, async (t) => {
+  const hub = fakeHub(["unsloth/Coder-Extra-GGUF"]);
+  t.after(hub.dispose);
+  const iter = load(hub).open("coder", { filters: { minContext: 4096 } });
+  const first = iter.next();
+  await ticks();
+  for (const request of hub.requests) request.release();
+  await ticks();
+  const config = hub.requests.find((r) => r.url.pathname.endsWith("/config.json"));
+  assert.ok(config);
+  config.release(429);
   const rows = [nameOf((await first).value)];
   for await (const row of iter) rows.push(nameOf(row));
   assert.deepEqual(rows, [...UNSLOTH.slice(0, 3), "org/Coder-1", "org/Coder-2", "unsloth/Coder-D", "org/Coder-3"]);

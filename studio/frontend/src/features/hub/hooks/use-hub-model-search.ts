@@ -437,23 +437,24 @@ async function* mergedModelIterator(
         : 1;
     const ranked = async function* () {
       const pool: unknown[] = [];
-      // This listing only improves ranking. A missing filter endpoint must
-      // leave the ordinary owner and community listings usable.
-      try {
-        for await (const model of ggufs.read()) pool.push(model);
-      } catch {
-        signal?.throwIfAborted();
-        return;
-      }
+      for await (const model of ggufs.read()) pool.push(model);
       yield* pool.sort((a, b) => named(a) - named(b));
     };
-    lanes.push([ranked(), UNSLOTH_QUERY_PREFETCH, ggufs.cancel]);
+    const supplemental = async function* () {
+      // Both the ranking request and its per-model metadata are optional.
+      try {
+        yield* filterPriority ? filterPriority(ranked()) : ranked();
+      } catch {
+        signal?.throwIfAborted();
+      }
+    };
+    lanes.push([supplemental(), UNSLOTH_QUERY_PREFETCH, ggufs.cancel]);
   }
   const head = unslothListing(
     sortBy,
     filterPriority || parameterFilter || keepUnslothRow ? undefined : limit,
   );
-  lanes.push([head.read(), limit, head.cancel]);
+  lanes.push([filterPriority ? filterPriority(head.read()) : head.read(), limit, head.cancel]);
   const general = prefetchListing(
     (generalSignal) =>
       mergeTaskIterators(
@@ -483,7 +484,7 @@ async function* mergedModelIterator(
     for (const [lane, cap] of lanes) {
       let count = 0;
       let rejected = 0;
-      for await (const model of filterPriority ? filterPriority(lane) : lane) {
+      for await (const model of lane) {
         if (model === null) {
           yield null;
           if (++rejected >= UNSLOTH_FILTER_REJECT_LIMIT) break;
@@ -1414,7 +1415,11 @@ export function useHubModelSearch(
       const fetchJson = (path: string) => {
         let request = metadata.get(path);
         if (!request) {
-          request = requestJson(path);
+          request = requestJson(path).catch((error) => {
+            // An optional ranking lookup must not poison an ordinary listing.
+            metadata.delete(path);
+            throw error;
+          });
           metadata.set(path, request);
         }
         return request;
