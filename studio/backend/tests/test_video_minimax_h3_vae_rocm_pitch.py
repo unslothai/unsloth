@@ -63,6 +63,7 @@ def gfx1151(monkeypatch, tmp_path):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(H, "is_rocm_torch", lambda _torch: True)
     monkeypatch.setattr(H, "cuda_fast_path_available", lambda vae = None: False)
+    monkeypatch.setattr(H.sys, "platform", "linux")
     monkeypatch.setattr(wp, "_DEVICE_TYPES", ("cpu",))
     monkeypatch.setattr(wp, "_arch", lambda _d: "gfx1151")
     monkeypatch.setattr(tunableop, "is_active", lambda: False)
