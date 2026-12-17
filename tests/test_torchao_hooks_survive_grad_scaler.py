@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""accelerate's AcceleratedOptimizer under a GradScaler (fp16 training) saves the inner optimizer's step at prepare()
-and puts it back after every step. transformers 5 creates the scheduler after prepare(), so the step hooks the
-Trainer's create_scheduler installs (torchao 8-bit / 4-bit Triton steps, chunked step) were dropped on the first
-step and torchao's own step ran instead. create_scheduler now points accelerate's saved step at the hook. CPU only."""
-
 import importlib.util
 import os
 import subprocess
@@ -29,8 +24,6 @@ def _load():
 
 
 class _Scaled:
-    """The two attributes accelerate's AcceleratedOptimizer keeps under a GradScaler, and its restore after step()."""
-
     def __init__(self, optimizer):
         self.optimizer = optimizer
         self.param_groups = optimizer.param_groups
@@ -62,7 +55,7 @@ def _run(refresh):
     inner = torch.optim.AdamW([p], lr = 0.1)
     wrapper = _Scaled(inner)  # prepare() before the scheduler, as transformers 5 orders it
     calls = []
-    _hook(inner, calls)  # what create_scheduler installs
+    _hook(inner, calls)
     if refresh:
         sr._refresh_accelerate_saved_step(wrapper)
     for _ in range(3):
@@ -73,7 +66,6 @@ def _run(refresh):
 
 def test_hook_dropped_without_refresh():
     calls, inner, _, _ = _run(False)
-    # the first step runs the patched copy of the step saved at prepare(): the hook never runs
     assert calls == []
     assert "step" in vars(inner) and inner.step.__func__ is not None
 
@@ -91,13 +83,13 @@ def test_refresh_is_a_no_op_without_a_scaler_or_a_new_hook():
     p = torch.nn.Parameter(torch.ones(4))
     inner = torch.optim.AdamW([p], lr = 0.1)
     plain = types.SimpleNamespace(optimizer = inner, param_groups = inner.param_groups)
-    sr._refresh_accelerate_saved_step(plain)  # no scaler: nothing saved, nothing to point
+    sr._refresh_accelerate_saved_step(plain)
     assert not hasattr(plain, "_optimizer_original_step_method")
     wrapper = _Scaled(inner)
     patched = wrapper._optimizer_patched_step_method
-    sr._refresh_accelerate_saved_step(wrapper)  # no hook installed since prepare(): unchanged
+    sr._refresh_accelerate_saved_step(wrapper)
     assert wrapper._optimizer_patched_step_method is patched
-    sr._refresh_accelerate_saved_step(inner)  # a bare optimizer: nothing to do
+    sr._refresh_accelerate_saved_step(inner)
 
 
 REAL = r"""
@@ -128,7 +120,7 @@ for refresh in (False, True):
 
 
 def test_real_accelerated_optimizer_with_a_grad_scaler():
-    """The same, through accelerate's real AcceleratedOptimizer and a CPU GradScaler (own process: global state)."""
+    """Through accelerate's real AcceleratedOptimizer and a CPU GradScaler (own process: global state)."""
     if not hasattr(torch, "amp") or not hasattr(torch.amp, "GradScaler"):
         pytest.skip("torch.amp.GradScaler needs torch >= 2.3")
     out = subprocess.run(

@@ -2245,9 +2245,7 @@ def _turned_off_in_optim_args(args):
 
 
 def _refresh_accelerate_saved_step(optimizer):
-    """accelerate's AcceleratedOptimizer under a GradScaler saves the inner optimizer's step at prepare() and puts that
-    saved step back after every step(). transformers 5 builds the scheduler after prepare(), so a step hook installed
-    here would be dropped on the first step: point accelerate's saved step (and its scaler-patched copy) at it."""
+    """Re-point accelerate's GradScaler-saved step at inner.step: step hooks added after prepare() would be dropped."""
     seen = set()
     while optimizer is not None and id(optimizer) not in seen:
         seen.add(id(optimizer))
