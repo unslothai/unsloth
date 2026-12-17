@@ -9252,6 +9252,40 @@ html[data-glass="liquid-3d"][data-glass-menus][data-glass-motion].dark :is([data
   --glass-lift: 0 0 8px 0 color-mix(in srgb, var(--background) 75%, transparent);
 }
 
+/* WebKitGTK without compositing (webkit-no-compositing, main.tsx) never draws a backdrop-filter, so every glass
+   surface showed the layers under it (#23920). There Glass keeps the dense fills of the paused state above. */
+html[data-glass].webkit-no-compositing {
+  --glass-read-floor: 96% !important;
+  --glass-opacity: 1 !important;
+}
+html[data-glass][data-glass-menus].webkit-no-compositing :is([data-slot$="menu-content"], [data-slot$="menu-sub-content"], [data-slot="select-content"], [data-slot="combobox-content"], [data-slot="popover-content"], [data-slot="hover-card-content"], .menu-soft-surface, .menu-soft-surface-up, .dropdown-surface) {
+  --glass-menu-fill: color-mix(in srgb, var(--glass-page-popover) 96%, transparent) !important;
+}
+html[data-glass].webkit-no-compositing :is([data-slot="chat-settings-panel"], [data-slot$="popover-content"], [data-slot="dialog-content"], [data-slot="sheet-content"], [data-slot$="menu-content"]) .sticky {
+  --background: var(--glass-page-bg);
+  --card: var(--glass-page-card);
+  --popover: var(--glass-page-popover);
+  --muted: var(--glass-page-muted);
+  --secondary: var(--glass-page-secondary);
+  --color-background: var(--background);
+  --color-card: var(--card);
+  --color-popover: var(--popover);
+  --color-muted: var(--muted);
+  --color-secondary: var(--secondary);
+}
+html[data-glass].webkit-no-compositing :is([data-slot$="menu-content"], [data-slot$="menu-sub-content"], [data-slot="select-content"], [data-slot="combobox-content"], [data-slot="popover-content"], [data-slot="hover-card-content"], .menu-soft-surface, .menu-soft-surface-up, .dropdown-surface) .sticky {
+  background-color: var(--glass-page-popover) !important;
+}
+html[data-glass].webkit-no-compositing [data-slot="dialog-content"] .sticky {
+  background-color: color-mix(in srgb, var(--glass-page-bg) 96%, transparent) !important;
+}
+html[data-glass][data-glass-menus].webkit-no-compositing .composer-run-settings :is([data-config-header-row], [data-pinned-footer])::before {
+  background: color-mix(in srgb, var(--glass-page-popover) 96%, transparent);
+}
+html[data-glass][data-glass-menus].webkit-no-compositing :is(.tooltip-compact, .tooltip-rich) {
+  background-color: var(--tooltip-bg) !important;
+}
+
 /* WebKitGTK only (data-glass-cpu, set by WindowMaterialMount): its CPU painter redraws these on every
    paint of the surface. Glass keeps its live blur, its fills and its strength there; only the two paint
    costs below are swapped out. */
