@@ -74,6 +74,16 @@ export function sameConnectorView(a: ConnectorView, b: ConnectorView): boolean {
   return a.kind === b.kind;
 }
 
+// "mcp.example.com/mcp" is what people paste; only a bare host gets a scheme, never a command or another scheme.
+export function completeConnectorUrl(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed || /\s/.test(trimmed) || /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) return trimmed;
+  const host = trimmed.split(/[/?#]/, 1)[0].replace(/:\d+$/, "");
+  const local = host === "localhost" || host === "[::1]" || /^127(\.\d{1,3}){3}$/.test(host);
+  if (!local && !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(host)) return trimmed;
+  return `${local ? "http" : "https"}://${trimmed}`;
+}
+
 export function canParseUrl(value: string): boolean {
   return parseUrl(value) !== null;
 }

@@ -287,6 +287,7 @@ class McpOAuthFlowResponse(BaseModel):
     status: Literal["starting", "waiting", "finishing", "connected", "failed", "cancelled"]
     authorization_url: Optional[str] = None
     error: Optional[str] = None
+    needs_client: bool = False
     tool_count: Optional[int] = None
 
 

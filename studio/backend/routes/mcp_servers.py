@@ -46,6 +46,7 @@ from core.inference.mcp_client import (
     clear_oauth_tokens_async,
     close_mcp_sessions,
     complete_oauth_signin,
+    connection_error_detail,
     disabled_tool_names,
     tool_enabled,
     oauth_sign_in_state,
@@ -103,7 +104,7 @@ from models.mcp_servers import (
 )
 from storage import mcp_servers_db
 from utils.account_context import current_account_id
-from utils.utils import safe_curated_detail, log_and_http_error
+from utils.utils import log_and_http_error
 
 logger = structlog.get_logger(__name__)
 
@@ -1010,8 +1011,11 @@ async def _refresh_tools(server_id: str, server: dict) -> McpServerProbeResult:
         ):
             # Start the cool-off so the next send does not re-hang; a row changed mid-probe must not be parked
             record_probe_failure(server_id, use_oauth, exc)
-        detail = stdio_probe_error(server["url"], safe_curated_detail(exc), stderr)
-        return McpServerProbeResult(ok = False, error = oauth_probe_error(detail, exc, use_oauth))
+        detail = stdio_probe_error(
+            server["url"], connection_error_detail(exc, server["url"]), stderr
+        )
+        local_callback = use_oauth and server.get("oauth_flow") != OAUTH_FLOW_WEB
+        return McpServerProbeResult(ok = False, error = oauth_probe_error(detail, exc, local_callback))
 
     current = mcp_servers_db.get_server(server_id)
     if current is not None and not any(
@@ -1155,8 +1159,9 @@ async def _test_server(url: str, headers, use_oauth: bool, oauth: dict) -> McpSe
             stderr = stderr.tail or None,
             exc_info = True,
         )
-        detail = stdio_probe_error(url, safe_curated_detail(exc), stderr)
-        return McpServerProbeResult(ok = False, error = oauth_probe_error(detail, exc, use_oauth))
+        detail = stdio_probe_error(url, connection_error_detail(exc, url), stderr)
+        local_callback = use_oauth and oauth.get("oauth_flow") != OAUTH_FLOW_WEB
+        return McpServerProbeResult(ok = False, error = oauth_probe_error(detail, exc, local_callback))
 
     return McpServerProbeResult(ok = True, tool_count = len(tools))
 
@@ -1493,12 +1498,19 @@ def _oauth_row_or_404(server_id: str) -> dict:
 
 
 @serialize_mcp_server_mutation
-async def _on_signed_in(server: dict, tools, session: str) -> None:
+async def _on_signed_in(server: dict, tools, session: Optional[str]) -> None:
     if not _row_still_matches(server["id"], server, ignore = frozenset({"is_enabled"})):
         raise mcp_connectors.SignInError("Connector settings changed. Please sign in again.")
-    mcp_servers_db.update_server(
-        server["id"], {"oauth_flow": OAUTH_FLOW_WEB, "oauth_session": session}
-    )
+    if session is None:
+        # The server answered without a sign-in: keep it as a plain connector, not a signed-out one.
+        changes = dict.fromkeys(
+            ("oauth_flow", "oauth_session", "oauth_client_id", "oauth_client_secret"), None
+        )
+        changes.update(use_oauth = False, oauth_callback_host = None)
+        tools.use_oauth, tools.oauth_session = False, None
+    else:
+        changes = {"oauth_flow": OAUTH_FLOW_WEB, "oauth_session": session}
+    mcp_servers_db.update_server(server["id"], changes)
     invalidate_tool_cache(server["id"])
     cache_tools(server["id"], tools)
 

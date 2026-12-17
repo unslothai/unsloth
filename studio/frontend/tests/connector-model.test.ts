@@ -13,6 +13,7 @@ import type { McpServerConfig } from "../src/features/chat/api/mcp-servers-api.t
 import type { ConnectorEntry } from "../src/features/connectors/api.ts";
 import {
   canParseUrl,
+  completeConnectorUrl,
   discordInstallUrl,
   parseSlackCredentials,
   connectorEdits,
@@ -167,6 +168,16 @@ test("URL checks do not need URL.canParse, which WebKit before 17 lacks", (conte
     entry.isDirectory() ? files(join(dir, entry.name)) : /\.tsx?$/.test(entry.name) ? [join(dir, entry.name)] : []);
   for (const file of files(fileURLToPath(new URL("../src/", import.meta.url)))) {
     assert.doesNotMatch(readFileSync(file, "utf8"), /URL\.canParse/, file);
+  }
+});
+
+test("a pasted host gets a scheme; commands and other schemes are left for validation", () => {
+  assert.equal(completeConnectorUrl(" mcp.example.com/mcp "), "https://mcp.example.com/mcp");
+  assert.equal(completeConnectorUrl("localhost:8000/mcp"), "http://localhost:8000/mcp");
+  assert.equal(completeConnectorUrl("127.0.0.1:8765/mcp"), "http://127.0.0.1:8765/mcp");
+  assert.equal(completeConnectorUrl("http://example.com/mcp"), "http://example.com/mcp");
+  for (const kept of ["", "npx -y some-server", "ftp://example.com/mcp", "example", "javascript:alert(1)"]) {
+    assert.equal(completeConnectorUrl(kept), kept);
   }
 });
 

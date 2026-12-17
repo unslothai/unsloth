@@ -33,6 +33,7 @@ export interface SignInFlow {
   status: "starting" | "waiting" | "finishing" | "connected" | "failed" | "cancelled";
   authorization_url: string | null;
   error: string | null;
+  needs_client?: boolean;
   tool_count: number | null;
 }
 

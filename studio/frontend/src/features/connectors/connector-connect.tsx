@@ -17,7 +17,9 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { submitDropboxCode, type ConnectorAuth, type ConnectorEntry } from "./api";
 import { ConnectorAddress, ConnectorError, ConnectorLogo, CopyField, FieldRow, SetupStep, SubpageHeader } from "./connector-layout";
-import { canParseUrl, parseSlackCredentials, slackAppSetup, slackPermissionsChanged } from "./connector-model";
+import {
+  canParseUrl, completeConnectorUrl, parseSlackCredentials, slackAppSetup, slackPermissionsChanged,
+} from "./connector-model";
 import { connectorCallbackUrl, type SignInState } from "./use-connector-sign-in";
 
 export interface ConnectValues {
@@ -131,6 +133,7 @@ export function SignInWaiting({ name, state, onReopen, onCancel }: {
     return <DropboxCode key={state.flowId} flowId={state.flowId} onCancel={onCancel} onReopen={onReopen} />;
   }
   const finishing = state.status === "finishing";
+  const link = state.status === "waiting" ? state.authorizationUrl : null;
   return (
     <div
       role="status"
@@ -149,6 +152,19 @@ export function SignInWaiting({ name, state, onReopen, onCancel }: {
         </div>
       </div>
       <div className="flex flex-wrap justify-end gap-2">
+        {link && (
+          <Button
+            type="button" size="sm" variant="ghost" data-connector-copy-link=""
+            onClick={() => {
+              navigator.clipboard.writeText(link).then(
+                () => toast.success(t("linkMenu.linkCopied")),
+                () => toast.error(t("linkMenu.copyFailed")),
+              );
+            }}
+          >
+            {t("linkMenu.copyLink")}
+          </Button>
+        )}
         {state.status === "waiting" && (
           <Button type="button" size="sm" variant={state.popupBlocked ? "primary" : "ghost"} onClick={onReopen}>
             <HugeiconsIcon icon={ArrowUpRight01Icon} data-icon="inline-start" />
@@ -190,8 +206,10 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
   }));
   const [slackAppOpened, setSlackAppOpened] = useState(false);
   const [urlTouched, setUrlTouched] = useState(false);
-  const [showAdvanced, setShowAdvanced] = useState(Boolean(editing?.oauth_client_id));
+  const [advancedToggled, setShowAdvanced] = useState(Boolean(editing?.oauth_client_id));
   const set = (patch: Partial<ConnectValues>) => setValues((current) => ({ ...current, ...patch }));
+  // Open when the provider asked for the user's own OAuth app, and never hide a client that was typed in.
+  const showAdvanced = advancedToggled || Boolean(signIn?.needsClient) || Boolean(values.clientId.trim());
   const custom = entry === null;
   const advancedHeaders = custom && Object.keys(editing?.headers ?? {}).length > 1;
   const name = custom ? values.name.trim() || "MCP" : entry.name;
@@ -201,7 +219,8 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
   const needsClient = Boolean(entry?.needs_client || ((slack || dropbox) && editing?.oauth_client_id));
   const newSlack = !editing && slack;
   const accessChanged = Boolean(editing && values.slackPermissions && slackPermissionsChanged(editing, values.slackPermissions));
-  const urlOk = /^https?:\/\//i.test(values.url.trim()) && canParseUrl(values.url.trim());
+  const url = completeConnectorUrl(values.url);
+  const urlOk = /^https?:\/\//i.test(url) && canParseUrl(url);
   const invalidUrl = urlTouched && Boolean(values.url.trim()) && !urlOk;
   const keepsSavedToken = Boolean(
     custom && editing && editingHeader && values.auth === "token" &&
@@ -278,7 +297,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
         className="flex w-full max-w-[calc(640px*var(--ui-space-scale,1))] flex-col gap-5"
         onSubmit={(event) => {
           event.preventDefault();
-          if (canSubmit) onConnect(values);
+          if (canSubmit) onConnect(custom ? { ...values, url } : values);
         }}
       >
         <div className="flex items-start gap-3.5">
@@ -365,7 +384,10 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
                     autoCorrect="off"
                     aria-invalid={invalidUrl}
                     aria-describedby={invalidUrl ? "connector-url-error" : undefined}
-                    onBlur={() => setUrlTouched(true)}
+                    onBlur={() => {
+                      setUrlTouched(true);
+                      if (url !== values.url) set({ url });
+                    }}
                     disabled={advancedHeaders}
                     value={values.url}
                     placeholder="https://example.com/mcp"
@@ -454,7 +476,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
                   <button
                     type="button"
                     aria-expanded={showAdvanced}
-                    onClick={() => setShowAdvanced((open) => !open)}
+                    onClick={() => setShowAdvanced(!showAdvanced)}
                     className="flex w-full items-center gap-2 rounded-sm text-start text-sm font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                   >
                     <ChevronDownIcon className={showAdvanced ? "size-4" : "size-4 -rotate-90 rtl:rotate-90"} />

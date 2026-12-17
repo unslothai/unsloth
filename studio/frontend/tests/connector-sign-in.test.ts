@@ -216,6 +216,23 @@ test("changing the language mid sign-in keeps the flow; only unmount cancels it"
   assert.deepEqual(results.map((result) => result.cancelled), [true]);
 });
 
+test("a provider without client registration is remembered so the form can ask for an OAuth app", async (context) => {
+  browserWindow(context);
+  const harness = hookHarness();
+  const { useConnectorSignIn } = loadSignIn(harness, {
+    tauri: true,
+    start: async () => ({
+      status: "failed", flow_id: "flow", server_id: "s1", tool_count: null, needs_client: true,
+      error: "Create an OAuth app",
+    }),
+  });
+  const useSignIn = () => useConnectorSignIn(() => undefined);
+  await harness.render(useSignIn).start("s1");
+  const state = harness.render(useSignIn).states.s1;
+  assert.deepEqual([state.status, state.needsClient, state.error], ["failed", true, "Create an OAuth app"]);
+  harness.unmount();
+});
+
 test("a transient poll failure is retried; a flow the backend no longer has fails", async (context) => {
   const browser = browserWindow(context);
   const harness = hookHarness();

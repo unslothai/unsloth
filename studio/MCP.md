@@ -28,6 +28,11 @@ the server, keeping its project references and tool settings.
 `/api/mcp/servers/oauth/callback` at the Studio address you opened. If the provider needs
 an OAuth client, register the exact redirect URL Studio shows; a new Studio address may
 need another redirect URL. Wait for Studio to exchange the code and list the tools.
+**Copy link** gives the same sign-in page for another browser or device.
+
+A custom connector left on **OAuth 2.0** whose server asks for no sign-in is saved without
+one. When a provider does not register apps automatically, Studio opens **Advanced** so you
+can enter the client ID and secret of an OAuth app you created with that provider.
 
 Each connector's web sign-in is stored separately on the backend, even when two servers
 share a URL. Cancelling an account switch keeps the previous sign-in. A migrated legacy

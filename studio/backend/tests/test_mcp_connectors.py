@@ -9,6 +9,7 @@ import sys
 import time
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -234,11 +235,168 @@ def test_callback_url_accepts_only_studio_addresses():
 def test_sign_in_failure_is_unwrapped_without_the_311_builtin(monkeypatch):
     import builtins
 
-    group = mcp_connectors._ExceptionGroup("tasks", [ValueError("token exchange failed")])
+    group = builtins.BaseExceptionGroup("tasks", [ValueError("token exchange failed")])
     monkeypatch.delattr(builtins, "BaseExceptionGroup")
-    error = ValueError("discovery failed")
-    assert mcp_connectors._innermost(error) is error
-    assert str(mcp_connectors._innermost(group)) == "token exchange failed"
+    detail = partial(mcp_client.connection_error_detail, url = "https://x.example/mcp")
+    assert detail(ValueError("discovery failed")) == "discovery failed"
+    assert detail(group) == "token exchange failed"
+
+
+def _answered(status = None, html = False):
+    error = RuntimeError("Server returned an error response")
+    error.mcp_probe_answer = {"status": status, "html": html}
+    return error
+
+
+@pytest.mark.parametrize(
+    "error, expected",
+    [
+        (TimeoutError(), "mcp.example.com did not answer in time."),
+        (RuntimeError("Timed out while waiting for response."), "did not answer in time."),
+        (
+            RuntimeError("Client failed to connect: [Errno 8] nodename nor servname provided"),
+            "Could not find mcp.example.com. Check the address for typos.",
+        ),
+        (
+            RuntimeError("Client failed to connect: All connection attempts failed"),
+            "Nothing answered at mcp.example.com.",
+        ),
+        (
+            RuntimeError("Client failed to connect: ('certificate is expired',)"),
+            "secure connection",
+        ),
+        (_answered(404), "has no MCP server at this address (HTTP 404)."),
+        (_answered(503), "is having problems (HTTP 503)."),
+        (_answered(400), "rejected the request (HTTP 400)."),
+        (_answered(200, html = True), "answered with a web page, not an MCP server."),
+        (
+            RuntimeError("Client failed to connect: Registration failed: 404 not found"),
+            "does not let apps register for sign-in automatically.",
+        ),
+        (
+            RuntimeError("Client failed to connect: Registration failed: 503 unavailable"),
+            "sign-in service is having problems (HTTP 503).",
+        ),
+        (mcp_client.McpAccessRefused(401), "The server refused the token (HTTP 401"),
+        (RuntimeError("Client failed to connect: odd"), "odd"),
+        (RuntimeError(""), "Could not connect. Try again."),
+    ],
+)
+def test_a_failed_connection_is_explained_in_plain_words(error, expected):
+    detail = mcp_client.connection_error_detail(error, "https://mcp.example.com/mcp")
+    assert expected in detail
+    for raw in (
+        "Client failed to connect",
+        "Errno",
+        "For more information check",
+        "internal error",
+    ):
+        assert raw not in detail
+
+
+def test_a_wrong_path_reports_the_status_the_server_answered(studio, oauth_server):
+    url = f"{oauth_server}/not-mcp"
+    with pytest.raises(Exception) as caught:
+        asyncio.run(mcp_client.list_tools_async(url, None, timeout = 10))
+    assert "has no MCP server at this address (HTTP 404)" in mcp_client.connection_error_detail(
+        caught.value, url
+    )
+
+
+@pytest.mark.parametrize("oauth_flow, hinted", [("web", False), (None, True)])
+def test_only_a_local_callback_sign_in_blames_the_callback_host(
+    studio, monkeypatch, oauth_flow, hinted
+):
+    async def hang(**kwargs):
+        raise asyncio.TimeoutError
+
+    monkeypatch.setattr(routes, "list_tools_async", hang)
+    server_id = _add(
+        display_name = "Acme", url = "https://x.example/mcp", use_oauth = True, oauth_flow = oauth_flow
+    ).id
+    probe = asyncio.run(routes._refresh_tools(server_id, mcp_servers_db.get_server(server_id)))
+    assert ("OAuth callback host" in probe.error) is hinted
+    assert "internal error" not in probe.error
+
+
+async def _run_flow(server_id: str):
+    flow = await _start(server_id)
+    live = mcp_connectors.get_flow(flow["flow_id"])
+    await asyncio.wait_for(live.task, 30)
+    return live
+
+
+def test_custom_server_that_needs_no_sign_in_connects_as_a_plain_connector(studio, monkeypatch):
+    _fake_client(monkeypatch, ["search"])
+    server_id = _create("https://open.example/mcp", oauth_client_id = "unused")
+    flow = asyncio.run(_run_flow(server_id))
+    assert flow.status == "connected" and flow.tool_count == 1 and flow.error is None
+    row = mcp_servers_db.get_server(server_id)
+    assert not row["use_oauth"] and row["oauth_flow"] is None and row["oauth_client_id"] is None
+    assert _states() == {}
+    assert [tool["name"] for tool in mcp_client.get_cached_tools(server_id)] == ["search"]
+
+
+def test_a_catalog_or_signed_in_connector_is_never_downgraded_to_no_sign_in(
+    studio, oauth_server, monkeypatch
+):
+    server_id = _create(f"{oauth_server}/mcp")
+    asyncio.run(_sign_in(server_id, oauth_server))
+    session = mcp_servers_db.get_server(server_id)["oauth_session"]
+    notion = mcp_connectors.get_connector("notion")
+    catalog_id = _create(notion.url, connector_id = "notion")
+    _fake_client(monkeypatch, ["search"])
+    for row_id in (server_id, catalog_id):
+        flow = asyncio.run(_run_flow(row_id))
+        assert flow.status == "failed" and "without asking for a sign-in" in flow.error
+        assert mcp_servers_db.get_server(row_id)["use_oauth"]
+    assert mcp_servers_db.get_server(server_id)["oauth_session"] == session
+
+
+def test_a_server_without_client_registration_asks_for_an_oauth_app(studio, monkeypatch):
+    async def refuse(**kwargs):
+        raise RuntimeError("Client failed to connect: Registration failed: 404 not found")
+
+    monkeypatch.setattr(mcp_client, "list_tools_async", refuse)
+    flow = asyncio.run(_run_flow(_create("https://x.example/mcp")))
+    assert flow.status == "failed" and flow.public()["needs_client"] is True
+    assert "Create an OAuth app" in flow.error and "Registration failed" not in flow.error
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_a_refresh_the_provider_could_not_serve_keeps_the_saved_login(studio, oauth_server, status):
+    url = f"{oauth_server}/mcp"
+    server_id = _create(url)
+    asyncio.run(_sign_in(server_id, oauth_server))
+    kwargs = _kwargs(server_id)
+
+    async def call(fail_refresh: bool):
+        auth = mcp_client._oauth(url, **kwargs)
+        adapter = auth.token_storage_adapter
+        tokens = await adapter.get_tokens()
+        await adapter.set_tokens(tokens.model_copy(update = {"expires_in": -60}))
+        body = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
+        accept = {"accept": "application/json, text/event-stream"}
+        request = HTTP.Request("POST", url, json = body, headers = accept)
+        flow = auth.async_auth_flow(request)
+        async with HTTP.AsyncClient() as client:
+            sent = await anext(flow)
+            while True:
+                if fail_refresh and b"grant_type=refresh_token" in sent.content:
+                    response = HTTP.Response(status, request = sent)
+                else:
+                    response = await client.send(sent)
+                try:
+                    sent = await flow.asend(response)
+                except StopAsyncIteration:
+                    return response
+
+    with pytest.raises(Exception) as caught:
+        asyncio.run(call(fail_refresh = True))
+    assert mcp_client.sign_in_required(caught.value) is None
+    assert f"HTTP {status}" in str(caught.value)
+    assert _states() == {server_id: "signed_in"}
+    assert asyncio.run(call(fail_refresh = False)).status_code != 401
 
 
 def test_web_rows_do_not_wait_minutes_for_a_browser():

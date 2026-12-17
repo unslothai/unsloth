@@ -283,6 +283,9 @@ export function ConnectorsPage() {
       } catch (error) {
         if (!mounted.current || !currentRequest()) return;
         recordProbe(server.id, newProbe(false, 0, errorText(error), false));
+        if (!quiet) {
+          toast.error(`${server.display_name} · ${t("settings.connectors.failed")}`, { description: errorText(error) });
+        }
       } finally {
         if (mounted.current && currentRequest()) clearCheck(server.id);
       }
@@ -317,8 +320,9 @@ export function ConnectorsPage() {
       }
       if (mounted.current) await reload();
       if (result.cancelled) return;
+      // The form the user is looking at shows the error itself; a toast is for when they have moved on.
       if (mounted.current && stillThere()) setConnectError(result.error);
-      if (result.error) toast.error(t("settings.connectors.failed"), { description: result.error });
+      else if (result.error) toast.error(t("settings.connectors.failed"), { description: result.error });
     },
     [loadTools, recordProbe, reload, resetConnection, t],
   );
