@@ -5,7 +5,12 @@
 export { ClawStage } from "./chat/claw-stage";
 export { ClawHeader } from "./chat/claw-header";
 export { ClawComposerSlot, ClawComposerTop } from "./chat/claw-composer";
-export { type ClawPromptQueue, useClawAnswering, useClawPromptQueue } from "./chat/claw-queue";
+export {
+  type ClawPromptQueue,
+  useClawAnswering,
+  useClawPromptQueue,
+  useClawReplyDue,
+} from "./chat/claw-queue";
 export {
   ChatSurfaceContext,
   type ChatSurface,

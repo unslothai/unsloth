@@ -142,3 +142,10 @@ export function useClawAnswering(): { sends: PendingSend[]; turnHere: boolean } 
     [thread, answering, turnHere],
   );
 }
+
+/** In the claw's current conversation, a reply is on its way: a turn answers here, or one of
+ * this window's sends is being answered. */
+export function useClawReplyDue(): boolean {
+  const answering = useClawAnswering();
+  return Boolean(answering && (answering.turnHere || answering.sends.length > 0));
+}

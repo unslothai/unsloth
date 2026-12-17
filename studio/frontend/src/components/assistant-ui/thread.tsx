@@ -27,6 +27,7 @@ import {
   useClawComposerPlaceholder,
   useClawComposerSubmit,
   useClawPromptQueue,
+  useClawReplyDue,
   useClawTurnActive,
   useInClawThread,
 } from "@/features/claw";
@@ -8512,9 +8513,14 @@ const MessageError: FC = () => {
 };
 
 const GeneratingIndicator: FC = () => {
+  // The claw's reply can show before its run is followed here: still Working, never blank.
+  const clawReplyDue = useClawReplyDue();
   const show = useAuiState(
-    ({ message }) =>
-      message.content.length === 0 && message.status?.type === "running",
+    ({ message, thread }) =>
+      // A reloaded reply in progress can hold one empty text part: nothing to show yet either.
+      message.content.every((part) => part.type === "text" && part.text === "") &&
+      (message.status?.type === "running" ||
+        (clawReplyDue && message.role === "assistant" && thread.messages.at(-1)?.id === message.id)),
   );
   if (!show) {
     return null;
@@ -9965,7 +9971,9 @@ const UserMessageMedia: FC<{ align: SentMessageAlign }> = ({ align }) => (
 
 /** The claw's current conversation between Send and its reload: the owner's message as a prompt,
  * then the reply's pending state, as Chat shows a sent prompt at once. A message that waits
- * behind a running reply shows in the prompt queue instead. */
+ * behind a running reply shows in the prompt queue instead. Both copies are built like the
+ * UserMessage and AssistantMessage that replace them (the same boxes, footer rows and trailing
+ * stops), so the swap changes no height and nothing on screen moves. */
 const ClawAnsweringTurn: FC = () => {
   const t = useT();
   const answering = useClawAnswering();
@@ -9984,8 +9992,12 @@ const ClawAnsweringTurn: FC = () => {
   useLayoutEffect(() => {
     if (newest) scrollToBottom("auto");
   }, [newest, scrollToBottom]);
-  // Until the reply's own message appears, which then shows the same "Working...".
-  const replyDue = visible.length > 0 || Boolean(answering?.turnHere && lastRole === "user");
+  // The message that replaces a copy on screen takes its place as it is, without the arrival.
+  for (const send of visible) if (send.inboundId) shownPrompts.add(send.inboundId);
+  // Until the reply's own message appears, which then shows the same "Working..."; a send the
+  // turn took keeps it due even before the claw's status says the turn runs here.
+  const replyDue =
+    visible.length > 0 || Boolean((answering?.turnHere || sends.length > 0) && lastRole === "user");
   if (!answering || !replyDue) return null;
   return (
     <>
@@ -9995,22 +10007,34 @@ const ClawAnsweringTurn: FC = () => {
           className="aui-user-message-root mx-auto flex w-full max-w-(--thread-content-max-width) flex-col items-end gap-y-2 pt-6 pb-4 text-ui-15p5 [font-weight:410] tracking-[0.01em] dark:tracking-[0.02em]"
           data-claw-answering=""
         >
-          <div
-            dir="auto"
-            className="aui-user-message-content wrap-break-word w-fit max-w-[80%] whitespace-pre-wrap rounded-xl bg-[#f5f5f5] px-4 py-2.5 text-[#0f1114] dark:bg-card dark:text-foreground"
-          >
-            {send.text ||
-              (send.files === 1
-                ? t("claw.queue.filesOne")
-                : t("claw.queue.files", { count: send.files }))}
+          <div className="aui-user-message-content-wrapper flex w-full min-w-0 flex-col items-end">
+            <div className="flex w-full min-w-0 items-center justify-end gap-1.5">
+              <div
+                dir="auto"
+                className="aui-user-message-content wrap-break-word w-fit max-w-[80%] whitespace-pre-wrap rounded-xl bg-[#f5f5f5] px-4 py-2.5 text-[#0f1114] dark:bg-card dark:text-foreground"
+              >
+                <p>
+                  {send.text ||
+                    (send.files === 1
+                      ? t("claw.queue.filesOne")
+                      : t("claw.queue.files", { count: send.files }))}
+                </p>
+              </div>
+            </div>
+            <UserMessageFooter />
           </div>
+          <span className="aui-user-reveal-sentinel" aria-hidden={true} />
         </div>
       ))}
       <div
         className="aui-assistant-message-root relative mx-auto min-w-0 w-full max-w-(--thread-content-max-width) pt-0.5 pb-4 text-ui-15p5 [font-weight:410] tracking-[0.01em] dark:tracking-[0.02em]"
         data-claw-preparing=""
       >
-        <GeneratingStatus />
+        <div className="aui-assistant-message-content wrap-break-word min-w-0 text-[#0f1114] dark:text-foreground leading-relaxed">
+          <GeneratingStatus />
+        </div>
+        <div className="aui-assistant-message-footer mt-1.5 -ml-[var(--icon-btn-inset)] flex min-h-8 min-w-0 flex-wrap items-center gap-y-1" />
+        <span className="aui-assistant-reveal-sentinel" aria-hidden={true} />
       </div>
     </>
   );
