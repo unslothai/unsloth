@@ -35,7 +35,10 @@ def _env(monkeypatch):
 
 def _plan(tmp_path, monkeypatch, box, host_mib):
     monkeypatch.setattr(
-        LlamaCppBackend, "_unified_host_available_mib", lambda self: host_mib, raising = False
+        LlamaCppBackend,
+        "_unified_host_available_mib",
+        lambda self, rocm_apu = False: host_mib,
+        raising = False,
     )
     cmd, _backend = m._auto(tmp_path, **box)
     targets = [float(cmd[i + 1]) for i, t in enumerate(cmd) if t == "--fit-target"]
@@ -227,3 +230,39 @@ def test_spark_windows_fitter_reads_the_driver_free_and_keeps_host_headroom(tmp_
     used = driver_free - fit_target
     assert used <= host - 2048, (fit_target, used)
     assert int(cmd[cmd.index("-c") + 1]) >= 32768
+
+
+STRIX_32_96 = dict(vulkan = False, memory = [(0, 95_000, 0)], ram_gib = 28, integrated_cuda = False)
+
+
+def _strix_apu(monkeypatch, carve_out_mib):
+    monkeypatch.setattr(LlamaCppBackend, "_rocm_unified_memory_gpu_ids", lambda *a, **k: {0})
+    monkeypatch.setattr(
+        LlamaCppBackend, "_windows_apu_carve_out_free_mib", staticmethod(lambda: None)
+    )
+    monkeypatch.setattr(
+        LlamaCppBackend, "_linux_apu_carve_out_free_mib", staticmethod(lambda *a: carve_out_mib)
+    )
+
+
+def test_a_rocm_apu_keeps_its_unused_carve_out(tmp_path, monkeypatch):
+    # 32/96 Strix Halo: the device row credits the carve-out HIP allocates from first.
+    _strix_apu(monkeypatch, 68 * 1024)
+    cmd, _backend = m._auto(tmp_path, **STRIX_32_96)
+    fit_target = float(m._flag(cmd, "--fit-target", "0"))
+    assert fit_target <= lc._unified_fit_margin_mib(95_000, env = {}) + 1, fit_target
+
+
+def test_a_rocm_apu_without_a_carve_out_reading_keeps_the_host_cap(tmp_path, monkeypatch):
+    _strix_apu(monkeypatch, None)
+    cmd, _backend = m._auto(tmp_path, **STRIX_32_96)
+    assert float(m._flag(cmd, "--fit-target", "0")) >= 95_000 - 28 * 1024
+
+
+def test_vulkan_shared_rows_never_take_the_carve_out(monkeypatch):
+    backend = LlamaCppBackend.__new__(LlamaCppBackend)
+    _strix_apu(monkeypatch, 68 * 1024)
+    backend._available_system_memory_mib = lambda: 28 * 1024
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert backend._unified_host_available_mib() == 28 * 1024
+    assert backend._unified_host_available_mib(rocm_apu = True) == 96 * 1024

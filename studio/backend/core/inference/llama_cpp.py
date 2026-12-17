@@ -22772,7 +22772,7 @@ class LlamaCppBackend:
         """Tightest cgroup LIMIT (capacity), never the remainder, which shrinks as it fills."""
         return _host_memory.cgroup_limit_mib(LlamaCppBackend._cgroup_memory_budgets())
 
-    def _unified_host_available_mib(self) -> Optional[float]:
+    def _unified_host_available_mib(self, rocm_apu: bool = False) -> Optional[float]:
         try:
             avail = self._available_system_memory_mib()
         except Exception:  # noqa: BLE001
@@ -22783,7 +22783,19 @@ class LlamaCppBackend:
                 commit = _windows_host_commit_headroom_mib()
             except Exception:  # noqa: BLE001
                 commit = None
-        return _unified_host_available_mib(avail, commit)
+        host = _unified_host_available_mib(avail, commit)
+        if host is not None and rocm_apu:
+            # HIP allocates from the unused BIOS carve-out first, which host RAM excludes; the
+            # device row already credits it (_get_gpu_memory), so the cap must too.
+            try:
+                carve_out = (
+                    LlamaCppBackend._windows_apu_carve_out_free_mib()
+                    or LlamaCppBackend._linux_apu_carve_out_free_mib()
+                )
+            except Exception:  # noqa: BLE001
+                carve_out = None
+            host += max(0, int(carve_out or 0))
+        return host
 
     @staticmethod
     def _available_system_memory_mib() -> Optional[int]:
@@ -36239,19 +36251,26 @@ class LlamaCppBackend:
 
                     _sysmem_fallback = self._sysmem_fallback_risk(binary)
 
+                    _rocm_apu_margin = False
                     try:
                         # Vulkan ordinals are not CUDA / HIP ones: its shared pools are the total-0 rows.
+                        _rocm_apu_margin_ids = (
+                            set() if is_vulkan_backend else set(self._rocm_unified_memory_gpu_ids())
+                        )
                         _unified_margin_ids = frozenset(
                             set(_shared_pool_gpus)
                             if is_vulkan_backend
                             else set(_shared_pool_gpus)
-                            | self._rocm_unified_memory_gpu_ids()
+                            | _rocm_apu_margin_ids
                             | self._integrated_cuda_gpu_ids()
                         )
+                        _rocm_apu_margin = bool(_rocm_apu_margin_ids & _unified_margin_ids)
                     except Exception:  # noqa: BLE001
                         _unified_margin_ids = frozenset(_shared_pool_gpus)
                     _unified_ram_mib = (
-                        self._unified_host_available_mib() if _unified_margin_ids else None
+                        self._unified_host_available_mib(rocm_apu = _rocm_apu_margin)
+                        if _unified_margin_ids
+                        else None
                     )
 
                     def _gpu_usable(g, frac = _vram_frac):
@@ -43929,18 +43948,24 @@ class LlamaCppBackend:
                         )
                 _unified_fit_floor_mib = 0.0
                 if use_fit and gpus and not _caller_owns_budget and not _metal_fit_target_floor_mib:
+                    _rocm_apu_ids: set = set()
                     try:
+                        _rocm_apu_ids = (
+                            set() if is_vulkan_backend else set(self._rocm_unified_memory_gpu_ids())
+                        )
                         _unified_ids = (
                             set(_shared_pool_gpus)
                             if is_vulkan_backend
                             else set(_shared_pool_gpus)
-                            | self._rocm_unified_memory_gpu_ids()
+                            | _rocm_apu_ids
                             | self._integrated_cuda_gpu_ids()
                         )
                     except Exception:  # noqa: BLE001
                         _unified_ids = set(_shared_pool_gpus)
                     if all(_idx in _unified_ids for _idx, _free in gpus):
-                        _ram_now = self._unified_host_available_mib()
+                        _ram_now = self._unified_host_available_mib(
+                            rocm_apu = any(_idx in _rocm_apu_ids for _idx, _free in gpus)
+                        )
                         _pinned_host_mib = (
                             (_mmproj_pinned_bytes / (1024 * 1024) + _MMPROJ_FIT_COMPUTE_MIB)
                             if _mmproj_pinned_bytes
