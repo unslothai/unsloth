@@ -11045,8 +11045,7 @@ _DRI_DIR = "/dev/dri"
 
 
 def _device_opens(path: str) -> bool:
-    """A real open: os.access reads mode bits only, so a device cgroup that denies the node
-    still passes it. Never used on /dev/kfd, whose open initialises KFD."""
+    """Real open: os.access ignores device-cgroup denials. Not for /dev/kfd: its open initialises KFD."""
     try:
         os.close(os.open(path, os.O_RDWR | getattr(os, "O_CLOEXEC", 0)))
     except OSError:
@@ -11055,9 +11054,7 @@ def _device_opens(path: str) -> bool:
 
 
 def _kfd_rocm_gfx_targets() -> list[str]:
-    """gfx arch of each AMD GPU node amdkfd enumerates whose render node this process can open,
-    in node order; [] when unreadable. sysfs is not namespaced, so a container sees every GPU,
-    and ROCr drops the ones whose render node it cannot open."""
+    """sysfs lists every GPU, but ROCr drops those whose render node this process cannot open."""
     try:
         nodes = sorted(
             (p for p in _KFD_TOPOLOGY_NODES.iterdir() if p.name.isdigit()),
@@ -11092,16 +11089,13 @@ def _kfd_rocm_gfx_targets() -> list[str]:
 
 
 def _host_with_kernel_rocm(host: HostInfo) -> HostInfo:
-    """For an explicit ROCm choice only: the bundle carries its own HIP runtime, so an AMD GPU in
-    the amdkfd topology with an openable /dev/kfd and render node is enough, no rocminfo or
-    amd-smi needed. Without this, a host that dropped (or never had) system ROCm cannot pick ROCm
-    again once the installed bundle stops remembering its arch. Automatic still needs the tools."""
+    """Explicit ROCm only: the bundle's own HIP runtime means a kernel-listed AMD GPU is enough."""
     if host.has_rocm or not host.is_linux or not os.access(_KFD_DEVICE, os.R_OK | os.W_OK):
         return host
     targets = _kfd_rocm_gfx_targets()
     if not targets:
         return host
-    # Every GPU this process can open, before masks and overrides: keep an arch only when neither can move it.
+    # Targets are pre-mask: keep an arch only when no mask or override can move it.
     masked = any(
         os.environ.get(_v) is not None
         for _v in ("ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES")

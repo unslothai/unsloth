@@ -1785,9 +1785,9 @@ def test_the_backend_route_passes_the_reuse_window_only_when_asked(monkeypatch):
     [
         ((), (), [], False),
         (("amd-smi",), (), [], True),
-        ((), ("amd-smi",), [], True),  # amd-smi off PATH, as from a desktop launcher
+        ((), ("amd-smi",), [], True),
         ((), ("rocminfo",), [], True),
-        ((), (), ["gfx1201"], True),  # tools gone, the bundle's own runtime still reaches the GPU
+        ((), (), ["gfx1201"], True),
         ((), (), None, False),
     ],
 )

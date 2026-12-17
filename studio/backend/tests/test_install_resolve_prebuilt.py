@@ -4352,8 +4352,6 @@ def _kfd_tree(
     *nodes,
     closed = (),
 ):
-    """A fake amdkfd topology, one (vendor_id, gfx_target_version[, simd_count]) per node after the
-    CPU node 0, GPU node N on renderD(127 + N). Opens each render node under root/dri unless closed."""
     (root / "dri").mkdir(parents = True, exist_ok = True)
     for idx, (vendor, version, *simd) in enumerate(((0, 0), *nodes)):
         node = root / "nodes" / str(idx)
@@ -4382,7 +4380,6 @@ def _use_kfd(
 
 @pytest.fixture
 def toolless_linux_amd(monkeypatch, tmp_path):
-    """Linux AMD host whose rocminfo / amd-smi are gone; /dev/kfd openable, one RX 9070 (gfx1201)."""
     for var in ("ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"):
         monkeypatch.delenv(var, raising = False)
     for var in [k for k in os.environ if k.startswith("HSA_OVERRIDE_GFX_VERSION")]:
@@ -4402,7 +4399,6 @@ def _route(host, backend):
 
 
 def test_explicit_rocm_needs_no_rocm_tools_when_the_kernel_lists_the_gpu(toolless_linux_amd):
-    # The bundle brings its own HIP runtime; only the picker's probe wanted rocminfo / amd-smi.
     route = _route(toolless_linux_amd, "rocm")
     assert route.host.has_rocm is True
     assert route.host.rocm_gfx_target == "gfx1201"
@@ -4425,7 +4421,7 @@ def test_explicit_rocm_stays_unavailable_when_dev_kfd_cannot_be_opened(
 def test_explicit_rocm_prefers_the_discrete_card_over_a_leading_apu(
     toolless_linux_amd, monkeypatch, tmp_path
 ):
-    _use_kfd(monkeypatch, tmp_path / "mixed", (4098, 100306), (4098, 120000))  # iGPU, RX 9060 XT
+    _use_kfd(monkeypatch, tmp_path / "mixed", (4098, 100306), (4098, 120000))
     route = _route(toolless_linux_amd, "rocm")
     assert route.host.rocm_gfx_targets == ["gfx1036", "gfx1200"]
     assert route.host.rocm_gfx_target == "gfx1200"
@@ -4452,7 +4448,6 @@ def test_kfd_targets_skip_zero_simd_amd_nodes(tmp_path, monkeypatch):
 def test_explicit_rocm_stays_unavailable_without_an_amd_render_node(
     toolless_linux_amd, monkeypatch, tmp_path
 ):
-    # HIP opens a render node too; a container that maps only /dev/kfd cannot run the bundle.
     monkeypatch.setattr(ilp, "_DRI_DIR", str(tmp_path / "no-dri"))
     assert _route(toolless_linux_amd, "rocm").host.has_rocm is False
 
@@ -4460,7 +4455,6 @@ def test_explicit_rocm_stays_unavailable_without_an_amd_render_node(
 def test_explicit_rocm_skips_a_gpu_whose_render_node_is_not_passed_through(
     toolless_linux_amd, monkeypatch, tmp_path
 ):
-    # Container given the APU's render node only: the dGPU is still in sysfs, but HIP cannot open it.
     _use_kfd(monkeypatch, tmp_path / "ct", (4098, 100306), (4098, 120000), closed = (2,))
     route = _route(toolless_linux_amd, "rocm")
     assert route.host.rocm_gfx_targets == ["gfx1036"]
@@ -4470,7 +4464,6 @@ def test_explicit_rocm_skips_a_gpu_whose_render_node_is_not_passed_through(
 def test_explicit_rocm_skips_a_render_node_a_device_cgroup_denies(
     toolless_linux_amd, monkeypatch, tmp_path
 ):
-    # Mode bits allow it (os.access passes), but the container's device cgroup refuses the open.
     denied = os.path.join(ilp._DRI_DIR, "renderD128")
     real_open = os.open
 
