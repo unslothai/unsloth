@@ -138,7 +138,8 @@ export const NumericValueInput = forwardRef<
           if (focused) {
             setFocused(false);
           }
-          return final;
+          // Same gate as the blur bridge: an unchanged number is no pin.
+          return final != null && isEdit(final) ? final : null;
         }
         const blurCommitted = lastBlurCommittedRef.current;
         if (blurCommitted != null) {

@@ -1212,6 +1212,7 @@ def test_an_mlx_target_is_offered_a_context_length_not_a_sequence_length():
     # Separators go through formatValue: a non-null displayValue marks every blur an edit and pins it.
     assert "displayValue={isMlx && windowUnknown && !dragging ? unknownLabel : undefined}" in page
     assert "formatValue={formatCount}" in page
+    assert "const formatCount = (v: number) => v.toLocaleString();" in page
     assert 'unknownLabel = "—",' in page
     assert (
         "savedContextPin(config) == null &&\n                mlxServedWindow == null &&\n"
