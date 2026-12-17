@@ -2604,7 +2604,7 @@ def _plan_total(plan: dict[str, "_PlannedFetch"]) -> Optional[int]:
 def _reuse_video_snapshot_files(
     plan: dict[str, _PlannedFetch], base: str, cancel: threading.Event
 ) -> None:
-    """Must run before the first fetch advances refs/main; only no-symlink caches need it."""
+    """Reuse unchanged files before the first fetch advances main; no-symlink caches have no shared blobs to find."""
     entry = plan.get(_FETCH_BASE)
     if (
         not entry
