@@ -126,7 +126,7 @@ CPU_ONLY_LOG = [
 ]
 
 
-def _load_warnings(tmp_path, monkeypatch, lines):
+def _load(tmp_path, monkeypatch, lines):
     seen = []
     real = lc.logger.warning
 
@@ -146,7 +146,11 @@ def _load_warnings(tmp_path, monkeypatch, lines):
         stdout = lambda i, cmd: list(lines),
         n_ctx = 0,
     )
-    return seen
+    return seen, backend
+
+
+def _load_warnings(tmp_path, monkeypatch, lines):
+    return _load(tmp_path, monkeypatch, lines)[0]
 
 
 def test_a_zero_layer_fit_is_not_called_cpu_only(tmp_path, monkeypatch):
@@ -179,3 +183,21 @@ def test_runtime_hint_names_the_os_libraries(platform, want, not_want):
 def test_device_buffers_are_read_from_the_log():
     assert lc.llama_device_buffer_mib(ZERO_LAYER_LOG) > 0
     assert lc.llama_device_buffer_mib(CPU_ONLY_LOG) == 0
+
+
+def test_a_zero_layer_fit_still_holds_the_gpu_for_training(tmp_path, monkeypatch):
+    from core.inference import model_slots
+
+    _warnings, backend = _load(tmp_path, monkeypatch, ZERO_LAYER_LOG)
+    assert backend._gpu_offload_active is True
+    monkeypatch.setattr(type(backend), "is_active", property(lambda self: True), raising = False)
+    assert model_slots.cpu_only(backend) is False
+
+
+def test_a_cpu_only_load_still_frees_the_gpu_for_training(tmp_path, monkeypatch):
+    from core.inference import model_slots
+
+    _warnings, backend = _load(tmp_path, monkeypatch, CPU_ONLY_LOG)
+    assert backend._gpu_offload_active is False
+    monkeypatch.setattr(type(backend), "is_active", property(lambda self: True), raising = False)
+    assert model_slots.cpu_only(backend) is True

@@ -49558,7 +49558,9 @@ class LlamaCppBackend:
                 )
                 if _device_buffer_mib > 0:
                     # The fit chose 0 layers (a pinned long context): the GPU backend loaded and
-                    # holds the compute and KV buffers, so this is not a CPU-only fallback.
+                    # holds the compute and KV buffers, so this is not a CPU-only fallback, and
+                    # training must not treat that GPU as free.
+                    self._gpu_offload_active = True
                     logger.warning(
                         "The fit placed 0 model layers on the GPU at this context; "
                         "expect slow decode. The GPU holds the compute, KV and sidecar "
