@@ -1906,3 +1906,26 @@ def test_dropbox_public_client_registered_callback_and_fallback(provider_api, mo
         assert error.value.status_code == 409
 
     asyncio.run(retry())
+
+
+def test_discovery_after_scoped_consent_uses_the_probe_timeout(studio, monkeypatch):
+    seen = {}
+
+    async def signed_in(*_args, **_kwargs):
+        return None
+
+    async def list_tools(**kwargs):
+        seen["timeout"] = kwargs["timeout"]
+        return []
+
+    async def state(*_args, **_kwargs):
+        return "signed_in"
+
+    monkeypatch.setattr(mcp_connectors, "_scoped_sign_in", signed_in)
+    monkeypatch.setattr(mcp_client, "list_tools_async", list_tools)
+    monkeypatch.setattr(mcp_client, "oauth_sign_in_state", state)
+    row = mcp_servers_db.get_server(_google_row().id)
+    flow = mcp_connectors.SignInFlow(row["id"], CALLBACK, "Gmail")
+    asyncio.run(mcp_connectors._list_signed_in(row, flow, {}))
+    assert seen["timeout"] == mcp_client.probe_timeout(row["url"], True, "web")
+    assert seen["timeout"] < mcp_connectors.SIGN_IN_WINDOW_SECONDS
