@@ -3757,8 +3757,7 @@ def _decompress_like_a_full_load(module, dense = None):
         ):
             decompress_module(module)
         else:
-            # compressed-tensors' decompress_module returns without decoding a module that carries no
-            # quantization_scheme (an Unsloth-built or stripped layer), so decode those here.
+            # decompress_module skips modules with no quantization_scheme (and may be absent), so decode them here.
             _dequantize_in_place_without_compressed_tensors(module)
     for name in _CT_QUANT_PARAMS:
         module._parameters.pop(name, None)

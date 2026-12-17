@@ -214,7 +214,6 @@ def test_merge_dequantize_detaches_the_int8_base():
 
 
 def test_dequantize_without_scheme_decodes_even_with_compressed_tensors(monkeypatch):
-    # compressed-tensors' decompress_module returns early for a module without a quantization_scheme.
     import sys
 
     calls = []
@@ -242,7 +241,6 @@ def test_dequantize_without_scheme_decodes_even_with_compressed_tensors(monkeypa
     assert torch.equal(base.weight.data, dense)
     assert "weight_packed" not in base._parameters and "weight_scale" not in base._parameters
 
-    # A layer compressed-tensors loaded keeps its scheme and is still decoded by compressed-tensors.
     scheme_base, _ = _nvfp4_linear(out = 128, inp = 128, seed = 1)
     scheme_base.quantization_scheme = object()
     scheme_base.dequantize_()
