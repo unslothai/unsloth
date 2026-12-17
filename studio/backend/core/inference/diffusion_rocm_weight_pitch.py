@@ -179,6 +179,26 @@ def install(
     return 1
 
 
+def pad_resident(
+    module: Any,
+    logger: Any = None,
+    family: Optional[str] = None,
+) -> int:
+    """Pad now, for weights already placed and before any activation exists (load time). The cache is emptied before,
+    so no padded copy lands in a cached block and pins its segment, and after, so the replaced storage goes back to the
+    device. Weights off the device stay contiguous. Returns the number padded."""
+    if module is None or _env() in ("0", "off", "false", "no"):
+        return 0
+    if pitch(_arch(0)) <= 0:
+        return 0
+    import torch
+
+    if _must_defer(torch):
+        return 0
+    _release_old_storage(torch)
+    return pad_weights(module, logger, family = family)
+
+
 def _child_hook(root_ref: Any, mod: Any, args: Any) -> None:
     root = root_ref()
     handle = root.__dict__.get(_HOOK_ATTR) if root is not None else None

@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 video VAE on ROCm gfx1151: the ViT decoder's 16-bit Linears take the denoiser's K + 64 row pitch on the
-first decode (CPU tensors stand in for the card, no GPU)."""
+"""MiniMax-H3 video VAE on ROCm gfx1151: the ViT decoder's 16-bit Linears take the denoiser's K + 64 row pitch at load,
+before any decode (CPU tensors stand in for the card, no GPU)."""
 
 from __future__ import annotations
 
@@ -77,7 +77,7 @@ def _decode(vae):
         return vae.decoder(torch.randn(1, 3, 1024, dtype = torch.bfloat16))
 
 
-def test_first_decode_pads_the_decoder_linears_on_gfx1151(gfx1151):
+def test_load_pads_the_decoder_linears_on_gfx1151(gfx1151):
     torch.manual_seed(0)
     vae = AutoencoderKLMiniMaxH3()
     weights = [lin.weight.detach().clone() for lin in _linears(vae)]
@@ -87,15 +87,26 @@ def test_first_decode_pads_the_decoder_linears_on_gfx1151(gfx1151):
     vae2 = AutoencoderKLMiniMaxH3()
     vae2.load_state_dict(vae.state_dict())
     got = H.apply_h3_vae_speedups(vae2, speed_mode = "default", consumer_gpu = True)
-    with torch.no_grad():
-        out = vae2.decoder(x)
+    # padded by the load itself: no decode has run, so no activation shares the allocator with the swap
     for block in vae2.decoder.transformer_blocks:
         assert _padded(block.to_q) and _padded(block.ff)
         assert not _padded(block.small)
     assert LEVER in got
+    assert not vae2.decoder._forward_pre_hooks  # nothing left to run on the first decode
     for lin, w in zip(_linears(vae2), weights):
         assert torch.equal(lin.weight, w)
+    with torch.no_grad():
+        out = vae2.decoder(x)
     assert torch.equal(out, ref)
+
+
+def test_decoder_off_the_card_stays_contiguous(gfx1151, monkeypatch):
+    # offload rotation: the weights are on the CPU at load, and a later move would drop the pitch anyway
+    monkeypatch.setattr(wp, "_DEVICE_TYPES", ("cuda",))
+    vae = AutoencoderKLMiniMaxH3()
+    assert LEVER not in H.apply_h3_vae_speedups(vae, speed_mode = "default", consumer_gpu = True)
+    _decode(vae)
+    assert not any(_padded(lin) for lin in _linears(vae))
 
 
 @pytest.mark.parametrize(
