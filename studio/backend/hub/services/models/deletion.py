@@ -1722,7 +1722,7 @@ def _engram_table_in_use(repo_id: str, precision: str, files: set[Path]) -> bool
     """Whether a llama-server reads one of ``files`` via --ple, or a load of this repo may be about to. Fails open on acquire, like :func:`_llama_cpp_blocks_delete`."""
     try:
         from core.inference import model_slots
-        from core.inference.llama_cpp import hf_gguf_load_in_flight
+        from core.inference.llama_cpp import gguf_repo_load_in_flight
         from routes.inference import get_llama_cpp_backend
 
         backends = [get_llama_cpp_backend(), *(slot.llama for slot in model_slots.resident())]
@@ -1730,8 +1730,8 @@ def _engram_table_in_use(repo_id: str, precision: str, files: set[Path]) -> bool
     except Exception as e:
         logger.debug(f"llama.cpp backend unavailable during Engram delete guard for {repo_id}: {e}")
         return False
-    # A primary-slot load resolves and downloads the table before any backend state names it.
-    if hf_gguf_load_in_flight(repo_id):
+    # A primary-slot load (by HF repo or cached snapshot path) resolves the table before any backend state names it.
+    if gguf_repo_load_in_flight(repo_id):
         return True
     if filling and _loaded_id_matches_repo(filling, repo_id):
         return True

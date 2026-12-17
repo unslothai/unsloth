@@ -215,6 +215,34 @@ def test_refuses_while_a_primary_load_of_this_repo_is_in_flight(tmp_path, monkey
     assert _delete("Q8_0")["status"] == "deleted"
 
 
+def test_the_load_marker_covers_a_cached_snapshot_path():
+    from core.inference import llama_cpp
+
+    seen = []
+    marked = llama_cpp._with_gguf_load_marker(
+        lambda self, intent, load_cancel_event = None: seen.append(
+            llama_cpp.gguf_repo_load_in_flight(REPO)
+        )
+    )
+    path = "/c/hub/models--unsloth--Qwen4-35B-A3B-GGUF/snapshots/abc/" + QUANT[0]
+    marked(None, SimpleNamespace(hf_repo = None, gguf_path = path))
+    assert seen == [True]
+    assert not llama_cpp.gguf_repo_load_in_flight(REPO)
+
+
+def test_refuses_while_a_cached_path_load_of_this_repo_is_in_flight(tmp_path, monkeypatch):
+    from core.inference import llama_cpp
+
+    repo, (snap,), _ = _cache(tmp_path, {Q8: b"q"})
+    _use(monkeypatch, repo)
+    with llama_cpp._cached_path_load_in_flight(llama_cpp.hf_cache_repo_id(str(snap / QUANT[0]))):
+        assert not llama_cpp.hf_gguf_load_in_flight(REPO)
+        with pytest.raises(HTTPException) as err:
+            _delete("Q8_0")
+    assert err.value.status_code == 409
+    assert _delete("Q8_0")["status"] == "deleted"
+
+
 def test_a_server_on_another_table_does_not_block(tmp_path, monkeypatch):
     repo, (snap,), _ = _cache(tmp_path, {Q8: b"q", BF16: b"b"})
     _use(monkeypatch, repo)
