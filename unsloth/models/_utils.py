@@ -5944,6 +5944,18 @@ def is_bfloat16_supported():
         return SUPPORTS_BFLOAT16
 
 
+def _gpu_lacks_bf16(device = None):
+    """True for a HIP gfx10 device: is_bfloat16_supported() answers for the current card, which may
+    have bf16 while the model runs on the gfx10 one (#7922)."""
+    if DEVICE_TYPE != "hip" or getattr(device, "type", None) != "cuda":
+        return False
+    try:
+        index = device.index if device.index is not None else torch.cuda.current_device()
+    except Exception:
+        return False
+    return index in _BF16_LACKING_DEVICES
+
+
 def _requested_float32(dtype):
     """Did the caller ask for float32, or did we arrive at it? Reads `dtype` as given: it is also derived from a 4bit config's `bnb_4bit_compute_dtype`, which describes one matmul and not the model."""
     if isinstance(dtype, str):

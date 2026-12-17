@@ -1151,3 +1151,28 @@ def test_trainer_bf16_autocast_reads_the_accelerator_too(args_bf16, accelerator,
     if accelerator is not None:
         trainer.accelerator = types.SimpleNamespace(mixed_precision = accelerator)
     assert model_utils._trainer_amp_bf16(trainer) is expected
+
+
+@pytest.mark.parametrize(
+    "device_type, index, expected",
+    [
+        ("hip", 2, False),  # the gfx10 iGPU, while the R9700 is current and has bf16
+        ("hip", 0, True),
+        ("hip", None, True),
+        ("cuda", 2, True),  # CUDA keeps its per-device answer from is_bfloat16_supported()
+    ],
+)
+def test_inference_dtype_consumers_judge_the_models_gpu(monkeypatch, device_type, index, expected):
+    import torch
+
+    import unsloth.models._utils as model_utils
+    import unsloth.models.decision as decision
+
+    monkeypatch.setattr(model_utils, "DEVICE_TYPE", device_type)
+    monkeypatch.setattr(model_utils, "_BF16_LACKING_DEVICES", frozenset({2}))
+    monkeypatch.setattr(decision, "is_bfloat16_supported", lambda: True)
+    if index is None:
+        monkeypatch.setattr(model_utils.torch.cuda, "current_device", lambda: 0)
+    device = types.SimpleNamespace(type = "cuda", index = index)
+    assert model_utils._gpu_lacks_bf16(device) is (not expected)
+    assert decision._amp_dtype(device) == (torch.bfloat16 if expected else torch.float16)

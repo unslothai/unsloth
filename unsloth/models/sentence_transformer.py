@@ -35,6 +35,7 @@ from ._utils import (
     check_mixed_gpu_placement,
     _trainer_amp_bf16,
     _trainer_replicas,
+    _gpu_lacks_bf16,
 )
 import inspect
 import json
@@ -330,7 +331,9 @@ def _maybe_upcast_force_float32_inference(st_model):
     if inner is None or not _is_force_float32_config(getattr(inner, "config", None)):
         return False
     params = list(st_model.parameters())
-    SUPPORTS_BFLOAT16 = is_bfloat16_supported()
+    SUPPORTS_BFLOAT16 = is_bfloat16_supported() and not any(
+        _gpu_lacks_bf16(p.device) for p in params
+    )
     if SUPPORTS_BFLOAT16:
         if any(p.dtype == torch.float16 for p in params):
             print(f"Unsloth: {inner.config.model_type} does not support float16. Using bfloat16.")
