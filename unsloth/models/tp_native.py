@@ -9509,6 +9509,58 @@ def _release_inference_replica(*models):
             release_replica(model)
 
 
+def _pp_merge_group_lists(states, active, groups):
+    """One scheduler state_dict from every stage's: a per-group list takes entry gi from the first stage whose group gi
+    holds parameters (a frozen stage's stock groups keep the base learning rate). Nested schedulers (SequentialLR,
+    ChainedScheduler) merge the same way."""
+    import copy
+
+    merged = copy.deepcopy(states[0])
+    for key, value in merged.items():
+        if key == "_schedulers" and isinstance(value, list):
+            nested = [state.get(key) for state in states]
+            if all(isinstance(x, list) and len(x) == len(value) for x in nested):
+                merged[key] = [
+                    _pp_merge_group_lists([x[i] for x in nested], active, groups)
+                    if all(isinstance(x[i], dict) for x in nested)
+                    else value[i]
+                    for i in range(len(value))
+                ]
+            continue
+        if not isinstance(value, list) or len(value) != groups:
+            continue
+        lists = [state.get(key) for state in states]
+        if not all(isinstance(x, list) and len(x) == groups for x in lists):
+            continue
+        merged[key] = [
+            copy.deepcopy(
+                next((lists[r][gi] for r in range(len(states)) if active[r][gi]), value[gi])
+            )
+            for gi in range(groups)
+        ]
+    return merged
+
+
+def _pp_whole_scheduler_state(optimizer, scheduler):
+    """Collective (pipeline parallel): the scheduler state for the 1-GPU scheduler.pt, or None when the stages'
+    optimizers have different group counts (no 1-GPU layout to describe)."""
+    from .portable_resume import _all_gather_object
+
+    try:
+        mine = (scheduler.state_dict(), [bool(group["params"]) for group in optimizer.param_groups])
+    except Exception:
+        mine = (None, None)
+    every = _all_gather_object(mine)
+    if any(state is None or active is None for state, active in every):
+        return None
+    groups = {len(active) for _, active in every}
+    if len(groups) != 1:
+        return None
+    return _pp_merge_group_lists(
+        [state for state, _ in every], [active for _, active in every], groups.pop()
+    )
+
+
 def _tp_save_optimizer_and_scheduler(self, output_dir):
     import os
 
@@ -9544,16 +9596,29 @@ def _tp_save_optimizer_and_scheduler(self, output_dir):
         else (None, None)
     )
 
+    # Collective: the 1-GPU scheduler.pt takes each group's entries from a stage that trains it.
+    whole_scheduler = (
+        _pp_whole_scheduler_state(optimizer, scheduler)
+        if scheduler is not None and optimizer is not None and payload["layout"].get("pp", 1) > 1
+        else None
+    )
+
     def write():
         os.makedirs(os.path.dirname(path), exist_ok = True)
-        # Stages can have different param groups; the shared scheduler.pt describes rank zero's only.
+        # Stages can have different param groups: each rank keeps its own scheduler for a same-layout resume.
         if scheduler is not None and payload["layout"].get("pp", 1) > 1:
             payload["pp_scheduler"] = scheduler.state_dict()
         _atomic_torch_save(payload, path)
         write_portable_optimizer(output_dir, portable, why)
         if self.args.should_save and scheduler is not None:
             from transformers.trainer import SCHEDULER_NAME
-            state = payload["pp_scheduler"] if "pp_scheduler" in payload else scheduler.state_dict()
+            state = (
+                whole_scheduler
+                if whole_scheduler is not None
+                else payload["pp_scheduler"]
+                if "pp_scheduler" in payload
+                else scheduler.state_dict()
+            )
             _atomic_torch_save(state, os.path.join(output_dir, SCHEDULER_NAME))
         _write_rank_inventory(output_dir, _CKPT_DIR)
 
