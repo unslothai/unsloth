@@ -3273,7 +3273,7 @@ def detect_host(*, probe_rocm_with_nvidia: bool = False) -> HostInfo:
         # Vulkan honours no HIP mask, so a caller-hidden GPU must not be auto-routed to it. Linux reads
         # ROCR only (sysfs probe); Windows reads all three since its probe is hipinfo, a HIP app.
         _amd_hidden_by_mask = (
-            _hip_visible_device_mask_set()
+            _hip_visible_device_mask_set() or bool(os.environ.get("GPU_DEVICE_ORDINAL", "").strip())
             if is_windows
             else os.environ.get("ROCR_VISIBLE_DEVICES") is not None
         )
