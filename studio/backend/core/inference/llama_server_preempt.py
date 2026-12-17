@@ -7,7 +7,8 @@ A llama-server that parks swaps a sequence's KV to host RAM (or re-prefills it l
 shared ``--kv-unified`` pool is full, instead of failing a request. Where it does, every slot may
 use the whole context C, so Studio keeps the requested slot count and admits by slots rather than
 charging each request a C/N fair share. Studio only trusts what the running server reports in
-``/props.preempt`` for that process; ``UNSLOTH_LLAMA_SERVER_PREEMPT=0`` restores the old behaviour.
+``/props.preempt`` for that process. Off unless ``UNSLOTH_LLAMA_SERVER_PREEMPT=1``: unset, the launch,
+slot count, admission and stream readers are exactly the non-parking ones.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from dataclasses import dataclass
 from typing import Callable, Mapping, Optional, Union
 
 PREEMPT_ENV = "UNSLOTH_LLAMA_SERVER_PREEMPT"
-_OFF_VALUES = frozenset({"0", "false", "no", "off"})
+_ON_VALUES = frozenset({"1", "true", "yes", "on"})
 
 # /props.preempt.notices is the SSE notice protocol version; 2 = ": preempted / resumed / recomputed / preempt-keepalive".
 PREEMPT_NOTICES_MIN = 2
@@ -33,14 +34,27 @@ PREEMPT_RAM_HOST_SHARE = 0.25
 PREEMPT_RAM_RESERVE_FLOOR_MIB = 4096
 PREEMPT_RAM_RESERVE_SHARE = 0.15
 
-# One shared pool cannot hold these caches: DeepSeek-V4 keeps per-sequence streams (dsv4 shares_cells=false).
-_GATED_OFF_ARCHITECTURES = frozenset({"deepseek4", "deepseek41"})
+# llama-server reports preempt.enabled=false for these, so Studio keeps the fair share and the floor:
+# DeepSeek-V4 keeps per-sequence streams (dsv4 shares_cells=false); pure recurrent models have no
+# shared KV cells to park.
+_GATED_OFF_ARCHITECTURES = frozenset(
+    {
+        "deepseek4",
+        "deepseek41",
+        "mamba",
+        "mamba2",
+        "rwkv6",
+        "rwkv6qwen2",
+        "rwkv7",
+        "arwkv7",
+    }
+)
 
 
 def preempt_switch_on(env: Optional[Mapping[str, str]] = None) -> bool:
-    """False only when ``UNSLOTH_LLAMA_SERVER_PREEMPT`` is 0/false/no/off."""
+    """True only when ``UNSLOTH_LLAMA_SERVER_PREEMPT`` is 1/true/yes/on; unset is off."""
     value = (os.environ if env is None else env).get(PREEMPT_ENV)
-    return value is None or value.strip().lower() not in _OFF_VALUES
+    return value is not None and value.strip().lower() in _ON_VALUES
 
 
 def architecture_gated_off(architecture: Optional[str]) -> bool:
@@ -102,7 +116,7 @@ def record_server_preempt(backend, props: Optional[Mapping]) -> Optional[ServerP
 
 
 def server_confirms_parking(backend, env: Optional[Mapping[str, str]] = None) -> bool:
-    """Whether THIS backend's running llama-server parks: kill switch, model gate, then its own /props."""
+    """Whether THIS backend's running llama-server parks: env switch, model gate, then its own /props."""
     if backend is None or not preempt_switch_on(env):
         return False
     if architecture_gated_off(getattr(backend, "_architecture", None)):
@@ -235,7 +249,7 @@ class ParkGrace:
 
     Fed every chunk (text or bytes, any split) the reader gets. ``paused_s`` is the time spent parked,
     each park counted up to ``cap_s``; readers add it to their deadlines. ``observe`` says whether a
-    chunk carried nothing but notices, so keepalives never count as output. Disabled by the kill switch.
+    chunk carried nothing but notices, so keepalives never count as output. Disabled unless the switch is on.
     """
 
     __slots__ = (

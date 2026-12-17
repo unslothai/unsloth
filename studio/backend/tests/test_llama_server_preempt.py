@@ -40,9 +40,21 @@ PARKING_PROPS = {
 
 
 @pytest.fixture(autouse = True)
-def _switch_unset(monkeypatch):
-    monkeypatch.delenv(preempt.PREEMPT_ENV, raising = False)
+def _switch_on(monkeypatch):
+    """The feature is opt-in; tests below turn it off explicitly (unset or a false value)."""
+    monkeypatch.setenv(preempt.PREEMPT_ENV, "1")
     monkeypatch.delenv("UNSLOTH_LLAMA_ADMISSION_KV_BUDGET", raising = False)
+
+
+# Unset is the default and must be today's behaviour; the false spellings too.
+_OFF = [None, "", "0", "false", "off", "NO", "2"]
+
+
+def _switch_off(monkeypatch, value):
+    if value is None:
+        monkeypatch.delenv(preempt.PREEMPT_ENV, raising = False)
+    else:
+        monkeypatch.setenv(preempt.PREEMPT_ENV, value)
 
 
 class _Proc:
@@ -106,13 +118,24 @@ class TestGating:
     def test_on_when_this_server_confirms(self):
         assert preempt.server_confirms_parking(_backend())
 
-    @pytest.mark.parametrize("value", ["0", "false", "off", "NO"])
-    def test_kill_switch(self, monkeypatch, value):
+    @pytest.mark.parametrize("value", _OFF)
+    def test_switch_defaults_off(self, monkeypatch, value):
         b = _backend()
-        monkeypatch.setenv(preempt.PREEMPT_ENV, value)
+        _switch_off(monkeypatch, value)
+        assert not preempt.preempt_switch_on()
         assert not preempt.server_confirms_parking(b)
-        monkeypatch.setenv(preempt.PREEMPT_ENV, "1")
-        assert preempt.server_confirms_parking(b)
+        for on in ("1", "true", "ON", " yes "):
+            monkeypatch.setenv(preempt.PREEMPT_ENV, on)
+            assert preempt.server_confirms_parking(b)
+
+    @pytest.mark.parametrize("arch", ["mamba", "mamba2", "rwkv6", "rwkv7", "arwkv7"])
+    def test_pure_recurrent_is_gated_off(self, arch):
+        # llama-server reports enabled=false for these; the pre-launch plan must agree.
+        assert not preempt.server_confirms_parking(_backend(arch = arch))
+        caps = {"supports_preempt_ram": True, "supports_kv_unified": True}
+        assert not preempt.parking_planned(
+            caps = caps, architecture = arch, env = {preempt.PREEMPT_ENV: "1"}
+        )
 
     @pytest.mark.parametrize("arch", ["deepseek4", "deepseek41", "DeepSeek4"])
     def test_deepseek_v4_stays_off_even_if_props_say_on(self, arch):
@@ -134,19 +157,21 @@ class TestGating:
 
     def test_planned_before_launch(self):
         caps = {"supports_preempt_ram": True, "supports_kv_unified": True}
-        assert preempt.parking_planned(caps = caps, architecture = "qwen35", env = {})
-        assert not preempt.parking_planned(caps = caps, architecture = "deepseek4", env = {})
+        on = {preempt.PREEMPT_ENV: "1"}
+        assert preempt.parking_planned(caps = caps, architecture = "qwen35", env = on)
+        assert not preempt.parking_planned(caps = caps, architecture = "qwen35", env = {})
+        assert not preempt.parking_planned(caps = caps, architecture = "deepseek4", env = on)
         assert not preempt.parking_planned(
             caps = caps, architecture = "qwen35", env = {preempt.PREEMPT_ENV: "0"}
         )
         assert not preempt.parking_planned(
-            caps = {**caps, "supports_preempt_ram": False}, architecture = "qwen35", env = {}
+            caps = {**caps, "supports_preempt_ram": False}, architecture = "qwen35", env = on
         )
         assert not preempt.parking_planned(
-            caps = caps, architecture = "qwen35", extra_args = ["--preempt-ram", "0"], env = {}
+            caps = caps, architecture = "qwen35", extra_args = ["--preempt-ram", "0"], env = on
         )
         assert not preempt.parking_planned(
-            caps = caps, architecture = "qwen35", extra_args = ["--no-kv-unified"], env = {}
+            caps = caps, architecture = "qwen35", extra_args = ["--no-kv-unified"], env = on
         )
         assert preempt.extra_args_preempt_ram(["--preempt-ram=-1"]) == -1
 
@@ -195,10 +220,11 @@ def _reserve_n(backend, n, tokens):
 
 
 class TestAdmissionBySlots:
-    def test_config_drops_the_kv_budget_only_for_a_parking_server(self, monkeypatch):
+    @pytest.mark.parametrize("value", _OFF)
+    def test_config_drops_the_kv_budget_only_for_a_parking_server(self, monkeypatch, value):
         assert inference_mod._llama_admission_config_for(_backend()).kv_budget is False
         assert inference_mod._llama_admission_config_for(_backend(props = None)).kv_budget is True
-        monkeypatch.setenv(preempt.PREEMPT_ENV, "0")
+        _switch_off(monkeypatch, value)
         assert (
             inference_mod._llama_admission_config_for(_backend())
             == llama_admission_config_from_env()
@@ -212,10 +238,60 @@ class TestAdmissionBySlots:
         granted, committed = _reserve_n(_backend(props = None), 2, tokens = 60000)
         assert granted == [True, False] and committed == 60000
 
-    def test_kill_switch_restores_the_fair_share(self, monkeypatch):
-        monkeypatch.setenv(preempt.PREEMPT_ENV, "0")
+    @pytest.mark.parametrize("value", _OFF)
+    def test_switch_off_restores_the_fair_share(self, monkeypatch, value):
+        _switch_off(monkeypatch, value)
         granted, _ = _reserve_n(_backend(), 2, tokens = 60000)
         assert granted == [True, False]
+
+    @pytest.mark.parametrize("value", [None, "0"])
+    @pytest.mark.parametrize(
+        "props",
+        [
+            PARKING_PROPS,
+            {"preempt": {"enabled": False, "ram_mib": 0, "notices": 2, "policy": "fcfs"}},
+            {"preempt": {"enabled": True, "ram_mib": -1, "notices": 2, "policy": "fcfs"}},
+        ],
+        ids = ["parks", "disabled", "unlimited"],
+    )
+    def test_switch_off_admission_is_identical_to_a_server_without_preempt(
+        self, monkeypatch, value, props
+    ):
+        """Every admission decision with the switch off equals main's (a server with no /props.preempt)."""
+        _switch_off(monkeypatch, value)
+        payload = types.SimpleNamespace(
+            messages = [{"role": "user", "content": "hi " * 3000}],
+            max_tokens = None,
+            max_completion_tokens = None,
+        )
+
+        def decisions(b):
+            return (
+                inference_mod._llama_admission_config_for(b),
+                inference_mod._openai_llama_admission_can_yield(b),
+                inference_mod._openai_llama_admission_estimate(
+                    request = None, llama_backend = b, payload = payload
+                ),
+                inference_mod._openai_llama_admission_estimate(
+                    request = None, llama_backend = b, payload = payload, tool_loop = True
+                ),
+                _reserve_n(b, 4, tokens = 30000),
+                _reserve_n(b, 4, tokens = 10),
+            )
+
+        assert decisions(_backend(props = props)) == decisions(_backend(props = None))
+        if props is PARKING_PROPS:
+            # Sensitivity: the same comparison with the switch on does see the parking server.
+            monkeypatch.setenv(preempt.PREEMPT_ENV, "1")
+            assert decisions(_backend(props = props)) != decisions(_backend(props = None))
+
+    def test_server_reporting_disabled_keeps_the_fair_share(self):
+        """Switch on, but /props.preempt.enabled is false (old build, DeepSeek-V4, recurrent, 1 slot)."""
+        off = {"preempt": {"enabled": False, "ram_mib": 0, "notices": 2, "policy": "fcfs"}}
+        assert _reserve_n(_backend(props = off), 2, tokens = 60000) == _reserve_n(
+            _backend(props = None), 2, tokens = 60000
+        )
+        assert inference_mod._llama_admission_config_for(_backend(props = off)).kv_budget is True
 
     def test_slots_still_bound_admission(self):
         granted, _ = _reserve_n(_backend(slots = 2), 3, tokens = 10)
@@ -436,8 +512,9 @@ class TestParkGraceClock:
         clock[0] = 40.0
         assert park.paused_s() == 30.0
 
-    def test_kill_switch_disables(self, monkeypatch):
-        monkeypatch.setenv(preempt.PREEMPT_ENV, "0")
+    @pytest.mark.parametrize("value", _OFF)
+    def test_switch_off_disables(self, monkeypatch, value):
+        _switch_off(monkeypatch, value)
         park = preempt.ParkGrace()
         assert park.observe(": preempted\n\n") is False and park.paused_s() == 0.0
 
@@ -509,8 +586,11 @@ class TestParkGraceReaders:
         out = drain(fake_clock, _PREFILL_PARK, deadline = 10.0)
         assert "hi" in out
 
-    def test_kill_switch_keeps_todays_first_token_timeout(self, fake_clock, monkeypatch, drain):
-        monkeypatch.setenv(preempt.PREEMPT_ENV, "0")
+    @pytest.mark.parametrize("value", [None, "0"])
+    def test_switch_off_keeps_todays_first_token_timeout(
+        self, fake_clock, monkeypatch, drain, value
+    ):
+        _switch_off(monkeypatch, value)
         if drain is _drain_async:
             # Today the relay counts any first line as its first item, notices included.
             assert "hi" in drain(fake_clock, _PREFILL_PARK, deadline = 10.0)
@@ -570,6 +650,34 @@ class TestPreemptRamSizing:
         assert preempt.preempt_ram_mib(available_mib = 6144, total_mib = 8192, **kw) == 1536
         assert preempt.preempt_ram_mib(available_mib = 4096, total_mib = 8192, **kw) == 0
         assert preempt.preempt_ram_mib(available_mib = None, total_mib = None, **kw) == 8192
+
+    def test_launch_budget_subtracts_the_prompt_cache(self, monkeypatch):
+        inst = LlamaCppBackend.__new__(LlamaCppBackend)
+        inst._speculative_type = None
+        inst._host_peak_estimate_bytes = None
+        inst._last_fit_spill_bytes = 10 * GIB
+        inst._estimate_kv_cache_bytes = lambda n, ct, n_parallel = 1, kv_unified = True: 8 * GIB
+        inst._available_system_memory_mib = lambda: 64 * 1024
+        inst._host_memory_capacity_mib = lambda: 128 * 1024
+
+        def budget(prompt_cache_bytes):
+            return inst._preempt_ram_for_launch(
+                65536, cache_type_kv = None, n_parallel = 4, prompt_cache_bytes = prompt_cache_bytes
+            )
+
+        # Host bound = 25% of what the spilled experts and the prompt cache leave.
+        assert budget(0) == int((64 - 10) * 1024 * 0.25)
+        assert budget(8 * GIB) == int((64 - 18) * 1024 * 0.25)
+        # Unbounded --cache-ram -1: one full-context state.
+        assert budget(None) == budget(8 * GIB)
+        # The MoE-cache peak already carries the prompt cache growth: not paid twice.
+        inst._host_peak_estimate_bytes = 10 * GIB
+        assert budget(8 * GIB) == budget(0) == int((64 - 10) * 1024 * 0.25)
+
+    def test_launch_argv_prices_the_emitted_cache_ram(self):
+        src = (_BACKEND / "core/inference/llama_cpp.py").read_text()
+        at = src.index("_preempt_mib = self._preempt_ram_for_launch(")
+        assert "prompt_cache_bytes = _prompt_cache_host_bytes(" in src[at : at + 800]
 
     def test_one_slot_books_nothing(self):
         assert (
@@ -666,12 +774,17 @@ def test_without_parking_the_floor_still_cuts(tmp_path, monkeypatch, _moe_cache_
     assert "--preempt-ram" not in result["cmd"]
 
 
-def test_kill_switch_launch_is_todays(tmp_path, monkeypatch, _moe_cache_host, _floor_case):
+@pytest.mark.parametrize("value", [None, "0"])
+def test_switch_off_launch_is_todays(tmp_path, monkeypatch, _moe_cache_host, _floor_case, value):
+    """Switch unset (the default): a parking-capable build gets main's argv, slot floor included."""
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()
+    _switch_off(monkeypatch, value)
+    # A build without --preempt-ram is what main launches against (main has no such capability).
     _, today = _spilled_with_caps(tmp_path / "a", monkeypatch, preempt_caps = False)
-    monkeypatch.setenv(preempt.PREEMPT_ENV, "0")
     _, off = _spilled_with_caps(tmp_path / "b", monkeypatch, preempt_caps = True)
+    assert placement._launched(off, "--parallel") == "2", off["cmd"]
+    assert "--preempt-ram" not in off["cmd"]
 
     def norm(cmd):
         out = [

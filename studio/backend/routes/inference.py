@@ -2219,7 +2219,7 @@ def _openai_llama_admission_can_yield(llama_backend) -> bool:
 
 
 def _openai_llama_admission_server_parks(llama_backend) -> bool:
-    """This backend's running llama-server confirmed parking in /props.preempt (per process, kill switch, model gate)."""
+    """This backend's running llama-server confirmed parking in /props.preempt (per process, env switch, model gate)."""
     try:
         return _llama_server_preempt.server_confirms_parking(llama_backend)
     except Exception:

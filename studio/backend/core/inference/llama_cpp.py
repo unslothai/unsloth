@@ -29299,9 +29299,12 @@ class LlamaCppBackend:
         cache_type_kv: Optional[str],
         n_parallel: int,
         drafter_path: Optional[str] = None,
+        prompt_cache_bytes: Optional[int] = 0,
     ) -> int:
-        """``--preempt-ram`` MiB: the target + draft pool per slot, bounded by host RAM left after the experts
-        this load keeps there (MoE cache / fit spill). An unpriceable pool gets the host bound."""
+        """``--preempt-ram`` MiB: the target + draft pool per slot, bounded by host RAM left after what this
+        load keeps there: offloaded experts (MoE cache / fit spill) and the prompt cache (--cache-ram, None =
+        unbounded, priced at one full-context state). The MoE-cache peak already holds the prompt cache.
+        An unpriceable pool gets the host bound."""
         target = draft = 0
         if n_ctx and n_ctx > 0:
             try:
@@ -29323,8 +29326,12 @@ class LlamaCppBackend:
                     )
                 except Exception as e:
                     logger.debug(f"preempt-ram: draft pool unpriced ({e})")
-        # Host RAM the server will hold for offloaded experts: the MoE-cache peak, else the fit spill.
-        expert_host = self._host_peak_estimate_bytes or self._last_fit_spill_bytes or 0
+        # Host RAM the server holds beside parked KV: the MoE-cache peak (experts + prompt cache growth),
+        # else the fit spill plus the prompt cache at its configured --cache-ram capacity.
+        expert_host = self._host_peak_estimate_bytes
+        if not expert_host:
+            prompt_cache = target if prompt_cache_bytes is None else max(0, int(prompt_cache_bytes))
+            expert_host = (self._last_fit_spill_bytes or 0) + prompt_cache
         return _preempt.preempt_ram_mib(
             target_pool_bytes = target,
             draft_pool_bytes = draft,
@@ -48492,6 +48499,12 @@ class LlamaCppBackend:
                         cache_type_kv = cache_type_kv,
                         n_parallel = n_parallel,
                         drafter_path = mtp_draft_path,
+                        # The --cache-ram this launch emitted (else env / default), extras winning.
+                        prompt_cache_bytes = _prompt_cache_host_bytes(
+                            _last_flag_value(cmd, _CACHE_RAM_FLAGS),
+                            extra_args,
+                            supports_cache_ram = bool(server_caps.get("supports_cache_ram")),
+                        ),
                     )
                     if _preempt_mib > 0:
                         cmd.extend(["--preempt-ram", str(_preempt_mib)])
