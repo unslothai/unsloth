@@ -1,7 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""A bitsandbytes load whose quantised weights are all expert stacks (every nn.Linear skipped) makes transformers warn
-"You are loading your model using eetq but no linear modules were found". Unsloth hides that message, on the
-bitsandbytes logger only."""
 
 import logging
 
