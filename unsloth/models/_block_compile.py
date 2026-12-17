@@ -1418,7 +1418,7 @@ _MOE_GRAPHS = _MOE_GRAPHS_MODE not in ("0", "false", "no", "off")
 _MOE_GRAPHS_FORCE = _MOE_GRAPHS_MODE in ("1", "true", "yes", "on", "force")
 _MOE_GRAPHS_MIN_TORCH = "2.13"
 # (major, minor) CUDA capabilities where graphed MoE blocks were measured to match plain ones.
-_MOE_GRAPHS_PROVEN_CAPS = ((12, 0),)
+_MOE_GRAPHS_PROVEN_CAPS = ((8, 0), (12, 0))
 # Expert GEMM classes of unsloth_zoo's Triton grouped GEMM (LoRA-rank, and base GEMMs by expert count / size).
 _MOE_TRITON_KINDS = ("lora", "many", "mid", "few")
 

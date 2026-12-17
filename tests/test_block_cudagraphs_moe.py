@@ -214,11 +214,12 @@ def gemm_check(monkeypatch):
     return reason
 
 
-def test_measured_gpu_with_triton_grouped_gemm_takes_graphs(gemm_check):
-    assert gemm_check((12, 0)) is None
+@pytest.mark.parametrize("cap", [(8, 0), (12, 0)])
+def test_measured_gpu_with_triton_grouped_gemm_takes_graphs(gemm_check, cap):
+    assert gemm_check(cap) is None
 
 
-@pytest.mark.parametrize("cap", [(9, 0), (10, 0), (7, 5), (8, 6)])
+@pytest.mark.parametrize("cap", [(9, 0), (10, 0), (7, 5), (8, 6), (8, 9)])
 def test_unmeasured_gpu_stays_plain(gemm_check, cap):
     assert gemm_check(cap) == f"MoE layer (sm_{cap[0]}{cap[1]} unproven)"
 
