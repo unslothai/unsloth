@@ -69,6 +69,7 @@ import {
   CardUpdateButton,
   DeleteConfirmDialog,
   ModelRunActionButton,
+  useConfigureIntent,
   UpdateConfirmDialog,
 } from "./download-card";
 import { PathInfoButton } from "./path-info-button";
@@ -112,6 +113,7 @@ interface LocalOnDeviceCardProps {
   unsupportedReason?: string | null;
   onRun?: (selection: HubModelRunSelection) => void;
   onConfigure?: (selection: HubModelRunSelection) => void;
+  configureIntent?: number;
   runPending?: boolean;
   onChange?: () => void;
 }
@@ -264,6 +266,7 @@ export function LocalOnDeviceCard({
   unsupportedReason,
   onRun,
   onConfigure,
+  configureIntent,
   runPending = false,
   onChange,
 }: LocalOnDeviceCardProps) {
@@ -515,6 +518,10 @@ export function LocalOnDeviceCard({
               : selectedVariant.size_bytes,
         }
       : {};
+  useConfigureIntent(
+    configureIntent,
+    showRunAction && onConfigure ? () => onConfigure(runSelection()) : null,
+  );
 
   return (
     <div className="flex w-full flex-col gap-2">

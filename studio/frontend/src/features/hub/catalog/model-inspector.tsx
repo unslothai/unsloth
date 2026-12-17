@@ -506,6 +506,8 @@ export type ModelInspectorActions = {
   ) => void;
   /** Opens the chat model's saved load settings in the Hub; media runtimes have none. */
   onConfigure?: (selection: HubModelRunSelection) => void;
+  /** Bumped by the row menu's Edit default config: the card opens it for its selected quant. */
+  configureIntent?: number;
   runConfigPending?: boolean;
 };
 
@@ -545,6 +547,7 @@ export const ModelInspector = memo(function ModelInspector({
     onSearchHub,
     onRun,
     onConfigure,
+    configureIntent,
     runConfigPending = false,
   } = actions;
   const deviceType = usePlatformStore((s) => s.deviceType);
@@ -866,6 +869,7 @@ export const ModelInspector = memo(function ModelInspector({
               }
               onRun={runAction}
               onConfigure={configureAction}
+              configureIntent={configureAction ? configureIntent : undefined}
               runPending={runConfigPending}
               onChange={onInventoryChange}
             />
@@ -895,6 +899,7 @@ export const ModelInspector = memo(function ModelInspector({
               knownBytes={model.cachedBytes}
               onRun={runAction}
               onConfigure={configureAction}
+              configureIntent={configureAction ? configureIntent : undefined}
               onConfigurePrecision={precisionConfigureAction}
               runPending={runConfigPending}
               onChange={onInventoryChange}

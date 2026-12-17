@@ -305,7 +305,7 @@ export const ModelsToolbar = memo(function ModelsToolbar({
       <div
         data-tour="hub-tabs"
         className={cn(
-          "hub-menu-trigger relative col-span-full inline-flex w-full shrink-0 items-center lg:w-[calc(280px*var(--ui-space-scale,1))]",
+          "hub-menu-trigger relative col-span-full inline-flex w-full shrink-0 items-center lg:w-[calc(360px*var(--ui-space-scale,1))]",
           mobile ? "gap-4 border-b border-border" : "hub-tab-toggle h-9 rounded-full",
         )}
         role="radiogroup"
@@ -519,7 +519,7 @@ export const ModelsToolbar = memo(function ModelsToolbar({
               ariaLabel="Format filter"
               className={cn(
                 triggerBase,
-                "w-[calc(160px*var(--ui-space-scale,1))] max-md:h-11 max-md:min-w-0 max-md:flex-1 max-md:gap-1 max-md:px-2.5",
+                "w-[calc(144px*var(--ui-space-scale,1))] max-md:h-11 max-md:min-w-0 max-md:flex-1 max-md:gap-1 max-md:px-2.5",
               )}
             />
           )}
@@ -532,7 +532,7 @@ export const ModelsToolbar = memo(function ModelsToolbar({
               ariaLabel="Sort on-device models"
               className={cn(
                 triggerBase,
-                "w-[calc(160px*var(--ui-space-scale,1))] max-md:h-11 max-md:min-w-0 max-md:flex-1 max-md:gap-1 max-md:px-2.5",
+                "w-[calc(144px*var(--ui-space-scale,1))] max-md:h-11 max-md:min-w-0 max-md:flex-1 max-md:gap-1 max-md:px-2.5",
               )}
               triggerContent={
                 <span className="flex items-center gap-1">
@@ -559,7 +559,7 @@ export const ModelsToolbar = memo(function ModelsToolbar({
               ariaLabel="Sort models"
               className={cn(
                 triggerBase,
-                "w-[calc(160px*var(--ui-space-scale,1))] max-md:h-11 max-md:min-w-0 max-md:flex-1 max-md:gap-1 max-md:px-2.5",
+                "w-[calc(144px*var(--ui-space-scale,1))] max-md:h-11 max-md:min-w-0 max-md:flex-1 max-md:gap-1 max-md:px-2.5",
               )}
               triggerContent={
                 <span className="flex items-center gap-1">

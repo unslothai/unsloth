@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect } from "react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -42,6 +42,19 @@ import {
   downloadActionLabel,
 } from "./use-download-card-state";
 import { PlayIcon } from "@/lib/play-icon";
+
+/** Opens the default config once the card has a runnable pick, for the row menu's Edit default
+ *  config: the card already knows which quant is selected. The Hub clears `intent` once opened. */
+export function useConfigureIntent(
+  intent: number | undefined,
+  configure: (() => void) | null,
+): void {
+  const ready = configure !== null;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: fires on a new intent or readiness, not each render's closure
+  useEffect(() => {
+    if (intent && configure) configure();
+  }, [intent, ready]);
+}
 
 export function DownloadCard({
   job,

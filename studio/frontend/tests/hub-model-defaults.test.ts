@@ -108,3 +108,30 @@ test("the panel's Prompt and generation section writes Chat's own per-model memo
   assert.match(generation, /\? REMEMBERED_MAX_TOKENS_MAX/);
   assert.match(generation, /seed <= MAX_SAMPLING_SEED \? seed : "invalid"/);
 });
+
+test("the Hub opens Advanced, and a row menu opens the config through the inspector's card", () => {
+  const panel = read(
+    "features/model-picker/components/model-defaults-panel.tsx",
+  );
+  const rows = read("features/hub/catalog/models-catalog-rows.tsx");
+  const hubPage = read("features/hub/hub-page.tsx");
+  const gguf = read("features/hub/catalog/gguf-download-card.tsx");
+
+  // A focus reveal opens Advanced for this visit without flipping the saved switch.
+  assert.match(panel, /focusField="advanced"/);
+  assert.match(rows, /label: "Edit default config"/);
+  assert.match(rows, /items=\{configureItems\}/);
+  // Selected first, then the card fires its gear for the quant it shows; opening clears the intent.
+  assert.match(
+    hubPage,
+    /handleSelect\(rowId\);\s*setConfigureIntent\(\{ rowId, nonce: Date\.now\(\) \}\);/,
+  );
+  assert.match(
+    hubPage,
+    /setDefaultConfig\(\{ modelId: selectedModel\.id, request \}\);\s*setConfigureIntent\(null\);/,
+  );
+  assert.match(
+    gguf,
+    /useConfigureIntent\(\s*configureIntent,\s*showRunAction && onConfigure && selected/,
+  );
+});

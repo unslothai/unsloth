@@ -33,6 +33,7 @@ export function DownloadSection({
   knownBytes,
   onRun,
   onConfigure,
+  configureIntent,
   onRunCheckpoint,
   runPending = false,
   onChange,
@@ -68,6 +69,7 @@ export function DownloadSection({
   knownBytes?: number | null;
   onRun?: (selection: HubModelRunSelection) => void;
   onConfigure?: (selection: HubModelRunSelection) => void;
+  configureIntent?: number;
   onRunCheckpoint?: (filename: string) => void;
   runPending?: boolean;
   onChange?: () => void;
@@ -101,6 +103,7 @@ export function DownloadSection({
         isPartial={isPartial}
         onRun={onRun}
         onConfigure={onConfigure}
+        configureIntent={configureIntent}
         runPending={runPending}
         onChange={onChange}
         showMemoryBar={showMemoryBar}
@@ -127,6 +130,7 @@ export function DownloadSection({
       onConfigure={
         onConfigure && !foldersOnly ? () => onConfigure({}) : undefined
       }
+      configureIntent={configureIntent}
       onRunCheckpoint={onRunCheckpoint}
       runPending={runPending}
       onChange={onChange}

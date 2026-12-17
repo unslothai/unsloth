@@ -2033,6 +2033,18 @@ export function ModelsPage() {
     ],
   );
 
+  // From a row's menu: that row's inspector card opens the config for the quant it has selected.
+  const [configureIntent, setConfigureIntent] = useState<{
+    rowId: string;
+    nonce: number;
+  } | null>(null);
+  const handleConfigureRow = useCallback(
+    (rowId: string) => {
+      handleSelect(rowId);
+      setConfigureIntent({ rowId, nonce: Date.now() });
+    },
+    [handleSelect],
+  );
   // Picking another model closes it.
   if (defaultConfig && defaultConfig.modelId !== selectedModel?.id) {
     setDefaultConfig(null);
@@ -2060,6 +2072,7 @@ export function ModelsPage() {
         adoptLegacyConfigKey(request.id, loadId, ggufVariant);
       }
       setDefaultConfig({ modelId: selectedModel.id, request });
+      setConfigureIntent(null);
     },
     [selectedModel],
   );
@@ -2081,9 +2094,15 @@ export function ModelsPage() {
       onSearchHub: handleSearchHub,
       onRun: handleRun,
       onConfigure: handleConfigure,
+      configureIntent:
+        configureIntent && configureIntent.rowId === selectedId
+          ? configureIntent.nonce
+          : undefined,
       runConfigPending: runConfigOpening?.modelId === selectedModel?.id,
     }),
     [
+      configureIntent,
+      selectedId,
       handleConfigure,
       handleRun,
       handleSearchHub,
@@ -2191,8 +2210,10 @@ export function ModelsPage() {
       onRetry: handleRetrySearch,
       onInventoryChange: refreshInventory,
       onSwitchDevice: handleSwitchDevice,
+      onConfigure: handleConfigureRow,
     }),
     [
+      handleConfigureRow,
       handleSelect,
       fetchMoreDiscoverManually,
       handleClearFilters,

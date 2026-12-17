@@ -101,6 +101,7 @@ import {
   DeleteConfirmDialog,
   DownloadCard,
   ModelRunActionButton,
+  useConfigureIntent,
   UpdateConfirmDialog,
 } from "./download-card";
 import {
@@ -698,6 +699,7 @@ export function GgufDownloadCard({
   isPartial = false,
   onRun,
   onConfigure,
+  configureIntent,
   runPending = false,
   onChange,
   showMemoryBar = true,
@@ -720,6 +722,7 @@ export function GgufDownloadCard({
   isPartial?: boolean;
   onRun?: (selection: HubModelRunSelection) => void;
   onConfigure?: (selection: HubModelRunSelection) => void;
+  configureIntent?: number;
   runPending?: boolean;
   onChange?: () => void;
   /** False for diffusion/audio/video GGUFs, which use a different planner; the llama.cpp
@@ -1104,6 +1107,12 @@ export function GgufDownloadCard({
     !cancelling &&
     !downloadAction.starting &&
     !isLoadingThisModel;
+  useConfigureIntent(
+    configureIntent,
+    showRunAction && onConfigure && selected
+      ? () => onConfigure(runSelection(selected))
+      : null,
+  );
 
   // Keep progress visible when the variant list is unavailable, so remounts do not hide it.
   if (progress && variantListUnavailable) {

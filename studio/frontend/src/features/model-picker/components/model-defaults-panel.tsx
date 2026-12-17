@@ -80,6 +80,7 @@ export function ModelDefaultsPanel({
           onRun={() => onRun()}
           showHeader={false}
           saveOnly={true}
+          focusField="advanced"
         />
       </div>
     </div>

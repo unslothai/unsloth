@@ -35,6 +35,7 @@ import {
 } from "@/features/model-picker";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { cn, formatCompact } from "@/lib/utils";
+import { Settings01Icon } from "@/lib/hugeicons-derived";
 import {
   Download01Icon,
   FavouriteIcon,
@@ -601,6 +602,7 @@ export const InventoryRow = memo(function InventoryRow({
   showFormatDot = true,
   onSelect,
   onChange,
+  onConfigure,
 }: {
   row: CachedInventoryRow | LocalInventoryRow;
   selected: boolean;
@@ -611,6 +613,7 @@ export const InventoryRow = memo(function InventoryRow({
   showFormatDot?: boolean;
   onSelect: (id: string) => void;
   onChange?: () => void;
+  onConfigure?: (id: string) => void;
 }) {
   const rowModelId =
     row.kind === "cache"
@@ -779,12 +782,31 @@ export const InventoryRow = memo(function InventoryRow({
       }
     : undefined;
   const localMenuRow = Boolean(localActionPath) && row.kind === "local";
+  // The inspector's card opens it, for the quant it has selected; media models offer none there.
+  const configureItems =
+    onConfigure && !isDataset && !row.partial && !row.companionPrefetch
+      ? [
+          {
+            key: "configure",
+            label: "Edit default config",
+            icon: (
+              <HugeiconsIcon
+                icon={Settings01Icon}
+                strokeWidth={1.75}
+                className="size-4"
+              />
+            ),
+            onSelect: () => onConfigure(row.id),
+          },
+        ]
+      : undefined;
   const rowMenu =
     deletableRepoId || (pinId && !localMenuRow) ? (
       <ModelRowMenu
         ariaLabel={`More options for ${deletableRepoId ?? rowModelId}`}
         buttonClassName="pointer-events-auto hub-modal-pe-guard size-6 rounded-full opacity-0 transition-opacity group-hover/row:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 [@media(pointer:coarse)]:opacity-100"
         pin={pinMenu}
+        items={configureItems}
         cachePath={
           isDataset || !deletableRepoId
             ? undefined
@@ -863,6 +885,7 @@ export const InventoryRow = memo(function InventoryRow({
         buttonClassName="pointer-events-auto hub-modal-pe-guard size-6 rounded-full opacity-0 transition-opacity group-hover/row:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 [@media(pointer:coarse)]:opacity-100"
         pin={pinMenu}
         onReveal={() => revealLocalModel(localActionPath, row.loadId)}
+        items={configureItems}
         del={
           DELETABLE_LOCAL_SOURCES.has(row.source)
             ? {

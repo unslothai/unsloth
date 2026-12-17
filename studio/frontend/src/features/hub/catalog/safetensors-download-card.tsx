@@ -37,6 +37,7 @@ import {
   DownloadActionButton,
   DownloadCard,
   ModelRunActionButton,
+  useConfigureIntent,
 } from "./download-card";
 import { QuantOptionsMenu } from "./gguf-download-card";
 import { MlxUpdateAction, useMlxRootUpdate } from "./mlx-update-action";
@@ -75,6 +76,7 @@ export function SafetensorsDownloadCard({
   knownBytes,
   onRun,
   onConfigure,
+  configureIntent,
   onRunCheckpoint,
   runPending = false,
   onChange,
@@ -98,6 +100,7 @@ export function SafetensorsDownloadCard({
   onRun?: () => void;
   /** Root checkpoint only: an image checkpoint file has no load settings here. */
   onConfigure?: () => void;
+  configureIntent?: number;
   onRunCheckpoint?: (filename: string) => void;
   runPending?: boolean;
   onChange?: () => void;
@@ -238,6 +241,10 @@ export function SafetensorsDownloadCard({
     !cancelling &&
     !downloadAction.starting &&
     !isLoadingThisModel;
+  useConfigureIntent(
+    configureIntent,
+    showRunAction && !checkpoint && onConfigure ? onConfigure : null,
+  );
   const mlxRootStale = useMlxRootUpdate(
     repoId,
     loadId,
