@@ -5,7 +5,7 @@
 
 Krea-2 has no hosted int8 file, so its W8A8 build quantises the dense shards on the card at load. That cold build is
 why AUTO kept bf16 (AMD CI Dec 13: 3-8 s slower cold). The resident ROCm build cache now reads the build back on later
-launches, and the W8A8 transformer is 12-15% faster per image with a lower peak, so AUTO takes it on gfx1151 while the
+launches, and the W8A8 transformer is 14-20% faster per image with a lower peak, so AUTO takes it on gfx1151 while the
 cache is on. Every other arch, host and family resolves as before. CPU only: ROCm, the card's gfx arch and the kernel
 readiness are monkeypatched."""
 
@@ -125,24 +125,63 @@ def test_krea2_takes_the_quantise_at_load_row_not_the_hosted_file_row():
     assert "krea-2" in tq.RDNA_W8A8_QUANT_ON_CARD
 
 
-def test_resident_cache_serves_an_auto_row(monkeypatch):
-    # the cache key / read path accepts an rdna_auto_w8a8 load (the premise of the row)
+def _loader_auto_row(monkeypatch, family, loras):
+    # Evaluates load_pipeline's real AUTO W8A8 assignment (the one `rdna_auto_w8a8 = ... if <guard> else None`).
+    import ast
+    import inspect
+
     import core.inference.diffusion as D
 
-    monkeypatch.delenv(RESIDENT, raising = False)
-    monkeypatch.setattr(torch.version, "hip", "7.14", raising = False)
-    import core.inference.rocm_bf16 as rb
+    rows = [
+        node.value
+        for node in ast.walk(ast.parse(inspect.getsource(D)))
+        if isinstance(node, ast.Assign)
+        and isinstance(node.value, ast.IfExp)
+        and any(isinstance(t, ast.Name) and t.id == "rdna_auto_w8a8" for t in node.targets)
+    ]
+    assert len(rows) == 1
+    scope = dict(vars(D))
+    scope.update(
+        transformer_quant = D.TQ_AUTO,
+        kind = "pipeline",
+        pipeline_seed_scheme = None,
+        fam = types.SimpleNamespace(name = family),
+        loras = loras,
+        memory_mode = None,
+        cpu_offload = False,
+        speed_mode = None,
+        target = _target(),
+        compile_eligible = lambda *_a, **_k: True,
+    )
+    return eval(compile(ast.Expression(rows[0]), "<auto row>", "eval"), scope)
 
-    monkeypatch.setattr(rb, "is_rocm_torch", lambda _torch: True)
+
+def test_loader_auto_row_builds_w8a8_for_krea2_and_the_cache_serves_it(monkeypatch):
+    import core.inference.diffusion as D
+
+    _rocm(monkeypatch)
+    monkeypatch.setattr(torch.version, "hip", "7.14", raising = False)
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda _torch: True)
+    reason = _loader_auto_row(monkeypatch, "krea-2", [])
+    assert reason is not None
     act = D._native_resident_cache_act(
         _target(),
         tq.TQ_INT8,
         None,
         "krea-2",
         kind = "pipeline",
-        rdna_auto_w8a8 = "row",
+        rdna_auto_w8a8 = reason,
         rdna_explicit_int8 = None,
         forced_offload = False,
         lora_active = False,
     )
     assert act is True
+
+
+def test_loader_auto_row_keeps_bf16_for_krea2_with_a_lora(monkeypatch):
+    # the resident cache never serves a LoRA load, so the cached-build row would quantise on every load
+    _rocm(monkeypatch)
+    assert _loader_auto_row(monkeypatch, "krea-2", [("lora", 1.0)]) is None
+    assert _loader_auto_row(monkeypatch, "krea-2", [("lora", 0.0)]) is not None
+    # rows that do not rely on the cache keep their LoRA behaviour
+    assert _loader_auto_row(monkeypatch, "qwen-image", [("lora", 1.0)]) is not None

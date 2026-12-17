@@ -382,7 +382,7 @@ _KREA2_RDNA_EXPLICIT_W8A8 = (
 )
 # Krea-2 AUTO W8A8: gfx1151 only, gated on the resident build cache (RDNA_AUTO_W8A8_CACHED_BUILD).
 _KREA2_RDNA_AUTO_W8A8 = (
-    "compiled int8 W8A8 measured 33.9 vs 38.6 s/image (Linux) and 31.5 vs 37.2 (Windows) against compiled bf16 on "
+    "compiled int8 W8A8 measured 33.1 vs 38.6 s/image (Linux) and 31.7 vs 39.5 (Windows) against compiled bf16 on "
     "gfx1151 (1024^2, 8 steps), build served from the resident cache after the first load"
 )
 _ZIMAGE_RDNA_EXPLICIT_W8A8 = (
