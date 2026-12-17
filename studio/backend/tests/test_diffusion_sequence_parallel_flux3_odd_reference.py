@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 one-reference edits whose reference token count is odd (a 4:3 photo gives 73x55 = 4015 tokens): the
-reference run splits as ceil / floor halves over the two cards, with no padding or trimming, and the result
-matches one card. Even references, odd text / image runs and the kill switch keep their behaviour."""
-
 import logging
 
 import pytest
@@ -37,13 +33,11 @@ from .test_diffusion_sequence_parallel_flux3 import (  # noqa: E402
     _warm,
 )
 
-# odd reference runs within the image's 24 tokens: 4 + 3, 8 + 7, 12 + 11 tokens per card
 ODD = (7, 15, 23)
 
 
 def _close_or_equal(out, ref, rows):
-    """Bit-exact unless a card's GEMMs run on so few rows (here 3 / 4) that the CPU BLAS picks another kernel than
-    the one-card call; the existing suite keeps 8+ rows per card for the same reason."""
+    """Bit-exact once each card has 8+ rows; below that CPU BLAS picks another kernel, so only a tolerance holds."""
     if rows < 8:
         torch.testing.assert_close(out, ref, rtol = 1e-5, atol = 1e-5)
     else:
@@ -85,7 +79,6 @@ def test_the_odd_reference_and_its_rope_ids_cut_ceil_then_floor(batched):
         assert [h[key].shape[-2] for h in halves] == [8, 7], key
         joined = torch.cat([h[key] for h in halves], dim = kw[key].dim() - 2)
         assert torch.equal(joined, kw[key]), key
-    # each card's id rows are exactly the rows of the reference tokens it holds
     rows = kw["image_cond_ids"].reshape(-1, 4)
     assert torch.equal(halves[0]["image_cond_ids"].reshape(-1, 4), rows[:8])
     assert torch.equal(halves[1]["image_cond_ids"].reshape(-1, 4), rows[8:])

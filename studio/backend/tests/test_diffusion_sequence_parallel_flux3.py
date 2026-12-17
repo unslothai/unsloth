@@ -335,7 +335,6 @@ def test_an_edit_call_is_split_unless_its_inputs_cannot_be(monkeypatch):
     assert sp.call_refusal(model, plain) is None
     assert sp.call_tokens(model, kw["hidden_states"], kw) == IMG + TXT + REF
     assert sp.call_tokens(model, plain["hidden_states"], plain) == IMG + TXT
-    # an odd reference splits unevenly (test_diffusion_sequence_parallel_flux3_odd_reference.py) unless switched off
     assert sp.call_refusal(model, {**plain, **_edit(ref = 7)}) is None
     monkeypatch.setenv(sp.UNEVEN_TAIL_ENV, "0")
     assert (
