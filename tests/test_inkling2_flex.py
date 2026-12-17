@@ -186,11 +186,14 @@ def _assert_matches(flex_logits, eager_logits, flex_grads, eager_grads):
     assert errors[-1][0] < 1e-4, errors[-3:]
     assert errors[len(errors) // 2][0] < 1e-5, errors[len(errors) // 2]
     # The tensors the flex path feeds directly (the fp32 convolutions inside k_proj / v_proj round like the islands).
+    # o_proj.gate_proj (sigmoid gate on islands-rounded hidden states) keeps the 1e-4 bound. The rest reach 2.3e-5
+    # on some x86 CPUs; a relative bias off by 1e-4 gives 1.4e-4 or more, which the logits check can miss.
     direct = re.compile(
-        r"self_attn\.(q_proj\.linear|k_proj\.linear|v_proj\.linear|o_proj|sink_proj|relative_position_bias)"
+        r"self_attn\.(q_proj\.linear|k_proj\.linear|v_proj\.linear|o_proj(?!\.gate_proj)|sink_proj"
+        r"|relative_position_bias)"
     )
     attention = [e for e in errors if direct.search(e[1])]
-    assert attention and max(attention)[0] < 2e-5, max(attention)
+    assert attention and max(attention)[0] < 5e-5, max(attention)
 
 
 def _forward_backward(model, inputs, valid):
