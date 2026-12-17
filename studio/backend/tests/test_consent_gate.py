@@ -550,7 +550,6 @@ class TestConsentGate:
             (True, "1", "x = 1\n", (True, False, None)),
             (True, "1", _CRITICAL["modeling_backdoor.py"], (True, True, "critical_findings")),
             (False, None, "x = 1\n", (True, True, "unscannable")),
-            # Unsloth Studio reads " TRUE " as offline but the Hub client does not, so the load could still download.
             (False, " TRUE ", "x = 1\n", (True, True, "unscannable")),
         ],
     )
@@ -570,7 +569,6 @@ class TestConsentGate:
         assert (d.has_remote_code, d.blocked, d.block_cause) == expected
 
     def test_offline_snapshot_ignores_a_stale_auto_map_target(self, monkeypatch, tmp_path):
-        # unsloth/PaddleOCR-VL's tokenizer_config.json names a module the repo does not ship.
         (tmp_path / "tokenizer_config.json").write_text(
             json.dumps({"auto_map": {"AutoProcessor": "processing_ppocrvl.P"}}), encoding = "utf-8"
         )
