@@ -8514,6 +8514,15 @@ def test_hermes_persisted_home_hands_its_files_to_the_user_home(fake_studio, tmp
     (conflict / "SKILL.md").write_text("old version")
     (conflict / "helper.txt").write_text("old helper")
 
+    publish = start._publish_hermes_copy
+
+    def publish_on_volume(pending, destination):
+        # Each category can be a separate mount.
+        if destination.name == "new" and not pending.is_relative_to(destination.parent):
+            raise OSError(errno.EXDEV, "cross-device rename")
+        publish(pending, destination)
+
+    monkeypatch.setattr(start, "_publish_hermes_copy", publish_on_volume)
     result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
     assert result.exit_code == 0, result.output
     assert (saved / "memories" / "USER.md").read_text() == "bike locker LOCKER-5581\n"
@@ -9224,6 +9233,17 @@ def test_hermes_bare_continue_reuses_last_profile(fake_studio, tmp_path, monkeyp
         assert result.exit_code == 0, result.output
     assert homes[0] != homes[1] == homes[2]
     assert (homes[2] / "memories").resolve() == (root / "profiles" / "work" / "memories").resolve()
+
+    _seed_hermes_session(homes[1], "work-id")
+    homes[0].rename(tmp_path / "retired")
+    for profile, args in (
+        ("default", ["--continue"]),
+        ("work", ["hermes", "--persist", "--resume", "work-id"]),
+    ):
+        (root / "active_profile").write_text(profile)
+        result = CliRunner().invoke(start.start_app, args)
+        assert result.exit_code == 0, result.output
+        assert homes[-1] == homes[1]
 
 
 def test_hermes_keeps_a_skill_directory_created_during_staging(tmp_path, monkeypatch):

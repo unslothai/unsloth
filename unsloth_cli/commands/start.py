@@ -7350,15 +7350,21 @@ def _copy_missing_hermes_entries(target: Path, entry: Path) -> None:
             pairs.extend((child, dst / child.name) for child in src.iterdir())
     if not missing:
         return
-    with tempfile.TemporaryDirectory(dir = missing[0][1].parent) as stage:
-        for index, (child, _) in enumerate(missing):
-            pending = Path(stage) / str(index)
+    # Categories may be mounted on separate volumes. Finish staging on
+    # every destination filesystem before publishing any part of the batch.
+    with contextlib.ExitStack() as stack:
+        stages = {}
+        for index, (child, destination) in enumerate(missing):
+            parent = destination.parent
+            if parent not in stages:
+                stages[parent] = Path(stack.enter_context(tempfile.TemporaryDirectory(dir = parent)))
+            pending = stages[parent] / str(index)
             if child.is_dir():
                 shutil.copytree(child, pending, symlinks = True)
             else:
                 shutil.copy2(child, pending, follow_symlinks = False)
         for index, (_, destination) in enumerate(missing):
-            pending = Path(stage) / str(index)
+            pending = stages[destination.parent] / str(index)
             with contextlib.suppress(FileExistsError):
                 _publish_hermes_copy(pending, destination)
 
@@ -7483,8 +7489,8 @@ def _hermes_session_home(
 ) -> Path:
     # Distinct profile databases can outlive a change that aliases their sources.
     previous = _hermes_saved_source(home)
-    if previous is None:
-        return home
+    if home.name != "hermes":
+        return home  # Ephemeral sessions never reuse a saved database.
     exact, aliases = [], []
     for candidate in (home, *sorted(home.parent.glob("hermes-*"))):
         if candidate != home and not re.fullmatch(r"hermes-[0-9a-f]{16}", candidate.name):
@@ -7508,6 +7514,8 @@ def _hermes_session_home(
                     if _hermes_has_session(candidate, target, exact_id = exact_id):
                         return candidate
         return matches[0]
+    if previous is None:
+        return home
     digest = hashlib.sha256(os.fsencode(os.path.normcase(source)))
     while True:
         selected = home.with_name(f"hermes-{digest.hexdigest()[:16]}")
