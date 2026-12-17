@@ -1114,3 +1114,22 @@ def test_an_8bit_model_is_never_replicated(monkeypatch):
         at_train_start = True,
         n_gpu = 3,
     )
+
+
+def test_a_forced_float32_load_is_not_judged_on_its_temporary_bf16():
+    """Forced float32 loads bf16 and casts to float16 afterwards: the load-time check must not see bf16."""
+    import ast
+
+    src = (Path(__file__).resolve().parents[1] / "unsloth" / "models" / "vision.py").read_text()
+    calls = [
+        node
+        for node in ast.walk(ast.parse(src))
+        if isinstance(node, ast.Call)
+        and getattr(node.func, "id", None) == "check_mixed_gpu_placement"
+    ]
+    assert calls
+    for call in calls:
+        dtype_arg = call.args[1]
+        assert isinstance(dtype_arg, ast.IfExp)
+        assert ast.unparse(dtype_arg.test) == "do_forced_float32"
+        assert isinstance(dtype_arg.body, ast.Constant) and dtype_arg.body.value is None
