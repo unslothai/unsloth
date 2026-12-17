@@ -172,3 +172,24 @@ def test_projector_plan(kw, want):
     args = dict(kv_bytes = 0, draft_bytes = 0, mmproj_bytes = MMPROJ_F16, user_offload = None, can_pin = True)
     args.update(kw)
     assert lc._manual_fit_projector_plan(**args) == want
+
+
+@pytest.mark.parametrize("mode", ["auto", "manual"])
+def test_an_explicit_1m_context_is_sized_never_shrunk(tmp_path, mode):
+    # The user chose 1M on a 24 GB card: keep it (and --parallel 4), move the projector instead.
+    backend, gguf = _backend(tmp_path)
+    kw = dict(h.MANUAL_AUTO) if mode == "manual" else {}
+    cmds = h.spawns(
+        backend,
+        gguf,
+        healthy = lambda i, cmd: True,
+        n_ctx = 1040768,
+        n_parallel = 4,
+        is_vision = True,
+        dspark_draft_path = h.sidecar(tmp_path),
+        **kw,
+    )
+    assert len(cmds) == 1
+    for flag, want in (("-c", "1040768"), ("--fit-ctx", "1040768"), ("--parallel", "4")):
+        assert h.last(cmds[0], flag) == want
+    assert "--mmproj" in cmds[0] and "--no-mmproj-offload" in cmds[0]
