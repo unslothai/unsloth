@@ -403,7 +403,6 @@ test("Memory sits in Chat, with Character and Assistant Chat above Compare chat;
   assert.deepEqual(normalizePlusMenuOrder(headedV1), PLUS_MENU_ORDER);
   assert.deepEqual(normalizePlusMenuOrder(headedV1.filter((id) => id !== "assistants")), PLUS_MENU_ORDER);
   const moved = [...headedV1.slice(1, 4), headedV1[0], ...headedV1.slice(4)];
-  // An arrangement of its own keeps it; entries added since slot in after their default predecessor.
   const exportAt = moved.indexOf("exportChat") + 1;
   assert.deepEqual(normalizePlusMenuOrder(moved), [...moved.slice(0, exportAt), "connectedApps", "skillList", ...moved.slice(exportAt)]);
 });

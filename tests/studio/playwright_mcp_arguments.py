@@ -187,7 +187,6 @@ def release_request(page, held: list) -> None:
 
 
 def mcp_preset(page, name: str = "Unsloth Docs"):
-    """An example server row, wherever it sits: the top list or the More submenu."""
     # While a toggle moves the row, the old and new copies can both be in the DOM.
     item = page.get_by_role("menuitem", name = name).locator("visible=true").first
     if item.count() == 0:
@@ -458,7 +457,6 @@ def run(page, launch_log: Path, fixture: Path) -> None:
     )
     release_request(page, held_list)
     page.unroute("**/api/mcp/servers/", hold_first_list)
-    # Turning it on moves the row up out of More; look it up again wherever it sits now.
     expect(mcp_preset(page)).to_be_enabled(timeout = 10_000)
     mcp_preset(page).click()
     # A "nothing more may happen" window: the second click must add one PUT and no POST.

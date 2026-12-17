@@ -104,7 +104,6 @@ export function PlusSkillRows({
   ));
 }
 
-/** Closes the Skills section, so an empty catalog still shows where to add one. */
 export function PlusAddSkillRow({ onAdd }: { onAdd: () => void }) {
   const t = useT();
   return (

@@ -294,7 +294,6 @@ export interface PlusMenuPrefsState {
   togglePinnedPrompt: (id: string) => void;
   pinnedListIds: string[];
   togglePinnedList: (id: string) => void;
-  /** Connected app server ids, most recently used first. */
   recentConnectorIds: string[];
   /** MCP examples this account has turned on, most recent first. */
   usedMcpExamples: string[];
@@ -435,7 +434,6 @@ export function noteMcpToolUse(toolName: unknown): void {
   if (id) noteConnectorUse(id);
 }
 
-/** Connected apps and the skill list render as their own section wherever they sit in the order. */
 export const PLUS_MENU_SECTIONS: ReadonlySet<string> = new Set(["connectedApps", "skillList"]);
 
 export function plusRowSegments(rows: readonly string[]): { section: boolean; keys: string[] }[] {
@@ -449,7 +447,6 @@ export function plusRowSegments(rows: readonly string[]): { section: boolean; ke
   return segments;
 }
 
-/** The ids now on move to the front, so the ones switched off keep the order they were last on in. */
 /** Examples turned on since `before`; with no `before` (first load) only ones never recorded, so a reload reorders nothing. */
 export function newlyEnabledExamples(
   before: readonly string[] | null,

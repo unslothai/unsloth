@@ -140,7 +140,6 @@ export function ChatSkillsDialog({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** Opens straight on the New skill form. */
   startNew?: boolean;
 }): ReactElement {
   const t = useT();

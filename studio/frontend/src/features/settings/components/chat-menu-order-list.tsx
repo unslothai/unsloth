@@ -109,7 +109,6 @@ function ItemRow({
   onDrop: () => void;
 }) {
   const controls = useDragControls();
-  // Connected apps and the skill list are sections in the menu, so they read as headings here.
   const section = PLUS_MENU_SECTIONS.has(id);
   const shown = usePlusMenuPrefsStore((s) => s.pins[id]);
   const togglePin = usePlusMenuPrefsStore((s) => s.togglePin);

@@ -555,7 +555,6 @@ export function useMcpMenu({
     servers.some((server) => server.builtin_id === id && server.is_enabled);
   const localServers = customServers.filter((server) => !isRemoteServer(server));
   const presetOn = (preset: McpPreset) => enabledUrls.has(normalizeMcpUrl(preset.url));
-  // Unsloth always stays; the suggestions give way to More once another server is on.
   const otherServersOn =
     presets.filter((preset) => preset.id !== MCP_PINNED_PRESET && presetOn(preset)).length +
     (blenderEnabled ? 1 : 0) +
@@ -568,7 +567,6 @@ export function useMcpMenu({
     if (preset) return presetOn(preset);
     return id === "blender" ? blenderEnabled : editorEnabled(id as EditorMcpId);
   };
-  // Most recently used first; older ones drop back into More as newer ones are used.
   const recentExamples = usedMcpExamples
     .filter((id) => exampleIds.includes(id) && id !== MCP_PINNED_PRESET && !exampleOn(id))
     .slice(0, MCP_RECENT_EXAMPLES);
@@ -682,7 +680,6 @@ export function useMcpMenu({
       </>
     );
   };
-  /** `compact` for the MCP submenu: too narrow for the one-line description layout. */
   function renderAppRows(query: string, compact = false) {
     return rankMenuConnectors(menuConnectors(servers, catalog, query), recentConnectorIds, query).map(({ server, entry, description }) =>
       renderRow({

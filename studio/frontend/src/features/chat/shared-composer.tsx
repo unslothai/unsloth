@@ -2877,7 +2877,6 @@ export function SharedComposer({
                 </DropdownMenuItem>
     ),
   };
-  // Search reaches a section's rows even when its pin hides it.
   const sectionShown = (key: string) =>
     (!!query || plusPins[key as PlusMenuItemId] !== false) &&
     (key === "connectedApps" ? connectors != null : skillMatches.length > 0 || addSkillShown);
