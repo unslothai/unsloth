@@ -178,6 +178,7 @@ def test_kill_switch_keeps_the_pages_cached(tmp_path, monkeypatch, fake_pins):
 
 def test_a_host_with_room_keeps_the_cache(tmp_path, monkeypatch, fake_pins):
     monkeypatch.delenv(_ENV, raising = False)
+    monkeypatch.setattr(dm, "_pinned_memory_capped", lambda: False)
     path, tensors, groups, spans = _checkpoint(tmp_path)
     total = sum(n for _o, n in spans)
     monkeypatch.setattr(dm, "_pin_budget_mib", lambda: 3 * total // _MIB + 64)
@@ -186,6 +187,7 @@ def test_a_host_with_room_keeps_the_cache(tmp_path, monkeypatch, fake_pins):
 
 def test_a_ram_short_host_drops_by_default(tmp_path, monkeypatch, fake_pins):
     monkeypatch.delenv(_ENV, raising = False)
+    monkeypatch.setattr(dm, "_pinned_memory_capped", lambda: False)
     path, tensors, groups, spans = _checkpoint(tmp_path)
     total = sum(n for _o, n in spans)
     monkeypatch.setattr(dm, "_pin_budget_mib", lambda: total // _MIB + 1)
@@ -289,4 +291,19 @@ def test_a_tied_source_is_counted_once(tmp_path):
     finally:
         dropper.close()
         del src, buf
+        mm.close()
+
+
+def test_a_strided_view_leaves_its_siblings_pages(tmp_path):
+    page = mmap.PAGESIZE
+    mm, buf, dropper = _private_dropper(tmp_path, 32)
+    try:
+        grid = buf.view(8, 4 * page)
+        left = grid[:, : 2 * page]
+        buf[3 * page] = 7  # row 0, right half: never copied
+        assert dropper([left]) == 0
+        assert int(buf[3 * page]) == 7
+    finally:
+        dropper.close()
+        del left, grid, buf
         mm.close()

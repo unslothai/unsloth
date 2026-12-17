@@ -252,6 +252,9 @@ class _SourcePageDropper:
         spans: dict = {}
         for src in sources:
             try:
+                # a strided view's [ptr, ptr + nbytes) holds bytes of uncopied siblings
+                if not src.is_contiguous():
+                    continue
                 ptr = int(src.data_ptr())
                 end = ptr + int(src.numel()) * int(src.element_size())
             except Exception:  # noqa: BLE001
