@@ -10950,6 +10950,94 @@ def _cuda_keepalive_off_env(
     return {**env, _CUDA_KEEPALIVE_ENV: "0"}
 
 
+# unslothai/llama.cpp pin #568 added chunked sparse flash-attention mask compaction kernels that CUDA 12.8 ptxas
+# miscompiles (sm_75..sm_90 in a SASS scan; sm_70 / sm_120 and every CUDA 13 build are clean): they list the wrong KV
+# cells, so Qwen4 prompts past ~16K tokens can decode to "////". GGML_CUDA_FA_COMPACT_CHUNKS=0 turns that path off in
+# every affected build; builds that do not know the variable ignore it. A false positive costs only speed, so every
+# fork release from the first one with #568 counts as affected until a fixed pin ships.
+# Kill switch: UNSLOTH_FA_COMPACT_STOPGAP=0.
+_CUDA_FA_COMPACT_CHUNKS_ENV = "GGML_CUDA_FA_COMPACT_CHUNKS"
+_CUDA_FA_COMPACT_STOPGAP_SWITCH = "UNSLOTH_FA_COMPACT_STOPGAP"
+_FA_COMPACT_BUGGY_PIN = 568
+# Fork release tags known to carry #568 before the fix (release manifests' merged_prs); b13171-mix-e627525 was never
+# published but may be installed.
+_FA_COMPACT_AFFECTED_TAGS = frozenset(
+    {
+        "b13121-mix-284758d",
+        "b13121-mix-3cb2ae4",
+        "b13146-mix-b2e591c",
+        "b13171-mix-fb9792b",
+        "b13171-mix-b01aa90",
+        "b13171-mix-e627525",
+    }
+)
+# First upstream build number of a fork release with #568; any later fork release is treated as affected too.
+_FA_COMPACT_FIRST_AFFECTED_BUILD = 13121
+# TODO: fill in once the fix lands. The unslothai/llama.cpp pin number that fixes the kernels (for reference and a
+# future manifest-based rule), and the first upstream build number whose fork release carries it: fork releases at or
+# past that build are left alone. None = no fixed release yet.
+_FA_COMPACT_FIXED_BY_PIN: Optional[int] = None
+_FA_COMPACT_FIXED_FROM_BUILD: Optional[int] = None
+_FORK_RELEASE_TAG_RE = re.compile(r"^b(\d+)-mix-[0-9a-f]+$")
+
+
+def _fa_compact_affected_marker(marker: Optional[Mapping[str, Any]]) -> bool:
+    """True when the install marker (UNSLOTH_PREBUILT_INFO.json) names a cuda12 bundle of a fork release that carries
+    pin #568 without its fix. No marker (source build, custom binary) or an unknown shape is False."""
+    if not isinstance(marker, Mapping):
+        return False
+    asset = marker.get("asset")
+    tag = marker.get("release_tag")
+    if not isinstance(asset, str) or not isinstance(tag, str):
+        return False
+    from utils.prebuilt.llama_backend import marker_backend
+
+    if "cuda12" not in asset.lower() or marker_backend(marker) != "cuda":
+        return False
+    tag = tag.strip()
+    if tag in _FA_COMPACT_AFFECTED_TAGS:
+        return True
+    m = _FORK_RELEASE_TAG_RE.match(tag)
+    if m is None:
+        return False
+    build = int(m.group(1))
+    if build < _FA_COMPACT_FIRST_AFFECTED_BUILD:
+        return False
+    return _FA_COMPACT_FIXED_FROM_BUILD is None or build < _FA_COMPACT_FIXED_FROM_BUILD
+
+
+def _read_llama_install_marker(binary: Optional[str]) -> Optional[dict]:
+    """The install marker for ``binary``, or None (no marker, no binary, unreadable). Never raises."""
+    if not binary:
+        return None
+    try:
+        from utils.llama_cpp_freshness import read_install_marker
+        return read_install_marker(binary)
+    except Exception as e:
+        logger.debug(f"install marker read failed: {e}")
+        return None
+
+
+def _cuda_fa_compact_off_env(
+    env: Mapping[str, str],
+    *,
+    gpu_backend: str,
+    marker: Optional[Mapping[str, Any]],
+    switch_env: Optional[Mapping[str, str]] = None,
+) -> Optional[dict]:
+    """``env`` plus GGML_CUDA_FA_COMPACT_CHUNKS=0 for an NVIDIA CUDA launch of an affected cuda12 prebuilt
+    (_fa_compact_affected_marker), or None. A user value (any case, any content, including "1") is left alone, and
+    UNSLOTH_FA_COMPACT_STOPGAP=0 turns the stopgap off."""
+    if (
+        gpu_backend != "cuda"
+        or _moe_switch(_CUDA_FA_COMPACT_STOPGAP_SWITCH, switch_env) == "off"
+        or any(str(k).upper() == _CUDA_FA_COMPACT_CHUNKS_ENV for k in env)
+        or not _fa_compact_affected_marker(marker)
+    ):
+        return None
+    return {**env, _CUDA_FA_COMPACT_CHUNKS_ENV: "0"}
+
+
 def _cuda_pin_env(
     cmd: Sequence[str],
     env: Mapping[str, str],
@@ -45837,6 +45925,23 @@ class LlamaCppBackend:
                                 "(%s=0; set %s=0 to keep the library default).",
                                 _CUDA_KEEPALIVE_ENV,
                                 _CUDA_KEEPALIVE_OFF_SWITCH,
+                            )
+                        _fac_env = (
+                            None
+                            if _spawn_cpu_only or not _detected_gpus
+                            else _cuda_fa_compact_off_env(
+                                _attempt_env,
+                                gpu_backend = self._mtp_draft_gpu_backend(binary),
+                                marker = _read_llama_install_marker(binary),
+                            )
+                        )
+                        if _fac_env is not None:
+                            _attempt_env = _fac_env
+                            logger.info(
+                                "Chunked sparse FA mask compaction off for this CUDA 12 prebuilt "
+                                "(%s=0; set %s=0 to keep the library default).",
+                                _CUDA_FA_COMPACT_CHUNKS_ENV,
+                                _CUDA_FA_COMPACT_STOPGAP_SWITCH,
                             )
                         _vk_env = (
                             _vk_pin_env(
