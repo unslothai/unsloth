@@ -43,6 +43,8 @@ _SAMPLE_MAX_BYTES = 64 << 20
 _DROP_EVERY_BYTES = 256 << 20
 # Per-component wait for group-offloaded tensors to return to host before reading the device copy.
 _ONLOAD_WAIT_SECONDS = 10.0
+# MPS read turn: how often a waiting read rechecks the render lock, a cancel and a teardown.
+_TURN_POLL_SECONDS = 0.05
 
 
 def enabled() -> bool:
@@ -623,6 +625,37 @@ def capture(
     return out
 
 
+def render_turn(
+    lock: Any,
+    wait: Optional[Any] = None,
+    give_up: Optional[Any] = None,
+) -> Any:
+    """Device-read turn for MPS: hold the render's ``lock`` for one host copy, never while ``wait()`` (a request
+    queued, a load running); raise once ``give_up()`` (a teardown waits for this write while holding the lock).
+
+    MPS has one command queue for every thread, so a copy encoded from this thread beside a render aborts the
+    process in Metal (``_status < MTLCommandBufferStatusCommitted``, ``A command encoder is already encoding``)."""
+    from contextlib import contextmanager
+
+    @contextmanager
+    def turn(check: Any) -> Any:
+        while True:
+            check()
+            if give_up is not None and give_up():
+                raise RuntimeError("the model is being released")
+            if wait is not None and wait():
+                time.sleep(_TURN_POLL_SECONDS)
+                continue
+            if lock.acquire(timeout = _TURN_POLL_SECONDS):
+                break
+        try:
+            yield
+        finally:
+            lock.release()
+
+    return turn
+
+
 def _hooked(module: Any) -> bool:
     return any(
         getattr(m, "_diffusers_hook", None) is not None or getattr(m, "_hf_hook", None) is not None
@@ -637,9 +670,16 @@ class _Reader:
     lands, so reading it races the copy stream (NaN entries). Other device tensors are read on a side stream after
     a per-read device synchronise, never behind the render on the default stream."""
 
-    def __init__(self, module: Any, check: Any) -> None:
+    def __init__(
+        self,
+        module: Any,
+        check: Any,
+        device_turn: Optional[Any] = None,
+    ) -> None:
         self.module = module
         self.check = check
+        # ``render_turn``: MPS copies wait for it; CUDA reads use their side stream, CPU tensors need no copy.
+        self.device_turn = device_turn
         self.groups = _offload_groups(module)
         self.wait = _ONLOAD_WAIT_SECONDS if _hooked(module) else 0.0
         # one side stream per card: a layer split puts blocks of the same component on several cards
@@ -706,6 +746,9 @@ class _Reader:
             self.wait -= 0.25
         import torch
 
+        if tensor.device.type == "mps" and self.device_turn is not None:
+            with self.device_turn(self.check):
+                return tensor.to("cpu")
         if tensor.device.type != "cuda":
             return tensor.to("cpu")
         from .diffusion_cuda_graph import device_read_outside_capture
@@ -832,6 +875,7 @@ def save(
     *,
     logger: Any = None,
     check: Optional[Any] = None,
+    device_turn: Optional[Any] = None,
 ) -> Optional[str]:
     """Persist ``module`` (the cast ``cand.component``); returns the artifact path or None (logged). Never raises."""
     check = check or (lambda: None)
@@ -864,7 +908,7 @@ def save(
         if getattr(module, "_unsloth_loras_baked", False):
             _log(logger, "info", f"{cand.component}: not cached (LoRA merged into its weights)")
             return None
-        reader = _Reader(module, check)
+        reader = _Reader(module, check, device_turn)
         why = _matches_source(cand, reader)
         if why is not None:
             _log(logger, "info", f"{cand.component}: not cached ({why})")
@@ -1155,6 +1199,7 @@ class CastWrites:
         pipe: Any,
         cands: list,
         logger: Any = None,
+        device_turn: Optional[Any] = None,
     ) -> None:
         import weakref
 
@@ -1162,6 +1207,7 @@ class CastWrites:
         self._cands = list(cands)
         self.key = ",".join(c.key for c in self._cands)
         self._logger = logger
+        self._device_turn = device_turn
         self._cancel = threading.Event()
         self._finished = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -1198,7 +1244,11 @@ class CastWrites:
                 if module is None:
                     continue
                 self.results[cand.component] = save(
-                    cand, module, logger = self._logger, check = self._check
+                    cand,
+                    module,
+                    logger = self._logger,
+                    check = self._check,
+                    device_turn = self._device_turn,
                 )
                 module = None
         except Exception as exc:  # noqa: BLE001
@@ -1234,13 +1284,15 @@ def defer_writes(
     cands: list,
     *,
     logger: Any = None,
+    device_turn: Optional[Any] = None,
 ) -> Optional[CastWrites]:
-    """Capture the missed candidates of a just-loaded ``pipe``; ``start()`` the result after publish. Never raises."""
+    """Capture the missed candidates of a just-loaded ``pipe``; ``start()`` the result after publish. Never raises.
+    ``device_turn`` (``render_turn``) serialises the write's MPS reads with renders."""
     try:
         if not enabled() or not cands:
             return None
         captured = capture(pipe, cands, logger = logger)
-        return CastWrites(pipe, captured, logger) if captured else None
+        return CastWrites(pipe, captured, logger, device_turn) if captured else None
     except Exception as exc:  # noqa: BLE001
         _log(logger, "warning", f"write skipped ({type(exc).__name__}: {exc})")
         return None
