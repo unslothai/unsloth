@@ -192,7 +192,8 @@ def _write_video(
     with av.open(str(path), "w") as out:
         stream = out.add_stream("libx264", rate = 24)
         stream.width, stream.height, stream.pix_fmt = w, h, "yuv420p"
-        if rotation:
+        remux = rotation and not hasattr(stream, "set_display_rotation")
+        if rotation and not remux:
             stream.set_display_rotation(rotation)
         audio = (
             out.add_stream("aac", rate = audio_rate, layout = audio_layout) if audio_layout else None
@@ -223,6 +224,31 @@ def _write_video(
                     out.mux(packet)
             for packet in audio.encode():
                 out.mux(packet)
+    if remux:
+        import shutil
+        import subprocess
+
+        ffmpeg = shutil.which("ffmpeg")
+        if ffmpeg is None:
+            pytest.skip("Tagging the display rotation on this PyAV needs ffmpeg")
+        rotated = path.with_name("tagged-" + path.name)
+        subprocess.run(
+            [
+                ffmpeg,
+                "-loglevel",
+                "error",
+                "-y",
+                "-display_rotation",
+                str(rotation),
+                "-i",
+                str(path),
+                "-c",
+                "copy",
+                str(rotated),
+            ],
+            check = True,
+        )
+        return rotated.read_bytes()
     return path.read_bytes()
 
 
