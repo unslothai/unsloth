@@ -316,6 +316,17 @@ def test_a_managed_engine_gguf_skips_the_local_runtime_check(studio, monkeypatch
     result = _chat("\n/exit\n")
     assert result.exit_code == 0, result.output
     assert studio["loads"][0]["model_path"] == LOADED
+    assert studio["loads"][0]["gguf_variant"] == "Q4_K_M"
+
+
+def test_an_embedding_gguf_is_not_the_chat_default_but_switching_still_asks(studio):
+    studio["status"].update(is_embedding = True)
+    result = _chat("\ny\n/exit\n")
+    assert result.exit_code == 0, result.output
+    assert "Loaded in Unsloth" not in result.output
+    assert "Switching" in result.output
+    assert studio["loads"][0]["expected_resident"] == [LOADED, "Q4_K_M"]
+    assert studio["loads"][0]["model_path"] == GEMMA
 
 
 def test_native_session_rechecks_the_file_before_each_turn(studio, monkeypatch):

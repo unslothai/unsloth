@@ -2688,6 +2688,9 @@ class InferenceStatusResponse(_InferenceRuntimeFields):
     native_load_id: Optional[str] = Field(
         None, description = "Opaque identity of a native GGUF load whose path cannot be published."
     )
+    is_embedding: bool = Field(
+        False, description = "Whether the loaded GGUF serves embeddings only, not chat."
+    )
     model_identifier: Optional[str] = Field(
         None,
         description = "Loadable identifier for the active model.",

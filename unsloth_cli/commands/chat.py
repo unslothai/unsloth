@@ -204,7 +204,8 @@ def _pick_model(console, status: Optional[dict] = None) -> str:
     alternatives = [row for row in list_chat_models() if row.model not in targets]
     # is_diffusion marks DiffusionGemma, which can chat, so it is not excluded here.
     if not (
-        status.get("is_audio")
+        status.get("is_embedding")
+        or status.get("is_audio")
         or status.get("audio_type") == "whisper"
         or status.get("task") in NON_CHAT_TASKS
         or status.get("can_chat") is False

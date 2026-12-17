@@ -1415,7 +1415,11 @@ class HttpChatBackend:
             if resident
             and (
                 status.get("is_mlx")
-                or (status.get("is_gguf") and not model.lower().endswith(".gguf"))
+                or (
+                    # Managed engines serve a GGUF quant with is_gguf False.
+                    (status.get("is_gguf") or status.get("engine") not in (None, "auto"))
+                    and not model.lower().endswith(".gguf")
+                )
             )
             else None
         )

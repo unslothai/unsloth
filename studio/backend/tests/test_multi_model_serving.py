@@ -2616,3 +2616,24 @@ def test_status_round_trips_local_build_keys_with_nested_variants(backends, monk
         assert _routed(key)[0] is slot
         assert _selected(LoadRequest(model_path = folder, gguf_variant = variant)) is slot
     assert _routed(f"{folder}:unknown/model-Q4_K_M")[0] is None
+
+
+def test_status_reads_embedding_detection_once_per_file():
+    from routes import inference
+
+    class Backend:
+        calls = 0
+        _gguf_path = "/m/a.gguf"
+
+        @property
+        def is_embedding_gguf(self):
+            Backend.calls += 1
+            return self._gguf_path.endswith("embed.gguf")
+
+    backend = Backend()
+    assert inference._status_is_embedding(backend) is False
+    assert inference._status_is_embedding(backend) is False
+    assert Backend.calls == 1
+    backend._gguf_path = "/m/embed.gguf"
+    assert inference._status_is_embedding(backend) is True
+    assert Backend.calls == 2
