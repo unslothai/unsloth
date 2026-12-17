@@ -42,6 +42,7 @@ export function AssistantSettingsPage({ characterId }: { characterId: string }) 
   const [loadFailed, setLoadFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [fresh, setFresh] = useState(false);
   const [saving, setSaving] = useState(false);
   useAppShellReadySignal();
 
@@ -49,18 +50,22 @@ export function AssistantSettingsPage({ characterId }: { characterId: string }) 
     let live = true;
     setLoadFailed(false);
     getCharacter(characterId)
-      .then((loaded) => live && useCharactersStore.getState().upsert(loaded))
+      .then((loaded) => {
+        if (!live) return;
+        useCharactersStore.getState().upsert(loaded);
+        setFresh(true);
+      })
       .catch((error) => live && (isNotFound(error) ? setMissing(true) : setLoadFailed(true)));
     return () => {
       live = false;
     };
   }, [characterId, attempt]);
 
-  // Seeded once from the loaded assistant, so a background refresh never drops an edit.
+  // Seeded once from the fetched assistant, not a stale cached copy, so a later refresh never drops an edit.
   useEffect(() => {
-    if (draft || !character?.assistant) return;
+    if (draft || !fresh || !character?.assistant) return;
     setDraft({ assistant: character.assistant, model: character.model ?? null });
-  }, [character, draft]);
+  }, [character, draft, fresh]);
 
   const saved = useMemo(
     () =>
@@ -80,7 +85,7 @@ export function AssistantSettingsPage({ characterId }: { characterId: string }) 
       </main>
     );
   }
-  if (!character) {
+  if (!character || (!draft && !fresh)) {
     return (
       <main className="mx-auto w-full max-w-3xl px-6 pt-8 font-heading sm:px-10">
         <Skeleton className="h-9 w-64 rounded-xl" />

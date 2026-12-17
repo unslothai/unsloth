@@ -242,3 +242,10 @@ test("starting a chat loads cast members the library has not fetched yet", async
   assert.ok(start.indexOf("charactersApi.getCharacter(id)") < start.indexOf("const { characters } = useCharactersStore.getState()"));
   assert.match(start, /if \(full\) useCharactersStore\.getState\(\)\.upsert\(full\)/);
 });
+
+test("the settings page seeds its draft from the fetched assistant, not a cached copy", async () => {
+  const { readFileSync } = await import("node:fs");
+  const page = readFileSync(new URL("../src/features/characters/pages/assistant-settings-page.tsx", import.meta.url), "utf8");
+  assert.match(page, /upsert\(loaded\);\s*setFresh\(true\)/);
+  assert.match(page, /if \(draft \|\| !fresh \|\| !character\?\.assistant\) return;/);
+});
