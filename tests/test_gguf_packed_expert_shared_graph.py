@@ -138,11 +138,8 @@ def _expert_mixes(layers):
 
 @pytest.fixture
 def pinned_cpu_bf16_native():
-    # Zoo reads CPU_BF16_NATIVE lazily at the first eager MoE call once any earlier test imported
-    # unsloth_zoo.cpu.runtime. A read between this test's compiled trace and its eager arm flips the
-    # CPU expert compute dtype: a recompile, or a bf16 graph against a float32 eager output.
-    # Resolve it before tracing, as the CPU loader does. Never import the runtime here: unloaded, both
-    # arms see None, and importing it would leave later tests in the state this fixture avoids.
+    # Zoo fills CPU_BF16_NATIVE at the first eager MoE call once its CPU runtime is loaded: between trace and
+    # eager that flips the expert dtype (recompile or mismatch). Never import the runtime here: that leaks the state.
     runtime = sys.modules.get("unsloth_zoo.cpu.runtime")
     try:
         from unsloth_zoo import packed_experts as pe
