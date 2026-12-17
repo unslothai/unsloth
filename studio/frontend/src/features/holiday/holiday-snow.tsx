@@ -21,7 +21,7 @@ import type { Snow } from "./snow-engine.ts";
 
 const SNOW_COLOR = { dark: "#ffffff", light: "#7fb9e0" } as const;
 
-function SnowPill({ snow }: { snow: boolean }) {
+function SnowPill({ snow, login }: { snow: boolean; login: boolean }) {
   const t = useT();
   const label = t(snow ? "holiday.hideSnow" : "holiday.showSnow");
   return (
@@ -34,7 +34,9 @@ function SnowPill({ snow }: { snow: boolean }) {
           aria-pressed={!snow}
           onClick={() => useHolidayStore.getState().setSnow(!snow)}
           className={cn(
-            "holiday-snow-pill pointer-events-auto fixed end-4 bottom-4 z-[46] flex size-8 cursor-pointer items-center justify-center rounded-full text-foreground/80 transition-[background-color,color,opacity] hover:bg-accent hover:text-foreground hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:hidden",
+            "holiday-snow-pill pointer-events-auto fixed end-4 bottom-4 z-[46] flex size-8 cursor-pointer items-center justify-center rounded-full text-foreground/80 transition-[background-color,color,opacity] hover:bg-accent hover:text-foreground hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            // Sign-in has no other way to stop the snow, so the pill shows there at every width.
+            !login && "max-md:hidden",
             !snow && "opacity-55",
           )}
         >
@@ -163,7 +165,7 @@ export function HolidaySnow({ page }: { page: "login" | "chat" | null }) {
         />
       )}
       {dressed && (login || onHolidayPalette) && showPill && (
-        <SnowPill snow={snow} />
+        <SnowPill snow={snow} login={login} />
       )}
     </>
   );
