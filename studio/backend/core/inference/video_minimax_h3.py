@@ -677,8 +677,23 @@ def h3_video_frame_rgb(frame: Any, *, alignment: Optional[dict] = None) -> Any:
     from PIL import Image
 
     name = frame.format.name
+    color = {}
+    if (
+        name.startswith("yuv")
+        and frame.colorspace == 1  # AVCOL_SPC_BT709
+        and os.environ.get("UNSLOTH_H3_REF_VIDEO_BT709", "1") != "0"
+    ):
+        # PyAV 15 defaults both matrices to the input tag. Equal matrices and ranges
+        # skip sws_setColorspaceDetails, leaving the BT.601 default. RGB has no YUV
+        # output matrix, so use DEFAULT there to force the tagged inverse matrix.
+        color = dict(
+            src_colorspace = "ITU709",
+            dst_colorspace = "DEFAULT",
+            src_color_range = "JPEG" if frame.color_range == 2 or name.startswith("yuvj") else "MPEG",
+            dst_color_range = "JPEG",
+        )
     if name in _H3_RGB24_FORMATS:
-        image = frame.to_image()
+        image = frame.to_image(**color)
         return image if image.mode == "RGB" else image.convert("RGB")
     source = frame
     if frame.width % 32:
@@ -714,7 +729,7 @@ def h3_video_frame_rgb(frame: Any, *, alignment: Optional[dict] = None) -> Any:
             graph, src, sink = cached
         src.push(frame)
         source = sink.pull()
-    rgb = source.to_ndarray(format = "gbrpf32le")[: frame.height, : frame.width]
+    rgb = source.to_ndarray(format = "gbrpf32le", **color)[: frame.height, : frame.width]
     return Image.fromarray(h3_float_rgb_to_uint8(np.asarray(rgb, dtype = np.float32)[..., :3]), "RGB")
 
 
