@@ -6561,6 +6561,10 @@ def write_gguf_dense_base(
     config = base.config.to_dict()
     config.pop("quantization_config", None)
     config.pop("unsloth_gguf_packed", None)
+    if not config.get("architectures"):
+        # A dense GGUF load's config names no class (packed loads set it at load): llama.cpp's converter and vLLM
+        # pick the model by it, and the merged export copies this config.
+        config["architectures"] = [type(base).__name__]
     config["torch_dtype"] = config["dtype"] = str(dtype).replace("torch.", "")
     if ngram_written is not None:
         _set_ngram_parts(config, ngram_written)
