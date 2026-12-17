@@ -7575,9 +7575,25 @@ def _hermes_linked_entries(home: Path, source: Path, relocating: set[str]) -> se
     saved.update(relocating)
     if not saved:
         return set()
-    # Follow independent native directory links once.
+    # Keep custom saved layouts in place, but only block other entries
+    # when a link actually depends on the saved home.
     root = home.resolve()
     pending = [source / name for name in _HERMES_USER_FILES]
+    keep = set()
+    for name in _HERMES_USER_FILES:
+        if name in relocating:
+            continue
+        path = home / name
+        if path.is_symlink() or _is_junction(path):
+            if _hermes_link_target(path) != source / name:
+                pending.append(path)
+                if len(saved) > 1 or (name == "SOUL.md" and not (source / name).exists()):
+                    keep.add(name)
+        elif name in saved:
+            for child in path.rglob("*"):
+                if child.is_symlink() or _is_junction(child):
+                    pending.append(child)
+                    keep.add(name)
     visited = set()
     while pending:
         path = pending.pop()
@@ -7593,24 +7609,7 @@ def _hermes_linked_entries(home: Path, source: Path, relocating: set[str]) -> se
         if path.is_dir() and path not in visited:
             visited.add(path)
             pending.extend(path.iterdir())
-    for name in _HERMES_USER_FILES:
-        if name in relocating:
-            continue
-        path = home / name
-        linked = path.is_symlink() or _is_junction(path)
-        if name not in saved:
-            # A matching inode can still be reached through a saved sibling.
-            if linked and _hermes_link_target(path) != source / name:
-                return saved
-            continue
-        if linked:
-            if len(saved) != 1:
-                return saved
-            # The external store may itself refer back through this alias.
-            path = path.resolve(strict = False)
-        if any(child.is_symlink() or _is_junction(child) for child in path.rglob("*")):
-            return saved
-    return set()
+    return keep
 
 
 def _link_hermes_entry(entry: Path, target: Path, state: dict) -> Optional[str]:
@@ -7672,12 +7671,17 @@ def _link_hermes_user_files(home: Path, source: Path) -> None:
         typer.echo(f"Warning: couldn't prepare Hermes links in {home}: {exc}", err = True)
         _write_app_file(manifest, json.dumps(state, indent = 2) + "\n")
         return
-    if previous != str(source):
-        # Claim this home before installing any links. If the final manifest
-        # write fails, a retry can recognize either the old or the new target.
-        state["pending_links"] = {
-            name: str(source / name) for name in _HERMES_USER_FILES if name not in keep
-        }
+    planned = {
+        name: str(source / name)
+        for name in _HERMES_USER_FILES
+        if name not in keep
+        and links.get(name) != str(source / name)
+        and (name != "SOUL.md" or (source / name).exists() or os.path.lexists(home / name))
+    }
+    if previous != str(source) or planned:
+        # Claim new links even on a same-profile refresh. If the final write
+        # fails, a retry can recognize either the old or the new target.
+        state["pending_links"] = planned
         _write_app_file(manifest, json.dumps(state, indent = 2) + "\n")
     for name in _HERMES_USER_FILES:
         # Link to the native name so a user can point it at another store.

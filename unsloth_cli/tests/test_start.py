@@ -9160,6 +9160,48 @@ def test_hermes_retries_interrupted_link_relocation(tmp_path, monkeypatch, reuse
         assert (saved / name).samefile(moved / name)
 
 
+@pytest.mark.parametrize("custom_soul", [False, True])
+def test_hermes_relocation_after_adding_soul(tmp_path, monkeypatch, custom_soul):
+    old = _seed_hermes_user_home(monkeypatch, tmp_path)
+    (old / "SOUL.md").unlink()
+    saved = tmp_path / "hermes"
+    saved.mkdir()
+    start._link_hermes_user_files(saved, old)
+    if not (saved / "skills").is_symlink():
+        pytest.skip("needs symlink privilege")
+    if custom_soul:
+        personal = tmp_path / "personality"
+        personal.write_text("custom")
+        (saved / "SOUL.md").symlink_to(personal)
+    else:
+        (old / "SOUL.md").write_text("new")
+        replace = os.replace
+
+        def interrupt(src, dst):
+            if (
+                Path(dst) == saved / start._HERMES_USER_FILES_MANIFEST
+                and (saved / "SOUL.md").is_symlink()
+            ):
+                raise OSError(errno.ENOSPC, "disk full")
+            return replace(src, dst)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "replace", interrupt)
+            with pytest.raises(OSError, match = "disk full"):
+                start._link_hermes_user_files(saved, old)
+    moved = tmp_path / "moved"
+    old.rename(moved)
+    old.symlink_to(moved, target_is_directory = True)
+    start._link_hermes_user_files(saved, moved)
+    old.unlink()
+    assert (saved / "memories").samefile(moved / "memories")
+    assert (saved / "skills").samefile(moved / "skills")
+    if custom_soul:
+        assert (saved / "SOUL.md").read_text() == "custom"
+    else:
+        assert (saved / "SOUL.md").read_text() == "new"
+
+
 def test_hermes_continue_after_no_launch_relocation(fake_studio, tmp_path, monkeypatch):
     pytest.importorskip("yaml")
     root = _seed_hermes_user_home(monkeypatch, tmp_path)
