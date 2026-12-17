@@ -846,3 +846,62 @@ def test_guarded_load_rechecks_the_choice_before_staging(cached_fp8, monkeypatch
     )
     assert backend.load_progress()["phase"] == "error"
     assert "Review the download options" in backend.load_progress()["error"]
+
+
+@pytest.mark.parametrize("guarded", [None, "fp8", "int8"])
+def test_cached_encoder_survives_denoiser_ref_advance(tmp_path, monkeypatch, guarded):
+    import huggingface_hub
+    from utils import hf_cache_settings
+    from core.inference.diffusion_fast_load import te_precast_files
+
+    monkeypatch.delenv(tpq.TE_PREQUANT_MIRROR_ENV, raising = False)
+    monkeypatch.delenv("UNSLOTH_QWEN_CACHED_TE_SNAPSHOT", raising = False)
+    monkeypatch.setattr(hf_cache_settings, "active_hf_hub_cache", lambda: str(tmp_path))
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(tmp_path))
+    repo = tmp_path / ("models--" + REPO.replace("/", "--"))
+    ref = repo / "refs" / "main"
+    ref.parent.mkdir(parents = True)
+    old, new = (repo / "snapshots" / (c * 40) for c in "ab")
+    old.mkdir(parents = True)
+    new.mkdir()
+    ref.write_text(old.name)
+    if guarded == "int8":
+        path = _container(
+            old, INT8_NAME, _int8_state(_encoder()), tpq.TE_PREQUANT_FORMAT_INT8_CONVROT, "int8"
+        )
+    else:
+        path = _container(old, FP8_NAME, _encoder().state_dict(), tpq.TE_PREQUANT_FORMAT, "fp8")
+    fam = get_family("qwen-image-2.1")
+    mode = guarded or resolve_te_quant_request(None, fam.te_quant_auto)[0]
+
+    def sources():
+        return tpq.te_prequant_sources_for_base(fam, BASE, te_quant_mode = mode, target = CUDA_BF16)
+
+    def resolve():
+        return tpq._resolve_checkpoint_path(
+            sources()["text_encoder"], None, cache_dir = str(tmp_path)
+        )
+
+    with tpq.cached_te_pick_scope():
+        if guarded:
+            tpq.require_cached_te_pick(fam, BASE, CUDA_BF16, mode)
+        assert resolve() == str(path)
+        # Staging a denoiser from the same repo updates refs/main, without copying the encoder.
+        ref.write_text(new.name)
+        assert huggingface_hub.try_to_load_from_cache(REPO, path.name) is None
+        assert tpq.te_prequant_sources_confirmed(sources())
+        assert resolve() == str(path)
+        other = new / path.name
+        other.write_bytes(path.read_bytes())
+        assert te_precast_files(fam, BASE, mode, CUDA_BF16) == [str(path)]
+        assert resolve() == str(path)
+        path.write_bytes(b"short")
+        assert resolve() is None
+        path.unlink()
+        assert te_precast_files(fam, BASE, mode, CUDA_BF16) == []
+        assert not tpq.te_prequant_sources_confirmed(sources())
+        assert resolve() is None
+    with tpq.cached_te_pick_scope():
+        if guarded:
+            tpq.require_cached_te_pick(fam, BASE, CUDA_BF16, mode)
+        assert resolve() == str(other)

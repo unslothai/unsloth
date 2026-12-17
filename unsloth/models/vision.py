@@ -6750,6 +6750,27 @@ class FastBaseModel:
             if trust_remote_code
             else None
         )
+        # Restore before post_patch_model, which would upcast the norms a 16-bit load already rounded.
+        # The helper reads only the default safetensors: skip loads that selected other weight files.
+        if (
+            full_finetuning
+            and not fast_inference
+            and not kwargs.get("variant")
+            and not kwargs.get("gguf_file")
+            and not kwargs.get("transformers_weights")
+            and kwargs.get("use_safetensors") is not False
+        ):
+            from ._fp32_checkpoint_restore import restore_float32_checkpoint_weights
+            restore_float32_checkpoint_weights(
+                model,
+                model_name,
+                full_finetuning,
+                float32_mixed_precision = float32_mixed_precision,
+                revision = kwargs.get("revision"),
+                subfolder = kwargs.get("subfolder"),
+                cache_dir = kwargs.get("cache_dir"),
+                token = token,
+            )
         model = FastBaseModel.post_patch_model(
             model,
             use_gradient_checkpointing = use_gradient_checkpointing,

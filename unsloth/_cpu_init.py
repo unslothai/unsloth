@@ -1016,7 +1016,13 @@ def _parent_create_optimizer(trainer, *args, **kwargs):
     if isinstance(trainer, UnslothTrainer):
         return super(UnslothTrainer, trainer).create_optimizer(*args, **kwargs)
     from transformers import Trainer
-    return Trainer.create_optimizer(trainer, *args, **kwargs)
+
+    # Trainer.create_optimizer is the routing hook below: call what it wraps, or a frozen pipeline stage that
+    # falls back here would be routed straight back.
+    method = Trainer.create_optimizer
+    while getattr(method, "_unsloth_cpu_lr_groups", False) and hasattr(method, "__wrapped__"):
+        method = method.__wrapped__
+    return method(trainer, *args, **kwargs)
 
 
 class UnslothTrainer(_SFTTrainer):
@@ -1026,6 +1032,11 @@ class UnslothTrainer(_SFTTrainer):
         if (embedding_lr is None and ratio is None) or self.optimizer is not None:
             return _parent_create_optimizer(self, *args, **kwargs)
         model = self.model
+        # Pipeline parallel: this stage's parameters only (models/pp_env.py checked the whole model at init).
+        pipeline_stage = self.__dict__.get("_unsloth_pipeline_parallel") is not None
+        if pipeline_stage and not any(p.requires_grad for p in model.parameters()):
+            # A frozen stage (adapters on later layers only) keeps the stock empty groups.
+            return _parent_create_optimizer(self, *args, **kwargs)
         decay = set(self.get_decay_parameter_names(model))
         custom = getattr(self, "optimizer_cls_and_kwargs", None)
         if custom is not None:
@@ -1082,7 +1093,7 @@ class UnslothTrainer(_SFTTrainer):
                 row_groups.setdefault((by_rows, decays), []).append(param)
             layout_changed |= is_embedding != was_embedding
 
-        if ratio is not None and not lora_b_ids:
+        if ratio is not None and not lora_b_ids and not pipeline_stage:
             raise ValueError(
                 "Unsloth: loraplus_lr_ratio was set but no trainable LoRA B parameter was found, "
                 "so LoRA+ would do nothing. Add LoRA adapters with get_peft_model, or drop loraplus_lr_ratio."
@@ -1586,6 +1597,7 @@ _raw_text = _load_dataprep("raw_text")
 RawTextDataLoader = _raw_text.RawTextDataLoader
 TextPreprocessor = _raw_text.TextPreprocessor
 load_ebook_dataset = _load_dataprep("ebooks").load_ebook_dataset
+load_pretokenized_dataset = _load_dataprep("pretokenized").load_pretokenized_dataset
 del _raw_text, _load_dataprep
 
 __all__ = [
@@ -1611,6 +1623,7 @@ __all__ = [
     "RawTextDataLoader",
     "TextPreprocessor",
     "load_ebook_dataset",
+    "load_pretokenized_dataset",
     "DEVICE_TYPE",
     "DEVICE_TYPE_TORCH",
     "DEVICE_COUNT",

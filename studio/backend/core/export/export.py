@@ -986,7 +986,13 @@ def _cached_hub_adapter_commit(checkpoint_path: str) -> Optional[str]:
 _TRAINING_PRECISION_KEYS = ("unsloth_training_method", "unsloth_load_in_4bit")
 
 
-def _training_precision(checkpoint_path, revision: Optional[str] = None) -> dict:
+def _adapter_config(
+    checkpoint_path,
+    revision: Optional[str] = None,
+    fetch: bool = False,
+    hf_token = None,
+) -> dict:
+    """fetch downloads a Hub adapter's config the cache lacks (hf_token: None ambient, False anonymous)."""
     if not checkpoint_path:
         return {}
     config_path = os.path.join(checkpoint_path, "adapter_config.json")
@@ -998,6 +1004,8 @@ def _training_precision(checkpoint_path, revision: Optional[str] = None) -> dict
             )
         except Exception:
             return {}
+        if not isinstance(config_path, str) and fetch:
+            config_path = _download_adapter_config(checkpoint_path, revision, hf_token)
         if not isinstance(config_path, str):
             return {}
     try:
@@ -1005,9 +1013,47 @@ def _training_precision(checkpoint_path, revision: Optional[str] = None) -> dict
             config = json.load(f)
     except (OSError, ValueError):
         return {}
-    if not isinstance(config, dict):
-        return {}
+    return config if isinstance(config, dict) else {}
+
+
+def _training_precision(checkpoint_path, revision: Optional[str] = None) -> dict:
+    config = _adapter_config(checkpoint_path, revision)
     return {key: config[key] for key in _TRAINING_PRECISION_KEYS if key in config}
+
+
+# Inits Unsloth rebuilds from the base on load (its RESIDUAL_INIT_LORA_WEIGHTS; LoftQ is separate).
+_RESIDUAL_LORA_INITS = ("pissa", "olora", "corda", "lora_ga")
+
+
+def _download_adapter_config(checkpoint_path, revision, token) -> Optional[str]:
+    from utils.transformers_version import _is_canonical_repo_id
+    from utils.utils import hf_env_offline
+
+    if (
+        os.path.exists(checkpoint_path)
+        or not _is_canonical_repo_id(checkpoint_path)
+        or hf_env_offline()
+    ):
+        return None
+    try:
+        from huggingface_hub import hf_hub_download
+        return hf_hub_download(
+            checkpoint_path, "adapter_config.json", revision = revision, token = token
+        )
+    except Exception as exc:
+        logger.debug("No adapter_config.json for %s: %s", checkpoint_path, exc)
+        return None
+
+
+def adapter_rewrites_base(
+    checkpoint_path,
+    revision: Optional[str] = None,
+    fetch: bool = False,
+    hf_token = None,
+) -> bool:
+    """Residual inits (PiSSA, ...) re-run on the base at load; Unsloth refuses that on 4-bit, so use a 16-bit base."""
+    init = _adapter_config(checkpoint_path, revision, fetch, hf_token).get("init_lora_weights")
+    return isinstance(init, str) and init.lower().split("_niter_")[0] in _RESIDUAL_LORA_INITS
 
 
 def _stamp_training_precision(adapter_dir: str, fields: dict) -> None:
