@@ -580,8 +580,11 @@ def install_pdd_head_bank(transformer: Any) -> bool:
         rows_w = torch.stack([w0] + offsets_w)
         rows_b = torch.stack([b0] + offsets_b)
         for k in range(1, len(heads)):
-            heads[k].weight.data.copy_(w0 + rows_w[k])
-            heads[k].bias.data.copy_(b0 + rows_b[k])
+            w = heads[k].weight
+            w.data = (w0 + rows_w[k]).to(device = w.device, dtype = w.dtype)
+            if heads[k].bias is not None:
+                b = heads[k].bias
+                b.data = (b0 + rows_b[k]).to(device = b.device, dtype = b.dtype)
     object.__setattr__(transformer, PDD_BANK_ATTR, (rows_w.cpu(), rows_b.cpu()))
     return True
 
@@ -6292,6 +6295,38 @@ def install_te_page_drop(layers: Any, keep_bytes: Optional[int], sizes: Sequence
     return len(layers) - head
 
 
+H3_IMAGE_SHARED_UPLOAD_ENV = "UNSLOTH_H3_IMAGE_SHARED_UPLOAD"
+
+
+def _h3_image_shared_upload_enabled() -> bool:
+    return (os.environ.get(H3_IMAGE_SHARED_UPLOAD_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def _share_h3_image_mapped_weights(
+    modules: Sequence[Any],
+    log: Any = None,
+    *,
+    label: str = "diffusion.h3_image",
+) -> tuple[int, int]:
+    """Share clean MAP_PRIVATE views before ROCm H2D copies; private-mapping copies turn pages anonymous."""
+    if not _h3_image_shared_upload_enabled():
+        return 0, 0
+    try:
+        from .rocm_shared_mapping import share_mapped_weights
+        return share_mapped_weights(
+            [m for m in modules if m is not None],
+            log if log is not None else logger,
+            label = label,
+        )
+    except Exception:  # noqa: BLE001 - the private views upload as before
+        return 0, 0
+
+
 def pin_room_bytes(plan: H3ImagePlan, pinned: Sequence[Any] = ()) -> Optional[int]:
     """Host bytes left for pins, net of ``pinned`` locks that did not replace counted host copies. None without a budget."""
     if plan.host_gb is None or plan.host_need_gb is None:
@@ -6557,6 +6592,7 @@ def _place_streamed_dit(
     pinned_already: Sequence[Any] = (),
 ) -> Any:
     """Placed before the encoder so the DiT blocks (streamed every step) get the pin budget first."""
+    _share_h3_image_mapped_weights([vae, transformer], logger, label = "diffusion.h3_image")
     vae.to(device)
     for name, child in transformer.named_children():
         if name != "transformer_blocks":
@@ -7338,6 +7374,7 @@ def _place_text_encoder(
             )
     except Exception as exc:  # noqa: BLE001
         logger.warning("diffusion.minimax_h3_image: patch_embed_linear skipped: %s", exc)
+    _share_h3_image_mapped_weights([encoder], logger, label = "diffusion.h3_image_te")
     if plan.placement == PLACE_RESIDENT:
         encoder.to(device)
     elif plan.placement in (PLACE_STREAM, PLACE_DIT_RESIDENT):
@@ -7784,6 +7821,7 @@ def load_minimax_h3_image_pipeline(
             pinned_already = [early_streamer],
             dit_pin_bytes = dit_restream_pin_bytes(transformer, plan, early_streamer),
         )
+    _share_h3_image_mapped_weights([vae, transformer], logger, label = "diffusion.h3_image")
     if plan.placement != PLACE_SEQUENTIAL:
         vae.to(device)
     if plan.placement in (PLACE_RESIDENT, PLACE_DIT_RESIDENT):
