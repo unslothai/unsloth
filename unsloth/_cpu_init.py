@@ -93,6 +93,13 @@ del (
 # import once it ran, and install_cpu_training_defaults keeps their implicit reference the in-memory policy.
 install_cpu_training_defaults()
 
+# As on the GPU route: accelerate's autocast forward wrapper stays inside train / evaluate / predict.
+try:
+    from ._accelerate_amp_scope import install_accelerate_amp_scope
+    install_accelerate_amp_scope()
+except Exception:
+    pass
+
 # TRL's fused LM head runs `model.base_model`, the whole causal LM for Llama4ForCausalLM: run its decoder instead.
 from .import_fixes import fix_trl_fused_lm_head_backbone
 
