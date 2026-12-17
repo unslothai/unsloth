@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
+import functools
 import importlib.util
 import pathlib
 import tempfile
@@ -110,7 +111,9 @@ def test_custom_smoother_callable_is_passed_through(monkeypatch):
 
     trainer.label_smoother = custom
     _loss(trainer, model, _inputs())
-    assert seen == [{}] and trainer.label_smoother is custom
+    # Unsloth adds no keyword (no shift_labels); recent transformers (5.27.1, not 5.3.0 or 4.x) pass num_items_in_batch.
+    assert len(seen) == 1 and set(seen[0]) <= {"num_items_in_batch"}, seen
+    assert trainer.label_smoother is custom
 
 
 def test_kill_switch_keeps_the_stock_targets(monkeypatch):
@@ -169,3 +172,80 @@ def test_agrees_with_the_native_fsdp2_rename(monkeypatch):
     assert fls._shift_missed(trainer, model)
     model._get_name = functools.partial(getattr, LlamaForCausalLM, "__name__")
     assert not fls._shift_missed(trainer, model)
+
+
+def _plain_loss(trainer, model, inputs):
+    # What models/_utils._unsloth_pre_compute_loss runs for plain Trainer / Seq2SeqTrainer / native FSDP2.
+    return fls.shift_missed_label_smoothing(
+        trainer, model, lambda: Trainer.compute_loss(trainer, model, dict(inputs))
+    ).item()
+
+
+@pytest.mark.parametrize("seq2seq", [False, True])
+def test_plain_trainer_vlm_scores_next_tokens(monkeypatch, seq2seq):
+    from transformers import Seq2SeqTrainer, Seq2SeqTrainingArguments
+
+    monkeypatch.delenv("UNSLOTH_LABEL_SMOOTHING_CAUSAL_SHIFT", raising = False)
+    model = _qwen25vl()
+    if seq2seq:
+        args = Seq2SeqTrainingArguments(
+            output_dir = tempfile.mkdtemp(), label_smoothing_factor = EPS, use_cpu = True, report_to = []
+        )
+        trainer = Seq2SeqTrainer(model = model, args = args)
+    else:
+        trainer = _trainer(model)
+    inputs = _inputs()
+    got = _plain_loss(trainer, model, inputs)
+    assert got == pytest.approx(_oracle(model, inputs, True), abs = 1e-5)
+    assert got != pytest.approx(_oracle(model, inputs, False), abs = 1e-4)
+    assert type(trainer.label_smoother) is LabelSmoother
+
+
+def test_plain_trainer_fsdp_renamed_vlm_scores_next_tokens(monkeypatch):
+    # fully_shard renames the class to FSDP<Original>; _native_causal_label_smoothing only renames causal LMs back.
+    monkeypatch.delenv("UNSLOTH_LABEL_SMOOTHING_CAUSAL_SHIFT", raising = False)
+    model = _qwen25vl()
+    model.__class__ = type("FSDPQwen2_5_VLForConditionalGeneration", (type(model),), {})
+    trainer = _trainer(model)
+    inputs = _inputs()
+    assert _plain_loss(trainer, model, inputs) == pytest.approx(
+        _oracle(model, inputs, True), abs = 1e-5
+    )
+
+
+def test_plain_trainer_leaves_encoder_decoder_and_kill_switch(monkeypatch):
+    t5 = _t5()
+    trainer = _trainer(t5)
+    ids = torch.randint(5, V, (2, 6), generator = torch.Generator().manual_seed(2))
+    inputs = {
+        "input_ids": ids,
+        "attention_mask": torch.ones_like(ids),
+        "decoder_input_ids": ids,
+        "labels": ids.clone(),
+    }
+    stock = Trainer.compute_loss(trainer, t5, dict(inputs)).item()
+    assert _plain_loss(trainer, t5, inputs) == stock
+    monkeypatch.setenv("UNSLOTH_LABEL_SMOOTHING_CAUSAL_SHIFT", "0")
+    model = _qwen25vl()
+    trainer = _trainer(model)
+    inputs = _inputs()
+    assert _plain_loss(trainer, model, inputs) == pytest.approx(
+        _oracle(model, inputs, False), abs = 1e-5
+    )
+
+
+def test_unsloth_trainer_compute_loss_shifts_vlm_targets(monkeypatch):
+    # Through the patched Trainer.compute_loss itself, so reverting the models/_utils hook fails here.
+    try:
+        from unsloth.models import _utils
+    except Exception as e:  # no GPU / no unsloth_zoo: importing unsloth raises
+        pytest.skip(f"unsloth.models._utils does not import here: {e!r}"[:200])
+    monkeypatch.delenv("UNSLOTH_LABEL_SMOOTHING_CAUSAL_SHIFT", raising = False)
+    model = _qwen25vl()
+    trainer = _trainer(model)
+    stock = getattr(Trainer, "_old_compute_loss", Trainer.compute_loss)
+    trainer._old_compute_loss = functools.partial(stock, trainer)
+    inputs = _inputs()
+    got = _utils._unsloth_pre_compute_loss(trainer, model, dict(inputs)).item()
+    assert got == pytest.approx(_oracle(model, inputs, True), abs = 1e-5)
+    assert type(trainer.label_smoother) is LabelSmoother

@@ -58,7 +58,21 @@ export interface TrainingStatusResponse {
     grad_norm_steps?: number[];
     eval_loss?: number[];
     eval_steps?: number[];
+    rl?: RlMetricPoint[];
   } | null;
+}
+
+export interface RlMetrics {
+  reward?: number;
+  reward_std?: number;
+  kl?: number;
+  completion_length?: number;
+  clipped_ratio?: number;
+  rewards?: Record<string, number>;
+}
+
+export interface RlMetricPoint extends RlMetrics {
+  step: number;
 }
 
 export interface TrainingMetricsResponse {
@@ -87,6 +101,7 @@ export interface TrainingProgressPayload {
   grad_norm: number | null;
   num_tokens: number | null;
   eval_loss: number | null;
+  rl_metrics?: RlMetrics | null;
 }
 
 export interface TrainingSeriesPoint {
@@ -135,6 +150,7 @@ export interface TrainingRuntimeState {
   lrHistory: TrainingSeriesPoint[];
   gradNormHistory: TrainingSeriesPoint[];
   evalLossHistory: TrainingSeriesPoint[];
+  rlHistory: RlMetricPoint[];
   resetGeneration: number;
   stopRequested: boolean;
   configureRequest: number;

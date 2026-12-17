@@ -198,3 +198,19 @@ def test_disconnect_releases_only_the_waiter_that_cancels_on_disconnect(monkeypa
             await asyncio.wait_for(other, 1)
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("failure", ["refused", "raises"])
+def test_a_respawn_that_gives_up_ends_the_recovery(monkeypatch, failure):
+    b, _, _ = _crashed_backend(monkeypatch)
+    monkeypatch.setattr(b, "_died_of_gpu_oom", lambda proc: True)
+    monkeypatch.setattr(b, "_gpu_oom_respawn_allowed", lambda intent: False)
+    monkeypatch.setattr(b, "_gpu_oom_fallback", lambda intent: None)
+    if failure == "raises":
+        monkeypatch.setattr(b, "_gpu_oom_respawn_allowed", lambda intent: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            b._respawn_if_dead()
+    else:
+        assert b._respawn_if_dead() is False
+    assert b.crash_reload_model is None
+    assert asyncio.run(inference_route.get_status("tester")).loading == []

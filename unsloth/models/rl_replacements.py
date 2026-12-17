@@ -4449,7 +4449,10 @@ RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__generate_and_score_completions
 
 
 def _unsloth_rollout_copies(self):
-    if getattr(self, "use_vllm", False) or getattr(self, "rollout_func", None) is not None:
+    rollout = getattr(self, "rollout_func", None)
+    if getattr(self, "use_vllm", False) or (
+        rollout is not None and not getattr(rollout, "_unsloth_tp_shared", False)
+    ):
         return 1
     return getattr(self.accelerator, "_unsloth_tp_rollout_copies", 1)
 

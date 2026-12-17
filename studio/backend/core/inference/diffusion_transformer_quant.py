@@ -1814,6 +1814,20 @@ def rdna_w8a8_host_quant_device(target: Any, family: Optional[str], act_int8: An
 
 # Measured on-card builds only (Qwen-Image-2.1-Turbo on a T4: the host build was ~40 s of a cold load).
 FP16_CARD_W8A8_QUANT_ON_CARD = frozenset({"qwen-image-2.1"})
+# "0" keeps the on-card build to FP16_CARD_W8A8_QUANT_ON_CARD instead of every Turing Auto int8 family.
+FP16_CARD_W8A8_ON_CARD_AUTO_FAMILIES_ENV = "UNSLOTH_FP16_CARD_W8A8_ON_CARD_AUTO_FAMILIES"
+
+
+def _fp16_card_on_card_family(family: Optional[str]) -> bool:
+    key = str(family or "").strip().lower()
+    if key in FP16_CARD_W8A8_QUANT_ON_CARD:
+        return True
+    raw = (_os.environ.get(FP16_CARD_W8A8_ON_CARD_AUTO_FAMILIES_ENV) or "").strip().lower()
+    if raw in ("0", "false", "no", "off"):
+        return False
+    return bool(key) and (
+        key in _FAMILY_TURING_AUTO_INT8 or key in _FAMILY_TURING_AUTO_INT8_VARIANTS
+    )
 
 
 def fp16_card_w8a8_host_quant_device(
@@ -1822,7 +1836,7 @@ def fp16_card_w8a8_host_quant_device(
     """Device for a host-resident fp16-card W8A8 build, else None. Not gated on native_int8_act (False on Turing)."""
     if normalize_transformer_quant(scheme) != TQ_INT8:
         return None
-    if str(family or "").strip().lower() not in FP16_CARD_W8A8_QUANT_ON_CARD:
+    if not _fp16_card_on_card_family(family):
         return None
     if fp16_card_int8_scheme(target, TQ_INT8, family) != TQ_INT8 or not fp16_card_int8_act(target):
         return None
