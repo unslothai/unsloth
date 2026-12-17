@@ -2676,6 +2676,9 @@ def run_inference_process(
         if sys.platform == "win32":
             from core._msvc_env import gate_torch_compile_on_windows
             gate_torch_compile_on_windows(logger)
+        elif sys.platform.startswith("linux"):
+            from core._linux_cc import ensure_linux_c_compiler
+            ensure_linux_c_compiler(logger)
 
         # Stub torchao on Windows ROCm before ANY transformers import (incl. _resolve_base_model).
         from core._torchao_stub import install_torchao_windows_rocm_stub

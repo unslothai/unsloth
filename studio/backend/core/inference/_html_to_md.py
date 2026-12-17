@@ -10,6 +10,8 @@ import operator
 import re
 import secrets
 import unicodedata
+from collections.abc import Callable
+from contextvars import ContextVar
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
 
@@ -130,6 +132,23 @@ def _span_attr(attr_dict: dict, name: str) -> int:
     except ValueError:
         return 1
     return value if value >= 0 else 1
+
+
+# set per html_to_markdown call; any renderer keeping a disclosure records it here
+_DISCLOSURES_KEPT: ContextVar[list[bool] | None] = ContextVar("_DISCLOSURES_KEPT", default = None)
+# on, every disclosure stays closed: the page renders exactly as before disclosures were read
+_DISCLOSURES_OFF: ContextVar[bool] = ContextVar("_DISCLOSURES_OFF", default = False)
+
+
+def _disclosure_targets(tag: str, attr_dict: dict) -> list[str]:
+    if (
+        (tag != "button" and not _has_role(attr_dict, "button"))
+        or "aria-expanded" not in attr_dict
+        or (attr_dict.get("aria-haspopup") or "false").strip().lower() != "false"
+        or _DISCLOSURES_OFF.get()
+    ):
+        return []
+    return (attr_dict.get("aria-controls") or "").split()
 
 
 def _is_aria_heading(attr_dict: dict) -> bool:
@@ -939,7 +958,7 @@ class _TitleButtonScan:
 
 
 # (len, hash) of recent pages -> their title buttons, so main-content passes over one page scan it once
-_TITLE_BUTTON_CACHE: dict[tuple[int, int], frozenset[tuple[int, int]]] = {}
+_TITLE_BUTTON_CACHE: dict[tuple[int, int, bool], frozenset[tuple[int, int]]] = {}
 _TITLE_BUTTON_CACHE_SIZE = 4
 _TabLabels = tuple[dict[str, str], dict[str, str], dict[tuple[int, int], str]]
 _TAB_LABEL_CACHE: dict[tuple[int, int], _TabLabels] = {}
@@ -1128,6 +1147,9 @@ class _MarkdownRenderer(HTMLParser):
         self.tab_labels: dict[str, str] = {}  # tab id -> its text, from _TabLabelScan
         self.panel_labels: dict[str, str] = {}
         self.order_labels: dict[tuple[int, int], str] = {}
+        self._disclosure_panels: set[str] = set()
+        self.scope_hid_disclosure = False
+        self.disclosure_kept = False
         self._title_scan: _TitleButtonScan | None = None
         self._site_links = site_links
         self._out: list[str] = []
@@ -2028,10 +2050,17 @@ class _MarkdownRenderer(HTMLParser):
         tag = tag.lower()
         attr_dict = dict(attrs)
         hidden = aria_heading = None
+        if self._disclosure_panels and attr_dict.get("id") in self._disclosure_panels:
+            hidden = False
         if self._title_scan is not None:
-            hidden = bool(attr_dict) and _is_hidden_element(attr_dict)
+            # a panel inside the heading stays hidden to the scan, or it outvotes its own title
+            scan_hidden = bool(attr_dict) and _is_hidden_element(attr_dict)
+            if hidden is None:
+                hidden = scan_hidden
+            elif not self._heading_marks:
+                scan_hidden = hidden
             aria_heading = bool(attr_dict) and _is_aria_heading(attr_dict)
-            self._title_scan.starttag(tag, attr_dict, self.getpos(), hidden, aria_heading)
+            self._title_scan.starttag(tag, attr_dict, self.getpos(), scan_hidden, aria_heading)
         title_button = (
             tag == "button" and bool(self.title_buttons) and self.getpos() in self.title_buttons
         )
@@ -2089,7 +2118,26 @@ class _MarkdownRenderer(HTMLParser):
         if self._in_table:
             self._prepare_table_start(tag)
 
-        if tag in _SKIP_TAGS and not (title_button and self._heading_marks):
+        disclosure = _disclosure_targets(tag, attr_dict) if attr_dict else []
+        # header toggles are site menus; table row expanders stay dropped with their button
+        if disclosure and (
+            self._hidden_marks
+            or (_is_hidden_element(attr_dict) if hidden is None else hidden)
+            or self._in_table
+            or self._open_at.get("header")
+        ):
+            disclosure = []
+        elif disclosure and self._text_suppressed():
+            self.scope_hid_disclosure = True
+            disclosure = []
+        if disclosure:
+            if not self.disclosure_kept and (box := _DISCLOSURES_KEPT.get()) is not None:
+                box.append(True)
+            self.disclosure_kept = True
+            self._disclosure_panels.update(disclosure)
+        if tag in _SKIP_TAGS and not (
+            (title_button and self._heading_marks) or (disclosure and not self._heading_marks)
+        ):
             if tag == "math" and not self._text_suppressed() and not _is_hidden_element(attr_dict):
                 self._math = [[]]
                 self._math_tex = (attr_dict.get("alttext") or "").strip()
@@ -2786,6 +2834,7 @@ def _new_renderer(
 
     key = (len(source_html), hash(source_html))
     tab_labels = _tab_labels(source_html, key)
+    key = (*key, _DISCLOSURES_OFF.get())
     known = _TITLE_BUTTON_CACHE.get(key)
     if known is not None:
         return build(known, None)
@@ -2793,9 +2842,11 @@ def _new_renderer(
     renderer = build(frozenset(), scan)
     scan.finish()
     keep = frozenset(scan.keep)
-    if len(_TITLE_BUTTON_CACHE) >= _TITLE_BUTTON_CACHE_SIZE:
-        _TITLE_BUTTON_CACHE.clear()  # safe under concurrent fetches, unlike evicting one by one
-    _TITLE_BUTTON_CACHE[key] = keep
+    # a panel hidden only by this pass's scope was not scanned, so a wider pass must scan again
+    if not renderer.scope_hid_disclosure:
+        if len(_TITLE_BUTTON_CACHE) >= _TITLE_BUTTON_CACHE_SIZE:
+            _TITLE_BUTTON_CACHE.clear()  # safe under concurrent fetches, unlike evicting one by one
+        _TITLE_BUTTON_CACHE[key] = keep
     # only a page that has accordion titles pays a second pass
     return build(keep, None) if keep else renderer
 
@@ -2817,6 +2868,7 @@ def _select_main_scope_render(
     site_links: SiteLinks | None,
     span_char_limit: int | None = None,
     tokens: _TokenLog | None = None,
+    revealed: list[bool] | None = None,
 ) -> tuple[int, str, int, int, tuple[int, str] | None]:
     """return the best eligible score, subtree, count, visible length, and a two-post thread's score and render; cap header credit at retained prose."""
     renderer = _new_renderer(
@@ -2840,6 +2892,8 @@ def _select_main_scope_render(
         if renderer._has_generated_spans
         else renderer
     )
+    if revealed is not None:
+        revealed.append(renderer.disclosure_kept)
     best_len = 0
     best_render = ""
     best_visible = 0
@@ -3115,32 +3169,40 @@ def _short_decimal_ref(match: re.Match[str]) -> str:
     return "&#" + (digits if len(digits) < 8 else "65533")
 
 
-def html_to_markdown(
-    source_html: str,
-    *,
-    main_content: bool = False,
-    site_links: SiteLinks | None = None,
-    max_span_chars: int | None = None,
+def _keeps_in_order(opened: str, closed: str) -> bool:
+    """every closed word appears in opened in order; inline labels may sit between them"""
+    words = iter(opened.split())
+    return all(word in words for word in closed.split())
+
+
+def _render_body(
+    source_html: str, main_content: bool, site_links: SiteLinks | None, span_limit: int
 ) -> str:
-    """convert HTML to Markdown; main_content prefers a dominant article or main subtree, site_links records same-site links without changing output, and max_span_chars limits generated table cells."""
-    source_html = source_html.replace("\r\n", "\n").replace("\r", "\n")
-    source_html = _LONG_DECIMAL_REF.sub(_short_decimal_ref, source_html)
-    span_limit = 2 * len(source_html)
-    if max_span_chars is not None:
-        span_limit = min(span_limit, max_span_chars)
     rendered = ""
     full_rendered = ""
     if main_content:
         has_article = _ARTICLE_START.search(source_html) is not None
         # without <article> the first pass may be followed by a title rescan or the whole-page pass
         tokens = _TokenLog(armed = not has_article)
+        disclosed_only = False
         if has_article:
+            revealed: list[bool] = []
             length, rendered, articles, article_visible, pair = _select_main_scope_render(
-                source_html, "article", site_links, span_limit, tokens
+                source_html, "article", site_links, span_limit, tokens, revealed = revealed
             )
+            # an article eligible only through disclosure labels or answers kept here must not outrank <main>
+            if length >= _MIN_MAIN_CONTENT_CHARS and articles <= 1 and any(revealed):
+                token = _DISCLOSURES_OFF.set(True)
+                try:
+                    closed_length = _select_main_scope_render(
+                        source_html, "article", None, span_limit
+                    )[0]
+                finally:
+                    _DISCLOSURES_OFF.reset(token)
+                disclosed_only = closed_length < _MIN_MAIN_CONTENT_CHARS
         else:
             length, rendered, articles, article_visible, pair = 0, "", 0, 0, None
-        if length < _MIN_MAIN_CONTENT_CHARS or articles > 1:
+        if length < _MIN_MAIN_CONTENT_CHARS or articles > 1 or disclosed_only:
             if _MAIN_START.search(source_html) is not None:
                 main_length, main_rendered, _, main_visible, _ = _select_main_scope_render(
                     source_html, "main", site_links, span_limit, tokens
@@ -3158,7 +3220,9 @@ def html_to_markdown(
                 main_rendered = full_rendered
                 main_visible = main_length
             if main_length >= _MIN_MAIN_CONTENT_CHARS and (
-                length < _MIN_MAIN_CONTENT_CHARS or main_visible > 2 * article_visible
+                length < _MIN_MAIN_CONTENT_CHARS
+                or disclosed_only
+                or main_visible > 2 * article_visible
             ):
                 length, rendered = main_length, main_rendered
         if length < _MIN_MAIN_CONTENT_CHARS:
@@ -3169,16 +3233,70 @@ def html_to_markdown(
             rendered = full_rendered
     else:
         rendered = _render(source_html, None, site_links = site_links, span_char_limit = span_limit)
-    if not rendered.strip() and _NOSCRIPT_TAG.search(source_html):
+    return rendered
+
+
+def _read_disclosures(
+    render: Callable[[], tuple[int, str]], site_links: SiteLinks | None
+) -> tuple[tuple[int, str], tuple[int, str] | None]:
+    """(chosen, closed): the render with disclosures read unless that drops text the closed render keeps"""
+    kept: list[bool] = []
+    token = _DISCLOSURES_KEPT.set(kept)
+    try:
+        opened = render()
+    finally:
+        _DISCLOSURES_KEPT.reset(token)
+    if not kept:
+        return opened, None
+    token = _DISCLOSURES_OFF.set(True)
+    try:
+        closed = render()
+    finally:
+        _DISCLOSURES_OFF.reset(token)
+    clean = site_links.clean if site_links is not None else str
+    if closed[1].strip() and not _keeps_in_order(clean(opened[1]), clean(closed[1])):
+        return closed, closed
+    return opened, closed
+
+
+def html_to_markdown(
+    source_html: str,
+    *,
+    main_content: bool = False,
+    site_links: SiteLinks | None = None,
+    max_span_chars: int | None = None,
+) -> str:
+    """convert HTML to Markdown; main_content prefers a dominant article or main subtree, site_links records same-site links without changing output, and max_span_chars limits generated table cells."""
+    source_html = source_html.replace("\r\n", "\n").replace("\r", "\n")
+    source_html = _LONG_DECIMAL_REF.sub(_short_decimal_ref, source_html)
+    span_limit = 2 * len(source_html)
+    if max_span_chars is not None:
+        span_limit = min(span_limit, max_span_chars)
+    has_noscript = _NOSCRIPT_TAG.search(source_html) is not None
+    opened, closed = _read_disclosures(
+        lambda: (0, _render_body(source_html, main_content, site_links, span_limit)), site_links
+    )
+    rendered = opened[1]
+    opened_reads = closed is None
+    if not opened_reads and not closed[1].strip():
+        clean = site_links.clean if site_links is not None else str
+        opened_reads = _visible_chars(clean(rendered)) >= _MIN_MAIN_CONTENT_CHARS
+        # stray labels must not stand in for the empty page the noscript and caller fallbacks expect
+        if has_noscript or not opened_reads:
+            rendered = closed[1]
+    if has_noscript and not rendered.strip():
         # read whole: scoped, a link card's <article> inside one post would stand in for the thread
         exposed = _NOSCRIPT_TAG.sub(r"<\1div", source_html)
-        if main_content:
-            visible, fallback = _render_main_document(exposed, site_links, span_limit)
-        else:
-            fallback = _render(exposed, None, site_links = site_links, span_char_limit = span_limit)
-            visible = _visible_chars(
-                site_links.clean(fallback) if site_links is not None else fallback
-            )
+
+        def render_fallback() -> tuple[int, str]:
+            if main_content:
+                return _render_main_document(exposed, site_links, span_limit)
+            text = _render(exposed, None, site_links = site_links, span_char_limit = span_limit)
+            return _visible_chars(site_links.clean(text) if site_links is not None else text), text
+
+        (visible, fallback), _ = _read_disclosures(render_fallback, site_links)
         if visible >= _MIN_MAIN_CONTENT_CHARS:
             rendered = fallback
+        elif opened_reads and opened[1].strip():
+            rendered = opened[1]
     return site_links.finish(rendered) if site_links is not None else rendered

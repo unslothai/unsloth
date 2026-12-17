@@ -260,6 +260,32 @@ def _append_provider_path(base_url: str, endpoint: str) -> str:
     return urlunsplit((parts.scheme, parts.netloc, path, query, parts.fragment))
 
 
+_MAX_LISTED_VOICES = 500
+
+
+def parse_voice_listing(data: Any) -> list[dict[str, str]]:
+    entries = data.get("voices") if isinstance(data, dict) else data
+    if not isinstance(entries, list):
+        return []
+    voices: dict[str, dict[str, str]] = {}
+    for entry in entries:
+        if isinstance(entry, str):
+            voice_id, name = entry, entry
+        elif isinstance(entry, dict):
+            voice_id = entry.get("id") or entry.get("voice_id") or entry.get("name")
+            name = entry.get("name") or voice_id
+        else:
+            continue
+        if not isinstance(voice_id, str) or not voice_id.strip():
+            continue
+        voice_id = voice_id.strip()[:200]
+        name = name.strip()[:200] if isinstance(name, str) and name.strip() else voice_id
+        voices.setdefault(voice_id, {"id": voice_id, "name": name})
+        if len(voices) >= _MAX_LISTED_VOICES:
+            break
+    return list(voices.values())
+
+
 def _native_server_path(base_url: str, endpoint: str) -> str:
     parts = urlsplit(base_url)
     root = urlunsplit(parts._replace(path = parts.path.rstrip("/").removesuffix("/v1")))
@@ -7582,6 +7608,40 @@ class ExternalProviderClient:
                     pass
                 raise asyncio.CancelledError
         return audio, media_type or f"audio/{response_format}"
+
+    async def list_voices(
+        self,
+        model: Optional[str] = None,
+        require_clone: bool = False,
+    ) -> list[dict[str, str]]:
+        voices: list[dict[str, str]] = []
+        saved_voices = not require_clone
+        if model:
+            try:
+                _, models = await self._models_payload(self._timeout)
+            except (httpx.HTTPError, ValueError):
+                models = []
+            for entry in models:
+                if entry.get("id") == model:
+                    voices += parse_voice_listing(entry.get("audio_voices"))
+                    # Studio's saved voices are clone references; a model without clone rejects them.
+                    workflows = entry.get("audio_workflows")
+                    if isinstance(workflows, list):
+                        saved_voices = "clone" in workflows
+                    break
+        if not saved_voices:
+            return parse_voice_listing(voices)
+        try:
+            response = await _client().get(
+                _append_provider_path(self.base_url, "/audio/voices"),
+                headers = self._auth_headers(),
+                timeout = self._timeout,
+            )
+            response.raise_for_status()
+            voices += parse_voice_listing(response.json())
+        except (httpx.HTTPError, ValueError):
+            pass
+        return parse_voice_listing(voices)
 
     async def create_images(self, prompt: str, model: str, n: int, size: str) -> list[str]:
         response = await _client().post(

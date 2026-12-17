@@ -144,3 +144,80 @@ def test_residual_init_on_a_dense_gguf_load_exports_the_trained_weights(
         tensors.update(load_file(f))
     for name in ("model.layers.0.self_attn.q_proj.weight", "model.layers.0.mlp.down_proj.weight"):
         torch.testing.assert_close(tensors[name], expected[name], rtol = 0, atol = 1e-4)
+
+
+@pytest.mark.parametrize("record", [True, False])
+def test_dense_gguf_load_is_not_a_reusable_gguf_export_checkpoint(tmp_path, record):
+    from transformers import AutoModelForCausalLM
+    from unsloth import save as unsloth_save
+
+    _new_gguf_path()
+    _write_llama_gguf(tmp_path / "tiny.gguf")
+    model = AutoModelForCausalLM.from_pretrained(
+        tmp_path, gguf_file = "tiny.gguf", dtype = torch.float32
+    )
+    assert not list(tmp_path.glob("*.safetensors"))
+    if record:
+        gp._remember_gguf_load(model, "tiny.gguf")
+        assert gp.is_gguf_dense_load(model)
+    assert unsloth_save._gguf_reuses_loaded_checkpoint(model) is (not record)
+    assert unsloth_save._gguf_writes_16bit_checkpoint(model) is record
+
+
+def test_non_peft_gguf_export_of_a_dense_gguf_load_writes_its_weights(tmp_path, monkeypatch):
+    import json
+    import os
+
+    from safetensors.torch import load_file
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from transformers import AutoModelForCausalLM, PreTrainedTokenizerFast
+    from unsloth import save as unsloth_save
+
+    _new_gguf_path()
+    source = tmp_path / "source"
+    source.mkdir()
+    _write_llama_gguf(source / "tiny.gguf")
+    model = AutoModelForCausalLM.from_pretrained(
+        source, gguf_file = "tiny.gguf", dtype = torch.bfloat16
+    )
+    gp._remember_gguf_load(model, "tiny.gguf")
+    quantizer = getattr(model, "hf_quantizer", None)
+    vocab = {f"t{i}": i for i in range(model.config.vocab_size)}
+    backend = Tokenizer(models.WordLevel(vocab, unk_token = "t0"))
+    backend.pre_tokenizer = pre_tokenizers.Whitespace()
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object = backend, bos_token = "t1", eos_token = "t2", unk_token = "t0"
+    )
+
+    class Converted(Exception):
+        pass
+
+    seen = {}
+
+    def fake_save_to_gguf(**kwargs):
+        seen["dir"] = kwargs["model_directory"]
+        seen["config"] = json.load(open(os.path.join(seen["dir"], "config.json")))
+        seen["weights"] = load_file(os.path.join(seen["dir"], "model.safetensors"))
+        raise Converted()
+
+    monkeypatch.setattr(unsloth_save, "save_to_gguf", fake_save_to_gguf)
+    with pytest.raises(RuntimeError, match = "Converted"):
+        unsloth_save.unsloth_save_pretrained_gguf(
+            model, str(tmp_path / "out"), tokenizer = tokenizer, quantization_method = "f16"
+        )
+    assert os.path.realpath(seen["dir"]) == os.path.realpath(tmp_path / "out")
+    assert "quantization_config" not in seen["config"]
+    live = model.state_dict()
+    for name in ("model.layers.0.self_attn.q_proj.weight", "model.layers.0.mlp.down_proj.weight"):
+        assert torch.equal(seen["weights"][name], live[name])
+    assert getattr(model, "hf_quantizer", None) is quantizer
+
+
+def test_dense_gguf_load_merged_config_names_its_class(tmp_path, monkeypatch):
+    import json
+
+    model = _dense_lora(tmp_path)
+    assert not getattr(model.get_base_model().config, "architectures", None)
+    _merged_export(model, tmp_path, monkeypatch)
+    config = json.loads((tmp_path / "merged" / "config.json").read_text())
+    assert config.get("architectures") == ["LlamaForCausalLM"]

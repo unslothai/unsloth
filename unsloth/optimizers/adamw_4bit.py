@@ -10,7 +10,9 @@ Switches: UNSLOTH_ADAMW_4BIT_TRITON=0 (torch path), UNSLOTH_ADAMW_4BIT_MULTI=0 (
 UNSLOTH_ADAMW_4BIT_COLUMNS=0 (block max only).
 Embeddings / lm_head keep 8-bit blockwise state by default (bitsandbytes' dynamic maps, 2 bytes per element): 4-bit
 state on a tied embedding cost Qwen3-0.6B full finetuning ~0.001 eval loss on every seed, 8-bit does not.
-optim_args embedding_bits=4|8|32 (embedding_32bit=true is 32); UNSLOTH_ADAMW_4BIT_EMBEDDING_BITS sets the default."""
+optim_args embedding_bits=4|8|32 (embedding_32bit=true is 32); UNSLOTH_ADAMW_4BIT_EMBEDDING_BITS sets the default.
+An explicit embedding precision (either optim_args key or the env var) also covers the LoRA factors of a LoRA
+input embedding, whose base table is frozen; unasked, those factors keep 4-bit state."""
 
 import math
 import os
@@ -82,16 +84,47 @@ def embedding_numels(model):
             found.append(getattr(model, name)())
         except Exception:
             pass
-    return tuple(m.weight.numel() for m in found if m is not None and hasattr(m, "weight"))
+    counts = []
+    for module in found:
+        # Base shape only: PEFT's merged .weight is built from sharded rows and fails outside FSDP2 forward.
+        adapter = getattr(module, "token_adapter", None)
+        weight = getattr(getattr(adapter, "base_layer", module), "weight", None)
+        if weight is not None:
+            counts.append(weight.numel())
+    return tuple(counts)
 
 
-def _token_row_ids(model):
+def _input_embedding_factor_ids(model):
+    # PEFT's LoRA embedding keeps the frozen table as .weight; its trainable A / B are separate ParameterDicts.
+    ids = set()
+    for owner in (model, getattr(model, "module", None)):
+        try:
+            module = owner.get_input_embeddings()
+        except Exception:
+            continue
+        for name in ("lora_embedding_A", "lora_embedding_B"):
+            factors = getattr(module, name, None)
+            if isinstance(factors, torch.nn.ParameterDict):
+                ids.update(id(p) for p in factors.values() if p.requires_grad)
+    return ids
+
+
+def _token_row_ids(model, settings = None):
     # Match by name, not numel: row count often equals LoRA rank, so numel would also promote LoRA adapters.
     if not isinstance(model, torch.nn.Module):
         return frozenset()
-    return frozenset(
+    rows = {
         id(p) for name, p in model.named_parameters() if "trainable_tokens_delta" in name.split(".")
-    )
+    }
+    # Keep the default state size for LoRA unless the caller requested embedding precision.
+    settings = settings or {}
+    if (
+        settings.get("embedding_32bit")
+        or settings.get("embedding_bits") is not None
+        or os.environ.get("UNSLOTH_ADAMW_4BIT_EMBEDDING_BITS", "").strip()
+    ):
+        rows.update(_input_embedding_factor_ids(model))
+    return frozenset(rows)
 
 
 _TOKEN_ROW_TAG = "_unsloth_token_row_keys"
@@ -155,10 +188,32 @@ def _dequantize_8bit(codes, absmax, code):
     return out
 
 
+def _recover_signed_8bit(padded, code, mids, normed, q, absmax):
+    """Undo the signed map's missing -1 when restoring decoded first moments."""
+    # A negative peak was stored as code[0] * scale. Taking its magnitude as the
+    # new scale shrinks that block again. Undo the multiply, allowing one ulp of
+    # rounding. Only replace a block if every decoded float is reproduced.
+    negative = (absmax > 0) & (padded.amin(1) == -absmax)
+    guess = absmax / -code[0]
+    other = torch.searchsorted(mids, normed * -code[0], out_int32 = True).view_as(padded)
+    levels = code[other]
+    exact = torch.zeros_like(negative)
+    for scale in (
+        guess,
+        torch.nextafter(guess, torch.zeros_like(guess)),
+        torch.nextafter(guess, torch.full_like(guess, float("inf"))),
+    ):
+        match = negative & ~exact & (levels * scale[:, None] == padded).all(1)
+        absmax = torch.where(match, scale, absmax)
+        exact |= match
+    return torch.where(exact[:, None], other, q.view_as(padded)).reshape(-1), absmax
+
+
 def _quantize_8bit(
     x,
     code,
     floor = False,
+    recover_signed = False,
 ):
     """(uint8 codes, float32 absmax per 256) of flat float32 x: nearest map value of x / absmax. floor: positive
     values keep the smallest positive code (v: a zero code under a live m makes the update m / eps)."""
@@ -174,6 +229,8 @@ def _quantize_8bit(
     mids = (code[1:] + code[:-1]) * 0.5
     normed = normed.reshape(-1).contiguous()
     q = torch.searchsorted(mids, normed)
+    if recover_signed:
+        q, absmax = _recover_signed_8bit(padded, code, mids, normed, q, absmax)
     if floor:
         q = torch.where((normed > 0) & (q == 0), torch.ones_like(q), q)
     return q[:n].to(torch.uint8), absmax
@@ -184,8 +241,16 @@ def _chunks_8bit(n):
     return [(e0, min(n, e0 + _CHUNK_8BIT)) for e0 in range(0, n, _CHUNK_8BIT)]
 
 
-def _store_8bit(st, key, x, e0, e1, code):
-    codes, absmax = _quantize_8bit(x, code, floor = key == "2")
+def _store_8bit(
+    st,
+    key,
+    x,
+    e0,
+    e1,
+    code,
+    recover_signed = False,
+):
+    codes, absmax = _quantize_8bit(x, code, floor = key == "2", recover_signed = recover_signed)
     st["state" + key].view(-1)[e0:e1].copy_(codes)
     st["absmax" + key][e0 // BLOCK_8BIT : -(e1 // -BLOCK_8BIT)].copy_(absmax)
 
@@ -1362,7 +1427,9 @@ class AdamW4bit(torch.optim.Optimizer):
                 value = value.reshape(-1)
                 for e0, e1 in _chunks_8bit(local.numel()):
                     chunk = value[e0:e1].to(local.device, torch.float32)
-                    _store_8bit(st, key, chunk, e0, e1, st["qmap" + key].float())
+                    _store_8bit(
+                        st, key, chunk, e0, e1, st["qmap" + key].float(), recover_signed = key == "1"
+                    )
             _floor_8bit_v(st)
             return st
         if bits == 32:
@@ -1667,7 +1734,7 @@ def _patch_trainer_get_optimizer_cls_and_kwargs():
             return cls, {
                 **found,
                 "embedding_numels": embedding_numels(model),
-                "token_row_ids": _token_row_ids(model),
+                "token_row_ids": _token_row_ids(model, found),
             }
         if _has_marker(args):
             import copy

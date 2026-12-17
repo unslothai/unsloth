@@ -7323,12 +7323,41 @@ def _save_unwrapped(
     held = trainer.model
     trainer.model = root
     try:
-        if state_dict is None:
-            trainer._save(output_dir)
-        else:
-            trainer._save(output_dir, state_dict = state_dict)
+        with _writes_as_main_process(trainer.args):
+            if state_dict is None:
+                trainer._save(output_dir)
+            else:
+                trainer._save(output_dir, state_dict = state_dict)
     finally:
         trainer.model = held
+
+
+@contextlib.contextmanager
+def _writes_as_main_process(args):
+    """Only the writer calls _save_unwrapped, which off global rank 0 (a sub-mesh writer) has should_save
+    False. transformers >= 5.23's Trainer._save returns before writing on such a rank and passes
+    is_main_process = should_save to save_pretrained, so for the call should_save reads True on this
+    rank. Patched on the class (one process per rank): the training_args.bin it pickles stays loadable."""
+    cls = type(args)
+    if (
+        args is None
+        or getattr(args, "should_save", True)
+        or not isinstance(getattr(cls, "should_save", None), property)
+    ):
+        yield
+        return
+    own = cls.__dict__.get("should_save", _MISSING_ATTR)
+    cls.should_save = property(lambda self: True)
+    try:
+        yield
+    finally:
+        if own is _MISSING_ATTR:
+            del cls.should_save
+        else:
+            cls.should_save = own
+
+
+_MISSING_ATTR = object()
 
 
 def _trainer_save_writer(trainer, root):
@@ -8982,6 +9011,27 @@ def _restore_shards_after_eval(trainer, method):
     return wrapped
 
 
+def _native_causal_label_smoothing(trainer):
+    smoother = getattr(trainer, "label_smoother", None)
+    if smoother is None:
+        return
+    from transformers.models.auto.modeling_auto import MODEL_FOR_CAUSAL_LM_MAPPING_NAMES
+    from transformers.trainer_pt_utils import LabelSmoother
+
+    # Trainer shifts labels only if _get_name() is a causal LM, and fully_shard renames the class to
+    # FSDP<Original>. Rename the instance; wrapping the smoother would hide its type from fused CE.
+    root = _native_root(trainer.model)
+    if (
+        type(smoother) is not LabelSmoother
+        or getattr(root._get_name, "__func__", None) is not nn.Module._get_name
+    ):
+        return
+    for base in type(root).__bases__:
+        if base.__name__ in MODEL_FOR_CAUSAL_LM_MAPPING_NAMES.values():
+            root._get_name = functools.partial(getattr, base, "__name__")
+            break
+
+
 def native_fsdp2_trainer_setup(
     trainer = None,
     model = None,
@@ -9051,6 +9101,7 @@ def native_fsdp2_trainer_setup(
         return shard_model(model, config)
     if trainer is not None and is_native_fsdp2(getattr(trainer, "model", None)):
         _scaler_for_native(trainer)
+        _native_causal_label_smoothing(trainer)
         # Generated TRL trainers may already have captured the base Trainer methods.
         for name in ("evaluate", "predict"):
             method = getattr(trainer, name, None)

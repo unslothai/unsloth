@@ -57,7 +57,11 @@ export function isTrainingLoraVariantSupportedOnDevice(
     trainingMethod === "qlora" ||
     trainingMethod === "lora" ||
     trainingMethod === "cpt";
-  return deviceType !== "mac" || !usesAdapter || loraVariant !== "loftq";
+  return (
+    deviceType !== "mac" ||
+    !usesAdapter ||
+    (loraVariant !== "loftq" && loraVariant !== "pissa")
+  );
 }
 
 export function parseBackendTrainingMethod(

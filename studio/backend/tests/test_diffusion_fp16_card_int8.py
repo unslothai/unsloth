@@ -490,7 +490,7 @@ def test_fp16_card_w8a8_build_quantises_on_the_card(nvidia, monkeypatch):
         assert device is not None and torch.device(device).type == "cuda"
 
 
-@pytest.mark.parametrize("family", ["flux.2-klein", "flux.3-klein", "z-image", "krea-2", None])
+@pytest.mark.parametrize("family", ["krea-2", "wan2.2-ti2v-5b", None])
 def test_fp16_card_on_card_build_is_limited_to_the_measured_family(nvidia, monkeypatch, family):
     _cap(monkeypatch, (7, 5))
     _cuda_on(monkeypatch)

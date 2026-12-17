@@ -538,6 +538,10 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE chat_projects ADD COLUMN sandbox_working_folder INTEGER NOT NULL DEFAULT 0"
         )
+    if "memory_mode" not in chat_project_cols:
+        conn.execute(
+            "ALTER TABLE chat_projects ADD COLUMN memory_mode TEXT NOT NULL DEFAULT 'default'"
+        )
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_chat_projects_archived_updated_at ON chat_projects(archived, updated_at)"
     )
@@ -2541,6 +2545,7 @@ def _chat_project_from_row(row: sqlite3.Row) -> dict:
         "workingFolderIdentity": identity or None,
         "workingFolderStableIdentity": stable_identity if anchor == identity else None,
         "sandboxWorkingFolder": bool(data.get("sandbox_working_folder")),
+        "memoryMode": data.get("memory_mode") or "default",
         "archived": bool(data["archived"]),
         "createdAt": data["created_at"],
         "updatedAt": data["updated_at"],
@@ -3018,20 +3023,45 @@ def _ensure_chat_history_revision_triggers(conn: sqlite3.Connection) -> None:
             "archived",
             "working_folder",
             "sandbox_working_folder",
+            "memory_mode",
             "created_at",
             "updated_at",
         )
     )
-    for event, when in (("INSERT", ""), ("UPDATE", f"WHEN {project_changed}"), ("DELETE", "")):
-        conn.execute(
-            f"""
-            CREATE TRIGGER IF NOT EXISTS chat_history_revision_project_{event.lower()}
+    wanted = {
+        f"chat_history_revision_project_{event.lower()}": f"""
+            CREATE TRIGGER chat_history_revision_project_{event.lower()}
             AFTER {event} ON chat_projects {when}
             BEGIN
                 {everything}
             END
             """
-        )
+        for event, when in (("INSERT", ""), ("UPDATE", f"WHEN {project_changed}"), ("DELETE", ""))
+    }
+    stored = dict(
+        conn.execute(
+            "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name LIKE "
+            "'chat_history_revision_project_%'"
+        ).fetchall()
+    )
+    if all(
+        " ".join((stored.get(name) or "").split()) == " ".join(sql.split())
+        for name, sql in wanted.items()
+    ):
+        return
+    # Replaced, not created if missing, so an older column list goes; in one transaction like
+    # the inventory trigger, so an interrupted replace keeps the old ones.
+    if conn.in_transaction:
+        conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        for name, sql in wanted.items():
+            conn.execute(f"DROP TRIGGER IF EXISTS {name}")
+            conn.execute(sql)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
 
 
 _chat_revision_probe: ContextVar[Optional[dict]] = ContextVar("chat_revision_probe", default = None)
@@ -3872,8 +3902,8 @@ def upsert_chat_project(
         conn.execute(
             """
             INSERT INTO chat_projects
-                (id, name, instructions, mcp_server_ids, root_path, archived, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                (id, name, instructions, mcp_server_ids, root_path, memory_mode, archived, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 instructions = excluded.instructions,
@@ -3888,6 +3918,8 @@ def upsert_chat_project(
                 project.get("instructions") or "",
                 json.dumps(project.get("mcpServerIds")),
                 root_path,
+                # Insert only: a resave or reimport without the field must not reset it.
+                project.get("memoryMode") or "default",
                 1 if project.get("archived") else 0,
                 int(project["createdAt"]),
                 int(project["updatedAt"]),
@@ -3917,6 +3949,7 @@ def update_chat_project(id: str, patch: dict) -> Optional[dict]:
             "sandbox_working_folder",
             1 if patch.get("sandboxWorkingFolder") else 0,
         ),
+        "memoryMode": ("memory_mode", patch.get("memoryMode")),
         "createdAt": ("created_at", patch.get("createdAt")),
         "updatedAt": ("updated_at", patch.get("updatedAt")),
     }

@@ -16,6 +16,26 @@ def _embedding_module_weight_ids(model):
     }
 
 
+def _input_embedding_lora_ids(model):
+    # PEFT's Embedding.weight is frozen; the lookup trains via its LoRA factors and DoRA magnitude, which scales it.
+    from torch.nn import ModuleDict, ParameterDict
+
+    ids = set()
+    for owner in (model, getattr(model, "module", None)):
+        try:
+            module = owner.get_input_embeddings()
+        except Exception:
+            continue
+        for name in ("lora_embedding_A", "lora_embedding_B"):
+            factors = getattr(module, name, None)
+            if isinstance(factors, ParameterDict):
+                ids.update(id(p) for p in factors.values() if p.requires_grad)
+        magnitude = getattr(module, "lora_magnitude_vector", None)
+        if isinstance(magnitude, ModuleDict) and isinstance(factors, ParameterDict):
+            ids.update(id(p) for p in magnitude.parameters() if p.requires_grad)
+    return ids
+
+
 def _token_rows(module):
     """PEFT trainable_token_indices: the wrapper's row parameters (token_adapter.trainable_tokens_delta), else None."""
     rows = getattr(getattr(module, "token_adapter", None), "trainable_tokens_delta", None)
@@ -45,6 +65,46 @@ def _trainable_token_row_ids(model):
             if rows is not None:
                 ids.update(id(p) for p in rows.values() if p.requires_grad)
     return ids
+
+
+def _lr_group_presence(model):
+    """(any trainable LoRA B outside the embeddings, any trainable embedding parameter) on the whole model, by the
+    rules UnslothTrainer.create_optimizer groups with. Pipeline parallel checks this once before the split, on
+    every rank alike, so each stage can then group only what it holds."""
+    getter_ids = set()
+    owners = (
+        model,
+        getattr(model, "module", None),
+        getattr(getattr(model, "base_model", None), "model", None),
+    )
+    for owner in owners:
+        if owner is None:
+            continue
+        modules = [getattr(owner, "lm_head", None)]
+        for getter in ("get_input_embeddings", "get_output_embeddings"):
+            try:
+                modules.append(getattr(owner, getter)())
+            except Exception:
+                continue
+        for module in modules:
+            weight = getattr(module, "weight", None) if _token_rows(module) is None else None
+            if weight is not None:
+                getter_ids.add(id(weight))
+    embedding_ids = (
+        getter_ids
+        | _embedding_module_weight_ids(model)
+        | _trainable_token_row_ids(model)
+        | _input_embedding_lora_ids(model)
+    )
+    has_lora_b = has_embedding = False
+    for name, param in model.named_parameters():
+        if not param.requires_grad:
+            continue
+        if id(param) in embedding_ids or name.endswith("modules_to_save.default.weight"):
+            has_embedding = True
+        elif ".lora_B." in name:
+            has_lora_b = True
+    return has_lora_b, has_embedding
 
 
 def _group_layout(groups):
@@ -106,6 +166,7 @@ _EMBEDDING_SPLIT_MARKER = "unsloth_embedding_split"
 _MODULE_IDENTITY_SPLIT = "module_identity"
 # Also gives trainable_token_indices rows embedding_learning_rate; older checkpoints are module_identity / None / True.
 _TOKEN_ROWS_SPLIT = "token_rows"
+_EMBEDDING_LORA_SPLIT = "embedding_lora"
 
 
 def _split_layout(params, sizes, lrs):

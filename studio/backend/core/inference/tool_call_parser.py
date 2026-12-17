@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import json
 import bisect
+import os
 import re
 from typing import Any, Optional
 
@@ -1576,6 +1577,50 @@ def _promotable_gemma_call_pos(text: str, start: int, enabled_tool_names) -> int
     return -1
 
 
+# Streaming scans skip trigger literals that cannot start a call (``#include <functional>``,
+# a ``call: dict`` annotation, an orphan ``</param>``). UNSLOTH_STUDIO_STREAM_SCAN_FAST=0
+# restores the literal searches exactly. Read once at import; the route imports this value.
+_STREAM_SCAN_FAST = os.environ.get("UNSLOTH_STUDIO_STREAM_SCAN_FAST", "1").strip() != "0"
+# A word continuation as in #include <functional> cannot open an XML call.
+# At end of buffer, wait for the next character. Both streaming scans overlap
+# by more than len("<function"), so a split '=' or whitespace is still seen.
+_STREAM_FUNCTION_MARKER = re.compile(r"<function(?=\W)")
+
+
+# Usage synopses ("COMMAND [ARGS]...") pass without full strips; real calls still fall back.
+_STREAM_PLAIN_ARGS = os.environ.get("UNSLOTH_STUDIO_STREAM_PLAIN_ARGS", "1").strip() != "0"
+_PLAIN_ARGS_OTHER = tuple(s for s in _STRIP_SENTINELS if s not in ("[ARGS]", "call")) + (
+    "</tool_call",
+    "</function",
+    "[/TOOL_CALLS]",
+    "</param",
+    _BLOCKED_BODY_MASK,
+)
+_PLAIN_ARGS_OVERLAP = max(map(len, _PLAIN_ARGS_OTHER)) - 1
+# A name before [ARGS], or a bare "call" (its colon may follow any whitespace), can open a call.
+_PLAIN_ARGS_AMBIGUOUS = re.compile(r"(?<=[\w-])\[ARGS\]|call(?<!\wcall)")
+
+
+def _stream_plain_args_until(checked: int, text: str) -> int:
+    """Length proved unchanged by both strips, or -1 to defer to them until reset."""
+    if not checked and "[ARGS]" not in text:
+        return -1
+    start = max(0, checked - _PLAIN_ARGS_OVERLAP)
+    if any(text.find(other, start) >= 0 for other in _PLAIN_ARGS_OTHER):
+        return -1
+    # Search on the original string so the lookbehind can see before start.
+    if _PLAIN_ARGS_AMBIGUOUS.search(text, start) is not None:
+        return -1
+    return len(text)
+
+
+def _stream_function_pos(text: str, start: int) -> int:
+    if not _STREAM_SCAN_FAST:
+        return text.find("<function", start)
+    match = _STREAM_FUNCTION_MARKER.search(text, start)
+    return match.start() if match else -1
+
+
 def _first_sentinel(
     text: str,
     start: int,
@@ -1586,7 +1631,11 @@ def _first_sentinel(
     for sentinel in _STRIP_SENTINELS:
         if sentinel == _GEMMA_BARE_SENTINEL:
             continue
-        found = text.find(sentinel, start)
+        found = (
+            _stream_function_pos(text, start)
+            if sentinel == "<function"
+            else text.find(sentinel, start)
+        )
         if found >= 0 and (best < 0 or found < best):
             best = found
     at = start
@@ -1682,6 +1731,7 @@ class StreamingMarkupStripper:
         "_seen_head",
         "_seen_mid",
         "_seen_tail",
+        "_args_checked",
         "_gate_on",
         "_gate_out",
         "_gate_dead",
@@ -1715,6 +1765,7 @@ class StreamingMarkupStripper:
         self._open_at = -1
         self._open_scanned = 0
         # Length and both end samples of the last buffer, never the buffer itself: see ``_note``
+        self._args_checked = 0 if _STREAM_SCAN_FAST and _STREAM_PLAIN_ARGS else -1
         self._seen_len = -1
         self._seen_head = ""
         self._seen_mid = ""
@@ -1971,6 +2022,10 @@ class StreamingMarkupStripper:
                     self._scanned_upto = found
                     return self._unchanged(text)
                 self._first = found - self._floor
+            if self._args_checked >= 0 and not self._floor:
+                self._args_checked = _stream_plain_args_until(self._args_checked, text)
+                if self._args_checked >= 0:
+                    return self._unchanged(text)
             state = self._think_block(text, self._floor + self._first)
             if state == "open":
                 return self._unchanged(text)

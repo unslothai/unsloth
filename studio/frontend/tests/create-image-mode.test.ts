@@ -20,7 +20,6 @@ const {
   findUnslothToolsServer,
   imageModelChoices,
   imageQuantRows,
-  stagingBytes,
   splitDownloaded,
   withLocalCreateImage,
 } = await import("../src/features/chat/create-image-mode.ts");
@@ -158,7 +157,7 @@ test("a send with Create image on offers the image tool; a hosted image model ke
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
   assert.match(
     adapter,
-    /let createImageEnabled =\s*\(queuedRunSettings\?\.createImageEnabled \?\? useCreateImageStore\.getState\(\)\.enabled\) &&\s*!deepResearchArmed;/,
+    /let createImageEnabled =[^;]*?\(queuedRunSettings\?\.createImageEnabled \?\? true\) &&\s*useCreateImageStore\.getState\(\)\.enabled &&\s*!deepResearchArmed;/,
   );
   // An Eject during the MCP setup drops the server and its image tool.
   assert.match(
@@ -244,7 +243,7 @@ test("Create image with no image model answers in text instead of blocking the s
   );
   assert.match(
     adapter,
-    /if \(\(await createImageModelReady\(\)\) === false\) \{\s*createImageHasNoModel\(\);/,
+    /if \(\(await createImageModelReady\(\)\) === false\) \{\s*(?:\/\/[^\n]*\n\s*)?if \(!useCreateImageStore\.getState\(\)\.enabled\) createImageEnabled = false;\s*else createImageHasNoModel\(\);/,
   );
   assert.match(
     adapter,
@@ -426,7 +425,6 @@ test("a GGUF row expands to every quantization, the repo default marked", () => 
     ],
   );
   assert.deepEqual(imageQuantRows([], "Q4_K_M"), []);
-  assert.equal(stagingBytes([{ bytes: 5 }, { bytes: -1 }, { bytes: 7 }]), 12);
 });
 
 test("the image picker uses the inventory cache and distinguishes on-device files from loaded models", () => {
@@ -453,7 +451,7 @@ test("a pick asks first, with the size, then downloads with the Images toast and
     dialog,
     /pickToast\.setPhase\(toastId, "downloading", stage\(entries\), name\)/,
   );
-  assert.match(dialog, /void loadPick\(done\.pick, done\.plan, pickToast\.take\(done\.toastId\)\)/);
+  assert.match(dialog, /void loadPick\(done\.pick, done\.plan, done\.encoder, pickToast\.take\(done\.toastId\)\)/);
   // One host in the root layout, outside the per-thread composers.
   assert.match(readSrc("app/routes/__root.tsx"), /<Suspense fallback=\{null\}>\s*<CreateImageDownloads \/>/);
   for (const file of [
@@ -499,10 +497,10 @@ test("clicking Create image or its pill while on reopens the picker; Eject turns
 
 test("nothing to download loads at once, the loaded model just turns on, one quant picks itself", () => {
   const dialog = readSrc("features/chat/create-image-download-dialog.tsx");
-  assert.match(dialog, /open=\{pending !== null && needsAnswer\}/);
+  assert.match(dialog, /if \(!pending \|\| plan\.status === "loading" \|\| loadsNow\) return null/);
   assert.match(
     dialog,
-    /const loadsNow =\s+pending !== null &&\s+plan\.status === "ready" &&\s+!refusal &&\s+!unverified &&\s+entries\.length === 0;/,
+    /const loadsNow =\s+pending !== null &&\s+plan\.status === "ready" &&\s+!refusal &&\s+!unverified &&\s+!offer &&\s+entries\.length === 0;/,
   );
   assert.match(dialog, /planned && planned\.pick === pending/);
   const picker = readSrc("features/chat/create-image-model-picker.tsx");
@@ -576,8 +574,9 @@ test("the download dialog links the model's Hub page and its Cancel has no borde
     dialog,
     /to: "\/hub",\s+search: \{\s+tab: "discover",\s+kind: "models",\s+model: pending\.repoId,/,
   );
-  assert.match(dialog, /<DialogClose className="px-3 text-sm/);
-  assert.match(dialog, /from "@\/components\/ui\/dialog"/);
+  const consent = readSrc("components/image-download-consent-dialog.tsx");
+  assert.match(consent, /<DialogClose className="px-3 text-sm/);
+  assert.match(consent, /from "@\/components\/ui\/dialog"/);
 });
 
 test("the download host survives a thread-switch remount, and StrictMode does not close the picker", () => {
@@ -593,7 +592,7 @@ test("the download host survives a thread-switch remount, and StrictMode does no
 
 test("Eject cancels a download's pending auto-load, and the open picker forgets the ejected model", () => {
   const dialog = readSrc("features/chat/create-image-download-dialog.tsx");
-  assert.match(dialog, /!useCreateImageStore\.getState\(\)\.enabled \|\|[\s\S]{0,120}?\) \{\s*pickToast\.dismiss\(done\.toastId\);\s*return;/);
+  assert.match(dialog, /\(done\.wasEnabled && !useCreateImageStore\.getState\(\)\.enabled\) \|\|[\s\S]{0,120}?\) \{\s*pickToast\.dismiss\(done\.toastId\);\s*return;/);
   const picker = readSrc("features/chat/create-image-model-picker.tsx");
   assert.match(picker, /subscribeModelEjected\("image", \(\) => live && setLoaded\(null\)\)/);
   assert.match(picker, /live = false;\s*unsubscribe\(\);/);
@@ -609,7 +608,7 @@ test("a newer pick supersedes a staged download's auto-load, and Eject cancels a
   useCreateImageConfirmStore.getState().setPending(b);
   assert.equal(useCreateImageConfirmStore.getState().latest, b);
   const dialog = readSrc("features/chat/create-image-download-dialog.tsx");
-  assert.match(dialog, /useCreateImageConfirmStore\.getState\(\)\.latest !== done\.pick\s*\) \{\s*pickToast\.dismiss\(done\.toastId\);\s*return;\s*\}\s*void loadPick\(done\.pick, done\.plan, pickToast\.take\(done\.toastId\)\);/);
+  assert.match(dialog, /useCreateImageConfirmStore\.getState\(\)\.latest !== done\.pick\s*\) \{\s*pickToast\.dismiss\(done\.toastId\);\s*return;\s*\}\s*void loadPick\(done\.pick, done\.plan, done\.encoder, pickToast\.take\(done\.toastId\)\);/);
   assert.match(readSrc("features/chat/create-image-model-picker.tsx"), /if \(same\) \{\s*useCreateImageConfirmStore\.setState\(\{ latest: pick \}\);/);
   const ready = readSrc("features/chat/create-image-ready.ts");
   assert.match(ready, /const loading = !status\?\.loaded && \(Boolean\(status\?\.load_id\) \|\| preparing > 0\);\s*if \(!name && loading\) \{\s*try \{\s*await unloadDiffusionModel\(\);/);
@@ -642,14 +641,14 @@ test("full access cannot defer when another chat model prevents swapping or stat
   assert.equal(deferImageLoadToTurn("local/chat", false, true, undefined, {}), false);
 });
 
-test("an incomplete plan needs the loader even after staging every listed file", () => {
+test("an incomplete plan cannot defer a load even after staging every listed file", () => {
   for (const entries of [[], [{ repo_id: "a/A", files: ["model.gguf"] }]]) {
     const plan = { plan_failed: true, entries };
     assert.equal(deferImageLoadToTurn("local/chat", false, true, true, plan), false);
   }
   const dialog = readSrc("features/chat/create-image-download-dialog.tsx");
-  assert.match(dialog, /void loadPick\(pending, plan\.plan\)/);
-  assert.match(dialog, /staged\.current = \{ pick: pending, plan: plan\.plan, toastId \}/);
+  assert.match(dialog, /void loadPick\(pending, plan\.plan, undefined, pickToast\.take\(preparing\.current\)\)/);
+  assert.match(dialog, /staged\.current = \{\s*pick: pending,\s*plan: choice\.plan,/);
 });
 
 test("a local Create image turn offers the swap-aware native tool with the picked generator, unforced", () => {
@@ -683,7 +682,7 @@ test("a local Create image turn offers the swap-aware native tool with the picke
 
 test("a Create image load sends the Hub token and reports a failure that arrives after the POST", () => {
   const dialog = readSrc("features/chat/create-image-download-dialog.tsx");
-  assert.match(dialog, /loadDiffusionModel\(\{ \.\.\.loadRequest\(pick\), hf_token: hfApiToken\(getHfToken\(\)\) \}\)/);
+  assert.match(dialog, /loadDiffusionModel\(\{\s*\.\.\.loadRequest\(pick\),\s*hf_token: hfApiToken\(getHfToken\(\)\)/);
   assert.match(dialog, /progress = await getDiffusionLoadProgress\(\);/);
   assert.match(dialog, /if \(progress\.phase === "error"\) \{\s*fail\(progress\.error \?\? "The image model failed to load\."\);/);
 });
@@ -691,8 +690,8 @@ test("a Create image load sends the Hub token and reports a failure that arrives
 test("a download plan that could not list every file always asks first", () => {
   const dialog = readSrc("features/chat/create-image-download-dialog.tsx");
   assert.match(dialog, /const unverified = plan\.status === "ready" && plan\.plan\.plan_failed === true;/);
-  assert.match(dialog, /refusal !== null \|\| entries\.length > 0 \|\| unverified/);
-  assert.match(dialog, /!refusal &&\s*!unverified &&\s*entries\.length === 0;/);
+  assert.match(dialog, /if \(!choice \|\| plan.status !== "ready" \|\| refusal \|\| unverified\) return;/);
+  assert.match(dialog, /!refusal &&\s*!unverified &&\s*!offer &&\s*entries\.length === 0;/);
 });
 
 test("Create image is one global switch, synced across windows like the image model it runs on", () => {

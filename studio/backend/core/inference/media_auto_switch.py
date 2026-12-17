@@ -114,8 +114,7 @@ def _resolve_pick(owner: str, name: str, task: str) -> Optional[MediaModelPick]:
 
 
 def _prequant_base_as_repo(pick: MediaModelPick) -> MediaModelPick:
-    """A Fast FP8/INT8 download stages only the base's companions; its denoiser is a cached prequant checkpoint
-    in the -FP8 repo. That snapshot fails a local-path load, so load it by repo id, as the Images page does."""
+    """A Fast FP8/INT8 base snapshot has no denoiser and fails a local-path load, so load it by repo id."""
     if pick.gguf_filename or pick.model_kind not in (None, "pipeline"):
         return pick
     try:

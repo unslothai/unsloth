@@ -229,7 +229,7 @@ def test_headline_across_source_lines_is_sliced_at_the_right_offsets(newline):
             "  <h1>Grippe saisonnière : ce qu’il faut savoir</h1>",
             "  <p>Par Zoë Martin</p>",
             "</div>",
-            "<div><button aria-expanded='false' aria-controls='p'>Plus</button><div id='p' hidden>x</div></div>",
+            "<div><button aria-expanded='false' aria-haspopup='menu' aria-controls='p'>Plus</button><div id='p' hidden>x</div></div>",
             f"<article>{_BODY}</article>",
             "</body>",
         ]

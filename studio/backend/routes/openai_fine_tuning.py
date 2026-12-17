@@ -707,7 +707,9 @@ def _batchable(request: TrainingStartRequest) -> bool:
         and not (request.resume_from_checkpoint or request.start_request_id)
         and not (request.local_eval_datasets or evaluation_enabled(request.eval_steps))
         and request.lora_dropout == 0
-        and not (request.use_dora or request.use_loftq)
+        and not (request.use_dora or request.use_loftq or request.use_pissa)
+        # The shared multi-LoRA trainer builds one optimizer at learning_rate for every adapter.
+        and request.loraplus_lr_ratio is None
         and request.lora_base_precision == "default"
         and request.qat_scheme is None
         and request.full_finetuning_precision == "default"

@@ -420,6 +420,13 @@ def te_precast_files(
                 continue
             if getattr(source, "kind", None) != "repo":
                 continue
+            if getattr(source, "cached_snapshot_path", None):
+                from .diffusion_te_prequant import _cached_pick_path
+
+                pinned = _cached_pick_path(source)
+                if pinned is not None:
+                    out.append(pinned)
+                continue
             names = [n for n in te_candidate_filenames(source) if te_candidate_is_readable(n)]
             hit = next(
                 (m for m in (te_prequant_mirror_path(source.location, n) for n in names) if m),

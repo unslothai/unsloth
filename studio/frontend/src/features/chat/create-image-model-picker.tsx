@@ -116,7 +116,6 @@ function ImageModelRow({
   onPick: (pick: CreateImagePick) => void;
   quantCount: number | null;
 }) {
-  // Same format as the Images page, so one model reads the same in both.
   const params = choice.totalParams ? formatCompact(choice.totalParams) : null;
   const gguf = choice.kind === "gguf" && !choice.filename;
   return (
@@ -234,11 +233,11 @@ function QuantRow({
 
 type QuantListing =
   | { status: "loading" }
-  | { status: "ready"; rows: ImageQuantRow[] }
+  // partial: the on-device quants, shown while the Hub's list is still on its way.
+  | { status: "ready"; rows: ImageQuantRow[]; partial?: boolean }
   | { status: "error"; message: string };
 
-// As the model picker reads a GGUF's quants: disk first when it is on device, then the Hub's, merged.
-// listGgufVariants caches, and a finished download clears that cache for its repo.
+// As the model picker reads a GGUF's quants: disk first when on device, then the Hub's.
 function readQuants(
   repoId: string,
   onDevice: boolean,
@@ -249,7 +248,6 @@ function readQuants(
   return loadPickerGgufVariants(
     (localOnly) => listGgufVariants(repoId, hfApiToken(getHfToken()), { localOnly }),
     { onDevice, canDiscoverRemote: () => !isHuggingFaceOffline() },
-    // The disk answer shows at once; a slow Hub lookup only adds to it.
     (listing) => onCached(rows(listing)),
   ).then(rows);
 }
@@ -377,7 +375,7 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
       if (!alive.current) return;
       setQuants((prev) => ({ ...prev, [repoId]: listing }));
       const waiting = awaitingRef.current;
-      if (waiting?.repoId !== repoId || listing.status !== "ready") return;
+      if (waiting?.repoId !== repoId || listing.status !== "ready" || listing.partial) return;
       awaitingRef.current = null;
       if (listing.rows.length === 1)
         onPickRef.current(quantPick(waiting, listing.rows[0]));
@@ -387,8 +385,9 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
         const repoId = repos[next++];
         try {
           const onDevice = downloaded.has(repoId.toLowerCase());
-          const ready = (rows: ImageQuantRow[]) => settle(repoId, { status: "ready", rows });
-          ready(await readQuants(repoId, onDevice, ready));
+          const cached = (rows: ImageQuantRow[]) =>
+            settle(repoId, { status: "ready", rows, partial: true });
+          settle(repoId, { status: "ready", rows: await readQuants(repoId, onDevice, cached) });
         } catch (error) {
           settle(repoId, {
             status: "error",
@@ -404,11 +403,12 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
     const repoId = choice.repoId;
     const next = expanded === repoId ? null : repoId;
     const known = quants[repoId];
-    if (next && known?.status === "ready" && known.rows.length === 1) {
+    const final = known?.status === "ready" && !known.partial;
+    if (next && final && known.rows.length === 1) {
       onPick(quantPick(choice, known.rows[0]));
       return;
     }
-    awaitingRef.current = next && known?.status !== "ready" ? choice : null;
+    awaitingRef.current = next && !final ? choice : null;
     setExpanded(next);
   };
 

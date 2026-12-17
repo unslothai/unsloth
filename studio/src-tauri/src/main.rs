@@ -21,6 +21,7 @@ mod debian_update;
 mod desktop_auth;
 mod desktop_backend_owner;
 mod desktop_port;
+mod desktop_port_setting;
 mod desktop_update_policy;
 mod desktop_updater;
 mod diagnostics;
@@ -2357,6 +2358,7 @@ fn main() {
     // Read before the webview starts: a changed setting applies on the next launch.
     let gpu_setting = gpu_rendering::launch_setting(config_dir.as_deref());
     let spellcheck_language = spellcheck_language::launch_setting(config_dir.as_deref());
+    desktop_port::init_launch_saved_port(config_dir.as_deref());
 
     // A supervised GPU launch (see linux_gpu_supervisor) learns that from inherited state.
     #[cfg(target_os = "linux")]
@@ -2741,6 +2743,8 @@ fn main() {
             relaunch_to_apply_gpu_rendering,
             spellcheck_language::get_spellcheck_language,
             spellcheck_language::set_spellcheck_language,
+            desktop_port_setting::get_desktop_port,
+            desktop_port_setting::set_desktop_port,
             renderer_ready,
             clear_in_app_relaunch,
             reveal_main_window,

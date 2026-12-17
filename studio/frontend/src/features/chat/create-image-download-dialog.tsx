@@ -2,18 +2,12 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+  ImageDownloadConsentDialog,
+  type ImageDownloadChoice,
+} from "@/components/image-download-consent-dialog";
 import { Button } from "@/components/ui/button";
 import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { assetLabel, formatDownloadBytes } from "@/features/hub";
 import { useStagedDownload } from "@/features/hub/download-manager";
 import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
 import {
@@ -25,8 +19,8 @@ import {
   loadDiffusionModel,
 } from "@/features/images/api";
 import {
+  canChooseImageEncoder,
   diffusionStagingEntries,
-  needsOnlyAssets,
   stagedDownloadLabel,
 } from "@/lib/diffusion-pipeline-load-target";
 import {
@@ -41,7 +35,7 @@ import {
 } from "@/lib/use-diffusion-pick-toast";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import { deferImageLoadToTurn, stagingBytes } from "./create-image-mode";
+import { deferImageLoadToTurn } from "./create-image-mode";
 import {
   ejectCreateImage,
   localCreateImageSwapAllowed,
@@ -61,6 +55,8 @@ type PlanState =
   | { status: "ready"; plan: DiffusionDownloadPlan }
   | { status: "error"; message: string };
 
+const LOADING_PLAN: PlanState = { status: "loading" };
+
 function loadRequest(pick: CreateImagePick) {
   return {
     model_path: pick.repoId,
@@ -69,8 +65,7 @@ function loadRequest(pick: CreateImagePick) {
   } as const;
 }
 
-// A load toast like the Images page's, from the parts the pick toast uses; its Cancel is Create
-// image's Eject, which stops a load in flight.
+// Its Cancel is Create image's Eject, which stops a load in flight.
 const loadToast = createMediaLoadToast<{ name: string; progress: DiffusionLoadProgress | null }>({
   toastOptions: ({ name, progress }, onCancel) => ({
     description: (
@@ -94,11 +89,16 @@ loadToast.setCancel(() => void ejectCreateImage());
 const LOAD_POLL_MS = 1500;
 const LOAD_WATCH_MS = 30 * 60 * 1000;
 
+type ChosenEncoder = "fp8" | "int8" | undefined;
+
 async function loadPick(
   pick: CreateImagePick,
   plan: DiffusionDownloadPlan,
+  encoder?: ChosenEncoder,
   pickToastId?: string,
 ): Promise<void> {
+  const wasEnabled = useCreateImageStore.getState().enabled;
+  if (!wasEnabled) turnOnCreateImage();
   // Recheck at download completion: the user may have switched chats or providers.
   const status = await getDiffusionStatus(undefined, { explicitImage: true }).catch(() => null);
   // A handed-over pick toast is this load's to close when nothing loads now.
@@ -131,18 +131,28 @@ async function loadPick(
     close();
     toast.error(`Couldn't load ${pick.name}`, { description: message });
   };
-  // Ejected, or another model picked, while this one loaded: the newer choice wins.
   const superseded = () =>
     !useCreateImageStore.getState().enabled ||
     useCreateImageConfirmStore.getState().latest !== pick;
   try {
     await trackCreateImageLoad(() =>
-      loadDiffusionModel({ ...loadRequest(pick), hf_token: hfApiToken(getHfToken()) }),
+      loadDiffusionModel({
+        ...loadRequest(pick),
+        hf_token: hfApiToken(getHfToken()),
+        // The approved plan has finished. Missing files now require a fresh choice.
+        local_files_only: true,
+        planned_te_bf16_auto: plan.planned_te_bf16_auto,
+        ...(encoder && {
+          text_encoder_quant: encoder,
+          require_cached_text_encoder: encoder,
+        }),
+      }),
     );
     if (superseded()) return close();
     useCreateImageStore.getState().setGenerator(generatorName(pick.repoId, pick.filename));
   } catch (error) {
     if (superseded()) return close();
+    if (!wasEnabled) useCreateImageStore.getState().setEnabled(false);
     fail(error instanceof Error ? error.message : String(error));
     return;
   }
@@ -150,7 +160,7 @@ async function loadPick(
   const until = Date.now() + LOAD_WATCH_MS;
   while (Date.now() < until) {
     await new Promise((resolve) => setTimeout(resolve, LOAD_POLL_MS));
-    // Load progress is the server's one load, which a newer pick's load has taken over.
+    // The server has one load, which a newer pick's load takes over.
     if (superseded()) return close();
     let progress;
     try {
@@ -158,6 +168,7 @@ async function loadPick(
     } catch {
       continue;
     }
+    if (superseded()) return close();
     if (progress.phase === "error") {
       fail(progress.error ?? "The image model failed to load.");
       return;
@@ -179,12 +190,14 @@ export function CreateImageDownloads() {
   } | null>(null);
   // Keyed to its pick, so a new pick never reads the last pick's plan.
   const plan: PlanState =
-    planned && planned.pick === pending ? planned.plan : { status: "loading" };
+    planned && planned.pick === pending ? planned.plan : LOADING_PLAN;
   const pickToast = useDiffusionPickToast();
   const staged = useRef<{
     pick: CreateImagePick;
     plan: DiffusionDownloadPlan;
     toastId: string | undefined;
+    encoder: ChosenEncoder;
+    wasEnabled: boolean;
   } | null>(null);
 
   const { stage, progress } = useStagedDownload({
@@ -195,13 +208,13 @@ export function CreateImageDownloads() {
       if (!done) return;
       // Ejected, or another model picked, while it downloaded.
       if (
-        !useCreateImageStore.getState().enabled ||
+        (done.wasEnabled && !useCreateImageStore.getState().enabled) ||
         useCreateImageConfirmStore.getState().latest !== done.pick
       ) {
         pickToast.dismiss(done.toastId);
         return;
       }
-      void loadPick(done.pick, done.plan, pickToast.take(done.toastId));
+      void loadPick(done.pick, done.plan, done.encoder, pickToast.take(done.toastId));
     },
     onCancelled: () => {
       const done = staged.current;
@@ -211,8 +224,7 @@ export function CreateImageDownloads() {
   });
   usePickToastProgress(pickToast, progress);
 
-  // The pick's "Preparing download" toast while its plan is read, as on the Images page; a running
-  // download keeps its own toast.
+  // "Preparing download" while the plan is read; a running download keeps its own toast.
   const preparing = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!pending) return;
@@ -246,145 +258,100 @@ export function CreateImageDownloads() {
           filename: pending.filename,
         })
       : [];
-  const bytes = stagingBytes(entries);
-  // Older servers omit checkpoint flags. A mirror alone doesn't prove a cache hit.
-  const assetsOnly =
-    plan.status === "ready" &&
-    !plan.plan.plan_failed &&
-    !plan.plan.incompatible_reason &&
-    !plan.plan.entries.some((entry) => entry.hosted_denoiser) &&
-    needsOnlyAssets(plan.plan.entries);
-  const sizeKnown = entries.every((entry) => entry.bytes > 0);
   const refusal =
     plan.status === "ready" ? (plan.plan.incompatible_reason ?? null) : null;
-  const title = pending
-    ? `${pending.name}${pending.quant ? ` (${pending.quant})` : ""}`
-    : "";
-
-  // A failed plan may leave files out: the loader would fetch them unasked.
   const unverified = plan.status === "ready" && plan.plan.plan_failed === true;
-  const needsAnswer =
-    plan.status === "error" ||
-    (plan.status === "ready" &&
-      (refusal !== null || entries.length > 0 || unverified));
+  const offer = plan.status === "ready" && canChooseImageEncoder(plan.plan);
   const loadsNow =
     pending !== null &&
     plan.status === "ready" &&
     !refusal &&
     !unverified &&
+    !offer &&
     entries.length === 0;
   useEffect(() => {
-    if (!loadsNow || !pending) return;
+    if (!loadsNow || !pending || useCreateImageConfirmStore.getState().pending !== pending) return;
     setPending(null);
-    turnOnCreateImage();
-    void loadPick(pending, plan.plan, pickToast.take(preparing.current));
+    void loadPick(pending, plan.plan, undefined, pickToast.take(preparing.current));
   }, [loadsNow, pending, plan, setPending, pickToast]);
   // The dialog answers from here on, or the pick was dropped.
+  const needsAnswer = plan.status !== "loading" && !loadsNow;
   useEffect(() => {
     if (pending === null || needsAnswer) pickToast.dismiss(preparing.current);
   }, [pending, needsAnswer, pickToast]);
 
-  const confirm = () => {
-    if (!pending || plan.status !== "ready" || refusal) return;
+  if (!pending || plan.status === "loading" || loadsNow) return null;
+
+  const confirm = (choice: ImageDownloadChoice | null) => {
+    if (useCreateImageConfirmStore.getState().pending !== pending) return;
     setPending(null);
-    turnOnCreateImage();
+    if (!choice || plan.status !== "ready" || refusal || unverified) return;
+    const { entries, upgrade } = choice;
+    const encoder = upgrade ? "int8" : offer ? "fp8" : undefined;
     if (entries.length === 0) {
-      void loadPick(pending, plan.plan);
+      void loadPick(pending, choice.plan, encoder);
       return;
     }
+    // Keep the original pick identity and leave the active generator alone until staging succeeds.
     const name = stagedDownloadLabel(entries, pending.repoId);
     const toastId = pickToast.show(name);
-    staged.current = { pick: pending, plan: plan.plan, toastId };
+    staged.current = {
+      pick: pending,
+      plan: choice.plan,
+      toastId,
+      encoder,
+      wasEnabled: useCreateImageStore.getState().enabled,
+    };
     pickToast.setPhase(toastId, "downloading", stage(entries), name);
   };
 
   return (
-    <Dialog
-      open={pending !== null && needsAnswer}
-      onOpenChange={(open) => {
-        if (!open) setPending(null);
+    <ImageDownloadConsentDialog
+      model={`${pending.name}${pending.quant ? ` (${pending.quant})` : ""}`}
+      plan={plan.status === "ready" ? plan.plan : {
+        entries: [], total_bytes: 0, incompatible_reason: `Couldn't check the download. ${plan.message}`,
       }}
-    >
-      <DialogContent showCloseButton={false}>
-        <DialogHeader>
-          <DialogTitle className="break-words">
-            {plan.status === "ready" && entries.length === 0 && !refusal
-              ? `Load ${title}?`
-              : assetsOnly
-                ? `Download required files for ${title}?`
-                : `Download ${title}?`}
-          </DialogTitle>
-          <DialogDescription className="break-words">
-            {plan.status === "loading"
-              ? "Checking the download…"
-              : plan.status === "error"
-                ? `Couldn't check the download: ${plan.message}`
-                : refusal
-                  ? refusal
-                  : unverified
-                    ? "Some files could not be checked. More files may download when the model loads."
-                    : assetsOnly
-                      ? "The model file is already on this device. These additional files are needed to create images."
-                      : "Unsloth needs these files to create images."}
-            {!refusal && entries.length > 0 && (
-              <span className="mt-2 block max-h-40 overflow-auto">
-                {entries.map((entry) => (
-                  <span className="flex justify-between gap-3" key={entry.repoId}>
-                    <span title={entry.repoId}>
-                      {entry.checkpoint ? "Model files" : assetLabel(entry, "Required files")}
-                    </span>
-                    <span className="shrink-0">{formatDownloadBytes(entry.bytes)}</span>
-                  </span>
-                ))}
-              </span>
-            )}
-          </DialogDescription>
-        </DialogHeader>
-        <DialogFooter>
-          <Button
-            type="button"
-            variant="muted"
-            className="gap-1.5 !pl-2.5 sm:mr-auto"
-            title="Open this model's page in the Model hub: its card, files, sizes and whether it fits"
-            onClick={() => {
-              if (!pending) return;
-              setPending(null);
-              void navigate({
-                to: "/hub",
-                search: {
-                  tab: "discover",
-                  kind: "models",
-                  model: pending.repoId,
-                  ...(pending.filename ? { file: pending.filename } : {}),
-                },
-              });
-            }}
-          >
-            <HugeiconsIcon
-              data-icon="inline-start"
-              icon={InformationCircleIcon}
-              strokeWidth={1.75}
-              className="size-4"
-            />
-            View model details
-          </Button>
-          <DialogClose className="px-3 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground">
-            Cancel
-          </DialogClose>
-          <Button
-            variant="dark"
-            disabled={plan.status !== "ready" || refusal !== null}
-            onClick={(event) => {
-              event.preventDefault();
-              confirm();
-            }}
-          >
-            {plan.status === "ready" && entries.length === 0
-              ? "Load"
-              : `Download${sizeKnown && bytes > 0 && !unverified ? ` ${formatDownloadBytes(bytes)}` : ""}`}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+      entries={entries}
+      getUpgrade={async () => {
+        const next = await getDiffusionDownloadPlan({
+          ...loadRequest(pending),
+          hf_token: hfApiToken(getHfToken()),
+          text_encoder_quant: "int8",
+        });
+        return {
+          plan: next,
+          entries: diffusionStagingEntries(next.entries, pending.repoId, { filename: pending.filename }),
+        };
+      }}
+      onResolve={confirm}
+      details={
+        <Button
+          type="button"
+          variant="muted"
+          className="gap-1.5 !pl-2.5 sm:mr-auto"
+          title="Open this model's page in the Model hub: its card, files, sizes and whether it fits"
+          onClick={() => {
+            setPending(null);
+            void navigate({
+              to: "/hub",
+              search: {
+                tab: "discover",
+                kind: "models",
+                model: pending.repoId,
+                ...(pending.filename ? { file: pending.filename } : {}),
+              },
+            });
+          }}
+        >
+          <HugeiconsIcon
+            data-icon="inline-start"
+            icon={InformationCircleIcon}
+            strokeWidth={1.75}
+            className="size-4"
+          />
+          View model details
+        </Button>
+      }
+    />
   );
 }

@@ -1596,11 +1596,14 @@ def _remap_embedding_bits(
 
     if not numels or signature(saved) == signature(inner.param_groups):
         return state_dict
-    # A separate embedding LR isolates these weights; the old optim_bits=32 group would override 4/8 bits.
+    # LoRA+ also groups the tables separately at the base LR. A saved optim_bits=32 would override 4/8 bits.
     if (
         not portable
         and getattr(inner, "embedding_bits", None) in (4, 8)
-        and getattr(getattr(trainer, "args", None), "embedding_learning_rate", None) is not None
+        and any(
+            getattr(getattr(trainer, "args", None), key, None) is not None
+            for key in ("embedding_learning_rate", "loraplus_lr_ratio")
+        )
         and any(g.get("optim_bits") == 32 for g in saved)
         and signature(saved)
         == [

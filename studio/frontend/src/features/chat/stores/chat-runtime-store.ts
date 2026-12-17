@@ -6571,7 +6571,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       if (deepResearchEnabled) {
         rememberFullAccess(false);
         saveBool(CHAT_TOOLS_ENABLED_KEY, false);
-        // Create image is global, not a chat pill, but Deep Research still turns it off.
+        // Create image is global, but Deep Research still turns it off.
         useCreateImageStore.getState().setEnabled(false);
         saveBool(CHAT_CODE_TOOLS_ENABLED_KEY, false);
         saveBool(CHAT_MCP_ENABLED_KEY, false);

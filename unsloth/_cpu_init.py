@@ -14,10 +14,13 @@ import types
 import torch
 
 from ._version import __version__
+from ._lora_init_seed import seed_default_lora_init
 from ._optimizer_groups import (
     _EMBEDDING_SPLIT_MARKER,
     _MODULE_IDENTITY_SPLIT,
     _TOKEN_ROWS_SPLIT,
+    _EMBEDDING_LORA_SPLIT,
+    _input_embedding_lora_ids,
     _embedding_module_weight_ids,
     _group_layout,
     _install_legacy_resume,
@@ -72,6 +75,15 @@ del fix_trl_vllm_ascend
 # import once it ran, and install_cpu_training_defaults keeps their implicit reference the in-memory policy.
 install_cpu_training_defaults()
 
+# TRL's fused LM head runs `model.base_model`, the whole causal LM for Llama4ForCausalLM: run its decoder instead.
+from .import_fixes import fix_trl_fused_lm_head_backbone
+
+try:
+    fix_trl_fused_lm_head_backbone()
+except Exception:
+    pass
+del fix_trl_fused_lm_head_backbone
+
 # peft 0.19-0.21 reject torchao below their minimum in get_peft_model; CPU LoRA never uses torchao.
 from .import_fixes import fix_peft_stale_torchao_import_error
 
@@ -82,6 +94,11 @@ from .import_fixes import fix_peft_torchao_missing_tensor_subclass
 
 fix_peft_torchao_missing_tensor_subclass()
 del fix_peft_torchao_missing_tensor_subclass
+
+from .import_fixes import patch_peft_lora_only_bias
+
+patch_peft_lora_only_bias()
+del patch_peft_lora_only_bias
 
 # PEFT 0.22 widens layer-scoped regexes; keep them, and the CPU loader's resolved expert parameters, as asked.
 try:
@@ -202,26 +219,44 @@ def _triton_missing():
     return False
 
 
-def _import_without_triton(module):
-    """Without Triton, import unsloth.<module> via bare package stubs: unsloth.models/kernels __init__ import Triton."""
+def _stub_package(sub):
+    """A bare unsloth.<sub> package (its __init__ not run), with a spec and bound on unsloth like a real import."""
+    import importlib.machinery
+    import sys
+
+    name = f"{__package__}.{sub}"
+    package = types.ModuleType(name)
+    package.__path__ = [os.path.join(os.path.dirname(os.path.abspath(__file__)), sub)]
+    package.__package__ = name
+    package.__spec__ = importlib.machinery.ModuleSpec(name, None, is_package = True)
+    package.__spec__.submodule_search_locations = package.__path__
+    sys.modules[name] = package
+    parent = sys.modules.get(__package__)
+    if parent is not None:
+        setattr(parent, sub, package)
+    return package
+
+
+def _import_without_triton(module, stub_models = False):
+    """Without Triton, import unsloth.<module> via bare package stubs: unsloth.models/kernels __init__ import Triton.
+
+    stub_models: always load unsloth.models as a bare package (unless already imported). Its __init__ applies Zoo's
+    GPU patches, which then read a stock PEFT Llama 4 expert LoRA built earlier as factor-swapped on every save."""
     import importlib
     import sys
 
     name = f"{__package__}.{module}"
+    if stub_models and module.startswith("models.") and f"{__package__}.models" not in sys.modules:
+        _stub_package("models")
     try:
         return importlib.import_module(name)
     except ImportError:
         if not _triton_missing():
             raise
-    root = os.path.dirname(os.path.abspath(__file__))
     for sub in ("kernels", "models"):
-        package_name = f"{__package__}.{sub}"
-        if package_name not in sys.modules:
-            # Stub only packages whose real import failed: a failed import leaves no sys.modules entry.
-            package = types.ModuleType(package_name)
-            package.__path__ = [os.path.join(root, sub)]
-            package.__package__ = package_name
-            sys.modules[package_name] = package
+        # Stub only packages whose real import failed: a failed import leaves no sys.modules entry.
+        if f"{__package__}.{sub}" not in sys.modules:
+            _stub_package(sub)
     return importlib.import_module(name)
 
 
@@ -380,6 +415,7 @@ class FastLanguageModel(FastCPUModel):
             raise
 
     @staticmethod
+    @seed_default_lora_init
     @functools.wraps(FastCPUModel.get_peft_model)
     def get_peft_model(*args, **kwargs):
         _drop_cpu_offload_kwargs(kwargs, "get_peft_model")
@@ -520,6 +556,7 @@ def _cpu_from_pretrained(
         for k in ("revision", "token", "cache_dir", "local_files_only", "subfolder")
     }
     lora_init = _cpu_lora_init()
+    lora_init.guard_copied_adapter_init()
     fast_pissa, adapter_base = _cpu_adapter_info(lora_init, args, kwargs)
     if kwargs.get("gguf_file") and adapter_base is not None:
         # The adapter's revision and subfolder do not locate the base GGUF.
@@ -785,24 +822,95 @@ def _install_cpu_max_steps_none(config_cls = _SFTConfig):
 _install_cpu_max_steps_none()
 
 
-_CPU_EXPERIMENTAL_CONFIGS = {
-    "ORPOConfig": "orpo",
-    "CPOConfig": "cpo",
-    "GKDConfig": "gkd",
-    "OnlineDPOConfig": "online_dpo",
-}
+def _install_cpu_lr_groups(config_cls = _SFTConfig):
+    # LoRA+ / embedding learning rates on every TRL config, as UnslothTrainingArguments takes them: stock TRL configs
+    # refuse the keywords, so pop them before TRL's __init__ and set them after; Trainer.create_optimizer (below)
+    # builds the parameter groups through UnslothTrainer's.
+    import functools
+
+    if not isinstance(config_cls, type) or getattr(
+        config_cls.__init__, "_unsloth_lr_groups_init", False
+    ):
+        return
+    original_init = config_cls.__init__
+
+    @functools.wraps(original_init)
+    def __init__(self, *args, **kwargs):
+        extra = {
+            key: kwargs.pop(key, None) for key in ("loraplus_lr_ratio", "embedding_learning_rate")
+        }
+        ratio = extra["loraplus_lr_ratio"]
+        if ratio is not None and not ratio > 0:
+            raise ValueError(
+                f"Unsloth: loraplus_lr_ratio must be a positive number, got {ratio!r}."
+            )
+        original_init(self, *args, **kwargs)
+        for key, value in extra.items():
+            # UnslothTrainingArguments sets its own before this runs: keep it unless a value came in here.
+            if value is not None or not hasattr(self, key):
+                setattr(self, key, value)
+
+    __init__._unsloth_lr_groups_init = True
+    config_cls.__init__ = __init__
+
+
+def _install_cpu_lr_groups_optimizer():
+    import functools
+
+    try:
+        from transformers import Trainer
+    except ImportError:
+        return
+    original = Trainer.create_optimizer
+    if getattr(original, "_unsloth_cpu_lr_groups", False):
+        return
+
+    @functools.wraps(original)
+    def create_optimizer(self, *args, **kwargs):
+        training_args = getattr(self, "args", None)
+        wants = (
+            getattr(training_args, "loraplus_lr_ratio", None) is not None
+            or getattr(training_args, "embedding_learning_rate", None) is not None
+        )
+        if (
+            wants
+            and getattr(self, "optimizer", None) is None
+            and not isinstance(self, UnslothTrainer)
+        ):
+            return UnslothTrainer.create_optimizer(self, *args, **kwargs)
+        return original(self, *args, **kwargs)
+
+    create_optimizer._unsloth_cpu_lr_groups = True
+    Trainer.create_optimizer = create_optimizer
+
+
+_install_cpu_lr_groups()
+_install_cpu_lr_groups_optimizer()
+
+
+def _cpu_experimental_rl_config(name):
+    # Newer TRL moved these configs to trl.experimental.*; each import is written
+    # out so no module name is assembled at runtime.
+    if name == "ORPOConfig":
+        from trl.experimental.orpo import ORPOConfig as config
+    elif name == "CPOConfig":
+        from trl.experimental.cpo import CPOConfig as config
+    elif name == "GKDConfig":
+        from trl.experimental.gkd import GKDConfig as config
+    elif name == "OnlineDPOConfig":
+        from trl.experimental.online_dpo import OnlineDPOConfig as config
+    else:
+        return None
+    return config
 
 
 def _cpu_rl_config(name):
     config = getattr(sys.modules.get("trl"), name, None)
-    if config is None and name in _CPU_EXPERIMENTAL_CONFIGS:
-        import importlib
+    if config is None:
         import warnings
-
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            module = importlib.import_module("trl.experimental." + _CPU_EXPERIMENTAL_CONFIGS[name])
-        config = getattr(module, name, None)
+            config = _cpu_experimental_rl_config(name)
     return config
 
 
@@ -826,14 +934,17 @@ for _name in (
         _install_cpu_muon(_config)
         _install_cpu_adamw_4bit(_config)
         _install_cpu_max_steps_none(_config)
+        _install_cpu_lr_groups(_config)
 del (
     _name,
     _config,
     _cpu_rl_config,
-    _CPU_EXPERIMENTAL_CONFIGS,
+    _cpu_experimental_rl_config,
     _install_cpu_muon,
     _install_cpu_adamw_4bit,
     _install_cpu_max_steps_none,
+    _install_cpu_lr_groups,
+    _install_cpu_lr_groups_optimizer,
 )
 
 
@@ -899,13 +1010,33 @@ class UnslothTrainingArguments(_SFTConfig):
             unmark_muon(self)
 
 
+def _parent_create_optimizer(trainer, *args, **kwargs):
+    # A DPO / GRPO / ... trainer reaches UnslothTrainer.create_optimizer through the Trainer hook above, where
+    # super() would raise: run the base Trainer's there (it returns self.optimizer, Muon rounding included).
+    if isinstance(trainer, UnslothTrainer):
+        return super(UnslothTrainer, trainer).create_optimizer(*args, **kwargs)
+    from transformers import Trainer
+
+    # Trainer.create_optimizer is the routing hook below: call what it wraps, or a frozen pipeline stage that
+    # falls back here would be routed straight back.
+    method = Trainer.create_optimizer
+    while getattr(method, "_unsloth_cpu_lr_groups", False) and hasattr(method, "__wrapped__"):
+        method = method.__wrapped__
+    return method(trainer, *args, **kwargs)
+
+
 class UnslothTrainer(_SFTTrainer):
     def create_optimizer(self, *args, **kwargs):
         embedding_lr = getattr(self.args, "embedding_learning_rate", None)
         ratio = getattr(self.args, "loraplus_lr_ratio", None)
         if (embedding_lr is None and ratio is None) or self.optimizer is not None:
-            return super().create_optimizer(*args, **kwargs)
+            return _parent_create_optimizer(self, *args, **kwargs)
         model = self.model
+        # Pipeline parallel: this stage's parameters only (models/pp_env.py checked the whole model at init).
+        pipeline_stage = self.__dict__.get("_unsloth_pipeline_parallel") is not None
+        if pipeline_stage and not any(p.requires_grad for p in model.parameters()):
+            # A frozen stage (adapters on later layers only) keeps the stock empty groups.
+            return _parent_create_optimizer(self, *args, **kwargs)
         decay = set(self.get_decay_parameter_names(model))
         custom = getattr(self, "optimizer_cls_and_kwargs", None)
         if custom is not None:
@@ -934,9 +1065,11 @@ class UnslothTrainer(_SFTTrainer):
         # LoRA+ alone keeps the GPU's plain embedding split (by name or getter) at the base rate.
         split_embeddings = embedding_lr is not None
         row_ids = _trainable_token_row_ids(model) if split_embeddings else set()
-        embedding_ids = getter_ids | _embedding_module_weight_ids(model) | row_ids
+        factor_ids = _input_embedding_lora_ids(model) if split_embeddings else set()
+        embedding_ids = getter_ids | _embedding_module_weight_ids(model) | row_ids | factor_ids
         lora_b_ids = set()
         groups, previous_groups, module_groups = {}, {}, {}
+        row_groups = {}
         layout_changed = False
         for name, param in model.named_parameters():
             if not param.requires_grad:
@@ -953,11 +1086,14 @@ class UnslothTrainer(_SFTTrainer):
             groups.setdefault((is_embedding, decays), []).append(param)
             previous_groups.setdefault((was_embedding, decays), []).append(param)
             # The layout before token rows took embedding_learning_rate (module_identity checkpoints).
-            by_module = is_embedding and id(param) not in row_ids
+            by_rows = is_embedding and id(param) not in factor_ids
+            by_module = by_rows and id(param) not in row_ids
             module_groups.setdefault((by_module, decays), []).append(param)
+            if factor_ids and row_ids:
+                row_groups.setdefault((by_rows, decays), []).append(param)
             layout_changed |= is_embedding != was_embedding
 
-        if ratio is not None and not lora_b_ids:
+        if ratio is not None and not lora_b_ids and not pipeline_stage:
             raise ValueError(
                 "Unsloth: loraplus_lr_ratio was set but no trainable LoRA B parameter was found, "
                 "so LoRA+ would do nothing. Add LoRA adapters with get_peft_model, or drop loraplus_lr_ratio."
@@ -993,6 +1129,8 @@ class UnslothTrainer(_SFTTrainer):
         grouped = layout(groups)
         if layout_changed:
             marker = _TOKEN_ROWS_SPLIT if row_ids else _MODULE_IDENTITY_SPLIT
+            if factor_ids:
+                marker = _EMBEDDING_LORA_SPLIT
             for group in grouped:
                 group[_EMBEDDING_SPLIT_MARKER] = marker
         self.optimizer = optimizer_cls(grouped, **optimizer_kwargs)
@@ -1006,11 +1144,13 @@ class UnslothTrainer(_SFTTrainer):
         if layout_changed:
             previous_layout = _group_layout(layout(previous_groups))
             previous_layouts = {None: previous_layout, True: previous_layout}
-            if row_ids:
+            if row_ids and factor_ids:
+                previous_layouts[_TOKEN_ROWS_SPLIT] = _group_layout(layout(row_groups))
+            if row_ids or factor_ids:
                 previous_layouts[_MODULE_IDENTITY_SPLIT] = _group_layout(layout(module_groups))
             _install_legacy_resume(self.optimizer, previous_layouts = previous_layouts)
-        # super() returns this optimizer and, for Muon, enables bf16 stochastic rounding on it.
-        return super().create_optimizer(*args, **kwargs)
+        # The parent returns this optimizer and, for Muon, enables bf16 stochastic rounding on it.
+        return _parent_create_optimizer(self, *args, **kwargs)
 
     def create_scheduler(
         self,
@@ -1068,6 +1208,22 @@ def _cpu_ulysses_collate(collator, examples):
     # Module-level, not a closure: the partial over it must pickle for spawn DataLoader workers.
     from .utils.packing import _mask_padding_free_boundary_labels
 
+    if not collator.padding_free:
+        # pack_dataset rows keep seq_lengths with packing=False; the collator is shared with eval, so copy, don't mutate.
+        if "seq_lengths" not in examples[0]:
+            return type(collator).torch_call(collator, examples)
+        from dataclasses import replace
+        from unsloth_zoo.cpu.trainer import cpu_packing_supported
+
+        # Stale seq_lengths (truncate_dataset or in-collator truncation) would misplace boundaries: use the plain path.
+        limit = getattr(collator, "max_length", None)
+        if not cpu_packing_supported() or any(
+            sum(row["seq_lengths"]) != len(row["input_ids"])
+            or (limit is not None and len(row["input_ids"]) > limit)
+            for row in examples
+        ):
+            return type(collator).torch_call(collator, examples)
+        collator = replace(collator, padding_free = True)
     batch = type(collator).torch_call(collator, examples)
     if "seq_lengths" in examples[0]:
         lengths = [n for row in examples for n in row["seq_lengths"]]
@@ -1119,7 +1275,7 @@ def _install_cpu_parallel_resume_guard():
             # and AdamW4bit codes into torch AdamW. Expert parallel checkpoints keep the stock positional load.
             try:
                 installed = _import_without_triton(
-                    "models.portable_resume"
+                    "models.portable_resume", stub_models = True
                 ).install_portable_resume(self)
             except Exception as e:
                 print(f"Unsloth: layout-portable resume not installed ({e}).")
@@ -1158,13 +1314,13 @@ def _install_cpu_parallel_resume_guard():
             and callback.ref_model is not None
             and callback.ref_model is getattr(self, "ref_model", None)
         ):
-            portable = _import_without_triton("models.portable_resume")
+            portable = _import_without_triton("models.portable_resume", stub_models = True)
             if not portable._sharded_trainer(self):
                 # Install the optimizer loader first so it stays inside the reference loader.
                 portable.install_portable_resume(self)
-                _import_without_triton("models.fsdp2_native")._checkpoint_synced_reference(
-                    self, callback.ref_model
-                )
+                _import_without_triton(
+                    "models.fsdp2_native", stub_models = True
+                )._checkpoint_synced_reference(self, callback.ref_model)
         return result
 
     Trainer.add_callback = add_callback
@@ -1186,13 +1342,16 @@ def _install_cpu_ademamix_layout_record():
 
     @functools.wraps(save)
     def _save_optimizer_and_scheduler(self, *args, **kwargs):
+        # Unwrapped here, not through models.portable_resume: importing unsloth.models applies Zoo's patches,
+        # which then read a Llama 4 stock PEFT expert LoRA as factor-swapped and rewrite every later save of it.
         inner = getattr(self, "optimizer", None)
-        if inner is not None:
-            inner = _import_without_triton("models.portable_resume")._inner(inner)
+        while isinstance(getattr(inner, "optimizer", None), torch.optim.Optimizer):
+            inner = inner.optimizer
         register = getattr(inner, "register_state_dict_post_hook", None)
         if getattr(inner, "optimizer_name", None) != "ademamix" or register is None:
             return save(self, *args, **kwargs)
-        handle = register(_import_without_triton("models.fsdp2_bnb_optim").ademamix_layout_hook)
+        module = _import_without_triton("models.fsdp2_bnb_optim", stub_models = True)
+        handle = register(module.ademamix_layout_hook)
         try:
             return save(self, *args, **kwargs)
         finally:
@@ -1316,7 +1475,14 @@ def _install_cpu_context_parallel():
         if config is not None:
             for key, value in cp.items():
                 setattr(config, key, value)
-        return original_init(self, *args, **kwargs)
+        result = original_init(self, *args, **kwargs)
+        # TRL's to_dict() rebuild drops these non-dataclass fields: restore them on self.args before the CP manager.
+        resolved = getattr(self, "args", None)
+        if config is not None and resolved is not None and resolved is not config:
+            for key in cp_keys:
+                if hasattr(config, key):
+                    setattr(resolved, key, getattr(config, key))
+        return result
 
     @functools.wraps(original_init)
     def __init__(self, *args, **kwargs):
@@ -1361,7 +1527,7 @@ def _install_cpu_context_parallel():
             bfd = getattr(config, "packing", False) and getattr(
                 config, "packing_strategy", None
             ) in ("bfd", "bfd_split")
-            if bfd or getattr(collator, "padding_free", False):
+            if ulysses or bfd or getattr(collator, "padding_free", False):
                 try:
                     from trl.trainer.sft_trainer import DataCollatorForLanguageModeling
                 except ImportError:
@@ -1373,7 +1539,8 @@ def _install_cpu_context_parallel():
                 ):
                     if ulysses:
                         # TRL >= 1.x keeps attention-only BFD rows apart; Ulysses needs one flattened row with lengths.
-                        collator.padding_free = True
+                        if bfd:
+                            collator.padding_free = True
                         collator.torch_call = functools.partial(_cpu_ulysses_collate, collator)
                     else:
                         router = _load_by_file(
@@ -1430,6 +1597,7 @@ _raw_text = _load_dataprep("raw_text")
 RawTextDataLoader = _raw_text.RawTextDataLoader
 TextPreprocessor = _raw_text.TextPreprocessor
 load_ebook_dataset = _load_dataprep("ebooks").load_ebook_dataset
+load_pretokenized_dataset = _load_dataprep("pretokenized").load_pretokenized_dataset
 del _raw_text, _load_dataprep
 
 __all__ = [
@@ -1455,6 +1623,7 @@ __all__ = [
     "RawTextDataLoader",
     "TextPreprocessor",
     "load_ebook_dataset",
+    "load_pretokenized_dataset",
     "DEVICE_TYPE",
     "DEVICE_TYPE_TORCH",
     "DEVICE_COUNT",

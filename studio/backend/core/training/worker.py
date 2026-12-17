@@ -3399,6 +3399,11 @@ def _run_mlx_training(
         message = "LoftQ is not supported for MLX training yet."
         _send("error", error = message)
         raise NotImplementedError(message)
+    for key, label in (("use_pissa", "PiSSA"), ("loraplus_lr_ratio", "LoRA+ (loraplus_lr_ratio)")):
+        if config.get(key) not in (None, False):
+            message = f"{label} is not supported for MLX training yet."
+            _send("error", error = message)
+            raise NotImplementedError(message)
     if config.get("is_embedding"):
         message = "Embedding model training is not supported for MLX training yet."
         _send("error", error = message)
@@ -4869,6 +4874,9 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
     if sys.platform == "win32":
         from core._msvc_env import gate_torch_compile_on_windows
         gate_torch_compile_on_windows(logger)
+    elif sys.platform.startswith("linux"):
+        from core._linux_cc import ensure_linux_c_compiler
+        ensure_linux_c_compiler(logger)
 
     # Stub torchao on Windows ROCm; see core/_torchao_stub.py (no RCCL there). Run before transformers/unsloth_zoo.
     from core._torchao_stub import install_torchao_windows_rocm_stub
@@ -5816,6 +5824,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 use_rslora = config.get("use_rslora", False),
                 use_loftq = _lora_uses_loftq(config),
                 use_dora = config.get("use_dora", False),
+                use_pissa = config.get("use_pissa", False),
                 random_state = config.get("random_seed", 3407),
             )
         elif use_lora:
@@ -5834,6 +5843,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 use_rslora = config.get("use_rslora", False),
                 use_loftq = _lora_uses_loftq(config),
                 use_dora = config.get("use_dora", False),
+                use_pissa = config.get("use_pissa", False),
                 random_state = config.get("random_seed", 3407),
             )
         else:
@@ -5940,6 +5950,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
             num_epochs = config.get("num_epochs", 3),
             learning_rate = lr_value,
             embedding_learning_rate = embedding_lr_value,
+            loraplus_lr_ratio = config.get("loraplus_lr_ratio"),
             batch_size = config.get("batch_size", 2),
             gradient_accumulation_steps = config.get("gradient_accumulation_steps", 4),
             warmup_steps = config.get("warmup_steps"),
@@ -6050,10 +6061,11 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 }
             )
         else:
+            from core._linux_cc import explain_missing_c_compiler
             event_queue.put(
                 {
                     "type": "error",
-                    "error": str(exc),
+                    "error": explain_missing_c_compiler(str(exc)),
                     "stack": traceback.format_exc(limit = 20),
                     "ts": time.time(),
                 }
@@ -6502,6 +6514,18 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         event_queue.put({"type": "complete", "output_dir": None, "ts": time.time()})
         return
 
+    for key, label in (("use_pissa", "PiSSA"), ("loraplus_lr_ratio", "LoRA+ (loraplus_lr_ratio)")):
+        if config.get(key) not in (None, False):
+            event_queue.put(
+                {
+                    "type": "error",
+                    "error": f"{label} is not available for embedding model training.",
+                    "stack": "",
+                    "ts": time.time(),
+                }
+            )
+            return
+
     if use_lora:
         _send_status(event_queue, "Configuring LoRA adapters (FEATURE_EXTRACTION)...")
         try:
@@ -6795,6 +6819,7 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
     warmup_steps_val = config.get("warmup_steps")
     log_frequency = config.get("log_frequency", 50)
 
+    from core.training.early_stopping import attach_early_stopping, early_stopping_summary
     from core.training.trainer import _drop_hf_stdout_callbacks, _hf_stdout_progress_disabled
     from core.training.training import apply_save_strategy
 
@@ -6856,6 +6881,7 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
     )
 
     _send_status(event_queue, "Starting embedding training...")
+    early_stopping = None
     try:
         trainer = SentenceTransformerTrainer(
             model = model,
@@ -6867,9 +6893,17 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         )
         # disable_tqdm only swaps ProgressCallback for PrinterCallback, both to stdout.
         _drop_hf_stdout_callbacks(trainer)
+        early_stopping = attach_early_stopping(
+            trainer,
+            config.get("early_stopping_patience"),
+            user_stopped = lambda: _should_stop,
+            resume_from_checkpoint = resume_from_checkpoint,
+        )
 
         trainer.train(resume_from_checkpoint = checked_resume_checkpoint(resume_from_checkpoint))
     except Exception as e:
+        if early_stopping is not None:
+            early_stopping.release_best_weights()
         event_queue.put(
             {
                 "type": "error",
@@ -6881,6 +6915,8 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         return
 
     if _should_stop and not _save_on_stop:
+        if early_stopping is not None:
+            early_stopping.release_best_weights()
         event_queue.put(
             {
                 "type": "complete",
@@ -6895,6 +6931,8 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
     try:
         if _should_stop and _save_on_stop:
             trainer._save_checkpoint(trainer.model, trial = None)
+            if early_stopping is not None:
+                early_stopping.save_checkpoint(trainer.args, trainer.state)
         model.save_pretrained(output_dir)
         model.tokenizer.save_pretrained(output_dir)
         logger.info("Embedding model saved to %s", output_dir)
@@ -6910,11 +6948,17 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         )
         return
 
+    finally:
+        if early_stopping is not None:
+            early_stopping.release_best_weights()
+
     event_queue.put(
         {
             "type": "complete",
             "output_dir": output_dir,
-            "status_message": "Embedding training completed",
+            "status_message": " ".join(
+                ["Embedding training completed", early_stopping_summary(early_stopping)]
+            ).strip(),
             "ts": time.time(),
         }
     )

@@ -56,6 +56,15 @@ MODELS = {
     ),
 }
 COMPANION_PREFIXES = ("mmproj-F16.gguf", "mmproj-BF16.gguf", "MTP/", "mtp-")
+# Copies of a model in their own folder that also carry these sidecars; the plain folder keeps
+# none, so cells without the sidecars stay as they are. key -> (base key, folder suffix, extra files).
+SIDECAR_VARIANTS = {
+    "inkling2_mini_q4kxl_dspark": (
+        "inkling2_mini_q4kxl",
+        "__dspark",
+        ["dspark-Inkling-2-Mini-Q8_0.gguf", "dspark-Inkling-2-Mini-Q8_0_Old.gguf"],
+    ),
+}
 
 _SCALAR = {
     0: "<B",
@@ -192,23 +201,43 @@ def _header(repo, rev, path, size):
             n = min(size, n * 4)
 
 
+def _entries():
+    for key, (repo, rev, files) in MODELS.items():
+        yield key, repo, rev, files, repo.replace("/", "__"), ()
+    for key, (base, suffix, extra) in SIDECAR_VARIANTS.items():
+        repo, rev, files = MODELS[base]
+        yield key, repo, rev, files, repo.replace("/", "__") + suffix, tuple(extra)
+
+
 def main() -> int:
+    """Fetch every header; ``--add`` keeps the committed ones and fetches only new entries."""
     from huggingface_hub import HfApi
 
     api = HfApi()
+    add = "--add" in sys.argv[1:]
     manifest = {
         "note": "Header-only GGUF fixtures; regenerate with make_fixtures.py",
         "models": {},
         "files": {},
     }
     blobs = {}
-    for key, (repo, rev, files) in MODELS.items():
+    if add:
+        with open(os.path.join(HERE, "manifest.json"), encoding = "utf-8") as f:
+            manifest = json.load(f)
+        with gzip.open(os.path.join(HERE, "headers.tar.gz")) as gz:
+            with tarfile.open(fileobj = io.BytesIO(gz.read())) as tar:
+                for m in tar.getmembers():
+                    blobs[m.name] = tar.extractfile(m).read()
+    for key, repo, rev, files, root, extra in _entries():
+        if add and key in manifest["models"]:
+            continue
         info = api.model_info(repo, revision = rev, files_metadata = True)
         sizes = {s.rfilename: s.size for s in info.siblings}
         companions = sorted(
-            f for f in sizes if f.endswith(".gguf") and f.startswith(COMPANION_PREFIXES)
+            f
+            for f in sizes
+            if f.endswith(".gguf") and (f.startswith(COMPANION_PREFIXES) or f in extra)
         )
-        root = repo.replace("/", "__")
         weights = []
         for path in list(files) + companions:
             rel = f"{root}/{path}"

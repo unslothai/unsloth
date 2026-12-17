@@ -65,7 +65,12 @@ from .mistral_format import (
     mistral_format_redirect,
     prepare_mistral_format_checkpoint,
 )
-from .lora_init import adapter_used_fast_pissa, fast_lora_init, record_fast_pissa
+from .lora_init import (
+    adapter_used_fast_pissa,
+    fast_lora_init,
+    guard_copied_adapter_init,
+    record_fast_pissa,
+)
 from ..tokenizers_v1 import tokenizers_v1_on_return
 from .mapper import bf16_repo_loads_16bit
 from .gguf_packed import gguf_packed_config_scope
@@ -1367,13 +1372,36 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
     kernels_device = model.__dict__.get("_kernels_device", forwards)
     try:
         output = original(model, *args, **kwargs)
+        if default is model:
+            # A train() / eval() mode switch only swaps the Hub kernels. Its kernelize also drops (fallback) or
+            # rebinds every instance forward set since the load (Ulysses context parallel exchanges, ...), which
+            # then silently stop running: put those back. A plain bound class forward is no override.
+            for m, name, forward in forwards:
+                if m.__dict__.get(name) is forward or (
+                    getattr(forward, "__self__", None) is m
+                    and getattr(forward, "__func__", None) is getattr(type(m), "forward", None)
+                ):
+                    continue
+                m.__dict__[name] = forward
+        # Hub kernels are the bound forwards kernelize just set: never an override kept from before, nor the class
+        # forward a fallback leaves behind accelerate's hook.
+        overrides = {id(forward) for _, _, forward in forwards}
         bound = [
             (m, forward)
             for m in model.modules()
             if "_kernel_repo" in m.__dict__
             for forward in (m.__dict__.get("forward"), m.__dict__.get("_old_forward"))
             if getattr(forward, "__self__", None) is m
+            and id(forward) not in overrides
+            and getattr(forward, "__func__", None) is not getattr(type(m), "forward", None)
         ]
+        if default is model:
+            # A restored override replaced the layer's new kernel: its marker no longer names a running kernel, and
+            # left there it would read as another kernelize on the next switch.
+            kernelized = {m for m, _ in bound}
+            for m in model.modules():
+                if "_kernel_repo" in m.__dict__ and m not in kernelized:
+                    del m.__dict__["_kernel_repo"]
         _HUB_KERNEL_FORWARDS[model] = (
             weakref.WeakKeyDictionary({m: m.__dict__["_kernel_repo"] for m, _ in bound}),
             {forward.__func__ for _, forward in bound},
@@ -2741,6 +2769,7 @@ class FastLanguageModel(FastLlamaModel):
                     cache_dir = kwargs.get("cache_dir"),
                 )
             # PEFT re-runs PiSSA at load: rebuild the residual with the algorithm that made the adapter.
+            guard_copied_adapter_init()
             fast_pissa = adapter_used_fast_pissa(
                 old_model_name,
                 token = token,
@@ -4508,6 +4537,7 @@ class FastModel(FastBaseModel):
                     local_files_only = local_files_only,
                     cache_dir = kwargs.get("cache_dir"),
                 )
+            guard_copied_adapter_init()
             fast_pissa = adapter_used_fast_pissa(
                 old_model_name,
                 token = token,

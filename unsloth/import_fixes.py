@@ -2987,7 +2987,12 @@ def fix_transformers_flex_mask_graph_breaks():
         if getattr(current, _FLEX_MASK_PATCH_FLAG, False):
             return
         # Before torch 2.6 the padded branch also pads the mask to the 128 block size.
-        if not getattr(masking_utils, "_is_torch_greater_or_equal_than_2_6", False):
+        # transformers 5.2x dropped the flag, so fall back to the torch version.
+        torch_2_6 = getattr(masking_utils, "_is_torch_greater_or_equal_than_2_6", None)
+        if torch_2_6 is None:
+            import torch
+            torch_2_6 = Version(torch.__version__) >= Version("2.6.0")
+        if not torch_2_6:
             return
         if not _flex_mask_reads_padding_values(masking_utils, current):
             return
@@ -6565,6 +6570,152 @@ def patch_trainer_max_steps_none():
 
     __init__._unsloth_max_steps_none = True
     Trainer.__init__ = __init__
+
+
+def _fused_head_backbone_attr(model):
+    """The decoder attribute TRL's fused LM head should run when `model.base_model` is the causal LM itself, else
+    None. Llama4ForCausalLM declares base_model_prefix = "language_model" (the multimodal checkpoints' key prefix)
+    but keeps its decoder at `.model`, so `base_model` falls back to the whole model and its CausalLMOutputWithPast
+    has no `last_hidden_state`."""
+    try:
+        from transformers import PreTrainedModel
+    except Exception:
+        return None
+    if not isinstance(model, PreTrainedModel):
+        return None
+    try:
+        if model.base_model is not model:
+            return None
+    except Exception:
+        return None
+    prefix = getattr(model, "base_model_prefix", "") or ""
+    if prefix and prefix in model._modules:
+        return None
+    decoder = model._modules.get("model")
+    if decoder is None or decoder is model or not isinstance(decoder, PreTrainedModel):
+        return None
+    return "model"
+
+
+def _fused_head_backbone_forward(model, fused_forward, backbone, *args, **kwargs):
+    # base_model_prefix points at the decoder only for the fused call, so checkpoint key handling keeps the class's.
+    if not kwargs.get("fused_lm_head", False):
+        return fused_forward(*args, **kwargs)
+    own = model.__dict__
+    missing = object()
+    before = own.get("base_model_prefix", missing)
+    own["base_model_prefix"] = backbone
+    try:
+        return fused_forward(*args, **kwargs)
+    finally:
+        if before is missing:
+            own.pop("base_model_prefix", None)
+        else:
+            own["base_model_prefix"] = before
+
+
+def fix_trl_fused_lm_head_backbone():
+    # TRL's SFTTrainer computes its loss through add_fused_lm_head, whose fused forward runs `model.base_model`
+    # and reads `.last_hidden_state`. Where base_model resolves to the causal LM itself (Llama4ForCausalLM), the
+    # first training step fails with "'CausalLMOutputWithPast' object has no attribute 'last_hidden_state'". Point
+    # base_model at the decoder for the duration of each fused call only, so checkpoint key handling keeps the
+    # class's own prefix.
+    tu = sys.modules.get("trl.trainer.utils")
+    if tu is None:
+        return
+    original = getattr(tu, "add_fused_lm_head", None)
+    if original is None or getattr(original, "_unsloth_backbone_patched", False):
+        return
+
+    @functools.wraps(original)
+    def add_fused_lm_head(model, *args, **kwargs):
+        previous = model.__dict__.get("forward")
+        result = original(model, *args, **kwargs)
+        backbone = _fused_head_backbone_attr(model)
+        fused_forward = model.__dict__.get("forward")
+        if backbone is None or fused_forward is None or fused_forward is previous:
+            return result
+        # A partial, not a closure: a deepcopy rebinds both the model and fused_forward to the copy.
+        forward = functools.update_wrapper(
+            functools.partial(_fused_head_backbone_forward, model, fused_forward, backbone),
+            fused_forward,
+            updated = (),
+        )
+        # Without fused_lm_head it hands fused_forward's output back untouched (_unsloth_forward_returns_hidden_states).
+        forward._unsloth_forward_delegate = (forward, fused_forward)
+        model.forward = forward
+        return result
+
+    add_fused_lm_head._unsloth_backbone_patched = True
+    for name, module in list(sys.modules.items()):
+        if module is None or not (name == "trl" or name.startswith("trl.")):
+            continue
+        if getattr(module, "add_fused_lm_head", None) is original:
+            setattr(module, "add_fused_lm_head", add_fused_lm_head)
+
+
+def _modules_with_baked_eos(model):
+    """n-gram embedding modules that copied config.eos_token_id at construction; later config edits can't reach them."""
+    found = []
+    try:
+        modules = model.modules()
+    except Exception:
+        return found
+    for module in modules:
+        if module is model:
+            continue
+        if not (
+            hasattr(module, "ngram_embedding") or "ngramembedding" in type(module).__name__.lower()
+        ):
+            continue
+        eos = module.__dict__.get("eos_token_id")
+        if isinstance(eos, int) and not isinstance(eos, bool):
+            found.append(module)
+    return found
+
+
+def patch_align_special_tokens_baked_eos():
+    # Keep the baked config EOS: a saved tokenizer EOS would reload n-grams differently.
+    # The generation config keeps the tokenizer's EOS: only config objects are restored here.
+    if importlib.util.find_spec("transformers") is None:
+        return
+    try:
+        import transformers.trainer as trainer_module
+    except Exception:
+        return
+    original = getattr(trainer_module, "align_special_tokens", None)
+    if original is None or getattr(original, "_unsloth_baked_eos", False):
+        return
+
+    @functools.wraps(original)
+    def align_special_tokens(model, processing_class, *args, **kwargs):
+        baked = _modules_with_baked_eos(model)
+        if not baked:
+            return original(model, processing_class, *args, **kwargs)
+        configs = []
+        config = getattr(model, "config", None)
+        for candidate in (config, getattr(config, "get_text_config", lambda: None)()):
+            if candidate is not None and all(candidate is not seen for seen, _ in configs):
+                configs.append((candidate, getattr(candidate, "eos_token_id", None)))
+        result = original(model, processing_class, *args, **kwargs)
+        kept = {int(module.eos_token_id) for module in baked}
+        for candidate, eos in configs:
+            if getattr(candidate, "eos_token_id", None) != eos:
+                setattr(candidate, "eos_token_id", eos)
+                if align_special_tokens._unsloth_warned:
+                    continue
+                align_special_tokens._unsloth_warned = True
+                logger.warning(
+                    f"Unsloth: kept config eos_token_id = {eos!r} (the tokenizer's is "
+                    f"{getattr(getattr(processing_class, 'tokenizer', processing_class), 'eos_token_id', None)!r}): "
+                    f"{type(baked[0]).__name__} uses EOS {sorted(kept)} inside the model, so a saved config with "
+                    "another EOS would reload into a different model. The generation config still stops on both."
+                )
+        return result
+
+    align_special_tokens._unsloth_baked_eos = True
+    align_special_tokens._unsloth_warned = False
+    trainer_module.align_special_tokens = align_special_tokens
 
 
 def patch_trainer_torchao_block_size():
@@ -11663,6 +11814,68 @@ def patch_peft_float8_adapter_upcast():
     tu.cast_adapter_dtype = cast_adapter_dtype
 
 
+def _include_lora_only_bias(selected, state_dict):
+    for key in tuple(selected):
+        if key.endswith(".lora_A.weight"):
+            bias = key.removesuffix("lora_A.weight") + "base_layer.bias"
+            if bias in state_dict:
+                selected.setdefault(bias, state_dict[bias])
+
+
+def peft_lora_only_bias_selector(original):
+    """Also keep bias = "lora_only" biases; PEFT < 0.21 selects proj.bias, not the trained base_layer.bias."""
+    try:
+        from peft.tuners.tuners_utils import BaseTuner
+        from peft.utils import save_and_load
+    except ImportError:
+        return original
+    if hasattr(BaseTuner, "_get_learnable_bias_state_dict") or getattr(
+        original, "_unsloth_lora_only_bias", False
+    ):
+        return original
+
+    @functools.wraps(original)
+    def get_peft_model_state_dict(
+        model,
+        state_dict = None,
+        adapter_name = "default",
+        unwrap_compiled = False,
+        *args,
+        **kwargs,
+    ):
+        root = getattr(model, "_orig_mod", model) if unwrap_compiled else model
+        config = getattr(root, "peft_config", {}).get(adapter_name)
+        repair = getattr(config, "bias", None) == "lora_only"
+        # HF TP gathers inside PEFT, but the input may still hold local shards: skip the repair.
+        get_tp_info = getattr(save_and_load, "_get_tp_info", None)
+        if repair and get_tp_info is not None and get_tp_info(root) is not None:
+            repair = False
+        if repair and state_dict is None:
+            state_dict = root.state_dict()
+        selected = original(model, state_dict, adapter_name, unwrap_compiled, *args, **kwargs)
+        if repair:
+            _include_lora_only_bias(selected, state_dict)
+        return selected
+
+    get_peft_model_state_dict._unsloth_lora_only_bias = True
+    return get_peft_model_state_dict
+
+
+def patch_peft_lora_only_bias():
+    try:
+        import peft
+        from peft.utils import save_and_load
+    except ImportError:
+        return
+    original = save_and_load.get_peft_model_state_dict
+    patched = peft_lora_only_bias_selector(original)
+    if patched is original:
+        return
+    for module in (save_and_load, peft.utils, peft.peft_model, peft):
+        if getattr(module, "get_peft_model_state_dict", None) is original:
+            module.get_peft_model_state_dict = patched
+
+
 def patch_peft_shared_active_adapter():
     """Compiled layers guard on peft's shared active-adapter str; TRL DPO's ref switch broke Gemma 4 E2B recompute."""
     try:
@@ -11934,7 +12147,36 @@ def _patch_peft_moe_keep_linear_targets(twc, *, preserve_parameter_targets = Fal
             return
         before = getattr(peft_config, "target_modules", None)
         before = before if isinstance(before, str) or before is None else list(before)
-        result = original_convert(peft_config, model, *args, **kwargs)
+        # PEFT also maps a qualified live Linear's suffix to the routed stack; keep those out of the conversion.
+        pinned = set()
+        if (
+            preserve_parameter_targets
+            and before
+            and not isinstance(before, str)
+            and hasattr(model, "named_modules")
+        ):
+            dotted = {t for t in before if isinstance(t, str) and "." in t}
+            if dotted:
+                for name, module in model.named_modules():
+                    if not _is_lora_linear_target(module):
+                        continue
+                    suffix = name
+                    while "." in suffix:
+                        if suffix in dotted:
+                            pinned.add(suffix)
+                        suffix = suffix.partition(".")[2]
+                if pinned:
+                    if pinned == set(before):
+                        return
+                    peft_config.target_modules = set(before) - pinned
+        try:
+            result = original_convert(peft_config, model, *args, **kwargs)
+        except BaseException:
+            if pinned:
+                peft_config.target_modules = before
+            raise
+        if pinned:
+            peft_config.target_modules = set(peft_config.target_modules or ()) | pinned
         if before is None or not hasattr(model, "named_modules"):
             return result
         try:
@@ -12486,6 +12728,8 @@ def stale_kernel_hint(package: str, error) -> str:
     # Only a stable release matches the wheel; a nightly or rc of the same minor has its own ABI.
     stable = re.fullmatch(r"(\d+)\.(\d+)\.\d+", public)
     minor = ".".join(stable.groups()) if stable else ""
+    # Keep in step with wheel_utils' reused torch minors.
+    minor = {"2.15": "2.14"}.get(minor, minor)
     loose = re.match(r"(\d+)\.(\d+)", public)
     torch_minor = tuple(int(x) for x in loose.groups()) if loose else (0, 0)
     head = f"Unsloth: {package} was built for a different torch than {torch_version}, so its fast kernels are off."
