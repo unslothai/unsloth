@@ -338,7 +338,7 @@ def reset_card_peaks() -> None:
 
 
 def _active_lora_signature(loras: Any) -> Optional[tuple[tuple[str, float], ...]]:
-    """Normalized ``((id, weight), ...)`` of unique non-zero adapters, or ``None`` when malformed."""
+    """``((id, weight), ...)`` of unique non-zero adapters; ``None`` when malformed."""
     out: list[tuple[str, float]] = []
     seen: set[str] = set()
     for entry in loras or ():
@@ -981,22 +981,15 @@ class ImageReplicaPool(ReplicaPool):
         self.collapsed: dict[int, list[str]] = {}
 
     def _pinned_load_lora_signature(self) -> tuple[tuple[str, float], ...]:
-        """The load's requested/baked adapter signature (matches ``DiffusionBackend.generate``'s pin)."""
-        state = getattr(self, "state", None)
-        pipe = getattr(state, "pipe", None)
-        raw: Any = None
-        if pipe is not None:
-            if getattr(pipe, "_unsloth_loras_baked", False):
-                raw = getattr(pipe, "_unsloth_baked_lora_specs", None)
-            if raw is None and hasattr(pipe, "_unsloth_load_lora_specs"):
-                raw = getattr(pipe, "_unsloth_load_lora_specs", ())
-        if raw is None:
-            owner_kwargs = getattr(getattr(self, "_owner", None), "_load_kwargs", None) or {}
-            raw = owner_kwargs.get("loras")
-        return _active_lora_signature(raw) or ()
+        # The same signature DiffusionBackend.generate pins expected_load_loras against.
+        from core.inference.diffusion import _load_lora_specs
+        from core.inference.diffusion_families import load_lora_signature
+        return load_lora_signature(
+            _load_lora_specs(getattr(getattr(self, "state", None), "pipe", None))
+        )
 
     def _served_lora_signature(self) -> tuple[tuple[str, float], ...]:
-        """Adapters a replica of this load holds without mutating state across requests."""
+        # Speed=Auto compiles a dense load adapter-free and drops its adapters: only adapter-free requests go to a replica.
         state = getattr(self, "state", None)
         pipe = getattr(state, "pipe", None)
         if (
