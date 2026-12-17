@@ -6446,10 +6446,6 @@ def _forward_tree_unrolled(head_forward, f_args, f_kwargs):
 _ASYNC_GRPO_TREE_GDN_COUNTS = {"conv": 0, "chunk": 0}
 _TREE_GDN_NAMES = ("causal_conv1d_fn", "torch_chunk_gated_delta_rule")
 
-# Every tree wrapper put into a module namespace: [namespace, name, replaced value, wrapper]. The wrappers do not
-# carry the replaced function's source, so a later compile that reads a patched transformers module would copy
-# the wrapper body in place of the kernel and break every model of that family in the process. Unsloth's compile
-# releases them first (release_tree_namespace_patches) and bumps the epoch, so the next tree run reinstalls them.
 _TREE_NAMESPACE_PATCHES = []
 _TREE_NAMESPACE_EPOCH = [0]
 # [(TRL's _PATCHED set, key)]: TRL skips a (modeling, layer_type) it already patched, so a release must drop the key.
@@ -6462,7 +6458,6 @@ def record_tree_namespace_patch(space, name, replaced, wrapper):
 
 
 def _wraps_tree_wrapper(fn, wrapper):
-    # Block compile puts a functools.wraps adapter over the tree wrapper; the namespace then holds the adapter.
     for _ in range(8):
         if fn is wrapper:
             return True
@@ -6473,11 +6468,7 @@ def _wraps_tree_wrapper(fn, wrapper):
 
 
 def release_tree_namespace_patches():
-    """Put back every function a tree wrapper replaced; returns how many namespace entries were restored.
-
-    Also when the entry is an adapter over the wrapper: zoo's conv rebind unwraps one level and re-decorates the
-    tree wrapper with transformers' hub decorator, which keeps only the keywords of the (*args, **kwargs)
-    signature, so `activation` would be dropped from every later conv of that family."""
+    """Restore replaced functions, also under a functools.wraps adapter (else zoo's rebind drops `activation`)."""
     restored = 0
     # Newest first, so a wrapper of a wrapper unwinds to the first function.
     for space, name, replaced, wrapper in reversed(_TREE_NAMESPACE_PATCHES):
@@ -6493,7 +6484,6 @@ def release_tree_namespace_patches():
     return restored
 
 
-# AsyncGRPO patches once at trainer init: model -> [epoch, {args: patch}], re-run before its next forward after a release.
 _TREE_REPATCH = weakref.WeakKeyDictionary()
 
 
@@ -6517,8 +6507,7 @@ def _keep_tree_patched(model, patch, *args):
 
 
 def _stock_patch_tree(original, model, *args):
-    # TRL's own patch_tree_* writes into sys.modules[type(model).forward.__module__], which for an Unsloth-compiled
-    # model is transformers' modeling module: record what it replaced, so the next compile reads the real source.
+    # TRL's patch_tree_* patches the forward's module (transformers' for a compiled model): record what it replaced.
     module = sys.modules.get(
         getattr(getattr(type(model), "forward", None), "__module__", None) or ""
     )

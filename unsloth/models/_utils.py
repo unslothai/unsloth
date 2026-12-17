@@ -9972,8 +9972,7 @@ def unsloth_compile_transformers(
 
     supports_sdpa = [True]
 
-    # A GRPO run leaves tree wrappers in transformers' modeling namespaces; the compiler reads those as the
-    # module's own functions and would copy the wrapper body over the kernel. Put the originals back first.
+    # Restore the kernels GRPO's tree wrappers replaced: the compiler reads these modules' functions as their source.
     import sys
 
     rl = sys.modules.get(__name__.rsplit(".", 1)[0] + ".rl")

@@ -805,8 +805,6 @@ def test_async_grpo_trainer_init_accepts_a_lora_hybrid(family, monkeypatch, tmp_
 
 
 def test_release_lets_trl_patch_the_stock_modeling_again(monkeypatch):
-    # TRL's patch_tree_ops skips a (modeling, layer_type) in its _PATCHED set; after a release the next trainer must
-    # still reinstall the wrappers (indexed attention has no Unsloth plan that would).
     ns = _load()
     modeling = types.ModuleType("unsloth_test_stock_modeling")
     trl = types.ModuleType("unsloth_test_fake_trl")
@@ -844,8 +842,6 @@ def test_release_lets_trl_patch_the_stock_modeling_again(monkeypatch):
 
 
 def test_an_initialized_trainer_reinstalls_after_a_release(monkeypatch):
-    # AsyncGRPO patches once at init; a compile in between (another model loaded) must not leave its next forward
-    # on the plain functions.
     ns = _load()
     modeling = types.ModuleType("unsloth_test_stock_modeling_hook")
     trl = types.ModuleType("unsloth_test_fake_trl_hook")

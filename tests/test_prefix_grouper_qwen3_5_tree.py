@@ -313,9 +313,6 @@ def test_main_gate_marks_qwen3_5_and_counts_dispatches(exact_ops):
 
 
 def _compile_after_tree_run(exact_ops, model, modeling, model_type):
-    """GRPO leaves tree wrappers in the modeling namespace. The next Unsloth compile of this family reads the
-    module's functions as their own source, so a wrapper still there would replace the conv and delta rule in
-    every model of the family in the process (Qwen4: logits 49% off). It must read the real kernels."""
     import inspect
 
     from unsloth.models import _utils as unsloth_utils
@@ -325,8 +322,7 @@ def _compile_after_tree_run(exact_ops, model, modeling, model_type):
     assert pg.prefix_seg_info_applied(model) is True
     names = ("causal_conv1d_fn", "torch_chunk_gated_delta_rule")
     assert all(getattr(getattr(modeling, n), "_unsloth_tree_recurrent", False) for n in names)
-    # Block compile puts a functools.wraps adapter over the conv; zoo's rebind would unwrap it to the tree
-    # wrapper and re-decorate that, keeping only the keywords of its (*args, **kwargs) signature.
+    # Block compile wraps the conv in a functools.wraps adapter (zoo's rebind must not re-decorate the tree wrapper).
     tree_conv = modeling.causal_conv1d_fn
 
     @functools.wraps(tree_conv, updated = ())
@@ -355,7 +351,6 @@ def _compile_after_tree_run(exact_ops, model, modeling, model_type):
         assert not any(getattr(f, "_unsloth_tree_recurrent", False) for f in chain), name
         if inspect.isfunction(fn):  # with `kernels` installed, a Func module
             assert "tree_segment_parents" not in inspect.getsource(fn), name
-    # The next tree forward reinstalls them.
     assert pg.prefix_seg_info_applied(model) is True
     assert all(getattr(getattr(modeling, n), "_unsloth_tree_recurrent", False) for n in names)
 
