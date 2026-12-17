@@ -257,7 +257,7 @@ _MASKED_TOKEN_CONNECTORS = ("discord", "github")
 def _restore_masked_token(
     row: dict, url: str, use_oauth: bool, headers: dict | None
 ) -> dict | None:
-    # Clients see these rows' other headers but only a blank Authorization, and echo it back on Test and Save.
+    # Clients get these rows' Authorization blanked and echo it back on Test and Save.
     if (
         row.get("connector_id") not in _MASKED_TOKEN_CONNECTORS
         or url != row["url"]
