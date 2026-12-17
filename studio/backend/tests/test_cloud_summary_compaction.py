@@ -2080,23 +2080,21 @@ def test_advancing_summary_past_previous_post_summary_boundary_does_not_over_evi
     boundary1 = trunc1["boundary_messages"]
     assert boundary1 > covered1
 
+    # Six fresh pairs overflow the threshold on their own, so turn 2 always trims past the new summary.
+    fresh = []
+    for i in range(100, 106):
+        fresh.append({"role": "user", "content": f"TURN_U_{i}: " + "gamma " * 320})
+        fresh.append({"role": "assistant", "content": f"TURN_A_{i}: " + "delta " * 320})
     chat_t2 = [
         *chat,
         {"role": "assistant", "content": "TURN_A_LATEST_1: ok"},
-        {"role": "user", "content": "TURN_U_100: " + "gamma " * 320},
-        {"role": "assistant", "content": "TURN_A_100: " + "delta " * 320},
-        {"role": "user", "content": "TURN_U_101: " + "epsilon " * 320},
-        {"role": "assistant", "content": "TURN_A_101: " + "zeta " * 320},
-        {"role": "user", "content": "TURN_U_102: " + "eta " * 320},
-        {"role": "assistant", "content": "TURN_A_102: " + "theta " * 320},
-        {"role": "user", "content": "TURN_U_103: " + "iota " * 320},
-        {"role": "assistant", "content": "TURN_A_103: " + "kappa " * 320},
-        {"role": "user", "content": "TURN_U_104: short"},
+        *fresh,
+        {"role": "user", "content": "TURN_U_LAST: short"},
     ]
-    _persist_thread_turns(thread, chat_t2[:-9], last_truncation = trunc1)
+    _persist_thread_turns(thread, [*chat, chat_t2[len(chat)]], last_truncation = trunc1)
     body_t2 = [m for m in chat_t2 if m["role"] != "system"]
-    covered2 = min(len(body_t2) - 9, boundary1 + 2)
-    assert covered2 > boundary1
+    covered2 = boundary1 + 2
+    assert covered2 <= len(body) + 1
     cloud_compaction.save_summary(
         thread, covered = body_t2[:covered2], summary = _SUMMARY, model = "a-model", manual = False
     )
@@ -2104,9 +2102,10 @@ def test_advancing_summary_past_previous_post_summary_boundary_does_not_over_evi
     # Replaying boundary1 on top of the new summary would wipe every post-summary turn.
     chunks2, _, [sent2] = _bodies(_CutOffSummary, messages = chat_t2, **fit_opts)
     [trunc2] = _truncations(chunks2)
-    assert trunc2["dropped_messages"] > 0
-    assert trunc2["dropped_messages"] < boundary1
-    assert any("TURN_U_103:" in str(m["content"]) for m in _turns(sent2))
+    assert "summarized" not in trunc2
+    assert any("TURN_U_105:" in str(m["content"]) for m in _turns(sent2))
+    assert 0 < trunc2["dropped_messages"] < boundary1
+    assert trunc2["summary_covered"] == covered2
 
 
 def test_legacy_sqlite_post_summary_row_without_summary_covered_does_not_erode_on_cloud_turn(
