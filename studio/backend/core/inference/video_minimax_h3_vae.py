@@ -1871,8 +1871,12 @@ def _install_rocm_single_frame_encoder(vae: Any) -> int:
 
 def _rocm_pitch_decoder(vae: Any) -> Any:
     """The ViT decoder the gfx11 row pitch applies to, or None. Not the H3-Image VAE, whose ROCm tile graphs could
-    capture the contiguous weights."""
-    if _env(H3_VAE_ROCM_PITCH_ENV) in _FALSE or not _on_rocm():
+    capture the contiguous weights. Off by default on Windows, where the HIP runtime keeps ~4 GiB of host pages
+    staged for the early placement; "1" opts in there."""
+    pitch_env = _env(H3_VAE_ROCM_PITCH_ENV)
+    if pitch_env in _FALSE or not _on_rocm():
+        return None
+    if sys.platform == "win32" and pitch_env not in _TRUE:
         return None
     if type(vae).__name__ != "AutoencoderKLMiniMaxH3":
         return None

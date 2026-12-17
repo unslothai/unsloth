@@ -158,6 +158,21 @@ def test_not_on_cuda_or_on_other_archs(gfx1151, monkeypatch):
     assert not any(_padded(lin) for lin in _linears(vae))
 
 
+def test_windows_needs_an_explicit_opt_in(gfx1151, monkeypatch):
+    # Windows HIP keeps ~4 GiB of host pages for the early placement, so the pitch is opt-in there
+    monkeypatch.setattr(H.sys, "platform", "win32")
+    monkeypatch.delenv(PITCH_ENV, raising = False)
+    vae = AutoencoderKLMiniMaxH3()
+    assert place(vae) == 0
+    assert LEVER not in H.apply_h3_vae_speedups(vae, speed_mode = "default", consumer_gpu = True)
+    assert not any(_padded(lin) for lin in _linears(vae))
+
+    monkeypatch.setenv(PITCH_ENV, "1")
+    vae = AutoencoderKLMiniMaxH3()
+    assert place(vae) == 4
+    assert all(_padded(block.to_q) for block in vae.decoder.transformer_blocks)
+
+
 def test_image_vae_is_left_alone(gfx1151):
     vae = AutoencoderKLMiniMaxH3Image()
     assert place(vae) == 0
