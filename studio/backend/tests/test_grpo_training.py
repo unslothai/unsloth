@@ -22,6 +22,7 @@ _BACKEND = Path(__file__).resolve().parent.parent
 if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
+from core.training.training import _optimizer_overrides  # noqa: E402
 from models.training import TrainingStartRequest  # noqa: E402
 
 _TRAINER = _BACKEND / "core" / "training" / "trainer.py"
@@ -858,6 +859,7 @@ def _grpo_trainer_harness(monkeypatch, tmp_path):
         "_hf_stdout_progress_disabled": lambda: True,
         "resolve_tensorboard_dir": lambda d: d,
         "apply_save_strategy": lambda args, steps, limit: args.update(save_strategy = "no"),
+        "_optimizer_overrides": _optimizer_overrides,
         "checked_resume_checkpoint": lambda path: path,
         "_drop_hf_stdout_callbacks": lambda trainer: None,
         "_parallel_launch": SimpleNamespace(is_main_rank = lambda: True),
@@ -931,6 +933,29 @@ def test_train_grpo_puts_loraplus_on_the_grpo_config(monkeypatch, tmp_path):
         loraplus_lr_ratio = 16,
     )
     assert recorded["config"]["loraplus_lr_ratio"] == 16.0
+
+
+def test_train_grpo_takes_only_the_optimizer_settings_that_were_set(monkeypatch, tmp_path):
+    common = dict(grpo = _request().grpo.model_dump(), max_steps = 2, max_seq_length = 1024)
+    host, dataset, recorded, _ = _grpo_trainer_harness(monkeypatch, tmp_path)
+    host._train_grpo(
+        {"dataset": dataset},
+        output_dir = str(tmp_path),
+        max_grad_norm = 0.1,
+        adam_beta1 = 0.85,
+        adam_beta2 = 0.99,
+        **common,
+    )
+    config = recorded["config"]
+    assert (config["max_grad_norm"], config["adam_beta1"], config["adam_beta2"]) == (
+        0.1,
+        0.85,
+        0.99,
+    )
+
+    host, dataset, recorded, _ = _grpo_trainer_harness(monkeypatch, tmp_path)
+    host._train_grpo({"dataset": dataset}, output_dir = str(tmp_path), **common)
+    assert not {"max_grad_norm", "adam_beta1", "adam_beta2"} & set(recorded["config"])
 
 
 def test_train_grpo_reports_a_missing_chat_template(monkeypatch, tmp_path):
