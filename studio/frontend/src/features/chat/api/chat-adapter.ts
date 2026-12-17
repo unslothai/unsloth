@@ -2060,9 +2060,14 @@ function omitEarlierImages(messages: RunMessage[]): boolean {
   };
   for (let i = 0; i < end; i += 1) {
     const message = messages[i]!;
+    const content = message.content.filter(keep);
     messages[i] = {
       ...message,
-      content: message.content.filter(keep),
+      // An emptied assistant is dropped by passthrough, leaving two user turns adjacent.
+      content:
+        content.length || !message.content.length
+          ? content
+          : [{ type: "text", text: "[image omitted: this model cannot view images]" }],
       ...("attachments" in message && message.attachments
         ? {
             attachments: message.attachments.map((attachment) => ({

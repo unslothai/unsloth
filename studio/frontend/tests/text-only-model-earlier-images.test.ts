@@ -44,6 +44,19 @@ test("a model without vision gets the chat's earlier images dropped, not the new
   assert.deepEqual(messages[0].content[1], image("red"));
 });
 
+test("an image-only earlier message keeps a note so its turn is not dropped", () => {
+  const omitEarlierImages = adapterFunction("omitEarlierImages");
+  const sent = [
+    { role: "user", content: [{ type: "text", text: "Draw a square" }] },
+    { role: "assistant", content: [image("generated")] },
+    { role: "user", content: [{ type: "text", text: "Now say hi" }] },
+  ];
+  assert.equal(omitEarlierImages(sent), true);
+  assert.deepEqual(sent[1].content, [
+    { type: "text", text: "[image omitted: this model cannot view images]" },
+  ]);
+});
+
 test("the entire current turn is gated, including adjacent prompts and trailing images", () => {
   const omit = adapterFunction("omitEarlierImages");
   const hasImage = adapterFunction("hasImagePart");
