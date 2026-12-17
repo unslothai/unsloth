@@ -9268,6 +9268,24 @@ _BREAKDOWN_HOST_ROW_RE = re.compile(
 
 
 _METAL_FIT_PROBE_TIMEOUT_S = 120
+# common/fit.cpp refuses a user-pinned n_gpu_layers only after printing the initial breakdown.
+_FIT_PARAMS_PINNED_NGL_ABORT = "n_gpu_layers already set by user"
+
+
+def _fit_params_measured_then_refused(output: str) -> bool:
+    """llama-fit-params exited non-zero only because the pinned -ngl could not be refitted; the
+    full-offload breakdown it printed first is still a measurement. UNSLOTH_METAL_PROBE_ACCEPT_ABORT=0
+    keeps treating it as a failure."""
+    if str(os.environ.get("UNSLOTH_METAL_PROBE_ACCEPT_ABORT", "1")).strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return False
+    return _FIT_PARAMS_PINNED_NGL_ABORT in (output or "") and (
+        _parse_metal_memory_breakdown(output or "") is not None
+    )
 
 
 def _parse_metal_memory_breakdown(output: str) -> Optional[tuple[int, int, int]]:
@@ -20941,6 +20959,42 @@ class LlamaCppBackend:
             rec_bytes = min(rec_bytes, available)
         return int(rec_bytes * _APPLE_UNIFIED_MEMORY_FRACTION)
 
+    def _apple_spilled_moe_ctx(
+        self,
+        model_path: Optional[str],
+        *,
+        floor: int,
+        ceiling: int,
+        charged_bytes: int,
+        budget_mib: float,
+        need_bytes: Callable[[int], float],
+        grow_bytes: Callable[[int], float],
+    ) -> int:
+        """Auto context for a MoE whose weights exceed the Metal budget: the routed experts page
+        from the file mapping (llama.cpp's --fit keeps them on the CPU), so the context is sized
+        from the dense part, within the spilled-MoE share. 0 when it does not apply;
+        UNSLOTH_APPLE_SPILLED_MOE_CTX=0 keeps the floor."""
+        if str(os.environ.get("UNSLOTH_APPLE_SPILLED_MOE_CTX", "1")).strip().lower() in (
+            "0",
+            "false",
+            "no",
+            "off",
+        ):
+            return 0
+        if (self._n_experts or 0) <= 1 or ceiling <= floor or budget_mib <= 0:
+            return 0
+        try:
+            scan = self._gguf_tensor_scan(model_path)
+        except Exception:  # noqa: BLE001 -- an unread header keeps the floor
+            scan = None
+        experts = int(scan[2]) if scan else 0
+        dense = int(charged_bytes) - experts
+        budget = float(budget_mib) * 1024 * 1024
+        if experts <= 0 or dense <= 0 or dense >= budget:
+            return 0
+        ctx = _spilled_moe_auto_ctx(floor, ceiling, budget, dense, need_bytes, grow_bytes)
+        return ctx if ctx > floor else 0
+
     def _metal_measured_model_mib(
         self, binary: Optional[str], model_path: Optional[str]
     ) -> Optional[tuple[int, int, int]]:
@@ -21006,10 +21060,13 @@ class LlamaCppBackend:
                 **_windows_hidden_subprocess_kwargs(),
             )
             output = (result.stdout or "") + "\n" + (result.stderr or "")
-            if result.returncode != 0:
+            if result.returncode != 0 and not _fit_params_measured_then_refused(output):
                 failure = f"llama-fit-params exited with code {result.returncode}"
                 cacheable = False
             else:
+                # A model past free memory makes the fit refuse a pinned -ngl after it printed
+                # the full-offload breakdown for the initial parameters (common/fit.cpp): that
+                # first table is the measurement, the same one a model that fits returns.
                 measured = _parse_metal_memory_breakdown(output)
                 if measured is None:
                     failure = "llama-fit-params printed no Metal memory breakdown"
@@ -39729,7 +39786,33 @@ class LlamaCppBackend:
                                 _weights_over_budget = (
                                     _apple_model_size_fit / (1024 * 1024)
                                 ) > _apple_fit_budget_mib
-                                if _weights_over_budget:
+                                _apple_spill_ctx = (
+                                    self._apple_spilled_moe_ctx(
+                                        model_path,
+                                        floor = min(_metal_floor_ctx, native_ctx_for_cap),
+                                        ceiling = native_ctx_for_cap,
+                                        charged_bytes = _apple_model_size_fit,
+                                        budget_mib = _apple_fit_budget_mib,
+                                        need_bytes = lambda c: _kv_bytes(c, _fit_ctx_checkpoints)
+                                        + _mtp_bytes(c)
+                                        + _cc_bytes(c),
+                                        # The drafter's flat part is not context: only its growth.
+                                        grow_bytes = lambda c: _kv_bytes(c, _fit_ctx_checkpoints)
+                                        + _cc_bytes(c)
+                                        + max(
+                                            0,
+                                            _mtp_bytes(c)
+                                            - _mtp_bytes(min(_metal_floor_ctx, native_ctx_for_cap)),
+                                        ),
+                                    )
+                                    if _weights_over_budget and not explicit_ctx
+                                    else 0
+                                )
+                                if _apple_spill_ctx:
+                                    # Routed experts stream from the file mapping like on any
+                                    # unified-memory GPU: size the context from what stays resident.
+                                    max_available_ctx = _apple_spill_ctx
+                                elif _weights_over_budget:
                                     # Weights over budget: floor UI, refuse only if vouched
                                     max_available_ctx = min(_metal_floor_ctx, native_ctx_for_cap)
                                 elif _apple_footprint_mib(_floor_cap) <= _apple_fit_budget_mib:
