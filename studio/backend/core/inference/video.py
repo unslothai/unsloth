@@ -8926,7 +8926,7 @@ class VideoBackend:
                     workers = overlap,
                 )
                 logger.info(
-                    "video.hosted_fetch: encoder and denoiser files downloaded side by side (%s=0 serializes)",
+                    "video.hosted_fetch: encoder and denoiser fetches ran side by side (%s=0 serializes)",
                     HOSTED_FETCH_OVERLAP_ENV,
                 )
             else:

@@ -22,6 +22,7 @@ DIT = PrequantSource(
 OVERLAP_ENV = "UNSLOTH_VIDEO_HOSTED_FETCH_OVERLAP"
 # How long one fake download waits for the other to start before calling the run serial.
 MEET_S = 2.0
+REAL_DOWNLOAD_WORKERS = diffusion_download_pool.download_workers
 
 
 def _h3_backend(monkeypatch, events: list, *, barrier: threading.Barrier) -> tuple:
@@ -135,8 +136,8 @@ def test_kill_switches_keep_the_encoder_then_denoiser_order(monkeypatch, env):
     # A barrier of one never waits: the order alone is under test.
     backend, seen = _h3_backend(monkeypatch, events, barrier = threading.Barrier(1))
     if env[0] == diffusion_download_pool.WORKERS_ENV:
-        # The pool reads its worker env: one download at a time.
-        monkeypatch.setattr(diffusion_download_pool, "download_workers", lambda n: 1)
+        # The real pool gate reads its worker env: one download at a time.
+        monkeypatch.setattr(diffusion_download_pool, "download_workers", REAL_DOWNLOAD_WORKERS)
     _load(backend)
     assert events == ["te_start", "te_end", "dit_start", "dit_end"]
     assert seen["te_event"] is backend._cancel_event
