@@ -41,13 +41,14 @@ PARKING_PROPS = {
 
 @pytest.fixture(autouse = True)
 def _switch_on(monkeypatch):
-    """The feature is opt-in; tests below turn it off explicitly (unset or a false value)."""
-    monkeypatch.setenv(preempt.PREEMPT_ENV, "1")
+    """Unset is auto (the build's markers decide); tests below turn it off explicitly."""
+    monkeypatch.delenv(preempt.PREEMPT_ENV, raising = False)
+    monkeypatch.delenv(preempt.DSV4_POOL_ENV, raising = False)
     monkeypatch.delenv("UNSLOTH_LLAMA_ADMISSION_KV_BUDGET", raising = False)
 
 
-# Unset is the default and must be today's behaviour; the false spellings too.
-_OFF = [None, "", "0", "false", "off", "NO", "2"]
+# The kill switch: each spelling must restore today's behaviour.
+_OFF = ["0", "false", "off", "NO", " no "]
 
 
 def _switch_off(monkeypatch, value):
@@ -119,28 +120,40 @@ class TestGating:
         assert preempt.server_confirms_parking(_backend())
 
     @pytest.mark.parametrize("value", _OFF)
-    def test_switch_defaults_off(self, monkeypatch, value):
+    def test_kill_switch_turns_it_off(self, monkeypatch, value):
         b = _backend()
         _switch_off(monkeypatch, value)
         assert not preempt.preempt_switch_on()
         assert not preempt.server_confirms_parking(b)
-        for on in ("1", "true", "ON", " yes "):
-            monkeypatch.setenv(preempt.PREEMPT_ENV, on)
+        # Unset is auto; 1 and other values are auto too.
+        for on in (None, "", "1", "true", "ON", " yes ", "2"):
+            _switch_off(monkeypatch, on)
+            assert preempt.preempt_switch_on()
             assert preempt.server_confirms_parking(b)
 
     @pytest.mark.parametrize("arch", ["mamba", "mamba2", "rwkv6", "rwkv7", "arwkv7"])
     def test_pure_recurrent_is_gated_off(self, arch):
         # llama-server reports enabled=false for these; the pre-launch plan must agree.
         assert not preempt.server_confirms_parking(_backend(arch = arch))
-        caps = {"supports_preempt_ram": True, "supports_kv_unified": True}
+        caps = {"supports_kv_unified": True}
         assert not preempt.parking_planned(
-            caps = caps, architecture = arch, env = {preempt.PREEMPT_ENV: "1"}
+            caps = caps,
+            architecture = arch,
+            has_preempt_marker = True,
+            has_dsv4_pool_marker = True,
+            env = {},
         )
 
     @pytest.mark.parametrize("arch", ["deepseek4", "deepseek41", "DeepSeek4"])
-    def test_deepseek_v4_stays_off_even_if_props_say_on(self, arch):
-        assert preempt.architecture_gated_off(arch)
-        assert not preempt.server_confirms_parking(_backend(arch = arch))
+    def test_deepseek_v4_needs_its_launch_to_have_found_the_row_pool(self, monkeypatch, arch):
+        assert not preempt.architecture_gated_off(arch) and preempt.is_dsv4_architecture(arch)
+        b = _backend(arch = arch)
+        # Props say on, but the launch did not plan DeepSeek parking (no pool marker).
+        assert not preempt.server_confirms_parking(b)
+        b._preempt_dsv4_pool = True
+        assert preempt.server_confirms_parking(b)
+        monkeypatch.setenv(preempt.DSV4_POOL_ENV, "0")
+        assert not preempt.server_confirms_parking(b)
 
     def test_one_slot_never_parks(self):
         assert not preempt.server_confirms_parking(_backend(slots = 1))
@@ -156,23 +169,41 @@ class TestGating:
         assert preempt.server_confirms_parking(b)
 
     def test_planned_before_launch(self):
-        caps = {"supports_preempt_ram": True, "supports_kv_unified": True}
-        on = {preempt.PREEMPT_ENV: "1"}
-        assert preempt.parking_planned(caps = caps, architecture = "qwen35", env = on)
-        assert not preempt.parking_planned(caps = caps, architecture = "qwen35", env = {})
-        assert not preempt.parking_planned(caps = caps, architecture = "deepseek4", env = on)
-        assert not preempt.parking_planned(
-            caps = caps, architecture = "qwen35", env = {preempt.PREEMPT_ENV: "0"}
-        )
-        assert not preempt.parking_planned(
-            caps = {**caps, "supports_preempt_ram": False}, architecture = "qwen35", env = on
-        )
-        assert not preempt.parking_planned(
-            caps = caps, architecture = "qwen35", extra_args = ["--preempt-ram", "0"], env = on
-        )
-        assert not preempt.parking_planned(
-            caps = caps, architecture = "qwen35", extra_args = ["--no-kv-unified"], env = on
-        )
+        caps = {"supports_kv_unified": True}
+        auto = {}
+
+        def planned(
+            arch = "qwen35",
+            env = auto,
+            has = True,
+            pool = False,
+            caps = caps,
+            **kw,
+        ):
+            return preempt.parking_planned(
+                caps = caps,
+                architecture = arch,
+                has_preempt_marker = has,
+                has_dsv4_pool_marker = pool,
+                env = env,
+                **kw,
+            )
+
+        assert planned()
+        assert planned(env = {preempt.PREEMPT_ENV: "1"})
+        assert not planned(has = False)
+        assert not planned(has = False, env = {preempt.PREEMPT_ENV: "1"})
+        assert not planned(env = {preempt.PREEMPT_ENV: "0"})
+        assert not planned(caps = {"supports_kv_unified": False})
+        assert not planned(extra_args = ["--preempt-ram", "0"])
+        assert not planned(extra_args = ["--no-kv-unified"])
+        for arch in ("deepseek4", "deepseek41"):
+            assert not planned(arch)
+            assert planned(arch, pool = True)
+            assert not planned(arch, has = False, pool = True)
+            assert not planned(arch, pool = True, env = {preempt.DSV4_POOL_ENV: "0"})
+            assert planned(arch, pool = True, env = {preempt.DSV4_POOL_ENV: "1"})
+            assert not planned(arch, pool = True, env = {preempt.PREEMPT_ENV: "0"})
         assert preempt.extra_args_preempt_ram(["--preempt-ram=-1"]) == -1
 
     def test_props_readback_records_preempt_per_process(self, monkeypatch):
@@ -244,7 +275,7 @@ class TestAdmissionBySlots:
         granted, _ = _reserve_n(_backend(), 2, tokens = 60000)
         assert granted == [True, False]
 
-    @pytest.mark.parametrize("value", [None, "0"])
+    @pytest.mark.parametrize("value", ["0", "off"])
     @pytest.mark.parametrize(
         "props",
         [
@@ -586,7 +617,7 @@ class TestParkGraceReaders:
         out = drain(fake_clock, _PREFILL_PARK, deadline = 10.0)
         assert "hi" in out
 
-    @pytest.mark.parametrize("value", [None, "0"])
+    @pytest.mark.parametrize("value", ["0", "off"])
     def test_switch_off_keeps_todays_first_token_timeout(
         self, fake_clock, monkeypatch, drain, value
     ):
@@ -709,20 +740,17 @@ def _spilled_with_caps(
     preempt_caps: bool,
     extra_args = None,
     priced = None,
+    dsv4_pool: bool = False,
 ):
-    real = LlamaCppBackend.probe_server_capabilities.__func__
-
-    def probe(cls, binary = None):
-        caps = dict(real(cls, binary))
-        caps["supports_preempt_ram"] = preempt_caps
-        return caps
+    """``preempt_caps`` / ``dsv4_pool``: the bundled build carries each marker (probe faked, the
+    fixture's server is not a real file)."""
+    monkeypatch.setattr(
+        lc, "_server_preempt_markers", lambda _binary: (preempt_caps, preempt_caps and dsv4_pool)
+    )
 
     orig_launch = placement._launch
 
     def launch(backend, gguf, **kw):
-        caps = backend.probe_server_capabilities()
-        caps["supports_preempt_ram"] = preempt_caps
-        backend.probe_server_capabilities = lambda _binary = None: caps
         if extra_args is not None:
             kw["extra_args"] = list(extra_args)
         if priced is not None:
@@ -774,13 +802,13 @@ def test_without_parking_the_floor_still_cuts(tmp_path, monkeypatch, _moe_cache_
     assert "--preempt-ram" not in result["cmd"]
 
 
-@pytest.mark.parametrize("value", [None, "0"])
+@pytest.mark.parametrize("value", ["0", "off"])
 def test_switch_off_launch_is_todays(tmp_path, monkeypatch, _moe_cache_host, _floor_case, value):
-    """Switch unset (the default): a parking-capable build gets main's argv, slot floor included."""
+    """Kill switch: a build carrying the markers gets main's argv, slot floor included."""
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()
     _switch_off(monkeypatch, value)
-    # A build without --preempt-ram is what main launches against (main has no such capability).
+    # A build without the markers is what main launches against.
     _, today = _spilled_with_caps(tmp_path / "a", monkeypatch, preempt_caps = False)
     _, off = _spilled_with_caps(tmp_path / "b", monkeypatch, preempt_caps = True)
     assert placement._launched(off, "--parallel") == "2", off["cmd"]

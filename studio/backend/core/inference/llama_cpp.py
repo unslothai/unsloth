@@ -7579,6 +7579,52 @@ def _fitter_has_marker(bin_path: Optional[str], markers: tuple[bytes, ...]) -> b
     return False
 
 
+_LLAMA_CORE_LIB_NAMES = (
+    "libllama.so.0",
+    "libllama.so.1",
+    "libllama.so",
+    "libllama.0.dylib",
+    "libllama.1.dylib",
+    "libllama.dylib",
+    "llama.dll",
+)
+
+
+def _libllama_has_marker(bin_path: Optional[str], markers: tuple[bytes, ...]) -> bool:
+    """Probe libllama next to the chosen server (or the server itself for a static build); fails closed."""
+    if not bin_path:
+        return False
+    candidates = [Path(bin_path)]
+    try:
+        server = Path(_resolve_llama_binary(bin_path))
+        candidates.append(server)
+        lib_dir = _llama_lib_dir(bin_path)
+        candidates.extend(lib_dir / name for name in _LLAMA_CORE_LIB_NAMES)
+    except Exception:  # noqa: BLE001 -- an unreadable lib dir is "not known"
+        pass
+    seen: set = set()
+    for candidate in candidates:
+        try:
+            candidate = candidate.resolve()
+            if candidate in seen or not candidate.is_file():
+                continue
+            seen.add(candidate)
+            st = candidate.stat()
+        except OSError:
+            continue
+        if _binary_has_any_marker(str(candidate), st.st_mtime_ns, st.st_size, markers):
+            return True
+    return False
+
+
+def _server_preempt_markers(bin_path: Optional[str]) -> tuple[bool, bool]:
+    """(KV preemption, DeepSeek-V4 row pool preemption) compiled into the bundled build.
+    The first lives with common/ (the server or libllama-common), the second in libllama."""
+    has_preempt = _fitter_has_marker(bin_path, _preempt.PREEMPT_RAM_MARKERS)
+    has_pool = has_preempt and _libllama_has_marker(bin_path, _preempt.DSV4_PREEMPT_POOL_MARKERS)
+    return has_preempt, has_pool
+
+
 # q8_0 banded kernel registration string (survives strip); only llama.cpp#399 builds have it.
 _INKLING2_BANDED_QUANT_KV_RE = re.compile(rb"flash_attn_ext_banded\w*ggml_type8E")
 # Dense multi-slot reserve (unslothai/llama.cpp#386, b12649-mix). b12631-mix also has the #395
@@ -18673,7 +18719,6 @@ class LlamaCppBackend:
                 "supports_draft_row_placement": False,
                 "supports_spec_draft_n_ubatch": False,
                 "supports_kv_resident": False,
-                "supports_preempt_ram": False,
                 # Fail OPEN: these are emitted on every launch; only a positive absence drops one.
                 "supports_no_context_shift": True,
                 "supports_jinja": True,
@@ -18751,7 +18796,6 @@ class LlamaCppBackend:
         supports_draft_row_placement = False
         supports_spec_draft_n_ubatch = False
         supports_kv_resident = False
-        supports_preempt_ram = False
         supports_trace_verbosity = False
         # See the fallback dict: these fail open.
         supports_no_context_shift = True
@@ -18969,8 +19013,6 @@ class LlamaCppBackend:
             supports_spec_draft_n_ubatch = bool(probe_ok and _is_real("--spec-draft-n-ubatch"))
             # unslothai/llama.cpp#628; a build without it exits on the flag, so fail closed.
             supports_kv_resident = bool(probe_ok and _is_real("--kv-resident"))
-            # Server-side parking (#269 / v1 pin): with it every slot may use the whole -c.
-            supports_preempt_ram = bool(probe_ok and _is_real("--preempt-ram"))
             # Fails closed: an older build's level 4 may be per-token debug on the decode path.
             supports_trace_verbosity = bool(
                 probe_ok
@@ -19125,7 +19167,6 @@ class LlamaCppBackend:
             "supports_draft_row_placement": supports_draft_row_placement,
             "supports_spec_draft_n_ubatch": supports_spec_draft_n_ubatch,
             "supports_kv_resident": supports_kv_resident,
-            "supports_preempt_ram": supports_preempt_ram,
             "supports_no_context_shift": supports_no_context_shift,
             "supports_jinja": supports_jinja,
             "supports_api_key_file": supports_api_key_file,
@@ -26913,6 +26954,8 @@ class LlamaCppBackend:
     _last_fit_spill_bytes: Optional[int] = None
     # (server instance key, ServerPreempt) from the running llama-server's /props.preempt.
     _server_preempt: Optional[tuple] = None
+    # The last launch planned DeepSeek-V4 parking (libllama row pool marker found, kill switch unset).
+    _preempt_dsv4_pool: bool = False
 
     def _host_peak_bytes(self, fit_kwargs: Mapping[str, Any], growth_bytes: int) -> Optional[int]:
         """Host bytes the fit spills (host-side weights, host KV, checkpoints) plus the growth."""
@@ -38123,13 +38166,19 @@ class LlamaCppBackend:
                 raise LlamaServerNotFoundError(LLAMA_SERVER_NOT_FOUND_DETAIL)
 
             server_caps = _launch_caps(binary)
-            # The child will park (it takes --preempt-ram and nothing opts out): keep the slot count, each slot gets all of -c.
+            # The child will park (its build carries the preemption marker and nothing opts out): keep the slot count, each slot gets all of -c.
+            _has_preempt, _has_dsv4_pool = _server_preempt_markers(binary)
             _parking_planned = _preempt.parking_planned(
-                caps = server_caps, architecture = self._architecture, extra_args = extra_args
+                caps = server_caps,
+                architecture = self._architecture,
+                has_preempt_marker = _has_preempt,
+                has_dsv4_pool_marker = _has_dsv4_pool,
+                extra_args = extra_args,
             ) and _preempt.host_can_park(
                 self._available_system_memory_mib(), self._host_memory_capacity_mib()
             )
             self._server_preempt = None
+            self._preempt_dsv4_pool = bool(_parking_planned and _has_dsv4_pool)
             self._reserves_micro_batch_outputs = self.reserves_micro_batch_outputs(binary)
             try:
                 self._qsa_kv_rows_ids = (

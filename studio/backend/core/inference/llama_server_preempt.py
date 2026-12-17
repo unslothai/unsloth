@@ -7,8 +7,15 @@ A llama-server that parks swaps a sequence's KV to host RAM (or re-prefills it l
 shared ``--kv-unified`` pool is full, instead of failing a request. Where it does, every slot may
 use the whole context C, so Studio keeps the requested slot count and admits by slots rather than
 charging each request a C/N fair share. Studio only trusts what the running server reports in
-``/props.preempt`` for that process. Off unless ``UNSLOTH_LLAMA_SERVER_PREEMPT=1``: unset, the launch,
-slot count, admission and stream readers are exactly the non-parking ones.
+``/props.preempt`` for that process.
+
+The gate is the bundled build itself, read from its files without spawning it: the KV preemption
+change compiles ``LLAMA_ARG_PREEMPT_RAM`` into the server's common library, and the DeepSeek-V4 row
+pool preemption compiles ``LLAMA_DSV4_PREEMPT_POOL`` into libllama. A build without the first marker
+gets exactly the non-parking launch. ``UNSLOTH_LLAMA_SERVER_PREEMPT=0`` (or false / no / off) turns
+the feature off everywhere: launch, slot count, admission and stream readers are then the
+non-parking ones. Unset or ``1`` both mean auto: park where the build carries the markers (``1``
+cannot force a build without the flag, which would exit on it).
 """
 
 from __future__ import annotations
@@ -20,7 +27,16 @@ from dataclasses import dataclass
 from typing import Callable, Mapping, Optional, Union
 
 PREEMPT_ENV = "UNSLOTH_LLAMA_SERVER_PREEMPT"
-_ON_VALUES = frozenset({"1", "true", "yes", "on"})
+_OFF_VALUES = frozenset({"0", "false", "no", "off"})
+
+# libllama's DeepSeek-V4 row pool preemption is on by default; this in the server's environment turns it off.
+DSV4_POOL_ENV = "LLAMA_DSV4_PREEMPT_POOL"
+
+# Bytes the bundled build carries when it has each change (read from the files, never by spawning).
+# common/arg.cpp: .set_env("LLAMA_ARG_PREEMPT_RAM") lands wherever common/ is linked (server or libllama-common).
+PREEMPT_RAM_MARKERS = (b"LLAMA_ARG_PREEMPT_RAM",)
+# src/llama-kv-cache-dsv4.cpp: getenv("LLAMA_DSV4_PREEMPT_POOL") lands in libllama.
+DSV4_PREEMPT_POOL_MARKERS = (b"LLAMA_DSV4_PREEMPT_POOL",)
 
 # /props.preempt.notices is the SSE notice protocol version; 2 = ": preempted / resumed / recomputed / preempt-keepalive".
 PREEMPT_NOTICES_MIN = 2
@@ -34,13 +50,14 @@ PREEMPT_RAM_HOST_SHARE = 0.25
 PREEMPT_RAM_RESERVE_FLOOR_MIB = 4096
 PREEMPT_RAM_RESERVE_SHARE = 0.15
 
+# DeepSeek-V4 / V4.1 keep per-sequence row streams (dsv4 shares_cells=false): they park only with
+# libllama's row pool preemption (DSV4_PREEMPT_POOL_MARKERS) and its kill switch unset.
+DSV4_ARCHITECTURES = frozenset({"deepseek4", "deepseek41"})
+
 # llama-server reports preempt.enabled=false for these, so Studio keeps the fair share and the floor:
-# DeepSeek-V4 keeps per-sequence streams (dsv4 shares_cells=false); pure recurrent models have no
-# shared KV cells to park.
+# pure recurrent models have no shared KV cells to park.
 _GATED_OFF_ARCHITECTURES = frozenset(
     {
-        "deepseek4",
-        "deepseek41",
         "mamba",
         "mamba2",
         "rwkv6",
@@ -52,13 +69,28 @@ _GATED_OFF_ARCHITECTURES = frozenset(
 
 
 def preempt_switch_on(env: Optional[Mapping[str, str]] = None) -> bool:
-    """True only when ``UNSLOTH_LLAMA_SERVER_PREEMPT`` is 1/true/yes/on; unset is off."""
+    """False only when ``UNSLOTH_LLAMA_SERVER_PREEMPT`` is 0/false/no/off; unset (auto) and 1 are on,
+    the build's markers deciding the rest."""
     value = (os.environ if env is None else env).get(PREEMPT_ENV)
-    return value is not None and value.strip().lower() in _ON_VALUES
+    return value is None or value.strip().lower() not in _OFF_VALUES
 
 
 def architecture_gated_off(architecture: Optional[str]) -> bool:
     return (architecture or "").strip().lower() in _GATED_OFF_ARCHITECTURES
+
+
+def is_dsv4_architecture(architecture: Optional[str]) -> bool:
+    return (architecture or "").strip().lower() in DSV4_ARCHITECTURES
+
+
+def dsv4_pool_killed(env: Optional[Mapping[str, str]] = None) -> bool:
+    """``LLAMA_DSV4_PREEMPT_POOL=0`` in the environment the server inherits disables libllama's row pool."""
+    value = (os.environ if env is None else env).get(DSV4_POOL_ENV)
+    return value is not None and value.strip() == "0"
+
+
+def dsv4_can_park(has_pool_marker: bool, env: Optional[Mapping[str, str]] = None) -> bool:
+    return bool(has_pool_marker) and not dsv4_pool_killed(env)
 
 
 @dataclass(frozen = True)
@@ -119,7 +151,13 @@ def server_confirms_parking(backend, env: Optional[Mapping[str, str]] = None) ->
     """Whether THIS backend's running llama-server parks: env switch, model gate, then its own /props."""
     if backend is None or not preempt_switch_on(env):
         return False
-    if architecture_gated_off(getattr(backend, "_architecture", None)):
+    architecture = getattr(backend, "_architecture", None)
+    if architecture_gated_off(architecture):
+        return False
+    # DeepSeek-V4 only where its launch found the row pool and the server was not told to drop it.
+    if is_dsv4_architecture(architecture) and not (
+        getattr(backend, "_preempt_dsv4_pool", False) and not dsv4_pool_killed(env)
+    ):
         return False
     if int(getattr(backend, "effective_parallel_slots", 1) or 1) < 2:
         return False
@@ -136,16 +174,21 @@ def parking_planned(
     *,
     caps: Mapping,
     architecture: Optional[str],
+    has_preempt_marker: bool,
+    has_dsv4_pool_marker: bool = False,
     extra_args = None,
     env: Optional[Mapping[str, str]] = None,
 ) -> bool:
-    """Before launch: the build takes ``--preempt-ram`` and nothing opts out, so Studio names a budget.
-    /props confirms it after launch; admission keeps the fair share until it does."""
-    if not preempt_switch_on(env) or not caps.get("supports_preempt_ram"):
+    """Before launch: the build carries the preemption marker (and, for DeepSeek-V4, the row pool one)
+    and nothing opts out, so Studio names a budget. /props confirms it after launch; admission keeps
+    the fair share until it does."""
+    if not preempt_switch_on(env) or not has_preempt_marker:
         return False
     if not caps.get("supports_kv_unified"):
         return False
     if architecture_gated_off(architecture):
+        return False
+    if is_dsv4_architecture(architecture) and not dsv4_can_park(has_dsv4_pool_marker, env):
         return False
     named = extra_args_preempt_ram(extra_args)
     if named is not None and named == 0:
@@ -249,7 +292,8 @@ class ParkGrace:
 
     Fed every chunk (text or bytes, any split) the reader gets. ``paused_s`` is the time spent parked,
     each park counted up to ``cap_s``; readers add it to their deadlines. ``observe`` says whether a
-    chunk carried nothing but notices, so keepalives never count as output. Disabled unless the switch is on.
+    chunk carried nothing but notices, so keepalives never count as output. Disabled when the switch is off;
+    a server that does not park never sends a notice, so it changes nothing there.
     """
 
     __slots__ = (
