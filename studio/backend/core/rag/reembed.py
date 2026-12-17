@@ -110,7 +110,7 @@ def stale_counts() -> dict:
     return {"documents": len(rows) - archived, "archived": archived}
 
 
-_STAMP = re.compile(r" at (\d+:\d{2}(?::\d{2})?)(?=: |$)")
+_STAMP = re.compile(r" at (\d+:\d{2}(?::\d{2})?(?:\.\d{3})?)(?=: |$)")
 
 
 def _frame_stamp(text: str) -> str | None:
@@ -126,12 +126,17 @@ def _media_vectors(rows, stored, model: str, on_progress):
     path = stored["stored_path"] if stored else None
     try:
         items = media.items(path, "") if path and os.path.isfile(path) else []
-        stamps = [_frame_stamp(i.text) for i in items]
-        # Changed frame settings move the samples; keep each vector with its stored timestamp.
-        if len(items) != len(rows) or (
-            rows[0]["kind"] == "video" and stamps != [_frame_stamp(r["text"]) for r in rows]
-        ):
+        if len(items) != len(rows):
             return None, None
+        if rows[0]["kind"] == "video":
+            for row, item in zip(rows, items):
+                stamp = _frame_stamp(row["text"])
+                # Older rows stored the requested sample time to whole seconds.
+                if stamp is None:
+                    return None, None
+                expected = _frame_stamp(item.text) if "." in stamp else item.sample_stamp
+                if stamp != expected:
+                    return None, None
         return ingestion.embed_media([item.jpeg for item in items], model, on_progress)
     except media.MediaEmbeddingUnsupported:
         return None, None
