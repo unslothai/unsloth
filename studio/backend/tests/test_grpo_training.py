@@ -692,6 +692,29 @@ def test_progress_callback_reports_rl_metrics():
     assert "rl_metrics=rl_metrics" in source
 
 
+class _WordTokenizer:
+    """One token per whitespace-separated word of the rendered prompt."""
+
+    chat_template = "{{ messages }}"
+
+    def apply_chat_template(
+        self,
+        messages,
+        tokenize = False,
+        add_generation_prompt = False,
+    ):
+        return " ".join(m["content"] for m in messages) + (
+            " <assistant>" if add_generation_prompt else ""
+        )
+
+    def __call__(
+        self,
+        text,
+        add_special_tokens = True,
+    ):
+        return {"input_ids": text.split()}
+
+
 def _grpo_trainer_harness(monkeypatch, tmp_path):
     """Runs UnslothTrainer._train_grpo with TRL and Unsloth replaced by recorders."""
     grpo = _grpo_module()
@@ -738,7 +761,7 @@ def _grpo_trainer_harness(monkeypatch, tmp_path):
         should_stop = False
 
         def __init__(self):
-            self.tokenizer = SimpleNamespace(chat_template = "{{ messages }}")
+            self.tokenizer = _WordTokenizer()
             self.progress = []
 
         def _update_progress(self, **kw):
@@ -765,6 +788,7 @@ def _grpo_trainer_harness(monkeypatch, tmp_path):
         "build_reward_functions": grpo.build_reward_functions,
         "grpo_config_kwargs": grpo.grpo_config_kwargs,
         "total_grpo_steps": grpo.total_grpo_steps,
+        "drop_overlong_prompts": grpo.drop_overlong_prompts,
         "is_bfloat16_supported": lambda: True,
         "_build_report_targets": lambda args: "none",
         "_hf_stdout_progress_disabled": lambda: True,
@@ -886,3 +910,31 @@ def test_train_grpo_logs_in_to_wandb_with_the_studio_token(monkeypatch, tmp_path
     assert os.environ["WANDB_API_KEY"] == "wb-test-token"
     assert inits == [{"project": "grpo-proj"}]
     assert "config" in recorded
+
+
+def test_train_grpo_drops_prompts_over_the_prompt_budget(monkeypatch, tmp_path):
+    # TRL 0.28+ ignores max_prompt_length, so an overlong prompt must never reach generation.
+    host, _, recorded, _ = _grpo_trainer_harness(monkeypatch, tmp_path)
+    datasets = pytest.importorskip("datasets")
+    rows = [{"prompt": [{"role": "user", "content": "short q"}], "answer": "1"}] * 3
+    rows.append({"prompt": [{"role": "user", "content": " ".join(["w"] * 50)}], "answer": "1"})
+    host._train_grpo(
+        {"dataset": datasets.Dataset.from_list(rows)},
+        grpo = _request(grpo = _grpo(max_prompt_length = 16)).grpo.model_dump(),
+        output_dir = str(tmp_path),
+        batch_size = 4,
+        gradient_accumulation_steps = 1,
+        max_steps = 1,
+        max_seq_length = 512,
+    )
+    assert recorded["config"]["max_prompt_length"] == 16
+    assert len(recorded["trainer"]["train_dataset"]) == 3
+    assert any("Dropped 1 prompts" in str(p.get("status_message")) for p in host.progress)
+
+
+def test_every_prompt_over_budget_is_a_clear_error():
+    grpo = _grpo_module()
+    datasets = pytest.importorskip("datasets")
+    ds = datasets.Dataset.from_list([{"prompt": [{"role": "user", "content": "a b c d e"}]}])
+    with pytest.raises(grpo.GRPOConfigError, match = "max_prompt_length"):
+        grpo.drop_overlong_prompts(ds, _WordTokenizer(), 2)

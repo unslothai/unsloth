@@ -530,6 +530,30 @@ def grpo_config_kwargs(settings: dict, max_seq_length: int) -> dict:
     return kwargs
 
 
+def prompt_token_count(tokenizer, messages: list) -> int:
+    """Tokens of one prompt as GRPO generates from it (chat template plus generation prompt)."""
+    text = tokenizer.apply_chat_template(messages, tokenize = False, add_generation_prompt = True)
+    return len(tokenizer(text, add_special_tokens = False)["input_ids"])
+
+
+def drop_overlong_prompts(dataset, tokenizer, max_prompt_length: int):
+    """TRL 0.28+ no longer truncates to max_prompt_length, so prompts over it are dropped up front
+    (TRL's own advice); on older TRL nothing reaches its truncation. Returns (dataset, dropped)."""
+    kept = dataset.filter(
+        lambda example: prompt_token_count(tokenizer, example["prompt"]) <= max_prompt_length,
+        desc = "Dropping GRPO prompts over max_prompt_length",
+    )
+    dropped = len(dataset) - len(kept)
+    if not dropped:
+        return dataset, 0
+    if not len(kept):
+        raise GRPOConfigError(
+            f"Every prompt is longer than max_prompt_length ({max_prompt_length} tokens); raise "
+            "max_seq_length or grpo.max_prompt_length, or lower grpo.max_completion_length."
+        )
+    return kept, dropped
+
+
 def total_grpo_steps(
     num_prompts: int,
     num_generations: int,

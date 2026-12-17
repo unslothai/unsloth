@@ -128,6 +128,7 @@ from .resume import SessionEta
 from .grpo import (
     GRPOConfigError,
     build_prompt_dataset,
+    drop_overlong_prompts,
     build_reward_functions,
     grpo_config_kwargs,
     rl_metrics_from_logs,
@@ -6041,6 +6042,16 @@ class UnslothTrainer:
                 config_args["max_steps"] = max_steps
             self._apply_muon_ddp_optim_args(config_args)
             logger.info(f"GRPO configuration: {config_args}\n")
+            train_dataset, dropped = drop_overlong_prompts(
+                train_dataset, self.tokenizer, config_args["max_prompt_length"]
+            )
+            if dropped:
+                message = (
+                    f"Dropped {dropped:,} prompts over max_prompt_length "
+                    f"({config_args['max_prompt_length']} tokens); {len(train_dataset):,} remain"
+                )
+                logger.info(message + "\n")
+                self._update_progress(status_message = message)
 
             self.trainer = GRPOTrainer(
                 model = self.model,
