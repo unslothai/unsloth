@@ -68,6 +68,8 @@ export const TRAINING_FIELD_ROUTE: Record<keyof TrainingStartRequest, "openai" |
   use_rslora: "extra",
   use_loftq: "extra",
   use_dora: "extra",
+  use_pissa: "extra",
+  loraplus_lr_ratio: "extra",
   train_on_completions: "extra",
   finetune_vision_layers: "extra",
   finetune_language_layers: "extra",
@@ -179,8 +181,16 @@ function trainingExtras(payload: TrainingStartRequest): Record<string, unknown> 
     if (payload.target_modules.length > 0) {
       extras.target_modules = [...payload.target_modules];
     }
-    for (const flag of ["use_rslora", "use_dora", "use_loftq"] as const) {
+    for (const flag of [
+      "use_rslora",
+      "use_dora",
+      "use_loftq",
+      "use_pissa",
+    ] as const) {
       if (payload[flag]) extras[flag] = true;
+    }
+    if (payload.loraplus_lr_ratio != null) {
+      extras.loraplus_lr_ratio = payload.loraplus_lr_ratio;
     }
   }
   for (const [key, fallback] of Object.entries(EXTRA_DEFAULTS)) {

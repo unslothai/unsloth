@@ -443,7 +443,7 @@ export function buildTrainingStartPayload(
     save_total_limit: config.saveTotalLimit,
     eval_steps: config.evalSteps,
     early_stopping_patience:
-      config.evalSteps > 0 && !isDecision && !isEmbedding
+      config.evalSteps > 0 && !isDecision
         ? normalizeEarlyStoppingPatience(config.earlyStoppingPatience)
         : 0,
     weight_decay: config.weightDecay,
@@ -477,6 +477,9 @@ export function buildTrainingStartPayload(
     use_rslora: loraVariants && config.loraVariant === "rslora",
     use_loftq: loraVariants && config.loraVariant === "loftq",
     use_dora: loraVariants && config.loraVariant === "dora",
+    use_pissa: loraVariants && config.loraVariant === "pissa",
+    loraplus_lr_ratio:
+      loraVariants && !isEmbedding ? config.loraPlusRatio : null,
     // CPT always trains on full sequences (no chat format masking)
     train_on_completions:
       isEmbedding || isDecision || isCpt || isRawText

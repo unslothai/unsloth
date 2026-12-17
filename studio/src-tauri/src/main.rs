@@ -3,6 +3,7 @@
 mod app_layout;
 mod app_menu;
 mod appimage_webkit;
+mod browser_adblock;
 mod browser_capture;
 #[cfg(target_os = "macos")]
 mod browser_context_downloads;
@@ -20,6 +21,7 @@ mod debian_update;
 mod desktop_auth;
 mod desktop_backend_owner;
 mod desktop_port;
+mod desktop_port_setting;
 mod desktop_update_policy;
 mod desktop_updater;
 mod diagnostics;
@@ -2356,6 +2358,7 @@ fn main() {
     // Read before the webview starts: a changed setting applies on the next launch.
     let gpu_setting = gpu_rendering::launch_setting(config_dir.as_deref());
     let spellcheck_language = spellcheck_language::launch_setting(config_dir.as_deref());
+    desktop_port::init_launch_saved_port(config_dir.as_deref());
 
     // A supervised GPU launch (see linux_gpu_supervisor) learns that from inherited state.
     #[cfg(target_os = "linux")]
@@ -2478,6 +2481,19 @@ fn main() {
             "AppImage WebKitGTK runtime: {}; WebKitGTK {major}.{minor}.{micro}",
             appimage_webkit::mode_label(|name| std::env::var_os(name))
         );
+        if let Some((reason, actionable)) =
+            appimage_webkit::bundled_reason(|name| std::env::var_os(name))
+        {
+            let line = format!(
+                "AppImage runs on its bundled Ubuntu 22.04 WebKitGTK and libsoup, not the host's: \
+                 {reason}"
+            );
+            if actionable {
+                warn!("{line}");
+            } else {
+                info!("{line}");
+            }
+        }
     }
     #[cfg(target_os = "linux")]
     if appimage_webkit::host_lacks_audio_sink() {
@@ -2623,6 +2639,7 @@ fn main() {
             browser_webview::browser_view_close,
             browser_webview::browser_view_clear_data,
             browser_webview::browser_capture_rules_set,
+            browser_adblock::browser_adblock_set,
             browser_webview::browser_view_mute,
             browser_webview::browser_view_layered,
             browser_webview::browser_view_input,
@@ -2726,6 +2743,8 @@ fn main() {
             relaunch_to_apply_gpu_rendering,
             spellcheck_language::get_spellcheck_language,
             spellcheck_language::set_spellcheck_language,
+            desktop_port_setting::get_desktop_port,
+            desktop_port_setting::set_desktop_port,
             renderer_ready,
             clear_in_app_relaunch,
             reveal_main_window,
@@ -2755,6 +2774,7 @@ fn main() {
             }
 
             initialize_close_to_tray(app.handle());
+            browser_adblock::init(app.handle());
             keep_awake::initialize(app.handle());
             #[cfg(target_os = "linux")]
             {

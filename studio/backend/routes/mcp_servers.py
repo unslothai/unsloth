@@ -42,6 +42,7 @@ from core.inference.mcp_client import (
     in_failure_cooloff,
     clear_oauth_tokens_async,
     close_mcp_sessions,
+    complete_oauth_signin,
     invalidate_tool_cache,
     is_stdio,
     is_studio_tools,
@@ -51,6 +52,7 @@ from core.inference.mcp_client import (
     oauth_probe_error,
     parse_server_headers,
     parse_stdio_command,
+    pending_oauth_signins,
     probe_refusal,
     probe_timeout,
     read_resource_sync,
@@ -60,11 +62,14 @@ from core.inference.mcp_client import (
     stdio_mcp_enabled,
     stdio_probe_error,
     tool_visible_to,
+    until_signin,
 )
 from core.inference.mcp_config_import import parse_mcp_config
 from core.inference.mcp_image import image_input_mappings, image_mapping
 from models.mcp_servers import (
     BlenderTest,
+    McpOauthComplete,
+    McpOauthSignin,
     McpServerCreate,
     McpServerImportRequest,
     McpServerImportResult,
@@ -80,6 +85,7 @@ from models.mcp_servers import (
     McpUiToolCallResult,
 )
 from storage import mcp_servers_db
+from utils.account_context import current_account_id
 from utils.utils import safe_curated_detail, log_and_http_error
 
 logger = structlog.get_logger(__name__)
@@ -811,6 +817,10 @@ async def refresh_mcp_server_tools(
         if not stdio_mcp_enabled():
             raise HTTPException(status_code = 400, detail = stdio_mcp_disabled_reason())
 
+    return await _answer_before_signin(_refresh_tools(server_id, server))
+
+
+async def _refresh_tools(server_id: str, server: dict) -> McpServerProbeResult:
     use_oauth = bool(server.get("use_oauth"))
     stderr = StdioStderr()
     try:
@@ -933,6 +943,21 @@ async def test_mcp_server(
             # The saved token is keyed by URL and would answer for a host no sign-in has used yet.
             if stored.get("use_oauth") and callback_host != saved_host:
                 oauth["oauth_isolated"] = True
+    oauth.update(
+        oauth_client_kwargs(
+            {
+                "oauth_client_id": client_id,
+                "oauth_client_secret": client_secret,
+                "oauth_callback_host": callback_host,
+            }
+            if use_oauth
+            else {}
+        )
+    )
+    return await _answer_before_signin(_test_server(url, headers, use_oauth, oauth))
+
+
+async def _test_server(url: str, headers, use_oauth: bool, oauth: dict) -> McpServerProbeResult:
     stderr = StdioStderr()
     try:
         with capture_stdio_stderr(url, stderr):
@@ -941,15 +966,6 @@ async def test_mcp_server(
                 headers = headers,
                 timeout = probe_timeout(url, use_oauth),
                 use_oauth = use_oauth,
-                **oauth_client_kwargs(
-                    {
-                        "oauth_client_id": client_id,
-                        "oauth_client_secret": client_secret,
-                        "oauth_callback_host": callback_host,
-                    }
-                    if use_oauth
-                    else {}
-                ),
                 **oauth,
             )
     except Exception as exc:  # noqa: BLE001
@@ -963,6 +979,46 @@ async def test_mcp_server(
         return McpServerProbeResult(ok = False, error = oauth_probe_error(detail, exc, use_oauth))
 
     return McpServerProbeResult(ok = True, tool_count = len(tools))
+
+
+_signin_probes: dict[str, tuple[str, asyncio.Task]] = {}
+
+
+async def _answer_before_signin(probe) -> McpServerProbeResult:
+    # Behind a proxy (Cloudflare drops requests after ~100 s) the sign-in must not hold the request open.
+    task = await until_signin(probe)
+    if task.done():
+        return task.result()
+    probe_id = uuid.uuid4().hex
+    _signin_probes[probe_id] = (current_account_id(), task)
+    task.add_done_callback(
+        lambda _: asyncio.get_running_loop().call_later(600, _signin_probes.pop, probe_id, None)
+    )
+    return McpServerProbeResult(ok = False, probe_id = probe_id)
+
+
+@router.get("/probes/{probe_id}", response_model = McpServerProbeResult)
+async def get_signin_probe(probe_id: str):
+    account_id, task = _signin_probes.get(probe_id, (None, None))
+    if task is None or account_id != current_account_id():
+        raise HTTPException(status_code = 404, detail = "Connection check not found")
+    if not task.done():
+        return McpServerProbeResult(ok = False, probe_id = probe_id)
+    # Kept until the scheduled expiry: a client retrying a GET whose reply was lost must not get a 404.
+    return task.result()
+
+
+@router.get("/oauth/pending", response_model = list[McpOauthSignin])
+async def list_pending_oauth_signins():
+    return pending_oauth_signins()
+
+
+@router.post("/oauth/complete", status_code = 204)
+async def complete_pending_oauth_signin(payload: McpOauthComplete):
+    try:
+        await complete_oauth_signin(payload.callback_url)
+    except ValueError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from exc
 
 
 _UI_TIMEOUT = 60.0

@@ -3628,7 +3628,6 @@ def _adapter_fits_text_model(
 
                 from ..import_fixes import refuse_pickle_checkpoint_on_old_torch
 
-                # weights_only is only safe on torch >= 2.6 (CVE-2025-32434).
                 refuse_pickle_checkpoint_on_old_torch(path)
                 names = list(torch.load(path, map_location = "cpu", weights_only = True))
             break
@@ -6677,6 +6676,33 @@ def _forward_takes_use_cache(model) -> bool:
     return takes
 
 
+def _install_bucket_dataloader_hook(Trainer):
+    """Block CUDA graph length buckets: the train dataloader's collator pads each padded micro batch
+    to a bucket length while graphs may engage (_block_compile.install_bucket_collator). Only the
+    train dataloader holds the wrapper; trainer.data_collator is restored for eval and type checks."""
+    original = Trainer.get_train_dataloader
+    if getattr(original, "_unsloth_buckets", False):
+        return
+
+    @functools.wraps(original)
+    def get_train_dataloader(self, *args, **kwargs):
+        import sys
+
+        block_compile = sys.modules.get("unsloth.models._block_compile")
+        collator = getattr(self, "data_collator", None)
+        if block_compile is None or not hasattr(block_compile, "install_bucket_collator"):
+            return original(self, *args, **kwargs)
+        if not block_compile.install_bucket_collator(self):
+            return original(self, *args, **kwargs)
+        try:
+            return original(self, *args, **kwargs)
+        finally:
+            self.data_collator = collator
+
+    get_train_dataloader._unsloth_buckets = True
+    Trainer.get_train_dataloader = get_train_dataloader
+
+
 def _unsloth_pre_compute_loss(self, model, inputs, *args, **kwargs):
     num_items_in_batch = None
 
@@ -6747,6 +6773,7 @@ def _unsloth_pre_compute_loss(self, model, inputs, *args, **kwargs):
                 inputs["mm_token_type_ids"] = torch.zeros_like(inputs["input_ids"])
 
     _unsloth_fp16_amp_init_scale(self)
+    _unsloth_fp16_skip_watch(self)
     _unsloth_attach_accelerator_scaler(self, model)
     # QAT distillation: CE mixed with KD from the adapter-off, fake-quantizer-off base (models/_qat_distill.py).
     _qad = getattr(model, "_unsloth_qat_distill", None) or getattr(
@@ -6935,6 +6962,88 @@ def _unsloth_fp16_amp_init_scale(trainer):
     # The value is used as given on every rank, DDP included.
     scaler._init_scale = value
     return value
+
+
+_FP16_SKIP_WARN_AFTER = 3
+
+
+def _unsloth_fp16_skip_watch(trainer):
+    accelerator = getattr(trainer, "accelerator", None)
+    scaler = getattr(accelerator, "scaler", None)
+    if scaler is None or getattr(scaler, "_unsloth_fp16_skip_watch", False):
+        return None
+    if not callable(getattr(scaler, "update", None)):
+        return None
+    try:
+        scaler._unsloth_fp16_skip_watch = True
+    except Exception:
+        return None
+    if not getattr(scaler, "_enabled", True):
+        return None
+    original_update = scaler.update
+    state = {"last": None, "pending": None, "run": 0, "warned": False, "warned_low": False}
+
+    def judge(after, compare):
+        before, state["last"] = state["last"], after
+        if not compare or before is None:
+            return
+        # update() lowers the scale only after a step it skipped (found inf / NaN), and otherwise keeps or grows it.
+        if after >= before:
+            state["run"] = 0
+            return
+        state["run"] += 1
+        run = state["run"]
+        if run < _FP16_SKIP_WARN_AFTER:
+            return
+        if not state["warned"]:
+            state["warned"] = True
+            logger.warning(
+                f"Unsloth: float16 loss scaling skipped the last {run} optimizer steps (inf / NaN gradients at "
+                f"loss scale {before:g}), so those steps changed no weights. The scale halves after each skip "
+                "and training resumes once it fits. To start lower, set UNSLOTH_FP16_INIT_SCALE (e.g. 8192 or "
+                "1024) before importing Unsloth, or train in bfloat16 on a GPU that supports it."
+            )
+        if before <= 1.0 and not state["warned_low"]:
+            state["warned_low"] = True
+            logger.warning(
+                f"Unsloth: float16 gradients are still inf / NaN at loss scale {before:g} after {run} skipped "
+                "steps in a row, so the forward or backward most likely produces non-finite values that a lower "
+                "loss scale will not fix."
+            )
+
+    def update(new_scale = None):
+        if state["last"] is None:
+            # The scale the first step ran at: torch's or UNSLOTH_FP16_INIT_SCALE's start, or a resumed checkpoint's.
+            try:
+                state["last"] = float(scaler._init_scale)
+            except Exception:
+                pass
+        out = original_update(new_scale)
+        try:
+            pending, state["pending"] = state["pending"], None
+            if pending is not None:
+                snapshot, event, compare = pending
+                event.synchronize()
+                judge(float(snapshot.item()), compare)
+            scale = scaler._scale
+            if scale.is_cuda:
+                # No host sync in the step: judge it at the next update(), whose stream has long finished this one
+                # (fused AdamW never syncs inside GradScaler.step).
+                snapshot = scale.detach().to("cpu", non_blocking = True)
+                event = torch.cuda.Event()
+                event.record()
+                state["pending"] = (snapshot, event, new_scale is None)
+            else:
+                judge(float(scale.item()), new_scale is None)
+        except Exception:
+            pass
+        return out
+
+    try:
+        scaler.update = update
+    except Exception:
+        return None
+    return scaler
 
 
 def _unsloth_attach_accelerator_scaler(trainer, model):
@@ -7538,6 +7647,7 @@ def patch_gradient_accumulation_fix(Trainer):
                     Trainer.compute_loss = compute_loss
                 Trainer._old_compute_loss = Trainer.compute_loss
                 Trainer.compute_loss = _unsloth_pre_compute_loss
+                _install_bucket_dataloader_hook(Trainer)
     else:
         logger.warning_once(
             "Unsloth: We fixed a gradient accumulation bug, "
@@ -8028,6 +8138,7 @@ _TRAINER_INIT_ORDER = (
     "compute_metrics",
     "callbacks",
     "optimizers",
+    "optimizer_cls_and_kwargs",
 )
 
 
@@ -8277,7 +8388,15 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
             ep = ep,
         )
     backend = getattr(training_args, "context_parallel_backend", None) or layout.cp_backend
-    check_layout(layout, type(trainer), model, training_args, cp_backend = backend)
+    # The Trainer's optimizer_cls_and_kwargs overrides optim and optim_args.
+    optimizer_cls = None
+    if getattr(layout, "ep", 1) > 1:
+        override = _trainer_init_value(trainer, init, args, kwargs, "optimizer_cls_and_kwargs")
+        if isinstance(override, (tuple, list)) and override and isinstance(override[0], type):
+            optimizer_cls = override[0]
+    check_layout(
+        layout, type(trainer), model, training_args, cp_backend = backend, optimizer = optimizer_cls
+    )
     from ..parallel_capabilities import refuse_ep_shard_unaware_optimizer
 
     # A prebuilt Muon / Adafactor would step this rank's expert slices as whole parameters.
@@ -10418,7 +10537,10 @@ def _native_from_converted(model, adapter_name, folder):
 
 @contextlib.contextmanager
 def lora_relative_to_original_base(model):
-    # Merge reads the original W: s0 * [B * s / s0, -B0] @ [A; A0] (PEFT's path_initial_model_for_weight_conversion).
+    # Merge reads the original W: s0 * (B * s / s0 @ A - B0 @ A0), written as s0 * [B * s / s0 - B0, B0] @ [A; A - A0].
+    # PEFT's [B * s / s0, -B0] @ [A; A0] is the same product, but its two halves only cancel to the GEMM's rounding,
+    # which differs by CPU / BLAS kernel: an untrained export then moved near-zero weights by an ulp on some hosts.
+    # Both factor differences are exactly zero before training, so this form returns the checkpoint bit for bit.
     swapped = []
     try:
         for module in model.modules():
@@ -10433,17 +10555,22 @@ def lora_relative_to_original_base(model):
                     continue  # lora_alpha = 0: the base rewrite was a no-op
                 A, B = getattr(a, a_name), getattr(b, b_name)
                 swapped.append((module, k, module.scaling[k], a, a_name, A, b, b_name, B))
-                B_new = B.detach() * (module.scaling[k] / scaling0)
+                # At least float32: a bf16 / fp16 A - A0 or B - B0 rounds the trained difference itself.
+                # A0 / B0 go through the adapter's dtype first, so a cast after the snapshot still cancels.
+                work = torch.promote_types(torch.promote_types(A.dtype, B.dtype), torch.float32)
+                A_w, A0_w = A.detach().to(work), A0.to(A).to(work)
+                B_w, B0_w = B.detach().to(work), B0.to(B).to(work)
+                B_new = B_w * (module.scaling[k] / scaling0)
                 module.scaling[k] = scaling0
                 setattr(
                     a,
                     a_name,
-                    torch.nn.Parameter(torch.cat([A.detach(), A0.to(A)], 0), requires_grad = False),
+                    torch.nn.Parameter(torch.cat([A_w, A_w - A0_w], 0), requires_grad = False),
                 )
                 setattr(
                     b,
                     b_name,
-                    torch.nn.Parameter(torch.cat([B_new, -B0.to(B_new)], 1), requires_grad = False),
+                    torch.nn.Parameter(torch.cat([B_new - B0_w, B0_w], 1), requires_grad = False),
                 )
         yield
     finally:
@@ -10675,11 +10802,31 @@ class TorchAOConfig:
     prequantization_transform: Optional[Callable[[torch.nn.Module], None]] = None
 
 
+def _untie_config_embeddings(config) -> bool:
+    if config is None:
+        return False
+    thinker = getattr(config, "thinker_config", None)
+    seen = set()
+    untied = False
+    for cfg in (
+        config,
+        getattr(config, "text_config", None),
+        thinker,
+        getattr(thinker, "text_config", None),
+    ):
+        if cfg is None or id(cfg) in seen:
+            continue
+        seen.add(id(cfg))
+        if getattr(cfg, "tie_word_embeddings", False):
+            cfg.tie_word_embeddings = False
+            untied = True
+    return untied
+
+
 def _untie_input_output_embeddings(model: torch.nn.Module) -> None:
     """Untie input/output embeddings in a HuggingFace model, in-place, so they can be quantized differently."""
 
-    if hasattr(model.config, "tie_word_embeddings"):
-        model.config.tie_word_embeddings = False
+    _untie_config_embeddings(getattr(model, "config", None))
 
     in_emb = model.get_input_embeddings()
     out_proj = model.get_output_embeddings() or getattr(model, "lm_head", None)
@@ -11442,12 +11589,17 @@ def _convert_torchao_model(model):
 
     in_emb = model.get_input_embeddings()
     out_proj = model.get_output_embeddings() or getattr(model, "lm_head", None)
+    in_emb_quantized = in_emb is not None and isinstance(in_emb.weight, TorchAOBaseTensor)
+    out_proj_quantized = out_proj is not None and isinstance(out_proj.weight, TorchAOBaseTensor)
     kwargs = {}
-    if isinstance(in_emb.weight, TorchAOBaseTensor) or (
-        out_proj is not None and isinstance(out_proj.weight, TorchAOBaseTensor)
-    ):
+    if in_emb_quantized or out_proj_quantized:
         kwargs["include_input_output_embeddings"] = True
         kwargs["modules_to_not_convert"] = []
+        # Quantized embeddings break weight sharing; a tied config makes from_pretrained() crash in torch.equal().
+        if _untie_config_embeddings(getattr(model, "config", None)):
+            import inspect
+            if "untie_embedding_weights" in inspect.signature(TorchAoConfig.__init__).parameters:
+                kwargs["untie_embedding_weights"] = True
 
     quant_config = ModuleFqnToConfig(module_to_fqn_dict)
     quantization_config = TorchAoConfig(quant_type = quant_config, **kwargs)
@@ -12545,7 +12697,14 @@ def _record_qat_engagement(
     name = "qat:" + (scheme if isinstance(scheme, str) else "custom")
     count = sum(1 for m in model.modules() if "FakeQuantized" in type(m).__name__) + expert_stacks
     record(model, name, count)
-    require(name, count, "no Linear / Embedding layer matched the scheme's filters")
+    why = "no Linear / Embedding layer matched the scheme's filters"
+    if not require(name, count, why):
+        warnings.warn(
+            f"Unsloth: qat_scheme = {scheme if isinstance(scheme, str) else 'custom'!r} fake-quantizes no layer "
+            f"of this model ({why}, e.g. in_features below the scheme's group size), so training runs without "
+            "QAT. UNSLOTH_STRICT_ENGAGE=1 raises instead.",
+            stacklevel = 3,
+        )
 
 
 def patch_hf_quantizer():
@@ -13177,25 +13336,7 @@ def _training_reserve_bytes(
     return reserve, seq_len
 
 
-from .._gc_kwargs import _skip_aware_flag
-
-
-def _gc_keep_layers_env():
-    """UNSLOTH_GC_KEEP_LAYERS: K, max, auto or 0 (off); None when unset (the default applies)."""
-    value = os.environ.get("UNSLOTH_GC_KEEP_LAYERS", "").strip().lower()
-    if value == "":
-        return None
-    if value == "0":
-        return 0
-    if value in ("auto", "max"):
-        return value
-    try:
-        return max(0, int(value))
-    except ValueError:
-        logger.warning(
-            f"Unsloth: UNSLOTH_GC_KEEP_LAYERS = {value!r} is not K, max or auto; ignored."
-        )
-        return 0
+from .._gc_kwargs import _skip_aware_flag, _gc_keep_layers_env
 
 
 def _gc_keep_max_bytes(device = None):
@@ -14591,12 +14732,22 @@ def skip_checkpointing(model, layers = 0):
         if planner is not None:
             planner.remove()
             planner.unmark()
+    # Any new value, "auto" included, replaces an earlier keep count (UNSLOTH_GC_KEEP_LAYERS at load).
+    previous = getattr(model, "_unsloth_kept_layers", None)
+    if previous:
+        layer_list = find_decoder_layers(model)
+        for i in previous:
+            if 0 <= i < len(layer_list):
+                layer_list[i].__dict__.pop("_unsloth_skip_checkpoint", None)
+        model._unsloth_kept_layers = []
     if not layers:
         return []
     if layers == "auto":
         _AutoCheckpointSkip.install(model, quiet = quiet)
         return []
-    return _mark_checkpoint_skips(model, layers)
+    chosen = _mark_checkpoint_skips(model, layers)
+    model._unsloth_kept_layers = list(chosen)
+    return chosen
 
 
 def _mark_checkpoint_skips(model, layers):
@@ -14649,6 +14800,17 @@ def usable_cuda_bytes(device):
     if fraction < 1.0:
         usable = min(usable, int(total * fraction) - allocated)
     return max(0, int(usable))
+
+
+def capped_cuda_free_bytes(device):
+    """Free bytes on `device`, capped at set_per_process_memory_fraction's budget (`fraction * total - allocated`)."""
+    free, total = torch.cuda.mem_get_info(device)
+    fraction = _memory_fraction(device)
+    if 0.0 < fraction < 1.0:
+        free = max(
+            0, min(int(free), int(total * fraction) - int(torch.cuda.memory_allocated(device)))
+        )
+    return free
 
 
 def remember_offload_max_memory(model, planner_kwargs):
@@ -16548,6 +16710,12 @@ def attach_offload_layers(
             for key, value in vars(ref).items():
                 if key.startswith("_") or key in vars(module):
                     continue
+                if isinstance(value, types.MethodType):
+                    # A forward bound to layers[0]'s module runs layers[0]'s weights: rebind it to this
+                    # module, and skip it when the tail module is another class (an FP4 / compressed head).
+                    if value.__self__ is not ref or type(module) is not type(ref):
+                        continue
+                    value = types.MethodType(value.__func__, module)
                 if not isinstance(value, (torch.Tensor, torch.nn.Module)):
                     setattr(module, key, value)
         layers.append(layer)

@@ -576,12 +576,13 @@ def get_lora_parameters(proj):
                 W_quant = getattr(base_layer, "weight_scale", None)
 
     if getattr(base_layer, "quant_method", None) == "fp8" or (
-        # FP8Linear keeps block_size on the module: carry it so a one-column grid is not read as per-row.
+        # Kernels assume 128 x 128: tag other block sizes and multi-row one-column grids (else read as per-row).
         W.dtype in _FP8_WEIGHT_DTYPES
         and getattr(base_layer, "block_size", None) is not None
-        and getattr(W_quant, "ndim", 0) == 2
-        and W_quant.shape[1] == 1
-        and W_quant.numel() > 1
+        and (
+            list(base_layer.block_size) != [128, 128]
+            or (getattr(W_quant, "ndim", 0) == 2 and W_quant.shape[1] == 1 and W_quant.numel() > 1)
+        )
     ):
         W.block_size = getattr(base_layer, "block_size", None) or [128, 128]
         # A decompressed compressed-tensors layer keeps quant_method == "fp8" while its weight is back to
@@ -651,12 +652,13 @@ def get_lora_parameters_bias(proj, _master = False):
                 W_quant = getattr(base_layer, "weight_scale", None)
 
     if getattr(base_layer, "quant_method", None) == "fp8" or (
-        # FP8Linear keeps block_size on the module: carry it so a one-column grid is not read as per-row.
+        # Kernels assume 128 x 128: tag other block sizes and multi-row one-column grids (else read as per-row).
         W.dtype in _FP8_WEIGHT_DTYPES
         and getattr(base_layer, "block_size", None) is not None
-        and getattr(W_quant, "ndim", 0) == 2
-        and W_quant.shape[1] == 1
-        and W_quant.numel() > 1
+        and (
+            list(base_layer.block_size) != [128, 128]
+            or (getattr(W_quant, "ndim", 0) == 2 and W_quant.shape[1] == 1 and W_quant.numel() > 1)
+        )
     ):
         W.block_size = getattr(base_layer, "block_size", None) or [128, 128]
         # A decompressed compressed-tensors layer keeps quant_method fp8 but has no quant state.
@@ -875,9 +877,23 @@ def _nf4_kernels_failed(error):
     return True
 
 
+def _inference_mode_unless_traced(f):
+    """inference_mode, except while compiling with grad on: AOT can't trace an inference-mode region and a
+    dequant saved for backward can't be an inference tensor."""
+    inference = torch.inference_mode()(f)
+
+    @functools.wraps(f)
+    def wrapper(*args, **kwargs):
+        if torch.compiler.is_compiling() and torch.is_grad_enabled():
+            return f(*args, **kwargs)
+        return inference(*args, **kwargs)
+
+    return wrapper
+
+
 if DEVICE_TYPE == "xpu" and HAS_XPU_STREAM:
 
-    @torch.inference_mode
+    @_inference_mode_unless_traced
     def fast_dequantize(
         W,
         quant_state = None,
@@ -1153,7 +1169,7 @@ elif DEVICE_TYPE in ("cuda", "hip") and HAS_CUDA_STREAM:
 
 else:
 
-    @torch.inference_mode
+    @_inference_mode_unless_traced
     def fast_dequantize(
         W,
         quant_state = None,

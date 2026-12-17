@@ -130,6 +130,9 @@ function askUserSkipped(_lastUserText: any, _skipMessage: any): boolean {
 function translate(key: string): string {
   return key;
 }
+// The composer's Create image switch (#23782), off as on a fresh install. The count and the
+// request both read useCreateImageStore for localMediaToolsForTurn, so parity holds either way.
+const useCreateImageStore: any = { getState: () => ({ enabled: false }) };
 // No global system prompt, as on a fresh install; the count and the request both read it.
 const useGlobalSystemPromptStore: any = {
   getState: () => ({ systemPrompt: "", systemVariables: "" }),

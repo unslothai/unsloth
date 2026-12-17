@@ -18,7 +18,6 @@ from utils.reasoning_levels import closest_effort
 CHARACTER_CHAT_SETTINGS = {
     "toolsEnabled": False,
     "codeToolsEnabled": False,
-    "imageToolsEnabled": False,
     "webFetchToolsEnabled": False,
     "deepResearchEnabled": False,
     "artifactsEnabled": False,

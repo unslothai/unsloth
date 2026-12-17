@@ -858,27 +858,35 @@ def run(page) -> None:
     report["page_errors"] = page.evaluate("() => window.__settingsSmoke.errors()")
 
 
-# (label key, section title key) for each control moved out of Appearance into the Chat tab.
-# test_settings_tabs_composer_search_sections.py checks these against chat-tab.tsx, so a later
-# regrouping fails there in the unit tests instead of only in this browser run.
+# (label key, home tab, section title key) for each composer control that has moved between the
+# Chat and Appearance tabs: search must route it to its one home, and the other tab must not render
+# it. test_settings_tabs_composer_search_sections.py checks these against the tab sources, so a
+# later regrouping fails there in the unit tests instead of only in this browser run.
 COMPOSER_SEARCH_SECTIONS = (
-    ("settings.appearance.custom.chatWidth.label", "settings.chat.groups.customization.title"),
-    ("settings.chat.composerPosition", "settings.chat.groups.customization.title"),
-    ("chatBackground.outline", "settings.chat.groups.customization.title"),
-    ("settings.appearance.custom.sentAttachments.label", "settings.general.chatDefaults"),
+    # The composer's look lives in Appearance > Composer (#23875).
+    (
+        "settings.appearance.custom.chatWidth.label",
+        "appearance",
+        "settings.appearance.composer.title",
+    ),
+    ("settings.chat.composerPosition", "appearance", "settings.appearance.composer.title"),
+    ("chatBackground.outline", "appearance", "settings.appearance.composer.title"),
+    ("settings.appearance.custom.sentAttachments.label", "chat", "settings.general.chatDefaults"),
 )
+_OTHER_TAB = {"chat": "appearance", "appearance": "chat"}
 
 
 def run_composer_search(page) -> None:
-    """Composer controls moved from Appearance must stay searchable in the Chat tab (chat-tab.tsx)."""
+    """Composer controls moved between Chat and Appearance render in one tab and search finds them there."""
     results = []
-    for key, section_key in COMPOSER_SEARCH_SECTIONS:
+    for key, home, section_key in COMPOSER_SEARCH_SECTIONS:
         label = en_string(key)
+        other = _OTHER_TAB[home]
         close_dialog(page)
-        open_dialog(page, "appearance")
+        open_dialog(page, other)
         settle_panel(page)
         if label in snapshot(page).get("labels", []):
-            fail(f"composer search: '{label}' still renders in Appearance")
+            fail(f"composer search: '{label}' still renders in {other}, not only in {home}")
         search = page.locator('div[role="dialog"] aside input').first
         search.fill(label)
         entry = page.locator('div[role="dialog"] aside').get_by_role(
@@ -902,7 +910,7 @@ def run_composer_search(page) -> None:
             }"""
         )
         results.append(state)
-        if state != {"tab": "chat", "label": label, "section": en_string(section_key)}:
+        if state != {"tab": home, "label": label, "section": en_string(section_key)}:
             fail(f"composer search: '{label}' reached {state}")
     report["composer_search"] = results
     report["steps"].append("composer-search")

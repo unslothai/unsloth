@@ -7,13 +7,23 @@ import test from "node:test";
 import { skillLoadCardEvent } from "../src/features/chat/api/skill-load-event.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
-let nextResponse: () => Response = () => new Response(null, { status: 500 });
+let nextResponse: (url: string, init?: { signal?: AbortSignal }) => Response | Promise<Response> =
+  () => new Response(null, { status: 500 });
+const fetched: {
+  url: string;
+  method?: string;
+  headers: Record<string, string>;
+  options?: { retryNetworkErrors?: boolean };
+}[] = [];
 
 const { streamChatCompletions, StreamInterruptedError: Interrupted } =
   loadWithStubs<{
     streamChatCompletions: (
       payload: unknown,
       signal: AbortSignal,
+      loadedContextLength?: number | null,
+      kvCacheHint?: boolean,
+      options?: { resumable?: { id: string; stop: () => void } },
     ) => AsyncGenerator<unknown>;
     StreamInterruptedError: new () => Error;
   }>(new URL("../src/features/chat/api/chat-api.ts", import.meta.url), {
@@ -22,7 +32,16 @@ const { streamChatCompletions, StreamInterruptedError: Interrupted } =
       new URL("../src/features/chat/api/thread-read-cache.ts", import.meta.url),
       {},
     ),
-    "@/features/auth": { authFetch: async () => nextResponse() },
+    "@/features/auth": {
+      authFetch: async (
+        url: string,
+        init?: { headers?: Record<string, string>; signal?: AbortSignal; method?: string },
+        options?: { retryNetworkErrors?: boolean },
+      ) => {
+        fetched.push({ url, method: init?.method, headers: init?.headers ?? {}, options });
+        return nextResponse(url, init);
+      },
+    },
     "@/lib/format-fastapi-error": { formatApiErrorBody: () => null },
     "@/lib/sse-framing": loadWithStubs(new URL("../src/lib/sse-framing.ts", import.meta.url), {}),
     "../types": {},
@@ -93,29 +112,155 @@ async function drain(signal: AbortSignal) {
 }
 
 test("a socket dropped mid-stream reads as an interruption, not a failed generation", async () => {
-  nextResponse = () =>
-    new Response(droppingStream(new TypeError("Load failed")), {
-      status: 200,
-      headers: { "content-type": "text/event-stream" },
-    });
+  nextResponse = () => new Response(droppingStream(new TypeError("Load failed")), { status: 200 });
   await assert.rejects(drain(new AbortController().signal), Interrupted);
 });
 
 test("other stream errors and a Stop keep their own error", async () => {
-  nextResponse = () =>
-    new Response(droppingStream(new RangeError("decoder")), {
-      status: 200,
-    });
+  nextResponse = () => new Response(droppingStream(new RangeError("decoder")), { status: 200 });
   await assert.rejects(drain(new AbortController().signal), RangeError);
-
   const stop = new AbortController();
   stop.abort();
-  nextResponse = () =>
-    new Response(droppingStream(new TypeError("aborted")), {
-      status: 200,
-    });
-  await assert.rejects(
-    drain(stop.signal),
-    (error: unknown) => !(error instanceof Interrupted),
+  nextResponse = () => new Response(droppingStream(new TypeError("aborted")), { status: 200 });
+  await assert.rejects(drain(stop.signal), (error: unknown) => !(error instanceof Interrupted));
+});
+
+const sse = (text: string) => new Response(new TextEncoder().encode(text), { status: 200 });
+const gone = () => new Response(null, { status: 404 });
+const deletes: string[] = [];
+const STREAM_ID = "0123456789abcdef0123456789abcdef";
+const resumable = () => ({ id: STREAM_ID, stop: () => void deletes.push(STREAM_ID) });
+const FIRST = 'data: {"choices":[{"delta":{"content":"Hel"}}]}\n\n';
+const TOOL_ROUND = 'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\n';
+const REST =
+  'data: {"choices":[{"delta":{"content":"lo"}}]}\n\n' +
+  'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n';
+
+async function drainResumable() {
+  fetched.length = 0;
+  deletes.length = 0;
+  const content: string[] = [];
+  for await (const chunk of streamChatCompletions(
+    { model: "m", messages: [], stream: true } as never,
+    new AbortController().signal,
+    null,
+    false,
+    { resumable: resumable() },
+  )) {
+    const delta = (chunk as { choices?: { delta?: { content?: string } }[] }).choices?.[0]?.delta;
+    if (delta?.content) content.push(delta.content);
+  }
+  return content.join("");
+}
+
+async function withClock<T>(t: { mock: { timers: { tick: (ms: number) => void } } }, run: Promise<T>) {
+  let settled = false;
+  run.then(() => (settled = true), () => (settled = true));
+  for (let i = 0; i < 1_000 && !settled; i++) {
+    await new Promise((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(5_000);
+  }
+  assert.ok(settled, "still waiting long after the recovery window");
+  return run;
+}
+
+test("a dropped stream reattaches from its byte offset and keeps the whole reply", async () => {
+  nextResponse = (url) =>
+    url.includes("/resume/") ? sse(REST) : new Response(droppingStream(new TypeError("x")), { status: 200 });
+  assert.equal(await drainResumable(), "Hello");
+  const [post, resume] = fetched;
+  assert.equal(post.headers["X-Unsloth-Resumable-Stream"], STREAM_ID);
+  assert.equal(post.options?.retryNetworkErrors, false);
+  assert.equal(resume.method, "POST");
+  assert.equal(resume.url, `/v1/chat/completions/resume/${STREAM_ID}?offset=${FIRST.length}`);
+  assert.deepEqual(deletes, []);
+});
+
+test("a clean close mid-reply, even after a tool round, reattaches", async () => {
+  nextResponse = (url) => (url.includes("/resume/") ? sse(REST) : sse(FIRST + TOOL_ROUND));
+  assert.equal(await drainResumable(), "Hello");
+});
+
+test("a reply the server no longer has reads as interrupted and is stopped", async () => {
+  nextResponse = (url) => (url.includes("/resume/") ? gone() : sse(FIRST + TOOL_ROUND));
+  await assert.rejects(drainResumable(), Interrupted);
+  assert.deepEqual(deletes, [STREAM_ID]);
+});
+
+test("a reply ending on finish_reason without [DONE] completes once the server says it was read", async () => {
+  const last = 'data: {"choices":[{"delta":{"content":"lo"},"finish_reason":"stop"}]}\n\n';
+  nextResponse = (url) =>
+    url.includes("/resume/") ? new Response(null, { status: 204 }) : sse(FIRST + last);
+  assert.equal(await drainResumable(), "Hello");
+  assert.deepEqual(deletes, []);
+});
+
+test("a lost POST reattaches from 0, waiting while it is still queued", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
+  let resumes = 0;
+  nextResponse = (url) => {
+    if (!url.includes("/resume/")) throw Object.assign(new Error("down"), { unslothTransportFailure: true });
+    resumes += 1;
+    return resumes < 3 ? gone() : sse(FIRST + REST);
+  };
+  assert.equal(await withClock(t, drainResumable()), "Hello");
+  assert.equal(fetched[1].url, `/v1/chat/completions/resume/${STREAM_ID}?offset=0`);
+  assert.deepEqual(deletes, []);
+});
+
+test("recovery that never hears back gives up, fails the turn and stops it", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
+  nextResponse = (url) => {
+    if (url.includes("/resume/")) throw new TypeError("offline");
+    return sse(FIRST + TOOL_ROUND);
+  };
+  await assert.rejects(withClock(t, drainResumable()), Interrupted);
+  assert.deepEqual(deletes, [STREAM_ID]);
+});
+
+test("a proxy closing every reattach before any byte still gives up and stops the reply", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
+  nextResponse = (url) => (url.includes("/resume/") ? sse("") : sse(FIRST + TOOL_ROUND));
+  await assert.rejects(withClock(t, drainResumable()), Interrupted);
+  assert.deepEqual(deletes, [STREAM_ID]);
+});
+
+function stallingStream(): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(FIRST));
+    },
+  });
+}
+
+async function readOneThenStop(options: { resumable?: boolean; reason?: unknown; abort?: boolean }) {
+  fetched.length = 0;
+  deletes.length = 0;
+  nextResponse = () => new Response(stallingStream(), { status: 200 });
+  const stop = new AbortController();
+  const stream = streamChatCompletions(
+    { model: "m", messages: [], stream: true } as never,
+    stop.signal,
+    null,
+    false,
+    options.resumable ? { resumable: resumable() } : undefined,
   );
+  await stream.next();
+  if (options.abort !== false) stop.abort(options.reason);
+  await stream.return(undefined);
+  return fetched[0]?.headers["X-Unsloth-Resumable-Stream"];
+}
+
+test("Stop, or a reader giving up, ends the server's generation", async () => {
+  assert.equal(await readOneThenStop({ resumable: true }), STREAM_ID);
+  assert.deepEqual(deletes, [STREAM_ID]);
+  await readOneThenStop({ resumable: true, abort: false });
+  assert.deepEqual(deletes, [STREAM_ID]);
+});
+
+test("an unmount that detaches, or a non-resumable stream, sends no stream id or stop", async () => {
+  await readOneThenStop({ resumable: true, reason: { detach: true } });
+  assert.deepEqual(deletes, []);
+  assert.equal(await readOneThenStop({}), undefined);
+  assert.deepEqual(deletes, []);
 });

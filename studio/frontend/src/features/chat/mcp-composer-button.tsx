@@ -4,6 +4,7 @@
 import { usePlusNestedSubClass } from "@/components/assistant-ui/plus-menu-parts";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { MenuTickIcon } from "@/lib/tick-icon";
+import { openExternalLink } from "@/lib/open-link";
 import { cn } from "@/lib/utils";
 import { Cancel01Icon, McpServerIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -57,6 +58,7 @@ import { BlenderMcpSetup } from "./blender-mcp-setup";
 import { ChatMcpServersDialog } from "./chat-mcp-servers-dialog";
 import { EDITOR_MCP } from "./editor-mcp-catalog";
 import { EditorMcpSetup } from "./editor-mcp-setup";
+import { mcpSigninName, usePendingMcpSignins } from "./mcp-oauth-signins";
 import {
   UNSLOTH_STUDIO_TOOLS_MCP_URL,
   normalizeMcpUrl,
@@ -101,6 +103,7 @@ const MCP_PRESETS: readonly McpPreset[] = [
 
 // One toast per refusal, not one per reply or per composer.
 const warnedRefusals = new Map<string, string>();
+const announcedSignins = new Set<string>();
 
 /** `watch` is off for the + panel's copy: one instance refreshing after each reply is enough. */
 function McpMoreSubContent({ children }: { children: ReactNode }) {
@@ -250,6 +253,38 @@ export function useMcpMenu({
       }
     });
   }, [replying, refresh, watch]);
+
+  const signins = usePendingMcpSignins(
+    watch &&
+      replying &&
+      !dialogOpen &&
+      servers.some((server) => server.is_enabled && server.use_oauth),
+  );
+  useEffect(() => {
+    const waiting = new Set(signins.map((signin) => signin.authorization_url));
+    for (const id of announcedSignins) {
+      if (!waiting.has(id)) {
+        announcedSignins.delete(id);
+        toast.dismiss(id);
+      }
+    }
+    for (const signin of signins) {
+      if (announcedSignins.has(signin.authorization_url)) continue;
+      announcedSignins.add(signin.authorization_url);
+      toast(`Sign in to "${mcpSigninName(signin, servers)}"`, {
+        id: signin.authorization_url,
+        description: "Its tools are waiting for this sign-in.",
+        duration: Infinity,
+        action: {
+          label: "Sign in",
+          onClick: () => {
+            openExternalLink(signin.authorization_url);
+            setDialogOpen(true);
+          },
+        },
+      });
+    }
+  }, [signins, servers, setDialogOpen]);
 
   // Load the server list on mount, and again when the dialog closes: it can be opened from the
   // chord as well as from this menu.
