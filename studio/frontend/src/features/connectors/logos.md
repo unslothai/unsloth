@@ -9,6 +9,8 @@ for its artwork on the Studio origin.
 | --- | --- |
 | Dropbox | [Dropbox logo kit](https://brand.dropbox.com/logo), `Logos/Dropbox/Glyph/Glyph_128.svg`. The file includes transparent padding. |
 | Discord | [Discord branding](https://discord.com/branding), `Discord-Symbol-Blurple.svg`. |
+| Gmail, Google Drive, Calendar, Sheets, Docs, Slides | 2026 icons from `www.gstatic.com/images/branding/productlogos/<product>_2026/v2/web/192px.svg` (Sheets: `sheets_2026q3/v1`), as used on workspace.google.com. |
+| Google Workspace | Gradient G, `www.gstatic.com/images/branding/googleg_gradient/2x/googleg_gradient_standard_48dp.png`. |
 | Hugging Face | Reuses the model hub's `public/hub/profile/logo/hf.svg`. |
 | Atlassian | Logo mark from the atlassian.com header (`#1868DB`). |
 | Airtable, Intercom, monday.com | [gilbarbara/logos](https://github.com/gilbarbara/logos): `airtable.svg`, `intercom-icon.svg`, `monday-icon.svg`. |

@@ -218,23 +218,22 @@ export function CopyField({ id, value, label }: { id: string; value: string; lab
 const SVG_LOGO_IDS = new Set([
   "slack", "notion", "hubspot", "zapier", "github", "atlassian", "airtable", "clickup", "intercom",
   "webflow", "stripe", "supabase", "discord", "dropbox", "canva", "monday", "linear", "posthog",
-]);
-
-const PNG_LOGO_IDS = new Set([
   "gmail", "google-drive", "google-calendar", "google-sheets", "google-docs", "google-slides",
 ]);
+
+// Google publishes the gradient G only as a PNG.
+const PNG_LOGO_IDS = new Set(["google-workspace"]);
 
 const DARK_INVERT = new Set(["notion", "github", "intercom"]);
 // Multi-colour marks with a black part: `<id>-dark.svg` swaps it for white.
 const DARK_VARIANT = new Set(["posthog"]);
 
 // Bump when replacing a file under connector-logos: Studio serves them with max-age=86400.
-const LOGO_VERSION = 3;
+const LOGO_VERSION = 4;
 
 function connectorLogoSrc(connectorId: string | null | undefined): string | undefined {
   const base = import.meta.env.BASE_URL;
   if (!connectorId) return undefined;
-  if (connectorId === "google-workspace") return `${base}provider-logos/google-g.svg`;
   if (connectorId === "huggingface") return `${base}hub/profile/logo/hf.svg`;
   if (PNG_LOGO_IDS.has(connectorId)) return `${base}connector-logos/${connectorId}.png?v=${LOGO_VERSION}`;
   return SVG_LOGO_IDS.has(connectorId) ? `${base}connector-logos/${connectorId}.svg?v=${LOGO_VERSION}` : undefined;
