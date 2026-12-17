@@ -10218,7 +10218,7 @@ def _as_local_scan_folder_request(request, owner_session: bool):
     if getattr(request, "engine", None) == "strata":
         from core.inference.engine_strata import QWEN4_REPO, is_qwen4_catalog_selection
 
-        # Strata refuses a local copy of its catalog builds; the launch links any cached copy.
+        # Strata needs the catalog build's name with a local copy; the launch gives it both.
         if is_qwen4_catalog_selection(identifier, request.gguf_variant):
             return request
         # The picker sends other Qwen4 quants by repo id too; Strata's import check needs the path.
