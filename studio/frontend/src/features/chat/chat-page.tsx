@@ -3890,18 +3890,29 @@ export function ChatPage({
         ? `compare:${view.pairId}`
         : `project:${view.projectId}`;
 
-  // Per draft: a project reuses its route for successive drafts. A saved project chat keeps it on its thread route.
+  // Bare /chat has no nonce. Give each draft a private drop target and
+  // carry it over as soon as history assigns an ID, even before navigation.
+  const implicitDropTarget = useRef<string | null>(null);
+  if (view.mode === "single" && !search.thread && !view.newThreadNonce) {
+    if (!view.threadId) {
+      implicitDropTarget.current ??= `single:implicit:${createThreadNonce()}`;
+    } else if (implicitDropTarget.current) {
+      if (!nativeAttachmentScopesByThread.current.has(view.threadId)) {
+        nativeAttachmentScopesByThread.current.set(view.threadId, implicitDropTarget.current);
+      }
+      implicitDropTarget.current = null;
+    }
+  } else {
+    implicitDropTarget.current = null;
+  }
+
   const nativeAttachmentTargetKey =
     view.mode === "project"
       ? `project:${view.projectId}:${projectNewThreadNonce}`
       : view.mode === "single" && view.threadId
         ? nativeAttachmentScopesByThread.current.get(view.threadId) ?? artifactViewKey
-        : artifactViewKey;
-
-  const attachmentScope =
-    view.mode === "single" && !search.thread && !search.new && !search.project
-      ? "single:implicit"
-      : nativeAttachmentTargetKey;
+        : implicitDropTarget.current ?? artifactViewKey;
+  const attachmentScope = nativeAttachmentTargetKey;
 
   // Kept mounted behind compare: unmounting detaches the runtime and the backend cancels the run.
   const keptBaseViewRef = useRef<{
@@ -4002,7 +4013,7 @@ export function ChatPage({
       routed = true;
       // Native drops can finish registering after the URL changes. Keep this
       // draft's unique target so both callbacks and the composer use it.
-      if (view.mode === "single" && view.newThreadNonce) {
+      if (view.mode === "single" && !view.threadId) {
         nativeAttachmentScopesByThread.current.set(unroutedThreadId, nativeAttachmentTargetKey);
       }
       navigate({
