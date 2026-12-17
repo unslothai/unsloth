@@ -8904,6 +8904,7 @@ export const de = {
       jobRunning: "{name} läuft",
       approvals: "{count} ausstehend",
       reconnecting: "Verbindung wird wiederhergestellt…",
+      contextTitle: "Die Unterhaltung belegte bei der letzten Antwort von Claw {tokens} Tokens von {window} des Modells. Sende /context für eine neue Zählung.",
       working: "Arbeitet {time}",
       workingShort: "Arbeitet",
       openSettings: "Einstellungen",
@@ -8934,6 +8935,7 @@ export const de = {
       backToConversation: "Zurück zur Unterhaltung",
       approvalWaiting: "Wartet oben auf deine Freigabe.",
       approvalWaitingPanel: "Wartet im Browser-Panel auf deine Antwort.",
+      preparing: "Antwort wird vorbereitet…",
       commandHint: "Befehle",
     },
     queue: {
@@ -8941,7 +8943,11 @@ export const de = {
       sending: "Wird gesendet…",
       fromTelegram: "Von Telegram",
       fromWindow: "Aus diesem Fenster",
-      remove: "Zurücknehmen",
+      remove: "Entfernen",
+      removeOne: "„{text}“ aus der Warteschlange entfernen",
+      removeHint: "Diese Nachricht zurückziehen, bevor Claw antwortet",
+      alreadyStarted: "Auf diese Nachricht wird bereits geantwortet. Mit Stopp beendest du die Antwort.",
+      removeFailed: "Die Nachricht konnte nicht entfernt werden.",
       files: "{count} Datei(en)",
     },
     cards: {

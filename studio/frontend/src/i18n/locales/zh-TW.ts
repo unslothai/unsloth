@@ -8821,6 +8821,7 @@ export const zhTW = {
       jobRunning: "{name} 執行中",
       approvals: "{count} 項等候中",
       reconnecting: "正在重新連線…",
+      contextTitle: "在 Claw 上次回覆時，對話占用了模型 {window} 中的 {tokens} 個 token。傳送 /context 可重新計算。",
       working: "處理中 {time}",
       workingShort: "處理中",
       openSettings: "設定",
@@ -8851,6 +8852,7 @@ export const zhTW = {
       backToConversation: "返回對話",
       approvalWaiting: "正在等候您在上方核准。",
       approvalWaitingPanel: "正在等候您在瀏覽器面板中回覆。",
+      preparing: "正在準備回覆…",
       commandHint: "指令",
     },
     queue: {
@@ -8858,7 +8860,11 @@ export const zhTW = {
       sending: "正在傳送…",
       fromTelegram: "來自 Telegram",
       fromWindow: "來自這個視窗",
-      remove: "收回",
+      remove: "移除",
+      removeOne: "從佇列中移除「{text}」",
+      removeHint: "在 Claw 回答之前撤回這則訊息",
+      alreadyStarted: "這則訊息已在回覆中。使用「停止」結束回覆。",
+      removeFailed: "無法移除這則訊息。",
       files: "{count} 個檔案",
     },
     cards: {

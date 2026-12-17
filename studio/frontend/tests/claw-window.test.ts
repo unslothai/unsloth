@@ -121,7 +121,34 @@ test("a turn's start and end mark the claw busy and reload the thread", () => {
     status: "completed",
   });
   assert.equal(finished.state.status?.turn.active, false);
-  assert.deepEqual(finished.effects.map((effect) => effect.kind), ["historyUpdated", "turnFinished"]);
+  // The meter reads the conversation's new size from the status.
+  assert.deepEqual(finished.effects.map((effect) => effect.kind), [
+    "historyUpdated",
+    "refetchStatus",
+    "turnFinished",
+  ]);
+});
+
+test("a turn is busy from its start, before its run exists", () => {
+  // Sent while the model is still checked or loaded: no run yet, the window says it prepares.
+  const early = applyClawEvent(state(), { seq: 1, time: 100, type: "turn_started", run_id: null, thread_id: "t1" });
+  assert.equal(early.state.status?.turn.active, true);
+  assert.equal(early.state.status?.turn.run_id, null);
+  const live = applyClawEvent(early.state, { seq: 2, time: 900, type: "turn_started", run_id: "claw-1", thread_id: "t1" });
+  assert.equal(live.state.status?.turn.run_id, "claw-1");
+  assert.equal(live.state.status?.turn.started_at, 100);
+  const composer = readSrc("features/claw/chat/claw-composer.tsx");
+  assert.match(composer, /status\?\.turn\.active === true &&\s*!status\.turn\.run_id/);
+});
+
+test("the header's meter is the claw's own figure, and every waiting message can be withdrawn", () => {
+  const header = readSrc("features/claw/chat/claw-header.tsx");
+  assert.match(header, /state\.status\?\.context_tokens/);
+  assert.doesNotMatch(header, /meterHost/);
+  const composer = readSrc("features/claw/chat/claw-composer.tsx");
+  // No channel check around the Remove button: Telegram messages can be withdrawn too.
+  assert.doesNotMatch(composer, /item\.channel === "studio" \?/);
+  assert.match(composer, /data-claw-unqueue/);
 });
 
 test("a new conversation switches the window and clears command cards", () => {

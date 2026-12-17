@@ -11,12 +11,13 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, type ReactNode, useMemo } from "react";
+import { toast } from "sonner";
 import { MarkdownPreview } from "@/components/markdown/markdown-preview";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { dismissClawNotice, retryClaw, unqueueClawMessage } from "../api";
+import { ClawApiError, dismissClawNotice, retryClaw, unqueueClawMessage } from "../api";
 import { useClawThread } from "../claw-thread-context";
 import { useNow } from "../use-now";
 import { openApprovals } from "../events";
@@ -91,9 +92,38 @@ export function ClawComposerTop(): ReactElement | null {
   const waiting = waitingFor.length > 0;
   // A browser question waits in the browser panel's bar, not in the thread.
   const inPanel = waiting && waitingFor.every((approval) => approval.kind === "browser");
-  if (cards.length === 0 && notices.length === 0 && queue.length === 0 && sending.length === 0 && !waiting) {
+  // The turn has begun (the owner's message is in the thread) but its reply has not started yet:
+  // the model is being checked or loaded.
+  const preparing =
+    status?.turn.active === true &&
+    !status.turn.run_id &&
+    status.turn.thread_id === thread.threadId &&
+    !waiting;
+  if (
+    cards.length === 0 &&
+    notices.length === 0 &&
+    queue.length === 0 &&
+    sending.length === 0 &&
+    !waiting &&
+    !preparing
+  ) {
     return null;
   }
+  // A waiting message from either channel is withdrawn before its turn; one a turn already took
+  // is answered now, and Stop ends that reply.
+  const withdraw = (inboundId: string) => {
+    void unqueueClawMessage(inboundId).then(
+      () => refreshClawStatus(),
+      (error: unknown) => {
+        toast.error(
+          error instanceof ClawApiError && error.status === 409
+            ? t("claw.queue.alreadyStarted")
+            : t("claw.queue.removeFailed"),
+        );
+        void refreshClawStatus();
+      },
+    );
+  };
   const dismissNotice = (id: string) => {
     useClawStore.setState((store) =>
       store.status
@@ -135,6 +165,15 @@ export function ClawComposerTop(): ReactElement | null {
           )}
         </Card>
       ))}
+      {preparing ? (
+        <p
+          className="flex items-center gap-1.5 px-2 text-ui-13 text-muted-foreground"
+          data-claw-preparing=""
+        >
+          <Spinner className="size-3.5" />
+          {t("claw.composer.preparing")}
+        </p>
+      ) : null}
       {waiting ? (
         <p className="flex items-center gap-1.5 px-2 text-ui-13 font-medium text-amber-700 dark:text-amber-400">
           <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-3.5" />
@@ -164,19 +203,17 @@ export function ClawComposerTop(): ReactElement | null {
               <span className="min-w-0 flex-1 truncate text-foreground/85">
                 {item.text || t("claw.queue.files", { count: item.files })}
               </span>
-              {item.channel === "studio" ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    void unqueueClawMessage(item.inbound_id).then(() => refreshClawStatus());
-                  }}
-                  aria-label={t("claw.queue.remove")}
-                  title={t("claw.queue.remove")}
-                  className="flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground"
-                >
-                  <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-3.5" />
-                </button>
-              ) : null}
+              <button
+                type="button"
+                onClick={() => withdraw(item.inbound_id)}
+                aria-label={t("claw.queue.removeOne", { text: item.text || t("claw.queue.files", { count: item.files }) })}
+                title={t("claw.queue.removeHint")}
+                className="flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-ui-12 text-muted-foreground hover:bg-muted hover:text-foreground"
+                data-claw-unqueue=""
+              >
+                <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-3.5" />
+                <span>{t("claw.queue.remove")}</span>
+              </button>
             </div>
           ))}
           {sending.map((send) => (

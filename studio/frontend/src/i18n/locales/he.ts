@@ -8881,6 +8881,7 @@ export const he = {
       jobRunning: "{name} פועלת",
       approvals: "ממתינים: {count}",
       reconnecting: "מתחבר מחדש…",
+      contextTitle: "השיחה תפסה {tokens} טוקנים בתשובה האחרונה של Claw, מתוך {window} של המודל. שלחו ‎/context לספירה חדשה.",
       working: "עובד {time}",
       workingShort: "עובד",
       openSettings: "הגדרות",
@@ -8911,6 +8912,7 @@ export const he = {
       backToConversation: "חזרה לשיחה",
       approvalWaiting: "ממתין לאישור שלך למעלה.",
       approvalWaitingPanel: "ממתין לתשובה שלך בחלונית הדפדפן.",
+      preparing: "מכין תשובה…",
       commandHint: "פקודות",
     },
     queue: {
@@ -8918,7 +8920,11 @@ export const he = {
       sending: "שולח…",
       fromTelegram: "מ-Telegram",
       fromWindow: "מהחלון הזה",
-      remove: "ביטול שליחה",
+      remove: "הסרה",
+      removeOne: "הסרת „{text}” מהתור",
+      removeHint: "משיכת ההודעה לפני ש-Claw עונה עליה",
+      alreadyStarted: "כבר עונים על ההודעה הזו. השתמשו בעצירה כדי לסיים את התשובה.",
+      removeFailed: "לא ניתן היה להסיר את ההודעה.",
       files: "קבצים: {count}",
     },
     cards: {

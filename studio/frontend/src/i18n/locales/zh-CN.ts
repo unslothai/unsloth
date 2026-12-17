@@ -8645,6 +8645,7 @@ export const zhCN = {
       jobRunning: "{name} 正在运行",
       approvals: "{count} 项等待中",
       reconnecting: "正在重新连接…",
+      contextTitle: "在 Claw 上一次回复时，对话占用了模型 {window} 中的 {tokens} 个 token。发送 /context 可重新计算。",
       working: "处理中 {time}",
       workingShort: "处理中",
       openSettings: "设置",
@@ -8675,6 +8676,7 @@ export const zhCN = {
       backToConversation: "返回对话",
       approvalWaiting: "正在等待你在上方批准。",
       approvalWaitingPanel: "正在等待你在浏览器面板中回答。",
+      preparing: "正在准备回复…",
       commandHint: "命令",
     },
     queue: {
@@ -8682,7 +8684,11 @@ export const zhCN = {
       sending: "正在发送…",
       fromTelegram: "来自 Telegram",
       fromWindow: "来自此窗口",
-      remove: "撤回",
+      remove: "移除",
+      removeOne: "从队列中移除“{text}”",
+      removeHint: "在 Claw 回答之前撤回这条消息",
+      alreadyStarted: "这条消息已在回复中。使用“停止”结束回复。",
+      removeFailed: "无法移除这条消息。",
       files: "{count} 个文件",
     },
     cards: {

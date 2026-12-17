@@ -124,6 +124,8 @@ export function applyClawEvent(
         turn: { active: false, started_at: null, origins: [], run_id: null, thread_id: null },
       }));
       effects.push({ kind: "historyUpdated" });
+      // The conversation's size changed (the context meter).
+      effects.push({ kind: "refetchStatus" });
       effects.push({
         kind: "turnFinished",
         threadId: (event.thread_id as string) ?? null,

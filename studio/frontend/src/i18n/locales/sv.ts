@@ -9056,6 +9056,7 @@ export const sv = {
       jobRunning: "{name} körs",
       approvals: "{count} väntar",
       reconnecting: "Återansluter…",
+      contextTitle: "Konversationen tog {tokens} tokens vid Claws senaste svar, av modellens {window}. Skicka /context för en ny räkning.",
       working: "Arbetar {time}",
       workingShort: "Arbetar",
       openSettings: "Inställningar",
@@ -9086,6 +9087,7 @@ export const sv = {
       backToConversation: "Tillbaka till konversationen",
       approvalWaiting: "Väntar på ditt godkännande ovan.",
       approvalWaitingPanel: "Väntar på ditt svar i webbläsarpanelen.",
+      preparing: "Förbereder ett svar…",
       commandHint: "Kommandon",
     },
     queue: {
@@ -9093,7 +9095,11 @@ export const sv = {
       sending: "Skickar…",
       fromTelegram: "Från Telegram",
       fromWindow: "Från det här fönstret",
-      remove: "Ta tillbaka",
+      remove: "Ta bort",
+      removeOne: "Ta bort ”{text}” från kön",
+      removeHint: "Dra tillbaka meddelandet innan Claw svarar på det",
+      alreadyStarted: "Det meddelandet besvaras redan. Använd Stoppa för att avsluta svaret.",
+      removeFailed: "Det gick inte att ta bort meddelandet.",
       files: "{count} fil(er)",
     },
     cards: {

@@ -8813,6 +8813,7 @@ export const hi = {
       jobRunning: "{name} चल रहा है",
       approvals: "{count} प्रतीक्षा में",
       reconnecting: "फिर से कनेक्ट हो रहा है…",
+      contextTitle: "Claw के पिछले जवाब पर बातचीत ने मॉडल के {window} में से {tokens} टोकन लिए। नई गिनती के लिए /context भेजें।",
       working: "काम कर रहा है {time}",
       workingShort: "काम कर रहा है",
       openSettings: "सेटिंग्स",
@@ -8843,6 +8844,7 @@ export const hi = {
       backToConversation: "बातचीत पर वापस जाएँ",
       approvalWaiting: "ऊपर आपकी मंज़ूरी की प्रतीक्षा है।",
       approvalWaitingPanel: "ब्राउज़र पैनल में आपके जवाब की प्रतीक्षा है।",
+      preparing: "जवाब तैयार किया जा रहा है…",
       commandHint: "कमांड",
     },
     queue: {
@@ -8850,7 +8852,11 @@ export const hi = {
       sending: "भेजा जा रहा है…",
       fromTelegram: "Telegram से",
       fromWindow: "इस विंडो से",
-      remove: "वापस लें",
+      remove: "हटाएँ",
+      removeOne: "“{text}” को कतार से हटाएँ",
+      removeHint: "Claw के जवाब देने से पहले यह संदेश वापस लें",
+      alreadyStarted: "इस संदेश का जवाब पहले से दिया जा रहा है। जवाब रोकने के लिए Stop का उपयोग करें।",
+      removeFailed: "संदेश हटाया नहीं जा सका।",
       files: "फ़ाइलें: {count}",
     },
     cards: {

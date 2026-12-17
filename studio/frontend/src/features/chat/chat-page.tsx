@@ -5457,11 +5457,7 @@ export function ChatPage({
         >
           {claw ? (
             <ClawHeader
-              meterHost={
-                showContextWindowUsage && (contextUsage || contextWindowKnown) ? (
-                  <div ref={setContextMeterHost} className="contents" />
-                ) : null
-              }
+              showMeter={showContextWindowUsage}
               browserToggle={
                 !isMobile ? (
                   <BrowserToggleButton

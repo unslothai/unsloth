@@ -8795,6 +8795,7 @@ export const ar = {
       jobRunning: "{name} قيد التشغيل",
       approvals: "بانتظار الرد: {count}",
       reconnecting: "جارٍ إعادة الاتصال…",
+      contextTitle: "استهلكت المحادثة {tokens} رمزًا عند آخر رد لـ Claw، من أصل {window} في النموذج. أرسل ‎/context لعدّ جديد.",
       working: "يعمل {time}",
       workingShort: "يعمل",
       openSettings: "الإعدادات",
@@ -8825,6 +8826,7 @@ export const ar = {
       backToConversation: "العودة إلى المحادثة",
       approvalWaiting: "بانتظار موافقتك في الأعلى.",
       approvalWaitingPanel: "بانتظار ردّك في لوحة المتصفح.",
+      preparing: "جارٍ تحضير الرد…",
       commandHint: "الأوامر",
     },
     queue: {
@@ -8832,7 +8834,11 @@ export const ar = {
       sending: "جارٍ الإرسال…",
       fromTelegram: "من Telegram",
       fromWindow: "من هذه النافذة",
-      remove: "استرجاع",
+      remove: "إزالة",
+      removeOne: "إزالة «{text}» من قائمة الانتظار",
+      removeHint: "اسحب هذه الرسالة قبل أن يرد عليها Claw",
+      alreadyStarted: "يجري الرد على هذه الرسالة بالفعل. استخدم «إيقاف» لإنهاء الرد.",
+      removeFailed: "تعذّرت إزالة الرسالة.",
       files: "الملفات: {count}",
     },
     cards: {

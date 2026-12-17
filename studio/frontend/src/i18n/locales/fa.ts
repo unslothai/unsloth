@@ -9178,6 +9178,7 @@ export const fa = {
       jobRunning: "{name} در حال اجرا",
       approvals: "{count} در انتظار",
       reconnecting: "در حال اتصال دوباره…",
+      contextTitle: "گفتگو در آخرین پاسخ Claw ‏{tokens} توکن از {window} مدل را گرفت. برای شمارش تازه ‎/context را بفرستید.",
       working: "در حال کار {time}",
       workingShort: "در حال کار",
       openSettings: "تنظیمات",
@@ -9208,6 +9209,7 @@ export const fa = {
       backToConversation: "بازگشت به گفتگو",
       approvalWaiting: "در انتظار تأیید شما در بالا.",
       approvalWaitingPanel: "در انتظار پاسخ شما در پنل مرورگر.",
+      preparing: "در حال آماده کردن پاسخ…",
       commandHint: "فرمان‌ها",
     },
     queue: {
@@ -9215,7 +9217,11 @@ export const fa = {
       sending: "در حال ارسال…",
       fromTelegram: "از Telegram",
       fromWindow: "از این پنجره",
-      remove: "پس گرفتن",
+      remove: "حذف",
+      removeOne: "حذف «{text}» از صف",
+      removeHint: "این پیام را پیش از پاسخ Claw پس بگیرید",
+      alreadyStarted: "به این پیام در حال پاسخ دادن است. برای پایان پاسخ از «توقف» استفاده کنید.",
+      removeFailed: "حذف پیام ممکن نشد.",
       files: "{count} فایل",
     },
     cards: {

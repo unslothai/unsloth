@@ -8748,6 +8748,7 @@ export const ko = {
       jobRunning: "{name} 실행 중",
       approvals: "{count}건 대기 중",
       reconnecting: "다시 연결하는 중…",
+      contextTitle: "Claw의 마지막 답변 시점에 대화가 모델의 {window} 중 {tokens} 토큰을 사용했습니다. 새로 세려면 /context를 보내세요.",
       working: "작업 중 {time}",
       workingShort: "작업 중",
       openSettings: "설정",
@@ -8778,6 +8779,7 @@ export const ko = {
       backToConversation: "대화로 돌아가기",
       approvalWaiting: "위에서 승인을 기다리고 있습니다.",
       approvalWaitingPanel: "브라우저 패널에서 응답을 기다리고 있습니다.",
+      preparing: "답변을 준비하고 있습니다…",
       commandHint: "명령",
     },
     queue: {
@@ -8785,7 +8787,11 @@ export const ko = {
       sending: "보내는 중…",
       fromTelegram: "Telegram에서",
       fromWindow: "이 창에서",
-      remove: "보내기 취소",
+      remove: "삭제",
+      removeOne: "대기열에서 “{text}” 삭제",
+      removeHint: "Claw가 답하기 전에 이 메시지를 철회합니다",
+      alreadyStarted: "이 메시지에는 이미 답하는 중입니다. 답변을 끝내려면 중지를 사용하세요.",
+      removeFailed: "메시지를 삭제하지 못했습니다.",
       files: "파일 {count}개",
     },
     cards: {

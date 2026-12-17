@@ -9268,6 +9268,7 @@ export const pl = {
       jobRunning: "{name} działa",
       approvals: "Oczekujące: {count}",
       reconnecting: "Ponowne łączenie…",
+      contextTitle: "Przy ostatniej odpowiedzi Claw rozmowa zajmowała {tokens} tokenów z {window} modelu. Wyślij /context, aby policzyć na nowo.",
       working: "Pracuje {time}",
       workingShort: "Pracuje",
       openSettings: "Ustawienia",
@@ -9298,6 +9299,7 @@ export const pl = {
       backToConversation: "Wróć do rozmowy",
       approvalWaiting: "Czeka na Twoje zatwierdzenie powyżej.",
       approvalWaitingPanel: "Czeka na Twoją odpowiedź w panelu przeglądarki.",
+      preparing: "Przygotowywanie odpowiedzi…",
       commandHint: "Polecenia",
     },
     queue: {
@@ -9305,7 +9307,11 @@ export const pl = {
       sending: "Wysyłanie…",
       fromTelegram: "Z Telegrama",
       fromWindow: "Z tego okna",
-      remove: "Wycofaj",
+      remove: "Usuń",
+      removeOne: "Usuń „{text}” z kolejki",
+      removeHint: "Wycofaj tę wiadomość, zanim Claw na nią odpowie",
+      alreadyStarted: "Na tę wiadomość już trwa odpowiedź. Użyj Zatrzymaj, aby ją zakończyć.",
+      removeFailed: "Nie udało się usunąć wiadomości.",
       files: "Pliki: {count}",
     },
     cards: {

@@ -8860,6 +8860,7 @@ export const en = {
       jobRunning: "{name} running",
       approvals: "{count} waiting",
       reconnecting: "Reconnecting…",
+      contextTitle: "The conversation took {tokens} tokens at the claw's last reply, of the model's {window}. Send /context for a fresh count.",
       working: "Working {time}",
       workingShort: "Working",
       openSettings: "Settings",
@@ -8890,6 +8891,7 @@ export const en = {
       backToConversation: "Back to the conversation",
       approvalWaiting: "Waiting for your approval above.",
       approvalWaitingPanel: "Waiting for your answer in the browser panel.",
+      preparing: "Preparing a reply…",
       commandHint: "Commands",
     },
     queue: {
@@ -8897,7 +8899,11 @@ export const en = {
       sending: "Sending…",
       fromTelegram: "From Telegram",
       fromWindow: "From this window",
-      remove: "Take back",
+      remove: "Remove",
+      removeOne: "Remove “{text}” from the queue",
+      removeHint: "Withdraw this message before the claw answers it",
+      alreadyStarted: "That message is already being answered. Use Stop to end the reply.",
+      removeFailed: "Could not remove the message.",
       files: "{count} file(s)",
     },
     cards: {

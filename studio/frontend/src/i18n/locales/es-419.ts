@@ -9311,6 +9311,7 @@ export const es419 = {
       jobRunning: "{name} en ejecución",
       approvals: "{count} en espera",
       reconnecting: "Reconectando…",
+      contextTitle: "La conversación ocupó {tokens} tokens en la última respuesta de Claw, de {window} del modelo. Envía /context para un recuento nuevo.",
       working: "Trabajando {time}",
       workingShort: "Trabajando",
       openSettings: "Configuración",
@@ -9341,6 +9342,7 @@ export const es419 = {
       backToConversation: "Volver a la conversación",
       approvalWaiting: "Esperando tu aprobación más arriba.",
       approvalWaitingPanel: "Esperando tu respuesta en el panel del navegador.",
+      preparing: "Preparando una respuesta…",
       commandHint: "Comandos",
     },
     queue: {
@@ -9348,7 +9350,11 @@ export const es419 = {
       sending: "Enviando…",
       fromTelegram: "Desde Telegram",
       fromWindow: "Desde esta ventana",
-      remove: "Retirar",
+      remove: "Quitar",
+      removeOne: "Quitar «{text}» de la cola",
+      removeHint: "Retira este mensaje antes de que Claw lo responda",
+      alreadyStarted: "Ya se está respondiendo ese mensaje. Usa Detener para terminar la respuesta.",
+      removeFailed: "No se pudo quitar el mensaje.",
       files: "{count} archivo(s)",
     },
     cards: {

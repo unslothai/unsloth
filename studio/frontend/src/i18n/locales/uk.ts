@@ -9255,6 +9255,7 @@ export const uk = {
       jobRunning: "Виконується: {name}",
       approvals: "Очікують: {count}",
       reconnecting: "Повторне підключення…",
+      contextTitle: "Під час останньої відповіді Claw розмова займала {tokens} токенів із {window} моделі. Надішліть /context, щоб порахувати знову.",
       working: "Працює {time}",
       workingShort: "Працює",
       openSettings: "Налаштування",
@@ -9285,6 +9286,7 @@ export const uk = {
       backToConversation: "Назад до розмови",
       approvalWaiting: "Очікує вашого схвалення вище.",
       approvalWaitingPanel: "Очікує вашої відповіді на панелі браузера.",
+      preparing: "Готується відповідь…",
       commandHint: "Команди",
     },
     queue: {
@@ -9292,7 +9294,11 @@ export const uk = {
       sending: "Надсилання…",
       fromTelegram: "З Telegram",
       fromWindow: "З цього вікна",
-      remove: "Забрати",
+      remove: "Вилучити",
+      removeOne: "Вилучити «{text}» з черги",
+      removeHint: "Відкликати це повідомлення, доки Claw не відповів",
+      alreadyStarted: "На це повідомлення вже відповідають. Щоб завершити відповідь, натисніть «Зупинити».",
+      removeFailed: "Не вдалося вилучити повідомлення.",
       files: "Файлів: {count}",
     },
     cards: {

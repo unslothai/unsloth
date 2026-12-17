@@ -8709,6 +8709,7 @@ export const ja = {
       jobRunning: "{name} を実行中",
       approvals: "{count} 件が承認待ち",
       reconnecting: "再接続しています…",
+      contextTitle: "Claw の前回の返信時点で、会話はモデルの {window} のうち {tokens} トークンを使用しました。最新の数は /context で確認できます。",
       working: "作業中 {time}",
       workingShort: "作業中",
       openSettings: "設定",
@@ -8739,6 +8740,7 @@ export const ja = {
       backToConversation: "会話に戻る",
       approvalWaiting: "上で承認を待っています。",
       approvalWaitingPanel: "ブラウザパネルで回答を待っています。",
+      preparing: "返信を準備しています…",
       commandHint: "コマンド",
     },
     queue: {
@@ -8746,7 +8748,11 @@ export const ja = {
       sending: "送信しています…",
       fromTelegram: "Telegram から",
       fromWindow: "このウィンドウから",
-      remove: "取り消す",
+      remove: "削除",
+      removeOne: "「{text}」をキューから削除",
+      removeHint: "Claw が答える前にこのメッセージを取り下げます",
+      alreadyStarted: "そのメッセージにはすでに返信中です。返信を終えるには停止を使ってください。",
+      removeFailed: "メッセージを削除できませんでした。",
       files: "{count} 個のファイル",
     },
     cards: {

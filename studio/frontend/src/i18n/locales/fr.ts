@@ -8912,6 +8912,7 @@ export const fr = {
       jobRunning: "{name} en cours",
       approvals: "{count} en attente",
       reconnecting: "Reconnexion…",
+      contextTitle: "La conversation occupait {tokens} jetons à la dernière réponse de Claw, sur {window} pour le modèle. Envoyez /context pour un nouveau décompte.",
       working: "Au travail depuis {time}",
       workingShort: "Au travail",
       openSettings: "Paramètres",
@@ -8942,6 +8943,7 @@ export const fr = {
       backToConversation: "Retour à la conversation",
       approvalWaiting: "En attente de votre approbation ci-dessus.",
       approvalWaitingPanel: "En attente de votre réponse dans le panneau du navigateur.",
+      preparing: "Préparation d'une réponse…",
       commandHint: "Commandes",
     },
     queue: {
@@ -8950,6 +8952,10 @@ export const fr = {
       fromTelegram: "Depuis Telegram",
       fromWindow: "Depuis cette fenêtre",
       remove: "Retirer",
+      removeOne: "Retirer « {text} » de la file d'attente",
+      removeHint: "Retirer ce message avant que Claw y réponde",
+      alreadyStarted: "Ce message est déjà en cours de réponse. Utilisez Arrêter pour terminer la réponse.",
+      removeFailed: "Impossible de retirer le message.",
       files: "{count} fichier(s)",
     },
     cards: {

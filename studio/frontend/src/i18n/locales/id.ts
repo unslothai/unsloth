@@ -9215,6 +9215,7 @@ export const id = {
       jobRunning: "{name} berjalan",
       approvals: "{count} menunggu",
       reconnecting: "Menghubungkan ulang…",
+      contextTitle: "Percakapan memakai {tokens} token pada balasan terakhir Claw, dari {window} milik model. Kirim /context untuk hitungan baru.",
       working: "Bekerja {time}",
       workingShort: "Bekerja",
       openSettings: "Pengaturan",
@@ -9245,6 +9246,7 @@ export const id = {
       backToConversation: "Kembali ke percakapan",
       approvalWaiting: "Menunggu persetujuan Anda di atas.",
       approvalWaitingPanel: "Menunggu jawaban Anda di panel browser.",
+      preparing: "Menyiapkan balasan…",
       commandHint: "Perintah",
     },
     queue: {
@@ -9252,7 +9254,11 @@ export const id = {
       sending: "Mengirim…",
       fromTelegram: "Dari Telegram",
       fromWindow: "Dari jendela ini",
-      remove: "Tarik kembali",
+      remove: "Hapus",
+      removeOne: "Hapus “{text}” dari antrean",
+      removeHint: "Tarik pesan ini sebelum Claw menjawabnya",
+      alreadyStarted: "Pesan itu sudah sedang dijawab. Gunakan Hentikan untuk mengakhiri balasan.",
+      removeFailed: "Pesan tidak dapat dihapus.",
       files: "{count} file",
     },
     cards: {

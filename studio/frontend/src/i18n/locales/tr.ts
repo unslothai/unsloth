@@ -9206,6 +9206,7 @@ export const tr = {
       jobRunning: "{name} çalışıyor",
       approvals: "{count} bekliyor",
       reconnecting: "Yeniden bağlanılıyor…",
+      contextTitle: "Konuşma, Claw'ın son yanıtında modelin {window} değerinin {tokens} token'ını kullandı. Yeni sayım için /context gönderin.",
       working: "Çalışıyor {time}",
       workingShort: "Çalışıyor",
       openSettings: "Ayarlar",
@@ -9236,6 +9237,7 @@ export const tr = {
       backToConversation: "Konuşmaya dön",
       approvalWaiting: "Yukarıda onayınız bekleniyor.",
       approvalWaitingPanel: "Tarayıcı panelinde yanıtınız bekleniyor.",
+      preparing: "Yanıt hazırlanıyor…",
       commandHint: "Komutlar",
     },
     queue: {
@@ -9243,7 +9245,11 @@ export const tr = {
       sending: "Gönderiliyor…",
       fromTelegram: "Telegram'dan",
       fromWindow: "Bu pencereden",
-      remove: "Geri al",
+      remove: "Kaldır",
+      removeOne: "“{text}” mesajını kuyruktan kaldır",
+      removeHint: "Claw yanıtlamadan önce bu mesajı geri çek",
+      alreadyStarted: "Bu mesaj zaten yanıtlanıyor. Yanıtı bitirmek için Durdur'u kullanın.",
+      removeFailed: "Mesaj kaldırılamadı.",
       files: "{count} dosya",
     },
     cards: {

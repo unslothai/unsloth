@@ -9228,6 +9228,7 @@ export const cs = {
       jobRunning: "{name} běží",
       approvals: "Čeká: {count}",
       reconnecting: "Obnovování spojení…",
+      contextTitle: "Konverzace zabrala při poslední odpovědi Claw {tokens} tokenů z {window} modelu. Pro nový výpočet pošlete /context.",
       working: "Pracuje {time}",
       workingShort: "Pracuje",
       openSettings: "Nastavení",
@@ -9258,6 +9259,7 @@ export const cs = {
       backToConversation: "Zpět do konverzace",
       approvalWaiting: "Čeká na vaše schválení výše.",
       approvalWaitingPanel: "Čeká na vaši odpověď v panelu prohlížeče.",
+      preparing: "Připravuje se odpověď…",
       commandHint: "Příkazy",
     },
     queue: {
@@ -9265,7 +9267,11 @@ export const cs = {
       sending: "Odesílání…",
       fromTelegram: "Z Telegramu",
       fromWindow: "Z tohoto okna",
-      remove: "Vzít zpět",
+      remove: "Odebrat",
+      removeOne: "Odebrat „{text}“ z fronty",
+      removeHint: "Stáhnout tuto zprávu dřív, než na ni Claw odpoví",
+      alreadyStarted: "Na tuto zprávu už se odpovídá. Odpověď ukončíte tlačítkem Zastavit.",
+      removeFailed: "Zprávu se nepodařilo odebrat.",
       files: "Soubory: {count}",
     },
     cards: {

@@ -78,6 +78,8 @@ export interface ClawStatus {
     variant?: string | null;
   };
   thread_id: string | null;
+  /** The current conversation's tokens at its last reply, as the model took them in. */
+  context_tokens?: number | null;
   project_id: string | null;
   session_id: string | null;
   started_at: number | null;

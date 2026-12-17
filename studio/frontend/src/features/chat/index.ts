@@ -224,6 +224,7 @@ export {
   isContextCommand,
 } from "./utils/context-command";
 export {
+  formatTokenCount,
   formatTokenCountFull,
   getSeverityColor,
 } from "./lib/context-usage-bar-state";

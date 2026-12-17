@@ -8915,6 +8915,7 @@ export const th = {
       jobRunning: "{name} กำลังทำงาน",
       approvals: "รออยู่ {count} รายการ",
       reconnecting: "กำลังเชื่อมต่อใหม่…",
+      contextTitle: "บทสนทนาใช้ {tokens} โทเค็นจาก {window} ของโมเดลในคำตอบล่าสุดของ Claw ส่ง /context เพื่อนับใหม่",
       working: "กำลังดำเนินการ {time}",
       workingShort: "กำลังดำเนินการ",
       openSettings: "การตั้งค่า",
@@ -8945,6 +8946,7 @@ export const th = {
       backToConversation: "กลับไปยังการสนทนา",
       approvalWaiting: "กำลังรอการอนุมัติจากคุณด้านบน",
       approvalWaitingPanel: "กำลังรอคำตอบของคุณในแผงเบราว์เซอร์",
+      preparing: "กำลังเตรียมคำตอบ…",
       commandHint: "คำสั่ง",
     },
     queue: {
@@ -8952,7 +8954,11 @@ export const th = {
       sending: "กำลังส่ง…",
       fromTelegram: "จาก Telegram",
       fromWindow: "จากหน้าต่างนี้",
-      remove: "ดึงกลับ",
+      remove: "นำออก",
+      removeOne: "นำ “{text}” ออกจากคิว",
+      removeHint: "ถอนข้อความนี้ก่อนที่ Claw จะตอบ",
+      alreadyStarted: "กำลังตอบข้อความนั้นอยู่แล้ว ใช้หยุดเพื่อจบคำตอบ",
+      removeFailed: "นำข้อความออกไม่ได้",
       files: "{count} ไฟล์",
     },
     cards: {

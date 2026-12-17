@@ -9282,6 +9282,7 @@ export const nl = {
       jobRunning: "{name} actief",
       approvals: "{count} wachtend",
       reconnecting: "Opnieuw verbinden…",
+      contextTitle: "Het gesprek gebruikte bij het laatste antwoord van Claw {tokens} tokens van de {window} van het model. Stuur /context voor een nieuwe telling.",
       working: "Bezig {time}",
       workingShort: "Bezig",
       openSettings: "Instellingen",
@@ -9312,6 +9313,7 @@ export const nl = {
       backToConversation: "Terug naar het gesprek",
       approvalWaiting: "Wacht hierboven op je goedkeuring.",
       approvalWaitingPanel: "Wacht op je antwoord in het browserpaneel.",
+      preparing: "Antwoord wordt voorbereid…",
       commandHint: "Opdrachten",
     },
     queue: {
@@ -9319,7 +9321,11 @@ export const nl = {
       sending: "Verzenden…",
       fromTelegram: "Vanuit Telegram",
       fromWindow: "Vanuit dit venster",
-      remove: "Terugnemen",
+      remove: "Verwijderen",
+      removeOne: "“{text}” uit de wachtrij verwijderen",
+      removeHint: "Trek dit bericht in voordat Claw het beantwoordt",
+      alreadyStarted: "Dat bericht wordt al beantwoord. Gebruik Stoppen om het antwoord te beëindigen.",
+      removeFailed: "Het bericht kon niet worden verwijderd.",
       files: "{count} bestand(en)",
     },
     cards: {

@@ -9211,6 +9211,7 @@ export const vi = {
       jobRunning: "{name} đang chạy",
       approvals: "{count} đang chờ",
       reconnecting: "Đang kết nối lại…",
+      contextTitle: "Cuộc trò chuyện dùng {tokens} token ở câu trả lời gần nhất của Claw, trên {window} của mô hình. Gửi /context để đếm lại.",
       working: "Đang xử lý {time}",
       workingShort: "Đang xử lý",
       openSettings: "Cài đặt",
@@ -9241,6 +9242,7 @@ export const vi = {
       backToConversation: "Quay lại cuộc trò chuyện",
       approvalWaiting: "Đang chờ bạn phê duyệt ở phía trên.",
       approvalWaitingPanel: "Đang chờ bạn trả lời trong bảng trình duyệt.",
+      preparing: "Đang chuẩn bị câu trả lời…",
       commandHint: "Lệnh",
     },
     queue: {
@@ -9248,7 +9250,11 @@ export const vi = {
       sending: "Đang gửi…",
       fromTelegram: "Từ Telegram",
       fromWindow: "Từ cửa sổ này",
-      remove: "Rút lại",
+      remove: "Gỡ",
+      removeOne: "Gỡ “{text}” khỏi hàng đợi",
+      removeHint: "Rút lại tin nhắn này trước khi Claw trả lời",
+      alreadyStarted: "Tin nhắn đó đang được trả lời. Dùng Dừng để kết thúc câu trả lời.",
+      removeFailed: "Không thể gỡ tin nhắn.",
       files: "{count} tệp",
     },
     cards: {

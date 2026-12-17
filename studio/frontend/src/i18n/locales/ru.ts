@@ -8839,6 +8839,7 @@ export const ru = {
       jobRunning: "Выполняется {name}",
       approvals: "Ожидают: {count}",
       reconnecting: "Переподключение…",
+      contextTitle: "При последнем ответе Claw разговор занимал {tokens} токенов из {window} модели. Отправьте /context, чтобы пересчитать.",
       working: "Работает {time}",
       workingShort: "Работает",
       openSettings: "Настройки",
@@ -8869,6 +8870,7 @@ export const ru = {
       backToConversation: "Вернуться к беседе",
       approvalWaiting: "Ожидает вашего подтверждения выше.",
       approvalWaitingPanel: "Ожидает вашего ответа в панели браузера.",
+      preparing: "Готовится ответ…",
       commandHint: "Команды",
     },
     queue: {
@@ -8876,7 +8878,11 @@ export const ru = {
       sending: "Отправка…",
       fromTelegram: "Из Telegram",
       fromWindow: "Из этого окна",
-      remove: "Забрать",
+      remove: "Удалить",
+      removeOne: "Удалить «{text}» из очереди",
+      removeHint: "Отозвать это сообщение, пока Claw не ответил",
+      alreadyStarted: "На это сообщение уже отвечают. Чтобы прервать ответ, нажмите «Остановить».",
+      removeFailed: "Не удалось удалить сообщение.",
       files: "Файлов: {count}",
     },
     cards: {

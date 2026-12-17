@@ -8889,6 +8889,7 @@ export const it = {
       jobRunning: "{name} in esecuzione",
       approvals: "{count} in attesa",
       reconnecting: "Riconnessione…",
+      contextTitle: "La conversazione occupava {tokens} token all'ultima risposta di Claw, su {window} del modello. Invia /context per un nuovo conteggio.",
       working: "Al lavoro da {time}",
       workingShort: "Al lavoro",
       openSettings: "Impostazioni",
@@ -8919,6 +8920,7 @@ export const it = {
       backToConversation: "Torna alla conversazione",
       approvalWaiting: "In attesa della tua approvazione qui sopra.",
       approvalWaitingPanel: "In attesa della tua risposta nel pannello del browser.",
+      preparing: "Preparazione della risposta…",
       commandHint: "Comandi",
     },
     queue: {
@@ -8926,7 +8928,11 @@ export const it = {
       sending: "Invio…",
       fromTelegram: "Da Telegram",
       fromWindow: "Da questa finestra",
-      remove: "Ritira",
+      remove: "Rimuovi",
+      removeOne: "Rimuovi «{text}» dalla coda",
+      removeHint: "Ritira questo messaggio prima che Claw risponda",
+      alreadyStarted: "A quel messaggio si sta già rispondendo. Usa Interrompi per terminare la risposta.",
+      removeFailed: "Impossibile rimuovere il messaggio.",
       files: "{count} file",
     },
     cards: {

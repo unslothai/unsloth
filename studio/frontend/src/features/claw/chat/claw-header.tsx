@@ -9,7 +9,7 @@ import {
   StopIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import type { ReactElement, ReactNode } from "react";
+import { type ReactElement, type ReactNode, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -20,6 +20,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import { formatTokenCount, formatTokenCountFull } from "@/features/chat";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { type TranslationKey, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
@@ -47,17 +48,37 @@ const DOT: Record<string, string> = {
   error: "bg-destructive",
 };
 
+/** Below this header width, the header's controls show as icons and the tabs as a menu. */
+const COMPACT_BELOW_PX = 620;
+
+function useElementWidth(element: HTMLElement | null): number {
+  const [width, setWidth] = useState(0);
+  useEffect(() => {
+    if (!element) return;
+    const observer = new ResizeObserver(([entry]) => {
+      setWidth(Math.round(entry?.contentRect.width ?? 0));
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [element]);
+  return width;
+}
+
 /** The Claw window's header, in the chat header's slot: who and how it is, its conversations and
  * the switch on the first row; the tabs and a one-line status on the second. */
 export function ClawHeader({
-  meterHost,
+  showMeter,
   browserToggle,
 }: {
-  meterHost: ReactNode;
+  showMeter: boolean;
   browserToggle: ReactNode;
 }): ReactElement {
   const t = useT();
-  const isMobile = useIsMobile();
+  // Narrow by the header's own width, not the window's: a docked browser panel or side panel
+  // takes the room, and the controls must then fold to icons rather than run under it.
+  const [root, setRoot] = useState<HTMLDivElement | null>(null);
+  const width = useElementWidth(root);
+  const isMobile = useIsMobile() || (width > 0 && width < COMPACT_BELOW_PX);
   const status = useClawStore((state) => state.status);
   const { busy, start, stop } = useClawLifecycle();
   const { pane, setPane, openConversation } = useClawView();
@@ -86,7 +107,12 @@ export function ClawHeader({
   };
 
   return (
-    <div className="pointer-events-auto flex w-full min-w-0 flex-col gap-1.5" data-claw-header="">
+    <div
+      ref={setRoot}
+      className="pointer-events-auto flex w-full min-w-0 flex-col gap-1.5"
+      data-claw-header=""
+      data-compact={isMobile ? "" : undefined}
+    >
       <div className="flex h-[var(--studio-chat-control-height,34px)] min-w-0 items-center gap-2">
         <span className="min-w-0 truncate font-heading text-ui-16 font-semibold tracking-[-0.01em]">
           {name}
@@ -126,7 +152,7 @@ export function ClawHeader({
               {isMobile ? null : t("claw.actions.new")}
             </Button>
           ) : null}
-          {isMobile ? null : meterHost}
+          {isMobile || !showMeter ? null : <ClawContextMeter />}
           {browserToggle}
           {status && !status.configured && !status.running ? null : status?.running ? (
             <Button
@@ -199,16 +225,38 @@ export function ClawHeader({
             ))}
           </div>
         )}
-        <ClawStatusStrip />
+        <ClawStatusStrip compact={isMobile} />
       </div>
     </div>
   );
 }
 
-/** One line of what matters now: the model, how tools run, Telegram, jobs, approvals. */
-export function ClawStatusStrip(): ReactElement | null {
+/** The claw's conversation as the model last took it in, out of the model's window: the same
+ * figure /context falls back to. Not Chat's estimate of the whole thread, which counts what
+ * Studio leaves out when it fits a long conversation to the window. */
+function ClawContextMeter(): ReactElement | null {
   const t = useT();
-  const isMobile = useIsMobile();
+  const tokens = useClawStore((state) => state.status?.context_tokens ?? null);
+  const window = useClawStore((state) => state.status?.model.context ?? null);
+  if (!tokens || !window) return null;
+  return (
+    <span
+      className="px-1.5 font-mono text-ui-13 tabular-nums text-chat-icon-fg"
+      title={t("claw.status.contextTitle", {
+        tokens: formatTokenCountFull(tokens),
+        window: formatTokenCountFull(window),
+      })}
+      data-claw-context=""
+    >
+      {formatTokenCount(tokens)} / {formatTokenCount(window)}
+    </span>
+  );
+}
+
+/** One line of what matters now: the model, how tools run, Telegram, jobs, approvals. */
+export function ClawStatusStrip({ compact = false }: { compact?: boolean }): ReactElement | null {
+  const t = useT();
+  const isMobile = useIsMobile() || compact;
   const status = useClawStore((state) => state.status);
   const connection = useClawStore((state) => state.connection);
   const { setPane } = useClawView();

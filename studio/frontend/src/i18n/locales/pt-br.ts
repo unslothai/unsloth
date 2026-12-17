@@ -8842,6 +8842,7 @@ export const ptBR = {
       jobRunning: "{name} em execução",
       approvals: "{count} aguardando",
       reconnecting: "Reconectando…",
+      contextTitle: "A conversa ocupou {tokens} tokens na última resposta do Claw, de {window} do modelo. Envie /context para uma nova contagem.",
       working: "Trabalhando {time}",
       workingShort: "Trabalhando",
       openSettings: "Configurações",
@@ -8872,6 +8873,7 @@ export const ptBR = {
       backToConversation: "Voltar para a conversa",
       approvalWaiting: "Aguardando sua aprovação acima.",
       approvalWaitingPanel: "Aguardando sua resposta no painel do navegador.",
+      preparing: "Preparando uma resposta…",
       commandHint: "Comandos",
     },
     queue: {
@@ -8879,7 +8881,11 @@ export const ptBR = {
       sending: "Enviando…",
       fromTelegram: "Do Telegram",
       fromWindow: "Desta janela",
-      remove: "Retirar",
+      remove: "Remover",
+      removeOne: "Remover “{text}” da fila",
+      removeHint: "Retire esta mensagem antes que o Claw a responda",
+      alreadyStarted: "Essa mensagem já está sendo respondida. Use Parar para encerrar a resposta.",
+      removeFailed: "Não foi possível remover a mensagem.",
       files: "{count} arquivo(s)",
     },
     cards: {
