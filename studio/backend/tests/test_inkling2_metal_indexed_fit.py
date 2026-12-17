@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Inkling 2 on a Metal build with indexed-bias flash attention (unslothai/llama.cpp#626) is priced at the
-compute buffer it allocates, not at the dense f32 relative-bias fallback Metal never builds there.
-
-Replays a 128 GB M5 Max: Inkling-2-Mini UD-Q4_K_XL, DSpark Q8_0 drafter, four unified slots, ub 512, F16 KV.
-Studio priced 16.36 GB of weights, 32.7 GB of KV and a 6.24 GB DSpark reserve at 1,048,576 tokens, and refused
-786,432 and 1,048,576 ("the largest that fits is 646,144"). Both served on that Mac: compute buffers (Metal +
-CPU) of 1095 / 11687 / 15559 MiB at 65,536 / 786,432 / 1,048,576, peak wired 70.3 GiB at 1M, no swap growth.
-"""
+"""Inkling 2 on Metal with #626 indexed-bias attention is priced at its compute buffer, not the dense bias."""
 
 from __future__ import annotations
 
@@ -47,12 +40,9 @@ MEASURED_COMPUTE_MIB = {
     786432: 9360.54 + 2326.52,
     1048576: 12464.54 + 3094.52,
 }
-# Plan inputs from the same Mac: available 121.9 GiB, working set 110,100 MiB, so the 0.85 budget is
-# 93,585 MiB (the "91 GB" its 645,120 warning names). The wired headroom is solved from the refusal:
-# 110,100 MiB is what names exactly 646,144 on the base price.
+# BUDGET_128 is 0.85 of the Mac's 110,100 MiB working set; WIRED_128 is solved so the refusal names 646,144.
 BUDGET_128 = 93585 * MIB
 WIRED_128 = 110100 * MIB
-# 64 GB Mac: half of both.
 BUDGET_64 = int(55050 * 0.85) * MIB
 WIRED_64 = 55050 * MIB
 NATIVE = 1048576
@@ -60,7 +50,6 @@ WEIGHTS = int(16.36 * GIB)
 # DSpark reserve, 6.24 GiB at 1M: its 4 KiB per token of draft KV plus the rest flat.
 DSPARK_PER_TOKEN = 4096
 DSPARK = int(6.24 * GIB) - DSPARK_PER_TOKEN * 1048576
-# F16 KV: 32 KiB per token plus the 720 MiB sliding-window cache.
 KV_PER_TOKEN = 32768
 KV_FIXED = 720 * MIB
 
@@ -72,7 +61,6 @@ def _clean_env(monkeypatch):
 
 
 def _mini(*, backend = "metal", metal_indexed = True) -> LlamaCppBackend:
-    """Inkling-2-Mini's attention shape: 48 layers, 24 query heads, 8 KV heads of 128."""
     b = LlamaCppBackend()
     b._architecture = "inkling2_loop"
     b._embedding_length = 3072
@@ -205,7 +193,6 @@ class TestM5Max128Replay:
 
     def test_1m_is_priced_under_the_unified_budget(self, tmp_path, monkeypatch):
         captured = _plan(tmp_path, monkeypatch, NATIVE, budget = BUDGET_128, wired = WIRED_128)
-        # No "loading anyway" warning: the full window sits under the 85% budget with 2 GiB to spare.
         assert not captured["backend"].last_load_warning
         priced = (
             WEIGHTS + KV_FIXED + DSPARK + (KV_PER_TOKEN + DSPARK_PER_TOKEN) * NATIVE
@@ -223,7 +210,7 @@ class TestM5Max128Replay:
 class TestSmallerMacs:
     @pytest.mark.parametrize("n_ctx", [786432, 1048576])
     def test_a_64gb_mac_still_refuses(self, tmp_path, monkeypatch, n_ctx):
-        # Under-charge the drafter (none) so the refusal stands on the target alone.
+        # No drafter charge: the refusal must hold on the target alone.
         ceiling = _refused(
             tmp_path, monkeypatch, n_ctx, budget = BUDGET_64, wired = WIRED_64, dspark = False
         )
@@ -231,14 +218,12 @@ class TestSmallerMacs:
 
     def test_what_a_64gb_mac_admits_still_covers_the_measured_rate(self, tmp_path, monkeypatch):
         ceiling = _refused(tmp_path, monkeypatch, NATIVE, budget = BUDGET_64, wired = WIRED_64)
-        # Price the admitted ceiling at the measured 1M compute rate scaled down, plus 2 GiB free.
         measured_rate = MEASURED_COMPUTE_MIB[NATIVE] / NATIVE
         need = (
             WEIGHTS + KV_FIXED + DSPARK + (KV_PER_TOKEN + DSPARK_PER_TOKEN) * ceiling
         ) / MIB + measured_rate * ceiling
         assert need + 2048 <= WIRED_64 / MIB
 
-    # Below 36 GB the weights alone pass the wired limit, which this guard leaves to the others.
     @pytest.mark.parametrize("ram_gb", [36, 48])
     def test_smaller_macs_refuse_786k(self, tmp_path, monkeypatch, ram_gb):
         ws = int(ram_gb * 1024 * 0.75)

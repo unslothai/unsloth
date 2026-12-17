@@ -7460,11 +7460,7 @@ def _metal_build_has_indexed_bias_fa(binary: Optional[str] = None) -> bool:
 
 _METAL_FA_INDEXED_BIAS_ENV = "GGML_METAL_FA_INDEXED_BIAS"
 _C_ATOI_RE = re.compile(r"\s*([+-]?\d+)")
-# With #626 Metal never builds the dense f32 [n_kv, ub, n_head] bias the fallback estimate prices
-# (8 B per head per cell and ub token, 99 GiB at 1M on Inkling-2-Mini). M5 Max, Inkling-2-Mini, four
-# unified slots, ub 512, F16 KV, Metal + CPU compute buffers: 1095 MiB at 64K, 11687 at 768K, 15559 at
-# 1M, about 30.3 B per cell and ub token; priced at 32 plus 256 KiB per ub token (16512 MiB at 1M).
-# UNSLOTH_METAL_INKLING_INDEXED_FIT=0 restores the dense estimate.
+# With #626, Metal builds no dense f32 bias; UNSLOTH_METAL_INKLING_INDEXED_FIT=0 restores the dense estimate.
 _METAL_INKLING_INDEXED_FIT_ENV = "UNSLOTH_METAL_INKLING_INDEXED_FIT"
 
 
@@ -14000,7 +13996,6 @@ class LlamaCppBackend:
         self._qsa_kv_rows_ids: frozenset = frozenset()
         # None resolves the installed build on first use.
         self._inkling2_banded_support: Optional[_Inkling2BandedSupport] = None
-        # Metal build carrying #626 (indexed-bias flash attention); None until probed.
         self._inkling2_metal_indexed: Optional[bool] = None
         self._resumes_thoughts: bool = True
         # Architecture-aware KV fields for 5-path estimation
@@ -16404,7 +16399,6 @@ class LlamaCppBackend:
             return False
 
     def _inkling2_metal_indexed_priced(self, flash_attn: bool) -> bool:
-        """Flash attention on a Metal build that runs Inkling 2's indexed bias on the GPU (#626)."""
         if not flash_attn or self._inkling2_banded().backend != "metal":
             return False
         if _metal_indexed_bias_fa_killed() or _moe_switch(_METAL_INKLING_INDEXED_FIT_ENV) == "off":
@@ -27454,7 +27448,7 @@ class LlamaCppBackend:
     # 48 KiB for mixed K/V types), whatever the slots, K/V type or context.
     _INKLING2_BANDED_POS_MASK_BYTES = 2
     _INKLING2_BANDED_POS_BYTES_PER_UB = 160 * 1024
-    # Metal indexed-bias flash attention (#626): bytes per cell per ub token, see _METAL_INKLING_INDEXED_FIT_ENV.
+    # Metal indexed-bias flash attention (#626): bytes per cell per ub token.
     _INKLING2_METAL_INDEXED_BYTES = 32
 
     def _compute_activation_width(self) -> int:
