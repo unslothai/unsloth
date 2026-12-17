@@ -19,7 +19,9 @@ if multiprocessing.parent_process() is not None or getattr(
     hide_accelerators()
 
 import importlib  # noqa: E402
+import queue  # noqa: E402
 import sys  # noqa: E402
+import time  # noqa: E402
 import types  # noqa: E402
 
 import pytest  # noqa: E402
@@ -825,6 +827,9 @@ def _decision_worker(rank, world, port, out, snapshot):
         dist.destroy_process_group()
 
 
+_SPAWN_TIMEOUT_S = 300
+
+
 def _spawn(fn, *args):
     import torch.multiprocessing as mp
 
@@ -832,10 +837,28 @@ def _spawn(fn, *args):
 
     ctx = mp.get_context("spawn")
     out = ctx.Queue()
-    mp.start_processes(
-        fn, args = (2, _free_port(), out, *args), nprocs = 2, join = True, start_method = "spawn"
+    procs = mp.start_processes(
+        fn, args = (2, _free_port(), out, *args), nprocs = 2, join = False, start_method = "spawn"
     )
+    # Read the results while the ranks run: a rank exits only once its queue feeder has written them,
+    # which blocks on a full pipe (Windows pipes fill with these results: joining first never returned).
     results = {}
+    deadline = time.monotonic() + _SPAWN_TIMEOUT_S
+    while True:
+        try:
+            rank, r = out.get(timeout = 1)
+            results[rank] = r
+        except queue.Empty:
+            pass
+        if procs.join(timeout = 1 if len(results) == 2 else 0):
+            break
+        if time.monotonic() > deadline:
+            for p in procs.processes:
+                if p.is_alive():
+                    p.kill()
+            pytest.fail(
+                f"gloo ranks still running after {_SPAWN_TIMEOUT_S} s: {sorted(results)} reported"
+            )
     while not out.empty():
         rank, r = out.get(timeout = 5)
         results[rank] = r
