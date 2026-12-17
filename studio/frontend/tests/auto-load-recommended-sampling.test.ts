@@ -137,13 +137,19 @@ assert.equal(thinkWrites.flat().length, 3, "the GGUF, non-GGUF and bundled-defau
 
 const live = useChatRuntimeStore.getState;
 
-function thinkOnAutoLoad(index: number, modelId: string, response: object, catalogId = modelId): boolean[] {
+function thinkOnAutoLoad(
+  index: number,
+  modelId: string,
+  response: object,
+  catalogId = modelId,
+  loadPath = modelId,
+): boolean[] {
   return thinkWrites[index].map(
     (expr) =>
       compile(`return ${expr};`, {
         loadResp: response,
         loadedModelId: modelId,
-        modelPath: modelId,
+        modelPath: loadPath,
         candidate: { id: catalogId },
         DEFAULT_CHAT_MODEL_REPO: modelId,
         autoLoadReasoningEnabled,
@@ -214,6 +220,22 @@ test.beforeEach(() => {
   live().setActivePresetSource("builtin-default");
 });
 
+test("each auto-load marks its Think mode as load-established, like a pick", () => {
+  // Otherwise the Qwen defaults migration falls back to the global Think flag.
+  const marks = commitCalls.map((call) =>
+    descendants(
+      call,
+      (node) =>
+        ts.isCallExpression(node) &&
+        node.expression.getText(tree) === "noteLoadedModelReasoningMode",
+    ).map((node) => (node as ts.CallExpression).arguments.map((arg) => arg.getText(tree))),
+  );
+  assert.deepEqual(marks, [
+    [["loadedModelId", "reasoningEnabled", "true"]],
+    [["DEFAULT_CHAT_MODEL_REPO", "reasoningEnabled", "true"]],
+  ]);
+});
+
 test("a cached snapshot inherits the catalog Think pin unless the path has its own pin", () => {
   const snapshot = "/cache/models--unsloth--Qwen3.5-4B-GGUF/snapshots/abc";
   const load = { ...QWEN_LOAD, model: snapshot };
@@ -221,6 +243,13 @@ test("a cached snapshot inherits the catalog Think pin unless the path has its o
   assert.deepEqual(thinkOnAutoLoad(0, snapshot, load, QWEN), [true, true]);
   reasoningPin.persistReasoningEnabled(snapshot, false);
   assert.deepEqual(thinkOnAutoLoad(0, snapshot, load, QWEN), [false, false]);
+});
+
+test("the pin on the loaded path outranks one on the id the backend reports", () => {
+  const path = "/models/qwen35-4b";
+  reasoningPin.persistReasoningEnabled(QWEN, true);
+  reasoningPin.persistReasoningEnabled(path, false);
+  assert.deepEqual(thinkOnAutoLoad(0, QWEN, QWEN_LOAD, QWEN, path), [false, false]);
 });
 
 for (const [index, path] of ["a cached model", "the bundled default"].entries()) {
@@ -293,6 +322,14 @@ for (const [index, path] of ["a cached model", "the bundled default"].entries())
 
   test(`auto-loading ${path} thinks by default on a model with no pin`, () => {
     assert.deepEqual(thinkOnAutoLoad(index, GEMMA, GEMMA_LOAD), thinkWrites[index].map(() => true));
+  });
+
+  test(`auto-loading ${path} keeps Think off on a model without thinking, whatever its pin`, () => {
+    localStorageFake.set(`unsloth_model_reasoning_enabled::${GEMMA}`, "true");
+    assert.deepEqual(
+      thinkOnAutoLoad(index, GEMMA, { ...GEMMA_LOAD, supports_reasoning: false }),
+      thinkWrites[index].map(() => false),
+    );
   });
 
   test(`auto-loading ${path} samples for the loaded Qwen4 quant`, () => {

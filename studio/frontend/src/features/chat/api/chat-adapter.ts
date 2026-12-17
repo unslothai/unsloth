@@ -359,6 +359,7 @@ import {
   withLoadedModelOverrides,
   localMediaToolsForTurn,
   chatOwnedSamplingKeys,
+  noteLoadedModelReasoningMode,
   useChatRuntimeStore,
 } from "../stores/chat-runtime-store";
 import {
@@ -4263,6 +4264,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         modelPath,
         candidate.id,
       );
+      noteLoadedModelReasoningMode(loadedModelId, reasoningEnabled, true);
       // The identity stays the backend's; the pin is recorded alongside it so a later reload finds the same directory.
       useChatRuntimeStore.setState({
         activeLoadId: modelPath === candidate.id ? null : modelPath,
@@ -4720,6 +4722,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         saveSpeculativeType(specSettings.speculativeType);
         persistGpuMemoryModeOnLoad(loadResp, rt.gpuMemoryMode);
         const reasoningEnabled = autoLoadReasoningEnabled(loadResp, DEFAULT_CHAT_MODEL_REPO);
+        noteLoadedModelReasoningMode(DEFAULT_CHAT_MODEL_REPO, reasoningEnabled, true);
         useChatRuntimeStore
           .getState()
           .setCheckpoint(DEFAULT_CHAT_MODEL_REPO, DEFAULT_CHAT_MODEL_VARIANT, {

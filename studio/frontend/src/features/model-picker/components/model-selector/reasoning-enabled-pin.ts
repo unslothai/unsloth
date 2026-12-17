@@ -35,7 +35,7 @@ export function persistReasoningEnabled(
   }
 }
 
-// Qwen3.5/3.6 small models default thinking off; anchored so "qwen3.5" itself does not match.
+// Qwen3.5/3.6 at 9B or below default Think off, like the backend gate in llama_cpp.py.
 export function reasoningDefaultOnLoad(
   modelId: string,
   supportsReasoning: boolean,
@@ -43,7 +43,7 @@ export function reasoningDefaultOnLoad(
   if (!supportsReasoning) return false;
   const mid = modelId.toLowerCase();
   if (!mid.includes("qwen3.5") && !mid.includes("qwen3.6")) return true;
-  // Scan segments right to left; the trailing boundary stops "8bit".
+  // Right to left, so the file name beats the repo; the trailing boundary rejects "8bit".
   const sizeRe = /(?:^|[-_.])(\d+\.?\d*)\s*([bm])(?:$|[-_.])/;
   const sizeMatch = mid
     .replace(/\\/g, "/")
