@@ -208,7 +208,7 @@ import {
 } from "./stores/compare-reasoning-store";
 import { resyncInferenceStatusAfterServerModelChange } from "./hooks/use-chat-model-runtime";
 import { KnowledgeBaseComposerButton } from "@/features/rag/components/knowledge-base-composer-button";
-import { NewProjectDialog } from "./components/new-project-dialog";
+import { NewProjectDialog } from "./components/lazy-project-dialogs";
 import { ChatAudioUploadMount } from "./components/chat-audio-upload-mount";
 import { useChatProjects } from "./hooks/use-chat-projects";
 import { useChatAudioUpload } from "./hooks/use-chat-audio-upload";
