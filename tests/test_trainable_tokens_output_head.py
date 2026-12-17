@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A PEFT TrainableTokensWrapper (trainable_token_indices / new tokens on the head) builds a merged [V, H] copy of
-the head on every .weight read. CausalLM_fast_forward read it once per step for dtype / device only and held the
-copy across the whole loss; output_head_weight now answers from the base weight and the fused branch alone merges."""
-
 from __future__ import annotations
 
 import contextlib
