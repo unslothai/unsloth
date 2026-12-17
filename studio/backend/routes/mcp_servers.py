@@ -268,17 +268,28 @@ def _restore_masked_token(
         or url != row["url"]
         or use_oauth
         or not headers
-        or headers.get("Authorization") != ""
+        or _auth_header(headers) != ""
     ):
         return None
-    token = (parse_server_headers(row) or {}).get("Authorization")
-    return {**headers, "Authorization": token} if token else None
+    token = _auth_header(parse_server_headers(row))
+    return {**_without_auth(headers), "Authorization": token} if token else None
+
+
+# Header names are case-insensitive, so a saved "authorization" is the token too.
+def _auth_header(headers: dict | None) -> str | None:
+    return next((v for k, v in (headers or {}).items() if k.lower() == "authorization"), None)
+
+
+def _without_auth(headers: dict | None) -> dict:
+    return {k: v for k, v in (headers or {}).items() if k.lower() != "authorization"}
 
 
 def _visible_headers(row: dict, include_headers: bool) -> dict | None:
     if row.get("connector_id") in _MASKED_TOKEN_CONNECTORS:
         return (
-            {**(parse_server_headers(row) or {}), "Authorization": ""} if include_headers else None
+            {**_without_auth(parse_server_headers(row)), "Authorization": ""}
+            if include_headers
+            else None
         )
     # A managed editor row's headers carry the editor's capability token, which no client needs.
     if include_headers and row.get("builtin_id") not in editors.EDITORS:

@@ -36,7 +36,7 @@ def _office_text(archive):
         yield path.split("/")[-1].removesuffix(".xml")
         for cell in xml(path).iter("{*}c"):
             value = cell.findtext("{*}v", "")
-            if cell.get("t") == "s":
+            if cell.get("t") == "s" and value:
                 value = strings[int(value)]
             elif cell.get("t") == "inlineStr":
                 value = "".join(t.text or "" for t in cell.iter("{*}t"))
