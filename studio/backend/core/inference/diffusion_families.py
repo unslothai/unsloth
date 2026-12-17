@@ -60,7 +60,6 @@ def load_identity(repo_id, base_repo, family) -> LoadIdentity:
 
 
 def normalize_load_lora_specs(loras) -> tuple[tuple[str, float], ...]:
-    """Active ``(id, weight)`` pairs requested at load time (zero-weight and malformed rows dropped)."""
     specs = []
     for entry in loras or ():
         try:
@@ -74,7 +73,6 @@ def normalize_load_lora_specs(loras) -> tuple[tuple[str, float], ...]:
 
 
 def format_load_lora_specs(specs) -> list[dict]:
-    """``[{id, weight}]`` representation of a load's normalized ``(id, weight)`` adapter pairs."""
     return [{"id": lora_id, "weight": weight} for (lora_id, weight) in specs or ()]
 
 

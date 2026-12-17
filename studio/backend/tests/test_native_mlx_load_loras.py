@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Load-time ``loras`` (``load_lora_specs`` + ``expected_load_loras``) on Apple Silicon MLX and native sd.cpp."""
-
 from __future__ import annotations
 
 import asyncio
@@ -94,8 +92,6 @@ class _FakeMlxRuntime:
 
 
 class _FallbackDiffusers:
-    """Minimal diffusers fallback engine implementing ``load_lora_specs`` + ``expected_load_loras``."""
-
     def __init__(self, log: list[tuple[str, str]]) -> None:
         self.log = log
         self._state: Any = None
@@ -428,7 +424,6 @@ def test_routed_mlx_load_with_loras_keeps_adapters_and_stays_on_mlx(monkeypatch,
     assert resp.images[0].loras == ["tarot-lora:0.8"]
     assert len(saved) == 1
 
-    # Explicit [] clears the load's adapters for that request while staying on MLX.
     resp_clear = asyncio.run(
         _generate_diffusion_image_core(
             DiffusionGenerateRequest(
@@ -466,7 +461,6 @@ def test_routed_mlx_coexist_returns_to_mlx_after_diffusers_fallback_on_lora_load
     )
     _wait_mlx_ready(rig.mlx)
 
-    # One img2img request loads diffusers alongside MLX; status() now reads diffusers.status().
     asyncio.run(
         _generate_diffusion_image_core(
             DiffusionGenerateRequest(
@@ -484,8 +478,7 @@ def test_routed_mlx_coexist_returns_to_mlx_after_diffusers_fallback_on_lora_load
     assert rig.diffusers.seen_loras == [[("tarot-lora", 0.8)]]
     rig.log.clear()
 
-    # Subsequent plain txt2img with omitted loras carries expected_load_loras=(('tarot-lora', 0.8),)
-    # and must return to MLX rather than being blocked as "the expected_load_loras option".
+    # Omitted loras still send expected_load_loras and must return to MLX, not be blocked by it.
     asyncio.run(
         _generate_diffusion_image_core(
             DiffusionGenerateRequest(
@@ -512,7 +505,6 @@ def test_openai_v1_images_and_chat_tool_keep_deployed_loras_on_mlx_and_sd_cpp(
     _stub_lora_resolution(monkeypatch, tmp_path)
     _stub_gallery(monkeypatch)
 
-    # 1. RoutedMlxEngine + MlxDiffusionBackend
     rig = _build_mlx_rig(monkeypatch, tmp_path)
     monkeypatch.setattr(router_module, "get_active_diffusion_engine", lambda: rig.routed)
     rig.routed.begin_load(
@@ -541,7 +533,6 @@ def test_openai_v1_images_and_chat_tool_keep_deployed_loras_on_mlx_and_sd_cpp(
     assert len(rig.runtime.generates) == 2
     assert rig.runtime.generates[-1]["loras"][0][1] == pytest.approx(0.75)
 
-    # 2. SdCppDiffusionBackend (CPU / Metal / Vulkan)
     sd_backend, sd_cli = _build_sd_cpp_backend(monkeypatch, tmp_path)
     monkeypatch.setattr(router_module, "get_active_diffusion_engine", lambda: sd_backend)
     sd_backend.begin_load(
@@ -587,7 +578,7 @@ def test_same_model_reload_with_other_loras_retries_on_mlx_and_sd_cpp(monkeypatc
     _stub_lora_resolution(monkeypatch, tmp_path)
     _stub_gallery(monkeypatch)
 
-    # 1. RoutedMlxEngine / MlxDiffusionBackend same-model LoRA swap between status() and slot
+    # Same-model LoRA swap between status() and slot; the request must retry.
     rig = _build_mlx_rig(monkeypatch, tmp_path)
     monkeypatch.setattr(router_module, "get_active_diffusion_engine", lambda: rig.routed)
     rig.routed.begin_load(
@@ -627,7 +618,6 @@ def test_same_model_reload_with_other_loras_retries_on_mlx_and_sd_cpp(monkeypatc
     assert len(rig.runtime.generates) == 1
     assert rig.runtime.generates[0]["loras"][0][1] == pytest.approx(0.8)
 
-    # 2. SdCppDiffusionBackend same-model LoRA swap between status() and slot
     sd_backend, sd_cli = _build_sd_cpp_backend(monkeypatch, tmp_path)
     monkeypatch.setattr(router_module, "get_active_diffusion_engine", lambda: sd_backend)
     sd_backend.begin_load(
