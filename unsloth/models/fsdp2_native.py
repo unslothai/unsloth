@@ -2974,7 +2974,14 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
     offload_policy = None
     if config.cpu_offload:
         CPUOffloadPolicy = _fsdp_attr("CPUOffloadPolicy")
-        offload_policy = CPUOffloadPolicy(pin_memory = _offload_pin_memory(config, device))
+        pin_memory = _offload_pin_memory(config, device)
+        if pin_memory:
+            try:
+                from unsloth_zoo.gradient_checkpointing import _maybe_enable_exact_pinned
+                _maybe_enable_exact_pinned()
+            except Exception:
+                pass
+        offload_policy = CPUOffloadPolicy(pin_memory = pin_memory)
         if device.type == "cuda":
             _install_offload_step_threads(None, True)  # also an optimizer built outside the Trainer
     from .fsdp2_perf import (
