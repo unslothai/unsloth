@@ -8,6 +8,7 @@ OpenAI-compatible /v1/chat/completions endpoint.
 """
 
 from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
+from core.inference import llama_server_preempt as _preempt
 import ast
 import atexit
 import base64
@@ -18672,6 +18673,7 @@ class LlamaCppBackend:
                 "supports_draft_row_placement": False,
                 "supports_spec_draft_n_ubatch": False,
                 "supports_kv_resident": False,
+                "supports_preempt_ram": False,
                 # Fail OPEN: these are emitted on every launch; only a positive absence drops one.
                 "supports_no_context_shift": True,
                 "supports_jinja": True,
@@ -18749,6 +18751,7 @@ class LlamaCppBackend:
         supports_draft_row_placement = False
         supports_spec_draft_n_ubatch = False
         supports_kv_resident = False
+        supports_preempt_ram = False
         supports_trace_verbosity = False
         # See the fallback dict: these fail open.
         supports_no_context_shift = True
@@ -18966,6 +18969,8 @@ class LlamaCppBackend:
             supports_spec_draft_n_ubatch = bool(probe_ok and _is_real("--spec-draft-n-ubatch"))
             # unslothai/llama.cpp#628; a build without it exits on the flag, so fail closed.
             supports_kv_resident = bool(probe_ok and _is_real("--kv-resident"))
+            # Server-side parking (#269 / v1 pin): with it every slot may use the whole -c.
+            supports_preempt_ram = bool(probe_ok and _is_real("--preempt-ram"))
             # Fails closed: an older build's level 4 may be per-token debug on the decode path.
             supports_trace_verbosity = bool(
                 probe_ok
@@ -19120,6 +19125,7 @@ class LlamaCppBackend:
             "supports_draft_row_placement": supports_draft_row_placement,
             "supports_spec_draft_n_ubatch": supports_spec_draft_n_ubatch,
             "supports_kv_resident": supports_kv_resident,
+            "supports_preempt_ram": supports_preempt_ram,
             "supports_no_context_shift": supports_no_context_shift,
             "supports_jinja": supports_jinja,
             "supports_api_key_file": supports_api_key_file,
@@ -26905,6 +26911,8 @@ class LlamaCppBackend:
     # The last launch's projected llama-server host RSS at peak; None when unpriced.
     _host_peak_estimate_bytes: Optional[int] = None
     _last_fit_spill_bytes: Optional[int] = None
+    # (server instance key, ServerPreempt) from the running llama-server's /props.preempt.
+    _server_preempt: Optional[tuple] = None
 
     def _host_peak_bytes(self, fit_kwargs: Mapping[str, Any], growth_bytes: int) -> Optional[int]:
         """Host bytes the fit spills (host-side weights, host KV, checkpoints) plus the growth."""
@@ -29283,6 +29291,48 @@ class LlamaCppBackend:
                 return False
         dims = [int(d) for d in dims if d]
         return bool(dims) and all(d % 32 == 0 for d in dims)
+
+    def _preempt_ram_for_launch(
+        self,
+        n_ctx: int,
+        *,
+        cache_type_kv: Optional[str],
+        n_parallel: int,
+        drafter_path: Optional[str] = None,
+    ) -> int:
+        """``--preempt-ram`` MiB: the target + draft pool per slot, bounded by host RAM left after the experts
+        this load keeps there (MoE cache / fit spill). An unpriceable pool gets the host bound."""
+        target = draft = 0
+        if n_ctx and n_ctx > 0:
+            try:
+                target = int(
+                    self._estimate_kv_cache_bytes(
+                        n_ctx, cache_type_kv, n_parallel = n_parallel, kv_unified = True
+                    )
+                    or 0
+                )
+            except Exception as e:
+                logger.debug(f"preempt-ram: KV pool unpriced ({e})")
+            if "mtp" in str(getattr(self, "_speculative_type", "") or ""):
+                try:
+                    draft = int(
+                        self._mtp_draft_kv_bytes(
+                            n_ctx, drafter_path = drafter_path, n_parallel = n_parallel
+                        )
+                        or 0
+                    )
+                except Exception as e:
+                    logger.debug(f"preempt-ram: draft pool unpriced ({e})")
+        # Host RAM the server will hold for offloaded experts: the MoE-cache peak, else the fit spill.
+        expert_host = self._host_peak_estimate_bytes or self._last_fit_spill_bytes or 0
+        return _preempt.preempt_ram_mib(
+            target_pool_bytes = target,
+            draft_pool_bytes = draft,
+            slots = n_parallel,
+            available_mib = self._available_system_memory_mib(),
+            total_mib = self._host_memory_capacity_mib(),
+            expert_host_bytes = expert_host,
+        )
 
     def _estimate_kv_cache_bytes(
         self,
@@ -38066,6 +38116,13 @@ class LlamaCppBackend:
                 raise LlamaServerNotFoundError(LLAMA_SERVER_NOT_FOUND_DETAIL)
 
             server_caps = _launch_caps(binary)
+            # The child will park (it takes --preempt-ram and nothing opts out): keep the slot count, each slot gets all of -c.
+            _parking_planned = _preempt.parking_planned(
+                caps = server_caps, architecture = self._architecture, extra_args = extra_args
+            ) and _preempt.host_can_park(
+                self._available_system_memory_mib(), self._host_memory_capacity_mib()
+            )
+            self._server_preempt = None
             self._reserves_micro_batch_outputs = self.reserves_micro_batch_outputs(binary)
             try:
                 self._qsa_kv_rows_ids = (
@@ -42188,6 +42245,8 @@ class LlamaCppBackend:
                                                     if intent.n_parallel_from_default
                                                     and _extra_args_n_parallel(extra_args, env = {})
                                                     is None
+                                                    # A parking server keeps every slot: no C/N floor.
+                                                    and not _parking_planned
                                                     else n_parallel
                                                 )
                                                 _walk_floor_spill_mib = max(
@@ -43841,6 +43900,8 @@ class LlamaCppBackend:
                         and n_parallel > 1
                         and intent.n_parallel_from_default
                         and _extra_args_n_parallel(extra_args, env = {}) is None
+                        # llama-server parks a slot when the shared pool fills, so each slot may use the whole context.
+                        and not _parking_planned
                     )
                     _floor_slots_asked = n_parallel
                     _floor_slots_ctx_before = 0
@@ -48420,6 +48481,26 @@ class LlamaCppBackend:
                 ):
                     spec_flags = _ink_ngram
                     logger.info("Inkling CPU experts, verifying up to 30 n-gram tokens.")
+                # Before the extras, so a hand-typed --preempt-ram wins; parking needs 2+ slots on one pool.
+                if (
+                    _parking_planned
+                    and n_parallel > 1
+                    and _preempt.extra_args_preempt_ram(extra_args) is None
+                ):
+                    _preempt_mib = self._preempt_ram_for_launch(
+                        effective_ctx,
+                        cache_type_kv = cache_type_kv,
+                        n_parallel = n_parallel,
+                        drafter_path = mtp_draft_path,
+                    )
+                    if _preempt_mib > 0:
+                        cmd.extend(["--preempt-ram", str(_preempt_mib)])
+                        logger.info(
+                            "Server-side parking: --preempt-ram %d MiB; %d slots each may use the "
+                            "whole context.",
+                            _preempt_mib,
+                            n_parallel,
+                        )
                 # Spec block start, so a drafter-load failure retries with flags swapped out.
                 _spec_start = len(cmd)
                 cmd.extend(spec_flags)
@@ -57675,6 +57756,7 @@ class LlamaCppBackend:
         modalities = props.get("modalities")
         if isinstance(modalities, dict):
             self._has_video_input = bool(modalities.get("video"))
+        _preempt.record_server_preempt(self, props)
         settings = props.get("default_generation_settings") or {}
         n_ctx = settings.get("n_ctx")
         return int(n_ctx) if n_ctx else None
@@ -57914,17 +57996,35 @@ class LlamaCppBackend:
         last_chunk_at: Optional[float] = None
         last_prefill_progress: Optional[float] = None
         prefill_sse_buffer = ""
+        # Parked by llama-server: both timers stop (each park up to 1800 s); notices are never output.
+        park = _preempt.ParkGrace()
+        paused_at_chunk = 0.0
         while True:
             if cancel_event is not None and cancel_event.is_set():
                 response.close()
                 return
             try:
                 if last_chunk_at is None:
-                    remaining_s = first_token_deadline - time.monotonic()
+                    remaining_s = first_token_deadline + park.paused_s() - time.monotonic()
                     if remaining_s <= 0:
                         raise httpx.ReadTimeout("The model did not produce a first token in time.")
                     LlamaCppBackend._set_stream_read_timeout(response, socket_timeout(remaining_s))
                 chunk = next(text_iter)
+                if park.observe(chunk):
+                    # Keepalives arrive every 2 s, so the socket never times out: the capped clocks run here.
+                    now = time.monotonic()
+                    if last_chunk_at is None:
+                        if now >= first_token_deadline + park.paused_s(now):
+                            raise httpx.ReadTimeout(
+                                "The model did not produce a first token in time."
+                            )
+                    elif (
+                        now - last_chunk_at - (park.paused_s(now) - paused_at_chunk)
+                        >= stall_timeout_s
+                    ):
+                        raise httpx.ReadTimeout("The model stopped producing tokens mid-response.")
+                    yield chunk
+                    continue
                 starts_output = last_chunk_at is not None
                 if chunk and last_chunk_at is None:
                     prefill_sse_buffer += chunk
@@ -57950,15 +58050,18 @@ class LlamaCppBackend:
                             post_first_chunk_read_timeout_s,
                         )
                     last_chunk_at = time.monotonic()
+                    paused_at_chunk = park.paused_s(last_chunk_at)
                 yield chunk
             except StopIteration:
                 return
             except httpx.ReadTimeout:
                 now = time.monotonic()
                 if last_chunk_at is None:
-                    if now >= first_token_deadline:
+                    if now >= first_token_deadline + park.paused_s(now):
                         raise
-                elif now - last_chunk_at >= stall_timeout_s:
+                elif (
+                    now - last_chunk_at - (park.paused_s(now) - paused_at_chunk) >= stall_timeout_s
+                ):
                     raise httpx.ReadTimeout("The model stopped producing tokens mid-response.")
                 continue
 

@@ -176,6 +176,7 @@ from core.inference.orchestrator import (
     routed_slot,
 )
 from core.inference.inference_gate import gated_async_client, holds_inference
+from core.inference import llama_server_preempt as _llama_server_preempt
 from core.inference.llama_admission import (
     LlamaAdmissionCancelled,
     LlamaAdmissionConfig,
@@ -2211,7 +2212,26 @@ def _openai_llama_admission_budget(llama_backend) -> Optional[int]:
 
 def _openai_llama_admission_can_yield(llama_backend) -> bool:
     """Yield only where llama-server clears idle slot KV; under kv-unified without cache-idle-slots cells stay, so yielding would double-promise capacity."""
+    if _openai_llama_admission_server_parks(llama_backend):
+        # The server parks and resumes itself; Studio reparking too would arbitrate the pool twice.
+        return False
     return bool(getattr(llama_backend, "idle_slot_clearing_active", False))
+
+
+def _openai_llama_admission_server_parks(llama_backend) -> bool:
+    """This backend's running llama-server confirmed parking in /props.preempt (per process, kill switch, model gate)."""
+    try:
+        return _llama_server_preempt.server_confirms_parking(llama_backend)
+    except Exception:
+        return False
+
+
+def _llama_admission_config_for(llama_backend) -> LlamaAdmissionConfig:
+    """Env config; a parking server admits by slots, since every slot may use the whole context."""
+    config = llama_admission_config_from_env()
+    if config.kv_budget and _openai_llama_admission_server_parks(llama_backend):
+        return replace(config, kv_budget = False)
+    return config
 
 
 def _openai_llama_admission_extra_prompt_tokens(payload) -> int:
@@ -2542,9 +2562,11 @@ def _openai_llama_admission_tokens(
     counted_prompt_tokens: Optional[int] = None,
     vision: bool = True,
     messages_override = None,
+    server_parks: bool = False,
 ) -> Optional[int]:
-    """Dense estimator (plain one undercounts CJK ~2x); equal cache share when there are no messages."""
-    if not budget:
+    """Dense estimator (plain one undercounts CJK ~2x); equal cache share when there are no messages.
+    None (a slot only, no C/N share) where llama-server parks."""
+    if not budget or server_parks:
         return None
     # Use translated messages: raw Anthropic blocks bypass envelope handling and misprice.
     messages = (
@@ -2619,6 +2641,7 @@ def _openai_llama_admission_estimate(
         context_window = _openai_llama_admission_context_window(llama_backend),
         vision = bool(getattr(llama_backend, "is_vision", False)),
         messages_override = messages_override,
+        server_parks = _openai_llama_admission_server_parks(llama_backend),
     )
 
 
@@ -2636,7 +2659,7 @@ def _openai_llama_admission_reserve(
     messages_override = None,
     tokens = _TOKENS_UNSET,
 ) -> tuple[LlamaAdmissionReservation, LlamaAdmissionConfig]:
-    config = llama_admission_config_from_env()
+    config = _llama_admission_config_for(llama_backend)
     capacity = _openai_llama_admission_capacity(request, llama_backend)
     key = str(getattr(llama_backend, "base_url", "llama-server"))
     budget = _openai_llama_admission_budget(llama_backend)
@@ -2648,6 +2671,8 @@ def _openai_llama_admission_reserve(
             capacity = capacity,
             tool_loop = tool_loop,
             context_window = _openai_llama_admission_context_window(llama_backend),
+            server_parks = not config.kv_budget
+            and _openai_llama_admission_server_parks(llama_backend),
         )
     elif tokens is _TOKENS_UNSET:
         tokens = (
@@ -2796,7 +2821,7 @@ async def _reserve_counted_gguf_chat(
     prepared_body = None,
     resize_passthrough: bool = False,
 ):
-    config = llama_admission_config_from_env()
+    config = _llama_admission_config_for(llama_backend)
     if not (config.enabled and config.kv_budget):
         if resize_passthrough:
             await _resize_thought_budget(prepared_body, llama_backend, payload)
@@ -2921,7 +2946,8 @@ def _openai_llama_admission_recost(
     """Re-cost each round; growth that does not fit waits; yield gated on _openai_llama_admission_can_yield."""
     if reservation is None or (cancel_event is not None and cancel_event.is_set()):
         return
-    config = llama_admission_config_from_env()
+    # Tool rounds 2+ follow round 1's policy: a parking server re-costs nothing.
+    config = _llama_admission_config_for(llama_backend)
     if not (config.enabled and config.kv_budget):
         return
     try:
@@ -3708,11 +3734,22 @@ async def _aiter_llama_stream_items(
     item_task: Optional[asyncio.Future] = None
     if track_prefill_progress:
         from core.inference.llama_cpp import LlamaCppBackend
+    # Parked by llama-server: both timers stop (each park up to 1800 s); notices never count as output.
+    park = _llama_server_preempt.ParkGrace()
+    paused_at_item = 0.0
 
     def _post_first_timeout_s() -> Optional[float]:
         if callable(post_first_item_read_timeout_s):
             return post_first_item_read_timeout_s()
         return post_first_item_read_timeout_s
+
+    def _hard_deadline(waiting_first: bool) -> Optional[float]:
+        if waiting_first:
+            return first_token_deadline + park.paused_s()
+        stall_s = _post_first_timeout_s()
+        if stall_s is None:
+            return None
+        return last_item_at + stall_s + (park.paused_s() - paused_at_item)
 
     try:
         while True:
@@ -3740,11 +3777,7 @@ async def _aiter_llama_stream_items(
                     _set_stream_response_read_timeout(response, ceiling)
                 item_task = asyncio.ensure_future(async_iter.__anext__())
 
-            if waiting_first_item:
-                hard_deadline = first_token_deadline
-            else:
-                stall_timeout_s = _post_first_timeout_s()
-                hard_deadline = None if stall_timeout_s is None else last_item_at + stall_timeout_s
+            hard_deadline = _hard_deadline(waiting_first_item)
             timed_out_message = (
                 "The model did not produce a first token in time."
                 if waiting_first_item
@@ -3772,6 +3805,7 @@ async def _aiter_llama_stream_items(
                 done, _pending = await asyncio.wait({item_task}, timeout = wait_s)
                 if not done:
                     # Only on an EMPTY `done`: a read that landed while suspended outranks an expired clock.
+                    hard_deadline = _hard_deadline(waiting_first_item)
                     if hard_deadline is not None and time.monotonic() >= hard_deadline:
                         raise httpx.ReadTimeout(timed_out_message)
                     # Must not advance last_item_at, or the stall guard never fires.
@@ -3786,6 +3820,13 @@ async def _aiter_llama_stream_items(
                 raise httpx.ReadTimeout(timed_out_message) from exc
             finally:
                 item_task = None
+            if park.observe(item):
+                # Keepalives every 2 s keep the read alive, so the capped clocks are checked here.
+                hard_deadline = _hard_deadline(waiting_first_item)
+                if hard_deadline is not None and time.monotonic() >= hard_deadline:
+                    raise httpx.ReadTimeout(timed_out_message)
+                yield item
+                continue
             if track_prefill_progress and last_item_at is None:
                 if isinstance(item, bytes):
                     prefill_buffer += item
@@ -3813,7 +3854,7 @@ async def _aiter_llama_stream_items(
                         last_prefill_progress = processed
                         first_token_deadline = start_first_token_wait(_first_token_timeout_s())
                 if not starts_output:
-                    if time.monotonic() >= first_token_deadline:
+                    if time.monotonic() >= first_token_deadline + park.paused_s():
                         raise httpx.ReadTimeout("The model did not produce a first token in time.")
                     yield item
                     continue
@@ -3823,6 +3864,7 @@ async def _aiter_llama_stream_items(
                 _set_stream_response_read_timeout(response, _post_first_timeout_s())
             finish_first_token_wait()
             last_item_at = time.monotonic()
+            paused_at_item = park.paused_s(last_item_at)
             yield item
     finally:
         if item_task is not None:
