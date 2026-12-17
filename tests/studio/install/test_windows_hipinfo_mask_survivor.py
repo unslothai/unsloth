@@ -214,6 +214,11 @@ def test_driver_only_host_skips_a_disabled_adapter(monkeypatch):
     assert host.rocm_gfx_targets == ["gfx1100"]
 
 
+def test_driver_only_host_with_only_a_disabled_adapter_stays_off_rocm(monkeypatch):
+    host, _ = detect_driver_only(monkeypatch, [("AMD Radeon RX 7900 XTX", 22)])
+    assert (host.has_rocm, host.rocm_gfx_target) == (False, None)
+
+
 def test_driver_only_host_skips_an_unmapped_igpu_name(monkeypatch):
     host, _ = detect_driver_only(
         monkeypatch,

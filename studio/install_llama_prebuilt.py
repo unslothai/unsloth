@@ -2883,18 +2883,15 @@ def _windows_amd_gfx_from_gpu_names() -> tuple[list[str], str | None]:
         return [], None
     if result.returncode != 0:
         return [], None
-    _all, _healthy = [], []
+    # Healthy adapters only: a disabled one must not route an NVIDIA + ROCm-torch host off CUDA.
+    _names = []
     for _line in result.stdout.splitlines():
         _name, _sep, _code = _line.strip().rpartition("|")
         if not _sep:
             _name, _code = _line.strip(), "0"
         _name = _name.strip()
-        if not _name or not re.search(r"AMD|Radeon", _name, re.IGNORECASE):
-            continue
-        _all.append(_name)
-        if _code.strip() in ("", "0"):
-            _healthy.append(_name)
-    _names = _healthy or _all
+        if _name and re.search(r"AMD|Radeon", _name, re.IGNORECASE) and _code.strip() in ("", "0"):
+            _names.append(_name)
     _arches = [
         a
         for a in (
