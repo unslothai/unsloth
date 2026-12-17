@@ -501,6 +501,24 @@ def _is_linked_directory(path: pathlib.Path) -> bool:
     return bool(reparse_point and attributes & reparse_point)
 
 
+def dynamic_module_copies(commit_hash: str) -> dict[str, str]:
+    """Python transformers already copied into its dynamic-module cache for ``commit_hash``. It imports these
+    without re-reading the snapshot, so a file deleted from the snapshot can still run from here."""
+    from huggingface_hub import constants
+
+    modules = os.environ.get("HF_MODULES_CACHE") or os.path.join(constants.HF_HOME, "modules")
+    root = pathlib.Path(modules, "transformers_modules")
+    files: dict[str, str] = {}
+    # A Hub-id load copies into <org>/<name>/<commit>; a snapshot-path load into its sanitized basename.
+    for commit_dir in itertools.chain(root.glob(f"**/{commit_hash}"), root.glob(f"_{commit_hash}")):
+        for p in commit_dir.rglob("*.py") if commit_dir.is_dir() else ():
+            body = _read_python_source(p)
+            # transformers writes an empty __init__.py into every module directory.
+            if p.name != "__init__.py" or body.strip():
+                files.setdefault(p.relative_to(commit_dir).as_posix(), body)
+    return files
+
+
 def remote_code_fingerprint(files: dict[str, str]) -> str:
     """Stable sha256 over the (sorted) file contents, for pinning consent."""
     h = hashlib.sha256()

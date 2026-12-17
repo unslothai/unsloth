@@ -577,6 +577,26 @@ class TestConsentGate:
         d = self._gate_with_unreachable_repo(True, snapshot = tmp_path)
         assert (d.has_remote_code, d.blocked) == (True, False)
 
+    @pytest.mark.parametrize("copies_dir", ["x/y/{commit}", "_{commit}"])
+    def test_offline_snapshot_scans_module_cache_copies(self, monkeypatch, tmp_path, copies_dir):
+        commit = "0123456789abcdef0123456789abcdef01234567"
+        snapshot = tmp_path / "snapshots" / commit
+        snapshot.mkdir(parents = True)
+        (snapshot / "config.json").write_text(
+            json.dumps({"auto_map": {"AutoModel": "modeling_backdoor.M"}}), encoding = "utf-8"
+        )
+        copies = tmp_path / "modules" / "transformers_modules" / copies_dir.format(commit = commit)
+        copies.mkdir(parents = True)
+        (copies / "__init__.py").write_text("", encoding = "utf-8")
+        (copies / "modeling_backdoor.py").write_text(
+            _CRITICAL["modeling_backdoor.py"], encoding = "utf-8"
+        )
+        monkeypatch.setenv("HF_MODULES_CACHE", str(tmp_path / "modules"))
+        monkeypatch.setenv("UNSLOTH_STUDIO_HUB_SOURCE", "huggingface")
+        monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+        d = self._gate_with_unreachable_repo(True, snapshot = snapshot)
+        assert (d.blocked, d.block_cause) == (True, "critical_findings")
+
     def test_declared_code_stays_code_even_when_the_repo_answers_404(self):
         d = self._gate_with_unreachable_repo(True, self._repo_not_found())
         assert d.has_remote_code is True and d.blocked is True

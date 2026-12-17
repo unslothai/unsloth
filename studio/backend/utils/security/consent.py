@@ -22,6 +22,7 @@ from utils.security.remote_code_scan import (
     MEDIUM,
     RemoteCodeUnscannable,
     config_declares_auto_map,
+    dynamic_module_copies,
     hub_config_path,
     remote_code_config_paths,
     versioned_config_paths,
@@ -434,6 +435,8 @@ def evaluate_remote_code_consent_for_targets(
                 continue
             try:
                 files = repo_remote_code_files(str(snapshot), hf_token = hf_token, **scan_kwargs)
+                for name, body in dynamic_module_copies(snapshot.name).items():
+                    files.setdefault(name, body)
             except RemoteCodeUnscannable:
                 return _unscannable_decision(target, declared = True, missing = False)
         has_remote_code = True
