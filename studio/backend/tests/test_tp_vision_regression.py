@@ -120,7 +120,6 @@ _ALLOWED_TP_DROP_GUARDS = {
     "tensor_parallel and _tp_arch_refused",
     # Capacity: >= 2 GPUs clearing the reserve; gated on plan_tp so manual mode skips it.
     "plan_tp and len(tp_gpus) < 2",
-    # Capacity: the pool can't hold the weights, or an explicit context is kept (discussion 213).
     "_tp_weight_budget_mib <= _tp_required_mib or _tp_explicit_ctx_short",
     # Manual mode, Auto layers: --fit is incompatible with a tensor split.
     "tensor_parallel and gpu_memory_mode == 'manual' and (gpu_layers < 0)",

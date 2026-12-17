@@ -8840,7 +8840,6 @@ def _fit_margins_by_device(
 
 
 _MMPROJ_FIT_COMPUTE_MIB = 256
-# Builds pricing the mmproj in --fit-target (tools/server/server-context.cpp, "optionally fit mmproj memory usage").
 _FIT_PRICES_MMPROJ_MARKERS = (b"estimated worst-case memory usage of mmproj",)
 _FIT_SPILLS_SIDECARS_MARKERS = (b"LLAMA_FIT_SIDECAR_SPILL",)
 
@@ -8870,8 +8869,7 @@ def _manual_fit_projector_plan(
     fitter_prices_mmproj: bool = False,
     fitter_spills_sidecars: bool = False,
 ) -> tuple[str, int]:
-    """Where a --fit load's GPU vision projector goes: ("pin", 0) runs it on CPU when the load cannot fit
-    in VRAM, else ("reserve", MiB) keeps that much --fit-target headroom free (discussion 213)."""
+    """Projector: ("pin", 0) = CPU when VRAM is short, else ("reserve", MiB) (discussion 213)."""
     mib = 1024 * 1024
     reserve = (
         0
@@ -8881,7 +8879,6 @@ def _manual_fit_projector_plan(
     free = [max(0.0, float(f)) for f in gpu_free_mib or ()]
     need = int(weights_bytes) + int(kv_bytes) + int(draft_bytes) + int(mmproj_bytes)
     if fitter_spills_sidecars:
-        # The server's fit moves the projector only when the device is short, after measuring.
         return "reserve", 0
     if user_offload is not True and can_pin and free and need > sum(free) * mib:
         return "pin", 0
@@ -37615,7 +37612,6 @@ class LlamaCppBackend:
                         _tp_required_mib = (
                             model_size - _host_input_embd + _tp_mtp_floor + _soft_overhead
                         ) / (1024 * 1024)
-                        # Tensor mode caps context to its pool; a user-chosen context is kept, not capped.
                         _tp_explicit_ctx_short = bool(
                             explicit_ctx
                             and effective_ctx > 0
@@ -37626,8 +37622,7 @@ class LlamaCppBackend:
                             <= _tp_required_mib
                             + (
                                 _kv_bytes(effective_ctx)
-                                # Tensor mode's own scratch (as _plan_tensor_parallel prices it):
-                                # no pipeline-split copies, which _cc_bytes adds for n_gpus > 1.
+                                # Scratch priced as _plan_tensor_parallel: no pipeline-split copies.
                                 + len(tp_gpus)
                                 * self._compute_buffer_ctx_bytes(
                                     effective_ctx,
@@ -41306,8 +41301,7 @@ class LlamaCppBackend:
                         if _mm_plan == "pin":
                             _apply_mmproj_cpu_pin(effective_ctx)
                         elif _mm_reserve_mib and server_caps.get("supports_fit_target"):
-                            # The projector lands on the child's first visible device, which a
-                            # reordered mask (1,0) makes a non-lowest physical card: reserve every card.
+                            # Reserve every card: reordering can move the projector to another card.
                             _fit_target_delta_mib += _mm_reserve_mib
                             if _fit_target_delta_by_idx:
                                 _fit_target_delta_by_idx = {

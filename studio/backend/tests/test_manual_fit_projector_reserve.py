@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Manual mode + Auto layers: the GPU vision projector must not abort the fitted load (discussion 213)."""
-
 from __future__ import annotations
 
 import pytest
@@ -243,7 +241,6 @@ def test_tensor_parallel_keeps_an_explicit_context_via_layer_split(
 
 @pytest.mark.parametrize("gpu_ids", [None, [1, 0]], ids = ["default-order", "reordered"])
 def test_every_card_keeps_the_projector_reserve(tmp_path, monkeypatch, gpu_ids):
-    # The projector loads on the child's first visible device, which a reordered selection makes GPU 1.
     monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
     mixed = ((0, 46_000, 49_152), (1, 22_000, 24_576))
     backend, gguf = _backend(tmp_path, gguf_bytes = 4 * h.GIB, memory = mixed)
@@ -257,7 +254,6 @@ def test_every_card_keeps_the_projector_reserve(tmp_path, monkeypatch, gpu_ids):
 
 
 def test_tensor_parallel_stays_when_its_own_scratch_fits_the_context(tmp_path):
-    # Priced like the tensor planner (no pipeline-split copies), the pool holds 262144 tokens: keep tensor mode.
     two = ((0, 24_142, 24_576), (1, 24_142, 24_576))
     backend, gguf = _backend(tmp_path, gguf_bytes = 20 * h.GIB, memory = two)
     backend._can_estimate_kv = lambda: True
