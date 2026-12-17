@@ -55,6 +55,7 @@ def _clean_trusted_org_cache(monkeypatch):
     clear_cache()
     monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
     monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising = False)
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", False)
     yield
     clear_cache()
 
@@ -549,7 +550,7 @@ class TestConsentGate:
             (True, "1", "x = 1\n", (True, False, None)),
             (True, "1", _CRITICAL["modeling_backdoor.py"], (True, True, "critical_findings")),
             (False, None, "x = 1\n", (True, True, "unscannable")),
-            # Studio reads " TRUE " as offline but the Hub client does not, so the load could still download.
+            # Unsloth Studio reads " TRUE " as offline but the Hub client does not, so the load could still download.
             (False, " TRUE ", "x = 1\n", (True, True, "unscannable")),
         ],
     )

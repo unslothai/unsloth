@@ -415,7 +415,7 @@ def evaluate_remote_code_consent_for_targets(
             declared = declares_code is True
             on_modelscope = active_source() == MODELSCOPE
             remote = not is_local_path(target)
-            # The Hub client's own flag: a spelling only Studio reads as offline leaves loads free to download.
+            # The Hub client's own flag: a spelling only Unsloth Studio reads as offline leaves loads free to download.
             offline = remote and bool(constants.HF_HUB_OFFLINE)
             missing = (
                 not offline
