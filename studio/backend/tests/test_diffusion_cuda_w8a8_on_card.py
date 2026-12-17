@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""CPU regression tests for NVIDIA BF16 CUDA on-card W8A8 quantization and _keep_in_fp32_modules per-shard streaming."""
 
 from __future__ import annotations
 
@@ -56,11 +55,9 @@ def test_cuda_w8a8_host_quant_device_gates_and_kill_switches(nvidia_bf16, monkey
     fn = getattr(tq, "cuda_w8a8_host_quant_device", None)
     assert callable(fn), "cuda_w8a8_host_quant_device missing"
 
-    # Off by default: the card's rounding moves pixels, so only an explicit opt-in builds there.
     assert fn(_target(), "int8", True) is None
     monkeypatch.setenv(ON_CARD_ENV, "1")
     assert fn(_target(), "int8", True) == torch.device("cuda:1")
-    # Weight-only, non-int8, fp16 Turing, ROCm, MPS, CPU, and unavailable CUDA all stay None.
     assert fn(_target(), "int8", False) is None
     assert fn(_target(), "fp8", True) is None
     assert fn(_target(), None, True) is None
@@ -86,10 +83,9 @@ def test_cuda_w8a8_host_quant_device_gates_and_kill_switches(nvidia_bf16, monkey
 def test_streamed_build_routes_nvidia_bf16_linears_through_card_and_streams_krea2_fp32_norms(
     tmp_path, nvidia_bf16, monkeypatch
 ):
-    """Krea2Transformer2DModel keeps fp32 norms (_keep_in_fp32_modules) and must stream per tensor on the card."""
     krea_root = tmp_path / "Krea-2-Turbo"
     torch.manual_seed(0)
-    # 4 heads * 128 = 512 wide so block linears pass DEFAULT_MIN_LINEAR_FEATURES=512 and g256 ConvRot divides 512.
+    # 512-wide so block linears pass DEFAULT_MIN_LINEAR_FEATURES and g256 ConvRot divides them.
     dense_init = diffusers.Krea2Transformer2DModel(
         in_channels = 16,
         num_layers = 1,
@@ -108,7 +104,6 @@ def test_streamed_build_routes_nvidia_bf16_linears_through_card_and_streams_krea
         axes_dims_rope = (64, 32, 32),
         rope_theta = 1000.0,
     ).to(torch.bfloat16)
-    # Save as diffusers stores Krea-2: _keep_in_fp32_modules in fp32, other weights in bf16.
     keep_names = set(getattr(diffusers.Krea2Transformer2DModel, "_keep_in_fp32_modules", ()) or ())
     assert keep_names
     for name, param in dense_init.named_parameters():
@@ -142,7 +137,6 @@ def test_streamed_build_routes_nvidia_bf16_linears_through_card_and_streams_krea
     assert streamed is not None, "Krea-2 per-shard native stream build skipped instead of streaming"
     assert mover_devices == ["cuda:1"], f"Expected on-card mover on cuda:1, got {mover_devices}"
 
-    # Bit-exact parity with in-place load + native quantize.
     ref = diffusers.Krea2Transformer2DModel.from_pretrained(
         str(krea_root), subfolder = "transformer", torch_dtype = torch.bfloat16
     )
@@ -161,13 +155,11 @@ def test_streamed_build_routes_nvidia_bf16_linears_through_card_and_streams_krea
     assert sa.keys() == sb.keys()
     for k in sa:
         assert sa[k].dtype == sb[k].dtype and torch.equal(sa[k], sb[k]), k
-    # Norms declared in _keep_in_fp32_modules remained float32.
     assert any(
         p.dtype == torch.float32 and any(m in n.split(".") for m in keep_names)
         for n, p in streamed.named_parameters()
     )
 
-    # Default (no on-card opt-in): still streams per shard with the fp32 norms kept, built on the host.
     monkeypatch.delenv(ON_CARD_ENV)
     mover_devices.clear()
     host_streamed = D.DiffusionBackend._native_quant_build_streamed(
@@ -184,7 +176,6 @@ def test_streamed_build_routes_nvidia_bf16_linears_through_card_and_streams_krea
     for k in sa:
         assert torch.equal(sa[k], sh[k]), k
 
-    # Kill switch for keep_fp32 streaming restores previous skip on _keep_in_fp32_modules classes.
     monkeypatch.setenv(KEEP_FP32_STREAM_ENV, "0")
     assert (
         D.DiffusionBackend._native_quant_build_streamed(

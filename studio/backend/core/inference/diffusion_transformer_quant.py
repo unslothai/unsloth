@@ -1816,9 +1816,7 @@ CUDA_W8A8_HOST_QUANT_ON_CARD_ENV = "UNSLOTH_CUDA_W8A8_HOST_QUANT_ON_CARD"
 
 
 def cuda_w8a8_host_quant_device(target: Any, scheme: Optional[str], act_int8: Any) -> Any:
-    """CUDA device for a host-resident or per-shard streamed NVIDIA BF16 W8A8 build, else None.
-    Opt-in (UNSLOTH_CUDA_W8A8_HOST_QUANT_ON_CARD=1): the card rounds about 1 in 10^7 int8 codes differently from the
-    host build, which moves pixels. UNSLOTH_NATIVE_QUANT_ON_DEVICE=0 also turns it off."""
+    """CUDA device for NVIDIA BF16 W8A8 host quant, else None. Opt-in: on-card rounding moves pixels."""
     if not act_int8 or normalize_transformer_quant(scheme) != TQ_INT8:
         return None
     if not native_offload_host(target):
