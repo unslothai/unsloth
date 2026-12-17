@@ -169,18 +169,22 @@ export function upsertRlPoint(
   return next;
 }
 
-function mergeRlHistory(
+export function mergeRlHistory(
   current: RlMetricPoint[],
   incoming: RlMetricPoint[] | undefined,
 ): RlMetricPoint[] {
   if (!incoming?.length) return current;
-  let merged = current;
+  const byStep = new Map<number, RlMetricPoint>();
+  for (const point of current) byStep.set(point.step, point);
+  let changed = false;
   for (const point of incoming) {
     if (typeof point?.step === "number" && Number.isFinite(point.step)) {
-      merged = upsertRlPoint(merged, point);
+      byStep.set(point.step, point);
+      changed = true;
     }
   }
-  return merged;
+  if (!changed) return current;
+  return Array.from(byStep.values()).sort((a, b) => a.step - b.step);
 }
 
 function upsertPoint(

@@ -35,7 +35,7 @@ const { TRAINING_METHOD_ORDER, TRAINING_METHOD_META } = await import(
 const { parseRlMetrics } = await import(
   "../src/features/training/lib/training-sse-stream.ts"
 );
-const { upsertRlPoint } = await import(
+const { upsertRlPoint, mergeRlHistory } = await import(
   "../src/features/training/stores/training-runtime-store.ts"
 );
 const { grpoConfigFrom, grpoRequestFrom } = await import(
@@ -345,6 +345,26 @@ test("RL history keeps one record per step, in step order", () => {
     { step: 1, reward: 0.5 },
     { step: 2, reward: 1.25 },
   ]);
+});
+
+test("GRPO history replay merges by step in one pass", () => {
+  const current = [
+    { step: 1, reward: 0.5 },
+    { step: 3, reward: 0.75 },
+  ];
+  assert.equal(mergeRlHistory(current, undefined), current);
+  const invalid = [{ step: Number.NaN, reward: 9 }];
+  assert.equal(mergeRlHistory(current, invalid), current);
+  const incoming = Array.from({ length: 5000 }, (_, i) => ({
+    step: 5000 - i,
+    reward: i,
+  }));
+  incoming.push({ step: 3, reward: 2 });
+  const merged = mergeRlHistory(current, incoming);
+  assert.equal(merged.length, 5000);
+  assert.deepEqual(merged[0], { step: 1, reward: 4999 });
+  assert.deepEqual(merged[2], { step: 3, reward: 2 });
+  assert.ok(merged.every((p, i) => i === 0 || merged[i - 1].step < p.step));
 });
 
 test("GRPO keeps the LoRA+ ratio and PiSSA init, and validates the ratio", () => {
