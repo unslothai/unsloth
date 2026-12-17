@@ -29832,7 +29832,14 @@ class LlamaCppBackend:
         except Exception as exc:
             logger.debug("DSpark build gate failed during Auto: %s", exc)
             return False
-        if build is not None and build >= _DSPARK_AUTO_MIN_BUILD:
+        if build is None:
+            # Source builds print build 1 (shallow clone) or "build 0 / commit unknown" (no git at configure
+            # time), and the DSpark speed fixes add no flag or string to probe, so an unknown build is current.
+            logger.info(
+                "Auto: llama.cpp build number unknown (source build); treating it as current for DSpark."
+            )
+            return True
+        if build >= _DSPARK_AUTO_MIN_BUILD:
             return True
         logger.info(
             "Auto: llama.cpp build %s predates the DSpark speed fixes (b%d); skipping DSpark. "
