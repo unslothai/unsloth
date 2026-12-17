@@ -766,6 +766,36 @@ async def test_job_failure_notice_once_then_recovered(claw):
 
 
 @pytest.mark.asyncio
+async def test_a_job_paused_during_its_run_gets_no_working_again(claw):
+    """The owner pauses a failing job while it runs: the pause says the run goes on, and its
+    success after the pause sends no "working again"."""
+    service, script, fake = claw
+    from core.claw import jobs
+
+    jobs.manage(
+        {"action": "add", "name": "night", "schedule": "every 20m", "goal": "x"},
+        "UTC",
+    )
+    store.update_job(store.get_job("night")["id"], consecutiveFailures = 3)
+    paused = []
+
+    def pause_then_finish(messages, context, thread):
+        paused.append(jobs.manage({"action": "pause", "name": "night"}, "UTC"))
+        tools.execute("job_done", {"notify": False, "message": "", "state": "s"})
+        return "done"
+
+    script.reply = pause_then_finish
+    _run_job(service, "night")
+    finished = await _job_finished(service, "night", 1)
+    assert "paused" in paused[0] and "current run keeps going" in paused[0]
+    assert finished[-1]["status"] == "succeeded"
+    await asyncio.sleep(0.5)
+    assert [m for m in fake.sent if m["method"] != "sendChatAction"] == []
+    job = store.get_job("night")
+    assert not job["enabled"] and job["consecutiveFailures"] == 0
+
+
+@pytest.mark.asyncio
 async def test_error_text_without_job_done_is_a_failure(claw):
     service, script, fake = claw
     from core.claw import jobs

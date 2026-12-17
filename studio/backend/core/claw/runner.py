@@ -374,7 +374,9 @@ class JobRunner:
                 await alert(
                     f"[claw] Job {job['slug']} failed ({error_code}): {(error or '')[:300]}"
                 )
-            if failures == 5:
+            # Paused already (by the owner during this run, or before a manual run): nothing to
+            # pause, and saying so would contradict the pause.
+            if failures == 5 and fresh.get("enabled"):
                 await asyncio.to_thread(store.update_job, job["id"], enabled = False)
                 resume = f"/resume {job['slug']}"
                 if job["kind"] == "heartbeat":
@@ -389,7 +391,9 @@ class JobRunner:
         else:
             if int(fresh.get("consecutiveFailures") or 0) > 0:
                 await asyncio.to_thread(store.update_job, job["id"], consecutiveFailures = 0)
-                if job["deliver"] != "never":
+                # Paused while this run went on: "working again" would read as undoing the pause.
+                paused_meanwhile = job["enabled"] and not fresh.get("enabled")
+                if job["deliver"] != "never" and not paused_meanwhile:
                     deliveries.append(
                         _delivery("alert", job, f"Job {job['slug']} is working again.", [])
                     )

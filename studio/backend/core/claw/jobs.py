@@ -372,7 +372,12 @@ def manage(
             return confirmation(job, "updated") + (" Focus changed." if focus is not None else "")
         if action == "pause":
             job = store.update_job(job["id"], enabled = False)
-            return confirmation(job, "paused")
+            # A pause stops the schedule; a run already going is not cut short.
+            last = next(iter(store.recent_runs(job["id"], 1)), None)
+            running = last is not None and last["status"] == "running"
+            return confirmation(job, "paused") + (
+                " Its current run keeps going until it finishes." if running else ""
+            )
         if action == "resume":
             next_run = _next_run(job["schedule"], job["timezone"], job.get("anchorAt"))
             job = store.update_job(
