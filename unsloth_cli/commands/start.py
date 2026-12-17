@@ -300,7 +300,6 @@ _CODEX_ENV_UNSET = ("OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN")
 # Unset all three: OpenClaw tries CODEX_API_KEY before OPENAI_API_KEY, and CODEX_ACCESS_TOKEN reaches its exec tool and the codex CLI.
 _OPENCLAW_ENV_UNSET = ("OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN")
 _OPENCLAW_PROFILE_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}", re.IGNORECASE)
-# Exec approvals need a Gateway and the Control UI (the TUI never shows them), so they cannot ask under `tui --local`. Plugin approvals prompt in the TUI in local and Gateway mode, and block when nothing can answer.
 _OPENCLAW_APPROVAL_PLUGIN = "unsloth-exec-approval"
 _OPENCLAW_APPROVAL_PLUGIN_SOURCE = """export default {
   id: "unsloth-exec-approval",
