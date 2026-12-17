@@ -29,7 +29,6 @@ import {
   Cancel01Icon,
   CancelCircleIcon,
   CloudIcon,
-  PlugSocketIcon,
   ComputerTerminal01Icon,
   DatabaseSettingIcon,
   EnergyRectangleIcon,
@@ -49,6 +48,7 @@ import {
   PersonalizationIcon,
   Settings01Icon,
 } from "@/lib/hugeicons-derived";
+import { ConnectorPlugIcon } from "@/lib/plug-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { motion, useReducedMotion } from "motion/react";
 import {
@@ -360,7 +360,7 @@ const TABS: TabDef[] = [
   {
     id: "connectors",
     labelKey: "settings.tabs.connectors",
-    icon: PlugSocketIcon,
+    icon: ConnectorPlugIcon,
     badgeKey: "shell.navigation.newBadge",
   },
   {

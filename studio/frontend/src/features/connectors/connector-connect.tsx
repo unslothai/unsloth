@@ -11,7 +11,8 @@ import type { SlackPermission } from "../chat/api/mcp-servers-api";
 import { SlackSetup } from "./slack-setup";
 import type { McpServerConfig } from "@/features/chat";
 import { openExternalLink } from "@/lib/open-link";
-import { ArrowUpRight01Icon, Plug01Icon, ViewIcon, ViewOffSlashIcon } from "@hugeicons/core-free-icons";
+import { ArrowUpRight01Icon, ViewIcon, ViewOffSlashIcon } from "@hugeicons/core-free-icons";
+import { ConnectorPlugIcon } from "@/lib/plug-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -286,7 +287,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
             {entry ? (
               <ConnectorLogo connectorId={entry.id} name={entry.name} className="size-6" />
             ) : (
-              <HugeiconsIcon icon={Plug01Icon} className="size-6 text-muted-foreground" />
+              <HugeiconsIcon icon={ConnectorPlugIcon} className="size-6 text-muted-foreground" />
             )}
           </span>
           <div className="flex min-w-0 flex-col gap-1">
