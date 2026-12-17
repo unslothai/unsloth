@@ -54,6 +54,15 @@ test("cancellation outranks the in-flight wording", () => {
   assert.equal(isToolCallCancelled({ type: "running" }), false);
 });
 
+test("a denied call stays denied when restored without live status", () => {
+  assert.equal(toolFallbackLabel({ type: "complete" }, "denied"), "Denied tool");
+  assert.equal(toolFallbackLabel(undefined, "denied"), "Denied tool");
+  assert.equal(toolFallbackLabel(undefined, "expired"), "Approval expired");
+  assert.equal(toolFallbackLabel(undefined, "unattended"), "Skipped tool");
+  assert.equal(toolFallbackLabel(undefined, "cancelled"), "Cancelled tool");
+  assert.equal(toolFallbackLabel(undefined, "unexpected"), "Used tool");
+});
+
 test("a running search is never named in the past tense", () => {
   assert.equal(
     knowledgeBaseToolName({ isRunning: true, query: "adapters" }),

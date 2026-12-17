@@ -209,6 +209,7 @@ function ToolFallbackTrigger({
   toolName,
   mcpServer,
   mcpTool,
+  approvalOutcome,
   status,
   icon: ToolIcon,
   singleLine = false,
@@ -224,6 +225,7 @@ function ToolFallbackTrigger({
   toolName: unknown;
   mcpServer?: string;
   mcpTool?: string;
+  approvalOutcome?: unknown;
   status?: ToolCallMessagePartStatus;
   icon?: ElementType;
   /** Keep the label to one line when open, for a label that repeats an argument the content shows in full. */
@@ -234,7 +236,7 @@ function ToolFallbackTrigger({
   const isRunning = isToolCallRunning(status);
   const isCancelled = isToolCallCancelled(status);
 
-  const label = toolFallbackLabel(status);
+  const label = toolFallbackLabel(status, approvalOutcome);
   const name = toolArgText(toolName);
   const StatusIcon =
     statusType === "complete"
@@ -573,7 +575,7 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
   ...rest
 }) => {
   // Confirmation controls come from thread.tsx's `withToolConfirmation`; this stays presentational.
-  const provenance = (rest as { provenance?: unknown }).provenance;
+  const provenance = (rest as { provenance?: { approval_outcome?: unknown } }).provenance;
   const isCancelled = isToolCallCancelled(status);
   // A widget result's pane shows the text (and images) the model saw, never its UI seed.
   const widget = isMcpUiToolResult(result, toolName) ? result : null;
@@ -620,6 +622,7 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
         toolName={toolName}
         mcpServer={mcpServerFromProvenance(provenance)}
         mcpTool={mcpToolFromProvenance(provenance)}
+        approvalOutcome={provenance?.approval_outcome}
         status={status}
         detail={
           computerSteps.length > 0

@@ -405,6 +405,14 @@ async def note_probe_answer(response) -> None:
     if response.is_redirect and location:
         seen["endpoints"].add(_endpoint(urljoin(str(response.request.url), location)))
         return
+    # A disabled Studio deliberately answers 404. Only use its identity for
+    # diagnostics, never to decide whether a server is trusted.
+    seen["studio_mcp"] = (
+        response.status_code == 404
+        and response.request.url.path == "/mcp/"
+        and _is_loopback_url(str(response.request.url))
+        and "unsloth-studio" in {s.strip().lower() for s in response.headers.get("server", "").split(",")}
+    )
     seen["status"] = response.status_code
     seen["html"] = "html" in response.headers.get("content-type", "").lower()
 
@@ -706,16 +714,16 @@ def registration_refused(error: BaseException) -> bool:
     return status is not None and status != 429 and status < 500
 
 
-def _http_answer(chain: list[BaseException]) -> tuple[Optional[int], bool]:
+def _http_answer(chain: list[BaseException]) -> tuple[Optional[int], bool, bool]:
     for item in chain:
         answer = getattr(item, "mcp_probe_answer", None)
         if isinstance(answer, dict) and answer.get("status") is not None:
-            return answer["status"], bool(answer.get("html"))
+            return answer["status"], bool(answer.get("html")), bool(answer.get("studio_mcp"))
     for item in chain:
         status = getattr(getattr(item, "response", None), "status_code", None)
         if isinstance(status, int):
-            return status, False
-    return None, False
+            return status, False, False
+    return None, False, False
 
 
 def connection_error_detail(
@@ -738,7 +746,7 @@ def connection_error_detail(
     parts = urlsplit(url)
     host = parts.netloc or url
     lowered = " ".join(str(item) for item in chain).lower()
-    status, html = _http_answer(chain)
+    status, html, studio_mcp = _http_answer(chain)
     if registration_refused(error):
         return (
             f"{host} does not let apps register for sign-in automatically. Create an OAuth app "
@@ -769,6 +777,11 @@ def connection_error_detail(
         )
     if server_unreachable(error):
         return f"Nothing answered at {host}. Check the address and that the server is running."
+    if studio_mcp and status == 404 and _is_loopback_url(url) and parts.path.rstrip("/") == "/mcp":
+        return (
+            f"Unsloth Studio at {host} returned HTTP 404. Agent connections may be off. "
+            "Check Settings → Agents → Allow agent connections in that Studio."
+        )
     if status in (404, 405, 410):
         return f"{host} has no MCP server at this address (HTTP {status}). {NOT_AN_MCP_ENDPOINT}"
     if status is not None and status >= 500:

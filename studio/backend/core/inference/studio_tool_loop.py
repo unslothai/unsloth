@@ -122,7 +122,6 @@ from state.tool_approvals import (
     abort_tool_decision,
     begin_tool_decision,
     decision_reason,
-    denied_tool_message,
     new_approval_id,
     note_host_access,
     sandbox_paths_for_card,
@@ -2242,21 +2241,12 @@ async def _stream_with_studio_tools(
                     abort_tool_decision(decision_slot, approval_id)
 
             if denied:
-                # An unanswered approval is not a user decision; do not say the user declined.
-                denied_text = denied_tool_message(denied_reason)
-                yield _sse(
-                    {
-                        "type": "tool_end",
-                        "tool_name": name,
-                        "tool_call_id": card_id,
-                        "result": denied_text,
-                        "provenance": decision.provenance,
-                    }
-                )
+                denial = decision.tool_denied_event(denied_reason)
+                yield _sse(denial)
                 denied_message: dict[str, Any] = {
                     "role": "tool",
                     "name": name,
-                    "content": denied_text,
+                    "content": denial["result"],
                 }
                 if call_id:
                     denied_message["tool_call_id"] = call_id
