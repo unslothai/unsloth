@@ -303,7 +303,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
         {hasFields && !(dropbox && waiting) && (
           <fieldset
             disabled={busy || Boolean(waiting)}
-            className="flex min-w-0 flex-col gap-5 border-t border-border/70 pt-5"
+            className="flex min-w-0 flex-col gap-5"
           >
             {dropbox && needsClient && (
               <ol className="divide-y divide-border/60 rounded-2xl border border-border/80 px-5 @max-[420px]:px-3.5">
@@ -455,10 +455,13 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
                     type="button"
                     aria-expanded={showAdvanced}
                     onClick={() => setShowAdvanced((open) => !open)}
-                    className="flex w-full items-center gap-2 rounded-sm text-start text-sm font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    className="flex items-center gap-1 self-start rounded-sm text-start text-sm font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                   >
-                    <HugeiconsIcon icon={ChevronDownStandardIcon} className={showAdvanced ? "size-4" : "size-4 -rotate-90 rtl:rotate-90"} />
                     {t("settings.chat.groups.advanced.title")}
+                    <HugeiconsIcon
+                      icon={ChevronDownStandardIcon}
+                      className={showAdvanced ? "size-3.5 transition-transform" : "size-3.5 -rotate-90 transition-transform rtl:rotate-90"}
+                    />
                   </button>
                 )}
                 {(needsClient || showAdvanced) && (
@@ -510,7 +513,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
             )}
           </div>
         ) : (
-          <div className="flex flex-wrap items-center justify-end gap-3 border-t border-border/70 pt-4">
+          <div className="flex flex-wrap items-center justify-end gap-3 pt-1">
             <div className="flex gap-2">
               <Button type="button" variant="outline" size="sm" onClick={onBack} disabled={busy}>
                 {t("common.cancel")}

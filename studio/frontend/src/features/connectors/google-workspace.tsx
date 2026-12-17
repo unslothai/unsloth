@@ -233,9 +233,12 @@ export function GoogleWorkspace({
                 </SetupStep>
               </ol>
               <details className="group/help border-t border-border/60 py-3 text-sm">
-                <summary className="flex cursor-pointer items-center gap-2 rounded-sm text-xs font-medium text-muted-foreground hover:text-foreground">
-                  <HugeiconsIcon icon={ChevronDownStandardIcon} className="size-4 -rotate-90 group-open/help:rotate-0 rtl:rotate-90" />
+                <summary className="flex w-fit cursor-pointer list-none items-center gap-1 rounded-sm text-xs font-medium text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
                   {t("settings.chat.groups.advanced.title")}
+                  <HugeiconsIcon
+                    icon={ChevronDownStandardIcon}
+                    className="size-3.5 -rotate-90 transition-transform group-open/help:rotate-0 rtl:rotate-90"
+                  />
                 </summary>
                 <ol className="flex flex-col">
                   <SetupStep

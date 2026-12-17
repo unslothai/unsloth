@@ -4,7 +4,7 @@
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
-import { Search01Icon } from "@hugeicons/core-free-icons";
+import { PlusSignIcon, Search01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { ConnectorEntry } from "./api";
 import { ConnectorLogo } from "./connector-layout";
@@ -23,17 +23,17 @@ function Tile({ id, label, description, onClick }: {
       onClick={onClick}
       data-connector-tile={id}
       className={cn(
-        "group/tile flex min-w-0 items-center gap-3 rounded-xl px-3 py-2.5 text-start transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+        "group/tile flex min-w-0 items-center gap-3 rounded-xl border border-border/75 bg-background px-4 py-3.5 text-start transition-colors hover:border-border hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         id === GOOGLE_WORKSPACE_ID && "col-span-full",
       )}
     >
       <ConnectorLogo connectorId={id} name={label} className="size-5" />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="text-sm font-medium text-foreground">{label}</span>
-        <span className="text-xs leading-snug text-muted-foreground">{description}</span>
+        <span className="text-sm font-medium">{label}</span>
+        <span className="text-xs leading-relaxed text-muted-foreground">{description}</span>
       </span>
       <HugeiconsIcon
-        icon={ChevronRightStandardIcon}
+        icon={id === GOOGLE_WORKSPACE_ID ? ChevronRightStandardIcon : PlusSignIcon}
         aria-hidden
         className="size-4 shrink-0 text-muted-foreground transition-colors group-hover/tile:text-foreground rtl:rotate-180"
       />
@@ -71,9 +71,9 @@ export function ConnectorGallery({ catalog, addedIds, query, hasSavedResults, on
     const title =
       group.id === "popular" ? t("settings.connectors.popular") : t("settings.connectors.work");
     return (
-      <section key={group.id} data-settings-label={title} className="flex flex-col gap-1">
+      <section key={group.id} data-settings-label={title} className="flex flex-col gap-3">
         <h2 className="settings-heading font-heading text-base font-semibold">{title}</h2>
-        <div className="-mx-3 grid grid-cols-1 gap-x-2 gap-y-0.5 @min-[570px]:grid-cols-2">
+        <div className="grid grid-cols-1 gap-2.5 @min-[570px]:grid-cols-2">
           {group.id === "popular" && showGoogle && (
             <Tile
               id={GOOGLE_WORKSPACE_ID}
