@@ -52692,26 +52692,38 @@ class LlamaCppBackend:
                         f"{lead} without the draft model (speculative decoding off) to free VRAM.",
                     )
             elif stage == 2:
-                # Halve what the crashed child served: fitting may have cut the request already.
+                # Only Studio's own picks shrink: a context or slot count the user chose is sized,
+                # never reduced (discussion 213). Halve what the crashed child served: fitting may
+                # have cut Studio's request already.
                 asked = int(intent.n_ctx or 0)
+                explicit_ctx = asked > 0 and not intent.max_seq_length_auto_derived
                 served = int(getattr(self, "_kv_cache_context_total", 0) or 0)
-                ctx = min(asked, served) if asked > 0 and served > 0 else (asked or served)
+                ctx = (
+                    0
+                    if explicit_ctx
+                    else (min(asked, served) if asked > 0 and served > 0 else (asked or served))
+                )
                 try:
                     slots = int(self.effective_parallel_slots or intent.n_parallel or 1)
                 except Exception:
                     slots = int(intent.n_parallel or 1)
                 new_ctx = max(_GPU_OOM_FALLBACK_MIN_CTX, ctx // 2) if ctx else 0
-                new_slots = max(1, slots // 2)
+                new_slots = max(1, slots // 2) if intent.n_parallel_from_default else slots
                 if (ctx and new_ctx < ctx) or new_slots < slots:
+                    changes = []
+                    if ctx and new_ctx < ctx:
+                        changes.append(f"half the context ({ctx} -> {new_ctx} tokens)")
+                    if new_slots < slots:
+                        changes.append(f"{new_slots} parallel slot(s) instead of {slots}")
                     return (
                         replace(
                             intent,
-                            n_ctx = new_ctx if new_ctx and new_ctx < ctx else intent.n_ctx,
+                            n_ctx = new_ctx if ctx and new_ctx < ctx else intent.n_ctx,
                             n_parallel = new_slots,
-                            n_parallel_from_default = False,
+                            n_parallel_from_default = new_slots == slots
+                            and intent.n_parallel_from_default,
                         ),
-                        f"{lead} with half the context ({ctx} -> {new_ctx or ctx} tokens) and "
-                        f"{new_slots} parallel slot(s) instead of {slots}.",
+                        f"{lead} with {' and '.join(changes)}.",
                     )
             elif stage == 3:
                 offload = getattr(self, "_gpu_offload_layers", None)
