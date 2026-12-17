@@ -17676,14 +17676,11 @@ def _peft_targets(target_modules, name):
     return any(name == t or name.endswith("." + t) for t in target_modules or ())
 
 
-# add_new_tokens' recipe for the rows it grew (zoo _initialize_added_rows appends to model._unsloth_added_rows when the
-# list exists), kept in the tokenizer so loader._replay_added_rows can rebuild those rows on a GGUF reload. Same key and
-# entries as the CPU route.
+# add_new_tokens' recipe for the rows it grew, kept in the tokenizer for _replay_added_rows.
 ADDED_ROWS_KEY = "unsloth_gguf_added_rows"
 
 
 def saved_tokenizer(model):
-    """The tokenizer from_pretrained kept on `model` or its `.model` chain (inner tokenizer of a processor), else None."""
     module = model
     for _ in range(8):
         if module is None:
@@ -17697,14 +17694,11 @@ def saved_tokenizer(model):
 
 
 def track_added_rows(model):
-    """GGUF loads: let add_new_tokens record the rows it adds. PEFT saves only the trained rows on such a base."""
     if isinstance(model, torch.nn.Module) and "_unsloth_added_rows" not in model.__dict__:
         model._unsloth_added_rows = []
 
 
 def record_added_rows(peft_model, trainable_token_indices):
-    """After get_peft_model: keep add_new_tokens' recipe in the tokenizer when the adapter saves only some rows, else
-    drop a stale one. A no-op for loads that do not track added rows (non-GGUF bases save whole tables)."""
     get_base = getattr(peft_model, "get_base_model", None)
     base = get_base() if callable(get_base) else peft_model
     history = getattr(base, "__dict__", {}).get("_unsloth_added_rows")

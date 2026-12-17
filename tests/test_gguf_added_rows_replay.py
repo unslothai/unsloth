@@ -1,7 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""GPU route: a LoRA trained on a GGUF base after add_new_tokens, with trainable_token_indices on some new rows, reopens
-with the other added rows as add_new_tokens made them. PEFT saves only the trained rows on such a base (no config.json),
-so the reload has to rebuild the rest from the recipe get_peft_model keeps in the tokenizer."""
 
 import copy
 
@@ -42,7 +39,6 @@ def _base(tied):
 
 
 def _as_loaded(model, tokenizer, gguf):
-    """What GPU from_pretrained leaves on the model: the tokenizer, and what _remember_gguf_load records."""
     from unsloth.models import gguf_packed
 
     model._saved_temp_tokenizer = tokenizer
@@ -53,7 +49,6 @@ def _as_loaded(model, tokenizer, gguf):
 
 
 def _patch_growth(model, rows):
-    """patch_model_and_tokenizer grows the input table in place to len(tokenizer): the new rows are uninitialised."""
     weight = model.get_input_embeddings().weight
     grown = torch.cat([weight.data, torch.full((rows - weight.shape[0], HIDDEN), 7.0)])
     model.set_input_embeddings(torch.nn.Embedding.from_pretrained(grown, freeze = False))
@@ -72,7 +67,7 @@ def _train_and_save(
     from unsloth import add_new_tokens
     from unsloth.models import _utils
 
-    # What FastLanguageModel.get_peft_model / FastModel.get_peft_model run after PEFT wraps the model.
+    # Mirrors what FastLanguageModel/FastModel.get_peft_model call after wrapping the model.
     record_added_rows = getattr(_utils, "record_added_rows", lambda *args: None)
 
     tok = _tokenizer(tmp_path / "base_tok")
@@ -106,12 +101,10 @@ def _reopen(pristine, adapter, tied, gguf, ids):
     tok = transformers.AutoTokenizer.from_pretrained(adapter)
     base = _base(tied)
     base.load_state_dict(pristine)
-    # The GGUF wrapper runs _remember_gguf_load only once from_pretrained returns, after the adapter is loaded: the
-    # replay sees the tokenizer but not the row tracking, and knows the load is a GGUF one from its gguf_file.
+    # gguf = False: row tracking is set only after from_pretrained returns; the replay gets the flag as gguf_load.
     model = _as_loaded(base, tok, gguf = False)
     if len(tok) > VOCAB:
         _patch_growth(model, len(tok))
-    # The two steps from_pretrained runs before PeftModel.from_pretrained on an adapter folder.
     rebuilt = getattr(loader, "_replay_added_rows", lambda model, **kwargs: False)(
         model, gguf_load = gguf
     )
@@ -125,7 +118,6 @@ def _reopen(pristine, adapter, tied, gguf, ids):
 def test_gguf_reopen_rebuilds_untrained_added_rows(tmp_path, tied):
     pristine, adapter, ids, logits = _train_and_save(tmp_path, tied, gguf = True)
     weights = peft.utils.load_peft_weights(str(adapter))
-    # The premise: PEFT saved only the two trained rows, no full table.
     assert not any(k.endswith(("embed_tokens.weight", "lm_head.weight")) for k in weights)
 
     rebuilt, tok, reopened = _reopen(pristine, adapter, tied, True, ids)
@@ -137,7 +129,6 @@ def test_gguf_reopen_rebuilds_untrained_added_rows(tmp_path, tied):
 
 
 def test_ordinary_base_records_nothing(tmp_path):
-    # A base with a config.json: the load does not track rows, so neither the tokenizer nor the reload change.
     pristine, adapter, ids, logits = _train_and_save(tmp_path, False, gguf = False)
     tok = transformers.AutoTokenizer.from_pretrained(adapter)
     assert "unsloth_gguf_added_rows" not in tok.init_kwargs
@@ -151,7 +142,7 @@ def test_ordinary_base_records_nothing(tmp_path):
 
 @pytest.mark.parametrize("add, indices", [(False, True), (True, False)])
 def test_gguf_without_sparse_rows_is_a_no_op(tmp_path, add, indices):
-    # No tokens added, or no trainable_token_indices (whole tables are saved): no record, and a stale one is dropped.
+    # No added tokens or no trainable_token_indices: no record, and a stale one is dropped.
     pristine, adapter, ids, logits = _train_and_save(
         tmp_path, False, gguf = True, add = add, indices = indices, stale = True
     )
@@ -171,9 +162,9 @@ def test_mismatched_record_leaves_the_load_alone(tmp_path):
     model = _as_loaded(_base(False), tok, gguf = True)
     weight = model.get_input_embeddings().weight
     for record in (
-        [[VOCAB + 5, VOCAB, VOCAB + 3, None, None, 0.5]],  # a different base
-        [[VOCAB, VOCAB, VOCAB + 2, None, None, 0.5]],  # does not reach len(tokenizer)
-        [[VOCAB, VOCAB, VOCAB + 3, None, [[1]], 0.5]],  # pieces for the wrong row count
+        [[VOCAB + 5, VOCAB, VOCAB + 3, None, None, 0.5]],
+        [[VOCAB, VOCAB, VOCAB + 2, None, None, 0.5]],
+        [[VOCAB, VOCAB, VOCAB + 3, None, [[1]], 0.5]],
         [[VOCAB, VOCAB, VOCAB + 3, None, None, 2.0]],
         "junk",
     ):
@@ -183,7 +174,6 @@ def test_mismatched_record_leaves_the_load_alone(tmp_path):
 
 
 def test_loaders_tell_the_replay_about_a_gguf_load():
-    # Both adapter reload paths pass whether this call loads a GGUF (the tracking above is not there yet).
     import inspect
 
     from unsloth.models import loader

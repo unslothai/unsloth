@@ -754,13 +754,8 @@ def _resize_vocab(model, new_size):
 
 
 def _replay_added_rows(model, gguf_load = False):
-    """GGUF base + adapter trained after add_new_tokens: rebuild the added rows from the recipe get_peft_model kept in the
-    tokenizer (see record_added_rows), before PEFT overlays the rows it saved. PEFT saves only the rows
-    trainable_token_indices trains when the base has no config.json, so without this the other added rows keep whatever
-    the load put there (patch_model_and_tokenizer grows the input table with uninitialised memory). Same checks as the
-    CPU route; any mismatch leaves the load untouched. True when it rebuilt the rows."""
-    # gguf_load: this from_pretrained call loads a GGUF. Its _remember_gguf_load (which tracks added rows) runs only
-    # once the whole call returns, after this step.
+    """Rebuild the added rows from the tokenizer's recipe; PEFT saves only the trained ones on a GGUF base."""
+    # gguf_load: _remember_gguf_load runs only after from_pretrained returns, so the flag is passed in.
     if not gguf_load and "_unsloth_added_rows" not in getattr(model, "__dict__", {}):
         return False
     from ._utils import ADDED_ROWS_KEY, saved_tokenizer
