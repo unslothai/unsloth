@@ -957,6 +957,13 @@ def attention_cost_weight(config):
     expert = positive("moe_intermediate_size")
     if routed is not None and expert is not None:
         inter = routed * expert + (positive("shared_expert_intermediate_size") or 0)
+    elif (
+        routed is not None
+        and inter is not None
+        and (positive("num_local_experts", "num_experts") or 1) > 1
+    ):
+        # Mixtral / gpt-oss style: intermediate_size is one expert's width.
+        inter = routed * inter
     if inter is None or head_dim <= 0:
         return None
     layer_types = getattr(config, "layer_types", None)

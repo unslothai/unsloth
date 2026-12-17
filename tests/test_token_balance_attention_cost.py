@@ -138,6 +138,12 @@ def test_weight_from_config():
     # MoE: the routed experts, not the full expert bank, set the per-token cost.
     moe = tb.attention_cost_weight(_config(num_experts_per_tok = 2, moe_intermediate_size = 1536))
     assert moe == pytest.approx(weight)
+    # intermediate_size holding one expert's width counts once per routed expert.
+    per_expert = tb.attention_cost_weight(
+        _config(num_experts_per_tok = 2, num_local_experts = 8, intermediate_size = 1536)
+    )
+    assert per_expert == pytest.approx(weight)
+    assert tb.attention_cost_weight(_config(num_experts_per_tok = 2, num_local_experts = 8)) < weight
     assert tb.attention_cost_weight(_config(hidden_size = None)) is None
     assert tb.attention_cost_weight(None) is None
 
