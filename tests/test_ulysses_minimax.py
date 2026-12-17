@@ -207,7 +207,7 @@ def _lightning_graph_worker(rank, world):
     h = torch.randn(1, 13, 32, requires_grad = True)
     out, _ = uh.ulysses_lightning_forward(lightning, h, group = dist.group.WORLD)
     names = _graph_ops(out)
-    # 13 tokens in blocks of 4: one split per q / k / v, not a full-length slice gradient per block.
+    # Four SplitBackward0: the qkv split, then one block split each for q / k / v.
     assert names.count("SliceBackward0") == 0, names.count("SliceBackward0")
     assert names.count("SplitBackward0") == 4, names.count("SplitBackward0")
     out.float().square().sum().backward()
