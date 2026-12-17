@@ -101,14 +101,10 @@ class _RerankServer(LlamaServerBackend):
         slots = ["-c", str(_SLOTS * _SLOT_TOKENS), "-np", str(_SLOTS)]
         return [*cmd, "--reranking", *slots, "-b", batch]
 
-    def _spawn_once(
-        self,
-        use_gpu: bool,
-        model_name: str | None = None,
-    ) -> None:
+    def _spawn_once(self, use_gpu: bool, binary: str, model_path: str) -> None:
         if self._stopping:
             raise RuntimeError("the reranker was turned off")
-        super()._spawn_once(use_gpu, model_name)
+        super()._spawn_once(use_gpu, binary, model_path)
 
     def _shutdown(self) -> None:
         self._stopping = True
