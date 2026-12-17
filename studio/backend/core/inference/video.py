@@ -2602,10 +2602,14 @@ def _plan_total(plan: dict[str, "_PlannedFetch"]) -> Optional[int]:
 
 
 def _reuse_video_snapshot_files(
-    plan: dict[str, _PlannedFetch], base: str, cancel: threading.Event
+    plan: dict[str, _PlannedFetch],
+    logical_repo: str,
+    cancel: threading.Event,
+    *,
+    checkpoint: bool = False,
 ) -> None:
     """Reuse unchanged files before the first fetch advances main; no-symlink caches have no shared blobs to find."""
-    entry = plan.get(_FETCH_BASE)
+    entry = plan.get(_FETCH_CHECKPOINT if checkpoint else _FETCH_BASE)
     if (
         not entry
         or not entry.revision
@@ -2621,7 +2625,7 @@ def _reuse_video_snapshot_files(
         from hub.utils.snapshot_reuse import cached_ref_commit, reuse_unchanged_snapshot_files
 
         root = Path(hub_cache_dir())
-        if root != Path(constants.HF_HUB_CACHE) or entry.repo != _video_listing_repo(base):
+        if root != Path(constants.HF_HUB_CACHE) or entry.repo != _video_listing_repo(logical_repo):
             return
         previous = cached_ref_commit("model", entry.repo, root)
         if not previous or previous == entry.revision or are_symlinks_supported(root):
@@ -2629,7 +2633,9 @@ def _reuse_video_snapshot_files(
         protected = frozenset(
             incomplete_blob_hashes("model", entry.repo, active_only = True, root = root)
         )
-        for role in plan.values():
+        # The checkpoint is fetched first. Its base may still narrow after the LTX header probe.
+        roles = (entry,) if checkpoint else plan.values()
+        for role in roles:
             if role.repo != entry.repo or role.revision not in (None, entry.revision):
                 continue
             for name, digest, size in role.files:
@@ -8784,6 +8790,10 @@ class VideoBackend:
                 checkpoint_revision = (
                     checkpoint_plan.revision if checkpoint_plan is not None else None
                 )
+                if not local_files_only and checkpoint_revision:
+                    _reuse_video_snapshot_files(
+                        planned_files, kwargs["repo_id"], cancel_event, checkpoint = True
+                    )
                 checkpoint_local = Path(
                     hf_hub_download_with_xet_fallback(
                         checkpoint_repo,
@@ -8865,7 +8875,7 @@ class VideoBackend:
                                     **self._loading.incomplete_baseline,
                                 }
                                 self._loading.fetch_plan = planned_files
-            if kind == "pipeline" and not local_files_only and planned_files:
+            if not local_files_only and planned_files:
                 _reuse_video_snapshot_files(planned_files, base, cancel_event)
             # Only a pre-cast checkpoint actually on disk earns the dense skip below.
             te_failed: dict = {}
