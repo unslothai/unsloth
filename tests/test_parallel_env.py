@@ -2108,3 +2108,49 @@ def test_load_device_honors_an_explicit_device_on_cuda_and_xpu(clean_env, kind, 
     assert tp_native._load_device(
         device_map, types.SimpleNamespace(device_type = "cpu")
     ) == torch.device("cpu")
+
+
+def test_gather_agreements_use_no_float64_tensors(clean_env):
+    # Intel Arc XPUs have no fp64: the agreement tensors ride XCCL on the XPU.
+    import types
+
+    import torch.distributed as dist
+    from unsloth.models import tp_native, tp_replica
+
+    seen = []
+
+    def collective(*args, **kwargs):
+        tensors = [a for a in args if isinstance(a, torch.Tensor)]
+        tensors += [
+            t for a in args if isinstance(a, list) for t in a if isinstance(t, torch.Tensor)
+        ]
+        seen.extend(t.dtype for t in tensors)
+
+    fake = types.SimpleNamespace(get_world_size = lambda *a: 2, get_backend = lambda g = None: "gloo")
+
+    def all_gather(rows, mine):
+        collective(rows, mine)
+        for row in rows:
+            row.copy_(mine)
+
+    fake.all_gather = all_gather
+    clean_env.setattr(tp_replica, "_dist", lambda: fake)
+    room = tp_replica._room(3 << 30, 5 << 30, torch.device("cpu"))
+    assert room[0] == (3 << 30, 5 << 30)
+
+    mesh = types.SimpleNamespace(ndim = 1, get_group = lambda d: "g")
+    local = torch.zeros(4)
+    shard = types.SimpleNamespace(
+        _local_tensor = local, numel = local.numel, element_size = local.element_size, device_mesh = mesh
+    )
+    from unsloth.models import coalesced_gather
+
+    clean_env.setattr(coalesced_gather, "_enabled", lambda: True)
+    clean_env.setattr(tp_native, "_local_free_bytes", lambda device: 1 << 40)
+    clean_env.setattr(dist, "is_available", lambda: True)
+    clean_env.setattr(dist, "is_initialized", lambda: True)
+    clean_env.setattr(dist, "get_rank", lambda g = None: 0)
+    clean_env.setattr(dist, "get_backend", lambda g = None: "gloo")
+    clean_env.setattr(dist, "all_reduce", lambda t, **k: collective(t))
+    assert tp_native._coalesce_agreed([shard]) is True
+    assert seen and torch.float64 not in seen

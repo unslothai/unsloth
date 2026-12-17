@@ -6414,13 +6414,14 @@ def _coalesce_agreed(sharded):
     meshes = {id(t.device_mesh): t.device_mesh for t in sharded}
     groups = [m.get_group(d) for m in meshes.values() for d in range(m.ndim)]
     groups = [g for g in groups if dist.get_rank(g) >= 0]
-    vote = [float(ok), float(limit), -float(limit)]
+    vote = [int(ok), int(limit), -int(limit)]
     for group in groups:
         backend = str(dist.get_backend(group))
         comm = (
             device if any(b in backend for b in ("nccl", "xccl", "hccl")) else torch.device("cpu")
         )
-        t = torch.tensor(vote, dtype = torch.float64, device = comm)
+        # int64, not float64: Intel Arc XPUs have no fp64.
+        t = torch.tensor(vote, dtype = torch.int64, device = comm)
         dist.all_reduce(t, op = dist.ReduceOp.MIN, group = group)
         vote = t.tolist()
     return vote[0] == 1 and vote[1] == -vote[2]

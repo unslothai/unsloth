@@ -323,7 +323,7 @@ def _room(need, free, device):
     """Every rank's (need, free) in bytes, rank order (all ranks run the gather or none does)."""
     dist = _dist()
     mine = torch.tensor(
-        [float(need), float(free)], dtype = torch.float64, device = _comm_device(None, device)
+        [int(need), int(free)], dtype = torch.int64, device = _comm_device(None, device)
     )
     if dist is None:
         return [(need, free)]
