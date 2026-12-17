@@ -6137,16 +6137,13 @@ def _log_te_mapped_share(encoder: Any) -> None:
     )
 
 
-# "0": the per-prompt mapped encoder leaves all its layers' file pages to the kernel. On a host that cannot cache the
-# whole 27 GB file, that looping read misses every page each prompt (RTX 3060 12 GB, 44 GB host: ~25 s per new prompt).
+# "0" turns the drop off. Without it, a host that can't cache the encoder file misses every page per prompt (~25 s).
 TE_TAIL_DROP_ENV = "UNSLOTH_H3_IMAGE_TE_TAIL_DROP"
-# Held back from the cached head: a head larger than the cache really free cycles out whole, as without the drop.
+# Headroom so the kept head fits the cache: a head larger than the cache is evicted whole, as without the drop.
 TE_PAGE_KEEP_MARGIN_GB = 2.0
 
 
 def te_page_keep_bytes(plan: H3ImagePlan) -> Optional[int]:
-    """Encoder layer bytes (read order) the page cache can keep between prompts on the mapped per-prompt tier: the
-    host room the plan leaves past the DiT, the counted dense pieces and its margin. None off that tier."""
     if not plan.te_mapped or plan.host_gb is None or plan.host_need_gb is None:
         return None
     room = float(plan.host_gb) - float(plan.host_need_gb) - TE_PAGE_KEEP_MARGIN_GB
@@ -6163,7 +6160,7 @@ def _plain_cpu_leaves(module: Any) -> list:
             continue
         try:
             leaves = _plain_leaves(tensor)
-        except Exception:  # noqa: BLE001 - an unknown wrapper keeps its pages
+        except Exception:  # noqa: BLE001
             continue
         for leaf in leaves:
             try:
@@ -6183,7 +6180,6 @@ def _module_host_bytes(module: Any) -> int:
 
 
 def _merge_spans(spans: list) -> list:
-    """Sorted, overlapping or touching (lo, hi) spans joined."""
     out: list = []
     for lo, hi in sorted(spans):
         if out and lo <= out[-1][1]:
@@ -6194,9 +6190,7 @@ def _merge_spans(spans: list) -> list:
 
 
 def _file_page_dropper() -> Optional[Callable[[Any], int]]:
-    """``drop(module)``: unmap the pages behind ``module``'s CPU tensors on clean file mappings and POSIX_FADV_DONTNEED
-    them, so they leave the page cache now; bytes advised. Values are unchanged: a clean file page read again faults
-    back in from the file (why only clean mappings qualify). None off Linux or when no clean file mapping is readable."""
+    """``drop(module)`` FADV_DONTNEEDs CPU tensors' file pages; clean mappings only (written pages would lose data)."""
     if not sys.platform.startswith("linux") or not hasattr(os, "posix_fadvise"):
         return None
     import bisect
@@ -6218,8 +6212,7 @@ def _file_page_dropper() -> Optional[Callable[[Any], int]]:
         return None
     starts = [m[0] for m in mappings]
     page = _mmap.PAGESIZE
-    # spans already dropped this load, advised again with each new one: a large folio across two dropped layers is
-    # whole inside their union only (a partly covered folio stays cached)
+    # re-advise all spans dropped so far: a folio across two layers frees only once both are covered.
     dropped: dict = {}
 
     def drop(module: Any) -> int:
@@ -6229,13 +6222,12 @@ def _file_page_dropper() -> Optional[Callable[[Any], int]]:
             end = ptr + int(leaf.numel()) * int(leaf.element_size())
             i = bisect.bisect_right(starts, ptr) - 1
             if i < 0 or end > mappings[i][1]:
-                continue  # not wholly on a clean file mapping
-            # whole pages around the tensor (the mapping is page aligned): a neighbour's shared page only refaults
+                continue
             spans.setdefault(i, []).append((ptr // page * page, -(-end // page) * page))
         advised = 0
         for i, ranges in spans.items():
             start, _end, offset, path = mappings[i]
-            # still mapped here, FADV_DONTNEED would skip the pages: unmap first
+            # unmap first: FADV_DONTNEED skips pages still mapped.
             fresh = [
                 (lo, hi)
                 for lo, hi in _merge_spans(ranges)
@@ -6264,9 +6256,6 @@ def _file_page_dropper() -> Optional[Callable[[Any], int]]:
 
 
 def install_te_page_drop(layers: Any, keep_bytes: Optional[int], sizes: Sequence[int]) -> int:
-    """Per-prompt mapped encoder: the layers past the first ``keep_bytes`` (read order, ``sizes`` per layer) hand their
-    file pages back after their forward, so the next prompt finds the head cached and rereads only the tail. Returns
-    the number of layers hooked (0: off, or every layer fits)."""
     if keep_bytes is None or _env_off(TE_TAIL_DROP_ENV):
         return 0
     layers = list(layers)
@@ -6286,7 +6275,7 @@ def install_te_page_drop(layers: Any, keep_bytes: Optional[int], sizes: Sequence
     def _after(module: Any, _args: Any, _output: Any) -> None:
         try:
             drop(module)
-        except Exception as exc:  # noqa: BLE001 - only the next prompt's read time is at stake
+        except Exception as exc:  # noqa: BLE001
             logger.debug("diffusion.minimax_h3_image: encoder page drop skipped: %r", exc)
 
     for layer in layers[head:]:
@@ -7373,7 +7362,7 @@ def _place_text_encoder(
             else:
                 child.to(device)
         keep = te_page_keep_bytes(plan) if per_prompt else None
-        # read-order sizes before any layer moves to the card
+        # read the sizes before stream_list moves any layer to the card.
         sizes = [_module_host_bytes(layer) for layer in layers] if keep is not None else ()
         stream_list(
             pipe,
@@ -7389,7 +7378,7 @@ def _place_text_encoder(
             later_host_bytes = te_later_host_bytes(plan) + max(0, int(dit_pin_bytes)),
         )
         if keep is not None:
-            # after the streamer's hooks: each tail layer is back on its host views when its pages go
+            # after the streamer's hooks, so each tail layer is back on host views when its pages go.
             install_te_page_drop(layers, keep, sizes)
     return encoder
 

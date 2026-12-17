@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""H3-Image per-prompt mapped encoder: layers past the cacheable head hand their file pages back after use."""
-
 from __future__ import annotations
 
 import mmap
@@ -21,11 +19,8 @@ pytestmark = pytest.mark.skipif(
 
 LAYERS = 6
 TAIL_DROP_ENV = "UNSLOTH_H3_IMAGE_TE_TAIL_DROP"
-# literals, so the behaviour tests run (and fail) on a tree without the drop
 MARGIN_GB = getattr(h3i, "TE_PAGE_KEEP_MARGIN_GB", 2.0)
-ROWS = (
-    4096  # 4096 x 1024 bf16 = 8 MiB per layer: whole large folios (up to 2 MiB) inside every tensor
-)
+ROWS = 4096  # 8 MiB per layer: each tensor holds whole large folios.
 
 
 @pytest.fixture(autouse = True)
@@ -48,7 +43,7 @@ def _mapped_encoder(tmp_path):
         {f"layers.{i}.w": torch.randn(ROWS, 1024).to(torch.bfloat16) for i in range(LAYERS)},
         str(path),
     )
-    # a downloaded checkpoint is clean: dirty or writeback pages are never dropped
+    # fsync: the drop only touches clean pages, and the file was just written.
     fd = os.open(str(path), os.O_RDONLY)
     try:
         os.fsync(fd)
@@ -64,9 +59,7 @@ def _mapped_encoder(tmp_path):
     model.language_model = language_model
     encoder = torch.nn.Module()
     encoder.model = model
-    assert (
-        h3i.file_mapped_bytes(encoder)[0] == LAYERS * ROWS * 1024 * 2
-    )  # the real tier: every layer is file pages
+    assert h3i.file_mapped_bytes(encoder)[0] == LAYERS * ROWS * 1024 * 2
     return encoder, str(path)
 
 
@@ -125,7 +118,6 @@ def _merge(spans):
 
 
 def _file_ranges(path):
-    """(offset, length) of each layer's tensor in the file, from the safetensors header."""
     import json
     import struct
 
@@ -144,7 +136,7 @@ def _file_ranges(path):
 
 
 def test_keep_bytes_follow_the_mapped_plan():
-    # the Dec 17 Vast RTX 3060 load: 12.4 GB card, 44.36 GB host, int8 DiT + int8 encoder, mapped tier
+    # the Dec 17 Vast RTX 3060 load: 12.4 GB card, 44.36 GB host.
     plan = h3i.plan_placement(
         vram_gb = 12.37, host_gb = 44.36, dit_gb = 21.9, te_gb = 27.2, inflight = 2, te_mapped = True
     )
@@ -152,7 +144,6 @@ def test_keep_bytes_follow_the_mapped_plan():
     keep = h3i.te_page_keep_bytes(plan)
     expected = (plan.host_gb - plan.host_need_gb - h3i.TE_PAGE_KEEP_MARGIN_GB) * 1e9
     assert keep == int(expected)
-    # most of the ~24 GB of int8 layers can stay cached; today none does
     assert 12e9 < keep < 24e9
     kept = h3i.plan_placement(
         vram_gb = 12.37, host_gb = 64.0, dit_gb = 21.9, te_gb = 27.2, inflight = 2, te_mapped = True
@@ -175,18 +166,14 @@ def test_tail_layers_advise_their_own_file_pages_and_keep_values(tmp_path, monke
     expected = []
     for i in range(3, LAYERS):
         off, length = ranges[i]
-        # every page the tensor touches (the mapping starts at file offset 0)
         lo = off // page * page
         hi = -(-(off + length) // page) * page
         expected.append((lo, hi))
-    # exactly the tail layers' pages: nothing of the kept head past the one page layer 3 shares with layer 2
     assert advised == _merge(expected)
-    # values survive the drop: the next pass faults the pages back in from the file
     assert torch.equal(_run(encoder), reference)
 
 
 def _cached_fraction(path, offset, length):
-    """Share of the whole pages inside [offset, offset + length) that sit in the page cache (mincore faults nothing)."""
     import ctypes
 
     from core.inference.diffusion_fast_load import _mincore
@@ -228,13 +215,13 @@ def test_tail_pages_leave_the_page_cache_head_stays(tmp_path):
         pytest.skip("tmp_path filesystem ignores POSIX_FADV_DONTNEED, so no drop can be observed")
     encoder, path = _mapped_encoder(tmp_path)
     with open(path, "rb") as fh:
-        fh.read()  # every page cached, as after a prompt
+        fh.read()
     ranges = _file_ranges(path)
     _place(encoder, _plan(keep_layers = 3))
     _run(encoder)
     for i in range(3):
         assert _cached_fraction(path, *ranges[i]) == 1.0
-    # a large folio across a kept neighbour's boundary may stay; the bulk of every tail layer goes
+    # a folio straddling into a kept neighbour may stay: hence < 0.3, not zero.
     for i in range(3, LAYERS):
         assert _cached_fraction(path, *ranges[i]) < 0.3
 
