@@ -293,7 +293,12 @@ def test_build_external_messages_passes_the_compaction_item_to_openai():
             }
         )
     ]
-    out = _build_external_messages(msgs, supports_vision = True, provider_type = "openai")
+    out = _build_external_messages(
+        msgs,
+        supports_vision = True,
+        provider_type = "openai",
+        base_url = "https://api.openai.com/v1",
+    )
     assert out[0]["content"][0] == {"type": "compaction", "encrypted_content": "gAAAA-opaque"}
     anthropic = _build_external_messages(msgs, supports_vision = True, provider_type = "anthropic")
     deepseek = _build_external_messages(msgs, supports_vision = True, provider_type = "deepseek")

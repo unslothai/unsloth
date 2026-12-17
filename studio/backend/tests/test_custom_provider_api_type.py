@@ -18,12 +18,13 @@ from models.providers import ProviderCreate, ProviderUpdate
 from storage import providers_db
 
 
+@pytest.mark.parametrize("provider_type", ["custom", "openai"])
 @pytest.mark.parametrize("api_type", ["chat_completions", "responses"])
-def test_api_type_persists_through_edit_and_reload(tmp_path, monkeypatch, api_type):
+def test_api_type_persists_through_edit_and_reload(tmp_path, monkeypatch, provider_type, api_type):
     monkeypatch.setattr(providers_db, "studio_db_path", lambda: tmp_path / "studio.db")
     providers_db.reset_schema_state_for_tests()
     payload = ProviderCreate(
-        provider_type = "custom",
+        provider_type = provider_type,
         display_name = "Gateway",
         base_url = "https://gateway.example/v1",
         api_type = api_type,
@@ -52,7 +53,7 @@ def test_invalid_api_type_is_rejected(schema):
         ("custom", "responses", "responses", "?api-version=2025-04-01-preview"),
         ("custom", "chat_completions", "chat/completions", ""),
         ("custom", "chat_completions", "chat/completions", "?api-version=2025-04-01-preview"),
-        ("openai", "chat_completions", "responses", ""),
+        ("openai", "chat_completions", "chat/completions", ""),
     ],
 )
 def test_selected_endpoint_and_payload(monkeypatch, provider_type, api_type, endpoint, query):
@@ -421,5 +422,10 @@ def test_native_openai_follow_up_keeps_only_its_reasoning_items():
         ),
         ChatMessage(role = "tool", tool_call_id = "call_1", content = "result"),
     ]
-    built = _build_external_messages(messages, supports_vision = False, provider_type = "openai")
+    built = _build_external_messages(
+        messages,
+        supports_vision = False,
+        provider_type = "openai",
+        base_url = "https://api.openai.com/v1",
+    )
     assert built[0]["extra_content"] == {"openai_responses_reasoning": reasoning}

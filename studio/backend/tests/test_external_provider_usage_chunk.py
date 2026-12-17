@@ -718,6 +718,78 @@ def test_openai_responses_stream_emits_usage_chunk_on_incomplete(monkeypatch):
     assert usages[0]["prompt_tokens_details"]["cached_tokens"] == 768
 
 
+def test_openai_preset_with_local_base_url_uses_chat_completions(monkeypatch):
+    """A local llama.cpp/vLLM server saved under the OpenAI preset is not the Responses API.
+
+    Its Responses shim rejects replayed reasoning items with
+    ``item['content'] is not an array``, which broke every turn after a tool call.
+    """
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        return httpx.Response(
+            200,
+            content = b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n',
+            headers = {"content-type": "text/event-stream"},
+        )
+
+    _mock_http_client(monkeypatch, handler)
+
+    async def run():
+        client = ExternalProviderClient(
+            provider_type = "openai",
+            base_url = "http://127.0.0.1:8090/v1",
+            api_key = "local-no-key",
+        )
+        await _collect(
+            client.stream_chat_completion(
+                messages = [{"role": "user", "content": "hi"}], model = "qwen4"
+            )
+        )
+        await client.close()
+
+    _drive(run())
+    assert seen["url"] == "http://127.0.0.1:8090/v1/chat/completions"
+
+
+def test_openai_cloud_still_uses_the_responses_api(monkeypatch):
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        return httpx.Response(
+            200,
+            content = _openai_sse(
+                [
+                    {"type": "response.created", "response": {"id": "resp_1"}},
+                    {
+                        "type": "response.completed",
+                        "response": {
+                            "id": "resp_1",
+                            "usage": {"input_tokens": 1, "output_tokens": 1},
+                        },
+                    },
+                ]
+            ),
+            headers = {"content-type": "text/event-stream"},
+        )
+
+    _mock_http_client(monkeypatch, handler)
+
+    async def run():
+        client = _make_openai_client()
+        await _collect(
+            client.stream_chat_completion(
+                messages = [{"role": "user", "content": "hi"}], model = "gpt-5.5"
+            )
+        )
+        await client.close()
+
+    _drive(run())
+    assert seen["url"] == "https://api.openai.com/v1/responses"
+
+
 def _continuation_body(monkeypatch, provider_type: str, base_url: str) -> dict:
     """Send a continuation through one provider and return the upstream body."""
     captured: dict = {}
@@ -787,9 +859,10 @@ def test_other_providers_do_not_get_the_continuation_flags(monkeypatch, provider
         ("llama_cpp", True),
         ("ollama", True),
         ("qwen", True),
+        # The OpenAI preset reaches Chat Completions only on self-hosted bases; cloud uses Responses.
+        ("openai", True),
         # user-supplied base_url endpoints may reject the unknown field with a 400.
         ("custom", False),
-        # "openai" is absent because /v1/responses reports usage.
     ],
 )
 def test_streamed_usage_is_requested_only_where_documented(monkeypatch, provider_type, expected):
