@@ -461,6 +461,7 @@ def _check_placement(
     archs = None,
     device_type = "cuda",
     amp_bf16 = False,
+    n_gpu = 1,
 ):
     import torch
 
@@ -484,7 +485,9 @@ def _check_placement(
     if at_train_start:
         # The once-per-train() hook every Unsloth trainer path runs (plain Trainer loop, SFT, RL).
         model_utils._unsloth_reset_stray_compile_cache(
-            types.SimpleNamespace(model = model, args = types.SimpleNamespace(bf16 = amp_bf16))
+            types.SimpleNamespace(
+                model = model, args = types.SimpleNamespace(bf16 = amp_bf16, n_gpu = n_gpu)
+            )
         )
     else:
         model_utils.check_mixed_gpu_placement(model, dtype)
@@ -1052,3 +1055,43 @@ def test_bf16_autocast_over_fp32_layers_on_a_gfx10_stops_training(
             _check_placement(monkeypatch, caps, None, None, **kwargs)
     else:
         _check_placement(monkeypatch, caps, None, None, **kwargs)
+
+
+@pytest.mark.parametrize("n_gpu, raises", [(3, True), (2, False), (1, False)])
+def test_dataparallel_replicas_onto_a_gfx10_stop_training(monkeypatch, n_gpu, raises):
+    """Full finetuning keeps DataParallel: a bf16 model on the R9700 is copied onto every visible card."""
+    import torch
+
+    import unsloth.models._utils as model_utils
+
+    kwargs = dict(
+        archs = R9700_AND_IGPU,
+        device_type = "hip",
+        model = _ParamsOn("cuda:0", dtype = torch.bfloat16),
+        at_train_start = True,
+        n_gpu = n_gpu,
+    )
+    if raises:
+        with pytest.raises(model_utils.UnsupportedBf16PlacementError):
+            _check_placement(monkeypatch, [(12, 0)] * 3, None, None, **kwargs)
+    else:
+        _check_placement(monkeypatch, [(12, 0)] * 3, None, None, **kwargs)
+
+
+def test_bf16_autocast_ignores_a_stale_gfx10_map_entry(monkeypatch):
+    """Loaded onto the iGPU, then moved wholly onto the R9700: nothing runs on the gfx10 card."""
+    import torch
+
+    model = _ParamsOn("cuda:0", dtype = torch.float32)
+    model.hf_device_map = {"": 2}
+    _check_placement(
+        monkeypatch,
+        [(12, 0)] * 3,
+        None,
+        None,
+        archs = R9700_AND_IGPU,
+        device_type = "hip",
+        model = model,
+        at_train_start = True,
+        amp_bf16 = True,
+    )

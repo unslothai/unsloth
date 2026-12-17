@@ -449,7 +449,12 @@ def _unsloth_reset_stray_compile_cache(self):
         return
     # The model may have moved (.to(), Trainer placement) since the load-time check.
     try:
-        check_mixed_gpu_placement(model, live = True, amp_bf16 = _trainer_amp_bf16(self))
+        check_mixed_gpu_placement(
+            model,
+            live = True,
+            amp_bf16 = _trainer_amp_bf16(self),
+            replicas = _trainer_replicas(self),
+        )
     except UnsupportedBf16PlacementError:
         raise
     except Exception:
@@ -2303,6 +2308,12 @@ def _placed_gpu_indices(model, live = False):
         indices = {i for i in (_cuda_index(v) for v in device_map.values()) if i is not None}
         if not live:
             return indices
+    return indices | _param_gpu_indices(model)
+
+
+def _param_gpu_indices(model):
+    """GPU indices the parameters sit on now (a stale hf_device_map entry is not one)."""
+    indices = set()
     try:
         devices = {p.device for p in model.parameters()}
     except Exception:
@@ -2321,8 +2332,9 @@ def _placed_gpu_indices(model, live = False):
 
 
 def _bf16_weights_on(model, indices):
-    """torch.bfloat16 when a parameter of that dtype sits on one of these GPU indices, else None. The
-    live check has no load-time dtype, and a Trainer may have placed a bf16 model on an older card."""
+    """torch.bfloat16 when a parameter of that dtype sits on one of these GPU indices (None: any GPU),
+    else None. The live check has no load-time dtype, and a Trainer may have placed a bf16 model on
+    an older card."""
     try:
         current = None
         for p in model.parameters():
@@ -2333,7 +2345,7 @@ def _bf16_weights_on(model, indices):
                 if current is None:
                     current = torch.cuda.current_device()
                 index = current
-            if index in indices:
+            if indices is None or index in indices:
                 return torch.bfloat16
     except Exception:
         pass
@@ -2348,6 +2360,16 @@ def _trainer_amp_bf16(trainer):
         return False
 
 
+def _trainer_replicas(trainer):
+    """GPU indices a single-process Trainer replicates the model onto with DataParallel (n_gpu > 1:
+    every visible card), else ()."""
+    try:
+        n_gpu = getattr(getattr(trainer, "args", None), "n_gpu", 1)
+        return tuple(range(n_gpu)) if type(n_gpu) is int and n_gpu > 1 else ()
+    except Exception:
+        return ()
+
+
 class UnsupportedBf16PlacementError(RuntimeError):
     """bf16 weights on a gfx10 card: train-start hooks re-raise it instead of swallowing it."""
 
@@ -2357,6 +2379,7 @@ def check_mixed_gpu_placement(
     dtype = None,
     live = False,
     amp_bf16 = False,
+    replicas = (),
 ):
     """bf16 and the compile switches answer for the current device; check where the load really
     put the weights. A card that cannot compile turns Dynamo off before the first forward, and
@@ -2364,11 +2387,13 @@ def check_mixed_gpu_placement(
     too: the current device may have changed since import. One-GPU hosts walk nothing, except on
     HIP, where a lone gfx10 still gets the bf16 check; the capability reads hit the per-device
     cache. live: called when training starts, after a later .to() or Trainer placement, so the
-    parameters are read too (see _placed_gpu_indices). amp_bf16: the Trainer autocasts to bf16."""
+    parameters are read too (see _placed_gpu_indices). amp_bf16: the Trainer autocasts to bf16.
+    replicas: HIP cards DataParallel copies the whole model onto."""
     single = DEVICE_COUNT <= 1
     if DEVICE_TYPE not in ("cuda", "hip") or (single and DEVICE_TYPE != "hip"):
         return
-    indices = sorted(_placed_gpu_indices(model, live = live))
+    replicas = set(replicas) if DEVICE_TYPE == "hip" else set()
+    indices = sorted(_placed_gpu_indices(model, live = live) | replicas)
     if not indices:
         return
 
@@ -2408,9 +2433,14 @@ def check_mixed_gpu_placement(
             "torch.compile, so training runs without it."
         )
     if no_bf16 and dtype is None and live:
-        dtype = _bf16_weights_on(model, set(no_bf16))
-    if no_bf16 and amp_bf16 and DEVICE_TYPE == "hip":
-        dtype = torch.bfloat16
+        # A replica holds every parameter, so any bf16 one counts.
+        dtype = _bf16_weights_on(model, None if replicas & set(no_bf16) else set(no_bf16))
+    if no_bf16 and live and amp_bf16 and DEVICE_TYPE == "hip":
+        # Only cards that run now: a map entry left behind by a later .to() runs nothing.
+        running = replicas | _param_gpu_indices(model)
+        running = [i for i in no_bf16 if i in running]
+        if running:
+            no_bf16, dtype = running, torch.bfloat16
     if no_bf16 and dtype == torch.bfloat16 and DEVICE_TYPE == "hip":
         # gfx10 has no bf16 dot: Triton ends the process with no Python error (#7922), so stop here.
         raise UnsupportedBf16PlacementError(

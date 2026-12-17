@@ -34,6 +34,7 @@ from ._utils import (
     _mark_full_finetuning,
     check_mixed_gpu_placement,
     _trainer_amp_bf16,
+    _trainer_replicas,
 )
 import inspect
 import json
@@ -3503,6 +3504,7 @@ def _patch_sentence_transformer_trainer():
                 getattr(trainer, "model", None),
                 live = True,
                 amp_bf16 = _trainer_amp_bf16(trainer),
+                replicas = _trainer_replicas(trainer),
             )
         except Exception as e:
             if type(e).__name__ == "UnsupportedBf16PlacementError":
