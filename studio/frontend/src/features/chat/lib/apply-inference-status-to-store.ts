@@ -381,9 +381,9 @@ export function applyActiveModelStatusToStore(
     isGguf:
       (status.is_gguf ?? true) ||
       (status.is_mlx ?? false) ||
-      (status.is_npu ?? false) ||
-      isGgufEngine(status.engine),
+      (status.is_npu ?? false),
     isMlx: (status.is_mlx ?? false) || (status.is_npu ?? false),
+    isStrata: isGgufEngine(status.engine),
     seedLoadParams,
     modelChanged: slotsModelChanged,
     // Both fields: older records still carry the MLX pin in maxSeqLength.

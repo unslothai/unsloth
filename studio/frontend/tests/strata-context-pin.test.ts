@@ -22,13 +22,17 @@ const { applyActiveModelStatusToStore } = await import(
 const MODEL = "unsloth/Qwen4-35B-A3B-GGUF";
 const VARIANT = "UD-IQ3_XXS";
 
-function pinAfterStatus(pin: number | null, requested: number, engine = "strata") {
+function pinAfterStatus(
+  pin: number | null,
+  requested: number,
+  { engine = "strata", checkpoint = MODEL, edited = pin } = {},
+) {
   useChatRuntimeStore.setState({
     modelLoading: false,
     activeGgufVariant: VARIANT,
-    customContextLength: pin,
+    customContextLength: edited,
     loadedCustomContextLength: pin,
-    params: { ...useChatRuntimeStore.getState().params, checkpoint: MODEL },
+    params: { ...useChatRuntimeStore.getState().params, checkpoint },
   });
   applyActiveModelStatusToStore(
     {
@@ -41,11 +45,9 @@ function pinAfterStatus(pin: number | null, requested: number, engine = "strata"
       context_length: requested || 131072,
       context_length_enforced: true,
     } as never,
-    { previousCheckpoint: MODEL },
+    { previousCheckpoint: checkpoint },
   );
-  const s = useChatRuntimeStore.getState();
-  assert.equal(s.customContextLength, s.loadedCustomContextLength);
-  return s.customContextLength;
+  return useChatRuntimeStore.getState().customContextLength;
 }
 
 test("a status update keeps the context a Strata model was loaded with", () => {
@@ -53,12 +55,21 @@ test("a status update keeps the context a Strata model was loaded with", () => {
   assert.equal(pinAfterStatus(32768, 32768), 32768);
 });
 
-test("Auto on Strata stays Auto, and another client's reload drops the old number", () => {
+test("a fresh page reads the context back from a running Strata model", () => {
+  assert.equal(pinAfterStatus(null, 1048576, { checkpoint: "" }), 1048576);
+  assert.equal(pinAfterStatus(null, 0, { checkpoint: "" }), null);
+});
+
+test("Auto on Strata stays Auto, and another client's reload is adopted", () => {
   assert.equal(pinAfterStatus(null, 0), null);
   assert.equal(pinAfterStatus(262144, 0), null);
-  assert.equal(pinAfterStatus(262144, 65536), null);
+  assert.equal(pinAfterStatus(262144, 65536), 65536);
+});
+
+test("an unchanged status leaves a pending context edit alone", () => {
+  assert.equal(pinAfterStatus(65536, 65536, { edited: 262144 }), 262144);
 });
 
 test("an engine that does not load GGUF files still clears the pin", () => {
-  assert.equal(pinAfterStatus(262144, 262144, "vllm"), null);
+  assert.equal(pinAfterStatus(262144, 262144, { engine: "vllm" }), null);
 });

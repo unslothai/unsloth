@@ -2436,7 +2436,10 @@ export function useChatModelRuntime() {
             // After explicitCtxPin, so the kept resident context is not recorded as the user's.
             loadCustomContextLength =
               fixedLayerContextPin({
-                isGguf: isGguf && !switchingModelOrVariant,
+                isGguf:
+                  isGguf &&
+                  !switchingModelOrVariant &&
+                  !ggufOnManagedEngine(true, loadEngineFields.engine),
                 gpuMemoryMode: loadGpuMemoryMode,
                 gpuLayers: loadGpuLayers,
                 customContextLength: loadCustomContextLength,

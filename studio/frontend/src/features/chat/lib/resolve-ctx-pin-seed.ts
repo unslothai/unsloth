@@ -15,10 +15,12 @@ const CLEAR: CtxPinSeed = {
  *  Exception: Manual with Auto layers sends 0 for Auto, so a positive echo is a pin. */
 export function resolveCtxPinSeed(options: {
   incoming: number | null | undefined;
-  /** Non-GGUF statuses report incoming too; this flag keeps them out of the pin. True on Strata. */
+  /** Non-GGUF statuses report incoming too; this flag keeps them out of the pin. */
   isGguf: boolean;
   /** Unpinned MLX sends 0, so a positive echo is a pin. */
   isMlx?: boolean;
+  /** Strata sends 0 for Auto too, so a positive echo is a pin. */
+  isStrata?: boolean;
   seedLoadParams: boolean;
   modelChanged: boolean;
   remembered: number | null;
@@ -31,6 +33,7 @@ export function resolveCtxPinSeed(options: {
     incoming,
     isGguf,
     isMlx,
+    isStrata,
     seedLoadParams,
     modelChanged,
     remembered,
@@ -40,7 +43,7 @@ export function resolveCtxPinSeed(options: {
   } = options;
   // During a load, status still answers for the outgoing model, so seed nothing.
   if (!seedLoadParams) return {};
-  if (!isGguf) return CLEAR;
+  if (!isGguf && !isStrata) return CLEAR;
   if (incoming === undefined) {
     return modelChanged ? CLEAR : {};
   }
@@ -49,6 +52,12 @@ export function resolveCtxPinSeed(options: {
   // Unambiguous on MLX: adopt it, or the next Apply would send 0 and drop another client's pin.
   if (isMlx) {
     return { customContextLength: incoming, loadedCustomContextLength: incoming };
+  }
+  if (isStrata) {
+    // An unchanged echo says nothing new, so it must not overwrite a pending edit.
+    return !modelChanged && loadedPin === incoming
+      ? {}
+      : { customContextLength: incoming, loadedCustomContextLength: incoming };
   }
   // Manual memory + Auto layers always sends 0 for Auto, so a positive echo proves a pin.
   if (gpuMemoryMode === "manual" && gpuLayers != null && gpuLayers < 0) {
