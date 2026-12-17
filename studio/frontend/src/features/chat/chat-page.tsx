@@ -196,6 +196,7 @@ import { createPortal } from "react-dom";
 import type { PanelImperativeHandle } from "react-resizable-panels";
 import {
   CHAT_HISTORY_UPDATED_EVENT,
+  batchCountChatMessages,
   notifyChatHistoryUpdated,
   subscribeChatHistoryUpdated,
 } from "./api/chat-api";
@@ -4033,14 +4034,20 @@ export function ChatPage({
         replace: true,
       });
     };
-    void getStoredChatThread(unroutedThreadId)
-      .then((thread) => {
-        if (thread) routeToThread();
+    // A code execution container can create a thread before the first send.
+    // Wait for a message write, including a save that finished before mount.
+    const unsubscribe = subscribeChatHistoryUpdated(({ savedMessageThreadId }) => {
+      if (savedMessageThreadId === unroutedThreadId) routeToThread();
+    });
+    void batchCountChatMessages([unroutedThreadId])
+      .then(async (counts) => {
+        if (routed) return;
+        const count = counts
+          ? counts.get(unroutedThreadId) ?? 0
+          : (await listStoredChatMessages(unroutedThreadId)).length;
+        if (count > 0) routeToThread();
       })
       .catch(() => undefined);
-    const unsubscribe = subscribeChatHistoryUpdated(({ thread }) => {
-      if (thread?.id === unroutedThreadId) routeToThread();
-    });
     return () => {
       routed = true;
       unsubscribe();

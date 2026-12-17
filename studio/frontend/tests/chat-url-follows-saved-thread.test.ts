@@ -42,8 +42,8 @@ function openChat({
     start >= 0 && end > start,
     "chat page routes a saved chat to its thread URL",
   );
-  const rows = new Set(stored);
-  const listeners = new Set<(detail: { thread?: { id: string } }) => void>();
+  const messages = new Set(stored);
+  const listeners = new Set<(detail: { thread?: { id: string }; savedMessageThreadId?: string }) => void>();
   const preview = { current: editorPreviewScope(null, search.new, null, false) };
   const scopes = new Map<string, string>();
   const navigations: Navigation[] = [];
@@ -60,7 +60,7 @@ function openChat({
     "newChatShownId",
     "projectChatShownId",
     "navigate",
-    "getStoredChatThread",
+    "batchCountChatMessages",
     "subscribeChatHistoryUpdated",
     "useEffect",
     stripTypeScriptTypes(page.slice(start, end + endMarker.length)),
@@ -77,8 +77,8 @@ function openChat({
     newChatShownId,
     projectChatShownId,
     (navigation: Navigation) => navigations.push(navigation),
-    async (id: string) => (rows.has(id) ? { id } : undefined),
-    (listener: (detail: { thread?: { id: string } }) => void) => {
+    async (ids: string[]) => new Map(ids.map((id) => [id, messages.has(id) ? 1 : 0])),
+    (listener: (detail: { thread?: { id: string }; savedMessageThreadId?: string }) => void) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
@@ -90,11 +90,12 @@ function openChat({
     preview,
     scopes,
     navigations,
+    createRow(id: string) {
+      for (const listener of listeners) listener({ thread: { id } });
+    },
     save(id: string) {
-      rows.add(id);
-      for (const listener of [...listeners]) {
-        listener({ thread: { id } });
-      }
+      messages.add(id);
+      for (const listener of listeners) listener({ savedMessageThreadId: id });
     },
     leave: () => cleanup?.(),
   };
@@ -260,4 +261,20 @@ test("a temporary export routes only after uploads and message sync succeed", as
   assert.equal(saved.navigations.length, 1);
   assert.equal(saved.navigations[0].search(draft.search).thread, draft.newChatShownId);
   saved.leave();
+});
+
+test("a Code Execution container row leaves an unsent draft on bare /chat", async () => {
+  const chat = openChat({
+    view: { mode: "single" },
+    search: {},
+    activeThreadId: "container",
+  });
+  chat.createRow("container");
+  await settle();
+  assert.equal(chat.navigations.length, 0);
+  chat.save("other");
+  assert.equal(chat.navigations.length, 0);
+  chat.save("container");
+  assert.equal(chat.navigations.length, 1);
+  chat.leave();
 });
