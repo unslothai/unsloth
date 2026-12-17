@@ -1402,11 +1402,12 @@ def _in_nonreentrant_checkpoint():
     )
 
 
-# MoE layers with 16-bit expert stacks take graphs on grad-mode calls outside backward (a layer that keeps its
-# activations, or no checkpointing): routing is all device work there (token counts, sort, torch._grouped_mm with
-# device offsets) and the routing-replay op runs eagerly between graph partitions. Measured on L4 (torch 2.14, Qwen3-MoE
-# / OLMoE): same losses, about 2x faster blocks. A checkpoint's no-grad first pass and its recompute stay plain: graphed
-# they returned NaN losses. Quantized experts (bnb 4-bit, fp8, MXFP4) read group bounds on the host and stay plain.
+# MoE layers with 16-bit expert stacks take graphs on grad-mode calls (forward, and a checkpoint's recompute in
+# backward): routing is all device work there (token counts, sort, grouped GEMMs on device offsets), and the
+# routing-replay op runs eagerly between graph partitions. Measured on L4 (torch 2.14, Qwen3-MoE / OLMoE): same
+# losses and grads, about 2x faster blocks. No-grad calls (a checkpoint's first pass, evaluation) stay plain: there the
+# grouped_mm backend runs some GEMMs through an opaque per-expert loop op (cudagraph_unsafe), and graphed around it the
+# block returned NaN. Quantized experts (bnb 4-bit, fp8, MXFP4) read group bounds on the host and stay plain.
 # UNSLOTH_BLOCK_CUDAGRAPHS_MOE=0 keeps every MoE layer plain.
 _MOE_GRAPHS = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_MOE", "1").strip().lower() not in (
     "0",
@@ -1470,19 +1471,19 @@ def _moe_graphs_static_reason(layer):
 
 
 def _graphs_unsafe_moe(layer, note = True):
-    """This call of an MoE layer runs plain: graphs turned off for MoE, quantized experts, or a checkpoint's no-grad
-    first pass / recompute (graphed, those returned NaN losses)."""
+    """This call of an MoE layer runs plain: graphs turned off for MoE, quantized experts, or a no-grad call (a
+    checkpoint's first pass; graphed, it returned NaN)."""
     if not _moe_layer(layer):
         return False
     why = _moe_graphs_static_reason(layer)
-    if why is None and torch.is_grad_enabled() and torch._C._current_graph_task_id() == -1:
+    if why is None and torch.is_grad_enabled():
         return False
     if note:
         if why is None:
             _rank0_note(
-                "moe_checkpoint",
-                "Unsloth: block CUDA graphs skip MoE layers inside gradient checkpointing (first pass and "
-                "recompute); layers that keep their activations use graphs.",
+                "moe_no_grad",
+                "Unsloth: block CUDA graphs skip MoE layers in no-grad calls (the first pass of gradient "
+                "checkpointing); their grad-mode calls and recomputes use graphs.",
             )
         else:
             _rank0_note(

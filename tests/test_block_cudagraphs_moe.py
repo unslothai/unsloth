@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Block CUDA graphs on MoE layers: 16-bit expert stacks take graphs on grad-mode calls outside backward (a layer
-that keeps its activations, or no checkpointing); a checkpoint's no-grad first pass and its recompute run plain;
+"""Block CUDA graphs on MoE layers: 16-bit expert stacks take graphs on grad-mode calls (forward and a checkpoint's
+recompute); no-grad calls (a checkpoint's first pass) run plain;
 quantized experts and UNSLOTH_BLOCK_CUDAGRAPHS_MOE=0 keep every call plain. Auto mode is never turned off by a 16-bit
 MoE layer. Runs on CPU."""
 
@@ -62,7 +62,7 @@ def _moe_on(monkeypatch):
 
 
 def _in_backward(fn):
-    """fn() evaluated inside an autograd backward (current graph task set)."""
+    """fn() evaluated inside an autograd backward with grad on, as a checkpoint recompute runs."""
     seen = []
 
     class F(torch.autograd.Function):
@@ -72,7 +72,8 @@ def _in_backward(fn):
 
         @staticmethod
         def backward(ctx, g):
-            seen.append(fn())
+            with torch.enable_grad():
+                seen.append(fn())
             return g
 
     x = torch.ones(2, requires_grad = True)
@@ -93,11 +94,12 @@ def test_16bit_moe_takes_graphs_on_grad_calls_outside_backward():
         assert not bc._graphs_unsafe_moe(layer)
 
 
-def test_checkpoint_first_pass_and_recompute_run_plain():
+def test_no_grad_first_pass_runs_plain_and_recompute_takes_graphs():
     layer = _Block(FakeQwenMoeExperts())
     with torch.no_grad():
         assert bc._graphs_unsafe_moe(layer, note = False)
-    assert _in_backward(lambda: bc._graphs_unsafe_moe(layer, note = False))
+    # The recompute runs with grad on inside backward.
+    assert not _in_backward(lambda: bc._graphs_unsafe_moe(layer, note = False))
     # Neither turns auto mode off: only a static reason does.
     assert bc._moe_graphs_static_reason(layer) is None
 
@@ -106,7 +108,7 @@ def test_checkpoint_note_names_the_checkpoint(capsys):
     layer = _Block(FakeQwenMoeExperts())
     with torch.no_grad():
         bc._graphs_unsafe_moe(layer)
-    assert "inside gradient checkpointing" in capsys.readouterr().out
+    assert "no-grad calls" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
