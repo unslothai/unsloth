@@ -133,6 +133,7 @@ PROFILES = {
     "igpu": {"igpu": True},
     # Inkling-2-Mini with both DSpark sidecars: the 7900 XTX W1 launch, its kill switch and near misses.
     "w1_off": {"env": {"UNSLOTH_INKLING_HIP_W1": "0"}},
+    "mainline_off": {"env": {"UNSLOTH_INKLING_DSPARK_MAINLINE": "0"}},
     "np3": {"n_parallel": 3},
     "no_mainline": {"hide": ("dspark-Inkling-2-Mini-Q8_0.gguf",)},
     "no_old": {"hide": ("dspark-Inkling-2-Mini-Q8_0_Old.gguf",)},
@@ -267,6 +268,8 @@ def cells(full = None):
         add("rocm-linux", ink_ds, 24, 4, 32, profile)
     for group in ("rocm-win", "vulkan-linux", "cuda-linux", "cuda-win"):
         add(group, ink_ds, 24, 4, 32)
+    for group in ("rocm-linux", "cuda-linux"):
+        add(group, ink_ds, 24, 4, 32, "mainline_off")
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
     if pat:
         import re

@@ -7780,7 +7780,7 @@ def _inkling_hip_w1_launch_matches(
         str(env.get(_INKLING_HIP_W1_ENV, "")).strip() != "0"
         and platform.startswith("linux")
         and draft_path
-        and Path(draft_path).name == _INKLING_DSPARK_OLD
+        and Path(draft_path).name in (_INKLING_DSPARK_OLD, _INKLING_DSPARK_MAINLINE)
         and model_path
         and Path(model_path).name == _INKLING_HIP_W1_MODEL
         and architecture == "inkling2_loop"
@@ -17400,10 +17400,11 @@ class LlamaCppBackend:
     def _inkling_hip_w1_mainline(
         self, binary: Optional[str], old_path: Optional[str]
     ) -> Optional[str]:
-        """The mainline Inkling DSpark sidecar beside the selected _Old one, when the one card is an
-        RX 7900 XTX and the file is the measured one (size, W1 and W2 tables); else None."""
         try:
-            if not old_path or Path(old_path).name != _INKLING_DSPARK_OLD:
+            if not old_path or Path(old_path).name not in (
+                _INKLING_DSPARK_OLD,
+                _INKLING_DSPARK_MAINLINE,
+            ):
                 return None
             main = Path(old_path).with_name(_INKLING_DSPARK_MAINLINE)
             if not main.is_file() or main.stat().st_size != _INKLING_DSPARK_MAINLINE_BYTES:
@@ -17429,10 +17430,9 @@ class LlamaCppBackend:
             logger.debug("Inkling HIP DSpark W1 check failed (%s)", e)
             return None
         logger.info(
-            "Inkling HIP DSpark W1: mainline sidecar %s with W1 on the host (%s=0 keeps %s)",
+            "Inkling HIP DSpark W1: mainline sidecar %s with W1 on the host (%s=0 turns this off)",
             main.name,
             _INKLING_HIP_W1_ENV,
-            _INKLING_DSPARK_OLD,
         )
         return str(main)
 
@@ -36253,7 +36253,8 @@ class LlamaCppBackend:
                     ):
                         _ink_main = self._inkling_hip_w1_mainline(binary, mtp_draft_path)
                         if _ink_main:
-                            _ink_old_path = mtp_draft_path
+                            if _ink_main != mtp_draft_path:
+                                _ink_old_path = mtp_draft_path
                             mtp_draft_path = _ink_main
                             _ink_w1_host = _INKLING_DSPARK_W1_BYTES
                     # Size the drafter the launch loads: extras --model-draft (last wins), else Unsloth mtp_draft_path, else env. A wrong one under-reserves and OOMs.
