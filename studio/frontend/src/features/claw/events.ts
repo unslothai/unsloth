@@ -17,7 +17,7 @@ export interface CommandCard {
   id: string;
   text: string;
   markdown: boolean;
-  kind: "reply" | "notice" | "error";
+  kind: "reply" | "notice" | "error" | "help";
 }
 
 export interface PendingSend {

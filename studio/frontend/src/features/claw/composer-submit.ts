@@ -8,7 +8,7 @@ import { toast } from "sonner";
 import { translate, useT } from "@/i18n";
 import { ClawApiError, sendClawMessage } from "./api";
 import { CLAW_MAX_FILES } from "./claw-attachments";
-import { isClawCommand } from "./commands";
+import { isClawCommand, isHelpCommand } from "./commands";
 import { useClawThread } from "./claw-thread-context";
 import { useClawStore } from "./store";
 
@@ -17,6 +17,7 @@ import { useClawStore } from "./store";
 export function useClawComposerSubmit(): (() => void) | null {
   const thread = useClawThread();
   const aui = useAui();
+  const name = thread?.name;
   const submit = useCallback(() => {
     const composer = aui.composer();
     const state = composer.getState();
@@ -36,6 +37,11 @@ export function useClawComposerSubmit(): (() => void) | null {
     void composer.clearAttachments();
     // A new message moves on from the last command's answer.
     store.clearCards();
+    if (command && isHelpCommand(text)) {
+      // The window has the list, translated, with what each command does: nothing to send.
+      store.addCard({ text: "", markdown: false, kind: "help" });
+      return;
+    }
     if (!command) {
       store.addPending({ clientId, text, files: files.length, inboundId: null, at: Date.now() });
     }
@@ -55,10 +61,13 @@ export function useClawComposerSubmit(): (() => void) | null {
         if (!aui.composer().getState().text) composer.setText(text);
         for (const file of files) void composer.addAttachment(file);
         const message = error instanceof ClawApiError ? error.message : String(error);
-        toast.error(translate("claw.composer.sendFailed"), { description: message });
+        toast.error(
+          translate("claw.composer.sendFailed", { name: name || translate("claw.defaultName") }),
+          { description: message },
+        );
       },
     );
-  }, [aui]);
+  }, [aui, name]);
   return thread && thread.current && !thread.readOnly ? submit : null;
 }
 

@@ -3723,6 +3723,10 @@ export function AppSidebar() {
     claw: {
       icon: clawAttention.notice ? CRAB_NOTICE_ICON : CrabIcon,
       label: t("shell.navigation.claw"),
+      description:
+        clawAttention.approvals > 0
+          ? t("shell.navigation.clawApprovals", { count: clawAttention.approvals })
+          : t("shell.navigation.clawDescription"),
       active: pathname === "/claw",
       dot: clawAttention.notice,
       badge: clawAttention.approvals > 0 ? String(clawAttention.approvals) : undefined,

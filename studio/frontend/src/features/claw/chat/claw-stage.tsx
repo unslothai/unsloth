@@ -13,6 +13,7 @@ import { ClawBrowserHost } from "../browser/claw-browser-host";
 import { showClawThread } from "../claw-attachments";
 import { type ClawThread, ClawThreadContext } from "../claw-thread-context";
 import { useClawStore } from "../store";
+import { ClawStoppedStand } from "./claw-composer";
 import { ClawSetupCard } from "./claw-setup-card";
 import { useClawView } from "./use-claw-view";
 
@@ -89,7 +90,17 @@ export function ClawStage({
               {children}
               <ClawEmptyState />
             </>
-          ) : null}
+          ) : (
+            // Set up, but no conversation yet (stopped before its first one): never a blank tab.
+            <div className={cn("flex flex-1 flex-col items-center justify-between gap-6 px-4 pb-4", CLAW_PANE_TOP)}>
+              <div className="w-full pt-[12vh]">
+                <ClawGreeting running={false} />
+              </div>
+              <div className="w-full">
+                <ClawStoppedStand />
+              </div>
+            </div>
+          )}
         </div>
         {chatTab ? null : (
           <div className={cn("flex min-h-0 flex-1 basis-0 flex-col overflow-y-auto", CLAW_PANE_TOP)}>
@@ -111,13 +122,11 @@ export function ClawStage({
 
 /** An empty current conversation: who the claw is, and something to start with. */
 function ClawEmptyState(): ReactElement | null {
-  const t = useT();
   const aui = useAui();
   const empty = useAuiState(({ thread }) => thread.isEmpty && !thread.isLoading);
   const status = useClawStore((state) => state.status);
   const running = Boolean(status?.running);
   if (!empty || !status?.thread_id) return null;
-  const examples = [t("claw.empty.example1"), t("claw.empty.example2"), t("claw.empty.example3")];
   return (
     <div
       className={cn(
@@ -126,22 +135,44 @@ function ClawEmptyState(): ReactElement | null {
       )}
       data-claw-empty=""
     >
-      <div className="flex flex-col items-center gap-2 text-center">
-        <h2 className="font-heading text-ui-26 font-semibold tracking-[-0.02em]">
-          {status.name || t("claw.defaultName")}
-        </h2>
-        <p className="text-ui-15 text-muted-foreground">{t("claw.empty.title")}</p>
+      <ClawGreeting
+        running={running}
+        onExample={(example) => {
+          aui.composer().setText(example);
+          document.querySelector<HTMLTextAreaElement>(".aui-composer-input")?.focus();
+        }}
+      />
+    </div>
+  );
+}
+
+/** The claw's name, what it is, and (while it runs) three things to ask it. */
+function ClawGreeting({
+  running,
+  onExample,
+}: {
+  running: boolean;
+  onExample?: (example: string) => void;
+}): ReactElement {
+  const t = useT();
+  const status = useClawStore((state) => state.status);
+  const name = status?.name || t("claw.defaultName");
+  const examples = [t("claw.empty.example1"), t("claw.empty.example2"), t("claw.empty.example3")];
+  return (
+    <div className="flex w-full flex-col items-center gap-5">
+      <div className="flex max-w-xl flex-col items-center gap-2 text-center">
+        <h2 className="font-heading text-ui-26 font-semibold tracking-[-0.02em]">{name}</h2>
+        {/* Stopped, the stand under it says so and offers Start. */}
+        {running ? <p className="text-ui-15 text-muted-foreground">{t("claw.empty.title")}</p> : null}
+        <p className="text-ui-13 text-muted-foreground/80">{t("claw.empty.subtitle", { name })}</p>
       </div>
-      {running ? (
+      {running && onExample ? (
         <div className="pointer-events-auto flex w-full max-w-xl flex-col gap-2">
           {examples.map((example) => (
             <button
               key={example}
               type="button"
-              onClick={() => {
-                aui.composer().setText(example);
-                document.querySelector<HTMLTextAreaElement>(".aui-composer-input")?.focus();
-              }}
+              onClick={() => onExample(example)}
               className="rounded-xl bg-muted/60 px-4 py-2.5 text-left text-ui-14 text-foreground/85 transition-colors hover:bg-muted"
             >
               {example}

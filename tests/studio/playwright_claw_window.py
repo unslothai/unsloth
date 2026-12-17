@@ -300,7 +300,7 @@ def run(studio: Studio, page: Page, shot) -> None:
 
     # The header keeps clear of a docked browser panel, wide and narrow.
     header = page.locator("[data-claw-header]")
-    header.get_by_role("button", name = "New tab").click()
+    header.get_by_role("button", name = "Browser panel (Claw browses here)").click()
     chrome = page.locator(".browser-chrome").first
     for width in (1440, 820):
         page.set_viewport_size({"width": width, "height": 900})
@@ -372,7 +372,7 @@ def run(studio: Studio, page: Page, shot) -> None:
     row.wait_for(timeout = 20_000)
     studio.script([{"job_done": {"notify": True, "message": "2 new GGUF uploads.", "state": "x"}}])
     mark = len(studio.sent())
-    row.get_by_role("button", name = "Run").click()
+    row.get_by_role("button", name = "Run now").click()
     wait_for(
         lambda: any("2 new GGUF uploads." in (m.get("text") or "") for m in studio.sent(mark)),
         "the job report on Telegram",
@@ -481,11 +481,11 @@ def run(studio: Studio, page: Page, shot) -> None:
 
     # Stop and Start from the header.
     header = page.locator("[data-claw-header]")
-    header.get_by_role("button", name = "Stop", exact = True).click()
+    header.get_by_role("button", name = "Stop Claw", exact = True).click()
     wait_for(lambda: not studio.status()["running"], "the claw to stop")
-    page.get_by_text("The claw is stopped.").wait_for(timeout = 10_000)
+    page.get_by_text("Claw is stopped", exact = True).wait_for(timeout = 10_000)
     shot("stopped")
-    header.get_by_role("button", name = "Start", exact = True).click()
+    header.get_by_role("button", name = "Start Claw", exact = True).click()
     wait_for(lambda: studio.status()["running"], "the claw to start")
 
 

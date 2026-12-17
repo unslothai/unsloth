@@ -13,62 +13,59 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { useFullAccessAllowed } from "@/features/auth";
 import { useT } from "@/i18n";
 import { ShieldAlertGlyph } from "@/lib/shield-alert-icon";
-import { BARE_SELECT } from "./settings-ui";
+import { useClawStore } from "../store";
+import { ChoiceRow } from "./settings-ui";
 
-/** Where the claw's tools run; full access only after a confirmation that says what it reaches. */
-export function ClawAccessSelect({
+/** Where the claw's tools run; full access only after a confirmation that says what it reaches.
+ * The claw's own words: its approvals still apply with full access, unlike Chat's Full access. */
+export function ClawAccessChoice({
   value,
   onChange,
-  disabled,
 }: {
   value: "sandbox" | "full";
   onChange: (value: "sandbox" | "full") => void;
-  disabled?: boolean;
 }): ReactElement {
   const t = useT();
   const allowed = useFullAccessAllowed();
+  const name = useClawStore((state) => state.status?.name) || t("claw.defaultName");
   const [confirming, setConfirming] = useState(false);
   return (
     <>
-      <Select
+      <ChoiceRow
+        name="access"
+        label={t("claw.settings.access.label")}
         value={value}
-        disabled={disabled}
-        onValueChange={(next) => (next === "full" ? setConfirming(true) : onChange("sandbox"))}
-      >
-        <SelectTrigger className={BARE_SELECT} aria-label={t("claw.settings.access.label")}>
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent align="end">
-          <SelectItem value="sandbox">{t("claw.settings.access.sandbox")}</SelectItem>
-          <SelectItem value="full" disabled={!allowed}>
-            {t("claw.settings.access.full")}
-          </SelectItem>
-        </SelectContent>
-      </Select>
+        recommendedLabel={t("claw.settings.recommended")}
+        onChange={(next) => (next === "full" ? setConfirming(true) : onChange("sandbox"))}
+        options={[
+          {
+            value: "sandbox",
+            label: t("claw.settings.access.sandbox"),
+            description: t("claw.settings.access.hint"),
+            recommended: true,
+          },
+          {
+            value: "full",
+            label: t("claw.settings.access.full"),
+            description: allowed ? undefined : t("claw.settings.access.fullDisabled"),
+            disabled: !allowed,
+          },
+        ]}
+      />
       <AlertDialog open={confirming} onOpenChange={setConfirming}>
         <AlertDialogContent className="gap-5 p-7 ring-0 data-[size=default]:sm:max-w-[calc(500px*var(--ui-space-scale,1))]">
           <AlertDialogHeader className="gap-2">
             <AlertDialogTitle className="flex items-center gap-2.5">
               <ShieldAlertGlyph className="size-5 shrink-0" strokeWidth={2} />
-              {t("permissionMenu.fullAccess.title")}
+              {t("claw.settings.access.confirmTitle", { name })}
             </AlertDialogTitle>
-            <AlertDialogDescription className="text-pretty leading-relaxed">
-              {t("permissionMenu.fullAccess.description")}
+            <AlertDialogDescription className="text-pretty leading-relaxed" data-claw-full-access="">
+              {t("claw.settings.access.confirmBody")}
             </AlertDialogDescription>
           </AlertDialogHeader>
-          <p className="rounded-xl bg-destructive/8 px-4 py-3 text-ui-13 leading-relaxed text-foreground">
-            {t("claw.settings.access.fullWarning")}
-          </p>
           <AlertDialogFooter className="mt-1">
             <AlertDialogCancel variant="muted">{t("common.cancel")}</AlertDialogCancel>
             <AlertDialogAction
@@ -78,7 +75,7 @@ export function ClawAccessSelect({
                 onChange("full");
               }}
             >
-              {t("permissionMenu.fullAccess.confirm")}
+              {t("claw.settings.access.confirmButton")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

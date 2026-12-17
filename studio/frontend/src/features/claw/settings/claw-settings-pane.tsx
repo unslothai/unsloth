@@ -8,25 +8,17 @@ import { type ReactElement, type ReactNode, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { type McpServerConfig, listMcpServers, useMcpServersDialogStore } from "@/features/chat";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { useClawLifecycle } from "../chat/use-claw-lifecycle";
 import { useClawView } from "../chat/use-claw-view";
 import { ClawModelPicker, ClawZonePicker } from "../pickers";
 import { useClawStore } from "../store";
 import type { ClawSettings, DeepPartial } from "../types";
-import { ClawAccessSelect } from "./access-select";
-import { BARE_SELECT, SettingsRow, SettingsSection } from "./settings-ui";
+import { ClawAccessChoice } from "./access-select";
+import { BARE_SELECT, ChoiceRow, SettingsRow, SettingsSection } from "./settings-ui";
 import { TelegramSection } from "./telegram-section";
 import { type SaveState, useClawSettings } from "./use-claw-settings";
 
@@ -86,33 +78,6 @@ function NumberField({
   );
 }
 
-function Choice<T extends string>({
-  value,
-  options,
-  onChange,
-  label,
-}: {
-  value: T;
-  options: { value: T; label: string }[];
-  onChange: (value: T) => void;
-  label: string;
-}): ReactElement {
-  return (
-    <Select value={value} onValueChange={(next) => onChange(next as T)}>
-      <SelectTrigger className={BARE_SELECT} aria-label={label}>
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent align="end">
-        {options.map((option) => (
-          <SelectItem key={option.value} value={option.value}>
-            {option.label}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
-  );
-}
-
 function SaveBadge({ state }: { state: SaveState }): ReactElement | null {
   const t = useT();
   if (state.state === "saving") return <Spinner className="size-3.5" />;
@@ -139,7 +104,6 @@ export function ClawSettingsPane(): ReactElement {
   const t = useT();
   const { settings, loadError, save, saveState } = useClawSettings();
   const status = useClawStore((state) => state.status);
-  const { busy, start, stop } = useClawLifecycle();
   const [now] = useState(() => Date.now());
   if (!settings) {
     return (
@@ -148,51 +112,42 @@ export function ClawSettingsPane(): ReactElement {
       </div>
     );
   }
+  const name = status?.name || t("claw.defaultName");
   const running = Boolean(status?.running);
   const since = status?.started_at
     ? new Date(status.started_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
     : "";
+  const state = running
+    ? status?.controller === "cli"
+      ? t("claw.settings.claw.runningSinceCli", { time: since })
+      : t("claw.settings.claw.runningSince", { time: since })
+    : t("claw.settings.claw.stopped");
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-5 pb-16 font-heading sm:px-8" data-claw-pane="settings">
-      <div className="flex h-5 items-center justify-end">
+      <div className="flex min-h-5 flex-wrap items-center justify-between gap-x-4 gap-y-1 px-1 text-ui-13 text-muted-foreground" data-claw-save-state="">
+        <span>{t("claw.settings.autosave")}</span>
         <SaveBadge state={saveState} />
       </div>
-      <SettingsSection title={t("claw.settings.claw.label")}>
+      <SettingsSection
+        title={t("claw.settings.claw.label")}
+        aside={<span className="text-ui-13 text-muted-foreground" data-claw-run-state="">{state}</span>}
+      >
         <SettingsRow
-          label={
-            running
-              ? status?.controller === "cli"
-                ? t("claw.settings.claw.runningSinceCli", { time: since })
-                : t("claw.settings.claw.runningSince", { time: since })
-              : t("claw.settings.claw.stopped")
-          }
+          label={t("claw.settings.claw.keepRunning", { name })}
+          description={t("claw.settings.claw.keepRunningHint")}
         >
-          {running ? (
-            <Button size="sm" variant="muted" disabled={busy !== null} onClick={() => void stop()}>
-              {t("claw.actions.stop")}
-            </Button>
-          ) : (
-            <Button size="sm" variant="primary" disabled={busy !== null} onClick={() => void start()}>
-              {t("claw.actions.start")}
-            </Button>
-          )}
-        </SettingsRow>
-        <SettingsRow label={t("claw.settings.claw.keepRunning")}>
           <Switch
             checked={settings.enabled}
             onCheckedChange={(checked) => void save({ enabled: checked })}
-            aria-label={t("claw.settings.claw.keepRunning")}
+            aria-label={t("claw.settings.claw.keepRunning", { name })}
           />
         </SettingsRow>
-        <SettingsRow label={t("claw.settings.model.label")} hint={t("claw.settings.model.hint")}>
+        <SettingsRow label={t("claw.settings.model.label")} description={t("claw.settings.model.hint", { name })}>
           <div className="flex min-w-0 max-w-full items-center justify-end [&>button:first-child]:min-w-0">
             <ClawModelPicker value={settings.model} onChange={(model) => void save({ model })} />
           </div>
         </SettingsRow>
-        <SettingsRow label={t("claw.settings.access.label")} hint={t("claw.settings.access.applies")}>
-          <ClawAccessSelect value={settings.access} onChange={(access) => void save({ access })} />
-        </SettingsRow>
-        <SettingsRow label={t("claw.settings.timezone.label")}>
+        <SettingsRow label={t("claw.settings.timezone.label")} description={t("claw.settings.timezone.hint")}>
           <ClawZonePicker
             value={settings.timezone}
             onChange={(timezone) => void save({ timezone })}
@@ -202,17 +157,20 @@ export function ClawSettingsPane(): ReactElement {
           />
         </SettingsRow>
       </SettingsSection>
-      <ApprovalsSection settings={settings} save={save} />
-      <McpSection settings={settings} save={save} />
+      <ApprovalsSection settings={settings} save={save} name={name} />
+      <McpSection settings={settings} save={save} name={name} />
       <SettingsSection title={t("claw.settings.browser.label")}>
-        <SettingsRow label={t("claw.settings.browser.chat")} description={t("claw.settings.browser.hint")}>
+        <p className="px-5 pt-3.5 pb-1 text-ui-13 leading-snug text-muted-foreground">
+          {t("claw.settings.browser.intro", { name })}
+        </p>
+        <SettingsRow label={t("claw.settings.browser.chat")} description={t("claw.settings.browser.chatHint")}>
           <Switch
             checked={settings.browser.chat}
             onCheckedChange={(checked) => void save({ browser: { chat: checked } })}
             aria-label={t("claw.settings.browser.chat")}
           />
         </SettingsRow>
-        <SettingsRow label={t("claw.settings.browser.jobs")}>
+        <SettingsRow label={t("claw.settings.browser.jobs")} description={t("claw.settings.browser.jobsHint")}>
           <Switch
             checked={settings.browser.jobs}
             onCheckedChange={(checked) => void save({ browser: { jobs: checked } })}
@@ -221,9 +179,11 @@ export function ClawSettingsPane(): ReactElement {
         </SettingsRow>
       </SettingsSection>
       <TelegramSection settings={settings} save={save} />
-      <HeartbeatSection settings={settings} save={save} />
       <SettingsSection title={t("claw.settings.limits.label")}>
-        <SettingsRow label={t("claw.settings.limits.toolCalls")}>
+        <SettingsRow
+          label={t("claw.settings.limits.toolCalls")}
+          description={t("claw.settings.limits.toolCallsHint", { name })}
+        >
           <NumberField
             value={settings.chat.max_tool_calls}
             min={1}
@@ -232,13 +192,12 @@ export function ClawSettingsPane(): ReactElement {
             onSave={(value) => void save({ chat: { max_tool_calls: value } })}
           />
         </SettingsRow>
-        <SettingsRow label={t("claw.settings.limits.jobTime")}>
+        <SettingsRow label={t("claw.settings.limits.jobTime")} description={t("claw.settings.limits.jobTimeHint")}>
           <NumberField
             value={Math.round(settings.jobs.default_timeout_s / 60)}
             min={1}
             max={120}
             label={t("claw.settings.limits.jobTime")}
-            suffix={t("claw.settings.limits.minutes")}
             onSave={(value) => void save({ jobs: { default_timeout_s: value * 60 } })}
           />
         </SettingsRow>
@@ -247,49 +206,107 @@ export function ClawSettingsPane(): ReactElement {
   );
 }
 
-function ApprovalsSection({ settings, save }: { settings: ClawSettings; save: Save }): ReactElement {
+function ApprovalsSection({
+  settings,
+  save,
+  name,
+}: {
+  settings: ClawSettings;
+  save: Save;
+  name: string;
+}): ReactElement {
   const t = useT();
-  const askOrRefuse = [
-    { value: "ask" as const, label: t("claw.settings.approvals.ask") },
-    { value: "deny" as const, label: t("claw.settings.approvals.deny") },
-  ];
+  const { openConversation } = useClawView();
+  const recommended = t("claw.settings.recommended");
   return (
     <SettingsSection title={t("claw.settings.approvals.label")}>
-      <SettingsRow label={t("claw.settings.approvals.mode")} description={t("claw.settings.approvals.modeHint")}>
-        <Choice
-          value={settings.approvals.mode}
-          label={t("claw.settings.approvals.mode")}
-          onChange={(mode) => void save({ approvals: { mode } })}
-          options={[
-            { value: "risky", label: t("claw.settings.approvals.modeRisky") },
-            { value: "all", label: t("claw.settings.approvals.modeAll") },
-            { value: "never", label: t("claw.settings.approvals.modeNever") },
-          ]}
-        />
-      </SettingsRow>
-      <SettingsRow label={t("claw.settings.approvals.jobs")}>
-        <Choice
-          value={settings.approvals.jobs}
-          label={t("claw.settings.approvals.jobs")}
-          onChange={(jobs) => void save({ approvals: { jobs } })}
-          options={askOrRefuse}
-        />
-      </SettingsRow>
-      <SettingsRow label={t("claw.settings.approvals.heartbeat")}>
-        <Choice
-          value={settings.approvals.heartbeat}
-          label={t("claw.settings.approvals.heartbeat")}
-          onChange={(heartbeat) => void save({ approvals: { heartbeat } })}
-          options={askOrRefuse}
-        />
-      </SettingsRow>
-      <SettingsRow label={t("claw.settings.approvals.timeout")}>
+      <ClawAccessChoice value={settings.access} onChange={(access) => void save({ access })} />
+      <ChoiceRow
+        name="mode"
+        label={t("claw.settings.approvals.mode")}
+        value={settings.approvals.mode}
+        recommendedLabel={recommended}
+        onChange={(mode) => void save({ approvals: { mode } })}
+        footnote={t("claw.settings.approvals.modeHint")}
+        options={[
+          {
+            value: "risky",
+            label: t("claw.settings.approvals.modeRisky"),
+            description: t("claw.settings.approvals.modeRiskyHint"),
+            recommended: true,
+          },
+          {
+            value: "all",
+            label: t("claw.settings.approvals.modeAll"),
+            description: t("claw.settings.approvals.modeAllHint", { name }),
+          },
+          {
+            value: "never",
+            label: t("claw.settings.approvals.modeNever"),
+            description: t("claw.settings.approvals.modeNeverHint"),
+          },
+        ]}
+      />
+      <ChoiceRow
+        name="jobs"
+        label={t("claw.settings.approvals.jobs")}
+        value={settings.approvals.jobs}
+        recommendedLabel={recommended}
+        onChange={(jobs) => void save({ approvals: { jobs } })}
+        options={[
+          {
+            value: "ask",
+            label: t("claw.settings.approvals.ask"),
+            description: t("claw.settings.approvals.askJobHint"),
+            recommended: true,
+          },
+          {
+            value: "deny",
+            label: t("claw.settings.approvals.deny"),
+            description: t("claw.settings.approvals.denyJobHint"),
+          },
+        ]}
+      />
+      <ChoiceRow
+        name="heartbeat"
+        label={t("claw.settings.approvals.heartbeat")}
+        aside={
+          <button
+            type="button"
+            onClick={() => openConversation(null, "jobs")}
+            className="text-ui-13 text-muted-foreground underline underline-offset-2 hover:text-foreground"
+          >
+            {t("claw.settings.approvals.heartbeatLink")}
+          </button>
+        }
+        value={settings.approvals.heartbeat}
+        recommendedLabel={recommended}
+        onChange={(heartbeat) => void save({ approvals: { heartbeat } })}
+        options={[
+          {
+            value: "ask",
+            label: t("claw.settings.approvals.ask"),
+            description: t("claw.settings.approvals.askHeartbeatHint"),
+          },
+          {
+            value: "deny",
+            label: t("claw.settings.approvals.deny"),
+            description: t("claw.settings.approvals.denyHeartbeatHint", {
+              minutes: settings.heartbeat.every_minutes,
+            }),
+            recommended: true,
+          },
+        ]}
+      />
+      <SettingsRow
+        label={t("claw.settings.approvals.timeout")}
+        description={t("claw.settings.approvals.timeoutHint")}
+      >
         <NumberField
           value={settings.approvals.timeout_minutes}
           min={1}
           max={240}
           label={t("claw.settings.approvals.timeout")}
-          suffix={t("claw.settings.approvals.minutes")}
           onSave={(value) => void save({ approvals: { timeout_minutes: value } })}
         />
       </SettingsRow>
@@ -297,7 +314,15 @@ function ApprovalsSection({ settings, save }: { settings: ClawSettings; save: Sa
   );
 }
 
-function McpSection({ settings, save }: { settings: ClawSettings; save: Save }): ReactElement {
+function McpSection({
+  settings,
+  save,
+  name,
+}: {
+  settings: ClawSettings;
+  save: Save;
+  name: string;
+}): ReactElement {
   const t = useT();
   const [servers, setServers] = useState<McpServerConfig[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -311,8 +336,9 @@ function McpSection({ settings, save }: { settings: ClawSettings; save: Save }):
     const next = on ? [...new Set([...current, id])] : current.filter((entry) => entry !== id);
     void save({ mcp: { [list]: next } });
   };
+  const openDialog = () => useMcpServersDialogStore.getState().setOpen(true);
   const manage = (
-    <Button size="sm" variant="ghost" onClick={() => useMcpServersDialogStore.getState().setOpen(true)}>
+    <Button size="sm" variant="ghost" onClick={openDialog}>
       {t("claw.settings.mcp.manage")}
     </Button>
   );
@@ -326,95 +352,68 @@ function McpSection({ settings, save }: { settings: ClawSettings; save: Save }):
       </div>
     );
   } else if (servers.length === 0) {
-    body = <p className="px-5 py-4 text-ui-14 text-muted-foreground">{t("claw.settings.mcp.none")}</p>;
+    body = (
+      <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+        <p className="text-ui-14 text-muted-foreground">{t("claw.settings.mcp.none")}</p>
+        <Button size="sm" variant="outline" onClick={openDialog}>
+          {t("claw.settings.mcp.add")}
+        </Button>
+      </div>
+    );
   } else {
     body = (
-      <div className="overflow-x-auto px-5 py-3">
-        <table className="w-full text-ui-14" data-claw-mcp="">
-          <thead>
-            <tr className="text-left text-ui-12 text-muted-foreground">
-              <th className="pb-2 font-medium">{t("claw.settings.mcp.server")}</th>
-              <th className="w-16 pb-2 text-center font-medium">{t("claw.settings.mcp.chat")}</th>
-              <th className="w-16 pb-2 text-center font-medium">{t("claw.settings.mcp.jobs")}</th>
-              <th className="w-24 pb-2 text-center font-medium">{t("claw.settings.mcp.trusted")}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {servers.map((server) => (
-              <tr key={server.id} className="border-t border-border/50">
-                <td className="py-2 pr-3">
-                  <span className={cn("font-medium", !server.is_enabled && "text-muted-foreground")}>
-                    {server.display_name}
-                  </span>
-                  {!server.is_enabled ? (
-                    <span className="ml-2 text-ui-12 text-muted-foreground">{t("claw.settings.mcp.disabled")}</span>
-                  ) : null}
-                </td>
-                {(["chat", "jobs", "trusted"] as const).map((list) => (
-                  <td key={list} className="py-2">
-                    <span className="flex justify-center">
-                      <Checkbox
-                        checked={settings.mcp[list].includes(server.id)}
-                        onCheckedChange={(value) => toggle(list, server.id, value === true)}
-                        aria-label={`${server.display_name}: ${t(`claw.settings.mcp.${list}`)}`}
-                      />
-                    </span>
-                  </td>
-                ))}
+      <div className="flex flex-col gap-2 px-5 py-3">
+        <div className="overflow-x-auto">
+          <table className="w-full text-ui-14" data-claw-mcp="">
+            <thead>
+              <tr className="text-left text-ui-12 text-muted-foreground">
+                <th className="pb-2 font-medium">{t("claw.settings.mcp.server")}</th>
+                <th className="w-20 pb-2 text-center font-medium">{t("claw.settings.mcp.chat")}</th>
+                <th className="w-20 pb-2 text-center font-medium">{t("claw.settings.mcp.jobs")}</th>
+                <th className="w-24 pb-2 text-center font-medium">{t("claw.settings.mcp.trusted")}</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {servers.map((server) => (
+                <tr key={server.id} className="border-t border-border/50">
+                  <td className="py-2 pr-3">
+                    <span className={cn("font-medium", !server.is_enabled && "text-muted-foreground")}>
+                      {server.display_name}
+                    </span>
+                    {!server.is_enabled ? (
+                      <span className="ml-2 text-ui-12 text-muted-foreground">{t("claw.settings.mcp.disabled")}</span>
+                    ) : null}
+                  </td>
+                  {(["chat", "jobs", "trusted"] as const).map((list) => (
+                    <td key={list} className="py-2">
+                      <span className="flex justify-center">
+                        <Checkbox
+                          checked={settings.mcp[list].includes(server.id)}
+                          onCheckedChange={(value) => toggle(list, server.id, value === true)}
+                          aria-label={`${server.display_name}: ${t(`claw.settings.mcp.${list}`)}`}
+                        />
+                      </span>
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="text-ui-13 leading-snug text-muted-foreground">{t("claw.settings.mcp.columnsHint")}</p>
       </div>
     );
   }
   return (
     <SettingsSection title={t("claw.settings.mcp.label")} aside={manage}>
+      <p className="px-5 pt-3.5 pb-1 text-ui-13 leading-snug text-muted-foreground">
+        {t("claw.settings.mcp.intro", { name })}
+      </p>
       {body}
       <p className="flex items-start gap-2 px-5 py-3 text-ui-13 leading-snug text-amber-800 dark:text-amber-300" data-claw-mcp-warning="">
         <HugeiconsIcon icon={Alert02Icon} strokeWidth={1.75} className="mt-0.5 size-4 shrink-0" />
-        {t("claw.settings.mcp.warning")}
+        {t("claw.settings.mcp.warning", { name })}
       </p>
-    </SettingsSection>
-  );
-}
-
-function HeartbeatSection({ settings, save }: { settings: ClawSettings; save: Save }): ReactElement {
-  const t = useT();
-  const { openConversation } = useClawView();
-  return (
-    <SettingsSection
-      title={t("claw.settings.heartbeat.label")}
-      aside={
-        <Button
-          size="sm"
-          variant="ghost"
-          onClick={() => {
-            useClawStore.setState({ memoryFile: "HEARTBEAT.md" });
-            openConversation(null, "memory");
-          }}
-        >
-          {t("claw.settings.heartbeat.edit")}
-        </Button>
-      }
-    >
-      <SettingsRow label={t("claw.settings.heartbeat.label")}>
-        <span className="flex items-center gap-3">
-          <NumberField
-            value={settings.heartbeat.every_minutes}
-            min={5}
-            max={1440}
-            label={t("claw.settings.heartbeat.every")}
-            suffix={t("claw.settings.heartbeat.minutes")}
-            onSave={(value) => void save({ heartbeat: { every_minutes: value } })}
-          />
-          <Switch
-            checked={settings.heartbeat.enabled}
-            onCheckedChange={(checked) => void save({ heartbeat: { enabled: checked } })}
-            aria-label={t("claw.settings.heartbeat.label")}
-          />
-        </span>
-      </SettingsRow>
     </SettingsSection>
   );
 }

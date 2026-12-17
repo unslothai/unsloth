@@ -4,6 +4,7 @@
 import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { ReactElement, ReactNode } from "react";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
@@ -51,8 +52,9 @@ export function SettingsRow({
     <div className={className}>
       <div
         className={cn(
-          "flex min-h-14 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-5 py-2 [&>:last-child]:ms-auto",
-          description && "pb-0",
+          "flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-5 [&>:last-child]:ms-auto",
+          // A row with a note under it keeps the note close to its label.
+          description ? "min-h-11 pt-2.5 pb-0" : "min-h-14 py-2",
         )}
       >
         {/* Shrinks before the control wraps under it; a wide control still takes its own line. */}
@@ -80,6 +82,76 @@ export function SettingsRow({
       {description ? (
         <div className="px-5 pt-1 pb-3 text-ui-13 leading-snug text-muted-foreground">{description}</div>
       ) : null}
+    </div>
+  );
+}
+
+export interface ChoiceOption<T extends string> {
+  value: T;
+  label: string;
+  description?: string;
+  /** Marked "(recommended)": the safe default. */
+  recommended?: boolean;
+  disabled?: boolean;
+}
+
+/** A question answered by one of a few options, all visible with what each does (radio buttons,
+ * not a menu that hides the alternatives). */
+export function ChoiceRow<T extends string>({
+  label,
+  aside,
+  value,
+  options,
+  onChange,
+  recommendedLabel,
+  footnote,
+  name,
+}: {
+  label: ReactNode;
+  aside?: ReactNode;
+  value: T;
+  options: ChoiceOption<T>[];
+  onChange: (value: T) => void;
+  recommendedLabel: string;
+  footnote?: ReactNode;
+  /** Distinguishes the radio ids of several groups on one page. */
+  name: string;
+}): ReactElement {
+  return (
+    <div className="flex flex-col gap-2.5 px-5 py-3.5" data-claw-choice={name}>
+      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+        <span className="text-ui-15 text-foreground">{label}</span>
+        {aside}
+      </div>
+      <RadioGroup value={value} onValueChange={(next) => onChange(next as T)} className="gap-2" aria-label={typeof label === "string" ? label : undefined}>
+        {options.map((option) => {
+          const id = `claw-${name}-${option.value}`;
+          return (
+            <label
+              key={option.value}
+              htmlFor={id}
+              className={cn(
+                "flex items-start gap-3 rounded-lg",
+                option.disabled ? "cursor-not-allowed opacity-60" : "cursor-pointer",
+              )}
+            >
+              <RadioGroupItem id={id} value={option.value} disabled={option.disabled} className="mt-[3px]" />
+              <span className="flex min-w-0 flex-col">
+                <span className="text-ui-14 text-foreground">
+                  {option.label}
+                  {option.recommended ? (
+                    <span className="text-muted-foreground"> {recommendedLabel}</span>
+                  ) : null}
+                </span>
+                {option.description ? (
+                  <span className="text-ui-13 leading-snug text-muted-foreground">{option.description}</span>
+                ) : null}
+              </span>
+            </label>
+          );
+        })}
+      </RadioGroup>
+      {footnote ? <div className="text-ui-13 leading-snug text-muted-foreground">{footnote}</div> : null}
     </div>
   );
 }

@@ -38,10 +38,13 @@ export function BrowserToggleButton({
   active = true,
   hideWhenOpen = true,
   layoutControls = false,
+  ariaLabel,
 }: {
   active?: boolean;
   hideWhenOpen?: boolean;
   layoutControls?: boolean;
+  /** The button's name where "New tab" says too little (the Claw window, where the claw browses). */
+  ariaLabel?: string;
 }) {
   const t = useT();
   const panelOpen = useBrowserStore((state) => state.open);
@@ -123,7 +126,8 @@ export function BrowserToggleButton({
       <DropdownMenuTrigger asChild={true}>
         <button
           type="button"
-          aria-label={label}
+          aria-label={ariaLabel ?? label}
+          title={ariaLabel}
           onPointerEnter={onMouse(() => hoverTo(true))}
           onPointerLeave={onMouse(() => hoverTo(false))}
           // A press opens a tab rather than the menu; hovering, or the arrow keys, open the menu.

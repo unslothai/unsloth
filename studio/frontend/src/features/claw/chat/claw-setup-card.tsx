@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
-import { CrabIcon, PlayIcon, TelegramIcon } from "@hugeicons/core-free-icons";
+import { CrabIcon, PowerIcon, TelegramIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useState } from "react";
 import { toast } from "sonner";
@@ -15,7 +15,7 @@ import { cn } from "@/lib/utils";
 import { patchClawSettings } from "../api";
 import { ClawModelPicker, ClawZonePicker } from "../pickers";
 import { browserTimeZone } from "../time-zone";
-import { ClawAccessSelect } from "../settings/access-select";
+import { ClawAccessChoice } from "../settings/access-select";
 import { BARE_SELECT, CARD, SettingsRow } from "../settings/settings-ui";
 import { useClawStore } from "../store";
 import { useClawLifecycle } from "./use-claw-lifecycle";
@@ -38,6 +38,7 @@ export function ClawSetupCard(): ReactElement {
   const [keepRunning, setKeepRunning] = useState(true);
   const [saving, setSaving] = useState(false);
   const telegram = status?.channels.telegram;
+  const name = status?.name || t("claw.defaultName");
   const begin = async () => {
     setSaving(true);
     try {
@@ -49,7 +50,7 @@ export function ClawSetupCard(): ReactElement {
       setSaving(false);
       return;
     }
-    await start();
+    await start({ zoneChosen: true });
     if (!keepRunning) {
       await patchClawSettings({ enabled: false }).catch(() => undefined);
     }
@@ -66,15 +67,13 @@ export function ClawSetupCard(): ReactElement {
           <p className="max-w-md text-ui-15 leading-relaxed text-muted-foreground">{t("claw.setup.intro")}</p>
         </div>
         <div className={CARD}>
-          <SettingsRow label={t("claw.setup.model")}>
+          <SettingsRow label={t("claw.setup.model")} description={t("claw.settings.model.hint", { name })}>
             <div className="flex min-w-0 max-w-full items-center justify-end [&>button:first-child]:min-w-0">
               <ClawModelPicker value={model} onChange={setModel} />
             </div>
           </SettingsRow>
-          <SettingsRow label={t("claw.setup.access")}>
-            <ClawAccessSelect value={access} onChange={setAccess} />
-          </SettingsRow>
-          <SettingsRow label={t("claw.setup.timezone")}>
+          <ClawAccessChoice value={access} onChange={setAccess} />
+          <SettingsRow label={t("claw.setup.timezone")} description={t("claw.settings.timezone.hint")}>
             <span className="flex items-center gap-1">
               {zone === detected ? (
                 <span className="text-ui-12 text-muted-foreground">{t("claw.setup.detected")}</span>
@@ -84,7 +83,7 @@ export function ClawSetupCard(): ReactElement {
           </SettingsRow>
           <SettingsRow
             label={t("claw.setup.telegram")}
-            description={telegram?.paired ? undefined : t("claw.setup.telegramOptional")}
+            description={telegram?.paired ? undefined : t("claw.setup.telegramOptional", { name })}
           >
             {telegram?.paired ? (
               <span className="flex items-center gap-1.5 text-ui-15 text-muted-foreground">
@@ -102,7 +101,7 @@ export function ClawSetupCard(): ReactElement {
         <div className="flex flex-col-reverse items-stretch gap-4 px-1 sm:flex-row sm:items-center sm:justify-between">
           <Label className="flex items-center gap-2 text-ui-14 font-normal text-foreground/85">
             <Checkbox checked={keepRunning} onCheckedChange={(value) => setKeepRunning(value === true)} />
-            {t("claw.setup.keepRunning")}
+            {t("claw.setup.keepRunning", { name })}
           </Label>
           <Button
             variant="primary"
@@ -115,9 +114,9 @@ export function ClawSetupCard(): ReactElement {
             {saving || busy ? (
               <Spinner className="size-4" />
             ) : (
-              <HugeiconsIcon icon={PlayIcon} strokeWidth={2} className="size-4 fill-current" />
+              <HugeiconsIcon icon={PowerIcon} strokeWidth={2} className="size-4" />
             )}
-            {t("claw.setup.start")}
+            {t("claw.setup.start", { name })}
           </Button>
         </div>
       </section>

@@ -2,14 +2,16 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
-import {
-  Alert02Icon,
-  PencilEdit02Icon,
-  PlayIcon,
-  StopIcon,
-} from "@hugeicons/core-free-icons";
+import { Alert02Icon, PencilEdit02Icon, PowerIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactElement, type ReactNode, useEffect, useState } from "react";
+import {
+  type ReactElement,
+  type ReactNode,
+  cloneElement,
+  isValidElement,
+  useEffect,
+  useState,
+} from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -50,6 +52,9 @@ const DOT: Record<string, string> = {
 
 /** Below this header width, the header's controls show as icons and the tabs as a menu. */
 const COMPACT_BELOW_PX = 620;
+/** Below this one, the conversation menu, New and the approvals button drop their words (their
+ * names stay as tooltips), so the claw's name keeps its room. */
+const TIGHT_BELOW_PX = 900;
 
 function useElementWidth(element: HTMLElement | null): number {
   const [width, setWidth] = useState(0);
@@ -79,6 +84,7 @@ export function ClawHeader({
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const width = useElementWidth(root);
   const isMobile = useIsMobile() || (width > 0 && width < COMPACT_BELOW_PX);
+  const tight = isMobile || (width > 0 && width < TIGHT_BELOW_PX);
   const status = useClawStore((state) => state.status);
   const { busy, start, stop } = useClawLifecycle();
   const { pane, setPane, openConversation } = useClawView();
@@ -114,7 +120,10 @@ export function ClawHeader({
       data-compact={isMobile ? "" : undefined}
     >
       <div className="flex h-[var(--studio-chat-control-height,34px)] min-w-0 items-center gap-2">
-        <span className="min-w-0 truncate font-heading text-ui-16 font-semibold tracking-[-0.01em]">
+        <span
+          className="min-w-0 max-w-[40%] shrink-0 truncate font-heading text-ui-16 font-semibold tracking-[-0.01em]"
+          title={t("claw.header.nameHint")}
+        >
           {name}
         </span>
         <span
@@ -137,38 +146,45 @@ export function ClawHeader({
           </span>
         ) : null}
         <div className="ml-auto flex shrink-0 items-center gap-1">
-          <ClawApprovalTray />
-          {status?.thread_id ? <ClawConversationMenu compact={isMobile} /> : null}
+          <ClawApprovalTray compact={tight} />
+          {status?.thread_id ? <ClawConversationMenu compact={tight} /> : null}
           {status?.running ? (
             <Button
               variant="ghost"
-              size={isMobile ? "icon-sm" : "sm"}
+              size={tight ? "icon-sm" : "sm"}
               onClick={() => void newConversation()}
               title={t("claw.actions.newTooltip")}
-              aria-label={t("claw.actions.newTooltip")}
+              aria-label={t("claw.actions.new")}
               className="text-muted-foreground"
             >
               <HugeiconsIcon icon={PencilEdit02Icon} strokeWidth={1.75} className="size-4" />
-              {isMobile ? null : t("claw.actions.new")}
+              {tight ? null : t("claw.actions.new")}
             </Button>
           ) : null}
           {isMobile || !showMeter ? null : <ClawContextMeter />}
-          {browserToggle}
+          {isValidElement<{ ariaLabel?: string }>(browserToggle)
+            ? cloneElement(browserToggle, { ariaLabel: t("claw.header.browserPanel", { name }) })
+            : browserToggle}
           {status && !status.configured && !status.running ? null : status?.running ? (
             <Button
               variant="muted"
               size={isMobile ? "icon-sm" : "sm"}
               disabled={busy !== null}
               onClick={() => void stop()}
-              aria-label={t("claw.actions.stop")}
+              aria-label={t("claw.actions.stop", { name })}
+              title={t("claw.actions.stopHint")}
               data-claw-action="stop"
             >
               {busy === "stop" ? (
                 <Spinner className="size-3.5" />
               ) : (
-                <HugeiconsIcon icon={StopIcon} strokeWidth={2} className="size-3.5 fill-current" />
+                <HugeiconsIcon icon={PowerIcon} strokeWidth={2} className="size-3.5" />
               )}
-              {isMobile ? null : busy === "stop" ? t("claw.actions.stopping") : t("claw.actions.stop")}
+              {isMobile
+                ? null
+                : busy === "stop"
+                  ? t("claw.actions.stopping")
+                  : t("claw.actions.stop", { name })}
             </Button>
           ) : (
             <Button
@@ -176,15 +192,20 @@ export function ClawHeader({
               size={isMobile ? "icon-sm" : "sm"}
               disabled={busy !== null || !status}
               onClick={() => void start()}
-              aria-label={t("claw.actions.start")}
+              aria-label={t("claw.actions.start", { name })}
+              title={t("claw.actions.startHint")}
               data-claw-action="start"
             >
               {busy === "start" ? (
                 <Spinner className="size-3.5" />
               ) : (
-                <HugeiconsIcon icon={PlayIcon} strokeWidth={2} className="size-3.5 fill-current" />
+                <HugeiconsIcon icon={PowerIcon} strokeWidth={2} className="size-3.5" />
               )}
-              {isMobile ? null : busy === "start" ? t("claw.actions.starting") : t("claw.actions.start")}
+              {isMobile
+                ? null
+                : busy === "start"
+                  ? t("claw.actions.starting")
+                  : t("claw.actions.start", { name })}
             </Button>
           )}
         </div>
@@ -301,20 +322,22 @@ export function ClawStatusStrip({ compact = false }: { compact?: boolean }): Rea
     </span>,
   );
   const telegram = status.channels.telegram;
-  if (telegram.token_set && telegram.paired) {
-    const bad = status.running && telegram.enabled && !telegram.connected && telegram.last_error;
+  // While stopped the claw reads nothing from Telegram, so its state is not shown then.
+  if (status.running && telegram.token_set && telegram.paired) {
+    const bad = telegram.enabled && !telegram.connected;
     if (!isMobile || bad) items.push(
-      bad ? (
-        <span key="tg" className="text-destructive" title={telegram.last_error ?? undefined}>
-          {t("claw.status.telegramError")}
-        </span>
-      ) : (
-        <span key="tg">
-          {telegram.enabled
-            ? t("claw.status.telegramConnected", { bot: telegram.bot_username })
-            : t("claw.status.telegramOff")}
-        </span>
-      ),
+      <button
+        key="tg"
+        type="button"
+        onClick={() => setPane("settings")}
+        className={cn("underline-offset-2 hover:underline", bad && "text-destructive")}
+      >
+        {!telegram.enabled
+          ? t("claw.status.telegramOff")
+          : bad
+            ? t("claw.status.telegramError")
+            : t("claw.status.telegramConnected")}
+      </button>,
     );
   }
   const jobs = status.jobs_running;
@@ -328,7 +351,7 @@ export function ClawStatusStrip({ compact = false }: { compact?: boolean }): Rea
     items.push(
       <span key="approvals" className="flex items-center gap-1 font-medium text-amber-700 dark:text-amber-400">
         <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-3.5" />
-        {t("claw.status.approvals", { count: waiting })}
+        {waiting === 1 ? t("claw.status.approvalsOne") : t("claw.status.approvals", { count: waiting })}
       </span>,
     );
   }

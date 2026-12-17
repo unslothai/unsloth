@@ -21,7 +21,7 @@ import { useClawStore } from "../store";
 import type { ClawConversation } from "../types";
 import { useClawView } from "./use-claw-view";
 
-/** "Today 09:12", "Yesterday 18:40", or a date: when a conversation began. */
+/** "Started today 09:12", "Started yesterday 18:40", or with a date: when a conversation began. */
 function conversationLabel(
   createdAt: number,
   t: ReturnType<typeof useT>,
@@ -31,26 +31,30 @@ function conversationLabel(
   const time = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   const day = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const started = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
-  if (started === day) return t("claw.conversations.today", { time });
-  if (day - started === 24 * 3600 * 1000) return t("claw.conversations.yesterday", { time });
-  return date.toLocaleString([], {
-    month: "short",
-    day: "numeric",
-    year: date.getFullYear() === now.getFullYear() ? undefined : "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  const when =
+    started === day
+      ? t("claw.conversations.today", { time })
+      : day - started === 24 * 3600 * 1000
+        ? t("claw.conversations.yesterday", { time })
+        : date.toLocaleString([], {
+            month: "short",
+            day: "numeric",
+            year: date.getFullYear() === now.getFullYear() ? undefined : "numeric",
+            hour: "2-digit",
+            minute: "2-digit",
+          });
+  return t("claw.conversations.started", { when });
 }
 
 /** The current conversation and the earlier ones (each opens read only). */
 export function ClawConversationMenu({ compact }: { compact: boolean }): ReactElement {
   const t = useT();
   const current = useClawStore((state) => state.status?.thread_id ?? null);
+  const runThreads = useClawStore((state) => state.runThreads);
   const { conversation, openConversation } = useClawView();
   const [items, setItems] = useState<ClawConversation[] | null>(null);
   const [failed, setFailed] = useState(false);
   const shown = conversation ?? current;
-  const shownItem = items?.find((item) => item.thread_id === shown);
   const load = () => {
     setFailed(false);
     listClawConversations().then(
@@ -74,9 +78,9 @@ export function ClawConversationMenu({ compact }: { compact: boolean }): ReactEl
           <HugeiconsIcon icon={Clock01Icon} strokeWidth={1.75} className="size-4" />
           {compact ? null : (
             <>
-              <span className="max-w-40 truncate">
-                {shownItem
-                  ? conversationLabel(shownItem.created_at, t)
+              <span className="max-w-48 truncate">
+                {shown && runThreads[shown]
+                  ? t("claw.conversations.jobRun")
                   : conversation && conversation !== current
                     ? t("claw.conversations.past")
                     : t("claw.conversations.current")}
@@ -115,7 +119,7 @@ export function ClawConversationMenu({ compact }: { compact: boolean }): ReactEl
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuLabel className="text-ui-12 font-medium text-muted-foreground">
-              {t("claw.conversations.past")}
+              {t("claw.conversations.pastHeading")}
             </DropdownMenuLabel>
             {past.length === 0 ? (
               <p className="px-2 pb-2 text-ui-13 text-muted-foreground">{t("claw.conversations.none")}</p>

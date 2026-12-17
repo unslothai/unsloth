@@ -20,6 +20,8 @@ import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
 import { cn } from "@/lib/utils";
 import { clawSentFileUrl, clawWorkspaceFileUrl } from "../api";
 import { useInClawThread } from "../claw-thread-context";
+import { useClawStore } from "../store";
+import { clawTime } from "../time-zone";
 import type { ClawFileView } from "../types";
 
 interface ClawMeta {
@@ -190,10 +192,11 @@ export const ClawSentFiles: FC = () => {
 export const ClawDeliveryHeader: FC = () => {
   const t = useT();
   const meta = useClawMeta();
+  const zone = useClawStore((state) => state.status?.timezone) || undefined;
   const delivery = meta?.delivery;
   if (!delivery) return null;
-  const at = typeof delivery.at === "number" ? new Date(delivery.at) : null;
-  const time = at ? at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+  // In the claw's zone and clock, as the Jobs tab shows the same run.
+  const time = typeof delivery.at === "number" ? clawTime(delivery.at, zone) : "";
   const alert = delivery.kind === "alert";
   const who =
     delivery.jobKind === "heartbeat"
@@ -202,7 +205,7 @@ export const ClawDeliveryHeader: FC = () => {
   return (
     <div
       className={cn(
-        "mb-2 flex items-center gap-2 text-ui-13 font-medium",
+        "mb-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-ui-13 font-medium [&>span]:whitespace-nowrap",
         alert ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground",
       )}
       data-claw-delivery={delivery.kind ?? "finding"}

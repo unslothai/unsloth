@@ -26,7 +26,7 @@ const DESCRIPTION_KEYS: Record<string, string> = {
 };
 
 function kb(bytes: number): string {
-  return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`;
+  return bytes < 1024 ? `${bytes} B` : `${Number((bytes / 1024).toFixed(1))} KB`;
 }
 
 interface Opened {
@@ -39,12 +39,15 @@ interface Opened {
 /** The persona and memory files the claw reads every turn, to read and fix by hand. */
 export function ClawMemoryPane(): ReactElement {
   const t = useT();
+  const name = useClawStore((state) => state.status?.name) || t("claw.defaultName");
   const [files, setFiles] = useState<ClawMemoryFile[] | null>(null);
   const [selected, setSelected] = useState<string>(() => useClawStore.getState().memoryFile ?? "USER.md");
   const [opened, setOpened] = useState<Opened | null>(null);
   const [draft, setDraft] = useState("");
   const [state, setState] = useState<"idle" | "loading" | "saving" | "saved" | "conflict" | "error">("loading");
   const [error, setError] = useState<string | null>(null);
+  // The server's reason when the shown file could not be read.
+  const [loadFailed, setLoadFailed] = useState<string | null>(null);
   const loadList = useCallback(() => {
     listClawFiles().then((result) => setFiles(result.files), () => setFiles([]));
   }, []);
@@ -58,11 +61,12 @@ export function ClawMemoryPane(): ReactElement {
         setOpened(file);
         setDraft(file.text);
         setError(null);
+        setLoadFailed(null);
         setState("idle");
       },
       (reason: unknown) => {
         if (!live) return;
-        setError(reason instanceof Error ? reason.message : String(reason));
+        setLoadFailed(reason instanceof Error ? reason.message : String(reason));
         setState("error");
       },
     );
@@ -113,7 +117,7 @@ export function ClawMemoryPane(): ReactElement {
     <div className="mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col gap-4 px-5 pb-6 font-heading sm:px-8" data-claw-pane="memory">
       <div className="flex flex-col gap-1">
         <h2 className="text-ui-15 font-semibold">{t("claw.memory.title")}</h2>
-        <p className="text-ui-13 text-muted-foreground">{t("claw.memory.hint")}</p>
+        <p className="max-w-3xl text-ui-13 leading-snug text-muted-foreground">{t("claw.memory.hint", { name })}</p>
       </div>
       <div className="flex flex-wrap gap-1.5" role="tablist">
         {(files ?? []).map((file) => {
@@ -124,26 +128,25 @@ export function ClawMemoryPane(): ReactElement {
               type="button"
               role="tab"
               aria-selected={active}
-              title={t(`claw.memory.descriptions.${DESCRIPTION_KEYS[file.name]}` as TranslationKey)}
               onClick={() => {
                 if (file.name !== selected) open(file.name);
               }}
               className={cn(
-                "flex flex-col items-start rounded-xl px-3 py-1.5 text-left transition-colors",
+                "flex max-w-48 flex-col items-start rounded-xl px-3 py-1.5 text-left transition-colors",
                 active ? "bg-muted text-foreground" : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
               )}
               data-claw-file={file.name}
             >
-              <span className="font-mono text-ui-13 font-medium">{file.name}</span>
               <span
                 className={cn(
-                  "text-ui-11 tabular-nums",
+                  "font-mono text-ui-13 font-medium",
                   file.cap != null && file.size > file.cap && "text-amber-700 dark:text-amber-400",
                 )}
               >
-                {file.cap != null
-                  ? t("claw.memory.size", { size: kb(file.size), cap: kb(file.cap) })
-                  : t("claw.memory.sizeNoCap", { size: kb(file.size) })}
+                {file.name}
+              </span>
+              <span className="text-ui-11 leading-snug">
+                {t(`claw.memory.descriptions.${DESCRIPTION_KEYS[file.name]}` as TranslationKey)}
               </span>
             </button>
           );
@@ -176,7 +179,7 @@ export function ClawMemoryPane(): ReactElement {
         {state === "conflict" ? (
           <div className="flex flex-wrap items-center gap-3 border-b border-amber-500/25 bg-amber-50 px-4 py-2.5 text-ui-13 text-amber-950 dark:bg-amber-500/10 dark:text-amber-100" data-claw-conflict="">
             <HugeiconsIcon icon={Alert02Icon} strokeWidth={1.75} className="size-4" />
-            <span className="flex-1">{t("claw.memory.conflict")}</span>
+            <span className="min-w-0 flex-[1_1_14rem]">{t("claw.memory.conflict", { name })}</span>
             <Button size="sm" variant="outline" onClick={() => open(selected)}>
               {t("claw.memory.loadTheirs")}
             </Button>
@@ -184,6 +187,11 @@ export function ClawMemoryPane(): ReactElement {
               {t("claw.memory.keepMine")}
             </Button>
           </div>
+        ) : null}
+        {selected === "HISTORY.md" && opened?.name === selected && !draft.trim() ? (
+          <p className="border-b border-border/60 px-4 py-3 text-ui-13 text-muted-foreground" data-claw-history-empty="">
+            {t("claw.memory.historyEmpty", { name })}
+          </p>
         ) : null}
         {state === "loading" && opened?.name !== selected ? (
           <div className="flex flex-1 items-center justify-center">
@@ -208,11 +216,21 @@ export function ClawMemoryPane(): ReactElement {
         <div className="flex items-center gap-2 border-t border-border/60 px-4 py-2 text-ui-12 text-muted-foreground">
           <span className={cn("tabular-nums", overCap && "text-amber-700 dark:text-amber-400")}>
             {opened?.cap != null
-              ? t("claw.memory.size", { size: kb(bytes), cap: kb(opened.cap) })
+              ? t("claw.memory.size", { size: kb(bytes), cap: kb(opened.cap), name })
               : t("claw.memory.sizeNoCap", { size: kb(bytes) })}
           </span>
-          {overCap && opened?.cap != null ? <span>· {t("claw.memory.overCap", { cap: kb(opened.cap) })}</span> : null}
-          {state === "error" && error ? <span className="ml-auto text-destructive">{error}</span> : null}
+          {overCap && opened?.cap != null ? (
+            <span className="text-amber-700 dark:text-amber-400">
+              · {t("claw.memory.overCap", { cap: kb(opened.cap), name })}
+            </span>
+          ) : null}
+          {state === "error" && (loadFailed !== null || error) ? (
+            <span className="ml-auto text-destructive">
+              {loadFailed !== null
+                ? `${t("claw.memory.loadFailed", { file: selected })} (${loadFailed})`
+                : error}
+            </span>
+          ) : null}
         </div>
       </div>
     </div>

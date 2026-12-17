@@ -38,12 +38,14 @@ function Confirm({
   open,
   onOpenChange,
   title,
+  body,
   confirmLabel,
   onConfirm,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   title: string;
+  body: string;
   confirmLabel: string;
   onConfirm: () => void;
 }): ReactElement {
@@ -53,7 +55,7 @@ function Confirm({
       <AlertDialogContent className="gap-5 p-7 ring-0">
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
-          <AlertDialogDescription className="sr-only">{title}</AlertDialogDescription>
+          <AlertDialogDescription className="text-pretty leading-relaxed">{body}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel variant="muted">{t("common.cancel")}</AlertDialogCancel>
@@ -89,6 +91,7 @@ export function TelegramPairingCard({
     return () => window.clearInterval(timer);
   }, [pairing.state]);
   const bot = pairing.bot_username ?? "";
+  const name = useClawStore((state) => state.status?.name) || t("claw.defaultName");
   const message = `/pair ${pairing.code ?? ""}`;
   if (pairing.state === "paired") {
     return (
@@ -114,7 +117,10 @@ export function TelegramPairingCard({
   }
   return (
     <div className="flex flex-col gap-4 px-5 py-4" data-claw-pairing="waiting">
-      <p className="text-ui-15 font-semibold">{t("claw.settings.pairing.title")}</p>
+      <div className="flex flex-col gap-1">
+        <p className="text-ui-15 font-semibold">{t("claw.settings.pairing.title")}</p>
+        <p className="text-ui-13 text-muted-foreground">{t("claw.settings.pairing.intro", { name })}</p>
+      </div>
       <div className="flex flex-col gap-5 sm:flex-row sm:items-start sm:justify-between">
         <ol className="flex min-w-0 flex-1 flex-col gap-3 text-ui-14">
           <li className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -130,9 +136,10 @@ export function TelegramPairingCard({
               </Button>
             ) : null}
           </li>
+          <li>2. {t("claw.settings.pairing.step2")}</li>
           <li className="flex flex-col gap-1.5">
-            <span className="flex flex-wrap items-center gap-2">
-              2. {t("claw.settings.pairing.step2")}
+            <span className="flex flex-wrap items-center gap-2 text-ui-13 text-muted-foreground">
+              {t("claw.settings.pairing.fallback")}
               <code className="rounded-md bg-muted px-2 py-0.5 font-mono text-ui-14">{message}</code>
               <Button
                 size="icon-sm"
@@ -153,7 +160,6 @@ export function TelegramPairingCard({
                 />
               </Button>
             </span>
-            <span className="text-ui-13 text-muted-foreground">{t("claw.settings.pairing.linkHint")}</span>
           </li>
         </ol>
         {pairing.deep_link ? (
@@ -193,7 +199,8 @@ export function TelegramSection({
   save: (patch: DeepPartial<ClawSettings>) => Promise<boolean>;
 }): ReactElement {
   const t = useT();
-  const telegram = useClawStore((state) => state.status?.channels.telegram);
+  const status = useClawStore((state) => state.status);
+  const telegram = status?.channels.telegram;
   const [token, setToken] = useState("");
   const [editing, setEditing] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -237,17 +244,36 @@ export function TelegramSection({
     }
   };
   if (!telegram) return <></>;
+  const name = status?.name || t("claw.defaultName");
   const showTokenField = !telegram.token_from_env && (!telegram.token_set || editing);
+  const waiting = pairing?.state === "waiting" || pairing?.state === "saving";
   return (
     <SettingsSection title={t("claw.settings.telegram.label")}>
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-5 pt-3.5 pb-1">
+        <p className="min-w-0 flex-[1_1_16rem] text-ui-13 leading-snug text-muted-foreground">
+          {t("claw.settings.telegram.intro", { name })}
+        </p>
+        <Button size="sm" variant="ghost" onClick={() => openLink("https://t.me/BotFather")}>
+          <HugeiconsIcon icon={TelegramIcon} strokeWidth={1.75} className="size-4" />
+          {t("claw.settings.telegram.openBotFather")}
+        </Button>
+      </div>
       <SettingsRow
         label={t("claw.settings.telegram.token")}
         description={
-          showTokenField ? (tokenError ? <span className="text-destructive">{tokenError}</span> : t("claw.settings.telegram.help")) : undefined
+          showTokenField ? (
+            tokenError ? (
+              <span className="text-destructive" data-claw-token-error="">{tokenError}</span>
+            ) : (
+              t("claw.settings.telegram.tokenHint")
+            )
+          ) : undefined
         }
       >
         {telegram.token_from_env ? (
-          <span className="text-ui-15 text-muted-foreground">{t("claw.settings.telegram.tokenFromEnv")}</span>
+          <span className="text-ui-15 text-muted-foreground">
+            {t("claw.settings.telegram.tokenFromEnv", { variable: "UNSLOTH_CLAW_TELEGRAM_TOKEN" })}
+          </span>
         ) : showTokenField ? (
           <form
             className="flex w-full max-w-md items-center gap-2 sm:w-auto"
@@ -261,7 +287,6 @@ export function TelegramSection({
               autoComplete="off"
               value={token}
               onChange={(event) => setToken(event.target.value)}
-              placeholder={t("claw.settings.telegram.tokenPlaceholder")}
               className="h-9 min-w-0 flex-1 rounded-full sm:w-72"
               aria-label={t("claw.settings.telegram.token")}
               data-claw-token=""
@@ -270,15 +295,37 @@ export function TelegramSection({
               {checking ? <Spinner className="size-3.5" /> : null}
               {checking ? t("claw.settings.telegram.saving") : t("claw.settings.telegram.save")}
             </Button>
+            {editing ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setEditing(false);
+                  setToken("");
+                  setTokenError(null);
+                }}
+              >
+                {t("claw.settings.telegram.cancel")}
+              </Button>
+            ) : null}
           </form>
         ) : (
-          <span className="flex items-center gap-2 text-ui-15 text-muted-foreground">
+          <span className="flex flex-wrap items-center gap-2 text-ui-15 text-muted-foreground">
             <HugeiconsIcon icon={TelegramIcon} strokeWidth={1.75} className="size-4 text-[#229ED9]" />
             {telegram.bot_username ? `@${telegram.bot_username}` : t("claw.settings.telegram.tokenSet")}
             {/* Unpaired, the bot is only read for the pairing code: the row below says so. */}
-            {telegram.paired ? (
-              <span className={telegram.connected ? "text-emerald-600 dark:text-emerald-400" : undefined}>
-                ({telegram.connected ? t("claw.settings.telegram.connected") : t("claw.settings.telegram.notConnected")})
+            {telegram.paired && status?.running ? (
+              <span
+                className={telegram.connected ? "text-emerald-600 dark:text-emerald-400" : "text-destructive"}
+                title={telegram.connected ? undefined : (telegram.last_error ?? undefined)}
+              >
+                {"· "}
+                {telegram.connected
+                  ? t("claw.settings.telegram.connected")
+                  : telegram.last_error
+                    ? `${t("claw.settings.telegram.notConnected")}: ${telegram.last_error}`
+                    : t("claw.settings.telegram.notConnected")}
               </span>
             ) : null}
             <Button size="sm" variant="ghost" onClick={() => setEditing(true)}>
@@ -292,46 +339,54 @@ export function TelegramSection({
           label={
             telegram.paired
               ? t("claw.settings.telegram.pairedWith", { id: String(telegram.owner_user_id ?? "") })
-              : t("claw.settings.telegram.notPaired")
+              : t("claw.settings.telegram.notPaired", { name })
           }
         >
-          <span className="flex items-center gap-1">
-            <Button size="sm" variant="outline" onClick={() => void pair()}>
-              {telegram.paired ? t("claw.settings.telegram.pairAgain") : t("claw.settings.telegram.pair")}
-            </Button>
-            {telegram.paired ? (
-              <Button size="sm" variant="ghost" onClick={() => setConfirm("unpair")}>
-                {t("claw.settings.telegram.unpair")}
+          {waiting ? null : (
+            <span className="flex items-center gap-1">
+              <Button size="sm" variant="outline" onClick={() => void pair()}>
+                {telegram.paired ? t("claw.settings.telegram.pairAgain") : t("claw.settings.telegram.pair")}
               </Button>
-            ) : null}
-          </span>
+              {telegram.paired ? (
+                <Button size="sm" variant="ghost" onClick={() => setConfirm("unpair")}>
+                  {t("claw.settings.telegram.unpair")}
+                </Button>
+              ) : null}
+            </span>
+          )}
         </SettingsRow>
       ) : null}
       {pairingShown ? <TelegramPairingCard pairing={pairing} onRetry={() => void pair()} /> : null}
-      {telegram.token_set ? (
+      {telegram.token_set && telegram.paired ? (
         <>
-          <SettingsRow label={t("claw.settings.telegram.enabled")}>
+          <SettingsRow
+            label={t("claw.settings.telegram.enabled")}
+            description={t("claw.settings.telegram.enabledHint", { name })}
+          >
             <Switch
               checked={settings.telegram.enabled}
               onCheckedChange={(checked) => void save({ telegram: { enabled: checked } })}
               aria-label={t("claw.settings.telegram.enabled")}
             />
           </SettingsRow>
-          <SettingsRow label={t("claw.settings.telegram.notify")}>
+          <SettingsRow
+            label={t("claw.settings.telegram.notify")}
+            description={t("claw.settings.telegram.notifyHint")}
+          >
             <Switch
               checked={settings.notify.telegram}
               onCheckedChange={(checked) => void save({ notify: { telegram: checked } })}
               aria-label={t("claw.settings.telegram.notify")}
             />
           </SettingsRow>
-          {telegram.token_from_env ? null : (
-            <SettingsRow label="">
-              <Button size="sm" variant="destructive" onClick={() => setConfirm("remove")}>
-                {t("claw.settings.telegram.removeBot")}
-              </Button>
-            </SettingsRow>
-          )}
         </>
+      ) : null}
+      {telegram.token_set && !telegram.token_from_env ? (
+        <SettingsRow label={t("claw.settings.telegram.removeBotLabel", { name })}>
+          <Button size="sm" variant="destructive" onClick={() => setConfirm("remove")}>
+            {t("claw.settings.telegram.removeBot")}
+          </Button>
+        </SettingsRow>
       ) : null}
       <Confirm
         open={confirm !== null}
@@ -340,6 +395,11 @@ export function TelegramSection({
           confirm === "remove"
             ? t("claw.settings.telegram.removeBotConfirm")
             : t("claw.settings.telegram.unpairConfirm")
+        }
+        body={
+          confirm === "remove"
+            ? t("claw.settings.telegram.removeBotBody", { name })
+            : t("claw.settings.telegram.unpairBody", { name })
         }
         confirmLabel={
           confirm === "remove" ? t("claw.settings.telegram.removeBot") : t("claw.settings.telegram.unpair")

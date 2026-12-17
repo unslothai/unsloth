@@ -9,8 +9,8 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { type TranslationKey, useT } from "@/i18n";
-import { cn } from "@/lib/utils";
 import { decideClawApproval } from "../api";
+import { approvalAction, approvalOrigin } from "../approval-text";
 import { useClawStore } from "../store";
 import type { ClawApproval } from "../types";
 import { useNow } from "../use-now";
@@ -19,16 +19,6 @@ import { useClawView } from "./use-claw-view";
 
 // One empty list: a selector that returns a fresh [] each call re-renders without end.
 const NO_APPROVALS: ClawApproval[] = [];
-
-/** "Chat", "Job gguf-watch", "Heartbeat", "Browser". */
-function approvalOrigin(approval: ClawApproval, t: ReturnType<typeof useT>): string {
-  if (approval.kind === "browser") return t("claw.approvals.origin.browser");
-  if (approval.origin.startsWith("job:")) {
-    return t("claw.approvals.origin.job", { name: approval.origin.slice(4) });
-  }
-  if (approval.origin === "heartbeat") return t("claw.approvals.origin.heartbeat");
-  return t("claw.approvals.origin.chat");
-}
 
 /** "Allowed on Telegram" and the like, for an answer given elsewhere. */
 function settledLabel(approval: ClawApproval, t: ReturnType<typeof useT>): string {
@@ -59,14 +49,18 @@ export function ApprovalItem({ approval }: { approval: ClawApproval }): ReactEle
     }
   };
   const settled = approval.outcome !== null;
+  const origin = approvalOrigin(approval);
+  const action = approvalAction(approval);
   return (
     <div className="flex flex-col gap-2 rounded-xl bg-muted/60 p-3" data-claw-approval={approval.key}>
-      <div className="flex items-center gap-2 text-ui-12 text-muted-foreground">
-        <span className="font-medium text-foreground">{approvalOrigin(approval, t)}</span>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-ui-12 text-muted-foreground">
+        <span className="font-medium text-foreground">
+          {t(`claw.approvals.action.${action.id}`, action.values)}
+        </span>
         <span>·</span>
-        <span>{approval.kind === "browser" ? "browser" : approval.tool.replace(/^mcp__/, "MCP ")}</span>
+        <span>{t(`claw.approvals.origin.${origin.id}`, origin.values)}</span>
         {!settled ? (
-          <span className="ml-auto tabular-nums">
+          <span className="ml-auto tabular-nums" title={t("claw.approvals.expiresHint")}>
             {t("claw.approvals.expiresIn", {
               time: elapsedLabel(now, Math.max(now, approval.expires_at)),
             })}
@@ -111,36 +105,37 @@ export function ApprovalItem({ approval }: { approval: ClawApproval }): ReactEle
   );
 }
 
-/** Every request waiting for the owner (job and browser ones too), from the header. */
-export function ClawApprovalTray(): ReactElement | null {
+/** Every request waiting for the owner (job and browser ones too), from the header. Shown only
+ * while something waits: a settled request is told in its card in the conversation. */
+export function ClawApprovalTray({ compact = false }: { compact?: boolean }): ReactElement | null {
   const t = useT();
   const approvals = useClawStore((state) => state.status?.approvals ?? NO_APPROVALS);
   const open = approvals.filter((approval) => approval.outcome === null);
-  if (approvals.length === 0) return null;
+  if (open.length === 0) return null;
+  const label =
+    open.length === 1
+      ? t("claw.approvals.trayButtonOne")
+      : t("claw.approvals.trayButton", { count: open.length });
   return (
     <Popover>
       <PopoverTrigger asChild={true}>
         <Button
           variant="ghost"
           size="sm"
-          className={cn(
-            "gap-1.5",
-            open.length > 0 ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground",
-          )}
-          aria-label={t("claw.approvals.count", { count: open.length })}
+          className="gap-1.5 text-amber-700 dark:text-amber-400"
+          aria-label={label}
+          title={label}
           data-claw-approval-tray=""
         >
           <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-4" />
-          {open.length > 0 ? <span className="tabular-nums">{open.length}</span> : null}
+          <span className="tabular-nums">{compact ? open.length : label}</span>
         </Button>
       </PopoverTrigger>
       <PopoverContent align="end" className="flex w-96 max-w-[calc(100vw-2rem)] flex-col gap-2 rounded-[14px] p-3">
         <p className="px-1 text-ui-13 font-semibold">{t("claw.approvals.tray")}</p>
-        {approvals.length === 0 ? (
-          <p className="px-1 text-ui-13 text-muted-foreground">{t("claw.approvals.trayEmpty")}</p>
-        ) : (
-          approvals.map((approval) => <ApprovalItem key={approval.key} approval={approval} />)
-        )}
+        {open.map((approval) => (
+          <ApprovalItem key={approval.key} approval={approval} />
+        ))}
       </PopoverContent>
     </Popover>
   );

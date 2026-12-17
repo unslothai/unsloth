@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
+import { toast } from "sonner";
+import { translate } from "@/i18n";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getClawSettings, patchClawSettings } from "../api";
 import { onClawEffect, refreshClawStatus } from "../store";
@@ -58,7 +61,10 @@ export function useClawSettings(): {
       void refreshClawStatus();
       return true;
     } catch (error) {
-      setSaveState({ state: "error", error: error instanceof Error ? error.message : String(error) });
+      const message = error instanceof Error ? error.message : String(error);
+      setSaveState({ state: "error", error: message });
+      // Said where it is seen: the row that changed may be far below the pane's save line.
+      toast.error(translate("claw.settings.saveFailed"), { description: message });
       load();
       return false;
     }

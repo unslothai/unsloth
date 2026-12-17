@@ -7,6 +7,7 @@ import { translate } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
 import { notifyNative } from "@/lib/native-notifications";
 import { toast } from "@/lib/toast";
+import { approvalAction } from "./approval-text";
 import { onClawEffect, useClawStore } from "./store";
 
 // Each approval is announced once, whatever replays or remounts.
@@ -61,7 +62,8 @@ export function ClawNotifier(): null {
         if (approval.outcome !== null || announced.has(approval.key)) return;
         announced.add(approval.key);
         const title = translate("claw.notify.approvalTitle", { name: clawName() });
-        const body = `${approval.kind === "browser" ? "browser" : approval.tool}: ${approval.summary}`;
+        const action = approvalAction(approval);
+        const body = `${translate(`claw.approvals.action.${action.id}`, action.values)}: ${approval.summary}`;
         if (!onClaw.current || hidden) {
           toast(title, {
             id: `claw-approval-${approval.key}`,
@@ -81,7 +83,7 @@ export function ClawNotifier(): null {
         notifyDesktop(`claw-delivery:${Date.now()}`, title, effect.text.slice(0, 300), open);
       } else if (effect.kind === "turnFinished" && effect.status === "failed" && hidden) {
         const title = translate("claw.notify.turnFailedTitle", { name: clawName() });
-        notifyDesktop(`claw-failed:${Date.now()}`, title, "", open);
+        notifyDesktop(`claw-failed:${Date.now()}`, title, translate("claw.notify.turnFailedBody"), open);
       }
     });
   }, [navigate]);
