@@ -1133,3 +1133,21 @@ def test_a_forced_float32_load_is_not_judged_on_its_temporary_bf16():
         assert isinstance(dtype_arg, ast.IfExp)
         assert ast.unparse(dtype_arg.test) == "do_forced_float32"
         assert isinstance(dtype_arg.body, ast.Constant) and dtype_arg.body.value is None
+
+
+@pytest.mark.parametrize(
+    "args_bf16, accelerator, expected",
+    [
+        (True, None, True),
+        (False, "bf16", True),  # ACCELERATE_MIXED_PRECISION=bf16 with args.bf16 False
+        (False, "fp16", False),
+        (False, None, False),
+    ],
+)
+def test_trainer_bf16_autocast_reads_the_accelerator_too(args_bf16, accelerator, expected):
+    import unsloth.models._utils as model_utils
+
+    trainer = types.SimpleNamespace(args = types.SimpleNamespace(bf16 = args_bf16))
+    if accelerator is not None:
+        trainer.accelerator = types.SimpleNamespace(mixed_precision = accelerator)
+    assert model_utils._trainer_amp_bf16(trainer) is expected

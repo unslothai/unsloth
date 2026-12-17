@@ -2353,9 +2353,12 @@ def _bf16_weights_on(model, indices):
 
 
 def _trainer_amp_bf16(trainer):
-    """True when the Trainer will autocast to bf16: fp32 weights then still run bf16 matmuls."""
+    """True when the Trainer will autocast to bf16: fp32 weights then still run bf16 matmuls. The
+    Accelerator's precision counts too (ACCELERATE_MIXED_PRECISION=bf16 with args.bf16 False)."""
     try:
-        return getattr(getattr(trainer, "args", None), "bf16", False) is True
+        if getattr(getattr(trainer, "args", None), "bf16", False) is True:
+            return True
+        return str(getattr(getattr(trainer, "accelerator", None), "mixed_precision", "")) == "bf16"
     except Exception:
         return False
 
