@@ -570,9 +570,12 @@ def test_ltx25_start_frame_honors_display_p3(monkeypatch):
     fam = detect_video_family("", override = LTX25_FAMILY)
     original = (85, 170, 120)
 
-    def pixel(profile):
+    def pixel(profile, mode = "RGB"):
         buf = io.BytesIO()
-        Image.new("RGB", (320, 180), original).save(buf, "PNG", icc_profile = profile)
+        image = Image.new(mode, (320, 180), original)
+        if mode == "RGBA":
+            image.putpixel((0, 0), (0, 0, 0, 0))  # real transparency takes the composite path
+        image.save(buf, "PNG", icc_profile = profile)
         url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
         first, _, w, h, _ = VideoBackend._resolve_keyframes(fam, None, url, None, None, None)
         assert (w, h) == (1280, 704)
@@ -580,6 +583,7 @@ def test_ltx25_start_frame_honors_display_p3(monkeypatch):
 
     monkeypatch.delenv("UNSLOTH_LTX25_START_ICC", raising = False)
     assert pixel(bytes(p3)) == pytest.approx((40, 172, 115), abs = 1)
+    assert pixel(bytes(p3), "RGBA") == pytest.approx((40, 172, 115), abs = 1)
     for profile in (None, srgb, b"invalid profile"):
         assert pixel(profile) == original
     monkeypatch.setenv("UNSLOTH_LTX25_START_ICC", "0")
