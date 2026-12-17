@@ -1371,3 +1371,33 @@ def test_stop_during_replay_cancels_only_the_matching_research_turn(chat_home, m
     should_cancel = matching and not retried
     assert research_runs_db.get_run("early-follower")["cancelRequested"] is should_cancel
     assert cancelled == (["early-follower"] if should_cancel else [])
+
+
+@pytest.mark.parametrize("running", [True, False])
+def test_stop_cancels_live_research_before_the_acknowledgement_finishes(chat_home, running):
+    from types import SimpleNamespace
+    from routes.chat_generation_runs import cancel_chat_generation_run
+    from storage import research_runs_db
+
+    _create(request = _request(research_handoff = {"inferenceRequest": {"model": "local"}}))
+    if running:
+        token = runs_db.get_worker_token("run-1")
+        assert runs_db.mark_running("run-1", token)
+        event = {
+            "type": "tool_end",
+            "tool_name": "deep_research",
+            "result": "Deep Research has started",
+        }
+        runs_db.append_events("run-1", token, [("chunk", {"_toolEvent": event})])
+    research_runs_db.create_run(
+        run_id = "live",
+        owner_subject = "alice",
+        thread_id = "thread-1",
+        user_message_id = "user-1",
+        assistant_message_id = "assistant-1",
+        config = {},
+    )
+    request = SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace()))
+    stopped = cancel_chat_generation_run("run-1", request, "alice")
+    assert stopped["status"] == ("cancelling" if running else "cancelled")
+    assert research_runs_db.get_run("live")["cancelRequested"] is True

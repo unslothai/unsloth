@@ -536,12 +536,8 @@ def cancel_chat_generation_run(
         or policy.installation_has_managed_accounts()
     ):
         cancel_account_run(request, run_id, supervisor_name = "chat_generation_supervisor")
-    if (
-        run["status"] in {"completed", "failed"}
-        and run["cancelRequested"]
-        and run["requestPayload"].get("research_handoff")
-    ):
-        # request_cancel fenced future binds. Stop a matching bind that won the race.
+    # The live tab can bind research before the chat acknowledgement finishes.
+    if run["cancelRequested"] and run["requestPayload"].get("research_handoff"):
         from routes.research_runs import cancel_bound_research
         cancel_bound_research(request, run)
     return run
