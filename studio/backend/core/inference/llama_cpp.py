@@ -29833,8 +29833,7 @@ class LlamaCppBackend:
             logger.debug("DSpark build gate failed during Auto: %s", exc)
             return False
         if build is None:
-            # Source builds print build 1 (shallow clone) or "build 0 / commit unknown" (no git at configure
-            # time), and the DSpark speed fixes add no flag or string to probe, so an unknown build is current.
+            # Source builds report 0 or 1 (no git / shallow clone); the speed fixes add nothing to probe.
             logger.info(
                 "Auto: llama.cpp build number unknown (source build); treating it as current for DSpark."
             )
