@@ -115,13 +115,14 @@ export function ClawHeader({
   return (
     <div
       ref={setRoot}
-      className="pointer-events-auto flex w-full min-w-0 flex-col gap-1.5"
+      // Inset as Chat's title menu (6px margin, 10px padding), so the name lines up with the title there.
+      className="pointer-events-auto flex w-full min-w-0 flex-col gap-1.5 pl-[calc(6px*var(--ui-space-scale,1))]"
       data-claw-header=""
       data-compact={isMobile ? "" : undefined}
     >
       <div className="flex h-[var(--studio-chat-control-height,34px)] min-w-0 items-center gap-2">
         <span
-          className="min-w-0 max-w-[40%] shrink-0 truncate font-heading text-ui-16 font-semibold tracking-[-0.01em]"
+          className="min-w-0 max-w-[40%] shrink-0 truncate pl-2.5 font-heading text-ui-16 font-semibold tracking-[-0.01em]"
           title={t("claw.header.nameHint")}
         >
           {name}
