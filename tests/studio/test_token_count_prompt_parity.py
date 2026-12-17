@@ -482,6 +482,7 @@ def test_the_count_sends_the_mcp_servers_an_assistant_chat_is_limited_to():
             // @ts-nocheck
             import {{ buildLocalTokenCountExtras, seed }} from "./harness.ts";
             seed({TOOLS_ON_RAG_OFF});
+            seed({{ mcpEnabledForChat: true }});
             const plain = await buildLocalTokenCountExtras("thread-a");
             seed({assistant});
             const scoped = await buildLocalTokenCountExtras("thread-a");
@@ -491,5 +492,6 @@ def test_the_count_sends_the_mcp_servers_an_assistant_chat_is_limited_to():
         )
     )
     assert "mcp_server_ids" not in out["plain"], "an ordinary chat is not narrowed"
+    assert out["scoped"].get("mcp_enabled") is True
     assert out["scoped"].get("mcp_server_ids") == ["srv-a"]
     assert "mcp_server_ids" not in out["other"], "the scope belongs to the assistant's thread only"
