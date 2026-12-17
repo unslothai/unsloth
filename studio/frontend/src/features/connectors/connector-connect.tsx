@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { useT } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -10,9 +11,8 @@ import type { SlackPermission } from "../chat/api/mcp-servers-api";
 import { SlackSetup } from "./slack-setup";
 import type { McpServerConfig } from "@/features/chat";
 import { openExternalLink } from "@/lib/open-link";
-import { ArrowUpRight01Icon, ViewIcon, ViewOffSlashIcon } from "@hugeicons/core-free-icons";
+import { ArrowUpRight01Icon, Plug01Icon, ViewIcon, ViewOffSlashIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { ChevronDownIcon, PlugIcon } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { submitDropboxCode, type ConnectorAuth, type ConnectorEntry } from "./api";
@@ -286,7 +286,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
             {entry ? (
               <ConnectorLogo connectorId={entry.id} name={entry.name} className="size-6" />
             ) : (
-              <PlugIcon className="size-6 text-muted-foreground" />
+              <HugeiconsIcon icon={Plug01Icon} className="size-6 text-muted-foreground" />
             )}
           </span>
           <div className="flex min-w-0 flex-col gap-1">
@@ -457,7 +457,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
                     onClick={() => setShowAdvanced((open) => !open)}
                     className="flex w-full items-center gap-2 rounded-sm text-start text-sm font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                   >
-                    <ChevronDownIcon className={showAdvanced ? "size-4" : "size-4 -rotate-90 rtl:rotate-90"} />
+                    <HugeiconsIcon icon={ChevronDownStandardIcon} className={showAdvanced ? "size-4" : "size-4 -rotate-90 rtl:rotate-90"} />
                     {t("settings.chat.groups.advanced.title")}
                   </button>
                 )}

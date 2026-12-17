@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { HugeiconsIcon } from "@hugeicons/react";
+import { TrashIcon } from "@/lib/hugeicons-derived";
+import { ArrowUpRight01Icon, Refresh01Icon } from "@hugeicons/core-free-icons";
 import { openExternalLink } from "@/lib/open-link";
 import { useT } from "@/i18n";
 import { Button } from "@/components/ui/button";
@@ -9,7 +12,6 @@ import { Switch } from "@/components/ui/switch";
 import { ConnectionStatusLine, RemoteToolsPausedNotice } from "@/features/chat";
 import type { McpServerConfig, McpServerToolInfo } from "@/features/chat";
 import { useState } from "react";
-import { ArrowUpRightIcon, RefreshCwIcon, Trash2Icon } from "lucide-react";
 import type { ConnectorAuthState, ConnectorEntry } from "./api";
 import { SignInWaiting } from "./connector-connect";
 import {
@@ -148,7 +150,7 @@ export function ConnectorDetail({
             )}
             {canCheck && (
               <Button type="button" size="sm" variant="outline" disabled={busy || checking} onClick={onCheck}>
-                {checking ? <Spinner className="size-3.5" /> : <RefreshCwIcon className="size-3.5" />}
+                {checking ? <Spinner className="size-3.5" /> : <HugeiconsIcon icon={Refresh01Icon} className="size-3.5" />}
                 {t("settings.connectors.check")}
               </Button>
             )}
@@ -165,14 +167,14 @@ export function ConnectorDetail({
         {installUrl && discordApp && (
           <div className="flex flex-wrap items-center gap-2">
             <Button type="button" size="sm" onClick={() => openExternalLink(installUrl)}>
-              {t("settings.connectors.discordInstall")} <ArrowUpRightIcon className="size-4" />
+              {t("settings.connectors.discordInstall")} <HugeiconsIcon icon={ArrowUpRight01Icon} className="size-4" />
             </Button>
             {!discordApp.message_content && (
               <Button
                 type="button" size="sm" variant="outline"
                 onClick={() => openExternalLink("https://discord.com/developers/applications/" + discordApp.application_id + "/bot")}
               >
-                Message Content Intent <ArrowUpRightIcon className="size-4" />
+                Message Content Intent <HugeiconsIcon icon={ArrowUpRight01Icon} className="size-4" />
               </Button>
             )}
           </div>
@@ -237,7 +239,7 @@ export function ConnectorDetail({
           <section className="flex min-w-0 flex-col gap-3" data-settings-label={t("settings.mcp.tools.title")}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2.5">
-                <h2 className="font-heading text-base font-semibold">{t("settings.mcp.tools.title")}</h2>
+                <h2 className="settings-heading font-heading text-base font-semibold">{t("settings.mcp.tools.title")}</h2>
                 {tools && tools.length > 0 && (
                   <span className="rounded-full bg-muted px-2 py-0.5 text-xs tabular-nums text-muted-foreground">
                     {toolsSummary(t, tools.length, tools.filter((tool) => disabled.has(tool.name)).length)}
@@ -290,7 +292,7 @@ export function ConnectorDetail({
 
         <div className="flex justify-start border-t border-border/60 pt-4">
           <Button type="button" size="sm" variant="ghost" className="text-destructive hover:text-destructive" disabled={busy} onClick={onDelete}>
-            <Trash2Icon className="size-3.5" />
+            <HugeiconsIcon icon={TrashIcon} className="size-3.5" />
             {t("settings.connectors.remove")}
           </Button>
         </div>

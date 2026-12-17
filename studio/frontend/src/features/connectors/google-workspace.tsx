@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { HugeiconsIcon } from "@hugeicons/react";
+import { Upload01Icon } from "@hugeicons/core-free-icons";
+import { ChevronDownStandardIcon, ChevronRightStandardIcon } from "@/lib/chevron-icons";
+import { Tick02Icon } from "@/lib/tick-icon";
 import { useT } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -11,7 +15,6 @@ import type { McpServerConfig } from "@/features/chat";
 import { SettingsSection } from "@/features/settings";
 import { useRef, useState } from "react";
 import type { ConnectorAuthState, ConnectorEntry } from "./api";
-import { CheckIcon, ChevronDownIcon, ChevronRightIcon, FileUpIcon } from "lucide-react";
 import { SecretInput, SignInWaiting } from "./connector-connect";
 import { ConnectorError, ConnectorLogo, CopyField, FieldRow, SetupStep, SubpageHeader } from "./connector-layout";
 import { type ConnectorStatus, googleDesktopCallback, googlePersonalSetup, parseGoogleClient } from "./connector-model";
@@ -175,9 +178,9 @@ export function GoogleWorkspace({
                       {reading ? (
                         <Spinner className="size-4" />
                       ) : imported ? (
-                        <CheckIcon className="size-4 text-emerald-600 dark:text-emerald-400" />
+                        <HugeiconsIcon icon={Tick02Icon} className="size-4 text-emerald-600 dark:text-emerald-400" />
                       ) : (
-                        <FileUpIcon className="size-4" />
+                        <HugeiconsIcon icon={Upload01Icon} className="size-4" />
                       )}
                       {t("settings.connectors.importClient")}
                     </Button>
@@ -231,7 +234,7 @@ export function GoogleWorkspace({
               </ol>
               <details className="group/help border-t border-border/60 py-3 text-sm">
                 <summary className="flex cursor-pointer items-center gap-2 rounded-sm text-xs font-medium text-muted-foreground hover:text-foreground">
-                  <ChevronDownIcon className="size-4 -rotate-90 group-open/help:rotate-0 rtl:rotate-90" />
+                  <HugeiconsIcon icon={ChevronDownStandardIcon} className="size-4 -rotate-90 group-open/help:rotate-0 rtl:rotate-90" />
                   {t("settings.chat.groups.advanced.title")}
                 </summary>
                 <ol className="flex flex-col">
@@ -369,7 +372,7 @@ export function GoogleWorkspace({
                           onCheckedChange={(enabled) => onEnabledChange(server, enabled)}
                         />
                         <Button type="button" variant="ghost" size="icon-sm" aria-label={entry.name} onClick={() => onOpen(server)}>
-                          <ChevronRightIcon className="size-4 rtl:rotate-180" />
+                          <HugeiconsIcon icon={ChevronRightStandardIcon} className="size-4 rtl:rotate-180" />
                         </Button>
                       </div>
                     )

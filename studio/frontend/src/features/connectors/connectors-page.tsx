@@ -30,9 +30,8 @@ import {
   updateMcpServer,
 } from "@/features/chat";
 import { isTauri } from "@/lib/api-base";
-import { PlusIcon } from "lucide-react";
 import { ConnectorError, ConnectorSearch } from "./connector-layout";
-import { Refresh01Icon } from "@hugeicons/core-free-icons";
+import { PlusSignIcon, Refresh01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type Dispatch,
@@ -719,7 +718,7 @@ export function ConnectorsPage() {
     >
       <header data-settings-label={t("settings.tabs.connectors")} className="flex flex-col gap-1 pe-8">
         <h1 className="text-xl font-semibold font-heading">{t("settings.tabs.connectors")}</h1>
-        <p className="text-sm leading-relaxed text-muted-foreground">{t("settings.connectors.intro")}</p>
+        <p className="text-xs text-muted-foreground">{t("settings.connectors.intro")}</p>
       </header>
       <RemoteToolsPausedNotice />
       <div className="flex flex-wrap items-center gap-2.5 @max-[460px]:flex-col @max-[460px]:items-stretch">
@@ -728,14 +727,14 @@ export function ConnectorsPage() {
           type="button" variant="outline" className="h-9" data-connector-tile="custom"
           onClick={() => navigate({ kind: "connect", entryId: null })}
         >
-          <PlusIcon className="size-4" />
+          <HugeiconsIcon icon={PlusSignIcon} className="size-4" />
           {t("settings.connectors.custom")}
         </Button>
       </div>
       {matches.length > 0 && (
         <section className="flex flex-col gap-2" data-settings-label={t("settings.connectors.yours")}>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="flex items-center gap-2 text-base font-semibold font-heading">
+            <h2 className="settings-heading flex items-center gap-2 text-base font-semibold font-heading">
               {t("settings.connectors.yours")}
             </h2>
             {checkable.length > 0 && (
@@ -750,7 +749,7 @@ export function ConnectorsPage() {
               </Button>
             )}
           </div>
-          <div className="divide-y divide-border/60 rounded-2xl border border-border/80">
+          <div className="-mx-1.5 divide-y divide-border/60">
             {matches.map((server) => {
               const entry = entryFor(server);
               return (

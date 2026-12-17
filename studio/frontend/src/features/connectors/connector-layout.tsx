@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import { useT } from "@/i18n";
 import "@/i18n/en/surfaces";
 import { Button } from "@/components/ui/button";
@@ -10,9 +11,8 @@ import { ApiProviderLogo } from "@/features/chat";
 import { cn } from "@/lib/utils";
 import { openExternalLink } from "@/lib/open-link";
 import { Tick02Icon } from "@/lib/tick-icon";
-import { ArrowUpRight01Icon, Copy01Icon } from "@hugeicons/core-free-icons";
+import { Alert02Icon, ArrowUpRight01Icon, Cancel01Icon, Copy01Icon, Search01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { ArrowLeftIcon, ArrowUpRightIcon, CircleAlertIcon, SearchIcon, XIcon } from "lucide-react";
 import { toast } from "sonner";
 import { serverHost } from "./connector-model";
 import { type ReactNode, useRef, useState } from "react";
@@ -60,7 +60,7 @@ export function ConnectorSearch({ value, onChange, label }: {
   const input = useRef<HTMLInputElement>(null);
   return (
     <div className="relative min-w-0 flex-1">
-      <SearchIcon
+      <HugeiconsIcon icon={Search01Icon}
         aria-hidden
         className="pointer-events-none absolute start-3.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
       />
@@ -93,7 +93,7 @@ export function ConnectorSearch({ value, onChange, label }: {
             input.current?.focus();
           }}
         >
-          <XIcon className="size-3.5" />
+          <HugeiconsIcon icon={Cancel01Icon} className="size-3.5" />
         </Button>
       )}
     </div>
@@ -107,7 +107,7 @@ export function ConnectorError({ children }: { children: ReactNode }) {
       data-connector-error=""
       className="flex items-start gap-2 rounded-xl bg-destructive/5 px-3 py-2.5 text-sm text-destructive [overflow-wrap:anywhere]"
     >
-      <CircleAlertIcon className="mt-0.5 size-4 shrink-0" />
+      <HugeiconsIcon icon={Alert02Icon} className="mt-0.5 size-4 shrink-0" />
       {children}
     </div>
   );
@@ -125,7 +125,7 @@ export function SubpageHeader({ onBack, parent }: { onBack: () => void; parent?:
         onClick={onBack}
         aria-label={t("tour.back")}
       >
-        <ArrowLeftIcon className="size-4 rtl:rotate-180" />
+        <HugeiconsIcon icon={ChevronLeftStandardIcon} className="size-4 rtl:rotate-180" />
         {parent ?? t("settings.tabs.connectors")}
       </Button>
     </header>
@@ -144,7 +144,7 @@ export function ConnectorAddress({ url, docs }: { url: string; docs?: string | n
           className="inline-flex items-center gap-0.5 rounded-sm font-medium text-foreground underline-offset-2 hover:underline focus-visible:outline-ring"
         >
           {t("settings.agents.docs")}
-          <ArrowUpRightIcon className="size-3.5" />
+          <HugeiconsIcon icon={ArrowUpRight01Icon} className="size-3.5" />
         </button>
       )}
     </div>
