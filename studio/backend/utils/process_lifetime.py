@@ -1510,8 +1510,7 @@ def _identity_for_record(pid: int, attempts: int = 3) -> Optional[str]:
     return None
 
 
-# A synchronous caller can observe children started in its own context without
-# attributing concurrent downloads or an earlier process snapshot to itself.
+# Context-scoped, so a caller sees only the children spawned on its own call path.
 child_adopted: contextvars.ContextVar[Optional[Callable[[int], None]]] = contextvars.ContextVar(
     "child_adopted", default = None
 )

@@ -36,6 +36,7 @@ import utils.hf_xet_fallback as xf
 import importlib
 import os
 import threading
+import time
 import types
 import utils.hf_xet_fallback as shim
 
@@ -119,7 +120,7 @@ def test_shim_injects_studio_prepare_on_http_retry(monkeypatch):
     monkeypatch.setattr(
         "hub.utils.download_registry.prepare_cache_for_transport",
         lambda repo_type, repo_id, mode, *a, **k: prepared.append(
-            (repo_type, repo_id, mode, k.get("root"))
+            (repo_type, repo_id, mode, k.get("root"), k.get("protect_recent_nonces"))
         ),
     )
 
@@ -133,7 +134,7 @@ def test_shim_injects_studio_prepare_on_http_retry(monkeypatch):
     assert out == "/cache/model.gguf"
     assert seen_disable_xet == [False, True]
     assert prepared == [
-        ("model", DL_REPO, "http", Path(selected_cache))
+        ("model", DL_REPO, "http", Path(selected_cache), True)
     ], "shim must prepare the cache captured by the download"
 
 
@@ -1506,8 +1507,12 @@ def test_direct_http_preparation_spares_fresh_nonce_without_marker(tmp_path):
     blobs = tmp_path / "models--ztest--xet-dl" / "blobs"
     blobs.mkdir(parents = True)
     nonce = blobs / f"{'a' * 64}.0badc0de.incomplete"
+    abandoned = blobs / f"{'b' * 64}.0badc0de.incomplete"
     legacy = blobs / f"{'a' * 64}.incomplete"
     nonce.write_bytes(b"busy")
+    abandoned.write_bytes(b"dead")
+    old = time.time() - 600
+    os.utime(abandoned, (old, old))
     legacy.write_bytes(b"unknown transport")
     shim._studio_prepare_for_http(
         "model",
@@ -1515,4 +1520,44 @@ def test_direct_http_preparation_spares_fresh_nonce_without_marker(tmp_path):
         cache_dir = str(tmp_path),
         protect_recent_nonces = True,
     )
-    assert nonce.exists() and not legacy.exists()
+    assert nonce.exists() and not legacy.exists() and not abandoned.exists()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "requires writer fd evidence")
+@pytest.mark.parametrize("case", ["not_our_child", "replaced"])
+def test_cancel_cleanup_keeps_files_it_cannot_prove_are_its_workers(tmp_path, case):
+    import subprocess
+    import psutil
+
+    partial = tmp_path / "models--ztest--xet-dl" / "blobs" / f"{'d' * 64}.0badc0de.incomplete"
+    partial.parent.mkdir(parents = True)
+    writer = "import sys,time; f=open(sys.argv[1],'wb'); print('ready',flush=True); time.sleep(30)"
+    # A grandchild is a live writer we did not spawn.
+    launcher = (
+        "import subprocess,sys; g=subprocess.Popen([sys.executable,'-c',sys.argv[1],sys.argv[2]],"
+        "stdout=subprocess.PIPE); g.stdout.readline(); print(g.pid,flush=True); g.wait()"
+    )
+    if case == "not_our_child":
+        args = [sys.executable, "-c", launcher, writer, str(partial)]
+    else:
+        args = [sys.executable, "-c", writer, str(partial)]
+    with subprocess.Popen(args, stdout = subprocess.PIPE) as child:
+        try:
+            line = child.stdout.readline().strip()
+            worker = psutil.Process(int(line) if case == "not_our_child" else child.pid)
+            cancel = threading.Event()
+            watch = shim._DownloadCancellation(cancel)
+            watch.adopted(worker.pid)
+            cancel.set()
+            assert watch.is_set()
+            worker.kill()
+            worker.wait(10)
+            if case == "replaced":
+                # Created before the old inode is freed, so its number cannot be reused.
+                later = partial.with_name("later")
+                later.write_bytes(b"a later download")
+                os.replace(later, partial)
+            watch.cleanup("model", DL_REPO, str(tmp_path))
+            assert partial.exists()
+        finally:
+            child.kill()

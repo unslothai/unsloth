@@ -891,12 +891,7 @@ def _studio_prepare_for_http(
 
 
 class _DownloadCancellation:
-    """Observe the file while the shared downloader polls before stopping its worker.
-
-    A directory diff cannot establish ownership, even for a brand new nonce.
-    If the worker or its writable descriptors are unavailable, leave cleanup
-    to the normal age-based sweep.
-    """
+    """Records the nonce partials our worker holds open for writing at cancel, so only those are removed."""
 
     def __init__(self, event: threading.Event):
         self.event = event
@@ -912,7 +907,6 @@ class _DownloadCancellation:
             self.worker = worker
 
     def wait(self, timeout: Optional[float] = None) -> bool:
-        # Retry backoff is interruptible even between two child processes.
         return self.event.wait(timeout)
 
     def is_set(self) -> bool:
@@ -928,7 +922,7 @@ class _DownloadCancellation:
                     path = Path(handle.path)
                     if not partial_is_process_unique(path.name) or handle.mode == "r":
                         continue
-                    # Compare the inode held by the writer, not just its pathname.
+                    # The inode the writer holds, not whatever the name points at later.
                     info = os.stat(f"/proc/{worker.pid}/fd/{handle.fd}")
                     if worker.is_running() and info.st_ino:
                         self.files[path] = (worker, info)

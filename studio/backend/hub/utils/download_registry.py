@@ -495,7 +495,7 @@ class _PurgeOutcome(NamedTuple):
     failed: int
 
 
-# Only the unresumable sweep waits out ABANDONED_PARTIAL_SECONDS: it reclaims disk, while a marker-mismatch purge exists to stop a corrupt append and cannot defer.
+# Only the unresumable sweep, and a mismatch purge's nonce partials, wait out ABANDONED_PARTIAL_SECONDS: nothing can append to those, while any other mismatched partial would be appended to corruptly and cannot wait.
 def _purge_incomplete_blobs(
     entry: Path,
     only_hashes: Optional[frozenset[str]] = None,
@@ -530,8 +530,7 @@ def _purge_incomplete_blobs(
                 continue
             if only_hashes is not None and blob_hash not in only_hashes:
                 continue
-            # A nonce can never be appended to, even after switching transport.
-            # An unrelated worker can still be writing it without a marker.
+            # Nothing appends to a nonce partial, but a concurrent download may still be writing it.
             if unresumable_only or (protect_recent_nonces and partial_is_process_unique(blob.name)):
                 if partial_is_resumable(blob.name, entry.parent):
                     continue
