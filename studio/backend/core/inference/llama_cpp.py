@@ -8911,6 +8911,25 @@ def _fit_margins_by_device(
 _MMPROJ_FIT_COMPUTE_MIB = 256
 _FIT_PRICES_MMPROJ_MARKERS = (b"estimated worst-case memory usage of mmproj",)
 _FIT_SPILLS_SIDECARS_MARKERS = (b"LLAMA_FIT_SIDECAR_SPILL",)
+_FIT_LADDER_MARKERS = (b"fit ladder v1",)
+# Refusal log line from llama.cpp's fit (common/fit.cpp).
+_FIT_REFUSED_LOAD_MARKER = "not loading the model:"
+
+
+def _fitter_spills_sidecars(binary: Optional[str]) -> bool:
+    """Whether the server's fit ladder prices the drafter, so the sidecar reserve would double-count."""
+    if str(os.environ.get("UNSLOTH_FIT_LADDER_SKIPS_SIDECAR_RESERVE", "1")).strip() == "0":
+        return False
+    if str(os.environ.get("LLAMA_FIT_SIDECAR_SPILL", "1")).strip() == "0":
+        return False
+    try:
+        return _fitter_has_marker(binary, _FIT_LADDER_MARKERS)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _fit_refused_load(lines: Iterable[str]) -> bool:
+    return any(_FIT_REFUSED_LOAD_MARKER in str(line) for line in lines or ())
 
 
 _TP_KEEP_EXPLICIT_CTX_ENV = "UNSLOTH_TP_KEEP_EXPLICIT_CTX"
@@ -41396,6 +41415,15 @@ class LlamaCppBackend:
                         # Scalar --fit-target: one device only; priced since retry can narrow.
                         if use_fit and (_apple_budget_mib > 0 or _fit_device_count == 1):
                             _sidecar_fit_reserve_mib = _sidecar_fit_reserve_eligible_mib
+                        if _sidecar_fit_reserve_eligible_mib and _fitter_spills_sidecars(binary):
+                            logger.info(
+                                "%s under --fit on: this llama.cpp sizes and spills the drafter "
+                                "itself, so Studio adds no sidecar reserve to --fit-target.",
+                                "DFlash" if _sidecar_kind_for_fit == "dflash" else "DSpark",
+                            )
+                            _sidecar_fit_reserve_eligible_mib = 0
+                            _sidecar_fit_reserve_mib = 0
+                            _sidecar_reserve_reprice = None
                     if _mtp_will_engage:
                         _mtp_note = self._mtp_reserve_note(
                             _mtp_reserve_bytes,
@@ -41443,10 +41471,12 @@ class LlamaCppBackend:
                             fitter_prices_mmproj = _fitter_has_marker(
                                 binary, _FIT_PRICES_MMPROJ_MARKERS
                             ),
-                            fitter_spills_sidecars = _fitter_has_marker(
-                                binary, _FIT_SPILLS_SIDECARS_MARKERS
-                            )
-                            and str(os.environ.get("LLAMA_FIT_SIDECAR_SPILL", "1")).strip() != "0",
+                            fitter_spills_sidecars = _fitter_spills_sidecars(binary)
+                            or (
+                                _fitter_has_marker(binary, _FIT_SPILLS_SIDECARS_MARKERS)
+                                and str(os.environ.get("LLAMA_FIT_SIDECAR_SPILL", "1")).strip()
+                                != "0"
+                            ),
                         )
                         if _mm_plan == "pin":
                             _apply_mmproj_cpu_pin(effective_ctx)
@@ -43633,6 +43663,7 @@ class LlamaCppBackend:
                         bool(launch_mtp_draft_path)
                         and not _sidecar_borrows_target_tensors(launch_mtp_draft_path)
                     )
+                    or _fitter_spills_sidecars(binary)
                 )
                 # GPUs the model is split across: the selection, else a named --device, else every detected GPU.
                 _spec_split_gpus = len(
@@ -48266,6 +48297,38 @@ class LlamaCppBackend:
                             "MTP speculative decoding crashed on the first decode "
                             "under tensor parallelism; retrying without it."
                         )
+                if (
+                    not healthy
+                    and _sidecar_fit_reserve_mib
+                    and _sidecar_override_pairs
+                    and not _load_cancelled()
+                    and _fit_refused_load(self._stdout_lines)
+                    and str(os.environ.get("UNSLOTH_SIDECAR_RESERVE_REFUSAL_RETRY", "1")).strip()
+                    != "0"
+                ):
+                    logger.warning(
+                        "llama.cpp's fit refused to load with %.2f GB kept free for the drafter; "
+                        "retrying once without that reserve, keeping speculative decoding.",
+                        _sidecar_fit_reserve_mib / 1024,
+                    )
+                    self._kill_process()
+                    cmd = _drop_sidecar_margins(
+                        list(_last_spawn_cmd),
+                        _integrity_flags,
+                        self._ctx_integrity_flags(
+                            *_integrity_args,
+                            fit_target_delta_mib = _fit_target_delta_mib,
+                            fit_target_delta_by_idx = _fit_target_delta_by_idx,
+                            fit_target_floor_mib = _metal_fit_target_floor_mib,
+                        ),
+                        _sidecar_override_pairs,
+                        user_args = _sidecar_user_tokens,
+                    )
+                    _sidecar_override_pairs.clear()
+                    # The spawn re-derives its reserve from the eligible amount; withdraw both.
+                    _sidecar_fit_reserve_eligible_mib = 0
+                    _sidecar_fit_reserve_mib = 0
+                    healthy = _spawn_and_wait(cmd, label = "-nosidecarreserve")
                 # Retry once with --spec-default on MTP abort; keep requested argv (GPU init crash is not drafter's fault) and _requested_spec_mode to stop /load thrash.
                 _spec_cpu_replay_cmd: Optional[List[str]] = None
                 if (
