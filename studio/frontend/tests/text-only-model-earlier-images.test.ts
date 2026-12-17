@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { stripTypeScriptTypes } from "node:module";
 import test from "node:test";
 
+import { modelVisibleMessage } from "../src/features/chat/api/mcp-image.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const ADAPTER = readSrc("features/chat/api/chat-adapter.ts");
@@ -14,7 +15,7 @@ function adapterFunction(name: string): (...args: unknown[]) => unknown {
   assert.notEqual(start, -1, `no function ${name}`);
   const end = ADAPTER.indexOf("\n}\n", start) + 2;
   const js = stripTypeScriptTypes(ADAPTER.slice(start, end));
-  return new Function(`${js}; return ${name};`)();
+  return new Function("modelVisibleMessage", `${js}; return ${name};`)(modelVisibleMessage);
 }
 
 const image = (src: string) => ({ type: "image", image: src });
@@ -59,4 +60,16 @@ test("the entire current turn is gated, including adjacent prompts and trailing 
   }
   assert.match(ADAPTER, /dropEarlierImages && omitEarlierImages\(survivingMessages\)/);
   assert.match(ADAPTER, /if \(omittedImages\) \{\s*toast.info/);
+});
+
+test("MCP-only images bypass the vision gate without hiding model inputs", () => {
+  const hasImage = adapterFunction("hasImagePart");
+  const toolImage = { ...image("tool"), mcpToolOnly: true };
+  const message = {
+    role: "user",
+    content: [toolImage],
+    attachments: [{ mcpToolOnly: true, content: [image("attachment")] }],
+  };
+  assert.equal(hasImage([message]), false);
+  assert.equal(hasImage([{ ...message, content: [toolImage, image("visible")] }]), true);
 });

@@ -2079,10 +2079,11 @@ function omitEarlierImages(messages: RunMessage[]): boolean {
 
 function hasImagePart(messages: RunMessages): boolean {
   const image = (part: { type: string }) => part.type === "image";
-  return messages.some((message) =>
-    message.content.some(image) ||
-    ("attachments" in message && message.attachments?.some((a) => a.content?.some(image))),
-  );
+  return messages.some((raw) => {
+    const message = modelVisibleMessage(raw);
+    return message.content.some(image) ||
+      ("attachments" in message && message.attachments?.some((a) => a.content?.some(image)));
+  });
 }
 
 function extractAudioPartBase64(

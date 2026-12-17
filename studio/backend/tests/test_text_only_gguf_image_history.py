@@ -205,3 +205,39 @@ def test_trailing_assistant_image_is_not_history(monkeypatch):
     response = _client(monkeypatch, backend).post("/v1/chat/completions", json = body)
     assert response.status_code == 400
     assert not backend.dispatched
+
+
+@pytest.mark.parametrize("permission_mode", ["off", "ask"])
+def test_anthropic_server_tools_after_omitting_history(monkeypatch, permission_mode):
+    backend = _TextOnlyGguf()
+    backend.supports_tools = True
+    selected = []
+
+    def with_tools(**kwargs):
+        selected.extend(tool["function"]["name"] for tool in kwargs["tools"])
+        backend.dispatched.append(kwargs["messages"])
+        yield {"type": "content", "text": "hi"}
+
+    monkeypatch.setattr(backend, "generate_chat_completion_with_tools", with_tools)
+    r = _client(monkeypatch, backend).post(
+        "/v1/messages",
+        json = {
+            "model": "test/model.gguf",
+            "max_tokens": 16,
+            "permission_mode": permission_mode,
+            "tools": [{"type": "web_search_20250305", "name": "web_search"}],
+            "messages": [
+                {"role": "user", "content": [_anthropic_image()]},
+                {"role": "assistant", "content": "Red"},
+                {"role": "user", "content": "Look it up"},
+            ],
+        },
+    )
+    if permission_mode == "ask":
+        assert r.status_code == 400, r.text
+        assert "permission_mode" in r.text
+        assert not backend.dispatched
+    else:
+        assert r.status_code == 200, r.text
+        assert "web_search" in selected
+        assert not _has_image(backend.dispatched[0])
