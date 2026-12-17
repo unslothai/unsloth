@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
 """UNSLOTH_RESIDENT_UBATCH_VK_UMA=1: the priced resident MoE ubatch raise on Vulkan and AMD APUs.
 
 Unset, a Vulkan launch and an AMD APU launch keep 512 exactly as before (the per-arch "on" switch
