@@ -6420,7 +6420,6 @@ def _coalesce_agreed(sharded):
         comm = (
             device if any(b in backend for b in ("nccl", "xccl", "hccl")) else torch.device("cpu")
         )
-        # int64, not float64: Intel Arc XPUs have no fp64.
         t = torch.tensor(vote, dtype = torch.int64, device = comm)
         dist.all_reduce(t, op = dist.ReduceOp.MIN, group = group)
         vote = t.tolist()

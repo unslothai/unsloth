@@ -48,7 +48,7 @@ _BNB_AUX = (
     "_unsloth_gnorm_vec_unseeded",  # fsdp2_bnb_optim._GNORM_UNSEEDED
 )
 _BNB_WRAPPED = "__bnb_optimizer_quant_state__"  # Optimizer8bit._FSDP_WRAPPED_QUANT_STATE_KEY
-_ID_BASE = 2**32  # slice maps: global rank * _ID_BASE + local flat index
+_ID_BASE = 2**32
 
 
 def _dist():
