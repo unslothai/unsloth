@@ -746,7 +746,7 @@ export function ConnectorsPage() {
                     aria-label={checkingAny ? t("settings.apiKeys.decisionApi.checking") : t("settings.connectors.checkAll")}
                     onClick={() => checkable.forEach((server) => void check(server, { quiet: true }))}
                   >
-                    {checkingAny ? <Spinner className="size-4" /> : <HugeiconsIcon icon={Refresh01Icon} className="size-4" />}
+                    {checkingAny ? <Spinner className="size-3.5" /> : <HugeiconsIcon icon={Refresh01Icon} className="size-3.5" />}
                   </Button>
                 </TooltipTrigger>
                 <TooltipContent className="max-w-[calc(260px*var(--ui-space-scale,1))] text-ui-11 leading-snug">
