@@ -144,6 +144,31 @@ def test_refuses_a_table_a_running_server_reads(tmp_path, monkeypatch):
     assert (snap / Q8).read_bytes() == b"q" * 100
 
 
+@pytest.mark.parametrize(
+    "argv",
+    [
+        lambda q8, other: ["--shard", str(q8)],
+        lambda q8, other: [f"--shard={other},{q8}"],
+        lambda q8, other: ["--ple", f"{other},{q8}"],
+    ],
+)
+def test_refuses_a_table_passed_by_any_shard_form(tmp_path, monkeypatch, argv):
+    repo, (snap,), _ = _cache(tmp_path, {Q8: b"q", QUANT[0]: b"m"})
+    _use(monkeypatch, repo)
+    running = SimpleNamespace(
+        is_active = True,
+        is_loaded = True,
+        model_identifier = "/models/custom.gguf",
+        _engram_precision = None,
+        _launched_argv = ["llama-server", *argv(snap / Q8, snap / QUANT[0])],
+    )
+    _set_backend(monkeypatch, running)
+    with pytest.raises(HTTPException) as err:
+        _delete("Q8_0")
+    assert err.value.status_code == 409
+    assert (snap / Q8).exists()
+
+
 def test_refuses_while_a_load_of_this_repo_resolves_the_table(tmp_path, monkeypatch):
     repo, (snap,), _ = _cache(tmp_path, {Q8: b"q"})
     _use(monkeypatch, repo)

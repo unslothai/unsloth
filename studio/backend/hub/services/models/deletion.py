@@ -1707,10 +1707,15 @@ def _resolved(path) -> Optional[Path]:
         return None
 
 
+_SHARD_FLAGS = ("--ple", "--shard")
+
+
 def _ple_paths(argv) -> list[str]:
+    """Files passed via --ple / --shard (aliases), as ``FLAG V`` or ``FLAG=V``, V a comma list."""
     args = [str(a) for a in argv or ()]
-    paths = [value for flag, value in zip(args, args[1:]) if flag == "--ple"]
-    return paths + [a[len("--ple=") :] for a in args if a.startswith("--ple=")]
+    values = [value for flag, value in zip(args, args[1:]) if flag in _SHARD_FLAGS]
+    values += [a.split("=", 1)[1] for a in args if a.split("=", 1)[0] in _SHARD_FLAGS and "=" in a]
+    return [p for v in values for p in v.split(",") if p]
 
 
 def _engram_table_in_use(repo_id: str, precision: str, files: set[Path]) -> bool:
