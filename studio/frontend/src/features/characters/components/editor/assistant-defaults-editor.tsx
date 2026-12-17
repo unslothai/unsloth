@@ -7,6 +7,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { listKnowledgeBases } from "@/features/rag/api/rag-api";
+import { Checkbox } from "@/components/ui/checkbox";
+import { listMcpServers, type McpServerConfig } from "@/features/chat/api/mcp-servers-api";
 import type { KnowledgeBase } from "@/features/rag/types/rag";
 import { useT } from "@/i18n";
 import { SettingsRow } from "@/features/settings/components/settings-row";
@@ -104,7 +106,9 @@ export function AssistantToolSettings(props: SettingsProps) {
       <Row icon={rowIcon(CodeIcon)} label={t("characters.assistants.codeTools")} hint={t("characters.assistants.codeToolsHint")}
         on={Boolean(assistant.codeTools)} onToggle={(codeTools) => set({ codeTools })} />
       <Row icon={rowIcon(McpServerIcon)} label={t("characters.assistants.mcpTools")} hint={t("characters.assistants.mcpToolsHint")}
-        on={Boolean(assistant.mcpTools)} onToggle={(mcpTools) => set({ mcpTools })} />
+        on={Boolean(assistant.mcpTools)} onToggle={(mcpTools) => set({ mcpTools })}>
+        {assistant.mcpTools ? <McpServerPicker {...props} /> : null}
+      </Row>
     </div>
   );
 }
@@ -389,5 +393,61 @@ function Field({ icon, label, hint, children }: { icon?: ReactNode; label: strin
       <span className="-mt-0.5 text-ui-13 text-muted-foreground">{hint}</span>
       {children}
     </label>
+  );
+}
+
+const ALL_SERVERS = "__all__";
+const SOME_SERVERS = "__some__";
+
+/** All enabled servers, or only the ticked ones: an assistant need not see every tool you have. */
+function McpServerPicker({ assistant, onChange }: SettingsProps) {
+  const t = useT();
+  const [servers, setServers] = useState<McpServerConfig[] | null>(null);
+  useEffect(() => {
+    let live = true;
+    listMcpServers().then(
+      (list) => live && setServers(list.filter((server) => server.is_enabled)),
+      () => live && setServers([]),
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
+  const chosen = assistant.mcpServers;
+  const set = (mcpServers: string[] | undefined) => {
+    const next = { ...assistant };
+    if (mcpServers === undefined) delete next.mcpServers;
+    else next.mcpServers = mcpServers;
+    onChange(next);
+  };
+  return (
+    <div className="flex flex-col gap-2 pl-[calc(24px*var(--ui-space-scale,1))]" data-testid="assistant-mcp-servers">
+      <Select value={chosen ? SOME_SERVERS : ALL_SERVERS} onValueChange={(value) => set(value === ALL_SERVERS ? undefined : [])}>
+        <SelectTrigger size="sm" className="w-56" aria-label={t("characters.assistants.mcpServers")}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={ALL_SERVERS}>{t("characters.assistants.mcpAllServers")}</SelectItem>
+          <SelectItem value={SOME_SERVERS}>{t("characters.assistants.mcpSomeServers")}</SelectItem>
+        </SelectContent>
+      </Select>
+      {chosen ? (
+        servers === null ? null : servers.length === 0 ? (
+          <span className="text-ui-13 text-muted-foreground">{t("characters.assistants.mcpNoServers")}</span>
+        ) : (
+          servers.map((server) => (
+            <label key={server.id} className="flex items-center gap-2 text-ui-13 text-foreground">
+              <Checkbox
+                checked={chosen.includes(server.id)}
+                onCheckedChange={(on) =>
+                  set(on === true ? [...chosen, server.id] : chosen.filter((id) => id !== server.id))
+                }
+              />
+              {server.display_name}
+            </label>
+          ))
+        )
+      ) : null}
+    </div>
   );
 }

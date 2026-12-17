@@ -34,6 +34,7 @@ import {
 import { startLlamaCppAutoReload } from "@/features/chat/llama-cpp-auto-reload";
 import { StopRunningChatsDialog } from "@/features/chat/components/stop-running-chats-dialog";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { newChatAsDefaultAssistant } from "@/lib/default-assistant";
 import { useSidebarSectionsSync } from "@/features/chat/hooks/use-sidebar-sections-sync";
 import { usePinnedChatsSync } from "@/features/chat/hooks/use-pinned-chats-sync";
 import { useExportRuntimeLifecycle } from "@/features/export";
@@ -597,10 +598,20 @@ function RootLayout() {
     chatRuntime.setActiveThreadId(null);
     chatRuntime.setActiveProjectId(projectId);
     chatRuntime.setIncognito(Boolean(options?.incognito));
-    void navigate({
-      to: "/chat",
-      search: projectId ? { project: projectId } : { new: createNavigationNonce() },
-    });
+    const plain = () =>
+      void navigate({
+        to: "/chat",
+        search: projectId ? { project: projectId } : { new: createNavigationNonce() },
+      });
+    // A project or temporary chat stays plain: the default assistant is for an ordinary New chat.
+    if (
+      !projectId &&
+      !options?.incognito &&
+      newChatAsDefaultAssistant((thread) => void navigate({ to: "/chat", search: { thread } }), plain)
+    ) {
+      return;
+    }
+    plain();
   };
 
   const routeShortcutEnabled = !isAuthFlowRoute && !settingsDialogOpen;

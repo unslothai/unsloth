@@ -15508,6 +15508,13 @@ def set_mcp_server_scope(
     _MCP_ALLOW_DISABLED.set(allow_disabled and server_ids is not None)
 
 
+def narrow_mcp_server_scope(server_ids) -> None:
+    """Keeps only these servers within whatever scope is already set (a project's, say)."""
+    chosen = frozenset(server_ids)
+    current = _MCP_SERVER_IDS.get()
+    set_mcp_server_scope(chosen if current is None else current & chosen)
+
+
 def _mcp_run_selects(server: dict) -> bool:
     # Not for managed integrations: their on/off switch records consent (and Blender's hosted/local mode).
     return (

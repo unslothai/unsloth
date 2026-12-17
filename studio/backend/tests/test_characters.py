@@ -1708,3 +1708,13 @@ def test_a_character_chat_list_says_when_older_chats_were_left_out(client):
     assert len(chats) == 2 and has_more
     assert characters_db.chats_for_character(character["id"], limit = 3)[1] is False
     assert client.get(f"/api/characters/{character['id']}/chats").json()["hasMore"] is False
+
+
+def test_assistant_mcp_servers_are_kept_trimmed_and_bounded(client):
+    picked = {"emoji": "", "starters": [], "mcpTools": True, "mcpServers": ["srv-a", " srv-b "]}
+    helper = client.post(
+        "/api/characters", json = {"name": "Helper", "description": "Helps.", "assistant": picked}
+    ).json()
+    assert helper["assistant"]["mcpServers"] == ["srv-a", "srv-b"]
+    too_many = {"mcpServers": [f"s{i}" for i in range(65)]}
+    assert client.patch(f"/api/characters/{helper['id']}", json = {"assistant": too_many}).status_code == 422

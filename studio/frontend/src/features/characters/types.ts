@@ -78,6 +78,8 @@ export interface AssistantSettings {
   contextMessages?: number;
   replyLanguage?: string;
   mcpTools?: boolean;
+  /** Only these MCP servers when MCP tools are on; undefined is every enabled one. */
+  mcpServers?: string[];
   thinking?: boolean;
   thinkingEffort?: ThinkingLevel;
   preferredModel?: string;

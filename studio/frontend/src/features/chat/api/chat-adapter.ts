@@ -9,6 +9,7 @@ import {
   resolveCharacterTurn,
 } from "@/features/characters/chat-runtime";
 import { speakerModelRun } from "@/features/characters/speaker-model-run";
+import { assistantMcpServerIds } from "@/features/characters/assistant-mcp";
 import type { ModelStamp } from "../model-switch";
 import { estimateTokenCount } from "@/lib/estimate-tokens";
 import { hasChatFullAccess, withChatFullAccess } from "../utils/chat-full-access";
@@ -2609,6 +2610,7 @@ export async function buildLocalTokenCountExtras(
       ...localMediaTools,
     ],
     mcp_enabled: mcpEnabledForChat,
+    ...mcpServerScope(threadId),
     ...(sessionId ? { session_id: sessionId } : {}),
     // Top level, not in rag_scope: archived threads add search_conversation regardless of RAG.
     ...threadField,
@@ -2736,6 +2738,18 @@ export async function resolveChatInstructions(
 }
 
 /** A character prompt behind the blocks a send puts ahead of it: AGENTS.md, project instructions, global system prompt. */
+/** An assistant limited to some MCP servers sends only those; every other chat sends none. */
+function mcpServerScope(threadId: string | null | undefined): { mcp_server_ids?: string[] } {
+  const ids = assistantMcpServerIds(threadId);
+  return ids ? { mcp_server_ids: ids } : {};
+}
+
+/** A repo id's last segment, as people name a model ("Qwen3-8B-GGUF", not "unsloth/Qwen3-8B-GGUF"). */
+function displayModelName(id: string | null | undefined): string | undefined {
+  if (!id) return undefined;
+  return id.split(/[\\/]/).filter(Boolean).pop() ?? id;
+}
+
 export function projectInstructionsFor(threadId: string, systemPrompt = ""): Promise<string> {
   return withProjectInstructions(threadId, systemPrompt, undefined, { agentsMd: true });
 }
@@ -5857,6 +5871,7 @@ export function createOpenAIStreamAdapter(
         messages: survivingMessages,
         turn: characterTurn,
         model: speakerModelMeta,
+        modelName: displayModelName(speakerModelMeta?.model ?? externalSelection?.modelId ?? params.checkpoint),
       });
       const roleplayCustom = characterRun ? { roleplay: characterRun.replyMeta } : {};
       const isGgufForCompaction = isServedByLlamaCpp({
@@ -7533,6 +7548,7 @@ export function createOpenAIStreamAdapter(
                       ...hostedCodeToolsForThisTurn,
                     ],
                     mcp_enabled: mcpEnabledForChat,
+                    ...mcpServerScope(resolvedThreadId),
                     permission_mode: permissionMode,
                     sandbox_level: runtime.sandboxLevel,
                     ...(permissionMode === "auto" || permissionMode === "off"
@@ -7771,6 +7787,7 @@ export function createOpenAIStreamAdapter(
                     ...localMediaTools,
                   ],
                   mcp_enabled: mcpEnabledForChat,
+                  ...mcpServerScope(resolvedThreadId),
                   ...(ragEnabled || projectRagEnabled
                     ? {
                         rag_scope: {

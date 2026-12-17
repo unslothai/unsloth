@@ -289,7 +289,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
   assistants: [
     "settings.assistants.starters",
     "settings.assistants.modelHint",
-    "settings.assistants.newSection",
+    "settings.assistants.defaultAssistant",
     "settings.assistants.yoursSection",
   ],
   characters: [

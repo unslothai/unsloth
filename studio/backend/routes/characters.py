@@ -84,6 +84,10 @@ class AssistantConfig(BaseModel):
     contextMessages: Optional[int] = Field(default = None, ge = 1, le = cards.MAX_CONTEXT_MESSAGES)
     replyLanguage: Optional[ShortText] = None
     mcpTools: Optional[bool] = None
+    # Only these MCP servers when MCP tools are on; absent means every enabled one.
+    mcpServers: Optional[list[Annotated[str, Field(max_length = 256), NotBlank]]] = Field(
+        default = None, max_length = 64
+    )
     thinking: Optional[bool] = None
     thinkingEffort: Optional[Literal["minimal", "low", "medium", "high", "xhigh", "max"]] = None
     preferredModel: Optional[Annotated[str, Field(max_length = 1000)]] = None

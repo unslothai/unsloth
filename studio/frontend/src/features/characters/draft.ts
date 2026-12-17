@@ -149,6 +149,7 @@ export function cleanAssistant(assistant: AssistantSettings): AssistantSettings 
     ...(contextMessages === undefined ? {} : { contextMessages: clampNumber(contextMessages, 1, MAX_CONTEXT_MESSAGES) }),
     ...(language ? { replyLanguage: language } : {}),
     ...(mcpTools ? { mcpTools } : {}),
+    ...(mcpTools && assistant.mcpServers ? { mcpServers: assistant.mcpServers.slice(0, 64) } : {}),
     ...(thinking === undefined ? {} : { thinking }),
     ...(thinking !== false && thinkingEffort ? { thinkingEffort } : {}),
     ...(model ? { preferredModel: model } : {}),
