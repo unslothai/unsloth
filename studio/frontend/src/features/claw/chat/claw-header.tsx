@@ -280,7 +280,7 @@ export function ClawStatusStrip({ compact = false }: { compact?: boolean }): Rea
   const isMobile = useIsMobile() || compact;
   const status = useClawStore((state) => state.status);
   const connection = useClawStore((state) => state.connection);
-  const { setPane } = useClawView();
+  const { openSettings } = useClawView();
   if (!status) return null;
   const items: ReactNode[] = [];
   if (connection === "lost") {
@@ -305,7 +305,8 @@ export function ClawStatusStrip({ compact = false }: { compact?: boolean }): Rea
         <button
           key="model"
           type="button"
-          onClick={() => setPane("settings")}
+          onClick={() => openSettings("claw")}
+          data-claw-status-link="claw"
           className="text-amber-700 underline-offset-2 hover:underline dark:text-amber-400"
         >
           {t("claw.status.modelNone")}
@@ -321,9 +322,15 @@ export function ClawStatusStrip({ compact = false }: { compact?: boolean }): Rea
   }
   // A phone has room for what needs attention only.
   if (!isMobile || status.access === "full") items.push(
-    <span key="access" className={status.access === "full" ? "text-destructive" : undefined}>
+    <button
+      key="access"
+      type="button"
+      onClick={() => openSettings("approvals")}
+      className={cn("underline-offset-2 hover:underline", status.access === "full" && "text-destructive")}
+      data-claw-status-link="approvals"
+    >
       {status.access === "full" ? t("claw.status.fullAccess") : t("claw.status.sandboxed")}
-    </span>,
+    </button>,
   );
   const telegram = status.channels.telegram;
   // While stopped the claw reads nothing from Telegram, so its state is not shown then.
@@ -333,7 +340,8 @@ export function ClawStatusStrip({ compact = false }: { compact?: boolean }): Rea
       <button
         key="tg"
         type="button"
-        onClick={() => setPane("settings")}
+        onClick={() => openSettings("telegram")}
+        data-claw-status-link="telegram"
         className={cn("underline-offset-2 hover:underline", bad && "text-destructive")}
       >
         {!telegram.enabled

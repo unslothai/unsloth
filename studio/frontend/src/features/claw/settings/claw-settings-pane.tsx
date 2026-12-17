@@ -99,12 +99,62 @@ function SaveBadge({ state }: { state: SaveState }): ReactElement | null {
   return null;
 }
 
+function scrollBehavior(): ScrollBehavior {
+  return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+}
+
+/** Scrolls to the section a link asked for (useClawView's openSettings) once the pane shows it,
+ * and highlights its heading as Studio's settings search does. */
+function useShowSettingsSection(loaded: boolean): void {
+  const section = useClawStore((state) => state.settingsSection);
+  useEffect(() => {
+    if (!section || !loaded) return;
+    const show = (): boolean => {
+      const target = document.querySelector<HTMLElement>(
+        `[data-claw-settings-section="${section}"]`,
+      );
+      if (!target) return false;
+      useClawStore.setState({ settingsSection: null });
+      target.scrollIntoView({ block: "start", behavior: scrollBehavior() });
+      const heading = target.querySelector<HTMLElement>("[data-claw-settings-heading]");
+      if (heading) {
+        heading.classList.remove("settings-search-hit");
+        // Restarts the animation when the same section is asked for again.
+        void heading.offsetWidth;
+        heading.classList.add("settings-search-hit");
+        // Not tied to this effect, which ends as the request is cleared just above.
+        window.setTimeout(() => heading.classList.remove("settings-search-hit"), 1600);
+      }
+      return true;
+    };
+    // A section can render after the settings (Telegram waits for the status).
+    const observer = new MutationObserver(() => {
+      if (show()) observer.disconnect();
+    });
+    const frame = window.requestAnimationFrame(() => {
+      if (!show()) observer.observe(document.body, { childList: true, subtree: true });
+    });
+    const giveUp = window.setTimeout(() => {
+      observer.disconnect();
+      if (useClawStore.getState().settingsSection === section) {
+        useClawStore.setState({ settingsSection: null });
+      }
+    }, 5000);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.clearTimeout(giveUp);
+      observer.disconnect();
+    };
+  }, [section, loaded]);
+}
+
 /** The claw's settings, saved as they change: they apply from its next reply. */
 export function ClawSettingsPane(): ReactElement {
   const t = useT();
   const { settings, loadError, save, saveState } = useClawSettings();
   const status = useClawStore((state) => state.status);
   const [now] = useState(() => Date.now());
+  useShowSettingsSection(settings !== null);
   if (!settings) {
     return (
       <div className="flex flex-1 items-center justify-center p-6 text-ui-14 text-muted-foreground">
@@ -130,6 +180,7 @@ export function ClawSettingsPane(): ReactElement {
       </div>
       <SettingsSection
         title={t("claw.settings.claw.label")}
+        anchor="claw"
         aside={<span className="text-ui-13 text-muted-foreground" data-claw-run-state="">{state}</span>}
       >
         <SettingsRow
@@ -215,7 +266,7 @@ function ApprovalsSection({
   const { openConversation } = useClawView();
   const recommended = t("claw.settings.recommended");
   return (
-    <SettingsSection title={t("claw.settings.approvals.label")}>
+    <SettingsSection title={t("claw.settings.approvals.label")} anchor="approvals">
       <ClawAccessChoice value={settings.access} onChange={(access) => void save({ access })} />
       <ChoiceRow
         name="mode"

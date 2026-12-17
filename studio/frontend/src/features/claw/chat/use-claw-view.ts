@@ -4,12 +4,15 @@
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { useCallback, useMemo } from "react";
 import { type ClawTab, validateClawSearch } from "../claw-search";
+import { type ClawSettingsSection, useClawStore } from "../store";
 
 /** The Claw window's open tab and conversation, from /claw's search (these render only there). */
 export function useClawView(): {
   pane: ClawTab;
   conversation: string | null;
   setPane: (pane: ClawTab) => void;
+  /** The Settings tab, scrolled to one section, which it highlights briefly. */
+  openSettings: (section: ClawSettingsSection) => void;
   openConversation: (threadId: string | null, pane?: ClawTab) => void;
 } {
   const navigate = useNavigate();
@@ -32,6 +35,13 @@ export function useClawView(): {
     },
     [conversation, navigate],
   );
+  const openSettings = useCallback(
+    (section: ClawSettingsSection) => {
+      useClawStore.setState({ settingsSection: section });
+      setPane("settings");
+    },
+    [setPane],
+  );
   const openConversation = useCallback(
     (threadId: string | null, next: ClawTab = "chat") => {
       void navigate({
@@ -44,5 +54,5 @@ export function useClawView(): {
     },
     [navigate],
   );
-  return { pane, conversation, setPane, openConversation };
+  return { pane, conversation, setPane, openSettings, openConversation };
 }

@@ -248,7 +248,7 @@ export function TelegramSection({
   const showTokenField = !telegram.token_from_env && (!telegram.token_set || editing);
   const waiting = pairing?.state === "waiting" || pairing?.state === "saving";
   return (
-    <SettingsSection title={t("claw.settings.telegram.label")}>
+    <SettingsSection title={t("claw.settings.telegram.label")} anchor="telegram">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-5 pt-3.5 pb-1">
         <p className="min-w-0 flex-[1_1_16rem] text-ui-13 leading-snug text-muted-foreground">
           {t("claw.settings.telegram.intro", { name })}

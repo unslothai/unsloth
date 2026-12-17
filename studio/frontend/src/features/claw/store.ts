@@ -20,6 +20,9 @@ import type { ClawEvent, ClawStatus } from "./types";
 
 export type ClawConnection = "idle" | "connecting" | "open" | "lost";
 
+/** Settings sections a link can open at: the claw (its model), approvals (its access), Telegram. */
+export type ClawSettingsSection = "claw" | "approvals" | "telegram";
+
 interface ClawStore extends ClawEventState {
   connection: ClawConnection;
   /** The last status request failed (not signed in as the owner, or no claw routes). */
@@ -28,6 +31,8 @@ interface ClawStore extends ClawEventState {
   runThreads: Record<string, string>;
   /** The file the Memory tab opens next (the heartbeat's "Edit HEARTBEAT.md"). */
   memoryFile: string | null;
+  /** The Settings section the Settings tab shows next (a status-strip link names it). */
+  settingsSection: ClawSettingsSection | null;
   /** The saved id of the chat Chat shows, so leaving it for the Claw window can come back to it
    * (a new chat keeps a local id in the runtime while its first reply streams). */
   chatThreadId: string | null;
@@ -97,6 +102,7 @@ export const useClawStore = create<ClawStore>()((set, get) => ({
   unavailable: false,
   runThreads: {},
   memoryFile: null,
+  settingsSection: null,
   chatThreadId: null,
   setStatus: (status) =>
     set((state) => ({

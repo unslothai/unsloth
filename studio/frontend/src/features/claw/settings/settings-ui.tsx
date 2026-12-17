@@ -17,15 +17,21 @@ export const BARE_SELECT =
 export function SettingsSection({
   title,
   aside,
+  anchor,
   children,
 }: {
   title: string;
   aside?: ReactNode;
+  /** Names the section for links that open Settings at it (ClawSettingsSection). */
+  anchor?: string;
   children: ReactNode;
 }): ReactElement {
   return (
-    <section className="flex flex-col gap-2.5">
-      <div className="flex min-h-8 items-center justify-between gap-3 px-1">
+    <section
+      className="flex scroll-mt-[calc(var(--studio-content-top-inset,0px)+var(--studio-chat-header-height,48px)+0.75rem)] flex-col gap-2.5"
+      data-claw-settings-section={anchor}
+    >
+      <div className="flex min-h-8 items-center justify-between gap-3 px-1" data-claw-settings-heading="">
         <h3 className="font-heading text-ui-15 font-semibold">{title}</h3>
         {aside}
       </div>
