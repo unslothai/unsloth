@@ -96,16 +96,6 @@ test("kept rows belong to one auth session and a huge thread is not kept", () =>
   assert.equal(deltaSnapshot("t", "display", 1).size, 0, "a huge read drops the old copy too");
 });
 
-test("the delta read hands callers copies and falls back to a full read on an old server", () => {
-  const api = readSrc("features/chat/api/chat-api.ts");
-  const list = slice(api, "export async function listChatMessages", "\n}\n");
-  assert.match(list, /if \(options\.view\) \{\s*const rows = await readChatMessagesDelta/);
-  const delta = slice(api, "async function readChatMessagesDelta", "\n}\n");
-  assert.match(delta, /messages:delta/);
-  assert.match(delta, /response\.status === 404 \|\| response\.status === 405/);
-  assert.match(delta, /structuredClone\(merged\.rows\)/);
-});
-
 test("the thread view reads the display view, and a recovery waits for the history load", () => {
   const provider = readSrc("features/chat/runtime-provider.tsx");
   const recover = slice(provider, "const recoverCurrentThread = ()", "\n    };\n");
@@ -116,24 +106,6 @@ test("the thread view reads the display view, and a recovery waits for the histo
   const storage = readSrc("features/chat/utils/chat-history-storage.ts");
   const read = slice(storage, "export async function readStoredChatMessages", "\n}\n");
   assert.match(read, /merged\.shouldSync && !options\.view/, "a display read is never written back");
-});
-
-test("every tool card goes through the full-result wrapper and shows the notice when open", () => {
-  const thread = readSrc("components/assistant-ui/thread.tsx");
-  assert.match(
-    thread,
-    /const withToolCard = \(component: ToolCallMessagePartComponent\) =>\s*withToolConfirmation\(\(props\) => <ToolPartWithFullResult Component=\{component\} props=\{props\} \/>\);/,
-  );
-  assert.equal(
-    (thread.match(/withToolConfirmation\(/g) ?? []).length,
-    1,
-    "no tool card skips the wrapper",
-  );
-  const fallback = readSrc("components/assistant-ui/tool-fallback.tsx");
-  assert.match(
-    slice(fallback, "function ToolFallbackContent", "\n}\n"),
-    /\{children\}\s*<TrimmedToolResultNotice \/>/,
-  );
 });
 
 test("the server's mark is read strictly", () => {

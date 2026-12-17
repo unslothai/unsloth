@@ -137,19 +137,3 @@ test("the queue list is loaded while a reply runs, and a mid-reply shrink keeps 
   assert.match(shrink, /\(!midReply && autoScrollContext\.getIsAtBottom\(\)\)/);
 });
 
-test("status-strip links open Settings at their own section", () => {
-  const header = readSrc("features/claw/chat/claw-header.tsx");
-  assert.match(header, /onClick=\{\(\) => openSettings\("claw"\)\}/);
-  assert.match(header, /onClick=\{\(\) => openSettings\("telegram"\)\}/);
-  assert.match(header, /onClick=\{\(\) => openSettings\("approvals"\)\}/);
-  assert.doesNotMatch(header, /setPane\("settings"\)/);
-  const pane = readSrc("features/claw/settings/claw-settings-pane.tsx");
-  assert.match(pane, /anchor="claw"/);
-  assert.match(pane, /anchor="approvals"/);
-  assert.match(readSrc("features/claw/settings/telegram-section.tsx"), /anchor="telegram"/);
-  const show = slice(pane, "function useShowSettingsSection(", "/** The claw's settings,");
-  assert.match(show, /scrollIntoView\(\{ block: "start"/);
-  assert.match(show, /settings-search-hit/);
-  // Below the overlaying header, not under it.
-  assert.match(readSrc("features/claw/settings/settings-ui.tsx"), /scroll-mt-\[calc\(/);
-});

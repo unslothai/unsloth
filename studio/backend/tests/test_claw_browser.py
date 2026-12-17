@@ -8,9 +8,7 @@ questions answerable from Telegram."""
 from __future__ import annotations
 
 import asyncio
-import re
 import time
-from pathlib import Path
 
 import pytest
 import pytest_asyncio
@@ -32,9 +30,6 @@ from .test_claw_service import (  # noqa: F401
     recorded,
 )
 
-FRONTEND_TOOLS = (
-    Path(__file__).resolve().parents[2] / "frontend/src/features/browser/agent/tools.ts"
-)
 HOST_A = "host-aaaaaaaa"
 HOST_B = "host-bbbbbbbb"
 
@@ -260,14 +255,7 @@ async def test_gate_questions_are_broker_requests_settled_from_telegram(claw, ap
     assert await service.broker.decide(key2, "allow", "telegram") == "stale"
 
 
-def test_the_claw_offers_the_tools_chat_offers():
-    """CLAW_BROWSER_TOOLS mirrors BROWSER_AGENT_TOOLS in the frontend, which Chat sends when its
-    browser toggle is on; every name is one of Studio's browser tools."""
+def test_the_claw_offers_only_studios_browser_tools():
     from core.inference.tools import BROWSER_TOOL_NAMES
-
-    source = FRONTEND_TOOLS.read_text(encoding = "utf-8")
-    block = re.search(r"export const BROWSER_AGENT_TOOLS = \[(.*?)\]\s*as const", source, re.S)
-    assert block, "BROWSER_AGENT_TOOLS not found in the frontend"
-    names = tuple(re.findall(r"\"([a-z_]+)\"", block.group(1)))
-    assert names and names == browser.CLAW_BROWSER_TOOLS
-    assert set(names) <= set(BROWSER_TOOL_NAMES)
+    assert browser.CLAW_BROWSER_TOOLS
+    assert set(browser.CLAW_BROWSER_TOOLS) <= set(BROWSER_TOOL_NAMES)

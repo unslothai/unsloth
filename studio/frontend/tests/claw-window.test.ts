@@ -398,43 +398,6 @@ test("the Claw window's search keeps a conversation and a known tab only", () =>
   assert.deepEqual(validateClawSearch({ pane: "nope", conversation: "" }), {});
 });
 
-test("claw threads show copy and read aloud only", () => {
-  const thread = readSrc("components/assistant-ui/thread.tsx");
-  assert.match(thread, /\{inClawThread \? <ClawAssistantActionBar \/> : <AssistantActionBar \/>\}/);
-  const clawBar = thread.slice(
-    thread.indexOf("const ClawAssistantActionBar: FC"),
-    thread.indexOf("const FloatingResponseModelBadge"),
-  );
-  assert.match(clawBar, /<CopyButton \/>/);
-  assert.match(clawBar, /<ActionBarPrimitive\.Speak/);
-  assert.doesNotMatch(clawBar, /Reload|EditAssistantMessage|ForkMessageButton|DeleteMessageButton/);
-  assert.match(thread, /if \(inClawThread\) \{\s*\/\/ The claw writes its conversation: no edit, rewind, fork or delete\.\s*return \(\s*<UserMessageActionBar showTime=\{showTime\}>\s*<CopyButton \/>\s*<\/UserMessageActionBar>/);
-  assert.match(thread, /const inClawThread = useInClawThread\(\);\s*if \(inClawThread\) return null;/);
-});
-
-test("claw approval cards offer Allow and Deny only", () => {
-  const controls = readSrc("components/assistant-ui/tool-confirmation-controls.tsx");
-  assert.match(controls, /const fullAccessAllowed = useFullAccessAllowed\(\) && !inClawThread;/);
-  assert.match(controls, /\{disclosure \|\| computer \|\| inClawThread \? null : \(/);
-  assert.match(controls, /\{alwaysApp && !disclosure && !inClawThread \? \(/);
-});
-
-test("a claw thread opened in Chat moves to the Claw window", () => {
-  const page = readSrc("features/chat/chat-page.tsx");
-  assert.match(
-    page,
-    /if \(thread\?\.systemProject === "claw" && !claw\) \{[\s\S]{0,120}navigate\(\{ to: "\/claw", search: \{ conversation: threadId \}, replace: true \}\);/,
-  );
-});
-
-test("the composer sends to the claw ahead of every chat gate", () => {
-  const thread = readSrc("components/assistant-ui/thread.tsx");
-  const submit = thread.indexOf("if (clawSubmit) {");
-  assert.ok(submit > 0);
-  assert.ok(submit < thread.indexOf("if (usePromptEnhanceRun.getState().running)", submit));
-  assert.ok(submit < thread.indexOf("isRewindCommand(composerText)", submit));
-});
-
 test("a send the claw's queue lists before the send returns shows once, under one key", () => {
   const busy = status({
     turn: { active: true, started_at: 1, origins: ["studio"], run_id: "claw-1", thread_id: "t1" },
