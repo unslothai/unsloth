@@ -5910,7 +5910,6 @@ def _mtp_slot_pick(
     goal: int,
     share: float = 0.0,
 ) -> int:
-    """``cands`` are (slots, ctx) pairs, most slots first."""
     if not cands:
         return 0
     best = max(c for _s, c in cands)
@@ -6103,8 +6102,7 @@ _MLA_MTP_FAST_ARCHS = frozenset({"glm5next", "glm5-next"})
 _FAST_MTP_MIN_CTX = 65536
 # Max share of the target-only Auto context a drafter may take at one slot.
 _MTP_SLOT_CTX_TRIM = 0.10
-# Multi-slot drafter plans may trim this share more context than the one-slot plan (24/32 GB cards would
-# otherwise serve 1 slot). Qwen3.8 only: Gemma-4 lost 1-2.4% single stream with 2 slots.
+# Near-slot trim is Qwen3.8 only: Gemma-4 lost 1-2.4% single stream with 2 slots.
 _MTP_SLOT_NEAR_ENV = "UNSLOTH_MTP_SLOT_NEAR"
 _MTP_SLOT_NEAR_CTX_SHARE = 0.05
 _EMBEDDED_MTP_CTX_LOSS_MAX = 0.15
@@ -37423,7 +37421,6 @@ class LlamaCppBackend:
                                 not explicit_ctx
                                 and _moe_switch(_MTP_SLOT_NEAR_ENV) != "off"
                                 and self._is_qwen38_gqa6_model(model_path)
-                                # Measured on CUDA only; ROCm / Vulkan keep the strict pick.
                                 and self._mtp_draft_gpu_backend(binary) == "cuda"
                             )
                             _slot_near = []

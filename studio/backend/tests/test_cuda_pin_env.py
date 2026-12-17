@@ -1082,14 +1082,12 @@ def test_qwen38_near_slot_q8_plan_gets_dense_mask_and_verify6(slots):
 
 
 def test_qwen38_near_slot_f16_plan_gets_no_pins():
-    # f16 KV gets no pins: VERIFY6 is a q8_0 kernel and the rows pin measured flat.
     assert _near_pin(_near_cmd(kv = None)) is None
     assert _near_pin(_near_cmd(kv = "f16")) is None
 
 
 def test_qwen38_near_slot_pins_need_the_rule_to_have_decided():
     assert _near_pin(_near_cmd(), slots = None) is None
-    # The argv no longer carries the rule's slot count (a fallback restored the ask).
     assert _near_pin(_near_cmd("4"), slots = 2) is None
     assert _near_pin(_near_cmd("1"), slots = 1) == VERIFY6
 
@@ -1120,6 +1118,5 @@ def test_qwen38_near_slot_pin_leaves_user_values_alone(inherited):
 
 
 def test_qwen38_near_slot_pin_names_exist_in_the_shipped_libraries():
-    # Both names are read by unslothai/llama.cpp b13171 (llama-context.cpp, fattn-verify6.cuh).
     assert lc._KV_ROWS_DISABLE_ENV == "LLAMA_KV_ROWS_DISABLE"
     assert lc._CUDA_FA_Q8_VERIFY6_ENV == "GGML_CUDA_FA_Q8_VERIFY6"
