@@ -647,8 +647,8 @@ def repo_remote_code_files(
         # Code referenced from another repo executes too: scan it or fail closed.
         if not _add_external_refs(files, refs, hf_token, model_name):
             raise RemoteCodeUnscannable(f"{model_name}: external auto_map code unreachable")
-    except RemoteCodeUnscannable:
-        logger.warning("repo_remote_code_files(%s): unscannable; failing closed", model_name)
+    except RemoteCodeUnscannable as exc:
+        logger.warning("repo_remote_code_files(%s): unscannable (%s); failing closed", model_name, exc)
         raise
     except Exception as exc:
         # An unexpected error mid-scan means we could not complete it -> unscannable.

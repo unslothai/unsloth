@@ -408,7 +408,11 @@ def evaluate_remote_code_consent_for_targets(
             from utils.hf_probe import hub_repo_not_found
             from utils.hub_settings import MODELSCOPE, active_source
             from utils.paths import is_local_path
-            from utils.utils import hf_cache_snapshot_dir_for_repo
+            from utils.utils import (
+                checkpoint_directory_is_complete,
+                hf_cache_snapshot_dir_for_repo,
+                hf_env_offline,
+            )
 
             declared = declares_code is True
             on_modelscope = active_source() == MODELSCOPE
@@ -418,7 +422,13 @@ def evaluate_remote_code_consent_for_targets(
                 and hub_repo_not_found(target, hf_token)
             )
             # Hugging Face's 404 may only mean private to this caller, so only ModelScope's counts.
-            snapshot = hf_cache_snapshot_dir_for_repo(target) if missing and on_modelscope else None
+            snapshot = None
+            if missing and on_modelscope:
+                snapshot = hf_cache_snapshot_dir_for_repo(target)
+            elif hf_env_offline() and not is_local_path(target):
+                candidate = hf_cache_snapshot_dir_for_repo(target)
+                if candidate is not None and checkpoint_directory_is_complete(candidate):
+                    snapshot = candidate
             if snapshot is None:
                 return _unscannable_decision(target, declared = declared, missing = missing)
             # The hub falls back to this snapshot on a 404, so judge what it holds.
