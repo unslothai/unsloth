@@ -3792,7 +3792,13 @@ function persistReplayedParams(
   if (!replayed) {
     return;
   }
-  const changed = getChangedInferenceParams(nextParams, state.params);
+  // A context change can move the displayed cap without changing the saved choice.
+  const changed = getChangedInferenceParams(
+    hasReceivedLimit(state, nextParams.checkpoint)
+      ? { ...nextParams, maxTokens: state.params.maxTokens }
+      : nextParams,
+    state.params,
+  );
   if (state.settingsHydrated && hasKeys(changed)) {
     saveSettingsPatch({ inferenceParams: changed });
     noteThreadScopedDefaults(changed);
@@ -4254,12 +4260,13 @@ let loadedContext: { checkpoint: string; cap: number } | null = null;
 // context. Keep the sender's choice only for this load, even without memory.
 let receivedTokenLimit: { checkpoint: string; value: number } | null = null;
 
+function hasReceivedLimit(state: ChatRuntimeStore, checkpoint: string): boolean {
+  return receivedTokenLimit?.checkpoint === checkpoint || state.receivedPreset?.maxTokens !== undefined;
+}
+
 function liveReceivedLimit(state: ChatRuntimeStore, cap: number | undefined): number | undefined {
-  if (cap === undefined) return undefined;
   const checkpoint = state.params.checkpoint;
-  if (receivedTokenLimit?.checkpoint !== checkpoint && state.receivedPreset?.maxTokens === undefined) {
-    return undefined;
-  }
+  if (cap === undefined || !hasReceivedLimit(state, checkpoint)) return undefined;
   // Preset picks remove their keys from model memory. A later model-specific
   // edit, when present, still outranks the preset's literal limit.
   const limit = state.rememberParamsPerModel
@@ -5640,6 +5647,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       const incomingParams = fromModelDefaults
         ? { ...params, minPMode: withoutActiveThreadParams(state, params).minPMode }
         : params;
+      if (checkpointChanged && options?.trackQueuedSettings !== false) receivedTokenLimit = null;
       const deferred = checkpointChanged && options?.trackQueuedSettings !== false
         ? takeDeferredPreset(state, params.checkpoint)
         : undefined;
@@ -5651,7 +5659,6 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
               (outgoing ?? state.paramsByModel)[params.checkpoint],
             )
           : incomingParams;
-      if (checkpointChanged && options?.trackQueuedSettings !== false) receivedTokenLimit = null;
       const limit = fromModelDefaults && !checkpointChanged
         ? liveReceivedLimit(state, options?.maxTokensCap)
         : undefined;
@@ -5688,6 +5695,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         options?.persist !== false
           ? withoutCapturedThreadEdits(changedParams, fromModelDefaults)
           : changedParams;
+      if (fromModelDefaults && hasReceivedLimit(state, nextParams.checkpoint)) {
+        delete sharedParams.maxTokens;
+      }
       if (options?.pinsSampling === true && options?.persist !== false) {
         for (const key of RECOMMENDED_SAMPLING_KEYS) captureThreadScopedEdit(key);
       }
@@ -6009,6 +6019,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       // A compare pane's load reaches the store only here.
       const previousWindow = rememberedWindow(modelId);
       noteLoadedContext(modelId, options?.maxTokensCap);
+      if (checkpointChanged && options?.trackQueuedSettings !== false) receivedTokenLimit = null;
       const deferred = checkpointChanged && options?.trackQueuedSettings !== false
         ? takeDeferredPreset(state, modelId)
         : undefined;
@@ -6023,7 +6034,6 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         checkpointChanged,
         options?.maxTokensCap,
       );
-      if (checkpointChanged && options?.trackQueuedSettings !== false) receivedTokenLimit = null;
       const limit = !checkpointChanged ? liveReceivedLimit(state, options?.maxTokensCap) : undefined;
       // The same model reloaded at a new context replays nothing, so Max has to follow the window here.
       if (limit !== undefined) {
@@ -7790,15 +7800,16 @@ function applyReceivedSamplingPolicy(
   holds: Record<string, unknown> | undefined,
   preset: PersistedInferenceParams | null,
 ): void {
+  const changesConfig = (state.activePresetSource === "custom" || !!state.receivedPreset) &&
+    !isSamePresetConfig(state.params, { ...state.params, ...adopted });
   if (preset) {
     patch.receivedPreset = RECOMMENDED_SAMPLING_KEYS.some((key) => holds?.[key] === true)
       ? preset : null;
-  } else if (state.receivedPreset && (hasKeys(adopted) || hasKeys(holds ?? {}))) {
+  } else if (state.receivedPreset && (changesConfig || hasKeys(holds ?? {}))) {
     // As with a local pick, a subsequent hand edit leaves the selected preset.
     patch.receivedPreset = null;
   }
-  const changesCustomPreset = state.activePresetSource === "custom" &&
-    !isSamePresetConfig(state.params, { ...state.params, ...adopted });
+  const changesCustomPreset = state.activePresetSource === "custom" && changesConfig;
   if (holds || changesCustomPreset) {
     // The policy also covers keys whose value did not move. The chat's own
     // values stay in its snapshot and are restored on top of these defaults.
@@ -7858,6 +7869,9 @@ function takeDeferredPreset(state: ChatRuntimeStore, modelId: string) {
   deferredPreset = null;
   if (!state.rememberParamsPerModel) return;
   modelsShowingPresetPick.add(modelId);
+  if (typeof preset.values.maxTokens === "number" && preset.holds.maxTokens === true) {
+    receivedTokenLimit = { checkpoint: modelId, value: preset.values.maxTokens };
+  }
   const policy: Partial<ChatRuntimeStore> = {};
   applyReceivedSamplingPolicy(state, policy, preset.values, preset.holds, preset.values);
   noteReceivedParams(state, modelId, preset.values);

@@ -1104,3 +1104,57 @@ test("external window changes project a received limit without echoing the small
   }
   useExternalProvidersStore.setState({ providers: [] });
 });
+
+test("remote Fast Mode leaves inherited preset values out of the next model's memory", async () => {
+  const { flushPendingChatSettings } = await import("../src/features/chat/stores/chat-runtime-store.ts");
+  await flushPendingChatSettings();
+  settingsHttp.puts.length = 0;
+  const fresh = "preset/fast-mode";
+  useChatRuntimeStore.setState({
+    rememberParamsPerModel: true, paramsByModel: {}, receivedPreset: null,
+    activePreset: "Default", activePresetSource: "builtin-default", presetEditedKeys: [],
+    params: { ...useChatRuntimeStore.getState().params, checkpoint: MODEL, temperature: 0.6, fastMode: false },
+  });
+  deliver(JSON.stringify({
+    key: "inferenceParams", checkpoint: MODEL, raw: '{"temperature":0.2,"maxTokens":2048}',
+    forgetKeys: ["temperature", "maxTokens"], samplingHolds: { temperature: true, maxTokens: true },
+  }));
+  deliver(JSON.stringify({
+    key: "inferenceParams", checkpoint: MODEL, raw: '{"fastMode":true}', samplingHolds: {},
+  }));
+  const state = useChatRuntimeStore.getState();
+  assert.equal(state.params.fastMode, true);
+  state.setCheckpoint(fresh, null);
+  state.setCheckpoint(MODEL, null);
+  await flushPendingChatSettings();
+  assert.equal(useChatRuntimeStore.getState().paramsByModel[fresh], undefined);
+  for (const put of settingsHttp.puts) {
+    assert.equal((put.inferenceParamsByModel as Record<string, unknown> | undefined)?.[fresh], undefined);
+  }
+});
+
+test("intermediate window sizes never save the projected token limit", async () => {
+  const { flushPendingChatSettings } = await import("../src/features/chat/stores/chat-runtime-store.ts");
+  await flushPendingChatSettings();
+  settingsHttp.puts.length = 0;
+  useChatRuntimeStore.setState({
+    rememberParamsPerModel: false, paramsByModel: {}, receivedPreset: null,
+    activePreset: "Default", activePresetSource: "builtin-default", presetEditedKeys: [],
+    params: { ...useChatRuntimeStore.getState().params, checkpoint: MODEL, maxTokens: 8192 },
+  });
+  const state = useChatRuntimeStore.getState();
+  state.setParams(state.params, { fromModelDefaults: true, maxTokensCap: 8192 });
+  deliver(JSON.stringify({
+    key: "inferenceParams", checkpoint: MODEL, raw: '{"maxTokens":16384}',
+    rememberedMaxTokens: 16384, samplingHolds: { maxTokens: true },
+  }));
+  state.setParams(state.params, { fromModelDefaults: true, maxTokensCap: 12288 });
+  assert.equal(useChatRuntimeStore.getState().params.maxTokens, 12288);
+  await flushPendingChatSettings();
+  state.setCheckpoint(MODEL, null, { maxTokensCap: 14336 });
+  assert.equal(useChatRuntimeStore.getState().params.maxTokens, 14336);
+  await flushPendingChatSettings();
+  for (const put of settingsHttp.puts) {
+    assert.equal((put.inferenceParams as Record<string, unknown> | undefined)?.maxTokens, undefined);
+  }
+});
