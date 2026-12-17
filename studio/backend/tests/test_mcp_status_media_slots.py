@@ -16,7 +16,12 @@ IMAGE_STATUS = {
     "workflows": ["txt2img", "img2img", "edit", "reference"],
     # The status route types these as floats.
     "generation_defaults": {"steps": 8.0, "guidance": 4.0},
-    "conditioning": {"dimension_multiple": 32, "max_condition_images": 10, "other": "x"},
+    "conditioning": {
+        "dimension_multiple": 32,
+        "max_condition_images": 10,
+        "reference_resolutions": [512, 1024, 2048],
+        "other": "x",
+    },
     "prompt_hint": "Refer to inputs as Image 1, Image 2.",
 }
 LTX_STATUS = {
@@ -46,6 +51,7 @@ def test_image_slot_reads_workflows_defaults_and_conditioning_limits():
     assert type(slot.generation_defaults["steps"]) is int
     assert slot.dimension_multiple == 32
     assert slot.max_condition_images == 10
+    assert slot.reference_resolutions == [512, 1024, 2048]
     assert slot.prompt_hint == "Refer to inputs as Image 1, Image 2."
 
 
@@ -53,7 +59,11 @@ def test_image_slot_drops_malformed_fields():
     payload = {
         **IMAGE_STATUS,
         "generation_defaults": {"steps": None, "guidance": 1.0},
-        "conditioning": {"dimension_multiple": True, "max_condition_images": "10"},
+        "conditioning": {
+            "dimension_multiple": True,
+            "max_condition_images": "10",
+            "reference_resolutions": ["512", True, 1024],
+        },
         "workflows": ["txt2img", 3],
         "prompt_hint": "",
     }
@@ -61,6 +71,7 @@ def test_image_slot_drops_malformed_fields():
     assert slot.generation_defaults is None
     assert slot.dimension_multiple is None
     assert slot.max_condition_images is None
+    assert slot.reference_resolutions == [1024]
     assert slot.workflows == ["txt2img"]
     assert slot.prompt_hint is None
 

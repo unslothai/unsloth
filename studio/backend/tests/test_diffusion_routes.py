@@ -689,6 +689,51 @@ def test_generate_pipeline_error_returns_sanitized_500(client, monkeypatch):
         assert leak not in detail
 
 
+_DETAIL = "a lower reference detail (reference_resolution in the API)"
+_SIZES = [512, 1024, 2048]
+_TWO_IMAGES = {"init_image": "a", "reference_images": ["b"], "workflow": "reference"}
+
+
+@pytest.mark.parametrize(
+    "body, sizes, remedies",
+    [
+        (_TWO_IMAGES, _SIZES, f"fewer input images, {_DETAIL}, a smaller size, or"),
+        ({**_TWO_IMAGES, "workflow": "edit"}, _SIZES, f"fewer input images, {_DETAIL}, a smaller"),
+        ({"init_image": "a"}, _SIZES, f"{_DETAIL}, a smaller size, or"),
+        # Already at the lowest, or an engine / family without the control: only what applies.
+        ({**_TWO_IMAGES, "reference_resolution": 512}, _SIZES, "fewer input images, a smaller"),
+        (_TWO_IMAGES, [], "fewer input images, a smaller size, or"),
+        # No remedy of their own: the general text.
+        ({}, _SIZES, "a smaller size, fewer steps, or"),
+        ({"init_image": "a"}, [], "a smaller size, fewer steps, or"),
+        ({"init_image": "a", "mask_image": "m"}, _SIZES, "a smaller size, fewer steps, or"),
+    ],
+)
+@pytest.mark.parametrize("loras", [{}, {"loras": []}])
+def test_generate_oom_names_what_lowers_the_input_images_memory(
+    client, monkeypatch, body, sizes, remedies, loras
+):
+    backend = diffusion_module.get_diffusion_backend()
+    backend.loaded = True
+    status = {**backend.status(), "conditioning": {"reference_resolutions": sizes}}
+    monkeypatch.setattr(backend, "status", lambda: status)
+
+    def _oom(**kwargs):
+        raise RuntimeError("CUDA out of memory. Tried to allocate 218.00 MiB")
+
+    monkeypatch.setattr(backend, "generate", _oom)
+    resp = client.post(
+        "/api/inference/images/generate",
+        json = {"prompt": "p", "steps": 4, "guidance": 1.0, "width": 512, "height": 512}
+        | body
+        | loras,
+    )
+    assert resp.status_code == 500
+    assert resp.json()["detail"].startswith(
+        f"Image generation failed. The device ran out of memory. Try {remedies}"
+    )
+
+
 def test_generate_native_job_failure_names_an_oom_from_its_log_tail(client, monkeypatch):
     backend = diffusion_module.get_diffusion_backend()
     backend.loaded = True

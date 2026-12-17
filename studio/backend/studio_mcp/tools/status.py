@@ -90,6 +90,11 @@ def _media(slot: type, payload: dict) -> Any:
             ),
             "dimension_multiple": integer(conditioning.get("dimension_multiple")),
             "max_condition_images": integer(conditioning.get("max_condition_images")),
+            "reference_resolutions": [
+                value
+                for value in conditioning.get("reference_resolutions") or []
+                if integer(value) is not None
+            ],
         }
     else:
         presets = as_dict(payload.get("defaults")).get("resolution_presets")
