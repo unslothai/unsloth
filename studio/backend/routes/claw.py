@@ -291,10 +291,15 @@ async def claw_unqueue(
 ):
     from core.claw import store
 
-    removed = await asyncio.to_thread(store.remove_queued, inbound_id)
-    if removed:
+    result = await asyncio.to_thread(store.remove_queued, inbound_id)
+    if result == "started":
+        raise HTTPException(
+            status_code = 409,
+            detail = "This message is already being answered. Use Stop to end the reply.",
+        )
+    if result == "removed":
         _service(request).emit_queue()
-    return {"removed": removed}
+    return {"removed": result == "removed"}
 
 
 @router.post("/turn/stop")

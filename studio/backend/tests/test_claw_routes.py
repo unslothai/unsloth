@@ -372,3 +372,29 @@ def test_a_sent_file_is_listed_on_the_reply_and_served_from_the_claw_home(app, c
     assert "path" not in sent
     served = client.get(f"/api/claw/attachments/sent/{sent['id']}/report.txt")
     assert served.status_code == 200 and served.content == b"the report"
+
+
+def test_a_waiting_message_from_either_channel_can_be_withdrawn(app, client):
+    client.post("/api/claw/start", json = {})
+    telegram = store.add_inbound(
+        "telegram", "tg:1:1", "from the phone", [], sent_at = 1, bot_id = 1, chat_id = 1
+    )
+    window = store.add_inbound("studio", "studio:w", "from the window", [], sent_at = 2)
+    for row in (telegram, window):
+        assert client.delete(f"/api/claw/messages/{row['id']}").json() == {"removed": True}
+    assert client.delete(f"/api/claw/messages/{telegram['id']}").json() == {"removed": False}
+    taken = store.add_inbound("studio", "studio:t", "taken", [], sent_at = 3)
+    store.mark_inbound([taken["id"]], "running")
+    started = client.delete(f"/api/claw/messages/{taken['id']}")
+    assert started.status_code == 409 and "already being answered" in started.json()["detail"]
+
+
+def test_status_reports_the_conversations_last_token_use(client):
+    from core.claw.conversation import USAGE_PREFIX
+
+    status = client.post("/api/claw/start", json = {}).json()
+    assert status["context_tokens"] is None
+    # What the turn's model reported (after Studio fitted the conversation to the window), not
+    # an estimate of the whole thread.
+    store.set_state(USAGE_PREFIX + status["thread_id"], {"tokens": 41_234, "at": 1})
+    assert client.get("/api/claw/status").json()["context_tokens"] == 41_234

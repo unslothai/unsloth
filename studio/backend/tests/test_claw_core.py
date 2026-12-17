@@ -107,9 +107,17 @@ def test_window_messages_are_answered_whatever_the_pairing():
     telegram = _tg("tg:7:1", 7, 1, "from the phone", 6)
     assert [row["id"] for row in store.queued_inbound(None)] == [window["id"]]
     assert [row["id"] for row in store.queued_inbound((7, 1))] == [window["id"], telegram["id"]]
-    assert store.remove_queued(telegram["id"]) is False  # only the window's own
-    assert store.remove_queued(window["id"]) is True
+    assert store.remove_queued(window["id"]) == "removed"
     assert [row["id"] for row in store.queued_inbound((7, 1))] == [telegram["id"]]
+    # A Telegram message can be withdrawn too; its row stays, so a redelivery is still known.
+    assert store.remove_queued(telegram["id"]) == "removed"
+    assert store.queued_inbound((7, 1)) == []
+    assert store.inbound_by_key("tg:7:1")["status"] == "removed"
+    assert store.remove_queued(telegram["id"]) == "unknown"
+    taken = _tg("tg:7:3", 7, 3, "taken", 7)
+    store.mark_inbound([taken["id"]], "running")
+    assert store.remove_queued(taken["id"]) == "started"
+    assert store.remove_queued("nope") == "unknown"
 
 
 def test_job_tool_add_update_pause_resume_delete():

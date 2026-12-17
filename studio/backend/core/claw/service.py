@@ -841,6 +841,9 @@ class ClawService:
             "timezone": config.get("timezone"),
             "model": {"id": config.get("model")},
             "thread_id": store.get_state("thread_id"),
+            # What the current conversation took in the model at its last reply (prompt plus
+            # reply tokens, after Studio fitted it to the window): the window's context meter.
+            "context_tokens": _last_usage(store.get_state("thread_id")),
             "project_id": store.get_state(workspace.PROJECT_STATE_KEY),
             "session_id": workspace.session_id(),
             "started_at": self.started_at,
@@ -896,3 +899,9 @@ class ClawService:
             logger.exception("claw status: jobs unavailable")
             view["jobs"] = []
         return view
+
+
+def _last_usage(thread_id: Optional[str]) -> Optional[int]:
+    from core.claw.conversation import USAGE_PREFIX
+    last = store.get_state(USAGE_PREFIX + thread_id) if thread_id else None
+    return int(last["tokens"]) if isinstance(last, dict) and last.get("tokens") else None

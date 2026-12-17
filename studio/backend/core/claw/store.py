@@ -227,17 +227,18 @@ def queued_inbound(binding: Binding) -> list[dict]:
     return [_inbound_from_row(row) for row in rows]
 
 
-def remove_queued(inbound_id: str) -> bool:
-    """Take back a window message that is still waiting; a turn may already have taken it."""
+def remove_queued(inbound_id: str) -> str:
+    """Withdraw a message, from either channel, that is still waiting: "removed"; "started" when a
+    turn already took it, "unknown" otherwise. The row stays (status "removed") so a Telegram
+    update delivered again is still known and not answered after all."""
     with connect() as conn:
-        return (
-            conn.execute(
-                "DELETE FROM claw_inbound"
-                " WHERE id = ? AND status = 'queued' AND channel = 'studio'",
-                (inbound_id,),
-            ).rowcount
-            > 0
-        )
+        if conn.execute(
+            "UPDATE claw_inbound SET status = 'removed' WHERE id = ? AND status = 'queued'",
+            (inbound_id,),
+        ).rowcount:
+            return "removed"
+        row = conn.execute("SELECT status FROM claw_inbound WHERE id = ?", (inbound_id,)).fetchone()
+    return "unknown" if row is None or row["status"] == "removed" else "started"
 
 
 def thread_busy(thread_id: str, binding: Binding) -> bool:
@@ -276,7 +277,7 @@ def requeue_failed(thread_id: str, binding: Binding) -> int:
         return conn.execute(
             f"UPDATE claw_inbound SET status = 'queued' WHERE status = 'failed' AND {where}"
             " AND thread_id IS ? AND created_at > (SELECT COALESCE(MAX(created_at), 0) FROM"
-            f" claw_inbound WHERE {where} AND status != 'failed')",
+            f" claw_inbound WHERE {where} AND status NOT IN ('failed', 'removed'))",
             (*args, thread_id, *args),
         ).rowcount
 
