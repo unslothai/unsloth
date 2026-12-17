@@ -25485,7 +25485,6 @@ async def get_sampling_defaults(
     """
     if recommended:
         from utils.inference.inference_config import _recommended_sampling
-
         return await asyncio.to_thread(_recommended_sampling, model)
     # A kept model answers its own requests: route as the request path does, so the backend getters
     # below read that slot rather than the primary.
