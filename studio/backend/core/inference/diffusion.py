@@ -10895,7 +10895,6 @@ class DiffusionBackend:
                 declared_sizes,
                 hf_token,
             )
-            # The scoped worker publishes refs/main for a live pinned copy: count only bytes still to fetch.
             if revision and os.environ.get("UNSLOTH_DIFFUSION_CHECK_PINNED_REF", "1") != "0":
                 reusable.update(
                     name

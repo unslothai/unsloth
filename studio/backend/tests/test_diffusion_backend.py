@@ -10872,7 +10872,6 @@ def _two_cache_roots(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("case", ["stale", "published", "partial", "disabled"])
 def test_flux3_plan_checks_main_before_skipping_pinned_weights(monkeypatch, tmp_path, case):
-    # A by-SHA download landed the whole new build without moving refs/main.
     from huggingface_hub import try_to_load_from_cache
 
     switch = "UNSLOTH_DIFFUSION_CHECK_PINNED_REF"
@@ -10916,7 +10915,6 @@ def test_flux3_plan_checks_main_before_skipping_pinned_weights(monkeypatch, tmp_
         (entry,) = plan["entries"]
         assert entry["repo_id"] == repo and entry["hosted_denoiser"] and entry["checkpoint"]
         assert set(entry["files"]) == set(sizes)
-        # Planning is read-only.
         assert try_to_load_from_cache(repo, dit, cache_dir = live) is None
 
 
