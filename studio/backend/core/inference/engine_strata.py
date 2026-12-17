@@ -202,7 +202,9 @@ def _other_cached_copy(launch: Launch, gguf_file: str, build: str) -> Path | Non
         if os.path.normcase(os.path.realpath(hub_cache)) == active:
             return None
         for snapshot in iter_hf_cache_snapshots(QWEN4_REPO, root = hub_cache):
-            if _complete_copy(snapshot, gguf_file, build):
+            if _complete_copy(snapshot, gguf_file, build) and _whole_on_the_hub(
+                snapshot, gguf_file
+            ):
                 return snapshot
         return None
 
@@ -226,25 +228,51 @@ def _place(source: Path, dest: Path) -> None:
     os.replace(temporary, dest)
 
 
+# What Studio placed in a build's folder: {file name: the cached file it links to}.
+_SOURCES = ".unsloth-sources.json"
+
+
+def _recorded_sources(folder: Path) -> dict:
+    try:
+        sources = json.loads((folder / _SOURCES).read_text(encoding = "utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(sources, dict):
+        return {}
+    # Plain file names only, so a damaged record can never name a path outside the folder.
+    return {
+        name: source
+        for name, source in sources.items()
+        if isinstance(name, str) and isinstance(source, str) and name == Path(name).name
+    }
+
+
+def _remove_placed(folder: Path, names) -> None:
+    from .audio_cpp_files import _unlink_link
+    for name in names:
+        if name not in ("", ".", "..", _SOURCES):
+            _unlink_link(folder / name)
+
+
 def prune_cached_build_links(hub_cache: Path) -> None:
-    """Drops links whose cached file is gone: a hard link would keep the deleted model on disk."""
-    from .audio_cpp_files import _is_link, _unlink_link
+    """Drops the folders whose cached files are gone: a hard link would keep a deleted model on disk.
+
+    Only files Studio recorded placing are removed, and no link is ever followed.
+    """
+    from .audio_cpp_files import _is_link
 
     root = hub_cache / STRATA_CACHE_DIR / "files"
     try:
-        if _is_link(root):
-            _unlink_link(root)
+        if _is_link(root) or not root.is_dir():
             return
-        for folder in root.iterdir() if root.is_dir() else ():
-            if _is_link(folder):
-                _unlink_link(folder)
+        for folder in root.iterdir():
+            if _is_link(folder) or not folder.is_dir():
                 continue
-            for entry in folder.iterdir():
-                # A symbolic link to a deleted file, or a hard link that is the last copy left.
-                if (entry.is_symlink() and not entry.exists()) or (
-                    not _is_link(entry) and entry.is_file() and entry.stat().st_nlink == 1
-                ):
-                    _unlink_link(entry)
+            sources = _recorded_sources(folder)
+            if not sources or all(Path(source).is_file() for source in sources.values()):
+                continue
+            _remove_placed(folder, sources)
+            (folder / _SOURCES).unlink(missing_ok = True)
             if next(folder.iterdir(), None) is None:
                 folder.rmdir()
     except OSError as exc:
@@ -280,12 +308,15 @@ def _cached_build(launch: Launch, gguf_file: str, build: str) -> Path | None:
         return None
     first = snapshot / gguf_file
     second = first.with_name(first.name.replace("-00001-of-", "-00002-of-"))
-    # Strata reads the picture reader only beside the shards, any of the three precisions.
+    # Strata reads the picture reader only beside the shards, any of the three precisions. It has
+    # not changed between revisions, so an older snapshot's copy serves a newer one's shards.
+    siblings = sorted(p for p in snapshot.parent.iterdir() if p != snapshot)
     reader = next(
         (
-            snapshot / name
+            s / name
+            for s in (snapshot, *siblings)
             for name in (_READER, "mmproj-F16.gguf", "mmproj-F32.gguf")
-            if (snapshot / name).is_file()
+            if (s / name).is_file()
         ),
         None,
     )
@@ -297,11 +328,12 @@ def _cached_build(launch: Launch, gguf_file: str, build: str) -> Path | None:
             if _is_link(path):
                 _unlink_link(path)
         folder.mkdir(parents = True, exist_ok = True)
-        for old in folder.glob("mmproj-*.gguf"):
-            if old.name != (reader.name if reader else None):
-                _unlink_link(old)
-        for path in files:
-            _place(path.resolve(strict = True), folder / path.name)
+        sources = {path.name: str(path.resolve(strict = True)) for path in files}
+        _remove_placed(folder, set(_recorded_sources(folder)) - set(sources))
+        # Recorded first, so a link placed before a failure is still pruned later.
+        (folder / _SOURCES).write_text(json.dumps(sources), encoding = "utf-8")
+        for name, source in sources.items():
+            _place(Path(source), folder / name)
         return folder
     except OSError as exc:
         # Strata reads the picture reader only beside the shards, so it downloads the build itself.
