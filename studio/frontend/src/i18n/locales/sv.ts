@@ -4471,6 +4471,10 @@ export const sv = {
         label: "Rapportera tokenanvändning",
         description: "Ber slutpunkten om exakta tokenantal så att kontextfältet visar verklig användning. Stäng av om slutpunkten avvisar förfrågningar.",
       },
+      firstTokenWait: {
+        useSettings: "Gräns från inställningar",
+        description: "Hur länge den här anslutningen får vänta på sin första token. Gränsen från inställningar använder appens gemensamma väntegräns från Inställningar.",
+      },
       title: "API",
       description: "Anslut till Unsloth via det OpenAI-kompatibla API:et.",
       readDocs: "Läs API-dokumentationen",

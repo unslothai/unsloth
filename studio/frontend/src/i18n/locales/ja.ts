@@ -4250,6 +4250,10 @@ export const ja = {
         label: "トークン使用量を報告",
         description: "エンドポイントに正確なトークン数を要求し、コンテキストバーに実際の使用量を表示します。エンドポイントがリクエストを拒否する場合はオフにしてください。",
       },
+      firstTokenWait: {
+        useSettings: "設定の上限",
+        description: "この接続が最初のトークンを待てる時間です。「設定の上限」は設定で指定したアプリ全体の待機上限を使います。",
+      },
       title: "API",
       description: "OpenAI互換 API を介して Unsloth にアクセスします。",
       readDocs: "API ドキュメントを読む",

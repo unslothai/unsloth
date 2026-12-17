@@ -4528,6 +4528,10 @@ export const pl = {
         label: "Raportuj użycie tokenów",
         description: "Prosi punkt końcowy o dokładną liczbę tokenów, aby pasek kontekstu pokazywał rzeczywiste użycie. Wyłącz, jeśli punkt końcowy odrzuca żądania.",
       },
+      firstTokenWait: {
+        useSettings: "Limit z ustawień",
+        description: "Jak długo to połączenie może czekać na pierwszy token. Limit z ustawień używa limitu oczekiwania dla całej aplikacji z Ustawień.",
+      },
       title: "API",
       description:
         "Uzyskaj dostęp do Unsloth przez API zgodne z OpenAI i Anthropic.",

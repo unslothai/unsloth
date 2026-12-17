@@ -4343,6 +4343,10 @@ export const de = {
         label: "Token-Verbrauch melden",
         description: "Fragt den Endpunkt nach exakten Token-Zahlen, damit die Kontextleiste den echten Verbrauch zeigt. Schalte es aus, wenn der Endpunkt Anfragen ablehnt.",
       },
+      firstTokenWait: {
+        useSettings: "Limit aus Einstellungen",
+        description: "Wie lange diese Verbindung auf das erste Token warten darf. „Limit aus Einstellungen“ verwendet das app-weite Wartelimit aus den Einstellungen.",
+      },
       title: "API",
       description: "Zugriff auf Unsloth über die OpenAI-kompatible API.",
       readDocs: "API-Dokumentation lesen",

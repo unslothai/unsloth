@@ -4480,6 +4480,10 @@ export const tr = {
         label: "Token kullanımını bildir",
         description: "Bağlam çubuğunun gerçek kullanımı göstermesi için uç noktadan kesin token sayılarını ister. Uç nokta istekleri reddederse kapatın.",
       },
+      firstTokenWait: {
+        useSettings: "Ayarlar sınırı",
+        description: "Bu bağlantının ilk token için ne kadar bekleyebileceği. Ayarlar sınırı, Ayarlar'daki uygulama geneli bekleme sınırını kullanır.",
+      },
       title: "API",
       description: "Unsloth'a OpenAI ve Anthropic uyumlu API üzerinden erişin.",
       readDocs: "API belgelerini okuyun",

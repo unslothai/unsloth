@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 
 from core.inference import external_provider as ep_mod
 from core.inference.external_provider import ExternalProviderClient
+from core.inference.remote_unsloth import REMOTE_UNSLOTH_PROVIDER_TYPE
 from core.inference.llama_cpp import LlamaCppBackend
 from routes import inference, settings
 from storage import studio_db
@@ -263,8 +264,28 @@ def test_connections_use_saved_limit_with_stall_floor():
         limit.set_minutes(minutes)
         bounds = client._stream_bounds()
         assert (bounds.wait_s, bounds.stall_s, bounds.timeout.read) == (wait_s, 300.0, read)
+    for minutes, wait_s in [(60, 3600.0), (1, 300.0), (0, math.inf)]:  # A connection's own limit.
+        own = ExternalProviderClient(
+            "openai", "https://api.openai.com/v1", "k", first_token_timeout_minutes = minutes
+        )
+        assert own._stream_bounds().wait_s == wait_s
+    limit.set_minutes(60)
+    assert (
+        ExternalProviderClient(
+            "openai", "https://api.openai.com/v1", "k", first_token_timeout_minutes = 0
+        )
+        ._stream_bounds()
+        .wait_s
+        == math.inf
+    )
     bounds = client._stream_bounds(900.0)  # Compaction keeps its own timers.
     assert (bounds.wait_s, bounds.stall_s, bounds.timeout.read) == (None, 900.0, 900.0)
+
+
+def test_remote_unsloth_ignores_a_saved_connection_limit():
+    saved = {"first_token_timeout_minutes": 5}
+    assert inference._first_token_override(saved, "custom") == saved
+    assert inference._first_token_override(saved, REMOTE_UNSLOTH_PROVIDER_TYPE) == {}
 
 
 class _Upstream(BaseHTTPRequestHandler):
@@ -329,5 +350,6 @@ def test_silence_refusal_and_stop_each_release_the_wait():
                 await asyncio.gather(pending, return_exceptions = True)
                 assert not wait.active() and stopped
         assert "First-token waiting limit" in ep_mod._read_timeout_message("x", raised.value)
+        assert "connection's Advanced" in ep_mod._read_timeout_message("x", raised.value, 0)
 
     asyncio.run(go())

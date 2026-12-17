@@ -4334,6 +4334,10 @@ export const es = {
         label: "Informar del uso de tokens",
         description: "Pide al endpoint el número exacto de tokens para que la barra de contexto muestre el uso real. Desactívalo si el endpoint rechaza las solicitudes.",
       },
+      firstTokenWait: {
+        useSettings: "Límite de Ajustes",
+        description: "Cuánto puede esperar esta conexión su primer token. El límite de Ajustes usa el límite de espera general de la aplicación definido en Ajustes.",
+      },
       title: "API",
       description: "Accede a Unsloth mediante la API compatible con OpenAI.",
       readDocs: "Leer la documentación de la API",

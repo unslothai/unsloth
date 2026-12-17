@@ -4498,6 +4498,10 @@ export const cs = {
         label: "Hlásit využití tokenů",
         description: "Požádá koncový bod o přesné počty tokenů, aby lišta kontextu ukazovala skutečné využití. Vypněte, pokud koncový bod požadavky odmítá.",
       },
+      firstTokenWait: {
+        useSettings: "Limit z nastavení",
+        description: "Jak dlouho může toto připojení čekat na první token. Limit z nastavení použije limit čekání pro celou aplikaci z Nastavení.",
+      },
       title: "API",
       description:
         "Přistupujte k Unsloth přes API kompatibilní s OpenAI a Anthropic.",

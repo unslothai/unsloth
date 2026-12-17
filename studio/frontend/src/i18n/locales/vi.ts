@@ -4480,6 +4480,10 @@ export const vi = {
         label: "Báo cáo mức dùng token",
         description: "Yêu cầu endpoint trả về số token chính xác để thanh ngữ cảnh hiển thị mức dùng thực tế. Hãy tắt nếu endpoint từ chối yêu cầu.",
       },
+      firstTokenWait: {
+        useSettings: "Giới hạn trong Cài đặt",
+        description: "Thời gian kết nối này được chờ token đầu tiên. Giới hạn trong Cài đặt dùng giới hạn chờ chung của ứng dụng trong Cài đặt.",
+      },
       title: "API",
       description: "Truy cập Unsloth qua API tương thích OpenAI và Anthropic.",
       readDocs: "Đọc tài liệu API",

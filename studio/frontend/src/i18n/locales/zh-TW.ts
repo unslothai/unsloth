@@ -4281,6 +4281,10 @@ export const zhTW = {
         label: "回報 token 用量",
         description: "向端點請求精確的 token 數，讓上下文列顯示實際用量。如果端點拒絕請求，請關閉此項。",
       },
+      firstTokenWait: {
+        useSettings: "依照設定",
+        description: "此連線等待首個 token 的最長時間。「依照設定」使用設定中適用於整個應用程式的等待上限。",
+      },
       title: "API",
       description: "透過與 OpenAI 及 Anthropic 相容的 API 存取 Unsloth。",
       readDocs: "閱讀 API 文件",

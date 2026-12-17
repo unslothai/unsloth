@@ -4258,6 +4258,10 @@ export const en = {
         label: "Report token usage",
         description: "Asks the endpoint for exact token counts so the context bar shows real usage. Turn this off if the endpoint rejects requests.",
       },
+      firstTokenWait: {
+        useSettings: "Settings limit",
+        description: "How long this connection may wait for its first token. Settings limit uses the app-wide waiting limit from Settings.",
+      },
       title: "API & Deploy",
       description: "Access Unsloth through an API compatible with OpenAI and Anthropic.",
       readDocs: "Read the API docs",

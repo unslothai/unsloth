@@ -1790,12 +1790,18 @@ class _FirstTokenTimeout(httpx.ReadTimeout):
     pass
 
 
-def _read_timeout_message(provider_type: str, exc: httpx.ReadTimeout) -> str:
+def _read_timeout_message(
+    provider_type: str,
+    exc: httpx.ReadTimeout,
+    own_minutes: Optional[int] = None,
+) -> str:
     if isinstance(exc, _FirstTokenTimeout):
-        return (
-            f"Timeout waiting for {provider_type} to start responding. Settings → Chat → "
-            "First-token waiting limit sets how long to wait."
+        where = (
+            "This connection's Advanced settings set"
+            if own_minutes is not None
+            else "Settings → Chat → First-token waiting limit sets"
         )
+        return f"Timeout waiting for {provider_type} to start responding. {where} how long to wait."
     return f"Timeout waiting for {provider_type} response"
 
 
@@ -1955,6 +1961,7 @@ class ExternalProviderClient:
         request_usage: bool = False,
         extra_headers: Optional[dict] = None,
         managed_loopback: bool = False,
+        first_token_timeout_minutes: Optional[int] = None,
     ):
         if provider_type == "github_copilot" and base_url.rstrip("/") != "https://github.com":
             raise ValueError("GitHub Copilot subscription routing is fixed.")
@@ -1975,6 +1982,7 @@ class ExternalProviderClient:
             base_url.rstrip("/") if managed_loopback else validate_provider_base_url(base_url)
         )
         self._managed_loopback = managed_loopback
+        self._first_token_minutes = first_token_timeout_minutes
         # Strip legacy `/openai` suffix from Google bases so pre-switch configs route; custom proxies keep it.
         if self.provider_type == "gemini":
             _parsed_base = urlparse(self.base_url)
@@ -1996,8 +2004,13 @@ class ExternalProviderClient:
         the first-token wait with a per-read bound of at least the stall bound."""
         if read_timeout is not None:
             return _StreamBounds(self._timeout, None, max(_STREAM_STALL_TIMEOUT_S, read_timeout))
+        minutes = self._first_token_minutes  # The connection's own limit, when it sets one.
+        if minutes is None:
+            limit = first_token_timeout_s()
+        else:
+            limit = minutes * 60.0 if minutes else math.inf
         # Never shorter than the stall bound every connection had before the setting applied.
-        wait_s = max(first_token_timeout_s(), _STREAM_STALL_TIMEOUT_S)
+        wait_s = max(limit, _STREAM_STALL_TIMEOUT_S)
         return _StreamBounds(self._timeout, wait_s, _STREAM_STALL_TIMEOUT_S)
 
     def set_header_context(self, thread_id: Optional[str], model: Optional[str]) -> None:
@@ -2725,7 +2738,7 @@ class ExternalProviderClient:
             logger.error("Read timeout from %s: %s", self.provider_type, exc)
             yield _error_sse_line(
                 504,
-                _read_timeout_message(self.provider_type, exc),
+                _read_timeout_message(self.provider_type, exc, self._first_token_minutes),
                 self.provider_type,
             )
         except httpx.HTTPError as exc:
@@ -4552,7 +4565,7 @@ class ExternalProviderClient:
             logger.error("Read timeout from %s: %s", self.provider_type, exc)
             yield _error_sse_line(
                 504,
-                _read_timeout_message(self.provider_type, exc),
+                _read_timeout_message(self.provider_type, exc, self._first_token_minutes),
                 self.provider_type,
             )
         except httpx.HTTPError as exc:
@@ -6079,7 +6092,7 @@ class ExternalProviderClient:
                 web_search_tool_ended = True
             yield _error_sse_line(
                 504,
-                _read_timeout_message(self.provider_type, exc),
+                _read_timeout_message(self.provider_type, exc, self._first_token_minutes),
                 self.provider_type,
             )
         except httpx.HTTPError as exc:
@@ -7697,7 +7710,7 @@ class ExternalProviderClient:
             logger.error("Read timeout from %s: %s", self.provider_type, exc)
             error_line = _error_sse_line(
                 504,
-                _read_timeout_message(self.provider_type, exc),
+                _read_timeout_message(self.provider_type, exc, self._first_token_minutes),
                 self.provider_type,
             )
             yield error_line if stream else error_line.removeprefix("data: ")
