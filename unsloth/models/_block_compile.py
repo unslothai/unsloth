@@ -1402,8 +1402,22 @@ def _in_nonreentrant_checkpoint():
     )
 
 
-def _graphs_unsafe_moe(layer, note = True):
-    """MoE routing reads token counts the capture cannot hold; replay overwrites outputs."""
+# MoE layers with 16-bit expert stacks take graphs on grad-mode calls outside backward (a layer that keeps its
+# activations, or no checkpointing): routing is all device work there (token counts, sort, torch._grouped_mm with
+# device offsets) and the routing-replay op runs eagerly between graph partitions. Measured on L4 (torch 2.14, Qwen3-MoE
+# / OLMoE): same losses, about 2x faster blocks. A checkpoint's no-grad first pass and its recompute stay plain: graphed
+# they returned NaN losses. Quantized experts (bnb 4-bit, fp8, MXFP4) read group bounds on the host and stay plain.
+# UNSLOTH_BLOCK_CUDAGRAPHS_MOE=0 keeps every MoE layer plain.
+_MOE_GRAPHS = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_MOE", "1").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+    "off",
+)
+_MOE_GRAPHS_MIN_TORCH = "2.13"
+
+
+def _moe_layer(layer):
     moe = layer.__dict__.get("_unsloth_block_graphs_moe")
     if moe is None:
         # "experts" child: transformers 4.57 DeepSeek-V2 / V3, GLM4-MoE have no num_experts.
@@ -1414,12 +1428,68 @@ def _graphs_unsafe_moe(layer, note = True):
             for m in layer.modules()
         )
         layer.__dict__["_unsloth_block_graphs_moe"] = moe
-    if moe and note:
-        _rank0_note(
-            "moe",
-            "Unsloth: block CUDA graphs skip MoE layers; they run compiled without graphs.",
-        )
     return moe
+
+
+def _moe_16bit_experts(layer):
+    """Every expert weight is a plain 16 / 32-bit float tensor (no bnb 4-bit, fp8, MXFP4 or int codes)."""
+    ok = layer.__dict__.get("_unsloth_block_graphs_moe_16bit")
+    if ok is None:
+        ok = True
+        for module in layer.modules():
+            if _experts_of(module) is None and module._modules.get("experts") is None:
+                continue
+            for tensor in (*module.parameters(), *module.buffers()):
+                if (
+                    type(tensor).__name__ in ("Params4bit", "Int8Params")
+                    or not tensor.is_floating_point()
+                    or tensor.element_size() < 2
+                    or hasattr(tensor, "quant_state")
+                ):
+                    ok = False
+                    break
+            if not ok:
+                break
+        layer.__dict__["_unsloth_block_graphs_moe_16bit"] = ok
+    return ok
+
+
+def _moe_graphs_static_reason(layer):
+    """Why this MoE layer never takes graphs in this process (None: it may, on grad-mode calls)."""
+    if not _moe_layer(layer):
+        return None
+    if not _MOE_GRAPHS:
+        return "MoE layer"
+    from packaging.version import Version
+
+    if Version(torch.__version__.split("+")[0]) < Version(_MOE_GRAPHS_MIN_TORCH):
+        return "MoE layer"
+    if not _moe_16bit_experts(layer):
+        return "quantized MoE experts"
+    return None
+
+
+def _graphs_unsafe_moe(layer, note = True):
+    """This call of an MoE layer runs plain: graphs turned off for MoE, quantized experts, or a checkpoint's no-grad
+    first pass / recompute (graphed, those returned NaN losses)."""
+    if not _moe_layer(layer):
+        return False
+    why = _moe_graphs_static_reason(layer)
+    if why is None and torch.is_grad_enabled() and torch._C._current_graph_task_id() == -1:
+        return False
+    if note:
+        if why is None:
+            _rank0_note(
+                "moe_checkpoint",
+                "Unsloth: block CUDA graphs skip MoE layers inside gradient checkpointing (first pass and "
+                "recompute); layers that keep their activations use graphs.",
+            )
+        else:
+            _rank0_note(
+                "moe",
+                "Unsloth: block CUDA graphs skip MoE layers; they run compiled without graphs.",
+            )
+    return True
 
 
 def _graphs_unsafe_int8(layer, note = True):
@@ -1960,8 +2030,9 @@ def _auto_call_reason(layer, hidden_states, args, kwargs):
         return "non-reentrant checkpointing"
     if _MIXED_GRAPHS == "off" and _checkpoint_keep_mixed(layer):
         return "some layers keep activations, others recompute them"
-    if _graphs_unsafe_moe(layer, note = False):
-        return "MoE layer"
+    why = _moe_graphs_static_reason(layer)
+    if why is not None:
+        return why
     if _graphs_unsafe_int8(layer, note = False):
         return "8-bit layer"
     if _flex_block_mask_call(args, kwargs, note = False):

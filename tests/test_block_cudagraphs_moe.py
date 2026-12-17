@@ -1,0 +1,158 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
+
+"""Block CUDA graphs on MoE layers: 16-bit expert stacks take graphs on grad-mode calls outside backward (a layer
+that keeps its activations, or no checkpointing); a checkpoint's no-grad first pass and its recompute run plain;
+quantized experts and UNSLOTH_BLOCK_CUDAGRAPHS_MOE=0 keep every call plain. Auto mode is never turned off by a 16-bit
+MoE layer. Runs on CPU."""
+
+import importlib.util
+import os
+import sys
+
+import pytest
+import torch
+
+_DIR = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "unsloth", "models"
+)
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location(
+        "_ublock_compile_cg_moe", os.path.join(_DIR, "_block_compile.py")
+    )
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+bc = _load()
+
+
+class FakeQwenMoeExperts(torch.nn.Module):
+    def __init__(self, dtype = torch.bfloat16):
+        super().__init__()
+        self.num_experts = 4
+        self.gate_up_proj = torch.nn.Parameter(
+            torch.zeros(4, 8, 16, dtype = dtype), requires_grad = False
+        )
+        self.down_proj = torch.nn.Parameter(torch.zeros(4, 8, 8, dtype = dtype), requires_grad = False)
+
+
+class Params4bit(torch.nn.Parameter):
+    pass
+
+
+class _Block(torch.nn.Module):
+    def __init__(self, experts = None):
+        super().__init__()
+        self.self_attn = torch.nn.Linear(8, 8)
+        self.mlp = torch.nn.Module()
+        if experts is not None:
+            self.mlp.experts = experts
+            self.mlp.num_experts = 4
+
+
+@pytest.fixture(autouse = True)
+def _moe_on(monkeypatch):
+    monkeypatch.setattr(bc, "_MOE_GRAPHS", True)
+    bc._CUDAGRAPH_STATE["notes"].clear()
+
+
+def _in_backward(fn):
+    """fn() evaluated inside an autograd backward (current graph task set)."""
+    seen = []
+
+    class F(torch.autograd.Function):
+        @staticmethod
+        def forward(ctx, x):
+            return x.clone()
+
+        @staticmethod
+        def backward(ctx, g):
+            seen.append(fn())
+            return g
+
+    x = torch.ones(2, requires_grad = True)
+    F.apply(x).sum().backward()
+    return seen[0]
+
+
+def test_dense_layer_is_never_an_moe_call():
+    layer = _Block()
+    assert not bc._graphs_unsafe_moe(layer)
+    assert bc._moe_graphs_static_reason(layer) is None
+
+
+def test_16bit_moe_takes_graphs_on_grad_calls_outside_backward():
+    layer = _Block(FakeQwenMoeExperts())
+    assert bc._moe_graphs_static_reason(layer) is None
+    with torch.enable_grad():
+        assert not bc._graphs_unsafe_moe(layer)
+
+
+def test_checkpoint_first_pass_and_recompute_run_plain():
+    layer = _Block(FakeQwenMoeExperts())
+    with torch.no_grad():
+        assert bc._graphs_unsafe_moe(layer, note = False)
+    assert _in_backward(lambda: bc._graphs_unsafe_moe(layer, note = False))
+    # Neither turns auto mode off: only a static reason does.
+    assert bc._moe_graphs_static_reason(layer) is None
+
+
+def test_checkpoint_note_names_the_checkpoint(capsys):
+    layer = _Block(FakeQwenMoeExperts())
+    with torch.no_grad():
+        bc._graphs_unsafe_moe(layer)
+    assert "inside gradient checkpointing" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda: Params4bit(torch.zeros(4, 8, dtype = torch.uint8), requires_grad = False),
+        lambda: torch.nn.Parameter(torch.zeros(4, 8, dtype = torch.uint8), requires_grad = False),
+        lambda: torch.nn.Parameter(torch.zeros(4, 8).to(torch.float8_e4m3fn), requires_grad = False),
+    ],
+)
+def test_quantized_experts_always_run_plain(make):
+    experts = FakeQwenMoeExperts()
+    experts.gate_up_proj = make()
+    layer = _Block(experts)
+    assert bc._moe_graphs_static_reason(layer) == "quantized MoE experts"
+    with torch.enable_grad():
+        assert bc._graphs_unsafe_moe(layer, note = False)
+
+
+def test_kill_switch_keeps_every_moe_call_plain(monkeypatch):
+    monkeypatch.setattr(bc, "_MOE_GRAPHS", False)
+    layer = _Block(FakeQwenMoeExperts())
+    assert bc._moe_graphs_static_reason(layer) == "MoE layer"
+    with torch.enable_grad():
+        assert bc._graphs_unsafe_moe(layer, note = False)
+
+
+def test_old_torch_keeps_moe_plain(monkeypatch):
+    monkeypatch.setattr(bc.torch, "__version__", "2.12.1+cu128")
+    layer = _Block(FakeQwenMoeExperts())
+    assert bc._moe_graphs_static_reason(layer) == "MoE layer"
+
+
+def test_auto_call_reason_vetoes_only_static_refusals(monkeypatch):
+    for name in ("_packed_kwargs", "_grad_side_inputs", "_in_nonreentrant_checkpoint"):
+        monkeypatch.setattr(bc, name, lambda *a, **k: False)
+    monkeypatch.setattr(bc, "_MIXED_GRAPHS", "recompute")
+    layer = _Block(FakeQwenMoeExperts())
+    x = torch.zeros(1, 2, 8)
+    with torch.no_grad():
+        assert bc._auto_call_reason(layer, x, (), {}) is None
+    monkeypatch.setattr(bc, "_MOE_GRAPHS", False)
+    assert bc._auto_call_reason(_Block(FakeQwenMoeExperts()), x, (), {}) == "MoE layer"
+
+
+def test_environment_switch(monkeypatch):
+    for value, want in (("0", False), ("off", False), ("1", True), ("", True)):
+        monkeypatch.setenv("UNSLOTH_BLOCK_CUDAGRAPHS_MOE", value)
+        assert _load()._MOE_GRAPHS is want
