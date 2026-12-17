@@ -5665,7 +5665,11 @@ def _rdna_w8a8_quantise_planned(fam: Any, kwargs: dict, target_fn: Callable[[], 
             name = getattr(fam, "name", None)
             raw = kwargs.get("transformer_quant")
             if raw is None or str(raw).strip().lower() in ("", "auto"):
-                return rdna_auto_w8a8_reason(target, name) is not None
+                # Hosted-file AUTO rows never quantise at load; a planned hosted seed starts the probe itself.
+                return (
+                    name not in RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY
+                    and rdna_auto_w8a8_reason(target, name) is not None
+                )
             if normalize_transformer_quant(raw) != TQ_INT8:
                 return False
             return rdna_explicit_w8a8_reason(target, name) is not None
