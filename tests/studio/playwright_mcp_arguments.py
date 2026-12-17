@@ -186,6 +186,14 @@ def release_request(page, held: list) -> None:
     held[0].continue_()
 
 
+def mcp_preset(page, name: str = "Unsloth Docs"):
+    """An example server row; examples that are off sit under More."""
+    item = page.get_by_role("menuitem", name = name)
+    if not item.is_visible():
+        page.get_by_role("menuitem", name = "More").click()
+    return item
+
+
 def check_connector_sign_in(page, token: str) -> None:
     step("Sign in opens the connector without disabling it for chat")
     server = api(
@@ -202,7 +210,8 @@ def check_connector_sign_in(page, token: str) -> None:
     server_id = server["id"]
     try:
         page.goto(BASE + "/chat", wait_until = "domcontentloaded")
-        page.get_by_role("button", name = "MCP servers").click(timeout = 30_000)
+        # Remote servers are listed under Connected apps in the + menu, not the MCP menu.
+        page.get_by_role("button", name = "Tools and attachments").first.click(timeout = 30_000)
         item = page.locator(f'[data-mcp-row="{server_id}"]')
         expect(item).to_contain_text("Sign in", timeout = 15_000)
         item.click()
@@ -333,8 +342,8 @@ def run(page, launch_log: Path, fixture: Path) -> None:
     dialog.get_by_role("button", name = "Close").click()
     composer = page.get_by_role("button", name = "MCP servers")
     composer.click()
-    expect(page.get_by_role("menuitem", name = "Unsloth Docs")).to_be_disabled()
-    page.get_by_role("menu").screenshot(
+    expect(mcp_preset(page)).to_be_disabled()
+    page.get_by_role("menu").first.screenshot(
         path = str(ART / f"fixed-composer-import-reconciliation-busy-{BROWSER}.png")
     )
     page.keyboard.press("Escape")
@@ -415,7 +424,7 @@ def run(page, launch_log: Path, fixture: Path) -> None:
     composer = page.get_by_role("button", name = "MCP servers")
     expect(composer).to_be_visible()
     composer.click()
-    preset = page.get_by_role("menuitem", name = "Unsloth Docs")
+    preset = mcp_preset(page)
     expect(preset).to_be_enabled()
     # Let a menu-triggered list refresh go out first, so the held GET is the preset's own.
     page.wait_for_timeout(250)
@@ -443,13 +452,14 @@ def run(page, launch_log: Path, fixture: Path) -> None:
     while (not held_list or writes.count("POST") != 1) and time.monotonic() < deadline:
         page.wait_for_timeout(50)
     assert held_list and writes.count("POST") == 1
-    page.get_by_role("menu").screenshot(
+    page.get_by_role("menu").first.screenshot(
         path = str(ART / f"fixed-composer-preset-waits-for-refresh-{BROWSER}.png")
     )
     release_request(page, held_list)
     page.unroute("**/api/mcp/servers/", hold_first_list)
-    expect(preset).to_be_enabled(timeout = 10_000)
-    preset.click()
+    # Turning it on moves the row up out of More; look it up again wherever it sits now.
+    expect(mcp_preset(page)).to_be_enabled(timeout = 10_000)
+    mcp_preset(page).click()
     # A "nothing more may happen" window: the second click must add one PUT and no POST.
     page.wait_for_timeout(500)
     assert writes.count("POST") == 1
@@ -464,13 +474,13 @@ def run(page, launch_log: Path, fixture: Path) -> None:
             route.continue_()
 
     page.route("**/api/mcp/servers/", fail_next_list)
-    preset.click()
+    mcp_preset(page).click()
     deadline = time.monotonic() + 10
     while (not failed_list or writes.count("PUT") != 2) and time.monotonic() < deadline:
         page.wait_for_timeout(50)
     assert failed_list and writes.count("PUT") == 2
-    expect(preset).to_be_enabled()
-    page.get_by_role("menu").screenshot(
+    expect(mcp_preset(page)).to_be_enabled()
+    page.get_by_role("menu").first.screenshot(
         path = str(ART / f"fixed-composer-recovers-after-refresh-error-{BROWSER}.png")
     )
     page.unroute("**/api/mcp/servers/", fail_next_list)
