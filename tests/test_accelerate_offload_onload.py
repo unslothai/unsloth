@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Accelerate-offloaded (meta) weights must be onloaded before Unsloth's fast paths read them directly."""
-
 import ast
 import importlib.util
 import os
@@ -144,7 +142,6 @@ def test_onload_release_pair_for_decode_loops():
     layer = model.layers[2]
     held = onload.onload_offloaded(layer)
     assert held and layer.input_layernorm.weight.device.type == "cpu"
-    # A submodule called normally inside the window keeps its weights (its hook is disarmed).
     layer.input_layernorm(x)
     assert layer.input_layernorm.weight.device.type == "cpu"
     onload.release_offloaded(held)
@@ -158,7 +155,6 @@ def test_decode_window_left_open_by_an_exception_is_closed_next_time():
     onload.install_accelerate_onload(model)
     layer = model.layers[2]
     onload.onload_offloaded(layer)
-    # The decode step raised here, so release_offloaded never ran.
     held = onload.onload_offloaded(layer)
     assert held and layer.input_layernorm.weight.device.type == "cpu"
     onload.release_offloaded(held)
@@ -207,7 +203,6 @@ class _EmbedModel(_Model):
 
 
 def test_offloaded_embedding_stays_with_its_own_hook():
-    # Embeddings are called normally; holding them for the whole forward would only add memory.
     onload = _load_onload()
     torch.manual_seed(0)
     model = _EmbedModel()
@@ -278,7 +273,6 @@ def _decode_graph_eligible():
 
 @pytest.mark.parametrize("names", [["norm", "lm_head"], ["layers.2"]])
 def test_decode_graphs_refuse_offloaded_models(names):
-    # Onloaded weights live at fresh addresses each forward; a captured decode graph would replay freed ones.
     eligible = _decode_graph_eligible()
     onload = _load_onload()
     model, _, _ = _reference_and_offloaded(names)

@@ -5070,7 +5070,6 @@ class FastLlamaModel:
         mark_unsloth_fast_path(model)
         model, tokenizer = patch_tokenizer(model, tokenizer)
         model, tokenizer = model_patcher.post_patch(model, tokenizer, correct_dtype = dtype)
-        # No-op unless device_map offloads layers to cpu / disk.
         install_accelerate_onload(model)
         set_deepspeed_moe_leaf_modules(model)
         mark_auto_offload_for_ddp(model, _ddp_auto_swap)

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Onload accelerate-offloaded weights for Unsloth's fast paths, which read them directly and would get meta pointers.
-Onloaded submodule hooks are disarmed (offload = False) so a normal call neither re-copies nor drops them."""
+"""Onload accelerate-offloaded weights for fast paths; their hooks are disarmed while onloaded."""
 
 import torch
 
@@ -50,7 +49,6 @@ def _onload(modules):
     try:
         for module in modules:
             for hook in _hooks_of(module):
-                # offload is False when an enclosing owner already onloaded this module.
                 if not _is_offloading(hook):
                     continue
                 if hasattr(hook, "_onload_weights"):
@@ -133,7 +131,6 @@ def _decoder_layers(model):
 
 
 def install_accelerate_onload(model):
-    """Hook each owner holding offloaded weights; returns how many were hooked (0 when nothing is offloaded)."""
     if model is None or not any(_is_offloading(h) for m in model.modules() for h in _hooks_of(m)):
         return 0
     layers = _decoder_layers(model)
