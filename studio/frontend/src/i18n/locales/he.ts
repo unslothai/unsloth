@@ -1440,6 +1440,7 @@ export const he = {
       failed: "החיבור נכשל",
       check: "בדיקת חיבור",
       checkAll: "בדיקת הכול",
+      checkAllHint: "בודק שכל אפליקציה מחוברת זמינה ועדיין מחוברת לחשבון.",
       use: "שימוש בצ׳אט",
       token: "אסימון גישה",
       replace: "החלפת אסימון",
@@ -1693,6 +1694,7 @@ export const he = {
       lastVisited: "ביקור אחרון",
     },
     navGroups: {
+      features: "תכונות",
       connections: "חיבורים",
       dataAccess: "נתונים וגישה",
     },

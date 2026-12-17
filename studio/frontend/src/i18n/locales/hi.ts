@@ -1409,6 +1409,7 @@ export const hi = {
       failed: "कनेक्शन विफल",
       check: "कनेक्शन जाँचें",
       checkAll: "सभी जाँचें",
+      checkAllHint: "जाँचता है कि हर कनेक्टेड ऐप पहुँच में है और अभी भी साइन इन है।",
       use: "चैट में इस्तेमाल करें",
       token: "ऐक्सेस टोकन",
       replace: "टोकन बदलें",
@@ -1649,6 +1650,7 @@ export const hi = {
       lastVisited: "पिछली बार देखा गया",
     },
     navGroups: {
+      features: "सुविधाएँ",
       connections: "कनेक्शन",
       dataAccess: "डेटा और एक्सेस",
     },

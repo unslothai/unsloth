@@ -1412,6 +1412,7 @@ export const fr = {
       failed: "Échec de la connexion",
       check: "Vérifier la connexion",
       checkAll: "Tout vérifier",
+      checkAllHint: "Vérifie que chaque application connectée est joignable et toujours connectée.",
       use: "Utiliser dans le chat",
       token: "Jeton d’accès",
       replace: "Remplacer le jeton",
@@ -1652,6 +1653,7 @@ export const fr = {
       lastVisited: "Dernier visité",
     },
     navGroups: {
+      features: "Fonctionnalités",
       connections: "Connexions",
       dataAccess: "Données et accès",
     },

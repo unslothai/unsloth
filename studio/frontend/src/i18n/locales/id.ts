@@ -1510,6 +1510,7 @@ export const id = {
       failed: "Koneksi gagal",
       check: "Periksa koneksi",
       checkAll: "Periksa semua",
+      checkAllHint: "Memeriksa apakah setiap aplikasi terhubung dapat dijangkau dan masih masuk.",
       use: "Gunakan di obrolan",
       token: "Token akses",
       replace: "Ganti token",
@@ -1774,6 +1775,7 @@ export const id = {
       lastVisited: "Terakhir dikunjungi",
     },
     navGroups: {
+      features: "Fitur",
       connections: "Koneksi",
       dataAccess: "Data & akses",
     },

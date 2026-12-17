@@ -1405,6 +1405,7 @@ export const ar = {
       failed: "تعذّر الاتصال",
       check: "فحص الاتصال",
       checkAll: "فحص الكل",
+      checkAllHint: "التحقق من إمكانية الوصول إلى كل تطبيق متصل ومن أنه ما زال مسجّل الدخول.",
       use: "استخدام في الدردشة",
       token: "رمز الوصول",
       replace: "استبدال الرمز",
@@ -1645,6 +1646,7 @@ export const ar = {
       lastVisited: "آخر ما تمت زيارته",
     },
     navGroups: {
+      features: "الميزات",
       connections: "الاتصالات",
       dataAccess: "البيانات والوصول",
     },

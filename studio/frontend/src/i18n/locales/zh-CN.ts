@@ -1402,6 +1402,7 @@ export const zhCN = {
       failed: "连接失败",
       check: "检查连接",
       checkAll: "全部检查",
+      checkAllHint: "检查每个已连接的应用是否可访问且仍处于登录状态。",
       use: "在聊天中使用",
       token: "访问令牌",
       replace: "替换令牌",
@@ -1642,6 +1643,7 @@ export const zhCN = {
       lastVisited: "上次访问",
     },
     navGroups: {
+      features: "功能",
       connections: "连接",
       dataAccess: "数据与访问",
     },

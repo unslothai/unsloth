@@ -1406,6 +1406,7 @@ export const ja = {
       failed: "接続に失敗しました",
       check: "接続を確認",
       checkAll: "すべて確認",
+      checkAllHint: "連携中の各アプリに接続でき、サインインが続いているかを確認します。",
       use: "チャットで使用",
       token: "アクセストークン",
       replace: "トークンを置き換え",
@@ -1646,6 +1647,7 @@ export const ja = {
       lastVisited: "前回開いたタブ",
     },
     navGroups: {
+      features: "機能",
       connections: "接続",
       dataAccess: "データとアクセス",
     },

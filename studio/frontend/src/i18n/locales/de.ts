@@ -1412,6 +1412,7 @@ export const de = {
       failed: "Verbindung fehlgeschlagen",
       check: "Verbindung prüfen",
       checkAll: "Alle prüfen",
+      checkAllHint: "Prüft, ob jede verbundene App erreichbar und noch angemeldet ist.",
       use: "Im Chat verwenden",
       token: "Zugriffstoken",
       replace: "Token ersetzen",
@@ -1652,6 +1653,7 @@ export const de = {
       lastVisited: "Zuletzt besucht",
     },
     navGroups: {
+      features: "Funktionen",
       connections: "Verbindungen",
       dataAccess: "Daten & Zugriff",
     },

@@ -1501,6 +1501,7 @@ export const fa = {
       failed: "اتصال ناموفق بود",
       check: "بررسی اتصال",
       checkAll: "بررسی همه",
+      checkAllHint: "بررسی می‌کند که هر برنامهٔ متصل در دسترس باشد و هنوز وارد شده باشد.",
       use: "استفاده در گفتگو",
       token: "توکن دسترسی",
       replace: "جایگزینی توکن",
@@ -1765,6 +1766,7 @@ export const fa = {
       lastVisited: "آخرین بازدید",
     },
     navGroups: {
+      features: "ویژگی‌ها",
       connections: "اتصال‌ها",
       dataAccess: "داده‌ها و دسترسی",
     },

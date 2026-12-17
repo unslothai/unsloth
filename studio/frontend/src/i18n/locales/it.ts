@@ -1250,6 +1250,7 @@ export const it = {
       failed: "Connessione non riuscita",
       check: "Verifica connessione",
       checkAll: "Verifica tutto",
+      checkAllHint: "Verifica che ogni app collegata sia raggiungibile e ancora connessa.",
       use: "Usa in chat",
       token: "Token di accesso",
       replace: "Sostituisci token",
@@ -1490,6 +1491,7 @@ export const it = {
       lastVisited: "Ultima visitata",
     },
     navGroups: {
+      features: "Funzionalità",
       connections: "Connessioni",
       dataAccess: "Dati e accesso",
     },

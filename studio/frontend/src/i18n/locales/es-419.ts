@@ -1517,6 +1517,7 @@ export const es419 = {
       failed: "Error de conexión",
       check: "Comprobar conexión",
       checkAll: "Comprobar todo",
+      checkAllHint: "Comprueba que cada app conectada responda y siga con la sesión iniciada.",
       use: "Usar en el chat",
       token: "Token de acceso",
       replace: "Reemplazar token",
@@ -1784,6 +1785,7 @@ export const es419 = {
       lastVisited: "Última visitada",
     },
     navGroups: {
+      features: "Funciones",
       connections: "Conexiones",
       dataAccess: "Datos y acceso",
     },

@@ -1404,6 +1404,7 @@ export const en = {
       failed: "Connection failed",
       check: "Check connection",
       checkAll: "Check all",
+      checkAllHint: "Check that each connected app is reachable and still signed in.",
       use: "Use in chat",
       token: "Access token",
       replace: "Replace token",
@@ -1656,6 +1657,7 @@ export const en = {
       lastVisited: "Last visited",
     },
     navGroups: {
+      features: "Features",
       connections: "Connections",
       dataAccess: "Data & access",
     },

@@ -406,11 +406,12 @@ export const SETTINGS_NAV_GROUPS: {
       "chat",
       "personalization",
       "voice",
-      "browser",
-      "computer-use",
-      "characters",
       "keyboard-shortcuts",
     ],
+  },
+  {
+    headingKey: "settings.navGroups.features",
+    ids: ["browser", "computer-use", "characters"],
   },
   {
     headingKey: "settings.navGroups.connections",

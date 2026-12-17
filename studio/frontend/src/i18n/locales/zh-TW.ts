@@ -1430,6 +1430,7 @@ export const zhTW = {
       failed: "連線失敗",
       check: "檢查連線",
       checkAll: "全部檢查",
+      checkAllHint: "檢查每個已連結的應用程式是否可連線且仍在登入狀態。",
       use: "在對話中使用",
       token: "存取權杖",
       replace: "更換權杖",
@@ -1683,6 +1684,7 @@ export const zhTW = {
       lastVisited: "上次造訪",
     },
     navGroups: {
+      features: "功能",
       connections: "連線",
       dataAccess: "資料與存取",
     },

@@ -1509,6 +1509,7 @@ export const vi = {
       failed: "Kết nối thất bại",
       check: "Kiểm tra kết nối",
       checkAll: "Kiểm tra tất cả",
+      checkAllHint: "Kiểm tra từng ứng dụng đã kết nối có truy cập được và vẫn đang đăng nhập.",
       use: "Dùng trong trò chuyện",
       token: "Mã truy cập",
       replace: "Thay mã truy cập",
@@ -1774,6 +1775,7 @@ export const vi = {
       lastVisited: "Lần truy cập gần nhất",
     },
     navGroups: {
+      features: "Tính năng",
       connections: "Kết nối",
       dataAccess: "Dữ liệu & quyền truy cập",
     },

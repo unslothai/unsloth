@@ -4,6 +4,7 @@
 import { useT } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { Switch } from "@/components/ui/switch";
 import { ConnectionStatusLine } from "@/features/chat";
 import type { McpServerConfig } from "@/features/chat";
 import { TrashIcon } from "@/lib/hugeicons-derived";
@@ -14,7 +15,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Login03Icon, MoreHorizontalIcon, SlidersHorizontalIcon, Wifi02Icon } from "@hugeicons/core-free-icons";
+import { Login03Icon, MoreHorizontalIcon, Wifi02Icon, Wrench01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { AppIcon } from "./connector-layout";
 import type { ConnectorStatus } from "./connector-model";
@@ -74,18 +75,13 @@ export function ConnectorRow({
           {signInLabel}
         </Button>
       )}
-      {!server.is_enabled && !needsSignIn && (
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          className="h-8 px-3 text-xs"
-          disabled={busy}
-          onClick={() => onEnabledChange(true)}
-        >
-          {t("settings.connectors.use")}
-        </Button>
-      )}
+      <Switch
+        className="mx-1 shrink-0"
+        checked={server.is_enabled}
+        disabled={busy}
+        onCheckedChange={onEnabledChange}
+        aria-label={`${t("settings.connectors.use")} · ${server.display_name}`}
+      />
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
@@ -101,7 +97,7 @@ export function ConnectorRow({
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" sideOffset={4}>
           <DropdownMenuItem onSelect={onOpen}>
-            <HugeiconsIcon icon={SlidersHorizontalIcon} />
+            <HugeiconsIcon icon={Wrench01Icon} />
             {t("settings.mcp.tools.choose")}
           </DropdownMenuItem>
           {needsSignIn ? (

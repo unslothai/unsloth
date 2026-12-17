@@ -13,6 +13,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Spinner } from "@/components/ui/spinner";
 import { refreshToolCallsPaused } from "@/config/env";
 import {
@@ -736,18 +737,25 @@ export function ConnectorsPage() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <AppSectionHeading title={t("settings.connectors.yours")} />
             {checkable.length > 0 && (
-              <Button
-                type="button" variant="ghost" size="sm"
-                className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
-                disabled={checkingAny}
-                onClick={() => checkable.forEach((server) => void check(server, { quiet: true }))}
-              >
-                {checkingAny ? <Spinner className="size-3.5" /> : <HugeiconsIcon icon={Refresh01Icon} className="size-3.5" />}
-                {checkingAny ? t("settings.apiKeys.decisionApi.checking") : t("settings.connectors.checkAll")}
-              </Button>
+              <Tooltip>
+                <TooltipTrigger asChild={true}>
+                  <Button
+                    type="button" variant="ghost" size="sm"
+                    className="h-6 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+                    disabled={checkingAny}
+                    onClick={() => checkable.forEach((server) => void check(server, { quiet: true }))}
+                  >
+                    {checkingAny ? <Spinner className="size-3" /> : <HugeiconsIcon icon={Refresh01Icon} className="size-3" />}
+                    {checkingAny ? t("settings.apiKeys.decisionApi.checking") : t("settings.connectors.checkAll")}
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent align="end" className="max-w-[calc(260px*var(--ui-space-scale,1))] text-ui-11 leading-snug">
+                  {t("settings.connectors.checkAllHint")}
+                </TooltipContent>
+              </Tooltip>
             )}
           </div>
-          <div className="-mx-3 grid grid-cols-1 gap-x-6 @min-[570px]:grid-cols-2">
+          <div className="-mx-3 flex flex-col divide-y divide-border/60">
             {matches.map((server) => {
               const entry = entryFor(server);
               return (

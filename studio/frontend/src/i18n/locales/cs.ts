@@ -1511,6 +1511,7 @@ export const cs = {
       failed: "Připojení se nezdařilo",
       check: "Ověřit připojení",
       checkAll: "Ověřit vše",
+      checkAllHint: "Ověří, že je každá propojená aplikace dostupná a stále přihlášená.",
       use: "Používat v chatu",
       token: "Přístupový token",
       replace: "Nahradit token",
@@ -1778,6 +1779,7 @@ export const cs = {
       lastVisited: "Naposledy navštívené",
     },
     navGroups: {
+      features: "Funkce",
       connections: "Připojení",
       dataAccess: "Data a přístup",
     },

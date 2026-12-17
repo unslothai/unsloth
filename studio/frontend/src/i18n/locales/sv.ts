@@ -1461,6 +1461,7 @@ export const sv = {
       failed: "Anslutningen misslyckades",
       check: "Kontrollera anslutningen",
       checkAll: "Kontrollera alla",
+      checkAllHint: "Kontrollerar att varje ansluten app går att nå och fortfarande är inloggad.",
       use: "Använd i chatten",
       token: "Åtkomsttoken",
       replace: "Ersätt token",
@@ -1721,6 +1722,7 @@ export const sv = {
       lastVisited: "Senast besökt",
     },
     navGroups: {
+      features: "Funktioner",
       connections: "Anslutningar",
       dataAccess: "Data & åtkomst",
     },

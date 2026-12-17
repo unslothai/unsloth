@@ -1404,6 +1404,7 @@ export const ko = {
       failed: "연결 실패",
       check: "연결 확인",
       checkAll: "모두 확인",
+      checkAllHint: "연결된 각 앱에 접속할 수 있고 아직 로그인되어 있는지 확인합니다.",
       use: "채팅에서 사용",
       token: "액세스 토큰",
       replace: "토큰 교체",
@@ -1644,6 +1645,7 @@ export const ko = {
       lastVisited: "마지막으로 본 탭",
     },
     navGroups: {
+      features: "기능",
       connections: "연결",
       dataAccess: "데이터 및 액세스",
     },

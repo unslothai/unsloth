@@ -1409,6 +1409,7 @@ export const ptBR = {
       failed: "Falha na conexão",
       check: "Verificar conexão",
       checkAll: "Verificar tudo",
+      checkAllHint: "Verifica se cada app conectado está acessível e ainda com login.",
       use: "Usar no chat",
       token: "Token de acesso",
       replace: "Substituir token",
@@ -1649,6 +1650,7 @@ export const ptBR = {
       lastVisited: "Última visitada",
     },
     navGroups: {
+      features: "Recursos",
       connections: "Conexões",
       dataAccess: "Dados e acesso",
     },

@@ -1519,6 +1519,7 @@ export const pl = {
       failed: "Błąd połączenia",
       check: "Sprawdź połączenie",
       checkAll: "Sprawdź wszystkie",
+      checkAllHint: "Sprawdza, czy każda połączona aplikacja jest dostępna i nadal zalogowana.",
       use: "Używaj w czacie",
       token: "Token dostępu",
       replace: "Zastąp token",
@@ -1786,6 +1787,7 @@ export const pl = {
       lastVisited: "Ostatnio odwiedzona",
     },
     navGroups: {
+      features: "Funkcje",
       connections: "Połączenia",
       dataAccess: "Dane i dostęp",
     },

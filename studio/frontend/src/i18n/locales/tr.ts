@@ -1505,6 +1505,7 @@ export const tr = {
       failed: "Bağlantı başarısız",
       check: "Bağlantıyı denetle",
       checkAll: "Tümünü denetle",
+      checkAllHint: "Her bağlı uygulamaya erişilebildiğini ve oturumun hâlâ açık olduğunu denetler.",
       use: "Sohbette kullan",
       token: "Erişim belirteci",
       replace: "Belirteci değiştir",
@@ -1770,6 +1771,7 @@ export const tr = {
       lastVisited: "Son ziyaret",
     },
     navGroups: {
+      features: "Özellikler",
       connections: "Bağlantılar",
       dataAccess: "Veriler ve erişim",
     },

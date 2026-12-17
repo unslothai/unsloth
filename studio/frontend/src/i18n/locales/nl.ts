@@ -1523,6 +1523,7 @@ export const nl = {
       failed: "Verbinding mislukt",
       check: "Verbinding controleren",
       checkAll: "Alles controleren",
+      checkAllHint: "Controleert of elke gekoppelde app bereikbaar is en nog is ingelogd.",
       use: "Gebruiken in chat",
       token: "Toegangstoken",
       replace: "Token vervangen",
@@ -1790,6 +1791,7 @@ export const nl = {
       lastVisited: "Laatst bezocht",
     },
     navGroups: {
+      features: "Functies",
       connections: "Verbindingen",
       dataAccess: "Gegevens & toegang",
     },
