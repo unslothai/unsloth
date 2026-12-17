@@ -423,10 +423,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # The test_ggu* globs were split from rest (2026-12-17); see the comment above rest-4.
           - shard: studio-install
             selection: >-
               tests/studio/install
               tests/studio/studiobench
+              tests/test_ggu*[!o].py
+              tests/test_ggu*[!o]o.py
           # Named `studio`: the spoof and load_freeze steps below select on it.
           - shard: studio
             selection: >-
@@ -470,6 +473,10 @@ jobs:
               --ignore-glob=tests/test_lor*.py
               --ignore-glob=tests/test_pyt*.py
               --ignore-glob=tests/test_fsdp2*.py
+              --ignore-glob=tests/test_ggu*.py
+              --ignore-glob=tests/test_aut*.py
+              --ignore-glob=tests/test_fp8*.py
+              --ignore-glob=tests/test_ada*.py
               --ignore-glob=tests/test_[!f]*gloo*.py
               --ignore-glob=tests/test_f[!s]*gloo*.py
           # Split from rest at its 2100 s cap.
@@ -500,6 +507,9 @@ jobs:
               tests/test_d[!p]*.py
               tests/security
               tests/test_s[!h]*.py
+              tests/test_aut*[!o].py
+              tests/test_fp8*[!o].py
+              tests/test_ada*[!o].py
           # Split from rest and rest-2 (2026-12-10): rest reached 1941 s and rest-2 1810 s of the 2100 s
           # cap, and a slower runner timed rest-2 out at 94%. Measured on 4 workers, test_mu* was 1095
           # of rest-2's 2682 test-seconds, and these rest globs 1557 of rest's 4761. File roots only:
@@ -517,6 +527,12 @@ jobs:
               tests/test_pef*.py
               tests/test_lor*[!o].py
               tests/test_pyt*.py
+          # Split from rest again (2026-12-17): rest's job took 1471-2196 s (median 1995 s) over the last
+          # day and a staging run hit the 2100 s cap with 12767 passed. Measured on 4 workers, rest was
+          # 2691 test-seconds; test_ggu* (366) moved to studio-install (job median 880 s) and
+          # test_aut*, test_fp8* and test_ada* (153 + 133 + 103) to rest-2 (job median 1309 s), about 28%
+          # of rest. Same file-root rule as rest-4: the [!o] skips their *_gloo.py files
+          # (distributed-cpu-ci.yml's), and test_ggu*[!o]o.py brings back test_gguf_packed_offload_auto.py.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
