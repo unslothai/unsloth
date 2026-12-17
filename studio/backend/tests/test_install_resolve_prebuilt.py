@@ -1121,7 +1121,6 @@ def _detect_windows_host(
     captured = []
 
     def _fake_run_capture(command, **kwargs):
-        # The driver-only arch lookup (AMD adapter names) is told apart from the vendor probe.
         captured.append(
             "powershell-arch"
             if command[0] == "powershell" and "AMD|Radeon" in command[-1]
@@ -1161,7 +1160,6 @@ def test_detect_host_registry_amd_skips_cim_probe(monkeypatch):
     assert host.has_amd_gpu_without_rocm is True
     assert host.has_intel_gpu is False
     assert "powershell" not in captured
-    # No HIP SDK, so the adapter names are read once for an arch; none came back, so Vulkan.
     assert captured.count("powershell-arch") == 1
 
 

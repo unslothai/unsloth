@@ -4875,7 +4875,6 @@ $adapters = @(
 
     @pytest.mark.parametrize("mod", [stack_mod, prebuilt_mod], ids = ["stack", "prebuilt"])
     def test_hipinfo_lookup_skips_the_venv_copies(self, mod, tmp_path):
-        """AMD torch wheels ship an unsigned hipInfo.exe in the venv that Smart App Control blocks."""
         venv = tmp_path / "venv"
         scripts = venv / "Scripts"
         sdk_core = venv / "Lib" / "site-packages" / "_rocm_sdk_core" / "bin"
@@ -4904,7 +4903,6 @@ $adapters = @(
 
     @pytest.mark.parametrize("path", [_STACK_PATH, _PREBUILT_PATH], ids = ["stack", "prebuilt"])
     def test_no_bare_hipinfo_lookup(self, path):
-        """setup.ps1 activates the venv, so a PATH-wide which("hipinfo") finds its unsigned copy first."""
         import ast
 
         tree = ast.parse(path.read_text(encoding = "utf-8"))

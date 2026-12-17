@@ -66,7 +66,7 @@ def detect(
         monkeypatch.setenv(var, value)
     if probe == "amd-smi":
         monkeypatch.setenv("UNSLOTH_ENABLE_AMD_SMI", "1")
-    # Absolute and outside sys.prefix, else the lookup takes a relative stub for the venv's own copy.
+    # Outside sys.prefix: _sdk() would otherwise read this stub as the venv's own copy.
     sdk_bin = os.path.join(os.path.abspath(os.sep), "hip-sdk-stub", "bin")
     monkeypatch.setattr(
         m.shutil,
@@ -154,7 +154,6 @@ def detect_driver_only(
     env = None,
     which = None,
 ):
-    """Windows with the AMD driver but no HIP SDK: no hipinfo to run, only display adapter names."""
     monkeypatch.setattr(m.platform, "system", lambda: "Windows")
     monkeypatch.setattr(m.platform, "machine", lambda: "AMD64")
     for var in (
@@ -217,7 +216,6 @@ def test_driver_only_host_skips_a_disabled_adapter(monkeypatch):
 
 
 def test_driver_only_host_skips_an_unmapped_igpu_name(monkeypatch):
-    """Ryzen desktop iGPUs report the generic "AMD Radeon(TM) Graphics", which names no arch."""
     host, _ = detect_driver_only(
         monkeypatch,
         [
@@ -243,7 +241,6 @@ def test_driver_only_host_under_a_mask_does_not_guess_from_names(monkeypatch):
 
 
 def test_driver_only_host_never_runs_the_venv_hipinfo(monkeypatch, tmp_path):
-    """The torch wheel's unsigned hipInfo.exe in the venv is blocked by Smart App Control."""
     scripts = tmp_path / "venv" / "Scripts"
     scripts.mkdir(parents = True)
     venv_hipinfo = str(scripts / "hipInfo.exe")

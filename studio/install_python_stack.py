@@ -1903,8 +1903,7 @@ def _pick_visible_index(
 
 
 def _hip_sdk_hipinfo() -> str | None:
-    """hipinfo.exe from PATH or HIP_PATH/ROCM_PATH, skipping copies inside this Python install:
-    AMD torch wheels ship an unsigned one there that Smart App Control blocks."""
+    """hipinfo.exe outside this Python install: AMD torch wheels ship an unsigned copy Smart App Control blocks."""
     _own = [
         os.path.normcase(os.path.abspath(d)) + os.sep
         for d in (sys.prefix, os.path.dirname(sys.executable or ""))

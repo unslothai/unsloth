@@ -183,8 +183,7 @@ if platform.system() == "Windows":
 
 
 def _hip_sdk_hipinfo() -> str | None:
-    """hipinfo.exe from PATH or HIP_PATH/ROCM_PATH, skipping copies inside this Python install:
-    AMD torch wheels ship an unsigned one there that Smart App Control blocks."""
+    """hipinfo.exe outside this Python install: AMD torch wheels ship an unsigned copy Smart App Control blocks."""
     _own = [
         os.path.normcase(os.path.abspath(d)) + os.sep
         for d in (sys.prefix, os.path.dirname(sys.executable or ""))
@@ -2835,32 +2834,29 @@ def _pick_rocm_gfx_target(
     return _pick
 
 
-# GPU marketing-name -> gfx arch, a copy of install_python_stack._WIN_GPU_NAME_ARCH_TABLE
-# (test_rocm_arch_table_parity keeps every copy in step), most-specific first.
+# Copy of install_python_stack's table (test_rocm_arch_table_parity keeps it in step); most-specific first.
 _WIN_GPU_NAME_ARCH_TABLE: "list[tuple[str, str]]" = [
-    # RDNA 4 (Navi 48). R9700 is listed separately: its name has neither 9070 nor 9080.
     (r"9070|9080|R9700|R9600D", "gfx1201"),
-    (r"9060|RX 9050", "gfx1200"),  # RDNA 4 (Navi 44: Radeon RX 9060 XT / 9060)
+    (r"9060|RX 9050", "gfx1200"),
     (r"8065S|8060S|8050S|8040S|Strix Halo|Ryzen AI Max|AI Max", "gfx1151"),
     (r"890M|880M|Strix Point|HX 37[05]|AI 9 HX|AI 9 36[05]|Z2 Extreme", "gfx1150"),
     (r"820M|Krackan ?(?:Point ?)?2|AI 5 (?:PRO )?330", "gfx1153"),
     (r"860M|840M|Krackan|AI 7 35[05]|AI 5 34[05]|AI 7 PRO 35", "gfx1152"),
     (r"RX 7900|PRO W7900|PRO W7800", "gfx1100"),
-    (r"RX 7800|RX 7700(?!S)|PRO W7700|PRO V710", "gfx1101"),  # Navi 32
+    (r"RX 7800|RX 7700(?!S)|PRO W7700|PRO V710", "gfx1101"),
     (
         r"RX 7600|RX 7700S|RX 7650|PRO W7600|PRO W7500|RX 7400|RX 7300|PRO W7400|Steam Machine",
         "gfx1102",
-    ),  # Navi 33
+    ),
     (r"780M|760M|740M|Phoenix|Hawk Point|Z1 Extreme", "gfx1103"),
-    # RDNA 2: Windows installs one device pack per exact arch, so Navi 23 laptop parts (6700S / 6800S) go first.
-    (r"RX 6750 GRE 10|RX 6800S|RX 6700S|RX 6650|RX 6600|PRO W6600|PRO W6650", "gfx1032"),  # Navi 23
-    (r"RX 6850|RX 6800M|RX 6750|RX 6700", "gfx1031"),  # Navi 22
-    (r"RX 6950|RX 6900|RX 6800|PRO W6800|PRO W6900|PRO V620", "gfx1030"),  # Navi 21
+    # RDNA 2: Navi 23 first, since "RX 6700S" also matches the Navi 22 "RX 6700" pattern.
+    (r"RX 6750 GRE 10|RX 6800S|RX 6700S|RX 6650|RX 6600|PRO W6600|PRO W6650", "gfx1032"),
+    (r"RX 6850|RX 6800M|RX 6750|RX 6700", "gfx1031"),
+    (r"RX 6950|RX 6900|RX 6800|PRO W6800|PRO W6900|PRO V620", "gfx1030"),
     (
         r"6550S|RX 6550|RX 6500|RX 6450|RX 6400|RX 6300|PRO W6400|PRO W6500|PRO W6300",
         "gfx1034",
-    ),  # Navi 24
-    # RDNA 1 (Navi 10 / 14), routed via _WINDOWS_MULTIARCH_GFX.
+    ),
     (r"Radeon Pro V520|Radeon Pro 5600M", "gfx1011"),
     (r"RX 5700|RX 5600|Radeon Pro 5600 XT|Radeon Pro 5700|Radeon Pro W5700", "gfx1010"),
     (r"RX 5500|RX 5300|Radeon Pro W5500|Radeon Pro W5300", "gfx1012"),
@@ -2868,10 +2864,7 @@ _WIN_GPU_NAME_ARCH_TABLE: "list[tuple[str, str]]" = [
 
 
 def _windows_amd_gfx_from_gpu_names() -> tuple[list[str], str | None]:
-    """(arches, pick) from the AMD display adapters' names, for a driver-only Windows host with no
-    HIP SDK hipinfo; same rule as setup.ps1 and install_python_stack. The discrete-card preference
-    applies only when every adapter mapped (an unknown name may be the discrete card), otherwise
-    the first mapped one wins."""
+    """(arches, pick) from AMD adapter names, same rule as setup.ps1; discrete pick only if every name mapped."""
     _ps = shutil.which("powershell") or shutil.which("pwsh")
     if not _ps:
         return [], None
@@ -3266,7 +3259,6 @@ def detect_host(*, probe_rocm_with_nvidia: bool = False) -> HostInfo:
             rocm_gfx_targets = _list_rocm_gfx_targets(_out)
             rocm_gfx_target = _pick_rocm_gfx_target(_out, hip_filtered = True)
         elif not _exe and not _hip_visible_device_mask_set() and windows_amd_gpu_in_registry():
-            # Driver-only host: no hipinfo to ask, so map the adapter names like setup.ps1 does.
             _named, _pick = _windows_amd_gfx_from_gpu_names()
             if _pick:
                 has_rocm = True
