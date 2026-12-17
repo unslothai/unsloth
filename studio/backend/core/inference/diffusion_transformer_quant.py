@@ -1834,6 +1834,30 @@ def rdna_w8a8_host_quant_device(target: Any, family: Optional[str], act_int8: An
         return None
 
 
+CUDA_W8A8_HOST_QUANT_ON_CARD_ENV = "UNSLOTH_CUDA_W8A8_HOST_QUANT_ON_CARD"
+
+
+def cuda_w8a8_host_quant_device(target: Any, scheme: Optional[str], act_int8: Any) -> Any:
+    """CUDA device for NVIDIA BF16 W8A8 host quant, else None. Opt-in: on-card rounding moves pixels."""
+    if not act_int8 or normalize_transformer_quant(scheme) != TQ_INT8:
+        return None
+    if not native_offload_host(target):
+        return None
+    raw = (_os.environ.get(CUDA_W8A8_HOST_QUANT_ON_CARD_ENV) or "").strip().lower()
+    if raw not in ("1", "true", "yes", "on"):
+        return None
+    try:
+        import torch
+
+        from .diffusion_native_quant import native_quant_on_device_enabled
+
+        if not torch.cuda.is_available() or not native_quant_on_device_enabled():
+            return None
+        return torch.device(getattr(target, "torch_device", None) or "cuda")
+    except Exception:  # noqa: BLE001 - the host build is slower, never wrong
+        return None
+
+
 # Measured on-card builds only (Qwen-Image-2.1-Turbo on a T4: the host build was ~40 s of a cold load).
 FP16_CARD_W8A8_QUANT_ON_CARD = frozenset({"qwen-image-2.1"})
 # "0" keeps the on-card build to FP16_CARD_W8A8_QUANT_ON_CARD instead of every Turing Auto int8 family.
