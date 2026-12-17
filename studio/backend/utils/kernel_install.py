@@ -380,12 +380,11 @@ def uninstall_command(
 # Install order: mamba_ssm's fast path imports causal_conv1d.
 KERNELS = {
     # The same steps as `import unsloth`: xFormers 0.0.36+ registers its extension fine without
-    # mslk, yet then has no memory_efficient_attention. An mslk built for another CUDA passes that
-    # too, yet `import unsloth` hides it, so the mslk xformers declares must load as well.
+    # mslk, yet then has no memory_efficient_attention. An mslk built for another torch passes that
+    # too (xformers retries it python-only), yet `import unsloth` hides it, so the mslk xformers
+    # declares must load first, as it does there.
     "xformers": (
         "xformers",
-        "from xformers._cpp_lib import _register_extensions; _register_extensions()\n"
-        "import xformers.ops.fmha as fmha; fmha.memory_efficient_attention\n"
         "import re, importlib.metadata\n"
         "try:\n"
         "    requires = importlib.metadata.requires('xformers') or []\n"
@@ -393,7 +392,9 @@ KERNELS = {
         "    requires = []\n"
         "if any(re.match(r'\\s*mslk(?![\\w.-])', r, re.I) and 'extra' not in r.partition(';')[2]"
         " for r in requires):\n"
-        "    import mslk",
+        "    import mslk\n"
+        "from xformers._cpp_lib import _register_extensions; _register_extensions()\n"
+        "import xformers.ops.fmha as fmha; fmha.memory_efficient_attention",
     ),
     "flash_attn": ("flash-attn", "import torch, flash_attn_2_cuda"),
     "causal_conv1d": ("causal-conv1d", "import torch, causal_conv1d_cuda"),

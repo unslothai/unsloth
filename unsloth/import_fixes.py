@@ -10812,7 +10812,8 @@ def disable_unloadable_mslk():
         warnings.warn(
             "Unsloth: mslk is installed but its library does not load with this torch, so it is "
             "disabled for this process (torchao and xFormers treat it as missing). "
-            "`unsloth install-kernels xformers` installs a matching mslk. "
+            "`unsloth install-kernels xformers` installs a matching mslk, or `pip uninstall mslk` "
+            "removes it where none is published for this torch. "
             f"Original error: {str(error)[:300]}",
             stacklevel = 2,
         )
