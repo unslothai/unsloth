@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+"""Routing of the LTX-2.5 encoder worker's ROCm bounce buffer; the CPU stands in for the card, so only routing is tested."""
+
 from __future__ import annotations
 
 import warnings
