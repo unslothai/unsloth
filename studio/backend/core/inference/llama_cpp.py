@@ -23692,8 +23692,8 @@ class LlamaCppBackend:
         env: Optional[Mapping[str, str]],
     ) -> bool:
         """Apple Silicon: whether the weights a lock would pin (the GGUF less lazily read tables)
-        exceed the Metal working set or the RAM available less the host headroom. Unified memory
-        has no GPU row, so the APU and host-RAM checks never see it. UNSLOTH_METAL_OVERSIZED_NO_MLOCK=0 turns it off."""
+        exceed the Metal working set or the RAM available less host headroom. The APU and host-RAM
+        checks never see Metal. UNSLOTH_METAL_OVERSIZED_NO_MLOCK=0 turns it off."""
         if str(os.environ.get("UNSLOTH_METAL_OVERSIZED_NO_MLOCK", "1")).strip().lower() in (
             "0",
             "false",
@@ -23725,7 +23725,6 @@ class LlamaCppBackend:
         except Exception:  # noqa: BLE001
             avail_mib = None
         if avail_mib:
-            # Same headroom the host-RAM check keeps free for the rest of the system.
             limits.append(max(0, int(avail_mib) - _HOST_RAM_HEADROOM_MIB) * 1024 * 1024)
         return bool(limits) and resident > min(limits)
 
