@@ -285,13 +285,12 @@ def test_h3_reference_video_bt709(width, full_range, expected, monkeypatch):
     with av.open(buf, "w", format = "mp4") as out:
         stream = out.add_stream("libx264", rate = 24, options = {"crf": "0"})
         stream.width, stream.height, stream.pix_fmt = width, 96, "yuv420p"
-        stream.codec_context.colorspace = 1  # BT.709
+        stream.codec_context.colorspace = 1
         stream.codec_context.color_range = 2 if full_range else 1
         frame = av.VideoFrame(width, 96, "yuv420p")
         frame.colorspace = 1
         frame.color_range = stream.codec_context.color_range
-        # Fixed Y/Cb/Cr codes independent of the Studio encoder. Invert with
-        # Kr = 0.2126, Kb = 0.0722, scaling limited Y by 255/219 and C by 255/224.
+        # Expected RGB is the BT.709 inverse of these fixed codes, not a snapshot of Studio's output.
         for plane, code in zip(frame.planes, (120, 80, 180)):
             plane.update(bytes([code]) * plane.buffer_size)
         for index in range(48):
