@@ -98,6 +98,17 @@ def test_a_nameless_amd_gpu_with_no_kfd_answer_is_unknown_not_no(monkeypatch):
     assert hw.strix_halo_gpu_present() is None
 
 
+def test_a_generic_amd_name_with_no_arch_is_unknown_not_no(monkeypatch):
+    # A driver that wrote no AdapterFamily and a name the table can't place (Windows has no KFD fallback).
+    _pin_inventory(monkeypatch, _inventory({"vendor": "amd", "name": "AMD Radeon(TM) Graphics"}))
+    assert hw.strix_halo_gpu_present() is None
+    # A mapped name with no arch is still a known chip.
+    _pin_inventory(
+        monkeypatch, _inventory({"vendor": "amd", "name": "AMD Radeon(TM) 890M Graphics"})
+    )
+    assert hw.strix_halo_gpu_present() is False
+
+
 def test_an_unanswered_amd_probe_is_unknown_not_no(monkeypatch):
     _pin_inventory(monkeypatch, _inventory(unanswered = ["amd"]))
     assert hw.strix_halo_gpu_present() is None

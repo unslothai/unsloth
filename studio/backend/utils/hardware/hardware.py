@@ -1331,7 +1331,12 @@ def strix_halo_gpu_present() -> Optional[bool]:
         ]
         if "gfx1151" in archs or re.search(name_pattern, device.get("name") or "", re.IGNORECASE):
             return True
-        unclassified += not (archs or device.get("name"))
+        # Known not to be Strix Halo only when an arch or a mapped name says which chip it is.
+        named = any(
+            re.search(p, device.get("name") or "", re.IGNORECASE)
+            for p, _arch in _GPU_NAME_GFX_TABLE
+        )
+        unclassified += not (archs or named)
     if platform.system() == "Linux":
         # sysfs carries no name and rocminfo may not exist; amdkfd names the arch regardless.
         from . import amd
@@ -1345,7 +1350,7 @@ def strix_halo_gpu_present() -> Optional[bool]:
         if unclassified and len(targets or []) >= unclassified:
             return False
     if unclassified:
-        # An AMD GPU nothing could name or place is unknown, not "no": the caller caches False.
+        # An AMD GPU nothing could identify is unknown, not "no": the caller caches False.
         return None
     unanswered = inventory.get("unanswered") or []
     # Unknown with no vendor named is the cold cache, which has asked nobody yet.
