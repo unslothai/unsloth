@@ -114,3 +114,29 @@ def test_xformers_without_its_attention_kernels_fails_the_check(tmp_path):
     env, _ = _site(tmp_path, kernel = "xformers")
     (tmp_path / "site" / "xformers" / "ops" / "fmha.py").write_text("")
     assert _run_check("xformers", env, tmp_path) != 0
+
+
+@pytest.mark.parametrize(
+    "requires, mslk, loads",
+    [
+        ("mslk", "raise OSError('libnvrtc.so.12: cannot open shared object file')\n", False),
+        ("mslk ; platform_system == 'Linux'", "raise OSError('libnvrtc.so.12')\n", False),
+        ("mslk", "", True),
+        ("mslk", None, False),
+        ("mslk ; extra == 'fast'", "raise OSError('libnvrtc.so.12')\n", True),
+        (None, "raise OSError('libnvrtc.so.12')\n", True),
+    ],
+)
+def test_xformers_check_needs_the_mslk_it_declares_to_load(tmp_path, requires, mslk, loads):
+    # A cu128 mslk beside a cu130 torch: xformers' own imports pass, `import unsloth` hides mslk.
+    env, _ = _site(tmp_path, kernel = "xformers")
+    dist = tmp_path / "site" / "xformers-0.0.36.dist-info"
+    dist.mkdir()
+    metadata = "Metadata-Version: 2.1\nName: xformers\nVersion: 0.0.36\n"
+    if requires is not None:
+        metadata += f"Requires-Dist: {requires}\n"
+    (dist / "METADATA").write_text(metadata)
+    if mslk is not None:
+        (tmp_path / "site" / "mslk").mkdir()
+        (tmp_path / "site" / "mslk" / "__init__.py").write_text(mslk)
+    assert (_run_check("xformers", env, tmp_path) == 0) is loads
