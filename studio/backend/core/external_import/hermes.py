@@ -358,7 +358,7 @@ def _calls(raw, message_id: str) -> list[dict]:
 
 def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     with read_only_db(path.parent) as conn:
-        # Hold one SQLite read snapshot across lineage, visible rows, and undone rows.
+        # One read snapshot for lineage, visible rows and undone rows.
         conn.execute("BEGIN")
         try:
             table = _session_table(conn)
@@ -452,8 +452,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     transcript.superseded = superseded
     # The title an older reader derived from the notes it left in the text.
     transcript.auto_titles |= {title_from(first_user_text(before), "Hermes session")}
-    # Track Hermes AUTOINCREMENT row ids as monotonic cursors so consecutive undos never
-    # lose new turns, Studio edits survive rebases, and Studio deletions are not resurrected.
+    # Undo walks back to smaller ids, so the undone set, not its max, names the revision.
     transcript.cursors = tuple(int(turn[0]) for turn in turns if turn[2])
     if undone_ids:
         transcript.revision = "id:" + ",".join(map(str, undone_ids))

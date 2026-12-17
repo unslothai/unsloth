@@ -74,8 +74,7 @@ class Transcript:
     skipped: dict[str, frozenset[str]] = field(default_factory = dict)
     # {older revision: index after its n-th turn}; resuming at turns would re-send edited ones.
     earlier: dict[str, list[int]] = field(default_factory = dict)
-    # Monotonic per-message source ids (Hermes AUTOINCREMENT ids) for mutable histories where
-    # undos can shrink turn counts; the mark holds the highest imported cursor under "id[:...]".
+    # Monotonic source row ids (Hermes); the mark then holds the highest imported one.
     cursors: tuple[int, ...] = ()
     # Mutable histories (another Unsloth) lose messages; the mark then holds the newest createdAt.
     by_time: bool = False
@@ -419,7 +418,6 @@ def _reread_messages(
     fresh = reread | {m["id"] for m in old[start:]}
     rows = {m["id"]: m for m in stored}
     late = {m["id"]: m for m in _late_tool_results(transcript, stored)}
-    superseded = {m["id"]: m for m in _superseded_rows(transcript, stored)}
     pending = []
     for message in transcript.messages:
         row = rows.get(message["id"])
@@ -456,7 +454,6 @@ def _reseat_parent(
 def _cursor_messages(
     transcript: Transcript, turns: int, revision: str, stored: list[dict]
 ) -> list[dict]:
-    """Incremental sync for sources with monotonic per-message cursors (Hermes SQLite ids)."""
     rows = {m["id"]: m for m in stored}
     present = set(rows)
     by_id = {m["id"]: m for m in transcript.messages}
@@ -469,13 +466,8 @@ def _cursor_messages(
         if is_cursor_mark and revision_changed
         else frozenset()
     )
-    # One-time migration from pre-cursor checkpoints ("" or "undo<max>"):
-    # - "" -> "id" (no undos) and unchanged single-undo "undo<max>" -> "id:<max>" (when no
-    #   earlier row was inserted before `turns`) resume positionally at `turns`, preserving
-    #   both Studio edits and untombstoned Studio deletions.
-    # - Multi-undo / state-changing legacy upgrades have an inherent ambiguity between an
-    #   untombstoned Studio deletion and a new/reactivated turn, so they prioritize preserving
-    #   Studio edits (never replaying stored rows) and never silently dropping new/reactivated turns.
+    # Pre-cursor marks ("" or "undo<max>") count turns: an unchanged history resumes there; else a
+    # Studio deletion looks like a new turn, so re-add rather than drop.
     curr_undone = _undone_ids(transcript.revision)
     legacy_undo_max = (
         int(revision[4:])
