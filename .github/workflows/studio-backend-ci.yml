@@ -423,7 +423,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The test_ggu* globs were split from rest (2026-12-17); see the comment above rest-4.
+          # test_ggu*, and test_aut*, test_fp8*, test_ada* in rest-2, split from rest at its 2100 s cap
+          # (2026-12-17). File roots as in rest-4; test_ggu*[!o]o.py brings back test_gguf_packed_offload_auto.py.
           - shard: studio-install
             selection: >-
               tests/studio/install
@@ -527,12 +528,6 @@ jobs:
               tests/test_pef*.py
               tests/test_lor*[!o].py
               tests/test_pyt*.py
-          # Split from rest again (2026-12-17): rest's job took 1471-2196 s (median 1995 s) over the last
-          # day and a staging run hit the 2100 s cap with 12767 passed. Measured on 4 workers, rest was
-          # 2691 test-seconds; test_ggu* (366) moved to studio-install (job median 880 s) and
-          # test_aut*, test_fp8* and test_ada* (153 + 133 + 103) to rest-2 (job median 1309 s), about 28%
-          # of rest. Same file-root rule as rest-4: the [!o] skips their *_gloo.py files
-          # (distributed-cpu-ci.yml's), and test_ggu*[!o]o.py brings back test_gguf_packed_offload_auto.py.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
