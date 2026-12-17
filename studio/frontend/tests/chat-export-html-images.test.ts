@@ -44,7 +44,10 @@ const TURNS = [
     parentId: "u1",
     role: "assistant",
     content: [{ type: "text", text: "The y axis starts at 50." }],
-    metadata: { responseDetails: { modelId: "unsloth/Qwen3-8B-GGUF", modelLabel: "Qwen3-8B-GGUF" } },
+    metadata: {
+      responseDetails: { modelId: "unsloth/Qwen3-8B-GGUF", modelLabel: "Qwen3-8B-GGUF" },
+      modelStamp: { modelId: "unsloth/Qwen3-8B-GGUF", ggufVariant: "UD-Q4_K_XL" },
+    },
   },
   {
     id: "u2",
@@ -150,7 +153,7 @@ test("HTML and PDF chat exports keep the pictures in the chat", async () => {
 test("saved replies name their model in HTML and PDF exports", async () => {
   const { html, pdf } = await exportedBodies();
   for (const document of [html, pdf]) {
-    assert.ok(document.includes('Assistant <span class="response-model">Qwen3-8B-GGUF</span>'));
+    assert.ok(document.includes('Assistant <span class="response-model">Qwen3-8B-GGUF UD-Q4_K_XL</span>'));
     assert.ok(document.includes('Assistant <span class="response-model">orpheus-3b-0.1-ft</span>'));
   }
 });

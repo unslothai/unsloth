@@ -147,3 +147,19 @@ test("a reply is labelled as its details sheet shows it, audio replies by their 
   assert.equal(replyModelLabel(reply({ modelStamp: { modelId: "unsloth/orpheus-3b-0.1-ft-GGUF" } })), "unsloth/orpheus-3b-0.1-ft-GGUF");
   assert.equal(replyModelLabel(reply({})), undefined);
 });
+
+test("a GGUF reply's label carries its quant once", () => {
+  const reply = (custom: Record<string, unknown>) => ({ id: "a", role: "assistant", metadata: { custom } });
+  const details = { modelId: "unsloth/gemma-4-E2B-it-GGUF", modelLabel: "gemma-4-E2B-it-GGUF" };
+  const stamp = (ggufVariant: string) => ({ modelId: "unsloth/gemma-4-E2B-it-GGUF", ggufVariant });
+  assert.equal(
+    replyModelLabel(reply({ responseDetails: details, modelStamp: stamp("UD-Q4_K_XL") })),
+    "gemma-4-E2B-it-GGUF UD-Q4_K_XL",
+  );
+  assert.equal(replyModelLabel(reply({ responseDetails: details, modelStamp: stamp("Q4_K_M") })), "gemma-4-E2B-it-GGUF Q4_K_M");
+  assert.equal(
+    replyModelLabel(reply({ responseDetails: { modelId: "x", modelLabel: "gemma-4-E2B-it-UD-Q4_K_XL" }, modelStamp: stamp("UD-Q4_K_XL") })),
+    "gemma-4-E2B-it-UD-Q4_K_XL",
+  );
+  assert.equal(replyModelLabel(reply({ responseDetails: { modelId: "x", modelLabel: "Qwen3-0.6B" } })), "Qwen3-0.6B");
+});

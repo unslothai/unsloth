@@ -50,16 +50,20 @@ export function messageModelStamp(message: MessageLike): ModelStamp | null {
   };
 }
 
-/** The details sheet's label; audio replies have no response details, only a stamp. */
+/** The details sheet's label plus the GGUF quant, as the switch caption writes it; audio replies have only a stamp. */
 export function replyModelLabel(message: MessageLike): string | undefined {
   const details = record(record(record(message.metadata)?.custom)?.responseDetails);
   const stamp = messageModelStamp(message);
-  return (
+  const name = (
     text(details?.modelLabel) ??
     text(details?.responseModelId) ??
     stamp?.label ??
     stamp?.modelId
   )?.trim();
+  const quant = stamp?.ggufVariant?.trim();
+  return name && quant && !name.toLowerCase().includes(quant.toLowerCase())
+    ? `${name} ${quant}`
+    : name;
 }
 
 export function sameModel(a: ModelStamp, b: ModelStamp): boolean {
