@@ -2,8 +2,13 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 """Every appearance setting is measured by the long-chat gate or allowlisted with a reason (no browser)."""
 
+import json
+import shutil
+import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -100,3 +105,29 @@ def test_holiday_palette_modes_run_in_season():
         mode = by_name[cov.palette_mode(palette)]
         assert mode["set"]["palette"] == palette and mode["set"]["season"] == "christmas"
         assert cov.ROOT_FLAGS[f"data-palette={palette}"] == mode["name"]
+
+
+def test_christmas_shim_puts_the_app_clock_in_season(tmp_path):
+    if shutil.which("node") is None:
+        pytest.skip("node not installed")
+    season = am.REPO / "studio/frontend/src/features/holiday/season.ts"
+    script = tmp_path / "shim.mjs"
+    script.write_text(
+        f"""globalThis.Date = new Proxy(Date, {{ get: (t, p, r) => (p === "now" ? () => t.UTC(2026, 5, 15, 9) : Reflect.get(t, p, r)),
+  construct: (t, a, nt) => Reflect.construct(t, a.length ? a : [t.UTC(2026, 5, 15, 9)], nt) }});
+({am.CHRISTMAS_SHIM})();
+const {{ phaseOn }} = await import({json.dumps(season.as_uri())});
+const n = new Date();
+console.log(JSON.stringify([phaseOn(n), n.getMonth(), n.getDate(), new Date(Date.now()).getDate(),
+  typeof Date(), n instanceof Date, new Date(2020, 5, 1).getMonth(), Date.UTC(2020, 0, 1)]));
+""",
+        encoding = "utf-8",
+    )
+    out = subprocess.run(
+        ["node", "--experimental-strip-types", "--no-warnings", str(script)],
+        capture_output = True,
+        text = True,
+        timeout = 60,
+        check = True,
+    ).stdout
+    assert json.loads(out) == ["christmas", 11, 20, 20, "string", True, 5, 1577836800000]
