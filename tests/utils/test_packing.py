@@ -1403,6 +1403,8 @@ def test_hybrid_varlen_active_enables_packing(monkeypatch):
 @pytest.mark.parametrize("varlen_active", [True, False])
 @pytest.mark.parametrize("env", ["1", "0"])
 def test_pack_padded_verdict_follows_hybrid_packing(monkeypatch, varlen_active, env):
+    """The block-graph collator packs padded rows only where packing is allowed: a hybrid model
+    without its varlen shim (or the opt-in off) gets no verdict to pack."""
     monkeypatch.setenv("UNSLOTH_BLOCK_CUDAGRAPHS_PACK_PADDED", env)
     monkeypatch.setattr(trainer_module, "_chunked_loss_bypasses_forward", lambda config: False)
     monkeypatch.setattr(

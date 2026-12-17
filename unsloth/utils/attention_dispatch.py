@@ -2306,6 +2306,7 @@ def _packed_static_ok_eager(
     window,
     impl = None,
 ):
+    """Probe: flash varlen gives bit-identical rows and grads for the static packed layout, once per shape and impl."""
     key = (device_index, dtype, head_dim, n_heads, n_kv_heads, window, impl)
     if key not in _PACKED_STATIC_OK:
         from .hf_packed_attention import _flash_varlen, _no_saved_tensor_hooks

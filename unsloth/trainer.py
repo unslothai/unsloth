@@ -2512,7 +2512,8 @@ def _patch_sft_trainer_auto_packing(trl_module):
         if config_arg is not None and os.environ.get(
             "UNSLOTH_BLOCK_CUDAGRAPHS_PACK_PADDED", "0"
         ).strip().lower() in ("1", "true", "yes", "on"):
-            # Padded rows pack only where packing itself is allowed (hybrid models need their varlen shim).
+            # The block-graph collator packs padded rows only where packing itself is allowed
+            # (hybrid models need their varlen shim; mixing or text-prepended mRoPE rows never).
             pack_padded_ok = (
                 not blocked and boundary_blocker is None and per_document_blocker is None
             )

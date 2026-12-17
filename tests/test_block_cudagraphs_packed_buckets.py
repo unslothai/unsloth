@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
+"""Packed rows in block CUDA graphs, CPU only: bucketed lengths, static cu_seqlens, auto mode probing across them."""
+
 import importlib.util
 import os
 import sys
@@ -262,6 +264,7 @@ def test_forced_graphs_keep_static_packed_rows_and_drop_plain_ones(monkeypatch):
 
 
 def test_new_graph_shape_needs_free_memory(monkeypatch):
+    """Each new batch shape records more graphs into the shared pool: graphs turn off under the memory margin."""
     marked = _dispatch_stub(monkeypatch)
     monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "on")
     layers, calls = _harness(monkeypatch, forced = True)
@@ -324,6 +327,8 @@ def test_padded_rows_become_one_packed_row(monkeypatch):
 
 @pytest.mark.parametrize("verdict", [True, False, None])
 def test_collator_packs_padded_rows_only_where_the_trainer_allows_packing(monkeypatch, verdict):
+    """The SFT trainer's packing verdict (hybrid models without their varlen shim, rows that mix
+    documents, other trainers: no verdict) decides whether padded rows may become one packed row."""
     monkeypatch.setattr(bc, "_PACK_PADDED", True)
 
     class Args:
@@ -349,6 +354,7 @@ def test_collator_packs_padded_rows_only_where_the_trainer_allows_packing(monkey
 
 @pytest.mark.parametrize("where", ["config", "text_config", "call", "off"])
 def test_packed_rows_with_router_aux_loss_keep_their_length(monkeypatch, where):
+    """The router load balancing loss counts every packed_seq_lengths token: no pad document then."""
     model = _Model().train()
     batch = _packed()
     if where == "config":
@@ -403,6 +409,7 @@ def test_padded_rows_not_packed(monkeypatch, case):
 
 @pytest.mark.parametrize("varlen", ["compiled", "stock", "none"])
 def test_padded_rows_stay_packed_after_graphs_turn_off(monkeypatch, varlen):
+    """Graphs off (GPU-bound): padded rows still pack, but only while packed rows run the compiled varlen block."""
     monkeypatch.setattr(bc, "_PACK_PADDED", True)
     bc._CUDAGRAPH_STATE["auto"]["phase"] = "off"
     assert not bc.graph_buckets_wanted()
@@ -428,6 +435,7 @@ def test_padded_rows_stay_packed_after_graphs_turn_off(monkeypatch, varlen):
 
 
 def test_packed_row_buckets_past_max_seq_length(monkeypatch):
+    """Packed metadata lets the fast forward take an overlong row, so the limit is per document."""
     monkeypatch.setattr(bc, "_PACK_PADDED", True)
     model = _Model().train()
     model.max_seq_length = 100

@@ -735,6 +735,7 @@ def graph_buckets_wanted():
 
 
 def _pack_padded_without_graphs():
+    """Keep packing padded rows after auto mode turns graphs off, while every packed row runs the compiled varlen block."""
     if not (_PACK_PADDED and _PACKED_GRAPHS and _WRAPPED_CLASSES):
         return False
     stats = getattr(sys.modules.get(_DISPATCH_MODULE), "PACKED_BLOCK_STATS", None)
@@ -788,6 +789,7 @@ def _padded_to_packed(inputs, ids, mask):
 
 
 def _router_aux_loss_on(model, inputs):
+    """The MoE router auxiliary loss runs on this batch (output_router_logits per call or on the config)."""
     if inputs.get("output_router_logits"):
         return True
     config = getattr(model, "config", None)
@@ -805,7 +807,11 @@ def bucket_training_inputs(
     training = None,
     pack_padded = False,
 ):
-    """The train collator passes training=True: the Trainer fetches batches after an evaluation, before model.train()."""
+    """Right-pads a training micro batch (padded rows or a packed row) to a bucket length; anything else comes back unchanged.
+    `training=None` reads `model.training`; the train dataloader's collator passes True, since the
+    Trainer fetches the batches after an evaluation before switching the model back to train mode.
+    `pack_padded`: padded rows may become one packed row (UNSLOTH_BLOCK_CUDAGRAPHS_PACK_PADDED), only
+    where the trainer found packing allowed for this model."""
     try:
         if not isinstance(inputs, Mapping):
             return inputs
@@ -1246,6 +1252,7 @@ def _release_graph_pool():
 
 
 def _packed_graphable(kwargs):
+    """Packed row laid out statically by prepare_packed_block: its graphs are recorded once per bucket."""
     prepared = kwargs.get(_PACKED_BLOCK_KWARG)
     if (
         not _PACKED_GRAPHS
