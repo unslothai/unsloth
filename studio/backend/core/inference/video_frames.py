@@ -17,9 +17,7 @@ NONFINITE_CHECK_ENV = "UNSLOTH_VIDEO_NONFINITE_CHECK"
 
 
 def default_video_track(container: Any, switch: str) -> int:
-    """Video ordinal for PyAV decode(video=...), independent of intervening audio tracks."""
     videos = container.streams.video
-    # "0": always decode the first video stream, not the one the container marks as default.
     if len(videos) > 1 and os.environ.get(switch, "1") != "0":
         for index, stream in enumerate(videos):
             flags = getattr(stream, "disposition", 0) or 0
