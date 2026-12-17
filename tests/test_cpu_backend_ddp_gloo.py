@@ -65,9 +65,7 @@ if world > 1:
     dist.destroy_process_group()
 sys.stdout.flush()
 sys.stderr.flush()
-# The run is done and its result is on disk. Interpreter teardown can still hit std::terminate on a joinable C++
-# thread ("terminate called without an active exception", exit -6) even after destroy_process_group (#17244, the
-# TP gloo suite), which failed this test once its training had finished: skip teardown.
+# Teardown can still std::terminate on a joinable gloo thread (exit -6) after destroy_process_group (#17244).
 os._exit(0)
 """
 
