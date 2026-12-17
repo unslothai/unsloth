@@ -171,7 +171,7 @@ test("Settings has an Assistants page: default assistant, chat chips, import and
   const read = (path: string) => readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8");
   const dialog = read("features/settings/settings-dialog.tsx");
   assert.match(dialog, /assistants: \(\) =>\s*import\("\.\/tabs\/assistants-tab"\)/);
-  assert.match(dialog, /"characters",\s*"assistants",\s*"keyboard-shortcuts",/);
+  assert.match(dialog, /headingKey: "settings\.navGroups\.assistants",\s*ids: \["assistants", "computer-use", "characters"\]/);
   const tab = read("features/settings/tabs/assistants-tab.tsx");
   for (const piece of ["AssistantToolSettings", "ThinkingPicker"]) {
     assert.match(tab, new RegExp(`<${piece}\\b`), piece);

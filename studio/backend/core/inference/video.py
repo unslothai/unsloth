@@ -53,6 +53,7 @@ from loggers import get_logger
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 
 from .diffusion_int8_attention import annotate_resolved as int8_annotate_resolved
+from .diffusion_int8_cutlass_preraced import video_load_scope as preraced_video_load_scope
 from .diffusion_int8_attention import resolve_policy as int8_attention_policy
 from .diffusion_int8_attention import resolved_entry as int8_resolved_entry
 from .diffusion_attention import (
@@ -4252,6 +4253,33 @@ def _h3_device_capacity_bytes(device: str) -> Optional[int]:
         return max(0, total - (_user_budget_reserve_mib(total >> 20) << 20))
     except Exception:  # noqa: BLE001 -- an unreadable card decides nothing
         return None
+
+
+# "0" uploads MiniMax-H3's whole-set-resident pipeline from the private checkpoint mappings, as before.
+H3_SHARED_UPLOAD_ENV = "UNSLOTH_VIDEO_H3_SHARED_UPLOAD"
+
+
+def _h3_place_whole_set(
+    pipe: Any,
+    device: str,
+    log: Any = None,
+) -> None:
+    """``pipe.to(device)``, first re-pointing clean private safetensors views at shared ones (ROCm only).
+
+    This loader bypasses ``apply_memory_plan``; a ROCm upload from a MAP_PRIVATE page breaks copy-on-write and turns
+    the checkpoint into anonymous memory."""
+    if (os.environ.get(H3_SHARED_UPLOAD_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    ):
+        try:
+            from .rocm_shared_mapping import share_pipeline_mapped_weights
+            share_pipeline_mapped_weights(pipe, log if log is not None else logger)
+        except Exception:  # noqa: BLE001 - the private views upload as before
+            pass
+    pipe.to(device)
 
 
 def _h3_dense_denoiser_fits(sizes: Optional[tuple[int, int]], free_bytes: Optional[int]) -> bool:
@@ -8484,6 +8512,7 @@ class VideoBackend:
     @with_load_selection
     @scoped_local_files_only
     @vram_budget_scope("video", load = True)
+    @preraced_video_load_scope
     def _run_load(self, **kwargs: Any) -> None:
         token = kwargs.get("_load_token")
         # This load's own event: a later load replaces self._cancel_event rather than clearing it.
@@ -15695,7 +15724,7 @@ class VideoBackend:
             )
             if whole_set_resident:
                 # If it fits, skip enable_auto_cpu_offload (host RAM); pipe.to is safe at load, not mid-block.
-                pipe.to(device)
+                _h3_place_whole_set(pipe, device, logger)
                 offload_policy = "none"
                 # Resident and hookless, which is the condition the regional compile needs.
                 denoiser_pinned = denoiser is not None

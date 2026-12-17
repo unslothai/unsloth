@@ -10791,6 +10791,37 @@ def _transformers_imports_torchaudio_at_import():
     return False
 
 
+def disable_unloadable_mslk():
+    """Make an unloadable installed mslk behave as if uninstalled."""
+    if "mslk" in sys.modules:
+        return False
+    try:
+        if importlib.util.find_spec("mslk") is None:
+            return False
+    except Exception:
+        return False
+    try:
+        import mslk  # noqa: F401
+        return False
+    except Exception as exc:
+        error = exc
+    for _stale in [n for n in list(sys.modules) if n == "mslk" or n.startswith("mslk.")]:
+        sys.modules.pop(_stale, None)
+    sys.modules["mslk"] = None
+    try:
+        warnings.warn(
+            "Unsloth: mslk is installed but its library does not load with this torch, so it is "
+            "disabled for this process (torchao and xFormers treat it as missing). "
+            "`unsloth install-kernels xformers` installs a matching mslk, or `pip uninstall mslk` "
+            "removes it where none is published for this torch. "
+            f"Original error: {str(error)[:300]}",
+            stacklevel = 2,
+        )
+    except Exception:
+        pass
+    return True
+
+
 def disable_torchaudio_if_cuda_mismatched():
     """Make a CUDA-mismatched torchaudio behave as if uninstalled.
 

@@ -119,6 +119,9 @@ from core.inference.mcp_client import (
     stdio_mcp_enabled,
     tool_ui_resource_uri,
     tool_visible_to,
+    disabled_tool_names,
+    tool_enabled,
+    sign_in_required,
 )
 from storage import mcp_servers_db
 from utils.account_context import (
@@ -14689,6 +14692,8 @@ def _mcp_summary(description: str, limit: int = _MCP_SUMMARY_CHARS) -> str:
 
 
 def _mcp_cached_tool(server: dict, tool_name: str) -> dict | None:
+    if not tool_enabled(server, tool_name):
+        return None
     for tool in get_cached_tools(server["id"]) or []:
         if tool.get("name") == tool_name and tool_visible_to(tool, "model"):
             return public_tool(server, tool)
@@ -15042,7 +15047,7 @@ def _mcp_server_allowed(server: dict, include_stdio: bool = True) -> bool:
     return not _runs_local_mcp(server) or (include_stdio and stdio_mcp_enabled())
 
 
-def _catalog_tools(server: dict) -> list[dict] | None:
+def _listed_tools(server: dict) -> list[dict] | None:
     if runtime := hosted_runtime(server):
         return runtime.tools()
     if hosted_blender.is_server(server):
@@ -15050,6 +15055,14 @@ def _catalog_tools(server: dict) -> list[dict] | None:
         from integrations.blender import runtime_ready
         return hosted_blender.tools() if runtime_ready() else None
     return get_cached_tools(server["id"])
+
+
+def _catalog_tools(server: dict) -> list[dict] | None:
+    tools = _listed_tools(server)
+    disabled = disabled_tool_names(server)
+    if tools is None or not disabled:
+        return tools
+    return [tool for tool in tools if not (isinstance(tool, dict) and tool.get("name") in disabled)]
 
 
 def _cached_mcp_catalog() -> list[dict]:
@@ -15340,7 +15353,7 @@ def _mcp_listed_resources(server: dict) -> list[dict]:
     """Readable resources; none when the server ships its own tool by that name."""
     tools = get_cached_tools(server["id"])
     resources = get_cached_resources(server["id"])
-    if tools is None or not resources:
+    if tools is None or not resources or MCP_RESOURCE_TOOL in disabled_tool_names(server):
         return []
     if any(
         isinstance(tool, dict)
@@ -15405,6 +15418,10 @@ def _mcp_read_resource(server: dict, arguments, url: str, headers, **kwargs) -> 
     try:
         resource = read_resource_sync(url, headers, uri, **kwargs)
     except Exception as exc:  # noqa: BLE001 - every failure goes back to the model
+        if (needs_sign_in := sign_in_required(exc)) is not None:
+            return (
+                f"Error: reading MCP resource '{uri}' did not run: {needs_sign_in} Tell the user."
+            )
         return f"Error: reading MCP resource '{uri}' failed: {exc or type(exc).__name__}"
 
     def _shown(text, blob, mime) -> str:
@@ -15599,7 +15616,9 @@ async def _discover_mcp_tools(server: dict) -> list[dict]:
     return await list_tools_async(
         url = server["url"],
         headers = parse_server_headers(server),
-        timeout = probe_timeout(server["url"], bool(server.get("use_oauth"))),
+        timeout = probe_timeout(
+            server["url"], bool(server.get("use_oauth")), server.get("oauth_flow")
+        ),
         use_oauth = bool(server.get("use_oauth")),
         **oauth_client_kwargs(server),
     )
@@ -16069,6 +16088,8 @@ def execute_tool(
             return f"Error: MCP server '{display}' is outside this run's selection"
         if not _mcp_server_allowed(server):
             return f"Error: stdio MCP server '{display}' is disabled on this host"
+        if not tool_enabled(server, tool_name):
+            return f"Error: the '{tool_name}' tool of MCP server '{display}' is turned off"
         if runtime := hosted_runtime(server):
             result = runtime.call(
                 tool_name,
@@ -16137,6 +16158,8 @@ def execute_tool(
                 and row.get("url") == url
                 and parse_server_headers(row) == headers
                 and bool(row.get("use_oauth")) == use_oauth
+                and tool_enabled(row, tool_name)
+                and (not use_oauth or oauth_client_kwargs(row) == oauth_client_kwargs(server))
                 and _image_still_approved(row)
                 and not mcp_project_excludes(server_id, session_id)
             )
@@ -16158,6 +16181,9 @@ def execute_tool(
             return _fit_result_to_room(_drop_forged_ui_sentinels(body), name)
 
         def _call(call_name: str, call_args: dict) -> str:
+            options = oauth_client_kwargs(server)
+            if output_callback and options.get("oauth_scopes"):
+                options["google_approval"] = (session_id, output_callback)
             return call_tool_sync(
                 url = url,
                 headers = headers,
@@ -16167,7 +16193,7 @@ def execute_tool(
                 use_oauth = use_oauth,
                 cancel_event = cancel_event,
                 scope = mcp_scope,
-                **oauth_client_kwargs(server),
+                **options,
                 config_check = _config_current,
                 ui_resource_uri = tool_ui_resource_uri(mcp_tool_definition(server_id, call_name)),
             )

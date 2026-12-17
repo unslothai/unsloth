@@ -256,7 +256,7 @@ import {
   sortProjectsByActivity,
   useChatProjects,
 } from "@/features/chat/hooks/use-chat-projects";
-import { NewProjectDialog } from "@/features/chat/components/new-project-dialog";
+import { NewProjectDialog } from "@/features/chat/components/lazy-project-dialogs";
 import { ResearchMessage } from "@/features/chat/components/research-message";
 import {
   DeepResearchComposerButton,
@@ -548,6 +548,7 @@ import {
   PlusItemText,
   plusOffText,
   PlusMenuFooter,
+  PlusMenuSettingsButton,
   PlusSubContent,
   PlusMenuGroup,
   PlusMenuQueryContext,
@@ -7417,12 +7418,14 @@ const ComposerToolsMenu: FC<{
   const searchOn = (on: boolean) => search.query !== "" || !on;
   // Outside the panel, so the MCP and Skills dialogs survive it closing.
   const mcpMenu = useMcpMenu({ watch: false, openDialog: afterPlusPanelCloses });
+  const connectorsShown = plusPins.mcp !== false && !mcpDisabled;
   const [skillsDialogOpen, setSkillsDialogOpen] = useState(false);
   const setPlusMenuOpen = (open: boolean) => {
     setPlusOpen(open);
     if (open) {
       finishPlusMenuHint();
       void refreshRecentPrompts();
+      if (connectorsShown) void mcpMenu.refresh();
     } else {
       search.reset();
     }
@@ -7836,13 +7839,14 @@ const ComposerToolsMenu: FC<{
       rows: group.items.flatMap((id) => (id === "tools" ? [id, ...Object.keys(contextualRows)] : [id])).filter(rowShown),
     }))
     .filter((group) => group.rows.length > 0);
+  const connectors = connectorsShown ? mcpMenu.renderConnectors(query, () => setPlusMenuOpen(false)) : null;
   const { matches: skillMatches, pending: skillsPending } = usePlusSkillMatches(
     query,
     // Like the tool pills: unknown until a model loads, so list skills rather than nothing.
     skillsSwitchOn && (supportsTools || !modelLoaded),
     supportsTools || !modelLoaded,
   );
-  const noResults = !!query && groups.length === 0 && skillMatches.length === 0 && !skillsPending && !imagePickerOpen;
+  const noResults = !!query && groups.length === 0 && skillMatches.length === 0 && !skillsPending && !imagePickerOpen && !connectors;
   usePlusCloseOnNoResults(noResults, () => setPlusMenuOpen(false));
   const flatMenu = !groups[0]?.heading;
   return (
@@ -7893,6 +7897,7 @@ const ComposerToolsMenu: FC<{
             : undefined
         }
         className="unsloth-plus-menu composer-plus-menu w-[calc(420px*var(--ui-space-scale,1))]"
+        outside={imagePickerOpen ? null : <PlusMenuSettingsButton />}
         ref={search.contentRef}
         data-plus-flat={flatMenu || query ? "" : undefined}
         data-plus-quiet={noResults ? "" : undefined}
@@ -7912,7 +7917,8 @@ const ComposerToolsMenu: FC<{
         {imagePickerOpen ? <CreateImageModelPicker onClose={() => setPlusMenuOpen(false)} /> : (
         <PlusMenuQueryContext.Provider value={query}>
         {groups.map((group, index) => (
-          <PlusMenuGroup key={group.heading ?? `top-${index}`}>
+          <Fragment key={group.heading ?? `top-${index}`}>
+          <PlusMenuGroup>
             {query || !group.heading ? null : (
               <PlusMenuSection>{plusHeadingLabel(group.heading, headingLabels)}</PlusMenuSection>
             )}
@@ -7922,7 +7928,10 @@ const ComposerToolsMenu: FC<{
               </Fragment>
             ))}
           </PlusMenuGroup>
+          {index === 0 && connectors ? <PlusMenuGroup>{connectors}</PlusMenuGroup> : null}
+        </Fragment>
         ))}
+        {groups.length === 0 && connectors ? <PlusMenuGroup>{connectors}</PlusMenuGroup> : null}
         {skillMatches.length > 0 && (query || plusPins.skills !== false) ? (
           <PlusMenuGroup>
             {query ? null : <PlusMenuSection>{t("skills.title")}</PlusMenuSection>}

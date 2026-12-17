@@ -5785,6 +5785,9 @@ class _TrackedCancel:
             self._slot = routed_slot.get()
             if self._slot is not None:
                 with model_slots.lock:
+                    # Admission and the stream can briefly track the same cancellation event.
+                    refs = self._slot.generation_refs
+                    refs[self.event] = refs.get(self.event, 0) + 1
                     self._slot.generations.add(self.event)
         if should_cancel:
             self.event.set()
@@ -5808,7 +5811,11 @@ class _TrackedCancel:
             self._active.__exit__(*exc)
         if self._slot is not None:
             with model_slots.lock:
-                self._slot.generations.discard(self.event)
+                refs = self._slot.generation_refs
+                refs[self.event] -= 1
+                if not refs[self.event]:
+                    del refs[self.event]
+                    self._slot.generations.discard(self.event)
             self._slot = None
         return False
 
@@ -11123,6 +11130,40 @@ def _omit_tool_images(messages) -> None:
         )
 
 
+def _image_history_end(messages, is_user_turn = lambda m: m.role == "user") -> int:
+    # Trailing assistant or consecutive user messages stay in the current turn.
+    seen_prompt = False
+    for index in range(len(messages) - 1, -1, -1):
+        message = messages[index]
+        if is_user_turn(message):
+            seen_prompt = True
+        elif seen_prompt and message.role == "assistant":
+            return index + 1
+    return 0
+
+
+def _omit_image_history_requested(request) -> bool:
+    return getattr(request, "headers", {}).get("x-unsloth-omit-earlier-images") == "true"
+
+
+def _requires_image_input(messages, request) -> bool:
+    start = _image_history_end(messages) if _omit_image_history_requested(request) else 0
+    return _messages_have_image(m for m in messages[start:] if m.role != "tool")
+
+
+def _omit_earlier_turn_images(messages) -> bool:
+    omitted = False
+    for message in messages[: _image_history_end(messages)]:
+        if not _messages_have_image((message,)):
+            continue
+        # A note, not "": an emptied assistant is dropped later, leaving two user turns adjacent.
+        message.content = [
+            part for part in message.content if not isinstance(part, ImageContentPart)
+        ] or TOOL_RESULT_IMAGE_OMITTED
+        omitted = True
+    return omitted
+
+
 def _messages_have_remote_image(messages) -> bool:
     return any(
         isinstance(m.content, list)
@@ -11314,6 +11355,31 @@ def _anthropic_top_level_image_location(payload) -> Optional[str]:
                 if block.type == "image":
                     return f"messages.{ordinals[i] if i < len(ordinals) else i}.content.{j}.image"
     return None
+
+
+def _anthropic_asks(message) -> bool:
+    return message.role == "user" and not (
+        isinstance(message.content, list)
+        and message.content
+        and all(block.type == "tool_result" for block in message.content)
+    )
+
+
+def _anthropic_message_has_image(message) -> bool:
+    return isinstance(message.content, list) and any(b.type == "image" for b in message.content)
+
+
+def _anthropic_latest_turn_has_image(payload) -> bool:
+    turn = payload.messages[_image_history_end(payload.messages, _anthropic_asks) :]
+    return any(_anthropic_message_has_image(message) for message in turn)
+
+
+def _omit_anthropic_earlier_turn_images(messages) -> None:
+    for message in messages[: _image_history_end(messages, _anthropic_asks)]:
+        if _anthropic_message_has_image(message):
+            message.content = [
+                b for b in message.content if b.type != "image"
+            ] or TOOL_RESULT_IMAGE_OMITTED
 
 
 def _anthropic_local_image_payloads(payload) -> list[str]:
@@ -12026,6 +12092,15 @@ def _loaded_satisfies(requested: str) -> bool:
                 # The tag itself is the whole name, so a quant suffix on top of it names nothing.
                 return still_tagged and not looks_like_quant(variant)
             return _ollama_request_is_resident(requested, llama_backend)
+        build = getattr(llama_backend, "hf_variant", None)
+        if (
+            identifier
+            and build
+            and variant is None
+            and requested == f"{identifier}:{build}"
+            and _looks_like_local_path(identifier)
+        ):
+            return True
         if not _matches_any(requested, candidates) and not _matches_any(base, candidates):
             return False
         if variant and not looks_like_quant(variant):
@@ -12986,7 +13061,7 @@ async def _maybe_auto_switch_model(
     the chat route, the only one an NPU model serves; ``npu_request_check``
     refuses a request an NPU target would reject once loaded, given its catalog entry.
     """
-    # A text-only GGUF reads tool-result images as a note, so only audio or video needs its mmproj.
+    # Text-only GGUFs read tool-result images as a note, so only audio or video needs mmproj.
     gguf_requires_vision = (
         (require_audio_input or require_video) if tool_images_only else require_vision
     )
@@ -20756,6 +20831,30 @@ async def load_model_gated(
             sink_token = eviction_sink.set(evicted_slots)
             replaced_token = _replaced_primary_sink.set(replaced_slots)
             # Check after waiting: another account's accepted load may now be resident.
+            if request.expected_resident is not None:
+                # Run status in its own task so its routing context cannot leak into this request.
+                current = await asyncio.create_task(get_status(current_subject))
+                if (
+                    isinstance(current, InferenceStatusResponse)
+                    and not current.active_model
+                    and not current.model_identifier
+                    and current.serving_checkpoints
+                ):
+                    current = await asyncio.create_task(
+                        get_status(current_subject, model = current.serving_checkpoints[0])
+                    )
+                if (
+                    not isinstance(current, InferenceStatusResponse)
+                    or (
+                        current.model_identifier or current.native_load_id,
+                        current.gguf_variant,
+                    )
+                    != request.expected_resident
+                ):
+                    raise HTTPException(
+                        status_code = 409,
+                        detail = "The loaded model changed. Reopen the model picker and try again.",
+                    )
             if request.require_idle:
                 await asyncio.to_thread(_require_idle_for_load, attempt)
                 # Media can claim the GPU outside the chat gate, up to the instant of handoff.
@@ -23049,6 +23148,7 @@ async def _load_model_impl(
             # Audio detection moved into load_model under _serial_load_lock (#5642).
             _gguf_audio = llama_backend._audio_type
             _gguf_is_audio = llama_backend._is_audio
+            llama_backend._native_load_id = uuid.uuid4().hex if native_grant_backed else None
             llama_backend._native_display_label = model_log_label if native_grant_backed else None
             llama_backend._native_grant_backed = bool(native_grant_backed)
             # Provenance is load-time; re-deriving per poll flips if the dir disappears.
@@ -25478,14 +25578,29 @@ async def get_api_monitor(current_subject: str = Depends(get_current_subject)):
 
 
 @studio_router.get("/sampling-defaults")
-async def get_sampling_defaults(model: str, current_subject: str = Depends(get_current_subject)):
+async def get_sampling_defaults(
+    model: str,
+    recommended: bool = False,
+    variant: Optional[str] = None,
+    current_subject: str = Depends(get_current_subject),
+):
     """The sampling a /v1 request naming ``model`` gets for every field it leaves out.
+
+    ``recommended`` answers with only the model's own recommendation (``load_inference_config``), for
+    a model that need not be loaded: no pins, saved values or Extra Arguments on top.
 
     The same resolution the request path applies (operator ``UNSLOTH_SAMPLING_*`` pins, saved
     sampling, the loaded model's Extra Arguments, its recommendation, then the schema default), so
     the API page's example request shows the values a client would actually get.
     Off-loop: the first read of a model loads its YAML.
     """
+    if recommended:
+        from utils.inference.inference_config import _recommended_sampling
+
+        # The quant matters: a low-bit Qwen4 GGUF gets loop-guard sampling.
+        if variant:
+            return await asyncio.to_thread(_recommended_sampling, model, variant)
+        return await asyncio.to_thread(_recommended_sampling, model)
     # A kept model answers its own requests: route as the request path does, so the backend getters
     # below read that slot rather than the primary.
     await _route_to_extra_slot(model, touch = False)
@@ -26104,6 +26219,20 @@ def _slot_entries_and_checkpoints() -> "tuple[list[dict], dict[str, str], dict[s
     return _slot_model_objects(), checkpoints, quant
 
 
+def _status_is_embedding(llama_backend) -> bool:
+    # Unpooled GGUFs fall back to a header read; status is polled, so read once per file.
+    path = getattr(llama_backend, "_gguf_path", None)
+    cached = getattr(llama_backend, "_status_embedding", None)
+    if cached is not None and cached[0] == path:
+        return cached[1]
+    try:
+        value = bool(llama_backend.is_embedding_gguf)
+    except Exception:
+        value = False
+    llama_backend._status_embedding = (path, value)
+    return value
+
+
 async def _slot_status(current_subject: str):
     """Reports whichever backend (Unsloth or llama-server) is active."""
     on_primary = routed_slot.get() is None
@@ -26210,6 +26339,10 @@ async def _slot_status(current_subject: str):
             return InferenceStatusResponse(
                 active_model = _display_model_id,
                 model_identifier = _reported_model_identifier,
+                native_load_id = getattr(llama_backend, "_native_load_id", None)
+                if _native_grant_backed
+                else None,
+                is_embedding = _status_is_embedding(llama_backend),
                 is_gguf = True,
                 is_local_model = _loaded_is_local_model(
                     llama_backend, _native_grant_backed, _model_id
@@ -34865,7 +34998,9 @@ async def _proxy_to_external_provider(
 
                     def on_prompt(body):
                         nonlocal thought_closers
-                        thought_closers = thought_closers_for(body)
+                        # A flagged continuation resumes the partial, so no generation prompt opens a thought.
+                        if not body.get("continue_final_message"):
+                            thought_closers = thought_closers_for(body)
 
                     overrides["on_prompt"] = on_prompt
                 lines = client.stream_chat_completion(
@@ -36538,6 +36673,40 @@ async def _collect_chat_completion(lines, model: str):
     return JSONResponse(body)
 
 
+@asynccontextmanager
+async def _pin_native_chat_turn(request: Request, expected: Optional[str]):
+    if expected is None:
+        yield
+        return
+    from core.inference.llama_keepwarm import inference_lifecycle_gate
+
+    # Keep the event tracked after the gate releases, until the producer's stream takes over.
+    with ExitStack() as stack:
+        async with inference_lifecycle_gate():
+            backend = get_llama_cpp_backend()
+            if not backend.is_loaded and not _auto_switch_opted_out(request):
+                for slot in model_slots.visible():
+                    if getattr(
+                        slot.llama, "_native_load_id", None
+                    ) == expected and model_slots.reserve(slot):
+                        routed_slot.set(slot)
+                        model_slots.mark_used(slot)
+                        backend = slot.llama
+                        break
+            if (
+                not backend.is_loaded
+                or not getattr(backend, "_native_grant_backed", False)
+                or getattr(backend, "_native_load_id", None) != expected
+            ):
+                raise HTTPException(
+                    status_code = 409, detail = "The loaded model changed. Run unsloth chat again."
+                )
+            event = _chat_cancel_event(request)
+            request.state.generation_cancel_event = event
+            stack.enter_context(_TrackedCancel(event))
+        yield
+
+
 @router.post("/chat/completions", dependencies = [Depends(_refuse_ignored_alias_load_settings)])
 @account_access.gpu_busy_route
 async def openai_chat_completions(
@@ -36569,13 +36738,14 @@ async def openai_chat_completions(
         )
     stream_id = _reserve_resumable_stream(request, collect, current_subject)
     try:
-        response = await produce_openai_chat_completions(
-            payload,
-            request,
-            current_subject,
-            cancel_on_disconnect = stream_id is None,
-            stopped = None if stream_id is None else lambda: resumable_streams.stopped(stream_id),
-        )
+        async with _pin_native_chat_turn(request, payload.expected_native_load_id):
+            response = await produce_openai_chat_completions(
+                payload,
+                request,
+                current_subject,
+                cancel_on_disconnect = stream_id is None,
+                stopped = None if stream_id is None else lambda: resumable_streams.stopped(stream_id),
+            )
     except BaseException:
         resumable_streams.release(stream_id)
         raise
@@ -36888,7 +37058,7 @@ async def produce_openai_chat_completions(
         _tool_images_only = (
             _needs_image
             and not payload.image_base64
-            and not _messages_have_image(m for m in payload.messages if m.role != "tool")
+            and not _requires_image_input(payload.messages, request)
         )
         # Video needs the projector too; its /props gate runs only after load, so refuse before any eviction.
         _needs_video = _request_has_video(payload)
@@ -37807,9 +37977,11 @@ async def produce_openai_chat_completions(
     _supports_tool_passthrough = getattr(
         llama_backend, "supports_tool_passthrough", llama_backend.supports_tools
     )
-    # Before the route split so both paths treat a tool-result image as a note on text-only GGUF.
+    # Before the route split so both paths drop earlier images the same way.
     if using_gguf and not llama_backend.is_vision:
         _omit_tool_images(payload.messages)
+        if _omit_image_history_requested(request) and _omit_earlier_turn_images(payload.messages):
+            _pre_parsed = None
     # Before the passthrough dispatch and the parse, so every later reader sees the fold.
     if using_gguf and _folds_studio_tool_history(payload, llama_backend):
         payload.messages = _folded_studio_tool_messages(payload.messages)
@@ -45558,12 +45730,30 @@ def _responses_function_call_name(
 
 def _responses_apply_patch_description(tool: dict) -> str:
     description = (
-        "Edit files by passing one complete patch in the input field. "
-        "Every added content line must start with +. Example:\n"
+        "Edit files by passing one complete patch in the input field. The patch always starts "
+        "with *** Begin Patch and ends with *** End Patch, with one or more file sections "
+        "between them. Example:\n"
         "*** Begin Patch\n"
-        "*** Add File: path/to/file.txt\n"
+        "*** Add File: path/to/new.py\n"
         "+first line\n"
-        "*** End Patch"
+        "*** Update File: path/to/app.py\n"
+        "@@ def greet(name):\n"
+        '     greeting = "Hello"\n'
+        "-    return greeting\n"
+        '+    return f"{greeting}, {name}"\n'
+        " \n"
+        " \n"
+        "@@ def main():\n"
+        "-    greet()\n"
+        '+    greet("world")\n'
+        "*** Delete File: path/to/old.py\n"
+        "*** End Patch\n\n"
+        "Add File: every line of the new file starts with +.\n"
+        "Update File: start each hunk with @@ and one unchanged line copied exactly from the file "
+        "just above the change (such as its def or class line), or a bare @@. Never put line "
+        "numbers (@@ -1,4 +1,5 @@) or a - or + line on the @@ line. After it, every line starts "
+        "with one character: a space for an unchanged line (a blank line is a single space), - "
+        "for a removed line, + for an added line."
     )
     format_spec = tool.get("format")
     if isinstance(format_spec, dict) and isinstance(format_spec.get("definition"), str):
@@ -46183,8 +46373,26 @@ def _normalise_responses_input(payload: ResponsesRequest) -> list[ChatMessage]:
     turn_text: list[str] = []
     turn_calls: list[dict] = []
 
+    # Ministral ignores tool calls and results when checking user/assistant alternation.
+    active_user = None
+    context_only = False
+
+    def _append_user(content, *, context = False) -> None:
+        nonlocal active_user, context_only
+        if active_user is not None and (context or context_only):
+            merged = _merge_user_content(messages[active_user].content, content)
+            messages[active_user] = ChatMessage(role = "user", content = merged)
+            context_only = context_only and context
+        else:
+            active_user = len(messages)
+            context_only = context
+            messages.append(ChatMessage(role = "user", content = content))
+
     def _flush_assistant_turn() -> None:
+        nonlocal active_user
         if turn_text or turn_calls:
+            if not turn_calls:
+                active_user = None
             messages.append(
                 ChatMessage(
                     role = "assistant",
@@ -46225,6 +46433,18 @@ def _normalise_responses_input(payload: ResponsesRequest) -> list[ChatMessage]:
         if isinstance(item, ResponsesFunctionCallOutputInputItem):
             # Flatten pure text arrays for template compatibility; image URL outputs stay multimodal parts.
             output = _responses_tool_output_content(item.output)
+            if item.call_id is None:
+                tag = f"external_{item.name or 'context'}"
+                if isinstance(output, str):
+                    output = f"<{tag}>{output}</{tag}>"
+                else:
+                    output = [
+                        TextContentPart(type = "text", text = f"<{tag}>"),
+                        *output,
+                        TextContentPart(type = "text", text = f"</{tag}>"),
+                    ]
+                _append_user(output, context = True)
+                continue
             messages.append(
                 ChatMessage(
                     role = "tool",
@@ -46295,7 +46515,7 @@ def _normalise_responses_input(payload: ResponsesRequest) -> list[ChatMessage]:
             continue
 
         if isinstance(item.content, str):
-            messages.append(ChatMessage(role = item.role, content = item.content))
+            _append_user(item.content)
             continue
 
         # Attachments were refused above, so any part still here is one no local route can serve.
@@ -46315,9 +46535,9 @@ def _normalise_responses_input(payload: ResponsesRequest) -> list[ChatMessage]:
         if parts:
             # Legacy templates reject multimodal arrays for some roles.
             if len(parts) == 1 and isinstance(parts[0], TextContentPart):
-                messages.append(ChatMessage(role = item.role, content = parts[0].text))
+                _append_user(parts[0].text)
             else:
-                messages.append(ChatMessage(role = item.role, content = parts))
+                _append_user(parts)
 
     _flush_assistant_turn()
     return _with_system(messages)
@@ -47697,6 +47917,8 @@ async def _responses_stream(
         # Direct pass-through bypasses the openai_chat_completions tool-image note and image gate.
         if not llama_backend.is_vision:
             _omit_tool_images(chat_req.messages)
+            if _omit_image_history_requested(request):
+                _omit_earlier_turn_images(chat_req.messages)
             if _messages_have_image(chat_req.messages):
                 raise HTTPException(
                     status_code = 400,
@@ -48183,9 +48405,8 @@ async def openai_responses(
             _stream_chat_req = _build_chat_request(payload, messages, stream = True)
             _stream_parts = _extract_content_parts(_stream_chat_req.messages, keep_tool_images = True)
             _responses_has_image = _messages_have_image(messages)
-            # A text-only GGUF reads a tool result's image as a note, as in chat.
-            _tool_images_only = _responses_has_image and not _messages_have_image(
-                m for m in messages if m.role != "tool"
+            _tool_images_only = _responses_has_image and not _requires_image_input(
+                messages, request
             )
             from utils.hardware import DeviceType, get_device
 
@@ -51424,42 +51645,45 @@ async def anthropic_messages(
         _response_format is not None
         and anthropic_tool_choice_to_openai(payload.tool_choice) == "none"
     )
-    _server_tools_selected_pre = (
-        _selects_server_tools
-        and not _anthropic_top_level_image
-        and not _schema_disables_server_tools
-    )
-    selected_server_tools = []
-    if _server_tools_selected_pre:
-        from core.inference.tools import ALL_TOOLS as _ALL_TOOLS_PRE
-        selected_server_tools = _tools_for_search_images(
-            _select_anthropic_server_tools(
-                _ALL_TOOLS_PRE, requested_studio_tools, payload.enabled_tools
-            )
+
+    def _checked_server_tools(top_level_image: bool) -> list:
+        _server_tools_selected_pre = (
+            _selects_server_tools and not top_level_image and not _schema_disables_server_tools
         )
-    _server_tools_requested_pre = bool(selected_server_tools)
-    if _server_tools_requested_pre:
-        _perm_mode_pre = getattr(payload, "permission_mode", None)
-        _confirm_opt_out_pre = getattr(payload, "confirm_tool_calls", None) is False
-        _gated_tool_selected_pre = any(
-            tool["function"]["name"] not in _ANTHROPIC_UNPROMPTED_SAFE_TOOLS
-            for tool in selected_server_tools
-        )
-        # confirm_tool_calls=False opts out of the gate entirely, even under ask.
-        if not _confirm_opt_out_pre and (
-            _perm_mode_pre == "ask"
-            or (_perm_mode_pre in ("auto", None) and _gated_tool_selected_pre)
-        ):
-            raise HTTPException(
-                status_code = 400,
-                detail = anthropic_error_body(
-                    "permission_mode 'ask' has no confirmation channel for Anthropic "
-                    "Messages server tools, and 'auto' (or the omitted default) cannot "
-                    "gate a local 'terminal'/'python' tool here; set 'off' or 'full'.",
-                    status = 400,
-                    err_type = "invalid_request_error",
-                ),
+        selected_server_tools = []
+        if _server_tools_selected_pre:
+            from core.inference.tools import ALL_TOOLS as _ALL_TOOLS_PRE
+            selected_server_tools = _tools_for_search_images(
+                _select_anthropic_server_tools(
+                    _ALL_TOOLS_PRE, requested_studio_tools, payload.enabled_tools
+                )
             )
+        _server_tools_requested_pre = bool(selected_server_tools)
+        if _server_tools_requested_pre:
+            _perm_mode_pre = getattr(payload, "permission_mode", None)
+            _confirm_opt_out_pre = getattr(payload, "confirm_tool_calls", None) is False
+            _gated_tool_selected_pre = any(
+                tool["function"]["name"] not in _ANTHROPIC_UNPROMPTED_SAFE_TOOLS
+                for tool in selected_server_tools
+            )
+            # confirm_tool_calls=False opts out of the gate entirely, even under ask.
+            if not _confirm_opt_out_pre and (
+                _perm_mode_pre == "ask"
+                or (_perm_mode_pre in ("auto", None) and _gated_tool_selected_pre)
+            ):
+                raise HTTPException(
+                    status_code = 400,
+                    detail = anthropic_error_body(
+                        "permission_mode 'ask' has no confirmation channel for Anthropic "
+                        "Messages server tools, and 'auto' (or the omitted default) cannot "
+                        "gate a local 'terminal'/'python' tool here; set 'off' or 'full'.",
+                        status = 400,
+                        err_type = "invalid_request_error",
+                    ),
+                )
+        return selected_server_tools
+
+    selected_server_tools = _checked_server_tools(_anthropic_top_level_image)
 
     # What an in-process model cannot serve here is refused before a non-GGUF target loads.
     _chat_req_pre = ChatCompletionRequest(
@@ -51486,6 +51710,11 @@ async def anthropic_messages(
         request,
         current_subject,
         require_vision = _anthropic_top_level_image,
+        tool_images_only = (
+            _anthropic_top_level_image
+            and _omit_image_history_requested(request)
+            and not _anthropic_latest_turn_has_image(payload)
+        ),
         rejection_prefix = _anthropic_image_prefix,
         # The image normalization below can still 400 after this switch, so defer the claim:
         # the middleware claims on a 2xx, so a rejected request never strands a preview-owned
@@ -51526,11 +51755,18 @@ async def anthropic_messages(
     message_id = f"msg_{uuid.uuid4().hex[:24]}"
 
     if _anthropic_top_level_image and not llama_backend.is_vision:
-        raise HTTPException(
-            status_code = 400,
-            detail = f"{_anthropic_image_prefix}"
-            "Image provided but current GGUF model does not support vision.",
-        )
+        if _omit_image_history_requested(request):
+            _omit_anthropic_earlier_turn_images(payload.messages)
+            _anthropic_has_image = _anthropic_request_has_image(payload)
+            _anthropic_top_level_image = _anthropic_request_has_image(payload, tool_results = False)
+            selected_server_tools = _checked_server_tools(_anthropic_top_level_image)
+        _image_location = _anthropic_top_level_image_location(payload)
+        if _image_location:
+            raise HTTPException(
+                status_code = 400,
+                detail = f"{_image_location}: "
+                "Image provided but current GGUF model does not support vision.",
+            )
 
     # ── Translate Anthropic → OpenAI ──────────────────────────
     openai_messages = anthropic_messages_to_openai(

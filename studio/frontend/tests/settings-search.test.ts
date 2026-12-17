@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  SETTINGS_SEARCH_INDEX,
   SETTINGS_SEARCH_KEYWORDS,
   createSettingsSearchIndex,
   renderedSearchEntries,
@@ -376,4 +377,12 @@ test("llama.cpp searches find the engine rows and the custom folder on System", 
     assert.ok(hits(query).includes("Custom llama.cpp folder"), `${query}: ${hits(query).join(", ")}`);
   }
   assert.ok(hits("gguf engine").includes("GGUF inference engine"));
+});
+
+test("MCP and provider searches lead to the Connectors header", () => {
+  const [row] = settingsSearchRows(SETTINGS_SEARCH_INDEX.connectors, "connectors", (key) => key);
+  assert.equal(row.label, "settings.tabs.connectors");
+  for (const term of ["mcp", "oauth", "github", "gmail", "google workspace", "notion"]) {
+    assert.ok(row.haystack.includes(term), term);
+  }
 });

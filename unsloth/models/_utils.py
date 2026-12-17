@@ -9979,6 +9979,14 @@ def unsloth_compile_transformers(
 
     supports_sdpa = [True]
 
+    # Restore the kernels GRPO's tree wrappers replaced: the compiler reads these modules' functions as their source.
+    import sys
+
+    rl = sys.modules.get(__name__.rsplit(".", 1)[0] + ".rl")
+    release = getattr(rl, "release_tree_namespace_patches", None)
+    if callable(release):
+        release()
+
     # Run patches BEFORE the compiler so class replacements (GptOssTopKRouter, GptOssExperts) are in place before it caches references to them.
     _run_temporary_patches("pre_compile")
 

@@ -111,7 +111,8 @@ def main():
         res["tb"] = traceback.format_exc()[-2500:]
     res["losses"] = [h["loss"] for h in trainer.state.log_history if "loss" in h]
     if rank == 0:
-        json.dump(res, open(os.environ["CFL_OUT"], "w"), indent = 1)
+        with open(os.environ["CFL_OUT"], "w", encoding = "utf-8") as f:
+            json.dump(res, f, indent = 1)
     print("CFL_RESULT " + json.dumps({k: v for k, v in res.items() if k != "tb"}), flush = True)
     return 0 if res["status"] == "PASS" else 1
 

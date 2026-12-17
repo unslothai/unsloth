@@ -1416,6 +1416,31 @@ def _bundled_hip_present(binary_dir: str) -> bool:
         return False
 
 
+def _bundled_hip_backend(binary_dir: str) -> bool:
+    if _bundled_hip_present(binary_dir):
+        return True
+    try:
+        return bool(binary_dir) and (Path(str(binary_dir)) / "ggml-hip.dll").is_file()
+    except OSError:
+        return False
+
+
+def _oom_margins_for_child(
+    margins: Mapping[tuple[str, int], float], child_ids: Optional[Sequence[int]]
+) -> dict[int, float]:
+    """Re-key OOM margins ("p" physical id, "o" ordinal) onto the new mask; {} if any cannot be placed."""
+    ids = [int(i) for i in child_ids] if child_ids else []
+    out: dict[int, float] = {}
+    for (kind, value), mib in margins.items():
+        if kind == "p" and ids and value in ids:
+            out[ids.index(value)] = float(mib)
+        elif kind == "o" and not ids:
+            out[int(value)] = float(mib)
+        else:
+            return {}
+    return out
+
+
 def _native_linux_system_rocm_lib_dirs(binary_dir: str = "") -> "list[str]":
     """Prepend whole system ROCm dir: bundled HIP can crash in hsa_init and mixing risks missing symbols. UNSLOTH_LLAMA_NO_SYSTEM_ROCM=1 skips it."""
     if os.environ.get("UNSLOTH_LLAMA_NO_SYSTEM_ROCM") == "1":
@@ -2719,6 +2744,128 @@ _RESPAWN_REAP_GRACE_S = 1.0
 # Extra --fit-target per mid-session OOM; an identical respawn repeats the allocation (#16177).
 _GPU_OOM_HEADROOM_STEP_MIB = 1024.0
 _GPU_OOM_HEADROOM_MAX_STRIKES = 3
+_GPU_OOM_DEVICE_MARGIN_CAP_MIB = 16384.0
+_GPU_OOM_MAX_RESPAWNS_DEFAULT = 3
+_GPU_OOM_FALLBACK_MIN_CTX = 4096
+# ROCm child VRAM outside llama.cpp's fit (hipBLAS handle, rocBLAS/Tensile code on first GEMM); discussion 213.
+_ROCM_BLAS_MARGIN_MIB_DEFAULT = 512.0
+_GPU_DEVICE_COUNT_RE = re.compile(r"found (\d+) (?:ROCm|CUDA|MUSA) devices")
+_FIT_TARGET_SPLIT_RE = re.compile(r"[,/]+")
+
+
+def _env_mib(
+    name: str,
+    default: float,
+    env: Optional[Mapping[str, str]] = None,
+) -> float:
+    raw = str((os.environ if env is None else env).get(name, "") or "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        return default
+    return max(0.0, value) if math.isfinite(value) else default
+
+
+def _oom_respawn_per_device_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    raw = str((os.environ if env is None else env).get("UNSLOTH_OOM_RESPAWN_PER_DEVICE", "1"))
+    return raw.strip().lower() not in ("0", "false", "no", "off")
+
+
+def _rocm_blas_margin_mib(env: Optional[Mapping[str, str]] = None) -> float:
+    return _env_mib("UNSLOTH_ROCM_BLAS_MARGIN_MIB", _ROCM_BLAS_MARGIN_MIB_DEFAULT, env)
+
+
+def _gpu_oom_fallback_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    raw = str((os.environ if env is None else env).get("UNSLOTH_GPU_OOM_FALLBACK", "1"))
+    return raw.strip().lower() not in ("0", "false", "no", "off")
+
+
+def _gpu_oom_max_respawns(env: Optional[Mapping[str, str]] = None) -> int:
+    return int(_env_mib("UNSLOTH_GPU_OOM_MAX_RESPAWNS", _GPU_OOM_MAX_RESPAWNS_DEFAULT, env))
+
+
+def _grown_oom_device_margin_mib(prev_mib: float) -> float:
+    prev = max(0.0, float(prev_mib))
+    return min(
+        _GPU_OOM_DEVICE_MARGIN_CAP_MIB,
+        max(prev * 2.0, prev + _GPU_OOM_HEADROOM_STEP_MIB),
+    )
+
+
+def _fit_target_entries(value: str, n_devices: int) -> Optional[list[float]]:
+    """A --fit-target value as llama.cpp parses it (common/arg.cpp); None if any token is not a number."""
+    try:
+        parts = [float(tok) for tok in _FIT_TARGET_SPLIT_RE.split(str(value).strip()) if tok]
+    except ValueError:
+        return None
+    if not parts:
+        return None
+    n = max(1, int(n_devices), len(parts))
+    if len(parts) == 1:
+        return [parts[0]] * n
+    return parts + [1024.0] * (n - len(parts))
+
+
+def _fit_target_device_argv(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    *,
+    hip_child: bool,
+    n_devices: Optional[int],
+    oom_margins: Optional[Mapping[int, float]] = None,
+    uniform_headroom_mib: float = 0.0,
+    user_fit_target: bool = False,
+) -> list[str]:
+    out = list(cmd)
+    at = None
+    for k in range(len(out) - 2, -1, -1):
+        if out[k] in ("--fit-target", "-fitt"):
+            at = k
+            break
+    if at is None:
+        return out
+    fit = None
+    for k in range(len(out) - 2, -1, -1):
+        if out[k] in ("--fit", "-fit"):
+            fit = str(out[k + 1]).strip().lower()
+            break
+    if fit in ("off", "0", "false", "no"):
+        return out
+    blas = (
+        _rocm_blas_margin_mib()
+        if hip_child and int(n_devices or 0) >= 2 and not user_fit_target
+        else 0.0
+    )
+    oom = dict(oom_margins or {}) if _oom_respawn_per_device_enabled() else {}
+    if not blas and not oom:
+        return out
+    reindexed = bool((_extra_args_device(out, {"--device", "-dev", "--rpc"}) or "").strip()) or any(
+        str(env.get(k, "")).strip() for k in ("LLAMA_ARG_DEVICE", "LLAMA_ARG_RPC")
+    )
+    if reindexed:
+        oom = {}
+        if not blas:
+            return out
+    # At least two entries once a device is targeted, else one value broadcasts to all.
+    n = max([int(n_devices or 0)] + [int(d) + 1 for d in oom] + ([2] if oom else []))
+    entries = _fit_target_entries(out[at + 1], n)
+    if entries is None:
+        return out
+    for d in range(len(entries)):
+        if d in oom:
+            # The grown margin already carries the reserve; add it only to the planner's value.
+            entries[d] = max(entries[d] + blas, float(oom[d]))
+        elif oom and not user_fit_target:
+            entries[d] = (
+                max(_VRAM_FLOOR_RESERVE_MIB, entries[d] - float(uniform_headroom_mib)) + blas
+            )
+        else:
+            entries[d] += blas
+    values = [str(int(math.ceil(e))) for e in entries]
+    out[at + 1] = values[0] if len(set(values)) == 1 else ",".join(values)
+    return out
 
 
 def _finalize_reasoning_only_cumulative(
@@ -5570,9 +5717,17 @@ _QWEN4_SPILL_WEAK_LINK_MAX_GBPS = 3.94
 _QWEN4_SPILL_CACHE_CTX_ENV = "UNSLOTH_QWEN4_SPILL_CACHE_CTX"
 
 
-def _weak_link_cache_cap(cap_of, share: float, want: int) -> tuple[int, Optional[float]]:
-    """Weak-link share only where it holds above the slot floor; else Auto drops to the floor and KV steps to q8_0."""
+def _weak_link_cache_cap(
+    cap_of,
+    share: float,
+    want: int,
+    keep_ctx: int = 0,
+) -> tuple[int, Optional[float]]:
+    """Weak-link share where it holds above the slot floor; else the default share keeps the context. A q8_0 walk
+    after the weak-link KV step passes the f16 plan's context as ``keep_ctx`` and never plans below it."""
     got, got_share = cap_of(want)
+    if keep_ctx > 0 and got < min(want, keep_ctx):
+        return cap_of(min(want, keep_ctx), min_share = _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA)
     if got_share is not None and got_share < share - 1e-9:
         return cap_of(want, min_share = _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA)
     return got, got_share
@@ -10795,6 +10950,94 @@ def _cuda_keepalive_off_env(
     return {**env, _CUDA_KEEPALIVE_ENV: "0"}
 
 
+# unslothai/llama.cpp pin #568 added chunked sparse flash-attention mask compaction kernels that CUDA 12.8 ptxas
+# miscompiles (sm_75..sm_90 in a SASS scan; sm_70 / sm_120 and every CUDA 13 build are clean): they list the wrong KV
+# cells, so Qwen4 prompts past ~16K tokens can decode to "////". GGML_CUDA_FA_COMPACT_CHUNKS=0 turns that path off in
+# every affected build; builds that do not know the variable ignore it. A false positive costs only speed, so every
+# fork release from the first one with #568 counts as affected until a fixed pin ships.
+# Kill switch: UNSLOTH_FA_COMPACT_STOPGAP=0.
+_CUDA_FA_COMPACT_CHUNKS_ENV = "GGML_CUDA_FA_COMPACT_CHUNKS"
+_CUDA_FA_COMPACT_STOPGAP_SWITCH = "UNSLOTH_FA_COMPACT_STOPGAP"
+_FA_COMPACT_BUGGY_PIN = 568
+# Fork release tags known to carry #568 before the fix (release manifests' merged_prs); b13171-mix-e627525 was never
+# published but may be installed.
+_FA_COMPACT_AFFECTED_TAGS = frozenset(
+    {
+        "b13121-mix-284758d",
+        "b13121-mix-3cb2ae4",
+        "b13146-mix-b2e591c",
+        "b13171-mix-fb9792b",
+        "b13171-mix-b01aa90",
+        "b13171-mix-e627525",
+    }
+)
+# First upstream build number of a fork release with #568; any later fork release is treated as affected too.
+_FA_COMPACT_FIRST_AFFECTED_BUILD = 13121
+# TODO: fill in once the fix lands. The unslothai/llama.cpp pin number that fixes the kernels (for reference and a
+# future manifest-based rule), and the first upstream build number whose fork release carries it: fork releases at or
+# past that build are left alone. None = no fixed release yet.
+_FA_COMPACT_FIXED_BY_PIN: Optional[int] = None
+_FA_COMPACT_FIXED_FROM_BUILD: Optional[int] = None
+_FORK_RELEASE_TAG_RE = re.compile(r"^b(\d+)-mix-[0-9a-f]+$")
+
+
+def _fa_compact_affected_marker(marker: Optional[Mapping[str, Any]]) -> bool:
+    """True when the install marker (UNSLOTH_PREBUILT_INFO.json) names a cuda12 bundle of a fork release that carries
+    pin #568 without its fix. No marker (source build, custom binary) or an unknown shape is False."""
+    if not isinstance(marker, Mapping):
+        return False
+    asset = marker.get("asset")
+    tag = marker.get("release_tag")
+    if not isinstance(asset, str) or not isinstance(tag, str):
+        return False
+    from utils.prebuilt.llama_backend import marker_backend
+
+    if "cuda12" not in asset.lower() or marker_backend(marker) != "cuda":
+        return False
+    tag = tag.strip()
+    if tag in _FA_COMPACT_AFFECTED_TAGS:
+        return True
+    m = _FORK_RELEASE_TAG_RE.match(tag)
+    if m is None:
+        return False
+    build = int(m.group(1))
+    if build < _FA_COMPACT_FIRST_AFFECTED_BUILD:
+        return False
+    return _FA_COMPACT_FIXED_FROM_BUILD is None or build < _FA_COMPACT_FIXED_FROM_BUILD
+
+
+def _read_llama_install_marker(binary: Optional[str]) -> Optional[dict]:
+    """The install marker for ``binary``, or None (no marker, no binary, unreadable). Never raises."""
+    if not binary:
+        return None
+    try:
+        from utils.llama_cpp_freshness import read_install_marker
+        return read_install_marker(binary)
+    except Exception as e:
+        logger.debug(f"install marker read failed: {e}")
+        return None
+
+
+def _cuda_fa_compact_off_env(
+    env: Mapping[str, str],
+    *,
+    gpu_backend: str,
+    marker: Optional[Mapping[str, Any]],
+    switch_env: Optional[Mapping[str, str]] = None,
+) -> Optional[dict]:
+    """``env`` plus GGML_CUDA_FA_COMPACT_CHUNKS=0 for an NVIDIA CUDA launch of an affected cuda12 prebuilt
+    (_fa_compact_affected_marker), or None. A user value (any case, any content, including "1") is left alone, and
+    UNSLOTH_FA_COMPACT_STOPGAP=0 turns the stopgap off."""
+    if (
+        gpu_backend != "cuda"
+        or _moe_switch(_CUDA_FA_COMPACT_STOPGAP_SWITCH, switch_env) == "off"
+        or any(str(k).upper() == _CUDA_FA_COMPACT_CHUNKS_ENV for k in env)
+        or not _fa_compact_affected_marker(marker)
+    ):
+        return None
+    return {**env, _CUDA_FA_COMPACT_CHUNKS_ENV: "0"}
+
+
 def _cuda_pin_env(
     cmd: Sequence[str],
     env: Mapping[str, str],
@@ -13481,6 +13724,9 @@ class LlamaCppBackend:
         self._metal_oom_terminal_key = None
         # (load key, count) of mid-session GPU OOM deaths, and the child that logged one.
         self._gpu_oom_strikes = None
+        self._gpu_oom_device_margins = None
+        self._gpu_oom_respawns = None
+        self._gpu_oom_fallback_stage = None
         self._gpu_oom_process = None
         self._stdout_lines: list[str] = []
         self._stdout_thread: Optional[threading.Thread] = None
@@ -27562,6 +27808,18 @@ class LlamaCppBackend:
                         and getattr(self, "_served_process", None) is not proc
                     ):
                         self._served_process = proc
+                    if startup_len is None and "devices" in line:
+                        found = _GPU_DEVICE_COUNT_RE.search(line)
+                        if found:
+                            self._child_gpu_count = (proc, int(found.group(1)))
+                    elif (
+                        "current device:" in line
+                        and getattr(self, "_gpu_oom_process", None) is proc
+                        and getattr(self, "_gpu_oom_device", (None, None))[0] is not proc
+                    ):
+                        named = self._CURRENT_DEVICE_RE.search(line)
+                        if named:
+                            self._gpu_oom_device = (proc, int(named.group(1)))
                     # Unprefixed lines continue the previous record (e.g. a request dump).
                     level = _LOG_LEVEL_TOKEN_RE.match(line)
                     if level is not None:
@@ -28837,6 +29095,9 @@ class LlamaCppBackend:
         self._metal_oom_strikes = None
         self._metal_oom_terminal_key = None
         self._gpu_oom_strikes = None
+        self._gpu_oom_device_margins = None
+        self._gpu_oom_respawns = None
+        self._gpu_oom_fallback_stage = None
         # Record the applied split and reset the other knobs so status and reload dedup agree.
         self._gpu_memory_mode = gpu_memory_mode if manual_ngl is not None else "auto"
         self._gpu_layers = manual_ngl if manual_ngl is not None else -1
@@ -32999,11 +33260,17 @@ class LlamaCppBackend:
         return out
 
     def _start_llama_process(
-        self, cmd: list[str], env: dict, *, child_gpu_physical_ids: Optional[tuple[int, ...]]
+        self,
+        cmd: list[str],
+        env: dict,
+        *,
+        child_gpu_physical_ids: Optional[tuple[int, ...]],
+        user_args: Optional[Sequence[str]] = None,
     ) -> bool:
         """Returns False without spawning after teardown starts, so callers skip health wait."""
         # Drop an orphan Popen a concurrent load may have stored past Phase 1.
         self._kill_process()
+        cmd = self._device_fit_target_argv(cmd, env, child_gpu_physical_ids, user_args)
         self._child_gpu_physical_ids = child_gpu_physical_ids
         self._launched_argv = list(cmd)
 
@@ -33294,6 +33561,8 @@ class LlamaCppBackend:
             _spill_cache_cap: dict[str, Any] = {}
             # Per KV type ("f16" / "q8_0"): whether the cache cap reached its context floor below the share.
             _spill_cache_floor_kv: dict[str, bool] = {}
+            _weak_link_met: dict[str, bool] = {}
+            _weak_link_keep: dict[str, int] = {}
             # The spill raise was kept only because the expert cache would serve its evictions.
             _raise_rides_cache = False
             # The expert cache was dropped for the --fit split's CPU experts on a weak link.
@@ -34403,6 +34672,7 @@ class LlamaCppBackend:
                     )
                 # Seed before the try (except falls through to the launch; the probe may throw first). Capture before manual empties gpus so defaults stay GPU-aware.
                 _detected_gpus: list[tuple[int, int]] = []
+                self._detected_gpu_count = 0
                 _shared_gpu_ids: set[int] = set()
                 _vulkan_igpu_ids: frozenset[int] = frozenset()
                 _placement_ctx_checkpoints = 0
@@ -34644,6 +34914,7 @@ class LlamaCppBackend:
                     # GPUs the model runs on, captured before manual mode empties gpus; bool()
                     # drives GPU-aware speculative defaults, the list feeds the CPU-fallback check.
                     _detected_gpus = list(gpus)
+                    self._detected_gpu_count = len(_detected_gpus)
                     _auto_tp_reason = auto_tensor_split_reason(
                         platform = sys.platform,
                         backends = self._installed_ggml_backends(binary),
@@ -35619,12 +35890,16 @@ class LlamaCppBackend:
                             ctx, _np = slots, _n_ubatch = ubatch if ubatch else _effective_ubatch
                         )
 
-                    def _kv_bytes(ctx: int, ctx_checkpoints: int = 0) -> int:
+                    def _kv_bytes(
+                        ctx: int,
+                        ctx_checkpoints: int = 0,
+                        kv_type: Optional[str] = None,
+                    ) -> int:
                         # Checkpoints default OFF: placement prices them itself, and only
                         # on unified memory. The load-mode host figure passes a count.
                         return self._estimate_kv_cache_bytes(
                             ctx,
-                            cache_type_kv,
+                            kv_type or cache_type_kv,
                             n_parallel = n_parallel,
                             swa_full = swa_full,
                             kv_unified = planned_kv_unified,
@@ -37090,6 +37365,17 @@ class LlamaCppBackend:
                                 and spill_mib * 1024 * 1024 <= _SMALL_SPILL_MTP_FRAC * model_size
                             )
 
+                        def _kv_can_step() -> bool:
+                            return bool(
+                                _kv_step_enabled()
+                                and not _kv_step_user_type
+                                and gpu_memory_mode != "manual"
+                                and not tensor_parallel
+                                and planned_flash_attn
+                                and _kv_offload_from_args(extra_args)
+                                and self._kv_step_head_dims_ok()
+                            )
+
                         def _auto_walk(quiet: bool = False) -> None:
                             nonlocal \
                                 effective_ctx, \
@@ -37479,6 +37765,9 @@ class LlamaCppBackend:
                                                     _weak_link_cache_cap,
                                                     _cache_cap_of,
                                                     _cache_share,
+                                                    keep_ctx = _weak_link_keep.get("ctx", 0)
+                                                    if (cache_type_kv or "f16") == "q8_0"
+                                                    else 0,
                                                 )
 
                                             _window_ok = (
@@ -37519,9 +37808,16 @@ class LlamaCppBackend:
                                                 )
                                             )
 
-                                            def _cache_capped(_f = _spilled_moe_ctx_at) -> int:
+                                            def _cache_capped(
+                                                _f = _spilled_moe_ctx_at, _target = _cache_share
+                                            ) -> int:
                                                 _want = _f()
                                                 _got, _share = _cache_cap_of(_want)
+                                                if _target > _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA:
+                                                    _weak_link_met[cache_type_kv or "f16"] = bool(
+                                                        _share is not None
+                                                        and _share >= _target - 1e-9
+                                                    )
                                                 _spill_cache_cap.clear()
                                                 if (
                                                     _window_ok
@@ -37689,18 +37985,7 @@ class LlamaCppBackend:
                             _QWEN4_KV_STEP_AUTO_TARGET_CTX if _qwen4_ctx_policy else 0,
                         )
                         _kv_step_types = (
-                            _KV_STEP_TYPES
-                            if (
-                                _kv_step_enabled()
-                                and not _kv_step_user_type
-                                and gpu_memory_mode != "manual"
-                                and not tensor_parallel
-                                and planned_flash_attn
-                                and _kv_offload_from_args(extra_args)
-                                and _kv_step_target > 0
-                                and self._kv_step_head_dims_ok()
-                            )
-                            else ()
+                            _KV_STEP_TYPES if _kv_can_step() and _kv_step_target > 0 else ()
                         )
                         if _kv_step_types:
                             _kv_step_saved = (
@@ -37828,6 +38113,33 @@ class LlamaCppBackend:
                                 ),
                             )
                             _cache_kv_stepped = False
+                            if (
+                                _kv_step_chosen is None
+                                and "q8_0" in _kv_step_types
+                                and _weak_link_met.get("f16") is False
+                                # #501 covers one KV stream only, as for _kv_step_cuda_q8.
+                                and (
+                                    planned_kv_unified
+                                    or max(n_parallel, _extra_args_n_parallel(extra_args) or 1) <= 1
+                                )
+                                and self._cuda_quant_kv_decodes_near_f16(
+                                    binary, gpu_ids = [g[0] for g in gpus]
+                                )
+                            ):
+                                _f16_reach = dict(_kv_step_reaches).get("f16", 0)
+                                # Set before the q8_0 walk, which reads it.
+                                _weak_link_keep["ctx"] = _f16_reach
+                                _q8_reach = _kv_step_reach("q8_0") if _f16_reach > 0 else 0
+                                if 0 < _f16_reach <= _q8_reach:
+                                    _kv_step_chosen = "q8_0"
+                                    _cache_kv_stepped = True
+                                    logger.info(
+                                        f"KV cache stepped to q8_0 (K and V) at the {_f16_reach:,}-token Auto "
+                                        "context: f16 leaves the expert cache under the weak-link share, and "
+                                        "q8_0 gives it the VRAM f16 would take."
+                                    )
+                                else:
+                                    _weak_link_keep.clear()
                             if (
                                 _kv_step_chosen is None
                                 and _qwen4_ctx_policy
@@ -45614,6 +45926,23 @@ class LlamaCppBackend:
                                 _CUDA_KEEPALIVE_ENV,
                                 _CUDA_KEEPALIVE_OFF_SWITCH,
                             )
+                        _fac_env = (
+                            None
+                            if _spawn_cpu_only or not _detected_gpus
+                            else _cuda_fa_compact_off_env(
+                                _attempt_env,
+                                gpu_backend = self._mtp_draft_gpu_backend(binary),
+                                marker = _read_llama_install_marker(binary),
+                            )
+                        )
+                        if _fac_env is not None:
+                            _attempt_env = _fac_env
+                            logger.info(
+                                "Chunked sparse FA mask compaction off for this CUDA 12 prebuilt "
+                                "(%s=0; set %s=0 to keep the library default).",
+                                _CUDA_FA_COMPACT_CHUNKS_ENV,
+                                _CUDA_FA_COMPACT_STOPGAP_SWITCH,
+                            )
                         _vk_env = (
                             _vk_pin_env(
                                 run_cmd,
@@ -45650,8 +45979,12 @@ class LlamaCppBackend:
                                     if k.startswith("GGML_VK_")
                                 ),
                             )
+                        # Spawn-only: retries rebuild from run_cmd, so the reserve and OOM margin never stack.
+                        _spawn_argv = self._device_fit_target_argv(
+                            list(run_cmd), _attempt_env, _child_gpu_physical_ids, extra_args
+                        )
                         logger.info(
-                            f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(run_cmd))}"
+                            f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(_spawn_argv))}"
                         )
                         _last_spawn_cmd = list(run_cmd)
                         # Read the spawned argv, not the intent, so every emitter is covered.
@@ -45668,7 +46001,7 @@ class LlamaCppBackend:
                                 return False
                             _spawned = _spawn_on_lifetime_thread(
                                 lambda: subprocess.Popen(
-                                    run_cmd,
+                                    _spawn_argv,
                                     stdout = subprocess.PIPE,
                                     stderr = subprocess.STDOUT,
                                     text = True,
@@ -45682,7 +46015,7 @@ class LlamaCppBackend:
                             )
                             self._process = _spawned
                             self._process_env = (_spawned, _attempt_env)
-                            self._launched_argv = list(run_cmd)
+                            self._launched_argv = list(_spawn_argv)
                             _invalidate_gpu_memory("llama-server spawned")
                             # Inside the lock: written after a sweep reaped the child,
                             # _pid_start_identity yields no start time, and the bare pid
@@ -47619,10 +47952,21 @@ class LlamaCppBackend:
                             _last_spawn_cmd = list(cmd)
                             self._is_vision = False
                             self._mmproj_has_audio = False
+                            # This retry spawns from the base env, so the attempt loop's stopgap is reapplied here.
+                            _textonly_env = (
+                                _cuda_fa_compact_off_env(
+                                    env,
+                                    gpu_backend = self._mtp_draft_gpu_backend(binary),
+                                    marker = _read_llama_install_marker(binary),
+                                )
+                                if _detected_gpus and not _device_selection_is_cpu(cmd, env)
+                                else None
+                            )
                             if not self._start_llama_process(
                                 cmd,
-                                env,
+                                env if _textonly_env is None else _textonly_env,
                                 child_gpu_physical_ids = _child_gpu_physical_ids,
+                                user_args = extra_args,
                             ):
                                 # Repriced here: a failed text-only retry can replay the vision argv on CPU, loading the projector.
                                 _cleanup_cancelled_load("App shut down during the text-only retry")
@@ -47913,6 +48257,9 @@ class LlamaCppBackend:
                     self._metal_oom_strikes = None
                     self._metal_oom_terminal_key = None
                     self._gpu_oom_strikes = None
+                    self._gpu_oom_device_margins = None
+                    self._gpu_oom_respawns = None
+                    self._gpu_oom_fallback_stage = None
                     self._stop_respawns = (None, 0)
                     self._crash_pin = None
                 self._mtp_runtime_fallback_active = _mtp_active_for_launched_server
@@ -48982,6 +49329,9 @@ class LlamaCppBackend:
             self._metal_oom_strikes = None
             self._metal_oom_terminal_key = None
             self._gpu_oom_strikes = None
+            self._gpu_oom_device_margins = None
+            self._gpu_oom_respawns = None
+            self._gpu_oom_fallback_stage = None
             self._hf_variant = None
             self._is_vision = False
             self._disable_vision = False
@@ -52119,8 +52469,31 @@ class LlamaCppBackend:
                     f"llama-server for '{self._model_identifier}' exited "
                     f"(code {proc.returncode}); respawning to recover the session"
                 )
+                _oom_recovery = None
+                _oom_notice = None
                 if self._died_of_gpu_oom(proc):
-                    self._note_gpu_oom_strike(intent)
+                    if not self._gpu_oom_respawn_allowed(intent):
+                        fallback = (
+                            self._gpu_oom_fallback(intent) if _gpu_oom_fallback_enabled() else None
+                        )
+                        if fallback is None:
+                            logger.error(
+                                f"Not restarting llama-server for '{self._model_identifier}': it ran "
+                                f"out of GPU memory {self._gpu_oom_respawns} times. Lower the context "
+                                "length, the GPU layers or the VRAM budget, or unload the vision "
+                                "projector or draft model."
+                            )
+                            return False
+                        intent, _oom_notice = fallback
+                        logger.warning(_oom_notice)
+                    self._note_gpu_oom_strike(intent, proc)
+                _dev_margins = getattr(self, "_gpu_oom_device_margins", None)
+                if _dev_margins is not None and _dev_margins[0] == self._metal_oom_key(intent):
+                    _oom_recovery = (
+                        _dev_margins[0],
+                        dict(_dev_margins[1]),
+                        self._gpu_oom_headroom_mib(intent),
+                    )
                 graphs_dir = self._hip_graph_crash_dir_of(proc)
                 ckpt_key = None if graphs_dir is not None else self._vulkan_ckpt_crash_key(proc)
                 if graphs_dir is not None:
@@ -52133,12 +52506,20 @@ class LlamaCppBackend:
                 elif ckpt_key is not None:
                     self._ctx_checkpoints_off_keys.add(ckpt_key)
                     logger.warning(self._CKPT_CRASH_WARNING, "respawning")
+                self._gpu_oom_recovery = _oom_recovery
                 try:
                     with _automatic_recovery_load():
                         started = bool(self.load_model(intent))
                 except Exception as exc:
                     logger.error(f"Failed to respawn llama-server: {exc}")
                     return False
+                finally:
+                    self._gpu_oom_recovery = None
+                if started and _oom_notice:
+                    prior_notice = getattr(self, "_last_load_warning", None)
+                    self._last_load_warning = (
+                        f"{_oom_notice} {prior_notice}" if prior_notice else _oom_notice
+                    )
                 if started and self._unload_epoch != epoch:
                     # load_model cleared _cancel_event, so the epoch is the only unload evidence.
                     logger.info("Respawn undone: the model was unloaded during the reload.")
@@ -52386,18 +52767,169 @@ class LlamaCppBackend:
                 moved.append(attr)
         return tuple(moved)
 
-    def _note_gpu_oom_strike(self, intent) -> None:
+    def _device_fit_target_argv(
+        self,
+        cmd: list[str],
+        env: Mapping[str, str],
+        child_ids: Optional[Sequence[int]],
+        user_args: Optional[Sequence[str]] = None,
+    ) -> list[str]:
+        try:
+            binary = str(cmd[0]) if cmd else ""
+            hip_child = bool(binary) and _bundled_hip_backend(str(_llama_lib_dir(binary)))
+            recovery = getattr(self, "_gpu_oom_recovery", None)
+            oom_margins = _oom_margins_for_child(recovery[1], child_ids) if recovery else {}
+            user_fit = bool(
+                (_extra_args_device(user_args, {"--fit-target", "-fitt"}) or "").strip()
+            )
+            if not hip_child and not oom_margins:
+                return cmd
+            counted = getattr(self, "_child_gpu_count", None)
+            n_devices = len(child_ids) if child_ids else 0
+            if not n_devices:
+                n_devices = int(getattr(self, "_detected_gpu_count", 0) or 0)
+            if not n_devices and counted is not None:
+                n_devices = counted[1]
+            out = _fit_target_device_argv(
+                cmd,
+                env,
+                hip_child = hip_child,
+                n_devices = n_devices,
+                oom_margins = oom_margins,
+                uniform_headroom_mib = recovery[2] if recovery else 0.0,
+                user_fit_target = user_fit,
+            )
+        except Exception as exc:
+            logger.debug("per-device --fit-target respell skipped: %s", exc)
+            return cmd
+        if out != list(cmd):
+            logger.info(
+                "--fit-target %s: per-device margin (ROCm BLAS reserve %s MiB, OOM devices %s).",
+                _last_flag_value(out, {"-fitt", "--fit-target"}),
+                int(_rocm_blas_margin_mib())
+                if hip_child and n_devices >= 2 and not user_fit
+                else 0,
+                sorted(oom_margins) or "none",
+            )
+        return out
+
+    def _note_gpu_oom_device(self, key, proc) -> Optional[int]:
+        named = getattr(self, "_gpu_oom_device", None)
+        if not _oom_respawn_per_device_enabled() or named is None or named[0] is not proc:
+            # An OOM naming no device could be on any card: drop per-device margins (uniform headroom).
+            self._gpu_oom_device_margins = None
+            return None
+        device = named[1]
+        try:
+            raw = _last_flag_value(
+                list(getattr(proc, "args", None) or ()), {"-fitt", "--fit-target"}
+            )
+        except Exception:
+            raw = None
+        entries = _fit_target_entries(raw, device + 1) if raw else None
+        prev = entries[device] if entries else _LLAMA_FIT_TARGET_DEFAULT_MIB
+        prior = getattr(self, "_gpu_oom_device_margins", None)
+        margins = dict(prior[1]) if prior is not None and prior[0] == key else {}
+        ids = getattr(self, "_child_gpu_physical_ids", None)
+        slot = ("p", int(ids[device])) if ids and device < len(ids) else ("o", device)
+        margins[slot] = max(margins.get(slot, 0.0), _grown_oom_device_margin_mib(prev))
+        self._gpu_oom_device_margins = (key, margins)
+        self._gpu_oom_device_slot = slot
+        return device
+
+    def _gpu_oom_respawn_allowed(self, intent) -> bool:
+        count = int(getattr(self, "_gpu_oom_respawns", None) or 0) + 1
+        self._gpu_oom_respawns = count
+        cap = _gpu_oom_max_respawns()
+        return not (cap and count > cap)
+
+    def _gpu_oom_fallback(self, intent):
+        stage = int(getattr(self, "_gpu_oom_fallback_stage", None) or 0)
+        n = int(getattr(self, "_gpu_oom_respawns", None) or 0)
+        lead = f"The model ran out of GPU memory {n} times while serving, so Studio reloaded it"
+        while stage < 3:
+            stage += 1
+            self._gpu_oom_fallback_stage = stage
+            if stage == 1:
+                drafter = str(getattr(self, "_speculative_type", None) or "").startswith("draft-")
+                if drafter and str(intent.speculative_type or "").lower() != "off":
+                    return (
+                        replace(intent, speculative_type = "off"),
+                        f"{lead} without the draft model (speculative decoding off) to free VRAM.",
+                    )
+            elif stage == 2:
+                asked = int(intent.n_ctx or 0)
+                explicit_ctx = asked > 0 and not intent.max_seq_length_auto_derived
+                served = int(getattr(self, "_kv_cache_context_total", 0) or 0)
+                ctx = (
+                    0
+                    if explicit_ctx
+                    else (min(asked, served) if asked > 0 and served > 0 else (asked or served))
+                )
+                try:
+                    slots = int(self.effective_parallel_slots or intent.n_parallel or 1)
+                except Exception:
+                    slots = int(intent.n_parallel or 1)
+                new_ctx = max(_GPU_OOM_FALLBACK_MIN_CTX, ctx // 2) if ctx else 0
+                new_slots = max(1, slots // 2) if intent.n_parallel_from_default else slots
+                if (ctx and new_ctx < ctx) or new_slots < slots:
+                    changes = []
+                    halved = bool(ctx and new_ctx < ctx)
+                    if halved:
+                        changes.append(f"half the context ({ctx} -> {new_ctx} tokens)")
+                    if new_slots < slots:
+                        changes.append(f"{new_slots} parallel slot(s) instead of {slots}")
+                    return (
+                        replace(
+                            intent,
+                            n_ctx = new_ctx if halved else intent.n_ctx,
+                            # A halved Auto context stays Studio's, so the fit may still shrink it.
+                            max_seq_length_auto_derived = halved
+                            or intent.max_seq_length_auto_derived,
+                            n_parallel = new_slots,
+                            n_parallel_from_default = new_slots == slots
+                            and intent.n_parallel_from_default,
+                        ),
+                        f"{lead} with {' and '.join(changes)}.",
+                    )
+            elif stage == 3:
+                offload = getattr(self, "_gpu_offload_layers", None)
+                if offload and int(offload[0]) > 0:
+                    layers = max(0, int(offload[0]) * 3 // 4)
+                    return (
+                        replace(intent, gpu_memory_mode = "manual", gpu_layers = layers),
+                        f"{lead} with {layers} GPU layers instead of {int(offload[0])}.",
+                    )
+        return None
+
+    def _note_gpu_oom_strike(
+        self,
+        intent,
+        proc = None,
+    ) -> None:
         key = self._metal_oom_key(intent)
         prior = getattr(self, "_gpu_oom_strikes", None)
         strikes = prior[1] + 1 if prior is not None and prior[0] == key else 1
         strikes = min(strikes, _GPU_OOM_HEADROOM_MAX_STRIKES)
         self._gpu_oom_strikes = (key, strikes)
+        device = self._note_gpu_oom_device(key, proc) if proc is not None else None
         # The crashed child's total context caps the recovery's Auto context.
         self._gpu_oom_crashed_ctx = getattr(self, "_kv_cache_context_total", None) or None
         # And whether it ran a drafter model (a recovery adds none it lacked).
         self._gpu_oom_crashed_drafter = str(
             getattr(self, "_speculative_type", None) or ""
         ).startswith("draft-")
+        if device is not None:
+            try:
+                logger.warning(
+                    f"llama-server for '{self._model_identifier}' ran out of GPU memory on device "
+                    f"{device}; respawning it with "
+                    f"{int(self._gpu_oom_device_margins[1][self._gpu_oom_device_slot])} MiB kept free there "
+                    "(--fit-target)."
+                )
+            except Exception:
+                pass
+            return
         try:
             logger.warning(
                 f"llama-server for '{self._model_identifier}' ran out of GPU memory; "

@@ -275,6 +275,7 @@ export function DownloadedList({
   compact = false,
   sort,
   onInventoryChange,
+  onConfigure,
   showFormatDots = true,
 }: {
   cachedRows: CachedInventoryRow[];
@@ -294,6 +295,7 @@ export function DownloadedList({
   compact?: boolean;
   sort: InventorySort;
   onInventoryChange?: () => void;
+  onConfigure?: (id: string) => void;
   showFormatDots?: boolean;
 }) {
   const pinnedIds = usePinnedModelsStore((s) => s.pinned);
@@ -412,6 +414,7 @@ export function DownloadedList({
       showFormatDot={showFormatDots}
       onSelect={onSelect}
       onChange={onInventoryChange}
+      onConfigure={onConfigure}
     />
   );
 

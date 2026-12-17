@@ -2993,8 +2993,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
     _patch_recompute_input_cast()  # before any fully_shard registers FSDPState._pre_forward
     offload_policy = None
     if config.cpu_offload:
-        CPUOffloadPolicy = _fsdp_attr("CPUOffloadPolicy")
-        offload_policy = CPUOffloadPolicy(pin_memory = _offload_pin_memory(config, device))
+        offload_policy = _cpu_offload_policy(config, device)
         if device.type == "cuda":
             _install_offload_step_threads(None, True)  # also an optimizer built outside the Trainer
     from .fsdp2_perf import (
@@ -8146,6 +8145,19 @@ def _offload_pin_memory(config, device):
     if device.type != "cuda":
         return False
     return config.cpu_offload_pin_memory is None or bool(config.cpu_offload_pin_memory)
+
+
+def _cpu_offload_policy(config, device):
+    """CPUOffloadPolicy for `config`; before pinned shards, ask for exact-size pinned blocks
+    (torch 2.14+ CUDA; else a no-op), which only the other offload paths requested so far."""
+    pin_memory = _offload_pin_memory(config, device)
+    if pin_memory:
+        try:
+            from unsloth_zoo.gradient_checkpointing import _maybe_enable_exact_pinned
+            _maybe_enable_exact_pinned()
+        except Exception:
+            pass
+    return _fsdp_attr("CPUOffloadPolicy")(pin_memory = pin_memory)
 
 
 def _install_offload_step_threads(training_args, cpu_shards):

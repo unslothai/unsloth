@@ -96,10 +96,12 @@ _DSH_YOLO_PERMISSION_MODE = "danger-full-access"
 # dsh's pi-ai provider sends max_tokens = contextWindow - its prompt estimate - 4,096 (pi-ai CONTEXT_SAFETY_TOKENS), floored at 1, and dsh's own instructions and tools are about 6,500 tokens: at 8,192 every reply is cut after one token (#14315).
 _DSH_MIN_CONTEXT = 16384
 # First request of a stock install (system prompt + tool schemas) before any user text, measured on Claude Code 2.1, OpenCode 1.19 / 2.1 and the Mistral Vibe 3.2 TUI. MCP servers and project instructions add to it.
-_CLAUDE_PROMPT_TOKENS = 16_000
+_CLAUDE_PROMPT_TOKENS = 23_000
 _CLAUDE_LEAN_TOOLS = ("Bash", "Read", "Edit", "Write")
 # The measured stock project prompt with these tools was about 4,000 tokens.
 _CLAUDE_LEAN_PROMPT_TOKENS = 4_500
+# Auto mode checks each command with a ~32,400-token request (Claude Code 2.1.348) plus up to 2,112 of answer and the growing transcript.
+_CLAUDE_AUTO_MODE_TOKENS = 40_000
 _OPENCODE_PROMPT_TOKENS = 7_500
 _OPENCODE_V2_PROMPT_TOKENS = 5_500
 _VIBE_PROMPT_TOKENS = 11_000
@@ -300,6 +302,28 @@ _CODEX_ENV_UNSET = ("OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN")
 # Unset all three: OpenClaw tries CODEX_API_KEY before OPENAI_API_KEY, and CODEX_ACCESS_TOKEN reaches its exec tool and the codex CLI.
 _OPENCLAW_ENV_UNSET = ("OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN")
 _OPENCLAW_PROFILE_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}", re.IGNORECASE)
+_OPENCLAW_APPROVAL_PLUGIN = "unsloth-exec-approval"
+_OPENCLAW_APPROVAL_PLUGIN_SOURCE = """export default {
+  id: "unsloth-exec-approval",
+  name: "Unsloth exec approval",
+  description: "Ask before each shell command unless unsloth start openclaw runs with --yolo.",
+  register(api) {
+    api.on(
+      "before_tool_call",
+      (event) => ({
+        requireApproval: {
+          title: "Run shell command",
+          description: String(event.params?.command ?? ""),
+          severity: "warning",
+          allowedDecisions: ["allow-once", "deny"],
+          timeoutMs: 600000,
+        },
+      }),
+      { matcher: ["exec"] },
+    );
+  },
+};
+"""
 
 # Shared by every agent command; only the config/env/command differ. Help is grouped into rich panels so `--help` reads as Model / Server / Session instead of one long unaligned list.
 _PANEL_MODEL = "Model"
@@ -1110,6 +1134,10 @@ def _subagent_model_id(
             pass
     if variant and _is_hub_model_id(model_id):
         return _display_model_spec(model_id, str(variant))
+    # Already pinned to the quant that runs, which a low-disk fallback can make differ from the one asked for.
+    repo, pinned = _split_repo_variant(model_id)
+    if variant and pinned and _is_hub_model_id(repo):
+        return model_id
     if variant:
         # A path load is advertised as a bare basename with no ":variant" channel, so the quant cannot be recorded and a later reload picks for itself.
         typer.echo(
@@ -1141,7 +1169,10 @@ def _reject_auto_route(agent: str, args: list) -> None:
 def _http_error_detail(exc: urllib.error.HTTPError) -> str:
     try:
         body = json.loads(exc.read().decode())
-        return body.get("detail") or body["error"]["message"]
+        detail = body.get("detail")
+        if isinstance(detail, dict):
+            detail = detail.get("message")
+        return detail or body["error"]["message"]
     except Exception:
         return str(exc)
 
@@ -2651,7 +2682,7 @@ def _pin_loaded_quant(
     sibling = any(str(m.get("id") or "").casefold().startswith(prefix) for m in loaded)
     # Pinned up front too: a sibling loaded later would take the agent's bare id mid-session.
     alone = gguf and _is_hub_model_id(model_id)
-    return {**entry, "id": pinned} if sibling or alone else entry
+    return {**entry, "id": pinned, "quant": variant} if sibling or alone else entry
 
 
 def _status_is_for(model_id: object, status: dict, allow_casefold: bool) -> bool:
@@ -2664,15 +2695,55 @@ def _status_is_for(model_id: object, status: dict, allow_casefold: bool) -> bool
     )
 
 
-def _pin_served_quant(base: str, key: str, entry: dict, variant: str) -> dict:
-    # A low-disk fallback can serve another quant than the one asked for: pin what runs.
-    named = _inference_status(base, key, f"{entry.get('id')}:{variant}")
-    # An unmatched scoped read answers with another model's status.
-    ours = _model_id_matches(named.get("active_model"), entry.get("id"), allow_casefold = True)
-    if not ours or str(named.get("gguf_variant") or "").casefold() != variant.casefold():
+def _pin_served_quant(
+    base: str,
+    key: str,
+    entry: dict,
+    variant: Optional[str],
+    asked: bool = True,
+) -> dict:
+    # A low-disk fallback can serve another quant than the one asked for, and a cold resolver index lists the row without its quant: pin what runs.
+    named = _inference_status(base, key, f"{entry.get('id')}:{variant}") if variant else {}
+
+    def ours(status: dict) -> bool:
+        # An unmatched scoped read answers with another model's status.
+        return _model_id_matches(status.get("active_model"), entry.get("id"), allow_casefold = True)
+
+    # The asked spelling is kept: an OpenCode session saved under it looks its id up exactly.
+    served = variant
+    fallback = (
+        not ours(named)
+        or str(named.get("gguf_variant") or "").casefold() != str(variant).casefold()
+    )
+    if fallback:
         named = _inference_status(base, key, entry["id"])
-        variant = named.get("gguf_variant") or variant
-    return _pin_loaded_quant(entry, _loaded_models(base, key), variant, bool(named.get("is_gguf")))
+        if named.get("active_model") and not ours(named):
+            named = {}
+        if not variant and not (ours(named) and named.get("is_gguf")):
+            return entry
+    if asked:
+        models = _loaded_models(base, key)
+    else:
+        try:
+            models = _loaded_models_response(base, key).get("data", [])
+        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError):
+            # A pin nobody asked for is not worth failing the attach over.
+            return entry
+    if fallback:
+        # The entry's own quant describes only its slot; a loaded row named for the asked quant serves that one.
+        pinned = f"{entry.get('id')}:{variant}".casefold()
+        if variant and any(
+            str(m.get("id") or "").casefold() == pinned and m.get("loaded") is not False
+            for m in models
+        ):
+            served = variant
+        else:
+            served = named.get("gguf_variant") or entry.get("quant") or variant
+    if not served:
+        return entry
+    # Studio lists a quant only for a GGUF.
+    gguf = bool(named.get("is_gguf") or entry.get("quant"))
+    return _pin_loaded_quant(entry, models, served, gguf)
 
 
 def _resolve_model(
@@ -3656,10 +3727,19 @@ def _require_gguf_for_agent(agent: _GgufAgent, base: str, key: str, model_id: st
 _DYNAMIC_SECTIONS_FLAG = "--exclude-dynamic-system-prompt-sections"
 
 
+def _claude_auto_mode_overflows(local_env: Optional[dict], user: Optional[dict] = None) -> bool:
+    permissions = (user or {}).get("permissions", {})
+    if not isinstance(permissions, dict) or {"defaultMode", "disableAutoMode"} & permissions.keys():
+        return False
+    window = int((local_env or {}).get("CLAUDE_CODE_MAX_CONTEXT_TOKENS") or 0)
+    return 0 < window < _CLAUDE_AUTO_MODE_TOKENS
+
+
 def _claude_settings_overlay(
     model_id: str,
     local_env: Optional[dict] = None,
     user: Optional[dict] = None,
+    keep_auto_mode: bool = False,
 ) -> str:
     # Command-tier pins beat user/project settings, which Claude applies after the process env.
     settings_env = {name: "" for name in _CLAUDE_ENV_UNSET}
@@ -3670,15 +3750,16 @@ def _claude_settings_overlay(
             "CLAUDE_CODE_SUBAGENT_MODEL": "inherit",
         }
     )
-    return json.dumps(
-        {
-            **(user or {}),
-            "env": {**(user or {}).get("env", {}), **settings_env},
-            "availableModels": [model_id],
-            # A user's apiKeyHelper would still run and send its cloud key to Unsloth as x-api-key.
-            "apiKeyHelper": "",
-        }
-    )
+    overlay = {
+        **(user or {}),
+        "env": {**(user or {}).get("env", {}), **settings_env},
+        "availableModels": [model_id],
+        # A user's apiKeyHelper would still run and send its cloud key to Unsloth as x-api-key.
+        "apiKeyHelper": "",
+    }
+    if not keep_auto_mode and _claude_auto_mode_overflows(local_env, user):
+        overlay["permissions"] = {**overlay.get("permissions", {}), "disableAutoMode": "disable"}
+    return json.dumps(overlay)
 
 
 def _forwarded_claude_settings(args: list) -> tuple:
@@ -3715,8 +3796,9 @@ def _write_claude_settings(
     model_id: str,
     local_env: dict,
     user: Optional[dict] = None,
+    keep_auto_mode: bool = False,
 ) -> Path:
-    overlay = _claude_settings_overlay(model_id, local_env, user)
+    overlay = _claude_settings_overlay(model_id, local_env, user, keep_auto_mode)
     digest = hashlib.sha256(overlay.encode("utf-8")).hexdigest()[:16]
     settings = path / f"settings-{digest}.json"
     _write_private_text(settings, overlay)
@@ -6161,8 +6243,17 @@ def _connect(
             infer_resident = server is None,
             require_idle = local_model_picked and server is None,
         )
-        if load.gguf_variant:
-            entry = _pin_served_quant(base, key, entry, load.gguf_variant)
+        # Pinned whether or not the quant was named, so a resumed session finds the same id.
+        pinned = _pin_served_quant(
+            base,
+            key,
+            entry,
+            load.gguf_variant or entry.get("quant"),
+            asked = bool(load.gguf_variant),
+        )
+        # Unless --gguf-variant names it, --continue would read a folder-qualified quant back out of the id, which cannot be split.
+        if load.gguf_variant or "/" not in str(pinned.get("quant") or ""):
+            entry = pinned
         status = _inference_status(base, key, entry["id"]) if model else {}
         # A GGUF can be active while the resolved entry is another resident model.
         if status.get("memory_warning") and _status_is_for(
@@ -6720,7 +6811,7 @@ def write_openclaw_config(
         exec_policy["security"] = "full"
         exec_policy["ask"] = "off"
     else:
-        # The no-launch config dir is reused across runs, so a previous --yolo run may have left auto-approval state behind. OpenClaw treats an omitted exec policy as security=full, ask=off on the gateway host, so deleting the keys would keep auto-approval on: a non-yolo run must WRITE a prompting policy. Only a permissive/yolo policy is replaced; a stricter one set by hand survives.
+        # The no-launch config dir is reused across runs, so a previous --yolo run may have left its policy behind. Drop it and let the approval plugin below ask: an allowlist/on-miss policy fails every command under `tui --local`, which has no Gateway to register approvals with. A stricter policy set by hand survives.
         tools = config.get("tools")
         exec_policy = tools.get("exec") if isinstance(tools, dict) else None
         exec_policy = exec_policy if isinstance(exec_policy, dict) else {}
@@ -6732,10 +6823,43 @@ def write_openclaw_config(
             and exec_policy.get("ask") == "off"
         )
         if permissive:
-            exec_policy = _subdict(_subdict(config, "tools"), "exec")
-            exec_policy.pop("host", None)  # routing only; defaults to the gateway host
-            exec_policy["security"] = "allowlist"  # only allowlisted commands skip approval
-            exec_policy["ask"] = "on-miss"  # prompt on every non-allowlisted command
+            for k in ("host", "security", "ask"):
+                del exec_policy[k]
+            if not exec_policy:
+                del tools["exec"]
+            if not tools:
+                del config["tools"]
+    plugin_file = path.parent / f"{_OPENCLAW_APPROVAL_PLUGIN}.mjs"
+    plugin_ref = f"${{OPENCLAW_STATE_DIR}}/{plugin_file.name}"
+    plugins = config.get("plugins")
+    if yolo:
+        plugin_file.unlink(missing_ok = True)
+        load = plugins.get("load") if isinstance(plugins, dict) else None
+        if isinstance(load, dict) and isinstance(load.get("paths"), list):
+            load["paths"] = [p for p in load["paths"] if p != plugin_ref]
+        entries = plugins.get("entries") if isinstance(plugins, dict) else None
+        if isinstance(entries, dict):
+            entries.pop(_OPENCLAW_APPROVAL_PLUGIN, None)
+    else:
+        plugins = _subdict(config, "plugins")
+        deny = plugins.get("deny")
+        if plugins.get("enabled") is False or (
+            isinstance(deny, list) and _OPENCLAW_APPROVAL_PLUGIN in deny
+        ):
+            _fail(
+                "OpenClaw cannot ask before running shell commands. "
+                f"Enable plugins and allow {_OPENCLAW_APPROVAL_PLUGIN} in {path}."
+            )
+        _write_private_text(plugin_file, _OPENCLAW_APPROVAL_PLUGIN_SOURCE)
+        load = _subdict(plugins, "load")
+        paths = load.get("paths") if isinstance(load.get("paths"), list) else []
+        if plugin_ref not in paths:
+            load["paths"] = [*paths, plugin_ref]
+        _subdict(_subdict(plugins, "entries"), _OPENCLAW_APPROVAL_PLUGIN)["enabled"] = True
+        # A non-empty allow list blocks every plugin it does not name.
+        allow = plugins.get("allow")
+        if isinstance(allow, list) and allow and _OPENCLAW_APPROVAL_PLUGIN not in allow:
+            allow.append(_OPENCLAW_APPROVAL_PLUGIN)
     # Older Unsloth wrote --yolo defaults here; OpenClaw 2026.8.1+ refuses every run while this legacy file exists, so drop ours in both modes and keep any other policy.
     approvals = path.parent / "exec-approvals.json"
     if approvals.exists():
@@ -7016,11 +7140,16 @@ def _opencode_provider(
         if "temperature" in request_body:
             model_entry["temperature"] = True
         provider_options["body"] = request_body
+    models = {model["id"]: model_entry}
+    repo, pinned = _split_repo_variant(model["id"])
+    if pinned and pinned.casefold() == str(model.get("quant")).casefold():
+        # Sessions saved before the quant was pinned still name the bare repo id.
+        models[repo] = {**model_entry, "id": model["id"]}
     return {
         "npm": "@ai-sdk/openai-compatible",
         "name": "Unsloth Studio",
         "options": provider_options,
-        "models": {model["id"]: model_entry},
+        "models": models,
     }
 
 
@@ -9117,8 +9246,18 @@ def claude(
     user_settings, args = _forwarded_claude_settings(ctx.args)
     if lean:
         args = ["--tools=" + ",".join(_CLAUDE_LEAN_TOOLS), *args]
+    keep_auto_mode = yolo or any(
+        arg.split("=", 1)[0] in ("--permission-mode", "--dangerously-skip-permissions")
+        for arg in args[: args.index("--") if "--" in args else len(args)]
+    )
+    if not keep_auto_mode and _claude_auto_mode_overflows(env, user_settings):
+        typer.echo(
+            f"Auto mode is off: its safety check does not fit in {int(env['CLAUDE_CODE_MAX_CONTEXT_TOKENS']):,} "
+            "tokens of context, so Claude Code asks before running commands.",
+            err = True,
+        )
     with _session_config("claude", launch, persist = persist) as config:
-        settings = _write_claude_settings(config, model_id, env, user_settings)
+        settings = _write_claude_settings(config, model_id, env, user_settings, keep_auto_mode)
         command = _claude_local_command(
             model_id,
             _agent_config_path(settings, ["claude"]),

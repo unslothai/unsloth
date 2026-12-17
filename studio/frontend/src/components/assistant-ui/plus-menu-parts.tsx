@@ -238,6 +238,7 @@ const SEARCH_LABELS: Record<string, string> = {
   characters: "Chat with a character",
   assistants: "Assistant chat",
   permissions: "Tool permissions",
+  addConnectors: "Connect apps",
 };
 
 const SEARCH_KEYWORDS: Record<string, string> = {
@@ -251,7 +252,7 @@ const SEARCH_KEYWORDS: Record<string, string> = {
   chatWithFiles: "rag documents pdf knowledge",
   browserUse: "browser web agent click",
   computerUse: "desktop screen mouse agent",
-  mcp: "servers plugins connectors integrations",
+  mcp: "servers plugins connectors connected apps integrations",
   skills: "agent skills",
   memory: "remember",
   enhancePrompt: "rewrite improve rephrase",
@@ -262,6 +263,7 @@ const SEARCH_KEYWORDS: Record<string, string> = {
   characters: "persona roleplay character",
   assistants: "assistant helper template task",
   permissions: "sandbox approve access",
+  addConnectors: "mcp plugins integrations apps",
 };
 
 /** Descriptions are left out: their incidental words matched unrelated rows. */
@@ -693,28 +695,34 @@ export function usePlusMenuPlacement(
 }
 
 export function PlusMenuFooter() {
-  const t = useT();
-  const label = t("composerSettings.settings");
   return (
     <>
       <div className="plus-menu-footer" aria-hidden="true">
         Type to search features
       </div>
       <div className="plus-menu-dock" />
-      <DropdownMenuItem
-        className="plus-customize-btn"
-        aria-label={label}
-        title={label}
-        onSelect={() =>
-          afterPlusPanelCloses(() =>
-            useSettingsDialogStore.getState().openDialog("chat", {
-              scrollTarget: "chat-menu",
-            }),
-          )
-        }
-      >
-        <HugeiconsIcon icon={FilterHorizontalCircleIcon} strokeWidth={1.75} />
-      </DropdownMenuItem>
     </>
+  );
+}
+
+/** Goes in the panel's `outside` slot: inside the scrolling viewport, WebKitGTK's compositor stops drawing it once the list scrolls. */
+export function PlusMenuSettingsButton() {
+  const t = useT();
+  const label = t("composerSettings.settings");
+  return (
+    <DropdownMenuItem
+      className="plus-customize-btn"
+      aria-label={label}
+      title={label}
+      onSelect={() =>
+        afterPlusPanelCloses(() =>
+          useSettingsDialogStore.getState().openDialog("chat", {
+            scrollTarget: "chat-menu",
+          }),
+        )
+      }
+    >
+      <HugeiconsIcon icon={FilterHorizontalCircleIcon} strokeWidth={1.75} />
+    </DropdownMenuItem>
   );
 }

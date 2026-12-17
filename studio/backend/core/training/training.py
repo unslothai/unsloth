@@ -228,6 +228,11 @@ def apply_save_strategy(
     return config
 
 
+def _optimizer_overrides(training_args) -> dict:
+    keys = ("max_grad_norm", "adam_beta1", "adam_beta2")
+    return {k: float(training_args[k]) for k in keys if training_args.get(k) is not None}
+
+
 def _coerce_optional_nonneg_float(name: str, value):
     """Reject negatives and non-finite; `ge=0` misses raw callers, and inf never binds."""
     if value is None:
@@ -238,6 +243,13 @@ def _coerce_optional_nonneg_float(name: str, value):
         raise ValueError(f"Unsloth: {name}={value!r} must be a non-negative float or None.")
     if coerced < 0 or not math.isfinite(coerced):
         raise ValueError(f"Unsloth: {name}={coerced} must be finite and >= 0.")
+    return coerced
+
+
+def _coerce_optional_adam_beta(name: str, value):
+    coerced = _coerce_optional_nonneg_float(name, value)
+    if coerced is not None and coerced >= 1:
+        raise ValueError(f"Unsloth: {name}={coerced} must be below 1.")
     return coerced
 
 
@@ -358,6 +370,8 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "max_grad_norm": _coerce_optional_nonneg_float(
             "max_grad_norm", values.get("max_grad_norm")
         ),
+        "adam_beta1": _coerce_optional_adam_beta("adam_beta1", values.get("adam_beta1")),
+        "adam_beta2": _coerce_optional_adam_beta("adam_beta2", values.get("adam_beta2")),
         "max_grad_value": _coerce_optional_nonneg_float(
             "max_grad_value", values.get("max_grad_value")
         ),

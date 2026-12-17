@@ -179,7 +179,6 @@ import {
   sleepChatItems,
   wakeChatItems,
 } from "@/features/chat/hooks/use-chat-sidebar-items";
-import { SleepUntilDialog } from "@/features/chat/components/sleep-until-dialog";
 import {
   formatWakeTime,
   wakeCheckDelay,
@@ -195,7 +194,7 @@ import {
   regenerateChatTitleWithToast,
   sandboxSessionIdsHolding,
 } from "@/features/chat/components/chat-row-menu";
-import { EditProjectDialog } from "@/features/chat/components/edit-project-dialog";
+import { EditProjectDialog } from "@/features/chat/components/lazy-project-dialogs";
 import {
   showForkCreatedToast,
   showForkFailedToast,
@@ -289,7 +288,7 @@ import {
   resetInputIme,
 } from "@/features/chat/utils/composer-preferences";
 import { sandboxSessionIdFor } from "@/components/assistant-ui/sandbox-files";
-import { NewProjectDialog } from "@/features/chat/components/new-project-dialog";
+import { NewProjectDialog } from "@/features/chat/components/lazy-project-dialogs";
 import {
   sidebarNavRowPinned,
   useAppearanceCustomStore,
@@ -383,6 +382,10 @@ import type { PinnedPage } from "@/features/browser/pinned-pages-store";
 import { useUnseenScheduledRuns } from "@/features/scheduled-tasks";
 import { translate, useLocale, useT, type TranslationKey } from "@/i18n";
 import { Tick02Icon } from "@/lib/tick-icon";
+
+const SleepUntilDialog = lazy(() =>
+  import("@/features/chat/components/sleep-until-dialog").then((m) => ({ default: m.SleepUntilDialog })),
+);
 
 // Lazy: keeps the mark (and its chat-index load) off the sidebar's first paint.
 const CharacterChatMark = lazy(() =>
@@ -1575,7 +1578,7 @@ export function AppSidebar() {
   const chatOpen = !collapsedKeys.includes("recents");
   const setChatOpen = (open: boolean) => setSidebarOpen("recents", open);
   const [sleepingOpen, setSleepingOpen] = useState(false);
-  const [sleepDialogItems, setSleepDialogItems] = useState<SidebarItem[] | null>(null);
+  const [sleepDialogItems, setSleepDialogItems] = useState<SidebarItem[] | null>();
   const sleepSupported = useSyncExternalStore(subscribeChatSleepSupport, chatSleepSupported);
   const locale = useLocale();
 
@@ -7066,15 +7069,19 @@ export function AppSidebar() {
             </SidebarGroup>
           </Collapsible>
         )}
-        <SleepUntilDialog
-          open={sleepDialogItems !== null}
-          onOpenChange={(open) => {
-            if (!open) setSleepDialogItems(null);
-          }}
-          onConfirm={(until) => {
-            if (sleepDialogItems) void sleepChats(sleepDialogItems, { until });
-          }}
-        />
+        {sleepDialogItems !== undefined && (
+          <Suspense fallback={null}>
+            <SleepUntilDialog
+              open={sleepDialogItems !== null}
+              onOpenChange={(open) => {
+                if (!open) setSleepDialogItems(null);
+              }}
+              onConfirm={(until) => {
+                if (sleepDialogItems) void sleepChats(sleepDialogItems, { until });
+              }}
+            />
+          </Suspense>
+        )}
 
         {showTrainingRecents && (
           <Collapsible open={runsOpen} onOpenChange={setRunsOpen} asChild>
