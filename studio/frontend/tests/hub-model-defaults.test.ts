@@ -156,7 +156,7 @@ test("a failed read of saved sampling keeps the section locked instead of saving
     generation,
     /if \(!loaded \|\| typedSeed === "invalid" \|\| !dirty\) \{?\s*return;?/,
   );
-  assert.match(generation, /\}, \[modelId, readAttempt\]\);/);
+  assert.match(generation, /\}, \[modelId, checkpointIds, readAttempt\]\);/);
 });
 
 test("resetting Hub sampling hands a model loaded in Chat its recommendation back", () => {
@@ -180,6 +180,8 @@ test("the panel shows each model's own defaults and leaves Chat's live Min P num
   // Unset sliders show the model's recommendation, not the global defaults.
   assert.match(panel, /sampling\[key\] \?\? saved\?\.\[key\] \?\? recommended\[key\]/);
   assert.match(panel, /read\.recommendFor\(useChatRuntimeStore\.getState\(\)\.reasoningEnabled\)/);
+  // Only the edited model's own status: an unloaded model's read falls back to the resident one.
+  assert.match(panel, /!checkpointIds\.some\(\(id\) => statusServesModel\(read\.status, id\)\)\s*\)\s*return;\s*const next = read\.recommendFor/);
   // Auto clears the mode, never the live slider value.
   assert.match(panel, /delete patch\.minP;\s*patch\.minPMode = "server-default";/);
   assert.doesNotMatch(panel, /patch\.minP = undefined/);

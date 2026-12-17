@@ -118,7 +118,12 @@ export function ModelGenerationDefaults({
     setRecommended(RECOMMENDED);
     readRecommendedSampling(modelId, DEFAULT_INFERENCE_PARAMS, resolveQwenThinkingParams)
       .then((read) => {
-        if (controller.signal.aborted) return;
+        // The status falls back to the resident model, whose recommendation is not this one's.
+        if (
+          controller.signal.aborted ||
+          !checkpointIds.some((id) => statusServesModel(read.status, id))
+        )
+          return;
         const next = read.recommendFor(useChatRuntimeStore.getState().reasoningEnabled);
         setRecommended((current) => {
           const merged = { ...current };
@@ -138,7 +143,7 @@ export function ModelGenerationDefaults({
         if (!controller.signal.aborted) setReadFailed(true);
       });
     return () => controller.abort();
-  }, [modelId, readAttempt]);
+  }, [modelId, checkpointIds, readAttempt]);
 
   const loaded = saved !== undefined;
   const value = (key: keyof Sampling): number =>
