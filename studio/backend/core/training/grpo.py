@@ -172,6 +172,7 @@ def parse_number(value: Any) -> Optional[float]:
         return None
     if isinstance(text, (int, float)):
         return float(text) if math.isfinite(float(text)) else None
+    text = text.replace("\N{MINUS SIGN}", "-")
     last = None
     for last in _NUMBER.finditer(text):
         pass
