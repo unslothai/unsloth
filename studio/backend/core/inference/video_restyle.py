@@ -154,7 +154,7 @@ def frames_from_video(
                 t = frame.time if frame.time is not None else index / rate
                 if first is None:
                     first = t
-                t, duration = frame_interval(frame, index, t - first, rate)
+                t, duration = frame_interval(frame, t - first, rate)
                 while prev is not None and len(out) < limit and t > len(out) / fps + 1e-6:
                     out.append(keep())
                 if len(out) >= limit:

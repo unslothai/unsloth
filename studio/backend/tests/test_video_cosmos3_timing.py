@@ -17,6 +17,7 @@ def _clip(
     count,
     container,
     tail = 1,
+    pts = None,
 ):
     av = pytest.importorskip("av")
     buf = io.BytesIO()
@@ -31,14 +32,14 @@ def _clip(
 
         def write(packets):
             for packet in packets:
-                if tail != 1 and packet.pts == count - 1:
+                if tail != 1 and packet.pts == (pts[-1] if pts else count - 1):
                     packet.duration = tail
                 dst.mux(packet)
 
         for i in range(count):
             pixels = np.full((48, 64, 3), 16 * i, np.uint8)
             frame = av.VideoFrame.from_ndarray(pixels, format = "rgb24")
-            frame.pts = i
+            frame.pts = pts[i] if pts else i
             write(stream.encode(frame))
         write(stream.encode())
     return buf.getvalue()
@@ -57,6 +58,15 @@ def test_cosmos3_same_rate_preserves_each_picture(monkeypatch, container, rate):
     for keep, start in (("first", 0), ("last", 8)):
         frames = cosmos.decode_continuation_clip(data, keep = keep, fps = rate, count = 5)
         assert _indexes(frames) == list(range(start, start + 5))
+
+
+@pytest.mark.parametrize("container", ["matroska", "webm"])
+def test_cosmos3_snaps_pictures_after_a_dropped_frame(monkeypatch, container):
+    monkeypatch.delenv("UNSLOTH_COSMOS3_FRAME_TIMING", raising = False)
+    data = _clip(30, 10, container, pts = [0, 1, 2, 6, 7, 8, 9, 10, 11, 12])
+    assert _indexes(restyle.frames_from_video(data)) == [0, 1, 2, 2, 2, 2, 3, 4, 5, 6, 7, 8, 9]
+    frames = cosmos.decode_continuation_clip(data, keep = "last", fps = 30, count = 5)
+    assert _indexes(frames) == [5, 6, 7, 8, 9]
 
 
 def test_cosmos3_keeps_a_long_final_picture(monkeypatch):
@@ -80,5 +90,5 @@ def test_cosmos3_does_not_round_a_late_picture_to_the_output_grid():
     from core.inference.video_cosmos3_timing import frame_interval
 
     frame = SimpleNamespace(time_base = Fraction(1, 1000), duration = None)
-    assert frame_interval(frame, 1, 0.043, 24) == (0.043, 1 / 24)
-    assert frame_interval(frame, 1, 0.125, 24) == (0.125, 1 / 24)
+    assert frame_interval(frame, 0.043, 24) == (0.043, 1 / 24)
+    assert frame_interval(frame, 0.125, 24) == (0.125, 1 / 24)

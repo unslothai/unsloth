@@ -461,7 +461,7 @@ def decode_continuation_clip(blob: bytes, *, keep: str, fps: int, count: int) ->
                 stamp = frame.time if frame.time is not None else index / source_fps
                 if origin is None:
                     origin = stamp
-                start, duration = frame_interval(frame, index, stamp - origin, source_fps)
+                start, duration = frame_interval(frame, stamp - origin, source_fps)
                 # Count and timestamps both: a VFR clip's average rate can understate a long gap.
                 if (
                     decoded > max_source_frames
