@@ -72,9 +72,11 @@ def _is_optimizer_import(node):
 
 def _unbound_names(body, defined):
     """Names the lifted code reads that it neither binds itself nor finds in `defined` or builtins."""
-    loaded, bound = set(), set()
+    loaded, bound, declared_global = set(), set(), set()
     for node in ast.walk(ast.Module(body = body, type_ignores = [])):
-        if isinstance(node, ast.Name):
+        if isinstance(node, ast.Global):
+            declared_global.update(node.names)
+        elif isinstance(node, ast.Name):
             (loaded if isinstance(node.ctx, ast.Load) else bound).add(node.id)
         elif isinstance(node, ast.arg):
             bound.add(node.arg)
@@ -84,6 +86,17 @@ def _unbound_names(body, defined):
             bound.update((a.asname or a.name).split(".")[0] for a in node.names)
         elif isinstance(node, ast.ExceptHandler) and node.name:
             bound.add(node.name)
+    # A `global` store inside a function does not define the module-level name it reads first;
+    # only a top-level assignment does.
+    top_level = {
+        t.id
+        for node in body
+        if isinstance(node, ast.Assign)
+        for t in node.targets
+        if isinstance(t, ast.Name)
+    }
+    bound -= declared_global - top_level
+    loaded |= declared_global
     return sorted(loaded - bound - set(defined) - set(dir(builtins)))
 
 
@@ -135,11 +148,13 @@ def _unsloth_trainer_class():
                 if isinstance(target, ast.Name):
                     top_level[target.id] = node
     while True:
-        reached = [
-            top_level[name]
-            for name in _unbound_names(body, ns)
-            if name in top_level and top_level[name] not in body
-        ]
+        reached = list(
+            dict.fromkeys(
+                top_level[name]
+                for name in _unbound_names(body, ns)
+                if name in top_level and top_level[name] not in body
+            )
+        )
         if not reached:
             break
         body.extend(reached)
@@ -305,3 +320,6 @@ def test_unbound_name_check_names_the_missing_helper():
     body = ast.parse("def f(a):\n    b = a\n    return helper(b) + len(a)\n").body
     assert _unbound_names(body, {}) == ["helper"]
     assert _unbound_names(body, {"helper": None}) == []
+    cache = "def f():\n    global CACHE\n    if CACHE is None:\n        CACHE = 1\n"
+    assert _unbound_names(ast.parse(cache).body, {}) == ["CACHE"]
+    assert _unbound_names(ast.parse("CACHE = None\n" + cache).body, {}) == []
