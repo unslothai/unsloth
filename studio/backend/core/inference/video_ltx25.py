@@ -266,8 +266,7 @@ def prepare_ltx25_first_frame(
     """Scale the long edge to ``LTX25_FIRST_FRAME_LONG_EDGE`` before CRF; with a target canvas, centre-crop first if the codec would lose an edge or the cover exceeds ``LTX25_COVER_MAX_BYTES``."""
     from PIL import Image
 
-    # In-bounds uploads keep their original ICC profile. The browser uses it for the
-    # preview, but the CRF encoder only sees RGB bytes. Convert before resampling.
+    # The preview applies an embedded profile; the encoder reads raw RGB: convert before resizing.
     profile = image.info.get("icc_profile")
     if profile and image.mode == "RGB" and os.environ.get("UNSLOTH_LTX25_START_ICC", "1") != "0":
         import io
@@ -281,7 +280,7 @@ def prepare_ltx25_first_frame(
                     image, io.BytesIO(profile), ImageCms.createProfile("sRGB")
                 )
             except (ImageCms.PyCMSError, OSError, TypeError, ValueError):
-                pass  # Treat malformed or incompatible profiles like untagged images.
+                pass  # malformed or non-RGB profile: keep the pixels, as for an untagged image
     size = _ltx25_fit_size(*image.size)
     if width and height:
         cover = ltx25_cover_bytes(size, width, height)

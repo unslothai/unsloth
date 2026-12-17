@@ -554,8 +554,7 @@ def test_ltx25_start_frame_honors_display_p3(monkeypatch):
     from core.inference.video import VideoBackend
 
     cms = pytest.importorskip("PIL.ImageCms")
-    # Display P3 uses the sRGB transfer function. Substitute its three D50-adapted
-    # XYZ colorants (ICC s15Fixed16) in a local matrix profile, without a file download.
+    # Display P3 = sRGB curves with P3's D50 XYZ colorants (s15Fixed16), built locally.
     srgb = cms.ImageCmsProfile(cms.createProfile("sRGB")).tobytes()
     p3 = bytearray(srgb)
     xyz = {
