@@ -9406,7 +9406,7 @@ export const id = {
         modeAllHint: "Pencarian, browser, dan alat milik {name} sendiri tetap tidak bertanya",
         modeNever: "Tidak ada",
         modeNeverHint: "Di sandbox, perintah berisiko yang tidak dapat diisolasi tidak dijalankan",
-        modeHint: "Server MCP yang diatur ke Selalu izinkan tidak pernah bertanya. Browser bertanya sendiri sebelum membuka situs baru, masuk, dan mengirim formulir.",
+        modeHint: "Server MCP yang diatur ke Selalu izinkan tidak pernah bertanya. Browser bertanya sendiri sebelum membuka situs baru, masuk, dan mengirim formulir. Dengan Tidak ada, browser juga tidak bertanya.",
         jobs: "Saat tugas terjadwal memerlukan persetujuan",
         heartbeat: "Saat pemeriksaan heartbeat memerlukan persetujuan",
         heartbeatLink: "Apa itu pemeriksaan heartbeat?",

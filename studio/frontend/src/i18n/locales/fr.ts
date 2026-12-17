@@ -9103,7 +9103,7 @@ export const fr = {
         modeAllHint: "Les recherches, le navigateur et les outils propres à {name} ne demandent toujours pas",
         modeNever: "Rien",
         modeNeverHint: "Dans le bac à sable, une commande risquée qui ne peut pas être isolée n'est pas exécutée",
-        modeHint: "Les serveurs MCP réglés sur Toujours autoriser ne demandent jamais. Le navigateur demande de lui-même avant les nouveaux sites, les connexions et les formulaires.",
+        modeHint: "Les serveurs MCP réglés sur Toujours autoriser ne demandent jamais. Le navigateur demande de lui-même avant les nouveaux sites, les connexions et les formulaires. Avec Rien, il ne demande pas non plus.",
         jobs: "Quand une tâche planifiée a besoin d'une approbation",
         heartbeat: "Quand une vérification de pulsation a besoin d'une approbation",
         heartbeatLink: "Qu'est-ce qu'une vérification de pulsation ?",

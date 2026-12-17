@@ -9502,7 +9502,7 @@ export const es419 = {
         modeAllHint: "Las búsquedas, el navegador y las herramientas propias de {name} siguen sin preguntar",
         modeNever: "Nada",
         modeNeverHint: "En el sandbox, un comando arriesgado que no se puede aislar no se ejecuta",
-        modeHint: "Los servidores MCP con Permitir siempre nunca preguntan. El navegador pregunta por su cuenta antes de sitios nuevos, inicios de sesión y formularios.",
+        modeHint: "Los servidores MCP con Permitir siempre nunca preguntan. El navegador pregunta por su cuenta antes de sitios nuevos, inicios de sesión y formularios. Con Nada, tampoco pregunta.",
         jobs: "Cuando un trabajo programado necesita aprobación",
         heartbeat: "Cuando una verificación de latido necesita aprobación",
         heartbeatLink: "¿Qué es una verificación de latido?",

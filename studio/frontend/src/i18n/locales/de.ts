@@ -9095,7 +9095,7 @@ export const de = {
         modeAllHint: "Suchen, der Browser und die eigenen Tools von {name} fragen weiterhin nicht",
         modeNever: "Nichts",
         modeNeverHint: "In der Sandbox wird ein riskanter Befehl, der nicht isoliert werden kann, nicht ausgeführt",
-        modeHint: "MCP-Server mit Immer erlauben fragen nie. Der Browser fragt selbst nach, bevor er neue Websites öffnet, sich anmeldet oder Formulare abschickt.",
+        modeHint: "MCP-Server mit Immer erlauben fragen nie. Der Browser fragt selbst nach, bevor er neue Websites öffnet, sich anmeldet oder Formulare abschickt. Mit Nichts fragt auch er nicht.",
         jobs: "Wenn ein geplanter Job eine Freigabe braucht",
         heartbeat: "Wenn eine Heartbeat-Prüfung eine Freigabe braucht",
         heartbeatLink: "Was ist eine Heartbeat-Prüfung?",

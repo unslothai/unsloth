@@ -9012,7 +9012,7 @@ export const zhTW = {
         modeAllHint: "搜尋、瀏覽器和 {name} 自己的工具仍不會詢問",
         modeNever: "不詢問",
         modeNeverHint: "在沙箱中，無法隔離的有風險指令不會執行",
-        modeHint: "設為一律允許的 MCP 伺服器永遠不會詢問。瀏覽器在開啟新網站、登入和送出表單前會自行詢問。",
+        modeHint: "設為一律允許的 MCP 伺服器永遠不會詢問。瀏覽器在開啟新網站、登入和送出表單前會自行詢問。設為不詢問時，瀏覽器也不會詢問。",
         jobs: "排程工作需要核准時",
         heartbeat: "心跳檢查需要核准時",
         heartbeatLink: "什麼是心跳檢查？",

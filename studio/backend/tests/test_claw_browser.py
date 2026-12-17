@@ -139,6 +139,7 @@ async def test_actions_go_only_to_the_newest_host(claw):
         "thread_id": "t-1",
         "kind": "chat",
         "user_text": "open it",
+        "full_access": False,
     }
     # A renewal does not make the older window the host.
     service.hosts.register(HOST_A)
@@ -159,6 +160,18 @@ async def test_actions_go_only_to_the_newest_host(claw):
     on_event(_frame(third))
     assert third_slot["result"] == CLOSED
     assert len(_forwarded(service)) == 2
+
+
+@pytest.mark.asyncio
+async def test_ask_before_nothing_gives_the_browser_full_access(claw):
+    """"Ask before: Nothing" lets the panel's gate ask nothing, as Chat's Full Access."""
+    service, script, fake = claw
+    on_event = service.turn_events(None, "chat", "t-1", ["studio"], [{"text": "open it"}])
+    service.hosts.register(HOST_A)
+    service.config["approvals"] = {**service.config["approvals"], "mode": "never"}
+    on_event(_frame(_action()[0]))
+    assert _forwarded(service)[-1]["turn"]["full_access"] is True
+    service.hosts.unregister(HOST_A)
 
 
 @pytest.mark.asyncio

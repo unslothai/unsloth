@@ -9473,7 +9473,7 @@ export const nl = {
         modeAllHint: "Zoekopdrachten, de browser en de eigen tools van {name} vragen nog steeds niets",
         modeNever: "Niets",
         modeNeverHint: "In de sandbox wordt een riskante opdracht die niet kan worden geïsoleerd niet uitgevoerd",
-        modeHint: "MCP-servers die op Altijd toestaan staan, vragen nooit. De browser vraagt zelf eerst bij nieuwe sites, inloggen en formulieren.",
+        modeHint: "MCP-servers die op Altijd toestaan staan, vragen nooit. De browser vraagt zelf eerst bij nieuwe sites, inloggen en formulieren. Met Niets vraagt ook de browser niets.",
         jobs: "Als een geplande taak goedkeuring nodig heeft",
         heartbeat: "Als een heartbeat-controle goedkeuring nodig heeft",
         heartbeatLink: "Wat is een heartbeat-controle?",

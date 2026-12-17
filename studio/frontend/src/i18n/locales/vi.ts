@@ -9402,7 +9402,7 @@ export const vi = {
         modeAllHint: "Tìm kiếm, trình duyệt và công cụ riêng của {name} vẫn không hỏi",
         modeNever: "Không gì cả",
         modeNeverHint: "Trong sandbox, lệnh rủi ro không thể cô lập sẽ không được chạy",
-        modeHint: "Máy chủ MCP đặt Luôn cho phép không bao giờ hỏi. Trình duyệt tự hỏi trước khi mở trang mới, đăng nhập và gửi biểu mẫu.",
+        modeHint: "Máy chủ MCP đặt Luôn cho phép không bao giờ hỏi. Trình duyệt tự hỏi trước khi mở trang mới, đăng nhập và gửi biểu mẫu. Khi chọn Không gì cả, trình duyệt cũng không hỏi.",
         jobs: "Khi một tác vụ theo lịch cần phê duyệt",
         heartbeat: "Khi một lần kiểm tra heartbeat cần phê duyệt",
         heartbeatLink: "Kiểm tra heartbeat là gì?",

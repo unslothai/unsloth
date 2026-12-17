@@ -9033,7 +9033,7 @@ export const ptBR = {
         modeAllHint: "Pesquisas, o navegador e as próprias ferramentas de {name} continuam sem perguntar",
         modeNever: "Nada",
         modeNeverHint: "No sandbox, um comando arriscado que não pode ser isolado não é executado",
-        modeHint: "Servidores MCP marcados com Sempre permitir nunca perguntam. O navegador pergunta por conta própria antes de sites novos, logins e formulários.",
+        modeHint: "Servidores MCP marcados com Sempre permitir nunca perguntam. O navegador pergunta por conta própria antes de sites novos, logins e formulários. Com Nada, ele também não pergunta.",
         jobs: "Quando uma tarefa agendada precisa de aprovação",
         heartbeat: "Quando uma verificação de heartbeat precisa de aprovação",
         heartbeatLink: "O que é uma verificação de heartbeat?",

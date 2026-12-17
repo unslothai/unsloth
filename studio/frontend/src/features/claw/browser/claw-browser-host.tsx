@@ -110,7 +110,7 @@ export function ClawBrowserHost(): null {
         const event = effect.event as {
           host_id?: string;
           action?: unknown;
-          turn?: { run_key?: string; thread_id?: string; user_text?: string };
+          turn?: { run_key?: string; thread_id?: string; user_text?: string; full_access?: boolean };
         };
         if (event.host_id !== hostId || !event.turn?.thread_id) return;
         const turn = event.turn;
@@ -131,8 +131,8 @@ export function ClawBrowserHost(): null {
             chat,
             scope: threadId,
             userText: turn.user_text ?? "",
-            // The claw never gets Chat's full access in the browser: the panel gate always asks.
-            fullAccess: false,
+            // As Chat's Full Access: with "Ask before: Nothing" the panel's gate asks nothing.
+            fullAccess: turn.full_access === true,
             temporary: false,
             signal: controller.signal,
           }).finally(() => set.delete(controller));

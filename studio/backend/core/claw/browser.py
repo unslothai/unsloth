@@ -108,6 +108,8 @@ class BrowserHosts:
                 "thread_id": turn.thread_id,
                 "kind": turn.origin,
                 "user_text": turn.user_text,
+                # "Ask before: Nothing" covers the browser too: its gate then asks nothing.
+                "full_access": (self.claw.config.get("approvals") or {}).get("mode") == "never",
             },
         )
 

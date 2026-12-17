@@ -9247,7 +9247,7 @@ export const sv = {
         modeAllHint: "Sökningar, webbläsaren och {name}s egna verktyg frågar fortfarande inte",
         modeNever: "Ingenting",
         modeNeverHint: "I sandlådan körs inte ett riskabelt kommando som inte kan isoleras",
-        modeHint: "MCP-servrar inställda på Tillåt alltid frågar aldrig. Webbläsaren frågar själv innan nya webbplatser, inloggningar och formulär.",
+        modeHint: "MCP-servrar inställda på Tillåt alltid frågar aldrig. Webbläsaren frågar själv innan nya webbplatser, inloggningar och formulär. Med Ingenting frågar inte heller webbläsaren.",
         jobs: "När en schemalagd uppgift behöver godkännande",
         heartbeat: "När en heartbeat-kontroll behöver godkännande",
         heartbeatLink: "Vad är en heartbeat-kontroll?",

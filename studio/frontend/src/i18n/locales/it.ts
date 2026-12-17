@@ -9080,7 +9080,7 @@ export const it = {
         modeAllHint: "Le ricerche, il browser e gli strumenti di {name} continuano a non chiedere",
         modeNever: "Niente",
         modeNeverHint: "Nella sandbox, un comando rischioso che non può essere isolato non viene eseguito",
-        modeHint: "I server MCP impostati su Consenti sempre non chiedono mai. Il browser chiede da solo prima di nuovi siti, accessi e moduli.",
+        modeHint: "I server MCP impostati su Consenti sempre non chiedono mai. Il browser chiede da solo prima di nuovi siti, accessi e moduli. Con Niente, non chiede neanche lui.",
         jobs: "Quando un'attività pianificata richiede approvazione",
         heartbeat: "Quando un controllo heartbeat richiede approvazione",
         heartbeatLink: "Cos'è un controllo heartbeat?",

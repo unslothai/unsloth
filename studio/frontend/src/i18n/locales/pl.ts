@@ -9459,7 +9459,7 @@ export const pl = {
         modeAllHint: "Wyszukiwania, przeglądarka i własne narzędzia {name} nadal nie pytają",
         modeNever: "Nic",
         modeNeverHint: "W piaskownicy ryzykowne polecenie, którego nie da się odizolować, nie zostanie uruchomione",
-        modeHint: "Serwery MCP z opcją Zawsze zezwalaj nigdy nie pytają. Przeglądarka sama pyta przed nowymi witrynami, logowaniem i formularzami.",
+        modeHint: "Serwery MCP z opcją Zawsze zezwalaj nigdy nie pytają. Przeglądarka sama pyta przed nowymi witrynami, logowaniem i formularzami. Przy opcji Nic przeglądarka też nie pyta.",
         jobs: "Gdy zaplanowane zadanie wymaga zatwierdzenia",
         heartbeat: "Gdy sprawdzenie heartbeat wymaga zatwierdzenia",
         heartbeatLink: "Czym jest sprawdzenie heartbeat?",

@@ -9051,7 +9051,7 @@ export const en = {
         modeAllHint: "Searches, the browser and {name}'s own tools still don't ask",
         modeNever: "Nothing",
         modeNeverHint: "In the sandbox, a risky command that can't be isolated isn't run",
-        modeHint: "MCP servers set to Always allow never ask. The browser asks on its own before new sites, sign-ins and forms.",
+        modeHint: "MCP servers set to Always allow never ask. The browser asks on its own before new sites, sign-ins and forms. With Nothing, it doesn't ask either.",
         jobs: "When a scheduled job needs approval",
         heartbeat: "When a heartbeat check needs approval",
         heartbeatLink: "What's a heartbeat check?",

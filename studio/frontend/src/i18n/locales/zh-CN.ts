@@ -8836,7 +8836,7 @@ export const zhCN = {
         modeAllHint: "搜索、浏览器和 {name} 自己的工具仍不会询问",
         modeNever: "从不",
         modeNeverHint: "在沙盒中，无法隔离的有风险命令不会运行",
-        modeHint: "设为“始终允许”的 MCP 服务器从不询问。浏览器在打开新网站、登录和提交表单前会自行询问。",
+        modeHint: "设为“始终允许”的 MCP 服务器从不询问。浏览器在打开新网站、登录和提交表单前会自行询问。设为“从不”时，浏览器也不会询问。",
         jobs: "计划任务需要批准时",
         heartbeat: "心跳检查需要批准时",
         heartbeatLink: "什么是心跳检查？",

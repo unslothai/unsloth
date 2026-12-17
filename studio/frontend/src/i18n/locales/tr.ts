@@ -9397,7 +9397,7 @@ export const tr = {
         modeAllHint: "Aramalar, tarayıcı ve {name} ajanının kendi araçları yine sormaz",
         modeNever: "Hiçbir zaman",
         modeNeverHint: "Korumalı alanda, yalıtılamayan riskli bir komut çalıştırılmaz",
-        modeHint: "“Her zaman izin ver” olarak ayarlanan MCP sunucuları hiç sormaz. Tarayıcı, yeni siteler, oturum açma ve formlardan önce kendisi sorar.",
+        modeHint: "“Her zaman izin ver” olarak ayarlanan MCP sunucuları hiç sormaz. Tarayıcı, yeni siteler, oturum açma ve formlardan önce kendisi sorar. “Hiçbir zaman” seçiliyken tarayıcı da sormaz.",
         jobs: "Zamanlanmış bir iş onay gerektirdiğinde",
         heartbeat: "Bir kalp atışı kontrolü onay gerektirdiğinde",
         heartbeatLink: "Kalp atışı kontrolü nedir?",

@@ -9419,7 +9419,7 @@ export const cs = {
         modeAllHint: "Vyhledávání, prohlížeč a vlastní nástroje {name} se stále neptají",
         modeNever: "Nic",
         modeNeverHint: "V sandboxu se rizikový příkaz, který nelze izolovat, neprovede",
-        modeHint: "Servery MCP nastavené na Vždy povolit se nikdy neptají. Prohlížeč se sám ptá před novými weby, přihlášeními a formuláři.",
+        modeHint: "Servery MCP nastavené na Vždy povolit se nikdy neptají. Prohlížeč se sám ptá před novými weby, přihlášeními a formuláři. S možností Nic se neptá ani on.",
         jobs: "Když naplánovaná úloha potřebuje schválení",
         heartbeat: "Když kontrola heartbeat potřebuje schválení",
         heartbeatLink: "Co je kontrola heartbeat?",
