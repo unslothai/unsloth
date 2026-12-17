@@ -5555,6 +5555,17 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	background: oklch(0.67 0 0 / 0.5);
 }
 
+/* Unlayered, so the global 8px rule cannot win. */
+.system-prompt-box {
+	scrollbar-width: thin;
+}
+.system-prompt-box::-webkit-scrollbar {
+	width: 4px;
+}
+.system-prompt-box::-webkit-scrollbar-track {
+	margin-block: 10px;
+}
+
 /* Unlayered, so the global scrollbar rule above cannot win. Each draws its own overlay thumb instead. */
 .composer-model-list,
 .composer-run-settings,
