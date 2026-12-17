@@ -57,6 +57,8 @@ export const NumericValueInput = forwardRef<
     step: number;
     onChange: (v: number) => void;
     displayValue?: string;
+    // Formats the value itself for display; unlike displayValue it is no placeholder, so isEdit ignores it.
+    formatValue?: (v: number) => string;
     derived?: boolean;
     className?: string;
     ariaLabel?: string;
@@ -75,6 +77,7 @@ export const NumericValueInput = forwardRef<
     step,
     onChange,
     displayValue,
+    formatValue,
     derived = false,
     className,
     ariaLabel,
@@ -154,7 +157,7 @@ export const NumericValueInput = forwardRef<
     [derived, displayValue, draft, focused, max, min, onChange, step, value],
   );
 
-  const displayed = focused ? draft : (displayValue ?? String(value));
+  const displayed = focused ? draft : (displayValue ?? formatValue?.(value) ?? String(value));
 
   return (
     <input
