@@ -60777,6 +60777,20 @@ async def openai_image_generations(
                     param = "response_format",
                 ),
             )
+    # Gallery restore uses DiffusionGenerateRequest, which bounds the last derived seed too.
+    if (
+        body.seed is not None
+        and body.seed + body.n - 1 > 2**53 - 1
+        and os.environ.get("UNSLOTH_OPENAI_IMAGE_SEED_CHECK") != "0"
+    ):
+        raise HTTPException(
+            status_code = 400,
+            detail = openai_error_body(
+                "seed + n - 1 must not exceed 2**53 - 1. Lower seed or n to keep each seed JSON-safe.",
+                status = 400,
+                param = "seed",
+            ),
+        )
     try:
         width, height = _openai_image_dims(body)
     except ValueError as exc:

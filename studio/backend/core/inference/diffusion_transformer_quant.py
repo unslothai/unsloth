@@ -1746,7 +1746,10 @@ def _rocm_cuda(target: Any) -> bool:
 
 _FAMILY_RDNA_AUTO_W8A8: dict[str, str] = _profile_table("rdna_auto_w8a8", quant = True)
 # AUTO W8A8 rows measured on gfx1151 only: other RDNA archs keep bf16 for these families (Qwen rows are arch-free).
-RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY = frozenset({"flux.3-klein"})
+# These read the hosted int8 ConvRot file, never a quantise at load.
+RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY = frozenset({"flux.3-klein", "z-image"})
+# =0 keeps that family's AUTO on bf16.
+RDNA_AUTO_W8A8_ROW_SWITCHES = {"z-image": "UNSLOTH_DIFFUSION_RDNA_AUTO_ZIMAGE_W8A8"}
 # No hosted int8 file: the load-time build loses the cold start unless the resident build cache serves it back.
 RDNA_AUTO_W8A8_CACHED_BUILD = frozenset({"krea-2"})
 RDNA_AUTO_CACHED_BUILD_ENV = "UNSLOTH_DIFFUSION_RDNA_AUTO_CACHED_BUILD"
@@ -1769,6 +1772,11 @@ def _rdna_auto_cached_build_ok() -> bool:
         return False
 
 
+def _rdna_auto_row_switched_off(name: str) -> bool:
+    env = RDNA_AUTO_W8A8_ROW_SWITCHES.get(name)
+    return bool(env) and (_os.environ.get(env) or "").strip().lower() in ("0", "off", "false", "no")
+
+
 def _rdna_compile_tier_proven(target: Any) -> bool:
     """Whether the compiled RDNA int8 tier may be chosen on this host. Linux: yes (measured there; the regional compile
     probe still runs when the tier engages). Elsewhere (Windows ROCm) only once that probe has passed on this card,
@@ -1787,6 +1795,8 @@ def rdna_auto_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
     name = str(family or "").strip().lower()
     reason = _FAMILY_RDNA_AUTO_W8A8.get(name)
     if reason is None or not _rocm_cuda(target) or not native_quant_host(target):
+        return None
+    if _rdna_auto_row_switched_off(name):
         return None
     if name in RDNA_AUTO_W8A8_CACHED_BUILD and not _rdna_auto_cached_build_ok():
         return None

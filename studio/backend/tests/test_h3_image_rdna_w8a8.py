@@ -933,6 +933,7 @@ def test_other_families_keep_their_rocm_auto_tables():
         "krea-2",
         "qwen-image",
         "qwen-image-2.1",
+        "z-image",
     ]
     assert "minimax-h3-image" not in dtq._FAMILY_RDNA_AUTO_W8A8
     assert sorted(dtq._FAMILY_RDNA_EXPLICIT_W8A8) == [

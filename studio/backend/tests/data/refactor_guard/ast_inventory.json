@@ -1784,6 +1784,9 @@
       "_STREAM_FUNCTION_MARKER": {
         "kind": "assign"
       },
+      "_STREAM_NAMED_CALL": {
+        "kind": "assign"
+      },
       "_STREAM_PLAIN_ARGS": {
         "kind": "assign"
       },

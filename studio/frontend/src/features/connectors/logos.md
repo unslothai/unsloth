@@ -15,7 +15,7 @@ for its artwork on the Studio origin.
 | Atlassian | Logo mark from the atlassian.com header (`#1868DB`). |
 | Airtable, Intercom, monday.com | [gilbarbara/logos](https://github.com/gilbarbara/logos): `airtable.svg`, `intercom-icon.svg`, `monday-icon.svg`. |
 | ClickUp, Canva, Supabase, Linear, PostHog | [svgl](https://github.com/pheralb/svgl), `static/library/`. `posthog-dark.svg` turns the black head white, as PostHog's dark wordmark does. |
-| Telegram | [Simple Icons](https://simpleicons.org/?q=telegram) `telegram.svg` (CC0), filled with its listed brand colour `#26A5E4`. |
+| Telegram | `telegram.org/img/t_logo.svg`, the logo on telegram.org: gradient circle with a white plane. |
 
 Single-colour glyphs (Simple Icons) are wrong for multi-colour marks: they knock out detail such as the Hugging Face face and hands.
 

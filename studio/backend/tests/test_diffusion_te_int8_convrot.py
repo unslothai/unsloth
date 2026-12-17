@@ -744,6 +744,48 @@ def test_qwen_gguf_auto_plan_downloads_nothing_with_cached_fp8(cached_fp8, monke
     assert grouped["total_bytes"] == 42 and grouped["reused_text_encoder"] == "fp8"
 
 
+def test_reused_int8_encoder_is_not_reported_as_fp8(cached_fp8, monkeypatch):
+    import huggingface_hub
+    from core.inference import diffusion as dmod
+
+    repo = "unsloth/Qwen-Image-2.1-GGUF"
+    gguf = "qwen-image-2.1-Q4_K_M.gguf"
+    backend = dmod.DiffusionBackend()
+    for name in ("flux2_pick_mismatch", "flux3_pick_mismatch", "speech_pick_refusal"):
+        monkeypatch.setattr(dmod, name, lambda *a, **kw: None)
+    monkeypatch.setattr(backend, "_dit_prequant_plan_source", lambda *a, **kw: None)
+    monkeypatch.setattr(backend, "_hosted_vae_plan_files", lambda *a, **kw: {})
+    monkeypatch.setattr(backend, "_pipeline_planned_denoiser_scheme", lambda *a, **kw: None)
+    monkeypatch.setattr(backend, "_reusable_from_older_snapshot", lambda *a, **kw: set())
+    monkeypatch.setattr(backend, "_estimate_download_bytes", lambda *a, **kw: (0, []))
+    monkeypatch.setattr(dmod, "resolve_diffusion_device_target", lambda **kw: CUDA_BF16)
+    monkeypatch.setattr(dmod, "_resolve_base_repo", lambda *a, **k: BASE)
+    monkeypatch.setattr(dmod, "_assert_base_repo_accessible", lambda *a, **k: None)
+    monkeypatch.setattr(
+        huggingface_hub,
+        "try_to_load_from_cache",
+        lambda repo_id, filename, **kw: str(cached_fp8)
+        if (repo_id, filename) == (repo, gguf)
+        else None,
+    )
+    monkeypatch.setattr(
+        huggingface_hub.HfApi,
+        "model_info",
+        lambda *a, **k: types.SimpleNamespace(
+            siblings = [types.SimpleNamespace(rfilename = INT8_NAME, size = 9_349_769_248)]
+        ),
+    )
+    int8_reused = tpq.TePrequantSource(
+        kind = "repo", location = REPO, filename = INT8_NAME, cached_bytes = 9_349_769_248
+    )
+    monkeypatch.setattr(
+        tpq, "te_prequant_sources_for_base", lambda *a, **kw: {"text_encoder": int8_reused}
+    )
+    plan = backend.download_plan(repo, gguf_filename = gguf, memory_verdict = False)
+    assert plan["entries"] == [] and plan["total_bytes"] == 0
+    assert plan["reused_text_encoder"] is None
+
+
 @pytest.mark.parametrize("damage", ["missing", "truncated"])
 def test_auto_does_not_download_a_replacement_after_planning(cached_fp8, monkeypatch, damage):
     import huggingface_hub
@@ -905,3 +947,214 @@ def test_cached_encoder_survives_denoiser_ref_advance(tmp_path, monkeypatch, gua
         if guarded:
             tpq.require_cached_te_pick(fam, BASE, CUDA_BF16, mode)
         assert resolve() == str(other)
+
+
+@pytest.mark.parametrize("scheme", ["auto_fp8", "auto_int8", "guarded_fp8", "guarded_int8"])
+def test_later_loads_reuse_older_encoder_snapshot_after_ref_advance(tmp_path, monkeypatch, scheme):
+    import huggingface_hub
+    from utils import hf_cache_settings
+    from core.inference.diffusion_fast_load import te_precast_files
+
+    monkeypatch.delenv(tpq.TE_PREQUANT_MIRROR_ENV, raising = False)
+    monkeypatch.delenv("UNSLOTH_QWEN_CACHED_TE_SNAPSHOT", raising = False)
+    monkeypatch.setattr(hf_cache_settings, "active_hf_hub_cache", lambda: str(tmp_path))
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(tmp_path))
+    repo = tmp_path / ("models--" + REPO.replace("/", "--"))
+    ref = repo / "refs" / "main"
+    ref.parent.mkdir(parents = True)
+    old, new = (repo / "snapshots" / (c * 40) for c in "ab")
+    old.mkdir(parents = True)
+    new.mkdir()
+    enc = _encoder().to(torch.bfloat16)
+    if scheme.endswith("int8"):
+        path = _container(
+            old, INT8_NAME, _int8_state(enc), tpq.TE_PREQUANT_FORMAT_INT8_CONVROT, "int8"
+        )
+    else:
+        path = _container(old, FP8_NAME, enc.state_dict(), tpq.TE_PREQUANT_FORMAT, "fp8")
+    fam = get_family("qwen-image-2.1")
+    guarded = scheme.split("_", 1)[1] if scheme.startswith("guarded_") else None
+    mode = guarded or resolve_te_quant_request(None, fam.te_quant_auto)[0]
+
+    ref.write_text(old.name)
+    cfg = tmp_path / "base_cfg"
+    enc.config.save_pretrained(cfg / "text_encoder")
+    tokens = torch.tensor([[1, 2, 3, 4]], dtype = torch.long)
+    with tpq.cached_te_pick_scope(), torch.no_grad():
+        if guarded:
+            tpq.require_cached_te_pick(fam, BASE, CUDA_BF16, mode)
+        ref_enc = tpq.te_prequant_pipe_kwargs(
+            fam,
+            BASE,
+            te_quant_mode = mode,
+            target = CUDA_BF16,
+            dtype = torch.bfloat16,
+            local_files_only = True,
+            config_source = str(cfg),
+        )["text_encoder"]
+        ref_hidden = ref_enc(input_ids = tokens, output_hidden_states = True).hidden_states[-1]
+
+    ref.write_text(new.name)
+    assert huggingface_hub.try_to_load_from_cache(REPO, path.name) is None
+    with tpq.cached_te_pick_scope(), torch.no_grad():
+        if guarded:
+            tpq.require_cached_te_pick(fam, BASE, CUDA_BF16, mode)
+        sources = tpq.te_prequant_sources_for_base(fam, BASE, te_quant_mode = mode, target = CUDA_BF16)
+        src = sources["text_encoder"]
+        assert src.cached_bytes == path.stat().st_size
+        assert tpq.te_prequant_sources_confirmed(sources, local_files_only = True)
+        assert te_precast_files(fam, BASE, mode, CUDA_BF16) == [str(path)]
+        assert tpq._resolve_checkpoint_path(src, None, cache_dir = str(tmp_path)) == str(path)
+        if scheme == "auto_int8":
+            assert tpq.auto_int8_takes_file_only(mode, sources)
+        elif scheme == "auto_fp8":
+            assert not tpq.auto_int8_takes_file_only(mode, sources)
+        later_enc = tpq.te_prequant_pipe_kwargs(
+            fam,
+            BASE,
+            te_quant_mode = mode,
+            target = CUDA_BF16,
+            dtype = torch.bfloat16,
+            local_files_only = True,
+            config_source = str(cfg),
+        )["text_encoder"]
+        later_hidden = later_enc(input_ids = tokens, output_hidden_states = True).hidden_states[-1]
+        assert torch.equal(later_hidden, ref_hidden)
+
+    monkeypatch.setenv("UNSLOTH_QWEN_CACHED_TE_SNAPSHOT", "0")
+    with tpq.cached_te_pick_scope():
+        if guarded:
+            with pytest.raises(tpq._CachedEncoderUnavailable):
+                tpq.require_cached_te_pick(fam, BASE, CUDA_BF16, mode)
+        else:
+            sources = tpq.te_prequant_sources_for_base(
+                fam, BASE, te_quant_mode = mode, target = CUDA_BF16
+            )
+            assert sources["text_encoder"].cached_bytes == 0
+    monkeypatch.delenv("UNSLOTH_QWEN_CACHED_TE_SNAPSHOT", raising = False)
+
+    tombstone = repo / ".no_exist" / new.name / path.name
+    tombstone.parent.mkdir(parents = True, exist_ok = True)
+    tombstone.write_bytes(b"")
+    with tpq.cached_te_pick_scope():
+        if guarded:
+            with pytest.raises(tpq._CachedEncoderUnavailable):
+                tpq.require_cached_te_pick(fam, BASE, CUDA_BF16, mode)
+        else:
+            sources = tpq.te_prequant_sources_for_base(
+                fam, BASE, te_quant_mode = mode, target = CUDA_BF16
+            )
+            assert sources["text_encoder"].cached_bytes == 0
+    tombstone.unlink()
+
+    damaged = new / path.name
+    damaged.write_bytes(b"short")
+    with tpq.cached_te_pick_scope():
+        if guarded:
+            with pytest.raises(tpq._CachedEncoderUnavailable):
+                tpq.require_cached_te_pick(fam, BASE, CUDA_BF16, mode)
+        else:
+            sources = tpq.te_prequant_sources_for_base(
+                fam, BASE, te_quant_mode = mode, target = CUDA_BF16
+            )
+            assert sources["text_encoder"].cached_bytes == 0
+
+
+def test_run_load_keeps_reused_cached_encoder_out_of_download_progress(tmp_path, monkeypatch):
+    import huggingface_hub
+    from core.inference import diffusion as dmod
+    from utils import hf_cache_settings
+    from .test_diffusion_backend import _FakeSibling, _fake_hf_api, _no_dense_prefetch
+
+    monkeypatch.delenv(tpq.TE_PREQUANT_MIRROR_ENV, raising = False)
+    monkeypatch.delenv("UNSLOTH_QWEN_CACHED_TE_SNAPSHOT", raising = False)
+    monkeypatch.setattr(hf_cache_settings, "active_hf_hub_cache", lambda: str(tmp_path))
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(tmp_path))
+    monkeypatch.setattr(dmod, "hub_cache_dir", lambda: str(tmp_path))
+
+    repo_dir = tmp_path / ("models--" + REPO.replace("/", "--"))
+    ref = repo_dir / "refs" / "main"
+    ref.parent.mkdir(parents = True)
+    old_snap = repo_dir / "snapshots" / ("a" * 40)
+    new_snap = repo_dir / "snapshots" / ("b" * 40)
+    old_snap.mkdir(parents = True)
+    new_snap.mkdir(parents = True)
+    ref.write_text(old_snap.name)
+
+    fp8_path = _container(
+        old_snap, FP8_NAME, _encoder().state_dict(), tpq.TE_PREQUANT_FORMAT, "fp8"
+    )
+    dit_name = "Qwen-Image-2.1-INT8-ConvRot.safetensors"
+    dit_size = 720
+
+    _fake_hf_api(
+        monkeypatch,
+        {
+            BASE: [
+                _FakeSibling("model_index.json", 32),
+                _FakeSibling("transformer/diffusion_pytorch_model.safetensors", 5000),
+                _FakeSibling("text_encoder/model.safetensors", 9000),
+            ],
+            REPO: [
+                _FakeSibling(dit_name, dit_size),
+                _FakeSibling(FP8_NAME, fp8_path.stat().st_size),
+            ],
+        },
+    )
+    _no_dense_prefetch(monkeypatch)
+    monkeypatch.setattr(dmod, "prefer_ungated_mirror", lambda r, *a, **kw: r)
+    monkeypatch.setattr(dmod, "_resolve_base_repo", lambda *a, **kw: BASE)
+    monkeypatch.setattr(dmod, "_assert_base_repo_accessible", lambda *a, **kw: None)
+    for guard in (
+        "assert_flux2_pick_compatible",
+        "assert_flux3_pick_compatible",
+        "assert_pick_is_not_speech",
+    ):
+        monkeypatch.setattr(dmod, guard, lambda *a, **kw: None)
+
+    backend = dmod.DiffusionBackend()
+    backend._load_token = 19
+    backend._loading = dmod._LoadingState(repo_id = BASE, base_repo = BASE)
+    monkeypatch.setattr(dmod, "resolve_diffusion_device_target", lambda *a, **kw: CUDA_BF16)
+    monkeypatch.setattr(backend, "_target_for_ordinal", lambda *a: CUDA_BF16)
+    monkeypatch.setattr(backend, "_hosted_vae_plan_files", lambda *a, **kw: {})
+    monkeypatch.setattr(backend, "_pipeline_planned_denoiser_scheme", lambda *a, **kw: "int8")
+    monkeypatch.setattr(
+        backend, "_dit_prequant_plan_source", lambda *a, **kw: (REPO, dit_name, dit_size)
+    )
+    monkeypatch.setattr(backend, "declared_footprint_shortfall", lambda *a, **kw: None)
+
+    base_repo_dir = tmp_path / ("models--" + BASE.replace("/", "--"))
+    (base_repo_dir / "refs").mkdir(parents = True, exist_ok = True)
+    (base_repo_dir / "refs" / "main").write_text("d" * 40)
+    staged_idx = base_repo_dir / "snapshots" / ("d" * 40) / "model_index.json"
+    staged_idx.parent.mkdir(parents = True, exist_ok = True)
+
+    def fake_fetch_dit(*_a, **_kw):
+        (new_snap / dit_name).write_bytes(b"d" * dit_size)
+        ref.write_text(new_snap.name)
+
+    def fake_prefetch(*_a, **_kw):
+        staged_idx.write_bytes(b"{" + b" " * 30 + b"}")
+        return str(staged_idx.parent)
+
+    captured: dict = {}
+
+    def fake_load_pipeline(**_kwargs):
+        captured["expected_bytes"] = backend._loading.expected_bytes
+        captured["planned_files"] = backend._loading.planned_files
+        captured["progress"] = backend.load_progress()
+
+    monkeypatch.setattr(backend, "_fetch_denoiser_prequant", fake_fetch_dit)
+    monkeypatch.setattr(backend, "_prefetch_files", fake_prefetch)
+    monkeypatch.setattr(backend, "load_pipeline", fake_load_pipeline)
+
+    backend._run_load(
+        repo_id = BASE,
+        model_kind = "pipeline",
+        _load_token = 19,
+    )
+    assert backend.load_progress()["phase"] != "error", backend.load_progress()
+    assert captured["expected_bytes"] == dit_size + 32
+    assert {f for _r, f, _s in captured["planned_files"]} == {dit_name, "model_index.json"}
+    assert captured["progress"]["phase"] == "finalizing"
