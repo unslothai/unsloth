@@ -23634,15 +23634,15 @@ class LlamaCppBackend:
         return float(min(_IGPU_PAGED_FIT_HEADROOM_MIB, max(0, math.ceil(shared_mib))))
 
     @staticmethod
-    def _rocm_apu_unbacked_free_mib(gpu_ids: Iterable[int]) -> int:
-        """MiB of a lone Windows ROCm APU's HIP free reading that RAM plus the carve-out cannot
-        back (PAL adds the WDDM shared heap, #18316); 0 elsewhere or when unreadable."""
+    def _rocm_apu_unbacked_free_mib(gpu_ids: Iterable[int]) -> tuple[int, Optional[int]]:
+        """(unbacked, backed) MiB of a lone Windows ROCm APU's HIP free reading, by RAM plus the unused
+        carve-out (PAL adds the WDDM shared heap, #18316); (0, None) elsewhere or when unreadable."""
         ids = list(gpu_ids or ())
         if sys.platform != "win32" or len(ids) != 1:
-            return 0
+            return 0, None
         idx = ids[0]
         if idx not in LlamaCppBackend._rocm_unified_memory_gpu_ids():
-            return 0
+            return 0, None
         try:
             import torch
 
@@ -23652,34 +23652,38 @@ class LlamaCppBackend:
             elif idx in physical_ids:
                 ordinal = physical_ids.index(idx)
             else:
-                return 0
+                return 0, None
             # The child's own reading; trusted_mem_get_info caps by this process's allocator.
             free_bytes, _total = torch.cuda.mem_get_info(ordinal)
         except Exception as e:  # noqa: BLE001 -- unreadable: leave the margin as it was
             logger.debug("Could not read the APU's HIP free memory: %s", e)
-            return 0
+            return 0, None
         avail = LlamaCppBackend._available_system_memory_mib()
         if avail is None:
-            return 0
+            return 0, None
         free_mib = int(free_bytes) // (1024 * 1024)
         # Unknown carve-out is not zero: a 96 GiB one would push every layer off the GPU.
-        carve_out = LlamaCppBackend._igpu_dedicated_memory_bytes([idx], rocm_fallback = False)
-        if carve_out is None:
+        carve_out_mib = (
+            0
+            if LlamaCppBackend._managed_allocation_requested()
+            else LlamaCppBackend._windows_apu_carve_out_free_mib()
+        )
+        if carve_out_mib is None:
             if free_mib > avail:
                 logger.info(
                     f"ROCm device {idx} reports {free_mib}MiB free over {avail}MiB of RAM, but its "
-                    "carve-out is unreadable (more than one AMD or Intel adapter in the DirectX "
-                    "registry?); keeping the plain --fit-target headroom"
+                    "unused carve-out is unreadable (more than one AMD or Intel adapter, or no GPU "
+                    "memory counters?); keeping the plain --fit-target headroom"
                 )
-            return 0
-        backed_mib = avail + int(carve_out) // (1024 * 1024)
-        unbacked = max(0, free_mib - backed_mib)
+            return 0, None
+        backed_mib = min(free_mib, avail + carve_out_mib)
+        unbacked = free_mib - backed_mib
         if unbacked:
             logger.info(
                 f"ROCm device {idx} reports {free_mib}MiB free, but only {backed_mib}MiB of RAM "
                 f"and carve-out stand behind it; raising --fit-target by {unbacked}MiB"
             )
-        return unbacked
+        return unbacked, backed_mib
 
     @staticmethod
     def _paged_fit_headroom_with_lift(
@@ -23698,9 +23702,10 @@ class LlamaCppBackend:
         )
         flags = flag(headroom_mib)
         if flags and not is_vulkan_backend:
-            lift = LlamaCppBackend._rocm_apu_unbacked_free_mib([row[0] for row in rows])
-            if lift:
-                headroom_mib += lift
+            unbacked, backed = LlamaCppBackend._rocm_apu_unbacked_free_mib([row[0] for row in rows])
+            if backed is not None:
+                # A target above the real free memory makes the fitter offload no layers at all.
+                headroom_mib = min(headroom_mib, backed // 2) + unbacked
                 flags = flag(headroom_mib)
         return flags, headroom_mib
 

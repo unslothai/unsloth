@@ -3720,6 +3720,7 @@ def _hip_apu(
     *,
     free_mib,
     carve_mib = 512,
+    used_mib = 0,
     unified = frozenset({0}),
 ):
     """A Windows ROCm APU whose HIP free reading is ``free_mib`` (PAL adds the shared heap)."""
@@ -3743,6 +3744,18 @@ def _hip_apu(
         "_igpu_dedicated_memory_bytes",
         staticmethod(lambda *_a, **_kw: None if carve_mib is None else carve_mib * 1024**2),
     )
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_windows_apu_gpu_used_bytes",
+        staticmethod(lambda: None if used_mib is None else used_mib * 1024**2),
+    )
+    monkeypatch.setattr(LlamaCppBackend, "_WINDOWS_APU_CARVE_OUT_FREE", None)
+    for name in (
+        "GGML_CUDA_ENABLE_UNIFIED_MEMORY",
+        "UNSLOTH_ENABLE_UNIFIED_MEMORY",
+        "UNSLOTH_DISABLE_UNIFIED_MEMORY",
+    ):
+        monkeypatch.delenv(name, raising = False)
 
 
 def test_the_unbacked_part_of_a_strix_halo_hip_reading(monkeypatch):
@@ -3751,21 +3764,24 @@ def test_the_unbacked_part_of_a_strix_halo_hip_reading(monkeypatch):
     monkeypatch.setattr(
         LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 54_335)
     )
-    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0]) == 110_079 - 54_335 - 512
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0]) == (
+        110_079 - 54_335 - 512,
+        54_335 + 512,
+    )
     # A reading RAM can back, a second device, a discrete card, or another OS: no lift.
     monkeypatch.setattr(
         LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 120_000)
     )
-    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0]) == 0
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0]) == (0, 110_079)
     monkeypatch.setattr(
         LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 54_335)
     )
-    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0, 1]) == 0
-    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([1]) == 0
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0, 1]) == (0, None)
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([1]) == (0, None)
     monkeypatch.setattr(LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: None))
-    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0]) == 0
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0]) == (0, None)
     monkeypatch.setattr(llama_cpp_module.sys, "platform", "linux")
-    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0]) == 0
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0]) == (0, None)
 
 
 def test_an_unreadable_carve_out_keeps_the_plain_headroom(monkeypatch):
@@ -3774,9 +3790,33 @@ def test_an_unreadable_carve_out_keeps_the_plain_headroom(monkeypatch):
     monkeypatch.setattr(
         LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 4_603)
     )
-    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0]) == 110_301 - 4_603 - 98_128
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0]) == (
+        110_301 - 4_603 - 98_128,
+        4_603 + 98_128,
+    )
     _hip_apu(monkeypatch, free_mib = 110_301, carve_mib = None)
-    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0]) == 0
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0]) == (0, None)
+
+
+def test_a_used_carve_out_backs_nothing(monkeypatch):
+    """Dedicated memory another model holds is not free."""
+    monkeypatch.setattr(
+        LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 54_335)
+    )
+    _hip_apu(monkeypatch, free_mib = 110_079, carve_mib = 8 * 1024, used_mib = 6 * 1024)
+    backed = 54_335 + 2 * 1024
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0]) == (110_079 - backed, backed)
+    _hip_apu(monkeypatch, free_mib = 110_079, carve_mib = 8 * 1024, used_mib = None)
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0]) == (0, None)
+
+
+def test_managed_allocations_are_backed_by_ram_alone(monkeypatch):
+    _hip_apu(monkeypatch, free_mib = 110_079, carve_mib = 8 * 1024)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 54_335)
+    )
+    monkeypatch.setenv("UNSLOTH_ENABLE_UNIFIED_MEMORY", "1")
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0]) == (110_079 - 54_335, 54_335)
 
 
 def test_the_unbacked_lift_rides_on_the_paging_headroom(monkeypatch):
@@ -3788,7 +3828,7 @@ def test_the_unbacked_lift_rides_on_the_paging_headroom(monkeypatch):
     monkeypatch.setattr(
         LlamaCppBackend,
         "_rocm_apu_unbacked_free_mib",
-        staticmethod(lambda ids: probes.append(list(ids)) or 55_232),
+        staticmethod(lambda ids: probes.append(list(ids)) or (55_232, 54_847)),
     )
     lift = LlamaCppBackend._paged_fit_headroom_with_lift
     rows = [(0, 100_000)]
@@ -3820,27 +3860,34 @@ def test_an_unattributable_carve_out_says_why_the_lift_is_off(monkeypatch):
     )
     lines = []
     monkeypatch.setattr(llama_cpp_module.logger, "info", lambda msg, *a, **k: lines.append(msg))
-    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0]) == 0
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0]) == (0, None)
     assert len(lines) == 1 and "carve-out is unreadable" in lines[0]
     lines.clear()
     _hip_apu(monkeypatch, free_mib = 16 * 1024, carve_mib = None)
-    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0]) == 0
+    assert LlamaCppBackend._rocm_apu_unbacked_free_mib([0]) == (0, None)
     assert lines == []
 
 
-def test_a_paged_windows_rocm_apu_load_keeps_llama_cpps_fitter_inside_ram(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "avail_mib, headroom_mib",
+    # With 12 GiB backed, the full 16 GiB margin would leave the fitter nothing.
+    [(54_335, 15_360), (12 * 1024 - 512, 6 * 1024)],
+    ids = ["reporter", "low-ram"],
+)
+def test_a_paged_windows_rocm_apu_load_keeps_llama_cpps_fitter_inside_ram(
+    tmp_path, monkeypatch, avail_mib, headroom_mib
+):
     """#18316: the child's fitter must be left only what RAM can back, not 110 GiB less 16 GiB."""
     monkeypatch.setattr(llama_cpp_module, "_paged_load_needs_fit_headroom", lambda: True)
-    backend, gguf = _igpu_backend(tmp_path, monkeypatch, avail_mib = 17 * 1024)
+    backend, gguf = _igpu_backend(tmp_path, monkeypatch, avail_mib = avail_mib)
     _hip_apu(monkeypatch, free_mib = 110_079)
 
     cmd = _launch(backend, gguf)["cmd"]
 
     assert _modes(cmd, "--load-mode") == ["mmap"], cmd
-    margin = int(_modes(cmd, "--fit-target")[-1])
-    assert margin == 16_384 + (110_079 - 17 * 1024 - 512), cmd
-    # What llama.cpp may fill: the RAM left after the paging headroom.
-    assert 110_079 - margin == 17 * 1024 + 512 - 16_384
+    # What llama.cpp may fill: the backed memory less its own margin and the paging headroom.
+    budget = 110_079 - int(_modes(cmd, "--fit-target")[-1])
+    assert budget == avail_mib + 512 - 1024 - headroom_mib > 0, cmd
 
 
 @pytest.mark.parametrize("extra_args", [["--fit", "off"], ["--fit-target", "4096"]])
@@ -3864,8 +3911,8 @@ def test_no_hip_probe_when_the_launch_takes_no_paging_margin(tmp_path, monkeypat
 
 def test_a_paged_apu_load_ram_can_back_keeps_the_plain_headroom(tmp_path, monkeypatch):
     monkeypatch.setattr(llama_cpp_module, "_paged_load_needs_fit_headroom", lambda: True)
-    backend, gguf = _igpu_backend(tmp_path, monkeypatch, avail_mib = 17 * 1024)
-    _hip_apu(monkeypatch, free_mib = 16 * 1024)
+    backend, gguf = _igpu_backend(tmp_path, monkeypatch, avail_mib = 40 * 1024)
+    _hip_apu(monkeypatch, free_mib = 36 * 1024)
 
     cmd = _launch(backend, gguf)["cmd"]
 
