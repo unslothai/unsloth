@@ -7426,15 +7426,20 @@ def _hermes_has_session(
 
 
 def _hermes_resume_legacy(home: Path, selected: Path, configured: str, target: str) -> bool:
-    # Pre-profile sessions have an origin but no record of the active profile.
-    if selected == home or (home / _HERMES_USER_FILES_MANIFEST).exists():
+    if selected == home or not (home / "state.db").is_file():
+        return False
+    state = _read_json_object(home / _HERMES_USER_FILES_MANIFEST)
+    if state is None or (state and not state.get("legacy_sessions")):
         return False
     origin = _hermes_mcp_manifest(home)[0]
-    if origin is None or not (home / "state.db").is_file():
-        return False
-    previous = _hermes_user_home(origin, follow_profile = False)
-    current = _hermes_user_home(configured, follow_profile = False)
-    same_origin = _same_hermes_path(previous, current)
+    same_origin = (
+        not state
+        and origin is not None
+        and _same_hermes_path(
+            _hermes_user_home(origin, follow_profile = False),
+            _hermes_user_home(configured, follow_profile = False),
+        )
+    )
     if (selected / "state.db").is_file():
         if not target or _hermes_has_session(selected, target):
             return False
@@ -7535,6 +7540,9 @@ def _link_hermes_user_files(home: Path, source: Path) -> None:
     manifest = home / _HERMES_USER_FILES_MANIFEST
     state = _read_json_object(manifest) or {}
     previous = state.get("source")
+    if previous is None and (home / "state.db").is_file():
+        # Adopting the user files does not partition the pre-profile database.
+        state["legacy_sessions"] = True
     state["source"] = str(source)
     try:
         moved = (
@@ -7552,11 +7560,12 @@ def _link_hermes_user_files(home: Path, source: Path) -> None:
         if name in keep:
             typer.echo(f"Warning: keeping linked Hermes files in {home / name}.", err = True)
             continue
-        entry = (source / name).resolve(strict = False)
+        # Link to the native name so a user can point it at another store.
+        entry = source / name
         target = home / name
         try:
             if name != "SOUL.md":
-                entry.mkdir(parents = True, exist_ok = True, mode = 0o700)
+                entry.resolve(strict = False).mkdir(parents = True, exist_ok = True, mode = 0o700)
             # Refresh links through an old alias before its pathname can be reused.
             linked = target.is_symlink() or _is_junction(target)
             if _same_hermes_path(entry, target) and not (moved and linked):
@@ -7576,7 +7585,7 @@ def _link_hermes_user_files(home: Path, source: Path) -> None:
             digest = _link_hermes_entry(entry, target)
             if digest is not None:
                 state[name] = digest
-        except OSError as exc:
+        except (OSError, RuntimeError) as exc:
             typer.echo(f"Warning: couldn't link {entry} into the Hermes session: {exc}", err = True)
     _write_private_json(manifest, state)
 

@@ -8794,6 +8794,28 @@ def test_hermes_keeps_linked_memory_with_its_original_referent(fake_studio, tmp_
     assert (user / "memories" / "MEMORY.md").read_text() == "Codename BLUE-HERON-42\n"
 
 
+def test_hermes_follows_retargeted_native_memories(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
+    user = _seed_hermes_user_home(monkeypatch, tmp_path)
+    native = user / "memories"
+    first = tmp_path / "first"
+    native.rename(first)
+    second = tmp_path / "second"
+    second.mkdir()
+    saved = tmp_path / "agents" / "hermes" / "memories"
+    for store in (first, second):
+        try:
+            native.symlink_to(store, target_is_directory = True)
+        except OSError:
+            pytest.skip("needs symlink privilege")
+        result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
+        assert result.exit_code == 0, result.output
+        (saved / "USER.md").write_text(store.name)
+        assert (store / "USER.md").read_text() == store.name
+        native.unlink()
+    assert (first / "USER.md").read_text() == first.name
+
+
 def test_hermes_native_soul_keeps_using_saved_directory_link(fake_studio, tmp_path, monkeypatch):
     pytest.importorskip("yaml")
     user = _seed_hermes_user_home(monkeypatch, tmp_path)
@@ -9020,6 +9042,17 @@ def test_hermes_direct_resume_finds_legacy_id_after_new_launch(fake_studio, tmp_
         assert result.exit_code == 0, result.output
         assert (homes[-1] == saved) == legacy
         assert not (saved / start._HERMES_USER_FILES_MANIFEST).exists()
+
+    # A normal launch under the most recent origin adopts the primary home.
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    (root / "active_profile").unlink()
+    assert runner.invoke(start.start_app, argv).exit_code == 0
+    assert homes[-1] == saved
+    assert (saved / start._HERMES_USER_FILES_MANIFEST).is_file()
+    monkeypatch.setenv("HERMES_HOME", str(other))
+    assert runner.invoke(start.start_app, argv + ["--resume", "legacy"]).exit_code == 0
+    assert homes[-1] == saved
+    assert (saved / "memories").resolve() == (root / "memories").resolve()
 
 
 def test_hermes_bare_continue_reuses_last_profile(fake_studio, tmp_path, monkeypatch):
