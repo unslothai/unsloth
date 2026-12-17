@@ -2153,3 +2153,25 @@ def test_gather_agreements_use_no_float64_tensors(clean_env):
     clean_env.setattr(dist, "all_reduce", lambda t, **k: collective(t))
     assert tp_native._coalesce_agreed([shard]) is True
     assert seen and torch.float64 not in seen
+
+
+def test_portable_size_vote_uses_no_float64_tensor(clean_env):
+    import types
+
+    from unsloth.models import portable_resume, tp_native
+
+    seen = []
+
+    def all_reduce(t, *a, **k):
+        seen.append(t.dtype)
+        t.mul_(2)
+
+    clean_env.setattr(
+        portable_resume, "_dist", lambda: types.SimpleNamespace(all_reduce = all_reduce)
+    )
+    clean_env.setattr(tp_native, "_flag_device", lambda group = None: torch.device("cpu"))
+    clean_env.delenv("UNSLOTH_PORTABLE_RESUME", raising = False)
+    model = torch.nn.Linear(4, 4)
+    model.bias.requires_grad_(False)
+    assert portable_resume.portable_size_decision(model) == (True, None)
+    assert seen == [torch.int64]
