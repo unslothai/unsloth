@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -179,6 +180,36 @@ def send(page: Page, text: str) -> None:
     page.keyboard.press("Enter")
 
 
+# Each frame from now on: whether a prompt queue shows, and whether `text` is in the conversation
+# (as the window's own copy of a send, or as the saved message).
+WATCH_FRAMES = """(text) => {
+  const frames = [];
+  let on = true;
+  window.__clawSentAt = null;
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && window.__clawSentAt === null) {
+      window.__clawSentAt = performance.now();
+    }
+  }, { capture: true, once: true });
+  const tick = (at) => {
+    if (!on) return;
+    const rows = document.querySelectorAll("[data-claw-answering], [data-role=user]");
+    frames.push({
+      at,
+      queue: document.querySelector("[data-queue-frame], [data-queue-item-id]") !== null,
+      shown: [...rows].some((row) => row.innerText.includes(text)),
+    });
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+  window.__clawStopFrames = () => { on = false; return { sentAt: window.__clawSentAt, frames }; };
+}"""
+
+
+def queued_row(page: Page, text: str):
+    return page.locator("[data-queue-frame] [data-queue-item-id]", has_text = text)
+
+
 def to_bottom(page: Page) -> None:
     page.evaluate(
         "() => document.querySelectorAll('.aui-thread-viewport')"
@@ -239,12 +270,25 @@ def run(studio: Studio, page: Page, shot) -> None:
     page.wait_for_selector("[data-claw-pairing=paired]", timeout = 30_000)
     shot("settings-paired")
 
-    # Chat from the window, then a Telegram message shown live with its badge.
+    # Chat from the window, then a Telegram message shown live with its badge. Nothing runs, so
+    # the message goes straight to the conversation: no queue in any frame, and once shown it
+    # stays until the reply, as a sent prompt does in Chat.
     page.goto(studio.base + "/claw")
     page.wait_for_selector("[data-claw-stage=chat]")
-    studio.script([{"text": "Hello from the claw."}])
+    studio.script([{"sleep": 1}, {"text": "Hello from the claw."}])
+    page.evaluate(WATCH_FRAMES, "Hi!")
     send(page, "Hi!")
     page.get_by_text("Hello from the claw.").wait_for(timeout = 20_000)
+    watched = page.evaluate("window.__clawStopFrames()")
+    after = [frame for frame in watched["frames"] if frame["at"] >= watched["sentAt"]]
+    assert len(after) > 30, f"too few frames watched: {len(after)}"
+    assert not any(
+        frame["queue"] for frame in watched["frames"]
+    ), "a queue showed with nothing running"
+    assert after[0]["shown"], "the sent message was not in the conversation in the next frame"
+    assert all(
+        frame["shown"] for frame in after
+    ), "the sent message left the conversation for a frame"
     studio.script([{"text": "391"}])
     mark = len(studio.sent())
     studio.telegram(text = "What is 17 times 23?")
@@ -278,19 +322,40 @@ def run(studio: Studio, page: Page, shot) -> None:
         assert not page.evaluate("window.__clawErrorSeen"), f"an error showed for {question!r}"
     studio.http("POST", "/__test__/claw/model", {"state": "ready", "turn_delay": 0})
 
+    # Messages sent from the window while a reply runs wait in Chat's prompt queue, then are
+    # answered together.
+    studio.script([{"sleep": 4}, {"text": "Long reply done."}])
+    studio.script([{"text": "Both follow-ups answered."}])
+    send(page, "Start something long")
+    wait_for(lambda: studio.status()["turn"]["active"], "the long window turn")
+    send(page, "Then this")
+    send(page, "And this")
+    queued_row(page, "Then this").wait_for(timeout = 10_000)
+    queued_row(page, "And this").wait_for(timeout = 10_000)
+    shot("queue-window")
+    page.get_by_text("Both follow-ups answered.").wait_for(timeout = 30_000)
+    page.locator("[data-queue-frame]").wait_for(state = "detached", timeout = 10_000)
+
     # A message waiting behind a turn can be withdrawn, whichever channel sent it; on a narrow
     # window too.
     page.set_viewport_size({"width": 390, "height": 844})
-    studio.script([{"sleep": 4}, {"text": "Done with the long one."}])
+    studio.script([{"sleep": 5}, {"text": "Done with the long one."}])
     studio.telegram(text = "Long one")
     wait_for(lambda: studio.status()["turn"]["active"], "the long turn")
     mark = len(studio.sent())
     studio.telegram(text = "Never mind")
-    queue = page.locator("[data-claw-queue]")
-    queue.get_by_text("Never mind").wait_for(timeout = 10_000)
+    send(page, "Not this either")
+    row = queued_row(page, "Never mind")
+    row.wait_for(timeout = 10_000)
+    assert row.get_by_label("Sent from Telegram").count() == 1, "no Telegram mark on its row"
+    queued_row(page, "Not this either").wait_for(timeout = 10_000)
     shot("queue-narrow")
-    queue.get_by_role("button", name = "Remove “Never mind” from the queue").click()
-    queue.wait_for(state = "detached", timeout = 10_000)
+    for text in ("Never mind", "Not this either"):
+        queued_row(page, text).get_by_role(
+            "button", name = re.compile("Remove queued prompt")
+        ).click()
+        queued_row(page, text).wait_for(state = "detached", timeout = 10_000)
+    page.locator("[data-queue-frame]").wait_for(state = "detached", timeout = 10_000)
     page.get_by_text("Done with the long one.").wait_for(timeout = 20_000)
     time.sleep(2)
     assert not studio.status()["turn"]["active"], "the withdrawn message was answered"
@@ -533,7 +598,9 @@ def long_history(studio: Studio, page: Page, shot) -> None:
 
     def finished(request) -> None:
         path = urllib.parse.urlparse(request.url).path
-        if path.startswith("/api/chat/threads/") and path.endswith(("/messages", "/messages:delta")):
+        if path.startswith("/api/chat/threads/") and path.endswith(
+            ("/messages", "/messages:delta")
+        ):
             reads.append((path, request.sizes()["responseBodySize"]))
 
     page.on("requestfinished", finished)
