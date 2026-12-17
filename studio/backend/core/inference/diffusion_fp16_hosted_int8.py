@@ -34,8 +34,7 @@ FP16_CARD_HOSTED_INT8_QWEN21_TURBO_ENV = "UNSLOTH_FP16_CARD_HOSTED_INT8_QWEN21_T
 FP16_CARD_HOSTED_INT8_FAMILIES = frozenset(
     {"qwen-image-2.1", "flux.3-klein", "moss-image", "z-image"}
 )
-# Variant bases (canonical, lower) that host their own int8 ConvRot DiT, scored on a T4 against the at-load build
-# they replace, each with its own kill switch.
+# Variant bases (canonical, lower keys) hosting their own int8 ConvRot DiT; each value is its kill switch.
 FP16_CARD_HOSTED_INT8_VARIANT_BASES: dict[str, dict[str, str]] = {
     "qwen-image-2.1": {"qwen/qwen-image-2.1-turbo": FP16_CARD_HOSTED_INT8_QWEN21_TURBO_ENV},
 }
@@ -60,9 +59,7 @@ def fp16_card_hosted_int8_family_enabled(family_name: Optional[str]) -> bool:
 
 
 def _official_hub_base(fam: Any, base: Optional[str]) -> bool:
-    """Whether ``base`` is the family's released Hub repo (or a mirror or admitted variant base of it). The hosted file
-    stands in for that DiT only: a local pipeline (an edited or fine-tuned copy, whatever its folder name), a Hub
-    fine-tune and an un-admitted sibling variant keep their own weights, quantised at load."""
+    """Whether ``base`` is the family's released Hub repo (or a mirror or admitted variant base of it)."""
     try:
         official = str(getattr(fam, "base_repo", "") or "")
         if not base or not official:

@@ -273,11 +273,11 @@ def test_the_cpu_allocators_runtime_error_is_an_allocation_failure(monkeypatch, 
 @pytest.mark.parametrize(
     "base",
     [
-        "Qwen/Qwen-Image-Edit",  # an un-admitted sibling variant
+        "Qwen/Qwen-Image-Edit",
         "someone/Qwen-Image-2.1",  # a Hub fine-tune
-        "someone/Qwen-Image-2.1-Turbo",  # a Hub fine-tune of Turbo
+        "someone/Qwen-Image-2.1-Turbo",
         "LOCAL",  # an edited local copy named like the release
-        "LOCAL_TURBO",  # an edited local copy named like Turbo
+        "LOCAL_TURBO",
     ],
 )
 def test_only_the_released_repo_takes_the_hosted_dit(turing, monkeypatch, tmp_path, base):
