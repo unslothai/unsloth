@@ -137,7 +137,29 @@ test("Opus 5.5 cannot turn thinking off, Sonnet 5.5 can", () => {
   assert.equal(sonnet.supportsReasoningOff, true);
 });
 
-test("fast mode is offered on Opus 5 / 4.8 and nowhere else", () => {
+test("Codex fast mode applies to subscription models only", () => {
+  assert.equal(providerSupportsFastMode("openai_codex", "gpt-6-astra"), true);
+  assert.equal(providerSupportsFastMode("openai_codex", "gpt-5.4-mini"), false);
+  assert.equal(providerSupportsFastMode("openai_codex", null), false);
+  assert.equal(providerSupportsFastMode("openai", "gpt-6-astra"), false);
+});
+
+test("Codex fast mode follows the plan catalog when it says", async () => {
+  const { setProviderModelCapabilities } = await import("../src/features/chat/external-providers.ts");
+  setProviderModelCapabilities("openai_codex", {
+    "gpt-6-astra": { fast: false },
+    "gpt-5.4-mini": { fast: true },
+  });
+  try {
+    assert.equal(providerSupportsFastMode("openai_codex", "gpt-6-astra"), false);
+    assert.equal(providerSupportsFastMode("openai_codex", "gpt-5.4-mini"), true);
+    assert.equal(providerSupportsFastMode("openai_codex", "gpt-5.5"), true);
+  } finally {
+    setProviderModelCapabilities("openai_codex", undefined);
+  }
+});
+
+test("Anthropic fast mode is offered on Opus 5 / 4.8 only", () => {
   for (const model of ["claude-opus-5", "claude-opus-4-8-2026-02-01"]) {
     assert.equal(providerSupportsFastMode("anthropic", model), true, model);
   }

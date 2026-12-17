@@ -8613,6 +8613,7 @@ export const ptBR = {
       alwaysOn: "Sempre ativado",
       loadFirst: "Carregue um modelo primeiro",
       preserveThinking: "Preservar raciocínio",
+      codexFastHint: "O modo rápido consome mais da cota da sua assinatura",
       fastMode: "Modo rápido",
       effort: "Esforço",
     },

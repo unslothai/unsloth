@@ -7765,8 +7765,9 @@ export function createOpenAIStreamAdapter(
               isPromptCacheTtl(externalProvider.promptCacheTtl)
                 ? { prompt_cache_ttl: externalProvider.promptCacheTtl }
                 : {}),
-              // Anthropic fast mode (Opus 4.6 / 4.7 only); the backend drops it on unsupported models as a backstop.
-              ...(params.fastMode &&
+              ...((externalProvider.providerType === "openai_codex"
+                ? runtime.codexFastMode
+                : params.fastMode) &&
               providerSupportsFastMode(
                 externalProvider.providerType,
                 externalSelection.modelId,

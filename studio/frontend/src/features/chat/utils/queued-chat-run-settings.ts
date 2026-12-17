@@ -16,6 +16,7 @@ const QUEUED_SETTING_KEYS = [
   "reasoningEffortLevels",
   "reasoningEffortDefault",
   "supportsPreserveThinking",
+  "codexFastMode",
   "reasoningEnabled",
   "reasoningEffort",
   "preserveThinking",

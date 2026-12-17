@@ -6837,7 +6837,11 @@ export function ComposerModelPicker({
                   }
                   accessory={
                     reasoning.supportsFast ? (
-                      <Hint label={t("composerModelPicker.foot.fastMode")}>
+                      <Hint
+                        label={reasoning.codexFast
+                          ? t("composerModelPicker.foot.codexFastHint")
+                          : t("composerModelPicker.foot.fastMode")}
+                      >
                         <button
                           type="button"
                           role="switch"

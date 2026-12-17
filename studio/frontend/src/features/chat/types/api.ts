@@ -786,7 +786,6 @@ export interface OpenAIChatCompletionsRequest {
    *  Tools pill is on, the backend forwards a top-level `container` on /v1/messages so filesystem
    *  state persists; unset is auto-created. */
   anthropic_code_exec_container_id?: string | null;
-  /** Opus 4.6 / 4.7 only; dropped silently elsewhere. */
   fast_mode?: boolean | null;
   /** The backend only emits the usage chunk when include_usage is set. */
   stream_options?: { include_usage?: boolean } | null;

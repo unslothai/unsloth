@@ -50,4 +50,30 @@ function Progress({
   );
 }
 
-export { Progress };
+function usageIndicatorClass(percent: number): string {
+  if (percent >= 90) return "bg-[#df4530] dark:bg-[#ef5b40]";
+  if (percent >= 70) return "bg-amber-500";
+  return "bg-control-accent";
+}
+
+function UsageProgress({
+  value,
+  className,
+  ...props
+}: Pick<React.ComponentProps<typeof Progress>, "aria-label" | "className"> & {
+  value: number;
+}) {
+  return (
+    <Progress
+      {...props}
+      value={value}
+      className={cn(
+        "h-1.5 rounded-full bg-muted dark:bg-[rgb(0_0_0_/_calc(0.4*var(--contrast-wash-gain,1)))]",
+        className,
+      )}
+      indicatorClassName={usageIndicatorClass(value)}
+    />
+  );
+}
+
+export { Progress, UsageProgress };

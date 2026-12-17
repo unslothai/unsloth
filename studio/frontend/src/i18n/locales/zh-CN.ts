@@ -8414,6 +8414,7 @@ export const zhCN = {
       alwaysOn: "始终启用",
       loadFirst: "请先加载模型",
       preserveThinking: "保留思考过程",
+      codexFastHint: "快速模式会消耗更多订阅额度",
       fastMode: "快速模式",
       effort: "推理强度",
     },

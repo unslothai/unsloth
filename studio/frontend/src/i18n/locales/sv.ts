@@ -8826,6 +8826,7 @@ export const sv = {
       alwaysOn: "Alltid på",
       loadFirst: "Läs in en modell först",
       preserveThinking: "Behåll tänkande",
+      codexFastHint: "Snabbläget förbrukar mer av din abonnemangskvot",
       fastMode: "Snabbläge",
       effort: "Ansträngning",
     },
