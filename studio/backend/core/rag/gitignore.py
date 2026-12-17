@@ -36,14 +36,13 @@ class Rule:
 
 
 def _character_class(pattern: str, start: int) -> tuple[str | None, int]:
-    """Git's wildmatch bracket expression at ``pattern[start]``: (regex, index of its "]"), or
-    (None, _) where git aborts the whole match (unclosed, unknown or malformed "[:class:]")."""
+    """Bracket at pattern[start]: (regex, index of its "]"), or (None, _) if git aborts the whole match."""
     n = len(pattern)
     i = start + 1
     negate = pattern[i : i + 1] in ("!", "^")
     i += negate
     parts: list[str] = []
-    prev = None  # git's prev_ch: the last literal, the low end of a "-" range
+    prev = None
     first = True
     while i < n and (first or pattern[i] != "]"):
         first = False
@@ -61,7 +60,6 @@ def _character_class(pattern: str, start: int) -> tuple[str | None, int]:
                 if i == n:
                     return None, i
                 high = pattern[i]
-            # The low end already matched as a literal; a reversed range adds nothing.
             if prev <= high:
                 parts.append(f"{re.escape(prev)}-{re.escape(high)}")
             prev = None
@@ -90,7 +88,6 @@ def _character_class(pattern: str, start: int) -> tuple[str | None, int]:
 
 
 def _tokens(pattern: str) -> list[tuple[str, str]] | None:
-    """(kind, regex) pairs: "star", "char" (one non-"/" character), or "other"; None if git never matches."""
     out: list[tuple[str, str]] = []
     i, n = 0, len(pattern)
     while i < n:
@@ -186,7 +183,6 @@ def parse(text: str, base: str) -> list[Rule]:
         try:
             regex = re.compile(f"^{body}$", re.DOTALL)
         except re.error:
-            # A rule the translator got wrong must not fail the scan.
             continue
         rules.append(Rule(base, regex, negate, dir_only))
     return rules
