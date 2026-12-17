@@ -2253,6 +2253,7 @@ class McpToolList(list):
     """Tools plus the resources listed on the same connection."""
 
     resources: Optional[list[dict]] = None
+    discord_app: Optional[dict] = None
     complete: bool = True
     use_oauth: bool = False
     oauth_session: Optional[str] = None
@@ -2325,11 +2326,14 @@ async def list_tools_async(
     listed: list = []
 
     async def _fetch() -> list[dict]:
-        from core.inference.mcp_connectors import NATIVE_URLS
+        from core.inference.mcp_connectors import DISCORD_URL, NATIVE_URLS
+        discord_app = None
         if url in NATIVE_URLS:
             from core.inference.mcp_providers import provider_api
             validate_mcp_address(url)
-            await provider_api(url, headers, use_oauth, oauth).verify()
+            verified = await provider_api(url, headers, use_oauth, oauth).verify()
+            if url == DISCORD_URL:
+                discord_app = verified
         async with _client(url, headers, use_oauth, **oauth) as client:
             try:
                 raw_tools = await client.list_tools()
@@ -2350,6 +2354,7 @@ async def list_tools_async(
                 if allowed is not None:
                     raw_tools = [tool for tool in raw_tools if tool.name in allowed]
             tools = McpToolList(t.model_dump(exclude_none = True) for t in raw_tools)
+            tools.discord_app = discord_app
             tools.use_oauth = use_oauth
             tools.oauth_session = oauth.get("oauth_session")
             listed.append(tools)

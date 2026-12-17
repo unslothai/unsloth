@@ -3,7 +3,7 @@
 
 import type { useT } from "@/i18n";
 import type { McpServerConfig, McpServerToolInfo } from "@/features/chat";
-import type { SlackPermission } from "../chat/api/mcp-servers-api";
+import type { McpServerProbeResult, SlackPermission } from "../chat/api/mcp-servers-api";
 import type { ConnectionStatus } from "../chat/connection-status.ts";
 import { normalizeMcpUrl } from "../chat/mcp-server-url.ts";
 import type {
@@ -150,6 +150,7 @@ export function buildConnectorGallery(
 }
 
 export interface ConnectorProbe {
+  discordApp?: McpServerProbeResult["discord_app"];
   ok: boolean;
   toolCount: number;
   toolNames?: string[];
@@ -317,7 +318,7 @@ export function slackAppSetup(
 ) {
   const user = [...groups.public, ...selected.flatMap((group) => groups[group])];
   const manifest = {
-    display_information: { name: "Unsloth Studio" },
+    display_information: { name: "Unsloth Studio", description: "Search and read Slack channels in Unsloth Studio" },
     oauth_config: { redirect_urls: [callback], scopes: { user } },
     settings: { is_mcp_enabled: true },
   };
@@ -325,6 +326,34 @@ export function slackAppSetup(
   url.searchParams.set("new_app", "1");
   url.searchParams.set("manifest_json", JSON.stringify(manifest));
   return { url: url.href, scopes: user };
+}
+
+export function discordInstallUrl(applicationId: string): string | null {
+  if (!/^[0-9]{1,20}$/.test(applicationId)) return null;
+  const url = new URL("https://discord.com/oauth2/authorize");
+  url.searchParams.set("client_id", applicationId);
+  url.searchParams.set("scope", "bot");
+  // View Channels and Read Message History only.
+  url.searchParams.set("permissions", String((1 << 10) | (1 << 16)));
+  return url.href;
+}
+
+export function parseSlackCredentials(text: string) {
+  // Accept a labelled pair copied from Basic Information, never the signing secret.
+  const pair = text.trim().match(/^Client ID\s*:?\s*(\d+\.\d+)\s+Client Secret\s*:?\s*([a-f0-9]{32})$/i);
+  return pair ? { clientId: pair[1], clientSecret: pair[2] } : null;
+}
+
+export function microsoftClientId(text: string): string {
+  const value = text.trim();
+  if (!value.startsWith("{")) return value;
+  try {
+    // An Entra manifest contains both the object ID and the public application ID.
+    const { appId } = JSON.parse(value);
+    return typeof appId === "string" && /^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i.test(appId) ? appId : "";
+  } catch {
+    return "";
+  }
 }
 
 export function googleDesktopCallback(callbackUrl: string): boolean {
@@ -338,6 +367,7 @@ export function googlePersonalSetup(desktop: boolean): string {
 }
 
 export function parseGoogleClient(text: string, desktop: boolean, callbackUrl: string) {
+  if (text.length > 64 * 1024) return null;
   try {
     const { installed, web } = JSON.parse(text);
     if (installed && (!desktop || web)) return null;

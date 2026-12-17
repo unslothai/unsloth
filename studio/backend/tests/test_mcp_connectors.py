@@ -1099,6 +1099,29 @@ def test_dropbox_chat_refresh_and_sign_out(provider_api):
     assert mcp_client.get_cached_tools(server) is None
 
 
+def test_github_setup_prefills_read_only_permissions_and_keeps_token_private():
+    entry = mcp_connectors.get_connector("github")
+    link = urlsplit(entry.token_url)
+    assert link.netloc == "github.com" and link.path == "/settings/personal-access-tokens/new"
+    query = parse_qs(link.query)
+    assert query.pop("name") == ["Unsloth Studio"]
+    assert query.pop("description")
+    assert query == {key: ["read"] for key in ("contents", "issues", "pull_requests", "metadata")}
+    row = _add(display_name = "GitHub", url = entry.url, connector_id = entry.id,
+               headers = {"Authorization": "Bearer test-pat"})
+    assert "test-pat" not in row.model_dump_json()
+    assert row.headers == {"Authorization": ""}
+
+
+@pytest.mark.parametrize("flags,enabled", [(0, False), (1 << 18, True), (1 << 19, True), (1 << 17, False)])
+def test_discord_detects_message_content_intent(provider_api, flags, enabled):
+    provider_api.discord_flags = flags
+    tools = asyncio.run(mcp_client.list_tools_async(
+        mcp_connectors.DISCORD_URL, {"Authorization": "Bot test-bot"},
+    ))
+    assert tools.discord_app["message_content"] is enabled
+
+
 def test_discord_bot_chat_and_access(provider_api):
     url = mcp_connectors.DISCORD_URL
     with pytest.raises(ValueError):
@@ -1108,6 +1131,9 @@ def test_discord_bot_chat_and_access(provider_api):
     assert "test-bot" not in row.model_dump_json()
     result = asyncio.run(routes.refresh_mcp_server_tools(row.id, current_subject = "u"))
     assert result.ok and result.tool_count == 4
+    assert result.discord_app.application_id == "123456789012345678"
+    assert result.discord_app.message_content
+    assert "test-bot" not in result.model_dump_json()
     assert "Studio" in _chat(row.id, "list_servers")
     assert "general" in _chat(row.id, "list_channels", server_id = "123")
     assert "plans" in _chat(row.id, "list_active_threads", server_id = "123")

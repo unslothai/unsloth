@@ -85,8 +85,13 @@ class _Discord:
         return json.loads(raw)
 
     async def verify(self):
-        if not (await self.request("/users/@me")).get("bot"):
-            raise ValueError("Use a Discord bot token.")
+        # Fetch the public application ID with bot auth so setup never has to parse a token.
+        app = await self.request("/applications/@me")
+        # GATEWAY_MESSAGE_CONTENT and GATEWAY_MESSAGE_CONTENT_LIMITED.
+        return {
+            "application_id": _discord_id(app["id"]),
+            "message_content": bool(app.get("flags", 0) & ((1 << 18) | (1 << 19))),
+        }
 
 
 class _Dropbox:

@@ -25,6 +25,7 @@ test("existing web clients require an exact registered callback", () => {
 
 test("reject malformed or ambiguous Google credentials", () => {
   for (const file of [
+    " ".repeat(65536) + JSON.stringify({ installed: client }),
     "bad JSON", "null", "{}", JSON.stringify({ installed: client, web: client }),
     JSON.stringify({ installed: { client_id: client.client_id } }),
     JSON.stringify({ installed: { ...client, client_id: "invalid" } }),

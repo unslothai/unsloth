@@ -14,9 +14,10 @@ import { ArrowUpRight01Icon, ViewIcon, ViewOffSlashIcon } from "@hugeicons/core-
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ChevronDownIcon, PlugIcon } from "lucide-react";
 import { useState } from "react";
+import { toast } from "sonner";
 import { submitDropboxCode, type ConnectorAuth, type ConnectorEntry } from "./api";
 import { ConnectorAddress, ConnectorError, ConnectorLogo, CopyField, FieldRow, SetupStep, SubpageHeader } from "./connector-layout";
-import { canParseUrl, slackAppSetup, slackPermissionsChanged } from "./connector-model";
+import { canParseUrl, parseSlackCredentials, slackAppSetup, slackPermissionsChanged } from "./connector-model";
 import { connectorCallbackUrl, type SignInState } from "./use-connector-sign-in";
 
 export interface ConnectValues {
@@ -131,6 +132,8 @@ export function SignInWaiting({ name, state, onReopen, onCancel }: {
   }
   if (state.status === "waiting" && state.microsoftUserCode) {
     const label = t("settings.connectors.microsoftCode");
+    const code = state.microsoftUserCode;
+    const canCopy = Boolean(navigator.clipboard?.writeText);
     return (
       <div className="flex flex-col gap-3 rounded-2xl border border-border/70 p-4 text-sm">
         <p>{label}</p>
@@ -138,8 +141,15 @@ export function SignInWaiting({ name, state, onReopen, onCancel }: {
           <div className="w-40">
             <CopyField id={`microsoft-code-${state.flowId}`} value={state.microsoftUserCode} label={label} />
           </div>
-          <Button type="button" size="sm" onClick={onReopen}>
-            {t("shell.search.footer.open")} Microsoft
+          <Button
+            type="button" size="sm"
+            onClick={() => {
+              // Open within the click gesture so popup blockers allow the sign-in page.
+              if (canCopy) void navigator.clipboard.writeText(code).catch(() => toast.error(t("linkMenu.copyFailed")));
+              onReopen();
+            }}
+          >
+            {canCopy ? t("settings.connectors.microsoftCopyOpen") : t("shell.search.footer.open") + " Microsoft"}
             <HugeiconsIcon icon={ArrowUpRight01Icon} data-icon="inline-end" />
           </Button>
           <Button type="button" size="sm" variant="outline" className="ms-auto" onClick={onCancel}>
@@ -239,7 +249,8 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
             (editing?.has_oauth_client_secret && values.clientId.trim() === editing.oauth_client_id)),
       ));
   const hasFields = newSlack ? slackAppOpened : custom || needsClient || Boolean(slack) || values.auth === "token";
-  const guided = (dropbox && needsClient) || entry?.id === "discord";
+  const guidedToken = entry?.id === "discord" || entry?.id === "github";
+  const guided = (dropbox && needsClient) || guidedToken;
   const tokenLabel = entry?.id === "discord" ? t("settings.connectors.discordBotToken") : t("settings.connectors.token");
   const tokenField = (
     <SecretInput
@@ -256,6 +267,16 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
         <Input
           id="connector-client-id"
           value={values.clientId}
+          autoComplete="off"
+          onPaste={(event) => {
+            if (!slack) return;
+            const text = event.clipboardData.getData("text");
+            if (!/[\r\n]/.test(text) && !/client secret/i.test(text)) return;
+            event.preventDefault();
+            const pair = parseSlackCredentials(text);
+            if (pair) set(pair);
+            else toast.error(t("settings.connectors.slackSetup"));
+          }}
           spellCheck={false}
           onChange={(event) => set({ clientId: event.target.value })}
           className="h-10 font-mono text-sm"
@@ -304,7 +325,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
                 ? t(slackAppOpened ? "settings.connectors.slackSetup" : "settings.connectors.slackPublic")
                 : entry?.description ?? t("settings.connectors.customHint")}
             </p>
-            {entry && !newSlack && !dropbox && <ConnectorAddress url={entry.url} docs={entry.docs_url} />}
+            {entry && !newSlack && !dropbox && !guidedToken && <ConnectorAddress url={entry.url} docs={entry.docs_url} />}
           </div>
         </div>
 
@@ -314,32 +335,25 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
             className="flex min-w-0 flex-col gap-5 border-t border-border/70 pt-5"
           >
             {dropbox && needsClient && (
-              <div className="flex flex-col gap-3">
-                <FieldRow stacked id="connector-client-id" label="Dropbox App key">
+              <ol className="divide-y divide-border/60 rounded-2xl border border-border/80 px-5 @max-[420px]:px-3.5">
+                <SetupStep n={1} title="Dropbox App Console"
+                  link={{ label: t("settings.connectors.create"), url: "https://www.dropbox.com/developers/apps/create" }}>
+                  <p>{entry.client_hint}</p>
+                </SetupStep>
+                <SetupStep n={2} title="Dropbox App key">
+                  <label className="sr-only" htmlFor="connector-client-id">Dropbox App key</label>
                   <Input
                     id="connector-client-id" value={values.clientId} autoComplete="off" spellCheck={false}
                     onChange={(event) => set({ clientId: event.target.value })}
-                    className="h-10 font-mono text-sm"
+                    className="h-10 font-mono text-sm text-foreground"
                   />
-                </FieldRow>
-                <details className="group/help text-sm">
-                  <summary className="flex cursor-pointer items-center gap-2 text-muted-foreground">
-                    <ChevronDownIcon className="size-4 -rotate-90 group-open/help:rotate-0 rtl:rotate-90" />
-                    {t("settings.connectors.dropboxKey")}
-                  </summary>
-                  <p className="mt-2 text-xs leading-relaxed text-muted-foreground">{entry.client_hint}</p>
-                  <Button type="button" variant="outline" size="sm" className="mt-3"
-                    onClick={() => openExternalLink("https://www.dropbox.com/developers/apps/create")}>
-                    Dropbox App Console
-                    <HugeiconsIcon icon={ArrowUpRight01Icon} data-icon="inline-end" />
-                  </Button>
-                </details>
-              </div>
+                </SetupStep>
+              </ol>
             )}
-            {entry?.id === "discord" && (
+            {guidedToken && entry.token_url && (
               <ol className="divide-y divide-border/60 rounded-2xl border border-border/80 px-5 @max-[420px]:px-3.5">
-                <SetupStep n={1} title="Discord Developer Portal"
-                  link={{ label: t("shell.search.footer.open"), url: entry.token_url! }}>
+                <SetupStep n={1} title={entry.id === "discord" ? "Discord Developer Portal" : "GitHub · Fine-grained token"}
+                  link={{ label: t("shell.search.footer.open"), url: entry.token_url }}>
                   <p>{entry.token_hint}</p>
                 </SetupStep>
                 <SetupStep n={2} title={tokenLabel}>

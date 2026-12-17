@@ -266,6 +266,7 @@ export function ConnectorsPage() {
         const result = await refreshMcpServerTools(server.id);
         if (!mounted.current || !currentRequest()) return;
         const probe = newProbe(result.ok, result.tool_count, result.error, result.sign_in_required);
+        probe.discordApp = result.discord_app;
         if (server.use_oauth && probeRequiresSignIn(probe)) {
           resetConnection(server.id);
           setAuthState((current) => ({ ...current, [server.id]: "signed_out" }));
@@ -657,6 +658,7 @@ export function ConnectorsPage() {
       subpage = (
         <ConnectorDetail
           key={server.id}
+          discordApp={probes[server.id]?.discordApp}
           fromWorkspace={view.fromWorkspace}
           server={server}
           entry={entry}
@@ -798,7 +800,7 @@ export function ConnectorsPage() {
           onPick={(entry) => {
             const next: View = { kind: "connect", entryId: entry.id };
             navigate(next);
-            if (entry.id === "dropbox" && !entry.needs_client) {
+            if ((entry.id === "dropbox" || entry.id === "slack") && !entry.needs_client) {
               void connect(entry, {
                 name: entry.name, url: entry.url, auth: "oauth", tokenHeader: "", token: "", clientId: "", clientSecret: "",
               }, null, next);

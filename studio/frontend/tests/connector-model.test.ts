@@ -13,6 +13,9 @@ import type { McpServerConfig } from "../src/features/chat/api/mcp-servers-api.t
 import type { ConnectorEntry } from "../src/features/connectors/api.ts";
 import {
   canParseUrl,
+  discordInstallUrl,
+  microsoftClientId,
+  parseSlackCredentials,
   connectorEdits,
   connectorForServer,
   connectorStatus,
@@ -196,7 +199,7 @@ test("Slack app creation includes only the selected user scopes and current Stud
     assert.equal(link.origin, "https://api.slack.com");
     assert.equal(link.searchParams.get("new_app"), "1");
     assert.deepEqual(JSON.parse(link.searchParams.get("manifest_json")!), {
-      display_information: { name: "Unsloth Studio" },
+      display_information: { name: "Unsloth Studio", description: "Search and read Slack channels in Unsloth Studio" },
       oauth_config: { redirect_urls: [callback], scopes: { user: groups.public } },
       settings: { is_mcp_enabled: true },
     });
@@ -240,4 +243,30 @@ test("the two workspace cards group individual apps and match searches for their
   assert.deepEqual(buildConnectorGallery(apps), []);
   assert.equal(connectorForServer(server(), apps), undefined);
   assert.equal(sameConnectorView({ kind: "google" }, { kind: "microsoft" }), false);
+});
+
+test("Discord requests only bot installation, View Channels and Read Message History", () => {
+  const invite = new URL(discordInstallUrl("123456789012345678")!);
+  assert.equal(invite.origin + invite.pathname, "https://discord.com/oauth2/authorize");
+  assert.deepEqual(Object.fromEntries(invite.searchParams), {
+    client_id: "123456789012345678", scope: "bot", permissions: "66560",
+  });
+  assert.equal(discordInstallUrl("123&scope=identify"), null);
+});
+
+test("Slack imports only a labelled client pair", () => {
+  const secret = "a".repeat(32);
+  assert.deepEqual(parseSlackCredentials("Client ID\n123.456\nClient Secret\n" + secret), {
+    clientId: "123.456", clientSecret: secret,
+  });
+  assert.equal(parseSlackCredentials("Client ID: 123.456\nSigning Secret: " + secret), null);
+  assert.equal(parseSlackCredentials("Client ID: 123.456\nClient Secret: " + secret + "\nOther"), null);
+});
+
+test("Microsoft accepts pasted application IDs or extracts only appId from a manifest", () => {
+  const appId = "11111111-2222-3333-4444-555555555555";
+  assert.equal(microsoftClientId(" " + appId + " "), appId);
+  assert.equal(microsoftClientId(JSON.stringify({ appId, id: "object id" })), appId);
+  assert.equal(microsoftClientId(JSON.stringify({ id: appId })), "");
+  assert.equal(microsoftClientId('{"appId":'), "");
 });

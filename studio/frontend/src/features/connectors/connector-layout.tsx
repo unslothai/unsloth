@@ -29,17 +29,16 @@ export function SetupStep({ n, title, children, link }: {
         {n}
       </span>
       <div className="flex min-w-0 flex-1 flex-col gap-2">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <div className="flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1">
           <span className="text-sm font-medium">{title}</span>
           {link && (
-            <button
-              type="button"
+            <Button
+              type="button" size="sm" variant="outline" className="ms-auto"
               onClick={() => openExternalLink(link.url)}
-              className="inline-flex items-center gap-0.5 rounded-sm text-xs font-medium text-foreground underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             >
               {link.label}
-              <HugeiconsIcon icon={ArrowUpRight01Icon} className="size-3" />
-            </button>
+              <HugeiconsIcon icon={ArrowUpRight01Icon} data-icon="inline-end" />
+            </Button>
           )}
         </div>
         {children && (

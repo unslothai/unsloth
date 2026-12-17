@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { openExternalLink } from "@/lib/open-link";
 import { useT } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -8,13 +9,13 @@ import { Switch } from "@/components/ui/switch";
 import { ConnectionStatusLine, RemoteToolsPausedNotice } from "@/features/chat";
 import type { McpServerConfig, McpServerToolInfo } from "@/features/chat";
 import { useState } from "react";
-import { RefreshCwIcon, Trash2Icon } from "lucide-react";
+import { ArrowUpRightIcon, RefreshCwIcon, Trash2Icon } from "lucide-react";
 import type { ConnectorAuthState, ConnectorEntry } from "./api";
 import { SignInWaiting } from "./connector-connect";
 import {
   ConnectorAddress, ConnectorError, ConnectorLogo, ConnectorSearch, FieldRow, SubpageHeader,
 } from "./connector-layout";
-import { type ConnectorStatus, filterTools, setToolsEnabled, toolsSummary } from "./connector-model";
+import { type ConnectorProbe, type ConnectorStatus, discordInstallUrl, filterTools, setToolsEnabled, toolsSummary } from "./connector-model";
 import type { SignInState } from "./use-connector-sign-in";
 
 function ToolRow({ tool, enabled, disabled, onChange }: {
@@ -74,12 +75,13 @@ function ToolRow({ tool, enabled, disabled, onChange }: {
 }
 
 export function ConnectorDetail({
-  server, entry, status, authState, tools, toolsLoading, busy, checking, signIn,
+  server, entry, discordApp, status, authState, tools, toolsLoading, busy, checking, signIn,
   signInPrompted, onBack, fromWorkspace, onEnabledChange, onSignIn, onSignOut, onCheck, onEdit,
   onDelete, onToolsChange, onReopen, onCancelSignIn,
 }: {
   server: McpServerConfig;
   entry: ConnectorEntry | undefined;
+  discordApp?: ConnectorProbe["discordApp"];
   status: ConnectorStatus;
   authState: ConnectorAuthState | undefined;
   tools: McpServerToolInfo[] | null | undefined;
@@ -113,6 +115,7 @@ export function ConnectorDetail({
   const allOff = visible.every((tool) => disabled.has(tool.name));
   const headers = Object.keys(server.headers);
   const tokenHeader = entry?.token_header ?? (headers.length === 1 ? headers[0] : undefined);
+  const installUrl = entry?.id === "discord" && discordApp && discordInstallUrl(discordApp.application_id);
   const tokenRow = Boolean(tokenHeader) && (!entry || entry.auth === "token");
   return (
     <div className="@container -mt-3 flex shrink-0 flex-col gap-5" data-connector-detail={server.id}>
@@ -159,6 +162,21 @@ export function ConnectorDetail({
         ) : null}
 
         {status.tone === "error" && status.full && <ConnectorError>{status.full}</ConnectorError>}
+        {installUrl && discordApp && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" size="sm" onClick={() => openExternalLink(installUrl)}>
+              {t("settings.connectors.discordInstall")} <ArrowUpRightIcon className="size-4" />
+            </Button>
+            {!discordApp.message_content && (
+              <Button
+                type="button" size="sm" variant="outline"
+                onClick={() => openExternalLink("https://discord.com/developers/applications/" + discordApp.application_id + "/bot")}
+              >
+                Message Content Intent <ArrowUpRightIcon className="size-4" />
+              </Button>
+            )}
+          </div>
+        )}
         <RemoteToolsPausedNotice />
         {(server.use_oauth || tokenRow || headers.length > 1) && (
           <section className="flex flex-col divide-y divide-border/60 rounded-2xl border border-border/80 px-4 py-0.5">

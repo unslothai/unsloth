@@ -19,6 +19,7 @@ class ProviderAPI:
         self.reject_refresh = False
         self.status = 200
         self.missing_scope = False
+        self.discord_flags = 1 << 19
         self.download = b"Budget: 123"
 
     def client(self):
@@ -73,7 +74,7 @@ class ProviderAPI:
             if request.headers.get("authorization") != "Bot test-bot":
                 return http.Response(401)
             return http.Response(200, json = {
-                "/api/v10/users/@me": {"bot": True},
+                "/api/v10/applications/@me": {"id": "123456789012345678", "flags": self.discord_flags},
                 "/api/v10/users/@me/guilds": [{"id": "123", "name": "Studio"}],
                 "/api/v10/guilds/123/channels": [{"id": "456", "name": "general", "type": 0}],
                 "/api/v10/guilds/123/threads/active": {"threads": [{"name": "plans", "id": "222"}]},

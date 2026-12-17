@@ -129,8 +129,9 @@ def _microsoft(service: str, name: str, path: str, description: str, *scopes: st
         "https://learn.microsoft.com/graph/auth-v2-user", "microsoft",
         needs_client = True, client_env = _MICROSOFT_ENV,
         client_hint = (
-            "Register an app for your account type. In Authentication, enable Allow public client flows. "
-            "Copy the Application (client) ID from Overview."
+            "Register Unsloth Studio. For the default setup, select accounts in any organization "
+            "and personal Microsoft accounts. Skip the redirect URI. In Authentication, enable "
+            "Allow public client flows and save. Copy the Application (client) ID from Overview."
         ),
         scopes = ("offline_access", "User.Read", *scopes),
     )
@@ -164,8 +165,9 @@ CONNECTORS: tuple[Connector, ...] = (
         needs_client = True,
         client_env = ("UNSLOTH_DROPBOX_MCP_CLIENT_ID", "UNSLOTH_DROPBOX_MCP_CLIENT_SECRET"),
         client_hint = (
-            "Create a scoped app for Full Dropbox or just its app folder. In Permissions, enable "
-            "account_info.read, files.metadata.read and files.content.read. Copy the app key from Settings."
+            "Choose Scoped access, then Full Dropbox for existing files or App folder for a dedicated folder. "
+            "In Permissions, enable account_info.read, files.metadata.read and files.content.read. "
+            "Submit changes and copy the app key from Settings."
         ),
         scopes = ("account_info.read", "files.metadata.read", "files.content.read"),
     ),
@@ -179,8 +181,8 @@ CONNECTORS: tuple[Connector, ...] = (
         token_header = "Authorization",
         token_prefix = "Bot ",
         token_hint = (
-            "Create a bot and enable Message Content Intent. Install it with View Channels "
-            "and Read Message History for the channels you want Studio to read."
+            "Open or create an application. Under Bot, enable Message Content Intent and copy "
+            "the bot token. You can add the bot to a server after connecting."
         ),
         token_url = "https://discord.com/developers/applications",
     ),
@@ -216,8 +218,15 @@ CONNECTORS: tuple[Connector, ...] = (
         auth = "token",
         token_header = "Authorization",
         token_prefix = "Bearer ",
-        token_hint = "Use a token with access to your repositories.",
-        token_url = "https://github.com/settings/personal-access-tokens/new",
+        token_hint = (
+            "Choose an owner and repositories. Review the prefilled read access for code, "
+            "issues and pull requests, then generate a token."
+        ),
+        token_url = (
+            "https://github.com/settings/personal-access-tokens/new?name=Unsloth+Studio"
+            "&description=Read+repository+code%2C+issues+and+pull+requests+in+Unsloth+Studio"
+            "&contents=read&issues=read&pull_requests=read&metadata=read"
+        ),
     ),
     _popular(
         "atlassian",

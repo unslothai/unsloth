@@ -47,9 +47,9 @@ six services. Studio requests access separately for each app.
    select **Desktop app**. Google handles the local return address. For a remote
    HTTPS installation, choose **Web application** and register the exact redirect
    URL Studio displays. A changed hostname requires an updated URL.
-3. Download the client JSON and choose **Import client JSON** in Studio. You can
-   also enter credentials manually. Select **Connect** beside an app and sign in
-   with the account that created the personal client.
+3. Paste the client JSON in Studio, drop the file onto the setup panel or choose
+   **Import client JSON**. Studio extracts the client ID and secret. Select **Connect**
+   beside an app and sign in with the account that created the personal client.
 
 For a shared installation, use a web client with your own stable HTTPS domain
 and configure the Google Cloud audience and consent screen. The **Advanced**
@@ -77,6 +77,7 @@ backend, with no Unsloth-hosted OAuth service.
    create the prefilled internal app. It enables MCP and requests only public channel
    search and read access. Your workspace may require administrator approval.
 2. Copy the client ID and secret from Slack's **Basic Information** into Studio.
+   You can paste both into **Client ID** if you include their labels.
    Choose **Connect Slack** and approve the request in Slack.
 
 To reuse an internal app, use its credentials in step 2 and skip creating the app
@@ -89,7 +90,8 @@ Slack's redirect URL when a temporary tunnel changes.
 
 **Team setup**
 
-An operator can configure one internal Slack app for a workspace. Include the user
+When an operator has configured Slack, selecting its tile opens sign-in directly.
+To share an internal Slack app across a workspace, include the user
 scopes the team may need and register each Studio callback address. Set both
 `UNSLOTH_SLACK_MCP_CLIENT_ID` and `UNSLOTH_SLACK_MCP_CLIENT_SECRET` in the
 Studio backend environment and restart Studio. Users choose **Connect Slack**
@@ -120,14 +122,17 @@ Open **Settings → Connectors → Microsoft 365**. If your operator has already
 configured an app, choose **Connect** beside the first app you want to use.
 Otherwise, set up one registration for all six apps.
 
-1. In [Microsoft Entra](https://entra.microsoft.com/), register an app for the
-   accounts you support. The default `common` authority supports accounts from
-   any organization and personal Microsoft accounts.
+1. In [Microsoft Entra](https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/CreateApplicationBlade),
+   register **Unsloth Studio**. For the default `common` authority, select accounts
+   in any organizational directory and personal Microsoft accounts. Leave the
+   redirect URI blank. For a single organization, set the tenant as described below.
 2. Under **Authentication → Advanced settings**, enable **Allow public client
-   flows**. Copy the **Application (client) ID** from **Overview** into Studio.
-3. Choose **Connect** beside an app, copy the displayed code and choose
-   **Open Microsoft**. Enter the code on Microsoft's page and review the
-   requested permissions. Studio detects completion automatically.
+   flows**. Paste the **Application (client) ID** from **Overview** into Studio.
+   You can also paste your Entra manifest. Studio extracts only its `appId`.
+3. Choose **Connect** beside an app, then **Copy code and open Microsoft**.
+   Paste the code on Microsoft's page and review the requested permissions.
+   If your browser blocks clipboard access, copy the displayed code manually.
+   Studio detects completion automatically.
 
 [Device sign-in](https://learn.microsoft.com/entra/identity-platform/v2-oauth2-device-code)
 works without a client secret, redirect URL or public Studio address. If your
@@ -203,16 +208,27 @@ Large documents may be truncated.
 
 1. Create a bot in the [Discord Developer Portal](https://discord.com/developers/applications).
    Enable **Message Content Intent** on the Bot page. Discord may require approval.
-2. Install the bot on your server with **View Channels** and **Read Message History**.
-   Limit those permissions to the intended channels. Anyone using this connection
-   can read what the bot can read.
-3. Open **Settings → Connectors → Discord** and enter the bot token. Use **Replace
-   token** if you rotate it. Studio checks the bot identity before saving.
+2. Open **Settings → Connectors → Discord** and enter the bot token. Studio verifies
+   the bot and retrieves its public application ID. Use **Replace token** if you rotate it.
+3. Choose **Add to server** if the bot is not installed yet. Studio preselects
+   **View Channels** and **Read Message History**. Choose a server and review
+   access in Discord. Limit permissions to the intended channels. Anyone using
+   this connection can read what the bot can read.
 
 Try “List my Discord servers, then summarize recent posts in #general.” The tools
 list servers, channels and active threads and read recent messages in server
 channels and threads. Personal DMs, message posting and training on Discord messages
 are outside this connector. Follow the [Discord Developer Policy](https://support-dev.discord.com/hc/en-us/articles/8563934450327-Discord-Developer-Policy).
+
+### GitHub
+
+Open **Settings → Connectors → GitHub** and follow the link to GitHub's
+[fine-grained token form](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens).
+Studio fills in the name, description and read permissions for repository contents,
+metadata, issues and pull requests. Choose the owner, repositories and expiration.
+Review the permissions, generate a token and paste it into Studio. An organization
+may require approval. You can also use an existing token. Its permissions determine
+which actions GitHub allows.
 
 ### HubSpot
 

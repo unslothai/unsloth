@@ -178,7 +178,13 @@ class McpStdioEncodeResponse(BaseModel):
     url: str
 
 
+class DiscordApp(BaseModel):
+    application_id: str
+    message_content: bool
+
+
 class McpServerProbeResult(BaseModel):
+    discord_app: Optional[DiscordApp] = None
     sign_in_required: bool = False
     ok: bool
     tool_count: int = 0

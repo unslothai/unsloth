@@ -252,7 +252,7 @@ def _oauth_client(
 
 
 def _visible_headers(row: dict, include_headers: bool) -> dict | None:
-    if row.get("connector_id") == "discord":
+    if row.get("connector_id") in ("discord", "github"):
         return {"Authorization": ""} if include_headers else None
     # A managed editor row's headers carry the editor's capability token, which no client needs.
     if include_headers and row.get("builtin_id") not in editors.EDITORS:
@@ -771,7 +771,7 @@ async def update_mcp_server(
         changes["connector_id"] = None
         changes.setdefault("oauth_client_id", None)
         changes.setdefault("oauth_client_secret", None)
-        if old.get("connector_id") == "discord":
+        if old.get("connector_id") in ("discord", "github"):
             changes.setdefault("headers_json", None)
         if old.get("connector_id") == "slack":
             changes["slack_permissions"] = None
@@ -995,7 +995,9 @@ async def _refresh_tools(server_id: str, server: dict) -> McpServerProbeResult:
         current.get(k) != server.get(k) for k in TOOL_CACHE_INVALIDATING_FIELDS
     ):
         cache_tools(server_id, tools)
-    return McpServerProbeResult(ok = True, tool_count = len(tools))
+    return McpServerProbeResult(
+        ok = True, tool_count = len(tools), discord_app = getattr(tools, "discord_app", None),
+    )
 
 
 @router.post("/import", response_model = McpServerImportResult)

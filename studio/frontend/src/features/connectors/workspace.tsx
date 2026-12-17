@@ -14,7 +14,7 @@ import type { ConnectorAuthState, ConnectorEntry, WorkspaceProvider } from "./ap
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, FileUpIcon } from "lucide-react";
 import { SecretInput, SignInWaiting } from "./connector-connect";
 import { ConnectorError, ConnectorLogo, CopyField, FieldRow, SetupStep, SubpageHeader } from "./connector-layout";
-import { type ConnectorStatus, googleDesktopCallback, googlePersonalSetup, parseGoogleClient, WORKSPACES } from "./connector-model";
+import { type ConnectorStatus, googleDesktopCallback, googlePersonalSetup, microsoftClientId, parseGoogleClient, WORKSPACES } from "./connector-model";
 import { connectorCallbackUrl, type useConnectorSignIn } from "./use-connector-sign-in";
 
 const ENABLE_APIS_URL =
@@ -64,6 +64,30 @@ export function Workspace({
     setImported(false);
     setImportError(false);
   };
+  async function importGoogle(source: File | string) {
+    if (busy || reading) return;
+    setReading(true);
+    clearImport();
+    setClientId("");
+    setClientSecret("");
+    try {
+      const text = typeof source === "string" ? source : source.size <= 64 * 1024 ? await source.text() : "";
+      const client = parseGoogleClient(text, desktop, callbackUrl);
+      if (!client) {
+        setImportError(true);
+        return;
+      }
+      setClientId(client.id);
+      setClientSecret(client.secret);
+      setImported(true);
+      setManualGoogle(false);
+    } catch {
+      setImportError(true);
+    } finally {
+      setReading(false);
+    }
+  }
+
   const ready =
     !needsClient ||
     (!reading &&
@@ -93,7 +117,21 @@ export function Workspace({
 
         {needsClient && (
           editing ? (
-            <section className="rounded-2xl border border-border/80 px-5 @max-[420px]:px-3.5">
+            <section
+              className="rounded-2xl border border-border/80 px-5 @max-[420px]:px-3.5"
+              onDragOver={google ? (event) => event.preventDefault() : undefined}
+              onDrop={google ? (event) => {
+                event.preventDefault();
+                const file = event.dataTransfer.files[0];
+                if (file) void importGoogle(file);
+              } : undefined}
+              onPaste={google ? (event) => {
+                const text = event.clipboardData.getData("text").trim();
+                if (!text.startsWith("{")) return;
+                event.preventDefault();
+                void importGoogle(text);
+              } : undefined}
+            >
               <ol className="flex flex-col divide-y divide-border/60">
                 {google ? (
                   <SetupStep
@@ -109,7 +147,7 @@ export function Workspace({
                     <p>{t("settings.connectors.personalAccount")}</p>
                   </SetupStep>
                 ) : (
-                  <SetupStep n={1} title="Microsoft Entra" link={{ label: openLabel, url: "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade" }}>
+                  <SetupStep n={1} title="Microsoft Entra" link={{ label: t("settings.connectors.create"), url: "https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/CreateApplicationBlade" }}>
                     {webMicrosoft ? (
                       <>
                         <p>{t("settings.connectors.microsoftWeb")}</p>
@@ -139,43 +177,40 @@ export function Workspace({
                         type="file"
                         accept=".json,application/json"
                         hidden
-                        onChange={async (event) => {
+                        onChange={(event) => {
                           const file = event.target.files?.[0];
-                          if (!file) return;
                           event.target.value = "";
-                          setReading(true);
-                          clearImport();
-                          try {
-                            const text = file.size <= 64 * 1024 ? await file.text() : "";
-                            const client = parseGoogleClient(text, desktop, callbackUrl);
-                            setImportError(!client);
-                            if (client) {
-                              setImported(true);
-                              setManualGoogle(false);
-                              setClientId(client.id);
-                              setClientSecret(client.secret);
-                            }
-                          } catch {
-                            setImportError(true);
-                          } finally {
-                            setReading(false);
-                          }
+                          if (file) void importGoogle(file);
                         }}
                       />
-                      <Button
-                        type="button" className="self-start" size="sm" variant="outline"
-                        disabled={busy || reading}
-                        onClick={() => fileInput.current?.click()}
-                      >
-                        {reading ? (
-                          <Spinner className="size-4" />
-                        ) : imported ? (
-                          <CheckIcon className="size-4 text-emerald-600 dark:text-emerald-400" />
-                        ) : (
-                          <FileUpIcon className="size-4" />
+                      <div className="flex flex-wrap items-center gap-2">
+                        {!imported && !manualGoogle && (
+                          <Input
+                            type="password" autoComplete="off" disabled={busy || reading}
+                            aria-label={t("settings.connectors.pasteClientJson")}
+                            placeholder={t("settings.connectors.pasteClientJson")}
+                            className="h-9 min-w-36 flex-1 text-xs md:text-xs"
+                            value=""
+                            onChange={(event) => {
+                              if (event.target.value) void importGoogle(event.target.value);
+                            }}
+                          />
                         )}
-                        {t("settings.connectors.importClient")}
-                      </Button>
+                        <Button
+                          type="button" size="sm" variant="outline"
+                          disabled={busy || reading}
+                          onClick={() => fileInput.current?.click()}
+                        >
+                          {reading ? (
+                            <Spinner className="size-4" />
+                          ) : imported ? (
+                            <CheckIcon className="size-4 text-emerald-600 dark:text-emerald-400" />
+                          ) : (
+                            <FileUpIcon className="size-4" />
+                          )}
+                          {t("settings.connectors.importClient")}
+                        </Button>
+                      </div>
                       <button
                         type="button" className="self-start font-medium text-foreground hover:underline"
                         disabled={busy || reading} aria-expanded={manualGoogle}
@@ -203,7 +238,7 @@ export function Workspace({
                           autoComplete="off"
                           onChange={(event) => {
                             clearImport();
-                            setClientId(event.target.value);
+                            setClientId(google ? event.target.value : microsoftClientId(event.target.value));
                           }}
                           className="h-10 font-mono text-xs md:text-xs"
                         />
