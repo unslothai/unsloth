@@ -57563,7 +57563,7 @@ async def load_diffusion_model_gated(
 
 
 def _expected_load_loras_kwarg(generate: Any, signature: Optional[tuple]) -> dict:
-    """``expected_load_loras`` for an engine whose generate() takes it (the diffusers backend), else nothing."""
+    """``expected_load_loras`` for an engine whose generate() takes it, else nothing."""
     if signature is None:
         return {}
     try:
@@ -61402,7 +61402,6 @@ async def _generate_openai_images(
         loras = _openai_image_loras(body, status)
         # An omitted loras was resolved from this load's adapters: the identity pin above is repo / base /
         # family only, so a same-model reload with other adapters must be refused and retried too (#17993).
-        # Only an engine reporting its load's adapters (diffusers) can check the pin.
         expected_load_loras = (
             load_lora_signature(status.get("load_lora_specs"))
             if body.loras is None and "load_lora_specs" in status

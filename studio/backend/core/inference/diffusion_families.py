@@ -59,6 +59,23 @@ def load_identity(repo_id, base_repo, family) -> LoadIdentity:
     return LoadIdentity(str(repo_id or ""), str(base_repo or ""), str(family or ""))
 
 
+def normalize_load_lora_specs(loras) -> tuple[tuple[str, float], ...]:
+    specs = []
+    for entry in loras or ():
+        try:
+            lora_id, weight = entry
+            weight = float(weight)
+        except Exception:  # noqa: BLE001 - an unrecognised entry names no adapter
+            continue
+        if lora_id and weight:
+            specs.append((str(lora_id), weight))
+    return tuple(specs)
+
+
+def format_load_lora_specs(specs) -> list[dict]:
+    return [{"id": lora_id, "weight": weight} for (lora_id, weight) in specs or ()]
+
+
 def load_lora_signature(specs) -> tuple:
     """Comparable form of a load's ``load_lora_specs``: a same-model reload with other adapters differs."""
     out = []
