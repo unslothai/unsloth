@@ -95,7 +95,6 @@ test("the panel's Prompt and generation section writes Chat's own per-model memo
   );
   assert.match(generation, /await writeSavedSampling\(modelId, nextSampling\)/);
   assert.match(footer, /from "\.\.\/api\/model-sampling-defaults-api"/);
-  // Chat keys its memory by the exact checkpoint: the repo id, or the snapshot path it loaded.
   assert.match(
     panel,
     /\[\.\.\.new Set\(\[target\.configId \?\? target\.id, target\.id\]\)\]/,
@@ -122,7 +121,6 @@ test("the Hub opens Advanced, and a row menu opens the config through the inspec
 
   assert.match(panel, /focusField="advanced"/);
   assert.match(rows, /label: "Edit default config"/);
-  // Media models load on their own page, which has no config panel to open.
   assert.match(rows, /!row\.companionPrefetch &&\s*(?:\/\/[^\n]*\n\s*)?isChatGgufTask\(row\.pipelineTag\)/);
   assert.match(rows, /items=\{configureItems\}/);
   assert.match(
@@ -143,7 +141,6 @@ test("a failed read of saved sampling keeps the section locked instead of saving
   const generation = read(
     "features/model-picker/components/model-generation-defaults.tsx",
   );
-  // The PUT replaces the whole entry: a failed read must not save as "none saved".
   assert.match(
     generation,
     /\.catch\(\(\) => \{\s*if \(!controller\.signal\.aborted\) \{?\s*setReadFailed\(true\);/,
@@ -178,7 +175,6 @@ test("the panel shows each model's own defaults and leaves Chat's live Min P num
   assert.match(panel, /Object\.assign\(\{\}, \.\.\.\[\.\.\.present\]\.reverse\(\)\)/);
   assert.match(panel, /sampling\[key\] \?\? saved\?\.\[key\] \?\? recommended\[key\]/);
   assert.match(panel, /read\.recommendFor\(useChatRuntimeStore\.getState\(\)\.reasoningEnabled\)/);
-  // Only the edited model's own status: an unloaded model's read falls back to the resident one.
   assert.match(panel, /!checkpointIds\.some\(\(id\) => statusServesModel\(read\.status, id\)\)\s*\)\s*return;\s*const next = read\.recommendFor/);
   assert.match(panel, /delete patch\.minP;\s*patch\.minPMode = "server-default";/);
   assert.doesNotMatch(panel, /patch\.minP = undefined/);

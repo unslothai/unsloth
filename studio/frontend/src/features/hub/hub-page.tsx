@@ -2064,7 +2064,6 @@ export function ModelsPage() {
         });
         return;
       }
-      // As requestModelConfigHandoff: move settings from the old load id to the repo id.
       const { loadId, ggufVariant } = request.meta;
       if (request.meta.source === "hub" && loadId?.trim() && loadId !== request.id) {
         adoptLegacyConfigKey(request.id, loadId, ggufVariant);

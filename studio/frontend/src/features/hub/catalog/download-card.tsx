@@ -43,7 +43,6 @@ import {
 } from "./use-download-card-state";
 import { PlayIcon } from "@/lib/play-icon";
 
-/** Runs `configure` once it exists; the Hub clears `intent` after opening. */
 export function useConfigureIntent(
   intent: number | undefined,
   configure: (() => void) | null,

@@ -62,7 +62,6 @@ export function ModelGenerationDefaults({
   modelId,
   checkpointIds,
 }: {
-  /** The server's sampling key, which resolves its own aliases. */
   modelId: string;
   /** Chat's memory is keyed by the exact checkpoint, the repo id or the snapshot path it loaded. */
   checkpointIds: readonly string[];
@@ -235,7 +234,6 @@ export function ModelGenerationDefaults({
           .getState()
           .forgetRememberedSamplingForModel(id, forgotten);
       }
-      // A model loaded in Chat keeps its live sampling until handed this.
       if (forgotten) {
         const read = await readRecommendedSampling(
           modelId,

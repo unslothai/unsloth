@@ -611,7 +611,6 @@ export const ModelInspector = memo(function ModelInspector({
     supportTagsKey,
   ]);
 
-  // Tags rarely say whether a model thinks; the chat template does.
   const reasoningProbeId =
     !model || isDataset
       ? null

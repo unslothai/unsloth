@@ -821,7 +821,6 @@
 }
 
 @layer utilities {
-  /* In the Hub the footer pins to the detail scroller, not the picker popover. */
   .hub-page .model-defaults-config [data-pinned-footer] {
     bottom: 0;
     margin-bottom: 0;
