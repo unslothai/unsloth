@@ -8934,6 +8934,12 @@ def _fit_refused_load(lines: Iterable[str]) -> bool:
 
 _TP_KEEP_EXPLICIT_CTX_ENV = "UNSLOTH_TP_KEEP_EXPLICIT_CTX"
 _TP_DOWNGRADE_MATCH_ENV = "UNSLOTH_TP_DOWNGRADE_MATCH"
+_AUTO_CTX_EXCLUDE_LAZY_ENV = "UNSLOTH_AUTO_CTX_EXCLUDE_LAZY"
+
+
+def _auto_ctx_excludes_lazy_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    raw = str((os.environ if env is None else env).get(_AUTO_CTX_EXCLUDE_LAZY_ENV, "1"))
+    return raw.strip().lower() not in ("0", "false", "no", "off")
 
 
 def _tp_keep_explicit_ctx_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
@@ -26443,7 +26449,10 @@ class LlamaCppBackend:
         cc_bytes: Callable[..., float],
         unloaded_expert_bytes: int = 0,
         launch_holds: Optional[Callable[[int], bool]] = None,
+        lazy_bytes: int = 0,
     ) -> int:
+        """Auto context for a MoE whose routed experts spill: ``lazy_bytes`` are tables llama.cpp
+        reads lazily from disk (the DeepSeek-V4.1 Engram table), resident in neither VRAM nor RAM."""
         if floor <= 0 or ceiling <= floor or (self._n_experts or 0) <= 1:
             return floor
         try:
@@ -26455,7 +26464,7 @@ class LlamaCppBackend:
         if experts <= 0:
             return floor
         for n_gpus, subset in subsets:
-            dense = subset_bytes(n_gpus, subset) - experts
+            dense = subset_bytes(n_gpus, subset) - experts - max(0, int(lazy_bytes or 0))
             budget = budget_mib(subset) * 1024 * 1024
             if dense <= 0 or budget <= 0:
                 continue
@@ -35712,6 +35721,22 @@ class LlamaCppBackend:
                     def _ranked_all_shared(subset) -> bool:
                         return bool(subset) and all(g[0] in _shared_gpu_ids for g in subset)
 
+                    def _auto_ctx_lazy_bytes() -> int:
+                        # Lazily read tables the resident size still counts: on a unified-memory
+                        # GPU the host-input discount is 0, so the whole table was "dense".
+                        if not _auto_ctx_excludes_lazy_enabled():
+                            return 0
+                        try:
+                            lazy = self._lazy_read_host_bytes(
+                                model_path,
+                                caps = server_caps,
+                                extra_args = extra_args,
+                                env = os.environ,
+                            )
+                        except Exception:  # noqa: BLE001 -- an unread header discounts nothing
+                            return 0
+                        return max(0, int(lazy) - max(0, int(_host_input_embd or 0)))
+
                     # Checkpoints are host RAM; discrete cards never hold them but unified-memory
                     # GPUs pay; any shared candidate keeps the charge: Auto may pick it alone.
                     _gpu_ids_now = [idx for idx, _free in gpus]
@@ -38364,6 +38389,9 @@ class LlamaCppBackend:
                                                 if _nextn_unloaded
                                                 else 0
                                             ),
+                                            # The Engram-style table streams from disk: not resident
+                                            # anywhere, so it cannot size the context (discussion 213).
+                                            lazy_bytes = _auto_ctx_lazy_bytes(),
                                             # The launch keeps every GPU, so each must hold its compute reserve.
                                             launch_holds = lambda c, _g = tuple(ranked): (
                                                 self._every_gpu_holds_reserve(
@@ -39136,6 +39164,7 @@ class LlamaCppBackend:
                                         if _nextn_unloaded
                                         else 0
                                     ),
+                                    lazy_bytes = _auto_ctx_lazy_bytes(),
                                     launch_holds = lambda c, _g = tuple(ranked_for_cap): (
                                         self._every_gpu_holds_reserve(
                                             (_gpu_usable(g, _cap_fraction) for g in _g),
