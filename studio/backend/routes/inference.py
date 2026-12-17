@@ -6900,6 +6900,7 @@ async def _select_request_tools(
         ALL_TOOLS,
         apply_full_access_tool_descriptions,
         get_enabled_mcp_tools,
+        narrow_mcp_server_scope,
         set_mcp_project_scope,
         set_mcp_server_scope,
     )
@@ -7015,6 +7016,10 @@ async def _select_request_tools(
         scheduled_server_ids = getattr(payload, "_scheduled_mcp_server_ids", None)
         if scheduled_server_ids is None:
             await set_mcp_project_scope(getattr(payload, "session_id", None))
+            # Narrows any project scope, never widens it.
+            chat_server_ids = getattr(payload, "mcp_server_ids", None)
+            if chat_server_ids is not None:
+                narrow_mcp_server_scope(chat_server_ids)
         else:
             set_mcp_server_scope(scheduled_server_ids, allow_disabled = True)
         mcp_tools = await get_enabled_mcp_tools()
@@ -49411,6 +49416,9 @@ async def _mlx_count_chat_tokens(
             )
 
             await set_mcp_project_scope(getattr(payload, "session_id", None))
+            if getattr(payload, "mcp_server_ids", None) is not None:
+                from core.inference.tools import narrow_mcp_server_scope
+                narrow_mcp_server_scope(payload.mcp_server_ids)
             set_mcp_listing_context_tokens(
                 _monitor_context_length(),
                 getattr(payload, "thread_id", None),
@@ -50090,6 +50098,9 @@ async def chat_count_tokens(
         )
 
         await set_mcp_project_scope(getattr(payload, "session_id", None))
+        if getattr(payload, "mcp_server_ids", None) is not None:
+            from core.inference.tools import narrow_mcp_server_scope
+            narrow_mcp_server_scope(payload.mcp_server_ids)
         set_mcp_listing_context_tokens(
             getattr(llama_backend, "context_length", None),
             getattr(payload, "thread_id", None),

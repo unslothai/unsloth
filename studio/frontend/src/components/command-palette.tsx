@@ -172,6 +172,7 @@ const SETTINGS_TAB_LABELS: Record<SettingsTab, TranslationKey> = {
   "import-export": "settings.tabs.importExport",
   knowledge: "settings.tabs.knowledge",
   characters: "settings.tabs.characters",
+  assistants: "settings.tabs.assistants",
   sandbox: "settings.tabs.sandbox",
   "api-keys": "settings.tabs.apiKeys",
   "remote-lan": "settings.tabs.remoteLan",

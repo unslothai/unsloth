@@ -368,6 +368,7 @@ import {
   type ReactNode,
 } from "react";
 import { toast } from "@/lib/toast";
+import { newChatAsDefaultAssistant } from "@/lib/default-assistant";
 import {
   folderRingKey,
   sectionRingKey,
@@ -3908,7 +3909,10 @@ export function AppSidebar() {
     setActiveThreadId(null);
     useChatRuntimeStore.getState().setActiveProjectId(projectId);
     useChatRuntimeStore.getState().setIncognito(false);
-    navigate({ to: "/chat", search: chatSearchForProject(projectId) });
+    const plain = () => navigate({ to: "/chat", search: chatSearchForProject(projectId) });
+    if (!(!projectId && newChatAsDefaultAssistant((thread) => navigate({ to: "/chat", search: { thread } }), plain))) {
+      plain();
+    }
     closeMobileIfOpen();
   }
 
