@@ -38,10 +38,13 @@ from core.inference.diffusion_families import (
     canonical_base,
     detect_family_for_pick,
     family_mlx_supported,
+    format_load_lora_specs,
     load_identity,
+    load_lora_signature,
     mirror_repo,
     mlx_model_config_for,
     named_variant_base,
+    normalize_load_lora_specs,
     prefer_ungated_mirror,
     resolve_base_repo,
     resolve_local_gguf_child,
@@ -1095,6 +1098,7 @@ class _MlxState:
     gguf_path: Optional[str] = None
     hf_token: Optional[str] = None
     loras: tuple = ()
+    load_lora_specs: tuple[tuple[str, float], ...] = ()
     int8_prefill: dict = field(default_factory = dict)
     int8_scope: Optional[Callable] = None
 
@@ -1563,6 +1567,7 @@ class MlxDiffusionBackend:
                     _load_token = token,
                     _cancel_event = cancel_event,
                     explicit_base = bool((base_repo or "").strip()),
+                    loras = normalize_load_lora_specs(loras),
                     on_load_ready = on_load_ready,
                 ),
                 daemon = True,
@@ -1597,6 +1602,7 @@ class MlxDiffusionBackend:
         _load_token: int,
         _cancel_event: threading.Event,
         explicit_base: bool = True,
+        loras: Optional[tuple[tuple[str, float], ...]] = None,
         on_load_ready: Optional[Callable[[DiffusionFamily], None]] = None,
     ) -> None:
         timings: dict[str, Any] = {}
@@ -1731,6 +1737,7 @@ class MlxDiffusionBackend:
                 timings = timings,
                 gguf_path = str(gguf_path),
                 hf_token = hf_token,
+                load_lora_specs = normalize_load_lora_specs(loras),
                 int8_prefill = int8_info,
                 int8_scope = int8_scope,
             )
@@ -1880,6 +1887,7 @@ class MlxDiffusionBackend:
         loras: Optional[list[tuple[str, float]]] = None,
         controlnet: Optional[tuple[str, str, str, float, float, float]] = None,
         expected_load: Optional[LoadIdentity] = None,
+        expected_load_loras: Optional[tuple] = None,
         allow_oversized: bool = False,
         # Interface parity with the other engines; status advertises no Hires fix here, so a request is refused.
         hires: Any = None,
@@ -1932,6 +1940,10 @@ class MlxDiffusionBackend:
                 loaded_id = load_identity(state.repo_id, state.base_repo, state.family.name)
                 if expected_load is not None and expected_load != loaded_id:
                     raise DiffusionModelReplacedError(expected_load, loaded_id)
+                if expected_load_loras is not None and tuple(
+                    expected_load_loras
+                ) != load_lora_signature(format_load_lora_specs(state.load_lora_specs)):
+                    raise DiffusionModelReplacedError(expected_load or loaded_id, loaded_id)
                 require_pinned_checkpoint(loaded_id, getattr(state, "gguf_filename", None))
                 self._active_generate_cancel = cancel
                 self._active_generate_account = current_account_id()
@@ -2253,6 +2265,7 @@ class MlxDiffusionBackend:
             },
             "supports_lora": lora_reason is None,
             "lora_unavailable_reason": lora_reason,
+            "load_lora_specs": format_load_lora_specs(state.load_lora_specs),
             "supports_controlnet": False,
             "supports_negative_prompt": guided,
             # CFG, and with it the negative prompt, engages only above guidance 1 (cache_text_encodings, generate).
