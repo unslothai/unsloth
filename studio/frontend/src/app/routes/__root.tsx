@@ -28,6 +28,7 @@ import {
 import type { ChatSearch } from "@/features/chat/chat-search";
 import {
   ClawEventsMount,
+  ClawNotifier,
   type ChatSurface,
   type ClawSearch,
   validateClawSearch,
@@ -918,6 +919,7 @@ function RootLayout() {
       {!isAuthFlowRoute && <HubSourceNoticeMount />}
       {!isAuthFlowRoute && <ScheduledTaskRunNotifier />}
       {!isAuthFlowRoute && isOwner && <ClawEventsMount />}
+      {!isAuthFlowRoute && isOwner && <ClawNotifier />}
       {!isAuthFlowRoute && <BlockedOriginPrompt />}
       {!isAuthFlowRoute && (
         <Suspense fallback={null}>

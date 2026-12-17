@@ -351,12 +351,14 @@ function McpSection({ settings, save }: { settings: ClawSettings; save: Save }):
                   ) : null}
                 </td>
                 {(["chat", "jobs", "trusted"] as const).map((list) => (
-                  <td key={list} className="py-2 text-center">
-                    <Checkbox
-                      checked={settings.mcp[list].includes(server.id)}
-                      onCheckedChange={(value) => toggle(list, server.id, value === true)}
-                      aria-label={`${server.display_name}: ${t(`claw.settings.mcp.${list}`)}`}
-                    />
+                  <td key={list} className="py-2">
+                    <span className="flex justify-center">
+                      <Checkbox
+                        checked={settings.mcp[list].includes(server.id)}
+                        onCheckedChange={(value) => toggle(list, server.id, value === true)}
+                        aria-label={`${server.display_name}: ${t(`claw.settings.mcp.${list}`)}`}
+                      />
+                    </span>
                   </td>
                 ))}
               </tr>

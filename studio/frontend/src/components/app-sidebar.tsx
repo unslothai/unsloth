@@ -380,7 +380,11 @@ import { useActiveChatMenuStore } from "@/features/chat/stores/active-chat-menu-
 import { PinnedPageRow, usePinnedPages } from "@/features/browser/pinned-page-row";
 import type { PinnedPage } from "@/features/browser/pinned-pages-store";
 import { useUnseenScheduledRuns } from "@/features/scheduled-tasks";
-import { useClawAttention } from "@/features/claw";
+import {
+  useClawAttention,
+  useRunningOutsideClaw,
+  useWaitingOutsideClaw,
+} from "@/features/claw";
 import { translate, useLocale, useT, type TranslationKey } from "@/i18n";
 import { Tick02Icon } from "@/lib/tick-icon";
 
@@ -2139,9 +2143,14 @@ export function AppSidebar() {
     });
   const storeThreadId = useChatRuntimeStore((s) => s.activeThreadId);
   const setActiveThreadId = useChatRuntimeStore((s) => s.setActiveThreadId);
-  const runningByThreadId = useChatRuntimeStore((s) => s.runningByThreadId);
+  // The claw's threads live under the Claw row, not among the chats.
+  const runningByThreadId = useRunningOutsideClaw(
+    useChatRuntimeStore((s) => s.runningByThreadId),
+  );
   // Watched here, not by the tool cards: only the open chat mounts those.
-  const approvalWaitingThreadIds = useApprovalWaitingStore((s) => s.threadIds);
+  const approvalWaitingThreadIds = useWaitingOutsideClaw(
+    useApprovalWaitingStore((s) => s.threadIds),
+  );
   useEffect(() => watchApprovalWaiting(useChatRuntimeStore), []);
   // Shared with the thread's own Fork, so neither surface can post a second one.
   const forkInFlight = useForkInFlight((s) => s.forking);

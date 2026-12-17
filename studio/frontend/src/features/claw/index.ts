@@ -14,6 +14,7 @@ export {
 } from "./claw-thread-context";
 export { type ClawSearch, type ClawTab, validateClawSearch } from "./claw-search";
 export { ClawEventsMount } from "./claw-events-mount";
+export { ClawNotifier } from "./claw-notifier";
 export { useClawStore } from "./store";
 export { ClawAwareAttachmentAdapter, isShownClawThread } from "./claw-attachments";
 export {
@@ -29,4 +30,8 @@ export {
   ClawUserBubble,
 } from "./chat/message-parts";
 export { stopClawTurn } from "./api";
-export { useClawAttention } from "./attention";
+export {
+  useClawAttention,
+  useRunningOutsideClaw,
+  useWaitingOutsideClaw,
+} from "./attention";

@@ -8889,6 +8889,7 @@ export const en = {
       goToCurrent: "Go to the current one",
       backToConversation: "Back to the conversation",
       approvalWaiting: "Waiting for your approval above.",
+      approvalWaitingPanel: "Waiting for your answer in the browser panel.",
       commandHint: "Commands",
     },
     queue: {

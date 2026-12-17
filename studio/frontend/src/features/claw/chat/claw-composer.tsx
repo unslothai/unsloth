@@ -85,9 +85,12 @@ export function ClawComposerTop(): ReactElement | null {
   const queuedIds = new Set(queue.map((item) => item.inbound_id));
   const sending = pending.filter((send) => !send.inboundId || !queuedIds.has(send.inboundId));
 
-  const waiting = openApprovals(status).some(
+  const waitingFor = openApprovals(status).filter(
     (approval) => approval.thread_id === thread.threadId && approval.origin === "chat",
   );
+  const waiting = waitingFor.length > 0;
+  // A browser question waits in the browser panel's bar, not in the thread.
+  const inPanel = waiting && waitingFor.every((approval) => approval.kind === "browser");
   if (cards.length === 0 && notices.length === 0 && queue.length === 0 && sending.length === 0 && !waiting) {
     return null;
   }
@@ -122,7 +125,7 @@ export function ClawComposerTop(): ReactElement | null {
       {waiting ? (
         <p className="flex items-center gap-1.5 px-2 text-ui-13 font-medium text-amber-700 dark:text-amber-400">
           <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-3.5" />
-          {t("claw.composer.approvalWaiting")}
+          {inPanel ? t("claw.composer.approvalWaitingPanel") : t("claw.composer.approvalWaiting")}
         </p>
       ) : null}
       {queue.length > 0 || sending.length > 0 ? (

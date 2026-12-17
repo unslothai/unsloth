@@ -6,8 +6,10 @@ import { useAui, useAuiState } from "@assistant-ui/react";
 import { type ReactElement, type ReactNode, Suspense, lazy, useEffect, useMemo } from "react";
 import { Spinner } from "@/components/ui/spinner";
 import { useIsAccountOwner } from "@/features/auth";
+import { useBrowserPanelAvailable } from "@/features/browser";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { ClawBrowserHost } from "../browser/claw-browser-host";
 import { showClawThread } from "../claw-attachments";
 import { type ClawThread, ClawThreadContext } from "../claw-thread-context";
 import { useClawStore } from "../store";
@@ -43,6 +45,7 @@ export function ClawStage({
   const status = useClawStore((state) => state.status);
   const unavailable = useClawStore((state) => state.unavailable);
   const { pane } = useClawView();
+  const panelAvailable = useBrowserPanelAvailable();
   useEffect(() => (threadId ? showClawThread(threadId) : undefined), [threadId]);
   const value = useMemo<ClawThread | null>(() => {
     if (!threadId) return null;
@@ -68,6 +71,8 @@ export function ClawStage({
   return (
     <ClawThreadContext.Provider value={value}>
       <div className="relative flex min-h-0 min-w-0 flex-1 basis-0 flex-col" data-claw-stage={pane}>
+        {/* The claw's browser tools run in this window's browser panel while it can show one. */}
+        {panelAvailable && status?.running ? <ClawBrowserHost /> : null}
         <div className={cn("relative flex min-h-0 min-w-0 flex-1 basis-0 flex-col", !chatTab && "hidden")}>
           {status === null ? (
             <div className={cn("flex flex-1 items-center justify-center", CLAW_PANE_TOP)}>
