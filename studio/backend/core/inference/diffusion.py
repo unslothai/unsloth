@@ -19726,9 +19726,11 @@ class DiffusionBackend:
                         init_pil, ref_extra = images_in[0], images_in[1:]
                     else:
                         # RGB for the instruction editors; the layered VAE reads the alpha as a fourth channel.
+                        from .image_color import condition_srgb
                         init_pil = decode_b64_image(
                             init_image, mode = getattr(fam, "condition_image_mode", "RGB") or "RGB"
                         )
+                        init_pil = condition_srgb(init_pil, in_place = True)
                 elif requested_workflow == "edit":
                     if not (
                         getattr(fam, "unified_edit", False) or getattr(fam, "reference_edit", False)
