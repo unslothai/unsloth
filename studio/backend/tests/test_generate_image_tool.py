@@ -397,18 +397,15 @@ _LOOSE = {"repo_id": "/models", "gguf_filename": "art.safetensors"}
 @pytest.mark.parametrize(
     "resident, selected, renders",
     [
-        # chat names a loaded loose checkpoint <folder>:<file>, which the model index never lists
         (_LOOSE, "/models:art.safetensors", True),
         (_LOOSE, "/models:other.safetensors", False),
         (_LOOSE, "/other:art.safetensors", False),
         (_LOOSE, "/models", True),
         ({"repo_id": "/models", "gguf_filename": "art.gguf"}, "/models:art.gguf", True),
         ({**_LOOSE, "display_repo_id": "org/art"}, "org/art:art.safetensors", True),
-        # a repo id folds case, a filename does not: Art.safetensors can sit beside art.safetensors
         ({**_LOOSE, "display_repo_id": "org/art"}, "Org/Art:art.safetensors", True),
         ({**_LOOSE, "display_repo_id": "org/art"}, "org/art:Art.safetensors", os.name == "nt"),
         (_LOOSE, "/models:Art.safetensors", os.name == "nt"),
-        # spaces around a filename are part of it
         ({**_LOOSE, "gguf_filename": " art.safetensors"}, "/models: art.safetensors", True),
         ({**_LOOSE, "gguf_filename": " art.safetensors"}, "/models:art.safetensors", False),
         ({**_LOOSE, "gguf_filename": "art.safetensors "}, "/models:art.safetensors ", True),

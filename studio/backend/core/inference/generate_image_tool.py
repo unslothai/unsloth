@@ -461,8 +461,7 @@ def _save_to_workdir(image, workdir: str, account) -> dict:
 
 
 def _names_resident(selected: str, status: dict) -> bool:
-    """Whether a name the model index cannot resolve still names the loaded model. Chat names a
-    loaded file ``<repo>:<file>`` from status, and a loose local file is never indexed that way."""
+    """Chat names a loaded loose file ``<repo>:<file>``, which the model index never resolves."""
     from core.inference.media_model_index import same_identity
 
     # only the leading side: trailing whitespace may belong to the filename
@@ -480,8 +479,7 @@ def _names_resident(selected: str, status: dict) -> bool:
             if same_identity(selected, name):
                 return True
             continue
-        # the file half keeps filesystem case, which a repo id comparison would fold:
-        # a sibling file in the same folder is another model
+        # filename keeps filesystem case: a repo id comparison would fold it
         cut = len(name)
         if (
             selected[cut : cut + 1] == ":"
