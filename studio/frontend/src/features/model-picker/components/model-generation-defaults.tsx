@@ -37,6 +37,8 @@ import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { useEffect, useId, useState } from "react";
 
+const SLIDER_LABEL = "w-[calc(150px*var(--ui-space-scale,1))]";
+
 /** The slider's top stop, read as "Max": the loaded window, whatever it turns out to be. */
 const MAX_TOKENS_SLIDER_MAX = 131_072;
 
@@ -223,6 +225,8 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
       </div>
 
       <ParamSlider
+        inline={true}
+        labelClassName={SLIDER_LABEL}
         label={t("runSettings.sampling.temperature")}
         value={value("temperature")}
         min={0}
@@ -233,6 +237,8 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
         info={t("runSettings.sampling.temperatureInfo")}
       />
       <ParamSlider
+        inline={true}
+        labelClassName={SLIDER_LABEL}
         label={t("runSettings.sampling.topP")}
         value={value("topP")}
         min={0}
@@ -243,6 +249,8 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
         info={t("runSettings.sampling.topPInfo")}
       />
       <ParamSlider
+        inline={true}
+        labelClassName={SLIDER_LABEL}
         label={t("runSettings.sampling.topK")}
         value={value("topK")}
         min={0}
@@ -279,6 +287,8 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
           </SelectContent>
         </Select>
         <ParamSlider
+          inline={true}
+          labelClassName={SLIDER_LABEL}
           label={t("runSettings.sampling.minP")}
           value={value("minP")}
           min={0}
@@ -290,6 +300,8 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
         />
       </div>
       <ParamSlider
+        inline={true}
+        labelClassName={SLIDER_LABEL}
         label={t("runSettings.sampling.repetitionPenalty")}
         value={value("repetitionPenalty")}
         min={1}
@@ -301,6 +313,8 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
         info={t("runSettings.sampling.repetitionPenaltyInfo")}
       />
       <ParamSlider
+        inline={true}
+        labelClassName={SLIDER_LABEL}
         label={t("runSettings.sampling.presencePenalty")}
         value={value("presencePenalty")}
         min={0}
@@ -312,6 +326,8 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
         info={t("runSettings.sampling.presencePenaltyInfo")}
       />
       <ParamSlider
+        inline={true}
+        labelClassName={SLIDER_LABEL}
         label={t("runSettings.sampling.maxTokens")}
         value={shownCap}
         min={MAX_TOKENS_MIN}

@@ -175,6 +175,7 @@ export function ParamSlider({
   valueSize,
   disabled,
   inline,
+  labelClassName,
   commitWhileDragging = false,
 }: {
   label: string;
@@ -189,6 +190,8 @@ export function ParamSlider({
   valueSize?: number;
   disabled?: boolean;
   inline?: boolean;
+  /** Inline only: a fixed width lines up the sliders of a stack. */
+  labelClassName?: string;
   commitWhileDragging?: boolean;
 }) {
   const commit = (v: number) => onChange(snapSliderToStep(v, step, min, max));
@@ -204,7 +207,12 @@ export function ParamSlider({
   if (inline) {
     return (
       <div className="flex items-center gap-3">
-        <div className="flex min-w-[calc(104px*var(--ui-space-scale,1))] shrink-0 items-center gap-1.5">
+        <div
+          className={cn(
+            "flex min-w-[calc(104px*var(--ui-space-scale,1))] shrink-0 items-center gap-1.5",
+            labelClassName,
+          )}
+        >
           <span className="text-ui-13 font-medium leading-[1.25] tracking-nav text-nav-fg">
             {label}
           </span>
