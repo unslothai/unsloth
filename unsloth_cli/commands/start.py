@@ -7214,6 +7214,10 @@ def _with_user_hermes_mcp_servers(config: dict, home: Path) -> None:
     home_key = home.resolve(strict = False)
     servers = _hermes_mcp_servers(source)
     if servers is None:
+        # Keep the origin for recipe shells even when the native config is unreadable.
+        _, carried, owned = _hermes_mcp_manifest(home)
+        state = {"origin": configured, "servers": sorted(carried), "env": sorted(owned)}
+        (home / _HERMES_MCP_MANIFEST).write_text(json.dumps(state) + "\n", encoding = "utf-8")
         return
     if built is not None and built.resolve(strict = False) != home_key:
         # Servers added in that saved home (hermes mcp add in the recipe shell); the origin wins a clash.
@@ -7268,13 +7272,15 @@ def _adopt_hermes_entries(old: Path, entry: Path) -> None:
             _adopt_hermes_entries(child, entry / child.name)
 
 
-def _link_hermes_user_files(home: Path, source: Path) -> None:
+def _link_hermes_user_files(
+    home: Path,
+    source: Path,
+    adopt: bool = True,
+) -> None:
     """Point the session's memories, skills and SOUL.md at the user's Hermes home so they are read and kept."""
     for name in _HERMES_USER_FILES:
         entry, target = source / name, home / name
         try:
-            if name != "SOUL.md":
-                entry.mkdir(parents = True, exist_ok = True, mode = 0o700)
             if _is_hermes_link(target, entry):
                 continue
             # Links (and SOUL.md hard links) left by an earlier launch, e.g. for another profile.
@@ -7286,13 +7292,16 @@ def _link_hermes_user_files(home: Path, source: Path) -> None:
             if ours:
                 _remove_overlay_entry(target)
             elif os.path.lexists(target):
-                # A saved home from before this change keeps what Hermes learned there.
-                _adopt_hermes_entries(target, entry)
+                # A saved home from before this change hands what it learned to its own profile only.
+                if adopt:
+                    _adopt_hermes_entries(target, entry)
                 backup, n = target.with_name(f"{name}.unsloth-old"), 1
                 while os.path.lexists(backup):
                     backup, n = target.with_name(f"{name}.unsloth-old{n}"), n + 1
                 target.rename(backup)
                 typer.echo(f"Warning: moved {target} to {backup}.", err = True)
+            if name != "SOUL.md":
+                entry.mkdir(parents = True, exist_ok = True, mode = 0o700)
             if not entry.exists():
                 continue
             try:
@@ -9850,6 +9859,7 @@ def hermes(
     with _session_config("hermes", launch, persist = persist) as home:
         # HERMES_HOME relocates hermes' whole home dir (config.yaml, sessions, state) like CODEX_HOME; only the user's memories, skills and SOUL.md are shared.
         with _locked_file(home / ".setup.lock"):
+            previous = _hermes_mcp_manifest(home)[0]
             write_hermes_config(
                 base,
                 entry,
@@ -9859,7 +9869,11 @@ def hermes(
             )
             found = _hermes_source_home(home)
             if found is not None:
-                _link_hermes_user_files(home, found[0])
+                source = found[0].resolve(strict = False)
+                adopt = (
+                    previous is None or _hermes_user_home(previous).resolve(strict = False) == source
+                )
+                _link_hermes_user_files(home, found[0], adopt)
         env = {_HERMES_ENV_KEY: key, "HERMES_HOME": str(home)}
         _run(base, entry, env, command, launch = launch, install_hint = install_hint)
 

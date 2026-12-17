@@ -8551,6 +8551,63 @@ def test_hermes_persisted_links_follow_the_active_profile(fake_studio, tmp_path,
     assert (user / "SOUL.md").read_text() == "Call the user Commodore.\n"
 
 
+def test_hermes_saved_files_stay_out_of_another_origin(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
+    user = _seed_hermes_user_home(monkeypatch, tmp_path)
+    saved = tmp_path / "agents" / "hermes"
+    saved.mkdir(parents = True)
+    (saved / start._HERMES_MCP_MANIFEST).write_text(
+        json.dumps({"origin": str(tmp_path / "other"), "servers": [], "env": []})
+    )
+    (saved / "memories").mkdir()
+    (saved / "memories" / "USER.md").write_text("other profile\n")
+    result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    assert not (user / "memories" / "USER.md").exists()
+    assert (saved / "memories.unsloth-old" / "USER.md").read_text() == "other profile\n"
+    assert (saved / "memories").samefile(user / "memories")
+
+
+def test_hermes_unreadable_native_config_keeps_the_recipe_origin(
+    fake_studio, tmp_path, monkeypatch
+):
+    pytest.importorskip("yaml")
+    _seed_hermes_user_home(monkeypatch, tmp_path)
+    custom = tmp_path / "custom"
+    (custom / "memories").mkdir(parents = True)
+    (custom / "config.yaml").write_text("mcp_servers: [unclosed\n")
+    monkeypatch.setenv("HERMES_HOME", str(custom))
+    saved = tmp_path / "agents" / "hermes"
+    assert CliRunner().invoke(start.start_app, ["hermes", "--no-launch"]).exit_code == 0
+    monkeypatch.setenv("HERMES_HOME", str(saved))
+    result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    assert (saved / "memories").samefile(custom / "memories")
+
+
+def test_hermes_drops_stale_links_when_the_new_profile_is_unwritable(
+    fake_studio, tmp_path, monkeypatch
+):
+    pytest.importorskip("yaml")
+    user = _seed_hermes_user_home(monkeypatch, tmp_path)
+    saved = tmp_path / "agents" / "hermes"
+    assert CliRunner().invoke(start.start_app, ["hermes", "--no-launch"]).exit_code == 0
+    (user / "profiles" / "work").mkdir(parents = True)
+    (user / "active_profile").write_text("work\n")
+    real_mkdir = Path.mkdir
+
+    def denied(self, *args, **kwargs):
+        if self.parent == user / "profiles" / "work":
+            raise PermissionError(errno.EACCES, "read-only", str(self))
+        return real_mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", denied)
+    result = CliRunner().invoke(start.start_app, ["hermes", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    for name in ("memories", "skills", "SOUL.md"):
+        assert not os.path.lexists(saved / name)
+
+
 def test_hermes_recipe_shell_links_the_origin_home(fake_studio, tmp_path, monkeypatch):
     pytest.importorskip("yaml")
     user = _seed_hermes_user_home(monkeypatch, tmp_path)
