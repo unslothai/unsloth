@@ -69,14 +69,16 @@ class Delivery:
         markdown: bool = False,
         kind: str = "info",
         action: Optional[str] = None,
+        window_text: Optional[str] = None,
     ) -> None:
-        """A system notice, never presented as the assistant's reply. The window always shows it;
+        """A system notice, never presented as the assistant's reply. The window always shows it
+        (as `window_text` when given: the window offers buttons where Telegram names a command);
         a push channel gets it when it is among `origins` (None: every bound one). A durable one
         (a failure the owner must hear about) goes through the outbox, so the outage that caused
         the failure cannot also lose the notice."""
         for channel in self.claw.channels:
             if not channel.pushes:
-                await channel.notice(text, markdown, kind, action)
+                await channel.notice(window_text or text, markdown, kind, action)
         targets = self.targets(origins)
         if durable:
             rows = [

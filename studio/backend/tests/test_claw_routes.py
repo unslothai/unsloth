@@ -231,6 +231,9 @@ def test_the_token_is_never_returned_or_logged(client, telegram, caplog):
     caplog.set_level(logging.DEBUG)
     short = client.put("/api/claw/telegram/token", json = {"token": "12345:short"})
     assert short.status_code == 400
+    # Said in words, not as a validator's message about string lengths.
+    tiny = client.put("/api/claw/telegram/token", json = {"token": "bad"})
+    assert tiny.status_code == 400 and "isn't a bot token" in tiny.json()["detail"]
     wrong = client.put("/api/claw/telegram/token", json = {"token": "999:" + "w" * 35})
     assert wrong.status_code == 400 and "w" * 35 not in wrong.text
     saved = client.put("/api/claw/telegram/token", json = {"token": TOKEN})
@@ -398,3 +401,13 @@ def test_status_reports_the_conversations_last_token_use(client):
     # an estimate of the whole thread.
     store.set_state(USAGE_PREFIX + status["thread_id"], {"tokens": 41_234, "at": 1})
     assert client.get("/api/claw/status").json()["context_tokens"] == 41_234
+
+
+def test_the_first_run_card_stays_until_the_claw_has_started(client):
+    """Opening Memory before the first start makes the workspace; only a start ends setup."""
+    assert client.get("/api/claw/status").json()["configured"] is False
+    assert client.get("/api/claw/files").status_code == 200
+    assert client.get("/api/claw/status").json()["configured"] is False
+    client.post("/api/claw/start", json = {})
+    client.post("/api/claw/stop", json = {})
+    assert client.get("/api/claw/status").json()["configured"] is True

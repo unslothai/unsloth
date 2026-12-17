@@ -251,7 +251,8 @@ async def test_unreachable_servers_answer_without_them_once_with_a_notice(record
     assert await _until(lambda: _inbound_statuses() == ["done", "done"])
     assert len(calls) == 4
     notices = [n["text"] for n in service.status()["notices"]]
-    assert notices.count("MCP servers unreachable (GitHub): answered without them.") == 2
+    # The window words it for itself; Telegram's text above is unchanged.
+    assert notices.count("Couldn't reach the MCP server GitHub, so this reply doesn't use it.") == 2
     assert [m for m in fake.sent_after(seq) if m["method"] != "sendChatAction"] == []
 
 

@@ -56,7 +56,8 @@ class StopRequest(_Body):
 
 
 class TokenRequest(_Body):
-    token: str = Field(min_length = 10, max_length = 200)
+    # Checked by the route, which says what a token looks like rather than a validator's text.
+    token: str = Field(max_length = 200)
 
 
 class JobPatch(_Body):
@@ -434,8 +435,8 @@ async def claw_set_token(
     if not re.fullmatch(r"\d+:[A-Za-z0-9_-]{30,}", token):
         raise HTTPException(
             status_code = 400,
-            detail = "That does not look like a bot token: digits, a colon, then 30 or more "
-            "characters, as @BotFather shows it.",
+            detail = "That isn't a bot token. Copy the whole token from @BotFather: digits, a "
+            "colon, then about 35 letters and digits.",
         )
     config = await asyncio.to_thread(claw_config.load_config)
     client = TelegramClient(token, config["telegram"]["api_base"])
@@ -445,7 +446,8 @@ async def claw_set_token(
         from core.claw.channels.telegram import redact_token
         raise HTTPException(
             status_code = 400,
-            detail = f"Telegram did not accept the bot token: {redact_token(str(exc), token)}",
+            detail = "Telegram didn't accept this token. Check it in @BotFather. "
+            f"({redact_token(str(exc), token)})",
         ) from None
     finally:
         await client.close()

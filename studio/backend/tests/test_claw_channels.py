@@ -175,7 +175,7 @@ async def test_a_stopped_window_turn_keeps_what_it_streamed(claw):
     reply = _thread_messages()[-1]
     assert reply["metadata"]["generationStatus"] == "cancelled"
     assert reply["metadata"]["incomplete"] == {"reason": "cancelled"}
-    assert [n["text"] for n in service.status()["notices"]][-1] == "Stopped."
+    assert [n["text"] for n in service.status()["notices"]][-1] == "Reply stopped."
     assert [m for m in fake.sent if m["method"] != "sendChatAction"] == []
 
 
@@ -222,3 +222,40 @@ async def test_a_refused_token_leaves_the_claw_running_with_telegram_in_error(ba
     assert telegram["token_set"] and telegram["paired"] and not telegram["connected"]
     assert "Unauthorized" in (telegram["last_error"] or "")
     assert "x" * 35 not in str(status)
+
+
+@pytest.mark.asyncio
+async def test_the_windows_model_notice_follows_the_model(claw, monkeypatch):
+    """No model, then one loading, then ready: the window's notice changes with it and goes, while
+    Telegram keeps its single notice."""
+    import core.inference.llama_keepwarm as keepwarm
+
+    service, script, fake = claw
+    states = iter(["none", "none", "loading", "loading", "ready"])
+    current = {"state": "none"}
+
+    async def state(self):
+        current["state"] = next(states, "ready")
+        return {
+            "ready": current["state"] == "ready",
+            "loading": current["state"] == "loading",
+            "model": "unsloth/Qwen4-8B-GGUF" if current["state"] != "none" else None,
+            "context": 8192,
+            "vision": False,
+        }
+
+    monkeypatch.setattr(ModelKeeper, "model_state", state)
+    monkeypatch.setattr(keepwarm, "get_last_unloaded_model", lambda: None)
+    fake.inject_text("hello?")
+
+    def window_notice() -> str:
+        notices = [n for n in service.status()["notices"] if n.get("kind") == "model"]
+        return notices[-1]["text"] if notices else ""
+
+    assert await _until(lambda: window_notice().startswith("No model is loaded"), 10)
+    assert "Settings › Model" in window_notice()
+    assert await _until(lambda: window_notice() == "Qwen4-8B is loading. Claw replies when it's ready.", 15)
+    assert await _until(lambda: window_notice() == "", 15)
+    sent = [m.get("text") for m in fake.sent if m["method"] == "sendMessage"]
+    assert sent.count("[claw] No model is loaded in Unsloth Studio. Load one, or send /model ID.") == 1
+    assert not any("is loading" in (text or "") for text in sent)

@@ -37,6 +37,8 @@ logger = get_logger(__name__)
 
 WATCHDOG_S = 120.0
 OWNER_STATE_KEY = "owner_subject"
+# Written by the first start; the window shows its first-run card until then.
+STARTED_STATE_KEY = "first_started_at"
 
 CHAT_TOOLS = ["web_search", "python", "terminal", "edit_file", "view_image", "search_conversation"]
 JOB_TOOLS = ["web_search", "python", "terminal", "edit_file", "view_image"]
@@ -347,6 +349,7 @@ class ClawService:
             self.lane.reset()
             self.runner.reset()
             self.models.notice_sent = False
+            self.models.notice_state = None
             # A hand unload before the first turn leaves Studio no record of this launch.
             self.models.keep_launch()
             self.running = True
@@ -371,6 +374,9 @@ class ClawService:
 
     def _prepare(self) -> None:
         workspace.ensure_project()
+        # Set up for good once it has run: the window's first-run card goes away only then, not
+        # when a tab merely opened the workspace.
+        store.set_state(STARTED_STATE_KEY, store.now_ms())
         workspace.seed_templates()
         self.conversation.ensure_thread()
         store.set_state(OWNER_STATE_KEY, self.owner_subject)
@@ -833,7 +839,7 @@ class ClawService:
             "starting": self.starting,
             "controller": self.controller,
             "enabled": bool(config.get("enabled")),
-            "configured": store.get_state(workspace.PROJECT_STATE_KEY) is not None,
+            "configured": store.get_state(STARTED_STATE_KEY) is not None,
             "name": name or "Claw",
             "access": "full"
             if (self.full_access if self.running else config.get("access") == "full")

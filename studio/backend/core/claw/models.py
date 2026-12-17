@@ -27,6 +27,8 @@ class ModelKeeper:
     def __init__(self, claw: "ClawService") -> None:
         self.claw = claw
         self.notice_sent = False
+        # What the window's model notice says now: "none" or "loading".
+        self.notice_state: Optional[str] = None
         self.loading_task: Optional[asyncio.Task] = None
         # (identity, launch) of the last llama.cpp model the claw answered with, as Studio
         # launched it.
@@ -145,6 +147,7 @@ class ModelKeeper:
             if state["ready"]:
                 if self.notice_sent:
                     self.notice_sent = False
+                    self.notice_state = None
                     await claw.studio.clear("model")
                     claw.emit("model", model_state = "ready")
                 self.keep_launch()
@@ -159,21 +162,33 @@ class ModelKeeper:
                 and (self.loading_task is None or self.loading_task.done())
             ):
                 self.loading_task = asyncio.create_task(self.reload_model(configured))
+            waiting = "loading" if state["loading"] or wanted else "none"
+            model = configured or state.get("model") or "the model"
             if notify and not self.notice_sent:
                 self.notice_sent = True
-                name = configured or state.get("model") or "the model"
-                if state["loading"] or wanted:
-                    text = f"[claw] {name} is loading. I will reply when it is ready."
+                self.notice_state = waiting
+                if waiting == "loading":
+                    text = f"[claw] {model} is loading. I will reply when it is ready."
                 else:
                     text = (
                         "[claw] No model is loaded in Unsloth Studio. Load one, or send /model ID."
                     )
-                await claw.delivery.notify(text, origins = origins, kind = "model")
-                claw.emit(
-                    "notice",
-                    "Waiting for the model.",
-                    model_state = "loading" if state["loading"] or wanted else "none",
+                await claw.delivery.notify(
+                    text,
+                    origins = origins,
+                    kind = "model",
+                    window_text = _window_model_notice(waiting, model, wait_s),
                 )
+                claw.emit("notice", "Waiting for the model.", model_state = waiting)
+            elif notify and self.notice_state != waiting:
+                # The window's notice follows the model (Telegram was told once, as before): a
+                # model loaded in Studio meanwhile is no longer "no model".
+                self.notice_state = waiting
+                await claw.studio.clear("model")
+                await claw.studio.notice(
+                    _window_model_notice(waiting, model, wait_s), kind = "model"
+                )
+                claw.emit("notice", "Waiting for the model.", model_state = waiting)
             if time.monotonic() > deadline:
                 raise TurnFailed(
                     "no_model", f"No model became available within {int(wait_s // 60)} minutes."
@@ -293,6 +308,25 @@ class ModelKeeper:
         else:
             await reply(f"Could not load {arg}: {detail}\nStill using {previous or 'no model'}.")
             self.claw.emit("error", f"Model switch to {arg} failed: {detail}")
+
+
+def _window_model_notice(waiting: str, model: str, wait_s: float) -> str:
+    """The window's model notice: the remedies the window has (Studio, Settings), not a command."""
+    from core.claw import workspace
+
+    name = workspace.identity_name() or "Claw"
+    if waiting == "loading":
+        return f"{model_label(model)} is loading. {name} replies when it's ready."
+    return (
+        f"No model is loaded, so {name} can't reply yet. Load one in Studio, or choose one in "
+        f"Settings › Model. Your message waits up to {int(wait_s // 60)} minutes."
+    )
+
+
+def model_label(model: str) -> str:
+    """A repo id's last part without the GGUF suffix, as the window's status strip shows it."""
+    name = model.rstrip("/").split("/")[-1] or model
+    return name[:-5] if name.lower().endswith("-gguf") else name
 
 
 def is_connection(model: Optional[str]) -> bool:

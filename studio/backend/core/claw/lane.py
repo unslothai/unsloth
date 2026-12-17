@@ -140,7 +140,9 @@ class ChatLane:
             empty = not reply.strip() and not context.files and not self.live_sent
             if empty:
                 reply = "(The model returned an empty reply.)"
-                await claw.studio.notice("The model returned an empty reply.", kind = "turn")
+                await claw.studio.notice(
+                    "The model sent an empty reply. Try again or rephrase.", kind = "turn"
+                )
             if (result.finish_reason or "") == "length":
                 reply += "\n\n[claw] The reply hit the length limit and was cut off."
             # From here the answer is durable: a restart sends it instead of answering again.
@@ -189,7 +191,9 @@ class ChatLane:
                         finish_reason = "cancelled",
                     )
                 await asyncio.to_thread(store.mark_inbound, ids, "done")
-                await claw.delivery.notify("[claw] Stopped.", origins = origins, kind = "turn")
+                await claw.delivery.notify(
+                    "[claw] Stopped.", origins = origins, kind = "turn", window_text = "Reply stopped."
+                )
                 claw.emit("notice", "Turn cancelled.")
                 claw.emit("turn_finished", thread_id = self.thread_id, status = "cancelled")
             else:
@@ -202,6 +206,8 @@ class ChatLane:
                     durable = True,
                     kind = "turn",
                     action = "retry",
+                    # The window offers Retry, and keeps the error code out of the sentence.
+                    window_text = f"Couldn't reply: {failure.message[:300].rstrip('.')}.",
                 )
                 claw.emit("error", f"Turn failed: {failure.code}: {failure.message}")
                 claw.emit("turn_finished", thread_id = self.thread_id, status = "failed")
@@ -220,6 +226,7 @@ class ChatLane:
                 durable = True,
                 kind = "turn",
                 action = "retry",
+                window_text = "The reply was interrupted.",
             )
             claw.emit("turn_finished", thread_id = self.thread_id, status = "failed")
         except Exception as exc:
@@ -232,6 +239,7 @@ class ChatLane:
                 durable = True,
                 kind = "turn",
                 action = "retry",
+                window_text = f"Something went wrong: {str(exc)[:200].rstrip('.')}.",
             )
             claw.emit("error", f"Turn crashed: {exc}")
             claw.emit("turn_finished", thread_id = self.thread_id, status = "failed")
@@ -277,11 +285,18 @@ class ChatLane:
                 context.files.clear()
                 if failure.code == "mcp_unavailable" and context.mcp:
                     # Answer without them rather than not at all.
-                    servers = ", ".join(claw.mcp_names(context.mcp)) or "MCP"
+                    unreachable = claw.mcp_names(context.mcp)
+                    servers = ", ".join(unreachable) or "MCP"
                     context.mcp = ()
                     await claw.delivery.notify(
                         f"[claw] MCP servers unreachable ({servers}): answered without them.",
                         origins = self.origins,
+                        window_text = (
+                            f"Couldn't reach the MCP server {servers}, so this reply doesn't use it."
+                            if len(unreachable) == 1
+                            else f"Couldn't reach the MCP servers {servers}, so this reply "
+                            "doesn't use them."
+                        ),
                     )
                     continue
                 if failure.code == "failed" and with_tools:
