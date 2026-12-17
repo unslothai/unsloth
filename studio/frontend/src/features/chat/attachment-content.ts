@@ -1019,10 +1019,17 @@ function writeDocxSuperscriptParts(select: DocxPartSelect): Record<string, Uint8
 
 // mammoth drops these wrappers with the runs inside them; a ruby keeps only its base text.
 const DOCX_RUN_WRAPPERS = ["moveTo", "fldSimple", "ruby", "dir", "bdo", "customXml"];
-const DOCX_RUN_WRAPPER_RE = /<(?:[\w.-]+:)?(?:moveTo|fldSimple|ruby|dir|bdo|customXml)[\s/>]/;
+const DOCX_RUN_WRAPPER_RE = /<(?:[\w.-]+:)?(?:moveTo|fldSimple|ruby|dir|bdo|customXml|vanish)[\s/>]/;
+// Hidden (w:vanish) runs lose their text like the RAG parser's; fldChar stays so mammoth's field state balances.
+const DOCX_HIDDEN_RUN_TEXT = new Set(["t", "tab", "br", "cr", "noBreakHyphen", "ptab", "sym"]);
 
 export function unwrapDocxRuns(archive: Uint8Array): Uint8Array {
   return rezipDocx(archive, unwrapDocxRunParts(archiveParts(archive)));
+}
+
+function isHiddenDocxRun(run: Element, w: string): boolean {
+  const vanish = childElements(run, w, "rPr").flatMap((pr) => childElements(pr, w, "vanish"))[0];
+  return vanish !== undefined && ["1", "true", "on"].includes(vanish.getAttributeNS(w, "val") || "true");
 }
 
 function unwrapDocxRunParts(select: DocxPartSelect): Record<string, Uint8Array> | null {
@@ -1040,7 +1047,18 @@ function unwrapDocxRunParts(select: DocxPartSelect): Record<string, Uint8Array> 
       for (const child of Array.from(content?.childNodes ?? [])) wrapper.parentNode?.insertBefore(child, wrapper);
       wrapper.parentNode?.removeChild(wrapper);
     }
-    if (wrappers.length) rewritten[name] = strToU8(new XMLSerializer().serializeToString(doc));
+    let hidden = 0;
+    for (const run of Array.from(doc.getElementsByTagNameNS(w, "r"))) {
+      if (!isHiddenDocxRun(run, w)) continue;
+      for (const child of Array.from(run.childNodes)) {
+        const el = child as Element;
+        if (el.namespaceURI === w && DOCX_HIDDEN_RUN_TEXT.has(el.localName)) {
+          run.removeChild(child);
+          hidden++;
+        }
+      }
+    }
+    if (wrappers.length || hidden) rewritten[name] = strToU8(new XMLSerializer().serializeToString(doc));
   }
   return Object.keys(rewritten).length ? rewritten : null;
 }

@@ -291,3 +291,28 @@ test("extractDocxAttachmentText keeps moved, field, ruby, direction and custom X
     );
   });
 });
+
+test("extractDocxAttachmentText skips explicitly hidden runs", async () => {
+  const run = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
+  const hidden = (text: string, val = "") =>
+    `<w:r><w:rPr><w:vanish${val && ` w:val="${val}"`}/></w:rPr><w:t>${text}</w:t><w:tab/></w:r>`;
+  const document =
+    `<w:document ${W}><w:body>` +
+    `<w:p>${run("Launch date: ")}${hidden("April 2")}${hidden("June 9", "0")}${run(".")}</w:p>` +
+    `<w:p>${run("Owner: ")}<w:r><w:rPr><w:vanish/></w:rPr><w:fldChar w:fldCharType="begin"/></w:r>` +
+    `<w:r><w:rPr><w:vanish/></w:rPr><w:instrText> MERGEFIELD Name </w:instrText></w:r>` +
+    `<w:r><w:rPr><w:vanish/></w:rPr><w:fldChar w:fldCharType="separate"/></w:r>${hidden("Bob", "on")}` +
+    `<w:r><w:rPr><w:vanish/></w:rPr><w:fldChar w:fldCharType="end"/></w:r>${run("Ada")}</w:p>` +
+    `</w:body></w:document>`;
+  await withDocxGlobals(async () => {
+    const text = await assertSameAsChained(
+      "hidden.docx",
+      zipSync({
+        "[Content_Types].xml": strToU8("<Types/>"),
+        "_rels/.rels": rels([["officeDocument", "word/document.xml"]]),
+        "word/document.xml": strToU8(document),
+      }),
+    );
+    assert.equal(text.trim(), "Launch date: June 9\t.\n\nOwner: Ada");
+  });
+});
