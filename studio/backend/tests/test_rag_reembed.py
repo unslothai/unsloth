@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.rag import chunking, config, embeddings, ingestion, reembed, retrieval, store
+from core.rag import chunking, config, embeddings, folder_sync, ingestion, reembed, retrieval, store
 from storage import rag_db
 
 import sqlite3
@@ -370,6 +370,75 @@ def test_automatic_refresh_rechecks_uploads_that_finish_at_an_existing_rowid(
     assert sum(_row(doc)[0] == embeddings.embedding_identity(OLD) for doc in originals) == rewrites
     assert _row(late[0])[0] == embeddings.embedding_identity(other)
     assert calls["scan"] == 2  # startup count and initial snapshot only
+
+
+def test_automatic_refresh_checks_a_completed_file_when_its_mapping_is_installed(
+    models, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(reembed, "_RESCAN_SECONDS", 0.0)
+    monkeypatch.setitem(WIDTHS, NEW, WIDTHS[OLD])
+    scope = store.kb_scope("K17d")
+    monkeypatch.setattr(embeddings, "_identity_backend_is_llama", lambda name: True)
+    waiting = _ingest(tmp_path, scope, "a.txt", "waiting")
+    _ingest(tmp_path, scope, "b.txt", "first")
+    monkeypatch.setattr(embeddings, "_identity_backend_is_llama", lambda name: False)
+    path = tmp_path / "file.txt"
+    path.write_text("another model", encoding = "utf-8")
+    linked, _ = ingestion.start_ingestion(
+        scope,
+        None,
+        None,
+        path.name,
+        str(path),
+        model_name = NEW,
+        background = False,
+        linked_folder_id = "folder",
+        linked_relative_path = path.name,
+    )
+    assert reembed.stale_counts()["documents"] == 2
+    encode = embeddings.encode
+
+    def install_during_encode(texts, model_name, **kw):
+        if texts == ["first"]:
+            metadata = dict(size_bytes = 13, mtime_ns = 1, device = 1, inode = 1)
+            folder_sync._install_mapping({"id": "folder"}, path.name, metadata, linked, "hash")
+        return encode(texts, model_name, **kw)
+
+    monkeypatch.setattr(embeddings, "encode", install_during_encode)
+    calls = _count_scans(monkeypatch)
+    reembed.start(embeddings.embedding_identity(OLD))
+    reembed._jobs["reembed"].thread.join(timeout = 10)
+    assert (reembed.status()["status"], reembed.status()["done"]) == ("cancelled", 1)
+    assert _row(waiting)[0].startswith("llama-server:")
+    assert _row(linked)[0] == embeddings.embedding_identity(NEW)
+    assert calls["scan"] == 2
+
+
+def test_refresh_keeps_newer_uploads_ahead_of_an_older_one_that_finishes_late(
+    models, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(reembed, "_RESCAN_SECONDS", 0.0)
+    monkeypatch.setitem(WIDTHS, OLD, WIDTHS[NEW])
+    scope = store.kb_scope("K17e")
+    # Same creation time forces the rowid tie-breaker when merging the late completion.
+    monkeypatch.setattr(store, "_now", lambda: "2026-01-01T00:00:00+00:00")
+    older = _ingest(tmp_path, scope, "a.txt", "older")
+    _ingest(tmp_path, scope, "b.txt", "newer")
+    _ingest(tmp_path, scope, "c.txt", "first")
+    with _connect() as conn:
+        store.set_document_status(conn, older, "pending")
+
+    def finish_during_encode(texts):
+        if texts == ["first"]:
+            with _connect() as conn:
+                store.set_document_status(conn, older, "completed")
+        return False
+
+    models.update(model = NEW, fail = finish_during_encode)
+    calls = _count_scans(monkeypatch)
+    assert _run_job()["done"] == 3
+    assert [t for m, [t] in models["encoded"] if m == NEW] == ["first", "newer", "older"]
+    assert calls["scan"] == 3
 
 
 def test_failures_keep_the_old_index_and_only_a_streak_ends_the_job(models, tmp_path, monkeypatch):
