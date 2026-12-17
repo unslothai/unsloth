@@ -147,6 +147,7 @@ import {
   Clock01Icon,
   AiTranslateIcon,
   MaskTheater02Icon,
+  CrabIcon,
 } from "@hugeicons/core-free-icons";
 import { Folder02Icon, FolderExportIcon } from "@/lib/folder-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
@@ -379,6 +380,7 @@ import { useActiveChatMenuStore } from "@/features/chat/stores/active-chat-menu-
 import { PinnedPageRow, usePinnedPages } from "@/features/browser/pinned-page-row";
 import type { PinnedPage } from "@/features/browser/pinned-pages-store";
 import { useUnseenScheduledRuns } from "@/features/scheduled-tasks";
+import { useClawAttention } from "@/features/claw";
 import { translate, useLocale, useT, type TranslationKey } from "@/i18n";
 import { Tick02Icon } from "@/lib/tick-icon";
 
@@ -429,6 +431,7 @@ type NavRowDef = {
 };
 
 const CLOCK_NOTICE_ICON = withNoticeDot(Clock01Icon);
+const CRAB_NOTICE_ICON = withNoticeDot(CrabIcon);
 
 // row kebab with centred dots: Hugeicons draws them half a unit low.
 const MoreVerticalCenteredIcon = MoreVerticalIcon.map(([tag, attrs]) => [
@@ -1385,7 +1388,7 @@ export function AppSidebar() {
   const sidebarMenu = useAppearanceCustomStore(
     (s) => s.customization.sidebarMenu,
   );
-  const sidebarNav = useAppearanceCustomStore(
+  const sidebarNavPrefs = useAppearanceCustomStore(
     (s) => s.customization.sidebarNav,
   );
   const sidebarNavAuto = useAppearanceCustomStore(
@@ -1410,6 +1413,8 @@ export function AppSidebar() {
   const routeTourId = getTourId(pathname);
   const scheduledNotice =
     useUnseenScheduledRuns((state) => state.page) && pathname !== "/tasks";
+  // Approvals waiting, and job reports written to its conversation since the owner last looked.
+  const clawAttention = useClawAttention(pathname === "/claw");
   const tourAvailable = useTourAvailable(routeTourId);
   const {
     pinned,
@@ -3705,6 +3710,20 @@ export function AppSidebar() {
         preloadSilently(router.preloadRoute({ to: "/api-monitor" }));
       },
     },
+    claw: {
+      icon: clawAttention.notice ? CRAB_NOTICE_ICON : CrabIcon,
+      label: t("shell.navigation.claw"),
+      active: pathname === "/claw",
+      dot: clawAttention.notice,
+      badge: clawAttention.approvals > 0 ? String(clawAttention.approvals) : undefined,
+      onClick: () => {
+        navigateFromRow({ to: "/claw" });
+        closeMobileIfOpen();
+      },
+      onIntent: () => {
+        preloadSilently(router.preloadRoute({ to: "/claw" }));
+      },
+    },
     tasks: {
       icon: scheduledNotice ? CLOCK_NOTICE_ICON : Clock01Icon,
       label: t("shell.navigation.tasks"),
@@ -3847,6 +3866,10 @@ export function AppSidebar() {
   const navRowPinned = (item: SidebarNavItemPref) =>
     sidebarNavRowPinned(item, sidebarNavAuto, { projectsSectionShowing });
   // audio and images are temporarily pinned while active without saving the preference.
+  // The claw acts as the owner: only the owner's sidebar offers it.
+  const sidebarNav = isOwner
+    ? sidebarNavPrefs
+    : sidebarNavPrefs.filter((item) => item.id !== "claw");
   const { inline: inlineNavIds, overflow: overflowNavIds } = placeNavRows(
     sidebarNav.map((item) => ({ id: item.id, pinned: navRowPinned(item) })),
     navRows.audio.active ? "audio" : navRows.images.active ? "images" : null,

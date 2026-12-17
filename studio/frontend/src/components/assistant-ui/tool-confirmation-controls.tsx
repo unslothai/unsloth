@@ -3,6 +3,7 @@
 
 "use client";
 
+import { useInClawThread } from "@/features/claw";
 import { Button } from "@/components/ui/button";
 import { AlertDialog } from "@/components/ui/alert-dialog";
 import { getAuthSessionEpoch } from "@/features/auth";
@@ -48,7 +49,10 @@ export function ToolConfirmationControls({
       ? s.toolConfirmations[toolCallId]
       : undefined,
   );
-  const fullAccessAllowed = useFullAccessAllowed();
+  // The claw answers from its own settings: no grant here outlives this one call, and its tool
+  // access is a claw setting.
+  const inClawThread = useInClawThread();
+  const fullAccessAllowed = useFullAccessAllowed() && !inClawThread;
   const permissionMode = useChatRuntimeStore((s) =>
     withChatFullAccess(s, s.chatFullAccessGrants, confirmation?.threadId).permissionMode,
   );
@@ -235,7 +239,7 @@ export function ToolConfirmationControls({
       >
         {disclosure ? "Share image once" : "Allow"}
       </Button>
-      {alwaysApp && !disclosure ? (
+      {alwaysApp && !disclosure && !inClawThread ? (
         <Button
           size="xs"
           variant="outline"
@@ -245,7 +249,7 @@ export function ToolConfirmationControls({
           {t("computerUse.approval.alwaysAllowApp", { app: alwaysApp })}
         </Button>
       ) : null}
-      {disclosure || computer ? null : (
+      {disclosure || computer || inClawThread ? null : (
         <Button
           size="xs"
           variant="outline"

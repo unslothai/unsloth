@@ -46,6 +46,7 @@ import {
 } from "react";
 import { toast } from "sonner";
 import { useBrowserAgentStore } from "@/features/browser/agent/agent-store";
+import { ClawAwareAttachmentAdapter, isShownClawThread } from "@/features/claw";
 import { browserAgentToolsForTurn } from "@/features/browser/agent/tools";
 import { StudioDictationAdapter } from "./adapters/studio-dictation-adapter";
 import { StudioSpeechSynthesisAdapter } from "./adapters/studio-speech-synthesis-adapter";
@@ -60,6 +61,7 @@ import {
 import {
   CHAT_HISTORY_UPDATED_EVENT,
   confirmedChatMessageIds,
+  getChatMessage,
   getChatProject,
   streamChatCompletions,
   uploadChatAttachmentOriginal,
@@ -1491,6 +1493,10 @@ function toThreadMessage(m: MessageRecord): ThreadMessage {
           ...(typeof m.metadata?.revision === "number" ? { revision: m.metadata.revision } : {}),
           // A character chat's hidden opening and turn markers must stay hidden after a reload.
           ...(m.metadata?.roleplay ? { roleplay: m.metadata.roleplay } : {}),
+          // A claw message's channel and files, shown beside it in the Claw window.
+          ...((m.metadata as Record<string, unknown> | undefined)?.claw
+            ? { claw: (m.metadata as Record<string, unknown>).claw }
+            : {}),
         },
       },
     };
@@ -1712,12 +1718,10 @@ function scheduleGenerationRecovery(
                   ...item,
                   message: {
                     ...item.message,
-                    // A producer that writes its own reply never saved a partial one, so this
-                    // rebuild replays the whole run: replace, or the server's row (loaded by
-                    // history meanwhile, tool cards under other ids) merges into duplicates.
-                    content: serverWrites
-                      ? content
-                      : recoveredContentToImport(item.message.content, content),
+                    content: recoveredContentToImport(
+                      item.message.content,
+                      content,
+                    ),
                     status: running
                       ? { type: "running" as const }
                       : restoredAssistantStatus({ custom: nextMetadata }),
@@ -1779,6 +1783,12 @@ function scheduleGenerationRecovery(
         });
       }
       const settled = nextMetadata.generationSettled === true;
+      if (settled && serverWrites) {
+        // The producer saved the reply with metadata the run's events do not carry (the claw's
+        // sent files): its row is the final word.
+        const saved = await getChatMessage(threadId, storedMessage.id).catch(() => null);
+        if (saved?.metadata) nextMetadata = { ...nextMetadata, ...saved.metadata };
+      }
       await commit(
         nextMetadata,
         generationNeedsRecovery(nextMetadata),
@@ -3318,7 +3328,7 @@ function useStudioRuntimeAdapters(
     const text = new TextAttachmentAdapter();
     const largeFallback = (browser: AttachmentAdapter) =>
       new LargeDocumentFallbackAdapter(browser, server);
-    return new DraftScopedAttachmentAdapter(
+    const chat = new DraftScopedAttachmentAdapter(
       new PreStreamAwareAttachmentAdapter(
         new CompositeAttachmentAdapter([
           new VisionImageAdapter(),
@@ -3368,6 +3378,10 @@ function useStudioRuntimeAdapters(
           return Boolean(current.remoteId && draft?.initialized);
         };
       },
+    );
+    // A claw thread's files go to the claw as they are, whatever Chat's model reads.
+    return new ClawAwareAttachmentAdapter(chat, () =>
+      isShownClawThread(aui.threadListItem().getState().remoteId),
     );
   }, [aui, newThreadSwitchStateRef]);
   const adapters = useMemo(

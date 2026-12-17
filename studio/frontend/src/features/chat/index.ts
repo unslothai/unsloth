@@ -27,6 +27,7 @@ export {
   loadedChatPage,
   prefetchChatPage,
 } from "./load-chat-page";
+export { useMcpServersDialogStore } from "./stores/mcp-servers-dialog-store";
 export { isRenderableRenderHtmlToolPart } from "./artifacts/html-fences";
 export {
   browseFolders,

@@ -4,6 +4,7 @@
 // What the chat UI renders on its claw surface, as @/features/characters does for characters.
 export { ClawStage } from "./chat/claw-stage";
 export { ClawHeader } from "./chat/claw-header";
+export { ClawComposerSlot, ClawComposerTop } from "./chat/claw-composer";
 export {
   ChatSurfaceContext,
   type ChatSurface,
@@ -14,3 +15,18 @@ export {
 export { type ClawSearch, type ClawTab, validateClawSearch } from "./claw-search";
 export { ClawEventsMount } from "./claw-events-mount";
 export { useClawStore } from "./store";
+export { ClawAwareAttachmentAdapter, isShownClawThread } from "./claw-attachments";
+export {
+  useClawComposerPlaceholder,
+  useClawComposerSubmit,
+  useClawTurnActive,
+} from "./composer-submit";
+export {
+  ClawChannelBadge,
+  ClawDeliveryHeader,
+  ClawMessageFiles,
+  ClawSentFiles,
+  ClawUserBubble,
+} from "./chat/message-parts";
+export { stopClawTurn } from "./api";
+export { useClawAttention } from "./attention";

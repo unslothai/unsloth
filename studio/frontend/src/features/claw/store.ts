@@ -22,6 +22,10 @@ interface ClawStore extends ClawEventState {
   connection: ClawConnection;
   /** The last status request failed (not signed in as the owner, or no claw routes). */
   unavailable: boolean;
+  /** Job run threads opened from the Jobs tab: thread id -> job name. */
+  runThreads: Record<string, string>;
+  /** The file the Memory tab opens next (the heartbeat's "Edit HEARTBEAT.md"). */
+  memoryFile: string | null;
   setStatus: (status: ClawStatus) => void;
   apply: (event: ClawEvent) => void;
   addPending: (send: PendingSend) => void;
@@ -29,6 +33,7 @@ interface ClawStore extends ClawEventState {
   dropPending: (clientId: string) => void;
   addCard: (card: Omit<CommandCard, "id"> & { id?: string }) => void;
   dismissCard: (id: string) => void;
+  clearCards: () => void;
   clearUnseen: () => void;
 }
 
@@ -52,6 +57,26 @@ function dispatch(effects: ClawEffect[]): void {
   }
 }
 
+/** A request answered (here or on Telegram) stays a few seconds as "Allowed on Telegram". */
+const SETTLED_APPROVAL_MS = 5000;
+
+function dropSettledApprovalLater(key: string): void {
+  window.setTimeout(() => {
+    useClawStore.setState((store) =>
+      store.status
+        ? {
+            status: {
+              ...store.status,
+              approvals: store.status.approvals.filter(
+                (approval) => approval.key !== key || approval.outcome === null,
+              ),
+            },
+          }
+        : {},
+    );
+  }, SETTLED_APPROVAL_MS);
+}
+
 export const useClawStore = create<ClawStore>()((set, get) => ({
   status: null,
   pendingSends: [],
@@ -60,6 +85,8 @@ export const useClawStore = create<ClawStore>()((set, get) => ({
   lastSeq: 0,
   connection: "idle",
   unavailable: false,
+  runThreads: {},
+  memoryFile: null,
   setStatus: (status) =>
     set((state) => ({
       status,
@@ -79,13 +106,15 @@ export const useClawStore = create<ClawStore>()((set, get) => ({
       lastSeq: state.lastSeq,
     });
     dispatch(effects);
+    for (const effect of effects) {
+      if (effect.kind === "approvalSettled") dropSettledApprovalLater(effect.key);
+    }
   },
   addPending: (send) => set((state) => ({ pendingSends: [...state.pendingSends, send] })),
-  resolvePending: (clientId, inboundId) =>
+  // Once the claw has it, its queue (or the conversation) shows the message instead.
+  resolvePending: (clientId) =>
     set((state) => ({
-      pendingSends: state.pendingSends.map((send) =>
-        send.clientId === clientId ? { ...send, inboundId } : send,
-      ),
+      pendingSends: state.pendingSends.filter((send) => send.clientId !== clientId),
     })),
   dropPending: (clientId) =>
     set((state) => ({ pendingSends: state.pendingSends.filter((s) => s.clientId !== clientId) })),
@@ -98,6 +127,7 @@ export const useClawStore = create<ClawStore>()((set, get) => ({
     })),
   dismissCard: (id) =>
     set((state) => ({ commandCards: state.commandCards.filter((card) => card.id !== id) })),
+  clearCards: () => set({ commandCards: [] }),
   clearUnseen: () => set({ unseen: 0 }),
 }));
 

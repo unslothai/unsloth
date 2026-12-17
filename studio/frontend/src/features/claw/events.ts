@@ -79,6 +79,10 @@ export function applyClawEvent(
       }
       break;
     }
+    case "notice":
+      // The model went away or came back: the strip says so.
+      if (typeof event.model_state === "string") effects.push({ kind: "refetchStatus" });
+      break;
     case "status":
     case "model":
     case "browser_host":
@@ -129,7 +133,7 @@ export function applyClawEvent(
     }
     case "conversation_changed": {
       const threadId = String(event.thread_id ?? "");
-      next = withStatus(next, (status) => ({ ...status, thread_id: threadId }));
+      next = withStatus({ ...next, commandCards: [] }, (status) => ({ ...status, thread_id: threadId }));
       effects.push({ kind: "conversationChanged", threadId });
       break;
     }
@@ -162,6 +166,14 @@ export function applyClawEvent(
           notices: [...status.notices.filter((n) => n.id !== notice.id), notice].slice(-50),
         }));
       }
+      break;
+    }
+    case "studio_notices_cleared": {
+      const ids = new Set((event.ids as string[] | undefined) ?? []);
+      next = withStatus(next, (status) => ({
+        ...status,
+        notices: status.notices.filter((notice) => !ids.has(notice.id)),
+      }));
       break;
     }
     case "approval": {

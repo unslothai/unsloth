@@ -3037,6 +3037,10 @@ const ContextPanel = lazy(() =>
   })),
 );
 
+const CLAW_HEADER_HEIGHT = {
+  "--studio-chat-header-height": "calc(84px * var(--ui-space-scale, 1))",
+} as CSSProperties;
+
 // `search` comes from RootLayout so ChatPage stays mounted off-route; `active` is false there.
 export function ChatPage({
   search: routeSearch,
@@ -5395,7 +5399,12 @@ export function ChatPage({
       value={modelConfigRequest === null && !handoffOwnsPicker}
     >
     <ComposerModelPickerContext.Provider value={composerPickerSource}>
-    <div data-chat-page-root="" className="flex min-h-0 min-w-0 flex-1 basis-0 overflow-hidden bg-background">
+    <div
+      data-chat-page-root=""
+      className="flex min-h-0 min-w-0 flex-1 basis-0 overflow-hidden bg-background"
+      // The claw's header has a second row (its tabs and status); the thread offsets by this.
+      style={claw ? CLAW_HEADER_HEIGHT : undefined}
+    >
       {/* Portaled surfaces escape the hidden wrapper, so gate them on `active`. */}
       {active && <GuidedTour {...tour.tourProps} />}
       {/* One app-level mount driven by global state, or Compare's composers each render a copy. */}
