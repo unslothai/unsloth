@@ -682,6 +682,7 @@ from .diffusion_transformer_quant import (
     rdna_explicit_int8_reason,
     rdna_explicit_w8a8_reason,
     rdna_w8a8_host_quant_device,
+    cuda_w8a8_host_quant_device,
     fp16_card_w8a8_host_quant_device,
     turing_auto_int8_reason,
     native_offload_host,
@@ -14484,14 +14485,26 @@ class DiffusionBackend:
                                     )
                                 if cached_scheme is not None:
                                     engaged.append(cached_scheme)
-                                quant_device = rdna_w8a8_host_quant_device(
-                                    target,
-                                    getattr(fam, "name", None),
-                                    native_kwargs.get("act_int8"),
-                                ) or fp16_card_w8a8_host_quant_device(
-                                    target,
-                                    getattr(fam, "name", None),
-                                    native_scheme,
+                                quant_device = (
+                                    rdna_w8a8_host_quant_device(
+                                        target,
+                                        getattr(fam, "name", None),
+                                        native_kwargs.get("act_int8"),
+                                    )
+                                    or fp16_card_w8a8_host_quant_device(
+                                        target,
+                                        getattr(fam, "name", None),
+                                        native_scheme,
+                                    )
+                                    or (
+                                        cuda_w8a8_host_quant_device(
+                                            target,
+                                            native_scheme,
+                                            native_kwargs.get("act_int8"),
+                                        )
+                                        if not keeps_resident
+                                        else None
+                                    )
                                 )
                                 for attr, _module in denoisers if cached_scheme is None else ():
                                     with (
@@ -16629,16 +16642,23 @@ class DiffusionBackend:
             spec = native_spec(
                 scheme, family, act_int8 = scheme == TQ_INT8 and native_int8_act(target)
             )
-            return build_from_shards(
-                transformer_cls,
-                str(source_base),
-                spec,
-                family = family,
-                dtype = dtype,
-                config_kwargs = config_kwargs,
-                logger = logger,
-                cancel_check = cancel_check,
-            )
+            keep_fp32_stream = os.environ.get(
+                "UNSLOTH_DIFFUSION_NATIVE_STREAM_KEEP_FP32", "1"
+            ).strip().lower() not in ("0", "off", "false", "no")
+            quant_device = cuda_w8a8_host_quant_device(target, scheme, spec.get("act_int8"))
+            with quantise_host_linears_on(quant_device):
+                return build_from_shards(
+                    transformer_cls,
+                    str(source_base),
+                    spec,
+                    family = family,
+                    dtype = dtype,
+                    config_kwargs = config_kwargs,
+                    logger = logger,
+                    cancel_check = cancel_check,
+                    cast_floats = keep_fp32_stream
+                    and bool(getattr(transformer_cls, "_keep_in_fp32_modules", None)),
+                )
         except Exception as exc:  # noqa: BLE001 - the dense load still runs
             logger.warning("diffusion.transformer_quant: per-tensor native build skipped (%s)", exc)
             return None
