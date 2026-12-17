@@ -200,7 +200,8 @@ def main() -> None:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch()
             context = browser.new_context(
-                viewport = {"width": 1440, "height": 900}, locale = "en-US"
+                viewport = {"width": 1440, "height": 900},
+                locale = "en-US",
             )
             page = context.new_page()
             errors: list[str] = []
@@ -253,6 +254,70 @@ def run(studio: Studio, page: Page, shot) -> None:
         lambda: any(m.get("text") == "391" for m in studio.sent(mark)), "the reply on Telegram"
     )
     shot("chat")
+
+    # A Telegram message while the window is open: the owner's message, then a pending state,
+    # never an error, both when the run starts at once and when it waits for the model.
+    page.evaluate(
+        """() => {
+          window.__clawErrorSeen = false;
+          new MutationObserver(() => {
+            const text = document.body.innerText;
+            if (text.includes("An error occurred")) window.__clawErrorSeen = true;
+          }).observe(document.body, { childList: true, subtree: true, characterData: true });
+        }"""
+    )
+    for delay, question in ((0, "Quick one?"), (4, "Slow one?")):
+        studio.http("POST", "/__test__/claw/model", {"state": "ready", "turn_delay": delay})
+        studio.script([{"sleep": 3}, {"text": f"Answer to {question}"}])
+        studio.telegram(text = question)
+        page.get_by_text(question).wait_for(timeout = 10_000)
+        if delay:
+            page.locator("[data-claw-preparing]").wait_for(timeout = 5_000)
+            shot("telegram-preparing")
+        page.get_by_text(f"Answer to {question}").wait_for(timeout = 30_000)
+        assert not page.evaluate("window.__clawErrorSeen"), f"an error showed for {question!r}"
+    studio.http("POST", "/__test__/claw/model", {"state": "ready", "turn_delay": 0})
+
+    # A message waiting behind a turn can be withdrawn, whichever channel sent it; on a narrow
+    # window too.
+    page.set_viewport_size({"width": 390, "height": 844})
+    studio.script([{"sleep": 4}, {"text": "Done with the long one."}])
+    studio.telegram(text = "Long one")
+    wait_for(lambda: studio.status()["turn"]["active"], "the long turn")
+    mark = len(studio.sent())
+    studio.telegram(text = "Never mind")
+    queue = page.locator("[data-claw-queue]")
+    queue.get_by_text("Never mind").wait_for(timeout = 10_000)
+    shot("queue-narrow")
+    queue.get_by_role("button", name = "Remove “Never mind” from the queue").click()
+    queue.wait_for(state = "detached", timeout = 10_000)
+    page.get_by_text("Done with the long one.").wait_for(timeout = 20_000)
+    time.sleep(2)
+    assert not studio.status()["turn"]["active"], "the withdrawn message was answered"
+    replies = [m.get("text") for m in studio.sent(mark) if m["method"] == "sendMessage"]
+    assert replies == ["Done with the long one."], replies
+    page.set_viewport_size({"width": 1440, "height": 900})
+
+    # The header keeps clear of a docked browser panel, wide and narrow.
+    header = page.locator("[data-claw-header]")
+    header.get_by_role("button", name = "New tab").click()
+    chrome = page.locator(".browser-chrome").first
+    for width in (1440, 820):
+        page.set_viewport_size({"width": width, "height": 900})
+        chrome.wait_for(timeout = 10_000)
+        page.wait_for_timeout(500)
+        panel = chrome.bounding_box()
+        assert panel and panel["x"] < width - 200, f"no docked panel at {width}px"
+        for button in header.get_by_role("button").all():
+            if not button.is_visible():
+                continue
+            box = button.bounding_box()
+            assert (
+                box["x"] + box["width"] <= panel["x"] + 1
+            ), f"{button.get_attribute('aria-label')} runs under the browser panel at {width}px"
+        shot(f"browser-panel-{width}")
+    page.get_by_role("button", name = "Close browser").first.click()
+    page.set_viewport_size({"width": 1440, "height": 900})
 
     # Approvals: allowed in the window (Telegram's prompt is edited), denied on Telegram.
     studio.http("PATCH", "/api/claw/settings", {"approvals": {"mode": "all"}})
@@ -358,6 +423,32 @@ def run(studio: Studio, page: Page, shot) -> None:
     page.locator("[data-claw-files=sent-by-owner]").first.wait_for(timeout = 20_000)
     to_bottom(page)
     shot("files")
+
+    # A long conversation: the header's meter shows what the model took in at the last reply
+    # (as /context reports it), never an estimate of the whole thread beyond the window.
+    long_report = " ".join(f"Line {i} of a very long tool report." for i in range(40_000))
+    studio.script(
+        [
+            {
+                "tool": "web_search",
+                "args": {"query": "report"},
+                "result": long_report,
+                "seconds": 0,
+            },
+            {"text": "Report read."},
+        ]
+    )
+    send(page, "Read the whole report.")
+    page.get_by_text("Report read.").wait_for(timeout = 30_000)
+    meter = page.locator("[data-claw-context]")
+    meter.wait_for(timeout = 20_000)
+    status = studio.status()
+    used, window = status["context_tokens"], status["model"]["context"]
+    assert used <= window, (used, window)
+    assert (
+        meter.inner_text().strip() == f"{used / 1000:.1f}k / {window / 1000:.1f}k"
+    ), meter.inner_text()
+    shot("context-meter")
 
     # A failed turn offers Retry, which answers in place of the failed reply.
     studio.script([{"text": "Starting."}, {"fail": "model_error", "message": "connection closed"}])
