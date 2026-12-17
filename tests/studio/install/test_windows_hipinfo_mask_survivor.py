@@ -251,3 +251,14 @@ def test_driver_only_host_never_runs_the_venv_hipinfo(monkeypatch, tmp_path):
     host, calls = detect_driver_only(monkeypatch, [("AMD Radeon RX 6500 XT", 0)], which = which)
     assert venv_hipinfo not in [c[0] for c in calls]
     assert (host.has_rocm, host.rocm_gfx_target) == (True, "gfx1034")
+
+
+def test_sdk_hipinfo_without_an_arch_still_maps_the_gpu_name(monkeypatch):
+    """A HIP SDK hipinfo that crashes before printing an arch falls back to the names like setup.ps1."""
+    which = {
+        "powershell": "powershell",
+        "hipinfo": os.path.join(os.path.abspath(os.sep), "HIP", "bin", "hipinfo.exe"),
+    }
+    host, calls = detect_driver_only(monkeypatch, [("AMD Radeon RX 9070 XT", 0)], which = which)
+    assert which["hipinfo"] in [c[0] for c in calls]
+    assert (host.has_rocm, host.rocm_gfx_target) == (True, "gfx1201")
