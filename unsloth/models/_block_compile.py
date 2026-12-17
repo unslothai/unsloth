@@ -5090,11 +5090,12 @@ def _keep_base_pays(layer, experts, hidden_states):
 
 # Keep-base saves one dequant and one base GEMM per projection per step, but only runs with the experts
 # outside the compiled block (eager, a graph break each side). Small stacks dequantize in less time than
-# the eager experts lose (L4, 16 x 512 x 256 NF4 experts: 0.1358 s/step outside vs 0.0966 compiled).
+# the eager experts lose. RTX 4090 qwen3_moe, s/step outside vs compiled: 12 MiB stack 0.047 vs 0.032,
+# 96 MiB 0.036 vs 0.032, 576 MiB 0.056 vs 0.062 (L4, 12 MiB: 0.1358 vs 0.0966).
 try:
-    _KEEP_BASE_OUTSIDE_MIN_MB = float(os.environ.get("UNSLOTH_MOE_KEEP_BASE_OUTSIDE_MIN_MB", "64"))
+    _KEEP_BASE_OUTSIDE_MIN_MB = float(os.environ.get("UNSLOTH_MOE_KEEP_BASE_OUTSIDE_MIN_MB", "256"))
 except ValueError:
-    _KEEP_BASE_OUTSIDE_MIN_MB = 64.0
+    _KEEP_BASE_OUTSIDE_MIN_MB = 256.0
 
 
 def _dequant_stack_bytes(experts):

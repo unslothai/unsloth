@@ -3412,10 +3412,13 @@ def test_small_bnb4bit_experts_stay_compiled_when_keep_base_saves_little(monkeyp
     ):
         monkeypatch.delenv(key, raising = False)
     small = layer(16, 512, 256)  # 12 MiB dequantized: stays compiled
+    mid = layer(32, 1024, 512)  # 96 MiB: still faster compiled
     big = layer(128, 2048, 768)  # Qwen3-30B-A3B: 1.1 GiB, moves out for keep-base
     M._experts_outside(small)
+    M._experts_outside(mid)
     M._experts_outside(big)
     assert not outside(small)
+    assert not outside(mid)
     assert outside(big)
     assert M._dequant_stack_bytes(small.mlp.experts) == 2 * 16 * 3 * 512 * 256
     monkeypatch.setattr(M, "_KEEP_BASE_OUTSIDE_MIN_MB", 0.0)
