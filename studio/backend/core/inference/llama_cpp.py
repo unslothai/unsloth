@@ -23244,6 +23244,51 @@ class LlamaCppBackend:
             ),
         )
 
+    def _metal_load_oversized(
+        self,
+        model_path: Optional[str],
+        *,
+        caps: Optional[Mapping[str, object]],
+        extra_args: Optional[Iterable[str]],
+        env: Optional[Mapping[str, str]],
+    ) -> bool:
+        """Apple Silicon: whether the weights a lock would pin (the GGUF less lazily read tables)
+        exceed the Metal working set or the RAM available. Unified memory has no GPU row, so the
+        APU and host-RAM checks never see it. UNSLOTH_METAL_OVERSIZED_NO_MLOCK=0 turns it off."""
+        if str(os.environ.get("UNSLOTH_METAL_OVERSIZED_NO_MLOCK", "1")).strip().lower() in (
+            "0",
+            "false",
+            "no",
+            "off",
+        ):
+            return False
+        if not model_path or not _metal_capable_host():
+            return False
+        try:
+            weights = int(self._get_gguf_size_bytes(model_path) or 0)
+            lazy = int(
+                self._lazy_read_host_bytes(model_path, caps = caps, extra_args = extra_args, env = env)
+                or 0
+            )
+        except Exception:  # noqa: BLE001 -- an unreadable GGUF keeps the lock as asked
+            return False
+        resident = weights - max(0, lazy)
+        limits = []
+        try:
+            from utils.hardware.hardware import _metal_recommended_working_set_bytes
+            working_set = int(_metal_recommended_working_set_bytes() or 0)
+        except Exception:  # noqa: BLE001
+            working_set = 0
+        if working_set > 0:
+            limits.append(working_set)
+        try:
+            avail_mib = self._available_system_memory_mib()
+        except Exception:  # noqa: BLE001
+            avail_mib = None
+        if avail_mib:
+            limits.append(int(avail_mib) * 1024 * 1024)
+        return bool(limits) and resident > min(limits)
+
     def _page_an_oversized_unmapped_load(
         self,
         cmd: Iterable[str],
@@ -44947,9 +44992,17 @@ class LlamaCppBackend:
                 # Snapshot before the override note is appended, so a re-price appends it once.
                 _host_ram_msg = _offload_msg
 
+                # Set when only the Metal check found the load oversized: no notice carries the note.
+                _metal_oversized_only: list = []
+
                 def _launch_is_oversized() -> bool:
                     """Oversized by APU preflight, the warning just raised, or pricing with the opt-out ignored; the opt-out hides a message and must not withdraw the rewrite."""
                     if _apu_ram_oversized or _offload_msg:
+                        return True
+                    if not _detected_gpus and self._metal_load_oversized(
+                        model_path, caps = server_caps, extra_args = cmd, env = env
+                    ):
+                        _metal_oversized_only.append(True)
                         return True
                     if not self._host_offload_warning_opted_out():
                         return False
@@ -45014,6 +45067,13 @@ class LlamaCppBackend:
                         _offload_msg += _pageable_note
                     # First notice wins, so amend whatever is already recorded.
                     self._amend_load_warning(_pageable_note)
+                    if (
+                        _metal_oversized_only
+                        and not _offload_msg
+                        and self._last_load_warning is None
+                    ):
+                        # Unified memory raised no RAM notice to carry the note: it is the notice.
+                        self._last_load_warning = _pageable_note.strip()
                     # The recorded state has to describe the argv that launches, or the
                     # reload comparator judges this child against a mode it no longer
                     # runs. The snapshot too: the arch-crash retry restores it over
