@@ -6791,6 +6791,13 @@ def _unsloth_pre_compute_loss(self, model, inputs, *args, **kwargs):
         return qat_distill_compute_loss(
             self, model, inputs, num_items_in_batch, return_outputs = return_outputs, config = _qad
         )
+    if getattr(self, "label_smoother", None) is not None and "labels" in inputs:
+        # label_smoothing_factor: Trainer shifts only MODEL_FOR_CAUSAL_LM_MAPPING_NAMES, so causal VLMs
+        # (Qwen2.5-VL, Llama 4, ...) would score each token against itself.
+        from .fused_label_smoothing import shift_missed_label_smoothing
+        return shift_missed_label_smoothing(
+            self, model, lambda: self._old_compute_loss(model, inputs, *args, **kwargs)
+        )
     outputs = self._old_compute_loss(model, inputs, *args, **kwargs)
     return outputs
 
@@ -16981,6 +16988,26 @@ def get_moe_target_parameters(
             moe_params.append(down_name)
 
     if moe_params:
+        if isinstance(target_modules, str) and parameter_names and "experts" in target_modules:
+            from ..import_fixes import _scope_moe_regex_parameters
+
+            # Explicit expert regexes can select different projections in different layers.
+            aliases = {
+                target: [
+                    target.rpartition(".")[0] + "." + leaf for leaf in ("gate_proj", "up_proj")
+                ]
+                if target.endswith(".gate_up_proj")
+                else []
+                for target in moe_params
+            }
+            moe_params = _scope_moe_regex_parameters(
+                target_modules,
+                moe_params,
+                parameter_names,
+                aliases,
+                path_prefix = path_prefix,
+                inferred = True,
+            )
         print(
             f"Unsloth: Detected MoE model with {num_experts = } and {target_modules = }. Enabling LoRA on MoE parameters: {moe_params}"
         )

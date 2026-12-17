@@ -74,6 +74,27 @@ def test_restore_keeps_saved_float32_norms(tmp_path):
     assert {p.dtype for n, p in params.items() if n not in norms} == {torch.bfloat16}
 
 
+def test_restore_covers_norms_the_load_already_upcast(tmp_path):
+    restore_float32_checkpoint_weights = _restore()
+
+    norms = _save_full_finetune(tmp_path)
+    model = _load_bf16(tmp_path)
+    params = dict(model.named_parameters())
+    upcast = sorted(norms)[: len(norms) // 2 or 1]
+    for name in upcast:
+        params[name].data = params[name].data.float()
+    assert not torch.equal(params[upcast[0]], norms[upcast[0]])
+
+    assert restore_float32_checkpoint_weights(model, str(tmp_path), full_finetuning = True) == len(
+        norms
+    )
+    params = dict(model.named_parameters())
+    for name, saved in norms.items():
+        assert params[name].dtype == torch.float32
+        assert torch.equal(params[name], saved), name
+    assert {p.dtype for n, p in params.items() if n not in norms} == {torch.bfloat16}
+
+
 def test_restore_is_full_finetuning_only(tmp_path):
     restore_float32_checkpoint_weights = _restore()
 

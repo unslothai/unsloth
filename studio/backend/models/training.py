@@ -168,6 +168,141 @@ def _check_cache_local_path(v: Optional[str]) -> Optional[str]:
     return v
 
 
+_XML_TAG_PATTERN = r"^[A-Za-z][A-Za-z0-9_.-]{0,31}$"
+GRPO_DEFAULT_LEARNING_RATE = "5e-6"
+
+
+class GRPORewardSpec(BaseModel):
+    """One built-in GRPO reward; the request never carries code. Unused parameters are ignored."""
+
+    model_config = ConfigDict(extra = "forbid")
+
+    type: Literal["exact_match", "numeric_match", "regex_match", "length_penalty", "xml_format"] = (
+        Field(
+            ...,
+            description = "exact_match / numeric_match compare with the answer column; regex_match checks a "
+            "pattern; length_penalty penalizes long completions; xml_format rewards <think>...</think><answer>...</answer>",
+        )
+    )
+    weight: float = Field(
+        1.0, ge = -100, le = 100, allow_inf_nan = False, description = "Weight in the summed reward"
+    )
+    extract: Literal["auto", "full", "xml_answer", "boxed", "hash", "last_line", "last_number"] = (
+        Field(
+            "auto",
+            description = "exact_match / numeric_match: which part of the completion is the answer. auto takes "
+            "<answer>...</answer>, then \\boxed{...}, then the text after ####, else the whole completion",
+        )
+    )
+    case_sensitive: bool = Field(False, description = "exact_match: compare case-sensitively")
+    tolerance: float = Field(
+        1e-6, ge = 0, le = 1e12, allow_inf_nan = False, description = "numeric_match: absolute tolerance"
+    )
+    pattern: Optional[str] = Field(
+        None, max_length = 1000, description = "regex_match: the regular expression (Python syntax)"
+    )
+    full_match: bool = Field(False, description = "regex_match: the whole completion must match")
+    target_chars: int = Field(
+        1000,
+        ge = 1,
+        le = 1_000_000,
+        description = "length_penalty: completions longer than this many characters are penalized, down to -1 at twice it",
+    )
+    think_tag: str = Field(
+        "think", pattern = _XML_TAG_PATTERN, description = "xml_format: reasoning tag"
+    )
+    answer_tag: Optional[str] = Field(
+        "answer",
+        pattern = _XML_TAG_PATTERN,
+        description = "xml_format: answer tag; null checks the reasoning tag only",
+    )
+
+    @field_validator("weight", "tolerance", mode = "before")
+    @classmethod
+    def _reject_boolean_numbers(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("must be a number, not a boolean")
+        return value
+
+
+class GRPOSettings(BaseModel):
+    """GRPO (reinforcement learning with group-relative rewards). Optional fields left unset keep Unsloth's defaults."""
+
+    model_config = ConfigDict(extra = "forbid")
+
+    prompt_column: Optional[str] = Field(
+        None,
+        max_length = 256,
+        description = "Dataset column holding the prompt (text or chat messages). Unset picks prompt / question / "
+        "problem / query / input / instruction / messages",
+    )
+    answer_column: Optional[str] = Field(
+        None,
+        max_length = 256,
+        description = "Dataset column holding the reference answer for exact_match / numeric_match. Unset picks "
+        "answer / solution / final_answer / target / output / label",
+    )
+    system_prompt: Optional[str] = Field(
+        None, max_length = 8000, description = "System message put before every prompt"
+    )
+    num_generations: int = Field(
+        4, ge = 2, le = 64, description = "Completions sampled per prompt (the group)"
+    )
+    max_prompt_length: Optional[int] = Field(
+        None,
+        ge = 8,
+        le = 131072,
+        description = "Prompt tokens kept; unset uses max_seq_length minus max_completion_length",
+    )
+    max_completion_length: int = Field(
+        256, ge = 8, le = 131072, description = "Tokens generated per completion"
+    )
+    temperature: float = Field(
+        1.0, gt = 0, le = 4, allow_inf_nan = False, description = "Sampling temperature"
+    )
+    beta: Optional[float] = Field(
+        None,
+        ge = 0,
+        le = 10,
+        allow_inf_nan = False,
+        description = "KL coefficient; unset keeps Unsloth's default",
+    )
+    loss_type: Optional[Literal["grpo", "bnpo", "dr_grpo", "dapo"]] = Field(
+        None, description = "GRPO loss variant; unset keeps Unsloth's default (dapo)"
+    )
+    importance_sampling_correction: Optional[bool] = Field(
+        None,
+        description = "vLLM importance sampling correction; unset keeps Unsloth's default (on, token-level "
+        "truncated). Only used with use_vllm",
+    )
+    use_vllm: bool = Field(
+        False,
+        description = "Generate with vLLM (fast_inference); needs vLLM installed. Off uses Hugging Face generate",
+    )
+    vllm_gpu_memory_utilization: Optional[float] = Field(
+        None,
+        gt = 0.05,
+        lt = 0.96,
+        allow_inf_nan = False,
+        description = "Share of GPU memory vLLM reserves when use_vllm is on; unset keeps Unsloth's default",
+    )
+    rewards: List[GRPORewardSpec] = Field(
+        ..., min_length = 1, max_length = 8, description = "Built-in rewards, summed with their weights"
+    )
+
+    @field_validator("prompt_column", "answer_column", "system_prompt", mode = "before")
+    @classmethod
+    def _blank_is_unset(cls, value: Any) -> Any:
+        return value.strip() or None if isinstance(value, str) else value
+
+    @field_validator("num_generations", "max_completion_length", "max_prompt_length", mode = "before")
+    @classmethod
+    def _reject_boolean_ints(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("must be an integer, not a boolean")
+        return value
+
+
 class TrainingStartRequest(BaseModel):
     """Request schema for starting training"""
 
@@ -190,8 +325,30 @@ class TrainingStartRequest(BaseModel):
     )
     training_type: Literal["LoRA/QLoRA", "Full Finetuning", "Continued Pretraining"] = Field(
         ...,
-        description = "Training type: 'LoRA/QLoRA', 'Full Finetuning', or 'Continued Pretraining'",
+        description = "Training type: 'LoRA/QLoRA', 'Full Finetuning', or 'Continued Pretraining'. 'GRPO' is "
+        "also accepted: it is LoRA/QLoRA with rl_method 'grpo'",
     )
+    rl_method: Optional[Literal["grpo"]] = Field(
+        None,
+        description = "Reinforcement learning objective trained on a LoRA adapter instead of supervised fine-tuning; "
+        "needs the grpo settings",
+    )
+    grpo: Optional[GRPOSettings] = Field(None, description = "GRPO settings, with rl_method 'grpo'")
+
+    @model_validator(mode = "before")
+    @classmethod
+    def _grpo_training_type(cls, data: Any) -> Any:
+        # The API names GRPO as a training type; internally it is a LoRA run with an RL objective.
+        if isinstance(data, dict) and data.get("training_type") == "GRPO":
+            data = dict(data)
+            if data.get("rl_method") not in (None, "grpo"):
+                raise ValueError(
+                    "training_type 'GRPO' conflicts with rl_method " + repr(data.get("rl_method"))
+                )
+            data["training_type"] = "LoRA/QLoRA"
+            data["rl_method"] = "grpo"
+        return data
+
     hf_token: Optional[str] = Field(None, description = "HuggingFace token")
     load_in_4bit: bool = Field(True, description = "Load model in 4-bit quantization")
     max_seq_length: int = Field(2048, description = "Maximum sequence length")
@@ -1012,6 +1169,31 @@ class TrainingStartRequest(BaseModel):
         return self
 
     @model_validator(mode = "after")
+    def _validate_rl_method(self) -> "TrainingStartRequest":
+        rl_method = getattr(self, "rl_method", None)
+        grpo = getattr(self, "grpo", None)
+        if rl_method is None:
+            if grpo is not None:
+                raise ValueError("grpo settings need rl_method 'grpo' (or training_type 'GRPO').")
+            return self
+        if grpo is None:
+            raise ValueError(
+                "rl_method 'grpo' needs the grpo settings, with at least one reward in grpo.rewards."
+            )
+        if getattr(self, "training_type", None) != "LoRA/QLoRA":
+            raise ValueError(
+                "GRPO trains a LoRA adapter: use training_type 'GRPO' (or 'LoRA/QLoRA' with rl_method "
+                "'grpo'), not Full Finetuning or Continued Pretraining."
+            )
+        # Prompt-only data: no packing, no completion masking.
+        self.packing = False
+        self.train_on_completions = False
+        if "learning_rate" not in self.model_fields_set:
+            # Unsloth's GRPO notebooks; the SFT default 2e-4 is far too high for policy-gradient updates.
+            self.learning_rate = GRPO_DEFAULT_LEARNING_RATE
+        return self
+
+    @model_validator(mode = "after")
     def _validate_drafter(self) -> "TrainingStartRequest":
         drafter = getattr(self, "drafter", None)
         if drafter is None or not drafter.enabled:
@@ -1222,6 +1404,11 @@ class TrainingProgress(BaseModel):
     )
     memory_peaks: Optional[TrainingMemoryPeaks] = Field(
         None, description = "Memory peaks of the training process so far"
+    )
+    rl_metrics: Optional[Dict[str, Any]] = Field(
+        None,
+        description = "GRPO runs: reward, reward_std, kl, completion_length and per-reward means "
+        "(rewards) from the latest logged step",
     )
 
 

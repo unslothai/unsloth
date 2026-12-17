@@ -594,7 +594,9 @@ function MaxSeqLengthSetting({
           max={inputMax}
           step={MAX_SEQ_LENGTH_STEP}
           onChange={onChange}
-          displayValue={isMlx && windowUnknown && !dragging ? unknownLabel : undefined}
+          displayValue={
+            isMlx && windowUnknown && !dragging ? unknownLabel : (draft ?? value).toLocaleString()
+          }
           derived={isMlx && !pinned && !dragging}
           ariaLabel={label}
           className={NUMBER_INPUT_CLASS}
@@ -725,7 +727,7 @@ function GgufContextLengthSetting({
         max={max}
         step={1}
         onChange={onChange}
-        displayValue={isAuto ? t("modelConfigPage.common.auto") : undefined}
+        displayValue={isAuto ? t("modelConfigPage.common.auto") : shown.toLocaleString()}
         emptyOnFocus={isAuto && autoValue == null}
         placeholder={isAuto ? t("modelConfigPage.common.auto") : undefined}
         ariaLabel={t("modelConfigPage.context.label")}
@@ -2854,7 +2856,7 @@ function LoraAdapterRow({
                     setOtherOpen(false);
                   }
                 }}
-                className="panel-field h-8 min-w-0 flex-1 truncate font-mono text-ui-12"
+                className="panel-field h-8 min-w-0 flex-1 truncate"
               />
               {pathDraft.trim() ? (
                 <Button
@@ -3098,6 +3100,7 @@ interface ModelConfigPageProps {
   variant?: "page" | "sidebar";
   showHeader?: boolean;
   focusField?: ModelConfigFocus;
+  saveOnly?: boolean;
 }
 
 export function ModelConfigPage({
@@ -3111,6 +3114,7 @@ export function ModelConfigPage({
   variant = "page",
   showHeader = true,
   focusField,
+  saveOnly = false,
 }: ModelConfigPageProps) {
   const t = useT();
   const saveStatusId = useId();
@@ -5177,7 +5181,7 @@ export function ModelConfigPage({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {!pleTable && (
+          {!(pleTable || saveOnly) && (
             <Button
               variant="dark"
               type="button"
@@ -5201,8 +5205,13 @@ export function ModelConfigPage({
           {/* Saves without loading; an edited Default becomes its custom setting. */}
           <Button
             type="button"
-            variant="outline"
+            variant={saveOnly ? "dark" : "outline"}
             size="sm"
+            className={
+              saveOnly
+                ? "bg-control-accent text-control-accent-foreground hover:bg-control-accent/85"
+                : undefined
+            }
             // Same gates as Load: an unclassified model or an in-flight budget PUT would persist
             // settings the load path strips or has already captured.
             disabled={

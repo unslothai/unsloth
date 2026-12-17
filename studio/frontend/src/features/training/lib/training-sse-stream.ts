@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { takeSseFrame } from "../../../lib/sse-framing.ts";
-import type { TrainingProgressPayload } from "../types/runtime";
+import type { RlMetrics, TrainingProgressPayload } from "../types/runtime";
 
 export type TrainingProgressEventName =
   | "progress"
@@ -95,7 +95,40 @@ function parseTrainingProgressPayload(
     grad_norm: normalizeNullableFiniteNumber(payload.grad_norm),
     num_tokens: normalizeNullableFiniteNumber(payload.num_tokens),
     eval_loss: normalizeNullableFiniteNumber(payload.eval_loss),
+    rl_metrics: parseRlMetrics(payload.rl_metrics),
   };
+}
+
+/** Keeps the finite numbers of a GRPO metrics record; null when there are none. */
+export function parseRlMetrics(value: unknown): RlMetrics | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const raw = value as Record<string, unknown>;
+  const out: RlMetrics = {};
+  for (const key of [
+    "reward",
+    "reward_std",
+    "kl",
+    "completion_length",
+    "clipped_ratio",
+  ] as const) {
+    if (isFiniteNumber(raw[key])) {
+      out[key] = raw[key];
+    }
+  }
+  if (typeof raw.rewards === "object" && raw.rewards !== null) {
+    const rewards: Record<string, number> = {};
+    for (const [name, mean] of Object.entries(raw.rewards)) {
+      if (isFiniteNumber(mean)) {
+        rewards[name] = mean;
+      }
+    }
+    if (Object.keys(rewards).length > 0) {
+      out.rewards = rewards;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : null;
 }
 
 function parseTrainingProgressData(

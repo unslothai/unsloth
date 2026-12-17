@@ -20,12 +20,14 @@ export {
 } from "./lib/run-display";
 export {
   getTrainingMethodLabel,
+  isGrpoSupported,
   isRawTextDatasetFormat,
   isTrainingLoraVariantSupportedOnDevice,
   isTrainingModelTypeSupportedOnDevice,
   parseBackendTrainingMethod,
   trainingTakesContextLength,
 } from "./lib/training-methods";
+export { grpoRequestFrom, grpoValidationError } from "./lib/grpo-config";
 export { useTrainingHistorySidebarItems } from "./hooks/use-training-history-sidebar";
 export { useTrainingRuntimeLifecycle } from "./hooks/use-training-runtime-lifecycle";
 export { useTrainingCompletionWatch } from "./hooks/use-training-completion-watch";
@@ -68,6 +70,8 @@ export type {
   ModelConfigResponse,
 } from "./api/models-api";
 export type {
+  RlMetricPoint,
+  RlMetrics,
   TrainingPhase,
   TrainingViewData,
   TrainingSeriesPoint,

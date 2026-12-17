@@ -5555,6 +5555,17 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	background: oklch(0.67 0 0 / 0.5);
 }
 
+/* Unlayered, so the global 8px rule cannot win. */
+.system-prompt-box {
+	scrollbar-width: thin;
+}
+.system-prompt-box::-webkit-scrollbar {
+	width: 4px;
+}
+.system-prompt-box::-webkit-scrollbar-track {
+	margin-block: 10px;
+}
+
 /* Unlayered, so the global scrollbar rule above cannot win. Each draws its own overlay thumb instead. */
 .composer-model-list,
 .composer-run-settings,
@@ -5610,9 +5621,12 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	position: absolute;
 	inset-inline: calc(-8px * var(--ui-space-scale, 1));
 	bottom: 0;
-	height: calc(44px * var(--ui-space-scale, 1));
-	/* Eased: a linear ramp reads as a hard band. */
-	background: linear-gradient(
+	height: calc(34px * var(--ui-space-scale, 1));
+	/* Eased: a linear ramp reads as a hard band. The solid strip under it, like the top's, keeps a
+	   row that reaches the edge (a short menu, a zoomed window) from being sliced by the border. */
+	background:
+		linear-gradient(var(--plus-bg), var(--plus-bg)) bottom / 100% calc(5px * var(--ui-space-scale, 1)) no-repeat,
+		linear-gradient(
 		to bottom,
 		transparent 0,
 		color-mix(in oklab, var(--plus-bg) 3%, transparent) 12%,
@@ -5624,12 +5638,36 @@ html.force-reduced-motion .sidebar-section-drop-line {
 		color-mix(in oklab, var(--plus-bg) 87%, transparent) 84%,
 		color-mix(in oklab, var(--plus-bg) 96%, transparent) 94%,
 		var(--plus-bg)
-	);
+	) left 0 bottom calc(5px * var(--ui-space-scale, 1)) / 100% calc(100% - 5px * var(--ui-space-scale, 1)) no-repeat;
 	opacity: 0;
 	transition: opacity 160ms ease-out;
 	pointer-events: none;
 }
 .composer-plus-menu[data-more-below] .plus-menu-dock::before {
+	opacity: 1;
+}
+/* The top's counterpart to the dock fade, lighter: only the pinned heading's top edge sits under it. */
+.unsloth-plus-menu.composer-plus-menu[data-slot]::before {
+	content: "";
+	position: absolute;
+	inset-inline: 0;
+	top: 0;
+	z-index: 3;
+	/* A slim solid band at the edge, then a short eased fade, like the bottom. */
+	--plus-top-band: calc(5px * var(--ui-space-scale, 1));
+	height: calc(var(--plus-top-band) + 12px * var(--ui-space-scale, 1));
+	background: linear-gradient(
+		to bottom,
+		var(--plus-bg) var(--plus-top-band),
+		color-mix(in oklab, var(--plus-bg) 70%, transparent) calc(var(--plus-top-band) + 3px * var(--ui-space-scale, 1)),
+		color-mix(in oklab, var(--plus-bg) 30%, transparent) calc(var(--plus-top-band) + 7px * var(--ui-space-scale, 1)),
+		transparent
+	);
+	opacity: 0;
+	transition: opacity 160ms ease-out;
+	pointer-events: none;
+}
+.unsloth-plus-menu.composer-plus-menu[data-slot][data-more-above]::before {
 	opacity: 1;
 }
 .unsloth-plus-menu.composer-plus-menu[data-slot][data-plus-quiet] {
@@ -8333,7 +8371,10 @@ html.tauri.client-windows[data-glass-clear][data-glass-menus] .composer-plus-men
   }
   /* --plus-push: the next heading's climb into the band. */
   &[data-plus-heading] > [data-slot="dropdown-menu-viewport"] {
+    --plus-cut: max(0px, calc(var(--plus-heading-line) + 12px * var(--plus-s) - var(--plus-push, 0px)));
     clip-path: inset(max(0px, calc(var(--plus-heading-line) + 12px * var(--plus-s) - var(--plus-push, 0px))) 0 0);
+    /* The fade the solid menus draw with a gradient: here rows fade out under the pinned label. */
+    mask-image: linear-gradient(to bottom, transparent var(--plus-cut), #000 calc(var(--plus-cut) + 14px * var(--plus-s)));
   }
   &[data-plus-heading]::after {
     content: attr(data-plus-heading) / "";
@@ -9270,4 +9311,16 @@ html.dark[data-glass="liquid-3d"][data-glass-cpu] :is(.unsloth-composer-surface,
 }
 .prompt-enhance-scroll::-webkit-scrollbar {
 	display: none !important;
+}
+
+/* Glass draws no drop shadows: the blur and rims carry the depth. Tripled to outrank each theme's own. */
+html[data-glass][data-glass][data-glass] {
+  --glass-lift: 0 0 #0000;
+  --glass-button-lift: 0 0 #0000;
+  --popup-shadow: 0 0 #0000;
+  --tooltip-shadow: none;
+  --tooltip-shadow-rich: none;
+}
+html[data-glass] :is(*, ::before, ::after) {
+  --tw-shadow: 0 0 #0000;
 }
