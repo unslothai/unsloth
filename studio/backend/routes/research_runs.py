@@ -633,7 +633,9 @@ def cancel_bound_research(request: Request, generation: dict) -> None:
             continue
         # A rebind reuses the run ID. Never stop its next attempt.
         try:
-            status = db.request_cancel(run["id"], expected_attempt = run["retryCount"])
+            status = db.request_cancel(
+                run["id"], expected_attempt = run["retryCount"], original_attempt_only = True
+            )
         except KeyError:
             return
         if status is None:

@@ -71,7 +71,6 @@ import {
   selectedToolsRunInStudio as selectToolsRunInStudio,
 } from "./api/code-tool-placement";
 import {
-  cancelResearchRun,
   createResearchRun,
   getResearchThreadState,
   isPermanentResearchError,
@@ -2084,10 +2083,8 @@ function scheduleGenerationRecovery(
               if (!researchRun) throw error;
             }
           }
-          if (researchRun && stopped) {
-            // A stopped run ID can already belong to a newer question.
-            await cancelResearchRun(researchRun.id, researchRun.retryCount ?? 0);
-          } else if (researchRun) {
+          // serverCancel targets the original handoff. A late lookup can return a newer retry.
+          if (researchRun && !stopped) {
             // The user may have switched threads, leaving no mounted message to follow the run.
             ensureResearchRunFollowed(researchRun.id, researchRun);
             await commit(

@@ -828,7 +828,22 @@ def approve(run_id: str, revision: int, plan_hash: str) -> str:
         conn.close()
 
 
-def request_cancel(run_id: str, expected_attempt: int | None = None) -> str | None:
+def _question_retries_locked(conn: sqlite3.Connection, run_id: str) -> int:
+    # Counted per question, not per run row: a raw retry_count would give a fresh question leftover retries from the stopped one, or none once spent.
+    return conn.execute(
+        "SELECT COUNT(*) FROM research_events WHERE run_id=? AND event_type='run.retried' "
+        "AND seq > COALESCE((SELECT MAX(seq) FROM research_events "
+        "WHERE run_id=? AND event_type='run.rebound'), 0)",
+        (run_id, run_id),
+    ).fetchone()[0]
+
+
+def request_cancel(
+    run_id: str,
+    expected_attempt: int | None = None,
+    *,
+    original_attempt_only: bool = False,
+) -> str | None:
     """Cancels run_id only if expected_attempt is still current, else None; the check shares the
     cancel's transaction, so a newer retry or rebind is never cancelled on its predecessor's
     behalf"""
@@ -841,6 +856,10 @@ def request_cancel(run_id: str, expected_attempt: int | None = None) -> str | No
         if row is None:
             raise KeyError(run_id)
         if expected_attempt is not None and int(row["retry_count"] or 0) != expected_attempt:
+            conn.commit()
+            return None
+        # A generation Stop belongs to the initial handoff, even if it arrives after Retry.
+        if original_attempt_only and _question_retries_locked(conn, run_id):
             conn.commit()
             return None
         status = row["status"]
@@ -887,13 +906,7 @@ def retry(
             raise KeyError(run_id)
         if row["status"] not in {"failed", "cancelled"}:
             raise ResearchConflictError("Only failed or cancelled runs can be retried")
-        # Counted per question, not per run row: a raw retry_count would give a fresh question leftover retries from the stopped one, or none once spent.
-        spent = conn.execute(
-            "SELECT COUNT(*) FROM research_events WHERE run_id=? AND event_type='run.retried' "
-            "AND seq > COALESCE((SELECT MAX(seq) FROM research_events "
-            "WHERE run_id=? AND event_type='run.rebound'), 0)",
-            (run_id, run_id),
-        ).fetchone()[0]
+        spent = _question_retries_locked(conn, run_id)
         if int(spent) >= max_retries:
             raise ResearchConflictError("Retry budget exhausted")
         claim = conn.execute(

@@ -1328,8 +1328,8 @@ def test_research_handoff_accepts_json_prompt_text_but_still_checks_config():
             _sanitize_request(request)
 
 
-@pytest.mark.parametrize("matching", [True, False])
-def test_stop_during_replay_cancels_only_the_matching_research_turn(chat_home, matching):
+@pytest.mark.parametrize(("matching", "retried"), [(True, False), (False, False), (True, True)])
+def test_stop_during_replay_cancels_only_the_matching_research_turn(chat_home, matching, retried):
     from types import SimpleNamespace
     from routes.chat_generation_runs import cancel_chat_generation_run
     from storage import research_runs_db
@@ -1357,11 +1357,17 @@ def test_stop_during_replay_cancels_only_the_matching_research_turn(chat_home, m
         recovered_generation_id = "run-1" if matching else None,
         config = {},
     )
+    if retried:
+        research_runs_db.request_cancel("early-follower", expected_attempt = 0)
+        research_runs_db.claim_next("worker")
+        research_runs_db.finish("early-follower", "worker", "cancelled")
+        assert research_runs_db.retry("early-follower") == "planning"
     cancelled = []
     supervisor = SimpleNamespace(cancel = cancelled.append)
     request = SimpleNamespace(
         app = SimpleNamespace(state = SimpleNamespace(research_supervisor = supervisor))
     )
     cancel_chat_generation_run("run-1", request, "alice")
-    assert research_runs_db.get_run("early-follower")["cancelRequested"] is matching
-    assert cancelled == (["early-follower"] if matching else [])
+    should_cancel = matching and not retried
+    assert research_runs_db.get_run("early-follower")["cancelRequested"] is should_cancel
+    assert cancelled == (["early-follower"] if should_cancel else [])

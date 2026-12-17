@@ -1835,7 +1835,7 @@ test("a stopped research claim does not keep retrying on each reload", async () 
   assert.equal(result.snapshots.at(-1)?.metadata.generationSettled, true);
 });
 
-test("Stop cancels a matching research run found during either lookup", async () => {
+test("Stop during either lookup targets the generation, never a later research retry", async () => {
   for (const stopOnLookup of [1, 2]) {
     const cancelled: unknown[] = [];
     let stop!: () => void;
@@ -1858,10 +1858,11 @@ test("Stop cancels a matching research run found during either lookup", async ()
           };
         },
         createResearchRun: async () => { throw new Error("Run already claimed"); },
-        cancelResearchRun: async (id: string, attempt: number) => { cancelled.push([id, attempt]); },
+        cancelChatGenerationRun: async (id: string) => { cancelled.push(id); },
+        cancelResearchRun: async (id: string) => { cancelled.push(id); },
       },
     });
-    assert.deepEqual(cancelled, [["other-tab", 3]]);
+    assert.deepEqual(cancelled, ["run"]);
     assert.equal(result.shownMetadata?.researchRunId, undefined);
   }
 });
