@@ -9016,22 +9016,38 @@ def _unified_fit_margin_mib(pool_mib: float, env: Optional[Mapping[str, str]] = 
     return min(margin, _UNIFIED_FIT_MARGIN_SMALL_POOL_FRAC * pool) if pool > 0 else margin
 
 
+# Host-side allocations of a load on a shared-memory GPU, from the same RAM: the CPU compute buffer
+# (about 1.8 GB for DeepSeek-V4.1 at 1M), the server process and staging.
+_UNIFIED_HOST_SIDE_MIB = 2560.0
+
+
 def _unified_ram_cap_mib(
     shared: bool,
     ram_available_mib: Optional[float],
     env: Optional[Mapping[str, str]] = None,
+    *,
+    extra_host_mib: float = 0.0,
 ) -> Optional[float]:
-    """RAM a Vulkan shared-memory pool (GTT) can still take: its heap is a separate cap from system
-    RAM and both must hold the load, so a budget is min(GTT free, RAM available). None when not a
-    shared pool, RAM is unreadable, or UNSLOTH_UNIFIED_RAM_CAP=0."""
-    raw = str((os.environ if env is None else env).get("UNSLOTH_UNIFIED_RAM_CAP", "1"))
+    """RAM a shared-memory GPU can still take: its heap is a separate cap from system RAM and both
+    must hold the load, so a budget is min(device free, RAM available less what the load keeps on
+    the host side). None when not a shared pool, RAM is unreadable, or UNSLOTH_UNIFIED_RAM_CAP=0.
+    UNSLOTH_UNIFIED_HOST_SIDE_MIB sets the host-side allowance; ``extra_host_mib`` adds a
+    CPU-pinned projector."""
+    source = os.environ if env is None else env
+    raw = str(source.get("UNSLOTH_UNIFIED_RAM_CAP", "1"))
     if not shared or raw.strip().lower() in ("0", "false", "no", "off"):
         return None
     try:
         ram = float(ram_available_mib or 0)
     except (TypeError, ValueError):
         return None
-    return ram if ram > 0 else None
+    if ram <= 0:
+        return None
+    try:
+        host_side = float(source.get("UNSLOTH_UNIFIED_HOST_SIDE_MIB", _UNIFIED_HOST_SIDE_MIB))
+    except (TypeError, ValueError):
+        host_side = _UNIFIED_HOST_SIDE_MIB
+    return max(1.0, ram - max(0.0, host_side) - max(0.0, float(extra_host_mib or 0.0)))
 
 
 def _unified_host_available_mib(
@@ -35589,6 +35605,8 @@ class LlamaCppBackend:
                 _shared_pool_gpus: set[int] = set()
                 # Probed totals, for the unified-memory --fit-target floor at spawn.
                 _probed_total_by_idx: dict[int, int] = {}
+                # Windows integrated CUDA: the commit gap already added to the --fit-target delta.
+                _windows_commit_gap_mib = 0
                 _metal_alongside_shortfall: Optional[tuple[int, int]] = None
                 # A path that never prices the launch must not commit the previous one's plan.
                 self._pending_plan_mib = {}
@@ -36180,6 +36198,7 @@ class LlamaCppBackend:
                     )
                     if any(_commit_fit_by_idx.values()):
                         _commit_gap_mib = max(_commit_fit_by_idx.values())
+                        _windows_commit_gap_mib = _commit_gap_mib
                         # Clamp the slider's margin at the floor first, then add the gap outside
                         # it: a 100% slider's negative delta must not eat into the commit gap.
                         _min_delta = _VRAM_FLOOR_RESERVE_MIB - (
@@ -43936,15 +43955,62 @@ class LlamaCppBackend:
                         _unified_ids = set(_shared_pool_gpus)
                     if all(_idx in _unified_ids for _idx, _free in gpus):
                         _ram_now = self._unified_host_available_mib()
+                        # A CPU-pinned projector and its encode buffer live in the same RAM.
+                        _pinned_host_mib = (
+                            (_mmproj_pinned_bytes / (1024 * 1024) + _MMPROJ_FIT_COMPUTE_MIB)
+                            if _mmproj_pinned_bytes
+                            else 0.0
+                        )
                         # The fitter reads only the GTT heap: keep free whatever RAM cannot back.
                         _unified_fit_floor_mib = max(
                             _unified_fit_margin_mib(_probed_total_by_idx.get(_idx, 0) or _free)
                             + max(
                                 0.0,
-                                _free - (_unified_ram_cap_mib(True, _ram_now) or _free),
+                                _free
+                                - (
+                                    _unified_ram_cap_mib(
+                                        True, _ram_now, extra_host_mib = _pinned_host_mib
+                                    )
+                                    or _free
+                                ),
                             )
                             for _idx, _free in gpus
                         )
+                        if _windows_commit_gap_mib and _unified_fit_floor_mib:
+                            # The fitter reads the driver's free memory, which sits the commit gap
+                            # above this row: the floor is measured from the row, so it adds to the
+                            # gap already in the delta instead of competing with it in a max().
+                            # The gap ends at the commit the row was read against, not the row.
+                            _host_cap = _unified_ram_cap_mib(
+                                True, _ram_now, extra_host_mib = _pinned_host_mib
+                            )
+                            _base_margin = self._fit_target_margin_mib(
+                                auto_fit = auto_fit, fit_target_delta_mib = 0.0
+                            )
+                            _gap_extra = max(
+                                0.0,
+                                max(
+                                    _unified_fit_margin_mib(
+                                        _probed_total_by_idx.get(_idx, 0) or _free
+                                    )
+                                    + max(
+                                        0.0,
+                                        LlamaCppBackend._WINDOWS_COMMIT_FREE_MIB.get(
+                                            int(_idx), _free
+                                        )
+                                        - (_host_cap or float("inf")),
+                                    )
+                                    for _idx, _free in gpus
+                                )
+                                - _base_margin,
+                            )
+                            _fit_target_delta_mib += _gap_extra
+                            if _fit_target_delta_by_idx:
+                                _fit_target_delta_by_idx = {
+                                    _i: _d + _gap_extra
+                                    for _i, _d in _fit_target_delta_by_idx.items()
+                                }
+                            _unified_fit_floor_mib = 0.0
                 _integrity_args = (
                     n_parallel,
                     use_fit,

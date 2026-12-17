@@ -266,7 +266,10 @@ def test_unreadable_ram_keeps_the_gtt_budget():
     assert lc._unified_ram_cap_mib(True, None, env = {}) is None
     assert lc._unified_ram_cap_mib(True, 0, env = {}) is None
     assert lc._unified_ram_cap_mib(False, 61440, env = {}) is None
-    assert lc._unified_ram_cap_mib(True, 61440, env = {}) == 61440
+    # Less the host-side allowance (CPU compute buffer, server), and a CPU-pinned projector.
+    assert lc._unified_ram_cap_mib(True, 61440, env = {}) == 61440 - 2560
+    assert lc._unified_ram_cap_mib(True, 61440, env = {}, extra_host_mib = 1547) == 61440 - 2560 - 1547
+    assert lc._unified_ram_cap_mib(True, 61440, env = {"UNSLOTH_UNIFIED_HOST_SIDE_MIB": "0"}) == 61440
 
 
 def test_gfx1151_gtt_replay_with_drafter_and_projector(tmp_path):

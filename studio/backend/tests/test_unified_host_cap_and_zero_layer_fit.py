@@ -217,3 +217,23 @@ def test_spark_windows_0356_plan_is_not_floored_at_8192(tmp_path, monkeypatch):
     assert ctx >= 32768, ctx
     # The fitter keeps the margin plus what host memory cannot back of the device's free reading.
     assert 71_321 - fit_target <= 52 * 1024 - 2048
+
+
+def test_spark_windows_fitter_reads_the_driver_free_and_keeps_host_headroom(tmp_path, monkeypatch):
+    """0356 at plan time: llama.cpp's fitter reads the driver's 112148 MiB free; Studio capped the
+    row at commit (72343 MiB less its 1022 MiB reserve: 71321) and added the 39805 MiB gap to
+    --fit-target. Physical memory available was 57.6 GB (58950 MiB), below commit, so the fitter
+    could still fill 71.8 GB of a pool that had 57.6 GB: lowest available RAM 1.1 GB on base."""
+    driver_free, commit_free, host = 112_148, 72_343, 58_950
+    monkeypatch.setattr(
+        LlamaCppBackend, "_WINDOWS_COMMIT_FIT_HEADROOM_MIB", {0: driver_free - commit_free}
+    )
+    monkeypatch.setattr(LlamaCppBackend, "_WINDOWS_COMMIT_FREE_MIB", {0: commit_free})
+    monkeypatch.setattr(
+        LlamaCppBackend, "_live_commit_fit_headroom_mib", staticmethod(lambda gaps: dict(gaps))
+    )
+    box = dict(m.SPARK, memory = [(0, 71_321, 112_350)], ram_gib = host / 1024)
+    cmd, fit_target = _plan(tmp_path, monkeypatch, box, host)
+    used = driver_free - fit_target  # what the fitter may fill
+    assert used <= host - 2048, (fit_target, used)
+    assert int(cmd[cmd.index("-c") + 1]) >= 32768
