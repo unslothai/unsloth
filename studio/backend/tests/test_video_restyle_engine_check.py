@@ -38,7 +38,12 @@ def _probe(monkeypatch, *, runs: bool, listing: str, calls: list):
         calls.append(args)
         return listing if runs else None
 
+    def runnable(binary):
+        calls.append(("runnable",))
+        return runs
+
     monkeypatch.setattr("core.inference.sd_cpp_engine.sd_cpp_binary_identifies", identifies)
+    monkeypatch.setattr(sd_cpp_backend, "_server_binary_runnable", runnable)
     monkeypatch.setattr(sd_cpp_backend, "_sd_cpp_probe_output", probe)
 
 
@@ -73,10 +78,10 @@ def test_probe_is_cached_until_the_binary_changes(server, monkeypatch):
     _probe(monkeypatch, runs = True, listing = _CUDA_LISTING, calls = calls)
     vr.engine_problem(str(server))
     vr.engine_problem(str(server))
-    assert len(calls) == 2
+    assert len(calls) == 3
     server.write_bytes(server.read_bytes() + b"rebuilt")
     vr.engine_problem(str(server))
-    assert len(calls) == 4
+    assert len(calls) == 6
 
 
 def test_setup_refuses_an_engine_that_cannot_run_restyle(server, monkeypatch):
@@ -104,6 +109,26 @@ def test_old_build_that_exits_1_on_help_still_counts_as_starting(server, monkeyp
     )
     monkeypatch.setattr(sd_cpp_backend, "_sd_cpp_probe_output", lambda binary, *args: _CUDA_LISTING)
     assert vr.engine_problem(str(server)) is None
+
+
+def test_loader_failure_under_studios_install_dir_does_not_start(server, monkeypatch, tmp_path):
+    import subprocess
+
+    from core.inference import sd_cpp_engine
+
+    binary = tmp_path / "stable-diffusion.cpp" / "sd-master-bin-cuda13" / "sd-server"
+    binary.parent.mkdir(parents = True)
+    binary.write_bytes(server.read_bytes())
+    loader_error = (
+        f"{binary}: error while loading shared libraries: libcudart.so.13: "
+        "cannot open shared object file: No such file or directory\n"
+    )
+    monkeypatch.setattr(sd_cpp_engine, "_IDENTITY_MEMO", {})
+    monkeypatch.setattr(sd_cpp_backend, "_native_start_failure", None)
+    monkeypatch.setattr(
+        subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a[0], 127, "", loader_error)
+    )
+    assert "does not start" in vr.engine_problem(str(binary))
 
 
 @pytest.mark.parametrize("runs, listing", [(False, ""), (True, "no tabs here")])

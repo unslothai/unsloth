@@ -357,6 +357,7 @@ def engine_problem(binary: str) -> Optional[str]:
     """Why a Cosmos3-capable sd-server cannot run Restyle here (does not start, or CPU-only), or None."""
     from core.inference.sd_cpp_backend import (
         _device_listing_identity,
+        _server_binary_runnable,
         sd_cpp_accelerator_device_verdict,
     )
     from core.inference.sd_cpp_engine import sd_cpp_binary_identifies
@@ -366,8 +367,9 @@ def engine_problem(binary: str) -> Optional[str]:
     if key is not None and key in _ENGINE_PROBE_CACHE:
         return _ENGINE_PROBE_CACHE[key]
     problem: Optional[str] = None
-    # Not a clean-exit probe: old builds print their help and exit 1.
-    if not sd_cpp_binary_identifies(binary):
+    # Not a clean-exit probe: old builds print their help and exit 1. Identification alone passes a loader error,
+    # which names the binary's path, and Studio installs under a "stable-diffusion.cpp" directory.
+    if not _server_binary_runnable(binary) or not sd_cpp_binary_identifies(binary):
         # A timeout looks like a loader failure, so this answer is never cached.
         decisive = False
         problem = (
