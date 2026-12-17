@@ -146,7 +146,10 @@ export function ClawHeader({
             {working}
           </span>
         ) : null}
-        <div className="ml-auto flex shrink-0 items-center gap-1">
+        {/* What shows of each control sits 8px inside its edge, as in an icon button, so the gaps
+            read even, as in Chat's icon row: ghost buttons with words get 8px sides (7px plus the
+            border) instead of 12px, and the filled switch, whose own edge shows, an 8px margin. */}
+        <div className="ml-auto flex shrink-0 items-center gap-1 *:data-[variant=ghost]:px-[calc(7px*var(--ui-space-scale,1))]">
           <ClawApprovalTray compact={tight} />
           {status?.thread_id ? <ClawConversationMenu compact={tight} /> : null}
           {status?.running ? (
@@ -170,6 +173,7 @@ export function ClawHeader({
             <Button
               variant="muted"
               size={isMobile ? "icon-sm" : "sm"}
+              className="ml-2"
               disabled={busy !== null}
               onClick={() => void stop()}
               aria-label={t("claw.actions.stop", { name })}
@@ -191,6 +195,7 @@ export function ClawHeader({
             <Button
               variant="primary"
               size={isMobile ? "icon-sm" : "sm"}
+              className="ml-2"
               disabled={busy !== null || !status}
               onClick={() => void start()}
               aria-label={t("claw.actions.start", { name })}
@@ -263,7 +268,7 @@ function ClawContextMeter(): ReactElement | null {
   if (!tokens || !window) return null;
   return (
     <span
-      className="px-1.5 font-mono text-ui-13 tabular-nums text-chat-icon-fg"
+      className="px-2 font-mono text-ui-13 tabular-nums text-chat-icon-fg"
       title={t("claw.status.contextTitle", {
         tokens: formatTokenCountFull(tokens),
         window: formatTokenCountFull(window),
