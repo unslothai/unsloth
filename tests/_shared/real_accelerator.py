@@ -55,8 +55,7 @@ def has_real_cuda() -> bool:
 
 
 def hide_accelerators(env = None):
-    """Spawned gloo ranks: CPU only, also on CUDA / XPU hosts. Sets every device mask in `env` (default
-    os.environ) to no device and returns `env`."""
+    """Hide CUDA and XPU devices in `env` (default os.environ) so spawned gloo ranks stay on CPU."""
     env = os.environ if env is None else env
     env.update(HIDDEN_ACCELERATORS)
     return env

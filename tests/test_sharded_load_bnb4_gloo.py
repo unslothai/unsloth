@@ -14,7 +14,7 @@ if os.environ.get("UNSLOTH_TEST_RANKS_ON_GPU") != "1" and (
     or getattr(multiprocessing.current_process(), "_inheriting", False)
 ):
     from real_accelerator import hide_accelerators
-    hide_accelerators()  # spawned gloo ranks: CPU only, also on GPU / XPU hosts
+    hide_accelerators()
 
 import shutil  # noqa: E402
 import sys  # noqa: E402

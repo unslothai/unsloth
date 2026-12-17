@@ -375,7 +375,6 @@ _PROCESS_GROUP_BACKENDS = {"cuda": "nccl", "xpu": "cpu:gloo,xpu:xccl"}
 
 
 def _local_accelerator(torch):
-    """cuda (CUDA / ROCm) or xpu when that accelerator is available, else None (also under UNSLOTH_FORCE_CPU=1)."""
     if (
         os.environ.get("UNSLOTH_FORCE_CPU", "0") == "1"
         and os.environ.get("UNSLOTH_ALLOW_CPU", "0") != "1"
@@ -390,8 +389,7 @@ def _local_accelerator(torch):
 
 
 def bind_local_cuda_device(environ = None):
-    """Make cuda:LOCAL_RANK (xpu:LOCAL_RANK on Intel XPU) current before device use, else each rank opens a
-    context on device 0."""
+    """Pin LOCAL_RANK's device; otherwise every rank opens a context on device 0."""
     environ = os.environ if environ is None else environ
     try:
         world = int(environ.get("WORLD_SIZE", "1") or "1")
@@ -772,9 +770,7 @@ class ParallelLayout:
         return [(name, size) for name, size in dims if size > 1]
 
     def check_backend(self):
-        """RuntimeError when mesh() would need NCCL (CUDA GPUs; RCCL under the same name on ROCm) or XCCL
-        (Intel XPU), no process group yet, on a PyTorch build without it: before any model loads, instead of
-        failing in init_process_group."""
+        """Fail before any model loads if mesh() needs NCCL (RCCL on ROCm) or XCCL that this build lacks."""
         import torch
         import torch.distributed as dist
 
