@@ -460,6 +460,7 @@ def _check_placement(
     at_train_start = False,
     archs = None,
     device_type = "cuda",
+    amp_bf16 = False,
 ):
     import torch
 
@@ -482,7 +483,9 @@ def _check_placement(
     model = _Placed(device_map) if model is None else model
     if at_train_start:
         # The once-per-train() hook every Unsloth trainer path runs (plain Trainer loop, SFT, RL).
-        model_utils._unsloth_reset_stray_compile_cache(types.SimpleNamespace(model = model))
+        model_utils._unsloth_reset_stray_compile_cache(
+            types.SimpleNamespace(model = model, args = types.SimpleNamespace(bf16 = amp_bf16))
+        )
     else:
         model_utils.check_mixed_gpu_placement(model, dtype)
     return disabled
@@ -1019,3 +1022,33 @@ def test_a_lone_gfx10_still_refuses_bf16_layers_at_train_start(monkeypatch):
             model = _ParamsOn("cuda:0", dtype = torch.bfloat16),
             at_train_start = True,
         )
+
+
+@pytest.mark.parametrize(
+    "device_type, amp_bf16, raises",
+    [
+        ("hip", True, True),  # fp32 weights, but bf16 autocast runs bf16 matmuls on the iGPU
+        ("hip", False, False),
+        ("cuda", True, False),
+    ],
+)
+def test_bf16_autocast_over_fp32_layers_on_a_gfx10_stops_training(
+    monkeypatch, device_type, amp_bf16, raises
+):
+    import torch
+
+    import unsloth.models._utils as model_utils
+
+    kwargs = dict(
+        archs = R9700_AND_IGPU if device_type == "hip" else None,
+        device_type = device_type,
+        model = _ParamsOn("cuda:0", "cuda:2", dtype = torch.float32),
+        at_train_start = True,
+        amp_bf16 = amp_bf16,
+    )
+    caps = [(12, 0)] * 3 if device_type == "hip" else [SM90, SM90, (7, 5)]
+    if raises:
+        with pytest.raises(model_utils.UnsupportedBf16PlacementError):
+            _check_placement(monkeypatch, caps, None, None, **kwargs)
+    else:
+        _check_placement(monkeypatch, caps, None, None, **kwargs)

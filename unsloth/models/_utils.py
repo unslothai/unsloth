@@ -449,7 +449,7 @@ def _unsloth_reset_stray_compile_cache(self):
         return
     # The model may have moved (.to(), Trainer placement) since the load-time check.
     try:
-        check_mixed_gpu_placement(model, live = True)
+        check_mixed_gpu_placement(model, live = True, amp_bf16 = _trainer_amp_bf16(self))
     except UnsupportedBf16PlacementError:
         raise
     except Exception:
@@ -2340,6 +2340,14 @@ def _bf16_weights_on(model, indices):
     return None
 
 
+def _trainer_amp_bf16(trainer):
+    """True when the Trainer will autocast to bf16: fp32 weights then still run bf16 matmuls."""
+    try:
+        return getattr(getattr(trainer, "args", None), "bf16", False) is True
+    except Exception:
+        return False
+
+
 class UnsupportedBf16PlacementError(RuntimeError):
     """bf16 weights on a gfx10 card: train-start hooks re-raise it instead of swallowing it."""
 
@@ -2348,6 +2356,7 @@ def check_mixed_gpu_placement(
     model,
     dtype = None,
     live = False,
+    amp_bf16 = False,
 ):
     """bf16 and the compile switches answer for the current device; check where the load really
     put the weights. A card that cannot compile turns Dynamo off before the first forward, and
@@ -2355,7 +2364,7 @@ def check_mixed_gpu_placement(
     too: the current device may have changed since import. One-GPU hosts walk nothing, except on
     HIP, where a lone gfx10 still gets the bf16 check; the capability reads hit the per-device
     cache. live: called when training starts, after a later .to() or Trainer placement, so the
-    parameters are read too (see _placed_gpu_indices)."""
+    parameters are read too (see _placed_gpu_indices). amp_bf16: the Trainer autocasts to bf16."""
     single = DEVICE_COUNT <= 1
     if DEVICE_TYPE not in ("cuda", "hip") or (single and DEVICE_TYPE != "hip"):
         return
@@ -2400,12 +2409,14 @@ def check_mixed_gpu_placement(
         )
     if no_bf16 and dtype is None and live:
         dtype = _bf16_weights_on(model, set(no_bf16))
+    if no_bf16 and amp_bf16 and DEVICE_TYPE == "hip":
+        dtype = torch.bfloat16
     if no_bf16 and dtype == torch.bfloat16 and DEVICE_TYPE == "hip":
         # gfx10 has no bf16 dot: Triton ends the process with no Python error (#7922), so stop here.
         raise UnsupportedBf16PlacementError(
             f"Unsloth: the model has bfloat16 layers on {', '.join(map(_name, no_bf16))}, which has "
-            "no bfloat16 and crashes in Triton. Load with dtype = torch.float16, or hide that GPU "
-            "with HIP_VISIBLE_DEVICES."
+            "no bfloat16 and crashes in Triton. Load with dtype = torch.float16 and train with "
+            "fp16 = True, or hide that GPU with HIP_VISIBLE_DEVICES."
         )
     if no_bf16 and dtype == torch.bfloat16:
         print(

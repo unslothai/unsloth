@@ -33,6 +33,7 @@ from ._utils import (
     maybe_prefetch_hf_snapshot,
     _mark_full_finetuning,
     check_mixed_gpu_placement,
+    _trainer_amp_bf16,
 )
 import inspect
 import json
@@ -3498,7 +3499,11 @@ def _patch_sentence_transformer_trainer():
     def _check_live_placement(trainer):
         # A CPU-loaded model reaches its card only here: check before the deferred compile's first forward.
         try:
-            check_mixed_gpu_placement(getattr(trainer, "model", None), live = True)
+            check_mixed_gpu_placement(
+                getattr(trainer, "model", None),
+                live = True,
+                amp_bf16 = _trainer_amp_bf16(trainer),
+            )
         except Exception as e:
             if type(e).__name__ == "UnsupportedBf16PlacementError":
                 raise
