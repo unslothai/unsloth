@@ -127,9 +127,7 @@ _LTX2_CONNECTOR_RENAMES = {
 LTX2_CONNECTORS = "connectors."
 
 
-# Kohya / sd-scripts spelling of the same modules (``lora_unet_`` + the dotted path with every dot an underscore, as
-# community-trained LTX-2.5 LoRAs ship). Module names hold underscores too, so each layout is matched whole; the dotted
-# result then takes the original-name renames above. Both the ltx-core and the diffusers top-level names are spelled.
+# Kohya ``lora_unet_`` spellings (dots as underscores). Module names hold underscores too, so match each layout whole.
 _LTX2_ATTN = r"attn[12]|audio_attn[12]|audio_to_video_attn|video_to_audio_attn"
 _LTX2_ADALN = (
     r"(?:audio_)?(?:prompt_)?adaln_single|av_ca_(?:video_scale_shift|audio_scale_shift|a2v_gate|v2a_gate)_adaln_single"
@@ -188,7 +186,6 @@ _LTX2_KOHYA_MODULES = tuple(
 
 
 def ltx2_kohya_module(module: str) -> Optional[str]:
-    """The dotted LTX-2 module path a kohya ``lora_unet_`` module name spells, else None."""
     if not module.startswith("lora_unet_"):
         return None
     flat = module[len("lora_unet_") :]
@@ -214,8 +211,7 @@ def ltx2_lora_keys_enabled(family: Optional[str]) -> bool:
 
 def ltx2_module_name(module: str) -> str:
     """The diffusers name of an LTX-2 LoRA module: ``connectors.<path>`` for the text connectors, else the denoiser
-    path. Diffusers names (Studio-trained adapters) come back unchanged; kohya ``lora_unet_`` names are spelled back
-    first (``ltx2_kohya_module``)."""
+    path. Kohya ``lora_unet_`` names are spelled back first."""
     module = ltx2_kohya_module(module) or module
     if module.startswith(LTX2_CONNECTORS):
         return module

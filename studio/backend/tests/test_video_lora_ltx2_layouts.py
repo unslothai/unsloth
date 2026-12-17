@@ -461,9 +461,7 @@ def test_read_deltas_keeps_16_bit_factors_as_stored(tmp_path):
     assert a.dtype == b.dtype == torch.bfloat16
 
 
-# The 26 module names (block indices folded to 0) of a published kohya-layout LTX-2.5 LoRA, from its header:
-# CQdesign/LTX-2.5-CQ-Video-and-Image-Enhancer-LoRAs:ltx2.5-CQ-enhancer-lora-V2.safetensors (lora_down / lora_up,
-# a scalar .alpha per module, rank 65, no metadata).
+# Module names of CQdesign/LTX-2.5-CQ-Video-and-Image-Enhancer-LoRAs (kohya layout), block indices folded to 0.
 _KOHYA_LTX25_PUBLISHED = [
     f"lora_unet_transformer_blocks_0_{attn}_{proj}"
     for attn in (
@@ -479,7 +477,6 @@ _KOHYA_LTX25_PUBLISHED = [
 
 
 def _write_kohya(path, flat_modules, shapes, alpha):
-    """A kohya-layout file: ``<flat>.lora_down.weight`` / ``.lora_up.weight`` and a scalar ``.alpha``."""
     g = torch.Generator().manual_seed(1)
     st = {}
     for flat, (out_f, in_f) in zip(flat_modules, shapes):
@@ -492,14 +489,12 @@ def _write_kohya(path, flat_modules, shapes, alpha):
 
 @pytest.mark.parametrize("source", PUBLISHED)
 def test_kohya_spelling_of_published_layouts_bakes_like_the_reference_mapping(tmp_path, source):
-    """Every published module, spelled the kohya way (``lora_unet_`` + dots as underscores), lands on the same diffusers
-    Linear as its dotted name, scaled by alpha / rank."""
     entry = _published()[source]
     family = _FAMILY[entry["version"]]
     transformer, connectors = _models(entry["version"])
     modules = entry["modules"]
     shapes, ref = _linear_shapes(transformer, connectors, modules)
-    # kohya spells the module path without the checkpoint's ``diffusion_model.`` prefix
+    # kohya omits the checkpoint's ``diffusion_model.`` prefix
     flat = ["lora_unet_" + m.removeprefix("diffusion_model.").replace(".", "_") for m in modules]
     path = tmp_path / "kohya.safetensors"
     st = _write_kohya(path, flat, [shapes[m] for m in modules], alpha = 1.0)
@@ -526,7 +521,6 @@ def test_kohya_spelling_of_published_layouts_bakes_like_the_reference_mapping(tm
 
 
 def test_published_kohya_ltx25_lora_bakes_into_the_denoiser(tmp_path):
-    """The real kohya LTX-2.5 layout (the CQ enhancer's 26 block modules) bakes onto the diffusers block Linears."""
     transformer, connectors = _models("2.5")
     layers = dict(transformer.named_modules())
     dotted = [video_lora.ltx2_kohya_module(f) for f in _KOHYA_LTX25_PUBLISHED]
@@ -563,7 +557,6 @@ def test_kohya_names_spell_back_whole_or_not_at_all():
     assert video_lora.ltx2_module_name(
         "lora_unet_video_embeddings_connector_transformer_1d_blocks_3_attn1_to_gate_logits"
     ) == ("connectors.video_connector.transformer_blocks.3.attn1.to_gate_logits")
-    # Unknown or partial spellings stay as they are (the bake then refuses them as layers the model lacks).
     for name in (
         "lora_unet_blocks_0_self_attn_q",
         "lora_unet_transformer_blocks_0_attn1",
