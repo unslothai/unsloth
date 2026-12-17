@@ -179,6 +179,35 @@ def test_gradients_flow_through_onloaded_layer():
     torch.testing.assert_close(x.grad, ref_grad)
 
 
+class _EmbedModel(_Model):
+    def __init__(self):
+        super().__init__()
+        self.embed_tokens = torch.nn.Embedding(32, 16)
+
+    def forward(self, ids):
+        return super().forward(self.embed_tokens(ids))
+
+
+def test_offloaded_embedding_stays_with_its_own_hook():
+    # Embeddings are called normally; holding them for the whole forward would only add memory.
+    onload = _load_onload()
+    torch.manual_seed(0)
+    model = _EmbedModel()
+    ids = torch.randint(0, 32, (2, 5))
+    with torch.no_grad():
+        ref = model(ids)
+    _offload(model, ["embed_tokens", "norm"])
+    onload.install_accelerate_onload(model)
+    assert model.__dict__["_unsloth_accelerate_onload"] == (model.norm,)
+    seen = []
+    model.layers[0].register_forward_pre_hook(
+        lambda m, a: seen.append(model.embed_tokens.weight.device.type)
+    )
+    with torch.no_grad():
+        torch.testing.assert_close(model(ids), ref)
+    assert seen == ["meta"]
+
+
 def _calls(tree, name):
     return [
         n
