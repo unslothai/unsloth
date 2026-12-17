@@ -150,6 +150,17 @@ def _chat(text):
     return [{"role": "assistant", "content": text}]
 
 
+def test_numeric_match_preserves_math_minus():
+    for mode in ("auto", "last_number"):
+        spec = {"type": "numeric_match", "extract": mode}
+        assert _score(
+            spec,
+            [_chat("−3"), "3", "-3", "−3", "1e−3", "−1/2", r"\frac{1}{−2}", "−.5"],
+            ["-3", "−3", "−3", "3", "0.001", "-0.5", "-0.5", "0.5"],
+        ) == [1, 0, 1, 0, 1, 1, 1, 0]
+    assert _score({"type": "exact_match"}, ["−3"], ["-3"]) == [0]
+
+
 def test_numeric_match_compares_whole_fractions():
     spec = {"type": "numeric_match"}
     answers = ["1/2", "1/2", "1/2", "1/2", "2", "0", "0", "1/2", "0.5", "-0.5", "1/2"]
