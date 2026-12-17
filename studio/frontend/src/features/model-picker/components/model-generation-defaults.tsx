@@ -232,11 +232,12 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
         {/* One line until it holds more: the box grows with its content. */}
         <Textarea
           id={promptId}
-          rows={1}
+          rows={2}
           value={shownPrompt}
           disabled={!loaded || busy}
-          placeholder="Example: Only answer in rhymes"
-          className="max-h-48 min-h-10 flex-1 overflow-y-auto rounded-lg px-3 py-2.5"
+          placeholder="Example: You are a concise, friendly assistant. Answer in plain language and say when you are unsure."
+          // Two lines to start, growing with the prompt.
+          className="max-h-48 min-h-[calc(3em+1.25rem)] flex-1 overflow-y-auto rounded-lg px-3 py-2.5"
           onChange={(event) => setPrompt(event.target.value)}
         />
         <Button

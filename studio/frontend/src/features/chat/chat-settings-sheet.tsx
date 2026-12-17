@@ -1569,8 +1569,7 @@ export function ChatSettingsPanel({
           ) : (
           <div
             className={cn(
-              // Two lines of the prompt (2 x leading-relaxed + py-2.5); a longer one opens the editor on click.
-              "panel-text-surface h-[calc(3.25em+1.25rem)] w-full overflow-hidden corner-squircle text-ui-13",
+              "panel-text-surface w-full overflow-hidden !rounded-lg",
               systemPromptOverflows && "cursor-pointer",
             )}
           >
@@ -1590,7 +1589,8 @@ export function ChatSettingsPanel({
               placeholder={t("runSettings.systemPrompt.placeholder")}
               aria-label={t("runSettings.systemPrompt.label")}
               className={cn(
-                "block size-full resize-none bg-transparent px-3.5 py-2.5 text-left text-ui-13 font-medium leading-relaxed text-nav-fg outline-none placeholder:text-muted-foreground",
+                // Two lines to start, growing with the prompt; past the cap a click opens the editor.
+                "block field-sizing-content min-h-[calc(3.25em+1.25rem)] max-h-[calc(9.75em+1.25rem)] w-full resize-none overflow-y-auto bg-transparent px-3.5 py-2.5 text-left text-ui-13 font-medium leading-relaxed text-nav-fg outline-none [scrollbar-width:thin] placeholder:text-muted-foreground",
                 systemPromptOverflows && "cursor-pointer",
               )}
             />
