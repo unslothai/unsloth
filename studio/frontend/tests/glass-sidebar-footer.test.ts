@@ -33,7 +33,6 @@ test("the sidebar footer fade paints nothing over a glass or patterned sidebar",
 		);
 		assert.ok(masked && /(^|[^-])mask-image:[^;]*transparent calc\(100% - 8px\)/.test(masked.body), scope);
 	}
-	// The list carries the fade's state itself, so no rule reaches it through a :has() on the sidebar.
 	assert.match(sidebar, /if \(el\.dataset\.footerFade !== visible\) el\.dataset\.footerFade = visible;/);
 	assert.ok(!rules.some((r) => r.selector.includes(`:has(${fade}`)));
 	// Glass over an opaque sidebar (no image on that route) keeps the fade.

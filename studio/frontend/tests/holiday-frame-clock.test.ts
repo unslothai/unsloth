@@ -4,7 +4,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-// A fake display: rAF callbacks run on the next vsync, timers at their due time.
 const g = globalThis as Record<string, unknown>;
 let now = 0;
 let vsync = 1000 / 60;
@@ -97,7 +96,6 @@ test("the holiday clock draws about 30 times a second and wakes the main thread 
         `${hz} Hz gap ${gap}`,
       );
     }
-    // Two subscribers share one wake-up per draw, far below one per vsync.
     assert.ok(
       rafRequests <= draws.length + 2,
       `${hz} Hz: ${rafRequests} rAF for ${draws.length} draws`,
