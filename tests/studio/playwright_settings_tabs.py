@@ -44,6 +44,7 @@ TABS = [
     "browser",
     "computer-use",
     "characters",
+    "assistants",
     "debugging",
     "sandbox",
     "about",
