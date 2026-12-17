@@ -1,0 +1,283 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""A served ROCm/CUDA OOM grows --fit-target only on the device it names, ROCm children keep a BLAS
+reserve per device, and a load that keeps running out of memory stops respawning (discussion 213)."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+import threading
+
+import pytest
+
+import core.inference.llama_cpp as llama_cpp
+from core.inference.llama_cpp import GgufLoadIntent, LlamaCppBackend
+
+# Lines from the discussion-213 report (3x ROCm, DeepSeek-V4.1-Flash UD-IQ2_XXS, Studio manual mode).
+FOUND = "0.00.100.000 I ggml_cuda_init: found 3 ROCm devices (Total VRAM: 147456 MiB):"
+READY = "7.55.772.989 I srv  server_run_i: model loaded"
+LOAD_OOM = [
+    "7.54.782.754 E ggml_backend_cuda_buffer_type_alloc_buffer: allocating 120.00 MiB on device 2: "
+    "cudaMalloc failed: out of memory",
+    "7.54.782.757 E ggml_backend_buft_alloc_buffer_n_default: failed to allocate ROCm2 buffer of size 125829120",
+]
+ROCM_OOM = [
+    "21.55.142.608 E ROCm error: out of memory",
+    "21.55.142.614 E   current device: 2, in function cublas_handle at "
+    "/home/runner/work/llama.cpp/llama.cpp/llama.cpp/ggml/src/ggml-cuda/common.cuh:1620",
+    "21.55.142.615 E   hipMalloc(&cublas_workspaces[device][curr_stream_no], cublas_workspace_sizes[device])",
+]
+ARGV = [
+    "/x/llama-server",
+    "-m",
+    "/m/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf",
+    "--parallel",
+    "4",
+    "--flash-attn",
+    "on",
+    "-c",
+    "1040768",
+    "--fit",
+    "on",
+    "--kv-unified",
+    "--fit-ctx",
+    "1040768",
+    "--fit-target",
+    "512",
+    "--model-draft",
+    "/m/dspark.gguf",
+    "--spec-type",
+    "draft-dspark",
+    "--mmproj",
+    "/m/mmproj-F16.gguf",
+]
+INTENT = GgufLoadIntent(
+    gguf_path = "/m.gguf",
+    model_identifier = "m",
+    n_ctx = 1040768,
+    n_parallel = 4,
+    gpu_memory_mode = "manual",
+)
+
+
+@pytest.fixture(autouse = True)
+def _studio_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio_home"))
+    for k in (
+        "UNSLOTH_OOM_RESPAWN_PER_DEVICE",
+        "UNSLOTH_ROCM_BLAS_MARGIN_MIB",
+        "UNSLOTH_GPU_OOM_MAX_RESPAWNS",
+        "UNSLOTH_GPU_OOM_FALLBACK",
+        "LLAMA_ARG_DEVICE",
+        "LLAMA_ARG_RPC",
+    ):
+        monkeypatch.delenv(k, raising = False)
+
+
+def _fitt(cmd):
+    return cmd[len(cmd) - 1 - cmd[::-1].index("--fit-target") + 1]
+
+
+def _dead_child(lines, args):
+    code = "".join(f"print({line!r}, flush = True)\n" for line in lines)
+    proc = subprocess.Popen(
+        [sys.executable, "-c", code or "pass"], stdout = subprocess.PIPE, text = True
+    )
+    proc.wait(timeout = 30)
+    proc.args = list(args)  # what llama-server was launched with
+    return proc
+
+
+def _drain(backend, proc):
+    backend._process = proc
+    backend._stdout_thread = threading.Thread(target = backend._drain_stdout, daemon = True)
+    backend._stdout_thread.start()
+    backend._stdout_thread.join(timeout = 30)
+
+
+def _flag(cmd, name):
+    return cmd[cmd.index(name) + 1] if name in cmd else None
+
+
+def _recovering_backend(hip = True, n_gpus = 3):
+    """A backend whose load_model rebuilds the manual-mode argv the way the planner prices it
+    (scalar --fit-target from _fit_target_margin_mib plus the OOM headroom), then spawns through
+    the same spawn-time hook a real load uses; every child dies of the reporter's OOM."""
+    backend = LlamaCppBackend()
+    backend._model_identifier = "unsloth/DeepSeek-V4.1-Flash-1214-GGUF"
+    backend._server_socket_is_open = lambda: False
+    spawned = []
+
+    def fake_load_model(intent):
+        planned = LlamaCppBackend._fit_target_margin_mib(
+            auto_fit = True, fit_target_delta_mib = backend._gpu_oom_headroom_mib(intent)
+        )
+        cmd = list(ARGV)
+        cmd[cmd.index("--fit-target") + 1] = str(int(planned))
+        cmd[cmd.index("-c") + 1] = cmd[cmd.index("--fit-ctx") + 1] = str(intent.n_ctx)
+        cmd[cmd.index("--parallel") + 1] = str(intent.n_parallel)
+        if intent.speculative_type == "off":
+            for flag in ("--model-draft", "--spec-type"):
+                at = cmd.index(flag)
+                del cmd[at : at + 2]
+        if intent.gpu_layers >= 0:
+            cmd += ["-ngl", str(intent.gpu_layers)]
+        backend._speculative_type = _flag(cmd, "--spec-type")
+        backend._gpu_offload_layers = (43, 44)
+        backend._effective_parallel_slots = intent.n_parallel
+        backend._detected_gpu_count = n_gpus
+        hook = getattr(backend, "_device_fit_target_argv", None)
+        if hook is not None:
+            cmd = hook(cmd, {}, None)
+        spawned.append(cmd)
+        _drain(backend, _dead_child([FOUND, *LOAD_OOM, READY, *ROCM_OOM], cmd))
+        backend._healthy = True
+        backend._last_load_intent = intent
+        return True
+
+    backend.load_model = fake_load_model
+    return backend, spawned
+
+
+@pytest.fixture
+def hip_binary(monkeypatch):
+    monkeypatch.setattr(llama_cpp, "_bundled_hip_present", lambda _d: True)
+    monkeypatch.setattr(llama_cpp, "_llama_lib_dir", lambda b: __import__("pathlib").Path("/x"))
+
+
+def _run(backend, spawned, n):
+    backend.load_model(INTENT)
+    results = []
+    for _ in range(n):
+        results.append(backend._respawn_if_dead())
+    return [_fitt(c) for c in spawned], results
+
+
+def test_drain_reads_the_oom_device_and_the_device_count():
+    backend = LlamaCppBackend()
+    proc = _dead_child([FOUND, *LOAD_OOM, READY, *ROCM_OOM], ARGV)
+    _drain(backend, proc)
+    assert backend._gpu_oom_process is proc
+    assert backend._gpu_oom_device == (proc, 2)
+    assert backend._child_gpu_count == (proc, 3)
+
+
+def test_startup_oom_device_is_not_a_served_oom():
+    backend = LlamaCppBackend()
+    proc = _dead_child([FOUND, *LOAD_OOM, "0.1 E   current device: 1, in function x", READY], ARGV)
+    _drain(backend, proc)
+    assert getattr(backend, "_gpu_oom_process", None) is not proc
+    assert getattr(backend, "_gpu_oom_device", None) is None
+
+
+def test_discussion_213_respawns_grow_the_crashed_device_then_fall_back(hip_binary):
+    backend, spawned = _recovering_backend()
+    margins, results = _run(backend, spawned, 8)
+    # First spawn: 512 manual-mode margin plus the 512 MiB ROCm BLAS reserve on every device.
+    assert margins[0] == "1024"
+    # Device 2 doubles from what the crashed child kept; devices 0 and 1 keep their margin.
+    assert margins[1:4] == ["1024,1024,2048", "1024,1024,4096", "1024,1024,8192"]
+    # Past the cap: drafter off, then half the context and slots, then fewer GPU layers.
+    assert margins[4:] == ["1024,1024,16384"] * 3
+    assert "--model-draft" in spawned[3] and "--model-draft" not in spawned[4]
+    assert (_flag(spawned[4], "-c"), _flag(spawned[4], "--parallel")) == ("1040768", "4")
+    assert (_flag(spawned[5], "-c"), _flag(spawned[5], "--parallel")) == ("520384", "2")
+    assert _flag(spawned[5], "--fit-ctx") == "520384"
+    assert _flag(spawned[5], "-ngl") is None and _flag(spawned[6], "-ngl") == "32"
+    assert results == [True] * 6 + [False, False]
+    assert "32 GPU layers" in backend.last_load_warning
+
+
+def test_fallback_kill_switch_stops_at_the_cap(hip_binary, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_GPU_OOM_FALLBACK", "0")
+    backend, spawned = _recovering_backend()
+    _margins, results = _run(backend, spawned, 5)
+    assert results == [True, True, True, False, False]
+    assert all("--model-draft" in c for c in spawned)
+
+
+def test_single_rocm_gpu_keeps_its_margin(hip_binary):
+    backend, spawned = _recovering_backend(n_gpus = 1)
+    backend.load_model(INTENT)
+    assert _fitt(spawned[0]) == "512"
+
+
+def test_kill_switches_restore_the_uniform_growth(hip_binary, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_OOM_RESPAWN_PER_DEVICE", "0")
+    monkeypatch.setenv("UNSLOTH_ROCM_BLAS_MARGIN_MIB", "0")
+    monkeypatch.setenv("UNSLOTH_GPU_OOM_MAX_RESPAWNS", "0")
+    backend, spawned = _recovering_backend()
+    margins, results = _run(backend, spawned, 5)
+    assert margins == ["512", "1536", "2560", "3584", "3584", "3584"]
+    assert all("--model-draft" in c for c in spawned)
+    assert all(results)
+
+
+def test_cuda_child_gets_no_blas_reserve_but_per_device_growth(monkeypatch):
+    monkeypatch.setattr(llama_cpp, "_bundled_hip_present", lambda _d: False)
+    monkeypatch.setattr(llama_cpp, "_llama_lib_dir", lambda b: __import__("pathlib").Path("/x"))
+    backend, spawned = _recovering_backend()
+    margins, _ = _run(backend, spawned, 2)
+    assert margins == ["512", "512,512,1536", "512,512,3072"]
+
+
+@pytest.mark.parametrize(
+    "cmd_tail, env, kw, want",
+    [
+        (["--fit-target", "512"], {}, dict(hip_child = True, n_devices = 3), "1024"),
+        (["--fit-target", "512"], {}, dict(hip_child = True, n_devices = 1), "512"),
+        (["--fit-target", "512"], {}, dict(hip_child = False, n_devices = 3), "512"),
+        (["--fit-target", "512,2048"], {}, dict(hip_child = True, n_devices = 2), "1024,2560"),
+        (["--fit", "off", "--fit-target", "512"], {}, dict(hip_child = True, n_devices = 3), "512"),
+        # Device 0 alone: a single value would broadcast, so it is spelled as a list.
+        (
+            ["--fit-target", "1536"],
+            {},
+            dict(hip_child = False, n_devices = 0, oom_margins = {0: 2048}, uniform_headroom_mib = 1024),
+            "2048,512",
+        ),
+        # --device re-indexes the list: the reserve still broadcasts, the device growth is dropped.
+        (
+            ["--device", "ROCm1,ROCm2", "--fit-target", "512"],
+            {},
+            dict(hip_child = True, n_devices = 3, oom_margins = {1: 4096}),
+            "1024",
+        ),
+        (["--fit-target", "abc"], {}, dict(hip_child = True, n_devices = 3), "abc"),
+    ],
+    ids = [
+        "rocm-scalar",
+        "rocm-1gpu",
+        "cuda-3gpu",
+        "rocm-list",
+        "fit-off",
+        "device0",
+        "device-flag",
+        "garbage",
+    ],
+)
+def test_fit_target_device_argv(cmd_tail, env, kw, want):
+    cmd = ["/x/llama-server", *cmd_tail]
+    assert _fitt(llama_cpp._fit_target_device_argv(cmd, env, **kw)) == want
+
+
+def test_blas_margin_env(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_ROCM_BLAS_MARGIN_MIB", "256")
+    cmd = ["/x/llama-server", "--fit-target", "512"]
+    assert _fitt(llama_cpp._fit_target_device_argv(cmd, {}, hip_child = True, n_devices = 3)) == "768"
+
+
+def test_no_fit_target_flag_is_left_alone():
+    cmd = ["/x/llama-server", "-m", "/m.gguf"]
+    assert llama_cpp._fit_target_device_argv(cmd, {}, hip_child = True, n_devices = 3) == cmd
+
+
+def test_unload_clears_the_device_margins_and_respawn_count(hip_binary):
+    backend, spawned = _recovering_backend()
+    _run(backend, spawned, 1)
+    assert backend._gpu_oom_device_margins is not None
+    backend.unload_model()
+    assert backend._gpu_oom_device_margins is None
+    assert backend._gpu_oom_respawns is None
