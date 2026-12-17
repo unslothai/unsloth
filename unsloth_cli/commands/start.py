@@ -7271,9 +7271,9 @@ def _with_user_hermes_mcp_servers(config: dict, home: Path, found: tuple) -> Non
         config.pop("mcp_servers", None)
     sources = ((source, set()), (built, _hermes_mcp_manifest(built)[2] if built else set()))
     owned = _carry_hermes_mcp_env(home, config.get("mcp_servers", {}), sources)
-    (home / _HERMES_MCP_MANIFEST).write_text(
+    _write_app_file(
+        home / _HERMES_MCP_MANIFEST,
         json.dumps({"origin": configured, "servers": sorted(servers), "env": owned}) + "\n",
-        encoding = "utf-8",
     )
 
 
@@ -7552,9 +7552,15 @@ def _link_hermes_user_files(home: Path, source: Path) -> None:
         )
         source.mkdir(parents = True, exist_ok = True, mode = 0o700)
         keep = _hermes_linked_entries(home, source)
+        # A pristine fallback is safe to refresh even when the native entry
+        # is a link. Backup rechecks the digest after moving the copy aside.
+        for name in keep.intersection(state):
+            with contextlib.suppress(OSError):
+                if _hermes_copy_digest(home / name) == state[name]:
+                    keep.remove(name)
     except (OSError, RuntimeError) as exc:
         typer.echo(f"Warning: couldn't prepare Hermes links in {home}: {exc}", err = True)
-        _write_private_json(manifest, state)
+        _write_app_file(manifest, json.dumps(state, indent = 2) + "\n")
         return
     for name in _HERMES_USER_FILES:
         if name in keep:
@@ -7587,7 +7593,7 @@ def _link_hermes_user_files(home: Path, source: Path) -> None:
                 state[name] = digest
         except (OSError, RuntimeError) as exc:
             typer.echo(f"Warning: couldn't link {entry} into the Hermes session: {exc}", err = True)
-    _write_private_json(manifest, state)
+    _write_app_file(manifest, json.dumps(state, indent = 2) + "\n")
 
 
 def _hermes_env_key(line: str) -> str:

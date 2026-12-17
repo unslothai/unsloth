@@ -8539,9 +8539,42 @@ def test_hermes_persisted_home_hands_its_files_to_the_user_home(fake_studio, tmp
     ]
 
 
-def test_hermes_user_files_without_symlinks(fake_studio, tmp_path, monkeypatch):
+def test_hermes_failed_profile_refresh_preserves_manifest(fake_studio, tmp_path, monkeypatch):
+    pytest.importorskip("yaml")
+    root = _seed_hermes_user_home(monkeypatch, tmp_path)
+    (root / "active_profile").write_text("work")
+    runner = CliRunner()
+    argv = ["hermes", "--no-launch"]
+    assert runner.invoke(start.start_app, argv).exit_code == 0
+    home = tmp_path / "agents" / "hermes"
+    manifest = home / start._HERMES_USER_FILES_MANIFEST
+    previous = manifest.read_bytes()
+    replace = os.replace
+
+    def fail_refresh(src, dst):
+        if Path(dst) == manifest:
+            raise OSError(errno.ENOSPC, "disk full")
+        return replace(src, dst)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", fail_refresh)
+        with pytest.raises(OSError, match = "disk full"):
+            start._link_hermes_user_files(home, root / "profiles" / "work")
+    assert manifest.read_bytes() == previous
+    assert start._hermes_session_home(home, root / "profiles" / "work") == home
+
+
+@pytest.mark.parametrize("linked_soul", [True, False])
+def test_hermes_user_files_without_symlinks(fake_studio, tmp_path, monkeypatch, linked_soul):
     pytest.importorskip("yaml")
     user = _seed_hermes_user_home(monkeypatch, tmp_path)
+    if linked_soul:
+        soul = user / "SOUL.md"
+        soul.rename(user / "personality")
+        try:
+            soul.symlink_to("personality")
+        except OSError:
+            pytest.skip("needs symlink privilege")
     junctions = []
     real_junction = start._create_directory_junction
 
