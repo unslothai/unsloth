@@ -229,7 +229,7 @@ const DARK_INVERT = new Set(["notion", "github", "intercom"]);
 const DARK_VARIANT = new Set(["posthog"]);
 
 // Bump when replacing a file under connector-logos: Studio serves them with max-age=86400.
-const LOGO_VERSION = 4;
+const LOGO_VERSION = 5;
 
 function connectorLogoSrc(connectorId: string | null | undefined): string | undefined {
   const base = import.meta.env.BASE_URL;
