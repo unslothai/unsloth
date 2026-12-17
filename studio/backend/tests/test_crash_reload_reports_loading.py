@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import time
 
 import pytest
 
@@ -214,3 +215,29 @@ def test_a_respawn_that_gives_up_ends_the_recovery(monkeypatch, failure):
         assert b._respawn_if_dead() is False
     assert b.crash_reload_model is None
     assert asyncio.run(inference_route.get_status("tester")).loading == []
+
+
+def test_a_keyed_cancel_stops_its_waiter_during_a_long_reload(monkeypatch):
+    from types import SimpleNamespace
+
+    backend = SimpleNamespace(crash_reload_model = MODEL)
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: backend)
+    monkeypatch.setattr(inference_route, "_PENDING_CANCEL_TTL_S", 0.2)
+
+    async def exercise():
+        waiting = asyncio.create_task(inference_route._await_crash_reload(None, "stop-me-1234"))
+        other = asyncio.create_task(inference_route._await_crash_reload(None, "keep-me-1234"))
+        await asyncio.sleep(0.05)
+        try:
+            assert inference_route._cancel_by_cancel_id_or_stash("stop-me-1234") == 0
+            await asyncio.sleep(0.5)
+            inference_route._prune_pending(time.monotonic())
+            with pytest.raises(inference_route.HTTPException) as exc:
+                await asyncio.wait_for(waiting, 1)
+            assert exc.value.status_code == 409
+            assert not other.done()
+        finally:
+            backend.crash_reload_model = None
+            await asyncio.wait_for(other, 1)
+
+    asyncio.run(exercise())

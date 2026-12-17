@@ -10336,11 +10336,15 @@ def get_llama_cpp_backend() -> LlamaCppBackend:
 _CRASH_RELOAD_WAIT_S = 600.0
 
 
-async def _await_crash_reload(request: Optional[Request] = None) -> None:
+async def _await_crash_reload(
+    request: Optional[Request] = None, cancel_id: Optional[str] = None
+) -> None:
     llama_backend = get_llama_cpp_backend()
     if getattr(llama_backend, "crash_reload_model", None) is None:
         return
     cancelled = getattr(getattr(request, "state", None), "generation_cancel_event", None)
+    # Not yet registered, so a keyed cancel is only stashed, and expires before a long reload ends.
+    cancel_key = _account_cancel_key(cancel_id) if cancel_id else None
     disconnected = getattr(request, "is_disconnected", None)
     loop = asyncio.get_running_loop()
     deadline = loop.time() + _CRASH_RELOAD_WAIT_S
@@ -10348,6 +10352,11 @@ async def _await_crash_reload(request: Optional[Request] = None) -> None:
     while True:
         if cancelled is not None and cancelled.is_set():
             raise HTTPException(status_code = 409, detail = "Generation cancelled")
+        if cancel_key is not None:
+            with _CANCEL_LOCK:
+                stashed = _PENDING_CANCELS.pop(cancel_key, None) is not None
+            if stashed:
+                raise HTTPException(status_code = 409, detail = "Generation cancelled")
         if disconnected is not None and await disconnected():
             raise HTTPException(status_code = 499, detail = "Client disconnected")
         if llama_backend.crash_reload_model is None:
@@ -12974,6 +12983,7 @@ async def _maybe_auto_switch_model(
     npu_request_check: Optional[Callable[[Any], None]] = None,
     gguf_target_check: Optional[Callable[[], None]] = None,
     managed_engine_ok: bool = True,
+    cancel_id: Optional[str] = None,
 ) -> None:
     """Load a downloaded local model named by an OpenAI request when auto-switch is on.
 
@@ -13042,7 +13052,7 @@ async def _maybe_auto_switch_model(
     ):
         await _route_to_kept_audio_model(require_audio_workflow or "speak")
         routed = routed_slot.get()
-    await _await_crash_reload(fastapi_request)
+    await _await_crash_reload(fastapi_request, cancel_id)
     if account_access.managed_account():
         if named_model:
             await _require_named_model_access(named_model, fastapi_request)
@@ -37010,6 +37020,7 @@ async def produce_openai_chat_completions(
         tool_images_only = _tool_images_only,
         serves_npu = not _replayed_audio,
         npu_request_check = _npu_switch_check,
+        cancel_id = payload.cancel_id,
     )
     if _audio_preflight is not None:
         _predecoded_audio = _audio_preflight.get("decoded")
@@ -51375,7 +51386,7 @@ async def anthropic_messages(
             payload, request, current_subject, *connection
         )
     await _route_to_extra_slot(_switch_model_for_payload(payload))
-    await _await_crash_reload(request)
+    await _await_crash_reload(request, payload.cancel_id)
     llama_backend = get_llama_cpp_backend()
 
     # Default-off parity: with no automatic load possible and nothing loaded, 503
@@ -51544,6 +51555,7 @@ async def anthropic_messages(
         gguf_only_reason = _in_process_refusal,
         managed_engine_ok = _in_process_refusal is None,
         image_preflight = _anthropic_image_preflight,
+        cancel_id = payload.cancel_id,
     )
     llama_backend = get_llama_cpp_backend()
     if not llama_backend.is_loaded and _in_process_model_resident():
