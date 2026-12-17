@@ -585,6 +585,20 @@ def test_docx_reads_tracked_insertions_not_deletions(tmp_path):
     assert text == "The fee is twelve euros."
 
 
+def test_docx_skips_explicitly_hidden_runs(tmp_path):
+    text = _docx_from_xml(
+        tmp_path,
+        f"<w:p>{_r('Launch date: ')}"
+        "<w:r><w:rPr><w:vanish/></w:rPr><w:t>April 2</w:t><w:tab/></w:r>"
+        '<w:r><w:rPr><w:vanish w:val="0"/></w:rPr><w:t>June 9</w:t></w:r>'
+        f"{_r('.')}</w:p>",
+        "<w:tbl><w:tr><w:tc><w:p>"
+        '<w:r><w:rPr><w:vanish w:val="on"/></w:rPr><w:t>3000</w:t></w:r>'
+        f"{_r('5000')}</w:p></w:tc></w:tr></w:tbl>",
+    )
+    assert text == "Launch date: June 9.\n5000"
+
+
 def test_docx_reads_content_controls_fields_and_smart_tags(tmp_path):
     text = _docx_from_xml(
         tmp_path,
@@ -966,6 +980,7 @@ def test_docx_numbers_visible_note_references_and_marks_the_body(tmp_path):
     section.addprevious(
         parse_xml(
             f"<w:p {_DOCX_XMLNS}><w:del w:id=\"9\">{ref('footnote', 4)}</w:del>"
+            f'<w:r><w:rPr><w:vanish/></w:rPr><w:footnoteReference w:id="5"/></w:r>'
             f"{_r('First.')}{ref('footnote', 2)}"
             f"{_r(' Second.')}{ref('footnote', 1)}{ref('endnote', 1)}"
             f"{_r(' ' + chr(0xE000) + '7' + chr(0xE001))}</w:p>"
@@ -979,7 +994,8 @@ def test_docx_numbers_visible_note_references_and_marks_the_body(tmp_path):
             note("footnote", 1, "Source: LATER")
             + note("footnote", 2, "Source: EARLIER")
             + note("footnote", 3, "Source: UNREFERENCED")
-            + note("footnote", 4, "Source: DELETED"),
+            + note("footnote", 4, "Source: DELETED")
+            + note("footnote", 5, "Source: HIDDEN"),
         ),
         ("endnote", CT.WML_ENDNOTES, RT.ENDNOTES, note("endnote", 1, "Source: ENDNOTEBODY")),
     ):
