@@ -881,7 +881,7 @@ def patch_peft_dora_factored_norm():
         base_result = None,
         **kwargs,
     ):
-        # Misaligned layers go eager without copy op or in PEFT's float32 fallback; fullgraph=True keeps them traced.
+        # Misaligned layers go eager without the copy op or in PEFT's fallback; fullgraph=True keeps them traced.
         misaligned = (
             base_result is not None
             and torch.compiler.is_compiling()
