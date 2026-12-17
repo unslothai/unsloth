@@ -8,7 +8,13 @@ import "@/i18n/en/surfaces";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { ParamSlider, useChatRuntimeStore } from "@/features/chat";
+import {
+  ParamSlider,
+  SystemPromptEditorDialog,
+  useChatRuntimeStore,
+} from "@/features/chat";
+import { Edit03Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 // eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
 import {
   readSavedSampling,
@@ -68,6 +74,8 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
   // Drafts hold only what was touched, so Save never writes a field the user did not set.
   const [sampling, setSampling] = useState<SavedSampling>({});
   const [prompt, setPrompt] = useState<string | null>(null);
+  const [variables, setVariables] = useState<string | null>(null);
+  const [promptEditorOpen, setPromptEditorOpen] = useState(false);
   const [maxTokens, setMaxTokens] = useState<number | null>(null);
   const [seed, setSeed] = useState<string | null>(null);
   const [minPMode, setMinPMode] = useState<"custom" | "server-default" | null>(
@@ -79,6 +87,7 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
     setSaved(undefined);
     setSampling({});
     setPrompt(null);
+    setVariables(null);
     setMaxTokens(null);
     setSeed(null);
     setMinPMode(null);
@@ -102,6 +111,7 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
     : sampling.minP !== undefined || saved?.minP !== undefined;
 
   const shownPrompt = prompt ?? remembered?.systemPrompt ?? "";
+  const shownVariables = variables ?? remembered?.systemVariables ?? "";
   const rememberedCap =
     remembered?.maxTokens ?? DEFAULT_INFERENCE_PARAMS.maxTokens;
   const shownCap = Math.min(maxTokens ?? rememberedCap, MAX_TOKENS_SLIDER_MAX);
@@ -116,6 +126,7 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
   const dirty =
     Object.keys(sampling).length > 0 ||
     prompt !== null ||
+    variables !== null ||
     maxTokens !== null ||
     seed !== null ||
     minPMode !== null;
@@ -139,6 +150,7 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
         patch.minPMode = "custom";
       }
       if (prompt !== null) patch.systemPrompt = prompt;
+      if (variables !== null) patch.systemVariables = variables;
       if (maxTokens !== null) {
         patch.maxTokens =
           maxTokens >= MAX_TOKENS_SLIDER_MAX
@@ -151,6 +163,7 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
       setRememberedParamsForModel(modelId, patch);
       setSampling({});
       setPrompt(null);
+      setVariables(null);
       setMaxTokens(null);
       setSeed(null);
       setMinPMode(null);
@@ -212,7 +225,7 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
       <div className="flex items-start gap-3">
         <label
           htmlFor={promptId}
-          className={`${SLIDER_LABEL} shrink-0 pt-2 text-ui-13 font-medium leading-[1.25] tracking-nav text-nav-fg`}
+          className={`${SLIDER_LABEL} shrink-0 pt-3 text-ui-13 font-medium leading-[1.25] tracking-nav text-nav-fg`}
         >
           System prompt
         </label>
@@ -223,9 +236,25 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
           value={shownPrompt}
           disabled={!loaded || busy}
           placeholder="Example: Only answer in rhymes"
-          className="max-h-48 min-h-0 flex-1 overflow-y-auto rounded-lg px-3 py-1.5"
+          className="max-h-48 min-h-10 flex-1 overflow-y-auto rounded-lg px-3 py-2.5"
           onChange={(event) => setPrompt(event.target.value)}
         />
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          disabled={!loaded || busy}
+          aria-label="Edit system prompt"
+          title="Edit system prompt"
+          className="mt-0.5 size-9 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
+          onClick={() => setPromptEditorOpen(true)}
+        >
+          <HugeiconsIcon
+            icon={Edit03Icon}
+            strokeWidth={1.75}
+            className="size-4"
+          />
+        </Button>
       </div>
 
       <ParamSlider
@@ -268,7 +297,7 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
         format={(v) => (v === 0 ? t("runSettings.off") : undefined)}
         info={t("runSettings.sampling.topKInfo")}
       />
-      <div className="space-y-1">
+      <div className="relative">
         <ParamSlider
           inline={true}
           labelClassName={SLIDER_LABEL}
@@ -287,19 +316,13 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
           }}
           info={t("runSettings.sampling.minPInfo")}
         />
-        {/* Always laid out: appearing on the blur that commits a typed value, it moved Save from
-            under the click that caused the blur. */}
-        <div
-          className={
-            customMinP ? "flex justify-end" : "invisible flex justify-end"
-          }
-        >
+        {/* In the gap under the row, out of flow: appearing on the blur that commits a typed value,
+            an in-flow link moved Save from under the click that caused the blur. */}
+        {customMinP ? (
           <button
             type="button"
-            disabled={!(loaded && customMinP) || busy}
-            tabIndex={customMinP ? undefined : -1}
-            aria-hidden={customMinP ? undefined : true}
-            className="text-ui-11 text-muted-foreground underline-offset-2 hover:text-foreground hover:underline disabled:opacity-50"
+            disabled={!loaded || busy}
+            className="absolute top-full right-0 mt-0.5 text-ui-11 leading-none text-muted-foreground underline-offset-2 hover:text-foreground hover:underline disabled:opacity-50"
             onClick={() => {
               setMinPMode("server-default");
               setSampling(({ minP: _drop, ...rest }) => rest);
@@ -307,7 +330,7 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
           >
             Back to Auto
           </button>
-        </div>
+        ) : null}
       </div>
       <ParamSlider
         inline={true}
@@ -371,6 +394,20 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
           onChange={(event) => setSeed(event.target.value.trim())}
         />
       </div>
+
+      <SystemPromptEditorDialog
+        open={promptEditorOpen}
+        onOpenChange={setPromptEditorOpen}
+        systemPrompt={shownPrompt}
+        systemVariables={shownVariables}
+        onSave={(value) => {
+          setPrompt(value.systemPrompt);
+          setVariables(value.systemVariables);
+        }}
+        title="Edit System Prompt"
+        description="This model's default prompt. Press Save in the panel to keep it."
+        helperText="Insert variables with {{ env }}."
+      />
 
       <div className="flex flex-wrap items-center gap-2 border-t border-border pt-4">
         <Button

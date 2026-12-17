@@ -1569,7 +1569,8 @@ export function ChatSettingsPanel({
           ) : (
           <div
             className={cn(
-              "panel-text-surface h-20 w-full overflow-hidden corner-squircle",
+              // Two lines of the prompt (2 x leading-relaxed + py-2.5); a longer one opens the editor on click.
+              "panel-text-surface h-[calc(3.25em+1.25rem)] w-full overflow-hidden corner-squircle text-ui-13",
               systemPromptOverflows && "cursor-pointer",
             )}
           >
