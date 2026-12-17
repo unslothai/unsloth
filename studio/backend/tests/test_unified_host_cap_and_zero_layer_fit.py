@@ -49,6 +49,21 @@ def test_windows_reader_is_commit_aware():
     assert lc._unified_host_available_mib(AVAIL, COMMIT_HEADROOM, windows = True) == AVAIL
 
 
+def test_a_measured_zero_stays_a_binding_cap():
+    # Exhausted commit (or RAM) is a measurement: it must cap, unlike an unread value.
+    assert lc._unified_host_available_mib(60_000, 0, windows = True) == 0
+    assert lc._unified_host_available_mib(0, None, windows = False) == 0
+    assert lc._unified_ram_cap_mib(True, 0, env = {}) == 1.0
+    assert lc._unified_ram_cap_mib(True, None, env = {}) is None
+    assert lc._unified_ram_cap_mib(True, 100, env = {}) == 1.0
+
+
+def test_an_exhausted_host_leaves_the_heap_unclaimed(tmp_path, monkeypatch):
+    box = dict(m.GFX1151, memory = [(0, HEAP, 0)], ram_gib = 128)
+    _cmd, fit_target = _plan(tmp_path, monkeypatch, box, 0.0)
+    assert fit_target >= HEAP
+
+
 def test_windows_s05_d02_keeps_host_and_commit_headroom(tmp_path, monkeypatch):
     host = lc._unified_host_available_mib(AVAIL, COMMIT_HEADROOM, windows = True)
     box = dict(m.GFX1151, memory = [(0, HEAP, 0)], ram_gib = 128)

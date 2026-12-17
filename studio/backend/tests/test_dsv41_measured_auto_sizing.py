@@ -245,7 +245,7 @@ def test_ram_cap_kill_switch(tmp_path, monkeypatch):
 
 def test_unreadable_ram_keeps_the_gtt_budget():
     assert lc._unified_ram_cap_mib(True, None, env = {}) is None
-    assert lc._unified_ram_cap_mib(True, 0, env = {}) is None
+    assert lc._unified_ram_cap_mib(True, 0, env = {}) == 1.0
     assert lc._unified_ram_cap_mib(False, 61440, env = {}) is None
     assert lc._unified_ram_cap_mib(True, 61440, env = {}) == 61440 - 2560
     assert lc._unified_ram_cap_mib(True, 61440, env = {}, extra_host_mib = 1547) == 61440 - 2560 - 1547

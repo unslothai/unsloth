@@ -9048,11 +9048,11 @@ def _unified_ram_cap_mib(
     raw = str(source.get("UNSLOTH_UNIFIED_RAM_CAP", "1"))
     if not shared or raw.strip().lower() in ("0", "false", "no", "off"):
         return None
-    try:
-        ram = float(ram_available_mib or 0)
-    except (TypeError, ValueError):
+    if ram_available_mib is None:
         return None
-    if ram <= 0:
+    try:
+        ram = max(0.0, float(ram_available_mib))
+    except (TypeError, ValueError):
         return None
     try:
         host_side = float(source.get("UNSLOTH_UNIFIED_HOST_SIDE_MIB", _UNIFIED_HOST_SIDE_MIB))
@@ -9068,7 +9068,8 @@ def _unified_host_available_mib(
     windows: Optional[bool] = None,
 ) -> Optional[float]:
     is_windows = sys.platform == "win32" if windows is None else bool(windows)
-    values = [v for v in (available_mib,) if v is not None and float(v) > 0]
+    # A measured 0 is exhaustion and stays a binding cap; only an unread value is dropped.
+    values = [v for v in (available_mib,) if v is not None and float(v) >= 0]
     if is_windows and commit_headroom_mib is not None and float(commit_headroom_mib) >= 0:
         values.append(commit_headroom_mib)
     return float(min(values)) if values else None
