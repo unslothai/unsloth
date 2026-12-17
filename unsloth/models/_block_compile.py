@@ -1857,7 +1857,7 @@ def _auto_off(auto, why):
     _auto_note(f"Unsloth: block CUDA graphs stay off ({why}).")
 
 
-# DDP, on by default: UNSLOTH_BLOCK_CUDAGRAPHS_DDP=0 must match on every rank and be set before import.
+# UNSLOTH_BLOCK_CUDAGRAPHS_DDP=0 must match on every rank and be set before import.
 # Graphs cover block compute only; DDP's all_reduce runs after each block's backward replay, outside them.
 # Enrolled at build (all ranks build DDP together), so every rank has the hook before its first forward,
 # whatever its data does. The hook sits on the DDP wrapper, so it runs eagerly before DDP's own forward
@@ -2344,12 +2344,12 @@ def _auto_observe(layer, hidden_states, args, kwargs):
     if auto["phase"] == "on":
         if session:
             shape = _graph_key(hidden_states, kwargs)
+            # Padded length buckets are fine here, as in one process.
             if (
                 session["switching"]
                 and shape != auto["shape"]
                 and not (_bucketed_shape(shape) and _bucketed_shape(auto["shape"]))
             ):
-                # Padded length buckets are fine here, as in one process.
                 _auto_ddp_veto(auto, "batch shape changed at the DDP switch")
                 return "plain"
         elif _AUTO_DDP and _auto_world() > 1:
