@@ -6226,6 +6226,7 @@ def _file_page_dropper() -> Optional[Callable[[Any], int]]:
         advised = 0
         for i, ranges in spans.items():
             start, _end, offset, path = mappings[i]
+            # unmap first: FADV_DONTNEED skips pages still mapped
             fresh = [
                 (lo, hi)
                 for lo, hi in _merge_spans(ranges)
@@ -7375,6 +7376,7 @@ def _place_text_encoder(
             later_host_bytes = te_later_host_bytes(plan) + max(0, int(dit_pin_bytes)),
         )
         if keep is not None:
+            # after the streamer's hooks, so each tail layer is back on its host views
             install_te_page_drop(layers, keep, sizes)
     return encoder
 
