@@ -20,7 +20,7 @@ pytestmark = pytest.mark.skipif(
 LAYERS = 6
 TAIL_DROP_ENV = "UNSLOTH_H3_IMAGE_TE_TAIL_DROP"
 MARGIN_GB = getattr(h3i, "TE_PAGE_KEEP_MARGIN_GB", 2.0)
-ROWS = 4096  # 8 MiB per layer: each tensor holds whole large folios.
+ROWS = 4096
 
 
 @pytest.fixture(autouse = True)
@@ -43,7 +43,6 @@ def _mapped_encoder(tmp_path):
         {f"layers.{i}.w": torch.randn(ROWS, 1024).to(torch.bfloat16) for i in range(LAYERS)},
         str(path),
     )
-    # fsync: the drop only touches clean pages, and the file was just written.
     fd = os.open(str(path), os.O_RDONLY)
     try:
         os.fsync(fd)
@@ -136,7 +135,6 @@ def _file_ranges(path):
 
 
 def test_keep_bytes_follow_the_mapped_plan():
-    # the Dec 17 Vast RTX 3060 load: 12.4 GB card, 44.36 GB host.
     plan = h3i.plan_placement(
         vram_gb = 12.37, host_gb = 44.36, dit_gb = 21.9, te_gb = 27.2, inflight = 2, te_mapped = True
     )
@@ -221,7 +219,6 @@ def test_tail_pages_leave_the_page_cache_head_stays(tmp_path):
     _run(encoder)
     for i in range(3):
         assert _cached_fraction(path, *ranges[i]) == 1.0
-    # a folio straddling into a kept neighbour may stay: hence < 0.3, not zero.
     for i in range(3, LAYERS):
         assert _cached_fraction(path, *ranges[i]) < 0.3
 

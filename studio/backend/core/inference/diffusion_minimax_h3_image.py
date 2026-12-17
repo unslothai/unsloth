@@ -6137,9 +6137,8 @@ def _log_te_mapped_share(encoder: Any) -> None:
     )
 
 
-# "0" turns the drop off. Without it, a host that can't cache the encoder file misses every page per prompt (~25 s).
 TE_TAIL_DROP_ENV = "UNSLOTH_H3_IMAGE_TE_TAIL_DROP"
-# Headroom so the kept head fits the cache: a head larger than the cache is evicted whole, as without the drop.
+# Headroom so the kept head fits the cache: an oversized head is evicted whole.
 TE_PAGE_KEEP_MARGIN_GB = 2.0
 
 
@@ -6227,7 +6226,6 @@ def _file_page_dropper() -> Optional[Callable[[Any], int]]:
         advised = 0
         for i, ranges in spans.items():
             start, _end, offset, path = mappings[i]
-            # unmap first: FADV_DONTNEED skips pages still mapped.
             fresh = [
                 (lo, hi)
                 for lo, hi in _merge_spans(ranges)
@@ -7362,7 +7360,6 @@ def _place_text_encoder(
             else:
                 child.to(device)
         keep = te_page_keep_bytes(plan) if per_prompt else None
-        # read the sizes before stream_list moves any layer to the card.
         sizes = [_module_host_bytes(layer) for layer in layers] if keep is not None else ()
         stream_list(
             pipe,
@@ -7378,7 +7375,6 @@ def _place_text_encoder(
             later_host_bytes = te_later_host_bytes(plan) + max(0, int(dit_pin_bytes)),
         )
         if keep is not None:
-            # after the streamer's hooks, so each tail layer is back on host views when its pages go.
             install_te_page_drop(layers, keep, sizes)
     return encoder
 
