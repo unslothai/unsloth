@@ -585,6 +585,20 @@ def test_docx_reads_tracked_insertions_not_deletions(tmp_path):
     assert text == "The fee is twelve euros."
 
 
+def test_docx_skips_explicitly_hidden_runs(tmp_path):
+    text = _docx_from_xml(
+        tmp_path,
+        f"<w:p>{_r('Launch date: ')}"
+        "<w:r><w:rPr><w:vanish/></w:rPr><w:t>April 2</w:t><w:tab/></w:r>"
+        '<w:r><w:rPr><w:vanish w:val="0"/></w:rPr><w:t>June 9</w:t></w:r>'
+        f"{_r('.')}</w:p>",
+        "<w:tbl><w:tr><w:tc><w:p>"
+        '<w:r><w:rPr><w:vanish w:val="on"/></w:rPr><w:t>3000</w:t></w:r>'
+        f"{_r('5000')}</w:p></w:tc></w:tr></w:tbl>",
+    )
+    assert text == "Launch date: June 9.\n5000"
+
+
 def test_docx_reads_content_controls_fields_and_smart_tags(tmp_path):
     text = _docx_from_xml(
         tmp_path,
