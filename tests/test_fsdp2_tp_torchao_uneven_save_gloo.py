@@ -19,7 +19,7 @@ import torch  # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 _WORLD = 4
-# 6 rows: tp=2 leaves 3 per rank, which dp=2 splits 2/1; 4096 cols keep local moments packed.
+# 6 rows: tp=2 leaves 3 per rank, dp=2 splits them 2/1 (uneven); 4096 cols keep local moments packed.
 _ROWS, _COLS = 6, 4096
 
 
