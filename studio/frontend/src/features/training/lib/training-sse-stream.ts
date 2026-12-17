@@ -2,7 +2,11 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { takeSseFrame } from "../../../lib/sse-framing.ts";
-import type { RlMetrics, TrainingProgressPayload } from "../types/runtime";
+import type {
+  RlMetricPoint,
+  RlMetrics,
+  TrainingProgressPayload,
+} from "../types/runtime";
 
 export type TrainingProgressEventName =
   | "progress"
@@ -129,6 +133,22 @@ export function parseRlMetrics(value: unknown): RlMetrics | null {
     }
   }
   return Object.keys(out).length > 0 ? out : null;
+}
+
+/** A finished run's persisted GRPO history (`metrics.rl_history`): points with a positive step and metrics, by step. */
+export function parseRlHistory(value: unknown): RlMetricPoint[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const byStep = new Map<number, RlMetricPoint>();
+  for (const item of value) {
+    if (typeof item !== "object" || item === null) continue;
+    const step = (item as { step?: unknown }).step;
+    if (!isFiniteNumber(step) || step <= 0) continue;
+    const metrics = parseRlMetrics(item);
+    if (metrics) byStep.set(step, { step, ...metrics });
+  }
+  return [...byStep.values()].sort((a, b) => a.step - b.step);
 }
 
 function parseTrainingProgressData(

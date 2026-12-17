@@ -14,6 +14,7 @@ import base64
 import binascii
 import hashlib
 import json
+import math
 import logging
 import os
 import platform
@@ -459,6 +460,10 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         )
         """
     )
+    # GRPO / RL numbers per step (reward, KL, completion length, per-reward means) as JSON; NULL for SFT.
+    metric_cols = {row[1] for row in conn.execute("PRAGMA table_info(training_metrics)").fetchall()}
+    if "rl_json" not in metric_cols:
+        conn.execute("ALTER TABLE training_metrics ADD COLUMN rl_json TEXT")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_metrics_run_id ON training_metrics(run_id)")
     # Partial on the resumed_later subquery's exact status list so no other query (or its tie order) changes plan.
     conn.execute(
@@ -2009,9 +2014,10 @@ def finish_run(
 
 _INSERT_METRICS_SQL = """
     INSERT INTO training_metrics
-        (run_id, step, loss, learning_rate, grad_norm, eval_loss, epoch, num_tokens, elapsed_seconds)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (run_id, step, loss, learning_rate, grad_norm, eval_loss, epoch, num_tokens, elapsed_seconds, rl_json)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(run_id, step) DO UPDATE SET
+        rl_json = COALESCE(excluded.rl_json, rl_json),
         loss = COALESCE(excluded.loss, loss),
         learning_rate = COALESCE(excluded.learning_rate, learning_rate),
         grad_norm = COALESCE(excluded.grad_norm, grad_norm),
@@ -2020,6 +2026,41 @@ _INSERT_METRICS_SQL = """
         num_tokens = COALESCE(excluded.num_tokens, num_tokens),
         elapsed_seconds = COALESCE(excluded.elapsed_seconds, elapsed_seconds)
 """
+
+
+def _rl_json(rl_metrics) -> Optional[str]:
+    """One step's RL metrics as JSON, finite numbers only (a NaN would not render); None when there are none."""
+    if not isinstance(rl_metrics, dict):
+        return None
+    out: dict = {}
+    for key, value in rl_metrics.items():
+        if key == "step":
+            continue
+        if isinstance(value, dict):
+            nested = {
+                str(k): float(v)
+                for k, v in value.items()
+                if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+            }
+            if nested:
+                out[str(key)] = nested
+        elif (
+            isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+        ):
+            out[str(key)] = float(value)
+    return json.dumps(out, sort_keys = True) if out else None
+
+
+def _rl_point(step: int, rl_json: Optional[str]) -> Optional[dict]:
+    if not rl_json:
+        return None
+    try:
+        data = json.loads(rl_json)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict) or not data:
+        return None
+    return {**data, "step": step}
 
 
 def _insert_metrics_rows(conn: sqlite3.Connection, run_id: str, metrics: list[dict]) -> None:
@@ -2036,6 +2077,7 @@ def _insert_metrics_rows(conn: sqlite3.Connection, run_id: str, metrics: list[di
                 m.get("epoch"),
                 m.get("num_tokens"),
                 m.get("elapsed_seconds"),
+                _rl_json(m.get("rl_metrics")),
             )
             for m in metrics
         ],
@@ -2263,7 +2305,7 @@ def get_run_metrics(id: str) -> dict:
         rows = conn.execute(
             """
             SELECT step, loss, learning_rate, grad_norm, eval_loss, epoch,
-                   num_tokens, elapsed_seconds
+                   num_tokens, elapsed_seconds, rl_json
             FROM training_metrics
             WHERE run_id = ?
             ORDER BY step
@@ -2282,6 +2324,7 @@ def get_run_metrics(id: str) -> dict:
         eval_step_history: list[int] = []
         final_epoch: float | None = None
         final_num_tokens: int | None = None
+        rl_history: list[dict] = []
 
         for row in rows:
             step = row["step"]
@@ -2302,6 +2345,10 @@ def get_run_metrics(id: str) -> dict:
                 final_epoch = row["epoch"]
             if row["num_tokens"] is not None:
                 final_num_tokens = row["num_tokens"]
+            if step > 0:
+                rl_point = _rl_point(step, row["rl_json"])
+                if rl_point is not None:
+                    rl_history.append(rl_point)
 
         return {
             "step_history": step_history,
@@ -2315,6 +2362,7 @@ def get_run_metrics(id: str) -> dict:
             "eval_step_history": eval_step_history,
             "final_epoch": final_epoch,
             "final_num_tokens": final_num_tokens,
+            "rl_history": rl_history,
         }
     finally:
         conn.close()

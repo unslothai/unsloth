@@ -3445,6 +3445,7 @@ class TrainingBackend:
                         "epoch": event.get("epoch"),
                         "num_tokens": event.get("num_tokens"),
                         "elapsed_seconds": event.get("elapsed_seconds"),
+                        "rl_metrics": rl_metrics if isinstance(rl_metrics, dict) else None,
                     }
                 )
 

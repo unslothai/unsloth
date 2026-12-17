@@ -12,6 +12,7 @@ import {
   useTrainingActions,
 } from "@/features/training";
 import { normalizeRunParallel } from "@/features/training/lib/parallel-plan";
+import { parseRlHistory } from "@/features/training/lib/training-sse-stream";
 import { translate, useT } from "@/i18n";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useEffect, useState } from "react";
@@ -202,6 +203,7 @@ export function HistoricalTrainingView({
   }
 
   const viewData = mapToViewData(detail, t);
+  const rlHistory = parseRlHistory(detail.metrics.rl_history);
   const configOverride = mapRunConfigToOverride(detail.config);
 
   return (
@@ -244,6 +246,7 @@ export function HistoricalTrainingView({
         lrHistory={viewData.lrHistory}
         gradNormHistory={viewData.gradNormHistory}
         evalLossHistory={viewData.evalLossHistory}
+        rlHistory={rlHistory}
       />
     </div>
   );

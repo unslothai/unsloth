@@ -1475,6 +1475,9 @@ class TrainingRunMetrics(BaseModel):
     eval_step_history: List[int] = Field(default_factory = list)
     final_epoch: Optional[float] = None
     final_num_tokens: Optional[int] = None
+    # GRPO / RL runs: one point per logged step (step, reward, reward_std, kl, completion_length,
+    # clipped_ratio, rewards: {name: mean}); empty for SFT runs.
+    rl_history: List[Dict[str, Any]] = Field(default_factory = list)
 
 
 class TrainingRunDetailResponse(BaseModel):
