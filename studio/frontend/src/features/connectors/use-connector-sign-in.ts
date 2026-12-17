@@ -16,6 +16,7 @@ export interface SignInState {
   error: string | null;
   popupBlocked: boolean;
   dropboxCodeRequired?: boolean;
+  needsClient?: boolean;
   target?: string;
 }
 
@@ -136,7 +137,10 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
       update(
         serverId,
         flow.status === "failed"
-          ? { flowId: null, status: "failed", authorizationUrl: null, error: result.error, popupBlocked: false }
+          ? {
+              flowId: null, status: "failed", authorizationUrl: null, error: result.error, popupBlocked: false,
+              needsClient: flow.needs_client,
+            }
           : null,
       );
       if (mounted.current) finished.current(result);

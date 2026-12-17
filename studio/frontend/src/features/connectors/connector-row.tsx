@@ -75,6 +75,18 @@ export function ConnectorRow({
           {signInLabel}
         </Button>
       )}
+      {status.action === "check" && (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="h-8 px-3 text-xs @max-[430px]:hidden"
+          disabled={busy || checking}
+          onClick={onCheck}
+        >
+          {t("settings.connectors.check")}
+        </Button>
+      )}
       <Switch
         className="mx-1 shrink-0"
         checked={server.is_enabled}

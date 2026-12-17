@@ -1429,6 +1429,7 @@ export const en = {
     connectors: {
       intro: "Choose which apps and tools to use in chat.",
       yours: "Your connected apps",
+      found: "From your other apps",
       popular: "Popular",
       authentication: "Authentication",
       customHint: "Enter the address of your MCP server.",
@@ -1493,6 +1494,8 @@ export const en = {
       client: "Create a web client, enable AI agent access and add this redirect URL.",
       paste: "Add your client credentials",
       toolsFailed: "Couldn't load this app's tools.",
+      showAccount: "Show account",
+      hideAccount: "Hide account",
       showSecret: "Show client secret",
       hideSecret: "Hide client secret",
       desktopClient: "Create a Desktop app client and enable AI agent access.",

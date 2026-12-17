@@ -29,6 +29,7 @@ _HUBSPOT_CLIENT_HINT = (
 )
 DROPBOX_URL = "https://api.dropboxapi.com/2"
 DISCORD_URL = "https://discord.com/api/v10"
+TELEGRAM_URL = "https://api.telegram.org"
 _SLACK_ENV = ("UNSLOTH_SLACK_MCP_CLIENT_ID", "UNSLOTH_SLACK_MCP_CLIENT_SECRET")
 _SLACK_OAUTH = {
     "issuer": "https://mcp.slack.com",
@@ -168,6 +169,21 @@ CONNECTORS: tuple[Connector, ...] = (
             "the bot token. You can add the bot to a server after connecting."
         ),
         token_url = "https://discord.com/developers/applications",
+    ),
+    _popular(
+        "telegram",
+        "Telegram",
+        "Read recent messages sent to a Telegram bot and reply.",
+        TELEGRAM_URL,
+        "https://core.telegram.org/bots/features#botfather",
+        auth = "token",
+        token_header = "Authorization",
+        token_prefix = "Bot ",
+        token_hint = (
+            "Message @BotFather, send /newbot and copy the token it gives you. Then message "
+            "your bot or add it to a group: it only sees messages sent after that."
+        ),
+        token_url = "https://t.me/BotFather",
     ),
     _popular(
         "notion",
@@ -324,7 +340,7 @@ CONNECTORS: tuple[Connector, ...] = (
 )
 
 _BY_ID = {connector.id: connector for connector in CONNECTORS}
-NATIVE_URLS = frozenset({DROPBOX_URL, DISCORD_URL})
+NATIVE_URLS = frozenset({DROPBOX_URL, DISCORD_URL, TELEGRAM_URL})
 _GOOGLE_BY_URL = {entry.url: entry for entry in CONNECTORS if entry.client_env == _GOOGLE_ENV}
 _DRAFT_WRITES = frozenset({"create_draft", "update_draft"})
 _DRAFT_TOOLS = _DRAFT_WRITES | {"list_drafts", "get_draft"}
@@ -532,6 +548,8 @@ class SignInFlow:
     attempts: int = 0
     fresh: bool = False
     dropbox_code_required: bool = False
+    needs_client: bool = False
+    signed_in: bool = True
 
     def public(self) -> dict:
         return {
@@ -541,6 +559,7 @@ class SignInFlow:
             "status": self.status,
             "authorization_url": self.authorization_url if self.status == "waiting" else None,
             "error": self.error,
+            "needs_client": self.needs_client,
             "tool_count": self.tool_count,
         }
 
@@ -717,11 +736,12 @@ async def start_sign_in(
 ) -> SignInFlow:
     from core.inference.mcp_client import (
         clear_oauth_tokens_async,
+        connection_error_detail,
         find_error,
         oauth_client_kwargs,
+        registration_refused,
         sign_in_required,
     )
-    from utils.utils import safe_curated_detail
 
     _prune()
     cancel_server_flows(server["id"])
@@ -745,7 +765,7 @@ async def start_sign_in(
             tools = await _list_signed_in(server, flow, oauth)
             if flow.status == "cancelled":
                 return
-            await on_connected(server, tools, oauth["oauth_session"])
+            await on_connected(server, tools, oauth["oauth_session"] if flow.signed_in else None)
             flow.tool_count = len(tools)
             flow.status = "connected"
         except asyncio.CancelledError:
@@ -763,7 +783,10 @@ async def start_sign_in(
                 logger.warning(
                     "mcp_connectors.sign_in_failed", server_id = server["id"], error = str(exc)
                 )
-                flow.error = safe_curated_detail(_innermost(exc), "Sign-in failed. Try again.")
+                flow.needs_client = registration_refused(exc)
+                flow.error = connection_error_detail(
+                    exc, server["url"], "Sign-in failed. Try again."
+                )
             flow.status = "failed"
         finally:
             flow.finished_at = time.monotonic()
@@ -844,6 +867,7 @@ async def _list_signed_in(server: dict, flow: SignInFlow, oauth: dict):
     from core.inference.mcp_client import (
         OAUTH_FLOW_WEB,
         list_tools_async,
+        oauth_client_kwargs,
         oauth_sign_in_state,
         parse_server_headers,
         probe_timeout,
@@ -874,20 +898,14 @@ async def _list_signed_in(server: dict, flow: SignInFlow, oauth: dict):
         **oauth,
     )
     if await oauth_sign_in_state(url, **oauth) != "signed_in":
-        raise SignInError(f"{flow.server_name} answered without asking for a sign-in.")
+        # Custom servers without sign-in still connect; an existing sign-in is never traded for that.
+        if (
+            server.get("connector_id")
+            or await oauth_sign_in_state(url, **oauth_client_kwargs(server)) == "signed_in"
+        ):
+            raise SignInError(f"{flow.server_name} answered without asking for a sign-in.")
+        flow.signed_in = False
     return tools
-
-
-if sys.version_info >= (3, 11):
-    _ExceptionGroup = BaseExceptionGroup  # novermin
-else:
-    from exceptiongroup import BaseExceptionGroup as _ExceptionGroup  # novermin, the backport
-
-
-def _innermost(error: BaseException) -> BaseException:
-    while isinstance(error, _ExceptionGroup) and error.exceptions:
-        error = error.exceptions[0]
-    return error
 
 
 async def shutdown_flows() -> None:
