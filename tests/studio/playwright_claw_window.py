@@ -217,6 +217,195 @@ def to_bottom(page: Page) -> None:
     )
 
 
+def dismiss_notices(page: Page) -> None:
+    """Studio's own update notices can sit over the composer's corner."""
+    later = page.get_by_role("button", name = "Later")
+    for index in range(later.count()):
+        if later.nth(index).is_visible():
+            later.nth(index).click()
+
+
+# Each frame from now on, where things are: every "Working..." and every bubble holding `text`
+# (the window's copy or the saved message), the reply (`reply` in an assistant message), the
+# queue and its loading row, and the viewport's scroll.
+RECORD_FRAMES = """({ text, reply }) => {
+  const frames = [];
+  let on = true;
+  window.__sentAt = null;
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && window.__sentAt === null) window.__sentAt = performance.now();
+  }, { capture: true });
+  const top = (el) => Math.round(el.getBoundingClientRect().top * 10) / 10;
+  const shown = (el) => el.getClientRects().length > 0;
+  const tick = (at) => {
+    if (!on) return;
+    const viewport = document.querySelector(".aui-thread-viewport");
+    const replyRoot = [...document.querySelectorAll(".aui-assistant-message-root")]
+      .find((el) => el.innerText.includes(reply));
+    const queue = document.querySelector("[data-queue-frame]");
+    frames.push({
+      at,
+      working: [...document.querySelectorAll(".generating-glint")].filter(shown).map(top),
+      bubbles: [...document.querySelectorAll(".aui-user-message-content")]
+        .filter((el) => shown(el) && el.innerText.trim() === text).map(top),
+      reply: replyRoot ? top(replyRoot) : null,
+      replyBottom: replyRoot ? Math.round(replyRoot.getBoundingClientRect().bottom) : null,
+      queueTop: queue ? top(queue) : null,
+      queueHeight: queue ? Math.round(queue.getBoundingClientRect().height) : 0,
+      loadingRow: [...document.querySelectorAll("[role=status]")]
+        .some((el) => shown(el) && el.textContent.includes("Loading queued prompts")),
+      scrollHeight: viewport ? viewport.scrollHeight : 0,
+    });
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+  window.__stopFrames = () => { on = false; return { sentAt: window.__sentAt, frames }; };
+}"""
+
+
+def check_pending_turn(page: Page, studio: Studio, label: str, shot) -> None:
+    """Send a message and follow every frame to the end of the reply: the message and "Working..."
+    show at once and stay put until the first token, never leave the page for a frame, and the
+    page only moves to follow the growing reply (up, as Chat does)."""
+    # The first streamed word is the reply's mark: no earlier message holds it.
+    first = f"Quokka{label.replace('-', '')}"
+    studio.script(
+        [{"sleep": 2}, {"text": first + " arrives first and more words follow " + "more " * 40}]
+    )
+    to_bottom(page)
+    page.mouse.move(1, 1)
+    text = f"Hi {label}"
+    page.evaluate(RECORD_FRAMES, {"text": text, "reply": first})
+    send(page, text)
+    page.wait_for_timeout(900)
+    shot(f"pending-turn-{label}")
+    page.locator(".aui-assistant-message-root", has_text = first).get_by_text(
+        "more more more"
+    ).wait_for(timeout = 30_000)
+    page.wait_for_timeout(1500)
+    data = page.evaluate("window.__stopFrames()")
+    frames = [frame for frame in data["frames"] if frame["at"] >= data["sentAt"]]
+    assert len(frames) > 60, f"{label}: too few frames watched: {len(frames)}"
+    first_bubble = next(i for i, frame in enumerate(frames) if frame["bubbles"])
+    first_working = next(i for i, frame in enumerate(frames) if frame["working"])
+    token = next(i for i, frame in enumerate(frames) if frame["reply"] is not None)
+    assert first_bubble <= 2 and first_working <= 2, (label, first_bubble, first_working)
+    for frame in frames[first_bubble:]:
+        assert len(frame["bubbles"]) == 1, f"{label}: {len(frame['bubbles'])} copies of the message"
+    for frame in frames[first_working:token]:
+        assert len(frame["working"]) == 1, f"{label}: Working... left for a frame before the reply"
+    for frame in frames[first_working:]:
+        assert frame["working"] or frame["reply"] is not None, f"{label}: a frame with neither"
+    bubbles = [frame["bubbles"][0] for frame in frames[first_bubble : token + 1]]
+    working = [frame["working"][0] for frame in frames[first_working:token]]
+    assert (
+        max(bubbles) - min(bubbles) <= 1
+    ), f"{label}: the message moved before the reply: {bubbles}"
+    assert max(working) - min(working) <= 1, f"{label}: Working... moved: {sorted(set(working))}"
+    follows_growth(frames[token:], "bubbles", label)
+
+
+def follows_growth(frames: list[dict], key: str, label: str) -> None:
+    """Between these frames the conversation never moves down, and moves up no more than the
+    reply grew (following its new lines, as Chat does)."""
+
+    def position(frame):
+        value = frame[key]
+        return value[0] if isinstance(value, list) else value
+
+    for before, after in zip(frames, frames[1:]):
+        move = position(after) - position(before)
+        assert move <= 1, f"{label}: the conversation moved down {move:.1f}px"
+    rise = position(frames[0]) - position(frames[-1])
+    growth = (frames[-1]["replyBottom"] - frames[-1]["reply"]) - (
+        frames[0]["replyBottom"] - frames[0]["reply"]
+    )
+    assert rise <= max(0, growth) + 1, f"{label}: moved up {rise:.1f}px, reply grew {growth}px"
+
+
+def check_queue_steady(page: Page, studio: Studio, label: str, shot) -> None:
+    """A prompt queued behind a reply that holds still, then removed: the queue shows at its
+    height at once, the conversation makes room for it in one step (up, never more than the
+    queue's height), and removing it moves nothing, then or when the reply goes on."""
+    first = f"Steady{label.replace('-', '')} reply starts"
+    studio.script([{"text": first + " and pauses."}, {"sleep": 7}, {"text": " Steady reply ends."}])
+    send(page, f"Hold still {label}")
+    page.locator(".aui-assistant-message-root", has_text = first).last.get_by_text(
+        "and pauses."
+    ).wait_for(timeout = 20_000)
+    page.wait_for_timeout(400)
+    dismiss_notices(page)
+    to_bottom(page)
+    page.mouse.move(1, 1)
+    page.evaluate(RECORD_FRAMES, {"text": f"Hold still {label}", "reply": first})
+    send(page, "Queued then removed")
+    row = queued_row(page, "Queued then removed")
+    row.wait_for(timeout = 10_000)
+    page.wait_for_timeout(1200)
+    shot(f"queue-shown-{label}")
+    page.mouse.move(1, 1)
+    removed_at = page.evaluate("performance.now()")
+    row.get_by_role("button", name = re.compile("Remove queued prompt")).click()
+    row.wait_for(state = "detached", timeout = 10_000)
+    page.wait_for_timeout(600)
+    shot(f"queue-removed-{label}")
+    page.locator(".aui-assistant-message-root", has_text = first).get_by_text(
+        "Steady reply ends."
+    ).wait_for(timeout = 20_000)
+    page.wait_for_timeout(1000)
+    data = page.evaluate("window.__stopFrames()")
+    frames = [frame for frame in data["frames"] if frame["at"] >= data["sentAt"]]
+    assert not any(frame["loadingRow"] for frame in frames), f"{label}: the queue's loading row"
+    tops = [frame["reply"] for frame in frames]
+    assert all(value is not None for value in tops), f"{label}: the reply left the page"
+    shown = [frame for frame in frames if frame["queueTop"] is not None]
+    assert shown, f"{label}: the queue never showed"
+    queue_height = max(frame["queueHeight"] for frame in shown)
+    before_removal = [frame for frame in frames if frame["at"] < removed_at]
+    moves = [
+        after["reply"] - before["reply"]
+        for before, after in zip(before_removal, before_removal[1:])
+        if abs(after["reply"] - before["reply"]) > 1
+    ]
+    assert len(moves) <= 1 and all(move < 0 for move in moves), f"{label}: queue moves {moves}"
+    assert sum(-move for move in moves) <= queue_height, (label, moves, queue_height)
+    last = shown[-1]
+    assert last["replyBottom"] <= last["queueTop"] + 1, f"{label}: the queue covers the reply"
+    after_removal = [frame for frame in frames if frame["at"] >= removed_at]
+    still = [frame["reply"] for frame in after_removal if frame["at"] < removed_at + 3_000]
+    assert (
+        max(still) - min(still) <= 1
+    ), f"{label}: removing the queued prompt moved the conversation: {sorted(set(still))}"
+    # Nor later, when the reply goes on: no bounce back beyond its own growth.
+    follows_growth(after_removal, "reply", label)
+
+
+def check_settings_link(page: Page, link: str, section: str, label: str, shot) -> None:
+    """A status-strip link opens Settings scrolled to its section, below the header, with the
+    section's heading highlighted for a moment."""
+    page.locator(f"[data-claw-status-link={link}]").click()
+    target = page.locator(f"[data-claw-settings-section={section}]")
+    target.wait_for(timeout = 20_000)
+    page.wait_for_function(
+        """(section) => {
+          const el = document.querySelector(`[data-claw-settings-section="${section}"]`);
+          const header = document.querySelector("[data-claw-header]");
+          if (!el || !header) return false;
+          const top = el.getBoundingClientRect().top;
+          return top >= header.getBoundingClientRect().bottom - 2 && top < innerHeight * 0.6;
+        }""",
+        arg = section,
+        timeout = 10_000,
+    )
+    assert (
+        target.locator("[data-claw-settings-heading].settings-search-hit").count() == 1
+    ), f"{label}: the {section} heading is not highlighted"
+    shot(f"settings-link-{label}")
+    page.locator("[data-claw-settings-heading].settings-search-hit").wait_for(
+        state = "detached", timeout = 5_000
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description = __doc__.splitlines()[0])
     parser.add_argument("--frontend", required = True, help = "a built Studio frontend")
@@ -314,7 +503,7 @@ def run(studio: Studio, page: Page, shot) -> None:
         studio.http("POST", "/__test__/claw/model", {"state": "ready", "turn_delay": delay})
         studio.script([{"sleep": 3}, {"text": f"Answer to {question}"}])
         studio.telegram(text = question)
-        page.get_by_text(question).wait_for(timeout = 10_000)
+        page.get_by_text(question, exact = True).wait_for(timeout = 10_000)
         if delay:
             page.locator("[data-claw-preparing]").wait_for(timeout = 5_000)
             shot("telegram-preparing")
@@ -362,6 +551,35 @@ def run(studio: Studio, page: Page, shot) -> None:
     replies = [m.get("text") for m in studio.sent(mark) if m["method"] == "sendMessage"]
     assert replies == ["Done with the long one."], replies
     page.set_viewport_size({"width": 1440, "height": 900})
+
+    # From Send to the end of the reply nothing leaves the page or moves but to follow the reply,
+    # and a prompt queued then removed moves nothing: checked on every frame, wide and narrow.
+    dismiss_notices(page)
+    for label, size in (("wide", (1440, 900)), ("narrow", (390, 844))):
+        page.set_viewport_size({"width": size[0], "height": size[1]})
+        wait_for(lambda: not studio.status()["turn"]["active"], "an idle claw")
+        check_pending_turn(page, studio, label, shot)
+        wait_for(lambda: not studio.status()["turn"]["active"], "an idle claw")
+        check_queue_steady(page, studio, label, shot)
+    page.set_viewport_size({"width": 1440, "height": 900})
+
+    # Status-strip links open Settings at their section: Telegram and access, wide; access with
+    # full access on a phone (where the strip shows only what needs attention).
+    check_settings_link(page, "telegram", "telegram", "telegram-wide", shot)
+    page.goto(studio.base + "/claw")
+    page.wait_for_selector("[data-claw-stage=chat]")
+    check_settings_link(page, "approvals", "approvals", "access-wide", shot)
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(studio.base + "/claw")
+    assert studio.http("PATCH", "/api/claw/settings", {"access": "full"})[0] == 200
+    page.locator("[data-claw-status-link=approvals]", has_text = "Full access").wait_for(
+        timeout = 10_000
+    )
+    check_settings_link(page, "approvals", "approvals", "access-narrow", shot)
+    assert studio.http("PATCH", "/api/claw/settings", {"access": "sandbox"})[0] == 200
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.goto(studio.base + "/claw")
+    page.wait_for_selector("[data-claw-stage=chat]")
 
     # The header keeps clear of a docked browser panel, wide and narrow.
     header = page.locator("[data-claw-header]")
@@ -578,9 +796,80 @@ def run(studio: Studio, page: Page, shot) -> None:
     page.reload()
     strip.get_by_text("No model loaded · Choose one").wait_for(timeout = 20_000)
     shot("model-none")
+    check_settings_link(page, "claw", "claw", "model-wide", shot)
+    page.goto(studio.base + "/claw")
     studio.http("POST", "/__test__/claw/model", {"state": "ready"})
 
+    # In an empty conversation too, the first message and its "Working..." stay put.
+    assert studio.http("POST", "/api/claw/new", {})[0] == 200
+    page.goto(studio.base + "/claw")
+    page.wait_for_selector("[data-claw-empty]", timeout = 20_000)
+    check_pending_turn(page, studio, "empty", shot)
+
+    owner_shaped_open(studio, page, shot)
     long_history(studio, page, shot)
+
+
+def owner_shaped_open(studio: Studio, page: Page, shot) -> None:
+    """A conversation shaped like a long real one (400 messages with branches, 905 tool calls,
+    about 45 MB stored, view_image results with images) opened in a new tab while Studio reports
+    a loaded model: the latest turn shows from one small read, nothing reads the whole thread or
+    counts its tokens, and a reply re-reads only what changed."""
+    assert studio.http("POST", "/api/claw/new", {})[0] == 200
+    studio.http("POST", "/__test__/claw/model", {"state": "ready", "studio_loaded": True})
+    seed = studio.http("POST", "/__test__/claw/seed", {"shape": "owner"})[1]
+    thread = seed["clawThread"]
+    assert seed["messages"] == 400 and seed["toolCalls"] == 905, seed
+    assert seed["contentBytes"][thread] > 40_000_000, seed
+    reads: list[tuple[str, str, int]] = []
+
+    def finished(request) -> None:
+        path = urllib.parse.urlparse(request.url).path
+        if f"/api/chat/threads/{thread}" in path or "count_tokens" in path:
+            reads.append((request.method, path, request.sizes()["responseBodySize"]))
+
+    tab = page.context.new_page()
+    tab.on("requestfinished", finished)
+    try:
+        started = time.time()
+        tab.goto(studio.base + "/claw")
+        tab.get_by_text(seed["lastTurn"] + ":").first.wait_for(timeout = 30_000)
+        shown_after = time.time() - started
+        tab.wait_for_timeout(5_000)
+        full = [read for read in reads if read[0] == "GET" and read[1].endswith("/messages")]
+        assert not full, f"a whole-thread read at open: {full}"
+        assert not [read for read in reads if "count_tokens" in read[1]], reads
+        deltas = [read for read in reads if read[1].endswith("/messages:delta")]
+        assert len(deltas) == 1 and deltas[0][2] < 1_500_000, deltas
+        assert sum(read[2] for read in reads) < 2_000_000, reads
+        assert shown_after < 20, f"the latest turn took {shown_after:.1f}s"
+        shot("owner-shaped-open")
+        mark = len(reads)
+        studio.script([{"text": "A reply over the owner-shaped history."}])
+        send(tab, "One more over a long history")
+        tab.get_by_text("A reply over the owner-shaped history.").wait_for(timeout = 20_000)
+        tab.wait_for_timeout(6_000)
+        later = reads[mark:]
+        assert later and not [
+            read for read in later if read[0] == "GET" and read[1].endswith("/messages")
+        ], later
+        assert all(size < 100_000 for _, path, size in later if path.endswith(":delta")), later
+        assert not [read for read in later if "count_tokens" in read[1]], later
+        # The server answers a reader that holds every message with ids only.
+        status, answer = studio.http(
+            "POST", f"/api/chat/threads/{thread}/messages:delta", {"view": "display", "known": {}}
+        )
+        status, again = studio.http(
+            "POST",
+            f"/api/chat/threads/{thread}/messages:delta",
+            {"view": "display", "known": answer["digests"]},
+        )
+        assert status == 200 and again["messages"] == [] and len(again["ids"]) == 402, again["ids"][
+            :3
+        ]
+    finally:
+        tab.close()
+        studio.http("POST", "/__test__/claw/model", {"state": "ready", "studio_loaded": False})
 
 
 def long_history(studio: Studio, page: Page, shot) -> None:

@@ -275,8 +275,8 @@ test("a turn is busy from its start, before its run exists", () => {
   assert.equal(live.state.status?.turn.started_at, 100);
   // Until the reply's message appears, the thread shows Chat's pending reply under the prompt.
   const thread = readSrc("components/assistant-ui/thread.tsx");
-  assert.match(thread, /answering\?\.turnHere && lastRole === "user"/);
-  assert.match(thread, /data-claw-preparing=""[\s\S]{0,40}<GeneratingStatus \/>/);
+  assert.match(thread, /\(answering\?\.turnHere \|\| sends\.length > 0\) && lastRole === "user"/);
+  assert.match(thread, /data-claw-preparing=""[\s\S]{0,240}<GeneratingStatus \/>/);
 });
 
 test("the header's meter is the claw's own figure, and every waiting message can be withdrawn", () => {
@@ -433,4 +433,24 @@ test("the composer sends to the claw ahead of every chat gate", () => {
   assert.ok(submit > 0);
   assert.ok(submit < thread.indexOf("if (usePromptEnhanceRun.getState().running)", submit));
   assert.ok(submit < thread.indexOf("isRewindCommand(composerText)", submit));
+});
+
+test("a send the claw's queue lists before the send returns shows once, under one key", () => {
+  const busy = status({
+    turn: { active: true, started_at: 1, origins: ["studio"], run_id: "claw-1", thread_id: "t1" },
+    queue: [{ inbound_id: "i9", channel: "studio", client_id: "c9", text: "And this", files: 0, created_at: 2 }],
+  });
+  const before = clawMessagePlaces(busy, [send({ clientId: "c9", text: "And this", queued: true })]);
+  assert.deepEqual(
+    before.waiting.map((item) => [item.id, item.inboundId]),
+    [["c9", "i9"]],
+  );
+  assert.deepEqual(before.answering, []);
+  const after = clawMessagePlaces(busy, [
+    send({ clientId: "c9", text: "And this", queued: true, inboundId: "i9" }),
+  ]);
+  assert.deepEqual(after.waiting.map((item) => item.id), ["c9"]);
+  // Another window's send (its client id unknown here) keeps the claw's id.
+  const other = clawMessagePlaces(busy, []);
+  assert.deepEqual(other.waiting.map((item) => item.id), ["i9"]);
 });

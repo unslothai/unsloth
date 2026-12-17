@@ -11,11 +11,12 @@ real approval gate and the real browser action slot. Test-only routes under /__t
 - POST /__test__/claw/telegram   {"text"} | {"photo": path} | {"press": {"message_id", "data"}}
 - GET  /__test__/claw/telegram/sent?after=N         what the bot sent
 - POST /__test__/claw/model      {"state": "ready" | "loading" | "none", "turn_delay": s,
-  "name": id, "load_seconds": s, "load_fails": reason}
-  the scripted model, how long each turn waits before its run starts, and how a load of the
-  claw's configured model goes
+  "name": id, "load_seconds": s, "load_fails": reason, "studio_loaded": bool}
+  the scripted model, how long each turn waits before its run starts, how a load of the
+  claw's configured model goes, and whether Studio's own status reports it loaded
 - POST /__test__/claw/seed       {"turns", "toolCalls", "smallBytes", "big": [MB, ...], "chat"}
-  a long conversation written into the claw's current thread (and a regular chat with "chat")
+  a long conversation written into the claw's current thread (and a regular chat with "chat");
+  {"shape": "owner", "chat"} writes one shaped like a long real claw conversation instead
 
 Script steps: {"reasoning": str}, {"text": str}, {"sleep": s},
 {"tool": name, "args": {...}, "result": str, "seconds": s}, {"browser": name, "args": {...}},
@@ -378,7 +379,7 @@ def _test_router(fake):
         MODEL["state"] = body.get("state", "ready")
         MODEL["turn_delay"] = float(body.get("turn_delay", 0))
         # What a load of the claw's configured model does: how long it takes, and whether it fails.
-        for key in ("name", "load_seconds", "load_fails"):
+        for key in ("name", "load_seconds", "load_fails", "studio_loaded"):
             if key in body:
                 MODEL[key] = body[key]
         return MODEL
@@ -395,14 +396,226 @@ def _test_router(fake):
     return router
 
 
-def _seed_history(app, body: dict) -> dict:
-    """A long conversation written straight into the claw's current thread (and, with
-    "chat": true, into a regular chat thread too): "turns" owner messages, each answered with
-    tool calls whose results are mostly small and, for "big" (sizes in MB), very large."""
+def _noise_png(rng, size: int) -> str:
+    """Base64 of a valid PNG of random pixels, about `size` bytes once encoded."""
+    import base64
+    import io
+
+    from PIL import Image
+
+    side = max(8, int((size * 3 / 4 / 3) ** 0.5))
+    canvas = Image.frombytes("RGB", (side, side), rng.randbytes(side * side * 3))
+    out = io.BytesIO()
+    canvas.save(out, format = "PNG", compress_level = 0)
+    return base64.b64encode(out.getvalue()).decode("ascii")
+
+
+def _seed_owner_shape(app, body: dict) -> dict:
+    """A claw conversation shaped like a long real one: 400 messages with branches (a retried
+    turn answers the same owner message twice), 905 tool calls over seven tools, tool results
+    with a median of about 150 characters, a p90 near 4 KB and 50 over 100 KB (most of them
+    view_image results carrying a PNG), about 45 MB of stored content in all."""
+    import math
     import random
 
     from core.claw.service import get_service
     from storage import studio_db
+
+    rng = random.Random(int(body.get("seed", 11)))
+    messages = int(body.get("messages", 400))
+    calls = int(body.get("toolCalls", 905))
+    big_count = int(body.get("bigCount", 50))
+    largest = int(body.get("largestBytes", 2_700_000))
+    branches = int(body.get("branches", 20))
+    turns = (messages - branches) // 2
+    tools = (
+        ["terminal"] * 452
+        + ["python"] * 160
+        + ["send_file"] * 90
+        + ["web_search"] * 84
+        + ["view_image"] * 58
+        + ["job"] * 27
+        + ["edit_file"] * 17
+    )
+    rng.shuffle(tools)
+    tools = (tools * (calls // len(tools) + 1))[:calls]
+    # Big results: sizes spread from 100 KB to the largest, about 44 MB together; 45 view_image
+    # images and 5 terminal logs.
+    big_sizes = [
+        int(100_000 * (largest / 100_000) ** ((index / max(1, big_count - 1)) ** 0.85))
+        for index in range(big_count)
+    ]
+    view_slots = [i for i, name in enumerate(tools) if name == "view_image"]
+    term_slots = [i for i, name in enumerate(tools) if name == "terminal"]
+    images = min(len(view_slots), big_count - 5)
+    big_at = dict(zip(rng.sample(view_slots, images), big_sizes[:images]))
+    big_at.update(zip(rng.sample(term_slots, big_count - images), big_sizes[images:]))
+    words = "build cache index module status error commit branch report value table".split()
+
+    def prose(size: int) -> str:
+        out, total = [], 0
+        while total < size:
+            line = " ".join(rng.choice(words) for _ in range(10))
+            out.append(line)
+            total += len(line) + 1
+        return "\n".join(out)[:size]
+
+    def small_size() -> int:
+        # Log-normal, tuned so that with the short send_file and view_image results and the big
+        # ones, all results have a median near 154 characters and a p90 near 3.9 KB.
+        return min(99_000, max(4, int(math.exp(rng.gauss(math.log(175), 2.0)))))
+
+    def result(index: int, name: str) -> str:
+        size = big_at.get(index)
+        if name == "view_image":
+            if size is None:
+                return "Error: could not read the image file inside this conversation's workspace."
+            png = _noise_png(rng, size)
+            return "Opened image.\n__MCP_IMAGES__:" + json.dumps(
+                [{"data": png, "mimeType": "image/png"}]
+            )
+        if name == "send_file":
+            return f"Queued out/plot-{index}.png (photo, 41 KB); it will be sent with your reply."
+        return prose(size or small_size())
+
+    def args_for(index: int, name: str) -> dict:
+        if name in ("view_image", "send_file"):
+            return {"path": f"out/plot-{index}.png"}
+        if name == "web_search":
+            return {"query": f"query {index}"}
+        if name == "python":
+            return {"code": f"print({index})"}
+        if name == "edit_file":
+            return {"path": f"notes/{index}.md", "old": "a", "new": "b"}
+        if name == "job":
+            return {"action": "list"}
+        return {"command": f"cat logs/run-{index}.txt"}
+
+    # Calls per turn: uneven, as real turns are (many with none, some with dozens).
+    weights = [rng.expovariate(1.0) for _ in range(turns)]
+    scale = calls / sum(weights)
+    per_turn = [int(w * scale) for w in weights]
+    for index in range(calls - sum(per_turn)):
+        per_turn[index % turns] += 1
+    service = get_service(app)
+    thread_id = service.conversation.ensure_thread()
+    start = int(time.time() * 1000) - (turns + branches) * 60_000
+    branch_turns = set(rng.sample(range(1, turns - 1), branches))
+    rows, parent, at, cursor = [], None, start, 0
+
+    def reply(parent_id: str, count: int, label: str) -> dict:
+        nonlocal cursor, at
+        parts: list[dict] = []
+        for _ in range(count):
+            name = tools[cursor]
+            if rng.random() < 0.5:
+                parts.append({"type": "reasoning", "text": prose(rng.randint(80, 600))})
+            call_args = args_for(cursor, name)
+            parts.append(
+                {
+                    "type": "tool-call",
+                    "toolCallId": f"call_{cursor}:{uuid.uuid4()}",
+                    "toolName": name,
+                    "args": call_args,
+                    "argsText": json.dumps(call_args),
+                    "result": result(cursor, name),
+                }
+            )
+            cursor += 1
+        parts.append({"type": "text", "text": f"{label}: " + prose(rng.randint(100, 900))})
+        at += 1000
+        return {
+            "id": str(uuid.uuid4()),
+            "threadId": thread_id,
+            "parentId": parent_id,
+            "role": "assistant",
+            "content": parts,
+            "metadata": {
+                "generationRunId": f"claw-seed-{uuid.uuid4()}",
+                "generationStatus": "completed",
+                "generationSettled": True,
+                "serverManaged": True,
+            },
+            "createdAt": at,
+        }
+
+    for index in range(turns):
+        at += 60_000
+        user = {
+            "id": str(uuid.uuid4()),
+            "threadId": thread_id,
+            "parentId": parent,
+            "role": "user",
+            "content": [{"type": "text", "text": f"Owner message {index + 1}"}],
+            "createdAt": at,
+        }
+        rows.append(user)
+        if index in branch_turns:
+            # A first answer the owner retried: a sibling branch the view does not follow.
+            rows.append(reply(user["id"], 1 if cursor < calls else 0, f"Abandoned {index + 1}"))
+        count = min(per_turn[index], calls - cursor)
+        rows.append(reply(user["id"], count, f"Turn {index + 1}"))
+        parent = rows[-1]["id"]
+    studio_db.sync_chat_messages(thread_id, rows, return_rows = False)
+    chat_thread = None
+    if body.get("chat"):
+        # The same conversation as a regular chat, to compare the two pages.
+        chat_thread, now = str(uuid.uuid4()), int(time.time() * 1000)
+        studio_db.upsert_chat_thread(
+            {
+                "id": chat_thread,
+                "title": "Long tool conversation",
+                "modelType": "base",
+                "modelId": SCRIPTED_MODEL,
+                "createdAt": now,
+                "updatedAt": now,
+                "archived": False,
+            }
+        )
+        ids = {row["id"]: str(uuid.uuid4()) for row in rows}
+        copies = [
+            {
+                **row,
+                "id": ids[row["id"]],
+                "threadId": chat_thread,
+                "parentId": ids.get(row["parentId"]),
+            }
+            for row in rows
+        ]
+        studio_db.sync_chat_messages(chat_thread, copies, return_rows = False)
+    sizes = [
+        len(part["result"])
+        for row in rows
+        for part in row["content"]
+        if part.get("type") == "tool-call"
+    ]
+    sizes.sort()
+    return {
+        "clawThread": thread_id,
+        "chatThread": chat_thread,
+        "messages": len(rows),
+        "toolCalls": len(sizes),
+        "contentBytes": {thread_id: sum(len(json.dumps(row["content"])) for row in rows)},
+        "resultMedian": sizes[len(sizes) // 2] if sizes else 0,
+        "resultP90": sizes[int(len(sizes) * 0.9)] if sizes else 0,
+        "resultsOver100k": sum(size > 100_000 for size in sizes),
+        "resultLargest": sizes[-1] if sizes else 0,
+        "lastTurn": f"Turn {turns}",
+    }
+
+
+def _seed_history(app, body: dict) -> dict:
+    """A long conversation written straight into the claw's current thread (and, with
+    "chat": true, into a regular chat thread too): "turns" owner messages, each answered with
+    tool calls whose results are mostly small and, for "big" (sizes in MB), very large. With
+    "shape": "owner", the conversation in _seed_owner_shape instead."""
+    import random
+
+    from core.claw.service import get_service
+    from storage import studio_db
+
+    if body.get("shape") == "owner":
+        return _seed_owner_shape(app, body)
 
     turns = int(body.get("turns", 188))
     calls = int(body.get("toolCalls", 898))
@@ -589,6 +802,23 @@ def main() -> None:
             return await ensure_model(self, *args, **kwargs)
 
         ModelKeeper.ensure_model = slow_ensure_model
+
+        from routes import inference as inference_routes
+
+        slot_status = inference_routes._slot_status
+
+        async def scripted_slot_status(current_subject):
+            # With "studio_loaded", Studio itself reports the scripted model as loaded (as on an
+            # install where the claw's model is served), so Chat's model-dependent work runs.
+            response = await slot_status(current_subject)
+            if MODEL.get("studio_loaded") and MODEL["state"] == "ready":
+                response.active_model = response.model_identifier = MODEL["name"]
+                response.is_gguf, response.gguf_variant = True, "Q4_K_M"
+                response.loaded = [MODEL["name"]]
+                response.context_length = 65536
+            return response
+
+        inference_routes._slot_status = scripted_slot_status
     studio_main.app.include_router(_test_router(fake))
 
     import run
