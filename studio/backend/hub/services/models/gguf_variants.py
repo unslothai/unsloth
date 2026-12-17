@@ -3269,7 +3269,8 @@ async def get_gguf_variants_answer(
                     filename = table.filename,
                     size_bytes = table.size_bytes,
                     downloaded = _table_cached(table.filename, table.size_bytes),
-                    deletable = standalone_table_cached(repo_id, table.precision),
+                    deletable = cache_reads_authorized
+                    and standalone_table_cached(repo_id, table.precision),
                 )
                 for table in repo_tables
             ],
