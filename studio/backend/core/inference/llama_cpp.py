@@ -9741,6 +9741,18 @@ def _kv_write_failure(output: str) -> Optional[dict]:
     return None
 
 
+def _kv_host_room(
+    avail_mib: Optional[float],
+    kv_bytes: Optional[int],
+    resident_weight_bytes: int = 0,
+) -> bool:
+    """Whether system RAM holds the KV cache beside the weights the retry keeps in host memory."""
+    if avail_mib is None or not kv_bytes:
+        return True
+    need_mib = (int(kv_bytes) + max(0, int(resident_weight_bytes or 0))) / (1024 * 1024)
+    return need_mib + _HOST_RAM_HEADROOM_MIB <= avail_mib
+
+
 def _kv_write_stepdown(
     cmd: Sequence[str],
     env: Mapping[str, str],
@@ -47888,9 +47900,12 @@ class LlamaCppBackend:
                         and not _extra_args_set_any_flag(extra_args, {"--parallel", "-np"})
                         and env.get("LLAMA_ARG_N_PARALLEL") is None,
                         supports_kv_unified = bool(server_caps.get("supports_kv_unified")),
-                        host_room_for_kv = _kvw_avail is None
-                        or not kv_cache_bytes
-                        or kv_cache_bytes / (1024 * 1024) + _HOST_RAM_HEADROOM_MIB <= _kvw_avail,
+                        host_room_for_kv = _kv_host_room(
+                            _kvw_avail,
+                            kv_cache_bytes,
+                            # The aborted child's freed RAM is counted in _kvw_avail: the retry reloads it.
+                            gguf_size if _mem_host_resident else 0,
+                        ),
                         n_batch = n_batch,
                     )
                     if _kvw_step is None:

@@ -210,3 +210,12 @@ def test_recorded_kv_unified_follows_the_stepped_down_argv(tmp_path, monkeypatch
     assert cmds.loaded and len(cmds) == 2
     assert "--kv-unified" in cmds[0] and cmds[1][-1] == "--no-kv-unified"
     assert backend._kv_cache_unified is False
+
+
+def test_host_room_counts_host_resident_weights():
+    gib = 1024**3
+    assert lc._kv_host_room(12 * 1024, 8 * gib)
+    # 12 GiB free, 8 GiB KV, 8 GiB of weights the retry reloads into RAM: no room.
+    assert not lc._kv_host_room(12 * 1024, 8 * gib, 8 * gib)
+    assert lc._kv_host_room(None, 8 * gib, 8 * gib)
+    assert lc._kv_host_room(12 * 1024, None, 8 * gib)
