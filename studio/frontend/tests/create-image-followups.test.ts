@@ -98,10 +98,11 @@ test("a generator's repo half keeps a Windows drive path whole", async () => {
 
 test("paused tool calls show in the existing notice, and the MCP path asks for its hint", () => {
   const notice = readSrc("features/chat/tool-calls-paused-notice.tsx");
-  assert.match(notice, /paused &&\s*createImageOn &&\s*!s\.supportsBuiltinImageGeneration &&\s*selectedToolsRunInStudio\(\{ \.\.\.s, toolsEnabled: true \}\)/);
+  assert.match(notice, /paused &&\s*createImageOn &&\s*!s\.supportsBuiltinImageGeneration &&\s*selectedToolsRunInStudio\(\{ \.\.\.s, enabledMcpServers, toolsEnabled: true \}\)/);
   assert.match(notice, /if \(!\(paused && \(toolsOn \|\| createImageBlocked\)\)\) \{/);
   // A hosted image model still renders while paused, so only a blocked Create image is named.
-  assert.match(notice, /\{createImageBlocked \? ", code tools and Create image" : " and code tools"\}/);
+  assert.match(notice, /<RemoteToolsPausedNotice createImage=\{createImageBlocked\} \/>/);
+  assert.match(notice, /\{createImage \? <>\{t\("settings\.remoteLan\.imagePaused"\)\}/);
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
   assert.match(adapter, /\} else if \(createImageServerId !== null\) \{[\s\S]{0,160}?create_image_server: createImageServerId \};/);
 });

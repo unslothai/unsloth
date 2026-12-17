@@ -48,6 +48,7 @@ import {
   PersonalizationIcon,
   Settings01Icon,
 } from "@/lib/hugeicons-derived";
+import { ConnectorPlugIcon } from "@/lib/plug-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { motion, useReducedMotion } from "motion/react";
 import {
@@ -116,6 +117,7 @@ const TAB_LOADERS = {
     import("./tabs/connections-tab").then((m) => ({
       default: m.ConnectionsTab,
     })),
+  connectors: () => import("@/features/connectors").then((m) => m.loadConnectorsPage()),
   library: () =>
     import("./tabs/library-tab").then((m) => ({ default: m.LibraryTab })),
   data: () => import("./tabs/data-tab").then((m) => ({ default: m.DataTab })),
@@ -316,6 +318,12 @@ const TABS: TabDef[] = [
     icon: ShieldCogIcon,
   },
   {
+    id: "connectors",
+    labelKey: "settings.tabs.connectors",
+    icon: ConnectorPlugIcon,
+    badgeKey: "shell.navigation.newBadge",
+  },
+  {
     id: "api-keys",
     labelKey: "settings.tabs.apiKeys",
     icon: ApiIcon,
@@ -398,15 +406,16 @@ export const SETTINGS_NAV_GROUPS: {
       "chat",
       "personalization",
       "voice",
-      "browser",
-      "computer-use",
-      "characters",
       "keyboard-shortcuts",
     ],
   },
   {
     headingKey: "settings.navGroups.connections",
-    ids: ["api-keys", "remote-lan", "connections", "agents"],
+    ids: ["connectors", "api-keys", "remote-lan", "connections", "agents"],
+  },
+  {
+    headingKey: "settings.navGroups.assistants",
+    ids: ["browser", "computer-use", "characters"],
   },
   {
     headingKey: "settings.navGroups.dataAccess",
@@ -739,6 +748,7 @@ export function SettingsDialog() {
     "computer-use": null,
     voice: null,
     connections: null,
+    connectors: null,
     "keyboard-shortcuts": null,
     library: null,
     data: null,
@@ -843,6 +853,12 @@ export function SettingsDialog() {
       <Dialog open={open} onOpenChange={(o) => !o && closeDialog()}>
         <DialogContent
           data-settings-dialog
+          onEscapeKeyDown={(event) => {
+            const input = event.target;
+            if (input instanceof HTMLInputElement && input.hasAttribute("data-connector-search") && input.value) {
+              event.preventDefault();
+            }
+          }}
           showCloseButton={false}
           // One focus move: each one restyles the page in WebKit.
           onOpenAutoFocus={(e) => {

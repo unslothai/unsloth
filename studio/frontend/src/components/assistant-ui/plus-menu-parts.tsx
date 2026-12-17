@@ -238,6 +238,7 @@ const SEARCH_LABELS: Record<string, string> = {
   characters: "Chat with a character",
   assistants: "Assistant chat",
   permissions: "Tool permissions",
+  addConnectors: "Connect apps",
 };
 
 const SEARCH_KEYWORDS: Record<string, string> = {
@@ -251,7 +252,7 @@ const SEARCH_KEYWORDS: Record<string, string> = {
   chatWithFiles: "rag documents pdf knowledge",
   browserUse: "browser web agent click",
   computerUse: "desktop screen mouse agent",
-  mcp: "servers plugins connectors integrations",
+  mcp: "servers plugins connectors connected apps integrations",
   skills: "agent skills",
   memory: "remember",
   enhancePrompt: "rewrite improve rephrase",
@@ -262,6 +263,7 @@ const SEARCH_KEYWORDS: Record<string, string> = {
   characters: "persona roleplay character",
   assistants: "assistant helper template task",
   permissions: "sandbox approve access",
+  addConnectors: "mcp plugins integrations apps",
 };
 
 /** Descriptions are left out: their incidental words matched unrelated rows. */

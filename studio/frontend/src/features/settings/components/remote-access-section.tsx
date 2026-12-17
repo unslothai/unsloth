@@ -33,6 +33,7 @@ import {
   remoteAccessStopDisconnectsOrigin,
 } from "@/features/settings/api/remote-access-state";
 import { isTauri } from "@/lib/api-base";
+import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { QrCode01Icon, StopIcon } from "@hugeicons/core-free-icons";
@@ -157,6 +158,7 @@ function RemoteUrlPanel({
   compact: boolean;
   highlight?: boolean;
 }) {
+  const t = useT();
   if (!status?.url) {
     return null;
   }
@@ -170,14 +172,14 @@ function RemoteUrlPanel({
         ) : null}
         <UrlPill url={status.url} />
         <SettingsRow
-          label="Allow tool calls"
+          label={t("settings.remoteLan.allowToolCalls")}
           description="Let tool calls run while this URL is on. They can run code on this computer."
         >
           <Switch
             checked={status.allowTools}
             disabled={busy}
             onCheckedChange={(tools) => onAllow({ tools })}
-            aria-label="Allow tool calls"
+            aria-label={t("settings.remoteLan.allowToolCalls")}
           />
         </SettingsRow>
         <SettingsRow

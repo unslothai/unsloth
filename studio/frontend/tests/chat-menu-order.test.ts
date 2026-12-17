@@ -448,6 +448,6 @@ test("the + menu keeps its side and width while closing, and the panel itself ne
   for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
     const src = readSrc(file);
     assert.match(src, /usePlusCloseOnNoResults\(noResults, \(\) => setPlusMenuOpen\(false\)\);/, file);
-    assert.match(src, /<PlusMenuGroup key=\{group\.heading/, file);
+    assert.match(src, /<Fragment key=\{group\.heading \?\? `top-\$\{index\}`\}>\s*<PlusMenuGroup>/, file);
   }
 });

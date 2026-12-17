@@ -186,6 +186,34 @@ def release_request(page, held: list) -> None:
     held[0].continue_()
 
 
+def check_connector_sign_in(page, token: str) -> None:
+    step("Sign in opens the connector without disabling it for chat")
+    server = api(
+        "/api/mcp/servers/",
+        {
+            "display_name": "Playwright OAuth",
+            "url": "https://example.invalid/mcp",
+            "use_oauth": True,
+            "oauth_flow": "web",
+            "is_enabled": True,
+        },
+        token,
+    )
+    server_id = server["id"]
+    try:
+        page.goto(BASE + "/chat", wait_until = "domcontentloaded")
+        page.get_by_role("button", name = "MCP servers").click(timeout = 30_000)
+        item = page.locator(f'[data-mcp-row="{server_id}"]')
+        expect(item).to_contain_text("Sign in", timeout = 15_000)
+        item.click()
+        detail = page.locator(f'[data-connector-detail="{server_id}"]')
+        expect(detail.locator("[data-connector-sign-in-button]")).to_be_visible(timeout = 15_000)
+        servers = api("/api/mcp/servers/", token = token, method = "GET")
+        assert next(row for row in servers if row["id"] == server_id)["is_enabled"]
+    finally:
+        api(f"/api/mcp/servers/{server_id}", token = token, method = "DELETE")
+
+
 def run(page, launch_log: Path, fixture: Path) -> None:
     step("open /chat with the seeded session")
     page.goto(BASE + "/hub", wait_until = "domcontentloaded")
@@ -520,6 +548,7 @@ def main() -> int:
         page.set_default_timeout(15_000)
         try:
             run(page, launch_log, fixture)
+            check_connector_sign_in(page, session["access_token"])
         finally:
             page.screenshot(path = str(ART / f"fixed-final-{BROWSER}.png"), full_page = True)
             context.close()

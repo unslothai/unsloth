@@ -17,10 +17,21 @@ export {
   type BackgroundTaskLookup,
 } from "./background-tasks";
 export {
+  createMcpServer,
   decodeMcpStdioCommand,
+  deleteMcpServer,
   listMcpServers,
+  listMcpServerTools,
+  mcpErrorStatus,
+  mcpRequest,
+  refreshMcpServerTools,
+  testMcpServer,
+  updateMcpServer,
   type McpServerConfig,
+  type McpServerToolInfo,
 } from "./api/mcp-servers-api";
+export { subscribeToMcpServerMutationSettlements, trackMcpServerMutation } from "./api/mcp-server-mutation-tracker";
+export { ConnectionStatusLine } from "./connection-row";
 export { argumentsAreBlank, looksLikeCommandLine } from "./mcp-server-form";
 export {
   loadChatPage,
@@ -149,7 +160,7 @@ export {
 } from "./permission-mode-select";
 export { SANDBOX_DOCS_URL, sandboxSwitchState } from "./sandbox-level";
 export { pickSandboxLevel } from "./sandbox-pick";
-export { ToolCallsPausedNotice } from "./tool-calls-paused-notice";
+export { RemoteToolsPausedNotice, ToolCallsPausedNotice } from "./tool-calls-paused-notice";
 export { SandboxSetupDialog } from "./sandbox-setup-dialog";
 export {
   type SandboxSetupAction,
