@@ -380,9 +380,7 @@ _KREA2_RDNA_EXPLICIT_W8A8 = (
     "compiled int8 W8A8 measured 52.1 -> 32.9 s/image (Windows) and 51.1 -> 34.9 (Linux) against compiled "
     "weight-only int8 on gfx1151 (1024^2, 8 steps), LPIPS vs bf16 no worse"
 )
-# rdna_auto_w8a8 for Krea-2: gfx1151 only, and only while the resident build cache serves the load-time W8A8 build back
-# (RDNA_AUTO_W8A8_CACHED_BUILD). AMD CI Dec 13, 1024^2, 8 steps, N=1: the explicit int8 W8A8 build ran 33.9 vs 38.6
-# s/image (Linux) and 31.5 vs 37.2 (Windows) against AUTO's bf16 transformer, peak VRAM 24.4 vs 37.2 / 25.4 vs 50.2 GiB.
+# Krea-2 AUTO W8A8: gfx1151 only, gated on the resident build cache (RDNA_AUTO_W8A8_CACHED_BUILD).
 _KREA2_RDNA_AUTO_W8A8 = (
     "compiled int8 W8A8 measured 33.9 vs 38.6 s/image (Linux) and 31.5 vs 37.2 (Windows) against compiled bf16 on "
     "gfx1151 (1024^2, 8 steps), build served from the resident cache after the first load"
@@ -396,8 +394,6 @@ _ZIMAGE_RDNA_EXPLICIT_W8A8 = (
 # (load + first image) is no slower than bf16 AUTO (Linux median 82.8 vs 86.1 s, Windows 95.9 vs 97.5 s), LPIPS 0.005.
 # Page-cache-dropped fresh-home Linux rerun (run 49176164120, 4 cells per arm): 85.4 vs 92.4 s cold, every int8 cell
 # faster than the fastest bf16 cell; peak VRAM 20.0 vs 24.1 GiB.
-# Krea-2 has no hosted file: its W8A8 build quantises at load (3-8 s slower cold), so its AUTO row takes the
-# quantise-at-load route and only while the resident build cache serves later launches (_KREA2_RDNA_AUTO_W8A8).
 _FLUX3_KLEIN_RDNA_AUTO_W8A8 = (
     "compiled int8 W8A8 with one shared act quant per block measured 52.3 vs 57.5 s/image (Linux) and 52.3 vs 57.8 "
     "(Windows) against compiled bf16 on gfx1151 (1024^2 edit, 16 steps)"

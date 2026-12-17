@@ -1747,9 +1747,7 @@ def _rocm_cuda(target: Any) -> bool:
 _FAMILY_RDNA_AUTO_W8A8: dict[str, str] = _profile_table("rdna_auto_w8a8", quant = True)
 # AUTO W8A8 rows measured on gfx1151 only: other RDNA archs keep bf16 for these families (Qwen rows are arch-free).
 RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY = frozenset({"flux.3-klein"})
-# AUTO W8A8 rows with no hosted int8 file: the build quantises the dense shards at load, which lost the cold start
-# against bf16 until the resident build cache (diffusion_native_cache) served it back on later launches. gfx1151 only,
-# and only while that cache can serve the build (a disabled cache rebuilds on every load). =0 keeps bf16.
+# No hosted int8 file: the load-time build loses the cold start unless the resident build cache serves it back.
 RDNA_AUTO_W8A8_CACHED_BUILD = frozenset({"krea-2"})
 RDNA_AUTO_CACHED_BUILD_ENV = "UNSLOTH_DIFFUSION_RDNA_AUTO_CACHED_BUILD"
 
