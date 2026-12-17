@@ -157,6 +157,24 @@ def test_misaligned_peft_fallback_runs_eagerly(monkeypatch):
     assert sum(counters["graph_break"].values()) > 0
 
 
+def test_misaligned_peft_fallback_stays_traced_under_fullgraph(monkeypatch):
+    # A graph break is Unsupported under fullgraph=True, so the fallback keeps PEFT's traced forward there.
+    peft, mod = _load(monkeypatch)
+    from peft.tuners.lora import dora as peft_dora
+
+    monkeypatch.setattr(mod, "_COPY_ON_CPU", True)
+    monkeypatch.setattr(mod, "_PAD_MM_SLICE_BUG", True)
+    # PEFT's own dequantize_module_weight is not traceable on every torch: read the plain weight instead.
+    monkeypatch.setattr(peft_dora, "dequantize_module_weight", lambda module: module.weight)
+    layer = _dora_layer(peft, 6, torch.float32, "cpu")
+    x = torch.randn(2, 5, 64)
+    fn = _fn(layer)
+    eager = fn(x)
+    torch._dynamo.reset()
+    traced = torch.compile(fn, backend = "eager", fullgraph = True)(x)
+    torch.testing.assert_close(traced, eager)
+
+
 @pytest.mark.skipif(not has_real_cuda(), reason = "Inductor pad_mm on CUDA")
 def test_misaligned_dora_compiles_backward_across_lengths(monkeypatch):
     peft, mod = _load(monkeypatch)

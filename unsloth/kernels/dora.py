@@ -826,6 +826,26 @@ def _pad_mm_device(t):
     return device == "cuda" or device == "xpu" or _COPY_ON_CPU
 
 
+def _graph_break_is_fatal_now():
+    # fullgraph=True / error_on_graph_break on the tracing root; unknown (no tracer API) counts as fatal.
+    try:
+        from torch._dynamo.symbolic_convert import InstructionTranslator
+        tx = InstructionTranslator.current_tx()
+    except Exception:
+        return True
+    if tx is None:
+        return True
+    return bool(getattr(tx, "one_graph", True)) or bool(getattr(tx, "error_on_graph_break", False))
+
+
+# Evaluated at trace time (Dynamo cannot trace the tracer lookup); fullgraph is fixed per compile call.
+_graph_break_is_fatal = (
+    torch.compiler.assume_constant_result(_graph_break_is_fatal_now)
+    if hasattr(torch.compiler, "assume_constant_result")
+    else _graph_break_is_fatal_now
+)
+
+
 def _pad_mm_copy(t):
     """Under compile, a contiguous copy of a matmul output whose columns pad_mm may pad (it is saved for backward)."""
     if (
@@ -868,12 +888,14 @@ def patch_peft_dora_factored_norm():
         **kwargs,
     ):
         # PEFT's own combine (the fallback below) and torch without torch.library.custom_op cannot copy the
-        # saved results (see _pad_mm_copy), so a misaligned layer runs eagerly there and the slices leave the graph.
+        # saved results (see _pad_mm_copy), so a misaligned layer runs eagerly there and the slices leave the graph;
+        # a fullgraph=True compile keeps it traced, since the break would be Unsupported there.
         misaligned = (
             base_result is not None
             and torch.compiler.is_compiling()
             and _pad_mm_slices(base_result)
             and _pad_mm_device(base_result)
+            and not _graph_break_is_fatal()
         )
         if misaligned and not _HAS_BASE_COPY_OP:
             return _eager_dora_forward(
