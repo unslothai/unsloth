@@ -123,7 +123,6 @@ def _mig_cards() -> set[int] | None:
 
 
 def _windows_amd_adapter_names() -> list[str] | None:
-    """AMD display adapters in Win32_VideoController order, None off Windows or when it could not say."""
     if sys.platform != "win32":
         return None
     script = (
@@ -150,10 +149,7 @@ def _windows_amd_adapter_names() -> list[str] | None:
 
 
 def _windows_rows_matching_hip() -> set[int] | None:
-    """GPU ids a self-masking engine can take on native Windows ROCm, None when every id can.
-
-    Strata checks --gpu N against Windows's adapter list but runs HIP device N, so an id where the
-    two name different cards passes its checks on one card and starts on another."""
+    """GPU ids where Windows's AMD adapter list and HIP name the same card; None unless only some do."""
     names = _windows_amd_adapter_names()
     if not names or len(names) < 2:
         return None

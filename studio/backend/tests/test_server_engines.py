@@ -1567,7 +1567,6 @@ def test_strata_on_windows_skips_gpu_ids_windows_lists_as_another_card(monkeypat
     from utils.hardware import hardware
 
     r9700, igpu = "AMD Radeon AI PRO R9700", "AMD Radeon(TM) Graphics"
-    # ROCm order as Studio numbers it; Windows lists the integrated Radeon first.
     devices = [
         {"index": 0, "name": r9700},
         {"index": 1, "name": r9700},
@@ -1603,7 +1602,6 @@ def test_strata_on_windows_skips_gpu_ids_windows_lists_as_another_card(monkeypat
     with pytest.raises(Reached):
         managed_engine.validate_load("strata", SimpleNamespace(gpu_ids = [1]))
     assert seen == [[1], [1]]
-    # The support check reads the card the engine will start on, not the replaced default.
     assert checked == [1, 1]
     for refused in (0, 2):
         with pytest.raises(
@@ -1611,14 +1609,10 @@ def test_strata_on_windows_skips_gpu_ids_windows_lists_as_another_card(monkeypat
         ):
             managed_engine.validate_load("strata", SimpleNamespace(gpu_ids = [refused]))
 
-    # Same order on both sides (Windows adds a trademark mark ROCm leaves out), one adapter, or no
-    # answer from Windows: every id stays usable.
     devices[2] = {**devices[2], "name": "AMD Radeon Graphics"}
     for names in ([r9700, r9700, igpu], [r9700], None):
         monkeypatch.setattr(managed_engine, "_windows_amd_adapter_names", lambda names = names: names)
         assert managed_engine._windows_rows_matching_hip() is None
-    # Two swapped discrete cards beside one both sides agree on: only that one is offered, since
-    # the engine would check one card's support and memory and start on the other.
     trio = [
         {"index": 0, "name": "AMD Radeon RX 7900 XTX"},
         {"index": 1, "name": "AMD Radeon RX6500 XT"},
@@ -1631,7 +1625,6 @@ def test_strata_on_windows_skips_gpu_ids_windows_lists_as_another_card(monkeypat
         lambda: ["AMD Radeon RX 6500 XT", "AMD Radeon RX 7900 XTX", "AMD Radeon RX 9070 XT"],
     )
     assert managed_engine._windows_rows_matching_hip() == {2}
-    # Every id swapped: refusing them all would leave no GPU, so the engine's own check answers.
     swapped = [
         {"index": 0, "name": "AMD Radeon RX 5700 XT"},
         {"index": 1, "name": "AMD Radeon RX6500 XT"},
@@ -1643,8 +1636,6 @@ def test_strata_on_windows_skips_gpu_ids_windows_lists_as_another_card(monkeypat
         lambda: ["AMD Radeon RX 6500 XT", "AMD Radeon RX 5700 XT"],
     )
     assert managed_engine._windows_rows_matching_hip() is None
-    # One card beside the integrated Radeon, listed the other way round: no id is usable, so the
-    # engine's own refusal answers.
     pair = [{"index": 0, "name": r9700}, {"index": 1, "name": igpu, "unified_memory": True}]
     monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {"devices": pair})
     monkeypatch.setattr(managed_engine, "_windows_amd_adapter_names", lambda: [igpu, r9700])
