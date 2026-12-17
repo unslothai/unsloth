@@ -47952,9 +47952,19 @@ class LlamaCppBackend:
                             _last_spawn_cmd = list(cmd)
                             self._is_vision = False
                             self._mmproj_has_audio = False
+                            # This retry spawns from the base env, so the attempt loop's stopgap is reapplied here.
+                            _textonly_env = (
+                                _cuda_fa_compact_off_env(
+                                    env,
+                                    gpu_backend = self._mtp_draft_gpu_backend(binary),
+                                    marker = _read_llama_install_marker(binary),
+                                )
+                                if _detected_gpus and not _device_selection_is_cpu(cmd, env)
+                                else None
+                            )
                             if not self._start_llama_process(
                                 cmd,
-                                env,
+                                env if _textonly_env is None else _textonly_env,
                                 child_gpu_physical_ids = _child_gpu_physical_ids,
                                 user_args = extra_args,
                             ):

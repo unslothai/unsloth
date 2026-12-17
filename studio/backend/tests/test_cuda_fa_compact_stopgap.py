@@ -187,3 +187,27 @@ def test_no_marker_on_disk_does_nothing(tmp_path):
 def test_no_binary_reads_no_marker():
     assert lc._read_llama_install_marker(None) is None
     assert lc._read_llama_install_marker("") is None
+
+
+def test_every_load_model_spawn_gets_the_stopgap():
+    """The attempt loop and the mmproj text-only retry (which spawns from the base env) both reach the stopgap."""
+    import ast
+    import inspect
+    import textwrap
+
+    tree = ast.parse(textwrap.dedent(inspect.getsource(lc.LlamaCppBackend.load_model)))
+    calls = [
+        n.func.id
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+    ]
+    assert calls.count("_cuda_fa_compact_off_env") >= 2
+    retry_envs = [
+        n.args[1]
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call)
+        and isinstance(n.func, ast.Attribute)
+        and n.func.attr == "_start_llama_process"
+    ]
+    assert retry_envs
+    assert all(not (isinstance(a, ast.Name) and a.id == "env") for a in retry_envs)
