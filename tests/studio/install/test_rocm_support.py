@@ -728,8 +728,6 @@ class TestDetectRocmVersion:
         assert "ROCm version sources disagree" not in capsys.readouterr().err
 
     def test_hipconfig_alone_still_reads_on_rocm10(self, tmp_path):
-        """With no other source, hipconfig is still the only reading there is."""
-
         def which(cmd):
             return "/usr/bin/hipconfig" if cmd == "hipconfig" else None
 
