@@ -1916,7 +1916,7 @@ def _hip_sdk_hipinfo() -> str | None:
     found = shutil.which("hipinfo")
     if found and _sdk(found):
         return found
-    if found:  # first PATH hit is our own copy: keep looking further down PATH
+    if found:
         for entry in os.environ.get("PATH", "").split(os.pathsep):
             entry = entry.strip().strip('"')
             found = shutil.which("hipinfo", path = entry) if entry else None

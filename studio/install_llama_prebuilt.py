@@ -196,7 +196,7 @@ def _hip_sdk_hipinfo() -> str | None:
     found = shutil.which("hipinfo")
     if found and _sdk(found):
         return found
-    if found:  # first PATH hit is our own copy: keep looking further down PATH
+    if found:
         for entry in os.environ.get("PATH", "").split(os.pathsep):
             entry = entry.strip().strip('"')
             found = shutil.which("hipinfo", path = entry) if entry else None
@@ -2834,7 +2834,6 @@ def _pick_rocm_gfx_target(
     return _pick
 
 
-# Copy of install_python_stack's table (test_rocm_arch_table_parity keeps it in step); most-specific first.
 _WIN_GPU_NAME_ARCH_TABLE: "list[tuple[str, str]]" = [
     (r"9070|9080|R9700|R9600D", "gfx1201"),
     (r"9060|RX 9050", "gfx1200"),
@@ -2864,7 +2863,6 @@ _WIN_GPU_NAME_ARCH_TABLE: "list[tuple[str, str]]" = [
 
 
 def _windows_amd_gfx_from_gpu_names() -> tuple[list[str], str | None]:
-    """(arches, pick) from AMD adapter names, same rule as setup.ps1; discrete pick only if every name mapped."""
     _ps = shutil.which("powershell") or shutil.which("pwsh")
     if not _ps:
         return [], None
@@ -3258,7 +3256,6 @@ def detect_host(*, probe_rocm_with_nvidia: bool = False) -> HostInfo:
             has_rocm = True
             rocm_gfx_targets = _list_rocm_gfx_targets(_out)
             rocm_gfx_target = _pick_rocm_gfx_target(_out, hip_filtered = True)
-        # No arch from hipinfo (absent, or crashed first): names, as setup.ps1 and install_python_stack do.
         elif not _hip_visible_device_mask_set() and windows_amd_gpu_in_registry():
             _named, _pick = _windows_amd_gfx_from_gpu_names()
             if _pick:

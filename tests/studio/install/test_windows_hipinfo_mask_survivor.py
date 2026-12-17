@@ -66,7 +66,6 @@ def detect(
         monkeypatch.setenv(var, value)
     if probe == "amd-smi":
         monkeypatch.setenv("UNSLOTH_ENABLE_AMD_SMI", "1")
-    # Outside sys.prefix: _sdk() would otherwise read this stub as the venv's own copy.
     sdk_bin = os.path.join(os.path.abspath(os.sep), "hip-sdk-stub", "bin")
     monkeypatch.setattr(
         m.shutil,
@@ -254,7 +253,6 @@ def test_driver_only_host_never_runs_the_venv_hipinfo(monkeypatch, tmp_path):
 
 
 def test_sdk_hipinfo_without_an_arch_still_maps_the_gpu_name(monkeypatch):
-    """A HIP SDK hipinfo that crashes before printing an arch falls back to the names like setup.ps1."""
     which = {
         "powershell": "powershell",
         "hipinfo": os.path.join(os.path.abspath(os.sep), "HIP", "bin", "hipinfo.exe"),
