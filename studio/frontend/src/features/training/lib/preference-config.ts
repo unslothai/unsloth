@@ -26,8 +26,12 @@ export const PREFERENCE_TRAINING_TYPE: Record<PreferenceMethod, string> = {
 export function preferenceLossTypes(
   method: PreferenceMethod,
 ): readonly PreferenceLossType[] {
-  if (method === "dpo") return DPO_LOSS_TYPES;
-  if (method === "kto") return KTO_LOSS_TYPES;
+  if (method === "dpo") {
+    return DPO_LOSS_TYPES;
+  }
+  if (method === "kto") {
+    return KTO_LOSS_TYPES;
+  }
   return [];
 }
 

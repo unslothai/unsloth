@@ -356,6 +356,7 @@ export const METHOD_LABELS: Record<TrainingMethod, string> = {
   full: "Full Fine-tune",
   cpt: "Continued Pretraining",
   grpo: "GRPO",
+  preference: "Preference (DPO / ORPO / KTO)",
 };
 
 export const GUIDE_STEPS = [
