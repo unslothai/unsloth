@@ -43,6 +43,9 @@ export function grpoRequestFrom(config: GrpoConfig): GrpoTrainingRequest {
     system_prompt: blankToNull(config.systemPrompt),
     num_generations: config.numGenerations,
     max_completion_length: config.maxCompletionLength,
+    ...(config.maxPromptLength != null
+      ? { max_prompt_length: config.maxPromptLength }
+      : {}),
     temperature: config.temperature,
     beta: config.beta,
     loss_type: config.lossType,
@@ -117,7 +120,9 @@ export function grpoConfigFrom(value: unknown): GrpoConfig {
     ? v.rewards.map(rewardFrom).filter((r): r is GrpoReward => r !== null)
     : [];
   const lossType = LOSS_TYPES.find((t) => t === v.loss_type) ?? null;
+  const maxPromptLength = finite(v.max_prompt_length);
   return {
+    ...(maxPromptLength != null ? { maxPromptLength } : {}),
     promptColumn: text(v.prompt_column),
     answerColumn: text(v.answer_column),
     systemPrompt: text(v.system_prompt),

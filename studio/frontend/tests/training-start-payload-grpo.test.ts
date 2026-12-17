@@ -357,6 +357,11 @@ test("GRPO keeps reward options the UI has no control for", () => {
     ],
   };
   const request = grpoRequestFrom(grpoConfigFrom(saved));
+  assert.equal(
+    grpoRequestFrom(grpoConfigFrom({ max_prompt_length: 384 })).max_prompt_length,
+    384,
+  );
+  assert.equal("max_prompt_length" in request, false);
   assert.deepEqual(request.rewards, [
     { type: "regex_match", weight: 1, pattern: "^\\d+$", full_match: true },
     { type: "exact_match", weight: 2, extract: "boxed", case_sensitive: true },

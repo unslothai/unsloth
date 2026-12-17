@@ -129,6 +129,7 @@ export interface GrpoTrainingRequest {
   system_prompt: string | null;
   num_generations: number;
   max_completion_length: number;
+  max_prompt_length?: number | null;
   temperature: number;
   beta: number | null;
   loss_type: "grpo" | "bnpo" | "dr_grpo" | "dapo" | null;

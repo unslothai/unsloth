@@ -194,6 +194,8 @@ export interface GrpoConfig {
   systemPrompt: string;
   numGenerations: number;
   maxCompletionLength: number;
+  /** No UI control; kept so a restored run keeps its prompt budget. */
+  maxPromptLength?: number | null;
   temperature: number;
   beta: number | null;
   lossType: GrpoLossType | null;
