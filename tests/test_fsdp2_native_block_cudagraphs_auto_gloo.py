@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Auto block CUDA graphs under native FSDP2 (gloo, world 2): shard_model enrolls the FSDP2 root for the
-cross-rank agreement (_block_compile._auto_fsdp2_enroll) with the mesh's process group and a keep switch.
-Until graphs go on nothing is held, so the gathered block weights are freed at reshard as without graphs;
-keep(True) at the switch holds them at one address for the graphs; keep(False) frees them again. Layout
-reasons (the keep budget) reach the agreement as a vote of 0. The block compile module is a stub here; its
-agreement is covered by test_block_cudagraphs_auto_fsdp2_gloo.py."""
+"""FSDP2 enrollment and keep switch; _block_compile is a stub (agreement: test_block_cudagraphs_auto_fsdp2_gloo.py)."""
 
 import multiprocessing
 import os
@@ -14,7 +9,7 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 import types  # noqa: E402
@@ -162,14 +157,11 @@ def test_gathered_block_weights_are_held_only_while_armed(ranks, layout):
     for res in ranks:
         steps = [_blocks(snap) for snap in res[layout]["gathered"]]
         assert steps[0], "no FSDP-managed block parameters found"
-        # Before the switch: freed at reshard, as without graphs.
         for snap in steps[:PHASE]:
             assert any(size == 0 for _, size, _ in snap), snap
-        # Armed: one address per gathered weight across steps.
         held = steps[PHASE : 2 * PHASE]
         assert all(size > 0 for snap in held for _, size, _ in snap), held
         assert all(snap == held[0] for snap in held), held
-        # Disarmed (graphs off again): freed again.
         assert any(size == 0 for _, size, _ in steps[-1]), steps[-1]
 
 

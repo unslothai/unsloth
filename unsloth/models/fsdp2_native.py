@@ -1690,7 +1690,6 @@ def _block_cudagraphs_requested():
 
 
 def _block_cudagraphs_auto():
-    """Auto mode may turn block CUDA graphs on under native FSDP2 (UNSLOTH_BLOCK_CUDAGRAPHS_FSDP2=0: never)."""
     block_compile = sys.modules.get(f"{__package__}._block_compile") if __package__ else None
     return (
         getattr(block_compile, "_CUDAGRAPH_MODE", None) == "auto"
@@ -1710,8 +1709,7 @@ def _enroll_block_cudagraphs(
     config,
     pp_stage = None,
 ):
-    """Auto block CUDA graphs: the cross-rank agreement on this FSDP2 root (_block_compile._auto_fsdp2_enroll).
-    Every input here is the same on every rank, so every rank attaches the hook or none does."""
+    """Every input here is the same on every rank, so every rank attaches the agreement hook or none does."""
     if not _block_cudagraphs_auto():
         return
     if not any(p.requires_grad for p in model.parameters()):
@@ -1817,7 +1815,6 @@ class _BlockWeightKeep:
         self.budget = budget
         self.kept = None
         self.noted = False
-        # Auto mode: nothing is held until every rank agreed to turn graphs on (arm).
         self.armed = armed
 
     def arm(self, on):
@@ -1868,9 +1865,7 @@ def _keep_unsharded_for_block_cudagraphs(model):
     """FSDP2 frees gathered params at reshard, moving their addresses so block CUDA graphs re-record every
     step (2 x T4 Qwen3 LoRA: 6 records, 0 replays). Keep the storage; the next all-gather refills it in place.
     Only weights inside compiled blocks: the rest (embeddings, head, final norm) never enter a block graph.
-    Over the budget nothing is kept and those blocks run without graphs (never recorded). Auto mode
-    (_block_cudagraphs_auto) builds the same plan unarmed: model._unsloth_block_graph_keep holds it, and
-    the FSDP2 agreement arms it in the forward where every rank turned graphs on."""
+    Over budget nothing is kept and those blocks run without graphs. Auto mode defers the hold to the agreement."""
     auto = False
     if not _block_cudagraphs_requested():
         if not _block_cudagraphs_auto():

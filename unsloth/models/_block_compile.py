@@ -1578,7 +1578,7 @@ def _after_graphs_off(layer):
         _release_graph_pool()
     session = _CUDAGRAPH_STATE["auto"]["ddp"]
     if session and session.get("kept") and _CUDAGRAPH_STATE["release"] is not None:
-        # FSDP2: no graphed backward is pending any more; gathered weights are freed at reshard again.
+        # No graphed backward is pending: gathered weights are freed at reshard again.
         session["kept"] = False
         session["keep"](False)
     if _CUDAGRAPH_STATE["release"] == "done" and "_unsloth_block_grad_hooks" in layer.__dict__:
@@ -1881,16 +1881,7 @@ _AUTO_DDP = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_DDP", "1").strip() != "0"
 _AUTO_DDP_RECHECK = 64
 _AUTO_DDP_MAX_PROBES = 64  # synced forwards a rank may still be probing before graphs stay off
 _AUTO_DDP_NOTE = "Unsloth: block CUDA graphs turned off on every DDP rank ({})."
-# Unsloth's native FSDP2 (fsdp2_native.shard_model), on by default: UNSLOTH_BLOCK_CUDAGRAPHS_FSDP2=0 (the same
-# on every rank) keeps graphs off under it with no hook and no collective. There is no DDP wrapper, so the
-# agreement hook sits on the FSDP2 root module (the model shard_model returns, which every rank calls in
-# each training forward) and votes on forwards where every FSDP2 unit reduces its gradients (the last micro
-# batch of a gradient accumulation step), with the same all_reduce(MIN) protocol, veto rules and recheck
-# schedule as DDP. Graphs cover only the compiled block compute: FSDP2's all-gather, reshard and reduce-
-# scatter run in module hooks and autograd nodes around the block call, never inside a capture. A graph
-# reads the gathered weights at one address, so at the switch the gathered block weights stop being freed
-# at reshard (the next all-gather refills them in place, as UNSLOTH_BLOCK_CUDAGRAPHS=1 does from the start);
-# once graphs are off again and the pool is released, they are freed as before.
+# Graphs capture block compute only: FSDP2's comms stay outside. Gathered block weights held from the switch until off.
 _AUTO_FSDP2 = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_FSDP2", "1").strip() != "0"
 _DISABLE_DYNAMO = (
     getattr(getattr(torch, "compiler", None), "disable", None) or torch._dynamo.disable
@@ -2219,7 +2210,6 @@ def _auto_ddp_agree(auto, session, ddp, live):
             auto["first"] = None
             session["switching"] = True  # this forward's blocks check the probed shape once more
             if session.get("keep") is not None:
-                # FSDP2: gathered block weights keep one address from this forward on.
                 session["kept"] = True
                 session["keep"](True)
             _rank0_note(
@@ -2234,7 +2224,6 @@ def _auto_ddp_agree(auto, session, ddp, live):
 
 
 def _fsdp2_param_groups(module):
-    """FSDP2 parameter groups of every FSDPModule under `module` (one or several per state)."""
     fsdp2 = _fsdp2_type()
     out = []
     for m in module.modules() if fsdp2 else ():
@@ -2252,7 +2241,6 @@ def _fsdp2_param_groups(module):
 
 
 def _auto_fsdp2_local_reason(root):
-    """Why this rank can never turn graphs on under native FSDP2 (None: it may)."""
     if _CUDAGRAPH_MODE != "auto":
         return "UNSLOTH_BLOCK_CUDAGRAPHS is not auto"
     if not _enabled():
@@ -2277,10 +2265,7 @@ def _auto_fsdp2_enroll(
     keep = None,
     device = None,
 ):
-    """Unsloth's native FSDP2, at the end of shard_model on every rank (UNSLOTH_BLOCK_CUDAGRAPHS_FSDP2=0: no-op).
-    `group`: the mesh's process group, None for a mesh that is not one dimension over every rank; `why`: a
-    layout reason graphs stay off (the same on every rank, or a vote of 0); `keep(on)` holds (True) or frees
-    again (False) the gathered weights of the compiled blocks, None when FSDP2 manages none of them."""
+    """Enroll the FSDP2 root. group None: partial mesh, vetoed everywhere. keep(on): hold or free gathered weights."""
     if not _AUTO_FSDP2:
         return
     world = _auto_world()
@@ -2292,7 +2277,7 @@ def _auto_fsdp2_enroll(
     except Exception:
         partial = True
     if partial:
-        # The same answer on every rank: no hook, no vote, graphs off.
+        # Identical on every rank, or the collectives mismatch.
         _auto_ddp_veto(auto, why or "FSDP2 over part of the ranks")
         return
     try:
@@ -2365,7 +2350,6 @@ def _auto_fsdp2_enroll(
 
 
 def _auto_fsdp2_pre_forward(root, args):
-    # As the DDP hook: eager before the root's forward on every rank, nothing under compile.
     if torch.compiler.is_compiling():
         return
     _auto_fsdp2_step(root, _dynamo_callback_active())
@@ -2378,7 +2362,6 @@ def _auto_fsdp2_post_forward(root, args, output):
 
 
 def _fsdp2_grad_sync(session):
-    """Every FSDP2 unit reduces its gradients in this backward (set_requires_gradient_sync)."""
     return all(getattr(g, "reduce_grads", True) is not False for g in session["groups"])
 
 
@@ -2391,8 +2374,7 @@ def _auto_fsdp2_step(root, compiling):
         auto = session["auto"]
         live = _CUDAGRAPH_STATE["auto"] is auto and auto["ddp"] is session
         session["switching"] = False
-        # Vote only on gradient-synced training forwards: every rank runs those together (their
-        # reduce-scatter is a collective); eval, generation and no-grad scoring never vote.
+        # Only grad-synced training forwards vote: their reduce-scatter is a collective every rank runs.
         if torch.is_grad_enabled() and root.training and _fsdp2_grad_sync(session):
             if compiling:
                 if live:
@@ -2430,8 +2412,7 @@ def _ddp_stock_phase(session, layer, phase, tracing):
 
 def _auto_ddp_admit(session, layer):
     if session.get("kind") == "FSDP2":
-        # FSDP2 swaps sharded / gathered parameters without a registration: read the live ones once.
-        # Inside the owning forward they are gathered plain tensors; a DTensor here is tensor parallel.
+        # Inside the owning forward the params are plain gathered tensors: a DTensor here is tensor parallel.
         if layer not in session["admitted"]:
             if _has_dtensor(layer.parameters()):
                 return "DTensor weights (tensor parallel)"
@@ -2499,15 +2480,10 @@ def _auto_static_reason(layer, hidden_states):
 
 
 def _auto_distributed_reason(layer):
-    """None on one process, or in a DDP / native FSDP2 run enrolled for agreement (the default;
-    UNSLOTH_BLOCK_CUDAGRAPHS_DDP=0 / UNSLOTH_BLOCK_CUDAGRAPHS_FSDP2=0 opt out) whose local rules allow
-    graphs; any other multi-process layout (accelerate's FSDP, DeepSpeed, tensor / context parallel)
-    keeps graphs off."""
     if _auto_world() <= 1:
         return None
     session = _CUDAGRAPH_STATE["auto"]["ddp"]
     if not session:
-        # No DDP wrapper and no native FSDP2 root enrolled (or both opted out).
         return "distributed, not DDP" if _AUTO_DDP else "distributed"
     return session["why"]
 

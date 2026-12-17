@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Block CUDA graphs auto mode under Unsloth's native FSDP2 (gloo, world 2, CPU). FSDP2 has no DDP wrapper,
-so shard_model enrolls the FSDP2 root: a hook on the root votes with one all_reduce(MIN) on gradient-synced
-training forwards (set_requires_gradient_sync), graphs go on in the same forward on every rank, and a veto on
-one rank (GPU-bound, a shape change, a late fallback, a layout reason) turns them off everywhere. The gathered
-block weights are held (one address for the graphs) only from the forward where graphs went on, and freed
-again once graphs are off and the pool is released. UNSLOTH_BLOCK_CUDAGRAPHS_FSDP2=0 keeps graphs off with no
-hook and no collective. Compile, timing and the CUDA checks are stubbed as in
-test_block_cudagraphs_auto_ddp_gloo.py; the FSDP2 sharding, hooks and collectives are real."""
+"""Auto block CUDA graphs under native FSDP2 (gloo, world 2, CPU); compile, timing and CUDA checks are stubbed."""
 
 import multiprocessing
 import os
@@ -19,7 +12,7 @@ import pytest
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import importlib.util  # noqa: E402
 import time  # noqa: E402
@@ -103,7 +96,6 @@ def _scenario(
     group = "mesh",
     prelude = None,
 ):
-    """Per-step block call tags, the final auto phase/why, the votes Unsloth issued and the keep calls."""
     bc._CUDAGRAPH_STATE = bc._new_cudagraph_state()
     calls, releases, keeps = [], [], []
     votes = [0]
@@ -192,7 +184,6 @@ def _scenario(
         "votes": votes[0],
         "releases": len(releases),
         "keeps": keeps,
-        # Unsloth's hooks only (FSDP2 has its own pre-forward hook on the root).
         "hooks": sum(
             h in (bc._auto_fsdp2_pre_forward, bc._auto_fsdp2_post_forward)
             for h in [*stack._forward_pre_hooks.values(), *stack._forward_hooks.values()]
@@ -236,16 +227,13 @@ def _run_main(rank, res, bc):
     res["bucketed_switch"] = _scenario(
         bc, rank, "bucketed_switch", steps = 12, lengths = [64] * 4 + [80, 64] * 4
     )
-    # A layout reason on one rank only (CPU offload, half gather, keep budget): a vote of 0 there.
     res["local_reason"] = _scenario(
         bc, rank, "local_reason", why = "FSDP2 CPU offload" if rank == 1 else None
     )
-    # A mesh that is not one dimension over every rank (HSDP / tensor parallel): no hook, no vote.
     res["two_d_mesh"] = _scenario(
         bc, rank, "two_d_mesh", group = None, why = "FSDP2 over a multi-dimensional mesh"
     )
 
-    # Gradient accumulation: votes only on the synced micro batch; rank 1 is ready two passes later.
     def lag(i, stack, layer_cls):
         if rank == 1:
             time.sleep(0.05)
@@ -255,8 +243,6 @@ def _run_main(rank, res, bc):
     res["ga_skewed"] = _scenario(bc, rank, "ga_skewed", steps = 12, sync_every = 4, before = lag)
     bc._AUTO_WARMUP_PASSES = warmup
 
-    # An eval forward and a no-grad scoring forward before training (each a collective FSDP2 forward on
-    # every rank) are not training forwards: no vote, no count.
     def prelude(stack):
         stack.eval()
         with torch.no_grad():
@@ -267,7 +253,6 @@ def _run_main(rank, res, bc):
 
     res["no_grad_first"] = _scenario(bc, rank, "no_grad_first", prelude = prelude)
 
-    # After graphs are on, rank 1 alone falls back (a new batch shape over the cap).
     cap = bc._CUDAGRAPH_MAX_SHAPES
     bc._CUDAGRAPH_MAX_SHAPES = 1
     res["late_veto"] = _scenario(
@@ -275,7 +260,6 @@ def _run_main(rank, res, bc):
     )
     bc._CUDAGRAPH_MAX_SHAPES = cap
 
-    # After graphs are on, rank 1 enters context parallel.
     def cp(i, stack, layer_cls):
         if rank == 1 and i == 6:
             sys.modules["unsloth.context_parallel"] = types.SimpleNamespace(
@@ -285,7 +269,6 @@ def _run_main(rank, res, bc):
     res["late_context_parallel"] = _scenario(bc, rank, "late_context_parallel", steps = 12, before = cp)
     sys.modules.pop("unsloth.context_parallel", None)
 
-    # After graphs are on, rank 1 alone feeds packed rows.
     def packed(i, stack, layer_cls):
         if rank == 1 and i == 6:
             stack.__dict__["block_kwargs"] = {"packed_seq_lengths": torch.tensor([8, 8])}
@@ -368,7 +351,6 @@ def test_fsdp2_ranks_turn_graphs_on_together_and_hold_gathered_weights_from_then
         assert first is not None and first > 0, s
         assert all(step == ["graphs", "graphs"] for step in s["steps"][first:]), s
         assert all(step == ["plain", "plain"] for step in s["steps"][:first]), s
-        # Held only once graphs are on (at the switch), never freed while they stay on.
         assert s["keeps"] == [True], s
         assert s["votes"] > 0 and s["active"] == 0, s
     assert s0["steps"] == s1["steps"], (s0, s1)
@@ -407,7 +389,7 @@ def test_layout_reason_on_one_rank_keeps_graphs_off_everywhere():
     assert s0["why"].startswith("rank 1"), s0
     for s in (s0, s1):
         assert s["phase"] == "off" and _all_plain(s) and s["keeps"] == [], s
-        assert s["votes"] == 1, s  # one vote, then the session is done: no further collective
+        assert s["votes"] == 1, s  # one vote, then the session is done
 
 
 def test_multi_dimensional_mesh_keeps_graphs_off_with_no_hook():
@@ -424,7 +406,6 @@ def test_gradient_accumulation_votes_only_on_synced_micro_batches():
     assert first is not None and first % 4 == 3, s0  # the switch is a synced forward
     assert s0["steps"] == s1["steps"], (s0["steps"], s1["steps"])
     assert s0["schedules"] == s1["schedules"], (s0, s1)
-    # The vote counter moves once per 4 micro batches.
     assert [c for c, _ in s0["schedules"]] == [(i + 1) // 4 for i in range(12)], s0
 
 
@@ -449,5 +430,4 @@ def test_late_veto_on_one_rank_turns_fsdp2_graphs_off_and_frees_held_weights(nam
         assert s["off"] is not None, s
         assert all("graphs" not in step for step in s["steps"][-3:]), s
         assert s["releases"] >= 1, s
-        # Held at the switch, freed again once the pool is released.
         assert s["keeps"] == [True, False], s
