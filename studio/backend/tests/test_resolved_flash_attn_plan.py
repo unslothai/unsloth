@@ -134,7 +134,15 @@ def _flash_attn_in(cmd) -> bool:
 
 
 class TestTheTensorPlanPricesTheLaunch:
-    """A pool too small at f16-priced V and large enough once V is priced as launched."""
+    """A pool too small at f16-priced V and large enough once V is priced as launched.
+
+    The tensor plan only sizes the launch when it caps the context; by default an
+    explicit context it cannot hold is kept and the load drops to layer split.
+    """
+
+    @pytest.fixture(autouse = True)
+    def _tensor_plan_caps_the_context(self, monkeypatch):
+        monkeypatch.setenv("UNSLOTH_TP_KEEP_EXPLICIT_CTX", "0")
 
     def test_the_planned_context_matches_the_emitted_flash_attention(self, tmp_path):
         backend, gguf = _tensor_backend(tmp_path, free_mib = 12000)
@@ -174,6 +182,7 @@ class TestTheTensorPlanPricesTheLaunch:
         captured = _placement._launch(
             backend, gguf, n_ctx = NATIVE, cache_type_kv = "q8_0", tensor_parallel = True
         )
+        assert "tensor" in captured["cmd"], "the load left tensor parallelism"
         assert backend.max_context_length == _ctx_of(captured["cmd"])
 
     def test_an_unquantized_cache_is_unaffected(self, tmp_path):
@@ -186,6 +195,21 @@ class TestTheTensorPlanPricesTheLaunch:
         assert backend._estimate_kv_cache_bytes(
             planned, "f16", flash_attn = True
         ) == backend._estimate_kv_cache_bytes(planned, "f16", flash_attn = False)
+
+
+def test_a_kept_explicit_context_publishes_the_fit_as_its_warning_threshold(tmp_path, monkeypatch):
+    """Default: tensor mode keeps an explicit context it cannot hold and drops to layer
+    split. The launch runs the requested context; max_context_length is the VRAM fit the
+    UI warns above, so it sits below the launch, never above it."""
+    monkeypatch.delenv("UNSLOTH_TP_KEEP_EXPLICIT_CTX", raising = False)
+    backend, gguf = _tensor_backend(tmp_path, free_mib = 12000)
+    captured = _placement._launch(
+        backend, gguf, n_ctx = NATIVE, cache_type_kv = "q8_0", tensor_parallel = True
+    )
+    cmd = captured["cmd"]
+    assert "tensor" not in cmd
+    assert _ctx_of(cmd) == NATIVE
+    assert 0 < backend.max_context_length < NATIVE
 
 
 class TestTheSizingCallsSeeTheResolvedState:
