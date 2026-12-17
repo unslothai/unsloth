@@ -480,3 +480,19 @@ test("Connected apps and the skill list are menu entries: ordered and pinned lik
   assert.match(settings, /id: "connectedApps",\s*labelKey: "settings\.chat\.menu\.connectedApps",/);
   assert.match(settings, /id: "skillList",\s*labelKey: "settings\.chat\.menu\.skillList",/);
 });
+
+test("the normal chat + menu flushes assistant-ui tap state synchronously on draft restore and skill/prompt inserts", () => {
+  const thread = readSrc("components/assistant-ui/thread.tsx");
+  const menuStart = thread.indexOf("const [plusOpen, setPlusOpen] = useState(false);");
+  assert.ok(menuStart > 0);
+  const menuEnd = thread.indexOf("<PromptStorageDialog", menuStart);
+  assert.ok(menuEnd > menuStart);
+  const menu = thread.slice(menuStart, menuEnd);
+  assert.match(
+    menu,
+    /const\s+setPlusText\s*=\s*\(next:\s*string\)\s*=>\s*flushResourcesSync\(\(\)\s*=>\s*aui\.composer\(\)\.setText\(next\)\)/,
+  );
+  assert.match(menu, /usePlusMenuSearch\(\s*plusOpen,\s*plusText,\s*setPlusText,/);
+  assert.match(menu, /<PlusSkillRows\s+skills=\{skillMatches\}\s+inputRef=\{inputRef\}\s+setText=\{setPlusText\}\s*\/>/);
+  assert.match(menu, /insertSavedPrompt\(inputRef\.current,\s*p\.text,\s*setPlusText\)/);
+});
