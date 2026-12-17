@@ -9740,7 +9740,7 @@ _AGENT_ARGS = {"claude": ["-p", "hi"], "opencode": ["run", "hi"], "vibe": ["-p",
         ("claude", 8_192, "too few", 65536),
         ("claude", 16_384, "too few", 65536),
         ("claude", 24_576, "too few", 65536),
-        ("claude", 32_768, "tight", 65536),
+        ("claude", 32_768, "too few", 65536),
         ("claude", 40_960, "tight", 65536),
         ("claude", 65_536, "ok", None),
         ("opencode", 8_192, "too few", 32768),
@@ -9782,18 +9782,19 @@ def test_claude_basic_tools_use_small_context_without_reloading(fake_studio, lau
     result = CliRunner().invoke(start.start_app, ["claude", *flags, "-p", "hi"])
     assert result.exit_code == 0, result.output
     assert "too few" not in result.output
-    assert "16,000" not in result.output
+    assert f"{start._CLAUDE_PROMPT_TOKENS:,}" not in result.output
     [command] = launched
     assert any("Bash,Read,Edit,Write" in arg for arg in command)
     assert "--bare" not in command
     assert not any(url.endswith("/api/inference/load") for _, url, _ in fake_studio)
 
 
+@pytest.mark.parametrize("window", [16_384, 32_768])
 @pytest.mark.parametrize("accept", [True, False])
 def test_claude_offers_basic_tools_in_terminal_and_remembers_choice(
-    fake_studio, launched, monkeypatch, accept
+    fake_studio, launched, monkeypatch, accept, window
 ):
-    fake_studio.state["models"] = [{**MODEL, "context_length": 16_384}]
+    fake_studio.state["models"] = [{**MODEL, "context_length": window}]
 
     def terminal(*args):
         monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
