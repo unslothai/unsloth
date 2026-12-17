@@ -2717,17 +2717,10 @@ _RESPAWN_REAP_GRACE_S = 1.0
 # Extra --fit-target per mid-session OOM; an identical respawn repeats the allocation (#16177).
 _GPU_OOM_HEADROOM_STEP_MIB = 1024.0
 _GPU_OOM_HEADROOM_MAX_STRIKES = 3
-# A served OOM names its device ("current device: N"); only that device's --fit-target grows, doubling
-# (at least +1024) up to this cap. UNSLOTH_OOM_RESPAWN_PER_DEVICE=0 keeps the uniform growth.
 _GPU_OOM_DEVICE_MARGIN_CAP_MIB = 16384.0
-# Served-OOM respawns with the same settings before Studio falls back to a smaller plan (drafter off, then half
-# the context and slots, then fewer GPU layers); UNSLOTH_GPU_OOM_MAX_RESPAWNS, 0 = no cap (respawn forever).
 _GPU_OOM_MAX_RESPAWNS_DEFAULT = 3
-# Smallest context the OOM fallback halves down to.
 _GPU_OOM_FALLBACK_MIN_CTX = 4096
-# Per-device VRAM a ROCm child allocates outside llama.cpp's fit: the lazily created hipBLAS handle and
-# its per-stream workspaces, plus rocBLAS/Tensile code objects loaded on the first GEMM (discussion 213).
-# UNSLOTH_ROCM_BLAS_MARGIN_MIB overrides, 0 disables.
+# ROCm child VRAM outside llama.cpp's fit (hipBLAS handle, rocBLAS/Tensile code on first GEMM); discussion 213.
 _ROCM_BLAS_MARGIN_MIB_DEFAULT = 512.0
 _GPU_DEVICE_COUNT_RE = re.compile(r"found (\d+) (?:ROCm|CUDA|MUSA) devices")
 _FIT_TARGET_SPLIT_RE = re.compile(r"[,/]+")
@@ -2767,7 +2760,6 @@ def _gpu_oom_max_respawns(env: Optional[Mapping[str, str]] = None) -> int:
 
 
 def _grown_oom_device_margin_mib(prev_mib: float) -> float:
-    """Next --fit-target for the device a served OOM named: doubled, at least one step more, capped."""
     prev = max(0.0, float(prev_mib))
     return min(
         _GPU_OOM_DEVICE_MARGIN_CAP_MIB,
@@ -2776,8 +2768,7 @@ def _grown_oom_device_margin_mib(prev_mib: float) -> float:
 
 
 def _fit_target_entries(value: str, n_devices: int) -> Optional[list[float]]:
-    """A --fit-target value as llama.cpp reads it (common/arg.cpp): one value broadcasts, a list sets the
-    leading devices and the rest keep the 1024 default. None when a token is not a number."""
+    """A --fit-target value as llama.cpp parses it (common/arg.cpp); None if any token is not a number."""
     try:
         parts = [float(tok) for tok in _FIT_TARGET_SPLIT_RE.split(str(value).strip()) if tok]
     except ValueError:
@@ -2799,13 +2790,7 @@ def _fit_target_device_argv(
     oom_margins: Optional[Mapping[int, float]] = None,
     uniform_headroom_mib: float = 0.0,
 ) -> list[str]:
-    """``cmd`` with a per-device ROCm BLAS reserve and the OOM-struck devices' grown margins.
-
-    ``oom_margins`` maps a child device ordinal (llama.cpp's device index, the "current device: N"
-    of the crash) to the margin it must keep; every other device drops the uniform OOM headroom
-    the planner added, so only the device that ran out pays for it. Unchanged when the fitter is
-    off, there is no --fit-target, or --device/--rpc re-index the list.
-    """
+    """``cmd`` with the ROCm BLAS reserve; OOM-struck child devices grow, others drop the uniform OOM headroom."""
     out = list(cmd)
     at = None
     for k in range(len(out) - 2, -1, -1):
@@ -2821,8 +2806,7 @@ def _fit_target_device_argv(
             break
     if fit in ("off", "0", "false", "no"):
         return out
-    # Studio's own knobs come from Studio's environment; the child env only decides device order.
-    # Multi-GPU ROCm only (discussion 213): single-card and CUDA margins stay byte-identical.
+    # Knobs read os.environ, not the child env; the ROCm reserve is multi-GPU only (discussion 213).
     blas = _rocm_blas_margin_mib() if hip_child and int(n_devices or 0) >= 2 else 0.0
     oom = dict(oom_margins or {}) if _oom_respawn_per_device_enabled() else {}
     if not blas and not oom:
@@ -2834,14 +2818,14 @@ def _fit_target_device_argv(
         oom = {}
         if not blas:
             return out
-    # Two entries at least once a device is targeted: a single value would broadcast to every device.
+    # At least two entries once a device is targeted, else one value broadcasts to all.
     n = max([int(n_devices or 0)] + [int(d) + 1 for d in oom] + ([2] if oom else []))
     entries = _fit_target_entries(out[at + 1], n)
     if entries is None:
         return out
     for d in range(len(entries)):
         if d in oom:
-            # The grown margin already holds the reserve: it doubles what the crashed child kept.
+            # The grown margin already carries the reserve; add it only to the planner's value.
             entries[d] = max(entries[d] + blas, float(oom[d]))
         elif oom:
             entries[d] = (
@@ -27674,7 +27658,6 @@ class LlamaCppBackend:
                         and getattr(self, "_gpu_oom_process", None) is proc
                         and getattr(self, "_gpu_oom_device", (None, None))[0] is not proc
                     ):
-                        # The served OOM's continuation line names the device that ran out.
                         named = self._CURRENT_DEVICE_RE.search(line)
                         if named:
                             self._gpu_oom_device = (proc, int(named.group(1)))
@@ -45772,8 +45755,7 @@ class LlamaCppBackend:
                                     if k.startswith("GGML_VK_")
                                 ),
                             )
-                        # Spawn-only respell: retries and replays rebuild from run_cmd, so the
-                        # ROCm reserve and the OOM device margin are never added twice.
+                        # Spawn-only: retries rebuild from run_cmd, so the reserve and OOM margin never stack.
                         _spawn_argv = self._device_fit_target_argv(
                             list(run_cmd), _attempt_env, _child_gpu_physical_ids
                         )
@@ -52299,7 +52281,6 @@ class LlamaCppBackend:
                 finally:
                     self._gpu_oom_recovery = None
                 if started and _oom_notice:
-                    # Shown by the status route, so the user sees what the recovery changed.
                     prior_notice = getattr(self, "_last_load_warning", None)
                     self._last_load_warning = (
                         f"{_oom_notice} {prior_notice}" if prior_notice else _oom_notice
@@ -52554,8 +52535,6 @@ class LlamaCppBackend:
     def _device_fit_target_argv(
         self, cmd: list[str], env: Mapping[str, str], child_ids: Optional[Sequence[int]]
     ) -> list[str]:
-        """Spawn-time --fit-target: ROCm BLAS reserve per device, and the OOM-struck device's margin
-        while recovering that load (``_gpu_oom_recovery``)."""
         try:
             binary = str(cmd[0]) if cmd else ""
             hip_child = bool(binary) and _bundled_hip_present(str(_llama_lib_dir(binary)))
@@ -52566,7 +52545,7 @@ class LlamaCppBackend:
             counted = getattr(self, "_child_gpu_count", None)
             n_devices = len(child_ids) if child_ids else 0
             if not n_devices:
-                # The probe's rows (manual mode empties the planner's list, not this count).
+                # Manual mode leaves child_ids empty; the probe's device count stands in.
                 n_devices = int(getattr(self, "_detected_gpu_count", 0) or 0)
             if not n_devices and counted is not None:
                 n_devices = counted[1]
@@ -52578,7 +52557,7 @@ class LlamaCppBackend:
                 oom_margins = oom_margins,
                 uniform_headroom_mib = recovery[2] if recovery else 0.0,
             )
-        except Exception as exc:  # never block a spawn on the margin respell
+        except Exception as exc:
             logger.debug("per-device --fit-target respell skipped: %s", exc)
             return cmd
         if out != list(cmd):
@@ -52591,7 +52570,6 @@ class LlamaCppBackend:
         return out
 
     def _note_gpu_oom_device(self, key, proc) -> Optional[int]:
-        """Grows the --fit-target of the device the served OOM named; returns that device or None."""
         named = getattr(self, "_gpu_oom_device", None)
         if not _oom_respawn_per_device_enabled() or named is None or named[0] is not proc:
             return None
@@ -52611,17 +52589,14 @@ class LlamaCppBackend:
         return device
 
     def _gpu_oom_respawn_allowed(self, intent) -> bool:
-        """False once the user's load used up its same-settings served-OOM respawns; the count
-        spans the fallback plans too and resets only on a load the user starts."""
+        """False once served-OOM respawns are spent; fallbacks share the count until a user load or unload."""
         count = int(getattr(self, "_gpu_oom_respawns", None) or 0) + 1
         self._gpu_oom_respawns = count
         cap = _gpu_oom_max_respawns()
         return not (cap and count > cap)
 
     def _gpu_oom_fallback(self, intent):
-        """``(smaller intent, notice)`` for the next fallback after repeated served GPU OOMs, or None
-        when none is left: the DSpark/DFlash/MTP drafter off, then half the context and slots, then
-        three quarters of the GPU layers the crashed child had."""
+        """Next served-OOM fallback: drafter off, then half the context and slots, then fewer GPU layers."""
         stage = int(getattr(self, "_gpu_oom_fallback_stage", None) or 0)
         n = int(getattr(self, "_gpu_oom_respawns", None) or 0)
         lead = f"The model ran out of GPU memory {n} times while serving, so Studio reloaded it"

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A served ROCm/CUDA OOM grows --fit-target only on the device it names, ROCm children keep a BLAS
-reserve per device, and a load that keeps running out of memory stops respawning (discussion 213)."""
+"""Per-device served-OOM --fit-target growth, the ROCm BLAS reserve and the respawn cap (discussion 213)."""
 
 from __future__ import annotations
 
@@ -15,7 +14,6 @@ import pytest
 import core.inference.llama_cpp as llama_cpp
 from core.inference.llama_cpp import GgufLoadIntent, LlamaCppBackend
 
-# Lines from the discussion-213 report (3x ROCm, DeepSeek-V4.1-Flash UD-IQ2_XXS, Studio manual mode).
 FOUND = "0.00.100.000 I ggml_cuda_init: found 3 ROCm devices (Total VRAM: 147456 MiB):"
 READY = "7.55.772.989 I srv  server_run_i: model loaded"
 LOAD_OOM = [
@@ -86,7 +84,7 @@ def _dead_child(lines, args):
         [sys.executable, "-c", code or "pass"], stdout = subprocess.PIPE, text = True
     )
     proc.wait(timeout = 30)
-    proc.args = list(args)  # what llama-server was launched with
+    proc.args = list(args)
     return proc
 
 
@@ -102,9 +100,7 @@ def _flag(cmd, name):
 
 
 def _recovering_backend(hip = True, n_gpus = 3):
-    """A backend whose load_model rebuilds the manual-mode argv the way the planner prices it
-    (scalar --fit-target from _fit_target_margin_mib plus the OOM headroom), then spawns through
-    the same spawn-time hook a real load uses; every child dies of the reporter's OOM."""
+    """Fake load_model that prices argv as the planner does and spawns via the real spawn hook; children OOM."""
     backend = LlamaCppBackend()
     backend._model_identifier = "unsloth/DeepSeek-V4.1-Flash-1214-GGUF"
     backend._server_socket_is_open = lambda: False
@@ -175,11 +171,9 @@ def test_startup_oom_device_is_not_a_served_oom():
 def test_discussion_213_respawns_grow_the_crashed_device_then_fall_back(hip_binary):
     backend, spawned = _recovering_backend()
     margins, results = _run(backend, spawned, 8)
-    # First spawn: 512 manual-mode margin plus the 512 MiB ROCm BLAS reserve on every device.
+    # 512 planned margin + 512 MiB ROCm BLAS reserve on each device.
     assert margins[0] == "1024"
-    # Device 2 doubles from what the crashed child kept; devices 0 and 1 keep their margin.
     assert margins[1:4] == ["1024,1024,2048", "1024,1024,4096", "1024,1024,8192"]
-    # Past the cap: drafter off, then half the context and slots, then fewer GPU layers.
     assert margins[4:] == ["1024,1024,16384"] * 3
     assert "--model-draft" in spawned[3] and "--model-draft" not in spawned[4]
     assert (_flag(spawned[4], "-c"), _flag(spawned[4], "--parallel")) == ("1040768", "4")
@@ -231,14 +225,13 @@ def test_cuda_child_gets_no_blas_reserve_but_per_device_growth(monkeypatch):
         (["--fit-target", "512"], {}, dict(hip_child = False, n_devices = 3), "512"),
         (["--fit-target", "512,2048"], {}, dict(hip_child = True, n_devices = 2), "1024,2560"),
         (["--fit", "off", "--fit-target", "512"], {}, dict(hip_child = True, n_devices = 3), "512"),
-        # Device 0 alone: a single value would broadcast, so it is spelled as a list.
         (
             ["--fit-target", "1536"],
             {},
             dict(hip_child = False, n_devices = 0, oom_margins = {0: 2048}, uniform_headroom_mib = 1024),
             "2048,512",
         ),
-        # --device re-indexes the list: the reserve still broadcasts, the device growth is dropped.
+        # --device re-indexes the list: the reserve stays, the OOM growth is dropped.
         (
             ["--device", "ROCm1,ROCm2", "--fit-target", "512"],
             {},
@@ -288,7 +281,6 @@ def _real_spawn_cmd(
     intent = None,
     backend_hook = None,
 ):
-    """The argv a real load_model hands Popen on two cards (no fake load_model)."""
     from . import _sidecar_fit_helpers as h
     from .test_llama_cpp_gpu_oom_respawn import _spawn_cmd
 
@@ -305,9 +297,7 @@ def test_real_load_spawn_carries_the_rocm_reserve(tmp_path, hip_binary, monkeypa
     off, _b, _i = _real_spawn_cmd(tmp_path)
     monkeypatch.delenv("UNSLOTH_ROCM_BLAS_MARGIN_MIB")
     on, backend, _i = _real_spawn_cmd(tmp_path)
-    # Equal cards: one value, which llama.cpp broadcasts to both.
     assert on == [m + 512 for m in off]
-    # What Popen got is what the OOM drain later reads back as the crashed child's margin.
     assert h_margins(backend._launched_argv) == on
 
 
