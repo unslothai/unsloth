@@ -2546,8 +2546,14 @@ def _rollout_room_for_codes(bases, master_bytes) -> bool:
         return False
     for device, nbytes in masters.items():
         try:
-            free, total = torch.cuda.mem_get_info(device)
-            free += torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+            from ._utils import _memory_fraction
+
+            total = torch.cuda.mem_get_info(device)[1]
+            fraction = _memory_fraction(device)
+            if 0.0 < fraction < 1.0:
+                total = int(total * fraction)
+            # Honours torch.cuda.set_per_process_memory_fraction, not just card-wide free memory.
+            free = _cuda_free_bytes(device)
         except Exception:
             return False
         if free - nbytes < max(_ROLLOUT_ROOM_MIN, int(total * _ROLLOUT_ROOM_FRACTION)):
