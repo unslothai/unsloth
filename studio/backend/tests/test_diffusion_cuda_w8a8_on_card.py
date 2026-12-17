@@ -56,6 +56,9 @@ def test_cuda_w8a8_host_quant_device_gates_and_kill_switches(nvidia_bf16, monkey
     fn = getattr(tq, "cuda_w8a8_host_quant_device", None)
     assert callable(fn), "cuda_w8a8_host_quant_device missing"
 
+    # Off by default: the card's rounding moves pixels, so only an explicit opt-in builds there.
+    assert fn(_target(), "int8", True) is None
+    monkeypatch.setenv(ON_CARD_ENV, "1")
     assert fn(_target(), "int8", True) == torch.device("cuda:1")
     # Weight-only, non-int8, fp16 Turing, ROCm, MPS, CPU, and unavailable CUDA all stay None.
     assert fn(_target(), "int8", False) is None
@@ -69,10 +72,12 @@ def test_cuda_w8a8_host_quant_device_gates_and_kill_switches(nvidia_bf16, monkey
     assert fn(_target(), "int8", True) is None
     monkeypatch.setattr(tq, "torch_is_rocm", lambda: False)
 
-    for env in (ON_CARD_ENV, nq.NATIVE_QUANT_ON_DEVICE_ENV):
-        monkeypatch.setenv(env, "0")
-        assert fn(_target(), "int8", True) is None
-        monkeypatch.delenv(env)
+    monkeypatch.setenv(ON_CARD_ENV, "0")
+    assert fn(_target(), "int8", True) is None
+    monkeypatch.setenv(ON_CARD_ENV, "1")
+    monkeypatch.setenv(nq.NATIVE_QUANT_ON_DEVICE_ENV, "0")
+    assert fn(_target(), "int8", True) is None
+    monkeypatch.delenv(nq.NATIVE_QUANT_ON_DEVICE_ENV)
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     assert fn(_target(), "int8", True) is None
@@ -111,6 +116,7 @@ def test_streamed_build_routes_nvidia_bf16_linears_through_card_and_streams_krea
             param.data = param.data.float()
     dense_init.save_pretrained(str(krea_root / "transformer"), safe_serialization = True)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setenv(ON_CARD_ENV, "1")
 
     fam = detect_family("krea/Krea-2-Turbo", override = "krea-2")
     target = _target()
@@ -160,6 +166,23 @@ def test_streamed_build_routes_nvidia_bf16_linears_through_card_and_streams_krea
         p.dtype == torch.float32 and any(m in n.split(".") for m in keep_names)
         for n, p in streamed.named_parameters()
     )
+
+    # Default (no on-card opt-in): still streams per shard with the fp32 norms kept, built on the host.
+    monkeypatch.delenv(ON_CARD_ENV)
+    mover_devices.clear()
+    host_streamed = D.DiffusionBackend._native_quant_build_streamed(
+        fam,
+        diffusers.Krea2Transformer2DModel,
+        "int8",
+        target,
+        torch.bfloat16,
+        source_base = str(krea_root),
+    )
+    assert host_streamed is not None, "default build stopped streaming Krea-2 per shard"
+    assert "cuda:1" not in mover_devices
+    sh = host_streamed.state_dict()
+    for k in sa:
+        assert torch.equal(sa[k], sh[k]), k
 
     # Kill switch for keep_fp32 streaming restores previous skip on _keep_in_fp32_modules classes.
     monkeypatch.setenv(KEEP_FP32_STREAM_ENV, "0")
