@@ -1284,25 +1284,34 @@ def fetch_base_snapshot(
             for f in wanted
         )
 
+    from functools import partial
+
+    from .diffusion_download_pool import run_downloads
+
     # One root for every file: mflux reads the three directories out of a single snapshot.
     cache_dir = active_hf_hub_cache()
-    if not _holds_all(cache_dir) and _holds_all(constants.HF_HUB_CACHE):
+    cached = _holds_all(cache_dir)
+    if not cached and _holds_all(constants.HF_HUB_CACHE):
         cache_dir = constants.HF_HUB_CACHE
-    snapshot_dir: Optional[str] = None
-    for filename in wanted:
-        if cancel_event is not None and cancel_event.is_set():
-            raise MlxCancelled("load cancelled")
-        path = hf_hub_download_with_xet_fallback(
+        cached = True
+
+    def _fetch(filename: str, stop: threading.Event) -> str:
+        return hf_hub_download_with_xet_fallback(
             fetch_repo,
             filename,
             hf_token,
-            cancel_event = cancel_event,
+            cancel_event = stop,
             revision = info.sha,
             cache_dir = cache_dir,
         )
-        if snapshot_dir is None:
-            snapshot_dir = str(Path(path).parents[len(Path(filename).parts) - 1])
-    return snapshot_dir
+
+    paths = run_downloads(
+        [partial(_fetch, filename) for filename in wanted],
+        cancel = cancel_event if cancel_event is not None else threading.Event(),
+        cancelled = lambda: MlxCancelled("load cancelled"),
+        workers = 1 if cached else None,
+    )
+    return str(Path(paths[0]).parents[len(Path(wanted[0]).parts) - 1])
 
 
 def resolve_variant_base(
