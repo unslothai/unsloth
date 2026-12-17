@@ -8,6 +8,7 @@ into one-layer LTX2 models with the released configs' structure flags."""
 
 from __future__ import annotations
 
+import inspect
 import json
 import re
 import types
@@ -30,6 +31,15 @@ try:
         from diffusers.pipelines.ltx2.connectors import LTX2TextConnectors
 except Exception:  # noqa: BLE001 - diffusers without LTX-2
     pytest.skip("diffusers has no LTX-2 models", allow_module_level = True)
+# The LTX-2.5 structure flags arrived after 0.41 (Studio's Python 3.10 pin), which would build none of the models.
+if (
+    "use_prompt_adaln_single"
+    not in inspect.signature(LTX2VideoTransformer3DModel.__init__).parameters
+):
+    pytest.skip(
+        f"diffusers {diffusers.__version__} predates the LTX-2.5 transformer flags",
+        allow_module_level = True,
+    )
 
 FIXTURE = Path(__file__).parent / "fixtures" / "ltx2_lora_module_names.json"
 RANK = 2
