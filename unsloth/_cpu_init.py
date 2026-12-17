@@ -1220,7 +1220,6 @@ def _cpu_cp_config(args, kwargs):
 
 
 def _cpu_config_cp_size(args, kwargs):
-    """context_parallel_size > 1 asked by the trainer's config or keyword, else None."""
     size = getattr(_cpu_cp_config(args, kwargs), "context_parallel_size", None)
     if "context_parallel_size" in kwargs:
         size = kwargs["context_parallel_size"]
@@ -1230,8 +1229,7 @@ def _cpu_config_cp_size(args, kwargs):
 
 
 def _cpu_cp_sft_trainer(trainer_cls) -> bool:
-    """SFTTrainer / UnslothTrainer and user subclasses: the trainers the CPU backend gives context parallelism.
-    TRL trainers built on SFTTrainer (GKDTrainer: its teacher would stay unsharded) are not."""
+    """SFTTrainer and subclasses, but not TRL trainers built on it: GKDTrainer's teacher would stay unsharded."""
     return (
         isinstance(_SFTTrainer, type)
         and issubclass(trainer_cls, _SFTTrainer)
@@ -1558,8 +1556,7 @@ def _install_cpu_context_parallel():
 
     _SFTConfig.__init__ = config_with_cp_fields
 
-    # The GPU route's DPOConfig / GRPOConfig declare the CP fields too, so a GPU script passing them (1 included)
-    # must construct here; a non-SFT trainer then refuses CP > 1 below instead of silently training plain DDP.
+    # GPU scripts pass CP fields to DPOConfig / GRPOConfig (even size 1): accept them here too.
     import trl
 
     for name in ("DPOConfig", "GRPOConfig"):
@@ -1596,7 +1593,6 @@ def _install_cpu_context_parallel():
 
         @functools.wraps(trainer_init)
         def refuse_non_sft_cp(self, *args, **kwargs):
-            # SFT trainers checked their request in their own __init__ (below) before reaching here.
             if not _cpu_cp_sft_trainer(type(self)):
                 size = _cpu_config_cp_size(args, kwargs)
                 if size is not None:

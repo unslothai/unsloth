@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""CPU backend: context parallelism is SFT only. DPOConfig / GRPOConfig take the CP fields as on the GPU route, and a
-non-SFT trainer asking for context_parallel_size > 1 is refused instead of training every rank as plain DDP.
-Fresh interpreters since the backend is chosen at import."""
+"""Each check runs in a fresh interpreter because the CPU backend is chosen at import."""
 
 from __future__ import annotations
 
@@ -91,7 +89,6 @@ def test_dpo_trainer_refuses_config_cp():
 
 
 def test_trl_sft_subclass_and_plain_trainer_refuse_config_cp():
-    # A TRL trainer built on SFTTrainer (GKDTrainer) and transformers.Trainer: refused before any __init__ body runs.
     code = (
         "import json, types, trl, transformers\n"
         "calls = []\n"
