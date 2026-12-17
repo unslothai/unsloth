@@ -11498,6 +11498,35 @@ class VideoBackend:
                     # Pipeline base is the model; a GGUF base is a companion, kept unflagged.
                     checkpoint = kind == "pipeline",
                 )
+                # The shared UMT5 file is opened independently of Wan's base snapshot. Do not
+                # stage it again if the other cache has it at the exact listed commit.
+                encoder = te_sources.get("text_encoder")
+                if (
+                    fam.name == "wan2.2-ti2v-5b"
+                    and kind == "pipeline"
+                    and encoder is not None
+                    and encoder.location == fetch_base == listing
+                    and base_revision
+                    and os.environ.get("UNSLOTH_WAN_REUSE_CACHED_ENCODER", "1") != "0"
+                ):
+                    from hub.utils.snapshot_reuse import cached_ref_commit, repo_cache_dir
+                    where = located[fetch_base]
+                    for name, size in te_files.get("text_encoder", ()):
+                        if (
+                            size > 0
+                            and where.get(name) == ("other", size)
+                            and cached_ref_commit("model", fetch_base) == base_revision
+                            and any(s.rfilename == name and s.size == size for s in info.siblings)
+                            # Staging can advance the live ref to a previously hidden file.
+                            and not os.path.lexists(
+                                repo_cache_dir("model", fetch_base, hub_cache_dir())
+                                / "snapshots"
+                                / base_revision
+                                / name
+                            )
+                        ):
+                            # Keep its footprint in total. Only the worker's file set changes.
+                            del where[name]
         except Exception as exc:  # noqa: BLE001 -- an unavailable plan falls back to the inline pull
             logger.warning("video.download_plan_failed: %s", exc)
             # Flagged: zero means unknown, not nothing to fetch (media auto-switch must not download).
