@@ -45,6 +45,7 @@ import {
   PlusItemText,
   plusOffText,
   PlusMenuFooter,
+  PlusMenuSettingsButton,
   PlusSubContent,
   PlusMenuGroup,
   PlusMenuQueryContext,
@@ -3067,6 +3068,7 @@ export function SharedComposer({
             : undefined
         }
                 className="unsloth-plus-menu composer-plus-menu w-[calc(420px*var(--ui-space-scale,1))]"
+                outside={imagePickerOpen ? null : <PlusMenuSettingsButton />}
                 ref={search.contentRef}
                 data-plus-flat={flatMenu || query ? "" : undefined}
                 data-plus-quiet={noResults ? "" : undefined}

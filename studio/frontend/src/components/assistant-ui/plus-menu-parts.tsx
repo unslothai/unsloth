@@ -693,28 +693,34 @@ export function usePlusMenuPlacement(
 }
 
 export function PlusMenuFooter() {
-  const t = useT();
-  const label = t("composerSettings.settings");
   return (
     <>
       <div className="plus-menu-footer" aria-hidden="true">
         Type to search features
       </div>
       <div className="plus-menu-dock" />
-      <DropdownMenuItem
-        className="plus-customize-btn"
-        aria-label={label}
-        title={label}
-        onSelect={() =>
-          afterPlusPanelCloses(() =>
-            useSettingsDialogStore.getState().openDialog("chat", {
-              scrollTarget: "chat-menu",
-            }),
-          )
-        }
-      >
-        <HugeiconsIcon icon={FilterHorizontalCircleIcon} strokeWidth={1.75} />
-      </DropdownMenuItem>
     </>
+  );
+}
+
+/** Goes in the panel's `outside` slot: inside the scrolling viewport, WebKitGTK's compositor stops drawing it once the list scrolls. */
+export function PlusMenuSettingsButton() {
+  const t = useT();
+  const label = t("composerSettings.settings");
+  return (
+    <DropdownMenuItem
+      className="plus-customize-btn"
+      aria-label={label}
+      title={label}
+      onSelect={() =>
+        afterPlusPanelCloses(() =>
+          useSettingsDialogStore.getState().openDialog("chat", {
+            scrollTarget: "chat-menu",
+          }),
+        )
+      }
+    >
+      <HugeiconsIcon icon={FilterHorizontalCircleIcon} strokeWidth={1.75} />
+    </DropdownMenuItem>
   );
 }
