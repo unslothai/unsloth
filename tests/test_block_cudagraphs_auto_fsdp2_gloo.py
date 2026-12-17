@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Auto block CUDA graphs under native FSDP2 (gloo, world 2, CPU); compile, timing and CUDA checks are stubbed."""
-
 import multiprocessing
 import os
 import sys
@@ -294,7 +292,7 @@ def _worker(rank, world, port, out):
         _run_main(rank, res, bc)
         dist.barrier()
         out.put({"rank": rank, **res})
-    except Exception as e:  # pragma: no cover - reported to the parent
+    except Exception as e:  # pragma: no cover
         import traceback
         out.put({"rank": rank, "error": f"{e!r}\n{traceback.format_exc()}"})
     finally:
@@ -389,7 +387,7 @@ def test_layout_reason_on_one_rank_keeps_graphs_off_everywhere():
     assert s0["why"].startswith("rank 1"), s0
     for s in (s0, s1):
         assert s["phase"] == "off" and _all_plain(s) and s["keeps"] == [], s
-        assert s["votes"] == 1, s  # one vote, then the session is done
+        assert s["votes"] == 1, s
 
 
 def test_multi_dimensional_mesh_keeps_graphs_off_with_no_hook():
@@ -403,7 +401,7 @@ def test_gradient_accumulation_votes_only_on_synced_micro_batches():
     r = _results()
     s0, s1 = r[0]["ga_skewed"], r[1]["ga_skewed"]
     first = _graphs_from(s0)
-    assert first is not None and first % 4 == 3, s0  # the switch is a synced forward
+    assert first is not None and first % 4 == 3, s0
     assert s0["steps"] == s1["steps"], (s0["steps"], s1["steps"])
     assert s0["schedules"] == s1["schedules"], (s0, s1)
     assert [c for c, _ in s0["schedules"]] == [(i + 1) // 4 for i in range(12)], s0
@@ -414,7 +412,7 @@ def test_eval_and_no_grad_forwards_do_not_vote():
     s0, s1 = r[0]["no_grad_first"], r[1]["no_grad_first"]
     for s in (s0, s1):
         assert s["phase"] == "on" and s["off"] is None and _graphs_from(s) is not None, s
-        assert s["schedules"][0][0] == 1, s  # the first training forward is the first count
+        assert s["schedules"][0][0] == 1, s
         assert s["active"] == 0, s
     assert s0["steps"] == s1["steps"], (s0, s1)
     assert s0["schedules"] == s1["schedules"] and s0["votes"] == s1["votes"] > 0, (s0, s1)

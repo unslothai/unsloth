@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FSDP2 enrollment and keep switch; _block_compile is a stub (agreement: test_block_cudagraphs_auto_fsdp2_gloo.py)."""
-
 import multiprocessing
 import os
 
@@ -24,7 +22,7 @@ from test_fsdp2_native_block_cudagraphs_gloo import _gathered, _mark_blocks  # n
 from test_fsdp2_native_layout_agree_gloo import REPO_ID, _init, _spawn  # noqa: E402
 from test_fsdp2_native_units import _build, _load_native  # noqa: E402
 
-PHASE = 3  # steps unarmed, then held, then freed again
+PHASE = 3
 
 
 def _stub_block_compile(auto_fsdp2):
@@ -168,7 +166,7 @@ def test_gathered_block_weights_are_held_only_while_armed(ranks, layout):
 def test_holding_never_changes_the_losses(ranks):
     for res in ranks:
         assert res["lora"]["losses"] == res["off"]["losses"]
-        assert len(set(res["lora"]["losses"])) == 3 * PHASE  # the weights did move
+        assert len(set(res["lora"]["losses"])) == 3 * PHASE
 
 
 def test_fsdp2_opt_out_never_enrolls(ranks):

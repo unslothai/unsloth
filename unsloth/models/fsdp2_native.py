@@ -1865,7 +1865,7 @@ def _keep_unsharded_for_block_cudagraphs(model):
     """FSDP2 frees gathered params at reshard, moving their addresses so block CUDA graphs re-record every
     step (2 x T4 Qwen3 LoRA: 6 records, 0 replays). Keep the storage; the next all-gather refills it in place.
     Only weights inside compiled blocks: the rest (embeddings, head, final norm) never enter a block graph.
-    Over budget nothing is kept and those blocks run without graphs. Auto mode defers the hold to the agreement."""
+    """
     auto = False
     if not _block_cudagraphs_requested():
         if not _block_cudagraphs_auto():

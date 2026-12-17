@@ -1881,7 +1881,6 @@ _AUTO_DDP = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_DDP", "1").strip() != "0"
 _AUTO_DDP_RECHECK = 64
 _AUTO_DDP_MAX_PROBES = 64  # synced forwards a rank may still be probing before graphs stay off
 _AUTO_DDP_NOTE = "Unsloth: block CUDA graphs turned off on every DDP rank ({})."
-# Graphs capture block compute only: FSDP2's comms stay outside. Gathered block weights held from the switch until off.
 _AUTO_FSDP2 = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_FSDP2", "1").strip() != "0"
 _DISABLE_DYNAMO = (
     getattr(getattr(torch, "compiler", None), "disable", None) or torch._dynamo.disable
@@ -2137,7 +2136,7 @@ def _auto_ddp_veto(auto, why):
         auto["why"] = auto["why"] or why
         session = auto["ddp"] or {}
         note = _AUTO_DDP_NOTE.replace("DDP", session.get("kind", "DDP"))
-        _graphs_off("ddp", note.format(why))  # the run path releases the pool
+        _graphs_off("ddp", note.format(why))
     elif auto["phase"] != "off":
         _auto_off(auto, why)
 
@@ -2265,7 +2264,6 @@ def _auto_fsdp2_enroll(
     keep = None,
     device = None,
 ):
-    """Enroll the FSDP2 root. group None: partial mesh, vetoed everywhere. keep(on): hold or free gathered weights."""
     if not _AUTO_FSDP2:
         return
     world = _auto_world()
@@ -2326,7 +2324,7 @@ def _auto_fsdp2_enroll(
         "interval": 1,
         "done": False,
         "switching": False,
-        "active": 0,  # depth of the root's forward on this rank (ownership of block calls)
+        "active": 0,
         "keep": keep,
         "kept": False,
     }
@@ -2412,7 +2410,6 @@ def _ddp_stock_phase(session, layer, phase, tracing):
 
 def _auto_ddp_admit(session, layer):
     if session.get("kind") == "FSDP2":
-        # Inside the owning forward the params are plain gathered tensors: a DTensor here is tensor parallel.
         if layer not in session["admitted"]:
             if _has_dtensor(layer.parameters()):
                 return "DTensor weights (tensor parallel)"
@@ -2519,12 +2516,10 @@ def _auto_observe(layer, hidden_states, args, kwargs):
         return "plain"
     session = auto["ddp"]
     if session:
-        # DDP / FSDP2: ownership, DTensor and context parallel on every call, graphs on or not.
         why = _auto_ddp_call_reason(session, layer)
         if why is _NOT_OURS:
             return "plain"
         if why is None and layer.training and _packed_kwargs(kwargs):
-            # Packed rows (graphable since length buckets) are measured in one process only.
             why = f"packed / padding-free rows under {session.get('kind', 'DDP')}"
         if why is not None:
             _auto_ddp_veto(auto, why)
