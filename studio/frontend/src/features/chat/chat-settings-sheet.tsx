@@ -176,6 +176,7 @@ export function ParamSlider({
   disabled,
   inline,
   labelClassName,
+  sliderClassName,
   commitWhileDragging = false,
 }: {
   label: string;
@@ -192,6 +193,7 @@ export function ParamSlider({
   inline?: boolean;
   /** Inline only: a fixed width lines up the sliders of a stack. */
   labelClassName?: string;
+  sliderClassName?: string;
   commitWhileDragging?: boolean;
 }) {
   const commit = (v: number) => onChange(snapSliderToStep(v, step, min, max));
@@ -223,7 +225,7 @@ export function ParamSlider({
           max={max}
           step={step}
           {...sliderProps}
-          className="min-w-0 flex-1"
+          className={cn("min-w-0 flex-1", sliderClassName)}
           disabled={disabled}
         />
         <NumericValueInput

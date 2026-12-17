@@ -37,7 +37,9 @@ import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { useEffect, useId, useState } from "react";
 
-const SLIDER_LABEL = "w-[calc(150px*var(--ui-space-scale,1))]";
+// Just past the longest label ("Repetition Penalty"), with room before the value on the right.
+const SLIDER_LABEL = "w-[calc(132px*var(--ui-space-scale,1))]";
+const SLIDER_TRACK = "mr-[calc(16px*var(--ui-space-scale,1))]";
 
 /** The slider's top stop, read as "Max": the loaded window, whatever it turns out to be. */
 const MAX_TOKENS_SLIDER_MAX = 131_072;
@@ -227,6 +229,7 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
       <ParamSlider
         inline={true}
         labelClassName={SLIDER_LABEL}
+        sliderClassName={SLIDER_TRACK}
         label={t("runSettings.sampling.temperature")}
         value={value("temperature")}
         min={0}
@@ -239,6 +242,7 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
       <ParamSlider
         inline={true}
         labelClassName={SLIDER_LABEL}
+        sliderClassName={SLIDER_TRACK}
         label={t("runSettings.sampling.topP")}
         value={value("topP")}
         min={0}
@@ -251,6 +255,7 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
       <ParamSlider
         inline={true}
         labelClassName={SLIDER_LABEL}
+        sliderClassName={SLIDER_TRACK}
         label={t("runSettings.sampling.topK")}
         value={value("topK")}
         min={0}
@@ -289,6 +294,7 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
         <ParamSlider
           inline={true}
           labelClassName={SLIDER_LABEL}
+          sliderClassName={SLIDER_TRACK}
           label={t("runSettings.sampling.minP")}
           value={value("minP")}
           min={0}
@@ -302,6 +308,7 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
       <ParamSlider
         inline={true}
         labelClassName={SLIDER_LABEL}
+        sliderClassName={SLIDER_TRACK}
         label={t("runSettings.sampling.repetitionPenalty")}
         value={value("repetitionPenalty")}
         min={1}
@@ -315,6 +322,7 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
       <ParamSlider
         inline={true}
         labelClassName={SLIDER_LABEL}
+        sliderClassName={SLIDER_TRACK}
         label={t("runSettings.sampling.presencePenalty")}
         value={value("presencePenalty")}
         min={0}
@@ -328,6 +336,7 @@ export function ModelGenerationDefaults({ modelId }: { modelId: string }) {
       <ParamSlider
         inline={true}
         labelClassName={SLIDER_LABEL}
+        sliderClassName={SLIDER_TRACK}
         label={t("runSettings.sampling.maxTokens")}
         value={shownCap}
         min={MAX_TOKENS_MIN}
