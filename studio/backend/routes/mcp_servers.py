@@ -3,6 +3,7 @@
 
 import asyncio
 import json
+import os
 import secrets
 import sys
 import uuid
@@ -46,8 +47,10 @@ from core.inference.mcp_client import (
     clear_oauth_tokens_async,
     close_mcp_sessions,
     complete_oauth_signin,
+    connection_error_detail,
     disabled_tool_names,
     tool_enabled,
+    oauth_account_label,
     oauth_sign_in_state,
     oauth_storage_kwargs,
     sign_in_required,
@@ -73,7 +76,7 @@ from core.inference.mcp_client import (
     tool_visible_to,
     until_signin,
 )
-from core.inference import mcp_connectors
+from core.inference import mcp_connectors, mcp_local_configs
 from core.inference.mcp_config_import import parse_mcp_config
 from core.inference.mcp_image import image_input_mappings, image_mapping
 from models.mcp_servers import (
@@ -91,6 +94,8 @@ from models.mcp_servers import (
     McpAuthState,
     McpGoogleApproval,
     McpGoogleClientUpdate,
+    McpLocalImportRequest,
+    McpLocalServer,
     McpConnectorResponse,
     McpOAuthFlowResponse,
     McpDropboxCode,
@@ -102,8 +107,8 @@ from models.mcp_servers import (
     McpUiToolCallResult,
 )
 from storage import mcp_servers_db
-from utils.account_context import current_account_id
-from utils.utils import safe_curated_detail, log_and_http_error
+from utils.account_context import current_account_id, is_owner_context
+from utils.utils import log_and_http_error
 
 logger = structlog.get_logger(__name__)
 
@@ -251,7 +256,7 @@ def _oauth_client(
     return client_id, client_secret or None
 
 
-_MASKED_TOKEN_CONNECTORS = ("discord", "github")
+_MASKED_TOKEN_CONNECTORS = ("discord", "github", "telegram")
 
 
 def _restore_masked_token(
@@ -1030,8 +1035,11 @@ async def _refresh_tools(server_id: str, server: dict) -> McpServerProbeResult:
         ):
             # Start the cool-off so the next send does not re-hang; a row changed mid-probe must not be parked
             record_probe_failure(server_id, use_oauth, exc)
-        detail = stdio_probe_error(server["url"], safe_curated_detail(exc), stderr)
-        return McpServerProbeResult(ok = False, error = oauth_probe_error(detail, exc, use_oauth))
+        detail = stdio_probe_error(
+            server["url"], connection_error_detail(exc, server["url"]), stderr
+        )
+        local_callback = use_oauth and server.get("oauth_flow") != OAUTH_FLOW_WEB
+        return McpServerProbeResult(ok = False, error = oauth_probe_error(detail, exc, local_callback))
 
     current = mcp_servers_db.get_server(server_id)
     if current is not None and not any(
@@ -1059,7 +1067,22 @@ async def import_mcp_servers(
     re-importing adds nothing while separate accounts on one endpoint import.
     One bad entry never 400s the whole batch -- failures are reported per
     entry."""
-    entries, errors = parse_mcp_config(payload.config)
+    env = os.environ if _may_read_this_computer(via_api_key, no_credential) else None
+    return _import_config(payload.config, via_api_key, no_credential, env)
+
+
+def _may_read_this_computer(via_api_key: bool, no_credential: bool) -> bool:
+    return not (via_api_key or no_credential) and is_owner_context() and stdio_mcp_enabled()
+
+
+def _import_config(
+    config: dict,
+    via_api_key: bool,
+    no_credential: bool,
+    env,
+    web_sign_in: bool = False,
+) -> McpServerImportResult:
+    entries, errors = parse_mcp_config(config, env)
     created: list[McpServerResponse] = []
     skipped: list[str] = []
     seen = []
@@ -1083,6 +1106,8 @@ async def import_mcp_servers(
             errors.append(f"{entry.display_name}: {exc.detail}")
             continue
         use_oauth = entry.use_oauth and not is_stdio(url)
+        if web_sign_in and not is_stdio(url) and not headers:
+            use_oauth = True
         credential = _credential(url, headers, use_oauth)
         if any(
             seen_url == url and (seen_name == entry.display_name or seen_cred in (None, credential))
@@ -1098,11 +1123,53 @@ async def import_mcp_servers(
             headers_json = json.dumps(headers) if headers else None,
             is_enabled = entry.is_enabled,
             use_oauth = use_oauth,
+            oauth_flow = OAUTH_FLOW_WEB if web_sign_in and use_oauth else None,
         )
         seen.append((entry.display_name, url, None if no_credential else credential))
         created.append(_row_to_response(mcp_servers_db.get_server(server_id)))
 
     return McpServerImportResult(created = created, skipped = skipped, errors = errors)
+
+
+@router.get("/import/local", response_model = list[McpLocalServer])
+def list_local_mcp_servers(
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: ViaApiKey = False,
+    no_credential: WithoutCredential = False,
+):
+    """Servers set up in Claude, Cursor or Codex on this computer that Studio does not have yet."""
+    if not _may_read_this_computer(via_api_key, no_credential):
+        return []
+    saved = {row["url"] for row in mcp_servers_db.list_servers()}
+    return [
+        mcp_local_configs.summary(source, app, entry)
+        for source, app, entry in mcp_local_configs.discover(os.environ)
+        if entry.url not in saved
+    ]
+
+
+@router.post("/import/local", response_model = McpServerImportResult)
+@serialize_mcp_server_mutation
+async def import_local_mcp_servers(
+    payload: McpLocalImportRequest,
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: ViaApiKey = False,
+    no_credential: WithoutCredential = False,
+):
+    if not _may_read_this_computer(via_api_key, no_credential):
+        raise HTTPException(
+            status_code = 403,
+            detail = "Open Unsloth Studio on this computer to import from other apps.",
+        )
+    config = mcp_local_configs.load(payload.source)
+    if config is None:
+        raise HTTPException(status_code = 404, detail = "That app has no MCP servers to import.")
+    wanted = {name: spec for name, spec in config["mcpServers"].items() if name in payload.names}
+    if not wanted:
+        raise HTTPException(status_code = 404, detail = "Those servers are no longer in that app.")
+    return _import_config(
+        {"mcpServers": wanted}, via_api_key, no_credential, os.environ, web_sign_in = True
+    )
 
 
 @router.post("/test", response_model = McpServerProbeResult)
@@ -1176,8 +1243,9 @@ async def _test_server(url: str, headers, use_oauth: bool, oauth: dict) -> McpSe
             stderr = stderr.tail or None,
             exc_info = True,
         )
-        detail = stdio_probe_error(url, safe_curated_detail(exc), stderr)
-        return McpServerProbeResult(ok = False, error = oauth_probe_error(detail, exc, use_oauth))
+        detail = stdio_probe_error(url, connection_error_detail(exc, url), stderr)
+        local_callback = use_oauth and oauth.get("oauth_flow") != OAUTH_FLOW_WEB
+        return McpServerProbeResult(ok = False, error = oauth_probe_error(detail, exc, local_callback))
 
     return McpServerProbeResult(ok = True, tool_count = len(tools))
 
@@ -1499,8 +1567,14 @@ async def list_auth_state(
     for row in rows:
         if not row.get("use_oauth") or is_stdio(row["url"]):
             continue
-        state = await oauth_sign_in_state(row["url"], **oauth_client_kwargs(row))
-        out.append(McpAuthState(server_id = row["id"], state = state))
+        oauth = oauth_client_kwargs(row)
+        state = await oauth_sign_in_state(row["url"], **oauth)
+        account = None
+        if state == "signed_in":
+            account = await oauth_account_label(row["url"], **oauth) or getattr(
+                get_cached_tools(row["id"]), "account", None
+            )
+        out.append(McpAuthState(server_id = row["id"], state = state, account = account))
     return out
 
 
@@ -1514,14 +1588,22 @@ def _oauth_row_or_404(server_id: str) -> dict:
 
 
 @serialize_mcp_server_mutation
-async def _on_signed_in(server: dict, tools, session: str) -> None:
+async def _on_signed_in(server: dict, tools, session: Optional[str]) -> None:
     if not _row_still_matches(server["id"], server, ignore = frozenset({"is_enabled"})):
         raise mcp_connectors.SignInError("Connector settings changed. Please sign in again.")
-    mcp_servers_db.update_server(
-        server["id"], {"oauth_flow": OAUTH_FLOW_WEB, "oauth_session": session}
-    )
+    if session is None:
+        changes = dict.fromkeys(
+            ("oauth_flow", "oauth_session", "oauth_client_id", "oauth_client_secret"), None
+        )
+        changes.update(use_oauth = False, oauth_callback_host = None)
+        tools.use_oauth, tools.oauth_session = False, None
+    else:
+        changes = {"oauth_flow": OAUTH_FLOW_WEB, "oauth_session": session}
+    mcp_servers_db.update_server(server["id"], changes)
     invalidate_tool_cache(server["id"])
     cache_tools(server["id"], tools)
+    # A chat's kept connection still carries the previous account.
+    await asyncio.to_thread(close_mcp_sessions, server["url"], parse_server_headers(server))
 
 
 @router.post("/{server_id}/oauth/start", response_model = McpOAuthFlowResponse)

@@ -217,7 +217,7 @@ export function CopyField({ id, value, label }: { id: string; value: string; lab
 
 const SVG_LOGO_IDS = new Set([
   "slack", "notion", "hubspot", "zapier", "github", "atlassian", "airtable", "clickup", "intercom",
-  "webflow", "stripe", "supabase", "discord", "dropbox", "canva", "monday", "linear", "posthog",
+  "webflow", "stripe", "supabase", "discord", "dropbox", "canva", "monday", "linear", "posthog", "telegram",
   "gmail", "google-drive", "google-calendar", "google-sheets", "google-docs", "google-slides",
 ]);
 

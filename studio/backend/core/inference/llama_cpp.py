@@ -4795,6 +4795,38 @@ def gguf_load_in_flight(hf_repo: Optional[str]):
                 _LOADS_IN_FLIGHT[key] = remaining
 
 
+# Loads of a cached snapshot path by repo; kept apart so the download gate above stays HF-only.
+_CACHED_PATH_LOADS_IN_FLIGHT: dict[str, int] = {}
+
+
+@contextlib.contextmanager
+def _cached_path_load_in_flight(repo: Optional[str]):
+    key = (repo or "").strip().lower()
+    if not key:
+        yield
+        return
+    with _LOADS_IN_FLIGHT_LOCK:
+        _CACHED_PATH_LOADS_IN_FLIGHT[key] = _CACHED_PATH_LOADS_IN_FLIGHT.get(key, 0) + 1
+    try:
+        yield
+    finally:
+        with _LOADS_IN_FLIGHT_LOCK:
+            remaining = _CACHED_PATH_LOADS_IN_FLIGHT.get(key, 1) - 1
+            if remaining <= 0:
+                _CACHED_PATH_LOADS_IN_FLIGHT.pop(key, None)
+            else:
+                _CACHED_PATH_LOADS_IN_FLIGHT[key] = remaining
+
+
+def gguf_repo_load_in_flight(repo: str) -> bool:
+    """Whether a GGUF load of ``repo`` is active, by HF repo or by a cached snapshot path."""
+    key = (repo or "").strip().lower()
+    if not key:
+        return False
+    with _LOADS_IN_FLIGHT_LOCK:
+        return _LOADS_IN_FLIGHT.get(key, 0) > 0 or _CACHED_PATH_LOADS_IN_FLIGHT.get(key, 0) > 0
+
+
 # Chat loads in flight, repo-agnostic (local paths and safetensors included). The repo-keyed counter above answers the download manager; this one answers the GPU arbiter, which must know before llama-server spawns.
 _CHAT_LOADS_IN_FLIGHT = 0
 
@@ -4859,8 +4891,13 @@ def _with_gguf_load_marker(load: Callable):
         load_cancel_event: Optional[threading.Event] = None,
     ):
         hf_repo = intent.hf_repo
+        cached_repo = None if hf_repo else hf_cache_repo_id(intent.gguf_path)
         # Must not leak: polling outside a load needs LIVE VRAM, never this snapshot.
-        with _load_probe_memo_scope(), gguf_load_in_flight(hf_repo):
+        with (
+            _load_probe_memo_scope(),
+            gguf_load_in_flight(hf_repo),
+            _cached_path_load_in_flight(cached_repo),
+        ):
             if hf_repo and _hub_download_blocks_gguf_load(
                 hf_repo,
                 intent.hf_variant,
@@ -13694,6 +13731,9 @@ class LlamaCppBackend:
         self._serial_load_lock = threading.RLock()
         # Serialises respawns so many generations on a killed server trigger one reload (_respawn_if_dead).
         self._respawn_lock = threading.Lock()
+        # Cleared while a crashed llama-server is reloaded with its last load, so requests wait for it.
+        self._crash_reload_done = threading.Event()
+        self._crash_reload_done.set()
         # Windows HIP build dirs whose children crashed in HIP graphs; their launches get GGML_CUDA_DISABLE_GRAPHS=1 (#20432).
         self._hip_graphs_off_dirs: set[str] = set()
         # (binary, model) pairs whose Windows Vulkan AMD child died of an access violation with checkpoints on; later launches pass --ctx-checkpoints 0.
@@ -13824,6 +13864,13 @@ class LlamaCppBackend:
     @property
     def is_loaded(self) -> bool:
         return self._process is not None and self._healthy
+
+    @property
+    def crash_reload_model(self) -> Optional[str]:
+        if self._crash_reload_done.is_set():
+            return None
+        intent = self._last_load_intent
+        return intent.model_identifier if intent is not None else None
 
     @property
     def is_active(self) -> bool:
@@ -23247,6 +23294,51 @@ class LlamaCppBackend:
                 margins, headroom, sign = -1, headroom_mib = headroom_mib
             ),
         )
+
+    def _metal_load_oversized(
+        self,
+        model_path: Optional[str],
+        *,
+        caps: Optional[Mapping[str, object]],
+        extra_args: Optional[Iterable[str]],
+        env: Optional[Mapping[str, str]],
+    ) -> bool:
+        """Apple Silicon: whether the weights a lock would pin (the GGUF less lazily read tables)
+        exceed the Metal working set or the RAM available. Unified memory has no GPU row, so the
+        APU and host-RAM checks never see it. UNSLOTH_METAL_OVERSIZED_NO_MLOCK=0 turns it off."""
+        if str(os.environ.get("UNSLOTH_METAL_OVERSIZED_NO_MLOCK", "1")).strip().lower() in (
+            "0",
+            "false",
+            "no",
+            "off",
+        ):
+            return False
+        if not model_path or not _metal_capable_host():
+            return False
+        try:
+            weights = int(self._get_gguf_size_bytes(model_path) or 0)
+            lazy = int(
+                self._lazy_read_host_bytes(model_path, caps = caps, extra_args = extra_args, env = env)
+                or 0
+            )
+        except Exception:  # noqa: BLE001 -- an unreadable GGUF keeps the lock as asked
+            return False
+        resident = weights - max(0, lazy)
+        limits = []
+        try:
+            from utils.hardware.hardware import _metal_recommended_working_set_bytes
+            working_set = int(_metal_recommended_working_set_bytes() or 0)
+        except Exception:  # noqa: BLE001
+            working_set = 0
+        if working_set > 0:
+            limits.append(working_set)
+        try:
+            avail_mib = self._available_system_memory_mib()
+        except Exception:  # noqa: BLE001
+            avail_mib = None
+        if avail_mib:
+            limits.append(int(avail_mib) * 1024 * 1024)
+        return bool(limits) and resident > min(limits)
 
     def _page_an_oversized_unmapped_load(
         self,
@@ -44951,9 +45043,17 @@ class LlamaCppBackend:
                 # Snapshot before the override note is appended, so a re-price appends it once.
                 _host_ram_msg = _offload_msg
 
+                # Set when only the Metal check found the load oversized: no notice carries the note.
+                _metal_oversized_only: list = []
+
                 def _launch_is_oversized() -> bool:
                     """Oversized by APU preflight, the warning just raised, or pricing with the opt-out ignored; the opt-out hides a message and must not withdraw the rewrite."""
                     if _apu_ram_oversized or _offload_msg:
+                        return True
+                    if not _detected_gpus and self._metal_load_oversized(
+                        model_path, caps = server_caps, extra_args = cmd, env = env
+                    ):
+                        _metal_oversized_only.append(True)
                         return True
                     if not self._host_offload_warning_opted_out():
                         return False
@@ -45018,6 +45118,13 @@ class LlamaCppBackend:
                         _offload_msg += _pageable_note
                     # First notice wins, so amend whatever is already recorded.
                     self._amend_load_warning(_pageable_note)
+                    if (
+                        _metal_oversized_only
+                        and not _offload_msg
+                        and self._last_load_warning is None
+                    ):
+                        # Unified memory raised no RAM notice to carry the note: it is the notice.
+                        self._last_load_warning = _pageable_note.strip()
                     # The recorded state has to describe the argv that launches, or the
                     # reload comparator judges this child against a mode it no longer
                     # runs. The snapshot too: the arch-crash retry restores it over
@@ -51210,6 +51317,7 @@ class LlamaCppBackend:
                             logger.info("MTP-crash reload skipped: the server was retired.")
                             return
                         unload_epoch = self._unload_epoch
+                        self._crash_reload_done.clear()
                         dropped_draft = self._mtp_draft_path or self._mtp_draft_suppressed_path
                         # What served, so the reload drops only speculation: a re-plan without the
                         # drafter would give Auto back the slots and context it traded for it.
@@ -51341,6 +51449,7 @@ class LlamaCppBackend:
             except Exception as e:
                 logger.error(f"Reload without MTP failed: {e}")
             finally:
+                self._crash_reload_done.set()
                 with self._mtp_runtime_fallback_lock:
                     self._mtp_runtime_fallback_in_progress = False
                 # Its watchdog may have seen it die while this claim was held, and declined.
@@ -52472,72 +52581,78 @@ class LlamaCppBackend:
                         return False
                     epoch = self._unload_epoch
                     self._healthy = False
-                logger.warning(
-                    f"llama-server for '{self._model_identifier}' exited "
-                    f"(code {proc.returncode}); respawning to recover the session"
-                )
-                _oom_recovery = None
-                _oom_notice = None
-                if self._died_of_gpu_oom(proc):
-                    if not self._gpu_oom_respawn_allowed(intent):
-                        fallback = (
-                            self._gpu_oom_fallback(intent) if _gpu_oom_fallback_enabled() else None
-                        )
-                        if fallback is None:
-                            logger.error(
-                                f"Not restarting llama-server for '{self._model_identifier}': it ran "
-                                f"out of GPU memory {self._gpu_oom_respawns} times. Lower the context "
-                                "length, the GPU layers or the VRAM budget, or unload the vision "
-                                "projector or draft model."
-                            )
-                            return False
-                        intent, _oom_notice = fallback
-                        logger.warning(_oom_notice)
-                    self._note_gpu_oom_strike(intent, proc)
-                _dev_margins = getattr(self, "_gpu_oom_device_margins", None)
-                if _dev_margins is not None and _dev_margins[0] == self._metal_oom_key(intent):
-                    _oom_recovery = (
-                        _dev_margins[0],
-                        dict(_dev_margins[1]),
-                        self._gpu_oom_headroom_mib(intent),
-                    )
-                graphs_dir = self._hip_graph_crash_dir_of(proc)
-                ckpt_key = None if graphs_dir is not None else self._vulkan_ckpt_crash_key(proc)
-                if graphs_dir is not None:
-                    self._hip_graphs_off_dirs.add(graphs_dir)
-                    logger.warning(
-                        "Exit 0x%08X may be a HIP graphs crash on Windows ROCm; respawning "
-                        "with GGML_CUDA_DISABLE_GRAPHS=1.",
-                        proc.returncode & 0xFFFFFFFF,
-                    )
-                elif ckpt_key is not None:
-                    self._ctx_checkpoints_off_keys.add(ckpt_key)
-                    logger.warning(self._CKPT_CRASH_WARNING, "respawning")
-                self._gpu_oom_recovery = _oom_recovery
+                    self._crash_reload_done.clear()
                 try:
-                    with _automatic_recovery_load():
-                        started = bool(self.load_model(intent))
-                except Exception as exc:
-                    logger.error(f"Failed to respawn llama-server: {exc}")
-                    return False
-                finally:
-                    self._gpu_oom_recovery = None
-                if started and _oom_notice:
-                    prior_notice = getattr(self, "_last_load_warning", None)
-                    self._last_load_warning = (
-                        f"{_oom_notice} {prior_notice}" if prior_notice else _oom_notice
+                    logger.warning(
+                        f"llama-server for '{self._model_identifier}' exited "
+                        f"(code {proc.returncode}); respawning to recover the session"
                     )
-                if started and self._unload_epoch != epoch:
-                    # load_model cleared _cancel_event, so the epoch is the only unload evidence.
-                    logger.info("Respawn undone: the model was unloaded during the reload.")
-                    self.unload_model()
-                    return False
-                if started:
-                    pin = getattr(self, "_crash_pin", None)
-                    if pin:
-                        with self._lock:
-                            self._apply_crash_pin(pin)
-                return started
+                    _oom_recovery = None
+                    _oom_notice = None
+                    if self._died_of_gpu_oom(proc):
+                        if not self._gpu_oom_respawn_allowed(intent):
+                            fallback = (
+                                self._gpu_oom_fallback(intent)
+                                if _gpu_oom_fallback_enabled()
+                                else None
+                            )
+                            if fallback is None:
+                                logger.error(
+                                    f"Not restarting llama-server for '{self._model_identifier}': it ran "
+                                    f"out of GPU memory {self._gpu_oom_respawns} times. Lower the context "
+                                    "length, the GPU layers or the VRAM budget, or unload the vision "
+                                    "projector or draft model."
+                                )
+                                return False
+                            intent, _oom_notice = fallback
+                            logger.warning(_oom_notice)
+                        self._note_gpu_oom_strike(intent, proc)
+                    _dev_margins = getattr(self, "_gpu_oom_device_margins", None)
+                    if _dev_margins is not None and _dev_margins[0] == self._metal_oom_key(intent):
+                        _oom_recovery = (
+                            _dev_margins[0],
+                            dict(_dev_margins[1]),
+                            self._gpu_oom_headroom_mib(intent),
+                        )
+                    graphs_dir = self._hip_graph_crash_dir_of(proc)
+                    ckpt_key = None if graphs_dir is not None else self._vulkan_ckpt_crash_key(proc)
+                    if graphs_dir is not None:
+                        self._hip_graphs_off_dirs.add(graphs_dir)
+                        logger.warning(
+                            "Exit 0x%08X may be a HIP graphs crash on Windows ROCm; respawning "
+                            "with GGML_CUDA_DISABLE_GRAPHS=1.",
+                            proc.returncode & 0xFFFFFFFF,
+                        )
+                    elif ckpt_key is not None:
+                        self._ctx_checkpoints_off_keys.add(ckpt_key)
+                        logger.warning(self._CKPT_CRASH_WARNING, "respawning")
+                    self._gpu_oom_recovery = _oom_recovery
+                    try:
+                        with _automatic_recovery_load():
+                            started = bool(self.load_model(intent))
+                    except Exception as exc:
+                        logger.error(f"Failed to respawn llama-server: {exc}")
+                        return False
+                    finally:
+                        self._gpu_oom_recovery = None
+                    if started and _oom_notice:
+                        prior_notice = getattr(self, "_last_load_warning", None)
+                        self._last_load_warning = (
+                            f"{_oom_notice} {prior_notice}" if prior_notice else _oom_notice
+                        )
+                    if started and self._unload_epoch != epoch:
+                        # load_model cleared _cancel_event, so the epoch is the only unload evidence.
+                        logger.info("Respawn undone: the model was unloaded during the reload.")
+                        self.unload_model()
+                        return False
+                    if started:
+                        pin = getattr(self, "_crash_pin", None)
+                        if pin:
+                            with self._lock:
+                                self._apply_crash_pin(pin)
+                    return started
+                finally:
+                    self._crash_reload_done.set()
 
     def _stop_stats_logger(self) -> None:
         """Stops the engine-stats poller; getattr so teardown tolerates a partly built backend."""

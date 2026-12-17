@@ -69,6 +69,12 @@ export interface RlMetrics {
   completion_length?: number;
   clipped_ratio?: number;
   rewards?: Record<string, number>;
+  /** Held-out evaluation (GRPO with eval_steps): the same numbers on the eval prompts. */
+  eval_reward?: number;
+  eval_reward_std?: number;
+  eval_kl?: number;
+  eval_completion_length?: number;
+  eval_rewards?: Record<string, number>;
   /** DPO / ORPO / KTO: implicit rewards of the chosen and rejected responses. */
   chosen_reward?: number;
   rejected_reward?: number;

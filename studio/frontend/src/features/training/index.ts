@@ -28,6 +28,7 @@ export {
   trainingTakesContextLength,
 } from "./lib/training-methods";
 export { grpoRequestFrom, grpoValidationError } from "./lib/grpo-config";
+export { parseRlHistory } from "./lib/training-sse-stream";
 export {
   preferenceLossTypes,
   preferenceRequestFrom,

@@ -641,6 +641,29 @@ def rl_metrics_from_logs(logs: Optional[dict]) -> Optional[dict]:
     return out or None
 
 
+def eval_rl_metrics_from_logs(logs: Optional[dict]) -> Optional[dict]:
+    """The held-out GRPO numbers in an evaluation log record (TRL prefixes them `eval_`), keyed `eval_<name>`
+    (`eval_reward`, `eval_kl`, `eval_completion_length`, ..., `eval_rewards`), or None."""
+    if not logs:
+        return None
+    stripped = {str(k)[len("eval_") :]: v for k, v in logs.items() if str(k).startswith("eval_")}
+    metrics = rl_metrics_from_logs(stripped)
+    if not metrics:
+        return None
+    return {f"eval_{name}": value for name, value in metrics.items()}
+
+
+def merged_rl_metrics(logs: Optional[dict]) -> Optional[dict]:
+    """Training and evaluation GRPO numbers of one log record in one dict, or None when it has neither."""
+    out = {**(rl_metrics_from_logs(logs) or {}), **(eval_rl_metrics_from_logs(logs) or {})}
+    return out or None
+
+
+# A GRPO evaluation generates num_generations completions for every eval prompt at each evaluation, so the
+# eval prompts are capped well below the automatic held-out split's 128 rows.
+GRPO_EVAL_MAX_PROMPTS = 64
+
+
 def _finite(value: Any) -> Optional[float]:
     if isinstance(value, bool) or value is None:
         return None

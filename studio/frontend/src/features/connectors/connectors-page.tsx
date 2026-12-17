@@ -31,7 +31,7 @@ import {
   updateMcpServer,
 } from "@/features/chat";
 import { isTauri } from "@/lib/api-base";
-import { ConnectorError, ConnectorSearch } from "./connector-layout";
+import { ConnectorError, ConnectorLogo, ConnectorSearch } from "./connector-layout";
 import { PlusSignIcon, Refresh01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
@@ -49,7 +49,10 @@ import { toast } from "sonner";
 import {
   type ConnectorAuthState,
   type ConnectorEntry,
-  listConnectorAuthState,
+  type LocalServer,
+  importLocalServer,
+  listConnectorAuth,
+  listLocalServers,
   listConnectorCatalog,
   signOutConnector,
   replaceGoogleClient,
@@ -60,6 +63,7 @@ import { AppSectionHeading, ConnectorGallery } from "./connector-gallery";
 import {
   type ConnectorProbe,
   type ConnectorView as View,
+  attentionFirst,
   connectorForServer,
   connectorEdits,
   connectorStatus,
@@ -142,6 +146,8 @@ export function ConnectorsPage() {
   const [servers, setServers] = useState<McpServerConfig[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [authState, setAuthState] = useState<Record<string, ConnectorAuthState>>({});
+  const [accounts, setAccounts] = useState<Record<string, string>>({});
+  const [local, setLocal] = useState<LocalServer[]>([]);
   const [probes, setProbes] = useState<Record<string, ConnectorProbe>>(freshProbes);
   const { pending: checking, begin: beginCheck, clear: clearCheck } = useConnectorRequests();
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -176,11 +182,14 @@ export function ConnectorsPage() {
             ? {}
             : { waitForPendingMutations: false, minimumMutationEpoch },
         ),
-        listConnectorAuthState().catch(() => null),
+        listConnectorAuth().catch(() => null),
       ]);
       if (!mounted.current || revision.current !== currentRevision) return rows;
       setServers(rows);
-      if (states) setAuthState(states);
+      if (states) {
+        setAuthState(states.states);
+        setAccounts(states.accounts);
+      }
       setLoaded(true);
       return rows;
     } catch (error) {
@@ -199,13 +208,20 @@ export function ConnectorsPage() {
       .finally(() => mounted.current && setCatalogLoading(false));
   }, []);
 
+  const loadLocal = useCallback(() => {
+    listLocalServers()
+      .then((rows) => mounted.current && setLocal(rows.filter((row) => row.kind === "remote")))
+      .catch(() => undefined);
+  }, []);
+
   useEffect(() => {
     void refreshToolCallsPaused();
     // eslint-disable-next-line react-hooks/set-state-in-effect -- loads the list on mount
     void reload();
     loadCatalog();
+    loadLocal();
     return subscribeToMcpServerMutationSettlements((epoch) => void reload(epoch));
-  }, [loadCatalog, reload]);
+  }, [loadCatalog, loadLocal, reload]);
 
   const listed = useMemo(() => servers.filter(isRemoteServer), [servers]);
   const entryFor = (server: McpServerConfig) => connectorForServer(server, catalog);
@@ -283,6 +299,9 @@ export function ConnectorsPage() {
       } catch (error) {
         if (!mounted.current || !currentRequest()) return;
         recordProbe(server.id, newProbe(false, 0, errorText(error), false));
+        if (!quiet) {
+          toast.error(`${server.display_name} · ${t("settings.connectors.failed")}`, { description: errorText(error) });
+        }
       } finally {
         if (mounted.current && currentRequest()) clearCheck(server.id);
       }
@@ -299,6 +318,7 @@ export function ConnectorsPage() {
       signInViews.current.delete(result.key);
       const stillThere = () => Boolean(origin && sameConnectorView(origin, viewRef.current));
       if (result.ok && serverId) {
+        loadLocal();
         resetConnection(serverId);
         recordProbe(serverId, newProbe(true, result.toolCount ?? 0));
         const rows = await reload();
@@ -315,12 +335,17 @@ export function ConnectorsPage() {
       if (initialRevision && serverId) {
         await deleteMcpServer(serverId, initialRevision).catch(() => undefined);
       }
+      // After the delete: the list hides servers Studio already has.
+      loadLocal();
       if (mounted.current) await reload();
       if (result.cancelled) return;
-      if (mounted.current && stillThere()) setConnectError(result.error);
-      if (result.error) toast.error(t("settings.connectors.failed"), { description: result.error });
+      // The form the user is looking at shows the error itself; a toast is for when they have moved on.
+      // A detail view of a row just undone has nothing left to show the error in.
+      const shown = viewRef.current.kind !== "list" && !(initialRevision && viewRef.current.kind === "detail");
+      if (mounted.current && stillThere() && shown) setConnectError(result.error);
+      else if (result.error) toast.error(t("settings.connectors.failed"), { description: result.error });
     },
-    [loadTools, recordProbe, reload, resetConnection, t],
+    [loadLocal, loadTools, recordProbe, reload, resetConnection, t],
   );
 
   const signIn = useConnectorSignIn((result) => void onSignInFinished(result));
@@ -424,7 +449,36 @@ export function ConnectorsPage() {
       await deleteMcpServer(server.id);
       resetConnection(server.id);
       setServers((current) => current.filter((row) => row.id !== server.id));
+      loadLocal();
       if (view.kind === "detail" && view.serverId === server.id) setView(view.fromGoogle ? { kind: "google" } : { kind: "list" });
+    });
+  }
+
+  const localKey = (item: LocalServer) => `local:${item.source}:${item.name}`;
+
+  async function addLocal(item: LocalServer) {
+    const bring = async () => {
+      const created = await importLocalServer(item);
+      addServer(created);
+      setLocal((current) => current.filter((row) => localKey(row) !== localKey(item)));
+      return created;
+    };
+    if (item.auth === "oauth") {
+      beginSignIn(localKey(item), { kind: "list" }, {
+        create: async () => {
+          const created = await bring();
+          newServers.current.set(created.id, created.updated_at);
+          // Like a row's Sign in: the detail view carries the reopen and cancel controls.
+          const detail: View = { kind: "detail", serverId: created.id };
+          signInViews.current.set(localKey(item), detail);
+          if (mounted.current && viewRef.current.kind === "list") setView(detail);
+          return created.id;
+        },
+      });
+      return;
+    }
+    await withBusy(localKey(item), async () => {
+      void check(await bring());
     });
   }
 
@@ -661,6 +715,7 @@ export function ConnectorsPage() {
           entry={entry}
           status={statusFor(server)}
           authState={authState[server.id]}
+          account={accounts[server.id]}
           tools={tools[server.id]}
           toolsLoading={toolsLoading.has(server.id)}
           busy={busyIds.has(server.id)}
@@ -697,7 +752,15 @@ export function ConnectorsPage() {
     );
   }
 
-  const matches = listed.filter((server) => matchesConnector(server, entryFor(server), query));
+  const matches = attentionFirst(
+    listed.filter((server) => matchesConnector(server, entryFor(server), query)),
+    statusFor,
+  );
+  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const found = local.filter((item) => {
+    const text = `${item.name} ${item.app} ${item.target}`.toLowerCase();
+    return terms.every((term) => text.includes(term));
+  });
   const checkable = matches.filter((server) => canAutoCheck(server, authState));
   const checkingAny = checkable.some((server) => checking.has(server.id));
 
@@ -734,22 +797,22 @@ export function ConnectorsPage() {
       </div>
       {matches.length > 0 && (
         <section className="flex flex-col gap-3 pt-3" data-settings-label={t("settings.connectors.yours")}>
-          <div className="flex items-center gap-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <AppSectionHeading title={t("settings.connectors.yours")} />
             {checkable.length > 0 && (
               <Tooltip>
                 <TooltipTrigger asChild={true}>
                   <Button
-                    type="button" variant="ghost" size="icon-sm"
-                    className="size-7 rounded-full text-muted-foreground hover:text-foreground"
+                    type="button" variant="ghost" size="sm"
+                    className="h-[calc(22px*var(--ui-space-scale,1))] gap-1 px-1.5 text-[13px] text-muted-foreground hover:text-foreground"
                     disabled={checkingAny}
-                    aria-label={checkingAny ? t("settings.apiKeys.decisionApi.checking") : t("settings.connectors.checkAll")}
                     onClick={() => checkable.forEach((server) => void check(server, { quiet: true }))}
                   >
                     {checkingAny ? <Spinner className="size-3.5" /> : <HugeiconsIcon icon={Refresh01Icon} className="size-3.5" />}
+                    {checkingAny ? t("settings.apiKeys.decisionApi.checking") : t("settings.connectors.checkAll")}
                   </Button>
                 </TooltipTrigger>
-                <TooltipContent className="max-w-[calc(260px*var(--ui-space-scale,1))] text-ui-11 leading-snug">
+                <TooltipContent align="end" className="max-w-[calc(260px*var(--ui-space-scale,1))] text-ui-11 leading-snug">
                   {t("settings.connectors.checkAllHint")}
                 </TooltipContent>
               </Tooltip>
@@ -784,6 +847,37 @@ export function ConnectorsPage() {
           </div>
         </section>
       )}
+      {found.length > 0 && (
+        <section className="flex flex-col gap-2" data-settings-label={t("settings.connectors.found")}>
+          <h2 className="text-base font-semibold font-heading">{t("settings.connectors.found")}</h2>
+          <div className="divide-y divide-border/60 rounded-2xl border border-border/80">
+            {found.map((item) => {
+              const state = signIn.states[localKey(item)];
+              const adding = busyIds.has(localKey(item)) || Boolean(state && state.status !== "failed");
+              return (
+                <div
+                  key={localKey(item)}
+                  data-connector-local={item.name}
+                  className="flex min-w-0 items-center gap-3 px-4 py-2.5"
+                >
+                  <ConnectorLogo name={item.name} />
+                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className="truncate text-sm font-medium" title={item.name}>{item.name}</span>
+                    <span className="truncate text-xs text-muted-foreground">{item.app} · {item.target}</span>
+                  </div>
+                  <Button
+                    type="button" size="sm" variant="outline" className="h-8 px-3 text-xs"
+                    disabled={adding} onClick={() => void addLocal(item)}
+                  >
+                    {adding && <Spinner className="size-3.5" />}
+                    {t("settings.connectors.connect")}
+                  </Button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
       {catalogLoading || !loaded ? (
         <div role="status" className="flex items-center gap-2 py-6 text-sm text-muted-foreground">
           <Spinner className="size-4" /> {t("common.loading")}
@@ -798,7 +892,7 @@ export function ConnectorsPage() {
           catalog={catalog}
           addedIds={new Set(listed.flatMap((server) => entryFor(server)?.id ?? []))}
           query={query}
-          hasSavedResults={matches.length > 0}
+          hasSavedResults={matches.length > 0 || found.length > 0}
           onPick={(entry) => {
             const next: View = { kind: "connect", entryId: entry.id };
             navigate(next);

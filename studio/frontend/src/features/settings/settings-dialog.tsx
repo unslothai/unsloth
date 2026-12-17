@@ -42,6 +42,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { ShieldCogIcon } from "@/lib/shield-cog-icon";
 import {
+  AssistantIcon,
   ChipIcon,
   FileSearchIcon,
   MessageCircleIcon,
@@ -101,6 +102,8 @@ const TAB_LOADERS = {
   chat: () => import("./tabs/chat-tab").then((m) => ({ default: m.ChatTab })),
   characters: () =>
     import("./tabs/characters-tab").then((m) => ({ default: m.CharactersTab })),
+  assistants: () =>
+    import("./tabs/assistants-tab").then((m) => ({ default: m.AssistantsTab })),
   personalization: () =>
     import("./tabs/personalization-tab").then((m) => ({
       default: m.PersonalizationTab,
@@ -369,6 +372,11 @@ const TABS: TabDef[] = [
     icon: MaskTheater02Icon,
   },
   {
+    id: "assistants",
+    labelKey: "settings.tabs.assistants",
+    icon: AssistantIcon,
+  },
+  {
     id: "keyboard-shortcuts",
     labelKey: "settings.tabs.keyboardShortcuts",
     icon: EnergyRectangleIcon,
@@ -406,6 +414,7 @@ export const SETTINGS_NAV_GROUPS: {
       "chat",
       "personalization",
       "voice",
+      "browser",
       "keyboard-shortcuts",
     ],
   },
@@ -415,7 +424,7 @@ export const SETTINGS_NAV_GROUPS: {
   },
   {
     headingKey: "settings.navGroups.assistants",
-    ids: ["browser", "computer-use", "characters"],
+    ids: ["computer-use", "characters", "assistants"],
   },
   {
     headingKey: "settings.navGroups.dataAccess",
@@ -742,6 +751,7 @@ export function SettingsDialog() {
     resources: null,
     chat: null,
     characters: null,
+    assistants: null,
     personalization: null,
     sandbox: null,
     browser: null,

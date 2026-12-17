@@ -380,6 +380,11 @@ _KREA2_RDNA_EXPLICIT_W8A8 = (
     "compiled int8 W8A8 measured 52.1 -> 32.9 s/image (Windows) and 51.1 -> 34.9 (Linux) against compiled "
     "weight-only int8 on gfx1151 (1024^2, 8 steps), LPIPS vs bf16 no worse"
 )
+# Krea-2 AUTO W8A8: gfx1151 only, gated on the resident build cache (RDNA_AUTO_W8A8_CACHED_BUILD).
+_KREA2_RDNA_AUTO_W8A8 = (
+    "compiled int8 W8A8 measured 33.1 vs 38.6 s/image (Linux) and 31.7 vs 39.5 (Windows) against compiled bf16 on "
+    "gfx1151 (1024^2, 8 steps), build served from the resident cache after the first load"
+)
 _ZIMAGE_RDNA_EXPLICIT_W8A8 = (
     "compiled int8 W8A8 ConvRot g256 (hosted file) measured 19.9 -> 18.0 s/image (Windows) and 19.5 -> 17.1 "
     "(Linux) against compiled weight-only int8 on gfx1151 (1024^2, 8 steps)"
@@ -389,7 +394,6 @@ _ZIMAGE_RDNA_EXPLICIT_W8A8 = (
 # (load + first image) is no slower than bf16 AUTO (Linux median 82.8 vs 86.1 s, Windows 95.9 vs 97.5 s), LPIPS 0.005.
 # Page-cache-dropped fresh-home Linux rerun (run 49176164120, 4 cells per arm): 85.4 vs 92.4 s cold, every int8 cell
 # faster than the fastest bf16 cell; peak VRAM 20.0 vs 24.1 GiB.
-# Krea-2 has no hosted file: its W8A8 build quantises at load and stays 3-8 s slower cold, so AUTO keeps bf16 there.
 _FLUX3_KLEIN_RDNA_AUTO_W8A8 = (
     "compiled int8 W8A8 with one shared act quant per block measured 52.3 vs 57.5 s/image (Linux) and 52.3 vs 57.8 "
     "(Windows) against compiled bf16 on gfx1151 (1024^2 edit, 16 steps)"
@@ -1404,7 +1408,10 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         name = "krea-2",
         comfy_shift_node = "flux",
         label = "Krea 2",
-        profile = FamilyProfile(rdna_explicit_w8a8 = _KREA2_RDNA_EXPLICIT_W8A8),
+        profile = FamilyProfile(
+            rdna_explicit_w8a8 = _KREA2_RDNA_EXPLICIT_W8A8,
+            rdna_auto_w8a8 = _KREA2_RDNA_AUTO_W8A8,
+        ),
         pipeline_class = "Krea2Pipeline",
         # Every arch: a cold compile cache benchmarks near-tied reduction configs and keeps the winner, so fresh Studio
         # homes rendered one seed two ways (A100 INT8 1024 px, 12 prompts, LPIPS 0.146 mean); the filter pins one.

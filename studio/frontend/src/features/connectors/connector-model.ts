@@ -40,7 +40,7 @@ export function connectorForServer(
   const address = (value: string) => parseUrl(value)?.href.replace(/\/+$/, "") ?? "";
   return catalog.find((entry) =>
     (!server.connector_id || server.connector_id === entry.id) &&
-    ((entry.category !== "google" && !["slack", "dropbox", "discord"].includes(entry.id)) || server.connector_id === entry.id) &&
+    ((entry.category !== "google" && !["slack", "dropbox", "discord", "telegram"].includes(entry.id)) || server.connector_id === entry.id) &&
     (entry.auth === "oauth") === server.use_oauth &&
     (entry.auth !== "token" || Object.keys(server.headers).some(
       (key) => key.toLowerCase() === entry.token_header?.toLowerCase(),
@@ -72,6 +72,24 @@ export function sameConnectorView(a: ConnectorView, b: ConnectorView): boolean {
     return a.entryId === b.entryId && (a.editId ?? null) === (b.editId ?? null);
   }
   return a.kind === b.kind;
+}
+
+// "mcp.example.com/mcp" is what people paste; only a bare host gets a scheme, never a command or another scheme.
+export function completeConnectorUrl(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed || /\s/.test(trimmed) || /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) return trimmed;
+  const host = trimmed.split(/[/?#]/, 1)[0].replace(/:\d+$/, "");
+  const local = host === "localhost" || host === "[::1]" || /^127(\.\d{1,3}){3}$/.test(host);
+  if (!local && !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(host)) return trimmed;
+  return `${local ? "http" : "https"}://${trimmed}`;
+}
+
+// Keeps enough to recognise the account in a screenshot or over a shoulder, not enough to read it.
+export function maskAccount(account: string): string {
+  const at = account.lastIndexOf("@");
+  const [name, domain] = at > 0 ? [account.slice(0, at), account.slice(at)] : [account, ""];
+  const lead = name.startsWith("@") ? 2 : 1;
+  return `${name.slice(0, lead)}${"•".repeat(Math.min(6, Math.max(2, name.length - lead)))}${domain}`;
 }
 
 export function canParseUrl(value: string): boolean {
@@ -209,6 +227,14 @@ export function connectorStatus(
   };
 }
 
+// Connectors that need the user (sign-in, a failed check) lead the list; the rest keep their order.
+export function attentionFirst<T>(rows: readonly T[], statusOf: (row: T) => ConnectorStatus): T[] {
+  const needs = (row: T) => (statusOf(row).action ? 0 : 1);
+  return rows.map((row, index) => ({ row, index })).sort(
+    (a, b) => needs(a.row) - needs(b.row) || a.index - b.index,
+  ).map(({ row }) => row);
+}
+
 function offToolCount(server: McpServerConfig, probe: ConnectorProbe): number {
   const disabled = new Set(server.disabled_tools);
   return probe.toolNames
@@ -319,7 +345,7 @@ export function slackAppSetup(
 ) {
   const user = [...groups.public, ...selected.flatMap((group) => groups[group])];
   const manifest = {
-    display_information: { name: "Unsloth Studio", description: "Search and read Slack channels in Unsloth Studio" },
+    display_information: { name: "Unsloth", description: "Search and read Slack channels in Unsloth" },
     oauth_config: { redirect_urls: [callback], scopes: { user } },
     settings: { is_mcp_enabled: true },
   };

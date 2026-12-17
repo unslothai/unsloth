@@ -196,24 +196,43 @@ def _build_oxc_validation_function(lang: str, validation_mode: str, code_shape: 
         if row_count == 0:
             return pd.DataFrame({"is_valid": []})
 
-        code_column = str(df.columns[0]) if len(df.columns) > 0 else ""
-        code_values = (
-            ["" for _ in range(row_count)]
-            if not code_column
-            else ["" if value is None else str(value) for value in df[code_column].tolist()]
-        )
-
-        results = _run_oxc_batch(
-            node_lang = node_lang,
-            validation_mode = mode,
-            code_shape = normalized_code_shape,
-            code_values = code_values,
-        )
-        if len(results) != row_count:
-            results = _fallback_results(
-                row_count,
-                "OXC validator returned mismatched result size.",
+        def _run_values(code_values: list[str]) -> list[dict[str, Any]]:
+            batch = _run_oxc_batch(
+                node_lang = node_lang,
+                validation_mode = mode,
+                code_shape = normalized_code_shape,
+                code_values = code_values,
             )
+            if len(batch) != len(code_values):
+                return _fallback_results(
+                    len(code_values),
+                    "OXC validator returned mismatched result size.",
+                )
+            return batch
+
+        if len(df.columns) == 0:
+            return pd.DataFrame(_run_values([""] * row_count))
+
+        # data_designer passes every target column in one frame; the first failure per row wins.
+        multi = len(df.columns) > 1
+        results: list[dict[str, Any]] = [{} for _ in range(row_count)]
+        pending = list(range(row_count))
+        for col_idx, col_name in enumerate(df.columns):
+            values = df.iloc[:, col_idx].tolist()
+            batch = _run_values(["" if values[i] is None else str(values[i]) for i in pending])
+            still_valid = []
+            for i, res in zip(pending, batch):
+                if res.get("is_valid"):
+                    still_valid.append(i)
+                    if results[i]:
+                        warnings = results[i]["warning_count"] + res["warning_count"]
+                        res = {**results[i], "warning_count": warnings}
+                elif multi:
+                    res = {**res, "error_message": f"{col_name}: {res['error_message']}"}
+                results[i] = res
+            pending = still_valid
+            if not pending:
+                break
         return pd.DataFrame(results)
 
     _validator.__name__ = (

@@ -7348,7 +7348,71 @@ def release_for_decode(
                 empty_cache()
             except Exception:  # noqa: BLE001 - the decode's OOM retry still frees the card
                 pass
+        restore = _free_decode_cache_before_repin(restore, dev, logger)
     return restore
+
+
+# "0": re-pin without flushing the decode's cache first.
+DECODE_REPIN_FREE_CACHE_ENV = "UNSLOTH_DIFFUSION_DECODE_REPIN_FREE_CACHE"
+_REPIN_FREE_CACHE_MIN_MIB = 64
+
+
+def _free_decode_cache_before_repin(
+    restore: Callable[..., None], device: Any, logger: Any
+) -> Callable[..., None]:
+    """Flush the decode's cache before a short re-pin: WDDM spills the re-pin into shared host memory instead of
+    failing and freeing the cache (#23945)."""
+
+    def repin(*args: Any, **kwargs: Any) -> None:
+        try:
+            _release_cache_for_repin(int(getattr(restore, "released_mib", 0) or 0), device, logger)
+        except Exception as exc:  # noqa: BLE001 - the re-pin itself still runs
+            if logger is not None:
+                logger.debug("diffusion.memory: cache release before the re-pin skipped (%s)", exc)
+        return restore(*args, **kwargs)
+
+    for attr in ("released_mib", "parts", "encoders_only", "copied_before"):
+        if hasattr(restore, attr):
+            setattr(repin, attr, getattr(restore, attr))
+    return repin
+
+
+def _release_cache_for_repin(need_mib: int, device: Any, logger: Any) -> bool:
+    if need_mib <= 0 or _env_off(DECODE_REPIN_FREE_CACHE_ENV):
+        return False
+    import torch
+
+    free, total = (int(x) for x in torch.cuda.mem_get_info(device))
+    free -= user_budget_reserve_bytes(device, total)
+    if (free >> 20) >= need_mib + _DECODE_SLACK_MIB:
+        return False
+    cached = _decode_usable_cache_bytes(getattr(device, "index", None))
+    if cached is None:
+        cached = max(
+            0,
+            int(torch.cuda.memory_reserved(device))
+            - int(torch.cuda.memory_allocated(device))
+            - _graph_held_cache_bytes(getattr(device, "index", None)),
+        )
+    if (cached >> 20) < _REPIN_FREE_CACHE_MIN_MIB:
+        return False
+    from .diffusion_cuda_graph import empty_cache_synced, run_if_capture_idle
+
+    released = run_if_capture_idle(empty_cache_synced)
+    if logger is not None:
+        if released:
+            logger.info(
+                "diffusion.memory: returned %d MiB of the VAE decode's cache before re-pinning %d MiB "
+                "(%d MiB free)",
+                cached >> 20,
+                need_mib,
+                max(0, free) >> 20,
+            )
+        else:
+            logger.debug(
+                "diffusion.memory: a CUDA graph is recording; re-pinning without a cache release"
+            )
+    return bool(released)
 
 
 # "0": re-pin the lent encoder groups after every VAE decode, even when each planned-size decode calls them back.

@@ -3,7 +3,7 @@
 
 import { HugeiconsIcon } from "@hugeicons/react";
 import { TrashIcon } from "@/lib/hugeicons-derived";
-import { ArrowUpRight01Icon, Refresh01Icon } from "@hugeicons/core-free-icons";
+import { ArrowUpRight01Icon, Refresh01Icon, ViewIcon, ViewOffSlashIcon } from "@hugeicons/core-free-icons";
 import { openExternalLink } from "@/lib/open-link";
 import { useT } from "@/i18n";
 import { Button } from "@/components/ui/button";
@@ -17,7 +17,7 @@ import { SignInWaiting } from "./connector-connect";
 import {
   ConnectorAddress, ConnectorError, ConnectorLogo, ConnectorSearch, FieldRow, SubpageHeader,
 } from "./connector-layout";
-import { type ConnectorProbe, type ConnectorStatus, discordInstallUrl, filterTools, setToolsEnabled, toolsSummary } from "./connector-model";
+import { type ConnectorProbe, type ConnectorStatus, discordInstallUrl, filterTools, maskAccount, setToolsEnabled, toolsSummary } from "./connector-model";
 import type { SignInState } from "./use-connector-sign-in";
 
 function ToolRow({ tool, enabled, disabled, onChange }: {
@@ -77,7 +77,7 @@ function ToolRow({ tool, enabled, disabled, onChange }: {
 }
 
 export function ConnectorDetail({
-  server, entry, discordApp, status, authState, tools, toolsLoading, busy, checking, signIn,
+  server, entry, discordApp, status, authState, account, tools, toolsLoading, busy, checking, signIn,
   signInPrompted, onBack, fromGoogle, onEnabledChange, onSignIn, onSignOut, onCheck, onEdit,
   onDelete, onToolsChange, onReopen, onCancelSignIn,
 }: {
@@ -86,6 +86,7 @@ export function ConnectorDetail({
   discordApp?: ConnectorProbe["discordApp"];
   status: ConnectorStatus;
   authState: ConnectorAuthState | undefined;
+  account?: string;
   tools: McpServerToolInfo[] | null | undefined;
   toolsLoading: boolean;
   busy: boolean;
@@ -110,6 +111,7 @@ export function ConnectorDetail({
   const waiting = signIn && signIn.status !== "failed";
   const accountBusy = busy || Boolean(waiting);
   const [query, setQuery] = useState("");
+  const [accountShown, setAccountShown] = useState(false);
   const searchable = Boolean(tools && tools.length > 5);
   const filter = searchable ? query.trim() : "";
   const visible = filterTools(tools ?? [], filter);
@@ -124,7 +126,7 @@ export function ConnectorDetail({
       <SubpageHeader parent={fromGoogle ? "Google Workspace" : undefined} onBack={onBack} />
       <div className="flex max-w-[calc(760px*var(--ui-space-scale,1))] flex-col gap-5 pb-6">
         <div className="flex flex-wrap items-center gap-3.5">
-          <span className="flex size-12 shrink-0 items-center justify-center rounded-xl border border-border/60 bg-muted/40 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]">
+          <span className="flex size-12 shrink-0 items-center justify-center rounded-[10px] border border-border/60 bg-muted/40 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]">
             <ConnectorLogo connectorId={entry?.id ?? null} name={server.display_name} className="size-6" />
           </span>
           <div className="flex min-w-0 flex-1 basis-44 flex-col gap-1">
@@ -143,11 +145,10 @@ export function ConnectorDetail({
                 {entry?.id === "slack" ? t("settings.connectors.slackAccess") : t("settings.apiKeys.audioApi.edit")}
               </Button>
             )}
-            {!server.is_enabled && (
-              <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => onEnabledChange(true)}>
-                {t("settings.connectors.use")}
-              </Button>
-            )}
+            <label className="flex items-center gap-2 text-sm text-muted-foreground">
+              {t("settings.connectors.use")}
+              <Switch checked={server.is_enabled} disabled={busy} onCheckedChange={onEnabledChange} />
+            </label>
             {canCheck && (
               <Button type="button" size="sm" variant="outline" disabled={busy || checking} onClick={onCheck}>
                 {checking ? <Spinner className="size-3.5" /> : <HugeiconsIcon icon={Refresh01Icon} className="size-3.5" />}
@@ -187,7 +188,23 @@ export function ConnectorDetail({
                 label={t("settings.tabs.profile")}
                 description={
                   signedIn
-                    ? t("settings.connectors.signedIn")
+                    ? account ? (
+                      <>
+                        {t("settings.connectors.signedIn")} ·{" "}
+                        <button
+                          type="button"
+                          data-connector-account={accountShown ? "shown" : "hidden"}
+                          aria-pressed={accountShown}
+                          title={t(accountShown ? "settings.connectors.hideAccount" : "settings.connectors.showAccount")}
+                          aria-label={t(accountShown ? "settings.connectors.hideAccount" : "settings.connectors.showAccount")}
+                          onClick={() => setAccountShown(!accountShown)}
+                          className="inline-flex items-center gap-1 rounded-sm align-bottom text-foreground hover:underline focus-visible:outline-ring"
+                        >
+                          <span dir="ltr">{accountShown ? account : maskAccount(account)}</span>
+                          <HugeiconsIcon icon={accountShown ? ViewOffSlashIcon : ViewIcon} className="size-3" />
+                        </button>
+                      </>
+                    ) : t("settings.connectors.signedIn")
                     : authState === "expired"
                       ? t("settings.connectors.expired")
                       : t("settings.connectors.signedOut")
