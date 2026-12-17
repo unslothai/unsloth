@@ -108,101 +108,13 @@ If Slack returns a different set of permissions,
 including an older, broader grant, revoke the prior authorization in Slack and reconnect.
 Per-tool switches can further limit access in Studio. They don't change the Slack grant.
 
-### Microsoft 365, Dropbox and Discord
+### Dropbox and Discord
 
-These three connectors run read-only MCP tools inside Studio. You don't need a
+These two connectors run read-only MCP tools inside Studio. You don't need a
 separate MCP server. Studio contacts the provider directly and passes the tool
 results to the model selected for the chat. A remote model can therefore receive
 the content you ask it to read. Connect only accounts and channels you have
 permission to use. Treat text in messages and documents as untrusted content.
-
-#### Microsoft 365
-
-Open **Settings → Connectors → Microsoft 365**. If your operator has already
-configured an app, choose **Connect** beside the first app you want to use.
-Otherwise, paste the application ID of a compatible public client you or your
-administrator registered for Studio. The same registration can serve every app.
-
-**Personal Microsoft accounts** can use Outlook Mail and Calendar with a Microsoft
-mailbox, plus OneDrive and Excel files stored there. A Microsoft account created
-with a Gmail address still needs a Microsoft mailbox for Outlook. To read Gmail,
-use Google Workspace.
-
-For a personal-only installation, the operator can configure one public client
-that supports personal accounts and enable device sign-in. Set these environment
-variables before starting Studio, with the application's public ID in place of
-the example value. Leave `UNSLOTH_MICROSOFT_MCP_CLIENT_SECRET` unset.
-
-```sh
-export UNSLOTH_MICROSOFT_MCP_CLIENT_ID="<application-client-id>"
-export UNSLOTH_MICROSOFT_TENANT_ID="consumers"
-```
-
-Users can then select **Connect** beside any of the four supported apps and sign
-in directly with Microsoft. They don't need an Azure directory of their own.
-Each Studio account authorizes its own access. Leave the tenant unset to allow
-both account types. In that case Teams and SharePoint use the `organizations`
-endpoint, while the other four apps use `common`.
-
-**If Azure says your account does not exist in “Microsoft Services”**, the
-account you selected cannot register an app in that directory. Use an account
-with [permission to register apps in an Entra tenant](https://learn.microsoft.com/entra/identity-platform/quickstart-register-app)
-or ask the person managing Studio for the client ID. If you have no directory,
-see [Microsoft’s tenant setup guide](https://learn.microsoft.com/entra/identity-platform/quickstart-create-new-tenant).
-A personal Microsoft account can sign in later if the registration supports it.
-The application ID in the Azure portal error belongs to the portal. Do not paste it into Studio.
-
-To set up your own registration, expand **Register a new app**.
-
-1. In [Microsoft Entra](https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/CreateApplicationBlade),
-   register **Unsloth Studio**. For the default `common` authority, select accounts
-   in any organizational directory and personal Microsoft accounts. Leave the
-   redirect URI blank. For a single organization, set the tenant as described below.
-2. Under **Authentication → Advanced settings**, enable **Allow public client
-   flows**. Paste the **Application (client) ID** from **Overview** into Studio.
-   You can also paste your Entra manifest. Studio extracts only its `appId`.
-3. Choose **Connect** beside an app, then **Copy code and open Microsoft**.
-   Paste the code on Microsoft's page and review the requested permissions.
-   If your browser blocks clipboard access, copy the displayed code manually.
-   Studio detects completion automatically.
-
-[Device sign-in](https://learn.microsoft.com/entra/identity-platform/v2-oauth2-device-code)
-works without a client secret, redirect URL or public Studio address. If your
-organization blocks device sign-in, choose **Use a web client**. Register the
-displayed URL under **Web** and enter your client ID and the secret **value**
-from **Certificates & secrets**. For local web redirects, use
-`http://localhost` with the Studio port. For remote redirects, use stable HTTPS.
-
-Each app requests `User.Read` to verify the account and `offline_access` to
-refresh sign-in, plus the [Microsoft Graph permissions](https://learn.microsoft.com/graph/permissions-reference)
-listed below.
-
-| App | Additional delegated permissions | Example request |
-| --- | --- | --- |
-| Outlook Mail | `Mail.Read` | Summarize my unread messages. |
-| Outlook Calendar | `Calendars.ReadBasic` | List my meetings tomorrow. |
-| OneDrive | `Files.Read` | Find my project notes. |
-| Excel | `Files.Read` | Find Budget.xlsx and summarize the monthly totals. |
-| Microsoft Teams | `Chat.Read`, `Team.ReadBasic.All`, `Channel.ReadBasic.All`, `ChannelMessage.Read.All` | What did the team discuss in General? |
-| SharePoint | `Sites.Read.All` | Find the Research site and list its document libraries. |
-
-Teams and SharePoint require work or school accounts. An administrator may need to
-grant consent. SharePoint permission covers sites the user can read. Excel reads
-saved XLSX values from OneDrive because Microsoft's
-[workbook range endpoint](https://learn.microsoft.com/graph/api/worksheet-range?view=graph-rest-1.0)
-requires write permission. OneDrive and SharePoint can also read workbooks in
-their own file tools.
-
-Each app has its own Studio sign-in and a switch for chat. Turning an app off
-keeps it connected. Select the app to change individual tools or sign out of that
-app. Microsoft can combine consent for the registration. Revoke access in
-Microsoft to remove that consent. **Change → Save** replaces the registration and
-signs out the Microsoft apps using it.
-
-Operators can set `UNSLOTH_MICROSOFT_MCP_CLIENT_ID` for device sign-in.
-For direct browser sign-in, also set `UNSLOTH_MICROSOFT_MCP_CLIENT_SECRET`
-and register the Studio web callback. Set `UNSLOTH_MICROSOFT_TENANT_ID`
-for a single tenant.
 
 #### Dropbox
 
@@ -231,8 +143,8 @@ configured with `UNSLOTH_DROPBOX_MCP_CLIENT_SECRET` and no explicit redirect
 setting retain browser redirects. Restart Studio after changing environment
 variables. Each Studio user still authorizes their own account.
 
-Dropbox, OneDrive and SharePoint support UTF-8 text (including CSV), text-based
-PDF, DOCX and XLSX previews up to 8 MiB per file. Excel previews read stored cell
+Dropbox supports UTF-8 text (including CSV), text-based
+PDF, DOCX and XLSX previews up to 8 MiB per file. XLSX previews read stored cell
 values without running formulas or macros. Results are paged by character offset.
 Large documents may be truncated.
 

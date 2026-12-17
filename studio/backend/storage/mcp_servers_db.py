@@ -170,7 +170,7 @@ def update_server(id: str, changes: dict) -> bool:
         conn.close()
 
 
-def replace_workspace_client(server_ids: list[str], client_id: str, secret: Optional[str]) -> None:
+def replace_google_client(server_ids: list[str], client_id: str, secret: str) -> None:
     conn = get_connection()
     try:
         now = datetime.now(timezone.utc).isoformat()
@@ -207,7 +207,7 @@ def list_servers() -> list[dict]:
     conn = get_connection()
     try:
         rows = conn.execute("SELECT * FROM mcp_servers ORDER BY created_at").fetchall()
-        return [_effective_row(dict(row)) for row in rows]
+        return [server for row in rows if (server := _effective_row(dict(row))) is not None]
     finally:
         conn.close()
 
@@ -222,9 +222,12 @@ def get_server_for_tool(key: str) -> Optional[dict]:
     return get_server(key)
 
 
-def _effective_row(row: dict) -> dict:
+def _effective_row(row: dict) -> Optional[dict]:
     if row.get("connector_id"):
-        from core.inference.mcp_connectors import connector_for_row
+        from core.inference.mcp_connectors import connector_for_row, get_connector
+        # A retired connector must not become an active custom server after an upgrade.
+        if get_connector(row["connector_id"]) is None:
+            return None
         if not connector_for_row(row):
             # Rows edited by older versions must never inherit catalog credentials.
             row.update(

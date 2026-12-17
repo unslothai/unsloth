@@ -14,7 +14,6 @@ import type { ConnectorEntry } from "../src/features/connectors/api.ts";
 import {
   canParseUrl,
   discordInstallUrl,
-  microsoftClientId,
   parseSlackCredentials,
   connectorEdits,
   connectorForServer,
@@ -22,7 +21,7 @@ import {
   isSafeAuthorizationUrl,
   menuConnectors,
   tokenHeaders,
-  workspaceTiles,
+  googleWorkspaceMatches,
   buildConnectorGallery,
   probeRequiresSignIn,
   sameConnectorView,
@@ -218,8 +217,8 @@ test("Slack permissions survive unrelated edits and clearing them requests new c
 });
 
 test("native connectors require their catalog ID and Discord accepts raw or prefixed tokens", () => {
-  for (const id of ["microsoft-mail", "dropbox", "discord"]) {
-    const catalog = [entry({ id, category: id === "microsoft-mail" ? "microsoft" : "popular" })];
+  for (const id of ["dropbox", "discord"]) {
+    const catalog = [entry({ id, category: "popular" })];
     assert.equal(connectorForServer(server(), catalog), undefined);
     assert.equal(connectorForServer(server({ connector_id: id }), catalog)?.id, id);
   }
@@ -230,19 +229,16 @@ test("native connectors require their catalog ID and Discord accepts raw or pref
   assert.deepEqual(tokenHeaders(discord, "BotXYZ"), { Authorization: "Bot BotXYZ" });
 });
 
-test("the two workspace cards group individual apps and match searches for their services", () => {
+test("Google Workspace groups individual apps and matches searches for their services", () => {
   const apps = [
     entry({ id: "gmail", name: "Gmail", category: "google" }),
-    entry({ id: "microsoft-mail", name: "Outlook Mail", category: "microsoft" }),
-    entry({ id: "microsoft-excel", name: "Excel", category: "microsoft" }),
+    entry({ id: "google-drive", name: "Google Drive", category: "google" }),
   ];
-  assert.deepEqual(workspaceTiles(apps).map((w) => w.id), ["google-workspace", "microsoft-365"]);
-  assert.deepEqual(workspaceTiles(apps, "gmail").map((w) => w.provider), ["google"]);
-  assert.deepEqual(workspaceTiles(apps, "Microsoft 365 Excel").map((w) => w.provider), ["microsoft"]);
-  assert.deepEqual(workspaceTiles(apps, "outlook").map((w) => w.description), ["Outlook Mail · Excel"]);
+  assert.equal(googleWorkspaceMatches(apps, "gmail"), true);
+  assert.equal(googleWorkspaceMatches(apps, "workspace drive"), true);
+  assert.equal(googleWorkspaceMatches(apps, "unrelated"), false);
   assert.deepEqual(buildConnectorGallery(apps), []);
   assert.equal(connectorForServer(server(), apps), undefined);
-  assert.equal(sameConnectorView({ kind: "google" }, { kind: "microsoft" }), false);
 });
 
 test("Discord requests only bot installation, View Channels and Read Message History", () => {
@@ -261,12 +257,4 @@ test("Slack imports only a labelled client pair", () => {
   });
   assert.equal(parseSlackCredentials("Client ID: 123.456\nSigning Secret: " + secret), null);
   assert.equal(parseSlackCredentials("Client ID: 123.456\nClient Secret: " + secret + "\nOther"), null);
-});
-
-test("Microsoft accepts pasted application IDs or extracts only appId from a manifest", () => {
-  const appId = "11111111-2222-3333-4444-555555555555";
-  assert.equal(microsoftClientId(" " + appId + " "), appId);
-  assert.equal(microsoftClientId(JSON.stringify({ appId, id: "object id" })), appId);
-  assert.equal(microsoftClientId(JSON.stringify({ id: appId })), "");
-  assert.equal(microsoftClientId('{"appId":'), "");
 });

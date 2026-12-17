@@ -130,35 +130,6 @@ export function SignInWaiting({ name, state, onReopen, onCancel }: {
   if (state.status === "waiting" && state.dropboxCodeRequired && state.flowId) {
     return <DropboxCode key={state.flowId} flowId={state.flowId} onCancel={onCancel} onReopen={onReopen} />;
   }
-  if (state.status === "waiting" && state.microsoftUserCode) {
-    const label = t("settings.connectors.microsoftCode");
-    const code = state.microsoftUserCode;
-    const canCopy = Boolean(navigator.clipboard?.writeText);
-    return (
-      <div className="flex flex-col gap-3 rounded-2xl border border-border/70 p-4 text-sm">
-        <p>{label}</p>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="w-40">
-            <CopyField id={`microsoft-code-${state.flowId}`} value={state.microsoftUserCode} label={label} />
-          </div>
-          <Button
-            type="button" size="sm"
-            onClick={() => {
-              // Open within the click gesture so popup blockers allow the sign-in page.
-              if (canCopy) void navigator.clipboard.writeText(code).catch(() => toast.error(t("linkMenu.copyFailed")));
-              onReopen();
-            }}
-          >
-            {canCopy ? t("settings.connectors.microsoftCopyOpen") : t("shell.search.footer.open") + " Microsoft"}
-            <HugeiconsIcon icon={ArrowUpRight01Icon} data-icon="inline-end" />
-          </Button>
-          <Button type="button" size="sm" variant="outline" className="ms-auto" onClick={onCancel}>
-            {t("common.cancel")}
-          </Button>
-        </div>
-      </div>
-    );
-  }
   const finishing = state.status === "finishing";
   return (
     <div

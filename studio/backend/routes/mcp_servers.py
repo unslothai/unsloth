@@ -90,7 +90,7 @@ from models.mcp_servers import (
     McpStdioCommand,
     McpAuthState,
     McpGoogleApproval,
-    McpWorkspaceClientUpdate,
+    McpGoogleClientUpdate,
     McpConnectorResponse,
     McpOAuthFlowResponse,
     McpDropboxCode,
@@ -645,9 +645,8 @@ async def create_mcp_server(
         raise HTTPException(status_code = 400, detail = "Use web sign-in for catalog connectors")
     if payload.slack_permissions is not None and connector_id != "slack":
         raise HTTPException(status_code = 400, detail = "Slack permissions require a Slack connector")
-    entry = mcp_connectors.get_connector(connector_id)
-    if entry and entry.category in ("google", "microsoft") and client_id and not client_secret:
-        client_secret = mcp_connectors.saved_workspace_secret(entry.category, client_id, mcp_servers_db.list_servers())
+    if use_oauth and client_id and not client_secret and mcp_connectors.is_google(connector_id):
+        client_secret = mcp_connectors.saved_google_secret(client_id, mcp_servers_db.list_servers())
 
     server_id = uuid.uuid4().hex[:16]
     mcp_servers_db.create_server(
@@ -1419,36 +1418,21 @@ def answer_google_approval(
 @router.put("/connectors/google-client", status_code = 204)
 @serialize_mcp_server_mutation
 async def replace_google_client(
-    payload: McpWorkspaceClientUpdate,
+    payload: McpGoogleClientUpdate,
     current_subject: str = Depends(get_current_subject),
     via_api_key: ViaApiKey = False,
     no_credential: WithoutCredential = False,
 ):
-    await _replace_workspace_client("google", payload, via_api_key, no_credential)
-
-
-@router.put("/connectors/microsoft-client", status_code = 204)
-@serialize_mcp_server_mutation
-async def replace_microsoft_client(
-    payload: McpWorkspaceClientUpdate,
-    current_subject: str = Depends(get_current_subject),
-    via_api_key: ViaApiKey = False,
-    no_credential: WithoutCredential = False,
-):
-    await _replace_workspace_client("microsoft", payload, via_api_key, no_credential)
-
-
-async def _replace_workspace_client(provider, payload, via_api_key, no_credential):
     if via_api_key or no_credential:
-        raise HTTPException(status_code = 403, detail = "Change the app in Studio settings.")
+        raise HTTPException(status_code = 403, detail = "Change the Google app in Studio settings.")
     client_id = payload.client_id.strip()
-    if not client_id or (provider == "google" and not payload.client_secret.strip()):
-        raise HTTPException(status_code = 400, detail = "Enter the client ID and secret.")
-    rows = mcp_connectors.workspace_rows(provider, payload.previous_client_id, mcp_servers_db.list_servers())
+    if not client_id or not payload.client_secret.strip():
+        raise HTTPException(status_code = 400, detail = "Enter the Google client ID and secret.")
+    rows = mcp_connectors.google_rows(payload.previous_client_id, mcp_servers_db.list_servers())
     if not rows:
-        raise HTTPException(status_code = 409, detail = "The saved app has changed.")
-    mcp_servers_db.replace_workspace_client(
-        [row["id"] for row in rows], client_id, payload.client_secret.strip() or None
+        raise HTTPException(status_code = 409, detail = "The saved Google app has changed.")
+    mcp_servers_db.replace_google_client(
+        [row["id"] for row in rows], client_id, payload.client_secret.strip()
     )
     for row in rows:
         mcp_connectors.cancel_server_flows(row["id"])

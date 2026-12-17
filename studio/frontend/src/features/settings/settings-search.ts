@@ -653,7 +653,7 @@ export function settingsSearchRows(
       rows.push(toRow(t(key), [
         t("settings.connectors.custom"), t("settings.connectors.signIn"), t("settings.connectors.token"),
         "MCP Model Context Protocol OAuth Google Workspace Gmail Drive Calendar Sheets Docs Slides",
-        "Slack Notion HubSpot Zapier GitHub Atlassian Hugging Face Stripe PayPal Supabase",
+        "Slack Notion HubSpot Zapier GitHub Atlassian Hugging Face Stripe Supabase",
       ].join(" ")));
       continue;
     }

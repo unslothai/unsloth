@@ -14,13 +14,11 @@ class ProviderAPI:
     def __init__(self):
         self.requests = []
         self.scopes = {}
-        self.device_errors = ["authorization_pending"]
         self.reject_once = False
         self.reject_refresh = False
         self.status = 200
         self.missing_scope = False
         self.discord_flags = 1 << 19
-        self.download = b"Budget: 123"
 
     def client(self):
         return http.AsyncClient(transport = http.MockTransport(self.handle))
@@ -32,27 +30,10 @@ class ProviderAPI:
         if path.endswith("/authorize"):
             self.scopes[host] = request.url.params["scope"]
             return http.Response(200, text = "Approve")
-        if path.endswith("/devicecode"):
-            assert host == "login.microsoftonline.com" and request.method == "POST"
-            fields = parse_qs(request.content.decode())
-            assert set(fields) == {"client_id", "scope"}
-            self.scopes[host] = fields["scope"][0]
-            return http.Response(200, json = {
-                "user_code": "TESTCODE", "device_code": "private-device-code",
-                "verification_uri": "https://microsoft.com/devicelogin", "interval": 1, "expires_in": 60,
-            })
         if path.endswith("/token"):
             fields = parse_qs(request.content.decode())
-            if fields.get("client_id") == ["ms-public"]:
-                assert host == "login.microsoftonline.com"
-                assert "client_secret" not in fields and "authorization" not in request.headers
-                if fields["grant_type"] != ["refresh_token"]:
-                    assert fields["grant_type"] == ["urn:ietf:params:oauth:grant-type:device_code"]
-                    assert fields["device_code"] == ["private-device-code"]
-                    if self.device_errors:
-                        return http.Response(400, json = {"error": self.device_errors.pop(0)})
-            elif fields.get("client_id") == ["dropbox-public"]:
-                assert host == "api.dropboxapi.com"
+            assert host == "api.dropboxapi.com"
+            if fields.get("client_id") == ["dropbox-public"]:
                 assert "client_secret" not in fields and "authorization" not in request.headers
                 if fields.get("code") == ["invalid-code"]:
                     return http.Response(400, json = {"error": "invalid_grant"})
@@ -62,14 +43,11 @@ class ProviderAPI:
                 if self.reject_refresh:
                     return http.Response(400, json = {"error": "invalid_grant"})
                 return http.Response(200, json = {"access_token": "rotated", "token_type": "Bearer", "expires_in": 3600})
-            scope = self.scopes["www.dropbox.com" if host == "api.dropboxapi.com" else host]
+            scope = self.scopes["www.dropbox.com"]
             return http.Response(200, json = {
                 "access_token": "granted", "refresh_token": "refresh", "expires_in": 3600,
-                "token_type": "bearer", "scope": "User.Read" if self.missing_scope else scope.replace("offline_access ", ""),
+                "token_type": "bearer", "scope": "account_info.read" if self.missing_scope else scope,
             })
-        if host == "tenant.sharepoint.com":
-            assert "authorization" not in request.headers
-            return http.Response(200, content = self.download)
         if host == "discord.com":
             if request.headers.get("authorization") != "Bot test-bot":
                 return http.Response(401)
@@ -88,36 +66,6 @@ class ProviderAPI:
             return http.Response(401)
         if self.status != 200:
             return http.Response(self.status, text = "private provider error")
-        if host == "graph.microsoft.com":
-            assert request.method == "GET"
-            if path == "/v1.0/me":
-                return http.Response(200, json = {"id": "me"})
-            if path == "/v1.0/me/joinedTeams":
-                assert not request.url.query
-            route = path.removeprefix("/v1.0")
-            if route in ("/me/drive/items/abc/content", "/drives/drive/items/abc/content"):
-                return http.Response(302, headers = {"Location": "https://tenant.sharepoint.com/signed"})
-            if route == "/me/messages/abc":
-                assert request.headers["prefer"] == 'outlook.body-content-type="text"'
-                return http.Response(200, json = {"body": {"content": "Quarterly report"}})
-            files = [{"id": "abc", "name": "Budget.xlsx"}, {"id": "def", "name": "notes.txt"}]
-            results = {
-                "/me/messages": [{"id": "abc", "subject": "Agenda", "isRead": False}],
-                "/me/calendar/calendarView": [{"subject": "Agenda"}],
-                "/sites": [{"id": "abc", "displayName": "Research"}],
-                "/sites/abc/drives": [{"id": "drive", "name": "Documents"}],
-                "/drives/drive/root/children": files,
-                "/drives/drive/root/search(q='Budget')": files,
-                "/me/drive/root/children": files,
-                "/me/drive/root/search(q='Budget')": files,
-                "/me/drive/root/search(q='.xlsx')": files,
-                "/me/chats": [{"id": "abc", "members": [{"displayName": "Alex"}]}],
-                "/me/joinedTeams": [{"id": "abc", "displayName": "Design"}],
-                "/teams/abc/channels": [{"id": "abc", "displayName": "General"}],
-                "/chats/abc/messages": [{"body": {"content": "Planning"}}],
-                "/teams/abc/channels/abc/messages": [{"body": {"content": "Planning"}}],
-            }
-            return http.Response(200, json = {"value": results[route]})
         assert request.method == "POST"
         if host == "content.dropboxapi.com":
             assert path == "/2/files/download"

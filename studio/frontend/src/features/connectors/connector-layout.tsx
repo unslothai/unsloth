@@ -18,18 +18,16 @@ import { serverHost } from "./connector-model";
 import { type ReactNode, useRef, useState } from "react";
 
 export function SetupStep({ n, title, children, link }: {
-  n?: number;
+  n: number;
   title: string;
   children?: ReactNode;
   link?: { label: string; url: string };
 }) {
   return (
     <li className="flex gap-3 py-4">
-      {n !== undefined && (
-        <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-foreground">
-          {n}
-        </span>
-      )}
+      <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-foreground">
+        {n}
+      </span>
       <div className="flex min-w-0 flex-1 flex-col gap-2">
         <div className="flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1">
           <span className="text-sm font-medium">{title}</span>
@@ -219,8 +217,7 @@ export function CopyField({ id, value, label }: { id: string; value: string; lab
 
 const SVG_LOGO_IDS = new Set([
   "slack", "notion", "hubspot", "zapier", "github", "atlassian", "huggingface", "airtable", "clickup", "intercom",
-  "webflow", "stripe", "paypal", "supabase", "discord", "dropbox",
-  "microsoft-mail", "microsoft-calendar", "microsoft-files", "microsoft-excel", "microsoft-teams", "microsoft-sharepoint",
+  "webflow", "stripe", "supabase", "discord", "dropbox",
 ]);
 
 const PNG_LOGO_IDS = new Set([
@@ -230,12 +227,9 @@ const PNG_LOGO_IDS = new Set([
 
 const DARK_INVERT = new Set(["notion", "github"]);
 
-const DARK_LIGHTEN = new Set(["paypal"]);
-
 function connectorLogoSrc(connectorId: string | null | undefined): string | undefined {
   const base = import.meta.env.BASE_URL;
   if (!connectorId) return undefined;
-  if (connectorId === "microsoft-365") return `${base}hub/profile/logo/microsoft.svg`;
   if (connectorId === "google-workspace") return `${base}provider-logos/google-g.svg`;
   if (PNG_LOGO_IDS.has(connectorId)) return `${base}connector-logos/${connectorId}.png`;
   return SVG_LOGO_IDS.has(connectorId) ? `${base}connector-logos/${connectorId}.svg` : undefined;
@@ -267,7 +261,6 @@ export function ConnectorLogo({ connectorId, name, className }: {
         "size-5 shrink-0 object-contain",
         connectorId === "dropbox" && "scale-[1.4]",
         connectorId && DARK_INVERT.has(connectorId) && "dark:invert",
-        connectorId && DARK_LIGHTEN.has(connectorId) && "dark:invert dark:hue-rotate-180",
         className,
       )}
     />

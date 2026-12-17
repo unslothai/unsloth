@@ -76,7 +76,7 @@ function ToolRow({ tool, enabled, disabled, onChange }: {
 
 export function ConnectorDetail({
   server, entry, discordApp, status, authState, tools, toolsLoading, busy, checking, signIn,
-  signInPrompted, onBack, fromWorkspace, onEnabledChange, onSignIn, onSignOut, onCheck, onEdit,
+  signInPrompted, onBack, fromGoogle, onEnabledChange, onSignIn, onSignOut, onCheck, onEdit,
   onDelete, onToolsChange, onReopen, onCancelSignIn,
 }: {
   server: McpServerConfig;
@@ -91,7 +91,7 @@ export function ConnectorDetail({
   signIn: SignInState | undefined;
   signInPrompted: boolean;
   onBack: () => void;
-  fromWorkspace?: "google" | "microsoft";
+  fromGoogle?: boolean;
   onEnabledChange: (enabled: boolean) => void;
   onSignIn: (fresh: boolean) => void;
   onSignOut: () => void;
@@ -119,7 +119,7 @@ export function ConnectorDetail({
   const tokenRow = Boolean(tokenHeader) && (!entry || entry.auth === "token");
   return (
     <div className="@container -mt-3 flex shrink-0 flex-col gap-5" data-connector-detail={server.id}>
-      <SubpageHeader parent={fromWorkspace === "google" ? "Google Workspace" : fromWorkspace === "microsoft" ? "Microsoft 365" : undefined} onBack={onBack} />
+      <SubpageHeader parent={fromGoogle ? "Google Workspace" : undefined} onBack={onBack} />
       <div className="flex max-w-[calc(760px*var(--ui-space-scale,1))] flex-col gap-5 pb-6">
         <div className="flex flex-wrap items-center gap-3.5">
           <span className="flex size-12 shrink-0 items-center justify-center rounded-2xl border border-border/60 bg-muted/40">

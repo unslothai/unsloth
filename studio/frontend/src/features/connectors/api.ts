@@ -5,8 +5,7 @@ import { mcpRequest, trackMcpServerMutation, type McpServerConfig } from "@/feat
 import type { SlackPermission } from "../chat/api/mcp-servers-api";
 
 export type ConnectorAuth = "oauth" | "token" | "none";
-export type WorkspaceProvider = "google" | "microsoft";
-export type ConnectorCategory = "popular" | WorkspaceProvider | "work";
+export type ConnectorCategory = "popular" | "google" | "work";
 
 export interface ConnectorEntry {
   id: string;
@@ -30,7 +29,6 @@ export type ConnectorAuthState = "signed_in" | "signed_out" | "expired" | "not_a
 export interface SignInFlow {
   flow_id: string;
   dropbox_code_required?: boolean;
-  microsoft_user_code?: string | null;
   server_id: string;
   status: "starting" | "waiting" | "finishing" | "connected" | "failed" | "cancelled";
   authorization_url: string | null;
@@ -77,9 +75,9 @@ export function signOutConnector(serverId: string): Promise<McpServerConfig> {
   return trackMcpServerMutation(mcpRequest(`/${serverId}/oauth/sign-out`, { method: "POST" }));
 }
 
-export function replaceWorkspaceClient(provider: WorkspaceProvider, previous: string, clientId: string, secret: string): Promise<void> {
+export function replaceGoogleClient(previous: string, clientId: string, secret: string): Promise<void> {
   return trackMcpServerMutation(
-    mcpRequest(`/connectors/${provider}-client`, {
+    mcpRequest("/connectors/google-client", {
       method: "PUT",
       body: { previous_client_id: previous, client_id: clientId, client_secret: secret },
     }),

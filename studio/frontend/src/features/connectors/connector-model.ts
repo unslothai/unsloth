@@ -11,7 +11,6 @@ import type {
   ConnectorAuthState,
   ConnectorCategory,
   ConnectorEntry,
-  WorkspaceProvider,
 } from "./api.ts";
 
 export const CONNECTOR_CALLBACK_PATH = "/api/mcp/servers/oauth/callback";
@@ -41,7 +40,7 @@ export function connectorForServer(
   const address = (value: string) => parseUrl(value)?.href.replace(/\/+$/, "") ?? "";
   return catalog.find((entry) =>
     (!server.connector_id || server.connector_id === entry.id) &&
-    ((entry.category !== "google" && entry.category !== "microsoft" && !["slack", "dropbox", "discord"].includes(entry.id)) || server.connector_id === entry.id) &&
+    ((entry.category !== "google" && !["slack", "dropbox", "discord"].includes(entry.id)) || server.connector_id === entry.id) &&
     (entry.auth === "oauth") === server.use_oauth &&
     (entry.auth !== "token" || Object.keys(server.headers).some(
       (key) => key.toLowerCase() === entry.token_header?.toLowerCase(),
@@ -64,8 +63,8 @@ export function signInKeyFor(
 export type ConnectorView =
   | { kind: "list" }
   | { kind: "connect"; entryId: string | null; editId?: string }
-  | { kind: "detail"; serverId: string; fromWorkspace?: WorkspaceProvider }
-  | { kind: WorkspaceProvider };
+  | { kind: "detail"; serverId: string; fromGoogle?: boolean }
+  | { kind: "google" };
 
 export function sameConnectorView(a: ConnectorView, b: ConnectorView): boolean {
   if (a.kind === "detail" && b.kind === "detail") return a.serverId === b.serverId;
@@ -106,7 +105,6 @@ export function matchesConnector(
     serverHost(server.url),
     entry && searchable(entry),
     entry?.category === "google" && "google workspace",
-    entry?.category === "microsoft" && "microsoft 365",
   ].filter(Boolean).join(" ").toLowerCase();
   return hasTerms(haystack, query);
 }
@@ -123,20 +121,12 @@ export function menuConnectors(
   });
 }
 
-export const WORKSPACES = [
-  { provider: "google", id: "google-workspace", name: "Google Workspace" },
-  { provider: "microsoft", id: "microsoft-365", name: "Microsoft 365" },
-] as const;
-
-export function workspaceTiles(catalog: readonly ConnectorEntry[], query = "") {
-  return WORKSPACES.flatMap((workspace) => {
-    const apps = catalog.filter((entry) => entry.category === workspace.provider);
-    if (!apps.length || !hasTerms([workspace.name.toLowerCase(), ...apps.map(searchable)].join(" "), query)) {
-      return [];
-    }
-    const description = apps.map((entry) => entry.name.replace(/^(Google|Microsoft) /, "")).join(" · ");
-    return [{ ...workspace, description }];
-  });
+export function googleWorkspaceMatches(
+  catalog: readonly ConnectorEntry[],
+  query = "",
+): boolean {
+  const google = catalog.filter((entry) => entry.category === "google");
+  return google.length > 0 && hasTerms(`google workspace ${google.map(searchable).join(" ")}`, query);
 }
 
 export function buildConnectorGallery(
@@ -342,18 +332,6 @@ export function parseSlackCredentials(text: string) {
   // Accept a labelled pair copied from Basic Information, never the signing secret.
   const pair = text.trim().match(/^Client ID\s*:?\s*(\d+\.\d+)\s+Client Secret\s*:?\s*([a-f0-9]{32})$/i);
   return pair ? { clientId: pair[1], clientSecret: pair[2] } : null;
-}
-
-export function microsoftClientId(text: string): string {
-  const value = text.trim();
-  if (!value.startsWith("{")) return value;
-  try {
-    // An Entra manifest contains both the object ID and the public application ID.
-    const { appId } = JSON.parse(value);
-    return typeof appId === "string" && /^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i.test(appId) ? appId : "";
-  } catch {
-    return "";
-  }
 }
 
 export function googleDesktopCallback(callbackUrl: string): boolean {

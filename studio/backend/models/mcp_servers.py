@@ -265,7 +265,7 @@ class McpGoogleApproval(BaseModel):
     decision: Literal["allow", "deny", "dismiss"]
 
 
-class McpWorkspaceClientUpdate(BaseModel):
+class McpGoogleClientUpdate(BaseModel):
     previous_client_id: StrictStr = Field(min_length = 1)
     client_id: StrictStr = Field(min_length = 1)
     client_secret: StrictStr
@@ -282,7 +282,6 @@ class McpDropboxCode(BaseModel):
 
 class McpOAuthFlowResponse(BaseModel):
     dropbox_code_required: bool = False
-    microsoft_user_code: Optional[str] = None
     flow_id: str
     server_id: str
     status: Literal["starting", "waiting", "finishing", "connected", "failed", "cancelled"]

@@ -52,7 +52,7 @@ import {
   listConnectorAuthState,
   listConnectorCatalog,
   signOutConnector,
-  replaceWorkspaceClient,
+  replaceGoogleClient,
 } from "./api";
 import { type ConnectValues, ConnectorConnect } from "./connector-connect";
 import { ConnectorDetail } from "./connector-detail";
@@ -73,7 +73,7 @@ import {
 } from "./connector-model";
 import { ConnectorRow } from "./connector-row";
 import { useConnectorsDeepLink } from ".";
-import { Workspace } from "./workspace";
+import { GoogleWorkspace } from "./google-workspace";
 import { type SignInResult, useConnectorSignIn } from "./use-connector-sign-in";
 
 const PROBE_TTL_MS = 10 * 60 * 1000;
@@ -308,7 +308,7 @@ export function ConnectorsPage() {
         void loadTools(serverId);
         if (mounted.current && stillThere()) {
           setConnectError(null);
-          if (viewRef.current.kind !== "google" && viewRef.current.kind !== "microsoft") setView({ kind: "detail", serverId });
+          if (viewRef.current.kind !== "google") setView({ kind: "detail", serverId });
         }
         return;
       }
@@ -424,7 +424,7 @@ export function ConnectorsPage() {
       await deleteMcpServer(server.id);
       resetConnection(server.id);
       setServers((current) => current.filter((row) => row.id !== server.id));
-      if (view.kind === "detail" && view.serverId === server.id) setView(view.fromWorkspace ? { kind: view.fromWorkspace } : { kind: "list" });
+      if (view.kind === "detail" && view.serverId === server.id) setView(view.fromGoogle ? { kind: "google" } : { kind: "list" });
     });
   }
 
@@ -434,7 +434,7 @@ export function ConnectorsPage() {
   }
 
   function openServer(server: McpServerConfig) {
-    setView({ kind: "detail", serverId: server.id, fromWorkspace: view.kind === "google" || view.kind === "microsoft" ? view.kind : undefined });
+    setView({ kind: "detail", serverId: server.id, fromGoogle: view.kind === "google" });
     if (tools[server.id] === undefined && (!server.use_oauth || authState[server.id] === "signed_in")) {
       void loadTools(server.id);
     }
@@ -578,18 +578,15 @@ export function ConnectorsPage() {
   );
 
   let subpage: ReactNode = null;
-  if (view.kind === "google" || view.kind === "microsoft") {
-    const provider = view.kind;
-    const entries = catalog.filter((entry) => entry.category === provider);
+  if (view.kind === "google") {
+    const entries = catalog.filter((entry) => entry.category === "google");
     const byEntry = new Map<string, McpServerConfig>();
     for (const server of listed) {
       const entry = entryFor(server);
-      if (entry?.category === provider) byEntry.set(entry.id, server);
+      if (entry?.category === "google") byEntry.set(entry.id, server);
     }
     subpage = (
-      <Workspace
-        key={provider}
-        provider={provider}
+      <GoogleWorkspace
         entries={entries}
         busyIds={busyIds}
         onEnabledChange={(server, enabled) => void saveServer(server, { isEnabled: enabled })}
@@ -605,7 +602,7 @@ export function ConnectorsPage() {
           setConnectBusy(true);
           setConnectError(null);
           try {
-            await replaceWorkspaceClient(provider, previous, clientId, secret);
+            await replaceGoogleClient(previous, clientId, secret);
             for (const server of byEntry.values()) {
               if (server.oauth_client_id === previous) resetConnection(server.id);
             }
@@ -623,7 +620,7 @@ export function ConnectorsPage() {
           { name: entry.name, url: entry.url, auth: "oauth", tokenHeader: "", token: "", clientId, clientSecret },
           null,
         )}
-        onSignIn={(server) => beginSignIn(server.id, { kind: provider }, { fresh: authState[server.id] === "expired" })}
+        onSignIn={(server) => beginSignIn(server.id, { kind: "google" }, { fresh: authState[server.id] === "expired" })}
       />
     );
   } else if (view.kind === "connect") {
@@ -659,7 +656,7 @@ export function ConnectorsPage() {
         <ConnectorDetail
           key={server.id}
           discordApp={probes[server.id]?.discordApp}
-          fromWorkspace={view.fromWorkspace}
+          fromGoogle={view.fromGoogle}
           server={server}
           entry={entry}
           status={statusFor(server)}
@@ -673,7 +670,7 @@ export function ConnectorsPage() {
           onBack={() => {
             void signIn.cancel(server.id);
             setSignInPrompt(null);
-            setView(view.fromWorkspace ? { kind: view.fromWorkspace } : { kind: "list" });
+            setView(view.fromGoogle ? { kind: "google" } : { kind: "list" });
           }}
           onEnabledChange={(enabled) => void saveServer(server, { isEnabled: enabled })}
           onSignIn={(fresh) => {
@@ -806,7 +803,7 @@ export function ConnectorsPage() {
               }, null, next);
             }
           }}
-          onWorkspace={(provider) => navigate({ kind: provider })}
+          onGoogle={() => navigate({ kind: "google" })}
         />
       )}
       {deleteDialog}

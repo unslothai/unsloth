@@ -16,7 +16,6 @@ export interface SignInState {
   error: string | null;
   popupBlocked: boolean;
   dropboxCodeRequired?: boolean;
-  microsoftUserCode?: string | null;
   target?: string;
 }
 
@@ -288,10 +287,7 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
       attempt.deadline = Date.now() + SIGN_IN_WINDOW_MS;
       flows.current.set(serverId, flow.flow_id);
       let blocked = false;
-      if (flow.microsoft_user_code) {
-        // Show the code before opening the Microsoft page that asks for it.
-        closePopup(serverId);
-      } else if (isTauri) {
+      if (isTauri) {
         openExternalLink(url);
       } else if (popup && !popup.closed) {
         popup.location.href = url;
@@ -300,20 +296,18 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
       }
       update(serverId, {
         flowId: flow.flow_id, status: "waiting", authorizationUrl: url, error: null, popupBlocked: blocked, target: attempt.target,
-        dropboxCodeRequired: flow.dropbox_code_required, microsoftUserCode: flow.microsoft_user_code,
+        dropboxCodeRequired: flow.dropbox_code_required,
       });
       poll(serverId, flow.flow_id);
     },
-    [closePopup, poll, settle, update],
+    [poll, settle, update],
   );
 
   const reopen = useCallback(
     (serverId: string) => {
       const url = states[serverId]?.authorizationUrl;
       if (!isSafeAuthorizationUrl(url)) return;
-      // Microsoft device login completes by polling. Leave its tab under the user's
-      // control instead of trying to close a cross-origin window in WebKit.
-      if (isTauri || states[serverId]?.microsoftUserCode) {
+      if (isTauri) {
         openExternalLink(url);
         return;
       }
