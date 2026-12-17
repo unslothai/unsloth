@@ -2131,7 +2131,17 @@ def revoke_api_key(
         conn.close()
 
 
-def revoke_matching_api_key(key_id: int, raw_key: str) -> bool:
+def desktop_key_proof(key_id: int, raw_key: str) -> str:
+    """Bind the profile to its issuing auth.db even after a password reset deletes the row."""
+    message = f"claude-desktop:{key_id}:{raw_key}".encode()
+    return hmac.new(get_or_create_identity_secret(), message, hashlib.sha256).hexdigest()
+
+
+def revoke_matching_api_key(
+    key_id: int,
+    raw_key: str,
+    proof: Optional[str] = None,
+) -> bool:
     """A desktop profile is shared across installations. Row IDs alone are local to one DB."""
     candidates = _hash_candidates(_pbkdf2_api_key(raw_key))
     conn = get_connection()
@@ -2143,7 +2153,13 @@ def revoke_matching_api_key(key_id: int, raw_key: str) -> bool:
         )
         if cursor.rowcount:
             _revoke_key_copy(conn, key_id)
+        missing = (
+            not cursor.rowcount
+            and conn.execute("SELECT 1 FROM api_keys WHERE id = ?", (key_id,)).fetchone() is None
+        )
         conn.commit()
+        if missing and isinstance(proof, str):
+            return hmac.compare_digest(proof.encode(), desktop_key_proof(key_id, raw_key).encode())
         return cursor.rowcount > 0
     finally:
         conn.close()

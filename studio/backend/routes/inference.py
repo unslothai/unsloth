@@ -42240,7 +42240,7 @@ async def serve_sandbox_file(
 _OWNED_BY = "unsloth-studio"
 
 
-def _openai_model_objects() -> list[dict]:
+def _openai_model_objects(*, include_slot: bool = False) -> list[dict]:
     def objects_and_quant():
         llama = get_llama_cpp_backend()
         loaded = getattr(llama, "is_loaded", False)
@@ -42252,6 +42252,8 @@ def _openai_model_objects() -> list[dict]:
         for entry in entries:
             if quant and any(m["id"] == entry["id"] and m.get("quant") != quant for m in models):
                 entry = {**entry, "id": f"{entry['id']}:{quant}", "quant": quant}
+            if include_slot:
+                entry = {**entry, "primary": slot is None}
             models.append(entry)
     return models
 
@@ -43065,7 +43067,7 @@ async def loaded_inference_models(current_subject: str = Depends(get_current_sub
     also discovers unloaded and media models, which an attaching coding agent does
     not need and which can take longer than its HTTP deadline on slow scan folders.
     """
-    models = await asyncio.to_thread(_openai_model_objects)
+    models = await asyncio.to_thread(_openai_model_objects, include_slot = True)
     return {"object": "list", "data": [{**entry, "loaded": True} for entry in models]}
 
 

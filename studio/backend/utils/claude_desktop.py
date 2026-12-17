@@ -135,6 +135,24 @@ def connected() -> bool:
     return _read(_paths()[1]).get("appliedId") == PROFILE_ID
 
 
+@contextlib.contextmanager
+def _profile_lock():
+    """Serialize profile updates across the CLI, Studio and detached cleanup helpers."""
+    directory = root()
+    directory.mkdir(parents = True, exist_ok = True, mode = 0o700)
+    # Keep the lock file in place so every waiter locks the same inode.
+    with (directory / ".unsloth.lock").open("a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+@_profile_lock()
 def connect(base: str, key: str, label: str, **record) -> None:
     """Write while Claude Desktop is closed: it saves its settings when it quits."""
     profile, meta_path, state_path = _paths()
@@ -161,9 +179,12 @@ def connect(base: str, key: str, label: str, **record) -> None:
     _write(meta_path, {**meta, "appliedId": PROFILE_ID, "entries": entries})
 
 
-def disconnect() -> dict:
+@_profile_lock()
+def disconnect(expected_digest: Optional[str] = None) -> dict:
     profile, meta_path, state_path = _paths()
     record = state()
+    if expected_digest is not None and _session_digest(record) != expected_digest:
+        return {}
     # Keep both the profile and the previous selection until the library is writable again.
     meta = _library(meta_path)
     entries = _others(meta)
@@ -308,10 +329,7 @@ def restore_when_closed(record: dict) -> bool:
     if not record or state() != record:
         return False
     if not pids():
-        if state() == record:
-            disconnect()
-            return True
-        return False
+        return bool(disconnect(_session_digest(record)))
     # A Windows job may reap the helper with Studio. Startup recovery retries in that case.
     subprocess.Popen(
         [sys.executable, "-I", __file__, _session_digest(record)],
@@ -327,8 +345,7 @@ def restore_when_closed(record: dict) -> bool:
 def _wait_for_close(digest: str) -> None:
     while _session_digest(state()) == digest:
         if not pids():
-            if _session_digest(state()) == digest:
-                disconnect()
+            disconnect(digest)
             return
         time.sleep(2)
 

@@ -175,7 +175,9 @@ def client(library, monkeypatch):
         route.storage, "revoke_api_key", lambda username, key_id: calls["revoked"].append(key_id)
     )
 
-    def revoke_matching(key_id, key):
+    monkeypatch.setattr(route.storage, "desktop_key_proof", lambda key_id, key: "proof")
+
+    def revoke_matching(key_id, key, proof):
         calls["revoked"].append(key_id)
         return True
 
@@ -480,7 +482,7 @@ def test_the_key_is_revoked_even_when_the_profile_cannot_be_restored(client, mon
     else:
         http.post("/claude-desktop/connect")
 
-    def locked():
+    def locked(*args):
         raise PermissionError("_meta.json is locked")
 
     monkeypatch.setattr(desktop, "disconnect", locked)
@@ -500,3 +502,67 @@ def test_recovery_leaves_another_installations_session(client, monkeypatch):
     monkeypatch.setattr(desktop, "quit_app", lambda timeout: pytest.fail("foreign session"))
     route.recover()
     assert desktop.connected()
+
+
+@pytest.mark.parametrize("address,host", [("::1", "[::1]"), ("127.0.0.1", "127.0.0.1")])
+def test_localhost_follows_the_listener(address, host):
+    request = route.Request(
+        {
+            "type": "http",
+            "scheme": "http",
+            "server": (address, 8888),
+            "headers": [(b"host", b"localhost:8888")],
+            "path": "/api/settings/claude-desktop",
+        }
+    )
+    assert route._base(request) == f"http://{host}:8888"
+
+
+def test_reconnect_cannot_interleave_with_deferred_cleanup(library, monkeypatch):
+    import subprocess
+
+    desktop.connect(BASE, "old", "model", key_id = 1)
+    digest = desktop._session_digest(desktop.state())
+    child = """
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1]).parent))
+import claude_desktop as desktop
+desktop.root = lambda: Path(sys.argv[2])
+print("ready", flush=True)
+desktop.connect("http://127.0.0.1:8888", "new", "model", key_id=2)
+"""
+    read = desktop._library
+    processes = []
+
+    def paused(path):
+        process = subprocess.Popen(
+            [sys.executable, "-I", "-c", child, desktop.__file__, str(library.parent)],
+            stdout = subprocess.PIPE,
+        )
+        processes.append(process)
+        assert process.stdout.readline().strip() == b"ready"
+        with pytest.raises(subprocess.TimeoutExpired):
+            process.wait(timeout = 0.3)
+        return read(path)
+
+    monkeypatch.setattr(desktop, "_library", paused)
+    monkeypatch.setattr(desktop, "pids", lambda: [])
+    desktop._wait_for_close(digest)
+    assert processes[0].wait(timeout = 10) == 0
+    assert desktop.connected()
+    assert desktop.profile_key() == "new"
+    assert desktop.state()["key_id"] == 2
+
+
+def test_kept_only_listing_has_no_primary(monkeypatch):
+    from routes import inference
+
+    monkeypatch.setattr(inference.model_slots, "visible", lambda: ["kept"])
+    monkeypatch.setattr(
+        inference.model_slots,
+        "in_slot",
+        lambda slot, fn: ([{"id": "other"}] if slot else [], None),
+    )
+    assert inference._openai_model_objects(include_slot = True) == [{"id": "other", "primary": False}]
+    assert inference._openai_model_objects() == [{"id": "other"}]

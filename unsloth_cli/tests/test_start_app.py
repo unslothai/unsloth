@@ -1258,6 +1258,13 @@ def test_vscode_warns_when_the_context_is_too_small_for_agent_mode(
 def claude_desktop(studio, monkeypatch):
     studio["desktop_keys"] = [{"id": 7, "key_prefix": APP_KEY[11:19]}]
     desktop = start._claude_desktop
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        start,
+        "_desktop_auth_storage",
+        lambda: SimpleNamespace(desktop_key_proof = lambda *args: "test-proof"),
+    )
     root = studio["home"] / "Claude-3p"
     monkeypatch.setattr(desktop, "root", lambda: root)
     monkeypatch.setattr(desktop, "installed", lambda: True)
@@ -1529,26 +1536,31 @@ def test_claude_app_keeps_a_large_resident_named_by_its_file(
     assert any(load.get("max_seq_length") == 65536 for load in loads) is floored
 
 
-@pytest.mark.parametrize("main_first, refused", [(True, False), (False, True)])
-def test_claude_app_checks_the_listing_when_the_key_cannot_read_status(
-    studio, claude_desktop, monkeypatch, main_first, refused
+@pytest.mark.parametrize("primary", [True, False, None])
+def test_claude_app_requires_primary_evidence_when_the_key_cannot_read_status(
+    studio, claude_desktop, monkeypatch, primary
 ):
-    main = {"id": "unsloth/main-GGUF", "context_length": 131072}
+    listed = dict(MODEL)
+    if primary is not None:
+        listed["primary"] = primary
     serve = start._http_json
 
     def http_json(method, url, token, *args, **kwargs):
         if "/api/inference/status" in url:
             raise start.urllib.error.HTTPError(url, 403, "Forbidden", {}, None)
         if url.endswith("/api/inference/loaded-models"):
-            listed = [MODEL, main] if main_first else [main, MODEL]
-            return {"object": "list", "data": listed}
+            return {"object": "list", "data": [listed]}
         return serve(method, url, token, *args, **kwargs)
 
     monkeypatch.setattr(start, "_http_json", http_json)
 
     result = CliRunner().invoke(start.start_app, ["claude", "--app", "--model", MODEL["id"]])
 
-    assert ("main model" in result.output) is refused, result.output
+    if primary:
+        assert result.exit_code == 0, result.output
+    else:
+        assert result.exit_code != 0 and "main model" in result.output, result.output
+        assert studio["minted"] == 0
 
 
 def test_claude_app_keeps_a_large_resident_when_other_load_flags_are_given(
@@ -1654,3 +1666,21 @@ def test_claude_app_does_not_delete_a_reused_id(studio, claude_desktop, prefix):
     assert result.exit_code != 0
     assert ("DELETE", f"{BASE}/api/auth/api-keys/3", None) not in studio["calls"]
     assert start._claude_desktop.state()["key_id"] == 3
+
+
+def test_claude_app_reconnect_checks_the_bound_key_after_reset(studio, claude_desktop, monkeypatch):
+    from types import SimpleNamespace
+
+    checked = []
+    storage = SimpleNamespace(
+        desktop_key_proof = lambda *args: "new-proof",
+        revoke_matching_api_key = lambda *args: checked.append(args) or True,
+    )
+    monkeypatch.setattr(start, "_desktop_auth_storage", lambda: storage)
+    start._claude_desktop.connect(
+        BASE, "old-key", "old", key_id = 3, key_proof = "old-proof", studio = {"pid": 42}
+    )
+    result = CliRunner().invoke(start.start_app, ["claude", "--app"])
+    assert result.exit_code == 0, result.output
+    assert checked == [(3, "old-key", "old-proof")]
+    assert studio["opened"] == 1

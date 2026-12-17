@@ -8566,9 +8566,11 @@ def _desktop_would_use(base: str, key: str, model_id: str) -> bool:
     routed = _served_identity(base, key, _claude_desktop.MODEL_NAME)
     if any(mine) and any(routed):
         return mine == routed
-    # An inference-only key can't read status; the main model is listed first.
-    listed = [m for m in _loaded_models(base, key) if m.get("loaded") is not False]
-    return bool(listed) and listed[0].get("id") == model_id
+    # A kept model can be listed first when the primary slot is empty.
+    return any(
+        m.get("primary") is True and m.get("loaded") is not False and m.get("id") == model_id
+        for m in _loaded_models(base, key)
+    )
 
 
 def _refuse_a_live_desktop_owner() -> dict:
@@ -8579,6 +8581,29 @@ def _refuse_a_live_desktop_owner() -> dict:
             f"(PID {record['owner']['pid']}). Stop that one first."
         )
     return record
+
+
+def _desktop_auth_storage():
+    import studio.backend.core  # noqa: F401  puts studio/backend on sys.path
+    from studio.backend.auth import storage
+    return storage
+
+
+def _release_desktop_key(record: dict) -> bool:
+    key_id = record.get("key_id")
+    if key_id is None:
+        return True
+    key = _claude_desktop.profile_key()
+    if not key:
+        return False
+    if record.get("key_proof"):
+        # A reset can remove the row, and the original server may no longer be running.
+        return _desktop_auth_storage().revoke_matching_api_key(
+            int(key_id), key, record["key_proof"]
+        )
+    return _revoke_app_key(
+        record.get("base", ""), key_id, expected_key = key, created_at = record.get("key_created_at")
+    )
 
 
 def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry: dict) -> None:
@@ -8592,15 +8617,15 @@ def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry:
     # Desktop always sends MODEL_NAME, which Studio routes to its main model, not a kept one.
     if not _desktop_would_use(base, key, entry["id"]):
         _fail(
-            f"Claude Desktop can only use the main model loaded in Unsloth, and {entry['id']} is "
-            "kept next to it. Unload the other models in Unsloth, then re-run."
+            f"Could not verify that {entry['id']} is the main model in Unsloth. "
+            "Load it as the main model and retry with a key that can read model status."
         )
     if not is_loopback_url(base) and not explicit_key:
         _fail(
             f"{base} isn't on this machine. --app saves the key in Claude Desktop's profile, so "
             "pass the key for that server with --api-key."
         )
-    record = _refuse_a_live_desktop_owner()
+    _refuse_a_live_desktop_owner()
     key, key_id, created_at = explicit_key, None, None
     if key is None:
         token = _studio_token() if verify_studio_identity(base) else None
@@ -8630,23 +8655,20 @@ def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry:
     try:
         if not _quit_claude_desktop():
             _fail("Claude Desktop didn't quit. Quit it and re-run.")
-        if record.get("key_id") is not None:
-            previous_key = _claude_desktop.profile_key()
-            if not previous_key or not _revoke_app_key(
-                record.get("base", ""),
-                record["key_id"],
-                expected_key = previous_key,
-                created_at = record.get("key_created_at"),
-            ):
-                _fail(
-                    "Could not verify the previous Claude Desktop key. Disconnect from its original Unsloth installation first."
-                )
+        # A waiting helper may have restored the previous profile while Claude quit.
+        if not _release_desktop_key(_refuse_a_live_desktop_owner()):
+            _fail(
+                "Could not verify the previous Claude Desktop key. Disconnect from its original Unsloth installation first."
+            )
         _claude_desktop.connect(
             base,
             key,
             entry["id"],
             key_id = key_id,
             key_created_at = created_at,
+            key_proof = _desktop_auth_storage().desktop_key_proof(int(key_id), key)
+            if key_id is not None
+            else None,
             owner = _codex_app_owner(),
         )
         _claude_desktop.open_app()

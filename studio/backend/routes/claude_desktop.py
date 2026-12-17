@@ -49,7 +49,12 @@ class Switch(BaseModel):
 
 
 def _base(request: Request) -> str:
-    return str(request.base_url).rstrip("/").replace("//localhost", "//127.0.0.1")
+    url = request.base_url
+    listener = request.scope.get("server")
+    if url.hostname == "localhost" and listener and listener[0] in ("127.0.0.1", "::1"):
+        host = "[::1]" if listener[0] == "::1" else "127.0.0.1"
+        url = url.replace(hostname = host)
+    return str(url).rstrip("/")
 
 
 def _model() -> Optional[dict]:
@@ -106,7 +111,9 @@ def _revoke(record: dict) -> bool:
     if record.get("key_id") is None:
         return True
     key = desktop.profile_key()
-    return bool(key and storage.revoke_matching_api_key(int(record["key_id"]), key))
+    return bool(
+        key and storage.revoke_matching_api_key(int(record["key_id"]), key, record.get("key_proof"))
+    )
 
 
 def _this_studio() -> dict:
@@ -188,6 +195,7 @@ def _connect(base: str, username: str, generation: Optional[str], quit: bool) ->
             model["id"],
             key_id = int(row["id"]),
             key_created_at = row.get("created_at"),
+            key_proof = storage.desktop_key_proof(int(row["id"]), key),
             username = username,
             studio = _this_studio(),
         )
