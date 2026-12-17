@@ -716,14 +716,23 @@ _TWO_IMAGES = {"init_image": "a", "reference_images": ["b"], "workflow": "refere
             "fewer input images or a smaller size.",
         ),
         (_TWO_IMAGES, [], "fewer input images or a smaller size."),
-        # No remedy of their own: the general text.
-        ({}, _SIZES, "a smaller size, fewer steps, or a smaller batch."),
-        ({"init_image": "a"}, [], "a smaller size, fewer steps, or a smaller batch."),
+        # A seed list sets the image count, not batch_size.
         (
-            {"init_image": "a", "mask_image": "m"},
+            {**_TWO_IMAGES, "seeds": [7], "batch_size": 2},
             _SIZES,
-            "a smaller size, fewer steps, or a smaller batch.",
+            f"fewer input images, {_DETAIL}, or a smaller size.",
         ),
+        # One image with nothing of its own left to lower.
+        ({"init_image": "a", "reference_resolution": 512}, _SIZES, "a smaller size."),
+        (
+            {"init_image": "a", "reference_resolution": 512, "batch_size": 2},
+            _SIZES,
+            "a smaller size or a smaller batch.",
+        ),
+        ({"init_image": "a"}, [], "a smaller size."),
+        ({"init_image": "a", "mask_image": "m"}, _SIZES, "a smaller size."),
+        # No input images: the general text.
+        ({}, _SIZES, "a smaller size, fewer steps, or a smaller batch."),
     ],
 )
 @pytest.mark.parametrize("loras", [{}, {"loras": []}])
