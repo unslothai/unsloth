@@ -73,7 +73,7 @@ const TIME_LIMITS = [5, 10, 15, 30, 60, 120];
 // The table switches on its own width (a container query), not the window's: with Studio's
 // sidebar open, a 1024 px window leaves too little room for six columns.
 const GRID =
-  "@4xl/jobs:grid-cols-[minmax(0,1.3fr)_minmax(0,1.2fr)_5.5rem_9.5rem_minmax(0,1.2fr)_13.5rem]";
+  "@4xl/jobs:grid-cols-[minmax(0,1.2fr)_minmax(0,1.1fr)_5.5rem_11.5rem_minmax(0,1.2fr)_13.5rem]";
 
 function useWhen(): (ms: number | null) => string {
   const zone = useClawStore((state) => state.status?.timezone) || undefined;
@@ -505,20 +505,24 @@ function JobRow({ job, reload }: { job: ClawJob; reload: () => void }): ReactEle
           ) : (
             runs.map((run) => (
               <div key={run.id} className="flex min-w-0 items-center gap-3 py-1">
-                <span className="w-24 shrink-0 tabular-nums text-muted-foreground">
+                <span className="w-12 shrink-0 tabular-nums text-muted-foreground @3xl/jobs:w-24">
                   {when(run.started_at ?? run.finished_at)}
                 </span>
                 <span
-                  className={cn("shrink-0", run.status === "failed" && "text-destructive")}
+                  className={cn(
+                    "min-w-0 flex-1 @3xl/jobs:flex-none @3xl/jobs:shrink-0",
+                    run.status === "failed" && "text-destructive",
+                  )}
                   title={run.error_code ?? undefined}
                 >
                   {outcomeLabel(run, t)}
                 </span>
-                <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                {/* The run's own message, where there is room; Open run shows all of it. */}
+                <span className="hidden min-w-0 flex-1 truncate text-muted-foreground @3xl/jobs:block">
                   {run.status === "failed" ? "" : (run.message ?? "")}
                 </span>
                 {run.thread_id ? (
-                  <Button size="sm" variant="ghost" className="h-7" onClick={() => openRun(run.thread_id as string)}>
+                  <Button size="sm" variant="ghost" className="h-7 shrink-0" onClick={() => openRun(run.thread_id as string)}>
                     {run.status === "running" ? t("claw.jobs.openLive") : t("claw.jobs.open")}
                   </Button>
                 ) : null}
