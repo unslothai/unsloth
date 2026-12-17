@@ -5706,6 +5706,7 @@ export const nl = {
       gradientNorm: "Gradiëntnorm",
       grpoRewards: "GRPO-beloningen",
       grpoReward: "Beloning",
+      grpoEvalReward: "Beloning (eval)",
       grpoKl: "KL-divergentie",
       grpoCompletionLength: "Antwoordlengte",
       step: "Stap {step}",

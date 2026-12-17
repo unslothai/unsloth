@@ -354,7 +354,7 @@ export function buildTrainingStartPayload(
       ? "lora"
       : config.trainingMethod;
   const isCpt = trainingMethod === "cpt";
-  // GRPO: prompt-only data, no evaluation, packing or completion masking.
+  // GRPO: prompt-only data, no packing or completion masking; evaluation scores the rewards on held-out prompts.
   const isGrpo = trainingMethod === "grpo";
   const adapterMethod = trainingMethod !== "full";
   const loraVariants = adapterMethod && !isDecision;
@@ -427,14 +427,14 @@ export function buildTrainingStartPayload(
       hfDataset && !config.datasetStreaming ? config.datasetLocalPath : null,
     subset: hfDataset ? config.datasetSubset : null,
     train_split: hfDataset ? config.datasetSplit : null,
-    eval_split: hfDataset && !isGrpo ? config.datasetEvalSplit : null,
+    eval_split: hfDataset ? config.datasetEvalSplit : null,
     dataset_streaming:
       hfDataset && !isDecision ? config.datasetStreaming : false,
     dataset_slice_start: parseSliceValue(config.datasetSliceStart),
     dataset_slice_end: parseSliceValue(config.datasetSliceEnd),
     local_datasets: localDatasets,
     local_eval_datasets:
-      config.datasetSource === "upload" && config.uploadedEvalFile && !isGrpo
+      config.datasetSource === "upload" && config.uploadedEvalFile
         ? [config.uploadedEvalFile]
         : [],
     s3_config: s3Config,
@@ -453,7 +453,7 @@ export function buildTrainingStartPayload(
     max_steps: config.maxSteps,
     save_steps: config.saveSteps,
     save_total_limit: config.saveTotalLimit,
-    eval_steps: isGrpo ? 0 : config.evalSteps,
+    eval_steps: config.evalSteps,
     early_stopping_patience:
       config.evalSteps > 0 && !isDecision && !isGrpo
         ? normalizeEarlyStoppingPatience(config.earlyStoppingPatience)

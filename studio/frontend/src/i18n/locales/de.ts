@@ -5413,6 +5413,7 @@ export const de = {
       gradientNorm: "Gradientennorm",
       grpoRewards: "GRPO-Belohnungen",
       grpoReward: "Belohnung",
+      grpoEvalReward: "Eval-Belohnung",
       grpoKl: "KL-Divergenz",
       grpoCompletionLength: "Antwortlänge",
       step: "Schritt {step}",

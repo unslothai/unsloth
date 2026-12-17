@@ -5272,6 +5272,7 @@ export const ja = {
       gradientNorm: "勾配ノルム",
       grpoRewards: "GRPO 報酬",
       grpoReward: "報酬",
+      grpoEvalReward: "評価報酬",
       grpoKl: "KL ダイバージェンス",
       grpoCompletionLength: "回答の長さ",
       step: "ステップ {step}",

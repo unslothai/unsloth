@@ -5675,6 +5675,7 @@ export const cs = {
       gradientNorm: "Norma gradientu",
       grpoRewards: "Odměny GRPO",
       grpoReward: "Odměna",
+      grpoEvalReward: "Odměna (eval)",
       grpoKl: "KL divergence",
       grpoCompletionLength: "Délka odpovědi",
       step: "Krok {step}",

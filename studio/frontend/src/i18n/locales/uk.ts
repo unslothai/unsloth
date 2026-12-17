@@ -5698,6 +5698,7 @@ export const uk = {
       gradientNorm: "Норма градієнта",
       grpoRewards: "Винагороди GRPO",
       grpoReward: "Винагорода",
+      grpoEvalReward: "Винагорода (оцінка)",
       grpoKl: "KL-дивергенція",
       grpoCompletionLength: "Довжина відповіді",
       step: "Крок {step}",

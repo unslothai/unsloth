@@ -5220,6 +5220,7 @@ export const zhCN = {
       gradientNorm: "梯度范数",
       grpoRewards: "GRPO 奖励",
       grpoReward: "奖励",
+      grpoEvalReward: "评估奖励",
       grpoKl: "KL 散度",
       grpoCompletionLength: "回答长度",
       step: "步数 {step}",

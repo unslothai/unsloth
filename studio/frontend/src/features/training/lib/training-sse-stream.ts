@@ -116,20 +116,26 @@ export function parseRlMetrics(value: unknown): RlMetrics | null {
     "kl",
     "completion_length",
     "clipped_ratio",
+    "eval_reward",
+    "eval_reward_std",
+    "eval_kl",
+    "eval_completion_length",
   ] as const) {
     if (isFiniteNumber(raw[key])) {
       out[key] = raw[key];
     }
   }
-  if (typeof raw.rewards === "object" && raw.rewards !== null) {
+  for (const key of ["rewards", "eval_rewards"] as const) {
+    const group = raw[key];
+    if (typeof group !== "object" || group === null) continue;
     const rewards: Record<string, number> = {};
-    for (const [name, mean] of Object.entries(raw.rewards)) {
+    for (const [name, mean] of Object.entries(group)) {
       if (isFiniteNumber(mean)) {
         rewards[name] = mean;
       }
     }
     if (Object.keys(rewards).length > 0) {
-      out.rewards = rewards;
+      out[key] = rewards;
     }
   }
   return Object.keys(out).length > 0 ? out : null;

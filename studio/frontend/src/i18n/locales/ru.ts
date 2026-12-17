@@ -5366,6 +5366,7 @@ export const ru = {
       gradientNorm: "Норма градиента",
       grpoRewards: "Вознаграждения GRPO",
       grpoReward: "Вознаграждение",
+      grpoEvalReward: "Вознаграждение (оценка)",
       grpoKl: "KL-дивергенция",
       grpoCompletionLength: "Длина ответа",
       step: "Шаг {step}",

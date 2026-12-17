@@ -5405,6 +5405,7 @@ export const it = {
       gradientNorm: "Norma del gradiente",
       grpoRewards: "Ricompense GRPO",
       grpoReward: "Ricompensa",
+      grpoEvalReward: "Ricompensa (eval)",
       grpoKl: "Divergenza KL",
       grpoCompletionLength: "Lunghezza della risposta",
       step: "Step {step}",

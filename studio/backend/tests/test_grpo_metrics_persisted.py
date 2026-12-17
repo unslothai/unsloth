@@ -162,3 +162,29 @@ def test_history_detail_route_returns_rl_history(db, monkeypatch):
     )
     payload = json.loads(detail.model_dump_json())
     assert payload["metrics"]["rl_history"] == [{"step": 1, **_rl(0.75)}]
+
+
+def test_an_eval_record_at_a_trained_step_merges_into_its_rl(db):
+    # One batch and across batches: the eval_* numbers join the step's training numbers.
+    db.insert_metrics_batch(
+        "run-rl",
+        [
+            {"step": 2, "loss": 0.1, "rl_metrics": {"reward": 0.25, "rewards": {"a": 0.25}}},
+            {"step": 2, "eval_loss": 0.01, "rl_metrics": {"eval_reward": 0.5}},
+        ],
+    )
+    db.insert_metrics_batch(
+        "run-rl",
+        [{"step": 2, "rl_metrics": {"eval_rewards": {"a": 0.5}}}, {"step": 3, "loss": 0.2}],
+    )
+    metrics = db.get_run_metrics("run-rl")
+    assert metrics["rl_history"] == [
+        {
+            "step": 2,
+            "reward": 0.25,
+            "rewards": {"a": 0.25},
+            "eval_reward": 0.5,
+            "eval_rewards": {"a": 0.5},
+        }
+    ]
+    assert metrics["eval_loss_history"] == [0.01]

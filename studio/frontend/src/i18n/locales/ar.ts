@@ -5337,6 +5337,7 @@ export const ar = {
       gradientNorm: "معيار التدرّج",
       grpoRewards: "مكافآت GRPO",
       grpoReward: "المكافأة",
+      grpoEvalReward: "مكافأة التقييم",
       grpoKl: "تباعد KL",
       grpoCompletionLength: "طول الإجابة",
       step: "الخطوة {step}",

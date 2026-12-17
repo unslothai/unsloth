@@ -5366,6 +5366,7 @@ export const ptBR = {
       gradientNorm: "Norma do Gradiente",
       grpoRewards: "Recompensas GRPO",
       grpoReward: "Recompensa",
+      grpoEvalReward: "Recompensa (avaliação)",
       grpoKl: "Divergência KL",
       grpoCompletionLength: "Tamanho da resposta",
       step: "Passo {step}",

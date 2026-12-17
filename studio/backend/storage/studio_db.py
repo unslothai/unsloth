@@ -2063,7 +2063,42 @@ def _rl_point(step: int, rl_json: Optional[str]) -> Optional[dict]:
     return {**data, "step": step}
 
 
+def _merged_rl_json(
+    conn: sqlite3.Connection, run_id: str, metrics: list[dict]
+) -> list[Optional[str]]:
+    """Each row's RL JSON merged over what that step already holds (stored, or earlier in this batch): a GRPO
+    evaluation record logged at a trained step adds its eval_* numbers without dropping the training ones."""
+    out: list[Optional[str]] = [_rl_json(m.get("rl_metrics")) for m in metrics]
+    steps = sorted({m.get("step") for m, rl in zip(metrics, out) if rl is not None})
+    if not steps:
+        return out
+    seen: dict = {}
+    for start in range(0, len(steps), 500):
+        chunk = steps[start : start + 500]
+        rows = conn.execute(
+            f"SELECT step, rl_json FROM training_metrics WHERE run_id = ? AND rl_json IS NOT NULL "
+            f"AND step IN ({','.join('?' * len(chunk))})",
+            (run_id, *chunk),
+        ).fetchall()
+        for row in rows:
+            try:
+                stored = json.loads(row[1])
+            except (TypeError, ValueError):
+                continue
+            if isinstance(stored, dict):
+                seen[row[0]] = stored
+    for i, (m, rl) in enumerate(zip(metrics, out)):
+        if rl is None:
+            continue
+        step = m.get("step")
+        merged = {**seen.get(step, {}), **json.loads(rl)}
+        seen[step] = merged
+        out[i] = json.dumps(merged, sort_keys = True)
+    return out
+
+
 def _insert_metrics_rows(conn: sqlite3.Connection, run_id: str, metrics: list[dict]) -> None:
+    rl_rows = _merged_rl_json(conn, run_id, metrics)
     conn.executemany(
         _INSERT_METRICS_SQL,
         [
@@ -2077,9 +2112,9 @@ def _insert_metrics_rows(conn: sqlite3.Connection, run_id: str, metrics: list[di
                 m.get("epoch"),
                 m.get("num_tokens"),
                 m.get("elapsed_seconds"),
-                _rl_json(m.get("rl_metrics")),
+                rl_json,
             )
-            for m in metrics
+            for m, rl_json in zip(metrics, rl_rows)
         ],
     )
 

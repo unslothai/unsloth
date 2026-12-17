@@ -5352,6 +5352,7 @@ export const en = {
       gradientNorm: "Gradient Norm",
       grpoRewards: "GRPO Rewards",
       grpoReward: "Reward",
+      grpoEvalReward: "Eval reward",
       grpoKl: "KL Divergence",
       grpoCompletionLength: "Completion Length",
       step: "Step {step}",

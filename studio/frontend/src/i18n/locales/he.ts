@@ -5398,6 +5398,7 @@ export const he = {
       gradientNorm: "נורמת גרדיאנט",
       grpoRewards: "תגמולי GRPO",
       grpoReward: "תגמול",
+      grpoEvalReward: "תגמול (הערכה)",
       grpoKl: "סטיית KL",
       grpoCompletionLength: "אורך התשובה",
       step: "צעד {step}",

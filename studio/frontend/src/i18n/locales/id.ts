@@ -5660,6 +5660,7 @@ export const id = {
       gradientNorm: "Norma Gradien",
       grpoRewards: "Reward GRPO",
       grpoReward: "Reward",
+      grpoEvalReward: "Reward (eval)",
       grpoKl: "Divergensi KL",
       grpoCompletionLength: "Panjang Jawaban",
       step: "Langkah {step}",

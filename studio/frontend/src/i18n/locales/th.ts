@@ -5438,6 +5438,7 @@ export const th = {
       gradientNorm: "Gradient Norm",
       grpoRewards: "รางวัล GRPO",
       grpoReward: "รางวัล",
+      grpoEvalReward: "รางวัล (ประเมิน)",
       grpoKl: "KL Divergence",
       grpoCompletionLength: "ความยาวคำตอบ",
       step: "สเต็ป {step}",

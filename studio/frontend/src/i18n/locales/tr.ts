@@ -5657,6 +5657,7 @@ export const tr = {
       gradientNorm: "Gradyan Normu",
       grpoRewards: "GRPO Ödülleri",
       grpoReward: "Ödül",
+      grpoEvalReward: "Ödül (değerlendirme)",
       grpoKl: "KL Iraksaması",
       grpoCompletionLength: "Yanıt Uzunluğu",
       step: "Adım {step}",
