@@ -8699,6 +8699,11 @@ export const nl = {
       hint: "Precisie van de n-gram-opzoektabel van het model. Een hogere precisie blijft dichter bij het oorspronkelijke model en neemt meer schijfruimte in; een lagere bespaart schijfruimte. De tabel wordt indien nodig van schijf gelezen en gebruikt dus weinig RAM of VRAM. Ingebouwd is de tabel die bij deze kwantisatie hoort. Een andere keuze wordt eenmalig gedownload, waarna de ingebouwde tabel niet meer nodig is.",
       builtIn: "ingebouwd",
       downloaded: "gedownload",
+      deleteAria: "{precision}-Engram-tabel verwijderen",
+      deleteTitle: "{precision}-Engram-tabel verwijderen?",
+      deleteDescription: "Dit maakt {size} vrij. De quants en hun ingebouwde tabellen blijven staan; als je {precision} opnieuw kiest, wordt deze opnieuw gedownload.",
+      deleted: "{precision}-Engram-tabel verwijderd",
+      deleteFailed: "Kan de Engram-tabel niet verwijderen",
     },
     groups: {
       memory: "Geheugen",

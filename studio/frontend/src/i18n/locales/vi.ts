@@ -8628,6 +8628,11 @@ export const vi = {
       hint: "Độ chính xác của bảng tra cứu n-gram của mô hình. Độ chính xác cao hơn gần với mô hình gốc hơn và tốn nhiều ổ đĩa hơn; thấp hơn thì tiết kiệm ổ đĩa. Bảng được đọc từ ổ đĩa khi cần, nên dùng rất ít RAM hoặc VRAM. Tích hợp là bảng đi kèm mức lượng tử này. Lựa chọn khác sẽ được tải xuống một lần, và khi đó không cần bảng tích hợp nữa.",
       builtIn: "tích hợp",
       downloaded: "đã tải xuống",
+      deleteAria: "Xóa bảng Engram {precision}",
+      deleteTitle: "Xóa bảng Engram {precision}?",
+      deleteDescription: "Thao tác này giải phóng {size}. Các bản lượng tử hóa và bảng tích hợp của chúng vẫn giữ nguyên; chọn lại {precision} sẽ tải lại bảng này.",
+      deleted: "Đã xóa bảng Engram {precision}",
+      deleteFailed: "Không thể xóa bảng Engram",
     },
     groups: {
       memory: "Bộ nhớ",

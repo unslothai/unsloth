@@ -8473,6 +8473,11 @@ export const sv = {
       hint: "Precisionen för modellens n-gram-uppslagstabell. En högre precision ligger närmare originalmodellen och tar mer diskutrymme; en lägre sparar diskutrymme. Tabellen läses från disk vid behov, så den använder lite RAM eller VRAM. Inbyggd är tabellen som följer med den här kvantiseringen. Ett annat val laddas ned en gång, och den inbyggda tabellen behövs sedan inte.",
       builtIn: "inbyggd",
       downloaded: "nedladdad",
+      deleteAria: "Ta bort Engram-tabellen {precision}",
+      deleteTitle: "Ta bort Engram-tabellen {precision}?",
+      deleteDescription: "Detta frigör {size}. Kvantiseringarna och deras inbyggda tabeller finns kvar; väljer du {precision} igen laddas den ned på nytt.",
+      deleted: "Engram-tabellen {precision} togs bort",
+      deleteFailed: "Det gick inte att ta bort Engram-tabellen",
     },
     groups: {
       memory: "Minne",

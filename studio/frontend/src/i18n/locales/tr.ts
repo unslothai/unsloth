@@ -8623,6 +8623,11 @@ export const tr = {
       hint: "Modelin n-gram arama tablosunun hassasiyeti. Yüksek hassasiyet özgün modele daha yakın kalır ve daha fazla disk kaplar; düşük olan disk kazandırır. Tablo gerektikçe diskten okunur, bu yüzden az RAM veya VRAM kullanır. Yerleşik, bu nicelemeyle gelen tablodur. Başka bir seçim bir kez indirilir ve ardından yerleşik tabloya gerek kalmaz.",
       builtIn: "yerleşik",
       downloaded: "indirildi",
+      deleteAria: "{precision} Engram tablosunu sil",
+      deleteTitle: "{precision} Engram tablosu silinsin mi?",
+      deleteDescription: "Bu işlem {size} yer açar. Quant'lar ve yerleşik tabloları kalır; {precision} yeniden seçilirse tekrar indirilir.",
+      deleted: "{precision} Engram tablosu silindi",
+      deleteFailed: "Engram tablosu silinemedi",
     },
     groups: {
       memory: "Bellek",

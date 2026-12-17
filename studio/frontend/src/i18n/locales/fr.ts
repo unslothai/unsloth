@@ -8329,6 +8329,11 @@ export const fr = {
       hint: "Précision de la table de correspondance n-gram du modèle. Une précision plus élevée reste plus proche du modèle d'origine et occupe plus d'espace disque ; une plus faible en économise. La table est lue depuis le disque au besoin et utilise donc peu de RAM ou de VRAM. La table intégrée est celle fournie avec cette quantification. Tout autre choix est téléchargé une seule fois, et la table intégrée n'est alors plus nécessaire.",
       builtIn: "intégrée",
       downloaded: "téléchargée",
+      deleteAria: "Supprimer la table Engram {precision}",
+      deleteTitle: "Supprimer la table Engram {precision} ?",
+      deleteDescription: "Cela libère {size}. Les quants et leurs tables intégrées sont conservés ; choisir à nouveau {precision} la télécharge de nouveau.",
+      deleted: "Table Engram {precision} supprimée",
+      deleteFailed: "Impossible de supprimer la table Engram",
     },
     groups: {
       memory: "Mémoire",

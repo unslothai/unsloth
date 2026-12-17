@@ -8306,6 +8306,11 @@ export const it = {
       hint: "Precisione della tabella di lookup n-gram del modello. Una precisione più alta resta più vicina al modello originale e occupa più disco; una più bassa risparmia disco. La tabella viene letta dal disco quando serve, quindi usa poca RAM o VRAM. Integrata è la tabella fornita con questa quantizzazione. Un'altra scelta viene scaricata una volta sola e poi la tabella integrata non serve più.",
       builtIn: "integrata",
       downloaded: "scaricata",
+      deleteAria: "Elimina la tabella Engram {precision}",
+      deleteTitle: "Eliminare la tabella Engram {precision}?",
+      deleteDescription: "Libera {size}. I quant e le loro tabelle integrate restano; scegliendo di nuovo {precision} verrà scaricata di nuovo.",
+      deleted: "Tabella Engram {precision} eliminata",
+      deleteFailed: "Impossibile eliminare la tabella Engram",
     },
     groups: {
       memory: "Memoria",

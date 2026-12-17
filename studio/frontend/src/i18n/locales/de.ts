@@ -8321,6 +8321,11 @@ export const de = {
       hint: "Präzision der n-gram-Lookup-Tabelle des Modells. Eine höhere Präzision bleibt näher am Originalmodell und belegt mehr Speicherplatz; eine niedrigere spart Speicherplatz. Die Tabelle wird bei Bedarf von der Festplatte gelesen und belegt daher wenig RAM oder VRAM. Integriert ist die Tabelle, die mit dieser Quantisierung geliefert wird. Jede andere Wahl wird einmalig heruntergeladen, danach wird die integrierte Tabelle nicht mehr benötigt.",
       builtIn: "integriert",
       downloaded: "heruntergeladen",
+      deleteAria: "{precision}-Engram-Tabelle löschen",
+      deleteTitle: "{precision}-Engram-Tabelle löschen?",
+      deleteDescription: "Dadurch werden {size} frei. Die Quants und ihre integrierten Tabellen bleiben erhalten; wenn du {precision} erneut wählst, wird sie erneut heruntergeladen.",
+      deleted: "{precision}-Engram-Tabelle gelöscht",
+      deleteFailed: "Die Engram-Tabelle konnte nicht gelöscht werden",
     },
     groups: {
       memory: "Speicher",

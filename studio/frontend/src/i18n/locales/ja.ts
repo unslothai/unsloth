@@ -8126,6 +8126,11 @@ export const ja = {
       hint: "モデルの n-gram ルックアップテーブルの精度です。精度が高いほど元のモデルに近くなり、ディスクを多く使います。低いほどディスクを節約できます。テーブルは必要に応じてディスクから読み込まれるため、RAM や VRAM はほとんど使いません。「組み込み」はこの量子化版に付属するテーブルです。それ以外を選ぶと一度だけダウンロードされ、組み込みのテーブルは不要になります。",
       builtIn: "組み込み",
       downloaded: "ダウンロード済み",
+      deleteAria: "{precision} の Engram テーブルを削除",
+      deleteTitle: "{precision} の Engram テーブルを削除しますか？",
+      deleteDescription: "{size} が解放されます。量子化モデルとその組み込みテーブルは残ります。{precision} を再び選ぶと、もう一度ダウンロードされます。",
+      deleted: "{precision} の Engram テーブルを削除しました",
+      deleteFailed: "Engram テーブルを削除できませんでした",
     },
     groups: {
       memory: "メモリ",

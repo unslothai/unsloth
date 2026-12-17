@@ -8282,6 +8282,11 @@ export const en = {
       hint: "Precision of the model's n-gram lookup table. A higher precision stays closer to the original model and takes more disk; a lower one saves disk. The table is read from disk as needed, so it uses little RAM or VRAM. Built-in is the table this quant ships with. Another choice is downloaded once, and the built-in table is then not needed.",
       builtIn: "built-in",
       downloaded: "downloaded",
+      deleteAria: "Delete the {precision} Engram table",
+      deleteTitle: "Delete the {precision} Engram table?",
+      deleteDescription: "This frees {size}. The quants and their built-in tables stay; choosing {precision} again downloads it again.",
+      deleted: "Deleted the {precision} Engram table",
+      deleteFailed: "Failed to delete the Engram table",
     },
     groups: {
       memory: "Memory",

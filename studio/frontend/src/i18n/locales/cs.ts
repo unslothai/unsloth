@@ -8645,6 +8645,11 @@ export const cs = {
       hint: "Přesnost vyhledávací tabulky n-gramů modelu. Vyšší přesnost zůstává blíže původnímu modelu a zabírá více místa na disku; nižší disk šetří. Tabulka se čte z disku podle potřeby, takže spotřebuje jen málo RAM nebo VRAM. Vestavěná je tabulka dodávaná s touto kvantizací. Jiná volba se stáhne jednou a vestavěná tabulka pak není potřeba.",
       builtIn: "vestavěná",
       downloaded: "stažená",
+      deleteAria: "Smazat tabulku Engram {precision}",
+      deleteTitle: "Smazat tabulku Engram {precision}?",
+      deleteDescription: "Uvolní se {size}. Kvantizace a jejich vestavěné tabulky zůstanou; opětovná volba {precision} ji znovu stáhne.",
+      deleted: "Tabulka Engram {precision} byla smazána",
+      deleteFailed: "Tabulku Engram se nepodařilo smazat",
     },
     groups: {
       memory: "Paměť",

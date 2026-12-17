@@ -8685,6 +8685,11 @@ export const pl = {
       hint: "Precyzja tabeli wyszukiwania n-gramów modelu. Wyższa precyzja jest bliższa oryginalnemu modelowi i zajmuje więcej miejsca na dysku; niższa oszczędza miejsce. Tabela jest odczytywana z dysku w razie potrzeby, więc zużywa mało RAM i VRAM. Wbudowana to tabela dostarczana z tą kwantyzacją. Inny wybór jest pobierany jednorazowo, a wbudowana tabela przestaje być potrzebna.",
       builtIn: "wbudowana",
       downloaded: "pobrana",
+      deleteAria: "Usuń tabelę Engram {precision}",
+      deleteTitle: "Usunąć tabelę Engram {precision}?",
+      deleteDescription: "Zwolni to {size}. Kwantyzacje i ich wbudowane tabele pozostaną; ponowny wybór {precision} pobierze ją ponownie.",
+      deleted: "Usunięto tabelę Engram {precision}",
+      deleteFailed: "Nie udało się usunąć tabeli Engram",
     },
     groups: {
       memory: "Pamięć",

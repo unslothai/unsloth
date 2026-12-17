@@ -4795,6 +4795,38 @@ def gguf_load_in_flight(hf_repo: Optional[str]):
                 _LOADS_IN_FLIGHT[key] = remaining
 
 
+# Loads of a cached snapshot path by repo; kept apart so the download gate above stays HF-only.
+_CACHED_PATH_LOADS_IN_FLIGHT: dict[str, int] = {}
+
+
+@contextlib.contextmanager
+def _cached_path_load_in_flight(repo: Optional[str]):
+    key = (repo or "").strip().lower()
+    if not key:
+        yield
+        return
+    with _LOADS_IN_FLIGHT_LOCK:
+        _CACHED_PATH_LOADS_IN_FLIGHT[key] = _CACHED_PATH_LOADS_IN_FLIGHT.get(key, 0) + 1
+    try:
+        yield
+    finally:
+        with _LOADS_IN_FLIGHT_LOCK:
+            remaining = _CACHED_PATH_LOADS_IN_FLIGHT.get(key, 1) - 1
+            if remaining <= 0:
+                _CACHED_PATH_LOADS_IN_FLIGHT.pop(key, None)
+            else:
+                _CACHED_PATH_LOADS_IN_FLIGHT[key] = remaining
+
+
+def gguf_repo_load_in_flight(repo: str) -> bool:
+    """Whether a GGUF load of ``repo`` is active, by HF repo or by a cached snapshot path."""
+    key = (repo or "").strip().lower()
+    if not key:
+        return False
+    with _LOADS_IN_FLIGHT_LOCK:
+        return _LOADS_IN_FLIGHT.get(key, 0) > 0 or _CACHED_PATH_LOADS_IN_FLIGHT.get(key, 0) > 0
+
+
 # Chat loads in flight, repo-agnostic (local paths and safetensors included). The repo-keyed counter above answers the download manager; this one answers the GPU arbiter, which must know before llama-server spawns.
 _CHAT_LOADS_IN_FLIGHT = 0
 
@@ -4859,8 +4891,13 @@ def _with_gguf_load_marker(load: Callable):
         load_cancel_event: Optional[threading.Event] = None,
     ):
         hf_repo = intent.hf_repo
+        cached_repo = None if hf_repo else hf_cache_repo_id(intent.gguf_path)
         # Must not leak: polling outside a load needs LIVE VRAM, never this snapshot.
-        with _load_probe_memo_scope(), gguf_load_in_flight(hf_repo):
+        with (
+            _load_probe_memo_scope(),
+            gguf_load_in_flight(hf_repo),
+            _cached_path_load_in_flight(cached_repo),
+        ):
             if hf_repo and _hub_download_blocks_gguf_load(
                 hf_repo,
                 intent.hf_variant,

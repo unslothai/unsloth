@@ -8062,6 +8062,11 @@ export const zhCN = {
       hint: "模型 n-gram 查找表的精度。精度越高越接近原始模型，占用磁盘越多；精度越低越省磁盘。该表按需从磁盘读取，几乎不占用 RAM 或 VRAM。“内置”是此量化版本自带的表。选择其他精度会下载一次，之后不再需要内置表。",
       builtIn: "内置",
       downloaded: "已下载",
+      deleteAria: "删除 {precision} Engram 表",
+      deleteTitle: "删除 {precision} Engram 表？",
+      deleteDescription: "这将释放 {size}。各量化版本及其内置表会保留；再次选择 {precision} 会重新下载。",
+      deleted: "已删除 {precision} Engram 表",
+      deleteFailed: "无法删除 Engram 表",
     },
     groups: {
       memory: "内存",

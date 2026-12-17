@@ -8728,6 +8728,11 @@ export const es419 = {
       hint: "Precisión de la tabla de consulta n-gram del modelo. Una precisión mayor se acerca más al modelo original y ocupa más disco; una menor ahorra disco. La tabla se lee del disco cuando hace falta, así que usa poca RAM o VRAM. La integrada es la tabla que trae esta cuantización. Cualquier otra opción se descarga una vez y, a partir de ahí, la tabla integrada no es necesaria.",
       builtIn: "integrada",
       downloaded: "descargada",
+      deleteAria: "Eliminar la tabla Engram {precision}",
+      deleteTitle: "¿Eliminar la tabla Engram {precision}?",
+      deleteDescription: "Esto libera {size}. Los cuantizados y sus tablas integradas se conservan; si eliges {precision} otra vez, se volverá a descargar.",
+      deleted: "Se eliminó la tabla Engram {precision}",
+      deleteFailed: "No se pudo eliminar la tabla Engram",
     },
     groups: {
       memory: "Memoria",

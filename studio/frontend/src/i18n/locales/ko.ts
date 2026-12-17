@@ -8165,6 +8165,11 @@ export const ko = {
       hint: "모델의 n-gram 조회 테이블 정밀도입니다. 정밀도가 높을수록 원본 모델에 가깝고 디스크를 더 사용하며, 낮을수록 디스크를 절약합니다. 테이블은 필요할 때 디스크에서 읽으므로 RAM이나 VRAM은 거의 사용하지 않습니다. 기본 제공은 이 양자화와 함께 제공되는 테이블입니다. 다른 항목을 선택하면 한 번 다운로드되며, 이후 기본 제공 테이블은 필요하지 않습니다.",
       builtIn: "기본 제공",
       downloaded: "다운로드됨",
+      deleteAria: "{precision} Engram 테이블 삭제",
+      deleteTitle: "{precision} Engram 테이블을 삭제할까요?",
+      deleteDescription: "{size}가 확보됩니다. 양자화 모델과 내장 테이블은 그대로 유지되며, {precision}을(를) 다시 선택하면 다시 다운로드됩니다.",
+      deleted: "{precision} Engram 테이블을 삭제했습니다",
+      deleteFailed: "Engram 테이블을 삭제하지 못했습니다",
     },
     groups: {
       memory: "메모리",

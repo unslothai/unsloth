@@ -8238,6 +8238,11 @@ export const zhTW = {
       hint: "模型 n-gram 查找表的精度。精度越高越接近原始模型，使用的磁碟空間越多；精度越低越節省磁碟空間。此表會依需要從磁碟讀取，因此幾乎不占用 RAM 或 VRAM。「內建」是此量化版本隨附的表。選擇其他精度會下載一次，之後就不再需要內建的表。",
       builtIn: "內建",
       downloaded: "已下載",
+      deleteAria: "刪除 {precision} Engram 表",
+      deleteTitle: "要刪除 {precision} Engram 表嗎？",
+      deleteDescription: "這會釋放 {size}。各量化版本及其內建表會保留；再次選擇 {precision} 會重新下載。",
+      deleted: "已刪除 {precision} Engram 表",
+      deleteFailed: "無法刪除 Engram 表",
     },
     groups: {
       memory: "記憶體",

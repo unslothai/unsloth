@@ -8259,6 +8259,11 @@ export const ptBR = {
       hint: "Precisão da tabela de consulta n-gram do modelo. Uma precisão maior fica mais próxima do modelo original e ocupa mais disco; uma menor economiza disco. A tabela é lida do disco conforme necessário, então usa pouca RAM ou VRAM. A integrada é a tabela que vem com esta quantização. Qualquer outra opção é baixada uma vez, e a tabela integrada deixa de ser necessária.",
       builtIn: "integrada",
       downloaded: "baixada",
+      deleteAria: "Excluir a tabela Engram {precision}",
+      deleteTitle: "Excluir a tabela Engram {precision}?",
+      deleteDescription: "Isso libera {size}. Os quants e suas tabelas integradas permanecem; escolher {precision} novamente fará o download de novo.",
+      deleted: "Tabela Engram {precision} excluída",
+      deleteFailed: "Não foi possível excluir a tabela Engram",
     },
     groups: {
       memory: "Memória",

@@ -8632,6 +8632,11 @@ export const id = {
       hint: "Presisi tabel lookup n-gram model. Presisi lebih tinggi lebih mendekati model asli dan memakan lebih banyak disk; yang lebih rendah menghemat disk. Tabel dibaca dari disk sesuai kebutuhan, sehingga hanya menggunakan sedikit RAM atau VRAM. Bawaan adalah tabel yang disertakan dengan kuantisasi ini. Pilihan lain diunduh sekali, lalu tabel bawaan tidak diperlukan lagi.",
       builtIn: "bawaan",
       downloaded: "diunduh",
+      deleteAria: "Hapus tabel Engram {precision}",
+      deleteTitle: "Hapus tabel Engram {precision}?",
+      deleteDescription: "Ini membebaskan {size}. Kuantisasi dan tabel bawaannya tetap ada; memilih {precision} lagi akan mengunduhnya ulang.",
+      deleted: "Tabel Engram {precision} dihapus",
+      deleteFailed: "Gagal menghapus tabel Engram",
     },
     groups: {
       memory: "Memori",
