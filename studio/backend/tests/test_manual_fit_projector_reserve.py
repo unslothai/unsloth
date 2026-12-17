@@ -1,0 +1,174 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Manual mode + Auto layers leaves sizing to llama.cpp --fit. The discussion-213 load (DeepSeek-V4.1-Flash
+UD-IQ1_S 217 GB, DSpark, mmproj F16, ~1M context pinned by --fit-ctx, one 24 GB RTX 3090) fitted 0 layers with
+788 MiB free (target 1803 MiB: the 1M-context compute buffer alone is 15 GB), the drafter took 7.6 GB and the
+projector's cudaMalloc aborted the server (GGML_ASSERT(buffer)); only the --no-mmproj-offload crash retry
+recovered it."""
+
+from __future__ import annotations
+
+import pytest
+
+from core.inference import llama_cpp as lc
+
+from . import _sidecar_fit_helpers as h
+
+# The b_vast replay: free/total MiB of the RTX 3090, the GGUF and projector sizes, the user's settings.
+RTX3090 = ((0, 24_142, 24_576),)
+GGUF_217GB = 217 * h.GIB
+MMPROJ_F16 = 926 * h.MIB
+# The child's abort when the projector's buffer does not fit (b_vast spawn 1).
+PROJECTOR_OOM = (
+    "E ggml_backend_cuda_buffer_type_alloc_buffer: allocating 926.00 MiB on device 0: cudaMalloc failed: out of memory",
+    "E alloc_tensor_range: failed to allocate CUDA0 buffer of size 970985472",
+    "ggml/src/ggml-backend.cpp:329: GGML_ASSERT(buffer) failed",
+)
+
+
+@pytest.fixture(autouse = True)
+def _env(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_FIT_RESERVE_SIDECARS", raising = False)
+
+
+def _backend(
+    tmp_path,
+    *,
+    gguf_bytes = GGUF_217GB,
+    memory = RTX3090,
+):
+    backend, gguf = h.cuda_backend(tmp_path, memory = memory)
+    mmproj = tmp_path / "mmproj-F16.gguf"
+    mmproj.write_bytes(b"clip")
+    backend._resolve_launch_mmproj_path = lambda **_kw: str(mmproj)
+    backend._mmproj_vram_bytes = lambda _path: MMPROJ_F16
+    backend._get_gguf_size_bytes = lambda path: (
+        8 * h.GIB
+        if "dspark" in str(path)
+        else (MMPROJ_F16 if "mmproj" in str(path) else gguf_bytes)
+    )
+    caps = dict(h.CAPS, supports_no_mmproj_offload = True)
+    backend.probe_server_capabilities = lambda _binary = None: dict(caps)
+    return backend, gguf
+
+
+def _load(
+    backend,
+    gguf,
+    tmp_path,
+    extra_args = None,
+    **kw,
+):
+    """Spawns of a load whose child aborts like b_vast's while the projector is on the GPU."""
+
+    def crash(_i, cmd):
+        return -6 if "--mmproj" in cmd and "--no-mmproj-offload" not in cmd else None
+
+    def stdout(_i, cmd):
+        return PROJECTOR_OOM if crash(_i, cmd) else ("srv  server_run_i: model loaded",)
+
+    return h.spawns(
+        backend,
+        gguf,
+        healthy = lambda i, cmd: crash(i, cmd) is None,
+        crash = crash,
+        stdout = stdout,
+        n_ctx = 1040768,
+        is_vision = True,
+        dspark_draft_path = h.sidecar(tmp_path),
+        extra_args = tuple(extra_args) if extra_args else None,
+        **h.MANUAL_AUTO,
+        **kw,
+    )
+
+
+def test_discussion_213_load_runs_the_projector_on_cpu_first_try(tmp_path):
+    backend, gguf = _backend(tmp_path)
+    cmds = _load(backend, gguf, tmp_path)
+    assert cmds.loaded
+    assert len(cmds) == 1, [c[-6:] for c in cmds]
+    assert "--mmproj" in cmds[0] and "--no-mmproj-offload" in cmds[0]
+
+
+def test_kill_switch_restores_the_crash_and_retry(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_FIT_RESERVE_SIDECARS", "0")
+    backend, gguf = _backend(tmp_path)
+    cmds = _load(backend, gguf, tmp_path)
+    assert "--no-mmproj-offload" not in cmds[0]
+
+
+def test_explicit_mmproj_offload_keeps_it_on_the_gpu_with_a_reserve(tmp_path):
+    backend, gguf = _backend(tmp_path)
+    cmds = _load(backend, gguf, tmp_path, extra_args = ["--mmproj-offload"])
+    assert "--no-mmproj-offload" not in cmds[0]
+    assert int(h.last(cmds[0], "--fit-target")) >= 512 + 926 + lc._MMPROJ_FIT_COMPUTE_MIB
+
+
+def test_a_load_that_fits_keeps_the_projector_on_gpu_and_reserves_it(tmp_path):
+    backend, gguf = _backend(tmp_path, gguf_bytes = 4 * h.GIB)
+    cmds = h.spawns(
+        backend,
+        gguf,
+        healthy = lambda i, cmd: True,
+        n_ctx = 8192,
+        is_vision = True,
+        **h.MANUAL_AUTO,
+    )
+    assert len(cmds) == 1
+    assert "--no-mmproj-offload" not in cmds[0]
+    assert h.last(cmds[0], "--fit-target") == str(512 + 926 + lc._MMPROJ_FIT_COMPUTE_MIB)
+
+
+def test_a_server_that_prices_the_projector_gets_no_double_reserve(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        lc, "_fitter_has_marker", lambda _b, markers: markers is lc._FIT_PRICES_MMPROJ_MARKERS
+    )
+    backend, gguf = _backend(tmp_path, gguf_bytes = 4 * h.GIB)
+    cmds = h.spawns(
+        backend, gguf, healthy = lambda i, cmd: True, n_ctx = 8192, is_vision = True, **h.MANUAL_AUTO
+    )
+    assert "--no-mmproj-offload" not in cmds[0]
+    assert h.last(cmds[0], "--fit-target") == "512"
+
+
+@pytest.mark.parametrize(
+    "kw, want",
+    [
+        (dict(weights_bytes = GGUF_217GB, gpu_free_mib = [24_142]), ("pin", 0)),
+        (dict(weights_bytes = 4 * h.GIB, gpu_free_mib = [24_142]), ("reserve", 926 + 256)),
+        (dict(weights_bytes = GGUF_217GB, gpu_free_mib = []), ("reserve", 926 + 256)),
+        (
+            dict(weights_bytes = GGUF_217GB, gpu_free_mib = [24_142], user_offload = True),
+            ("reserve", 926 + 256),
+        ),
+        (
+            dict(weights_bytes = GGUF_217GB, gpu_free_mib = [24_142], can_pin = False),
+            ("reserve", 926 + 256),
+        ),
+        # 280 GB on three 48 GB cards (discussion 213's host class) spills too.
+        (dict(weights_bytes = 280 * h.GIB, gpu_free_mib = [48_000] * 3), ("pin", 0)),
+        (
+            dict(weights_bytes = 4 * h.GIB, gpu_free_mib = [24_142], fitter_prices_mmproj = True),
+            ("reserve", 0),
+        ),
+        (
+            dict(weights_bytes = GGUF_217GB, gpu_free_mib = [24_142], fitter_prices_mmproj = True),
+            ("pin", 0),
+        ),
+    ],
+    ids = [
+        "spills",
+        "fits",
+        "no-probe",
+        "user-offload",
+        "old-server",
+        "three-cards",
+        "priced-fits",
+        "priced-spills",
+    ],
+)
+def test_projector_plan(kw, want):
+    args = dict(kv_bytes = 0, draft_bytes = 0, mmproj_bytes = MMPROJ_F16, user_offload = None, can_pin = True)
+    args.update(kw)
+    assert lc._manual_fit_projector_plan(**args) == want

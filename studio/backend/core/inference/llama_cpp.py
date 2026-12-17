@@ -8839,6 +8839,52 @@ def _fit_margins_by_device(
     return margins
 
 
+# Compute buffer a GPU vision projector allocates beside its weights when it encodes an image.
+_MMPROJ_FIT_COMPUTE_MIB = 256
+# llama-server builds that add the projector's estimated usage to --fit-target themselves
+# (tools/server/server-context.cpp "optionally fit mmproj memory usage").
+_FIT_PRICES_MMPROJ_MARKERS = (b"estimated worst-case memory usage of mmproj",)
+
+
+def _fit_reserve_sidecars_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    raw = str((os.environ if env is None else env).get("UNSLOTH_FIT_RESERVE_SIDECARS", "1"))
+    return raw.strip().lower() not in ("0", "false", "no", "off")
+
+
+def _manual_fit_projector_plan(
+    *,
+    weights_bytes: int,
+    kv_bytes: int,
+    draft_bytes: int,
+    mmproj_bytes: int,
+    gpu_free_mib: Sequence[float],
+    user_offload: Optional[bool],
+    can_pin: bool,
+    fitter_prices_mmproj: bool = False,
+) -> tuple[str, int]:
+    """What a load that leaves sizing to llama.cpp's --fit does with its GPU vision projector.
+
+    mtmd loads the projector after the fit, on the first GPU, into whatever the fit left; older
+    servers never price it, so a load that spills fills the card and the projector's cudaMalloc
+    aborts the server (discussion 213). Newer servers add the
+    projector to the fitter's margin, but a load whose context the user pinned (--fit-ctx) can
+    still leave no room: with 0 layers left on the GPU the fitter accepts the deficit. Returns
+    ``("pin", 0)`` to run the projector on the CPU when the load cannot fit in VRAM anyway, else
+    ``("reserve", MiB)`` for the --fit-target headroom that keeps it free (0 when the server
+    prices it itself). An explicit --mmproj-offload keeps the projector on the GPU."""
+    mib = 1024 * 1024
+    reserve = (
+        0
+        if fitter_prices_mmproj
+        else math.ceil(max(0, int(mmproj_bytes)) / mib) + _MMPROJ_FIT_COMPUTE_MIB
+    )
+    free = [max(0.0, float(f)) for f in gpu_free_mib or ()]
+    need = int(weights_bytes) + int(kv_bytes) + int(draft_bytes) + int(mmproj_bytes)
+    if user_offload is not True and can_pin and free and need > sum(free) * mib:
+        return "pin", 0
+    return "reserve", reserve
+
+
 def _sidecar_reserve_margin_flags(
     child_args: Iterable[str],
     user_args: Optional[Iterable[str]],
@@ -41194,6 +41240,50 @@ class LlamaCppBackend:
                         )
 
                     kv_cache_bytes = _kv_bytes(effective_ctx)
+                    # Manual + Auto layers leaves sizing to llama.cpp --fit; the projector loads
+                    # after the fit, on the first GPU, and a pinned 1M context can leave it no
+                    # room: pin it to the CPU when the load spills anyway, else keep it free.
+                    if (
+                        gpu_memory_mode == "manual"
+                        and gpu_layers < 0
+                        and mmproj_size > 0
+                        and not _mmproj_cpu_pinned
+                        and launch_mmproj_path
+                        and effective_is_vision
+                        and _fit_reserve_sidecars_enabled()
+                    ):
+                        _mm_plan, _mm_reserve_mib = _manual_fit_projector_plan(
+                            weights_bytes = gguf_size,
+                            kv_bytes = kv_cache_bytes,
+                            draft_bytes = _mtp_reserve_bytes,
+                            mmproj_bytes = mmproj_size,
+                            gpu_free_mib = [_free for _idx, _free in _detected_gpus],
+                            user_offload = _user_mmproj_offload,
+                            can_pin = server_caps.get("supports_no_mmproj_offload") is not False,
+                            fitter_prices_mmproj = _fitter_has_marker(
+                                binary, _FIT_PRICES_MMPROJ_MARKERS
+                            ),
+                        )
+                        if _mm_plan == "pin":
+                            _apply_mmproj_cpu_pin(effective_ctx)
+                        elif _mm_reserve_mib and server_caps.get("supports_fit_target"):
+                            # The projector lands on llama.cpp's first GPU; a provable child
+                            # order spells it on that card alone, else every card keeps it.
+                            _fit_target_delta_mib += _mm_reserve_mib
+                            if len(_detected_gpus) > 1:
+                                _first_gpu = min(_idx for _idx, _free in _detected_gpus)
+                                _fit_target_delta_by_idx = {
+                                    _idx: (_fit_target_delta_by_idx or {}).get(
+                                        _idx, _fit_target_delta_mib - _mm_reserve_mib
+                                    )
+                                    + (_mm_reserve_mib if _idx == _first_gpu else 0)
+                                    for _idx, _free in _detected_gpus
+                                }
+                            logger.info(
+                                "Manual mode: --fit keeps %d MiB free for the vision projector "
+                                "llama.cpp loads after the fit.",
+                                _mm_reserve_mib,
+                            )
                     # Decide before the log line so it matches the argv.
                     _user_margin_fit = False
                     if gpu_memory_mode == "manual" and gpu_layers >= 0:
