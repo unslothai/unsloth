@@ -422,6 +422,10 @@ class TestToolsTranslation:
         assert any(line.startswith(" ") for line in lines)
         assert any(line.startswith("-") for line in lines)
         assert "Never put line numbers" in out[0]["function"]["description"]
+        assert (
+            "starts with *** Begin Patch and ends with *** End Patch"
+            in out[0]["function"]["description"]
+        )
 
     def test_unrelated_custom_tools_stay_unsupported(self):
         assert (

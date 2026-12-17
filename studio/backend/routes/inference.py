@@ -45541,7 +45541,9 @@ def _responses_function_call_name(
 
 def _responses_apply_patch_description(tool: dict) -> str:
     description = (
-        "Edit files by passing one complete patch in the input field. Example:\n"
+        "Edit files by passing one complete patch in the input field. The patch always starts "
+        "with *** Begin Patch and ends with *** End Patch, with one or more file sections "
+        "between them. Example:\n"
         "*** Begin Patch\n"
         "*** Add File: path/to/new.py\n"
         "+first line\n"
