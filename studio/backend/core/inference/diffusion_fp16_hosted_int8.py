@@ -34,12 +34,10 @@ FP16_CARD_HOSTED_INT8_QWEN21_TURBO_ENV = "UNSLOTH_FP16_CARD_HOSTED_INT8_QWEN21_T
 FP16_CARD_HOSTED_INT8_FAMILIES = frozenset(
     {"qwen-image-2.1", "flux.3-klein", "moss-image", "z-image"}
 )
-# Sibling variants of a family's base that host their own int8 ConvRot DiT and were scored on a T4 against the at-load
-# build they replace. Qwen-Image-2.1-Turbo (Auto int8 on Turing): Kaggle T4 load 152.9 -> 88.7 s median, first
-# download 24.3 -> 17.3 GB, paired LPIPS vs dense float16 over 16 prompts head minus at-load -0.0023 (95% CI
-# -0.0125 to +0.0085). Kill switch UNSLOTH_FP16_CARD_HOSTED_INT8_QWEN21_TURBO=0.
-FP16_CARD_HOSTED_INT8_VARIANT_BASES: dict[str, frozenset[str]] = {
-    "qwen-image-2.1": frozenset({"qwen/qwen-image-2.1-turbo"}),
+# Variant bases (canonical, lower) that host their own int8 ConvRot DiT, scored on a T4 against the at-load build
+# they replace, each with its own kill switch.
+FP16_CARD_HOSTED_INT8_VARIANT_BASES: dict[str, dict[str, str]] = {
+    "qwen-image-2.1": {"qwen/qwen-image-2.1-turbo": FP16_CARD_HOSTED_INT8_QWEN21_TURBO_ENV},
 }
 # AUTO takes the hosted build on any host: MOSS-Image SFT on a T4, hosted 14.51 s/step LPIPS 0.023 vs per-row int8
 # 37.35 s/step LPIPS 0.029 and dense float32 36.01 s/step.
@@ -61,13 +59,6 @@ def fp16_card_hosted_int8_family_enabled(family_name: Optional[str]) -> bool:
     return True
 
 
-def fp16_card_hosted_int8_variant_enabled(canonical_repo_lower: str) -> bool:
-    if canonical_repo_lower == "qwen/qwen-image-2.1-turbo":
-        raw = (os.environ.get(FP16_CARD_HOSTED_INT8_QWEN21_TURBO_ENV) or "").strip().lower()
-        return raw not in ("0", "off", "false", "no")
-    return True
-
-
 def _official_hub_base(fam: Any, base: Optional[str]) -> bool:
     """Whether ``base`` is the family's released Hub repo (or a mirror or admitted variant base of it). The hosted file
     stands in for that DiT only: a local pipeline (an edited or fine-tuned copy, whatever its folder name), a Hub
@@ -85,8 +76,12 @@ def _official_hub_base(fam: Any, base: Optional[str]) -> bool:
         canon = canonical_base(text).lower()
         if canon == canonical_base(official).lower():
             return True
-        variants = FP16_CARD_HOSTED_INT8_VARIANT_BASES.get(str(getattr(fam, "name", "") or ""), ())
-        return canon in variants and fp16_card_hosted_int8_variant_enabled(canon)
+        env = FP16_CARD_HOSTED_INT8_VARIANT_BASES.get(str(getattr(fam, "name", "") or ""), {}).get(
+            canon
+        )
+        if env is None:
+            return False
+        return (os.environ.get(env) or "").strip().lower() not in ("0", "off", "false", "no")
     except Exception:  # noqa: BLE001 - unanswerable keeps the at-load build
         return False
 
