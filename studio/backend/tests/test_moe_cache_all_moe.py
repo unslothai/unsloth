@@ -359,7 +359,13 @@ def test_a_rocm_pin_refused_with_default_cache_retries_with_lazy_cache_pin(
     if rocm_pin_env is not None:
         monkeypatch.setenv("UNSLOTH_ROCM_MOE_PIN", rocm_pin_env)
 
-    def keeps(self, fit_kwargs, growth_bytes, *, announce = True):
+    def keeps(
+        self,
+        fit_kwargs,
+        growth_bytes,
+        *,
+        announce = True,
+    ):
         # Simulate refusing the initial full-growth (8 GiB prompt cache) pin while admitting the
         # cache-floor pin once the lazy table is dropped.
         return growth_bytes <= 2 * GIB

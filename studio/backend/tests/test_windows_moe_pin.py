@@ -422,7 +422,14 @@ _WIN_CUDA = ["ggml-base.dll", "ggml-cpu.dll", "ggml-cuda.dll"]
 _WIN_VULKAN = ["ggml-base.dll", "ggml-cpu.dll", "ggml-vulkan.dll"]
 
 
-def _windows_build(monkeypatch, tmp_path, libs, *, torch_rocm = False, unified = ()):
+def _windows_build(
+    monkeypatch,
+    tmp_path,
+    libs,
+    *,
+    torch_rocm = False,
+    unified = (),
+):
     _linux_build(monkeypatch, tmp_path, libs, torch_rocm = torch_rocm, unified = unified)
     monkeypatch.setattr(lc, "sys", types.SimpleNamespace(platform = "win32"))
     monkeypatch.setattr(LlamaCppBackend, "_binary_revision", staticmethod(lambda b: None))
@@ -498,5 +505,7 @@ def test_windows_rocm_48gb_load_mode_and_cache_cap(
     got_cap = _cache_cap(
         b, monkeypatch, avail_mib = avail_mib, total_mib = total_mib, host_mib = 21504, planned_mib = None
     )
-    expected_cap = None if env == "off" else avail_mib - keep_free - 21504 - lc._LLAMA_SERVER_HOST_MIB
+    expected_cap = (
+        None if env == "off" else avail_mib - keep_free - 21504 - lc._LLAMA_SERVER_HOST_MIB
+    )
     assert got_cap == expected_cap
