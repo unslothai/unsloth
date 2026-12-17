@@ -559,3 +559,24 @@ test("a remembered Max limit reaches the loaded model as its window, not the mar
   store().setRememberedParamsForModel(GEMMA, { maxTokens: CONTEXT * 2 });
   assert.equal(store().params.maxTokens, CONTEXT);
 });
+
+test("Codex speed stays with a chat across model changes and starts off for new chats", () => {
+  const live = useChatRuntimeStore.getState;
+  live().setActiveThreadId("codex-draft");
+  live().applyThreadScopedSettings(null, null);
+  live().setCodexFastMode(true);
+  live().applyThreadScopedSettings("codex-draft", null);
+  assert.equal(live().codexFastMode, true);
+  loadOrPoll(GEMMA);
+  loadOrPoll(QWEN);
+  assert.equal(live().codexFastMode, true);
+  live().setActiveThreadId("codex-other");
+  live().applyThreadScopedSettings("codex-other", { reasoningEnabled: true });
+  assert.equal(live().codexFastMode, false);
+  live().setActiveThreadId("codex-draft");
+  live().applyThreadScopedSettings("codex-draft", { codexFastMode: true });
+  assert.equal(live().codexFastMode, true);
+  live().setActiveThreadId("codex-new");
+  live().applyThreadScopedSettings(null, null);
+  assert.equal(live().codexFastMode, false);
+});

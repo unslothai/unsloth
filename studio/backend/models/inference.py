@@ -3837,11 +3837,8 @@ class ChatCompletionRequest(BaseModel):
     fast_mode: Optional[bool] = Field(
         None,
         description = (
-            "[x-unsloth] Anthropic fast-mode toggle. On Claude Opus 4.6 / "
-            "4.7 adds the `fast-mode-2026-02-01` beta header and sends "
-            "`speed: 'fast'` for higher OTPS at premium pricing. Silently "
-            "ignored on every other model + provider. See "
-            "https://platform.claude.com/docs/en/build-with-claude/fast-mode"
+            "[x-unsloth] Request priority service for ChatGPT subscription chats "
+            "or fast generation for supported Anthropic models."
         ),
     )
 

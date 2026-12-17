@@ -8710,6 +8710,7 @@ export const en = {
       alwaysOn: "Always on",
       loadFirst: "Load a model first",
       preserveThinking: "Preserve thinking",
+      codexFastHint: "Fast mode uses more of your subscription limit",
       fastMode: "Fast mode",
       effort: "Effort",
     },

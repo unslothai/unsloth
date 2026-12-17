@@ -509,6 +509,17 @@ export async function listProviderModelCapabilities(payload: {
 }
 
 
+export interface CodexUsageWindow {
+  used_percent: number;
+  seconds: number | null;
+  reset_at: number | null;
+}
+
+export async function fetchCodexUsage(providerId: string): Promise<CodexUsageWindow[]> {
+  const response = await authFetch(`/api/providers/${providerId}/codex/usage`);
+  return (await parseJsonOrThrow<{ windows: CodexUsageWindow[] }>(response)).windows;
+}
+
 export interface CodexSubscriptionModels {
   models: ProviderModelInfo[];
   /** Every model the plan returned, offered or not: absent from this means the account cannot reach

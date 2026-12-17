@@ -11,7 +11,7 @@ import {
 import { useTemperatureUnit } from "@/lib/temperature-unit";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Progress } from "@/components/ui/progress";
+import { UsageProgress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
 import { formatBytes } from "@/features/hub";
 import { FolderBrowser } from "@/features/model-picker";
@@ -114,12 +114,6 @@ function isFiniteNumber(value: number | null | undefined): value is number {
 function clampPercent(value: number | null | undefined): number {
   if (!isFiniteNumber(value)) return 0;
   return Math.max(0, Math.min(100, value));
-}
-
-function usageIndicatorClass(percent: number): string {
-  if (percent >= 90) return "bg-[#df4530] dark:bg-[#ef5b40]";
-  if (percent >= 70) return "bg-amber-500";
-  return "bg-control-accent";
 }
 
 function usagePillClass(percent: number | null): string {
@@ -234,11 +228,10 @@ function MetricTile({
         ) : null}
       </div>
       {showUsage && (
-        <Progress
+        <UsageProgress
           value={percentKnown ? safePercent : 0}
           aria-label={label}
-          className="mt-auto h-1.5 rounded-full bg-muted dark:bg-[rgb(0_0_0_/_calc(0.4*var(--contrast-wash-gain,1)))]"
-          indicatorClassName={usageIndicatorClass(safePercent)}
+          className="mt-auto"
         />
       )}
       {children ? <div className="mt-auto">{children}</div> : null}
