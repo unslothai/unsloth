@@ -228,10 +228,7 @@ def test_auto_plans_under_non_reentrant_checkpointing_and_keeps_gradients():
 
 
 def _gemma3n(device = "cpu"):
-    """Tiny Gemma 3n text model: layers 2 and 3 store K/V (store_full_length_kv) that layers 4 and 5 reuse."""
-    modeling = pytest.importorskip(
-        "transformers.models.gemma3n.modeling_gemma3n"
-    )  # transformers >= 4.53
+    modeling = pytest.importorskip("transformers.models.gemma3n.modeling_gemma3n")
     Gemma3nTextConfig, Gemma3nForCausalLM = modeling.Gemma3nTextConfig, modeling.Gemma3nForCausalLM
 
     torch.manual_seed(0)
@@ -268,9 +265,6 @@ def _assert_same_step(step, ref):
 
 
 def test_kv_writer_layers_stay_checkpointed(monkeypatch):
-    """A kept store_full_length_kv layer hands its checkpointed readers K/V with a graph: a reader's reentrant
-    recompute then runs the earlier layers' backward inside its own ("backward through the graph a second time").
-    Counts, "max" and UNSLOTH_GC_KEEP_LAYERS never keep them."""
     ns, found = _load()
     assert "_stores_shared_kv" in found, "store_full_length_kv layers are not excluded"
     ids = torch.randint(0, 128, (2, 24), generator = torch.Generator().manual_seed(1))
@@ -279,7 +273,7 @@ def test_kv_writer_layers_stay_checkpointed(monkeypatch):
     model = _gemma3n()
     writers = [i for i, layer in enumerate(model.model.layers) if ns["_stores_shared_kv"](layer)]
     assert writers == [2, 3]
-    # Unexcluded, 3 keeps [1, 3, 5]: writer 3 kept, its reader 4 checkpointed, and backward raises.
+    # Unexcluded, 3 keeps [1, 3, 5]: writer 3 kept, reader 4 checkpointed, backward raises.
     assert ns["skip_checkpointing"](model, 3) == [0, 1, 5]
     _assert_same_step(_step(model, ids), ref)
 
@@ -294,8 +288,6 @@ def test_kv_writer_layers_stay_checkpointed(monkeypatch):
 
 
 def test_pipeline_stages_never_keep_kv_writer_layers():
-    """Pipeline cuts never split a writer from its readers, so a stage holding writer 3 and reader 4 hits the same
-    nested backward: per-stage plans skip writers too."""
     from types import SimpleNamespace
 
     ns, found = _load()
@@ -307,7 +299,6 @@ def test_pipeline_stages_never_keep_kv_writer_layers():
     planner._stage_eligible = functools.partial(ns["_AutoCheckpointSkip"]._stage_eligible, planner)
     multi = {"stages": [(0, [0, 1, 2]), (1, [3, 4, 5])]}
     assert planner._stage_eligible(multi) == [[0, 1], [4, 5]]
-    # Unexcluded, [1, 2] keeps [2, 3, 5]: writer 3 kept, its reader 4 checkpointed.
     assert ns["_AutoCheckpointSkip"]._mark_stage_layers(planner, multi, [1, 2]) == [1, 4, 5]
 
 
