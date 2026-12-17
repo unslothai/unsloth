@@ -1850,7 +1850,6 @@ def test_the_tool_is_offered_only_by_name_to_a_seeing_model_in_the_ui(desktop, m
     assert "computer" not in _selected(None)
     assert "computer" not in _selected(["computer"], vision = False)
     assert "computer" not in _selected(["computer"], ui_events = False)
-    # A scheduled run streams no UI events, yet its Full access needs no approval card.
     with policy.unattended_computer_use(since = time.time()):
         assert "computer" in _selected(["computer"], ui_events = False)
         assert "computer" not in _selected(["computer"], ui_events = False, vision = False)
@@ -1964,7 +1963,6 @@ def test_the_permission_button_asks_the_backend_once(client, desktop, monkeypatc
 def away(desktop, monkeypatch):
     from core.inference.computer_use.backends import base
 
-    # Not zero: the idle reading and the clock are taken microseconds apart.
     monkeypatch.setattr(base, "_OWN_INPUT_SLACK_S", 0.005)
     desktop.user_input(seconds_ago = 600)
     return desktop

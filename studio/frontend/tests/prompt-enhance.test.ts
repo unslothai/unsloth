@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { enText } from "./helpers/en-text.ts";
 import { enhanceMaxTokens } from "../src/features/chat/utils/enhance-max-tokens.ts";
 import { readSrc } from "./helpers/kit.ts";
 
@@ -61,7 +62,9 @@ test("dictation waits for a running rewrite", () => {
 });
 
 test("Undo from another chat also rewrites that chat's saved draft", () => {
-  const undo = RUN.slice(RUN.indexOf('label: "Undo"'));
+  const undo = RUN.slice(
+    RUN.indexOf('label: translate("chatExtras.promptEnhance.undo")'),
+  );
   assert.match(undo, /target\(\)\?\.setText\(before\);/);
   assert.match(
     undo,
@@ -104,14 +107,17 @@ test("Shorten is a built-in option with its own icon and progress label", () => 
     ["improve", "rephrase", "shorten"],
   );
   assert.match(builtIns, /slightly shorter/i);
-  assert.match(MENU, /shorten: \{ verb: "Shortening", icon: ArrowShrink02Icon \}/);
-});
-
-test("Enhance prompt carries a New tag in the + menu", () => {
   assert.match(
     MENU,
-    /Enhance prompt\n\s*<span className="ml-auto[^"]*text-control-accent">\s*New\s*<\/span>/,
+    /shorten: \{\s*verb: "chatExtras\.promptEnhance\.builtIn\.shortening",[^}]*icon: ArrowShrink02Icon,\s*\}/,
   );
+  assert.equal(enText("chatExtras.promptEnhance.builtIn.shortening"), "Shortening...");
+});
+
+test("Enhance prompt shows no New tag in the + panel", () => {
+  assert.match(MENU, /<PlusItemText label=\{t\("settings\.chat\.menu\.enhancePrompt"\)\}/);
+  assert.doesNotMatch(MENU, /promptEnhance\.newBadge/);
+  assert.equal(enText("settings.chat.menu.enhancePrompt"), "Enhance prompt");
 });
 
 test("a pasted-text chip is part of the draft; other attachments are not", async () => {
@@ -150,7 +156,7 @@ test("Enhance prompt rewrites the pasted chips with the typed text and Undo brin
     done,
     /const left = settled \? \[\] : shown\.getState\(\)\.attachments;\n\s+const used = pastes\.filter\(\(paste\) =>\n\s+left\.some\(\(a\) => a\.id === paste\.id\),\n\s+\);\n\s+for \(const paste of used\) void shown\.attachment\(\{ id: paste\.id \}\)\.remove\(\);/,
   );
-  const undo = RUN.slice(RUN.indexOf('label: "Undo"'));
+  const undo = RUN.slice(RUN.indexOf('label: translate("chatExtras.promptEnhance.undo")'));
   assert.match(
     undo,
     /for \(const paste of used\) void target\(\)\?\.addAttachment\(paste\.file\);/,

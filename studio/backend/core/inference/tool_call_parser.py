@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import json
 import bisect
+import os
 import re
 from typing import Any, Optional
 
@@ -25,6 +26,7 @@ _markerless_execution_class = _tool_healing._markerless_execution_class
 # Flip the streaming buffer STREAMING->DRAINING so partial markup never leaks.
 TOOL_XML_SIGNALS = (
     "<tool_call>",
+    "<seed:tool_call>",
     "<function=",
     '<function name="',
     "<|python_tag|>",
@@ -198,19 +200,82 @@ NUDGE_TOOL_CALLS_STATUS = "Nudging tool calls"
 _ENDS_WITH_QUESTION = re.compile(r"[?？](?:[^\w?？.!。！\"'`”’)\]}]|_)*\Z")
 _SENTENCE_END = re.compile(r"[.!?。！？\n]")
 _LOOKUP_VERB = re.compile(r"(?i)\b(?:search|look(?:ing)?\s+up|google|query|browse|check)\b")
+_BEFORE_LAST_SENTENCE = re.compile(r"(?s).*(?:[.!?](?=\s)|[。！？\n](?=[^.!?。！？\n]))")
+_YOUR_INPUT = r"your\s+(?:reply|response|answer|input|decision|choice|feedback|instructions?|call|word|go-?ahead|ok(?:ay)?|approval|confirmation)\b"
+_HAND_BACK = re.compile(
+    r"(?i)\blet me know\s+(?:if|whether|when|once|how)\b.{0,40}?"
+    r"\b(?:(?:like|want|prefer)\s+me\s+to|approve|agree|ready|proceed|go ahead|ok(?:ay)?|fine|good)\b(?!-)"
+    r"|\b(?:please|kindly)\s+(?:confirm|approve)\b|^\W*confirm\s*(?:[.!,:]|\Z|(?:and|if|when|to\s+(?:proceed|continue|go ahead))\b)"
+    r"|\b(?:once|when|if|after|until|as soon as)\s+you(?:['’]ve|\s+have)?\s+"
+    r"(?:confirm|approve|agree|say so|say yes|say go|okay|ok|green-?light|sign off|are ready|['’]re ready"
+    r"|give\s+(?:me\s+)?(?:the\s+|your\s+|a\s+)?(?:go-?ahead|ok(?:ay)?|green light|nod|approval|permission))\b"
+    r"|\b(?:once|when|if|after|until|as soon as)\s+you(?:['’]ve|\s+have)?\s+"
+    r"(?:reply|respond|answer|decide|choose|pick|tell me|let me know|review(?:ed)?|had\s+a\s+(?:look|chance))\b"
+    r"(?:(?:\s+(?:it|them|this|that|these|those))?\s*(?:[.!,;:)]|\Z)|[^.!?\n]{0,60}?,\s*(?:i['’]ll|i\s+will)\b)"
+    r"|(?:^\W*|\b(?:please|just|simply|kindly|you(?:\s+can|\s+could)?)\s+)(?:reply|respond|answer|type|say)\s+(?:with\s+)?[\"'“‘`]?(?:yes|go|ok(?:ay)?|proceed|confirm)\b"
+    r"|\bsay the word\b|\bready when you are\b|\bwait(?:ing)?\s+(?:(?:for|on)\s+you\b|(?:until|till)\s+you\b|(?:for|on)\s+"
+    + _YOUR_INPUT
+    + r")"
+    r"|(?:^\W*|(?:[,;:—–]|\s-)\s*|\b(?:please|just|simply|kindly|you(?:\s+can|\s+could)?)\s+)(?:let me know|tell me)\b(?!\s+(?:if|whether)\b)[^.!?\n]{0,60}?\b(?:and|then)\s+(?:i['’]ll|i\s+will)\b"
+    r"|^\W*if\s+(?:you(?:['’]d|\s+would)?\s+(?:like|want|prefer)(?:\s+me\s+to|(?=\s*,))|you(?:['’]re|\s+are)\s+(?:ok(?:ay)?|happy|fine|good)"
+    r"|(?:that|this|these|those)\s+(?:works\s+for\s+you|looks?\s+(?:good|right|ok(?:ay)?|fine)\s+to\s+you|sounds?\s+(?:good|right|ok(?:ay)?|fine))|(?:that|this)(?:\s+is|['’]s)\s+(?:ok(?:ay)?|fine)\s+(?:with|for|by)\s+you)\b"
+    r"(?=[^.!?\n]{0,60}?\b(?:i['’]ll|i\s+will)\b(?!\s+also\b))"
+    r"|\b(?:i['’]ll|i\s+will)\b(?!\s+also\b)(?:(?!\b(?:i['’]ll|i\s+will|also)\b)[^.!?\n]){0,120}?\bif\s+you(?:['’]d|\s+would)?\s+(?:like|want|prefer)(?:\s+me\s+to)?\W*\Z"
+    r"|\b(?:i['’]ll|i\s+will|i['’]m|i\s+am)\s+(?:hold(?:ing)?\s+off|stand(?:ing)?\s+by)\W*\Z"
+    r"|\b(?:hold(?:ing)?\s+off|stand(?:ing)?\s+by)\b(?:[^.!?\n]{0,60}?\b(?:(?:until|till)\s+you\b|(?:for|on)\s+"
+    + _YOUR_INPUT
+    + r"))"
+    r"|\bhear\s+(?:back\s+)?from\s+you\b|(?:^\W*|\bi['’]ll\s+|\bi\s+will\s+)wait\s+to\s+hear(?:\s+back)?\W*\Z"
+    r"|\b(?:(?:i['’]ll|i\s+will)\s+wait|(?:i['’]m|i\s+am)\s+waiting)(?:\s+here)?\W*\Z"
+    r"|^[^\w\"'“‘`]*(?:approve(?:\s+(?:it|them|this|these|those))?,?\s+(?:and|then)\s+(?:i['’]ll|i\s+will)|give\s+me\s+(?:the\s+|a\s+)?(?:go-?ahead|ok(?:ay)?|green light|nod))\b"
+    r"|\b(?:need|require|get|await|awaiting|wait(?:ing)?\s+for|without|until|after|pending|on)\s+your\s+(?:go-?ahead|approval|confirmation|permission|consent|ok(?:ay)?|green light|sign-?off)"
+    r"(?=\s*(?:[.!,;:)]|\Z|before\b|first\b|to\b|and\b))"
+    r"|\b(?:would you like|do you want)\s+me\s+to\b|^\W*(?:want me to|shall i|should i)\b"
+)
+_IF_SO = re.compile(r"(?i)\W*if\s+(?:so|yes)\b")
+_ASKS_USER = re.compile(
+    r"(?i)\byour?\b|^\W*(?:(?:does|do|is|are)\s+)?(?:(?:that|this|these|those)(?:\s+\w+)?\s+)?(?:look|sound|seem)s?\s+(?:good|right|ok(?:ay)?|fine)\b"
+    r"|^\W*(?:are\s+we\s+)?(?:ready|good)\s+to\s+(?:go|proceed|continue|apply)\b"
+)
+# Quoted text is content (a query, a file line), not a request: masked at equal length, keeping the first word for 'reply "yes"'.
+_QUOTED = re.compile(r"\"[^\"\n]*\"|“[^”\n]*”|`[^`\n]*`|(?<!\w)'(?:[^'\n]|(?<=\w)'(?=\w))*'(?!\w)")
+
+
+def _mask_quote(match: re.Match) -> str:
+    quoted = match.group(0)
+    first = re.match(r"[\w'’-]*", quoted[1:-1]).group()
+    return (quoted[0] + first).ljust(len(quoted) - 1) + quoted[-1]
 
 
 def is_short_intent_without_action(text: str, *, shown: bool = True) -> bool:
     stripped = text.strip()
-    if not 0 < len(stripped) < REPROMPT_MAX_CHARS:
+    if not 0 < len(stripped) < REPROMPT_MAX_CHARS or INTENT_SIGNAL.search(stripped) is None:
         return False
-    # A nudge would answer a question shown to the user as yes (#21660); one left only in reasoning is still nudged.
-    question = _ENDS_WITH_QUESTION.search(stripped) if shown else None
-    if question is not None:
-        last = _SENTENCE_END.split(stripped[: question.start()])[-1]
-        if not (INTENT_SIGNAL.search(last) and _LOOKUP_VERB.search(last)):
+    # A nudge would answer a shown request as yes, even with "(yes/no)" after it (#21660); reasoning-only is still nudged.
+    tail = stripped if shown else ""
+    masked = _QUOTED.sub(_mask_quote, tail)
+    while tail:
+        question = _ENDS_WITH_QUESTION.search(tail)
+        if question is not None:
+            last = _SENTENCE_END.split(tail[: question.start()])[-1]
+            return bool(INTENT_SIGNAL.search(last) and _LOOKUP_VERB.search(last))
+        head = _BEFORE_LAST_SENTENCE.match(masked)
+        start = head.end() if head else 0
+        if _HAND_BACK.search(masked[start:]):
             return False
-    return INTENT_SIGNAL.search(stripped) is not None
+        # "If so" is a hand-back only when the question before it asks the user.
+        if _IF_SO.match(masked[start:]):
+            asked = masked[:start].rstrip()
+            if asked.endswith(("?", "？")):
+                before = _BEFORE_LAST_SENTENCE.match(asked[:-1])
+                question = asked[before.end() if before else 0 :]
+                if _HAND_BACK.search(question) or _ASKS_USER.search(question):
+                    return False
+        if INTENT_SIGNAL.search(tail[start:]):
+            return True
+        tail = tail[:start].rstrip()
+        masked = masked[: len(tail)]
+    return True
 
 
 # Leading marks are kept unless quotes/brackets, so ".NET", "C++" and "C#" stay distinct.
@@ -1341,6 +1406,20 @@ def _strip_minimax_calls(text: str, *, final: bool) -> str:
     return "".join(out)
 
 
+def _strip_seed_calls(text: str, *, final: bool) -> str:
+    """Strip <seed:tool_call> wrappers; an unclosed one takes its tail with it only when ``final``."""
+    out, pos = [], 0
+    while (start := text.find("<seed:tool_call>", pos)) >= 0:
+        end = text.find("</seed:tool_call>", start)
+        if end < 0:
+            out.append(text[pos:start] if final else text[pos:])
+            return "".join(out)
+        out.append(text[pos:start])
+        pos = end + len("</seed:tool_call>")
+    out.append(text[pos:])
+    return "".join(out)
+
+
 def strip_segment(
     segment: str,
     *,
@@ -1360,6 +1439,7 @@ def strip_segment(
     seg = _strip_function_xml_calls(seg, final = seg_final)
     # GLM 4.x: scan to the real </tool_call> so a literal one inside a value is data; Qwen <tool_call>{json} is left to the regex arms.
     seg = _strip_glm_calls(seg, final = seg_final)
+    seg = _strip_seed_calls(seg, final = seg_final)
     pats = _TOOL_ALL_PATS if seg_final else _TOOL_CLOSED_PATS
     required_pairs = (
         ("</tool_call>", "<tool_call>"),
@@ -1446,6 +1526,7 @@ _STRIP_SENTINELS = (
     "<|python_tag|>",  # Llama-3 built-in tools
     "<|content_invoke_tool_json|>",
     "<minimax:tool_call>",
+    "<seed:tool_call>",
     "<｜",  # DeepSeek's full-width pipe opens every one of its markers
     "<think",  # reasoning segmentation
     "</think",
@@ -1469,6 +1550,7 @@ _OPEN_CALL_TRIGGERS = (
     "[TOOL_CALLS]",
     "[ARGS]",
     "<minimax:tool_call>",
+    "<seed:tool_call>",
     "<｜",
     "<think",
     "</think",
@@ -1495,6 +1577,109 @@ def _promotable_gemma_call_pos(text: str, start: int, enabled_tool_names) -> int
     return -1
 
 
+# Streaming scans skip trigger literals that cannot start a call (``#include <functional>``,
+# a ``call: dict`` annotation, an orphan ``</param>``). UNSLOTH_STUDIO_STREAM_SCAN_FAST=0
+# restores the literal searches exactly. Read once at import; the route imports this value.
+_STREAM_SCAN_FAST = os.environ.get("UNSLOTH_STUDIO_STREAM_SCAN_FAST", "1").strip() != "0"
+# A word continuation as in #include <functional> cannot open an XML call.
+# At end of buffer, wait for the next character. Both streaming scans overlap
+# by more than len("<function"), so a split '=' or whitespace is still seen.
+_STREAM_FUNCTION_MARKER = re.compile(r"<function(?=\W)")
+
+
+# Usage synopses ("COMMAND [ARGS]...") pass without full strips; real calls still fall back.
+_STREAM_PLAIN_ARGS = os.environ.get("UNSLOTH_STUDIO_STREAM_PLAIN_ARGS", "1").strip() != "0"
+_PLAIN_ARGS_OTHER = tuple(s for s in _STRIP_SENTINELS if s not in ("[ARGS]", "call")) + (
+    "</tool_call",
+    "</function",
+    "[/TOOL_CALLS]",
+    "</param",
+    _BLOCKED_BODY_MASK,
+)
+_PLAIN_ARGS_OVERLAP = max(map(len, _PLAIN_ARGS_OTHER)) - 1
+# A name before [ARGS], or a bare "call" (its colon may follow any whitespace), can open a call.
+_PLAIN_ARGS_AMBIGUOUS = re.compile(r"(?<=[\w-])\[ARGS\]|call(?<!\wcall)")
+
+
+def _stream_plain_args_until(checked: int, text: str) -> int:
+    """Length proved unchanged by both strips, or -1 to defer to them until reset."""
+    if not checked and "[ARGS]" not in text:
+        return -1
+    start = max(0, checked - _PLAIN_ARGS_OVERLAP)
+    if any(text.find(other, start) >= 0 for other in _PLAIN_ARGS_OTHER):
+        return -1
+    # Search on the original string so the lookbehind can see before start.
+    if _PLAIN_ARGS_AMBIGUOUS.search(text, start) is not None:
+        return -1
+    return len(text)
+
+
+_STREAM_TAG_MENTIONS = (
+    _STREAM_SCAN_FAST and os.environ.get("UNSLOTH_STUDIO_STREAM_TAG_MENTIONS", "1").strip() != "0"
+)
+_MENTION_TRIGGERS = _PLAIN_ARGS_OTHER + ("[ARGS]",)
+_MENTION_CALL = re.compile(r"call(?<!\wcall)\s*(?=:|\Z)")
+
+
+class _StreamTagMentions:
+    """Unchanged only while all triggers sit inside completed mentions; closed spans stay closed."""
+
+    __slots__ = ("seen", "resume", "checks", "misses", "hits")
+
+    def __init__(self):
+        self.seen = self.checks = self.misses = self.hits = 0
+        self.resume = -1
+
+    def _clean(self, text: str, start: int) -> bool:
+        if any(text.find(s, start) >= 0 for s in _MENTION_TRIGGERS):
+            return False
+        # A Gemma colon can follow arbitrarily much whitespace. Keep a pending word in range.
+        call = _MENTION_CALL.search(text, start)
+        if call is not None and call.end() < len(text):
+            return False
+        self.resume = max(start, len(text) - _PLAIN_ARGS_OVERLAP)
+        if call is not None:
+            self.resume = min(self.resume, call.start())
+        self.hits += 1
+        if self.hits == 1:
+            import logging
+            logging.getLogger(__name__).debug("Studio stream tag mentions: incremental hits=1")
+        return True
+
+    def unchanged(self, text: str) -> bool:
+        old, self.seen = self.seen, len(text)
+        if self.resume >= 0 and self._clean(text, self.resume):
+            return True
+        self.resume = -1
+        # 16 misses in a row (real markup) stop all checks; a new mention needs a new backtick.
+        if self.misses >= 16 or text.find("`", old) < 0:
+            return False
+        self.checks += 1
+        self.misses += 1
+        spans = _tool_healing.tag_mention_spans(text)
+        if not spans or _BLOCKED_BODY_MASK in text:
+            return False
+        parts = []
+        prev = 0
+        for lo, hi in spans:
+            parts.append(text[prev:lo])
+            parts.append(" " * (hi - lo))
+            prev = hi
+        parts.append(text[prev:])
+        if not self._clean("".join(parts), 0):
+            return False
+        self.resume = max(prev, self.resume)
+        self.misses = 0
+        return True
+
+
+def _stream_function_pos(text: str, start: int) -> int:
+    if not _STREAM_SCAN_FAST:
+        return text.find("<function", start)
+    match = _STREAM_FUNCTION_MARKER.search(text, start)
+    return match.start() if match else -1
+
+
 def _first_sentinel(
     text: str,
     start: int,
@@ -1505,7 +1690,11 @@ def _first_sentinel(
     for sentinel in _STRIP_SENTINELS:
         if sentinel == _GEMMA_BARE_SENTINEL:
             continue
-        found = text.find(sentinel, start)
+        found = (
+            _stream_function_pos(text, start)
+            if sentinel == "<function"
+            else text.find(sentinel, start)
+        )
         if found >= 0 and (best < 0 or found < best):
             best = found
     at = start
@@ -1601,6 +1790,8 @@ class StreamingMarkupStripper:
         "_seen_head",
         "_seen_mid",
         "_seen_tail",
+        "_mentions",
+        "_args_checked",
         "_gate_on",
         "_gate_out",
         "_gate_dead",
@@ -1634,6 +1825,8 @@ class StreamingMarkupStripper:
         self._open_at = -1
         self._open_scanned = 0
         # Length and both end samples of the last buffer, never the buffer itself: see ``_note``
+        self._mentions = _StreamTagMentions() if _STREAM_TAG_MENTIONS else None
+        self._args_checked = 0 if _STREAM_SCAN_FAST and _STREAM_PLAIN_ARGS else -1
         self._seen_len = -1
         self._seen_head = ""
         self._seen_mid = ""
@@ -1890,6 +2083,12 @@ class StreamingMarkupStripper:
                     self._scanned_upto = found
                     return self._unchanged(text)
                 self._first = found - self._floor
+            if self._args_checked >= 0 and not self._floor:
+                self._args_checked = _stream_plain_args_until(self._args_checked, text)
+                if self._args_checked >= 0:
+                    return self._unchanged(text)
+            if self._mentions is not None and not self._floor and self._mentions.unchanged(text):
+                return self._unchanged(text)
             state = self._think_block(text, self._floor + self._first)
             if state == "open":
                 return self._unchanged(text)

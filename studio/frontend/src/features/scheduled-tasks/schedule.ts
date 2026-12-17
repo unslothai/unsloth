@@ -66,13 +66,11 @@ export interface ScheduleForm {
   windowFrom: string;
   windowTo: string;
   hourDays: number[];
-  /** "" = never. */
   until: string;
 }
 
 const CLOCK = /^([01]\d|2[0-3]):[0-5]\d$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
-/** Mirrors the server: a real calendar day from 1970 to 2999. */
 const START_DAY = /^(19[7-9]\d|2\d{3})-\d{2}-\d{2}$/;
 
 export function isLocalDay(value: string): boolean {
@@ -92,7 +90,6 @@ function isWorkdays(days: readonly number[]): boolean {
   return days.length === WORKDAYS.length && WORKDAYS.every((day) => days.includes(day));
 }
 
-/** Midnight UTC on the calendar day `at` falls on in `timeZone`. */
 function zoneDayStart(at: number, timeZone?: string): number {
   const parts = dateFormat("en-US", { timeZone, year: "numeric", month: "numeric", day: "numeric" }).formatToParts(at);
   const part = (type: string) => Number(parts.find((entry) => entry.type === type)?.value);
@@ -113,7 +110,6 @@ export function formUsesStart(form: ScheduleForm): boolean {
   return form.repeat === "custom" && form.every > 1;
 }
 
-/** Elapsed hourly runs use the zone only to check an end date. */
 export function formUsesZone(form: ScheduleForm): boolean {
   return form.repeat !== "hourly" || form.windowed || form.until !== "";
 }
@@ -124,7 +120,6 @@ export function nextMonthDateKey(now: Date, timeZone?: string): string {
   return new Date(Date.UTC(year, month, Math.min(day, lastDay))).toISOString().slice(0, 10);
 }
 
-/** For a new task only: re-dates untouched defaults onto the new zone's calendar. */
 export function rezoneForm(form: ScheduleForm, now: Date, from: string, to: string): ScheduleForm {
   const before = defaultScheduleForm(now, from);
   const after = defaultScheduleForm(now, to);
@@ -216,7 +211,6 @@ function scheduleBody(form: ScheduleForm): TaskSchedule {
       if (!form.windowed) return { kind: "hourly", hours: form.hours };
       const days = sortedDays(form.hourDays);
       const some = days.length < ISO_WEEKDAYS.length;
-      // Whole-day on some days is the days-only form.
       const wholeDay = form.windowFrom === "00:00" && form.windowTo === "23:59";
       return {
         kind: "hourly",
@@ -312,7 +306,6 @@ export function formatInterval(every: number, unit: IntervalUnit, locale: string
   return unitFormat(locale, unit).format(every);
 }
 
-/** The unit's name for a count ("weeks"); a dual that drops the number is read at 10. */
 export function intervalUnitName(unit: IntervalUnit, every: number, locale: string): string {
   const format = unitFormat(locale, unit);
   const count = Number.isInteger(every) && every > 0 ? every : 2;
@@ -386,7 +379,6 @@ export function formatWeekdays(days: readonly number[], locale: string): string 
   );
 }
 
-/** Round-trips through the form so equivalent schedules compare equal. */
 function canonical(schedule: TaskSchedule): string {
   return JSON.stringify(scheduleFromForm(formFromSchedule(schedule, new Date(0))));
 }
@@ -551,7 +543,6 @@ export interface TaskToolForm {
   code: boolean;
   computer: boolean;
   skillsOn: boolean;
-  /** Kept while skills are off, so turning them back on keeps the list. */
   skills: "*" | string[];
   access: TaskAccess;
   sandboxLevel: TaskSandboxLevel;
@@ -625,7 +616,6 @@ export function taskToolPatch(task: ScheduledTask, form: TaskToolForm): TaskTool
   if (!sameItems(formTools(saved), formTools(form))) patch.tools = formTools(form);
   const skills = formSkills(form);
   if (!sameSkills(formSkills(saved), skills)) patch.skills = skills;
-  // Access applies only to Code and computer use; its row is hidden with both off.
   const effective = (tools: TaskToolForm) => (tools.code || tools.computer ? tools.access : "sandboxed");
   const access = effective(form);
   if (access !== effective(saved)) patch.access = access;

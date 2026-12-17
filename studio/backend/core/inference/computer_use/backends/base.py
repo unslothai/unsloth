@@ -10,7 +10,6 @@ import time
 from dataclasses import dataclass
 from typing import Any, Optional
 
-# An OS idle reading within this of the tool's own last input is that input, not the user's.
 _OWN_INPUT_SLACK_S = 0.5
 
 
@@ -51,22 +50,15 @@ class Backend:
     name = "none"
     shortcut_modifier = "ctrl"
     os_name = "this computer"
-    # time.time() of the tool's last posted input; tool.py stamps it.
     last_synthetic_input_at: float = 0.0
-    # Same, for input a chat posted, not a scheduled run: someone may be watching.
     last_chat_input_at: float = 0.0
-    # The user's last input as last seen; kept while the tool's own input is newer.
     _user_input_at: Optional[float] = None
-    # The list route and a run's tool thread both update _user_input_at.
     _user_input_lock = threading.Lock()
 
     def _seconds_since_any_input(self) -> Optional[float]:
-        """The OS idle reading, the tool's own input included; None when this desktop can't tell."""
         return None
 
     def seconds_since_user_input(self) -> Optional[float]:
-        """Seconds since input the tool didn't post itself, or None when this desktop can't tell."""
-        # The reading is inside the lock too, so an older reading never lands after a newer one.
         with self._user_input_lock:
             try:
                 idle = self._seconds_since_any_input()
@@ -79,7 +71,6 @@ class Backend:
             if last > self.last_synthetic_input_at + _OWN_INPUT_SLACK_S:
                 self._user_input_at = last
             elif self._user_input_at is None:
-                # The newest input is the tool's own, so the user's came no later than it.
                 self._user_input_at = last - _OWN_INPUT_SLACK_S
             return now - self._user_input_at
 

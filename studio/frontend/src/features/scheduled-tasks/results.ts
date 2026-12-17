@@ -218,7 +218,6 @@ export function runErrorText(
   run: { errorCode: string | null; error: string | null },
   t: Translate,
 ): string {
-  // Other reasons are worded only by the server's text.
   if (run.errorCode === "computer_unavailable" && run.error?.trim()) return run.error.trim();
   const key = run.errorCode ? ERROR_KEYS[run.errorCode] : undefined;
   if (key) return t(key);

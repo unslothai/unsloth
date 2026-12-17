@@ -368,8 +368,6 @@ class _Run:
         return gx, gy
 
     def _post(self, send: Any, *args: Any) -> Any:
-        """Posts input, stamping it after the OS saw it, also when the call fails partway."""
-        # Rechecked just before posting, so a touch since the last check isn't posted over.
         if policy.user_is_back(self.backend):
             raise _UserBack()
         # So an idle read on another thread mid-post doesn't take it for the user's.

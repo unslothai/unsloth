@@ -935,6 +935,32 @@ def _detach_hf_quantizers(model):
     return detached
 
 
+@contextmanager
+def _gguf_dense_load_saveable(model):
+    """Detach a dense GGUF load's quantizer and config: save_pretrained refuses one, the converter doesn't know the other."""
+    from unsloth.models.gguf_packed import is_gguf_dense_load
+
+    if not is_gguf_dense_load(model):
+        yield
+        return
+    detached = _detach_hf_quantizers(model)
+    config = model.config
+    popped = []
+    for cfg in {
+        id(config): config,
+        id(config.get_text_config()): config.get_text_config(),
+    }.values():
+        if "quantization_config" in vars(cfg):
+            popped.append((cfg, vars(cfg).pop("quantization_config")))
+    try:
+        yield
+    finally:
+        for cfg, value in popped:
+            cfg.quantization_config = value
+        for owner, quantizer in detached:
+            owner.hf_quantizer = quantizer
+
+
 def _merge_needs_cache_purge(model, *directories):
     """True unless every directory (the destination and the spill location, which may sit on
     different disks) measurably holds twice the 16-bit checkpoint. Unmeasurable purges."""
@@ -1700,6 +1726,18 @@ def _release_nf4_dequant_cache():
     clear_dequant_cache()
 
 
+def _host_memory_bytes():
+    try:
+        from unsloth_zoo.memory_budget import host_memory_bytes
+        total, available = host_memory_bytes()
+        if available is not None:
+            return (int(total) if total is not None else int(available)), int(available)
+    except Exception:
+        pass
+    vm = psutil.virtual_memory()
+    return int(vm.total), int(vm.available)
+
+
 @_model_parallel_refuses_save("unsloth_save_model")
 @_normalize_tied_weights_keys_for_save
 @torch.inference_mode
@@ -2018,7 +2056,7 @@ def unsloth_save_model(
 
     print("Unsloth: Merging 4bit and LoRA weights to 16bit...")
 
-    max_ram = psutil.virtual_memory().available
+    _host_ram_total, max_ram = _host_memory_bytes()
     sharded_ram_usage = 5 * 1024 * 1024 * 1024
     if type(max_shard_size) is str:
         gb_found = re.match(r"([0-9]{1,})[\s]{0,}GB", max_shard_size, flags = re.IGNORECASE)
@@ -2066,7 +2104,7 @@ def unsloth_save_model(
     print(
         f"Unsloth: Will use up to "
         f"{round(max_ram / 1024 / 1024 / 1024, 2)} out of "
-        f"{round(psutil.virtual_memory().total / 1024 / 1024 / 1024, 2)} RAM for saving."
+        f"{round(_host_ram_total / 1024 / 1024 / 1024, 2)} RAM for saving."
     )
 
     if IS_KAGGLE_ENVIRONMENT:
@@ -3352,7 +3390,7 @@ def save_to_gguf(
                 for f in initial_files
                 if "-mmproj" not in os.path.basename(f).lower()
             )
-            mem_ok = psutil.virtual_memory().available >= int(2.5 * base_bytes)
+            mem_ok = _host_memory_bytes()[1] >= int(2.5 * base_bytes)
         except Exception:
             mem_ok = False
         # Independent llama-quantize runs can overlap, capped at 2 workers. Sequential when streaming logs, on Kaggle/Colab, when RAM is tight, or when the kill switch is set.
@@ -4666,6 +4704,12 @@ def _gguf_reuses_loaded_checkpoint(model, state_dict = None):
     # The loaded folder holds the stock MTP head; a trained one needs a fresh checkpoint.
     if _attached_mtp_head(model) is not None:
         return False
+    # A packed GGUF folder is not a reusable checkpoint: the export writes its dequantized base (write_gguf_dense_base).
+    # A dense GGUF load keeps its weights only in memory: its folder has no safetensors.
+    from unsloth.models.gguf_packed import is_gguf_dense_load, is_gguf_packed_model
+
+    if is_gguf_packed_model(model) or is_gguf_dense_load(model):
+        return False
     # A ModelScope load keeps its snapshot here, since `_name_or_path` holds the repo id (#3726).
     name_or_path = getattr(model, "_unsloth_modelscope_snapshot", None) or getattr(
         getattr(model, "config", None), "_name_or_path", None
@@ -5719,7 +5763,7 @@ def unsloth_save_pretrained_gguf(
                 os.makedirs(save_directory, exist_ok = True)
                 # `gguf_directory` can point anywhere, and freeing bytes on one filesystem does nothing for a quantize pass writing to another: without this the merge could be deleted for a destination it cannot help, data gone and the export still out of space.
                 try:
-                    with _internal_mtp_save():
+                    with _internal_mtp_save(), _gguf_dense_load_saveable(self):
                         self.save_pretrained(save_directory, state_dict = state_dict)
                     _stitch_mtp_head(self, save_directory)
                     if tokenizer is not None:
@@ -5931,8 +5975,11 @@ def _move_aside_lora_adapter(save_directory):
         suffix += 1
         target = os.path.join(directory, f"lora_adapter_before_merge_{suffix}")
     os.makedirs(target)
+    from ._gguf_load import ADAPTER_GGUF_RECORD
+
     moved = []
-    for name in _LORA_ADAPTER_FILES:
+    # Sidecars a reload of the adapter reads: the GGUF base record and a trained MTP head.
+    for name in _LORA_ADAPTER_FILES + (ADAPTER_GGUF_RECORD, "mtp_head.safetensors"):
         source = os.path.join(directory, name)
         if os.path.isfile(source):
             os.replace(source, os.path.join(target, name))
@@ -6960,6 +7007,28 @@ def _is_glm5_next_config(config) -> bool:
     return getattr(text, "model_type", None) == "glm5_next_text"
 
 
+def _lora_gguf_adapter_name(model):
+    peft_config = getattr(model, "peft_config", None) or {}
+    active = getattr(model, "active_adapters", None)
+    if callable(active):
+        active = active()
+    if isinstance(active, str):
+        active = [active]
+    active = [a for a in (active or []) if a in peft_config]
+    if len(active) > 1:
+        raise NotImplementedError(
+            f"Unsloth: a LoRA GGUF holds one adapter, but {active} are active. Call `model.set_adapter(name)` "
+            "to pick one, or export the merged model as GGUF instead."
+        )
+    if active:
+        return active[0]
+    return "default" if "default" in peft_config or not peft_config else next(iter(peft_config))
+
+
+def _lora_gguf_adapter_dir(root, adapter = "default"):
+    return root if adapter == "default" else os.path.join(root, adapter)
+
+
 def _lora_gguf_converter_input(
     model,
     tokenizer,
@@ -6979,11 +7048,12 @@ def _lora_gguf_converter_input(
 
     if not getattr(model, "peft_config", None):
         return lora_dir
-    source = lora_dir
+    adapter = _lora_gguf_adapter_name(model)
+    source = _lora_gguf_adapter_dir(lora_dir, adapter)
     with lora_saved_relative_to_original_base(model) as rewritten_base:
         if rewritten_base:
             save_lora_to_custom_dir(model, tokenizer, scratch_dir)
-            source = scratch_dir
+            source = _lora_gguf_adapter_dir(scratch_dir, adapter)
     with open(os.path.join(source, "adapter_config.json"), encoding = "utf-8") as f:
         config = json.load(f)
     init = config.get("init_lora_weights")
@@ -7004,12 +7074,12 @@ def _lora_gguf_converter_input(
     # LoRA-GA saves in the converted form on its own (_unsloth_residual_save).
     converted_save = rewritten_base or getattr(model, "_unsloth_residual_save", False)
     converted = (
-        {n for _, _, n in _residual_lora_rows(model, {"default"})} if converted_save else set()
+        {n for _, _, n in _residual_lora_rows(model, {adapter})} if converted_save else set()
     )
     live = {
         n: m
         for n, m in model.named_modules()
-        if isinstance(getattr(m, "scaling", None), dict) and "default" in m.scaling
+        if isinstance(getattr(m, "scaling", None), dict) and adapter in m.scaling
     }
     from transformers.pytorch_utils import Conv1D
 
@@ -7031,8 +7101,8 @@ def _lora_gguf_converter_input(
         module = live.get(prefix) if prefix not in converted else None
         # Live rank: an expert stack's rank_pattern key names its parameter, not this prefix. Converted factors are
         # saved at rank 2r with r / alpha doubled, so they keep the saved config.
-        if module is not None and "default" in getattr(module, "r", {}):
-            r, scale = module.r["default"], module.scaling["default"]
+        if module is not None and adapter in getattr(module, "r", {}):
+            r, scale = module.r[adapter], module.scaling[adapter]
         else:
             r = ranks.get(get_pattern_key(ranks, name), config["r"])
             scale = alphas.get(get_pattern_key(alphas, name), alpha) / (r**0.5 if rslora else r)
@@ -7388,12 +7458,16 @@ def _unsloth_save_lora_gguf(
             )
         if inkling2:
             # The converter maps Inkling 2's original checkpoint names, PEFT saves transformers names.
+            active_adapter = _lora_gguf_adapter_name(model)
+            unmodified_dir = _lora_gguf_adapter_dir(lora_dir, active_adapter)
             converted = ()
-            if converter_input != lora_dir or getattr(model, "_unsloth_residual_save", False):
+            if os.path.normpath(converter_input) != os.path.normpath(unmodified_dir) or getattr(
+                model, "_unsloth_residual_save", False
+            ):
                 from .models._utils import _residual_lora_rows
-                converted = {n for _, _, n in _residual_lora_rows(model, {"default"})}
+                converted = {n for _, _, n in _residual_lora_rows(model, {active_adapter})}
             converter_input = inkling2_dir = inkling2_lora_gguf_adapter(
-                model, converter_input, converted = converted
+                model, converter_input, converted = converted, adapter_name = active_adapter
             )
         elif expert_targets:
             converter_input = (
@@ -8465,6 +8539,14 @@ def unsloth_generic_save(
     if save_method in ("merged_4bit_forced", "forced_merged_4bit"):
         save_method = "merged_4bit"
 
+    if (
+        not push_to_hub
+        and not _is_adapter_save_method(save_method)
+        and is_main_process
+        and _is_main_rank()
+    ):
+        _move_aside_lora_adapter(save_directory)
+
     # Full-finetuned models have no adapters to merge, so fall back to save_pretrained, mirroring the torchao and GGUF save paths.
     _is_peft = isinstance(model, PeftModel)
     if not _is_peft:
@@ -8706,7 +8788,12 @@ def unsloth_generic_save(
             if in_place and getattr(model.config, "quantization_config", None):
                 from .models.fsdp2_save import merge_4bit_lora_layer_by_layer
                 streamed = merge_4bit_lora_layer_by_layer(model)
-            relative = nullcontext() if in_place else lora_relative_to_original_base(model)
+            # A GGUF merge base is the live (residual-init rewritten) base, not the original checkpoint.
+            relative = (
+                nullcontext()
+                if in_place or _gguf_resolver is not None
+                else lora_relative_to_original_base(model)
+            )
             with relative, _unmerge_flags_on_error(streamed):
                 merge_and_overwrite_lora(
                     _gguf_resolver or _merge_base_resolver(in_place),

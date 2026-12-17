@@ -41,7 +41,6 @@ class VirtualBackend(Backend):
             )
 
     def user_input(self, seconds_ago: float = 0.0) -> None:
-        """Test hook: the user touched the mouse or keyboard; turns idle reporting on."""
         with self._lock:
             self.last_input_at = time.time() - seconds_ago
 

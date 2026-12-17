@@ -129,7 +129,6 @@ class MacBackend(Backend):
         self._lib, self._cf = _load()
 
     def _seconds_since_any_input(self) -> Optional[float]:
-        # kCGEventSourceStateCombinedSessionState, kCGAnyInputEventType.
         return float(self._lib.CGEventSourceSecondsSinceLastEventType(0, 0xFFFFFFFF))
 
     def _preflight(self, name: str) -> Optional[bool]:

@@ -17,6 +17,14 @@ in Unsloth Studio's Python package or desktop build.
    Lab repository, then to install MCP. Alternatively, search **MCP** in
    **Get Extensions** after adding the repository.
 4. Enable and start the add-on bridge, keep Blender open, then **Test connection**.
+   A Blender that is not on `PATH` (an unpacked Linux tarball) shows as not found
+   until this test reaches it.
+
+**Enable Blender MCP** also turns MCP on in the current chat. Every chat keeps its
+own MCP setting, so in another chat turn MCP on from the **+** menu. If the model
+looks for Blender or runs `pip install bpy` in its sandbox, that chat has no
+Blender tools: MCP is off there, or its project limits the MCP servers. The
+**Editor preview** panel below is a separate add-on; scene edits do not need it.
 
 A green dot means Blender is connected; amber means only the MCP server is connected.
 Setup help stays in the same Blender entry. Advanced settings configure the bridge
@@ -126,8 +134,10 @@ move actors and save a separate level for each chat.
 
 A server can expose dozens of tools with long descriptions and deeply nested
 parameter schemas: Notion's catalog alone is about 65,000 tokens. Every tool is
-listed in full while the catalog takes at most a tenth of the loaded local model's
-context window. External providers always get the full listing.
+listed in full while the catalog takes at most a tenth of the model's context
+window. An external connection is sized against the smaller of its configured and
+served windows, or its provider catalog's; with no known window, and on a ChatGPT
+subscription, it gets the full listing.
 
 Past that, Unsloth searches tools the way Claude Code and Codex do. The model gets
 `mcp_tool_search`, whose description names every tool with a one-line summary,

@@ -670,6 +670,10 @@ function reconcileTensorSplit(..._a: any[]) { return null; }
 function saveSpeculativeType(_x: any) {}
 function persistGpuMemoryModeOnLoad(..._a: any[]) {}
 function reasoningCapsFromLoad(_x: any) { return {}; }
+function noteLoadedModelReasoningMode(..._a: any[]) {}
+function pinnedReasoningEnabled(_x: any) { return null; }
+function reasoningDefaultOnLoad(_id: any, supports: boolean) { return supports; }
+function resolveReasoningEnabledOnLoad(_x: any) { return false; }
 function resolveToolsEnabledOnLoad(_x: any) { return {}; }
 function loadedGpuMemoryFields(_x: any) { return {}; }
 function resolveLoadedSpeculativeSettings(_x: any) { return {}; }

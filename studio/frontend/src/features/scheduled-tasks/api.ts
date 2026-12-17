@@ -23,7 +23,6 @@ export type TaskReasoningEffort =
   | "max";
 
 export type TaskTool = "web_search" | "code" | "computer";
-/** "*" is every enabled skill. */
 export type TaskSkills = "*" | string[];
 export type TaskAccess = "sandboxed" | "full";
 export type TaskSandboxLevel = "high" | "low";
@@ -138,7 +137,6 @@ export interface ScheduledTaskList {
   tasks: ScheduledTask[];
   now: number;
   computerUseUnavailable: string | null;
-  /** "other" shows computerUseUnavailable's text. */
   computerUseUnavailableCode?: "off" | "no_idle_time" | "other" | null;
 }
 
