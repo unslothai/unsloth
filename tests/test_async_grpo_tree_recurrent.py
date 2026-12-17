@@ -69,6 +69,8 @@ NAMES = (
     "_tree_gdn_plan",
     "record_tree_namespace_patch",
     "_stock_patch_tree",
+    "_wraps_tree_wrapper",
+    "release_tree_namespace_patches",
     "_patch_tree_recurrent_namespace",
     "_unsloth_patch_tree_recurrent",
 )
@@ -790,3 +792,42 @@ def test_async_grpo_trainer_init_accepts_a_lora_hybrid(family, monkeypatch, tmp_
     marker = "_unsloth_tree_recurrent" if new_api else "_unsloth_tree_gdn"
     for name in spec["names"]:
         assert getattr(space[name], marker, False), name
+
+
+def test_release_lets_trl_patch_the_stock_modeling_again(monkeypatch):
+    # TRL's patch_tree_ops skips a (modeling, layer_type) in its _PATCHED set; after a release the next trainer must
+    # still reinstall the wrappers (indexed attention has no Unsloth plan that would).
+    ns = _load()
+    modeling = types.ModuleType("unsloth_test_stock_modeling")
+    trl = types.ModuleType("unsloth_test_fake_trl")
+    trl._PATCHED = set()
+    monkeypatch.setitem(sys.modules, modeling.__name__, modeling)
+    monkeypatch.setitem(sys.modules, trl.__name__, trl)
+
+    def select_compression_indices(x):
+        return x
+
+    modeling.select_compression_indices = select_compression_indices
+
+    class Model:
+        def forward(self):
+            pass
+
+    Model.forward.__module__ = modeling.__name__
+
+    def patch_tree_ops(model, layer_type):
+        space = sys.modules[type(model).forward.__module__]
+        if (space, layer_type) in trl._PATCHED:
+            return True
+        op = space.select_compression_indices
+        space.select_compression_indices = lambda *a, **k: op(*a, **k)
+        trl._PATCHED.add((space, layer_type))
+        return True
+
+    patch_tree_ops.__module__ = trl.__name__
+    assert ns["_stock_patch_tree"](patch_tree_ops, Model(), "indexed_attention")
+    assert modeling.select_compression_indices is not select_compression_indices
+    assert ns["release_tree_namespace_patches"]() == 1
+    assert modeling.select_compression_indices is select_compression_indices
+    assert ns["_stock_patch_tree"](patch_tree_ops, Model(), "indexed_attention")
+    assert modeling.select_compression_indices is not select_compression_indices

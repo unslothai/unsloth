@@ -6452,6 +6452,8 @@ _TREE_GDN_NAMES = ("causal_conv1d_fn", "torch_chunk_gated_delta_rule")
 # releases them first (release_tree_namespace_patches) and bumps the epoch, so the next tree run reinstalls them.
 _TREE_NAMESPACE_PATCHES = []
 _TREE_NAMESPACE_EPOCH = [0]
+# [(TRL's _PATCHED set, key)]: TRL skips a (modeling, layer_type) it already patched, so a release must drop the key.
+_TREE_STOCK_PATCHED_KEYS = []
 
 
 def record_tree_namespace_patch(space, name, replaced, wrapper):
@@ -6482,8 +6484,11 @@ def release_tree_namespace_patches():
         if _wraps_tree_wrapper(space.get(name), wrapper):
             space[name] = replaced
             restored += 1
-    if _TREE_NAMESPACE_PATCHES:
+    for cache, key in _TREE_STOCK_PATCHED_KEYS:
+        cache.discard(key)
+    if _TREE_NAMESPACE_PATCHES or _TREE_STOCK_PATCHED_KEYS:
         _TREE_NAMESPACE_PATCHES.clear()
+        _TREE_STOCK_PATCHED_KEYS.clear()
         _TREE_NAMESPACE_EPOCH[0] += 1
     return restored
 
@@ -6505,6 +6510,12 @@ def _stock_patch_tree(original, model, *args):
             for name, value in list(space.items()):
                 if name in before and before[name] is not value and callable(before[name]):
                     record_tree_namespace_patch(space, name, before[name], value)
+        cache = getattr(
+            sys.modules.get(getattr(original, "__module__", None) or ""), "_PATCHED", None
+        )
+        key = (module, args[0]) if args else None
+        if isinstance(cache, set) and key is not None and key in cache:
+            _TREE_STOCK_PATCHED_KEYS.append((cache, key))
 
 
 def _tree_gdn_callers(
