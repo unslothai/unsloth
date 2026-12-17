@@ -404,7 +404,9 @@ def assistant_config(extensions: Any) -> Optional[dict]:
             out[key] = value[key]
     servers = value.get("mcpServers")
     if isinstance(servers, list):
-        out["mcpServers"] = [s.strip()[:256] for s in servers if isinstance(s, str) and s.strip()][:64]
+        out["mcpServers"] = [s.strip()[:256] for s in servers if isinstance(s, str) and s.strip()][
+            :64
+        ]
     if value.get("thinkingEffort") in REASONING_EFFORTS:
         out["thinkingEffort"] = value["thinkingEffort"]
     for key, limit in (
