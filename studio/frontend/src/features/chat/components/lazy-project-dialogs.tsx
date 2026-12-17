@@ -37,6 +37,35 @@ function useLoadedDialog<C>(
     toast.error(t("settings.dialog.panelFailed"));
     close();
   });
+  // Fetch at idle once the first screen is up, so a first open shows the dialog in the same commit
+  // as the click; an async open loses the Edit dialog's name selection to the closing row menu.
+  useEffect(() => {
+    if (loaded) {
+      return;
+    }
+    let live = true;
+    const load = () =>
+      loader.load().then(
+        (component) => {
+          if (live) {
+            setLoaded(() => component);
+          }
+        },
+        () => undefined,
+      );
+    const handle =
+      typeof window.requestIdleCallback === "function"
+        ? window.requestIdleCallback(load, { timeout: 5000 })
+        : window.setTimeout(load, 2000);
+    return () => {
+      live = false;
+      if (typeof window.cancelIdleCallback === "function") {
+        window.cancelIdleCallback(handle);
+      } else {
+        window.clearTimeout(handle);
+      }
+    };
+  }, [loader, loaded]);
   useEffect(() => {
     if (!requested || loaded) return;
     let live = true;
