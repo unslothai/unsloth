@@ -790,13 +790,11 @@ _FUSED_APPLY_ENV = "UNSLOTH_MUON_FUSED_APPLY"
 _FUSED_APPLY_CALLS = {"triton": 0}
 _FUSED_APPLY_BROKEN = []
 _FUSED_APPLY_DTYPES = (torch.float32, torch.bfloat16, torch.float16)
-# Below this many elements per weight the foreach kernels' single launch beats one launch per weight.
+# Below this many elements per weight, one foreach launch beats a launch per weight.
 _FUSED_APPLY_MIN_NUMEL = 1 << 18
 
 
 def _fused_apply_ok(device, targets):
-    """Plain CUDA weights big enough to be bandwidth bound, eager (not traced), on NVIDIA with Triton.
-    UNSLOTH_MUON_FUSED_APPLY=0 keeps the foreach multiply and add."""
     if device.type != "cuda" or torch.version.hip is not None or _FUSED_APPLY_BROKEN:
         return False
     if os.environ.get(_FUSED_APPLY_ENV, "1").strip().lower() in ("0", "false", "no", "off"):
@@ -816,7 +814,7 @@ def _apply_kernel():
     try:
         if __package__:
             from . import muon_apply
-        else:  # loaded by path (tests): the sibling file by path too
+        else:
             import importlib.util
             muon_apply = sys.modules.get("_unsloth_muon_apply")
             if muon_apply is None:
@@ -825,7 +823,7 @@ def _apply_kernel():
                 muon_apply = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(muon_apply)
                 sys.modules["_unsloth_muon_apply"] = muon_apply
-    except Exception as exc:  # no Triton: foreach
+    except Exception as exc:
         _FUSED_APPLY_BROKEN.append(repr(exc))
         return None
     return muon_apply
@@ -2878,18 +2876,17 @@ class UnslothMuon(torch.optim.Optimizer):
             kernel = _apply_kernel()
             done = 0
             if kernel is not None:
-                # One pass per weight; the two roundings of the in-place multiply and add are kept.
                 try:
                     for p, out in zip(targets, outs):
                         kernel.apply_(p, out, 1 - lr * weight_decay if decayed else None, alpha)
                         done += 1
                 except Exception as exc:
-                    # Compile / launch failures raise before the kernel writes: the rest take the foreach path.
+                    # A failed launch writes nothing, so this weight and the rest take the foreach path.
                     _FUSED_APPLY_BROKEN.append(repr(exc))
                     print(
                         f"Unsloth: Muon fused weight update failed ({exc!r}); using foreach from now on."
                     )
-                # A raw launch does not bump the autograd version counters the in-place ops would.
+                # Raw launches skip the autograd version bump that in-place ops do.
                 _bump_versions(targets[:done])
                 _FUSED_APPLY_CALLS["triton"] += done
                 if done == len(targets):

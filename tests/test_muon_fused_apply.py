@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Muon's one-pass weight update (UNSLOTH_MUON_FUSED_APPLY): bit-identical to the foreach multiply then add it replaces
-(bfloat16 / float16 / float32 weights, transposed and sliced updates, with and without weight decay), whole steps
-bit-identical to the kill switch, version counters bumped, dispatch gates; and the Gram-space output rescale in one
-pass equal to the cast-then-multiply it replaces."""
-
 import importlib.util
 import os
 import sys
@@ -62,7 +57,6 @@ def test_apply_bit_identical_to_foreach(dtype, decay):
         else (torch.randn(s, generator = g)).to(dev, torch.bfloat16)
         for k, s in enumerate(shapes)
     ]
-    # a slice of an expert stack, as the chunked layout hands it over
     stack = (torch.randn(8, 256, 512, generator = g) * 0.02).to(dev, dtype)
     targets.append(stack[2:5])
     outs.append(torch.randn(3, 256, 512, generator = g).to(dev, torch.bfloat16))
@@ -134,7 +128,6 @@ def _half_gram_module():
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
 def test_gram_unscale_one_pass_is_bit_identical(device, dtype):
-    """Covers outputs far below float16's normal range (2^-14): they must not round in float16."""
     if device == "cuda" and not has_real_cuda():
         pytest.skip("needs a CUDA GPU")
     H = _half_gram_module()
@@ -151,15 +144,12 @@ def test_gram_unscale_one_pass_is_bit_identical(device, dtype):
         exact = slice(None) if max(logs) < 64 else slice(0, 5)
         assert _same_bits(old[exact], new[exact]), (logs, (old.float() - new.float()).abs().max())
         assert torch.allclose(old.float(), new.float(), rtol = 2**-7, atol = 2.0**-133)
-    # a 0-dim scale still multiplies in float32
     k0 = torch.tensor(1.0, device = device)
     assert _same_bits(Y.to(dtype).mul_((1.0 / H._GRAM_SCALE) / k0), H._unscale(Y, k0, dtype))
 
 
 @gpu
 def test_launch_failure_mid_step_finishes_on_foreach(monkeypatch):
-    """A kernel that fails to compile or launch on its second weight: the first keeps its fused update, the rest take
-    the foreach path, and the step equals the kill switch's bit for bit."""
     kernel = M._apply_kernel()
     assert kernel is not None, M._FUSED_APPLY_BROKEN
 

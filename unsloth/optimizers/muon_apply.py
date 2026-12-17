@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Muon's weight update in one pass: p <- round(round(p * decay) + alpha * update), the same two roundings as
-torch._foreach_mul_ followed by torch._foreach_add_, without reading and writing every weight twice. The update may
-be a transposed view (tall weights come out of Newton-Schulz as .mT)."""
-
 import torch
 import triton
 import triton.language as tl
@@ -39,8 +35,7 @@ def _apply_kernel(
     if DECAY:
         # Rounded to the weight dtype first, as the separate in-place multiply stores it.
         p = (p * decay).to(P.dtype.element_ty).to(tl.float32)
-    # p + alpha * o as one fused multiply-add, like the foreach add; launched with fp fusion off so a float32 weight's
-    # decay multiply is not contracted into it.
+    # fma like the foreach add; enable_fp_fusion=False keeps a float32 decay multiply from being contracted into it.
     tl.store(pp, tl.fma(o, alpha, p).to(P.dtype.element_ty), mask = mask)
 
 
@@ -49,7 +44,6 @@ _BN = 64
 
 
 def apply_(p, o, decay, alpha):
-    """p (2-D or 3-D weight or slice) updated in place from o (same shape, any strides)."""
     P3 = p if p.ndim == 3 else p[None]
     O3 = o if o.ndim == 3 else o[None]
     B, m, n = P3.shape
