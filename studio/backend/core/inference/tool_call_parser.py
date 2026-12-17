@@ -1589,7 +1589,6 @@ _STREAM_FUNCTION_MARKER = re.compile(r"<function(?=\W)")
 
 # Usage synopses ("COMMAND [ARGS]...") pass without full strips; real calls still fall back.
 _STREAM_PLAIN_ARGS = os.environ.get("UNSLOTH_STUDIO_STREAM_PLAIN_ARGS", "1").strip() != "0"
-# The display scan keeps a nameless ``call: {`` (an f-string placeholder) incremental; 0 restores the old one.
 _STREAM_NAMED_CALL = os.environ.get("UNSLOTH_STUDIO_STREAM_NAMED_CALL", "1").strip() != "0"
 _PLAIN_ARGS_OTHER = tuple(s for s in _STRIP_SENTINELS if s not in ("[ARGS]", "call")) + (
     "</tool_call",

@@ -625,10 +625,6 @@ def test_plain_args_split_literal_across_deltas(monkeypatch, gate, tail):
             assert display_checked == prep_checked == len(text), seq
 
 
-# UNSLOTH_STUDIO_STREAM_NAMED_CALL: a nameless ``call: {`` (a Python f-string such as
-# f"Tool call: {name}") can never become a bare call, so it must not mark the turn.
-
-
 def _use_expression(monkeypatch, named: bool) -> None:
     monkeypatch.setattr(
         inference,
@@ -661,8 +657,6 @@ def test_nameless_brace_stays_incremental_and_named_call_still_strips(monkeypatc
 
 
 def test_long_fstring_fixture_needs_no_full_scan(monkeypatch):
-    """Replays a real source file carrying f"Tool call: {name}" chunk by chunk: identical bytes, and the
-    named expression drops every display full scan the legacy one paid after the placeholder."""
     source = (BACKEND_ROOT / "core" / "inference" / "api_monitor.py").read_text(encoding = "utf-8")
     trigger = source.index('f"Tool call: {name}"')
     text = source[: trigger + 6000]

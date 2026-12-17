@@ -7673,12 +7673,8 @@ _DISPLAY_GEMMA_CALL_RE = _re.compile(r"call(?<!\wcall)\s*:")
 # A bare Gemma call can only edit the display once its opening brace arrives (the parser needs a name plus
 # ``{``). A match ending at the buffer end is kept pending across chunks, whitespace before the brace included.
 _DISPLAY_GEMMA_LEGACY_RE = _re.compile(r"call(?<!\wcall)\s*:\s*(?:[\w.\-]+\s*)?(?=\{|\Z)")
-# A brace before any name, e.g. the f-string f"Tool call: {name}", can never complete the bare-call
-# parser's name-then-brace, so a nameless ``call:`` stays pending only at the buffer end. Otherwise
-# one such placeholder marks the turn and every later chunk re-runs the full display strip.
+# Nameless ``call: {`` (f-string placeholder) is never a bare call; matching it marks the turn and forces full re-scans.
 _DISPLAY_GEMMA_NAMED_RE = _re.compile(r"call(?<!\wcall)\s*:\s*(?:[\w.\-]+\s*(?=\{|\Z)|\Z)")
-# The kill switch UNSLOTH_STUDIO_STREAM_NAMED_CALL=0 swaps the legacy expression back in below the
-# display helpers (after ``logger = get_logger``).
 _DISPLAY_GEMMA_STREAM_RE = _DISPLAY_GEMMA_NAMED_RE
 # A trailing ``call`` (or a prefix of one) that later text could still turn into ``call:``.
 _DISPLAY_GEMMA_TAIL_RE = _re.compile(r"(?<!\w)c(?:a(?:l(?:l\s*)?)?)?\Z")
