@@ -312,10 +312,6 @@ def _adapter(tmp_path, base):
 
 
 def test_an_adapter_trained_on_a_gguf_checks_its_base(tmp_path, card, capsys):
-    # Studio's export reload passes the LoRA folder with the base's gguf_file; FastLanguageModel swaps in the base
-    # only later. Sizing against the adapter folder found no file, so a GGUF larger than the card loaded without
-    # offload_layers and accelerate's placement spilled packed expert stacks to its disk offload, which rebuilds
-    # them as plain tensors ("a GGUF expert stack needs its ggml_type and column count").
     base = tmp_path / "UD-IQ4_XS"
     base.mkdir()
     first = _sparse(base / "m-00001-of-00002.gguf", 6 * GIB)

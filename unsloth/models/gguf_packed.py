@@ -2071,7 +2071,6 @@ def gguf_expert_param_class():
                 kwargs = {**data._init_kwargs(), **kwargs}
                 data = data.data
             if ggml_type is None or packed_cols is None:
-                # accelerate's disk offload stores the stack as plain bytes and rebuilds it as cls(tensor).
                 raise ValueError(
                     "Unsloth: a GGUF expert stack needs its ggml_type and column count. A device_map that "
                     "offloads packed GGUF experts to disk loses them; load with offload_layers = 'auto' instead."
@@ -4647,8 +4646,7 @@ def _host_decoded_input_embedding(model, output_embeddings):
 
 
 def _gguf_model_paths(model_name, gguf_file, hub_kwargs):
-    """`_gguf_local_paths` for a model folder or repo, or for a LoRA adapter trained on a GGUF: the file then sits in
-    the adapter's base (FastLanguageModel swaps the adapter for its base only later in the load)."""
+    """`_gguf_local_paths`; for a LoRA adapter, its base's GGUF (the load swaps in the base only later)."""
     try:
         return _gguf_local_paths(model_name, gguf_file, hub_kwargs)
     except Exception:
