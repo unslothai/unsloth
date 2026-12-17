@@ -1209,7 +1209,12 @@ def test_an_mlx_target_is_offered_a_context_length_not_a_sequence_length():
     assert en_string("modelConfigPage.context.label") == "Context"
     assert en_string("modelConfigPage.context.maxSeqLength") == "Max Seq Length"
     # A number, not a word: the placeholder is only for a window nobody has read.
-    assert "displayValue={isMlx && windowUnknown && !dragging ? unknownLabel : undefined}" in page
+    # Otherwise the number itself, plain or formatted with separators.
+    assert re.search(
+        r"displayValue=\{\s*isMlx && windowUnknown && !dragging \? unknownLabel : "
+        r"(?:undefined|\(draft \?\? value\)\.toLocaleString\(\))\s*\}",
+        page,
+    ), page
     assert 'unknownLabel = "—",' in page
     assert (
         "savedContextPin(config) == null &&\n                mlxServedWindow == null &&\n"
