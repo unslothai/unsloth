@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 export type ModelType = "vision" | "audio" | "embeddings" | "text" | "decision";
-/** grpo: reinforcement learning (GRPO) on a LoRA adapter with built-in rewards. */
 export type TrainingMethod = "qlora" | "lora" | "full" | "cpt" | "grpo";
 
 export function isTrainingMethod(value: unknown): value is TrainingMethod {

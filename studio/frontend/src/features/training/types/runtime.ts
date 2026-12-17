@@ -58,12 +58,10 @@ export interface TrainingStatusResponse {
     grad_norm_steps?: number[];
     eval_loss?: number[];
     eval_steps?: number[];
-    /** GRPO runs: one record per logged step. */
     rl?: RlMetricPoint[];
   } | null;
 }
 
-/** GRPO metrics from one logged step: mean reward and its spread, KL, completion length, per-reward means. */
 export interface RlMetrics {
   reward?: number;
   reward_std?: number;
@@ -103,7 +101,6 @@ export interface TrainingProgressPayload {
   grad_norm: number | null;
   num_tokens: number | null;
   eval_loss: number | null;
-  /** GRPO runs only. */
   rl_metrics?: RlMetrics | null;
 }
 
@@ -153,7 +150,6 @@ export interface TrainingRuntimeState {
   lrHistory: TrainingSeriesPoint[];
   gradNormHistory: TrainingSeriesPoint[];
   evalLossHistory: TrainingSeriesPoint[];
-  /** GRPO runs: reward / KL / completion length per step; empty otherwise. */
   rlHistory: RlMetricPoint[];
   resetGeneration: number;
   stopRequested: boolean;

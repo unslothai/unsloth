@@ -110,7 +110,6 @@ export function serializeConfigToYaml(
   if (state.drafterEnabled) {
     training.drafter = drafterRequestFrom(state);
   }
-  // Only for GRPO runs, so a supervised export reads exactly as before.
   if (state.trainingMethod === "grpo") {
     training.grpo = grpoRequestFrom(state.grpo);
   }

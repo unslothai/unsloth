@@ -110,7 +110,6 @@ export interface TrainingStartRequest {
   resume_from_checkpoint?: string | null;
   /** Omitted unless the user turned drafter training on (requests stay byte-identical otherwise). */
   drafter?: DrafterTrainingRequest;
-  /** Sent only for GRPO runs (training_type "GRPO"); supervised requests stay unchanged. */
   grpo?: GrpoTrainingRequest;
 }
 

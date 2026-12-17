@@ -158,7 +158,6 @@ function preserveEqualStrings(current: string[], incoming: string[]): string[] {
   return incoming;
 }
 
-/** One GRPO record per step, kept in step order; a re-sent step replaces its record. */
 export function upsertRlPoint(
   points: RlMetricPoint[],
   point: RlMetricPoint,

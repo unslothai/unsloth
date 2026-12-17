@@ -146,7 +146,6 @@ export interface TrainingConfigState {
   /** null = the backend's default for the resolved strategy. */
   drafterLearningRate: number | null;
   drafterDraftSteps: number;
-  /** GRPO settings, used when trainingMethod is "grpo". */
   grpo: GrpoConfig;
   /** Last /api/train/drafter-capability answer (its `model_name` says which model it is for). */
   drafterCapability: DrafterCapability | null;
