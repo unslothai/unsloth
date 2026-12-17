@@ -459,9 +459,9 @@ def _count_scans(monkeypatch):
     return calls
 
 
-@pytest.mark.parametrize("existing_table", [False, True])
-def test_rebuilding_missing_vectors_scans_the_partition_at_most_once(
-    models, tmp_path, monkeypatch, existing_table
+@pytest.mark.parametrize("existing_table, busy", [(False, False), (True, False), (True, True)])
+def test_rebuilding_missing_vectors_limits_partition_scans(
+    models, tmp_path, monkeypatch, existing_table, busy
 ):
     scope = store.kb_scope("K20")
     ids = [_ingest(tmp_path, scope, f"{n}.txt", f"text {n}") for n in "abc"]
@@ -471,6 +471,20 @@ def test_rebuilding_missing_vectors_scans_the_partition_at_most_once(
             rag_db.ensure_vec(conn, WIDTHS[NEW])
         conn.commit()
 
+    invalidations = []
+
+    def invalidate(_texts):
+        # A concurrent model stamp invalidates the scope even when the value stays the same.
+        with _connect() as writer:
+            writer.execute(
+                "UPDATE documents SET embedding_model=embedding_model WHERE id=?", (ids[0],)
+            )
+            invalidations.append(writer.total_changes)
+            writer.commit()
+        return False
+
+    if busy:
+        models["fail"] = invalidate
     scans = []
     connect = rag_db.get_connection
 
@@ -484,7 +498,12 @@ def test_rebuilding_missing_vectors_scans_the_partition_at_most_once(
     monkeypatch.setattr(rag_db, "get_connection", traced)
     models["model"] = NEW
     assert ((job := _run_job())["status"], job["done"]) == ("completed", len(ids))
-    assert len(scans) == (1 if existing_table else 0)
+    if busy:
+        assert len(invalidations) == len(ids) and all(invalidations)
+        # One initial map plus at most one fallback per invalidated document.
+        assert len(scans) <= 1 + len(ids)
+    else:
+        assert len(scans) == (1 if existing_table else 0)
     with _connect() as conn:
         rows = conn.execute("SELECT chunk_id FROM chunks_vec").fetchall()
         assert sorted(r[0] for r in rows) == sorted(f"{doc}:0" for doc in ids)
