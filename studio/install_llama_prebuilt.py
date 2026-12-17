@@ -11054,6 +11054,7 @@ def _device_opens(path: str) -> bool:
 
 
 def _kfd_rocm_gfx_targets() -> list[str]:
+    """sysfs lists every GPU, but ROCr drops those whose render node this process cannot open."""
     try:
         nodes = sorted(
             (p for p in _KFD_TOPOLOGY_NODES.iterdir() if p.name.isdigit()),
@@ -11087,6 +11088,7 @@ def _kfd_rocm_gfx_targets() -> list[str]:
 
 
 def _host_with_kernel_rocm(host: HostInfo) -> HostInfo:
+    """Explicit ROCm only: the bundle's own HIP runtime means a kernel-listed AMD GPU is enough."""
     if host.has_rocm or not host.is_linux or not os.access(_KFD_DEVICE, os.R_OK | os.W_OK):
         return host
     if os.environ.get("ROCR_VISIBLE_DEVICES", "x").strip() in ("", "-1"):
