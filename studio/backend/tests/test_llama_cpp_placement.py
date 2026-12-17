@@ -7699,7 +7699,12 @@ def test_the_drafter_probe_keeps_the_placement_with_more_slots(tmp_path, monkeyp
     # Slot count decides: neither card holds the drafter at four slots; the APU keeps three and the
     # dGPU one, matching the pick before issue 14372.
     dev, ctx, cmd = _mixed_drafter_launch(
-        tmp_path, monkeypatch, speculative_type = "auto", slots = 4, apu_free = 26_000
+        # The APU keeps the unified margin (2 GiB) free, not 3% of its pool: 1268 MiB more.
+        tmp_path,
+        monkeypatch,
+        speculative_type = "auto",
+        slots = 4,
+        apu_free = 27_300,
     )
     assert dev == "0"
     assert ctx == 32_768
@@ -7707,7 +7712,7 @@ def test_the_drafter_probe_keeps_the_placement_with_more_slots(tmp_path, monkeyp
     assert int(cmd[cmd.index("--parallel") + 1]) == 3
     # Where both keep the same single slot, the tier still wins.
     dev, _ctx, cmd = _mixed_drafter_launch(
-        tmp_path, monkeypatch, speculative_type = "auto", slots = 4, apu_free = 25_000
+        tmp_path, monkeypatch, speculative_type = "auto", slots = 4, apu_free = 26_300
     )
     assert dev == "1"
     assert int(cmd[cmd.index("--parallel") + 1]) == 1

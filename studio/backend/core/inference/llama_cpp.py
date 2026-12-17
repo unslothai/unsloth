@@ -1358,6 +1358,38 @@ def llama_saw_gpu_device(lines: "list[str]") -> Optional[bool]:
     return saw_gpu_device
 
 
+_DEVICE_BUFFER_RE = re.compile(
+    r"\b(?:CUDA|ROCm|ROCM|HIP|Vulkan|SYCL|MUSA|CANN|MTL|Metal)\d+\s+"
+    r"(?:model|KV|compute|output|RS)\s+buffer size\s*=\s*([0-9]+(?:\.[0-9]+)?)\s+MiB",
+)
+
+
+def llama_device_buffer_mib(lines: "list[str]") -> float:
+    """MiB of model, KV, compute or output buffers the child placed on a GPU (never _Host)."""
+    total = 0.0
+    for line in lines:
+        match = _DEVICE_BUFFER_RE.search(line)
+        if match and "_Host" not in line:
+            total += float(match.group(1))
+    return total
+
+
+def gpu_backend_runtime_hint(platform: Optional[str] = None) -> str:
+    """Which GPU runtime libraries a prebuilt that came up CPU-only usually failed to resolve."""
+    plat = sys.platform if platform is None else platform
+    if plat == "win32":
+        return (
+            "on Windows, cudart64_X.dll / cublas64_X.dll (NVIDIA) or amdhip64_X.dll (AMD) "
+            "could not be resolved"
+        )
+    if plat == "darwin":
+        return "on macOS, the Metal backend could not be initialised"
+    return (
+        "on Linux, libcudart.so / libcublas.so (NVIDIA), libamdhip64.so (AMD) or the Vulkan "
+        "loader (libvulkan.so.1) could not be resolved"
+    )
+
+
 def classify_gpu_offload_lines(lines: "list[str]") -> Optional[bool]:
     """True if on GPU, False if CPU despite GPU intent, None when the log has no usable signal."""
     # Decide on the largest-M offload line: a drafter on GPU must not mask a CPU main model.
@@ -8956,23 +8988,24 @@ _AUTO_CTX_EXCLUDE_LAZY_ENV = "UNSLOTH_AUTO_CTX_EXCLUDE_LAZY"
 _UNIFIED_FIT_MARGIN_ENV = "UNSLOTH_UNIFIED_FIT_MARGIN_MIB"
 _UNIFIED_FIT_MARGIN_MIN_MIB = 2048.0
 _UNIFIED_FIT_MARGIN_POOL_FRAC = 0.02
+_UNIFIED_FIT_MARGIN_SMALL_POOL_FRAC = 0.10
 _DSV41_STREAM_COMPUTE_ENV = "UNSLOTH_DSV41_STREAM_COMPUTE"
 
 
 def _unified_fit_margin_mib(pool_mib: float, env: Optional[Mapping[str, str]] = None) -> float:
     """Free memory kept on a GPU that shares system RAM (APU, iGPU, GB10), so the desktop and
     page cache are not starved: max(2 GiB, 2% of the pool). UNSLOTH_UNIFIED_FIT_MARGIN_MIB sets
-    it in MiB; 0 turns it off."""
+    it in MiB; 0 turns it off. Pools under 20 GiB keep at most 10% of themselves."""
     raw = (os.environ if env is None else env).get(_UNIFIED_FIT_MARGIN_ENV)
     if raw is not None and str(raw).strip():
         try:
             return max(0.0, float(raw))
         except ValueError:
             pass
-    return max(
-        _UNIFIED_FIT_MARGIN_MIN_MIB,
-        _UNIFIED_FIT_MARGIN_POOL_FRAC * max(0.0, float(pool_mib or 0.0)),
-    )
+    pool = max(0.0, float(pool_mib or 0.0))
+    margin = max(_UNIFIED_FIT_MARGIN_MIN_MIB, _UNIFIED_FIT_MARGIN_POOL_FRAC * pool)
+    # A small carve-out (an 8 GB APU, a 1.5 GB iGPU heap) cannot give up 2 GiB: at most 10% of it.
+    return min(margin, _UNIFIED_FIT_MARGIN_SMALL_POOL_FRAC * pool) if pool > 0 else margin
 
 
 def _unified_ram_cap_mib(
@@ -8991,6 +9024,22 @@ def _unified_ram_cap_mib(
     except (TypeError, ValueError):
         return None
     return ram if ram > 0 else None
+
+
+def _unified_host_available_mib(
+    available_mib: Optional[float],
+    commit_headroom_mib: Optional[float] = None,
+    *,
+    windows: Optional[bool] = None,
+) -> Optional[float]:
+    """Memory a GPU sharing system RAM can still take from the host: available physical, and on
+    Windows also commit headroom (commit limit less committed), since shared GPU memory is
+    commit-charged there. None when neither is readable."""
+    is_windows = sys.platform == "win32" if windows is None else bool(windows)
+    values = [v for v in (available_mib,) if v is not None and float(v) > 0]
+    if is_windows and commit_headroom_mib is not None and float(commit_headroom_mib) >= 0:
+        values.append(commit_headroom_mib)
+    return float(min(values)) if values else None
 
 
 def _dsv41_stream_compute_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
@@ -22643,6 +22692,20 @@ class LlamaCppBackend:
         """Tightest cgroup LIMIT (capacity), never the remainder, which shrinks as it fills."""
         return _host_memory.cgroup_limit_mib(LlamaCppBackend._cgroup_memory_budgets())
 
+    def _unified_host_available_mib(self) -> Optional[float]:
+        """Host memory a shared-memory GPU can still take; commit-aware on Windows. None unread."""
+        try:
+            avail = self._available_system_memory_mib()
+        except Exception:  # noqa: BLE001 -- unreadable RAM keeps the device budget
+            avail = None
+        commit = None
+        if sys.platform == "win32":
+            try:
+                commit = _windows_host_commit_headroom_mib()
+            except Exception:  # noqa: BLE001
+                commit = None
+        return _unified_host_available_mib(avail, commit)
+
     @staticmethod
     def _available_system_memory_mib() -> Optional[int]:
         """Available system RAM MiB (psutil, then /proc/meminfo), None if unreadable, capped by cgroup remainder; the APU ceiling."""
@@ -36111,13 +36174,11 @@ class LlamaCppBackend:
                         )
                     except Exception:  # noqa: BLE001 -- an unreadable probe keeps the old reserve
                         _unified_margin_ids = frozenset(_shared_pool_gpus)
-                    # A Vulkan shared pool's free is its GTT heap; system RAM is a second cap.
-                    try:
-                        _unified_ram_mib = (
-                            self._available_system_memory_mib() if _shared_pool_gpus else None
-                        )
-                    except Exception:  # noqa: BLE001 -- unreadable RAM keeps the GTT budget
-                        _unified_ram_mib = None
+                    # A pool that shares system RAM (GTT heap, APU, integrated CUDA) is also
+                    # capped by what the host can still give it.
+                    _unified_ram_mib = (
+                        self._unified_host_available_mib() if _unified_margin_ids else None
+                    )
 
                     def _gpu_usable(g, frac = _vram_frac):
                         # Rank by ACTIVE fraction the fit tests, else mixed totals mis-order.
@@ -36131,9 +36192,7 @@ class LlamaCppBackend:
                         )
                         if idx in _unified_margin_ids:
                             _pool = total_by_idx.get(idx, 0) or free
-                            _ram_cap = _unified_ram_cap_mib(
-                                idx in _shared_pool_gpus, _unified_ram_mib
-                            )
+                            _ram_cap = _unified_ram_cap_mib(True, _unified_ram_mib)
                             _free = free if _ram_cap is None else min(free, _ram_cap)
                             usable = min(
                                 usable, _free - _unified_fit_margin_mib(_pool), _free * frac
@@ -43785,22 +43844,13 @@ class LlamaCppBackend:
                     except Exception:  # noqa: BLE001 -- an unreadable probe keeps the old margin
                         _unified_ids = set(_shared_pool_gpus)
                     if all(_idx in _unified_ids for _idx, _free in gpus):
-                        try:
-                            _ram_now = (
-                                self._available_system_memory_mib() if _shared_pool_gpus else None
-                            )
-                        except Exception:  # noqa: BLE001
-                            _ram_now = None
+                        _ram_now = self._unified_host_available_mib()
                         # The fitter reads only the GTT heap: keep free whatever RAM cannot back.
                         _unified_fit_floor_mib = max(
                             _unified_fit_margin_mib(_probed_total_by_idx.get(_idx, 0) or _free)
                             + max(
                                 0.0,
-                                _free
-                                - (
-                                    _unified_ram_cap_mib(_idx in _shared_pool_gpus, _ram_now)
-                                    or _free
-                                ),
+                                _free - (_unified_ram_cap_mib(True, _ram_now) or _free),
                             )
                             for _idx, _free in gpus
                         )
@@ -49493,15 +49543,28 @@ class LlamaCppBackend:
                         self._gpu_offload_layers[0],
                         self._gpu_offload_layers[1],
                     )
-                if self._gpu_offload_active is False and not _deliberate_cpu_only:
+                _device_buffer_mib = (
+                    llama_device_buffer_mib(self._stdout_lines)
+                    if self._gpu_offload_active is False and not _deliberate_cpu_only
+                    else 0.0
+                )
+                if _device_buffer_mib > 0:
+                    # The fit chose 0 layers (a pinned long context): the GPU backend loaded and
+                    # holds the compute and KV buffers, so this is not a CPU-only fallback.
+                    logger.warning(
+                        "The fit placed 0 model layers on the GPU at this context; "
+                        "expect slow decode. The GPU holds the compute, KV and sidecar "
+                        "buffers; a shorter context leaves room for layers.",
+                    )
+                elif self._gpu_offload_active is False and not _deliberate_cpu_only:
                     logger.warning(
                         "llama-server appears to have loaded the model entirely "
                         "on CPU even though Unsloth detected at least one GPU. "
                         "This usually means the prebuilt binary's GPU backend "
-                        "failed to load -- on Windows, cudart64_X.dll / "
-                        "cublas64_X.dll could not be resolved. Reinstall the "
-                        "Unsloth llama.cpp prebuilt or install a matching CUDA "
-                        "toolkit (issue unslothai/unsloth#5106).",
+                        "failed to load -- %s. Reinstall the Unsloth llama.cpp "
+                        "prebuilt or install a matching GPU runtime "
+                        "(issue unslothai/unsloth#5106).",
+                        gpu_backend_runtime_hint(),
                     )
 
                 logger.info(
