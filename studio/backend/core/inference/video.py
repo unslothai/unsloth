@@ -8439,7 +8439,6 @@ class VideoBackend:
     @with_load_selection
     @scoped_local_files_only
     @vram_budget_scope("video", load = True)
-    # Shapes with no stored CUTLASS verdict start from the shipped pre-raced table (diffusion_int8_cutlass_preraced).
     @preraced_video_load_scope
     def _run_load(self, **kwargs: Any) -> None:
         token = kwargs.get("_load_token")

@@ -10,8 +10,7 @@ for, so the first load serves those winners as a returning session does. Image l
 whole-step check are seeded: the card still confirms the winners itself after the first image, and its veto persists
 as before. A video backend load (``video_load_scope``) is seeded too: it never runs the whole-step check (nor does its
 own load-time race), and a tile choice cannot change the output (exact int32 accumulation, every tile passed the
-bit-exact probe), so a table raced on this card model and build replaces only the load-time race (MiniMax-H3 video on
-an RTX 3090: ~33 s of the first load). ``PRERACED_VIDEO_ENV=0`` races video loads as before;
+bit-exact probe), so a table raced on this card model and build replaces only the load-time race. ``PRERACED_VIDEO_ENV=0`` races video loads as before;
 ``UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER=0`` image loads, the sm75 family and ``STEP_CHECK=0`` image loads race as before.
 
 A table is used only on an exact match: card name, compute capability, memory (even GiB) and every other field of the

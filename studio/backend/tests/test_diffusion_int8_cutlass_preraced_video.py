@@ -3,8 +3,7 @@
 
 """Video loads start from the shipped pre-raced CUTLASS verdicts too (CPU, fakes only).
 
-A video load arms no deferred race, so every int8 weight shape without a stored verdict races at load: MiniMax-H3
-video on an RTX 3090 spent ~33 s of an ~85 s first load there. Seeding only image loads meant a table carrying the
+A video load arms no deferred race, so every int8 weight shape without a stored verdict races at load. Seeding only image loads meant a table carrying the
 video shapes would still never reach a video-first user. Inside the video backend's load (``video_load_scope``) an
 exactly matching table now seeds them; ``PRERACED_VIDEO_ENV=0``, the global kill switch and a load outside the scope
 race as before."""
