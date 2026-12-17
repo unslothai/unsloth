@@ -531,6 +531,10 @@ export function usePersonalizationSync(enabled: boolean): void {
             if (restorePalette !== localRestore) {
               useHolidayStore.setState({ restorePalette });
             }
+            // A previous account's Remove now would strip this account's holiday palette.
+            if (isHolidayThemeId(nextPalette)) {
+              useHolidayStore.setState({ removedSeason: null });
+            }
           }
           if (nextPalette !== latestPaletteRef.current) setPalette(nextPalette);
           if (

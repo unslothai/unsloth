@@ -106,3 +106,30 @@ test("31 December and 1 January always wish Happy New Year, with the name when t
   assert.ok(!isNewYearDay(new Date(2026, 11, 30)));
   assert.ok(!isNewYearDay(new Date(2027, 0, 2)));
 });
+
+test("importing a theme with a holiday palette records the palette to return to", async () => {
+  const { loadWithStubs } = await import("./helpers/module-stubs.ts");
+  const picked: string[] = [];
+  const set: string[] = [];
+  const snapshot = loadWithStubs<
+    typeof import("../src/features/settings/appearance-theme/snapshot.ts")
+  >(new URL("../src/features/settings/appearance-theme/snapshot.ts", import.meta.url), {
+    "@/features/chat-background": { useMaterialStore: { setState: () => undefined } },
+    "@/lib/base64-bytes": {},
+    "@/lib/image-fit": {},
+    "@/lib/native-files": {},
+    "../../holiday/holiday-store.ts": { pickHolidayTheme: (id: string) => picked.push(id) },
+    "../lib/color-themes.ts": { isHolidayThemeId: (id: string) => id === "evergreen" },
+    "../lib/client-prefs-pending.ts": { forcePending: (_: string, __: string[], run: () => void) => run() },
+    "../stores/appearance-custom-store.ts": {
+      useAppearanceCustomStore: { getState: () => ({ replaceAll: () => undefined }) },
+    },
+    "../stores/theme-store.ts": { setPalette: (id: string) => set.push(id) },
+    "./theme-file.ts": {},
+  });
+  const glass = { material: "solid", style: "liquid-3d", strength: { light: 20, dark: 80 }, lens: 0, menus: false, scope: "all" };
+  snapshot.applyAppearanceSnapshot({ palette: "evergreen", customization: {}, glass } as never);
+  snapshot.applyAppearanceSnapshot({ palette: "matcha", customization: {}, glass } as never);
+  assert.deepEqual(picked, ["evergreen"]);
+  assert.deepEqual(set, ["matcha"]);
+});

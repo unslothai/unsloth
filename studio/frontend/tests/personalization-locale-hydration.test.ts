@@ -197,6 +197,7 @@ function setup(
     saveGate?: () => Promise<void>;
     localPalette?: string;
     localRestore?: string | null;
+    localRemovedSeason?: string | null;
   } = {},
 ) {
   const runTimers = installWindow();
@@ -207,13 +208,15 @@ function setup(
   let replacedRevision = 0;
   let palette = options.localPalette ?? "standard";
   let restore: string | null = options.localRestore ?? null;
+  let removedSeason: string | null = options.localRemovedSeason ?? null;
   const holidayStore = Object.assign(
     (select: (state: { restorePalette: string | null }) => unknown) =>
       select({ restorePalette: restore }),
     {
-      getState: () => ({ restorePalette: restore }),
-      setState: (next: { restorePalette: string | null }) => {
-        restore = next.restorePalette;
+      getState: () => ({ restorePalette: restore, removedSeason }),
+      setState: (next: { restorePalette?: string | null; removedSeason?: string | null }) => {
+        if ("restorePalette" in next) restore = next.restorePalette ?? null;
+        if ("removedSeason" in next) removedSeason = next.removedSeason ?? null;
       },
     },
   );
@@ -327,6 +330,7 @@ function setup(
     customization: () => customization,
     profile: () => profile,
     restore: () => restore,
+    removedSeason: () => removedSeason,
     // What picking a holiday palette does: remember the palette to return to, then switch.
     pickPalette(next: string, nextRestore: string | null) {
       restore = nextRestore;
@@ -1028,6 +1032,7 @@ test("signing in adopts the account's holiday restore target, never this browser
   const app = setup("stalled", {
     localPalette: "evergreen",
     localRestore: "matcha",
+    localRemovedSeason: "2026",
     remote: {
       ...remote,
       version: 6,
@@ -1041,6 +1046,7 @@ test("signing in adopts the account's holiday restore target, never this browser
   await settle();
 
   assert.equal(app.restore(), "espresso");
+  assert.equal(app.removedSeason(), null, "the previous account's Remove now does not apply");
   assert.equal(app.saves.length, 0, "the previous account's target is never uploaded");
   app.host.unmount();
 });
