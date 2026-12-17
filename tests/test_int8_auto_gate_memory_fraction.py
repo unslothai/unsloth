@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""The int8 auto gate's 16-bit fit check must respect set_per_process_memory_fraction."""
 
 import pytest
 import torch
@@ -23,7 +22,6 @@ def test_16bit_first_load_respects_the_process_memory_fraction(monkeypatch):
     monkeypatch.setattr(
         onthefly_quant, "_checkpoint_16bit_bytes", lambda arguments, extra: 12 * GiB
     )
-    # 20 of 24 GiB free card-wide, but the process may use 10 GiB and holds 1 GiB.
     _cuda(monkeypatch, free = 20 * GiB, total = 24 * GiB, allocated = 1 * GiB, fraction = 10 / 24)
     reason = onthefly_quant._int8_auto_memory_reason({}, {}, device = 0)
     assert reason is not None and "(9.0 GB)" in reason, reason
