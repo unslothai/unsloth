@@ -4,7 +4,6 @@
 import "@/i18n/en/surfaces";
 import {
   ArrowDown01Icon,
-  ArrowReloadHorizontalIcon,
   ArrowRight01Icon,
   Clock01Icon,
   FavouriteIcon,
@@ -388,14 +387,6 @@ function JobRow({ job, reload }: { job: ClawJob; reload: () => void }): ReactEle
               {t("claw.jobs.run")}
             </button>
           )}
-          <button
-            type="button"
-            className={ROW_BUTTON}
-            onClick={() => act(() => clawJobAction(job.slug, job.enabled ? "pause" : "resume"))}
-          >
-            <HugeiconsIcon icon={job.enabled ? PauseIcon : ArrowReloadHorizontalIcon} strokeWidth={1.75} className="size-3.5" />
-            {job.enabled ? t("claw.jobs.pause") : t("claw.jobs.resume")}
-          </button>
           <DropdownMenu>
             <DropdownMenuTrigger asChild={true}>
               <button type="button" className={ICON_BUTTON} aria-label={t("claw.jobs.more")} title={t("claw.jobs.more")}>
@@ -403,6 +394,12 @@ function JobRow({ job, reload }: { job: ClawJob; reload: () => void }): ReactEle
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="app-user-menu menu-soft-surface menu-flat-destructive w-52 rounded-[14px] border-0 font-heading ring-0">
+              {/* As on Studio's Scheduled page: Pause and Resume live in the row's menu. */}
+              <DropdownMenuItem onSelect={() => act(() => clawJobAction(job.slug, job.enabled ? "pause" : "resume"))}>
+                <HugeiconsIcon icon={job.enabled ? PauseIcon : PlayIcon} strokeWidth={1.75} className="size-icon" />
+                {job.enabled ? t("claw.jobs.pause") : t("claw.jobs.resume")}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
               <DropdownMenuLabel className="text-ui-12 font-medium text-muted-foreground">
                 {t("claw.jobs.timeLimit")}
               </DropdownMenuLabel>
