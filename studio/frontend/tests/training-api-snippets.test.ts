@@ -198,6 +198,14 @@ test("every extra setting the form changes reaches the example, and nothing host
       vllm_gpu_memory_utilization: null,
       rewards: [{ type: "numeric_match", weight: 2 }],
     },
+    preference: {
+      prompt_column: "prompt",
+      chosen_column: "chosen",
+      rejected_column: "rejected",
+      system_prompt: null,
+      beta: 0.1,
+      loss_type: "sigmoid",
+    },
   };
   const full = payload({
     ...changed,

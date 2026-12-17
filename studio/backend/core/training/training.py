@@ -353,6 +353,7 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "is_decision": values.get("is_decision", False),
         "rl_method": values.get("rl_method"),
         "grpo": values.get("grpo"),
+        "preference": values.get("preference"),
         "model_subfolder": values.get("model_subfolder"),
         "decision_layout": values.get("decision_layout"),
         "decision_head": values.get("decision_head"),
