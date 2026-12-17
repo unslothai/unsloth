@@ -2505,7 +2505,12 @@ export function useChatModelRuntime() {
                   llamaExtraArgs: loadLlamaExtraArgs,
                   ...loadServerTuning,
                 },
-                { isGguf, isDiffusion: targetIsDiffusion, isMlx: targetIsMlx },
+                {
+                  isGguf,
+                  isDiffusion: targetIsDiffusion,
+                  isMlx: targetIsMlx,
+                  engine: engineForModel(loadEngineFields.engine, isGguf),
+                },
               ),
               tensor_parallel: loadTensorParallel,
               disable_vision: loadDisableVision,

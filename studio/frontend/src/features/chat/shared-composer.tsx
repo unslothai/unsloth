@@ -1876,6 +1876,7 @@ export function SharedComposer({
             isGguf: targetIsGguf,
             isDiffusion: resolvedIsDiffusion === true,
             isMlx: targetIsMlx,
+            engine: paneEngineFields.engine,
           }),
           // GGUF-only: a non-GGUF target must not inherit a hidden GGUF GPU pick. A manual DiffusionGemma
           // split keeps its layer count, or it is judged a full-GGUF occupant.
