@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ROCm shared read-only weight mappings stay shared across LTX-2.5 two-stage upsampling and Gemma 4 encodes."""
-
 from __future__ import annotations
 
 import ctypes
@@ -92,8 +90,6 @@ def _mapped_upsampler(tmp_path, dtype: torch.dtype = torch.bfloat16):
 
 
 class _MetaStagePipe:
-    """Two-stage LTX-2.5 runner double returning Stage 1 latents on ``stage1_device`` so render() moves upsampler."""
-
     vae_spatial_compression_ratio = 32
     vae_temporal_compression_ratio = 8
     audio_sampling_rate = 16000
@@ -178,7 +174,6 @@ def test_share_pipeline_mapped_weights_includes_detached_ltx25_upsampler(tmp_pat
     for key, expected in ref_state.items():
         assert torch.equal(up.state_dict()[key], expected)
 
-    # LoRA-merged layers listed on pipe._MERGED_ATTR still keep their private view even inside the detached upsampler.
     sub_dir = tmp_path / "lora"
     sub_dir.mkdir(exist_ok = True)
     up_lora = _mapped_upsampler(sub_dir)
@@ -210,8 +205,7 @@ def test_two_stage_render_restores_shared_upsampler_views_without_d2h_copy(tmp_p
     assert moved == len(tensors)
     shared_ptrs = {id(t): t.data_ptr() for t in tensors}
 
-    # 1. Full two-stage render() with off-CPU Stage 1 latents ("meta"): Module.to(home) would try a D2H meta->cpu
-    # copy and raise NotImplementedError, whereas repointing restores the exact r--s shared views across renders.
+    # Meta latents: Module.to(home) would raise NotImplementedError copying meta->cpu; repointing avoids that.
     for _ in range(2):
         out = v25.render(pipe, _render_kwargs(), dev = False, upsampler = up)
         assert out.frames == ["final"]
@@ -223,7 +217,6 @@ def test_two_stage_render_restores_shared_upsampler_views_without_d2h_copy(tmp_p
         assert raw_t.data_ptr() == shared_ptrs[id(t)]
         _assert_readonly_shared(raw_t)
 
-    # 2. Partial OOM partway through uploading the upsampler rolls back already-moved parameters to their r--s views.
     calls = 0
     real_to_device = getattr(v25, "_upsampler_to_device", None)
     assert callable(real_to_device)
@@ -239,15 +232,13 @@ def test_two_stage_render_restores_shared_upsampler_views_without_d2h_copy(tmp_p
     oom_pipe = _MetaStagePipe(torch.device("meta"))
     with pytest.raises(torch.OutOfMemoryError, match = "simulated upsampler upload OOM"):
         v25.render(oom_pipe, _render_kwargs(), dev = False, upsampler = up)
-    assert len(oom_pipe.calls) == 1  # Stage 2 never ran
+    assert len(oom_pipe.calls) == 1
     for t in tensors:
         raw_t = t.data if isinstance(t, torch.nn.Parameter) else t
         assert raw_t.data_ptr() == shared_ptrs[id(t)]
         _assert_readonly_shared(raw_t)
     monkeypatch.setattr(v25, "_upsampler_to_device", real_to_device)
 
-    # 3. Numerical bit-identity on both bf16 and low-RAM fp32 upcast_compute_ (StorageCastHook) with distinct uploaded
-    # storage pointers during forward and exact r--s restoration afterward.
     latents = torch.randn(2, 8, 3, 4, 4, dtype = torch.bfloat16)
     with torch.inference_mode():
         ref_bf16 = torch.cat([up(latents[i : i + 1]) for i in range(2)], dim = 0).clone()
@@ -274,8 +265,7 @@ def test_two_stage_render_restores_shared_upsampler_views_without_d2h_copy(tmp_p
         assert raw_t.data_ptr() == shared_ptrs[id(t)]
         _assert_readonly_shared(raw_t)
 
-    # Low-RAM fp16-card route: Conv3d weights stay bf16 r--s while GroupNorm widens to fp32; onload + StorageCastHook
-    # must compute identical fp32 outputs and restore the bf16 r--s conv weights.
+    # Low-RAM fp16-card route: Conv3d weights stay bf16 r--s while GroupNorm widens to fp32.
     lowram.upcast_compute_(SimpleNamespace(_unsloth_ltx25_upsampler = up), torch.float32)
     conv_shared_ptr = up.initial_conv.weight.data_ptr()
     _assert_readonly_shared(up.initial_conv.weight.data)
@@ -294,7 +284,6 @@ def test_two_stage_render_restores_shared_upsampler_views_without_d2h_copy(tmp_p
     assert up.initial_conv.weight.data_ptr() == conv_shared_ptr
     _assert_readonly_shared(up.initial_conv.weight.data)
 
-    # 4. Kill switch UNSLOTH_LTX25_UPSAMPLER_RESTORE_HOST=0 falls back to Module.to(home).
     monkeypatch.setenv("UNSLOTH_LTX25_UPSAMPLER_RESTORE_HOST", "0")
     with pytest.raises(NotImplementedError):
         v25.render(_MetaStagePipe(torch.device("meta")), _render_kwargs(), dev = False, upsampler = up)
@@ -317,7 +306,6 @@ def _mapped_gemma_stack(
     width: int = 512,
     layers: int = 4,
 ):
-    """Safetensors-mapped miniature Gemma 4 encoder (1 MiB per float32 layer) matching worker._load's layout."""
     from safetensors import safe_open
     from safetensors.torch import save_file
 
@@ -419,8 +407,7 @@ def test_te_worker_keeps_rocm_shared_mappings_across_short_and_full_host_encodes
     monkeypatch.setattr(dm, "_PIN_RESERVE_MIN_BYTES", 4 * MIB)
     monkeypatch.setattr(worker, "_OWN_PARTIAL_MIN_BYTES", 1024, raising = False)
 
-    # 1. Short-host budget (2 MiB above a 4 MiB floor for >4 MiB of projections: #23971 partial-own trigger)
-    # followed by a 64 GiB full-fit budget: ROCm r--s mappings must NEVER be cloned into rw-p anonymous RAM.
+    # Short host (2 MiB above a 4 MiB floor; #23971 partial-own trigger), then full fit: r--s must never be cloned.
     config = {"device": "cuda:0", "resident": False}
     for avail_mib in (6, 64 * 1024):
         monkeypatch.setattr(dm, "_available_system_memory_mib", lambda a = avail_mib: a)
@@ -433,12 +420,10 @@ def test_te_worker_keeps_rocm_shared_mappings_across_short_and_full_host_encodes
             raw_t = t.data if isinstance(t, torch.nn.Parameter) else t
             assert raw_t.data_ptr() == shared_ptrs[id(t)]
             _assert_readonly_shared(raw_t)
-    # One engagement line per worker, on the first encode.
     assert (
         capsys.readouterr().err.count("stay on read-only shared mappings, no anonymous copy") == 1
     )
 
-    # 2. Mixed model (one private/anonymous weight beside r--s shared weights): only the non-shared weight is owned.
     mixed_dir = tmp_path / "mixed"
     mixed_dir.mkdir()
     mixed = _mapped_gemma_stack(mixed_dir)
@@ -459,7 +444,6 @@ def test_te_worker_keeps_rocm_shared_mappings_across_short_and_full_host_encodes
     assert mixed.model.language_model.layers[1].weight.data_ptr() == second_shared_ptr
     _assert_readonly_shared(mixed.model.language_model.layers[1].weight.data)
 
-    # 3. Opt-in UNSLOTH_LTX25_TE_ROCM_OWN_HOST=1 allows owning even from r--s shared views.
     monkeypatch.setenv("UNSLOTH_LTX25_TE_ROCM_OWN_HOST", "1")
     forced_config = {"device": "cuda:0", "resident": False}
     embeds_owned, _mask2, _dev2 = worker._encode_on(

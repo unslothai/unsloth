@@ -848,7 +848,6 @@ def _pin_host_copy(model: Any, config: dict) -> int:
 
 # ``0``: own the host copy only when all of it fits above the floor (a short host then rereads the file every prompt).
 OWN_PARTIAL_ENV = "UNSLOTH_LTX25_TE_OWN_PARTIAL"
-# ``1``: clone ROCm read-only MAP_SHARED views into anonymous RAM too (default keeps r--s clean page cache).
 ROCM_OWN_HOST_ENV = "UNSLOTH_LTX25_TE_ROCM_OWN_HOST"
 # A smaller remainder above the floor is not worth a pass over the weights.
 _OWN_PARTIAL_MIN_BYTES = 256 << 20
@@ -886,7 +885,6 @@ def _keep_shared_mappings() -> bool:
 
 
 def _shared_file_maps(maps_path: str = "/proc/self/maps") -> list[tuple[int, int]]:
-    """Sorted, merged ``(start, end)`` spans of shared regular-file mappings (``perms[3] == 's'``)."""
     raw: list[tuple[int, int, int, str, int]] = []
     try:
         with open(maps_path, "r", encoding = "utf-8", errors = "replace", newline = "\n") as fh:
@@ -948,7 +946,6 @@ def _in_shared_file_map(tensor: Any, shared_maps: list[tuple[int, int]]) -> bool
 
 
 def _shared_bytes(model: Any) -> int:
-    """Bytes of the host tensors ``_owned_tensors`` leaves on shared file mappings (for the log line)."""
     shared_maps = _shared_file_maps()
     seen: set = set()
     total = 0
@@ -1029,7 +1026,6 @@ def _own_host_copy(model: Any) -> bool:
 
 
 def _owned_tensors(model: Any) -> list:
-    """Host tensors ``_own_host_copy`` copies; the file-mapped embedding table and ROCm read-only shared views stay out."""
     from core.inference.diffusion_te_embed_host import is_host_embedding
 
     shared_maps = _shared_file_maps() if _keep_shared_mappings() else []

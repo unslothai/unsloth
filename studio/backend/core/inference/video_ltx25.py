@@ -2513,8 +2513,7 @@ def _repoints_upsampler(module: Any) -> bool:
 
 
 class _UpsamplerOnload:
-    """Upload a CPU-resident latent upsampler for Stage 1->2 and restore its original host parameters and buffers
-    (shared or mapped) by repointing module tables instead of copying ~1 GB back from the card."""
+    """Onload a CPU upsampler by swapping table entries; restore repoints the original tensors, no copy back."""
 
     def __init__(self, device: Any) -> None:
         self.device = device
