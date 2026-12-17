@@ -2601,6 +2601,56 @@ def _plan_total(plan: dict[str, "_PlannedFetch"]) -> Optional[int]:
     return total or None
 
 
+def _reuse_video_snapshot_files(
+    plan: dict[str, _PlannedFetch], base: str, cancel: threading.Event
+) -> None:
+    """The picker can see a complete older snapshot and skip the scoped worker. A
+    cache without symlinks has no shared blobs for the inline pinned pull to find.
+    Give it the worker's digest-checked reuse before the first fetch advances main.
+    """
+    entry = plan.get(_FETCH_BASE)
+    if (
+        not entry
+        or not entry.revision
+        or cancel.is_set()
+        or os.environ.get("UNSLOTH_VIDEO_REUSE_SNAPSHOT", "1") == "0"
+    ):
+        return
+    try:
+        from huggingface_hub import constants
+        from huggingface_hub.file_download import are_symlinks_supported
+        from hub.utils.download_manifest import ExpectedFile
+        from hub.utils.download_registry import incomplete_blob_hashes
+        from hub.utils.snapshot_reuse import cached_ref_commit, reuse_unchanged_snapshot_files
+
+        root = Path(hub_cache_dir())
+        if root != Path(constants.HF_HUB_CACHE) or entry.repo != _video_listing_repo(base):
+            return
+        previous = cached_ref_commit("model", entry.repo, root)
+        if not previous or previous == entry.revision or are_symlinks_supported(root):
+            return
+        protected = frozenset(
+            incomplete_blob_hashes("model", entry.repo, active_only = True, root = root)
+        )
+        # _OneCommitListings sized the same-repo hosted weights from this listing too.
+        for role in plan.values():
+            if role.repo != entry.repo or role.revision not in (None, entry.revision):
+                continue
+            for name, digest, size in role.files:
+                if cancel.is_set():
+                    return
+                reuse_unchanged_snapshot_files(
+                    "model",
+                    entry.repo,
+                    entry.revision,
+                    [ExpectedFile(name, size, digest)],
+                    hub_cache = root,
+                    protected_blob_hashes = protected,
+                )
+    except Exception as exc:  # noqa: BLE001 -- the original Hub pull remains authoritative
+        logger.debug("Video snapshot reuse skipped: %s", exc)
+
+
 def _cached_snapshot_plan(repo: str, names: list) -> Optional[tuple[str, tuple]]:
     """``(commit, ((name, blob key, size), ...))`` of the one cached revision of ``repo`` that holds every name, in the
     live root or the import-time root (the roots the fetches resolve through), else None. The blob key is the cache
@@ -8819,6 +8869,8 @@ class VideoBackend:
                                     **self._loading.incomplete_baseline,
                                 }
                                 self._loading.fetch_plan = planned_files
+            if kind == "pipeline" and not local_files_only and planned_files:
+                _reuse_video_snapshot_files(planned_files, base, cancel_event)
             # Only a pre-cast checkpoint actually on disk earns the dense skip below.
             te_failed: dict = {}
             te_skipped = self._fetch_te_prequant(
