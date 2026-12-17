@@ -243,6 +243,27 @@ async def test_a_window_turn_stopped_before_its_reply_gets_a_card(claw, monkeypa
     assert _texts(out)[-1] == "[claw] Stopped."
 
 
+@pytest.mark.asyncio
+async def test_stopping_a_turn_that_waits_for_a_model_clears_the_model_notice(claw, monkeypatch):
+    import core.inference.llama_keepwarm as keepwarm
+
+    service, script, fake = claw
+
+    async def none(self):
+        return {"ready": False, "loading": False, "model": None, "context": 0, "vision": False}
+
+    monkeypatch.setattr(ModelKeeper, "model_state", none)
+    monkeypatch.setattr(keepwarm, "get_last_unloaded_model", lambda: None)
+    await _window(service, "hello")
+
+    def model_notices() -> list:
+        return [n for n in service.status()["notices"] if n.get("kind") == "model"]
+
+    assert await _until(lambda: len(model_notices()) == 1, 10)
+    service.lane.request_stop()
+    assert await _until(lambda: not model_notices(), 10)
+
+
 @pytest_asyncio.fixture()
 async def bare(tmp_path, monkeypatch):
     """A claw with no Telegram at all."""

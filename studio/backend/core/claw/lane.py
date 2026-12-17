@@ -196,6 +196,10 @@ class ChatLane:
                         finish_reason = "cancelled",
                     )
                 await asyncio.to_thread(store.mark_inbound, ids, "done")
+                # Nothing waits for a model any more: its window notice goes, and comes back if
+                # the next message waits again.
+                await claw.studio.clear("model")
+                claw.models.notice_state = None
                 await claw.delivery.notify(
                     "[claw] Stopped.",
                     origins = reach,
