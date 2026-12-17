@@ -173,7 +173,9 @@ def test_update_size_uses_the_matching_architecture_runtime_in_a_mixed_release(
 ):
     monkeypatch.setattr(aupd.platform, "system", lambda: "Windows")
     monkeypatch.setattr(aupd.platform, "machine", lambda: arch)
-    monkeypatch.setattr(aupd._installer(), "torch_provides_cuda_runtime", lambda _major: False)
+    monkeypatch.setattr(
+        aupd._installer(), "torch_provides_cuda_runtime", lambda _major, cufft = True: False
+    )
     _write_record(
         managed.tree,
         asset = f"audio-v0.9.0-unsloth.1-bin-windows-{arch}-cuda13.zip",
@@ -195,7 +197,9 @@ def test_the_cuda_runtime_zip_follows_the_current_torch(managed, monkeypatch, to
     monkeypatch.setattr(aupd.platform, "system", lambda: "Windows")
     monkeypatch.setattr(aupd.platform, "machine", lambda: "AMD64")
     monkeypatch.setattr(
-        aupd._installer(), "torch_provides_cuda_runtime", lambda major: torch_has_runtime
+        aupd._installer(),
+        "torch_provides_cuda_runtime",
+        lambda major, cufft = True: torch_has_runtime,
     )
     # The record says nothing about the runtime zip: what the installer does now decides the size.
     _write_record(
@@ -991,7 +995,7 @@ def test_arm64_update_size_counts_only_cufft_beside_llama_cpps_runtime(
     monkeypatch.setattr(aupd.platform, "system", lambda: "Windows")
     monkeypatch.setattr(aupd.platform, "machine", lambda: "arm64")
     installer = aupd._installer()
-    monkeypatch.setattr(installer, "torch_provides_cuda_runtime", lambda _major: False)
+    monkeypatch.setattr(installer, "torch_provides_cuda_runtime", lambda _major, cufft = True: False)
     names = ("cudart64_13.dll", "cublas64_13.dll", "cublasLt64_13.dll")
     for name in names if shared else names[:1]:
         (tmp_path / name).write_bytes(b"dll")
