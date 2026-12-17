@@ -21,6 +21,7 @@ class ProviderAPI:
         self.discord_flags = 1 << 19
         self.telegram_webhook = False
         self.telegram_sent = []
+        self.telegram_backlog = 0
 
     def client(self):
         return http.AsyncClient(transport = http.MockTransport(self.handle))
@@ -81,6 +82,17 @@ class ProviderAPI:
                     },
                 },
             ]
+            backlog = [
+                {"update_id": -n, "message": {"message_id": -n, "chat": chat, "text": "backlog"}}
+                for n in range(self.telegram_backlog, 0, -1)
+            ]
+            updates = backlog + updates
+            if method == "getUpdates":
+                # Bot API: no offset = oldest unconfirmed first; a negative offset counts from the end.
+                params = json.loads(request.content or b"{}")
+                offset, limit = params.get("offset"), params.get("limit", 100)
+                updates = updates[offset:] if isinstance(offset, int) and offset < 0 else updates
+                updates = updates[:limit]
             result = {"getMe": {"username": "studio_bot"}, "getUpdates": updates}[method]
             return http.Response(200, json = {"ok": True, "result": result})
         if host == "discord.com":

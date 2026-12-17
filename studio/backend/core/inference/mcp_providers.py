@@ -171,9 +171,10 @@ class _Telegram:
         return f"@{bot['username']}" if bot.get("username") else None
 
     async def messages(self):
-        """Recent messages, newest first. Reading never confirms them, so they stay available."""
+        """Recent messages, newest first. Without an offset Telegram returns the oldest 100 unconfirmed
+        updates; -100 reads the newest 100 and drops only older ones, so repeat reads still see them."""
         updates = await self.request(
-            "getUpdates", limit = 100, allowed_updates = ["message", "channel_post"]
+            "getUpdates", offset = -100, limit = 100, allowed_updates = ["message", "channel_post"]
         )
         found = [u.get("message") or u.get("channel_post") for u in updates]
         return [
