@@ -41296,16 +41296,13 @@ class LlamaCppBackend:
                         if _mm_plan == "pin":
                             _apply_mmproj_cpu_pin(effective_ctx)
                         elif _mm_reserve_mib and server_caps.get("supports_fit_target"):
-                            # llama.cpp loads the projector on its lowest-index GPU; reserve only that card.
+                            # The projector lands on the child's first visible device, which a
+                            # reordered mask (1,0) makes a non-lowest physical card: reserve every card.
                             _fit_target_delta_mib += _mm_reserve_mib
-                            if len(_detected_gpus) > 1:
-                                _first_gpu = min(_idx for _idx, _free in _detected_gpus)
+                            if _fit_target_delta_by_idx:
                                 _fit_target_delta_by_idx = {
-                                    _idx: (_fit_target_delta_by_idx or {}).get(
-                                        _idx, _fit_target_delta_mib - _mm_reserve_mib
-                                    )
-                                    + (_mm_reserve_mib if _idx == _first_gpu else 0)
-                                    for _idx, _free in _detected_gpus
+                                    _idx: _delta + _mm_reserve_mib
+                                    for _idx, _delta in _fit_target_delta_by_idx.items()
                                 }
                             logger.info(
                                 "Manual mode: --fit keeps %d MiB free for the vision projector "

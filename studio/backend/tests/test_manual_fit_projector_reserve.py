@@ -239,3 +239,18 @@ def test_tensor_parallel_keeps_an_explicit_context_via_layer_split(
     else:
         assert int(h.last(cmds[-1], "-c")) < 262144
         assert h.last(cmds[-1], "--split-mode") == "tensor"
+
+
+@pytest.mark.parametrize("gpu_ids", [None, [1, 0]], ids = ["default-order", "reordered"])
+def test_every_card_keeps_the_projector_reserve(tmp_path, monkeypatch, gpu_ids):
+    # The projector loads on the child's first visible device, which a reordered selection makes GPU 1.
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+    mixed = ((0, 46_000, 49_152), (1, 22_000, 24_576))
+    backend, gguf = _backend(tmp_path, gguf_bytes = 4 * h.GIB, memory = mixed)
+    kw = dict(h.MANUAL_AUTO)
+    if gpu_ids:
+        kw["gpu_ids"] = gpu_ids
+    cmds = h.spawns(backend, gguf, healthy = lambda i, cmd: True, n_ctx = 8192, is_vision = True, **kw)
+    assert "--no-mmproj-offload" not in cmds[0]
+    margins = [int(v) for v in h.last(cmds[0], "--fit-target").split(",")]
+    assert min(margins) >= 512 + 926 + lc._MMPROJ_FIT_COMPUTE_MIB, margins
