@@ -20,6 +20,7 @@ from packaging.version import Version
 # metadata based availability check sees vLLM as installed and takes its vLLM import branch.
 _FAKE_VLLM_FILES = {
     "vllm/__init__.py": """
+        __version__ = "0.12.0"
         from . import sampling_params
         from .sampling_params import SamplingParams
         class LLM:
