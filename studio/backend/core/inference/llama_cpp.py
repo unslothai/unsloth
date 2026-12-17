@@ -4815,6 +4815,7 @@ def _cached_path_load_in_flight(repo: Optional[str]):
 
 
 def gguf_repo_load_in_flight(repo: str) -> bool:
+    """Whether a GGUF load of ``repo`` is active, by HF repo or by a cached snapshot path."""
     key = (repo or "").strip().lower()
     if not key:
         return False

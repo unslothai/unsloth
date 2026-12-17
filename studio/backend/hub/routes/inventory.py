@@ -450,4 +450,5 @@ async def delete_engram_table(
     precision: str = Body(...),
     current_subject: str = Depends(get_current_subject),
 ):
+    """Delete one downloaded standalone Engram table; a quant's built-in table is refused."""
     return await deletion.delete_engram_table_response(repo_id, precision)

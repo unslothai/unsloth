@@ -1711,6 +1711,7 @@ _SHARD_FLAGS = ("--ple", "--shard")
 
 
 def _ple_paths(argv) -> list[str]:
+    """Files passed via --ple / --shard (aliases), as ``FLAG V`` or ``FLAG=V``, V a comma list."""
     args = [str(a) for a in argv or ()]
     values = [value for flag, value in zip(args, args[1:]) if flag in _SHARD_FLAGS]
     values += [a.split("=", 1)[1] for a in args if a.split("=", 1)[0] in _SHARD_FLAGS and "=" in a]
@@ -1718,7 +1719,7 @@ def _ple_paths(argv) -> list[str]:
 
 
 def _engram_table_in_use(repo_id: str, precision: str, files: set[Path]) -> bool:
-    """Whether a llama-server or load uses one of ``files``; fails open on acquire, like :func:`_llama_cpp_blocks_delete`."""
+    """Whether a llama-server reads one of ``files`` via --ple, or a load of this repo may be about to. Fails open on acquire, like :func:`_llama_cpp_blocks_delete`."""
     try:
         from core.inference import model_slots
         from core.inference.llama_cpp import gguf_repo_load_in_flight
