@@ -62,14 +62,32 @@ from .import_fixes import fix_transformers_tokenizer_config_vocab_file_override
 fix_transformers_tokenizer_config_vocab_file_override()
 del fix_transformers_tokenizer_config_vocab_file_override
 
-# TRL's availability checks are always-truthy tuples on transformers >= 5.3; trl is optional.
-from .import_fixes import fix_trl_vllm_ascend
+# vLLM >= 0.12 renamed GuidedDecodingParams -> StructuredOutputsParams (vllm#22772), and TRL's availability checks
+# are always-truthy tuples on transformers >= 5.3; both must run before install_cpu_training_defaults() imports TRL.
+from .import_fixes import (
+    fix_trl_vllm_ascend,
+    fix_vllm_guided_decoding_params,
+    fix_vllm_lora_tokenizer_module,
+    fix_vllm_weight_transfer_module,
+)
 
-try:
-    fix_trl_vllm_ascend()
-except Exception:
-    pass
-del fix_trl_vllm_ascend
+for _cpu_vllm_trl_fix in (
+    fix_vllm_lora_tokenizer_module,
+    fix_vllm_weight_transfer_module,
+    fix_vllm_guided_decoding_params,
+    fix_trl_vllm_ascend,
+):
+    try:
+        _cpu_vllm_trl_fix()
+    except Exception:
+        pass
+del (
+    _cpu_vllm_trl_fix,
+    fix_trl_vllm_ascend,
+    fix_vllm_guided_decoding_params,
+    fix_vllm_lora_tokenizer_module,
+    fix_vllm_weight_transfer_module,
+)
 
 # After fix_trl_vllm_ascend: on TRL <= 0.28 with transformers >= 5.3, trl.DPOTrainer / GRPOTrainer / RLOOTrainer only
 # import once it ran, and install_cpu_training_defaults keeps their implicit reference the in-memory policy.
