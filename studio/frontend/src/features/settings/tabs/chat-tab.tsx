@@ -33,16 +33,16 @@ import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
   Brain03Icon,
-  ImageIcon,
   Cursor02Icon,
   Download01Icon,
+  ImageIcon,
   LayoutTwoColumnIcon,
   LibrariesIcon,
   MagicWand01Icon,
+  MaskTheater02Icon,
   McpServerIcon,
   Scroll01Icon,
   Telescope02Icon,
-  MaskTheater02Icon,
 } from "@hugeicons/core-free-icons";
 import { AssistantIcon, BookmarkIcon, FileSearchIcon } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -62,15 +62,11 @@ import {
   toolResultLimitChoices,
   updateToolResultLimit,
 } from "../api/tool-result-limit";
-import {
-  ChatWidthSelect,
-  ComposerOutlineSliderRow,
-  ComposerPositionSliderRow,
-  SentAttachmentsSelect,
-} from "../components/appearance-custom-controls";
+import { SentAttachmentsSelect } from "../components/appearance-custom-controls";
 import { ChatMenuOrderList, PlusMenuLookRows } from "../components/chat-menu-order-list";
 import { FirstTokenTimeoutRow } from "../components/first-token-timeout-row";
 import { GenerationStatsUpdatesRow } from "../components/generation-stats-updates-row";
+import { IgpuCarveoutTipRow } from "../components/igpu-carveout-tip-row";
 import { SettingsResetButton } from "../components/settings-reset-button";
 import { SettingsRow } from "../components/settings-row";
 import {
@@ -219,6 +215,16 @@ const PLUS_MENU_SETTINGS: {
         className={PLUS_MENU_ICON_CLASS}
       />
     ),
+  },
+  {
+    id: "connectedApps",
+    labelKey: "settings.chat.menu.connectedApps",
+    icon: null,
+  },
+  {
+    id: "skillList",
+    labelKey: "settings.chat.menu.skillList",
+    icon: null,
   },
   {
     id: "projects",
@@ -433,12 +439,6 @@ export function ChatTab() {
   const setPickerExpandLoaded = useChatRuntimeStore(
     (state) => state.setPickerExpandLoaded,
   );
-  const pickerMonochromeIcons = useChatRuntimeStore(
-    (state) => state.pickerMonochromeIcons,
-  );
-  const setPickerMonochromeIcons = useChatRuntimeStore(
-    (state) => state.setPickerMonochromeIcons,
-  );
   const fitOnDeviceOnly = useChatRuntimeStore((state) => state.fitOnDeviceOnly);
   const setFitOnDeviceOnly = useChatRuntimeStore(
     (state) => state.setFitOnDeviceOnly,
@@ -636,36 +636,6 @@ export function ChatTab() {
           </div>
         </SettingsRow>
         <GenerationStatsUpdatesRow />
-      </SettingsSection>
-
-      <SettingsSection title={t("settings.chat.groups.customization.title")}>
-        <SettingsRow
-          label={t("settings.appearance.custom.chatWidth.label")}
-          description={t("settings.appearance.custom.chatWidth.description")}
-        >
-          <ChatWidthSelect />
-        </SettingsRow>
-        <SettingsRow
-          label={t("settings.chat.composerPosition")}
-          description={t("settings.chat.composerPositionDescription")}
-        >
-          <ComposerPositionSliderRow />
-        </SettingsRow>
-        <SettingsRow label={t("chatBackground.outline")}>
-          <ComposerOutlineSliderRow />
-        </SettingsRow>
-        <SettingsRow
-          label={t("settings.chat.modelSelection.pickerMonochromeIcons")}
-          description={t(
-            "settings.chat.modelSelection.pickerMonochromeIconsDescription",
-          )}
-        >
-          <Switch
-            aria-label={t("settings.chat.modelSelection.pickerMonochromeIcons")}
-            checked={pickerMonochromeIcons}
-            onCheckedChange={setPickerMonochromeIcons}
-          />
-        </SettingsRow>
       </SettingsSection>
 
       <SettingsSection title={t("settings.general.chatDefaults")}>
@@ -970,6 +940,7 @@ export function ChatTab() {
       </SettingsSection>
 
       <SettingsSection title={t("settings.chat.modelSelection.title")}>
+        {!isOwner ? <IgpuCarveoutTipRow /> : null}
         <SettingsRow
           label={t("settings.chat.modelSelection.showMemoryBar")}
           description={t(

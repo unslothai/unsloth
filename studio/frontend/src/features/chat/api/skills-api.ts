@@ -7,6 +7,7 @@ import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 import { useEffect, useSyncExternalStore } from "react";
 import { useSkillsSwitchStore } from "../stores/skills-switch-store";
 import { refreshContextUsage } from "../utils/refresh-context-usage";
+import { noteRecentSkills } from "./recent-skills";
 import { SKILL_MENTION_PATTERN } from "./skill-tools";
 
 export { SKILL_MENTION_PATTERN } from "./skill-tools";
@@ -145,11 +146,27 @@ function pinSkillsSwitch(): void {
   );
 }
 
+// Sends wait on these, or a mention picked just before sending could go out still disabled.
+const enabling = new Set<Promise<SkillRecord>>();
+
 export async function setSkillEnabled(
   name: string,
   enabled: boolean,
 ): Promise<SkillRecord> {
   pinSkillsSwitch();
+  const run = putSkillEnabled(name, enabled);
+  enabling.add(run);
+  void run.then(
+    () => enabling.delete(run),
+    () => enabling.delete(run),
+  );
+  return run;
+}
+
+async function putSkillEnabled(
+  name: string,
+  enabled: boolean,
+): Promise<SkillRecord> {
   const response = await authFetch(
     `/api/skills/${encodeURIComponent(name)}/enabled`,
     {
@@ -223,6 +240,7 @@ export async function createSkill(draft: SkillDraft): Promise<SkillRecord> {
     body: JSON.stringify(draft),
   });
   const created = await parseResponse<SkillRecord>(response);
+  noteRecentSkills([created.name]);
   await skillsMutated();
   return created;
 }
@@ -281,9 +299,11 @@ const SETTLE_TIMEOUT_MS = 3000;
 
 // Finish any in-flight fetch and re-read when the text names an unknown skill (pasted @mentions never refreshed).
 export async function settleSkillsForText(text: string): Promise<void> {
+  noteRecentSkills(Array.from(text.matchAll(SKILL_MENTION_PATTERN), (match) => match[2] ?? "").filter(Boolean).reverse());
   const deadline = new Promise<void>((resolve) =>
     setTimeout(resolve, SETTLE_TIMEOUT_MS),
   );
+  if (enabling.size > 0) await Promise.race([Promise.allSettled([...enabling]), deadline]);
   if (pending) await Promise.race([pending.catch(() => undefined), deadline]);
   // Usable entries only: an invalid, shadowed or disabled one may have been fixed since.
   const known = new Set(

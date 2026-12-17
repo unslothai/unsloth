@@ -557,7 +557,41 @@ def test_expired_cuts_do_not_pile_up(persisted, monkeypatch):
     clock[0] += cut_thought._TTL_S + 1
     cut_thought.mark("thread-c", "a new thought")
 
-    assert set(cut_thought._pending) == {"thread-c"} and not cut_thought._taken
+    assert [thread for _, thread in cut_thought._pending] == ["thread-c"]
+    assert not cut_thought._taken
+
+
+def test_another_account_cannot_take_a_threads_cut_thought(persisted):
+    from utils.account_context import AccountContext, OWNER, bind_account, reset_account
+
+    alice = AccountContext("acct-alice", "alice")
+    mallory = AccountContext("acct-mallory", "mallory")
+
+    token = bind_account(alice)
+    try:
+        assert cut_thought.mark("thread-shared", "alice's private reasoning")
+    finally:
+        reset_account(token)
+
+    token = bind_account(mallory)
+    try:
+        assert cut_thought.take("thread-shared") is None
+        assert cut_thought.recent("thread-shared") is None
+    finally:
+        reset_account(token)
+
+    token = bind_account(alice)
+    try:
+        assert cut_thought.take("thread-shared").thought == "alice's private reasoning"
+        assert cut_thought.recent("thread-shared").thought == "alice's private reasoning"
+    finally:
+        reset_account(token)
+
+    token = bind_account(OWNER)
+    try:
+        assert cut_thought.take("thread-shared") is None
+    finally:
+        reset_account(token)
 
 
 from test_sf_client_tools_passthrough import _collect_sse, _install, _LoopBackend, _Request  # noqa: E402

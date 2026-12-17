@@ -89,7 +89,7 @@ test("a chat's Move to submenu groups projects and sections, New first and Remov
   assert.match(items, /icon=\{PlusSignIcon\}[^\n]*\n\s*<span>\{t\("shell\.sections\.newSection"\)\}<\/span>/);
   const newSection = items.indexOf('t("shell.sections.newSection")');
   const list = items.indexOf("{destinations.map((section) => (");
-  assert.match(items, /const destinations = recentSections\n\s*\.filter\(\(section\) => section\.id !== config\.current\)\n\s*\.slice\(0, MOVE_TO_MAX\);/);
+  assert.match(items, /const destinations = recentSections\.filter\(\(section\) => section\.id !== config\.current\);/);
   assert.doesNotMatch(APP_SIDEBAR, /disabled=\{config\.current === section\.id\}|disabled=\{item\.projectId === project\.id\}/);
   const remove = items.indexOf("{config.anyFiled && (");
   assert.ok(newSection < list && list < remove, "the Sections group is out of order");
@@ -366,8 +366,9 @@ test("a sidebar menu heading has more room above it than below", async () => {
 });
 
 // updatedAt and section order are not recency, so both rank by their chats' activity.
-test("Move to lists at most the 12 most recently active projects and sections", () => {
-  assert.match(APP_SIDEBAR, /const MOVE_TO_MAX = 12;/);
+test("Move to lists all eligible sections and up to 12 projects in activity order", () => {
+  assert.match(APP_SIDEBAR, /const MOVE_TO_PROJECT_MAX = 12;/);
+  assert.match(APP_SIDEBAR, /sections: recentSections\s*\.filter\(\(entry\) => entry\.id !== sectionId\)\s*\.map\(/);
   const activity = APP_SIDEBAR.slice(
     APP_SIDEBAR.indexOf("const projectActivityAt = useMemo("),
     APP_SIDEBAR.indexOf("const recentProjects = useMemo("),
@@ -387,6 +388,6 @@ test("Move to lists at most the 12 most recently active projects and sections", 
   assert.match(sections, /touch\(sectionId, projectActivityAt\.get\(projectId\) \?\? 0\)/);
   assert.match(
     APP_SIDEBAR,
-    /const moveProjects = recentProjects\n\s*\.filter\(\(project\) => project\.id !== item\.projectId\)\n\s*\.slice\(0, MOVE_TO_MAX\);/,
+    /const moveProjects = recentProjects\n\s*\.filter\(\(project\) => project\.id !== item\.projectId\)\n\s*\.slice\(0, MOVE_TO_PROJECT_MAX\);/,
   );
 });

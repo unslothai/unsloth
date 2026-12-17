@@ -182,6 +182,9 @@ def test_glass_ceilings_are_named_per_area_and_hold_the_api_monitor_fix(monkeypa
     assert not [
         k for k in limits if k[1] == "*"
     ], "a wildcard ceiling hides every area's glass cost"
+    assert not [
+        k for k in limits if k[1] == "message_click"
+    ], "message_click needs no ceiling once reset() presses no Escape for an expanded section"
     for mode in ("frosted", "blurred", "liquid", am.GLASS):
         pages = {
             (am.SHORT, "default"): _page({"api_monitor": {"elements": 10, "cpu_ms": 80}}),
@@ -510,6 +513,49 @@ def test_every_area_opened_by_a_shortcut_or_toggle_proves_it_happened():
 def test_message_click_is_a_trusted_click_that_must_move_focus():
     spec = am.AREAS["message_click"]
     assert spec["open"][0] == "pclick" and spec["ready"][0] == "focusin"
+
+
+def _matches(selector: str, attrs: dict) -> bool:
+    term = r'(:not\()?\[([\w-]+)(?:(\$?=)"?([^"\]]*)"?)?\]\)?'
+
+    def simple(op, name, value):
+        have = attrs.get(name)
+        if op is None:
+            return have is not None
+        return have is not None and (have.endswith(value) if op == "$=" else have == value)
+
+    for alt in selector.split(","):
+        alt = alt.strip()
+        if alt == "[cmdk-root]" or re.fullmatch(f"(?:{term})+", alt):
+            parts = re.findall(term, alt)
+            if all(simple(op or None, n, v) != bool(neg) for neg, n, op, v in parts):
+                return True
+        else:
+            raise AssertionError(f"_matches cannot read {alt!r}; extend it")
+    return False
+
+
+@pytest.mark.parametrize(
+    "attrs, overlay",
+    [
+        ({"data-slot": "collapsible-content", "data-state": "open"}, False),
+        ({"data-slot": "accordion-content", "data-state": "open"}, False),
+        ({"data-slot": "reasoning-content", "data-state": "open"}, False),
+        ({"data-slot": "tool-fallback-content", "data-state": "open"}, False),
+        ({"data-slot": "tool-group-content", "data-state": "open"}, False),
+        ({"data-slot": "dropdown-menu-content", "data-state": "open"}, True),
+        ({"data-slot": "popover-content", "data-state": "open"}, True),
+        ({"data-slot": "select-content", "data-state": "open"}, True),
+        ({"data-slot": "dialog-content", "data-state": "open"}, True),
+        ({"role": "dialog"}, True),
+        ({"role": "menu"}, True),
+        ({"cmdk-root": ""}, True),
+        ({"data-slot": "popover-content", "data-state": "closed"}, False),
+    ],
+)
+def test_an_expanded_section_is_not_an_overlay(attrs, overlay):
+    assert _matches(am.OVER, attrs) == overlay, attrs
+    assert f"const OVER = '{am.OVER}'" in am.PROBE
 
 
 def test_area_status_needs_open_and_close():

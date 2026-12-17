@@ -458,7 +458,11 @@ def _registered_command_name(command) -> str:
 
 def _scan_start_commands() -> tuple:
     """(all-knob, partial-knob) commands, read off the app: a hardcoded roster missed dsh."""
-    knobs = set(start_cli._LOAD_OPTION_PARAMS)
+    knobs = set(start_cli._LOAD_OPTION_PARAMS) - {
+        "engine",
+        "engine_precision",
+        "engine_parallelism",
+    }
     full, partial = [], []
     for command in start_cli.start_app.registered_commands:
         if command.callback is None:
@@ -559,10 +563,9 @@ def test_inferred_reload_carries_the_resident_runtime_settings(monkeypatch):
 
     sent = server.loads[0]
     assert sent["cache_type_kv"] == "q8_0"
-    assert sent["n_parallel"] == 4
     assert sent["n_batch"] == 1024
     assert sent["llama_extra_args"] == ["--foo"]
-    assert sent["tensor_split"] == [0.5, 0.5]
+    assert "n_parallel" not in sent and "tensor_split" not in sent
     assert "load_mode" not in sent
 
 
@@ -1251,7 +1254,7 @@ def test_a_named_quant_beside_its_twin_is_pinned_by_its_own_id():
         {"id": f"{repo}:Q8_0", "loaded": True, "context_length": 32768},
     ]
     pin = start_cli._pin_loaded_quant
-    assert pin(twins[0], twins, "Q4_K_M") == {**twins[0], "id": f"{repo}:Q4_K_M"}
+    assert pin(twins[0], twins, "Q4_K_M") == {**twins[0], "id": f"{repo}:Q4_K_M", "quant": "Q4_K_M"}
     assert pin(twins[0], twins, "Q8_0") == twins[1]
     assert pin({"id": f"{repo}:Q8_0"}, twins, "q8_0")["id"] == f"{repo}:Q8_0"
     assert pin({"id": repo}, twins[:1], "Q4_K_M")["id"] == repo

@@ -17,6 +17,8 @@ type Adapter = {
   generateCustomTtsAudio: (
     text: string,
     signal?: AbortSignal,
+    voiceName?: string,
+    override?: { providerId?: string; providerModel?: string; providerInstructions?: string },
   ) => Promise<string>;
 };
 
@@ -386,4 +388,51 @@ test("the custom TTS selection is dropped when its connection disappears", () =>
     voiceTab,
     /value=\{hasSelectedTtsConnection \? ttsProviderId : ""\}/,
   );
+});
+
+test("a character's own connection, model and style reach the speech request (#23595)", async () => {
+  const { adapter, posted } = load(true, {
+    providers: [{ id: "conn-1", hasApiKey: true }, { id: "macbook", hasApiKey: true }],
+  });
+  await adapter.generateCustomTtsAudio("hello", undefined, "", {
+    providerId: "macbook",
+    providerModel: "Qwen3-TTS-12Hz-1.7B-CustomVoice-GGUF",
+    providerInstructions: " Warm and slow. ",
+  });
+  // The Settings voice (af_sky) belongs to the Settings connection, so it is not sent elsewhere.
+  assert.deepEqual(JSON.parse(posted[0]), {
+    input: "hello",
+    provider_id: "macbook",
+    model: "Qwen3-TTS-12Hz-1.7B-CustomVoice-GGUF",
+    voice: "alloy",
+    instructions: "Warm and slow.",
+  });
+});
+
+test("a character on the Settings connection keeps its model and voice unless it picks its own", async () => {
+  const { adapter, posted } = load(true);
+  await adapter.generateCustomTtsAudio("hello", undefined, "nova", { providerInstructions: "Calm." });
+  assert.deepEqual(JSON.parse(posted[0]), {
+    input: "hello",
+    provider_id: "conn-1",
+    model: "kokoro",
+    voice: "nova",
+    instructions: "Calm.",
+  });
+});
+
+test("a character's connection without a model, or one that was removed, fails without touching Settings", async () => {
+  const { adapter, posted, clearedProviderIds } = load(true, {
+    providers: [{ id: "conn-1", hasApiKey: true }, { id: "macbook", hasApiKey: true }],
+  });
+  await assert.rejects(
+    adapter.generateCustomTtsAudio("hello", undefined, "", { providerId: "macbook" }),
+    /This character's connection has no speech model/,
+  );
+  await assert.rejects(
+    adapter.generateCustomTtsAudio("hello", undefined, "", { providerId: "gone", providerModel: "kokoro" }),
+    /This character's connection no longer exists/,
+  );
+  assert.deepEqual(posted, []);
+  assert.deepEqual(clearedProviderIds, []);
 });

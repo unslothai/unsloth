@@ -170,12 +170,14 @@ def _adamw_4bit_options(
 
 
 def _adamw_4bit_token_rows(model, options, kwargs_built, bits):
-    """ids of the PEFT trainable token rows AdamW4bitFromTrainer may give the embedding state bits."""
+    """ids of the PEFT token rows and input embedding factors AdamW4bitFromTrainer may give the embedding state bits."""
     if bits == 4:
         return set()
     if kwargs_built:
         return set((options or {}).get("token_row_ids") or ())
-    return set(_sibling("adamw_4bit")._token_row_ids(model)) if model is not None else set()
+    return (
+        set(_sibling("adamw_4bit")._token_row_ids(model, options)) if model is not None else set()
+    )
 
 
 def _muon_adamw_ids(model, options):
@@ -252,7 +254,12 @@ def state_bytes_fn(
             args, model, options, kwargs_built
         )
 
-        row_ids = _adamw_4bit_token_rows(model, options, kwargs_built, embedding_bits)
+        row_ids = _adamw_4bit_token_rows(
+            model,
+            {**_parsed_optim_args(_sibling("adamw_4bit"), args), **(options or {})},
+            kwargs_built,
+            embedding_bits,
+        )
 
         def per_shard(p, shape, n):
             # As AdamW4bit._bits: only token rows that would take 4-bit move to the embedding bits.

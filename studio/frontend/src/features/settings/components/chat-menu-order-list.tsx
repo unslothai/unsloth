@@ -11,8 +11,10 @@ import {
   plusHeadingLabel,
   usePlusMenuPrefsStore,
 } from "@/features/chat";
+import { cn } from "@/lib/utils";
 import {
   PLUS_MENU_HEADING_MAX,
+  PLUS_MENU_SECTIONS,
   PLUS_MENU_WIDTH,
 } from "@/features/chat/stores/plus-menu-prefs-store";
 import { NumericValueInput } from "@/features/model-picker/components/numeric-value-input";
@@ -107,6 +109,8 @@ function ItemRow({
   onDrop: () => void;
 }) {
   const controls = useDragControls();
+  // Connected apps and the skill list are sections in the menu, so they read as headings here.
+  const section = PLUS_MENU_SECTIONS.has(id);
   const shown = usePlusMenuPrefsStore((s) => s.pins[id]);
   const togglePin = usePlusMenuPrefsStore((s) => s.togglePin);
   return (
@@ -121,17 +125,21 @@ function ItemRow({
       dragElastic={0}
       onDragEnd={onDrop}
       whileDrag={DRAGGING}
-      className="relative flex h-9 items-center gap-2.5 rounded-md px-2"
+      className={cn("relative flex h-9 items-center gap-2.5 rounded-md px-2", section && "not-first:mt-1")}
     >
       <DragHandle
         index={index}
         entries={entries}
         onPointerDown={(e) => controls.start(e)}
       />
-      <span className="flex size-4 items-center justify-center text-foreground/80 [&_svg]:size-4">
-        {meta.icon}
+      {section ? null : (
+        <span className="flex size-4 items-center justify-center text-foreground/80 [&_svg]:size-4">
+          {meta.icon}
+        </span>
+      )}
+      <span className={section ? "font-medium text-muted-foreground text-ui-14" : "text-ui-13 text-foreground"}>
+        {meta.label}
       </span>
-      <span className="text-ui-13 text-foreground">{meta.label}</span>
       <Switch
         className="ml-auto"
         aria-label={meta.label}
@@ -203,7 +211,7 @@ function HeadingRow({
             requestAnimationFrame(() => (e.target as HTMLInputElement).blur());
           }
         }}
-        className="-mx-1.5 min-w-0 flex-1 rounded-md bg-transparent px-1.5 py-1 font-medium text-muted-foreground text-ui-12 outline-none transition-colors hover:bg-muted focus:bg-muted focus:text-foreground"
+        className="-mx-1.5 min-w-0 flex-1 rounded-md bg-transparent px-1.5 py-1 font-medium text-muted-foreground text-ui-14 outline-none transition-colors hover:bg-muted focus:bg-muted focus:text-foreground"
       />
       <button
         type="button"

@@ -510,6 +510,7 @@ from routes import (
     inference_router,
     inference_studio_router,
     mcp_servers_router,
+    mcp_servers_public_router,
     openai_fine_tuning_router,
     skills_router,
     computer_use_router,
@@ -1290,6 +1291,9 @@ async def lifespan(app: FastAPI):
     from core.inference.openai_codex_auth import shutdown_flows
 
     await shutdown_flows()
+    from core.inference.mcp_connectors import shutdown_flows as shutdown_mcp_sign_ins
+
+    await shutdown_mcp_sign_ins()
     try:
         from core.rag.folder_sync import stop_auto_sync
         stop_auto_sync()
@@ -2449,6 +2453,7 @@ app.include_router(claude_desktop_router, prefix = "/api/settings/claude-desktop
 app.include_router(codex_desktop_router, prefix = "/api/settings/codex-desktop", tags = ["settings"])
 app.include_router(sandbox_capability_router, prefix = "/api/sandbox", tags = ["sandbox"])
 app.include_router(mcp_servers_router, prefix = "/api/mcp/servers", tags = ["mcp"])
+app.include_router(mcp_servers_public_router, prefix = "/api/mcp/servers", tags = ["mcp"])
 app.include_router(editor_preview_router, prefix = "/api/editor-preview", tags = ["editor-preview"])
 app.include_router(skills_router, prefix = "/api/skills", tags = ["skills"])
 app.include_router(computer_use_router, prefix = "/api/computer-use", tags = ["computer-use"])

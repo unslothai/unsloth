@@ -69,7 +69,7 @@ const CommandPaletteSpotlight = lazy(() =>
 
 // Surface, header and rows follow chat search (chat-search-dialog.tsx).
 const ROW_CLASS =
-  "gap-3 rounded-full px-3 py-2.5 text-ui-13 font-medium data-selected:bg-muted data-selected:text-foreground *:[svg]:text-muted-foreground data-selected:*:[svg]:text-muted-foreground";
+  "gap-3 rounded-xl px-3 py-2.5 text-ui-14 data-selected:bg-muted data-selected:text-foreground *:[svg]:text-muted-foreground data-selected:*:[svg]:text-muted-foreground";
 
 function PaletteItem({
   className,
@@ -84,7 +84,10 @@ function PaletteShortcut({
 }: ComponentProps<typeof CommandShortcut>) {
   return (
     <CommandShortcut
-      className={cn("text-ui-11 font-normal", className)}
+      className={cn(
+        "inline-flex h-6 items-center rounded-full bg-muted px-2 text-ui-12 font-normal tracking-normal group-data-selected/command-item:bg-background",
+        className,
+      )}
       {...props}
     />
   );
@@ -163,11 +166,13 @@ const SETTINGS_TAB_LABELS: Record<SettingsTab, TranslationKey> = {
   personalization: "settings.tabs.personalization",
   voice: "settings.tabs.voice",
   connections: "settings.tabs.connections",
+  connectors: "settings.tabs.connectors",
   library: "shell.navigation.library",
   data: "settings.tabs.data",
   "import-export": "settings.tabs.importExport",
   knowledge: "settings.tabs.knowledge",
   characters: "settings.tabs.characters",
+  assistants: "settings.tabs.assistants",
   sandbox: "settings.tabs.sandbox",
   "api-keys": "settings.tabs.apiKeys",
   "remote-lan": "settings.tabs.remoteLan",
@@ -208,7 +213,7 @@ export function CommandPalette() {
     <CommandDialog
       open={isOpen}
       onOpenChange={setOpen}
-      className="chat-search-surface rounded-3xl! max-sm:rounded-none! top-[calc(50%+var(--studio-window-chrome-top,0px)/2)] -translate-y-1/2 w-[calc(635px*var(--ui-space-scale,1))] max-w-[calc(100%-2rem)] gap-0 p-0 ring-0 duration-[180ms] ease-[cubic-bezier(0.16,1,0.3,1)] sm:max-w-[calc(635px*var(--ui-space-scale,1))]"
+      className="chat-search-surface rounded-3xl! max-sm:rounded-none! top-[calc(50%+var(--studio-window-chrome-top,0px)/2)] -translate-y-1/2 w-[calc(680px*var(--ui-space-scale,1))] max-w-[calc(100%-2rem)] gap-0 p-0 ring-0 duration-[180ms] ease-[cubic-bezier(0.16,1,0.3,1)] sm:max-w-[calc(680px*var(--ui-space-scale,1))]"
       overlayClassName="bg-transparent supports-backdrop-filter:backdrop-blur-none"
     >
       <PaletteContent />
@@ -288,17 +293,12 @@ function PaletteContent() {
 
   return (
     <Command className="rounded-3xl p-0" filter={paletteFilter}>
-      <div className="flex items-center gap-3 border-b border-border/40 px-4 py-3">
-        <HugeiconsIcon
-          icon={Search01Icon}
-          strokeWidth={2}
-          className="size-4 shrink-0 text-muted-foreground"
-        />
+      <div className="flex items-center gap-3 border-b border-border/40 py-3 pr-4 pl-6">
         <CommandPrimitive.Input
           placeholder={t("shell.commandPalette.placeholder")}
           value={query}
           onValueChange={setQuery}
-          className="flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+          className="h-9 flex-1 bg-transparent text-ui-16 outline-none placeholder:text-muted-foreground"
         />
         {/* cmdk runs the selected row on an Enter from anywhere inside it, so keep this one on the button. */}
         <button
@@ -307,17 +307,17 @@ function PaletteContent() {
           onKeyDown={(e) => {
             if (e.key === "Enter") e.stopPropagation();
           }}
-          className="flex size-6 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          className="flex size-8 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
           aria-label={t("common.close")}
         >
           <HugeiconsIcon
             icon={Cancel01Icon}
-            strokeWidth={2}
-            className="size-4"
+            strokeWidth={1.75}
+            className="size-[calc(18px*var(--ui-space-scale,1))]"
           />
         </button>
       </div>
-      <CommandList className="cmd-native-scrollbar hover-scrollbar h-[calc(420px*var(--ui-space-scale,1))] max-h-[60dvh] p-1">
+      <CommandList className="cmd-native-scrollbar hover-scrollbar h-[calc(420px*var(--ui-space-scale,1))] max-h-[60dvh] px-2 py-1.5">
         <CommandEmpty className="py-6 text-center text-xs text-muted-foreground">
           {t("shell.commandPalette.noResults")}
         </CommandEmpty>

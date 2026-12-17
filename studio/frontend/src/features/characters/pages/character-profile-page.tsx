@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
+import { Settings01Icon } from "@/lib/hugeicons-derived";
 import { useAppShellReadySignal } from "@/components/app-readiness";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -193,6 +194,16 @@ export function CharacterProfilePage({ characterId }: { characterId: string }) {
                 <HugeiconsIcon icon={Edit03Icon} strokeWidth={1.75} className="size-icon" />
                 <span className="relative top-[0.07em]">{t("characters.actions.edit")}</span>
               </Button>
+              {character.assistant ? (
+                <Button
+                  variant="outline"
+                  className="h-control rounded-full py-0"
+                  onClick={() => void navigate({ to: "/characters/$characterId/settings", params: { characterId: character.id } })}
+                >
+                  <HugeiconsIcon icon={Settings01Icon} strokeWidth={1.75} className="size-icon" />
+                  <span className="relative top-[0.07em]">{t("characters.assistants.settings")}</span>
+                </Button>
+              ) : null}
               <CharacterActionsMenu
                 character={character}
                 align="start"

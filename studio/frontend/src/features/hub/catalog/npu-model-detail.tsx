@@ -19,7 +19,7 @@ import {
   ChipIcon,
   Download01Icon,
   FavouriteIcon,
-  PackageIcon,
+  HardDriveIcon,
 } from "@hugeicons/core-free-icons";
 import { useSelectedModelMetadata } from "../hooks/use-selected-model-metadata";
 import {
@@ -124,7 +124,7 @@ export function NpuModelDetail({
         <StatGrid>
           <StatRow label="Checkpoint" value={model.checkpoint} icon={ChipIcon} />
           {sizeLabel && (
-            <StatRow label="Size" value={sizeLabel} icon={PackageIcon} />
+            <StatRow label="Size" value={sizeLabel} icon={HardDriveIcon} />
           )}
           {contextLabel && (
             <StatRow
