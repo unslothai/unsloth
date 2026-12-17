@@ -6455,7 +6455,7 @@ class SdCppDiffusionBackend:
 
     def cancel_generate(self, expected_account: Optional[str] = None) -> bool:
         """Native runner polls this event and kills the sd-cli process tree, so stop lands within
-        one poll. Card replicas' renders and line waiters for the same account stop too."""
+        one poll."""
         waiting = self.stop_waiting_work(expected_account)
         replicas = [b.cancel_generate(expected_account) for b in self._replica_backends()]
         return self._cancel_own_generate(expected_account) or any(replicas) or waiting

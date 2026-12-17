@@ -753,7 +753,6 @@ def cancel_generation_for_account(account_id: str) -> bool:
         engine = getattr(module, attribute, None) if module is not None else None
         if engine is None:
             continue
-        # Card replicas and waiting lines run beside the primary.
         if not _engine_serves_account(engine, account_id):
             continue
         # cancel_generate rechecks the owner under its lock.

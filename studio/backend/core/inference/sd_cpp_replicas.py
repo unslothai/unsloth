@@ -441,7 +441,6 @@ class ReplicaPool:
             )
 
     def cancel_waiting(self, expected_account: Optional[str] = None) -> bool:
-        """Signal requests waiting in the pool's line (scoped to ``expected_account`` when given)."""
         with self._cond:
             waiting_cancels = getattr(self, "_waiting_cancels", None)
             if not waiting_cancels:

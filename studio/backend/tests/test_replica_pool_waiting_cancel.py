@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cancellation, account retirement, foreign-unload guards, and liveness/progress tracking for two-card
-ReplicaPool waiting requests and active diffusers card replicas."""
-
 from __future__ import annotations
 
 import asyncio
@@ -57,7 +54,6 @@ async def _cancel_route_as(account_id: str, role: str = "user") -> dict:
 
 
 def _diffusers_replica_rig(monkeypatch):
-    """Build a DiffusionBackend wired to an ImageReplicaPool whose primary and replica spawn block on explicit gates."""
     from core.inference import diffusion as d
     from core.inference import diffusion_card_replicas as cr
     from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
@@ -204,11 +200,9 @@ def test_stop_route_cancels_a_managed_accounts_waiting_diffusers_replica_request
         assert pool is not None
         assert _until(lambda: pool.describe()["waiting"] == 1)
 
-        # Unrelated account's Stop must not cancel acct-a or acct-b.
         assert asyncio.run(_cancel_route_as("acct-c")) == {"cancelled": False}
         assert t_a.is_alive() and t_b.is_alive()
 
-        # acct-b's Stop through the real route cancels acct-b while spawn is still gated, sparing acct-a.
         assert asyncio.run(_cancel_route_as("acct-b")) == {"cancelled": True}
         t_b.join(timeout = 5.0)
         assert not t_b.is_alive()
@@ -368,7 +362,6 @@ def test_account_retire_and_unload_guard_see_diffusers_replica_renders_and_repli
 
     monkeypatch.setattr(account_access, "require_resident_control", lambda *a, **k: None)
 
-    # 1. Diffusers engine: active replica render on cuda:1 AND waiting request in _card_replica_pool.
     (
         backend,
         dispatch,
@@ -400,29 +393,24 @@ def test_account_retire_and_unload_guard_see_diffusers_replica_renders_and_repli
         assert pool is not None
         assert _until(lambda: pool.describe()["waiting"] == 1)
 
-        # Foreign waiter in _card_replica_pool blocks account-scoped unload.
         monkeypatch.setattr(backend, "_unload_locked", lambda: None)
         monkeypatch.setattr(backend, "status", lambda: {})
         with pytest.raises(GpuBusyForAnotherAccountError):
             backend.unload(expected_account = "acct-a")
 
-        # Retiring acct-b while waiting in _card_replica_pool stops acct-b immediately.
         assert router.cancel_generation_for_account("acct-b") is True
         t_b.join(timeout = 5.0)
         assert not t_b.is_alive()
         assert str(outcomes["p-b"]) == DIFFUSION_CANCELLED_MSG
 
-        # Let cuda:1 finish spawning, then run acct-c on the active cuda:1 replica lane.
         spawn_release.set()
         assert _until(lambda: pool.describe()["servers"] == 2)
         t_c.start()
         assert _until(lambda: ("replica", "p-c") in entered)
 
-        # Foreign active replica render on cuda:1 blocks account-scoped unload.
         with pytest.raises(GpuBusyForAnotherAccountError):
             backend.unload(expected_account = "acct-a")
 
-        # Retiring acct-c stops its active diffusers replica render on cuda:1 while sparing acct-a on cuda:0.
         assert router.cancel_generation_for_account("acct-c") is True
         t_c.join(timeout = 5.0)
         assert not t_c.is_alive()
@@ -438,7 +426,6 @@ def test_account_retire_and_unload_guard_see_diffusers_replica_renders_and_repli
         primary_release.set()
         backend._stop_card_replicas()
 
-    # 2. Native sd.cpp engine: waiting request in _replicas blocks foreign unload and stops on account retire.
     monkeypatch.setattr(d, "_diffusion_backend", None)
     sd_b, rig = _auto_load(monkeypatch, tmp_path)
     monkeypatch.setattr(bk, "_sd_cpp_backend", sd_b)
@@ -515,14 +502,12 @@ def test_progress_and_generation_in_flight_stay_true_for_diffusers_replica_and_p
     assert diff_progress()["active"] is False
     assert d.generation_in_flight() is False
 
-    # Active diffusers replica render keeps both generate_progress() and generation_in_flight() True.
     ev_rep = threading.Event()
     diff_b._replica_generate_cancels[ev_rep] = "owner"
     assert diff_progress()["active"] is True
     assert d.generation_in_flight() is True
     diff_b._replica_generate_cancels.clear()
 
-    # Waiting request in ReplicaPool keeps progress and generation_in_flight() True across both engines.
     ev_wait = threading.Event()
     pool._waiting_cancels[ev_wait] = "owner"
     assert diff_progress()["active"] is True
