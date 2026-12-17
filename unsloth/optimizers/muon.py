@@ -2929,7 +2929,12 @@ class UnslothMuon(torch.optim.Optimizer):
             or _vetoing_hooks(self._optimizer_step_post_hooks)
             or _global_step_hooks()
         )
-        ok = bool(chunks) and not hooked and all(c[4] == device for c in chunks)
+        ok = (
+            bool(chunks)
+            and not hooked
+            and _has_fp64(device)
+            and all(c[4] == device for c in chunks)
+        )
         layout = repr(
             [(c[1], c[2], c[3], str(c[5]), str(c[6])) for c in chunks]
             + [(tuple(p.shape), str(p.dtype)) for p in params]
@@ -3648,15 +3653,24 @@ def _collective_device(pg, params = ()):
     import torch.distributed as dist
 
     backend = str(dist.get_backend(pg)).lower()
-    if "nccl" in backend and torch.cuda.is_available():
-        # The replica's own GPU: DDP on cuda:rank without set_device leaves every rank's current device at cuda:0.
-        for p in params:
-            if p.device.type == "cuda":
-                return p.device
-        return torch.device("cuda", torch.cuda.current_device())
+    for name, kind in (("nccl", "cuda"), ("xccl", "xpu")):
+        module = getattr(torch, kind, None)
+        if name in backend and module is not None and module.is_available():
+            # The replica's own GPU: DDP on <kind>:rank without set_device leaves every current device at 0.
+            for p in params:
+                if p.device.type == kind:
+                    return p.device
+            return torch.device(kind, module.current_device())
     if "gloo" in backend:
         return torch.device("cpu")
     return None
+
+
+def _has_fp64(device):
+    # _content_checksum runs in float64, which Arc A-series XPUs lack.
+    return device.type != "xpu" or getattr(
+        torch.xpu.get_device_properties(device), "has_fp64", True
+    )
 
 
 def _ddp_group_of(params):
