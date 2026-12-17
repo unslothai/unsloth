@@ -162,7 +162,9 @@ export function HolidaySnow({ page }: { page: "login" | "chat" | null }) {
           className="pointer-events-none fixed inset-0 z-[45]"
         />
       )}
-      {dressed && onHolidayPalette && showPill && <SnowPill snow={snow} />}
+      {dressed && (login || onHolidayPalette) && showPill && (
+        <SnowPill snow={snow} />
+      )}
     </>
   );
 }

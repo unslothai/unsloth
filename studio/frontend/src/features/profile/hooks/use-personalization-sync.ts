@@ -303,6 +303,12 @@ function changedPayload(
       LINKED_CUSTOMIZATION_KEYS,
     );
   }
+  // A holiday palette is only restorable with its target, so the two are sent as one group.
+  if (changed.appearance) {
+    changed.appearance = withWholeGroups(changed.appearance, data.appearance, [
+      ["palette", "restorePalette"],
+    ]);
+  }
   return { ...changed, version: data.version };
 }
 
@@ -513,14 +519,18 @@ export function usePersonalizationSync(enabled: boolean): void {
             : latestLanguageRef.current;
           useUserProfileStore.setState(nextProfile);
           if (nextTheme !== latestThemeRef.current) setTheme(nextTheme);
-          // Another client chose the holiday palette: take its saved palette to return to.
-          const remoteRestore = remote.appearance.restorePalette;
-          if (
-            isColorThemeId(remoteRestore) &&
-            !isHolidayThemeId(remoteRestore) &&
-            useHolidayStore.getState().restorePalette === null
-          ) {
-            useHolidayStore.setState({ restorePalette: remoteRestore });
+          // The restore target belongs to the account's palette: adopt it with that palette, so a
+          // previous account's value in this browser is never kept or uploaded.
+          if (!keepLocalPalette) {
+            const remoteRestore = remote.appearance.restorePalette;
+            const localRestore = useHolidayStore.getState().restorePalette;
+            const restorePalette =
+              isColorThemeId(remoteRestore) && !isHolidayThemeId(remoteRestore)
+                ? remoteRestore
+                : null;
+            if (restorePalette !== localRestore) {
+              useHolidayStore.setState({ restorePalette });
+            }
           }
           if (nextPalette !== latestPaletteRef.current) setPalette(nextPalette);
           if (
