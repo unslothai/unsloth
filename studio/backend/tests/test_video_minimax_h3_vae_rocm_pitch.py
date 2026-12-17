@@ -11,7 +11,6 @@ from core.inference import diffusion_rocm_tunableop as tunableop  # noqa: E402
 from core.inference import diffusion_rocm_weight_pitch as wp  # noqa: E402
 from core.inference import video_minimax_h3_vae as H  # noqa: E402
 
-# getattr: the same file runs (and fails on the strides, not on import) against a tree without the lever
 PITCH_ENV = getattr(H, "H3_VAE_ROCM_PITCH_ENV", "UNSLOTH_H3_VAE_ROCM_PITCH")
 LEVER = getattr(H, "LEVER_ROCM_WEIGHT_PITCH", "rocm_weight_pitch")
 _PLACE = getattr(H, "place_rocm_decoder_pitch", None)

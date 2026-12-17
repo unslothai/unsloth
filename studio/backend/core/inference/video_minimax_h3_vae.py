@@ -1868,8 +1868,8 @@ def _install_rocm_single_frame_encoder(vae: Any) -> int:
 
 
 def _rocm_pitch_decoder(vae: Any) -> Any:
-    """Only the video ViT decoder: the Image VAE's ROCm tile graphs could capture the contiguous weights. Windows is
-    opt-in: HIP stages ~4 GiB of host pages for the early placement."""
+    """ViT decoder only: the Image VAE's ROCm tile graphs could capture contiguous weights.
+    Windows is opt-in: HIP stages ~4 GiB of host pages."""
     pitch_env = _env(H3_VAE_ROCM_PITCH_ENV)
     if pitch_env in _FALSE or not _on_rocm():
         return None
@@ -1891,8 +1891,7 @@ def place_rocm_decoder_pitch(
     workflow: Optional[str] = None,
     logger: Any = None,
 ) -> int:
-    """Before ``.to(device)``, which keeps them: place the ViT decoder's 16-bit Linears on ``device`` already padded.
-    Re-storing them on the card instead left the replaced blocks reserved on gfx1151."""
+    """Call before ``.to(device)``, which keeps them; re-storing on the card left old blocks reserved on gfx1151."""
     try:
         decoder = _rocm_pitch_decoder(vae)
         if decoder is None or not plan_h3_vae_levers(speed_mode, workflow = workflow):
@@ -1904,7 +1903,7 @@ def place_rocm_decoder_pitch(
         return rocm_weight_pitch.pad_weights(
             decoder, logger, family = "minimax-h3 vae", device = device
         )
-    except Exception as exc:  # noqa: BLE001 - optimisation only, every weight stays valid
+    except Exception as exc:  # noqa: BLE001 - optimisation only
         if logger is not None:
             logger.warning("video.h3_vae_fast: decoder weight pitch not placed: %s", exc)
         return 0
