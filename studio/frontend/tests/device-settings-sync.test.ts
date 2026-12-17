@@ -284,7 +284,7 @@ test("resetting the plus menu sends default pins and order even if one already m
   stop();
   const defaults = usePlusMenuPrefsStore.getInitialState();
   assert.deepEqual(puts[0], {
-    plusMenu: { pins: defaults.pins, order: [...PLUS_MENU_ORDER], headingLabels: {}, showDescriptions: true, widthPercent: 100, layout: PLUS_MENU_LAYOUT },
+    plusMenu: { pins: defaults.pins, order: [...PLUS_MENU_ORDER], headingLabels: {}, showDescriptions: true, showConnectedApps: true, showSkills: true, widthPercent: 100, layout: PLUS_MENU_LAYOUT },
   });
   assert.deepEqual(puts[1], { plusMenu: { pins: { ...defaults.pins, computerUse: false }, layout: PLUS_MENU_LAYOUT } });
   assert.deepEqual(usePlusMenuPrefsStore.getState().pinnedPromptIds, ["p1"]);
@@ -338,7 +338,7 @@ test("resetting a plus menu that already matched here still sends default pins a
   stop();
   const defaults = usePlusMenuPrefsStore.getInitialState();
   assert.deepEqual(puts, [
-    { plusMenu: { pins: defaults.pins, order: [...PLUS_MENU_ORDER], headingLabels: {}, showDescriptions: true, widthPercent: 100, layout: PLUS_MENU_LAYOUT } },
+    { plusMenu: { pins: defaults.pins, order: [...PLUS_MENU_ORDER], headingLabels: {}, showDescriptions: true, showConnectedApps: true, showSkills: true, widthPercent: 100, layout: PLUS_MENU_LAYOUT } },
   ]);
 });
 

@@ -322,10 +322,34 @@ export function PlusMenuLookRows() {
   const setShowDescriptions = usePlusMenuPrefsStore(
     (s) => s.setShowDescriptions,
   );
+  const showConnectedApps = usePlusMenuPrefsStore((s) => s.showConnectedApps);
+  const setShowConnectedApps = usePlusMenuPrefsStore((s) => s.setShowConnectedApps);
+  const showSkills = usePlusMenuPrefsStore((s) => s.showSkills);
+  const setShowSkills = usePlusMenuPrefsStore((s) => s.setShowSkills);
   const width = usePlusMenuPrefsStore((s) => s.widthPercent);
   const setWidth = usePlusMenuPrefsStore((s) => s.setWidthPercent);
   return (
     <>
+      <SettingsRow
+        label={t("settings.chat.menu.connectedAppsSection")}
+        description={t("settings.chat.menu.connectedAppsSectionDescription")}
+      >
+        <Switch
+          aria-label={t("settings.chat.menu.connectedAppsSection")}
+          checked={showConnectedApps}
+          onCheckedChange={setShowConnectedApps}
+        />
+      </SettingsRow>
+      <SettingsRow
+        label={t("settings.chat.menu.skillsSection")}
+        description={t("settings.chat.menu.skillsSectionDescription")}
+      >
+        <Switch
+          aria-label={t("settings.chat.menu.skillsSection")}
+          checked={showSkills}
+          onCheckedChange={setShowSkills}
+        />
+      </SettingsRow>
       <SettingsRow
         label={t("settings.chat.menu.descriptions")}
         description={t("settings.chat.menu.descriptionsDescription")}

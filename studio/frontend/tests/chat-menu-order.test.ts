@@ -459,3 +459,18 @@ test("Connected apps sits after the last + menu section, right above Skills, in 
     assert.match(src, /\{connectors \? <PlusMenuGroup>\{connectors\}<\/PlusMenuGroup> : null\}\s*\{skillMatches\.length > 0/, file);
   }
 });
+
+test("Show connected apps and Show skills hide those sections, while search still finds their rows", () => {
+  for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
+    const src = readSrc(file);
+    assert.match(src, /connectorsShown && \(query \|\| showConnectedApps\) \? mcpMenu\.renderConnectors/, file);
+    assert.match(src, /skillMatches\.length > 0 && \(query \|\| \(plusPins\.skills !== false && showSkillRows\)\)/, file);
+  }
+  const store = readSrc("features/chat/stores/plus-menu-prefs-store.ts");
+  assert.match(store, /look\.showConnectedApps !== false &&\s*look\.showSkills !== false/);
+});
+
+test("the + menu only trims its right padding when the scrollbar takes width, so overlay scrollbars keep even sides", () => {
+  assert.match(readSrc("components/assistant-ui/plus-menu-parts.tsx"), /"data-scrollbar-space",\s*viewport\.offsetWidth > viewport\.clientWidth,/);
+  assert.match(readSrc("index.css"), /composer-plus-menu\[data-slot\]\[data-scrollable\]\[data-scrollbar-space\] > \[data-slot="dropdown-menu-viewport"\] \{\s*padding-right:/);
+});

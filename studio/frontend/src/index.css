@@ -5705,7 +5705,7 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	width: calc(16px * var(--ui-space-scale, 1)) !important;
 	height: calc(16px * var(--ui-space-scale, 1)) !important;
 }
-.unsloth-plus-menu.composer-plus-menu[data-slot][data-scrollable] > [data-slot="dropdown-menu-viewport"] {
+.unsloth-plus-menu.composer-plus-menu[data-slot][data-scrollable][data-scrollbar-space] > [data-slot="dropdown-menu-viewport"] {
 	padding-right: calc(4px * var(--ui-space-scale, 1) - 2px);
 }
 .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar {

@@ -16,7 +16,6 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { type RefObject, useEffect, useMemo, useState } from "react";
 import { PlusItemText } from "./plus-menu-parts";
 import {
-  mentionableSkills,
   rankMentionSkills,
   skillMentionText,
 } from "./skill-mention-token";
@@ -43,9 +42,10 @@ export function usePlusSkillMatches(
   }, [searching, loading]);
   const recent = useRecentSkills();
   const matches = useMemo(() => {
-    if (query) return enabled ? rankMentionSkills(mentionableSkills(skills), query, MAX_SKILL_ROWS) : [];
-    if (!browse) return [];
+    // Skills that are off are found too: picking one turns it on.
     const usable = skills.filter((skill) => skill.valid && !skill.shadowed && skill.user_invocable !== false);
+    if (query) return enabled ? rankMentionSkills(usable, query, MAX_SKILL_ROWS) : [];
+    if (!browse) return [];
     const rank = (skill: SkillRecord) => {
       const at = recent.indexOf(skill.name);
       return at >= 0 ? at : recent.length + (skill.enabled ? 0 : 1);
