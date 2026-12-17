@@ -13,6 +13,7 @@ export {
   useInClawThread,
 } from "./claw-thread-context";
 export { type ClawSearch, type ClawTab, validateClawSearch } from "./claw-search";
+export { ChatThreadMemory } from "./chat-thread-memory";
 export { ClawEventsMount } from "./claw-events-mount";
 export { ClawNotifier } from "./claw-notifier";
 export { useClawStore } from "./store";

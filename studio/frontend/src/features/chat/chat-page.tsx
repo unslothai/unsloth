@@ -228,6 +228,7 @@ import { ProjectSwitcher } from "./components/project-switcher";
 import { CastChip, CharacterStage, ChatViewMenu, requestCastReveal } from "@/features/characters";
 import {
   ChatSurfaceContext,
+  ChatThreadMemory,
   ClawHeader,
   ClawStage,
   type ChatSurface,
@@ -1012,6 +1013,7 @@ const SingleContent = memo(function SingleContent({
         browserFullView && chatDock === "minimized" && "hidden",
       )}
     >
+      {surface === "claw" ? null : <ChatThreadMemory />}
       {surface === "claw" ? (
         // The Claw window: the same thread, around which the claw adds its tabs and composer.
         <ClawStage threadId={threadId}>
@@ -3336,14 +3338,26 @@ export function ChatPage({
   // implicit chat (no thread in the URL) is the one Chat showed before, not the claw's.
   const [lastClawThreadId, setLastClawThreadId] = useState<string | null>(null);
   const [lastChatThreadId, setLastChatThreadId] = useState<string | null>(null);
+  const savedChatThreadId = useClawStore((state) => state.chatThreadId);
   const showsClawThread = persistedActiveThreadId !== null && persistedActiveThreadId === lastClawThreadId;
   if (claw && clawThreadId !== lastClawThreadId) {
     setLastClawThreadId(clawThreadId);
   }
-  if (!claw && !showsClawThread && persistedActiveThreadId !== lastChatThreadId) {
-    setLastChatThreadId(persistedActiveThreadId);
+  // A new chat keeps a local id while it streams; its saved id is the one to come back to.
+  const chatThreadShown = persistedActiveThreadId ?? savedChatThreadId;
+  if (!claw && !showsClawThread && chatThreadShown !== lastChatThreadId) {
+    setLastChatThreadId(chatThreadShown);
   }
   const chatPersistedThreadId = !claw && showsClawThread ? lastChatThreadId : persistedActiveThreadId;
+  // Back from the Claw window to a Chat that showed no saved chat: a new chat, not the claw's.
+  const backToBlankChat =
+    active && !claw && showsClawThread && lastChatThreadId === null &&
+    !search.thread && !search.compare && !search.new && !search.project;
+  useEffect(() => {
+    if (backToBlankChat) {
+      navigate({ to: "/chat", search: { new: crypto.randomUUID() }, replace: true });
+    }
+  }, [backToBlankChat, navigate]);
   // ?new=<nonce> lacks a URL thread; wait for ThreadNewChatSwitch to clear stale activeThreadId.
   const newChatBlankedRef = useRef<string | null>(null);
   if (

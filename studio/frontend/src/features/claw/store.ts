@@ -26,6 +26,9 @@ interface ClawStore extends ClawEventState {
   runThreads: Record<string, string>;
   /** The file the Memory tab opens next (the heartbeat's "Edit HEARTBEAT.md"). */
   memoryFile: string | null;
+  /** The saved id of the chat Chat shows, so leaving it for the Claw window can come back to it
+   * (a new chat keeps a local id in the runtime while its first reply streams). */
+  chatThreadId: string | null;
   setStatus: (status: ClawStatus) => void;
   apply: (event: ClawEvent) => void;
   addPending: (send: PendingSend) => void;
@@ -87,6 +90,7 @@ export const useClawStore = create<ClawStore>()((set, get) => ({
   unavailable: false,
   runThreads: {},
   memoryFile: null,
+  chatThreadId: null,
   setStatus: (status) =>
     set((state) => ({
       status,
