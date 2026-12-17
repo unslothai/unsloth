@@ -980,6 +980,7 @@ def test_docx_numbers_visible_note_references_and_marks_the_body(tmp_path):
     section.addprevious(
         parse_xml(
             f"<w:p {_DOCX_XMLNS}><w:del w:id=\"9\">{ref('footnote', 4)}</w:del>"
+            f'<w:r><w:rPr><w:vanish/></w:rPr><w:footnoteReference w:id="5"/></w:r>'
             f"{_r('First.')}{ref('footnote', 2)}"
             f"{_r(' Second.')}{ref('footnote', 1)}{ref('endnote', 1)}"
             f"{_r(' ' + chr(0xE000) + '7' + chr(0xE001))}</w:p>"
@@ -993,7 +994,8 @@ def test_docx_numbers_visible_note_references_and_marks_the_body(tmp_path):
             note("footnote", 1, "Source: LATER")
             + note("footnote", 2, "Source: EARLIER")
             + note("footnote", 3, "Source: UNREFERENCED")
-            + note("footnote", 4, "Source: DELETED"),
+            + note("footnote", 4, "Source: DELETED")
+            + note("footnote", 5, "Source: HIDDEN"),
         ),
         ("endnote", CT.WML_ENDNOTES, RT.ENDNOTES, note("endnote", 1, "Source: ENDNOTEBODY")),
     ):

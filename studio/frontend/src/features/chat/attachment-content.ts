@@ -1052,8 +1052,17 @@ function unwrapDocxRunParts(select: DocxPartSelect): Record<string, Uint8Array> 
       if (!isHiddenDocxRun(run, w)) continue;
       for (const child of Array.from(run.childNodes)) {
         const el = child as Element;
-        if (el.namespaceURI === w && DOCX_HIDDEN_RUN_TEXT.has(el.localName)) {
+        if (el.namespaceURI !== w) continue;
+        if (DOCX_HIDDEN_RUN_TEXT.has(el.localName)) {
           run.removeChild(child);
+          hidden++;
+        } else if (el.localName === "footnoteReference" || el.localName === "endnoteReference") {
+          // Inside w:del, mammoth drops the note marker, so the note goes as one cited only from deleted text.
+          const del = doc.createElementNS(w, el.tagName.replace(/[^:]+$/, "del"));
+          const holder = doc.createElementNS(w, run.tagName);
+          holder.appendChild(child);
+          del.appendChild(holder);
+          run.parentNode?.insertBefore(del, run);
           hidden++;
         }
       }

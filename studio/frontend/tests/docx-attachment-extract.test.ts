@@ -303,7 +303,12 @@ test("extractDocxAttachmentText skips explicitly hidden runs", async () => {
     `<w:r><w:rPr><w:vanish/></w:rPr><w:instrText> MERGEFIELD Name </w:instrText></w:r>` +
     `<w:r><w:rPr><w:vanish/></w:rPr><w:fldChar w:fldCharType="separate"/></w:r>${hidden("Bob", "on")}` +
     `<w:r><w:rPr><w:vanish/></w:rPr><w:fldChar w:fldCharType="end"/></w:r>${run("Ada")}</w:p>` +
+    `<w:p>${run("Cost")}<w:r><w:rPr><w:vanish/></w:rPr><w:footnoteReference w:id="1"/></w:r>` +
+    `${run(" due")}<w:r><w:footnoteReference w:id="2"/></w:r></w:p>` +
     `</w:body></w:document>`;
+  const footnotes =
+    `<w:footnotes ${W}><w:footnote w:id="1"><w:p>${run("Draft figure")}</w:p></w:footnote>` +
+    `<w:footnote w:id="2"><w:p>${run("Net of tax")}</w:p></w:footnote></w:footnotes>`;
   await withDocxGlobals(async () => {
     const text = await assertSameAsChained(
       "hidden.docx",
@@ -311,8 +316,13 @@ test("extractDocxAttachmentText skips explicitly hidden runs", async () => {
         "[Content_Types].xml": strToU8("<Types/>"),
         "_rels/.rels": rels([["officeDocument", "word/document.xml"]]),
         "word/document.xml": strToU8(document),
+        "word/_rels/document.xml.rels": rels([["footnotes", "footnotes.xml"]]),
+        "word/footnotes.xml": strToU8(footnotes),
       }),
     );
-    assert.equal(text.trim(), "Launch date: June 9\t.\n\nOwner: Ada");
+    assert.equal(
+      text.trim(),
+      "Launch date: June 9\t.\n\nOwner: Ada\n\nCost due[1]\n\nFootnotes\n[1] Net of tax",
+    );
   });
 });
