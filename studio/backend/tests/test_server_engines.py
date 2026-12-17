@@ -210,6 +210,54 @@ def test_a_start_waits_for_the_engine_to_report_ready(fake, monkeypatch, tmp_pat
         engine.stop()
 
 
+@pytest.mark.parametrize(
+    ("picks", "requested", "launched", "served"),
+    [(True, 0, 0, 65536), (True, 32768, 32768, 32768), (False, 0, 4096, 4096)],
+)
+def test_only_an_engine_that_picks_its_own_window_launches_auto_without_one(
+    fake, monkeypatch, tmp_path, launch_env, picks, requested, launched, served
+):
+    from core.inference import managed_engine
+
+    _install(fake.id)
+    contexts, polls = [], []
+    command = fake.command
+
+    def served_context(health, get):
+        polls.append(health)
+        return 65536 if len(polls) >= 3 else 0
+
+    monkeypatch.setattr(fake, "picks_context", picks)
+    monkeypatch.setattr(
+        fake, "command", lambda launch: contexts.append(launch.context) or command(launch)
+    )
+    monkeypatch.setattr(fake, "served_context", served_context)
+    monkeypatch.setattr(managed_engine, "_child_cuda_mask", lambda ids: "0")
+    engine = managed_engine.ManagedEngine(fake.id)
+    try:
+        engine.start("m", requested, [0], launch_env, model_path = str(tmp_path))
+        assert contexts == [launched] and engine.context == served
+        assert len(polls) == (3 if launched == 0 else 0)
+    finally:
+        engine.stop()
+
+
+def test_an_auto_launch_that_never_names_its_window_fails_soon_after_loading(
+    fake, monkeypatch, tmp_path, launch_env
+):
+    from core.inference import managed_engine
+
+    _install(fake.id)
+    monkeypatch.setattr(fake, "picks_context", True)
+    monkeypatch.setattr(managed_engine, "UNSIZED_READY_S", 0.5)
+    monkeypatch.setattr(managed_engine, "_child_cuda_mask", lambda ids: "0")
+    engine = managed_engine.ManagedEngine(fake.id)
+
+    with pytest.raises(RuntimeError, match = "did not report its context window"):
+        engine.start("m", 0, [0], launch_env, model_path = str(tmp_path))
+    assert not engine.alive()
+
+
 def test_a_start_can_be_cancelled(fake, monkeypatch, tmp_path, launch_env):
     from core.inference import managed_engine
 
@@ -468,6 +516,61 @@ def test_custom_chat_without_tools_discovers_support_for_requested_controls(
     assert seen.count("/health") == 1
 
 
+def _live_child_cmdlines(pid: int) -> list:
+    import psutil
+
+    live = []
+    for proc in psutil.Process(pid).children(recursive = True):
+        try:
+            cmdline = " ".join(proc.cmdline())
+        except psutil.NoSuchProcess:
+            # ZombieProcess subclasses NoSuchProcess: a detaching launcher can exit before the supervisor reaps it.
+            continue
+        live.append((proc, cmdline))
+    return live
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason = "unreaped zombie children are Linux/POSIX-specific"
+)
+def test_live_child_cmdlines_skips_zombie_children():
+    import psutil
+
+    zombie = subprocess.Popen([sys.executable, "-c", "pass"])
+    alive = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import time; print('ready', flush = True); time.sleep(60)",
+            "--live-child-marker",
+        ],
+        stdout = subprocess.PIPE,
+        text = True,
+    )
+    try:
+        assert alive.stdout.readline() == "ready\n"
+        zproc = psutil.Process(zombie.pid)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and zproc.status() != psutil.STATUS_ZOMBIE:
+            time.sleep(0.01)
+        assert zproc.status() == psutil.STATUS_ZOMBIE
+
+        by_pid = {proc.pid: cmd for proc, cmd in _live_child_cmdlines(os.getpid())}
+        assert zombie.pid not in by_pid
+        assert "--live-child-marker" in by_pid[alive.pid]
+    finally:
+        if alive.stdout is not None:
+            alive.stdout.close()
+        alive.terminate()
+        try:
+            alive.wait(timeout = 5)
+        except subprocess.TimeoutExpired:
+            alive.kill()
+            alive.wait(timeout = 5)
+        finally:
+            zombie.wait(timeout = 5)
+
+
 @pytest.mark.skipif(
     sys.platform != "linux", reason = "the supervisor adopts through a Linux subreaper"
 )
@@ -503,14 +606,17 @@ def test_a_launcher_that_detaches_its_server_is_still_owned_and_stopped(
     engine.start("org/model", 4096, [0], env, model_path = str(gguf))
     try:
         assert engine.phase == "ready"
-        tree = psutil.Process(engine.process.pid).children(recursive = True)
-        server = [p for p in tree if "fake_engine_server.py" in " ".join(p.cmdline())]
+        live = _live_child_cmdlines(engine.process.pid)
+        server = [p for p, cmd in live if "fake_engine_server.py" in cmd]
         assert len(server) == 1
-        assert engine.key not in " ".join(" ".join(p.cmdline()) for p in tree)
+        assert engine.key not in " ".join(cmd for _, cmd in live)
         assert httpx.get(engine.base_url + "/v1/models", headers = engine.headers).status_code == 200
     finally:
         engine.stop()
-    assert not psutil.pid_exists(server[0].pid) or server[0].status() == psutil.STATUS_ZOMBIE
+    try:
+        assert server[0].status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        pass
 
 
 @pytest.mark.parametrize("during_spawn", [False, True])
@@ -951,6 +1057,26 @@ def test_strata_keeps_its_state_inside_the_install_and_reads_the_key_from_env(
         if name not in {"STRATA_API_KEY", "PYTHONIOENCODING"}
         and not command.env[name].startswith(str(launch.workdir))
     )
+
+
+@pytest.mark.parametrize("system", ["Linux", "Windows"])
+def test_strata_picks_its_own_window_only_when_studio_names_none(tmp_path, monkeypatch, system):
+    from core.inference import engine_strata
+
+    monkeypatch.setattr(engine_strata.platform, "system", lambda: system)
+    strata = engine_specs.SERVER_ENGINES["strata"]
+    launch = _launch(tmp_path, model_path = str(tmp_path / "m.gguf"), context = 0)
+
+    assert strata.picks_context and "--context" not in strata.command(launch).argv
+    launch.context = 65536
+    argv = strata.command(launch).argv
+    assert argv[argv.index("--context") + 1] == 65536
+
+    health = {"status": "ok", "service": "strata", "loaded": True}
+    assert strata.served_context({**health, "max_context": 262144}, None) == 262144
+    assert strata.served_context({**health, "max_context": 0}, None) == 0
+    assert strata.served_context(health, None) == 0
+    assert strata.served_context(None, None) == 0
 
 
 def test_tool_call_arguments_reach_an_engine_as_a_json_string():

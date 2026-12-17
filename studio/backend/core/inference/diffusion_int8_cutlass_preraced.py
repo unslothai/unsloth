@@ -6,9 +6,12 @@
 A fresh install has no stored race verdict, so its int8 weight shapes run the Triton kernel until the deferred race
 has run between renders (priced since #21954; on an RTX 3090 FLUX.3 Klein first session that costs about 4% end to
 end). A table raced on the same card model and build seeds this card's race cache with the shapes it has no verdict
-for, so the first load serves those winners as a returning session does. Only image loads that arm the sustained
+for, so the first load serves those winners as a returning session does. Image loads that arm the sustained
 whole-step check are seeded: the card still confirms the winners itself after the first image, and its veto persists
-as before. Video loads, ``UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER=0``, the sm75 family and ``STEP_CHECK=0`` race as before.
+as before. A video backend load (``video_load_scope``) is seeded too: it never runs the whole-step check (nor does its
+own load-time race), and a tile choice cannot change the output (exact int32 accumulation, every tile passed the
+bit-exact probe), so a table raced on this card model and build replaces only the load-time race. ``PRERACED_VIDEO_ENV=0`` races video loads as before;
+``UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER=0`` image loads, the sm75 family and ``STEP_CHECK=0`` image loads race as before.
 
 A table is used only on an exact match: card name, compute capability, memory (even GiB) and every other field of the
 race cache key (torch, CUDA, Triton, the CUTLASS library and race code digest, today's Triton tiles, the race
@@ -19,6 +22,9 @@ and drops the seeded shapes whose seeded points the card has not re-raced."""
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
+import functools
 import json
 import math
 import os
@@ -27,6 +33,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 PRERACED_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_PRERACED"
+PRERACED_VIDEO_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_PRERACED_VIDEO"
 FORMAT = 1
 _DIR = Path(__file__).resolve().parent / "int8_cutlass_preraced"
 # race cache key fields that differ between two units of one card model without moving its race winners
@@ -39,6 +46,43 @@ _POWER_TOLERANCE = 0.10
 def enabled() -> bool:
     raw = (os.environ.get(PRERACED_ENV) or "").strip().lower()
     return raw not in ("0", "off", "false", "no")
+
+
+def video_enabled() -> bool:
+    """Video loads seeded too (``PRERACED_VIDEO_ENV=0``: they race at load, as before)."""
+    raw = (os.environ.get(PRERACED_VIDEO_ENV) or "").strip().lower()
+    return enabled() and raw not in ("0", "off", "false", "no")
+
+
+# True for the length of a video backend load (``video_load_scope``); image loads arm the deferred race instead.
+_VIDEO_LOAD: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "unsloth_int8_preraced_video_load", default = False
+)
+
+
+@contextlib.contextmanager
+def video_load():
+    token = _VIDEO_LOAD.set(True)
+    try:
+        yield
+    finally:
+        _VIDEO_LOAD.reset(token)
+
+
+def video_load_scope(fn: Any) -> Any:
+    """Decorator: ``fn`` (the video backend's load) runs inside ``video_load``."""
+
+    @functools.wraps(fn)
+    def wrapped(*args: Any, **kwargs: Any) -> Any:
+        with video_load():
+            return fn(*args, **kwargs)
+
+    return wrapped
+
+
+def in_video_load() -> bool:
+    """Inside a video backend load, video seeding on."""
+    return bool(_VIDEO_LOAD.get()) and video_enabled()
 
 
 def provenance_key(ckey: str) -> str:
@@ -212,10 +256,12 @@ def seed(
     index: int,
     logger: Any = None,
     image_load: bool = True,
+    video_load: bool = False,
 ) -> int:
     """Seed card ``index``'s race cache from an exactly matching shipped table, once per process and cache key;
     returns how many weight shapes it seeded. ``image_load``: a load that arms the whole-step check after its first
-    image (any other load only applies the kill switch). Never raises."""
+    image; ``video_load``: a video backend load (``in_video_load``), which races at load and runs no such check (any
+    other load only applies the kill switch). Never raises."""
     try:
         import torch
 
@@ -225,7 +271,10 @@ def seed(
         if not g8.cutlass_wanted(torch.cuda.get_device_capability(index)):
             return 0
         ckey = g8._cut_cache_key(index)
-        on = enabled() and cut.step_check_enabled() and bool(image_load)
+        on = enabled() and (
+            (cut.step_check_enabled() and bool(image_load))
+            or (bool(video_load) and video_enabled())
+        )
         state = (ckey, on, enabled())
         if not ckey or g8._CUT_PRERACED.get(index) == state:
             return 0
@@ -300,11 +349,14 @@ def seed(
         if logger is not None:
             logger.info(
                 "diffusion.int8_gemm: %d weight shape(s) on cuda:%d start from the CUTLASS race verdicts pre-raced "
-                "on this card model (%s); the whole-step check still confirms them here (%s=0 races them here)",
+                "on this card model (%s); %s (%s=0 races them here)",
                 added,
                 index,
                 name,
-                PRERACED_ENV,
+                "the whole-step check still confirms them here"
+                if image_load
+                else "this video load skips their load-time race, outputs unchanged",
+                PRERACED_ENV if image_load else PRERACED_VIDEO_ENV,
             )
         return added
     except Exception:  # noqa: BLE001 - no seed: the card races as before

@@ -33,6 +33,7 @@ from core.inference.diffusion_families import (
     DiffusionModelReplacedError,
     require_pinned_checkpoint,
     LoadIdentity,
+    _cached_revisions,
     _is_local_path,
     canonical_base,
     detect_family_for_pick,
@@ -46,7 +47,7 @@ from core.inference.diffusion_families import (
     resolve_local_gguf_child,
     supported_family_names,
 )
-from core.inference import mlx_diffusion_convert as convert
+from core.inference import hub_reachability, mlx_diffusion_convert as convert
 from core.inference.mlx_diffusion_routing import mlx_capabilities
 from core.inference.diffusion_batched import SEED_MASK
 from loggers import get_logger
@@ -287,6 +288,9 @@ def _safetensors_numel_split(folder: Path) -> tuple[int, int]:
     quantizable = 0
     retained = 0
     for path in sorted(Path(folder).glob("*.safetensors")):
+        # Match mflux's shard selection on volumes with AppleDouble metadata.
+        if path.name.startswith("._"):
+            continue
         with open(path, "rb") as fh:
             (n,) = struct.unpack("<Q", fh.read(8))
             if n > 100_000_000:
@@ -1159,6 +1163,8 @@ def _holds_base_components(snapshot: str) -> bool:
         folder = root / sub
         shards: set[str] = set()
         for index in folder.glob("*.safetensors.index.json"):
+            if index.name.startswith("._"):
+                continue
             try:
                 shards.update(json.loads(index.read_text(encoding = "utf-8"))["weight_map"].values())
             except (OSError, ValueError, KeyError, AttributeError):
@@ -1166,9 +1172,18 @@ def _holds_base_components(snapshot: str) -> bool:
         if shards:
             if not all((folder / shard).is_file() for shard in shards):
                 return False
-        elif not any(folder.glob("*.safetensors")):
+        elif not any(not p.name.startswith("._") for p in folder.glob("*.safetensors")):
             return False
     return True
+
+
+def _offline_cache_enabled() -> bool:
+    return os.environ.get("UNSLOTH_DIFFUSION_MLX_OFFLINE_CACHE", "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
 
 
 def fetch_base_snapshot(
@@ -1190,6 +1205,7 @@ def fetch_base_snapshot(
         from huggingface_hub.errors import LocalEntryNotFoundError
         from utils.hf_cache_settings import active_hf_hub_cache
 
+        pinned: dict[tuple[str, str], str] = {}
         missing: Optional[Exception] = None
         incomplete: Optional[Exception] = None
         # The plan may have staged the mirror even when the upstream holds some weights: try both.
@@ -1208,12 +1224,34 @@ def fetch_base_snapshot(
                     )
                 except LocalEntryNotFoundError as exc:
                     missing = exc
+                    # Online we fetch by info.sha, which leaves no refs/main on a fresh cache.
+                    root = Path(cache_dir)
+                    ref = root / ("models--" + repo.replace("/", "--")) / "refs" / "main"
+                    if _offline_cache_enabled() and not ref.exists():
+                        for rev in _cached_revisions(root, repo):
+                            if not re.fullmatch(r"[0-9a-f]{40}", rev.name):
+                                continue
+                            if _holds_base_components(str(rev)):
+                                pinned.setdefault((repo, rev.name), cache_dir)
                     continue
                 if _holds_base_components(snapshot):
                     return snapshot
                 incomplete = incomplete or LocalEntryNotFoundError(
                     f"'{repo}' is cached without a complete text_encoder / tokenizer / vae"
                 )
+        if len(pinned) == 1:
+            # Never guess between revisions or assemble files across roots.
+            (repo, revision), cache_dir = next(iter(pinned.items()))
+            snapshot = snapshot_download(
+                repo,
+                revision = revision,
+                allow_patterns = list(BASE_ALLOW_PATTERNS),
+                token = hf_token,
+                local_files_only = True,
+                cache_dir = cache_dir,
+            )
+            if _holds_base_components(snapshot):
+                return snapshot
         raise incomplete or missing
     import fnmatch
 
@@ -1278,7 +1316,7 @@ def resolve_variant_base(
 ) -> str:
     """Base the diffusers loader resolves: trusted base_model tag, then named variant, then family
     default; shared by both engines; cache-only reads use recorded base, then name, then default"""
-    if local_files_only:
+    if local_files_only or (_offline_cache_enabled() and hub_reachability.offline_mode()):
         return _cached_variant_base(repo_id, fam, gguf_filename, fallback)
     if Path(repo_id).expanduser().exists():
         named = _named_mlx_base(fam, repo_id, gguf_filename)
@@ -1469,6 +1507,8 @@ class MlxDiffusionBackend:
             )
         if model_kind and model_kind != "gguf":
             raise ValueError("The MLX engine loads GGUF checkpoints only.")
+        if _offline_cache_enabled() and hub_reachability.offline_mode():
+            local_files_only = True
         fam = detect_family_for_pick(repo_id, gguf_filename, family_override)
         if fam is None:
             raise ValueError(

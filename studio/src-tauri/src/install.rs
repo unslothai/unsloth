@@ -1037,8 +1037,10 @@ fn run_install_with_event_mode(
     );
 
     let result = wait_for_exit(&state, &watch, &app, event_mode);
-    for handle in threads {
-        let _ = handle.join();
+    if !crate::process::join_output_readers(threads, crate::process::OUTPUT_DRAIN_GRACE) {
+        let note = "Install output stayed open after the installer exited (a leftover child holds it); continuing";
+        warn!("[install] {note}");
+        diagnostics::append_phase_line(&attempt.handle, "meta", note);
     }
 
     match result {

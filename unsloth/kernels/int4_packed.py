@@ -912,20 +912,37 @@ def int4_matmul(
         return y.view(*shape[:-1], N)
     if x2.stride(-1) != 1:
         x2 = x2.contiguous()
-    (P, S, Z, G), (N, K, KP), (sp, ss, sz), meta = _launch_args(packed, qs)
+    compiling = torch.compiler.is_compiling()
+    # Traced: data_ptr caches and cached launchers would break the graph (as in int4_dequantize).
+    (P, S, Z, G), (N, K, KP), (sp, ss, sz), meta = (
+        _make_launch_args(packed, qs, store = False) if compiling else _launch_args(packed, qs)
+    )
     BLOCK_N, BLOCK_KP = 8, max(1, 512 // meta["PF"])
     n_blocks = triton.cdiv(N, BLOCK_N)
     # Split K only when the rows alone cannot fill the GPU (the fp32 atomics cost two extra launches).
     sms = _sm_count(x.device.index or 0)
     split = 1 if n_blocks * M >= sms else min(4, triton.cdiv(sms, n_blocks * M))
+    in_out = False
     if split > 1:
         y = torch.zeros((M, N), dtype = torch.float32, device = x.device)
     elif out is not None and out.is_contiguous() and out.dtype == x.dtype:
         y = out.view(M, N)
+        in_out = True
     else:
         y = torch.empty((M, N), dtype = x.dtype, device = x.device)
     grid = (n_blocks, split, M)
     args = (x2, P, S, Z, G, y, M, N, K, KP, x2.stride(0), sp, ss, sz, y.stride(0))
+    if compiling:
+        _gemv_kernel[grid](
+            *args, BLOCK_N = BLOCK_N, BLOCK_KP = BLOCK_KP, SPLIT_K = split, num_warps = 4, **meta,
+            enable_fp_fusion = True,
+        )  # fmt: skip
+        if y.dtype != x.dtype:
+            y = y.to(x.dtype)
+        if out is not None and not in_out:
+            out.view(M, N).copy_(y)
+            y = out
+        return y.view(*shape[:-1], N)
     # Reuse the compiled kernel (half the JIT launch cost); Triton specializes on ==1 and 16-divisibility.
     key = (
         x.device.index,

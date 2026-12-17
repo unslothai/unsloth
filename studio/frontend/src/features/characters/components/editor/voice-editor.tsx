@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import {
   Select,
   SelectContent,
@@ -16,7 +17,7 @@ import { transcribeAudioInput, uploadAudioInput } from "@/features/audio/api";
 import { audioModelLabel } from "@/features/audio/audio-workspace-utils";
 import { sttEngineFor } from "@/features/chat/adapters/studio-model-dictation-adapter";
 import { useAudioVoicesStore } from "@/features/audio/stores/audio-voices-store";
-import { curateSystemVoices, StudioSpeechSynthesisAdapter } from "@/features/chat/adapters/studio-speech-synthesis-adapter";
+import { curateSystemVoices, customTtsTarget, StudioSpeechSynthesisAdapter } from "@/features/chat/adapters/studio-speech-synthesis-adapter";
 import { ensureSpeechModel, loadedSpeechModels, unloadSpeechModel } from "@/features/chat/voice/speech-model-loader";
 import { registerSpeechRouter } from "@/features/chat/voice/speech-routing";
 import { sttContextBody } from "@/features/settings/stores/stt-context";
@@ -34,6 +35,8 @@ import type { SpeechSynthesisAdapter } from "@assistant-ui/react";
 import { useEffect, useRef, useState } from "react";
 import type { CharacterVoice } from "../../types";
 import { narrationText } from "../../voice";
+import { ConnectionVoiceFields, ConnectionVoicePicker } from "./connection-voice-fields";
+import { useConnectionVoices } from "./connection-voices";
 import { EditorField } from "./editor-section";
 import { SpeechModelPicker } from "./speech-model-picker";
 
@@ -42,7 +45,7 @@ const ENGINES: TtsEngine[] = ["studio", "system", "custom"];
 const ENGINE_LABEL: Record<TtsEngine, TranslationKey> = {
   studio: "settings.voice.readAloud.engineStudio",
   system: "settings.voice.readAloud.engineSystem",
-  custom: "settings.voice.readAloud.engineCustom",
+  custom: "characters.voice.connection",
 };
 const ENGINE_HINT: Record<string, TranslationKey> = {
   studio: "characters.voice.studioHint",
@@ -122,6 +125,9 @@ export function VoiceEditor({ voice, name, greeting, onChange }: VoiceEditorProp
   const settingsEngine = useVoiceSettingsStore((s) => s.ttsEngine);
   const settingsRate = useVoiceSettingsStore((s) => s.ttsRate);
   const settingsPitch = useVoiceSettingsStore((s) => s.ttsPitch);
+  const settingsProviderId = useVoiceSettingsStore((s) => s.ttsProviderId);
+  const settingsProviderVoice = useVoiceSettingsStore((s) => s.ttsProviderVoice);
+  const settingsProviderModel = useVoiceSettingsStore((s) => s.ttsProviderModel);
   const savedVoices = useAudioVoicesStore((s) => s.voices);
   const systemVoices = useSystemVoices();
   const [uploading, setUploading] = useState(false);
@@ -132,6 +138,8 @@ export function VoiceEditor({ voice, name, greeting, onChange }: VoiceEditorProp
   latestVoice.current = current;
   const engine = current.engine ?? settingsEngine;
   const [resident, refreshResident] = useResidentSpeechModels(engine === "studio");
+  const target = customTtsTarget(current, { ttsProviderId: settingsProviderId, ttsProviderModel: settingsProviderModel });
+  const connectionVoices = useConnectionVoices(engine === "custom" ? target.providerId : "", target.model);
   const [modelBusy, setModelBusy] = useState(false);
   const navigate = useNavigate();
   const residentModel = current.studioModel
@@ -287,6 +295,7 @@ export function VoiceEditor({ voice, name, greeting, onChange }: VoiceEditorProp
           ) : null}
         </EditorField>
       ) : null}
+      {engine === "custom" ? <ConnectionVoiceFields voice={current} update={update} /> : null}
       <EditorField label={t("characters.voice.voice")} hint={t(ENGINE_HINT[engine] ?? ENGINE_HINT.system)}>
         <div className="flex flex-wrap items-center gap-2">
           {engine === "studio" ? (
@@ -327,13 +336,12 @@ export function VoiceEditor({ voice, name, greeting, onChange }: VoiceEditorProp
               </SelectContent>
             </Select>
           ) : (
-            <Input
-              className="w-64"
+            <ConnectionVoicePicker
+              key={`${target.providerId}\n${target.model}`}
               value={current.providerVoice ?? ""}
-              maxLength={200}
-              placeholder={useVoiceSettingsStore.getState().ttsProviderVoice || "alloy"}
-              aria-label={t("characters.voice.voice")}
-              onChange={(event) => update({ providerVoice: event.target.value })}
+              voices={connectionVoices}
+              fallback={(target.providerId === settingsProviderId && target.model === settingsProviderModel.trim() ? settingsProviderVoice.trim() : "") || "alloy"}
+              onChange={(providerVoice) => update({ providerVoice })}
             />
           )}
           <Button type="button" variant="outline" size="sm" className="rounded-full" onClick={togglePreview}>
@@ -342,6 +350,17 @@ export function VoiceEditor({ voice, name, greeting, onChange }: VoiceEditorProp
           </Button>
         </div>
       </EditorField>
+      {engine === "custom" ? (
+        <EditorField label={t("characters.voice.style")} hint={t("characters.voice.styleHint")}>
+          <Textarea
+            className="min-h-16 max-w-xl"
+            value={current.providerInstructions ?? ""}
+            maxLength={2000}
+            aria-label={t("characters.voice.style")}
+            onChange={(event) => update({ providerInstructions: event.target.value })}
+          />
+        </EditorField>
+      ) : null}
       <EditorField label={t("characters.voice.speed")} hint={t("characters.voice.speedHint")}>
         <div className="flex items-center gap-3">
           {/* Unset follows Voice settings and shows its value; any move, 1.00 included, is the character's own. */}
