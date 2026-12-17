@@ -1810,7 +1810,7 @@ def _with_sent_recall(conversation: list[dict], thread_id: Optional[str]) -> lis
         _, keys, attached, blocks = _sticky_recall_state(thread_id, linked)
         resent = conversation
         for index, key in keys.items():
-            if key in blocks and index not in attached:
+            if key in blocks and index not in attached and blocks[key].get("resend", True):
                 if resent is conversation:
                     resent = list(conversation)
                 resent[index] = _prefix_user_text(resent[index], blocks[key]["prefix"])
@@ -2489,7 +2489,10 @@ def _archive_and_recall(
             earlier = [
                 index
                 for index in sorted(keys)
-                if index != newest and index not in pinned and keys[index] in blocks
+                if index != newest
+                and index not in pinned
+                and keys[index] in blocks
+                and blocks[keys[index]].get("resend", True)
             ]
             if keep_sent:
                 retained_room -= sum(blocks[keys[i]]["cost"] for i in pinned)
@@ -2537,15 +2540,13 @@ def _archive_and_recall(
                 candidate, recall, cost, _ = found
                 updated = candidate["conversation"]
                 room -= cost or 0
-                if (
-                    recall.get("prefix")
-                    and cost is not None
-                    and (not keep_sent or cost <= retained_room)
-                ):
+                if recall.get("prefix") and cost is not None:
+                    # Over the cap it is never resent, but stays known so refits strip it.
                     kept[keys[newest]] = {
                         "prefix": recall["prefix"],
                         "cost": cost,
                         "sources": int(recall.get("sources") or 0),
+                        "resend": not keep_sent or cost <= retained_room,
                     }
             for index in sorted(pinned):
                 kept[keys[index]] = blocks[keys[index]]

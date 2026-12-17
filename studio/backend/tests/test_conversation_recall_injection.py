@@ -2060,3 +2060,32 @@ def test_kept_blocks_never_shrink_the_newest_lookup(sticky, monkeypatch):
 
     assert "passage 3 about q2" in _text(sent[-1])
     assert _text(sent[3]) == "q1"
+
+
+def test_a_recall_too_big_to_keep_is_still_recognised_on_a_refit(sticky, monkeypatch):
+    sticky(_summarised(("user", "warm up")))
+    monkeypatch.setattr(llama_cpp, "_kept_recall_cap", lambda: 0)
+    chat = _summarised(("user", "warm up"), ("assistant", "ok"), ("user", "question 1"))
+
+    def send(conversation):
+        return llama_cpp._archive_and_recall(
+            conversation,
+            conversation,
+            thread_id = THREAD,
+            style = "inline",
+            force_recall = True,
+            recall_done = False,
+            recall_budget_tokens = 100_000,
+            replacement_budget_tokens = 100_000,
+            keep_sent = True,
+            count_tokens = _chars,
+        )["conversation"]
+
+    first = send(chat)
+    assert "passage about question 1" in _text(first[-1])
+    refit = send(first)
+    assert _text(refit[-1]).count("passage about question 1") == 1
+    following = send(
+        [*chat, {"role": "assistant", "content": "a"}, {"role": "user", "content": "q2"}]
+    )
+    assert "passage about question 1" not in _text(following[-3])
