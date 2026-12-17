@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""16-bit DoRA layers with a pad_mm-misaligned output width stay in the torch.compile graph (no graph break)."""
+"""DoRA layers whose output width Inductor's pad_mm pads (e.g. Qwen4's 4-wide block_inject_weight) copy the base result
+through an opaque op under torch.compile: otherwise the padded output's strided slice is saved for backward, and with
+dynamic shapes the compiled backward asserted its stride from the first traced length ("expected size 2==2, stride
+376==512"). The layer stays in the graph (no graph break)."""
 
 import importlib.util
 import os

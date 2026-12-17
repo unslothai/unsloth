@@ -842,6 +842,7 @@ _graph_break_is_fatal = (
 
 
 def _pad_mm_copy(t):
+    """Under compile, a contiguous copy of a matmul output whose columns pad_mm may pad (it is saved for backward)."""
     if (
         _HAS_BASE_COPY_OP
         and torch.compiler.is_compiling()
