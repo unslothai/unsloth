@@ -511,7 +511,6 @@ export function providerSupportsFastMode(
 ): boolean {
   if (!modelId) return false;
   if (providerType === "openai_codex") {
-    // The plan catalog decides when it says; the backend drops priority for a model it rules out.
     const planFast = getProviderModelCapabilities("openai_codex")?.[modelId]?.fast;
     if (typeof planFast === "boolean") return planFast;
     return /^gpt-\d/.test(modelId) && !/-(mini|nano|spark)(-|$)/.test(modelId);

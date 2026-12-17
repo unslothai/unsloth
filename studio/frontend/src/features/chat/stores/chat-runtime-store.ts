@@ -2331,7 +2331,7 @@ function heldThreadScopedChanges(
     edited[edit.field] =
       edit.value !== undefined &&
       (edit.field === "reasoningEffort" ||
-        // Switching chats clears the live speed before the pending settings read is cleaned up.
+        // Chat switches already cleared the live speed; read the held value.
         edit.field === "codexFastMode" ||
         isThreadSamplingEditMarker(edit.field) ||
         (isClampedPillKey(edit.field) &&
@@ -5310,7 +5310,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     set((state) => ({ codexFastMode, queuedSettingsEpoch: state.queuedSettingsEpoch + 1 }));
   },
   resetDraftCodexFastMode: () => {
-    // A pending write for the chat being left reads the live value, so send it first.
+    // Flush first: the pending write reads the live value this clears.
     flushThreadScopedSettingsWrite();
     set({ codexFastMode: false });
   },
@@ -6232,7 +6232,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       return {
         ...chatFullAccessPermissionPatch(state, state.chatFullAccessGrants, activeThreadId),
         activeThreadId,
-        // The draft's first send keeps the speed it was sent with.
+        // A draft's first send keeps its speed.
         ...(activeThreadId !== state.activeThreadId && !options?.draftMaterialized
           ? { codexFastMode: false }
           : {}),
