@@ -11132,9 +11132,10 @@ def _omit_earlier_turn_images(messages) -> bool:
     for message in messages[: _image_history_end(messages)]:
         if not _messages_have_image((message,)):
             continue
+        # A note, not "": an emptied assistant is dropped later, leaving two user turns adjacent.
         message.content = [
             part for part in message.content if not isinstance(part, ImageContentPart)
-        ] or ""
+        ] or TOOL_RESULT_IMAGE_OMITTED
         omitted = True
     return omitted
 
@@ -11352,7 +11353,9 @@ def _anthropic_latest_turn_has_image(payload) -> bool:
 def _omit_anthropic_earlier_turn_images(messages) -> None:
     for message in messages[: _image_history_end(messages, _anthropic_asks)]:
         if _anthropic_message_has_image(message):
-            message.content = [b for b in message.content if b.type != "image"] or ""
+            message.content = [
+                b for b in message.content if b.type != "image"
+            ] or TOOL_RESULT_IMAGE_OMITTED
 
 
 def _anthropic_local_image_payloads(payload) -> list[str]:

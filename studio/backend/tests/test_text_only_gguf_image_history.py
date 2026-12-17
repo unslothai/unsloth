@@ -241,3 +241,47 @@ def test_anthropic_server_tools_after_omitting_history(monkeypatch, permission_m
         assert r.status_code == 200, r.text
         assert "web_search" in selected
         assert not _has_image(backend.dispatched[0])
+
+
+def test_image_only_assistant_reply_keeps_the_turn(monkeypatch):
+    backend = _TextOnlyGguf()
+    body = _followup_after_image()
+    body["messages"][1] = {"role": "assistant", "content": [_openai_image()]}
+    r = _client(monkeypatch, backend).post("/v1/chat/completions", json = body)
+
+    assert r.status_code == 200, r.text
+    [messages] = backend.dispatched
+    assert not _has_image(messages)
+    assert [m["role"] for m in messages if m["role"] != "system"] == ["user", "assistant", "user"]
+
+
+def test_image_only_assistant_reply_survives_the_passthrough_sentinel_drop():
+    # response_format / tool passthrough drops empty assistants without coalescing users.
+    body = _followup_after_image()
+    body["messages"][1] = {"role": "assistant", "content": [_openai_image()]}
+    request = inference_route.ChatCompletionRequest(**body)
+    assert inference_route._omit_earlier_turn_images(request.messages)
+    kept = inference_route._drop_empty_assistant_sentinels(
+        [m.model_dump(exclude_none = True) for m in request.messages]
+    )
+    assert [m["role"] for m in kept] == ["user", "assistant", "user"]
+
+
+def test_anthropic_image_only_assistant_reply_keeps_the_turn(monkeypatch):
+    backend = _TextOnlyGguf()
+    r = _client(monkeypatch, backend).post(
+        "/v1/messages",
+        json = {
+            "model": "test/model.gguf",
+            "max_tokens": 16,
+            "messages": [
+                {"role": "user", "content": "Draw a red square"},
+                {"role": "assistant", "content": [_anthropic_image()]},
+                {"role": "user", "content": "Thanks, now say hi"},
+            ],
+        },
+    )
+
+    assert r.status_code == 200, r.text
+    [messages] = backend.dispatched
+    assert [m["role"] for m in messages if m["role"] != "system"] == ["user", "assistant", "user"]
