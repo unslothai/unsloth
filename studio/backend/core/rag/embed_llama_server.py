@@ -844,43 +844,42 @@ class LlamaServerBackend:
     def _spawn(self, model_name: str | None = None) -> None:
         """Start the embed server (caller holds the lock). A failed GPU start falls
         back to CPU once, unless ``RAG_EMBED_DEVICE`` is the literal ``gpu``."""
-        desired = config.effective_gguf_repo_for_embedding_model(
-            model_name or config.effective_embedding_model()
-        )
-        # A failed switch may leave _model_repo on the previous model; resolve the pin by
-        # requested repo so its CPU fallback survives that failed switch.
-        self._force_cpu = desired in self._cpu_fallback_repos
+        # Resolve once so the device decision and any retries use the same model
+        # even if the configured companion repo changes during startup.
+        binary = self._resolve_binary()
+        model_path = self._resolve_model_path(model_name)
+        repo = self._model_repo
+        self._force_cpu = repo is not None and repo in self._cpu_fallback_repos
         use_gpu = self._use_gpu()
-        # _spawn_once marks placement only after launching the process. Resolution failures
-        # before that point cannot be repaired by retrying the same load on CPU.
-        self._on_gpu = False
-        try:
-            self._spawn_once(use_gpu, model_name)
-        except RuntimeError:
-            # A shutdown refusal is terminal: no CPU fallback, it would hit the same latch.
-            if is_process_shutting_down():
-                raise
-            if self._mmproj_path is not None:
-                # A projector that will not load (new binary, new model) must not take text down.
-                logger.warning("embed server failed with the vision projector; serving text only")
-                self._media_wanted, self._mmproj_path = False, None
-                self._spawn(model_name)
-                return
-            if use_gpu and self._on_gpu and not config.embed_device_requires_gpu():
+        while True:
+            self._on_gpu = False
+            self._mmproj_path = None
+            try:
+                self._spawn_once(use_gpu, binary, model_path)
+            except RuntimeError:
+                # A shutdown refusal is terminal: no retry can pass the same latch.
+                if is_process_shutting_down():
+                    raise
+                if self._media_wanted and self._mmproj_path is not None:
+                    logger.warning("embed server failed with the vision projector; serving text only")
+                    self._media_wanted = False
+                    continue
+                if not use_gpu or not self._on_gpu or config.embed_device_requires_gpu():
+                    raise
                 logger.warning("embed server GPU start failed; falling back to CPU")
-                self._cpu_fallback_repos.add(desired)
+                if repo is not None:
+                    self._cpu_fallback_repos.add(repo)
                 self._force_cpu = True
-                self._spawn_once(False, model_name)
+                use_gpu = False
             else:
-                raise
+                return
 
     def _spawn_once(
         self,
         use_gpu: bool,
-        model_name: str | None = None,
+        binary: str,
+        model_path: str,
     ) -> None:
-        binary = self._resolve_binary()
-        model_path = self._resolve_model_path(model_name)
         # Pooling read once per spawn: GGUF may change in place; flag and identity must agree.
         pooling = _gguf_pooling(model_path)
         self._model_pooling = pooling

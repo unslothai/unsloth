@@ -565,9 +565,11 @@ def test_a_projector_that_will_not_load_leaves_text_serving(monkeypatch, request
     request.addfinalizer(backend._shutdown)
     backend._media_wanted = True
     monkeypatch.setattr(backend, "_use_gpu", lambda: False)
+    monkeypatch.setattr(backend, "_resolve_binary", lambda: "llama-server")
+    monkeypatch.setattr(backend, "_resolve_model_path", lambda model: "embed.gguf")
     starts = []
 
-    def spawn_once(use_gpu, model_name = None):
+    def spawn_once(use_gpu, binary, model_path):
         backend._mmproj_path = "mmproj-Q8_0.gguf" if backend._media_wanted else None
         starts.append(backend._mmproj_path)
         if backend._mmproj_path:
@@ -583,13 +585,16 @@ def test_a_start_that_fails_before_the_projector_is_not_retried_forever(monkeypa
     request.addfinalizer(backend._shutdown)
     backend._media_wanted, backend._mmproj_path = True, "mmproj-Q8_0.gguf"
     monkeypatch.setattr(backend, "_use_gpu", lambda: False)
+    attempts = []
 
-    def missing_binary(use_gpu, model_name = None):
+    def missing_binary():
+        attempts.append(1)
         raise RuntimeError("llama-server binary not found")
 
-    monkeypatch.setattr(backend, "_spawn_once", missing_binary)
+    monkeypatch.setattr(backend, "_resolve_binary", missing_binary)
     with pytest.raises(RuntimeError, match = "binary not found"):
         backend._spawn()
+    assert len(attempts) == 1
 
 
 def test_a_broken_projector_is_unsupported_once_and_not_retried(monkeypatch):
