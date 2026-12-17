@@ -10,7 +10,7 @@
 
 const FPS = 30;
 const FRAME_MS = 1000 / FPS;
-// Wake half a vsync before a draw is due, so the frame requested then lands on the vsync the
+// Wake half a vsync before the vsync a draw lands on, so the frame requested then is the one the
 // every-frame loop drew on. Starts at half a 60 Hz vsync; a wake-up that still came a vsync early
 // measures the real one (a flat 10 ms woke every 120 Hz draw twice).
 const MAX_VSYNC_MS = 20;
@@ -50,7 +50,8 @@ function tick(now: number): void {
   wokeEarly = now - last < FRAME_MS - 1;
   if (!wokeEarly) {
     if (chained && vsync < MAX_VSYNC_MS) {
-      early = vsync / 2;
+      // Next time wake half a vsync before this draw's vsync, wherever it fell past the due time.
+      early = Math.max(0, FRAME_MS - 1 - (now - last) + vsync / 2);
     }
     last = now;
     for (const frame of [...subscribers]) {
@@ -77,6 +78,7 @@ export function onHolidayFrame(frame: Frame): () => void {
   return () => {
     subscribers.delete(frame);
     if (subscribers.size === 0) {
+      wokeEarly = false;
       cancelAnimationFrame(raf);
       raf = 0;
       clearTimeout(timer);

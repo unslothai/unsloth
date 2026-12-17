@@ -63,6 +63,11 @@ test("the holiday clock draws about 30 times a second and wakes the main thread 
     [120, 0],
     [144, 0],
     [240, 0],
+    [75, 0],
+    [90, 0],
+    [100, 0],
+    [165, 0],
+    [200, 0],
     [60, 12],
     [120, 12],
   ]) {
@@ -77,9 +82,11 @@ test("the holiday clock draws about 30 times a second and wakes the main thread 
     run(2000);
     stop();
     a();
+    // The every-frame loop drew on the first vsync at least 32.3 ms after the last draw.
+    const expected = 2000 / (Math.ceil((1000 / 30 - 1) / vsync - 1e-9) * vsync);
     assert.ok(
-      draws.length >= 58 && draws.length <= 61,
-      `${hz} Hz: ${draws.length} draws`,
+      draws.length >= expected - 2 && draws.length <= expected + 1,
+      `${hz} Hz: ${draws.length} draws, want about ${expected}`,
     );
     for (let i = 1; i < draws.length; i++) {
       const gap = draws[i] - draws[i - 1];
