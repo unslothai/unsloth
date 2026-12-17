@@ -533,7 +533,11 @@ from .diffusion_fp16_hosted_int8 import (
     hosted_auto_host_ram_shortfall,
     small_host_hosted_int8_reason,
 )
-from .diffusion_hosted_vae import hosted_vae_pipe_kwargs, hosted_vae_plan_files
+from .diffusion_hosted_vae import (
+    cached_hosted_vae_scope,
+    hosted_vae_pipe_kwargs,
+    hosted_vae_plan_files,
+)
 from .diffusion_fp16_variant import (
     fp16_variant_enabled,
     is_fp16_dtype,
@@ -8305,6 +8309,7 @@ class DiffusionBackend:
     @scoped_local_files_only
     @vram_budget_scope("image", load = True)
     @cached_te_pick_scope()
+    @cached_hosted_vae_scope()
     def _run_load(self, **kwargs: Any) -> None:
         token = kwargs.get("_load_token")
         # This load's own event: a later load replaces self._cancel_event rather than clearing it.
@@ -8614,9 +8619,11 @@ class DiffusionBackend:
             # load_pipeline downloads the pre-cast encoder. A mirrored file is read in place, never cached.
             from .diffusion_te_prequant import te_prequant_unmirrored
 
+            # GGUF reuses the cached VAE in place; only a pipeline load downloads it.
+            vae_downloads = vae_hosted_files.values() if kind == "pipeline" else ()
             te_hub_files = [
                 (repo, name, int(size or 0))
-                for repo, files in (*te_prequant_files.values(), *vae_hosted_files.values())
+                for repo, files in (*te_prequant_files.values(), *vae_downloads)
                 for name, size in te_prequant_unmirrored(repo, files)
             ]
             expected += sum(size for _repo, _name, size in te_hub_files)
