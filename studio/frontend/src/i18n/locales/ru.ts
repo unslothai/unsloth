@@ -1650,7 +1650,7 @@ export const ru = {
       lastVisited: "Последняя открытая",
     },
     navGroups: {
-      features: "Возможности",
+      assistants: "Ассистенты",
       connections: "Подключения",
       dataAccess: "Данные и доступ",
     },

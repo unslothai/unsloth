@@ -1652,7 +1652,7 @@ export const es = {
       lastVisited: "Última visitada",
     },
     navGroups: {
-      features: "Funciones",
+      assistants: "Asistentes",
       connections: "Conexiones",
       dataAccess: "Datos y acceso",
     },

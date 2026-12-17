@@ -1694,7 +1694,7 @@ export const he = {
       lastVisited: "ביקור אחרון",
     },
     navGroups: {
-      features: "תכונות",
+      assistants: "עוזרים",
       connections: "חיבורים",
       dataAccess: "נתונים וגישה",
     },

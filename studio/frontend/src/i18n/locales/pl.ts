@@ -1787,7 +1787,7 @@ export const pl = {
       lastVisited: "Ostatnio odwiedzona",
     },
     navGroups: {
-      features: "Funkcje",
+      assistants: "Asystenci",
       connections: "Połączenia",
       dataAccess: "Dane i dostęp",
     },

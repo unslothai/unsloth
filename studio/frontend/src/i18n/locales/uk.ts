@@ -1784,7 +1784,7 @@ export const uk = {
       lastVisited: "Останній перегляд",
     },
     navGroups: {
-      features: "Можливості",
+      assistants: "Асистенти",
       connections: "Підключення",
       dataAccess: "Дані та доступ",
     },

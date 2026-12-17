@@ -1785,7 +1785,7 @@ export const es419 = {
       lastVisited: "Última visitada",
     },
     navGroups: {
-      features: "Funciones",
+      assistants: "Asistentes",
       connections: "Conexiones",
       dataAccess: "Datos y acceso",
     },

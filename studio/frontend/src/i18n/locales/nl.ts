@@ -1791,7 +1791,7 @@ export const nl = {
       lastVisited: "Laatst bezocht",
     },
     navGroups: {
-      features: "Functies",
+      assistants: "Assistenten",
       connections: "Verbindingen",
       dataAccess: "Gegevens & toegang",
     },

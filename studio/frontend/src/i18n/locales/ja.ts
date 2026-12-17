@@ -1647,7 +1647,7 @@ export const ja = {
       lastVisited: "前回開いたタブ",
     },
     navGroups: {
-      features: "機能",
+      assistants: "アシスタント",
       connections: "接続",
       dataAccess: "データとアクセス",
     },

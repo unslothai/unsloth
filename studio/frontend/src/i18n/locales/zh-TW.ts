@@ -1684,7 +1684,7 @@ export const zhTW = {
       lastVisited: "上次造訪",
     },
     navGroups: {
-      features: "功能",
+      assistants: "助理",
       connections: "連線",
       dataAccess: "資料與存取",
     },

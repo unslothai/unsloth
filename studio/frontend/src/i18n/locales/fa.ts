@@ -1766,7 +1766,7 @@ export const fa = {
       lastVisited: "آخرین بازدید",
     },
     navGroups: {
-      features: "ویژگی‌ها",
+      assistants: "دستیارها",
       connections: "اتصال‌ها",
       dataAccess: "داده‌ها و دسترسی",
     },

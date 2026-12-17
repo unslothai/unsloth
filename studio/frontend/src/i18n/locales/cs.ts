@@ -1779,7 +1779,7 @@ export const cs = {
       lastVisited: "Naposledy navštívené",
     },
     navGroups: {
-      features: "Funkce",
+      assistants: "Asistenti",
       connections: "Připojení",
       dataAccess: "Data a přístup",
     },

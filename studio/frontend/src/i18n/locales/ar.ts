@@ -1646,7 +1646,7 @@ export const ar = {
       lastVisited: "آخر ما تمت زيارته",
     },
     navGroups: {
-      features: "الميزات",
+      assistants: "المساعدون",
       connections: "الاتصالات",
       dataAccess: "البيانات والوصول",
     },

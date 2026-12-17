@@ -15,7 +15,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Login03Icon, MoreHorizontalIcon, Wifi02Icon, Wrench01Icon } from "@hugeicons/core-free-icons";
+import { Login03Icon, MoreHorizontalIcon, Settings01Icon, Wifi02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { AppIcon } from "./connector-layout";
 import type { ConnectorStatus } from "./connector-model";
@@ -92,13 +92,13 @@ export function ConnectorRow({
             disabled={busy}
             aria-label={`${t("library.menu.moreActions")} · ${server.display_name}`}
           >
-            {checking ? <Spinner className="size-4" /> : <HugeiconsIcon icon={MoreHorizontalIcon} className="size-4" />}
+            {checking ? <Spinner className="size-4" /> : <HugeiconsIcon icon={MoreHorizontalIcon} className="size-5" />}
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" sideOffset={4}>
           <DropdownMenuItem onSelect={onOpen}>
-            <HugeiconsIcon icon={Wrench01Icon} />
-            {t("settings.mcp.tools.choose")}
+            <HugeiconsIcon icon={Settings01Icon} />
+            {t("settings.title")}
           </DropdownMenuItem>
           {needsSignIn ? (
             <DropdownMenuItem disabled={signingIn} onSelect={onSignIn}>

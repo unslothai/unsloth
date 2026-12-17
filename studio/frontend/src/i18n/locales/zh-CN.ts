@@ -1643,7 +1643,7 @@ export const zhCN = {
       lastVisited: "上次访问",
     },
     navGroups: {
-      features: "功能",
+      assistants: "助手",
       connections: "连接",
       dataAccess: "数据与访问",
     },

@@ -1645,7 +1645,7 @@ export const ko = {
       lastVisited: "마지막으로 본 탭",
     },
     navGroups: {
-      features: "기능",
+      assistants: "어시스턴트",
       connections: "연결",
       dataAccess: "데이터 및 액세스",
     },

@@ -1775,7 +1775,7 @@ export const vi = {
       lastVisited: "Lần truy cập gần nhất",
     },
     navGroups: {
-      features: "Tính năng",
+      assistants: "Trợ lý",
       connections: "Kết nối",
       dataAccess: "Dữ liệu & quyền truy cập",
     },

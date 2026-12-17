@@ -1491,7 +1491,7 @@ export const it = {
       lastVisited: "Ultima visitata",
     },
     navGroups: {
-      features: "Funzionalità",
+      assistants: "Assistenti",
       connections: "Connessioni",
       dataAccess: "Dati e accesso",
     },

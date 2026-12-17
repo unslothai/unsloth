@@ -1650,7 +1650,7 @@ export const ptBR = {
       lastVisited: "Última visitada",
     },
     navGroups: {
-      features: "Recursos",
+      assistants: "Assistentes",
       connections: "Conexões",
       dataAccess: "Dados e acesso",
     },

@@ -410,12 +410,12 @@ export const SETTINGS_NAV_GROUPS: {
     ],
   },
   {
-    headingKey: "settings.navGroups.features",
-    ids: ["browser", "computer-use", "characters"],
-  },
-  {
     headingKey: "settings.navGroups.connections",
     ids: ["connectors", "api-keys", "remote-lan", "connections", "agents"],
+  },
+  {
+    headingKey: "settings.navGroups.assistants",
+    ids: ["browser", "computer-use", "characters"],
   },
   {
     headingKey: "settings.navGroups.dataAccess",

@@ -1722,7 +1722,7 @@ export const sv = {
       lastVisited: "Senast besökt",
     },
     navGroups: {
-      features: "Funktioner",
+      assistants: "Assistenter",
       connections: "Anslutningar",
       dataAccess: "Data & åtkomst",
     },

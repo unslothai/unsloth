@@ -1771,7 +1771,7 @@ export const tr = {
       lastVisited: "Son ziyaret",
     },
     navGroups: {
-      features: "Özellikler",
+      assistants: "Asistanlar",
       connections: "Bağlantılar",
       dataAccess: "Veriler ve erişim",
     },

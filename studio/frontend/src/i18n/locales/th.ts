@@ -1711,7 +1711,7 @@ export const th = {
       lastVisited: "เข้าชมล่าสุด",
     },
     navGroups: {
-      features: "ฟีเจอร์",
+      assistants: "ผู้ช่วย",
       connections: "การเชื่อมต่อ",
       dataAccess: "ข้อมูลและการเข้าถึง",
     },

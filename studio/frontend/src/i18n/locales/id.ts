@@ -1775,7 +1775,7 @@ export const id = {
       lastVisited: "Terakhir dikunjungi",
     },
     navGroups: {
-      features: "Fitur",
+      assistants: "Asisten",
       connections: "Koneksi",
       dataAccess: "Data & akses",
     },

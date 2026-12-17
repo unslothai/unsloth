@@ -1650,7 +1650,7 @@ export const hi = {
       lastVisited: "पिछली बार देखा गया",
     },
     navGroups: {
-      features: "सुविधाएँ",
+      assistants: "सहायक",
       connections: "कनेक्शन",
       dataAccess: "डेटा और एक्सेस",
     },
