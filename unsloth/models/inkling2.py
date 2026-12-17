@@ -1296,10 +1296,15 @@ def _message_norm(norm):
         and not torch_module._global_forward_hooks
         and not torch_module._global_forward_pre_hooks
         and not any(True for _ in norm.parameters())
-        and isinstance(getattr(norm, "eps", None), (int, float))
+        and isinstance(_norm_eps(norm), (int, float))
     ):
-        return float(norm.eps)
+        return float(_norm_eps(norm))
     return norm
+
+
+def _norm_eps(norm):
+    """The unweighted RMSNorm's eps: 5.24 names it eps, later releases variance_epsilon."""
+    return getattr(norm, "eps", getattr(norm, "variance_epsilon", None))
 
 
 def _weak_or_dead(obj):
@@ -1526,7 +1531,7 @@ def _stock_norm_eps(norm):
         or any(True for _ in norm.parameters())
     ):
         return None
-    eps = getattr(norm, "eps", getattr(norm, "variance_epsilon", None))
+    eps = _norm_eps(norm)
     if not isinstance(eps, (int, float)):
         return None
     key = (cls, cls.forward, float(eps))

@@ -239,16 +239,47 @@ def ltx25_canvas_for_aspect(aspect_width: float, aspect_height: float) -> tuple[
 # trip; LTX2ConditionPipeline then applies the CRF and fits the result to each stage's canvas (bilinear cover + centre
 # crop), in that order.
 LTX25_FIRST_FRAME_LONG_EDGE = 1536
+LTX25_COVER_MAX_BYTES = 1 << 30
 
 
-def prepare_ltx25_first_frame(image: Any) -> Any:
-    """The start image as the condition pipeline should receive it: longer side at ``LTX25_FIRST_FRAME_LONG_EDGE``,
-    aspect kept, not yet cropped to the canvas."""
+def _ltx25_fit_size(width: int, height: int) -> tuple[int, int]:
+    scale = LTX25_FIRST_FRAME_LONG_EDGE / max(width, height)
+    return max(1, round(width * scale)), max(1, round(height * scale))
+
+
+def ltx25_cover_bytes(size: tuple[int, int], width: int, height: int) -> Optional[int]:
+    """Float32 RGB cover-resize bytes; None if the CRF's even floor leaves a zero edge (H.264 can't encode it)."""
+    import math
+
+    w, h = size[0] // 2 * 2, size[1] // 2 * 2
+    if not w or not h:
+        return None
+    scale = max(height / h, width / w)
+    return math.ceil(h * scale) * math.ceil(w * scale) * 3 * 4
+
+
+def prepare_ltx25_first_frame(
+    image: Any,
+    width: Optional[int] = None,
+    height: Optional[int] = None,
+) -> Any:
+    """Scale the long edge to ``LTX25_FIRST_FRAME_LONG_EDGE`` before CRF; with a target canvas, centre-crop first if the codec would lose an edge or the cover exceeds ``LTX25_COVER_MAX_BYTES``."""
     from PIL import Image
 
-    source_w, source_h = image.size
-    scale = LTX25_FIRST_FRAME_LONG_EDGE / max(source_w, source_h)
-    size = (max(1, round(source_w * scale)), max(1, round(source_h * scale)))
+    size = _ltx25_fit_size(*image.size)
+    if width and height:
+        cover = ltx25_cover_bytes(size, width, height)
+        if cover is None or cover > LTX25_COVER_MAX_BYTES:
+            source_w, source_h = image.size
+            if source_w * height > source_h * width:
+                keep = max(1, min(source_w, round(source_h * width / height)))
+                left = (source_w - keep) // 2
+                image = image.crop((left, 0, left + keep, source_h))
+            else:
+                keep = max(1, min(source_h, round(source_w * height / width)))
+                top = (source_h - keep) // 2
+                image = image.crop((0, top, source_w, top + keep))
+            size = _ltx25_fit_size(*image.size)
     return image if size == image.size else image.resize(size, Image.LANCZOS)
 
 
@@ -509,6 +540,44 @@ def is_ltx25_single_file_listing(names: Any) -> bool:
 def ltx25_uses_upsampler(dev: bool) -> bool:
     """Whether a load attaches the latent upsampler: only the two-stage distilled recipe runs it."""
     return not dev and two_stage_enabled()
+
+
+def ltx25_local_pipeline_folders(
+    root: Path, *, dev: bool
+) -> Optional[dict[str, tuple[str, str, str]]]:
+    from .diffusion_families import _json_dict
+    from .video_families import LTX25_FAMILY, local_ltx_pipeline_family
+
+    if local_ltx_pipeline_family(str(root)) != LTX25_FAMILY:
+        return None
+
+    index = _json_dict(root / "model_index.json") or {}
+    if index.get("_class_name") != "LTX2Pipeline":
+        return None
+    required = ("scheduler", "transformer", "vae", "audio_vae", "vocoder", "connectors")
+    for name in required:
+        spec = index.get(name)
+        if (
+            not isinstance(spec, list)
+            or len(spec) != 2
+            or not all(isinstance(part, str) and part.strip() for part in spec)
+        ):
+            return {}
+    # text_encoder and tokenizer are fixed here, not read from the manifest; latent_upsampler is absent from the official model_index.json.
+    folders = {name: (name, "diffusers", index[name][1]) for name in required}
+    folders["text_encoder"] = (
+        "text_encoder",
+        "transformers",
+        "Gemma4UnifiedForConditionalGeneration",
+    )
+    folders["tokenizer"] = ("tokenizer", "transformers", "GemmaTokenizer")
+    if ltx25_uses_upsampler(dev):
+        folders["latent_upsampler"] = (
+            LATENT_UPSAMPLER_SUBFOLDER,
+            "diffusers",
+            "LTX2LatentUpsamplerModel",
+        )
+    return folders
 
 
 def ltx25_single_file_companions(
@@ -1944,8 +2013,11 @@ def start_text_encoder(
     sources = ltx25_te_prequant_sources(te_quant, hub_repo) if te_quant else {}
     source = sources.get("text_encoder")
     if source is not None:
+        from huggingface_hub import constants
         from .diffusion_te_prequant import te_prequant_mirror_path
         te_prequant = {
+            # Also check the server's HF_HUB_CACHE; a spawned worker defaults to the current Settings folder instead.
+            "fallback_cache_dir": constants.HF_HUB_CACHE,
             "repo": source.location,
             "filename": source.filename,
             "mirror_path": te_prequant_mirror_path(source.location, source.filename),

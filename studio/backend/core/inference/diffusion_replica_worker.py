@@ -112,7 +112,9 @@ def main() -> int:
                 stop = True
         if "error" in box:
             exc = box["error"]
-            conn.send(("err", type(exc).__name__, str(exc)[:4000]))
+            # The base class names too: the parent re-raises a request error (any ValueError) as one.
+            kinds = tuple(c.__name__ for c in type(exc).__mro__)
+            conn.send(("err", type(exc).__name__, str(exc)[:4000], kinds))
         else:
             try:
                 conn.send(("ok", box.get("result")))

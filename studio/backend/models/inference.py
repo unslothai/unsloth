@@ -31,7 +31,7 @@ from pydantic import (
 from core.inference.audio_cpp_models import FILE_OPTIONS
 from core.inference.engine_specs import EngineChoice, EngineName
 from core.inference.audio_workflows import status_audio_workflows
-from core.inference.diffusion_conditioning import MAX_REQUEST_SIDE
+from core.inference.diffusion_conditioning import MAX_REQUEST_IMAGES, MAX_REQUEST_SIDE
 from core.inference.llama_server_args import (
     BATCH_MAX,
     BATCH_MIN,
@@ -3445,6 +3445,14 @@ class ChatCompletionRequest(BaseModel):
     image_generator: Optional[str] = Field(
         None, min_length = 1, description = "Downloaded image generator for this local chat request."
     )
+    create_image_server: Optional[str] = Field(
+        None,
+        min_length = 1,
+        description = (
+            "The Unsloth tools MCP server, when the user's Create image switch is on for this "
+            "turn; its generate_image tool gets the Create image hint."
+        ),
+    )
     enabled_tools: Optional[list[str]] = Field(
         None,
         description = (
@@ -5289,6 +5297,20 @@ class DiffusionLoadRequest(BaseModel):
         "default (also regional torch.compile where eligible), "
         "max (also TF32 + fused QKV).",
     )
+    local_files_only: bool = Field(
+        False,
+        description = "Load only local or cached model files. Stop if a required file is missing "
+        "instead of downloading it. Applies to this image load only.",
+    )
+    planned_te_bf16_auto: bool = Field(
+        False,
+        description = "Replay the download plan's automatic BF16 encoder on this cache-only load.",
+    )
+    require_cached_text_encoder: Optional[Literal["fp8", "int8"]] = Field(
+        None,
+        description = "Require the selected Qwen-Image-2.1 text encoder to be cached. "
+        "If unavailable, stop the load before downloading any replacement encoder.",
+    )
     text_encoder_quant: Optional[
         Literal["auto", "none", "off", "fp8", "fp8_dynamic", "int8", "nvfp4"]
     ] = Field(
@@ -5933,7 +5955,7 @@ class DiffusionGenerateRequest(BaseModel):
     )
     reference_images: Optional[list[str]] = Field(
         None,
-        max_length = 9,
+        max_length = MAX_REQUEST_IMAGES - 1,
         description = "Additional images (base64/data-URL) for the reference and edit workflows, "
         "after init_image and in this order. The loaded family bounds the total including "
         "init_image (FLUX.2: 4, Qwen-Image-2.1: 10); more is refused, never truncated.",
@@ -6743,6 +6765,12 @@ class DiffusionDownloadPlanResponse(BaseModel):
     )
     checkpoint_bytes: int = Field(
         0, description = "Declared size of the selected checkpoint within required_bytes"
+    )
+    planned_te_bf16_auto: bool = Field(
+        False, description = "Auto selected the dense BF16 text encoder for this pipeline."
+    )
+    reused_text_encoder: Optional[Literal["fp8"]] = Field(
+        None, description = "Cached text encoder reused by Auto in place of a new download."
     )
     incompatible_reason: Optional[str] = Field(
         None,

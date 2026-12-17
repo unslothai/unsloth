@@ -634,6 +634,200 @@ def _new_auto_state():
 _CUDAGRAPH_STATE = _new_cudagraph_state()
 
 
+# Length buckets: a padded training micro batch is right-padded (labels -100, attention_mask 0) up to the
+# next bucket while block graphs may still turn on, so a variable-length run records a few graph sets
+# instead of one per length. Buckets per power-of-two octave: (P/2, P] splits into _BUCKETS_PER_OCTAVE
+# equal steps (4: 5P/8, 6P/8, 7P/8, P; at most 25% padding, about 7% on average), never below
+# _BUCKET_MIN. UNSLOTH_BLOCK_CUDAGRAPHS_BUCKETS=0 keeps every length as it is (graphs then stop at the
+# first length change, as before); a number sets the steps per octave.
+_BUCKET_MIN = 64
+# Decoder block classes _wrap compiled (bucketing pads nothing before one exists).
+_WRAPPED_CLASSES = weakref.WeakSet()
+try:
+    _BUCKETS_PER_OCTAVE = int(os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_BUCKETS", "4") or 4)
+except ValueError:
+    _BUCKETS_PER_OCTAVE = 4
+_BUCKETS_PER_OCTAVE = max(0, min(_BUCKETS_PER_OCTAVE, 64))
+# Graph sets one run may record across buckets (each is a full fwd + bwd graph set of every block).
+_BUCKET_MAX_SHAPES = 24
+# padded: micro batches padded to a bucket; extra_tokens: padding tokens they added; skipped: training
+# micro batches left as they were (packed rows, a 4-D mask, unknown layout).
+BUCKET_STATS = {"padded": 0, "extra_tokens": 0, "kept": 0, "skipped": 0}
+
+
+def graph_bucket_length(length):
+    """The bucket length a sequence of `length` tokens pads to (>= length)."""
+    length = int(length)
+    if _BUCKETS_PER_OCTAVE <= 0 or length <= 0:
+        return length
+    if length <= _BUCKET_MIN:
+        return _BUCKET_MIN
+    top = 1 << (length - 1).bit_length()  # next power of two >= length
+    step = max(top // (2 * _BUCKETS_PER_OCTAVE), 1)
+    return -(-length // step) * step
+
+
+def _bucketed_shape(shape):
+    """True for a [batch, seq, hidden] block input whose seq length is a bucket length."""
+    return (
+        _BUCKETS_PER_OCTAVE > 0
+        and len(shape) == 3
+        and shape[1] > 1
+        and graph_bucket_length(shape[1]) == shape[1]
+    )
+
+
+def _shape_cap(shape):
+    return (
+        max(_CUDAGRAPH_MAX_SHAPES, _BUCKET_MAX_SHAPES)
+        if _bucketed_shape(shape)
+        else _CUDAGRAPH_MAX_SHAPES
+    )
+
+
+def graph_buckets_wanted():
+    """Pad training micro batches to buckets now: block graphs are forced on, or auto mode has not
+    turned them off yet, and some decoder block class is compiled."""
+    if _BUCKETS_PER_OCTAVE <= 0 or not _WRAPPED_CLASSES or _CUDAGRAPH_STATE["off"] is not None:
+        return False
+    if _CUDAGRAPH_MODE == "on":
+        return True
+    return _CUDAGRAPH_MODE == "auto" and _CUDAGRAPH_STATE["auto"]["phase"] != "off"
+
+
+_BUCKET_PACKED_KEYS = (
+    "packed_seq_lengths",
+    "cu_seq_lens_q",
+    "cu_seq_lens_k",
+    "cu_seqlens",
+    "max_length_q",
+)
+
+
+def bucket_training_inputs(
+    model,
+    inputs,
+    training = None,
+):
+    """Right-pads a padded training micro batch ([batch, seq] input_ids + attention_mask) to its bucket
+    length while graphs may engage. Pad tokens sit after every real token, so under the causal mask no
+    real token attends to them, and labels -100 keep them out of the loss and its token count. Returns
+    `inputs` unchanged for anything else (packed rows, embeddings input, a 4-D mask, eval).
+    `training=None` reads `model.training`; the train dataloader's collator passes True, since the
+    Trainer fetches the batches after an evaluation before switching the model back to train mode."""
+    try:
+        if not isinstance(inputs, Mapping) or not graph_buckets_wanted():
+            return inputs
+        if training is None:
+            training = getattr(model, "training", False)
+        if not training:
+            return inputs
+        ids = inputs.get("input_ids")
+        mask = inputs.get("attention_mask")
+        if (
+            not isinstance(ids, torch.Tensor)
+            or ids.dim() != 2
+            or not isinstance(mask, torch.Tensor)
+            or tuple(mask.shape) != tuple(ids.shape)
+            or any(inputs.get(k) is not None for k in _BUCKET_PACKED_KEYS)
+        ):
+            BUCKET_STATS["skipped"] += 1
+            return inputs
+        batch, length = ids.shape
+        target = graph_bucket_length(length)
+        # The fast forward truncates input_ids past max_seq_length but not the labels.
+        limit = getattr(model, "max_seq_length", None)
+        if target <= length or (isinstance(limit, int) and 0 < limit < target):
+            BUCKET_STATS["kept"] += 1
+            return inputs
+        extra = target - length
+        out = dict(inputs)
+        for key, value in inputs.items():
+            if (
+                not isinstance(value, torch.Tensor)
+                or value.dim() < 2
+                or tuple(value.shape[:2]) != (batch, length)
+            ):
+                if (
+                    isinstance(value, torch.Tensor)
+                    and value.dim() >= 2
+                    and length in value.shape[1:]
+                ):
+                    # A seq-sized tensor in a layout this helper does not know (4-D masks): keep the batch as is.
+                    BUCKET_STATS["skipped"] += 1
+                    return inputs
+                continue
+            if value.dim() != 2:
+                BUCKET_STATS["skipped"] += 1
+                return inputs
+            if key in ("labels", "shift_labels"):
+                fill = -100
+            elif key == "input_ids":
+                pad = getattr(getattr(model, "config", None), "pad_token_id", None)
+                fill = pad if isinstance(pad, int) and pad >= 0 else 0
+            elif key == "position_ids":
+                tail = value[:, -1:] + torch.arange(
+                    1, extra + 1, device = value.device, dtype = value.dtype
+                )
+                out[key] = torch.cat([value, tail], dim = 1)
+                continue
+            else:
+                fill = 0
+            out[key] = torch.nn.functional.pad(value, (0, extra), value = fill)
+        BUCKET_STATS["padded"] += 1
+        BUCKET_STATS["extra_tokens"] += batch * extra
+        return out
+    except Exception:
+        BUCKET_STATS["skipped"] += 1
+        return inputs
+
+
+class _BucketCollator:
+    """Wraps the train dataloader's data collator: each training batch it builds goes through
+    bucket_training_inputs, so the loss, token counts and metrics all see the same padded batch.
+    Eval dataloaders keep the unwrapped collator. In DataLoader worker processes it pads nothing
+    (they hold a stale copy of the graph state)."""
+
+    _unsloth_bucket_collator = True
+
+    def __init__(self, inner, trainer):
+        self.inner = inner
+        self._trainer = weakref.ref(trainer)
+
+    def __call__(self, features, *args, **kwargs):
+        batch = self.inner(features, *args, **kwargs)
+        trainer = self._trainer()
+        if trainer is None or torch.utils.data.get_worker_info() is not None:
+            return batch
+        return bucket_training_inputs(getattr(trainer, "model", None), batch, training = True)
+
+    def __getattr__(self, name):
+        if name in ("inner", "_trainer"):
+            raise AttributeError(name)
+        return getattr(self.inner, name)
+
+
+def install_bucket_collator(trainer):
+    """Called as a Trainer builds its train dataloader: wraps a padded (not padding-free) collator.
+    The caller restores `trainer.data_collator` once the dataloader is built."""
+    try:
+        collator = getattr(trainer, "data_collator", None)
+        args = getattr(trainer, "args", None)
+        if (
+            _BUCKETS_PER_OCTAVE <= 0
+            or _CUDAGRAPH_MODE == "off"
+            or collator is None
+            or getattr(collator, "_unsloth_bucket_collator", False)
+            or getattr(collator, "padding_free", False)
+            or int(getattr(args, "dataloader_num_workers", 0) or 0) > 0
+        ):
+            return False
+        trainer.data_collator = _BucketCollator(collator, trainer)
+        return True
+    except Exception:
+        return False
+
+
 _PACKED_NOTE = (
     "Unsloth: UNSLOTH_BLOCK_CUDAGRAPHS=1 does not apply to packed / padding-free rows (their total "
     "length changes every step, so a graph would be recorded per step); blocks run without CUDA graphs."
@@ -1816,8 +2010,16 @@ def _auto_observe(layer, hidden_states, args, kwargs):
         auto["shape"] = tuple(hidden_states.shape)
         auto["device"] = _auto_block_device(hidden_states)
     why = _auto_call_reason(layer, hidden_states, args, kwargs)
-    if why is None and tuple(hidden_states.shape) != auto["shape"]:
-        why = "batch shape changed"
+    shape = tuple(hidden_states.shape)
+    if why is None and shape != auto["shape"]:
+        # Bucketed lengths (bucket_training_inputs) are a few known shapes: keep probing across them.
+        if not (_bucketed_shape(shape) and _bucketed_shape(auto["shape"])):
+            why = "batch shape changed"
+        else:
+            seen = auto.setdefault("shapes", {auto["shape"]})
+            seen.add(shape)
+            if len(seen) > _BUCKET_MAX_SHAPES:
+                why = "too many bucketed shapes"
     if why is None and _auto_block_device(hidden_states) != auto["device"]:
         # A device_map split: timing and free memory are only read on one device.
         why = "blocks on several devices"
@@ -3842,6 +4044,10 @@ def _wrap(
     if _ISOLATE_RECOMPILES:
         isolate = dict(isolate_recompiles = True, recompile_limit = _region_recompile_limit(kinds))
     graphs = bool(compile_options.get("triton.cudagraphs"))
+    try:
+        _WRAPPED_CLASSES.add(cls)
+    except TypeError:
+        pass
     backend = _block_backend(compile_options) if graphs else None
     owned = {} if backend is None else {"backend": backend}
     compiled = torch.compile(
@@ -4104,7 +4310,7 @@ def _wrap(
                     elif _packed_kwargs(kwargs):
                         _graphs_off("packed", _PACKED_NOTE)
                     elif shape not in graph_shapes:
-                        if len(graph_shapes) >= _CUDAGRAPH_MAX_SHAPES:
+                        if len(graph_shapes) >= _shape_cap(shape):
                             _graphs_off("shapes", _SHAPES_NOTE.format(_CUDAGRAPH_MAX_SHAPES))
                         else:
                             graph_shapes.add(shape)

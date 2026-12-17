@@ -201,6 +201,8 @@ def test_checkpointed_layers_between_kept_layers_keep_saved_tensors(monkeypatch)
 
 def test_variable_lengths_turn_graphs_off_and_release_the_pool(monkeypatch):
     monkeypatch.setattr(bc, "_CUDAGRAPH_MAX_SHAPES", 2)
+    # Lengths as they arrive without length buckets (these are all bucket lengths otherwise).
+    monkeypatch.setattr(bc, "_BUCKETS_PER_OCTAVE", 0, raising = False)
     c = Counters(monkeypatch)
     records = []
 

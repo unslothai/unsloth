@@ -426,6 +426,7 @@ FACTORIES = {
         fragment = "Save an OpenAI API key",
         reason = _SPEECH_MODELS_REASON,
     ),
+    "routes.providers:GET:/{provider_id}/voices": Factory("prov-provider", fragment = '"id":"alloy"'),
     "routes.openai_codex_auth:GET:/{provider_id}/codex/models": Factory(
         "prov-codex-provider", fragment = '"source":"curated"'
     ),

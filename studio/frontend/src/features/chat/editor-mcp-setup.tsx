@@ -149,7 +149,7 @@ export function EditorMcpSetup({ editorId, servers, onBusyChange, onClose }: {
         if (updated.is_enabled) useChatRuntimeStore.getState().setMcpEnabledForChat(true);
         setConfig(updated);
         setMessage(updated.is_enabled
-          ? `${copy.name} MCP enabled for this chat.`
+          ? `${copy.name} MCP enabled, and MCP is on in this chat. In other chats, turn on MCP from the + menu.`
           : `Settings saved; ${copy.name} is disabled.`);
       }
     } catch (err) {

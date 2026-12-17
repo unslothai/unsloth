@@ -161,6 +161,42 @@ def test_solved_prompts_dropped_next_epoch(monkeypatch):
     assert set(epoch1) == set(range(15))
 
 
+@pytest.mark.parametrize("epoch", [1.5, 2.0])
+def test_npr_resume_after_refill(monkeypatch, tmp_path, epoch):
+    monkeypatch.setenv("UNSLOTH_GRPO_NO_POSITIVE_RESAMPLING", "1")
+    monkeypatch.setenv("UNSLOTH_GRPO_NPR_PASS_RATE", "0.5")
+
+    def setup():
+        t = _trainer(2)
+        t.args = types.SimpleNamespace(should_save = True)
+        t.state = types.SimpleNamespace(epoch = epoch)
+        t._save_rng_state = lambda output_dir: None
+        t._load_optimizer_and_scheduler = lambda checkpoint: None
+        data, sampler = _repeat_sampler(8, 2, 2, 1, seed = 42)
+        return t, data, R._unsloth_grpo_npr_sampler(t, sampler)
+
+    t, data, sampler = setup()
+    list(sampler)
+    keys = R._unsloth_grpo_npr_row_keys([row for row in data for _ in range(2)])
+    rewards = torch.tensor([[1.0, 0.0]] * 8 + [[0.0, 0.0]] * 8)
+    R._unsloth_grpo_npr_record(t, "train", keys, rewards)
+    current = list(sampler)
+    assert set(current) == {4, 5, 6, 7}
+    key = R._unsloth_grpo_npr_key(data[current[0]])
+    R._unsloth_grpo_npr_record(t, "train", [key, key], rewards[:2])
+    t._save_rng_state(tmp_path)
+    following = list(sampler)
+    assert current[0] not in following
+
+    resumed, _, restored = setup()
+    resumed._load_optimizer_and_scheduler(tmp_path)
+    if epoch == 1.5:
+        assert list(restored) == current
+    assert list(restored) == following
+    assert resumed._unsloth_npr_solved == t._unsloth_npr_solved
+    assert resumed._unsloth_npr_stats == t._unsloth_npr_stats
+
+
 def test_every_prompt_solved_falls_back_to_all(monkeypatch):
     monkeypatch.setenv("UNSLOTH_GRPO_NO_POSITIVE_RESAMPLING", "1")
     data, s = _repeat_sampler(6, 2, 2, 1, seed = 3)
@@ -186,6 +222,28 @@ def test_key_tells_apart_rows_sharing_a_prompt():
         {"prompt": prompt, "image": red, "images": [red]}
     )
     assert k({"prompt": "q", "answer": "1"}) == k({"answer": "1", "prompt": "q"})
+
+
+def test_nested_reward_columns_keep_unsolved_tasks_in_the_next_epoch(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_GRPO_NO_POSITIVE_RESAMPLING", "1")
+    from trl.trainer.utils import RepeatSampler
+
+    data = [
+        {"prompt": "q", "rubric": {"kind": "contains", "words": ["x"]}},
+        {"prompt": "q", "rubric": {"kind": "contains", "words": ["y"]}},
+        {"prompt": "other"},
+    ]
+    trainer = _trainer(2)
+    sampler = RepeatSampler(data, mini_repeat_count = 2, batch_size = 1, repeat_count = 1, shuffle = False)
+    sampler = R._unsloth_grpo_npr_sampler(trainer, sampler)
+    keys = R._unsloth_grpo_npr_row_keys([data[i] for i in sampler])
+    rewards = torch.tensor([[1.0, 0.0], [1.0, 0.0], [1.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0]])
+    R._unsloth_grpo_npr_record(trainer, "train", keys, rewards)
+    assert list(sampler) == [1, 1, 2, 2, 1, 1]
+    key = R._unsloth_grpo_npr_key
+    assert key(data[0]) == key({"prompt": "q", "rubric": {"words": ["x"], "kind": "contains"}})
+    assert key({"prompt": "q", "answers": ["a"]}) != key({"prompt": "q", "answers": ["b"]})
+    assert key({"prompt": "q", "answers": ["a"]}) != key({"prompt": "q", "answers": '["a"]'})
 
 
 def test_unshuffled_sampler_is_filtered(monkeypatch):

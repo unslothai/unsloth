@@ -39,6 +39,7 @@ import shutil
 import re
 from .ollama_template_mappers import OLLAMA_TEMPLATES, _format_ollama_system_line
 from .tokenizers_v1 import enable_tokenizers_v1
+from .tokenizers_compat import has_rust_backend
 try:
     from unsloth_zoo.dataset_utils import (
         train_on_responses_only as _zoo_train_on_responses_only,
@@ -2709,7 +2710,7 @@ def get_chat_template(
 
 
     # We first check if the tokenizer is a fast one. If not, we cannot convert this!
-    is_fast_tokenizer = getattr(tokenizer, "is_fast", False)
+    is_fast_tokenizer = has_rust_backend(tokenizer)
     old_padding_side = tokenizer.padding_side
 
     same_padding_token = False
@@ -2794,7 +2795,10 @@ def get_chat_template(
             pass
 
             if skipped != len(token_mapping):
-                new_tokenizer = tokenizer._tokenizer.from_str(string_vocab)
+                # tokenizers' own from_str: transformers may wrap _tokenizer in an object without one.
+                from tokenizers import Tokenizer as RustTokenizer
+
+                new_tokenizer = RustTokenizer.from_str(string_vocab)
 
                 # Careful on pad_token
                 old_pad_token = tokenizer.pad_token
@@ -2847,7 +2851,9 @@ def get_chat_template(
                 string_vocab = string_vocab.replace(old_eos_token, stop_word)
                 sentencepiece_mapping = { old_eos_token : stop_word, }
             pass
-            new_tokenizer = tokenizer._tokenizer.from_str(string_vocab)
+            from tokenizers import Tokenizer as RustTokenizer
+
+            new_tokenizer = RustTokenizer.from_str(string_vocab)
 
             # Careful on pad_token
             if old_pad_token == old_eos_token:
