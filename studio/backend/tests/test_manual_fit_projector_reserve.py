@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+"""Manual mode + Auto layers: the GPU vision projector must not abort the fitted load (discussion 213)."""
+
 from __future__ import annotations
 
 import pytest
