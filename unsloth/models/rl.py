@@ -655,8 +655,9 @@ def prepare_for_training_mode(f):
         # Drop any torch.compile graph cache poisoned by a stray pre-train forward.
         try:
             _unsloth_reset_stray_compile_cache(self)
-        except Exception:
-            pass
+        except Exception as e:
+            if type(e).__name__ == "UnsupportedBf16PlacementError":
+                raise
         # Finish the previous W&B run if this is a subsequent train() call.
         # We do this at the START of train() (not the end) so that
         # evaluate() / log() still work after train() completes.
@@ -1024,6 +1025,13 @@ def _wrap_full_eval_keeps_trainable_dtype(trainer_cls):
 
         def _make(original, loop_name):
             def wrapped(self, *args, **kwargs):
+                if not getattr(self, "is_in_train", False):
+                    try:
+                        from unsloth.models._utils import _unsloth_check_live_placement
+                    except Exception:
+                        _unsloth_check_live_placement = None
+                    if _unsloth_check_live_placement is not None:
+                        _unsloth_check_live_placement(self)
                 train_args = getattr(self, "args", None)
                 fp16_full_eval = getattr(train_args, "fp16_full_eval", False)
                 bf16_full_eval = getattr(train_args, "bf16_full_eval", False)
@@ -1041,6 +1049,9 @@ def _wrap_full_eval_keeps_trainable_dtype(trainer_cls):
                     _place_for_full_eval(model, getattr(train_args, "device", None))
                 except Exception as e:
                     logger.info(f"Unsloth: Full eval could not move the model to args.device: {e}")
+                if _unsloth_check_live_placement is not None:
+                    # Again: the move above may have put a CPU-loaded model on a gfx10 card.
+                    _unsloth_check_live_placement(self)
                 try:
                     train_args.fp16_full_eval = False
                     train_args.bf16_full_eval = False

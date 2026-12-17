@@ -28,9 +28,10 @@ from torch import Tensor
 import torch.nn.functional as F
 from packaging.version import Version
 
-from ..device_type import DEVICE_TYPE
+from ..device_type import DEVICE_TYPE, distributed_launch
 from ..import_fixes import _unmask_rows_attending_to_nothing
 from ..models._utils import *
+from ..models._utils import _BF16_BY_DEVICE, _BF16_LACKING_DEVICES
 from ..context_parallel import get_cp_manager
 from .ulysses import ulysses_attention
 from .rocm_sdpa_check import rocm_sdpa_verdict  # noqa: F401  (re-exported)
@@ -2361,6 +2362,23 @@ def _packed_block_mask(cu_seqlens, total, sliding_window, is_causal, device):
     return mask[None, None]
 
 
+# Ranks must cast alike, so a distributed launch keeps the process-wide answer (every visible card).
+_SHARED_BF16 = distributed_launch()
+
+
+def _bf16_on_device(index):
+    if index is None or _SHARED_BF16:
+        return SUPPORTS_BFLOAT16
+    if index in _BF16_LACKING_DEVICES:
+        return False
+    # torch reports bf16 for every ROCm card, so on HIP only the arch list rules it out.
+    if DEVICE_TYPE == "hip":
+        return True
+    if _BF16_BY_DEVICE is not None:
+        return _BF16_BY_DEVICE.get(index, SUPPORTS_BFLOAT16)
+    return SUPPORTS_BFLOAT16
+
+
 def _downcast_fp32_qkv(Q, K, V):
     """Flash kernels take fp16 / bf16 only: the autocast dtype, else a non-fp32 input's dtype, then clamp."""
     if torch.is_autocast_enabled():
@@ -2371,7 +2389,7 @@ def _downcast_fp32_qkv(Q, K, V):
     else:
         dtype = next((d for d in (Q.dtype, K.dtype, V.dtype) if d != torch.float32), None)
     if dtype not in (torch.float16, torch.bfloat16):
-        dtype = torch.bfloat16 if SUPPORTS_BFLOAT16 else torch.float16
+        dtype = torch.bfloat16 if _bf16_on_device(Q.device.index) else torch.float16
     return Q.to(dtype), K.to(dtype), V.to(dtype)
 
 
