@@ -135,6 +135,17 @@ def test_start_messages_and_commands_from_the_window(app, client):
     )
 
 
+def test_a_message_that_was_not_saved_is_an_error(app, client, monkeypatch):
+    """The store refused the row (a constraint it ignored): the window is told, not shown a
+    message that will never be answered."""
+    from core.claw import store
+
+    client.post("/api/claw/start", json = {})
+    monkeypatch.setattr(store, "add_inbound", lambda *a, **k: None)
+    sent = client.post("/api/claw/messages", data = {"client_id": "e" * 12, "text": "hello"})
+    assert sent.status_code == 500 and "could not be saved" in sent.json()["detail"]
+
+
 def test_a_window_file_lands_in_the_inbox_and_is_described(app, client):
     client.post("/api/claw/start", json = {})
     script = app.state.script

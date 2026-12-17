@@ -254,8 +254,12 @@ async def claw_message(
         Inbound(channel = "studio", key = key, text = text, files = saved, sent_at = store.now_ms())
     )
     if row is None:
-        known = await asyncio.to_thread(store.inbound_by_key, key)
-        row = known or {"id": None}
+        # Not queued: a retried post of a message already queued is fine; anything else failed.
+        row = await asyncio.to_thread(store.inbound_by_key, key)
+        if row is None:
+            raise HTTPException(
+                status_code = 500, detail = "The message could not be saved. Try sending it again."
+            )
     return Response(
         json.dumps({"inbound_id": row["id"], "files": [f["name"] for f in saved]}),
         status_code = 202,
