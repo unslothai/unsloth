@@ -2111,7 +2111,6 @@ def test_load_device_honors_an_explicit_device_on_cuda_and_xpu(clean_env, kind, 
 
 
 def test_gather_agreements_use_no_float64_tensors(clean_env):
-    # Intel Arc XPUs have no fp64: the agreement tensors ride XCCL on the XPU.
     import types
 
     import torch.distributed as dist

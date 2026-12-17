@@ -770,7 +770,6 @@ class ParallelLayout:
         return [(name, size) for name, size in dims if size > 1]
 
     def check_backend(self):
-        """Fail before any model loads if mesh() needs NCCL (RCCL on ROCm) or XCCL that this build lacks."""
         import torch
         import torch.distributed as dist
 
