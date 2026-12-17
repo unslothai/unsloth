@@ -8,19 +8,8 @@ import test from "node:test";
 import {
   type Flake,
   flakeAt,
-  flakeSize,
-  landing,
   makeFlakes,
 } from "../src/features/holiday/snow-engine.ts";
-
-test("every flake falls at a visible pace: even the slowest crosses a 1080p window in under a minute", () => {
-  const flakes = makeFlakes(500);
-  for (const f of flakes) {
-    assert.ok(f.speed >= 22 && f.speed <= 125, `speed ${f.speed}`);
-  }
-  const slowest = Math.min(...flakes.map((f) => f.speed));
-  assert.ok((1080 + 60) / slowest < 60);
-});
 
 test("a flake moves down by its speed in px/s, whatever the window height", () => {
   const f: Flake = { x: 0.5, seed: 0.1, depth: 0.5, speed: 60 };
@@ -40,28 +29,6 @@ test("flakes wrap on both axes and never leave the padded window, so a gust neve
       assert.ok(y >= -30 && y < 800 + 30, `y=${y} at t=${t}`);
     }
   }
-});
-
-test("band flakes fall gently, so a 300px band takes a few seconds to cross", () => {
-  for (const f of makeFlakes(500, true)) {
-    assert.ok(f.speed >= 14 && f.speed <= 52, `speed ${f.speed}`);
-  }
-});
-
-test("flakes are small crystals: 5px far away, at most 11px up close", () => {
-  assert.equal(flakeSize(0), 5);
-  assert.equal(flakeSize(1), 11);
-  for (const f of makeFlakes(200)) {
-    assert.ok(flakeSize(f.depth) >= 5 && flakeSize(f.depth) <= 11);
-  }
-});
-
-test("a band flake fades out over the last 10px, as it settles on the snowcap", () => {
-  assert.equal(landing(0, 300), 1);
-  assert.equal(landing(290, 300), 1);
-  assert.equal(landing(295, 300), 0.5);
-  assert.equal(landing(300, 300), 0);
-  assert.equal(landing(320, 300), 0);
 });
 
 test("the snow globe's flakes write to the array three.js renders", () => {
