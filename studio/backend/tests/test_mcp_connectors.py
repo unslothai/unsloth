@@ -1745,9 +1745,17 @@ def test_telegram_bot_reads_recent_messages_and_replies_without_exposing_its_tok
     assert "turned off" in _chat(row.id, "send_message", chat_id = "77", text = "again")
     assert len(provider_api.telegram_sent) == 1
 
-    # More than one page of unconfirmed updates: the newest still show.
+    # More than one page waiting: reading must not confirm (and so delete) any of them.
     provider_api.telegram_backlog = 150
-    assert "ship it" in _chat(row.id, "read_messages", chat_id = "@ada_l")
+    full = _chat(row.id, "read_messages")
+    assert "oldest 100" in full and "backlog" in full
+    sent = [
+        json.loads(r.content or b"{}")
+        for r in provider_api.requests
+        if r.url.path.endswith("/getUpdates")
+    ]
+    assert all("offset" not in body for body in sent)
+    provider_api.telegram_backlog = 0
 
     provider_api.telegram_webhook = True
     assert "webhook" in _chat(row.id, "read_messages")

@@ -171,11 +171,12 @@ class _Telegram:
         return f"@{bot['username']}" if bot.get("username") else None
 
     async def messages(self):
-        """Recent messages, newest first. Without an offset Telegram returns the oldest 100 unconfirmed
-        updates; -100 reads the newest 100 and drops only older ones, so repeat reads still see them."""
+        """Recent messages, newest first. No offset: any offset confirms, so Telegram would delete
+        earlier updates, while without one it returns only the oldest 100 still waiting."""
         updates = await self.request(
-            "getUpdates", offset = -100, limit = 100, allowed_updates = ["message", "channel_post"]
+            "getUpdates", limit = 100, allowed_updates = ["message", "channel_post"]
         )
+        self.queue_full = len(updates) >= 100
         found = [u.get("message") or u.get("channel_post") for u in updates]
         return [
             m for m in reversed(found) if isinstance(m, dict) and isinstance(m.get("chat"), dict)
@@ -300,6 +301,16 @@ _TELEGRAM_EMPTY = (
     "No recent messages. Telegram keeps a bot's messages for 24 hours, and in a group the bot only "
     "sees commands and replies to it unless privacy mode is off or it is an admin."
 )
+_TELEGRAM_FULL = (
+    "Telegram returned only the oldest 100 waiting updates; newer messages are not shown. "
+    "Studio does not clear them, since that would delete them for this bot."
+)
+
+
+def _telegram_result(api, rows):
+    if not getattr(api, "queue_full", False):
+        return rows or {"notice": _TELEGRAM_EMPTY}
+    return {"notice": _TELEGRAM_FULL, "results": rows}
 
 
 def _telegram_tools(api, read, write):
@@ -310,7 +321,7 @@ def _telegram_tools(api, read, write):
     async def list_chats():
         """List Telegram chats and groups that messaged this bot in the last 24 hours."""
         chats = {m["chat"]["id"]: chat(m["chat"]) for m in await api.messages()}
-        return list(chats.values()) or {"notice": _TELEGRAM_EMPTY}
+        return _telegram_result(api, list(chats.values()))
 
     @read
     async def read_messages(chat_id: str = "", limit: int = 20):
@@ -322,18 +333,19 @@ def _telegram_tools(api, read, write):
             if not wanted
             or wanted in (str(m["chat"].get("id")), str(m["chat"].get("username", "")).lower())
         ][: _limit(limit)]
-        if not rows:
-            return {"notice": _TELEGRAM_EMPTY}
-        return [
-            {
-                **_pick(m, "message_id date"),
-                "chat": chat(m["chat"]),
-                "from": (m.get("from") or {}).get("username")
-                or (m.get("from") or {}).get("first_name"),
-                "text": m.get("text") or m.get("caption") or "",
-            }
-            for m in rows
-        ]
+        return _telegram_result(
+            api,
+            [
+                {
+                    **_pick(m, "message_id date"),
+                    "chat": chat(m["chat"]),
+                    "from": (m.get("from") or {}).get("username")
+                    or (m.get("from") or {}).get("first_name"),
+                    "text": m.get("text") or m.get("caption") or "",
+                }
+                for m in rows
+            ],
+        )
 
     @write
     async def send_message(chat_id: str, text: str):
