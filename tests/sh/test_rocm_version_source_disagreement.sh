@@ -459,7 +459,6 @@ for _pos in amd-smi version-file hipconfig rpm; do
     fi
 done
 
-# ROCm 10 ships HIP 7.15: hipconfig stops naming the ROCm release, so it must not count.
 reset_sources
 add_amd_smi "10.0.0"
 add_hipconfig "7.15.26333-0000000"

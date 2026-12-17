@@ -712,7 +712,6 @@ class TestDetectRocmVersion:
         assert "using the highest, rocm6.1" in stderr
 
     def test_rocm10_hip_715_is_not_a_disagreement(self, tmp_path, capsys):
-        """ROCm 10 ships HIP 7.15: hipconfig no longer names the ROCm release."""
         info_dir = tmp_path / ".info"
         info_dir.mkdir()
         (info_dir / "version").write_text("10.0.0-1\n", encoding = "utf-8")
