@@ -380,11 +380,12 @@ import { useActiveChatMenuStore } from "@/features/chat/stores/active-chat-menu-
 import { PinnedPageRow, usePinnedPages } from "@/features/browser/pinned-page-row";
 import type { PinnedPage } from "@/features/browser/pinned-pages-store";
 import { useUnseenScheduledRuns } from "@/features/scheduled-tasks";
+// eslint-disable-next-line no-restricted-imports -- the index would load the whole Claw window at startup.
 import {
   useClawAttention,
   useRunningOutsideClaw,
   useWaitingOutsideClaw,
-} from "@/features/claw";
+} from "@/features/claw/startup";
 import { translate, useLocale, useT, type TranslationKey } from "@/i18n";
 import { Tick02Icon } from "@/lib/tick-icon";
 

@@ -26,13 +26,14 @@ import {
   useIsAccountOwner,
 } from "@/features/auth";
 import type { ChatSearch } from "@/features/chat/chat-search";
+import type { ChatSurface } from "@/features/claw";
+// eslint-disable-next-line no-restricted-imports -- the index would load the whole Claw window at startup.
 import {
   ClawEventsMount,
   ClawNotifier,
-  type ChatSurface,
   type ClawSearch,
   validateClawSearch,
-} from "@/features/claw";
+} from "@/features/claw/startup";
 import { loadChatPage, loadedChatPage } from "@/features/chat/load-chat-page";
 import {
   openFolderAsProject,
