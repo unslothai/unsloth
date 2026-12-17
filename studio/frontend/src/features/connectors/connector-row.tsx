@@ -52,11 +52,11 @@ export function ConnectorRow({
         type="button"
         onClick={onOpen}
         aria-label={`${t("shell.search.footer.open")} ${server.display_name}`}
-        className="flex min-w-0 flex-1 items-center gap-3.5 rounded-xl py-2.5 ps-1.5 text-start focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        className="flex min-w-0 flex-1 items-center gap-4 rounded-xl py-4 ps-1.5 text-start focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
       >
         <AppIcon connectorId={connectorId} name={server.display_name} />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="truncate text-sm font-medium" title={server.display_name}>
+          <span className="truncate text-[15px] font-medium" title={server.display_name}>
             {server.display_name}
           </span>
           <ConnectionStatusLine status={line} className="flex-wrap overflow-hidden [overflow-wrap:anywhere]" />

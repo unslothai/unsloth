@@ -242,7 +242,7 @@ function connectorLogoSrc(connectorId: string | null | undefined): string | unde
 
 export function AppIcon({ connectorId, name }: { connectorId?: string | null; name: string }) {
   return (
-    <span className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-border/70 bg-background dark:border-white/10 dark:bg-[rgb(255_255_255_/_calc(0.04*var(--contrast-wash-gain,1)))]">
+    <span className="flex size-10 shrink-0 items-center justify-center rounded-[10px] border border-border/70 bg-background dark:border-white/10 dark:bg-[rgb(255_255_255_/_calc(0.04*var(--contrast-wash-gain,1)))]">
       <ConnectorLogo connectorId={connectorId} name={name} className="size-6" />
     </span>
   );

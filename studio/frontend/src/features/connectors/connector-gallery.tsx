@@ -6,10 +6,14 @@ import { PlusSignIcon, Search01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { ConnectorEntry } from "./api";
 import { AppIcon } from "./connector-layout";
-import { buildConnectorGallery, googleAppTiles } from "./connector-model";
+import { buildConnectorGallery, googleAppTiles, googleWorkspaceMatches } from "./connector-model";
+import { GOOGLE_WORKSPACE_ID } from "./google-workspace";
+import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
+
+const GOOGLE_PREFIX = /^Google /;
 
 export const APP_ROW_CLASS =
-  "group/tile flex min-w-0 items-center gap-3.5 rounded-xl px-3 py-2.5 text-start transition-colors hover:bg-muted/70 focus-visible:bg-muted/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring dark:hover:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:focus-visible:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]";
+  "group/tile flex min-w-0 items-center gap-4 rounded-xl px-3 py-4 text-start transition-colors hover:bg-muted/70 focus-visible:bg-muted/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring dark:hover:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:focus-visible:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]";
 
 function Tile({ id, label, description, onClick }: {
   id: string;
@@ -21,20 +25,21 @@ function Tile({ id, label, description, onClick }: {
     <button type="button" onClick={onClick} data-connector-tile={id} className={APP_ROW_CLASS}>
       <AppIcon connectorId={id} name={label} />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="truncate text-sm font-medium text-foreground">{label}</span>
+        <span className="truncate text-[15px] font-medium text-foreground">{label}</span>
         <span className="truncate text-sm text-muted-foreground">{description}</span>
       </span>
       <HugeiconsIcon
-        icon={PlusSignIcon}
+        icon={id === GOOGLE_WORKSPACE_ID ? ChevronRightStandardIcon : PlusSignIcon}
         aria-hidden={true}
-        className="size-5 shrink-0 text-muted-foreground transition-colors group-hover/tile:text-foreground"
+        strokeWidth={2}
+        className="size-4 shrink-0 text-muted-foreground transition-colors group-hover/tile:text-foreground rtl:rotate-180"
       />
     </button>
   );
 }
 
 export function AppSectionHeading({ title }: { title: string }) {
-  return <h2 className="font-heading text-lg font-semibold text-foreground">{title}</h2>;
+  return <h2 className="font-heading text-lg font-medium text-foreground">{title}</h2>;
 }
 
 export function ConnectorGallery({ catalog, addedIds, query, hasSavedResults, onPick, onGoogle }: {
@@ -51,7 +56,15 @@ export function ConnectorGallery({ catalog, addedIds, query, hasSavedResults, on
     query,
   );
   const google = googleAppTiles(catalog, query).filter((entry) => !addedIds.has(entry.id));
-  if (groups.length === 0 && google.length === 0 && !hasSavedResults) {
+  const workspace = googleWorkspaceMatches(catalog, query)
+    ? [{
+        id: GOOGLE_WORKSPACE_ID,
+        label: "Google Workspace",
+        description: catalog.filter((entry) => entry.category === "google").map((entry) => entry.name.replace(GOOGLE_PREFIX, "")).join(" · "),
+        onClick: onGoogle,
+      }]
+    : [];
+  if (groups.length === 0 && workspace.length === 0 && google.length === 0 && !hasSavedResults) {
     return (
       <div role="status" className="flex flex-col items-center gap-2 py-12 text-sm text-muted-foreground">
         <HugeiconsIcon icon={Search01Icon} aria-hidden={true} className="size-6" />
@@ -59,13 +72,14 @@ export function ConnectorGallery({ catalog, addedIds, query, hasSavedResults, on
       </div>
     );
   }
-  if (google.length > 0 && !groups.some((group) => group.id === "popular")) {
+  if ((workspace.length > 0 || google.length > 0) && !groups.some((group) => group.id === "popular")) {
     groups.unshift({ id: "popular", items: [] });
   }
   return groups.map((group) => {
     const title =
       group.id === "popular" ? t("settings.connectors.popular") : t("settings.connectors.work");
     const tiles = [
+      ...(group.id === "popular" ? workspace : []),
       ...(group.id === "popular"
         ? google.map((entry) => ({ id: entry.id, label: entry.name, description: entry.description, onClick: onGoogle }))
         : []),
@@ -74,9 +88,9 @@ export function ConnectorGallery({ catalog, addedIds, query, hasSavedResults, on
       })),
     ];
     return (
-      <section key={group.id} data-settings-label={title} className="flex flex-col gap-2">
+      <section key={group.id} data-settings-label={title} className="flex flex-col gap-6 pt-3">
         <AppSectionHeading title={title} />
-        <div className="-mx-3 grid grid-cols-1 gap-x-4 gap-y-1 @min-[570px]:grid-cols-2">
+        <div className="-mx-3 grid grid-cols-1 gap-x-8 @min-[570px]:grid-cols-2">
           {tiles.map((tile) => (
             <Tile key={tile.id} {...tile} />
           ))}
