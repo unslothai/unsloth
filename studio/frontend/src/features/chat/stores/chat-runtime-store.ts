@@ -566,7 +566,15 @@ const ATOMIC_SETTING_KEYS = new Set<string>(["ragSource"]);
 // Merged one level deeper so two edits to different fields in one debounce both survive.
 const NESTED_MAP_SETTING_KEYS = new Set<string>(["inferenceParamsByModel"]);
 
+// Track automatic MCP cap writes separately from explicit slider choices,
+// including copies made for retries. No metadata goes into the request.
+const automaticMcpCaps = new WeakSet<SettingsPatch>();
+
 function mergePatch(into: SettingsPatch, more: SettingsPatch): void {
+  if (more.maxToolCallsPerMessage !== undefined) {
+    if (automaticMcpCaps.has(more)) automaticMcpCaps.add(into);
+    else automaticMcpCaps.delete(into);
+  }
   // The server forgets before it merges, so an older queued edit to a forgotten key goes too.
   const forget = more.forgetInferenceParamsByModel;
   if (forget) {
@@ -667,6 +675,7 @@ async function flushSettingsPatch(keepalive = false): Promise<void> {
   const patch = pendingPatch;
   pendingPatch = {};
   retryCandidate = { ...patch };
+  if (automaticMcpCaps.has(patch)) automaticMcpCaps.add(retryCandidate);
   try {
     await savePersistedChatSettingsPatch(patch, { keepalive });
   } catch (error) {
@@ -675,6 +684,7 @@ async function flushSettingsPatch(keepalive = false): Promise<void> {
       retryCandidate,
       error,
     );
+    if (automaticMcpCaps.has(retryCandidate)) automaticMcpCaps.add(retryable);
     const retryPatch: SettingsPatch = {};
     mergePatch(retryPatch, retryable);
     mergePatch(retryPatch, pendingPatch);
@@ -4595,7 +4605,10 @@ function reconcileMcpToolCallCap(
     else saveCapBeforeMcp(null);
     if (current < UNLIMITED_TOOL_CALLS) return;
   }
-  if (!received) setScalarSettingVersion("maxToolCallsPerMessage", next, current);
+  if (!received && next !== current) {
+    setScalarSettingVersion("maxToolCallsPerMessage", next, current);
+    automaticMcpCaps.add(pendingPatch);
+  }
   useChatRuntimeStore.setState({ maxToolCallsPerMessage: next });
 }
 
@@ -7387,6 +7400,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       // A value the user picks, Max included, is theirs: turning MCP off must not replace it.
       saveCapBeforeMcp(null);
       saveCapPickedWithMcp(state.mcpEnabledForChat);
+      automaticMcpCaps.delete(pendingPatch);
       setScalarSettingVersion(
         "maxToolCallsPerMessage",
         maxToolCallsPerMessage,
@@ -7568,7 +7582,7 @@ function queuedSettingsPatches(): SettingsPatch[] {
 function discardSupersededParams(
   checkpoint: string,
   received: PersistedInferenceParams,
-  presetKeys: readonly string[] | null,
+  replacePreset: boolean,
   samplingHolds: Record<string, unknown> | undefined,
   order: EditOrder | undefined,
 ): void {
@@ -7576,7 +7590,6 @@ function discardSupersededParams(
   const globalKeys = [...keys].filter((key) => acceptEdit(key, order));
   const holds = Object.keys(samplingHolds ?? {});
   const replaceSource = holds.length && acceptEdit("activePresetSource", order);
-  const replacePreset = presetKeys && acceptEdit("activePreset", order);
   for (const patch of queuedSettingsPatches()) {
     if (patch.inferenceParams && globalKeys.length) {
       const remaining = { ...patch.inferenceParams };
@@ -7648,7 +7661,12 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
       for (const key of MODEL_PILL_KEYS) {
         if (defaults[key] === undefined) continue;
         scalarSettingMutationVersions[key] += 1;
-        for (const patch of queuedSettingsPatches()) delete patch[key];
+        for (const patch of queuedSettingsPatches()) {
+          delete patch[key];
+          if (key === "mcpEnabledForChat" && automaticMcpCaps.delete(patch)) {
+            delete patch.maxToolCallsPerMessage;
+          }
+        }
         if (isHeldThreadScopedField(key)) hydratedDefaultsByHeldField.set(key, defaults[key]);
       }
       if (globalThreadScopedDefaults) {
@@ -7802,7 +7820,10 @@ function adoptParamsFromAnotherWindow(
   }
   const state = useChatRuntimeStore.getState();
   if (typeof checkpoint !== "string") return;
-  const live = checkpoint === state.params.checkpoint;
+  // A superseded pick can still clear that model's older overrides. Its
+  // values and holds must never displace a newer global preset selection.
+  const stalePreset = Array.isArray(forgetKeys) && !acceptEdit("activePreset", order);
+  const live = !stalePreset && checkpoint === state.params.checkpoint;
   const received: PersistedInferenceParams = {};
   const adopted: PersistedInferenceParams = {};
   for (const key of PERSISTED_INFERENCE_PARAM_KEYS) {
@@ -7812,7 +7833,7 @@ function adoptParamsFromAnotherWindow(
     if (isThreadScopedParamKey(key) && openChatHolds(key)) continue;
     (adopted as Record<string, unknown>)[key] = changed[key];
   }
-  const holds = isPlainObject(samplingHolds)
+  const holds = !stalePreset && isPlainObject(samplingHolds)
     ? Object.fromEntries(RECOMMENDED_SAMPLING_KEYS
         .filter((key) => typeof samplingHolds[key] === "boolean" && acceptEdit(`hold:${key}`, order))
         .map((key) => [key, samplingHolds[key]]))
@@ -7841,14 +7862,14 @@ function adoptParamsFromAnotherWindow(
   const presetKeys = Array.isArray(forgetKeys)
     ? Object.keys(getPresetOwnedParams(state.params)).filter((key) => key in received && forgetKeys.includes(key))
     : null;
-  discardSupersededParams(checkpoint, received, presetKeys, holds, order);
-  const preset = presetKeys?.length
+  discardSupersededParams(checkpoint, received, !!presetKeys && !stalePreset, holds, order);
+  const preset = !stalePreset && presetKeys?.length
     ? Object.fromEntries(Object.entries(received).filter(([key]) => presetKeys.includes(key)))
     : null;
   if (preset) deferredPreset = null;
   if (live) {
     applyReceivedSamplingPolicy(state, patch, adopted, holds, preset);
-  } else if (modelId && state.rememberParamsPerModel) {
+  } else if (!stalePreset && modelId && state.rememberParamsPerModel) {
     const prior = deferredPreset?.checkpoint === modelId ? deferredPreset : null;
     if (preset || prior) {
       // Only preset defaults need a separate copy. Later slider edits are
@@ -7865,7 +7886,7 @@ function adoptParamsFromAnotherWindow(
   }
   if (modelId && state.rememberParamsPerModel && presetKeys) {
     const keys = new Set(presetKeys);
-    if (presetKeys.length) modelsShowingPresetPick.add(modelId);
+    if (!stalePreset && presetKeys.length) modelsShowingPresetPick.add(modelId);
     if (!state.settingsHydrated) {
       const pending = modelSamplingForgetsBeforeHydration.get(modelId) ?? new Set<string>();
       const edits = modelParamEditsBeforeHydration.get(modelId);

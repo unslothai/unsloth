@@ -843,3 +843,49 @@ test("concurrent slider edits keep the latest value and preserve independent que
     Object.assign(globalThis, original);
   }
 });
+
+test("a delayed preset for another model cannot replace the later selection", () => {
+  const id = "preset/delayed-order";
+  const params = { ...useChatRuntimeStore.getState().params, checkpoint: MODEL, temperature: 0.4 };
+  useChatRuntimeStore.setState({
+    rememberParamsPerModel: true, paramsByModel: { [id]: { temperature: 0.9 } }, params,
+    activePreset: "Default", activePresetSource: "builtin-default", presetEditedKeys: [],
+    customPresets: [{ name: "Latest", params }],
+  });
+  const state = useChatRuntimeStore.getState();
+  state.setParams(params, { fromPreset: true, pinsSampling: true });
+  state.setActivePreset("Latest");
+  state.setActivePresetSource("custom");
+  const latest = JSON.parse(localStorageFake.get(CROSS_WINDOW_EDIT_KEY)!);
+  const old = {
+    key: "inferenceParams", checkpoint: id, raw: '{"temperature":0.2}',
+    forgetKeys: ["temperature"], samplingHolds: { temperature: true },
+    revision: latest.revision - 1, nonce: 0.1,
+  };
+  fireWindowEvent("storage", { key: CROSS_WINDOW_EDIT_KEY, newValue: JSON.stringify(old) });
+  state.setParams({ ...params, checkpoint: id, temperature: 0.6 }, { fromModelDefaults: true });
+  const after = useChatRuntimeStore.getState();
+  assert.equal(after.params.temperature, 0.4);
+  assert.equal(after.activePreset, "Latest");
+  assert.equal(after.activePresetSource, "custom");
+});
+
+test("remote MCP off retires a queued automatic lift but preserves a hand-picked cap", async () => {
+  const { CHAT_MCP_ENABLED_KEY, flushPendingChatSettings } = await import(
+    "../src/features/chat/stores/chat-runtime-store.ts"
+  );
+  for (const manual of [false, true]) {
+    const state = useChatRuntimeStore.getState();
+    state.setMcpEnabledForChat(false);
+    state.setMaxToolCallsPerMessage(5);
+    await flushPendingChatSettings();
+    settingsHttp.puts.length = 0;
+    state.setMcpEnabledForChat(true);
+    if (manual) state.setMaxToolCallsPerMessage(21);
+    deliver(JSON.stringify({ key: CHAT_MCP_ENABLED_KEY, raw: "false" }));
+    await flushPendingChatSettings();
+    assert.equal(useChatRuntimeStore.getState().maxToolCallsPerMessage, manual ? 21 : 5);
+    const caps = settingsHttp.puts.map((put) => put.maxToolCallsPerMessage).filter((v) => v !== undefined);
+    assert.deepEqual(caps, manual ? [21] : []);
+  }
+});
