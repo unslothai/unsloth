@@ -5785,6 +5785,9 @@ class _TrackedCancel:
             self._slot = routed_slot.get()
             if self._slot is not None:
                 with model_slots.lock:
+                    # Admission and the stream can briefly track the same cancellation event.
+                    refs = self._slot.generation_refs
+                    refs[self.event] = refs.get(self.event, 0) + 1
                     self._slot.generations.add(self.event)
         if should_cancel:
             self.event.set()
@@ -5808,7 +5811,11 @@ class _TrackedCancel:
             self._active.__exit__(*exc)
         if self._slot is not None:
             with model_slots.lock:
-                self._slot.generations.discard(self.event)
+                refs = self._slot.generation_refs
+                refs[self.event] -= 1
+                if not refs[self.event]:
+                    del refs[self.event]
+                    self._slot.generations.discard(self.event)
             self._slot = None
         return False
 
@@ -12080,6 +12087,15 @@ def _loaded_satisfies(requested: str) -> bool:
                 # The tag itself is the whole name, so a quant suffix on top of it names nothing.
                 return still_tagged and not looks_like_quant(variant)
             return _ollama_request_is_resident(requested, llama_backend)
+        build = getattr(llama_backend, "hf_variant", None)
+        if (
+            identifier
+            and build
+            and variant is None
+            and requested == f"{identifier}:{build}"
+            and _looks_like_local_path(identifier)
+        ):
+            return True
         if not _matches_any(requested, candidates) and not _matches_any(base, candidates):
             return False
         if variant and not looks_like_quant(variant):
@@ -20810,6 +20826,30 @@ async def load_model_gated(
             sink_token = eviction_sink.set(evicted_slots)
             replaced_token = _replaced_primary_sink.set(replaced_slots)
             # Check after waiting: another account's accepted load may now be resident.
+            if request.expected_resident is not None:
+                # Run status in its own task so its routing context cannot leak into this request.
+                current = await asyncio.create_task(get_status(current_subject))
+                if (
+                    isinstance(current, InferenceStatusResponse)
+                    and not current.active_model
+                    and not current.model_identifier
+                    and current.serving_checkpoints
+                ):
+                    current = await asyncio.create_task(
+                        get_status(current_subject, model = current.serving_checkpoints[0])
+                    )
+                if (
+                    not isinstance(current, InferenceStatusResponse)
+                    or (
+                        current.model_identifier or current.native_load_id,
+                        current.gguf_variant,
+                    )
+                    != request.expected_resident
+                ):
+                    raise HTTPException(
+                        status_code = 409,
+                        detail = "The loaded model changed. Reopen the model picker and try again.",
+                    )
             if request.require_idle:
                 await asyncio.to_thread(_require_idle_for_load, attempt)
                 # Media can claim the GPU outside the chat gate, up to the instant of handoff.
@@ -23103,6 +23143,7 @@ async def _load_model_impl(
             # Audio detection moved into load_model under _serial_load_lock (#5642).
             _gguf_audio = llama_backend._audio_type
             _gguf_is_audio = llama_backend._is_audio
+            llama_backend._native_load_id = uuid.uuid4().hex if native_grant_backed else None
             llama_backend._native_display_label = model_log_label if native_grant_backed else None
             llama_backend._native_grant_backed = bool(native_grant_backed)
             # Provenance is load-time; re-deriving per poll flips if the dir disappears.
@@ -26173,6 +26214,20 @@ def _slot_entries_and_checkpoints() -> "tuple[list[dict], dict[str, str], dict[s
     return _slot_model_objects(), checkpoints, quant
 
 
+def _status_is_embedding(llama_backend) -> bool:
+    # Unpooled GGUFs fall back to a header read; status is polled, so read once per file.
+    path = getattr(llama_backend, "_gguf_path", None)
+    cached = getattr(llama_backend, "_status_embedding", None)
+    if cached is not None and cached[0] == path:
+        return cached[1]
+    try:
+        value = bool(llama_backend.is_embedding_gguf)
+    except Exception:
+        value = False
+    llama_backend._status_embedding = (path, value)
+    return value
+
+
 async def _slot_status(current_subject: str):
     """Reports whichever backend (Unsloth or llama-server) is active."""
     on_primary = routed_slot.get() is None
@@ -26279,6 +26334,10 @@ async def _slot_status(current_subject: str):
             return InferenceStatusResponse(
                 active_model = _display_model_id,
                 model_identifier = _reported_model_identifier,
+                native_load_id = getattr(llama_backend, "_native_load_id", None)
+                if _native_grant_backed
+                else None,
+                is_embedding = _status_is_embedding(llama_backend),
                 is_gguf = True,
                 is_local_model = _loaded_is_local_model(
                     llama_backend, _native_grant_backed, _model_id
@@ -36609,6 +36668,40 @@ async def _collect_chat_completion(lines, model: str):
     return JSONResponse(body)
 
 
+@asynccontextmanager
+async def _pin_native_chat_turn(request: Request, expected: Optional[str]):
+    if expected is None:
+        yield
+        return
+    from core.inference.llama_keepwarm import inference_lifecycle_gate
+
+    # Keep the event tracked after the gate releases, until the producer's stream takes over.
+    with ExitStack() as stack:
+        async with inference_lifecycle_gate():
+            backend = get_llama_cpp_backend()
+            if not backend.is_loaded and not _auto_switch_opted_out(request):
+                for slot in model_slots.visible():
+                    if getattr(
+                        slot.llama, "_native_load_id", None
+                    ) == expected and model_slots.reserve(slot):
+                        routed_slot.set(slot)
+                        model_slots.mark_used(slot)
+                        backend = slot.llama
+                        break
+            if (
+                not backend.is_loaded
+                or not getattr(backend, "_native_grant_backed", False)
+                or getattr(backend, "_native_load_id", None) != expected
+            ):
+                raise HTTPException(
+                    status_code = 409, detail = "The loaded model changed. Run unsloth chat again."
+                )
+            event = _chat_cancel_event(request)
+            request.state.generation_cancel_event = event
+            stack.enter_context(_TrackedCancel(event))
+        yield
+
+
 @router.post("/chat/completions", dependencies = [Depends(_refuse_ignored_alias_load_settings)])
 @account_access.gpu_busy_route
 async def openai_chat_completions(
@@ -36640,13 +36733,14 @@ async def openai_chat_completions(
         )
     stream_id = _reserve_resumable_stream(request, collect, current_subject)
     try:
-        response = await produce_openai_chat_completions(
-            payload,
-            request,
-            current_subject,
-            cancel_on_disconnect = stream_id is None,
-            stopped = None if stream_id is None else lambda: resumable_streams.stopped(stream_id),
-        )
+        async with _pin_native_chat_turn(request, payload.expected_native_load_id):
+            response = await produce_openai_chat_completions(
+                payload,
+                request,
+                current_subject,
+                cancel_on_disconnect = stream_id is None,
+                stopped = None if stream_id is None else lambda: resumable_streams.stopped(stream_id),
+            )
     except BaseException:
         resumable_streams.release(stream_id)
         raise

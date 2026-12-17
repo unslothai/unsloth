@@ -152,6 +152,10 @@ class LoadRequest(BaseModel):
         description = "Opaque client attempt ID for scoped in-flight cancellation",
     )
 
+    expected_resident: Optional[tuple[str, Optional[str]]] = Field(
+        None,
+        description = "Only load if the model identifier and GGUF variant still match the picker.",
+    )
     require_idle: bool = Field(
         False, description = "Refuse this load if the chat server is occupied at admission."
     )
@@ -2681,6 +2685,12 @@ class InferenceStatusResponse(_InferenceRuntimeFields):
     active_model: Optional[str] = Field(
         None, description = "Currently active model display identifier"
     )
+    native_load_id: Optional[str] = Field(
+        None, description = "Opaque identity of a native GGUF load whose path cannot be published."
+    )
+    is_embedding: bool = Field(
+        False, description = "Whether the loaded GGUF serves embeddings only, not chat."
+    )
     model_identifier: Optional[str] = Field(
         None,
         description = "Loadable identifier for the active model.",
@@ -3230,6 +3240,9 @@ class ChatCompletionRequest(BaseModel):
     _scheduled_memory: Optional[dict] = PrivateAttr(default = None)
     _scheduled_memory_limit: Optional[int] = PrivateAttr(default = None)
 
+    expected_native_load_id: Optional[str] = Field(
+        None, exclude = True, description = "Require this native GGUF to still be loaded at admission."
+    )
     model: str = Field(
         "default",
         description = "Model identifier (informational; the active model is used)",

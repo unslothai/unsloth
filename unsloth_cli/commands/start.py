@@ -1169,7 +1169,10 @@ def _reject_auto_route(agent: str, args: list) -> None:
 def _http_error_detail(exc: urllib.error.HTTPError) -> str:
     try:
         body = json.loads(exc.read().decode())
-        return body.get("detail") or body["error"]["message"]
+        detail = body.get("detail")
+        if isinstance(detail, dict):
+            detail = detail.get("message")
+        return detail or body["error"]["message"]
     except Exception:
         return str(exc)
 
