@@ -1158,3 +1158,70 @@ test("intermediate window sizes never save the projected token limit", async () 
     assert.equal((put.inferenceParams as Record<string, unknown> | undefined)?.maxTokens, undefined);
   }
 });
+
+test("a local Fast Mode edit keeps received preset ownership until a preset field changes", () => {
+  useChatRuntimeStore.setState({
+    rememberParamsPerModel: true, paramsByModel: {}, receivedPreset: null,
+    activePreset: "Default", activePresetSource: "builtin-default", presetEditedKeys: [],
+    params: { ...useChatRuntimeStore.getState().params, checkpoint: MODEL, temperature: 0.6, fastMode: false },
+  });
+  deliver(JSON.stringify({
+    key: "inferenceParams", checkpoint: MODEL, raw: '{"temperature":0.2}',
+    forgetKeys: ["temperature"], samplingHolds: { temperature: true },
+  }));
+  const state = useChatRuntimeStore.getState();
+  state.setActivePresetSource("modified");
+  state.setParams({ ...state.params, fastMode: true });
+  state.setCheckpoint("preset/local-fast", null);
+  state.setCheckpoint(MODEL, null);
+  const after = useChatRuntimeStore.getState();
+  assert.equal(after.paramsByModel["preset/local-fast"], undefined);
+  assert.equal(after.receivedPreset?.temperature, 0.2);
+  after.setActivePresetSource("modified");
+  after.setParams({ ...after.params, systemPrompt: "Local edit" });
+  assert.equal(useChatRuntimeStore.getState().receivedPreset, null);
+});
+
+test("connected-model saves outrank delayed Run settings notifications", async () => {
+  const { flushPendingChatSettings } = await import("../src/features/chat/stores/chat-runtime-store.ts");
+  await flushPendingChatSettings();
+  settingsHttp.puts.length = 0;
+  const checkpoint = "external::test::connected";
+  useChatRuntimeStore.setState({
+    rememberParamsPerModel: true, paramsByModel: {},
+    params: { ...useChatRuntimeStore.getState().params, checkpoint, systemPrompt: "Before" },
+  });
+  const older = JSON.stringify({
+    key: "inferenceParams", checkpoint, raw: '{"systemPrompt":"Old","maxTokens":1024}',
+    revision: 30000, nonce: 0.6,
+  });
+  localStorageFake.set(CROSS_WINDOW_EDIT_KEY, older);
+  useChatRuntimeStore.getState().setRememberedParamsForModel(checkpoint, { systemPrompt: "New", maxTokens: 4096 });
+  fireWindowEvent("storage", { key: CROSS_WINDOW_EDIT_KEY, newValue: older });
+  await flushPendingChatSettings();
+  const after = useChatRuntimeStore.getState();
+  assert.equal(after.params.systemPrompt, "New");
+  assert.equal(after.params.maxTokens, 4096);
+  assert.equal(after.paramsByModel[checkpoint]?.systemPrompt, "New");
+  const rows = settingsHttp.puts.map((put) => put.inferenceParamsByModel as Record<string, {systemPrompt?: string}>);
+  assert.ok(rows.some((row) => row?.[checkpoint]?.systemPrompt === "New"));
+});
+
+test("releasing an unchanged slider orders the recommendation ahead of a delayed value", () => {
+  useChatRuntimeStore.setState({
+    rememberParamsPerModel: false, paramsByModel: {}, receivedPreset: null,
+    activePreset: "Default", activePresetSource: "modified", presetEditedKeys: ["temperature"],
+    params: { ...useChatRuntimeStore.getState().params, checkpoint: MODEL, temperature: 0.6 },
+  });
+  const older = JSON.stringify({
+    key: "inferenceParams", checkpoint: MODEL, raw: '{"temperature":0.2}',
+    samplingHolds: { temperature: true }, revision: 40000, nonce: 0.7,
+  });
+  localStorageFake.set(CROSS_WINDOW_EDIT_KEY, older);
+  useChatRuntimeStore.getState().releasePresetEditedKeys(["temperature"]);
+  const reset = JSON.parse(localStorageFake.get(CROSS_WINDOW_EDIT_KEY)!);
+  fireWindowEvent("storage", { key: CROSS_WINDOW_EDIT_KEY, newValue: older });
+  assert.equal(useChatRuntimeStore.getState().params.temperature, 0.6);
+  assert.deepEqual(useChatRuntimeStore.getState().presetEditedKeys, []);
+  assert.equal(JSON.parse(reset.raw).temperature, 0.6);
+});

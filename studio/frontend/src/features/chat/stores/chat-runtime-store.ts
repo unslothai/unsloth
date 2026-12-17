@@ -658,13 +658,17 @@ function acceptEdit(key: string, order: EditOrder | undefined): boolean {
   return true;
 }
 
-function nextEditOrder(keys: string[]): EditOrder {
+function observeEditClock(): void {
   try {
     const previous = JSON.parse(readStorageValue(CROSS_WINDOW_EDIT_KEY) ?? "null");
     if (Number.isSafeInteger(previous?.revision)) editClock = Math.max(editClock, previous.revision);
   } catch {
     // A malformed previous edit must not block a new one.
   }
+}
+
+function nextEditOrder(keys: string[]): EditOrder {
+  observeEditClock();
   const order = { revision: ++editClock, nonce: Math.random() };
   for (const key of keys) acceptEdit(key, order);
   return order;
@@ -5740,6 +5744,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       }
       return {
         params: effective,
+        ...(state.receivedPreset && !fromModelDefaults && !checkpointChanged &&
+          !isSamePresetConfig(state.params, effective) ? { receivedPreset: null } : {}),
         ...deferred?.policy,
         ...(paramsByModel ? { paramsByModel } : {}),
         ...(queuedSettingsChanged
@@ -5820,7 +5826,12 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         activePresetSource,
         presetEditedKeys: presetEditedKeysPatch(activePresetSource, heldKey),
       });
-      return { activePresetSource, presetEditedKeys, receivedPreset: null };
+      // The settings panel also calls this for Fast Mode. setParams can
+      // distinguish that change from a real edit to the preset's values.
+      return {
+        activePresetSource, presetEditedKeys,
+        receivedPreset: activePresetSource === "modified" ? state.receivedPreset : null,
+      };
     });
     if (returnedToBuiltInDefault) {
       // Defer a microtask so the final slider edit lands before the migration inspects it.
@@ -5850,7 +5861,13 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       saveSettingsPatch({ presetEditedKeys: releasedHolds });
       // The sampling footer restores the numbers first. Release holds even
       // for sliders already at their recommendation, which sent no edit.
-      broadcastParamEdit(state.params.checkpoint, {}, releasedHolds);
+      const values: PersistedInferenceParams = {};
+      for (const key of released) {
+        if (threadCapturesSampling() && isThreadScopedParamKey(key)) continue;
+        setInferenceParam(values as InferenceParams, key, state.params[key]);
+        if (key === "minP") values.minPMode = state.params.minPMode;
+      }
+      broadcastParamEdit(state.params.checkpoint, values, releasedHolds);
       return {
         receivedPreset: null,
         presetEditedKeys: state.presetEditedKeys.filter(
@@ -6593,6 +6610,17 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   setRememberedParamsForModel: (modelId, patch) =>
     set((state) => {
       if (!modelId || !hasKeys(patch)) return state;
+      // A connected-model save is private to the model row. Fence every
+      // notification already published without making this a global edit.
+      observeEditClock();
+      for (const key of Object.keys(patch)) {
+        const barrier = { revision: editClock, nonce: 1 };
+        acceptEdit(`model:${modelId}:${key}`, barrier);
+        acceptEdit(`hold:${modelId}:${key}`, barrier);
+      }
+      if (patch.maxTokens !== undefined && receivedTokenLimit?.checkpoint === modelId) {
+        receivedTokenLimit = null;
+      }
       const merged = { ...state.paramsByModel[modelId], ...patch };
       const next = { ...state.paramsByModel, [modelId]: merged };
       // Only the moved keys: the server merges per key, so a full snapshot clobbers other tabs.
