@@ -296,6 +296,8 @@ export interface PlusMenuPrefsState {
   togglePinnedList: (id: string) => void;
   /** Connected app server ids, most recently used first. */
   recentConnectorIds: string[];
+  /** MCP examples this account has turned on, most recent first. */
+  usedMcpExamples: string[];
 }
 
 const RECENT_CONNECTORS_MAX = 30;
@@ -367,6 +369,7 @@ export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
             : [...state.pinnedPromptIds, id],
         })),
       recentConnectorIds: [],
+      usedMcpExamples: [],
       pinnedListIds: [],
       togglePinnedList: (id) =>
         set((state) => ({
@@ -401,6 +404,9 @@ export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
           pinnedListIds: saved?.pinnedListIds ?? [],
           recentConnectorIds: Array.isArray(saved?.recentConnectorIds)
             ? saved.recentConnectorIds.filter((id): id is string => typeof id === "string").slice(0, RECENT_CONNECTORS_MAX)
+            : [],
+          usedMcpExamples: Array.isArray(saved?.usedMcpExamples)
+            ? saved.usedMcpExamples.filter((id): id is string => typeof id === "string").slice(0, RECENT_CONNECTORS_MAX)
             : [],
         };
       },
@@ -441,4 +447,12 @@ export function plusRowSegments(rows: readonly string[]): { section: boolean; ke
     else segments.push({ section, keys: [key] });
   }
   return segments;
+}
+
+/** The ids now on move to the front, so the ones switched off keep the order they were last on in. */
+export function noteMcpExamples(ids: readonly string[]): void {
+  const used = usePlusMenuPrefsStore.getState().usedMcpExamples;
+  const next = [...ids, ...used.filter((id) => !ids.includes(id))].slice(0, RECENT_CONNECTORS_MAX);
+  if (next.length === used.length && next.every((id, i) => id === used[i])) return;
+  usePlusMenuPrefsStore.setState({ usedMcpExamples: next });
 }

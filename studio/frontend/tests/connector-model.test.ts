@@ -329,13 +329,6 @@ test("a tool call or a menu pick marks a connected app as used", async () => {
   assert.match(readSrc("features/chat/mcp-composer-button.tsx"), /if \(opts\.existing\) noteConnectorUse\(opts\.existing\.id\);/);
 });
 
-test("the MCP submenu lists what is on and local servers; examples that are off sit under More; apps live in Connected apps", () => {
-  const src = readSrc("features/chat/mcp-composer-button.tsx");
-  assert.match(src, /const localServers = customServers\.filter\(\(server\) => !isRemoteServer\(server\)\);/);
-  assert.match(src, /\{shownPresets\.map\(renderPresetRow\)\}\s*\{blenderEnabled \? renderBlenderRow\(\) : null\}\s*\{editorIds\.filter\(editorEnabled\)\.map\(renderEditorRow\)\}\s*\{localServers\.map/);
-  assert.match(src, /<McpMoreSubContent>\s*\{morePresets\.map\(renderPresetRow\)\}\s*\{blenderEnabled \? null : renderBlenderRow\(\)\}/);
-});
-
 test("with apps added, the MCP submenu lists the recent ones under their own Connected apps heading", () => {
   const src = readSrc("features/chat/mcp-composer-button.tsx");
   assert.match(src, /const appRows = renderAppRows\("", true\);/);
@@ -351,11 +344,21 @@ test("the MCP submenu always heads its servers apart from Connected apps, and bo
   assert.match(src, /<HugeiconsIcon icon=\{McpServerIcon\} strokeWidth=\{2\} \/>\s*\{t\("shell\.commandPalette\.manageMcpServers"\)\}/);
 });
 
-test("the MCP submenu always lists Unsloth, and suggests Unsloth Docs, Context7 and Hugging Face until two other servers are on", () => {
+test("MCP submenu: Unsloth always; then what is on, the 3 most recently used, and suggestions until another server is on", async () => {
   const src = readSrc("features/chat/mcp-composer-button.tsx");
-  assert.match(src, /const MCP_PINNED_PRESET = "unsloth-studio";/);
-  assert.match(src, /const MCP_SUGGESTED_PRESETS = \["unsloth-docs", "context7", "huggingface"\];/);
-  assert.match(src, /const MCP_SUGGEST_UNTIL = 2;/);
-  assert.match(src, /const suggesting = otherServersOn < MCP_SUGGEST_UNTIL;/);
-  assert.match(src, /preset\.id === MCP_PINNED_PRESET \|\| presetOn\(preset\) \|\| \(suggesting && MCP_SUGGESTED_PRESETS\.includes\(preset\.id\)\)/);
+  assert.match(src, /const MCP_SUGGESTED_EXAMPLES = \["unsloth-docs", "context7", "huggingface", "blender", "unreal"\];/);
+  assert.match(src, /const MCP_RECENT_EXAMPLES = 3;/);
+  assert.match(src, /const MCP_MORE_EDITOR_ORDER: readonly EditorMcpId\[\] = \["godot", "unity", "figma", "roblox", "unreal"\];/);
+  assert.match(src, /const MCP_SUGGEST_UNTIL = 1;/);
+  assert.match(src, /\.filter\(\(id\) => exampleIds\.includes\(id\) && id !== MCP_PINNED_PRESET && !exampleOn\(id\)\)\s*\.slice\(0, MCP_RECENT_EXAMPLES\);/);
+  assert.match(src, /const mainExamples = \[MCP_PINNED_PRESET, \.\.\.examplesOn, \.\.\.recentExamples, \.\.\.suggestedExamples\]/);
+  const { usePlusMenuPrefsStore, noteMcpExamples } = await import("../src/features/chat/stores/plus-menu-prefs-store.ts");
+  usePlusMenuPrefsStore.setState({ usedMcpExamples: [] });
+  noteMcpExamples(["context7"]);
+  noteMcpExamples(["blender"]);
+  noteMcpExamples(["unreal", "context7"]);
+  assert.deepEqual(usePlusMenuPrefsStore.getState().usedMcpExamples, ["unreal", "context7", "blender"]);
+  const before = usePlusMenuPrefsStore.getState().usedMcpExamples;
+  noteMcpExamples(["unreal", "context7"]);
+  assert.equal(usePlusMenuPrefsStore.getState().usedMcpExamples, before);
 });

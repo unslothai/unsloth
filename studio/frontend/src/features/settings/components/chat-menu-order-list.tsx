@@ -132,14 +132,11 @@ function ItemRow({
         entries={entries}
         onPointerDown={(e) => controls.start(e)}
       />
-      <span
-        className={cn(
-          "flex size-4 items-center justify-center [&_svg]:size-4",
-          section ? "text-muted-foreground" : "text-foreground/80",
-        )}
-      >
-        {meta.icon}
-      </span>
+      {section ? null : (
+        <span className="flex size-4 items-center justify-center text-foreground/80 [&_svg]:size-4">
+          {meta.icon}
+        </span>
+      )}
       <span className={section ? "font-medium text-muted-foreground text-ui-14" : "text-ui-13 text-foreground"}>
         {meta.label}
       </span>

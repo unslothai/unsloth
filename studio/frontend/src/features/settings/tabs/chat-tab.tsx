@@ -44,7 +44,6 @@ import {
   Scroll01Icon,
   Telescope02Icon,
 } from "@hugeicons/core-free-icons";
-import { ConnectorPlugIcon } from "@/lib/plug-icon";
 import { AssistantIcon, BookmarkIcon, FileSearchIcon } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
@@ -219,12 +218,12 @@ const PLUS_MENU_SETTINGS: {
   {
     id: "connectedApps",
     labelKey: "settings.chat.menu.connectedApps",
-    icon: <HugeiconsIcon icon={ConnectorPlugIcon} strokeWidth={2} className={PLUS_MENU_ICON_CLASS} />,
+    icon: null,
   },
   {
     id: "skillList",
     labelKey: "settings.chat.menu.skillList",
-    icon: <HugeiconsIcon icon={Scroll01Icon} strokeWidth={2} className={PLUS_MENU_ICON_CLASS} />,
+    icon: null,
   },
   {
     id: "projects",

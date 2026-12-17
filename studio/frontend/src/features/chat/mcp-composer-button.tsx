@@ -87,7 +87,7 @@ import {
 } from "./mcp-server-url";
 import { useChatActive } from "./runtime-provider";
 import { useChatRuntimeStore } from "./stores/chat-runtime-store";
-import { noteConnectorUse, usePlusMenuPrefsStore } from "./stores/plus-menu-prefs-store";
+import { noteConnectorUse, noteMcpExamples, usePlusMenuPrefsStore } from "./stores/plus-menu-prefs-store";
 import {
   useEnabledMcpServersStore,
   useMcpServersDialogStore,
@@ -104,8 +104,10 @@ type McpPreset = {
 
 // Unsloth's tools, then keyless remote presets (rate-limited); Hugging Face runs anonymously.
 const MCP_PINNED_PRESET = "unsloth-studio";
-const MCP_SUGGESTED_PRESETS = ["unsloth-docs", "context7", "huggingface"];
-const MCP_SUGGEST_UNTIL = 2;
+const MCP_SUGGESTED_EXAMPLES = ["unsloth-docs", "context7", "huggingface", "blender", "unreal"];
+const MCP_RECENT_EXAMPLES = 3;
+const MCP_MORE_EDITOR_ORDER: readonly EditorMcpId[] = ["godot", "unity", "figma", "roblox", "unreal"];
+const MCP_SUGGEST_UNTIL = 1;
 
 const MCP_PRESETS: readonly McpPreset[] = [
   {
@@ -185,6 +187,7 @@ export function useMcpMenu({
   const [authState, setAuthState] = useState<Record<string, ConnectorAuthState>>({});
   const [catalog, setCatalog] = useState<ConnectorEntry[]>([]);
   const recentConnectorIds = usePlusMenuPrefsStore((s) => s.recentConnectorIds);
+  const usedMcpExamples = usePlusMenuPrefsStore((s) => s.usedMcpExamples);
   const decisionsRefreshGenerationRef = useRef(0);
   const listRefreshGenerationRef = useRef(0);
   const hasLoadedServerSnapshotRef = useRef(false);
@@ -552,17 +555,37 @@ export function useMcpMenu({
     servers.some((server) => server.builtin_id === id && server.is_enabled);
   const localServers = customServers.filter((server) => !isRemoteServer(server));
   const presetOn = (preset: McpPreset) => enabledUrls.has(normalizeMcpUrl(preset.url));
-  // Unsloth always stays; the suggestions give way to More once two other servers are on.
+  // Unsloth always stays; the suggestions give way to More once another server is on.
   const otherServersOn =
     presets.filter((preset) => preset.id !== MCP_PINNED_PRESET && presetOn(preset)).length +
     (blenderEnabled ? 1 : 0) +
     editorIds.filter(editorEnabled).length +
     localServers.filter((server) => server.is_enabled).length;
   const suggesting = otherServersOn < MCP_SUGGEST_UNTIL;
-  const listed = (preset: McpPreset) =>
-    preset.id === MCP_PINNED_PRESET || presetOn(preset) || (suggesting && MCP_SUGGESTED_PRESETS.includes(preset.id));
-  const shownPresets = presets.filter(listed);
-  const morePresets = presets.filter((preset) => !listed(preset));
+  const exampleIds = [...presets.map((preset) => preset.id), "blender", ...editorIds];
+  const exampleOn = (id: string) => {
+    const preset = presets.find((entry) => entry.id === id);
+    if (preset) return presetOn(preset);
+    return id === "blender" ? blenderEnabled : editorEnabled(id as EditorMcpId);
+  };
+  // Most recently used first; older ones drop back into More as newer ones are used.
+  const recentExamples = usedMcpExamples
+    .filter((id) => exampleIds.includes(id) && id !== MCP_PINNED_PRESET && !exampleOn(id))
+    .slice(0, MCP_RECENT_EXAMPLES);
+  const suggestedExamples = suggesting
+    ? MCP_SUGGESTED_EXAMPLES.filter((id) => exampleIds.includes(id) && !exampleOn(id) && !recentExamples.includes(id))
+    : [];
+  const examplesOn = exampleIds.filter((id) => id !== MCP_PINNED_PRESET && exampleOn(id));
+  const mainExamples = [MCP_PINNED_PRESET, ...examplesOn, ...recentExamples, ...suggestedExamples].filter((id) =>
+    exampleIds.includes(id),
+  );
+  const moreExamples = [...presets.map((preset) => preset.id), "blender", ...MCP_MORE_EDITOR_ORDER].filter(
+    (id) => exampleIds.includes(id) && !mainExamples.includes(id),
+  );
+  const examplesOnKey = examplesOn.join(",");
+  useEffect(() => {
+    if (examplesOnKey) noteMcpExamples(examplesOnKey.split(","));
+  }, [examplesOnKey]);
   const renderPresetRow = (preset: McpPreset) => {
     const norm = normalizeMcpUrl(preset.url);
     return renderRow({
@@ -589,6 +612,11 @@ export function useMcpMenu({
       {blenderEnabled ? <HugeiconsIcon icon={MenuTickIcon} strokeWidth={2} className="ml-auto" /> : null}
     </DropdownMenuItem>
   );
+  const renderExample = (id: string) => {
+    const preset = presets.find((entry) => entry.id === id);
+    if (preset) return renderPresetRow(preset);
+    return id === "blender" ? renderBlenderRow() : renderEditorRow(id as EditorMcpId);
+  };
 
   const renderBody = (onClose: () => void) => {
     closeRef.current = onClose;
@@ -606,9 +634,7 @@ export function useMcpMenu({
             The loaded model cannot use MCP tools
           </DropdownMenuLabel>
         )}
-        {shownPresets.map(renderPresetRow)}
-        {blenderEnabled ? renderBlenderRow() : null}
-        {editorIds.filter(editorEnabled).map(renderEditorRow)}
+        {mainExamples.map(renderExample)}
         {localServers.map((server) =>
           renderRow({
             key: server.id,
@@ -623,9 +649,7 @@ export function useMcpMenu({
         <DropdownMenuSub>
           <DropdownMenuSubTrigger>More</DropdownMenuSubTrigger>
           <McpMoreSubContent>
-            {morePresets.map(renderPresetRow)}
-            {blenderEnabled ? null : renderBlenderRow()}
-            {editorIds.filter((id) => !editorEnabled(id)).map(renderEditorRow)}
+            {moreExamples.map(renderExample)}
           </McpMoreSubContent>
         </DropdownMenuSub>
         {appRows.length > 0 ? (

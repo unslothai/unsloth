@@ -15,14 +15,15 @@ const BLENDER = readSrc("features/chat/blender-mcp-setup.tsx");
 const GUIDE = readSrc("features/chat/mcp-install-guide.ts");
 const PERMISSION = readSrc("features/chat/permission-mode-select.tsx");
 
-test("the MCP menu lists Blender and the managed editors that are on, the rest under More", () => {
+test("the MCP menu lists Blender and the managed editors that are on, used or suggested; the rest under More", () => {
   for (const id of ["unity", "unreal", "godot", "figma", "roblox"]) {
     assert.match(CATALOG, new RegExp(`\\n  ${id}: \\{`));
   }
   assert.match(API, /export type EditorMcpId = "unity" \| "unreal" \| "godot" \| "figma" \| "roblox";/);
   assert.match(COMPOSER, /<span className="truncate">Blender<\/span>/);
-  assert.match(COMPOSER, /\{blenderEnabled \? renderBlenderRow\(\) : null\}\s*\{editorIds\.filter\(editorEnabled\)\.map\(renderEditorRow\)\}/);
-  assert.match(COMPOSER, /<DropdownMenuSubTrigger>More<\/DropdownMenuSubTrigger>[\s\S]*?\{blenderEnabled \? null : renderBlenderRow\(\)\}\s*\{editorIds\.filter\(\(id\) => !editorEnabled\(id\)\)\.map\(renderEditorRow\)\}/);
+  assert.match(COMPOSER, /\{mainExamples\.map\(renderExample\)\}/);
+  assert.match(COMPOSER, /<McpMoreSubContent>\s*\{moreExamples\.map\(renderExample\)\}/);
+  assert.match(COMPOSER, /return id === "blender" \? renderBlenderRow\(\) : renderEditorRow\(id as EditorMcpId\);/);
   for (const id of ["unity", "godot", "figma", "roblox"]) {
     assert.match(CATALOG, new RegExp(`${id}: \\{[\\s\\S]*?more: true,`));
   }
