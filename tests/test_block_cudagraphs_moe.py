@@ -54,7 +54,6 @@ class _Block(torch.nn.Module):
 def _moe_on(monkeypatch):
     monkeypatch.setattr(bc, "_MOE_GRAPHS", True)
     monkeypatch.setattr(bc, "_MOE_GRAPHS_FORCE", False)
-    # Passes the GPU / kernel check; tests of the real check call monkeypatch.undo().
     monkeypatch.setattr(bc, "_moe_gemm_reason", lambda layer: None)
     bc._CUDAGRAPH_STATE["notes"].clear()
 
@@ -96,7 +95,6 @@ def test_no_grad_first_pass_runs_plain_and_recompute_takes_graphs():
     with torch.no_grad():
         assert bc._graphs_unsafe_moe(layer, note = False)
     assert not _in_backward(lambda: bc._graphs_unsafe_moe(layer, note = False))
-    # Neither turns auto mode off: only a static reason does.
     assert bc._moe_graphs_static_reason(layer) is None
 
 

@@ -1403,15 +1403,13 @@ def _in_nonreentrant_checkpoint():
 
 
 # 16-bit MoE layers take graphs only on grad-mode calls: graphed no-grad calls (a checkpoint's first pass) returned NaN.
-# Quantized experts stay plain: they read group bounds on the host. Auto mode also needs unsloth_zoo's Triton
-# grouped GEMM for every expert GEMM class, since torch._grouped_mm copies the offsets to the host on these GPUs.
+# Quantized experts stay plain: they read group bounds on the host.
+# Auto mode needs unsloth_zoo's Triton grouped GEMM for all expert GEMMs (torch._grouped_mm copies offsets to host).
 _MOE_GRAPHS_MODE = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_MOE", "auto").strip().lower()
 _MOE_GRAPHS = _MOE_GRAPHS_MODE not in ("0", "false", "no", "off")
 _MOE_GRAPHS_FORCE = _MOE_GRAPHS_MODE in ("1", "true", "yes", "on", "force")
 _MOE_GRAPHS_MIN_TORCH = "2.13"
-# CUDA capabilities where graphed MoE blocks were measured to match plain ones.
 _MOE_GRAPHS_PROVEN_CAPS = ((8, 0), (8, 9), (12, 0))
-# unsloth_zoo Triton grouped-GEMM classes: LoRA rank, and base GEMMs by expert count / size.
 _MOE_TRITON_KINDS = ("lora", "many", "mid", "few")
 
 
@@ -1485,7 +1483,6 @@ def _moe_gemm_reason(layer):
 
 
 def _moe_fused_experts(layer):
-    # Per-expert module lists (transformers 4.x) loop over routing read on the host, with no grouped GEMM.
     found = False
     for module in layer.modules():
         child = module._modules.get("experts")
