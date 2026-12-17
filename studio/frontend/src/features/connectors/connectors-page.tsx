@@ -317,8 +317,8 @@ export function ConnectorsPage() {
       const origin = signInViews.current.get(result.key);
       signInViews.current.delete(result.key);
       const stillThere = () => Boolean(origin && sameConnectorView(origin, viewRef.current));
-      loadLocal();
       if (result.ok && serverId) {
+        loadLocal();
         resetConnection(serverId);
         recordProbe(serverId, newProbe(true, result.toolCount ?? 0));
         const rows = await reload();
@@ -335,6 +335,8 @@ export function ConnectorsPage() {
       if (initialRevision && serverId) {
         await deleteMcpServer(serverId, initialRevision).catch(() => undefined);
       }
+      // After the delete: the list hides servers Studio already has.
+      loadLocal();
       if (mounted.current) await reload();
       if (result.cancelled) return;
       // The form the user is looking at shows the error itself; a toast is for when they have moved on.
@@ -844,7 +846,8 @@ export function ConnectorsPage() {
           <h2 className="text-base font-semibold font-heading">{t("settings.connectors.found")}</h2>
           <div className="divide-y divide-border/60 rounded-2xl border border-border/80">
             {found.map((item) => {
-              const adding = busyIds.has(localKey(item)) || Boolean(signIn.states[localKey(item)]);
+              const state = signIn.states[localKey(item)];
+              const adding = busyIds.has(localKey(item)) || Boolean(state && state.status !== "failed");
               return (
                 <div
                   key={localKey(item)}

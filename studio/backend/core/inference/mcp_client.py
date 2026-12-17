@@ -1571,7 +1571,11 @@ def _client(
 
     auth = _oauth(url, **oauth) if use_oauth else None
 
-    sse = infer_transport_type_from_url(url) == "sse" or _endpoint(url) in _SSE_ENDPOINTS
+    sse = (
+        infer_transport_type_from_url(url) == "sse"
+        or _endpoint(url) in _SSE_ENDPOINTS
+        or _TRY_SSE.get()
+    )
     transport_cls = SSETransport if sse else StreamableHttpTransport
     if _managed_mcp_restricted() and auth is not None:
         auth.httpx_client_factory = _public_http_client_factory
@@ -1589,6 +1593,8 @@ def _client(
 # (MCP 2025-03-26, backwards compatibility). Learned per endpoint by list_tools_async.
 _SSE_ENDPOINTS: set[str] = set()
 _SSE_FALLBACK_STATUSES = frozenset({400, 404, 405, 406, 411, 415})
+# The SSE retry of one probe; the endpoint joins _SSE_ENDPOINTS only once that retry answers.
+_TRY_SSE: contextvars.ContextVar[bool] = contextvars.ContextVar("mcp_try_sse", default = False)
 
 
 def oauth_storage_kwargs(row: dict) -> dict:
@@ -2618,19 +2624,17 @@ async def list_tools_async(
             ):
                 raise
             said = dict(answer)
-            _SSE_ENDPOINTS.add(endpoint)
-            kept = False
+            trying = _TRY_SSE.set(True)
             try:
                 tools = await _fetch()
-                kept = True
-                return tools
             except Exception:
                 # Not an SSE server either: report what the address itself answered.
                 answer.update(said)
                 raise first
             finally:
-                if not kept:
-                    _SSE_ENDPOINTS.discard(endpoint)
+                _TRY_SSE.reset(trying)
+            _SSE_ENDPOINTS.add(endpoint)
+            return tools
 
     try:
         return await asyncio.wait_for(_fetch_either(), timeout = timeout)

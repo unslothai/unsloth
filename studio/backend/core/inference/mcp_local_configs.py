@@ -71,7 +71,7 @@ def load(source: str) -> Optional[dict]:
             import tomllib  # novermin
             return _codex_servers(tomllib.loads(text))
         config = json.loads(text)
-    except (OSError, ValueError):
+    except (OSError, ValueError, ImportError):  # tomllib is 3.11+
         return None
     if not isinstance(config, dict) or not isinstance(config.get("mcpServers"), dict):
         return None
