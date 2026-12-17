@@ -7562,7 +7562,7 @@ def _hermes_link_crosses_home(link: Path, root: Path) -> bool:
     return False
 
 
-def _hermes_linked_entries(home: Path, source: Path) -> set[str]:
+def _hermes_linked_entries(home: Path, source: Path, relocating: set[str]) -> set[str]:
     # Only inspect entries that would change. Normal overlay links already
     # pointing at their native files are left untouched on every launch.
     saved = {
@@ -7570,6 +7570,7 @@ def _hermes_linked_entries(home: Path, source: Path) -> set[str]:
         for name in _HERMES_USER_FILES
         if os.path.lexists(home / name) and not _same_hermes_path(home / name, source / name)
     }
+    saved.update(relocating)
     if not saved:
         return set()
     # Follow independent native directory links once.
@@ -7591,6 +7592,8 @@ def _hermes_linked_entries(home: Path, source: Path) -> set[str]:
             visited.add(path)
             pending.extend(path.iterdir())
     for name in _HERMES_USER_FILES:
+        if name in relocating:
+            continue
         path = home / name
         linked = path.is_symlink() or _is_junction(path)
         if name not in saved:
@@ -7640,14 +7643,22 @@ def _link_hermes_user_files(home: Path, source: Path) -> None:
         # Adopting the user files does not partition the pre-profile database.
         state["legacy_sessions"] = True
     state["source"] = str(source)
+    # A relocation can succeed for only some entries. Keep the last published
+    # target for each link so a retry never has to guess which links we own.
+    links = _subdict(state, "links")
+    relocating = set()
     try:
-        moved = (
-            isinstance(previous, str)
-            and Path(previous) != source
-            and _same_hermes_path(Path(previous), source)
-        )
+        for name in _HERMES_USER_FILES:
+            path = home / name
+            if (path.is_symlink() or _is_junction(path)) and links.get(name) == str(
+                _hermes_link_target(path)
+            ):
+                if links[name] != str(source / name):
+                    relocating.add(name)
+            else:
+                links.pop(name, None)
         source.mkdir(parents = True, exist_ok = True, mode = 0o700)
-        keep = _hermes_linked_entries(home, source)
+        keep = _hermes_linked_entries(home, source, relocating)
     except (OSError, RuntimeError) as exc:
         typer.echo(f"Warning: couldn't prepare Hermes links in {home}: {exc}", err = True)
         _write_app_file(manifest, json.dumps(state, indent = 2) + "\n")
@@ -7670,26 +7681,26 @@ def _link_hermes_user_files(home: Path, source: Path) -> None:
             if name != "SOUL.md":
                 entry.resolve(strict = False).mkdir(parents = True, exist_ok = True, mode = 0o700)
             linked = target.is_symlink() or _is_junction(target)
-            if _same_hermes_path(entry, target):
-                # Only relocate a link to our previous native name. The native
-                # entry itself may depend on a user-created saved link.
-                if not (moved and linked and _hermes_link_target(target) == Path(previous) / name):
-                    continue
+            if name not in relocating and _same_hermes_path(entry, target):
+                continue
             if name == "memories":
                 with _staged_hermes_memory_link(target, entry) as link:
                     if os.path.lexists(target):
                         backup = _backup_hermes_entry(target, entry, adopt = not linked)
                     _rename_hermes_entry(link, target)
+                    links[name] = str(entry)
                 continue
             if os.path.lexists(target):
                 backup = _backup_hermes_entry(
                     target, entry, adopt = not linked and name not in state, warn = not pristine
                 )
             digest = _link_hermes_entry(entry, target) if entry.exists() else None
+            links.pop(name, None)
+            state.pop(name, None)
             if digest is not None:
                 state[name] = digest
-            else:
-                state.pop(name, None)
+            elif target.is_symlink() or _is_junction(target):
+                links[name] = str(entry)
         except (OSError, RuntimeError) as exc:
             if backup is not None:
                 try:

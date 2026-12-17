@@ -9067,6 +9067,32 @@ def test_hermes_relocation_preserves_native_link_through_saved_memories(
     assert (moved / "memories").resolve() == store.resolve()
 
 
+@pytest.mark.parametrize("reuse", [False, True])
+def test_hermes_retries_interrupted_link_relocation(tmp_path, monkeypatch, reuse):
+    old = _seed_hermes_user_home(monkeypatch, tmp_path)
+    saved = tmp_path / "hermes"
+    saved.mkdir()
+    start._link_hermes_user_files(saved, old)
+    _seed_hermes_session(saved, "original")
+    moved = tmp_path / "moved"
+    old.rename(moved)
+    try:
+        old.symlink_to(moved, target_is_directory = True)
+    except OSError:
+        pytest.skip("needs symlink privilege")
+    with mock.patch.object(start, "_rename_hermes_entry", side_effect = PermissionError("busy")):
+        start._link_hermes_user_files(saved, moved)
+    old.unlink()
+    if reuse:
+        (old / "memories").mkdir(parents = True)
+        (old / "skills").mkdir()
+        (old / "SOUL.md").write_text("different")
+    assert start._hermes_session_home(saved, moved, target = "original") == saved
+    start._link_hermes_user_files(saved, moved)
+    for name in start._HERMES_USER_FILES:
+        assert (saved / name).samefile(moved / name)
+
+
 def test_hermes_rebinds_links_between_mount_aliases(tmp_path, monkeypatch):
     first = _seed_hermes_user_home(monkeypatch, tmp_path)
     saved = tmp_path / "saved"
