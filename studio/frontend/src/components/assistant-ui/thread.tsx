@@ -5513,8 +5513,7 @@ const Composer: FC<{
   }, [dismissWaitToast]);
   cancelQueuedSendRef.current = cancelQueuedSend;
 
-  // A failed read leaves an error attachment in assistant-ui. Cancel before
-  // removing it so a parked prompt cannot go out without the photo.
+  // Cancel before removing a failed photo so a parked prompt cannot go out without it.
   useEffect(() => {
     if (!failedImageId) return;
     const composer = aui.composer();

@@ -165,7 +165,7 @@ export async function normalizeChatImage(file: File): Promise<File> {
       lastModified: file.lastModified,
     });
   } finally {
-    // Release the large backing store immediately, including on timeout.
+    // Free the canvas backing store even on timeout.
     canvas.width = canvas.height = 0;
     image.removeAttribute("src");
     URL.revokeObjectURL(url);

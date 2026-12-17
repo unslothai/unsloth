@@ -548,8 +548,7 @@ class VisionImageAdapter implements AttachmentAdapter {
       status: { type: "requires-action", reason: "composer-send" },
     } satisfies PendingAttachment & { mcpToolOnly?: boolean };
     if (mcpToolOnly) this.toolOnlyIds.add(attachment.id);
-    // The composer clears the draft before awaiting send(). Finish local reads here
-    // so neither a camera file nor a queued follow-up depends on a later read.
+    // The composer clears the draft before awaiting send(), so read the photo now.
     const prepared = normalizeChatImage(picked).then(async (file) => {
       if (mcpToolOnly && file.size > 10 * 1024 * 1024) {
         throw new Error("The converted image is over the 10 MB limit for MCP tools.");
@@ -581,9 +580,16 @@ class VisionImageAdapter implements AttachmentAdapter {
     this.toolOnlyIds.delete(attachment.id);
     const result = await prepared;
     if (!result) {
-      const reason = `Could not read ${attachment.name}. Attach the image again.`;
-      toast.error(reason);
-      throw new Error(reason);
+      // The composer already cleared the draft; throwing here would lose the text too.
+      toast.error(`Could not read ${attachment.name}. The message was sent without it.`);
+      return {
+        id: attachment.id,
+        type: "image",
+        name: attachment.name,
+        contentType: attachment.contentType,
+        content: [],
+        status: { type: "complete" },
+      };
     }
     const { file, image } = result;
     const current = await mcpToolOnlyEnabled();

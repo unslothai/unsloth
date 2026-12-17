@@ -171,3 +171,19 @@ for (const phase of ["load", "encode"]) {
     assert.equal(canvas.height, 0);
   });
 }
+
+test("a send after a failed read keeps the message and reports the missing image", async (t) => {
+  const reads = installReader(t);
+  const { instance, add, errors } = adapter();
+  const running = await nextAttachment(add);
+  const failed = assert.rejects(add.next());
+  const [reader] = reads;
+  assert.ok(reader);
+  reader.readyState = 2;
+  reader.onerror();
+  await failed;
+  const sent = await instance.send(running);
+  assert.equal(sent.status.type, "complete");
+  assert.deepEqual(sent.content, []);
+  assert.match(errors.at(-1) ?? "", /image\.jpg.*sent without it/);
+});
