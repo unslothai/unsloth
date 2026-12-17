@@ -1360,7 +1360,7 @@ def _decode_audio_stream(
     def _take(resampled: Any, source: Any = None) -> bool:
         nonlocal source_total, previous_end
         block = resampled.to_ndarray().reshape(-1, channels)
-        # PyAV 15 pads a short last AAC packet to a full frame; resampling drops its duration.
+        # PyAV 15 pads a short last AAC packet to a full frame; keep only its real duration.
         if (
             aac_end is not None
             and source is not None

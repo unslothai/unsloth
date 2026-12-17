@@ -225,7 +225,6 @@ def _write_video(
             for packet in audio.encode():
                 out.mux(packet)
     if remux:
-        # Studio pins PyAV 15, which reads the display matrix but cannot set it.
         import shutil
         import subprocess
 
