@@ -8844,6 +8844,53 @@ def _fit_margins_by_device(
     return margins
 
 
+_MMPROJ_FIT_COMPUTE_MIB = 256
+_FIT_PRICES_MMPROJ_MARKERS = (b"estimated worst-case memory usage of mmproj",)
+_FIT_SPILLS_SIDECARS_MARKERS = (b"LLAMA_FIT_SIDECAR_SPILL",)
+
+
+_TP_KEEP_EXPLICIT_CTX_ENV = "UNSLOTH_TP_KEEP_EXPLICIT_CTX"
+
+
+def _tp_keep_explicit_ctx_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    raw = str((os.environ if env is None else env).get(_TP_KEEP_EXPLICIT_CTX_ENV, "1"))
+    return raw.strip().lower() not in ("0", "false", "no", "off")
+
+
+def _fit_reserve_sidecars_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    raw = str((os.environ if env is None else env).get("UNSLOTH_FIT_RESERVE_SIDECARS", "1"))
+    return raw.strip().lower() not in ("0", "false", "no", "off")
+
+
+def _manual_fit_projector_plan(
+    *,
+    weights_bytes: int,
+    kv_bytes: int,
+    draft_bytes: int,
+    mmproj_bytes: int,
+    gpu_free_mib: Sequence[float],
+    user_offload: Optional[bool],
+    can_pin: bool,
+    fitter_prices_mmproj: bool = False,
+    fitter_spills_sidecars: bool = False,
+) -> tuple[str, int]:
+    """Where a --fit load's GPU vision projector goes: ("pin", 0) runs it on CPU when the load cannot fit
+    in VRAM, else ("reserve", MiB) keeps that much --fit-target headroom free (discussion 213)."""
+    mib = 1024 * 1024
+    reserve = (
+        0
+        if fitter_prices_mmproj
+        else math.ceil(max(0, int(mmproj_bytes)) / mib) + _MMPROJ_FIT_COMPUTE_MIB
+    )
+    free = [max(0.0, float(f)) for f in gpu_free_mib or ()]
+    need = int(weights_bytes) + int(kv_bytes) + int(draft_bytes) + int(mmproj_bytes)
+    if fitter_spills_sidecars:
+        return "reserve", 0
+    if user_offload is not True and can_pin and free and need > sum(free) * mib:
+        return "pin", 0
+    return "reserve", reserve
+
+
 def _sidecar_reserve_margin_flags(
     child_args: Iterable[str],
     user_args: Optional[Iterable[str]],
@@ -37651,12 +37698,45 @@ class LlamaCppBackend:
                         _tp_required_mib = (
                             model_size - _host_input_embd + _tp_mtp_floor + _soft_overhead
                         ) / (1024 * 1024)
-                        if _tp_weight_budget_mib <= _tp_required_mib:
-                            logger.info(
-                                "Tensor parallelism requested but the pooled VRAM "
-                                "budget cannot hold the weights, MTP reserve, and "
-                                "per-device compute buffers; falling back to layer split."
+                        _tp_explicit_ctx_short = bool(
+                            explicit_ctx
+                            and effective_ctx > 0
+                            and self._can_estimate_kv()
+                            and _tp_keep_explicit_ctx_enabled()
+                            and _tp_weight_budget_mib > _tp_required_mib
+                            and _tp_weight_budget_mib
+                            <= _tp_required_mib
+                            + (
+                                _kv_bytes(effective_ctx)
+                                # Scratch priced as _plan_tensor_parallel: no pipeline-split copies.
+                                + len(tp_gpus)
+                                * self._compute_buffer_ctx_bytes(
+                                    effective_ctx,
+                                    _effective_ubatch,
+                                    _scratch_cache_type_kv,
+                                    flash_attn = planned_flash_attn,
+                                    n_parallel = n_parallel,
+                                    swa_full = swa_full,
+                                )
+                                + max(0, _mtp_bytes(effective_ctx) - _tp_mtp_floor)
                             )
+                            / (1024 * 1024)
+                        )
+                        if _tp_explicit_ctx_short:
+                            logger.info(
+                                "Tensor parallelism cannot hold the requested %d-token context "
+                                "in VRAM; keeping the context and falling back to layer split "
+                                "(%s=0 caps the context instead).",
+                                effective_ctx,
+                                _TP_KEEP_EXPLICIT_CTX_ENV,
+                            )
+                        if _tp_weight_budget_mib <= _tp_required_mib or _tp_explicit_ctx_short:
+                            if not _tp_explicit_ctx_short:
+                                logger.info(
+                                    "Tensor parallelism requested but the pooled VRAM "
+                                    "budget cannot hold the weights, MTP reserve, and "
+                                    "per-device compute buffers; falling back to layer split."
+                                )
                             tensor_parallel = False
                             # Weights need >1 card; keep multi-GPU across usable tensor GPUs.
                             if len(tp_gpus) >= 2:
@@ -41279,6 +41359,46 @@ class LlamaCppBackend:
                         )
 
                     kv_cache_bytes = _kv_bytes(effective_ctx)
+                    if (
+                        gpu_memory_mode == "manual"
+                        and gpu_layers < 0
+                        and mmproj_size > 0
+                        and not _mmproj_cpu_pinned
+                        and launch_mmproj_path
+                        and effective_is_vision
+                        and _fit_reserve_sidecars_enabled()
+                    ):
+                        _mm_plan, _mm_reserve_mib = _manual_fit_projector_plan(
+                            weights_bytes = gguf_size,
+                            kv_bytes = kv_cache_bytes,
+                            draft_bytes = _mtp_reserve_bytes,
+                            mmproj_bytes = mmproj_size,
+                            gpu_free_mib = [_free for _idx, _free in _detected_gpus],
+                            user_offload = _user_mmproj_offload,
+                            can_pin = server_caps.get("supports_no_mmproj_offload") is not False,
+                            fitter_prices_mmproj = _fitter_has_marker(
+                                binary, _FIT_PRICES_MMPROJ_MARKERS
+                            ),
+                            fitter_spills_sidecars = _fitter_has_marker(
+                                binary, _FIT_SPILLS_SIDECARS_MARKERS
+                            )
+                            and str(os.environ.get("LLAMA_FIT_SIDECAR_SPILL", "1")).strip() != "0",
+                        )
+                        if _mm_plan == "pin":
+                            _apply_mmproj_cpu_pin(effective_ctx)
+                        elif _mm_reserve_mib and server_caps.get("supports_fit_target"):
+                            # Reserve every card: reordering can move the projector to another card.
+                            _fit_target_delta_mib += _mm_reserve_mib
+                            if _fit_target_delta_by_idx:
+                                _fit_target_delta_by_idx = {
+                                    _idx: _delta + _mm_reserve_mib
+                                    for _idx, _delta in _fit_target_delta_by_idx.items()
+                                }
+                            logger.info(
+                                "Manual mode: --fit keeps %d MiB free for the vision projector "
+                                "llama.cpp loads after the fit.",
+                                _mm_reserve_mib,
+                            )
                     # Decide before the log line so it matches the argv.
                     _user_margin_fit = False
                     if gpu_memory_mode == "manual" and gpu_layers >= 0:
