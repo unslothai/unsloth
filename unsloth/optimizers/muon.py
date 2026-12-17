@@ -3648,12 +3648,14 @@ def _collective_device(pg, params = ()):
     import torch.distributed as dist
 
     backend = str(dist.get_backend(pg)).lower()
-    if "nccl" in backend and torch.cuda.is_available():
-        # The replica's own GPU: DDP on cuda:rank without set_device leaves every rank's current device at cuda:0.
-        for p in params:
-            if p.device.type == "cuda":
-                return p.device
-        return torch.device("cuda", torch.cuda.current_device())
+    for name, kind in (("nccl", "cuda"), ("xccl", "xpu")):
+        module = getattr(torch, kind, None)
+        if name in backend and module is not None and module.is_available():
+            # The replica's own GPU: DDP on cuda:rank / xpu:rank without set_device leaves every rank's current device at device 0.
+            for p in params:
+                if p.device.type == kind:
+                    return p.device
+            return torch.device(kind, module.current_device())
     if "gloo" in backend:
         return torch.device("cpu")
     return None

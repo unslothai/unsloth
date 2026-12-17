@@ -658,6 +658,32 @@ def test_nccl_collective_runs_on_the_replicas_own_gpu(monkeypatch):
     assert M._collective_device(None, []) == torch.device("cuda", 0)
 
 
+@pytest.mark.parametrize("backend", ["xccl", "xpu:xccl,cpu:gloo"])
+def test_xccl_collective_runs_on_the_replicas_own_xpu(monkeypatch, backend):
+    import torch.distributed as dist
+    from types import SimpleNamespace
+
+    M = _load()
+    monkeypatch.setattr(dist, "get_backend", lambda pg = None: backend)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(
+        torch,
+        "xpu",
+        SimpleNamespace(is_available = lambda: True, current_device = lambda: 0),
+        raising = False,
+    )
+    cpu, xpu1 = (
+        SimpleNamespace(device = torch.device("cpu")),
+        SimpleNamespace(device = torch.device("xpu", 1)),
+    )
+    assert M._collective_device(None, [cpu, xpu1]) == torch.device("xpu", 1)
+    assert M._collective_device(None, []) == torch.device("xpu", 0)
+    monkeypatch.setattr(torch.xpu, "is_available", lambda: False)
+    assert M._collective_device(None, [xpu1]) == (
+        None if backend == "xccl" else torch.device("cpu")
+    )
+
+
 @pytest.mark.parametrize(
     "error, skips",
     [
