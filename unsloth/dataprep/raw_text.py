@@ -186,6 +186,10 @@ class RawTextDataLoader:
         elif isinstance(tokens, int):
             tokens = list(range(tokens))
 
+        # A literal leading BOS in the text is the one added back below; keeping it would spend a second slot.
+        if bos and len(tokens) and int(tokens[0]) == bos_id:
+            tokens = tokens[1:]
+
         eos_token_id = getattr(self.tokenizer, "eos_token_id", None)
         eos_token = getattr(self.tokenizer, "eos_token", None) or ""
         has_eos = eos_token_id is not None if return_tokenized else bool(eos_token)

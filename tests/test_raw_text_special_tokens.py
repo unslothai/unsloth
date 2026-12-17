@@ -190,3 +190,18 @@ def test_tokenized_chunks_get_bos_from_a_batch_shaped_tokenizer(raw_text, tokeni
     loader = raw_text.RawTextDataLoader(tokenizer, chunk_size = 64, stride = 0)
 
     assert loader.chunk_text("alpha beta")[0]["input_ids"] == [2, 5, 6, 1]
+
+
+@pytest.mark.parametrize("chunk_size", [5, 2048])
+def test_a_literal_leading_bos_does_not_cost_a_second_slot(raw_text, tokenizer, chunk_size):
+    tokenizer.backend_tokenizer.post_processor = tokenizers.processors.TemplateProcessing(
+        single = "[BOS] $A", special_tokens = [("[BOS]", tokenizer.bos_token_id)]
+    )
+    loader = raw_text.RawTextDataLoader(tokenizer, chunk_size = chunk_size, stride = 0)
+    words = "alpha beta gamma" if chunk_size == 5 else "alpha " * 2046
+
+    plain = loader.chunk_text(words)
+    prefixed = loader.chunk_text("[BOS] " + words)
+
+    assert prefixed == plain
+    assert len(plain) == 1
