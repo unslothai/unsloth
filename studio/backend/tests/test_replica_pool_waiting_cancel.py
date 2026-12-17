@@ -270,7 +270,6 @@ def test_single_account_stop_cancels_both_primary_and_waiting_diffusers_replica_
         assert str(outcomes["r1"]) == DIFFUSION_CANCELLED_MSG
         assert isinstance(outcomes.get("r2"), RuntimeError)
         assert str(outcomes["r2"]) == DIFFUSION_CANCELLED_MSG
-        # Releasing primary after r1 aborted must NOT have dispatched r2 onto cuda:0.
         assert entered == [("primary", "r1")]
     finally:
         spawn_release.set()
