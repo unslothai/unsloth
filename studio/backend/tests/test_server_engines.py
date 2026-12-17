@@ -1359,7 +1359,8 @@ def test_strata_load_uses_selected_model_storage(tmp_path, monkeypatch, source, 
     if source == "stale-folder":
         folder.mkdir(parents = True)
         (folder / "mmproj-F32.gguf").write_bytes(b"old")
-        (folder / first.name).symlink_to(tmp_path)
+        (tmp_path / "older.gguf").write_bytes(b"older")
+        (folder / first.name).symlink_to(tmp_path / "older.gguf")
     monkeypatch.setattr(
         hf_cache_settings,
         "get_hf_cache_paths",
@@ -1408,7 +1409,8 @@ def test_strata_load_uses_selected_model_storage(tmp_path, monkeypatch, source, 
         None,
     )
     given = argv[argv.index("--model-path") + 1] if "--model-path" in argv else None
-    data = argv[argv.index("--data-dir") + 1] if "--data-dir" in argv else None
+    # Linux Strata finds its original folder by itself, so no --data-dir names it there.
+    data = argv[argv.index("--data-dir") + 1] if "--data-dir" in argv else str(legacy)
     if source in ("file", "folder"):
         assert given == model_path and "--family" not in argv
         return
@@ -1416,8 +1418,9 @@ def test_strata_load_uses_selected_model_storage(tmp_path, monkeypatch, source, 
     if source in ("evicted", "partial", "split-revisions", "legacy", "legacy-part"):
         # Strata's catalog setup: it downloads, or finishes, the build itself.
         assert given is None
-        # Strata finds its original folder by itself, so no --data-dir names it.
-        assert data == (None if source.startswith("legacy") else str(cache / ".unsloth-strata"))
+        assert data == (
+            str(legacy) if source.startswith("legacy") else str(cache / ".unsloth-strata")
+        )
         if source.startswith("legacy"):
             assert (
                 old / (first.name + ".part" if source == "legacy-part" else first.name)
@@ -1427,7 +1430,7 @@ def test_strata_load_uses_selected_model_storage(tmp_path, monkeypatch, source, 
         assert given == str(first)
         return
     assert given == str(folder / first.name)
-    assert data == (None if source.startswith("legacy") else str(cache / ".unsloth-strata"))
+    assert data == (str(legacy) if source.startswith("legacy") else str(cache / ".unsloth-strata"))
     assert (folder / first.name).samefile(first) and (folder / second.name).samefile(second)
     want = [first.name, second.name] + ([reader] if reader else [])
     assert sorted(p.name for p in folder.iterdir()) == sorted(want)
