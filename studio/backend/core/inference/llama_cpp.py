@@ -44910,7 +44910,7 @@ class LlamaCppBackend:
                             self._fit_target_margin_mib(
                                 auto_fit = auto_fit,
                                 fit_target_delta_mib = _fit_target_delta_mib,
-                                floor_mib = _metal_fit_target_floor_mib,
+                                floor_mib = max(_metal_fit_target_floor_mib, _unified_fit_floor_mib),
                             ),
                         ),
                         _sidecar_fit_reserve_eligible_mib,
@@ -46475,7 +46475,9 @@ class LlamaCppBackend:
                                 _spawn_base = self._fit_target_margin_mib(
                                     auto_fit = auto_fit,
                                     fit_target_delta_mib = _fit_target_delta_mib,
-                                    floor_mib = _metal_fit_target_floor_mib,
+                                    floor_mib = max(
+                                        _metal_fit_target_floor_mib, _unified_fit_floor_mib
+                                    ),
                                 )
                                 _weights = None
                                 if _spawn_free and all(f and f > 0 for f in _spawn_free):
@@ -46587,7 +46589,9 @@ class LlamaCppBackend:
                                 self._fit_target_margin_mib(
                                     auto_fit = auto_fit,
                                     fit_target_delta_mib = _fit_target_delta_mib,
-                                    floor_mib = _metal_fit_target_floor_mib,
+                                    floor_mib = max(
+                                        _metal_fit_target_floor_mib, _unified_fit_floor_mib
+                                    ),
                                 ),
                                 _spawn_reserve,
                                 per_device = _spawn_per_device

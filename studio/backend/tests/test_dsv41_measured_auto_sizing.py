@@ -118,12 +118,15 @@ def _auto(
     integrated_cuda,
     n_ctx = 0,
     mmproj_bytes = 0,
+    drafter = False,
 ):
     if integrated_cuda:
         LlamaCppBackend._INTEGRATED_CUDA_IDS[LlamaCppBackend._integrated_cuda_mask_key()] = {0}
     backend, gguf = placement._backend(tmp_path, vulkan = vulkan, memory = memory)
     _dsv41(backend)
-    backend._get_gguf_size_bytes = lambda p: MODEL if "model" in str(p) else 1024
+    backend._get_gguf_size_bytes = lambda p: (
+        DRAFT if "dspark" in str(p) else MODEL if "model" in str(p) else 1024
+    )
     backend._n_layers = 43
     backend._n_experts = 256
     backend._leading_dense_block_count = 0
@@ -146,13 +149,21 @@ def _auto(
     caps.update(placement._CACHE_CAPS_ON)
     caps.update(supports_lazy_mode = True, lazy_mode_flag = "--lazy-mode")
     caps.update(supports_fit_target = True, supports_fit_ctx = True)
+    if drafter:
+        caps.update(supports_dspark = True, supports_kv_unified = True)
+        caps.setdefault("spec_draft_n_max_flag", "--spec-draft-n-max")
     backend.probe_server_capabilities = lambda _b = None: caps
     if mmproj_bytes:
         mmproj = tmp_path / "mmproj-F16.gguf"
         mmproj.write_bytes(b"GGUF")
         backend._resolve_launch_mmproj_path = lambda **kwargs: str(mmproj)
         backend._mmproj_vram_bytes = lambda _path: mmproj_bytes
-    cmd = placement._launch(backend, gguf, n_ctx = n_ctx)["cmd"]
+    kw = {}
+    if drafter:
+        path = tmp_path / "dspark-model-Q8_0.gguf"
+        path.write_bytes(b"draft")
+        kw = dict(speculative_type = "dspark", dspark_draft_path = str(path))
+    cmd = placement._launch(backend, gguf, n_ctx = n_ctx, **kw)["cmd"]
     return cmd, backend
 
 
@@ -213,6 +224,8 @@ def test_an_explicit_context_is_kept(tmp_path):
 
 # gfx1151 (Vulkan, 128 GB): the device free is the 100 GiB GTT heap, not system RAM.
 GTT_FREE_MIB = 101_668
+# DSpark Q8_0 drafter as b_vast's CUDA0 breakdown measured it (7602 MiB weights + 94 MiB).
+DRAFT = int(7696 * MIB)
 MMPROJ = int(1291 * MIB)
 
 
@@ -245,3 +258,27 @@ def test_unreadable_ram_keeps_the_gtt_budget():
     assert lc._unified_ram_cap_mib(True, 0, env = {}) is None
     assert lc._unified_ram_cap_mib(False, 61440, env = {}) is None
     assert lc._unified_ram_cap_mib(True, 61440, env = {}) == 61440
+
+
+def test_gfx1151_gtt_replay_with_drafter_and_projector(tmp_path):
+    """The gfx1151 plan input: one Vulkan device, 101668 MiB free, total 0 (the GTT heap)."""
+    cmd, backend = _auto(tmp_path, mmproj_bytes = MMPROJ, drafter = True, **GFX1151)
+    ctx = int(_flag(cmd, "-c"))
+    slots = int(_flag(cmd, "--parallel", "1"))
+    dense = MODEL - EXPERTS - _NAMED["per_layer_token_embd.weight"]
+    kv = KV_BYTES_PER_TOK_PER_STREAM * ctx * slots
+    compute = backend._compute_buffer_ctx_bytes(ctx, None, n_parallel = slots)
+    # Counted whether or not the plan launches them: the drafter at its file size, the projector.
+    total_mib = (dense + kv + compute + DRAFT + MMPROJ) / MIB
+    reserve = GTT_FREE_MIB - lc._vram_usable_mib(GTT_FREE_MIB, 0, lc._CTX_FIT_VRAM_FRACTION)
+    assert ctx >= 32768, ctx
+    assert total_mib <= GTT_FREE_MIB - max(reserve, 2048), (ctx, slots, total_mib)
+    assert _flag(cmd, "--fit-target") == "2048"
+    # The drafter's reserve rides on top of the margin, the last --fit-target the child reads.
+    last = [cmd[i + 1] for i, t in enumerate(cmd) if t == "--fit-target"][-1]
+    assert "--model-draft" in cmd and float(last) >= 2048 + 8 * 1024
+    # Classified as the shared pool: the same free on a discrete Vulkan card keeps the old margin.
+    discrete = dict(GFX1151, memory = [(0, GTT_FREE_MIB, 131_072)])
+    (tmp_path / "discrete").mkdir()
+    cmd_d, _b = _auto(tmp_path / "discrete", mmproj_bytes = MMPROJ, drafter = True, **discrete)
+    assert "2048" not in [cmd_d[i + 1] for i, t in enumerate(cmd_d) if t == "--fit-target"]
