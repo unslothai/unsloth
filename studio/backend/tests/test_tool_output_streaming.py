@@ -729,7 +729,8 @@ def test_finite_drain_honors_cancel_after_leader_exit(tmp_path):
         [
             "bash",
             "-c",
-            f"( while [ ! -f '{gate}' ]; do echo tick; sleep 0.2; done; "
+            f"( n=0; while [ ! -f '{gate}' ]; do [ $n -ge {int(_GATE_MAX_S / 0.2)} ] && exit 0; "
+            f"n=$((n+1)); echo tick; sleep 0.2; done; "
             f"touch '{sentinel}' ) & echo parent-done",
         ],
         stdout = _sp.PIPE,
