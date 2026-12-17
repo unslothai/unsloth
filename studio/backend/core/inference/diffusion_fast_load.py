@@ -525,8 +525,6 @@ def start_load_prefetch(
             and _switch_on("UNSLOTH_DIFFUSION_NATIVE_CACHE_PREFETCH")
         ):
             from .diffusion_native_cache import resident_prefetch_path
-
-            # A resident RDNA cache hit never opens the dense transformer payloads.
             native = resident_prefetch_path(
                 fam, snapshot, prequant_base_repo or base, native_resident_act
             )
