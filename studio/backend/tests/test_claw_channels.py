@@ -90,7 +90,7 @@ async def test_new_from_the_window_moves_telegram_to_the_new_conversation(claw):
         replies.append(line)
 
     await service.run_command("studio", "/new", reply)
-    assert replies == ["Started a fresh conversation. The old one stays in the Claw window."]
+    assert replies == []
     out = await _sent(fake, seq)
     assert _texts(out) == ["New conversation started from Unsloth Studio."]
     second = store.get_state(conversation.THREAD_STATE_KEY)

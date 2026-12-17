@@ -108,7 +108,9 @@ class CommandRouter:
             await reply(await claw.retry())
         elif command == "/new":
             await claw.new_conversation(origin)
-            await reply("Started a fresh conversation. The old one stays in the Claw window.")
+            # The window shows the empty conversation, as Chat's New chat does: nothing to say.
+            if origin != "studio":
+                await reply("Started a fresh conversation. The old one stays in the Claw window.")
         elif command == "/heartbeat":
             settings = claw.config.setdefault("heartbeat", {})
             if arg.lower() in ("on", "off"):
