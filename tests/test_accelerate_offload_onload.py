@@ -237,7 +237,7 @@ def test_checkpoint_replay_of_forward_onloads(monkeypatch):
     package.__path__ = []
     monkeypatch.setitem(sys.modules, "_onload_pkg", package)
     monkeypatch.setitem(sys.modules, "_onload_pkg._accelerate_onload", onload)
-    tree = ast.parse((MODELS / "_block_compile.py").read_text())
+    tree = ast.parse((MODELS / "_block_compile.py").read_text(encoding = "utf-8"))
     fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_checkpointing")
     ns = {
         "functools": functools,
@@ -287,7 +287,7 @@ def _calls(tree, name):
     "model_file", ["llama", "gemma", "gemma2", "cohere", "granite", "falcon_h1"]
 )
 def test_decode_loops_onload_each_layer(model_file):
-    tree = ast.parse((MODELS / f"{model_file}.py").read_text())
+    tree = ast.parse((MODELS / f"{model_file}.py").read_text(encoding = "utf-8"))
     loops = [
         n
         for n in ast.walk(tree)
@@ -307,14 +307,14 @@ def test_decode_loops_onload_each_layer(model_file):
 
 
 def test_from_pretrained_installs_onload():
-    tree = ast.parse((MODELS / "llama.py").read_text())
+    tree = ast.parse((MODELS / "llama.py").read_text(encoding = "utf-8"))
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "FastLlamaModel")
     fn = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "from_pretrained")
     assert _calls(fn, "install_accelerate_onload")
 
 
 def _decode_graph_eligible():
-    tree = ast.parse((MODELS / "_decode_graphs.py").read_text())
+    tree = ast.parse((MODELS / "_decode_graphs.py").read_text(encoding = "utf-8"))
     fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_eligible")
     ns = {"_SUPPORTED_MODEL_TYPES": {"llama"}}
     exec(compile(ast.Module(body = [fn], type_ignores = []), "_decode_graphs", "exec"), ns)
