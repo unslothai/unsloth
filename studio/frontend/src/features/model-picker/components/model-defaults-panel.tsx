@@ -63,6 +63,7 @@ export function ModelDefaultsPanel({
         <ModelGenerationDefaults
           modelId={target.configId ?? target.id}
           checkpointIds={checkpointIds}
+          variant={quant}
         />
       </div>
       <div className="pt-5">

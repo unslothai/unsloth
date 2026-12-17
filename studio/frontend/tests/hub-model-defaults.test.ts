@@ -153,7 +153,7 @@ test("a failed read of saved sampling keeps the section locked instead of saving
     generation,
     /if \(!loaded \|\| typedSeed === "invalid" \|\| !dirty\) \{?\s*return;?/,
   );
-  assert.match(generation, /\}, \[modelId, checkpointIds, readAttempt\]\);/);
+  assert.match(generation, /\}, \[modelId, checkpointIds, variant, readAttempt\]\);/);
 });
 
 test("resetting Hub sampling hands a model loaded in Chat its recommendation back", () => {
@@ -177,12 +177,18 @@ test("the panel shows each model's own defaults and leaves Chat's live Min P num
   // The resident model's status, or else the edited model's own config: never another model's numbers.
   assert.match(
     panel,
-    /checkpointIds\.some\(\(id\) => statusServesModel\(read\.status, id\)\)\s*\? read\.recommendFor\(reasoningEnabled\)\s*: readUnloadedRecommendedSampling\(/,
+    /checkpointIds\.some\(\(id\) => statusServesModel\(read\.status, id\)\)\s*\? read\.recommendFor\(reasoningEnabled\)\s*: fetchTemplateReasoningSupport\(/,
   );
   const api = read("features/chat/api/recommended-sampling.ts");
   // The load path's resolution (family defaults), not the training config's inference block.
-  assert.match(api, /\/api\/inference\/sampling-defaults\?\$\{new URLSearchParams\(\{ model: modelId, recommended: "true" \}\)\}/);
-  assert.match(api, /recommendedSampling\(inference, defaults\),\s*\.\.\.qwenThinking\(modelId, reasoningEnabled\)/);
+  assert.match(api, /new URLSearchParams\(\{ model: modelId, recommended: "true" \}\)/);
+  assert.match(api, /authFetch\(`\/api\/inference\/sampling-defaults\?\$\{query\}`/);
+  // The thinking table only for a model whose template reasons, and the quant reaches both resolvers.
+  assert.match(api, /model\.supportsReasoning === true\s*\? qwenThinking\(modelId, model\.reasoningEnabled, model\.variant\)/);
+  assert.match(api, /if \(model\.variant\) query\.set\("variant", model\.variant\);/);
+  assert.match(panel, /fetchTemplateReasoningSupport\(modelId, null, controller\.signal\)/);
+  assert.match(panel, /\{ reasoningEnabled, supportsReasoning, variant \}/);
+  assert.match(read("features/model-picker/components/model-defaults-panel.tsx"), /checkpointIds=\{checkpointIds\}\s*variant=\{quant\}/);
   assert.match(panel, /delete patch\.minP;\s*patch\.minPMode = "server-default";/);
   assert.doesNotMatch(panel, /patch\.minP = undefined/);
 });

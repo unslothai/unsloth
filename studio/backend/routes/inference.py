@@ -25471,6 +25471,7 @@ async def get_api_monitor(current_subject: str = Depends(get_current_subject)):
 async def get_sampling_defaults(
     model: str,
     recommended: bool = False,
+    variant: Optional[str] = None,
     current_subject: str = Depends(get_current_subject),
 ):
     """The sampling a /v1 request naming ``model`` gets for every field it leaves out.
@@ -25486,6 +25487,9 @@ async def get_sampling_defaults(
     if recommended:
         from utils.inference.inference_config import _recommended_sampling
 
+        # The quant matters: a low-bit Qwen4 GGUF gets loop-guard sampling.
+        if variant:
+            return await asyncio.to_thread(_recommended_sampling, model, variant)
         return await asyncio.to_thread(_recommended_sampling, model)
     # A kept model answers its own requests: route as the request path does, so the backend getters
     # below read that slot rather than the primary.

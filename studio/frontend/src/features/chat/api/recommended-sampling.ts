@@ -52,13 +52,17 @@ export async function readUnloadedRecommendedSampling(
   modelId: string,
   defaults: InferenceParams,
   qwenThinking: typeof resolveQwenThinkingParams,
-  reasoningEnabled: boolean,
+  model: {
+    reasoningEnabled: boolean;
+    /** From its chat template; the thinking table applies only to a model that reasons. */
+    supportsReasoning: boolean | null;
+    variant?: string | null;
+  },
   signal?: AbortSignal,
 ): Promise<Partial<InferenceParams>> {
-  const res = await authFetch(
-    `/api/inference/sampling-defaults?${new URLSearchParams({ model: modelId, recommended: "true" })}`,
-    { signal },
-  );
+  const query = new URLSearchParams({ model: modelId, recommended: "true" });
+  if (model.variant) query.set("variant", model.variant);
+  const res = await authFetch(`/api/inference/sampling-defaults?${query}`, { signal });
   if (!res.ok) {
     throw new Error(
       await readFastApiError(
@@ -70,7 +74,9 @@ export async function readUnloadedRecommendedSampling(
   const inference = (await res.json()) as Record<string, unknown>;
   return {
     ...recommendedSampling(inference, defaults),
-    ...qwenThinking(modelId, reasoningEnabled),
+    ...(model.supportsReasoning === true
+      ? qwenThinking(modelId, model.reasoningEnabled, model.variant)
+      : null),
   };
 }
 

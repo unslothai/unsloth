@@ -38,6 +38,7 @@ import {
   type PersistedInferenceParams,
 } from "@/features/chat/types/runtime";
 import { useT } from "@/i18n";
+import { fetchTemplateReasoningSupport } from "../api/templates";
 import { toast } from "@/lib/toast";
 import { useEffect, useId, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
@@ -62,7 +63,10 @@ const RECOMMENDED: Sampling = {
 export function ModelGenerationDefaults({
   modelId,
   checkpointIds,
+  variant = null,
 }: {
+  /** The quant being configured: a low-bit GGUF has its own recommendation. */
+  variant?: string | null;
   modelId: string;
   /** Chat's memory is keyed by the exact checkpoint, the repo id or the snapshot path it loaded. */
   checkpointIds: readonly string[];
@@ -121,13 +125,17 @@ export function ModelGenerationDefaults({
         // The status falls back to the resident model, whose recommendation is not this one's.
         checkpointIds.some((id) => statusServesModel(read.status, id))
           ? read.recommendFor(reasoningEnabled)
-          : readUnloadedRecommendedSampling(
-              modelId,
-              DEFAULT_INFERENCE_PARAMS,
-              resolveQwenThinkingParams,
-              reasoningEnabled,
-              controller.signal,
-            ),
+          : fetchTemplateReasoningSupport(modelId, null, controller.signal)
+              .catch(() => null)
+              .then((supportsReasoning) =>
+                readUnloadedRecommendedSampling(
+                  modelId,
+                  DEFAULT_INFERENCE_PARAMS,
+                  resolveQwenThinkingParams,
+                  { reasoningEnabled, supportsReasoning, variant },
+                  controller.signal,
+                ),
+              ),
       )
       .then((next) => {
         if (controller.signal.aborted) return;
@@ -149,7 +157,7 @@ export function ModelGenerationDefaults({
         if (!controller.signal.aborted) setReadFailed(true);
       });
     return () => controller.abort();
-  }, [modelId, checkpointIds, readAttempt]);
+  }, [modelId, checkpointIds, variant, readAttempt]);
 
   const loaded = saved !== undefined;
   const value = (key: keyof Sampling): number =>
