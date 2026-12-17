@@ -34079,7 +34079,7 @@ async def _proxy_to_external_provider(
             client = OpenAICodexClient(
                 access_token,
                 account_id,
-                fast_mode = bool(payload.fast_mode),
+                fast_mode = bool(payload.fast_mode) and (listed_model or {}).get("fast") is not False,
                 refresh_access = _refresh_codex_access,
             )
             try:

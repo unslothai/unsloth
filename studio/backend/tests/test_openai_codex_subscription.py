@@ -3708,3 +3708,18 @@ def test_subscription_usage_route_requires_ui_and_redacts_failures(monkeypatch):
         call()
     assert failure.value.status_code == 502
     assert "private" not in failure.value.detail
+
+
+@pytest.mark.parametrize(
+    "extra, expected",
+    [
+        ({}, None),
+        ({"service_tiers": [{"id": "priority", "name": "fast"}]}, True),
+        ({"service_tiers": [], "additional_speed_tiers": ["fast"]}, True),
+        ({"service_tiers": []}, False),
+        ({"service_tiers": "priority"}, None),
+    ],
+)
+def test_catalog_records_fast_tier_support(extra, expected):
+    model = codex_client._normalize_subscription_model({"slug": "gpt-x", **extra})
+    assert model.get("fast") is expected

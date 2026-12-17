@@ -365,6 +365,15 @@ def _normalize_subscription_model(item: Any) -> dict[str, Any] | None:
         for level in (levels if isinstance(levels, list) else [])
         if isinstance(level, dict) and isinstance(level.get("effort"), str)
     ]
+    tiers, speeds = item.get("service_tiers"), item.get("additional_speed_tiers")
+    # Codex CLI sends priority only to models whose catalog entry offers it.
+    fast = (
+        isinstance(tiers, list)
+        and any(isinstance(tier, dict) and tier.get("id") == "priority" for tier in tiers)
+        or (isinstance(speeds, list) and "fast" in speeds)
+        if isinstance(tiers, list) or isinstance(speeds, list)
+        else None
+    )
     return {
         "id": slug,
         "display_name": display_name if isinstance(display_name, str) and display_name else slug,
@@ -376,6 +385,7 @@ def _normalize_subscription_model(item: Any) -> dict[str, Any] | None:
         ),
         "vision": "image" in modalities if isinstance(modalities, list) else None,
         "reasoning_efforts": efforts,
+        **({} if fast is None else {"fast": fast}),
         # "hide" is presentation only; keep and mark so callers tell not-offered from not-on-plan.
         "listed": item.get("visibility") == "list",
     }
