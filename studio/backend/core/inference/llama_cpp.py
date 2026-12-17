@@ -23310,11 +23310,7 @@ class LlamaCppBackend:
         *,
         avail_mib: Optional[int] = None,
     ) -> bool:
-        """No-GPU child (no GPU enumerated, CPU fallback, devices-disabled retry): whether the whole
-        model, priced in host RAM, exceeds min(available RAM, Windows commit headroom) less the
-        host headroom. The GPU-row checks never see such a launch, so a page-lock of a model larger
-        than RAM went through. Apple Silicon keeps its own working-set check.
-        UNSLOTH_HOST_OVERSIZED_NO_MLOCK=0 turns it off."""
+        """Prices the whole model in host RAM for no-GPU launches, which the GPU-row checks never see."""
         if str(os.environ.get("UNSLOTH_HOST_OVERSIZED_NO_MLOCK", "1")).strip().lower() in (
             "0",
             "false",
@@ -45051,7 +45047,7 @@ class LlamaCppBackend:
                 # Snapshot before the override note is appended, so a re-price appends it once.
                 _host_ram_msg = _offload_msg
 
-                # Set when only the Metal or no-GPU host check found the load oversized: no notice carries the note.
+                # Set when only the Metal or no-GPU host check flagged the load.
                 _metal_oversized_only: list = []
 
                 def _launch_is_oversized() -> bool:

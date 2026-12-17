@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keep model in memory on a host with no usable GPU: Spark 0358 (CUDA gone, "Auto: no GPU could
-be enumerated") launched DeepSeek-V4.1-Flash UD-IQ1_S (217 GB) with --load-mode mmap+mlock. RAM
-reached 0 GB available and the page file grew to 17.7 GB. #24095 keys on a GPU row's shortfall,
-which a launch with no GPU never has. Such a launch and the CPU fallback now price the whole model in host RAM (and Windows commit headroom) and load it pageable."""
-
 from __future__ import annotations
 
 import sys
@@ -115,9 +110,9 @@ def test_opt_outs_keep_the_lock(tmp_path, monkeypatch, env_key, value):
     [
         ("linux", 217.0, 100, None, True),
         ("linux", 60.0, 100, None, False),
-        ("win32", 60.0, 100, 40, True),  # RAM holds it, commit headroom does not
+        ("win32", 60.0, 100, 40, True),
         ("win32", 60.0, 100, 90, False),
-        ("linux", 217.0, None, None, False),  # unreadable RAM keeps the lock as asked
+        ("linux", 217.0, None, None, False),
     ],
 )
 def test_the_host_check(monkeypatch, platform, gguf_gib, avail_gib, commit_gib, want):
@@ -167,7 +162,7 @@ def _vulkan_install(
     [
         (217.0, 100, None, False),
         (20.0, 100, None, True),
-        (60.0, 100, 40, False),  # Windows: past the commit headroom
+        (60.0, 100, 40, False),
     ],
 )
 def test_cpu_fallback_replay_of_an_oversized_model_drops_the_lock(
