@@ -254,3 +254,20 @@ def test_every_card_keeps_the_projector_reserve(tmp_path, monkeypatch, gpu_ids):
     assert "--no-mmproj-offload" not in cmds[0]
     margins = [int(v) for v in h.last(cmds[0], "--fit-target").split(",")]
     assert min(margins) >= 512 + 926 + lc._MMPROJ_FIT_COMPUTE_MIB, margins
+
+
+def test_tensor_parallel_stays_when_its_own_scratch_fits_the_context(tmp_path):
+    # Priced like the tensor planner (no pipeline-split copies), the pool holds 262144 tokens: keep tensor mode.
+    two = ((0, 24_142, 24_576), (1, 24_142, 24_576))
+    backend, gguf = _backend(tmp_path, gguf_bytes = 20 * h.GIB, memory = two)
+    backend._can_estimate_kv = lambda: True
+    backend._estimate_kv_cache_bytes = lambda n_ctx, *a, **kw: n_ctx * 32 * 1024
+    backend._compute_buffer_ctx_bytes = lambda *a, layer_split = False, **kw: (
+        10 * h.GIB if layer_split else h.GIB
+    )
+    backend._context_length = 1048576
+    cmds = h.spawns(
+        backend, gguf, healthy = lambda i, cmd: True, n_ctx = 262144, n_parallel = 4, tensor_parallel = True
+    )
+    assert h.last(cmds[-1], "-c") == "262144"
+    assert h.last(cmds[-1], "--split-mode") == "tensor"

@@ -37626,7 +37626,17 @@ class LlamaCppBackend:
                             <= _tp_required_mib
                             + (
                                 _kv_bytes(effective_ctx)
-                                + _cc_bytes(effective_ctx, len(tp_gpus))
+                                # Tensor mode's own scratch (as _plan_tensor_parallel prices it):
+                                # no pipeline-split copies, which _cc_bytes adds for n_gpus > 1.
+                                + len(tp_gpus)
+                                * self._compute_buffer_ctx_bytes(
+                                    effective_ctx,
+                                    _effective_ubatch,
+                                    _scratch_cache_type_kv,
+                                    flash_attn = planned_flash_attn,
+                                    n_parallel = n_parallel,
+                                    swa_full = swa_full,
+                                )
                                 + max(0, _mtp_bytes(effective_ctx) - _tp_mtp_floor)
                             )
                             / (1024 * 1024)
