@@ -16,10 +16,16 @@ import { CARD_EXTENSIONS, exportCharacter, importCards } from "@/features/charac
 import { listCharacters, updateCharacter } from "@/features/characters/api";
 import {
   ASSISTANT_PREFERENCE_DEFAULTS,
+  type NewAssistantDefaults,
   useAssistantPreferences,
 } from "@/features/characters/assistant-preferences-store";
+import {
+  AssistantSettingsLayout,
+  AssistantToolSettings,
+  ThinkingPicker,
+} from "@/features/characters/components/editor/assistant-defaults-editor";
 import { useCharactersStore } from "@/features/characters/store";
-import type { Character } from "@/features/characters/types";
+import type { AssistantSettings, Character } from "@/features/characters/types";
 import { type TranslationKey, useT } from "@/i18n";
 import { Settings01Icon } from "@/lib/hugeicons-derived";
 import { openFilePicker } from "@/lib/open-file-picker";
@@ -48,7 +54,18 @@ export function AssistantsTab() {
   const pristine =
     prefs.starters === ASSISTANT_PREFERENCE_DEFAULTS.starters &&
     prefs.modelHint === ASSISTANT_PREFERENCE_DEFAULTS.modelHint &&
-    prefs.defaultAssistantId === ASSISTANT_PREFERENCE_DEFAULTS.defaultAssistantId;
+    prefs.defaultAssistantId === ASSISTANT_PREFERENCE_DEFAULTS.defaultAssistantId &&
+    Object.keys(prefs.newDefaults ?? {}).length === 0;
+  const defaults: AssistantSettings = { ...prefs.newDefaults, emoji: "", starters: [] };
+  const setDefaults = (next: AssistantSettings) => {
+    const { webSearch, webFetch, deepResearch, codeTools, mcpTools, thinking, thinkingEffort } = next;
+    const kept: NewAssistantDefaults = { webSearch, webFetch, deepResearch, codeTools, mcpTools, thinking, thinkingEffort };
+    for (const key of Object.keys(kept) as (keyof NewAssistantDefaults)[]) {
+      if (kept[key] === undefined) delete kept[key];
+    }
+    prefs.set({ newDefaults: kept });
+  };
+  const editor = { assistant: defaults, onChange: setDefaults };
   // A deleted default reads as a plain chat, which is what New chat falls back to.
   const defaultId =
     prefs.defaultAssistantId && assistants?.some((a) => a.id === prefs.defaultAssistantId)
@@ -109,6 +126,18 @@ export function AssistantsTab() {
       <SettingsSection title={t("settings.assistants.chatSection")}>
         {toggle("starters", "settings.assistants.starters", "settings.assistants.startersDescription")}
         {toggle("modelHint", "settings.assistants.modelHint", "settings.assistants.modelHintDescription")}
+      </SettingsSection>
+
+      <SettingsSection
+        title={t("settings.assistants.newSection")}
+        description={t("settings.assistants.newSectionDescription")}
+      >
+        <AssistantSettingsLayout.Provider value="settings">
+          <div className="flex flex-col" data-testid="new-assistant-defaults">
+            <AssistantToolSettings {...editor} />
+            <ThinkingPicker {...editor} />
+          </div>
+        </AssistantSettingsLayout.Provider>
       </SettingsSection>
 
       <YourAssistants assistants={assistants} onImport={importAssistants} />

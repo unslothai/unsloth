@@ -10,9 +10,9 @@ import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import { toast } from "@/lib/toast";
 import { SettingsRow } from "@/features/settings/components/settings-row";
 import { SettingsSection } from "@/features/settings/components/settings-section";
-import { AiBrain01Icon } from "@hugeicons/core-free-icons";
+import { DashboardCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { getCharacter, isNotFound, updateCharacter } from "../api";
 import {
@@ -37,7 +37,6 @@ interface Draft {
 
 export function AssistantSettingsPage({ characterId }: { characterId: string }) {
   const t = useT();
-  const navigate = useNavigate();
   const character = useCharactersStore((s) => s.characters[characterId]);
   const [missing, setMissing] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -150,7 +149,7 @@ export function AssistantSettingsPage({ characterId }: { characterId: string }) 
 
           <SettingsSection title={t("characters.assistants.settingsModel")}>
             <SettingsRow
-              icon={<HugeiconsIcon icon={AiBrain01Icon} strokeWidth={2} className={ASSISTANT_ROW_ICON} />}
+              icon={<HugeiconsIcon icon={DashboardCircleIcon} strokeWidth={2} className={ASSISTANT_ROW_ICON} />}
               label={t("characters.assistants.preferredModel")}
               description={t("characters.assistants.preferredModelHint")}
             >
@@ -173,16 +172,6 @@ export function AssistantSettingsPage({ characterId }: { characterId: string }) 
           <SettingsSection title={t("characters.assistants.settingsSampling")}>
             <AssistantSamplingSettings {...props} />
           </SettingsSection>
-          <div className="flex justify-end">
-            <Button
-              size="sm"
-              variant="ghost"
-              className="rounded-full"
-              onClick={() => void navigate({ to: "/characters/$characterId/edit", params: { characterId } })}
-            >
-              {t("characters.actions.edit")}
-            </Button>
-          </div>
         </div>
       </AssistantSettingsLayout.Provider>
     </main>

@@ -174,10 +174,13 @@ test("Settings has an Assistants page: default assistant, chat chips, import and
   assert.match(dialog, /assistants: \(\) =>\s*import\("\.\/tabs\/assistants-tab"\)/);
   assert.match(dialog, /"characters",\s*"assistants",\s*"keyboard-shortcuts",/);
   const tab = read("features/settings/tabs/assistants-tab.tsx");
-  // Sampling depends on the model, and tool defaults are a template's job: the tab sets neither.
-  for (const piece of ["AssistantToolSettings", "AssistantSamplingSettings", "ThinkingPicker"]) {
-    assert.doesNotMatch(tab, new RegExp(`<${piece}\\b`), piece);
+  for (const piece of ["AssistantToolSettings", "ThinkingPicker"]) {
+    assert.match(tab, new RegExp(`<${piece}\\b`), piece);
   }
+  // Sampling depends on the model, so new assistants never get a global sampling default.
+  assert.doesNotMatch(tab, /<AssistantSamplingSettings\b/);
+  assert.match(read("features/characters/assistant-preferences-store.ts"), /const NEW_DEFAULT_KEYS = \["webSearch", "webFetch", "deepResearch", "codeTools", "mcpTools", "thinking", "thinkingEffort"\] as const;/);
+  assert.match(read("features/characters/hooks/use-character-draft.ts"), /assistant: newAssistantSettings\(\)/);
   assert.match(tab, /prefs\.set\(\{ defaultAssistantId: value === PLAIN_CHAT \? null : value \}\)/);
   // A card imported from here becomes an assistant.
   assert.match(tab, /if \(character\.assistant\) continue;\s*const updated = await updateCharacter\(character\.id, \{ assistant: \{ emoji: "", starters: \[\] \} \}\)/);

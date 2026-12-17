@@ -18,7 +18,7 @@ import {
   CodeIcon,
   Download01Icon,
   InternetIcon,
-  LanguageSkillIcon,
+  AiTranslateIcon,
   McpServerIcon,
   MessageMultiple01Icon,
   Telescope02Icon,
@@ -160,7 +160,7 @@ export function AssistantContextSettings(props: SettingsProps) {
           </SelectContent>
         </Select>
       </Field>
-      <Field icon={rowIcon(LanguageSkillIcon)} label={t("characters.assistants.replyLanguage")} hint={t("characters.assistants.replyLanguageHint")}>
+      <Field icon={rowIcon(AiTranslateIcon)} label={t("characters.assistants.replyLanguage")} hint={t("characters.assistants.replyLanguageHint")}>
         <Input
           value={assistant.replyLanguage ?? ""}
           maxLength={100}
