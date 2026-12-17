@@ -170,6 +170,10 @@ if not UNSLOTH_ENABLE_LOGGING:
     )
     # torch >= 2.11: torchao logs failed _C*.so loads (ABI tag/arch) then falls back; harmless.
     logging.getLogger("torchao").addFilter(HideLoggingMessage("Failed to load "))
+    # transformers 5 wrongly says "eetq" when bnb skips every nn.Linear (MoE experts); harmless.
+    logging.getLogger("transformers.integrations.bitsandbytes").addFilter(
+        HideLoggingMessage("You are loading your model using eetq but no linear modules were found")
+    )
     # SyntaxWarning: invalid escape sequence '\.'
     warnings.filterwarnings("ignore", message = "invalid escape sequence", category = SyntaxWarning)
     # PYTORCH_CUDA_ALLOC_CONF is deprecated warning from torch
@@ -9890,6 +9894,65 @@ def fix_cudnn_sdpa_known_bad_shapes():
     )
 
 
+_ROCM_CONCRETE_GFX_ARCH = re.compile(r"^gfx[0-9][0-9a-f]{2,4}$")
+_ROCM_KERNEL_PACK_NAME = re.compile(r"^torch_(.+)\.kpack$", re.IGNORECASE)
+
+
+def _rocm_torch_kernel_arches(torch):
+    """Arches this torch has kernels for: get_arch_list() narrowed to shipped .kpack packs; None if unknown."""
+    try:
+        tokens = {str(a).split(":")[0].strip().lower() for a in (torch.cuda.get_arch_list() or ())}
+        tokens.discard("")
+        if not tokens or any(not _ROCM_CONCRETE_GFX_ARCH.match(t) for t in tokens):
+            return None
+        pack_dir = Path(torch.__file__).parent / ".kpack"
+        if pack_dir.is_dir():
+            packs = set()
+            for entry in pack_dir.iterdir():
+                match = _ROCM_KERNEL_PACK_NAME.match(entry.name)
+                if match:
+                    packs.add(match.group(1).lower())
+            if packs and all(_ROCM_CONCRETE_GFX_ARCH.match(p) for p in packs):
+                tokens &= packs
+        return tokens
+    except Exception:
+        return None
+
+
+def _rocm_device_lacks_torch_kernels(torch, device, arch):
+    arch = str(arch or "").split(":")[0].strip().lower()
+    covered = _rocm_torch_kernel_arches(torch)
+    if not arch or covered is None or arch in covered:
+        return False
+    usable = []
+    try:
+        for i in range(torch.cuda.device_count()):
+            other = str(getattr(torch.cuda.get_device_properties(i), "gcnArchName", ""))
+            other = other.split(":")[0].strip().lower()
+            if other in covered:
+                usable.append(f"{i} ({other})")
+    except Exception:
+        pass
+    hint = " Reinstall Unsloth for this GPU."
+    if usable:
+        # Torch ordinals index into an existing mask, so name the id HIP itself was given.
+        ordinal = int(usable[0].split()[0])
+        mask = os.environ.get("HIP_VISIBLE_DEVICES") or os.environ.get("CUDA_VISIBLE_DEVICES")
+        ids = [x.strip() for x in mask.split(",")] if mask else None
+        hip_id = str(ordinal) if ids is None else (ids[ordinal] if ordinal < len(ids) else None)
+        hint = (
+            f" Set HIP_VISIBLE_DEVICES to {hip_id} before starting Python to use "
+            f"GPU {usable[0]} instead."
+            if hip_id
+            else f" Make GPU {usable[0]} the only visible device before starting Python."
+        )
+    logger.warning(
+        f"Unsloth: GPU {device.index} ({arch}) cannot run this PyTorch build, which has kernels for "
+        f"{', '.join(sorted(covered))} only, so anything run on it will crash.{hint}"
+    )
+    return True
+
+
 def _rocm_windows_broken_sdpa_backends():
     """Fused SDPA backends ("flash", "mem_efficient") failing on this process's Windows ROCm GPU.
 
@@ -9931,6 +9994,9 @@ def _rocm_windows_broken_sdpa_backends():
         arch = torch.cuda.get_device_properties(device).gcnArchName
     except Exception:
         arch_lacks_bf16, arch = (lambda _: True), None
+    # Probing a device the wheel has no kernels for kills the process instead of raising.
+    if _rocm_device_lacks_torch_kernels(torch, device, arch):
+        return []
     # gfx10 claims bf16 it lacks (device_type.arch_lacks_bf16); fp16 is safe everywhere.
     dtype = torch.float16 if arch_lacks_bf16(arch) else torch.bfloat16
     broken = []

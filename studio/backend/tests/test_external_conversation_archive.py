@@ -103,6 +103,48 @@ def test_the_evicting_fit_recalls_the_document_into_the_latest_turn(archive_read
     assert truncation["boundary_anchor"]
 
 
+def test_turns_between_compactions_resend_the_prompt_the_provider_cached(
+    archive_ready, monkeypatch
+):
+    import collections
+
+    from core.inference import llama_cpp
+    from storage import studio_db
+
+    monkeypatch.setattr(llama_cpp, "_STICKY_RECALL", collections.OrderedDict())
+    chat = _chat()
+    _persist(THREAD, chat)
+    sent = []
+    for turn in range(8):
+        fitted, truncation, _ = ri._fit_external_context(chat, _payload(THREAD))
+        assert truncation["fits"]
+        sent.append((fitted, truncation["dropped_messages"]))
+        reply = {"role": "assistant", "content": f"answer {turn} " + "word " * 120}
+        ask = {"role": "user", "content": f"And what about the ward on floor {turn}?"}
+        for offset, message in enumerate((reply, ask)):
+            studio_db.upsert_chat_message(
+                {
+                    "id": f"{THREAD}-later-{turn}-{offset}",
+                    "threadId": THREAD,
+                    "role": message["role"],
+                    "content": [{"type": "text", "text": message["content"]}],
+                    "metadata": {"custom": {"contextTruncation": truncation}}
+                    if offset == 0
+                    else {},
+                    "createdAt": 100 + 2 * turn + offset,
+                }
+            )
+        chat = [*chat, reply, ask]
+
+    pairs = list(zip(sent, sent[1:]))
+    kept = [(before, after) for (before, cut), (after, later) in pairs if cut == later]
+    assert len(kept) >= 2
+    for before, after in kept:
+        assert "<recalled_conversation>" in json.dumps(before)
+        assert after[: len(before)] == before
+    assert len(kept) < len(pairs)
+
+
 def test_an_attached_document_from_an_evicted_turn_is_searchable(archive_ready):
     messages = _chat()
     _persist(THREAD, messages)

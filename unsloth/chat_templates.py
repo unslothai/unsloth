@@ -3202,7 +3202,7 @@ def to_sharegpt(
 
 
 def get_ollama_eos_tokens(tokenizer, extra_eos_tokens = []):
-    # Non-special HTML tags (Gemma's `<b>`, `<table>`) are answer text, never turn delimiters.
+    # Non-special added tokens stop only if markup-shaped (`<think>`, `[INST]`); LFM2's `python`, Gemma's `<b>` are answer text.
     html_tags = {
         "a", "abbr", "article", "b", "blockquote", "body", "br", "button", "caption", "cite",
         "code", "dd", "del", "div", "dl", "dt", "em", "figcaption", "figure", "footer", "form",
@@ -3211,11 +3211,13 @@ def get_ollama_eos_tokens(tokenizer, extra_eos_tokens = []):
         "q", "script", "section", "small", "span", "strong", "style", "sub", "sup", "table",
         "tbody", "td", "tfoot", "th", "thead", "title", "tr", "u", "ul",
     }
-    added_tokens_decoder = [
-        str(x) for x in tokenizer.added_tokens_decoder.values()
-        if getattr(x, "special", True)
-        or not (str(x).startswith("<") and str(x).endswith(">") and str(x)[1:-1].lstrip("/") in html_tags)
-    ]
+    def is_turn_delimiter(token):
+        text = str(token)
+        if getattr(token, "special", True): return True
+        if text.startswith("[") and text.endswith("]"): return True
+        return text.startswith("<") and text.endswith(">") and text[1:-1].lstrip("/") not in html_tags
+
+    added_tokens_decoder = [str(x) for x in tokenizer.added_tokens_decoder.values() if is_turn_delimiter(x)]
 
     # Longest first, never through a set: the collapse below rewrites joined_text as it goes,
     # so a family member must be seen before any shorter token sharing its prefix (`<unused0>`

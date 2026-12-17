@@ -20,6 +20,8 @@ export type McpImageInputMapping = {
 export type McpOauthCallbackHost = "127.0.0.1" | "localhost";
 export const DEFAULT_MCP_OAUTH_CALLBACK_HOST: McpOauthCallbackHost = "127.0.0.1";
 
+export type SlackPermission = "private" | "messages" | "send" | "upload";
+
 export interface McpServerConfig {
   id: string;
   builtin_id: string | null;
@@ -33,12 +35,18 @@ export interface McpServerConfig {
   oauth_callback_host?: McpOauthCallbackHost | null;
   image_input_mappings?: McpImageInputMapping[];
   image_mappings_active?: boolean;
+  connector_id?: string | null;
+  oauth_flow?: "web" | null;
+  slack_permissions?: SlackPermission[] | null;
+  disabled_tools?: string[];
   probe_error?: string | null;
   created_at: string;
   updated_at: string;
 }
 
 export interface McpServerProbeResult {
+  discord_app?: { application_id: string; message_content: boolean } | null;
+  sign_in_required?: boolean;
   ok: boolean;
   tool_count: number;
   error: string | null;
@@ -167,7 +175,7 @@ let mcpServerSettlementListRequest: {
   promise: Promise<McpServerConfig[]>;
 } | null = null;
 
-async function mcpRequest<T>(
+export async function mcpRequest<T>(
   path: string,
   init?: { method?: string; body?: object },
 ): Promise<T> {
@@ -180,9 +188,17 @@ async function mcpRequest<T>(
   if (response.status === 204) return undefined as T;
   const json = await response.json().catch(() => null);
   if (!response.ok) {
-    throw new Error(formatApiErrorBody(json) ?? `Request failed (${response.status})`);
+    throw Object.assign(
+      new Error(formatApiErrorBody(json) ?? `Request failed (${response.status})`),
+      { status: response.status },
+    );
   }
   return json as T;
+}
+
+export function mcpErrorStatus(error: unknown): number | undefined {
+  const status = (error as { status?: unknown } | null)?.status;
+  return typeof status === "number" ? status : undefined;
 }
 
 export function listMcpServers({
@@ -247,6 +263,9 @@ export function createMcpServer(payload: {
   oauthClientSecret?: string;
   oauthCallbackHost?: McpOauthCallbackHost | null;
   imageInputMappings?: McpImageInputMapping[];
+  connectorId?: string | null;
+  slackPermissions?: SlackPermission[];
+  oauthFlow?: "web" | null;
 }): Promise<McpServerConfig> {
   return trackMcpServerMutation(
     mcpRequest("/", {
@@ -261,6 +280,9 @@ export function createMcpServer(payload: {
         oauth_client_secret: payload.oauthClientSecret ?? null,
         oauth_callback_host: payload.oauthCallbackHost ?? null,
         image_input_mappings: payload.imageInputMappings ?? [],
+        connector_id: payload.connectorId ?? null,
+        slack_permissions: payload.slackPermissions,
+        oauth_flow: payload.oauthFlow ?? null,
       },
     }),
   );
@@ -280,6 +302,9 @@ export function updateMcpServer(
     oauthClientSecret?: string;
     oauthCallbackHost?: McpOauthCallbackHost | null;
     imageInputMappings?: McpImageInputMapping[];
+    oauthFlow?: "web" | null;
+    slackPermissions?: SlackPermission[];
+    disabledTools?: string[];
   },
 ): Promise<McpServerConfig> {
   const body: Record<string, unknown> = {};
@@ -297,14 +322,19 @@ export function updateMcpServer(
     body.oauth_callback_host = payload.oauthCallbackHost;
   if (payload.imageInputMappings !== undefined)
     body.image_input_mappings = payload.imageInputMappings;
+  if (payload.oauthFlow !== undefined) body.oauth_flow = payload.oauthFlow;
+  if (payload.slackPermissions !== undefined) body.slack_permissions = payload.slackPermissions;
+  if (payload.disabledTools !== undefined)
+    body.disabled_tools = payload.disabledTools;
   return trackMcpServerMutation(
     mcpRequest(`/${serverId}`, { method: "PUT", body }),
   );
 }
 
-export function deleteMcpServer(serverId: string): Promise<void> {
+export function deleteMcpServer(serverId: string, ifUpdatedAt?: string): Promise<void> {
+  const condition = ifUpdatedAt ? `?if_updated_at=${encodeURIComponent(ifUpdatedAt)}` : "";
   return trackMcpServerMutation(
-    mcpRequest(`/${serverId}`, { method: "DELETE" }),
+    mcpRequest(`/${serverId}${condition}`, { method: "DELETE" }),
   );
 }
 
@@ -316,10 +346,20 @@ export function refreshMcpServerTools(
   }).then(settleMcpProbe);
 }
 
+export interface McpServerToolInfo {
+  name: string;
+  inputSchema?: unknown;
+  title?: string | null;
+  description?: string;
+  readOnly?: boolean;
+  destructive?: boolean;
+}
+
 export function listMcpServerTools(
   serverId: string,
-): Promise<{ name: string; inputSchema?: unknown }[]> {
-  return mcpRequest(`/${serverId}/tools`);
+  options: { permissions?: boolean } = {},
+): Promise<McpServerToolInfo[]> {
+  return mcpRequest(`/${serverId}/tools${options.permissions ? "?permissions=true" : ""}`);
 }
 
 export interface ResearchMcpTool {

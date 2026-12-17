@@ -1252,8 +1252,8 @@ export function selectedToolsRunInStudio(
   state: Parameters<typeof codeToolsOn>[0] &
     Pick<
       ReturnType<typeof useChatRuntimeStore.getState>,
-      "toolsEnabled" | "deepResearchEnabled"
-    > = useChatRuntimeStore.getState(),
+      "toolsEnabled" | "deepResearchEnabled" | "mcpEnabledForChat"
+    > & { enabledMcpServers: number },
 ): boolean {
   const external = parseExternalModelId(state.params.checkpoint);
   const provider = external
@@ -1263,6 +1263,8 @@ export function selectedToolsRunInStudio(
     : undefined;
   return selectToolsRunInStudio({
     toolsEnabled: state.toolsEnabled,
+    mcpEnabledForChat: state.mcpEnabledForChat,
+    enabledMcpServers: state.enabledMcpServers,
     codeToolsEnabled: codeToolsOn(state),
     deepResearchEnabled: state.deepResearchEnabled,
     external: Boolean(external),
@@ -3211,7 +3213,9 @@ function useStudioRuntimeAdapters(
                 visibleThreadId === remoteId) &&
               store.activeThreadId !== remoteId
             ) {
-              store.setActiveThreadId(remoteId);
+              store.setActiveThreadId(remoteId, {
+                draftMaterialized: store.activeThreadId === null,
+              });
             }
           }
           const existingMessage = await getStoredChatMessage(
@@ -3600,6 +3604,8 @@ function ThreadNewChatSwitch({
     );
     if (!returningToOwnChat) {
       switchState.nonceThread = null;
+      // Both drafts have no thread id, so setActiveThreadId cannot see this switch.
+      useChatRuntimeStore.getState().resetDraftCodexFastMode();
     }
     const shouldClearAttachments = switchState.hasSwitched;
     const clearAfterSwitch =

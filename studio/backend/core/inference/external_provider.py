@@ -57,6 +57,8 @@ _TEMPLATE_APPLYING_PROVIDERS = frozenset({"vllm", "llama_cpp", "ollama", "custom
 
 # only vLLM and llama.cpp document both continuation flags on /v1/chat/completions.
 CONTINUATION_FLAG_PROVIDERS = frozenset({"vllm", "llama_cpp", "unsloth_studio"})
+# SGLang also documents both continuation flags, which the set above leaves out.
+_SERVED_AS_OWNERS = {"llamacpp": "llama_cpp", "vllm": "vllm", "sglang": "sglang"}
 
 # Custom may reject include_usage, so it is left out (request_usage opts in).
 _USAGE_STREAM_OPTION_PROVIDERS = frozenset(
@@ -120,9 +122,12 @@ _served_windows: dict[tuple[str, str, str, str], tuple[float, Optional[int]]] = 
 # Gateway catalogue windows, display only: no include_usage (Mistral rejects it) and no max_tokens sizing.
 _listed_windows: dict[tuple[str, str, str, str], tuple[float, Optional[int]]] = {}
 _progress_servers: dict[tuple[str, str, str, str], tuple[float, bool]] = {}
+_served_owners: dict[tuple[str, str, str, str], tuple[float, Optional[str]]] = {}
 _PROMPT_PROGRESS_OWNERS = frozenset({"llamacpp", "strata"})
 _served_templates: dict[tuple[str, str, str, str], tuple[float, Optional[str]]] = {}
-_served_engines: dict[tuple[str, str, str], tuple[float, Optional[str], Optional[str]]] = {}
+_served_engines: dict[
+    tuple[str, str, str], tuple[float, Optional[str], Optional[str], Optional[str]]
+] = {}
 _served_versions: dict[tuple[str, str], tuple[float, bool]] = {}
 _served_vision: dict[tuple[str, str, str, str], tuple[float, Optional[bool]]] = {}
 _served_ollama: dict[tuple[str, str], tuple[float, bool]] = {}
@@ -978,6 +983,12 @@ def _vllm_takes_full_effort(version: Any) -> bool:
         return False
 
 
+def _served_as_kind(props: Any, owner: Any) -> Optional[str]:
+    if isinstance(props, dict) and isinstance(props.get("default_generation_settings"), dict):
+        return "llama_cpp"
+    return _SERVED_AS_OWNERS.get(owner) if isinstance(owner, str) else None
+
+
 def _vllm_reasoning_turns(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """vLLM 0.17+ reads a past turn's thinking from `reasoning` alone, 0.12-0.14 from `reasoning_content`
     (chat_utils.py), so both go out and either server version keeps it."""
@@ -1790,6 +1801,7 @@ class ExternalProviderClient:
                 self.base_url = self.base_url[: -len("/openai")]
         self.api_key = api_key
         self._engine = None
+        self._served_as: Optional[str] = None
         self._timeout = httpx.Timeout(timeout, connect = 10.0)
         # Generous read timeout for reasoning pauses, but a dead upstream must error, not hang forever.
         self._stream_timeout = httpx.Timeout(timeout, connect = 10.0, read = 300.0)
@@ -2073,39 +2085,40 @@ class ExternalProviderClient:
                 yield line
             return
 
-        # Both set: servers reject continuing while a generation prompt is asked for. Strict
-        # endpoints 400 on unknown fields, so only the two documented providers get it.
-        _continue_body = (
-            {"continue_final_message": True, "add_generation_prompt": False}
-            if continue_final_message and self.provider_type in CONTINUATION_FLAG_PROVIDERS
-            else {}
-        )
-
         if (
             self.provider_type == "custom"
             and self._engine is None
-            and any(
-                value is not None
-                for value in (
-                    top_k,
-                    min_p,
-                    repetition_penalty,
-                    enable_thinking,
-                    reasoning_effort,
-                    preserve_thinking,
+            and (
+                continue_final_message
+                or any(
+                    value is not None
+                    for value in (
+                        top_k,
+                        min_p,
+                        repetition_penalty,
+                        enable_thinking,
+                        reasoning_effort,
+                        preserve_thinking,
+                    )
                 )
             )
         ):
             await self.served_engine(model)
+        served_kind = self._served_as or self.provider_type
+        # Continuing rejects add_generation_prompt; strict endpoints 400 on unknown fields.
+        _continue_body = (
+            {"continue_final_message": True, "add_generation_prompt": False}
+            if continue_final_message
+            and (self.provider_type in CONTINUATION_FLAG_PROVIDERS or self._served_as)
+            else {}
+        )
         provider_info = self._info()
         max_temperature = provider_info.get("max_temperature")
         if max_temperature is not None and temperature is not None:
             temperature = min(temperature, max_temperature)
         body: dict[str, Any] = {
             "model": model,
-            "messages": _vllm_reasoning_turns(messages)
-            if self.provider_type == "vllm"
-            else messages,
+            "messages": _vllm_reasoning_turns(messages) if served_kind == "vllm" else messages,
             "stream": stream,
             "presence_penalty": presence_penalty,
             **_continue_body,
@@ -2122,7 +2135,9 @@ class ExternalProviderClient:
             or self.request_usage
             or (
                 self.provider_type == "custom"
-                and (self._engine is not None or self._known_served_window(model))
+                and (
+                    self._engine is not None or self._served_as or self._known_served_window(model)
+                )
             )
         ):
             body["stream_options"] = {"include_usage": True}
@@ -2142,7 +2157,7 @@ class ExternalProviderClient:
         if min_p is not None:
             body["min_p"] = min_p
         if repetition_penalty is not None:
-            body[_REPETITION_PENALTY_BODY_KEY.get(self.provider_type, "repetition_penalty")] = (
+            body[_REPETITION_PENALTY_BODY_KEY.get(served_kind, "repetition_penalty")] = (
                 repetition_penalty
             )
 
@@ -2152,7 +2167,7 @@ class ExternalProviderClient:
 
         if preserve_thinking is not None and (
             self.provider_type in ("llama_cpp", "vllm")
-            or (self._engine is not None and self.reasoning_config is None)
+            or ((self._engine is not None or self._served_as) and self.reasoning_config is None)
         ):
             body["chat_template_kwargs"] = {"preserve_thinking": preserve_thinking}
 
@@ -2190,7 +2205,7 @@ class ExternalProviderClient:
                 body.pop("reasoning_effort", None)
         elif provider_info.get("supports_chat_template_kwargs"):
             controls = await self_hosted_template_controls(
-                self, self.provider_type, enable_thinking, reasoning_effort
+                self, served_kind, enable_thinking, reasoning_effort
             )
             effort = controls.pop("reasoning_effort", None)
             if controls:
@@ -8011,6 +8026,7 @@ class ExternalProviderClient:
             time.monotonic() + _SERVED_WINDOW_TTL_S,
             entry.get("owned_by") in _PROMPT_PROGRESS_OWNERS,
         )
+        _served_owners[key] = (time.monotonic() + _SERVED_WINDOW_TTL_S, entry.get("owned_by"))
         window = _reported_window(entry)
         parent = entry.get("parent")
         if window is None and isinstance(parent, str) and parent in by_id:
@@ -8041,7 +8057,7 @@ class ExternalProviderClient:
 
     async def served_vllm_takes_full_effort(self) -> bool:
         """Read GET /version once a minute; an unreadable answer keeps the low | medium | high subset."""
-        if self.provider_type != "vllm":
+        if "vllm" not in (self.provider_type, self._served_as):
             return False
         now = time.monotonic()
         key = (self.base_url, self._credential_digest())
@@ -8116,7 +8132,7 @@ class ExternalProviderClient:
             elif key in _ollama_last_windows or not failed:
                 # /api/ps lists a model only while it is loaded.
                 return _ollama_last_windows.get(key)
-        for cache in (_served_windows, _listed_windows, _progress_servers):
+        for cache in (_served_windows, _listed_windows, _progress_servers, _served_owners):
             for stale in [k for k, (expiry, _) in cache.items() if expiry <= now]:
                 del cache[stale]
         _served_windows[key] = (now + _SERVED_WINDOW_TTL_S, window)
@@ -8156,16 +8172,23 @@ class ExternalProviderClient:
         from core.inference.providers import get_provider_info
 
         info = get_provider_info(self.provider_type) or {}
-        if self._engine is None:
+        if self._engine is None and self._served_as is None:
             return info
         return {
             **info,
-            "body_omit": self._engine.body_omit,
+            "body_omit": self._engine.body_omit if self._engine is not None else (),
             "supports_chat_template_kwargs": self.reasoning_config is None,
         }
 
+    async def _served_owner(self, model: str) -> Optional[str]:
+        key = (self.provider_type, self.base_url, self._credential_digest(), model)
+        cached = _served_owners.get(key)
+        if cached is None or cached[0] <= time.monotonic():
+            await self.served_context_window(model)
+            cached = _served_owners.get(key)
+        return cached[1] if cached is not None and cached[0] > time.monotonic() else None
+
     async def served_engine(self, model: str) -> tuple[Optional[Any], Optional[str]]:
-        """(engine, chat template) of a custom server, cached for a minute."""
         if self.provider_type != "custom" or self.api_type != "chat_completions":
             return None, None
         from core.inference.engine_specs import SERVER_ENGINES, identify
@@ -8175,34 +8198,50 @@ class ExternalProviderClient:
         cached = _served_engines.get(key)
         if cached is not None and cached[0] > now:
             self._engine = SERVER_ENGINES.get(cached[1])
+            self._served_as = cached[3]
             return self._engine, cached[2]
         root = self.base_url.removesuffix("/v1")
         paths = {engine.fingerprint[0] for engine in SERVER_ENGINES.values() if engine.fingerprint}
-        bodies: dict[str, Any] = {}
-        for path in sorted(paths | {"/props"}):
-            try:
-                response = await _client().get(
-                    root + path,
-                    params = {"model": model} if path == "/props" else None,
-                    headers = self._auth_headers(),
-                    timeout = _SERVED_WINDOW_TIMEOUT_S,
-                )
-                if response.status_code == 200:
-                    bodies[path] = response.json()
-            except httpx.ConnectError:
-                return None, None
-            except (httpx.HTTPError, ValueError):
-                continue
+        urls = {path: root + path for path in sorted(paths | {"/props"})}
+
+        async def probe(path: str, url: str):
+            response = await _client().get(
+                url,
+                params = {"model": model} if path == "/props" else None,
+                headers = self._auth_headers(),
+                timeout = _SERVED_WINDOW_TIMEOUT_S,
+            )
+            return response.json() if response.status_code == 200 else None
+
+        *results, owner = await asyncio.gather(
+            *(probe(path, url) for path, url in urls.items()),
+            self._served_owner(model),
+            return_exceptions = True,
+        )
+        if any(isinstance(result, httpx.ConnectError) for result in results):
+            return None, None
+        bodies = {
+            path: result
+            for path, result in zip(urls, results)
+            if result is not None and not isinstance(result, BaseException)
+        }
         engine = identify(
             lambda path: bodies.get(path) if isinstance(bodies.get(path), dict) else None
         )
         props = bodies.get("/props")
         template = props.get("chat_template") if isinstance(props, dict) else None
         template = template if isinstance(template, str) and template.strip() else None
+        served_as = None if engine is not None else _served_as_kind(props, owner)
         for stale in [k for k, (expiry, *_) in _served_engines.items() if expiry <= now]:
             del _served_engines[stale]
-        _served_engines[key] = (now + _SERVED_WINDOW_TTL_S, engine.id if engine else None, template)
+        _served_engines[key] = (
+            now + _SERVED_WINDOW_TTL_S,
+            engine.id if engine else None,
+            template,
+            served_as,
+        )
         self._engine = engine
+        self._served_as = served_as
         return engine, template
 
     async def served_chat_template(self, model: str) -> Optional[str]:

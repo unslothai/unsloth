@@ -119,6 +119,14 @@ function TrainingMethodSelect() {
         s.modelFormat !== "gguf" &&
         isGrpoSupported(s.modelType, deviceType, s)),
   );
+  // DPO / ORPO / KTO share GRPO's scope: text models on a GPU.
+  const preferenceAvailable = useTrainingConfigStore(
+    (s) =>
+      s.trainingMethod === "preference" ||
+      (!cpuTrainingHost &&
+        s.modelFormat !== "gguf" &&
+        isGrpoSupported(s.modelType, deviceType, s)),
+  );
   const activeMeta = TRAINING_METHOD_META[trainingMethod];
   const activeLabel = activeMeta ? t(activeMeta.labelKey) : trainingMethod;
   return (
@@ -134,7 +142,7 @@ function TrainingMethodSelect() {
         )}
         data-tour="studio-method"
       >
-        <span className="flex items-center gap-1.5">
+        <span className="flex min-w-0 items-center gap-1.5">
           <span
             aria-hidden="true"
             className={cn(
@@ -157,6 +165,8 @@ function TrainingMethodSelect() {
         {TRAINING_METHOD_ORDER.filter(
           (method) =>
             (method !== "grpo" || (grpoAvailable && !isDecision)) &&
+            (method !== "preference" ||
+              (preferenceAvailable && !isDecision)) &&
             (!isDecision ||
               method === "lora" ||
               method === "full" ||

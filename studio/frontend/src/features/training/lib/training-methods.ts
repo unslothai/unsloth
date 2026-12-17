@@ -6,6 +6,7 @@ import type {
   ModelType,
   TrainingMethod,
 } from "@/types/training";
+import type { PreferenceMethod } from "@/config/training";
 import type { DecisionLayout } from "../api/models-api";
 import type { LoraVariant } from "../types/config";
 
@@ -16,6 +17,8 @@ const BACKEND_TRAINING_TYPE: Record<TrainingMethod, string> = {
   cpt: "Continued Pretraining",
   // The API takes "GRPO" and stores it as a LoRA/QLoRA run with rl_method "grpo".
   grpo: "GRPO",
+  // DPO / ORPO / KTO: a LoRA/QLoRA run; the request's rl_method names the objective.
+  preference: "LoRA/QLoRA",
 };
 
 const TRAINING_METHOD_LABELS: Record<TrainingMethod, string> = {
@@ -24,6 +27,7 @@ const TRAINING_METHOD_LABELS: Record<TrainingMethod, string> = {
   full: "Full",
   cpt: "CPT",
   grpo: "GRPO",
+  preference: "Preference",
 };
 
 export function toBackendTrainingType(trainingMethod: TrainingMethod): string {
@@ -60,7 +64,8 @@ export function isTrainingLoraVariantSupportedOnDevice(
     trainingMethod === "qlora" ||
     trainingMethod === "lora" ||
     trainingMethod === "cpt" ||
-    trainingMethod === "grpo";
+    trainingMethod === "grpo" ||
+    trainingMethod === "preference";
   return (
     deviceType !== "mac" ||
     !usesAdapter ||
@@ -75,6 +80,14 @@ export function parseBackendTrainingMethod(
 ): TrainingMethod {
   if (rlMethod === "grpo" || trainingType === "GRPO") {
     return "grpo";
+  }
+  if (
+    isPreferenceMethod(rlMethod) ||
+    trainingType === "DPO" ||
+    trainingType === "ORPO" ||
+    trainingType === "KTO"
+  ) {
+    return "preference";
   }
   if (trainingType === "Continued Pretraining") {
     return "cpt";
@@ -98,6 +111,13 @@ export function isGrpoSupported(
     !flags.isAudioModel &&
     !flags.isEmbeddingModel
   );
+}
+
+/** DPO / ORPO / KTO in Studio: the same text-only GPU scope as GRPO. */
+export const isPreferenceSupported = isGrpoSupported;
+
+export function isPreferenceMethod(value: unknown): value is PreferenceMethod {
+  return value === "dpo" || value === "orpo" || value === "kto";
 }
 
 export function isRawTextDatasetFormat(datasetFormat: DatasetFormat): boolean {

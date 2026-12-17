@@ -1067,6 +1067,42 @@ def test_missing_path_hint_generalizes_beyond_convention_prefixes():
     assert "'report.csv', not '/var/data/report.csv'" in _missing_path_hint(bash_err)
 
 
+def test_missing_path_hint_under_full_access_never_claims_a_sandbox():
+    err = "FileNotFoundError: [Errno 2] No such file or directory: '/home/user/notes.txt'"
+    hint = _missing_path_hint(err, full_access = True)
+    assert "sandbox" not in hint.replace("not a sandbox", "")
+    assert "Full access is on" in hint
+    assert "relative path" not in hint
+    bash_err = "cat: /var/data/report.csv: No such file or directory"
+    bash_hint = _missing_path_hint(bash_err, full_access = True)
+    assert "'/var/data/report.csv' does not exist on this machine" in bash_hint
+    assert "listing '/var/data'" in bash_hint
+    workdir = "/srv/projroot/session_area"
+    inside = f"FileNotFoundError: [Errno 2] No such file or directory: '{workdir}/a.csv'"
+    assert _missing_path_hint(inside, workdir, full_access = True) == ""
+    assert _missing_path_hint("FileNotFoundError: 'local.txt'", full_access = True) == ""
+    assert _missing_path_hint("", full_access = True) == ""
+
+
+def test_full_access_hint_names_a_windows_path_bash_unquoted(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    err = (
+        "Exit code 2:\n"
+        "dir: cannot access '/s': No such file or directory\n"
+        "dir: cannot access 'E:GamesHarryPotterOrderOfPhoenix': No such file or directory\n"
+    )
+    hint = _missing_path_hint(err, full_access = True)
+    assert "'E:GamesHarryPotterOrderOfPhoenix'" in hint
+    assert "'E:/folder'" in hint
+    assert 'cmd //c "dir /s ..."' in hint
+    assert "does not exist in this sandbox" not in hint
+    quoted = "FileNotFoundError: [Errno 2] No such file or directory: 'C:\\Users\\me\\x.txt'"
+    assert "drops unquoted backslashes" not in _missing_path_hint(quoted, full_access = True)
+    plain = "ls: cannot access 'missing.txt': No such file or directory"
+    assert _missing_path_hint(plain, full_access = True) == ""
+    assert "does not exist in this sandbox" in _missing_path_hint(err)
+
+
 def test_missing_path_hint_respects_project_workdir():
     # Project sessions run outside ~/studio_sandbox; a miss inside the project is local.
     workdir = "/srv/projroot/session_area"
@@ -1214,6 +1250,29 @@ def test_bash_exec_missing_path_hint():
         "cat /mnt/data/definitely_missing.txt", timeout = 60, output_callback = lambda _t: None
     )
     assert streamed == baseline
+
+
+def test_bash_exec_missing_path_hint_under_full_access():
+    result = _bash_exec("cat /mnt/data/definitely_missing.txt", timeout = 60, disable_sandbox = True)
+    assert "No such file or directory" in result
+    assert "Full access is on" in result
+    assert "in this sandbox" not in result
+
+
+def test_mangled_drive_hint_is_windows_only(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    err = "cat: a:b: No such file or directory"
+    assert "backslashes" not in _missing_path_hint(err, full_access = True)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason = "Git Bash on a Windows host (#23910)")
+def test_bash_exec_full_access_unquoted_windows_path_hint():
+    result = _bash_exec(
+        "dir /s E:\\Games\\HarryPotterOrderOfPhoenix", timeout = 60, disable_sandbox = True
+    )
+    assert "E:GamesHarryPotterOrderOfPhoenix" in result
+    assert "drops unquoted backslashes" in result
+    assert "in this sandbox" not in result
 
 
 def test_bash_exec_local_failure_gets_no_hint():

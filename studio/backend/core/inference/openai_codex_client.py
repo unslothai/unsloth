@@ -365,6 +365,14 @@ def _normalize_subscription_model(item: Any) -> dict[str, Any] | None:
         for level in (levels if isinstance(levels, list) else [])
         if isinstance(level, dict) and isinstance(level.get("effort"), str)
     ]
+    tiers, speeds = item.get("service_tiers"), item.get("additional_speed_tiers")
+    fast = (
+        isinstance(tiers, list)
+        and any(isinstance(tier, dict) and tier.get("id") == "priority" for tier in tiers)
+        or (isinstance(speeds, list) and "fast" in speeds)
+        if isinstance(tiers, list) or isinstance(speeds, list)
+        else None
+    )
     return {
         "id": slug,
         "display_name": display_name if isinstance(display_name, str) and display_name else slug,
@@ -376,6 +384,7 @@ def _normalize_subscription_model(item: Any) -> dict[str, Any] | None:
         ),
         "vision": "image" in modalities if isinstance(modalities, list) else None,
         "reasoning_efforts": efforts,
+        **({} if fast is None else {"fast": fast}),
         # "hide" is presentation only; keep and mark so callers tell not-offered from not-on-plan.
         "listed": item.get("visibility") == "list",
     }
@@ -473,6 +482,53 @@ def forget_subscription_models(provider_id: str) -> None:
     _stale_catalogs.discard(provider_id)
 
 
+def _subscription_headers(token: str, account: str) -> dict[str, str]:
+    return {
+        "Authorization": f"Bearer {token}",
+        "chatgpt-account-id": account,
+        "originator": OPENAI_CODEX_ORIGINATOR,
+        "User-Agent": OPENAI_CODEX_USER_AGENT,
+        "Accept": "application/json",
+    }
+
+
+async def subscription_usage(provider_id: str) -> list[dict]:
+    token, account = await codex_auth.resolve_access(provider_id)
+    async with _create_http_client() as client:
+        for attempt in range(2):
+            response = await client.get(
+                "https://chatgpt.com/backend-api/wham/usage",
+                headers = _subscription_headers(token, account),
+                timeout = 10,
+            )
+            if response.status_code != 401 or attempt:
+                break
+            token, account = await codex_auth.resolve_access(
+                provider_id, force_refresh = True, expected_access_token = token
+            )
+        response.raise_for_status()
+        limits = response.json().get("rate_limit")
+
+    windows = []
+    for key in ("primary_window", "secondary_window"):
+        window = limits.get(key) if isinstance(limits, dict) else None
+        if not isinstance(window, dict):
+            continue
+        used = window.get("used_percent")
+        duration = window.get("limit_window_seconds")
+        reset = window.get("reset_at")
+        if type(used) not in (int, float) or not 0 <= used <= 100:
+            continue
+        windows.append(
+            {
+                "used_percent": used,
+                "seconds": duration if type(duration) is int and duration > 0 else None,
+                "reset_at": reset if type(reset) is int and 0 < reset < 10**11 else None,
+            }
+        )
+    return windows
+
+
 async def list_subscription_models(
     provider_id: str,
     access_token: str,
@@ -498,20 +554,11 @@ async def list_subscription_models(
     )
     url = _validated_models_url()
 
-    def _headers(token: str, account: str) -> dict[str, str]:
-        return {
-            "Authorization": f"Bearer {token}",
-            "chatgpt-account-id": account,
-            "originator": OPENAI_CODEX_ORIGINATOR,
-            "User-Agent": OPENAI_CODEX_USER_AGENT,
-            "Accept": "application/json",
-        }
-
     client = _create_http_client()
     try:
         response = await client.get(
             url,
-            headers = _headers(access_token, account_id),
+            headers = _subscription_headers(access_token, account_id),
             params = {"client_version": client_version},
         )
         if response.status_code == 401:
@@ -532,7 +579,7 @@ async def list_subscription_models(
                 raise CodexTransportError("Could not refresh ChatGPT authorization.") from exc
             response = await client.get(
                 url,
-                headers = _headers(access_token, account_id),
+                headers = _subscription_headers(access_token, account_id),
                 params = {"client_version": client_version},
             )
         if response.status_code == 401:
@@ -879,9 +926,11 @@ class OpenAICodexClient:
         access_token: str,
         account_id: str,
         *,
+        fast_mode: bool = False,
         refresh_access: Callable[[], Awaitable[tuple[str, str]]] | None = None,
     ) -> None:
         self._token, self._account_id = access_token, account_id
+        self._fast_mode = fast_mode
         self._refresh_access = refresh_access
         self._client = _create_http_client()
 
@@ -949,6 +998,8 @@ class OpenAICodexClient:
                     "strict": bool(schema.get("strict", True)),
                 }
         # Codex Responses endpoint rejects max_output_tokens; do not forward a token cap.
+        if self._fast_mode:
+            body["service_tier"] = "priority"
         if reasoning_effort:
             body["reasoning"] = {"effort": reasoning_effort, "summary": "auto"}
         if tools:

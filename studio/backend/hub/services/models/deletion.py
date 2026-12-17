@@ -1690,3 +1690,178 @@ def _delete_cached_model_blocking(
             detail = "Failed to delete cached model: "
             + download_registry.scrub_secrets(str(e), hf_token = hf_token),
         )
+
+
+def _engram_table_matches(target_repo, precision: str) -> list[tuple[Path, Optional[Path], str]]:
+    from core.inference.engram_tables import engram_table_precision
+    wanted = precision.upper()
+    return _repo_file_matches(
+        target_repo, lambda name: (engram_table_precision(name) or "").upper() == wanted
+    )
+
+
+def _resolved(path) -> Optional[Path]:
+    try:
+        return Path(path).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+_SHARD_FLAGS = ("--ple", "--shard")
+
+
+def _ple_paths(argv) -> list[str]:
+    """Files passed via --ple / --shard (aliases), as ``FLAG V`` or ``FLAG=V``, V a comma list."""
+    args = [str(a) for a in argv or ()]
+    values = [value for flag, value in zip(args, args[1:]) if flag in _SHARD_FLAGS]
+    values += [a.split("=", 1)[1] for a in args if a.split("=", 1)[0] in _SHARD_FLAGS and "=" in a]
+    return [p for v in values for p in v.split(",") if p]
+
+
+def _engram_table_in_use(repo_id: str, precision: str, files: set[Path]) -> bool:
+    """Whether a llama-server reads one of ``files`` via --ple, or a load of this repo may be about to. Fails open on acquire, like :func:`_llama_cpp_blocks_delete`."""
+    try:
+        from core.inference import model_slots
+        from core.inference.llama_cpp import gguf_repo_load_in_flight
+        from routes.inference import get_llama_cpp_backend
+
+        backends = [get_llama_cpp_backend(), *(slot.llama for slot in model_slots.resident())]
+        filling = model_slots.filling_model()
+    except Exception as e:
+        logger.debug(f"llama.cpp backend unavailable during Engram delete guard for {repo_id}: {e}")
+        return False
+    # Before a spawn sets argv, a load of this table shows only as a load marker or its precision.
+    if gguf_repo_load_in_flight(repo_id):
+        return True
+    if filling and _loaded_id_matches_repo(filling, repo_id):
+        return True
+    for backend in backends:
+        if not (backend.is_active or backend.is_loaded):
+            continue
+        if any(_resolved(p) in files for p in _ple_paths(getattr(backend, "_launched_argv", None))):
+            return True
+        loaded_id = backend.model_identifier
+        engram = getattr(backend, "_engram_precision", None) or ""
+        if (
+            loaded_id
+            and _loaded_id_matches_repo(loaded_id, repo_id)
+            and engram.upper() == precision
+        ):
+            return True
+    return False
+
+
+def _engram_table_targets(repo_id: str, precision: str) -> list[tuple[object, list]]:
+    targets = []
+    for hf_cache in cache_inventory.all_hf_cache_scans():
+        for repo_info in hf_cache.repos:
+            if str(repo_info.repo_type) != "model" or repo_info.repo_id.lower() != repo_id.lower():
+                continue
+            matches = _engram_table_matches(repo_info, precision)
+            if matches:
+                targets.append((repo_info, matches))
+    return targets
+
+
+def _engram_table_files(targets) -> set[Path]:
+    files: set[Path] = set()
+    for _repo, matches in targets:
+        for snap, blob, _name in matches:
+            files.update(p for p in (_resolved(snap), _resolved(blob) if blob else None) if p)
+    return files
+
+
+def _delete_engram_table_blocking(repo_id: str, precision: str, targets) -> int:
+    failures: list[str] = []
+    deleted_bytes = 0
+    for repo_info, matches in targets:
+        repo_dir = Path(repo_info.repo_path) if getattr(repo_info, "repo_path", None) else None
+        for snap, blob, name in matches:
+            try:
+                # No-symlink caches (Windows) record the snapshot file itself as its blob.
+                plain = (
+                    not snap.is_symlink()
+                    and snap.is_file()
+                    and (blob is None or _resolved(blob) == _resolved(snap))
+                )
+                size = snap.stat().st_size if plain else 0
+                if _unlink_snapshot_entry(snap, repo_dir):
+                    deleted_bytes += size
+            except OSError as e:
+                failures.append(f"{name}: {e}")
+        ref_counts = _snapshot_blob_reference_counts(repo_dir)
+        cache_dir = repo_dir.parent if repo_dir is not None else None
+        seen: set[Path] = set()
+        for _snap, blob, name in matches:
+            blob = _own_blob_link(blob, repo_dir)
+            key = _resolved(blob) if blob is not None else None
+            if blob is None or key is None or key in seen or ref_counts.get(key, 0) > 0:
+                continue
+            seen.add(key)
+            try:
+                if blob.exists():
+                    deleted_bytes += _unlink_variant_blob(blob, cache_dir)
+            except OSError as e:
+                failures.append(f"{name}: {e}")
+    if failures:
+        raise HTTPException(
+            status_code = 409,
+            detail = (
+                f"Couldn't fully delete the {precision} Engram table of {repo_id}: "
+                f"{len(failures)} file(s) are in use. Unload the model and try again."
+            ),
+        )
+    return deleted_bytes
+
+
+async def delete_engram_table_response(repo_id: str, precision: str) -> dict:
+    account_access.require_installation_owner()
+    if not _is_valid_repo_id(repo_id):
+        raise HTTPException(status_code = 400, detail = "Invalid repo_id format")
+    from core.inference.engram_tables import builtin_table_precisions
+
+    wanted = (precision or "").strip().upper()
+    if not wanted or not wanted.replace("_", "").isalnum():
+        raise HTTPException(status_code = 400, detail = f"Invalid precision: {precision!r}")
+
+    repo_key = await asyncio.to_thread(resolve_cached_repo_id_case, repo_id, repo_type = "model")
+    # The whole repo: a quant download with this table swapped in may be fetching it.
+    if not downloads.registry.begin_delete(repo_key, None):
+        raise HTTPException(status_code = 400, detail = "Cancel the active downloads before deleting.")
+    try:
+        targets = await asyncio.to_thread(_engram_table_targets, repo_id, wanted)
+        if not targets:
+            builtin = await asyncio.to_thread(builtin_table_precisions, repo_id)
+            if wanted in builtin:
+                raise HTTPException(
+                    status_code = 409,
+                    detail = (
+                        f"The {wanted} Engram table is built into a quant of {repo_id}. "
+                        "Delete that quant to remove it."
+                    ),
+                )
+            raise HTTPException(status_code = 404, detail = "Engram table not found in cache")
+        files = _engram_table_files(targets)
+        try:
+            in_use = await asyncio.to_thread(_engram_table_in_use, repo_id, wanted, files)
+        except Exception as e:
+            logger.warning(f"Load-state verification failed for {repo_id}; refusing delete: {e}")
+            raise HTTPException(status_code = 503, detail = _LOAD_STATE_UNVERIFIABLE_DETAIL)
+        if in_use:
+            raise HTTPException(
+                status_code = 409,
+                detail = f"The {wanted} Engram table is in use. Unload the model before deleting it.",
+            )
+        deleted_bytes = await asyncio.to_thread(
+            _delete_engram_table_blocking, repo_id, wanted, targets
+        )
+        logger.info(f"Deleted the {wanted} Engram table of {repo_id} ({deleted_bytes} bytes)")
+        return {
+            "status": "deleted",
+            "repo_id": repo_id,
+            "precision": wanted,
+            "deleted_bytes": deleted_bytes,
+        }
+    finally:
+        downloads.registry.end_delete(repo_key, None)
+        cache_inventory.invalidate_hf_cache_scans()

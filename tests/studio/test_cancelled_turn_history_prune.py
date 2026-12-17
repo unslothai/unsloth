@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import re
 import textwrap
 
 from _node_harness import (
@@ -77,14 +78,37 @@ def _adapter_slice(start: str, end: str) -> str:
     return slice_between(read(ADAPTER), start, end)
 
 
+SEND_PATH_START = "      const survivingMessages = pruneOutboundHistory(messages, replayReasoning);"
+SEND_PATH_END = "if (selectedImageEditReference) {"
+RUN_METHOD = "    async *run({"
+_LOCAL_DECL = re.compile(r"\b(?:const|let|var)\s+(\w+)\b")
+_COMMENT = re.compile(r"/\*.*?\*/|(?<![:\\])//[^\n]*", re.S)
+
+
+def _unbound_run_locals(body: str, prelude: str) -> list[str]:
+    """Locals of the adapter's run() declared above the slice that the slice reads but no stub binds.
+
+    The slice starts mid-function, so anything run() declares earlier must be stubbed in the
+    prelude; a new one would otherwise surface only as a ReferenceError deep inside a case.
+    """
+    source = read(ADAPTER)
+    start = source.index(SEND_PATH_START)
+    body, prelude = _COMMENT.sub("", body), _COMMENT.sub("", prelude)
+    run_start = source.rindex(RUN_METHOD, 0, start)
+    outer = set(_LOCAL_DECL.findall(_COMMENT.sub("", source[run_start:start])))
+    declared_here = set(_LOCAL_DECL.findall(body)) | set(_LOCAL_DECL.findall(prelude))
+    return sorted(
+        name
+        for name in outer - declared_here
+        if re.search(rf"(?<![.\w$]){re.escape(name)}\b", body)
+        and not re.search(rf"(?<![.\w$]){re.escape(name)}\b", prelude)
+    )
+
+
 def _send_path_slice() -> str:
     """Slices the real outbound build from the adapter so the test runs it, not its source text."""
-    body = slice_between(
-        read(ADAPTER),
-        "      const survivingMessages = pruneOutboundHistory(messages, replayReasoning);",
-        "if (selectedImageEditReference) {",
-    )
-    return (
+    body = slice_between(read(ADAPTER), SEND_PATH_START, SEND_PATH_END)
+    prelude = (
         "export async function buildSendPathOutbound(messages: any, isExternalRequest: boolean) {\n"
         "  const supportsStudioToolsForThisTurn = false, studioLocalCodeTools: string[] = [];\n"
         # An ordinary chat: prepareCharacterRun (stubbed in HARNESS) answers null.
@@ -100,9 +124,15 @@ def _send_path_slice() -> str:
         "  const previousAudioTurn = (..._: any[]): any => undefined;\n"
         # The provider-dependent flag is covered by external-preserve-thinking.test.ts.
         + "  const replayReasoning = !isExternalRequest;\n"
-        + body
-        + "  return outboundMessages;\n}\n"
+        # Every case is text only, so the earlier-image gate (#24062) never fires.
+        + "  const dropEarlierImages = false;\n"
     )
+    unbound = _unbound_run_locals(body, prelude)
+    assert not unbound, (
+        "the send-path slice reads run() locals declared above it that the harness does not "
+        f"bind: {', '.join(unbound)}; stub them in _send_path_slice"
+    )
+    return prelude + body + "  return outboundMessages;\n}\n"
 
 
 def _harness_source() -> str:

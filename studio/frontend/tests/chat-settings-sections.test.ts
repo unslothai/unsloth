@@ -275,3 +275,11 @@ test("the draft preview switch reads as the preview it turns on, over the stored
     /onCheckedChange=\{\(on\) => prefs\.setPlainTextComposer\(!on\)\}/,
   );
 });
+
+test("managed accounts can restore the GPU memory tip without access to System", () => {
+  assert.match(
+    section("settings.chat.modelSelection.title"),
+    /\{!isOwner \? <IgpuCarveoutTipRow \/> : null\}/,
+  );
+  assert.match(readSrc("features/settings/tabs/resources-tab.tsx"), /<IgpuCarveoutTipRow \/>/);
+});

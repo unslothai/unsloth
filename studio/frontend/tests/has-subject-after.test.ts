@@ -101,6 +101,8 @@ const ALLOWED_SELECTORS = new Set<string>([
   "html[data-glass][data-chat-wallpaper-workspace-ready] [data-slot=sidebar-inner]:has([data-slot=sidebar-footer-fade][data-visible=true]) .sidebar-scroll-fade",
   "html[data-glass=macos] [data-slot=sidebar-inner]:has([data-slot=sidebar-footer-fade][data-visible=true]) .sidebar-scroll-fade",
   "html[data-glass-clear] [data-slot=sidebar-inner]:has([data-slot=sidebar-footer-fade][data-visible=true]) .sidebar-scroll-fade",
+  "html[data-palette=gingerbread] [data-sidebar=sidebar]:has([data-slot=sidebar-footer-fade][data-visible=true]) .sidebar-scroll-fade",
+  "html[data-palette=fireside] [data-sidebar=sidebar]:has([data-slot=sidebar-footer-fade][data-visible=true]) .sidebar-scroll-fade",
 ]);
 
 const FUNCTIONAL = new Set([

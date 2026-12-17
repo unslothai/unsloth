@@ -81,6 +81,7 @@ def _load_worker_module():
             "install_wheel",
             "is_windows_wheel_env",
             "mamba_ssm_pure_wheel_url",
+            "mslk_wheel_url",
             "pinned_source_build_supported",
             "probe_torch_wheel_env",
             "url_exists",
@@ -930,6 +931,14 @@ def test_mlx_trainer_config_follows_streaming_and_embedding_lr(
 def test_mlx_trainer_config_forwards_checkpoint_limit(config, expected):
     configs, _ = _exec_trainer_config(False, None, config, {"save_total_limit": None})
     assert configs[0]["save_total_limit"] == expected
+
+
+def test_mlx_trainer_config_forwards_set_adam_betas_only():
+    fields = {"adam_beta1": None, "adam_beta2": None}
+    configs, _ = _exec_trainer_config(False, None, {"adam_beta2": 0.99}, fields)
+    assert configs[0]["adam_beta2"] == 0.99
+    # Unset stays out so zoo keeps each optimizer's own default (Lion's is 0.9 / 0.99).
+    assert "adam_beta1" not in configs[0]
 
 
 def test_mlx_slice_reads_a_stream_lazily():

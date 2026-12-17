@@ -711,6 +711,31 @@ class TestDetectRocmVersion:
         assert stderr.count("ROCm version sources disagree") == 1
         assert "using the highest, rocm6.1" in stderr
 
+    def test_rocm10_hip_715_is_not_a_disagreement(self, tmp_path, capsys):
+        info_dir = tmp_path / ".info"
+        info_dir.mkdir()
+        (info_dir / "version").write_text("10.0.0-1\n", encoding = "utf-8")
+
+        def which(cmd):
+            return "/usr/bin/hipconfig" if cmd == "hipconfig" else None
+
+        hipconfig = MagicMock(returncode = 0, stdout = b"7.15.26333-0000000\n")
+        with patch.dict(os.environ, {"ROCM_PATH": str(tmp_path)}):
+            with patch("shutil.which", side_effect = which):
+                with patch("subprocess.run", return_value = hipconfig):
+                    assert _detect_rocm_version() == (10, 0)
+        assert "ROCm version sources disagree" not in capsys.readouterr().err
+
+    def test_hipconfig_alone_still_reads_on_rocm10(self, tmp_path):
+        def which(cmd):
+            return "/usr/bin/hipconfig" if cmd == "hipconfig" else None
+
+        hipconfig = MagicMock(returncode = 0, stdout = b"7.15.26333-0000000\n")
+        with patch.dict(os.environ, {"ROCM_PATH": str(tmp_path / "nonexistent")}):
+            with patch("shutil.which", side_effect = which):
+                with patch("subprocess.run", return_value = hipconfig):
+                    assert _detect_rocm_version() == (7, 15)
+
     def test_agreeing_sources_emit_no_disagreement_warning(self, tmp_path, capsys):
         """Multiple valid sources that agree stay quiet."""
         info_dir = tmp_path / ".info"
@@ -4873,15 +4898,56 @@ $adapters = @(
         assert "9060" not in " ".join(out)
         assert "780M" in " ".join(out) and "7900" in " ".join(out)
 
-    def test_stack_probes_venv_hipinfo(self):
-        """venv Scripts hipInfo.exe (from AMD torch wheels) must be a probe candidate for driver-only hosts."""
-        source = _STACK_PATH.read_text(encoding = "utf-8")
-        assert 'os.path.join(os.path.dirname(sys.executable), "hipInfo.exe")' in source
+    @pytest.mark.parametrize("mod", [stack_mod, prebuilt_mod], ids = ["stack", "prebuilt"])
+    def test_hipinfo_lookup_skips_the_venv_copies(self, mod, tmp_path):
+        venv = tmp_path / "venv"
+        scripts = venv / "Scripts"
+        sdk_core = venv / "Lib" / "site-packages" / "_rocm_sdk_core" / "bin"
+        sdk = tmp_path / "HIP" / "6.4"
+        for d in (scripts, sdk_core, sdk / "bin"):
+            d.mkdir(parents = True)
+            exe = d / "hipinfo"
+            exe.write_text("")
+            exe.chmod(0o755)
+            (d / "hipinfo.exe").write_text("")
+        env = {
+            "PATH": os.pathsep.join([str(scripts), str(sdk_core)]),
+            "ROCM_PATH": str(sdk_core.parent),
+        }
+        with (
+            patch.object(mod.sys, "prefix", str(venv)),
+            patch.object(mod.sys, "executable", str(scripts / "python.exe")),
+            patch.dict(os.environ, env, clear = False),
+        ):
+            os.environ.pop("HIP_PATH", None)
+            assert mod._hip_sdk_hipinfo() is None
+            os.environ["HIP_PATH"] = str(sdk)
+            assert mod._hip_sdk_hipinfo() == str(sdk / "bin" / "hipinfo.exe")
+            os.environ["PATH"] += os.pathsep + str(sdk / "bin")
+            assert Path(mod._hip_sdk_hipinfo()).parent == sdk / "bin"
 
-    def test_prebuilt_resolve_exe_probes_venv_dir(self):
-        """_resolve_exe must include the venv Scripts candidate for driver-only standalone reruns."""
-        source = _PREBUILT_PATH.read_text(encoding = "utf-8")
-        assert "_venv_candidate" in source
+    @pytest.mark.parametrize("path", [_STACK_PATH, _PREBUILT_PATH], ids = ["stack", "prebuilt"])
+    def test_no_bare_hipinfo_lookup(self, path):
+        import ast
+
+        tree = ast.parse(path.read_text(encoding = "utf-8"))
+        helper = {
+            id(c)
+            for f in ast.walk(tree)
+            if isinstance(f, ast.FunctionDef) and f.name == "_hip_sdk_hipinfo"
+            for c in ast.walk(f)
+        }
+        bare = [
+            n.lineno
+            for n in ast.walk(tree)
+            if isinstance(n, ast.Call)
+            and id(n) not in helper
+            and ast.unparse(n.func) == "shutil.which"
+            and n.args
+            and isinstance(n.args[0], ast.Constant)
+            and str(n.args[0].value).lower().startswith("hipinfo")
+        ]
+        assert bare == [], f"use _hip_sdk_hipinfo() instead of shutil.which at lines {bare}"
 
     def test_runtime_monitor_guards_amd_smi_absence(self):
         """amd.py must which()-check amd-smi before spawning (absence disables the poller)."""
