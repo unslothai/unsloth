@@ -53090,8 +53090,8 @@ class LlamaCppBackend:
             return None
         return slot
 
-    def _processing_slot(self) -> Optional[int]:
-        """The one slot GET /slots reports busy, None when it cannot tell (several busy, endpoint off)."""
+    def _busy_slots(self) -> Optional[set]:
+        """Slot ids GET /slots reports processing, None when it cannot tell (endpoint off, bad reply)."""
         try:
             resp = httpx.get(
                 f"{self.base_url}/slots",
@@ -53102,20 +53102,45 @@ class LlamaCppBackend:
             )
             if resp.status_code != 200:
                 return None
-            busy = [
-                s.get("id") for s in resp.json() if isinstance(s, dict) and s.get("is_processing")
-            ]
+            return {
+                s["id"]
+                for s in resp.json()
+                if isinstance(s, dict) and s.get("is_processing") and type(s.get("id")) is int
+            }
         except Exception:
             return None
-        return busy[0] if len(busy) == 1 and type(busy[0]) is int else None
+
+    def _slot_freed_by_close(
+        self,
+        response,
+        timeout: float = 2.0,
+    ) -> Optional[int]:
+        """Closes the stream and returns the one slot that stopped processing because of it.
+
+        The sole busy slot is not proof of ownership: this task may already have finished server-side with
+        events still buffered while another request decodes. Only a slot busy before the close and idle
+        right after it is ours; none or several (another task finished in the same window) is None."""
+        before = self._busy_slots()
+        with contextlib.suppress(Exception):
+            response.close()
+        if not before:
+            return None
+        deadline = time.monotonic() + timeout
+        while True:
+            after = self._busy_slots()
+            if after is None:
+                return None
+            freed = before - after
+            if freed:
+                return next(iter(freed)) if len(freed) == 1 else None
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.05)
 
     def _abort_degenerate_stream(self, response) -> None:
         """Ends a stream that degenerated into one repeated character (NaN logits) and erases the slot that produced it,
         so the next turn neither restores the poisoned state nor gets the run saved as a reply. Always raises."""
-        slot = self._processing_slot()
-        with contextlib.suppress(Exception):
-            response.close()
-        # the erase waits in llama-server until the cancelled task has left the slot
+        slot = self._slot_freed_by_close(response)
         erased = slot is not None and self.release_idle_chat_slot(self.base_url, slot)
         logger.warning(
             "llama-server output degenerated into one repeated character; stream cancelled, slot %s %s",

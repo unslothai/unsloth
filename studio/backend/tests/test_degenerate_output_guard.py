@@ -5,6 +5,7 @@
 its llama-server slot is erased so the next turn does not restore the poisoned state, and the user gets an error."""
 
 import contextlib
+import functools
 import json
 
 import pytest
@@ -73,7 +74,12 @@ def test_llama_server_nonfinite_error_gets_the_reset_message():
     assert not is_nonfinite_output("tokenizer failed")
 
 
-def _backend(monkeypatch, streams, busy_slots):
+def _backend(
+    monkeypatch,
+    streams,
+    busy_slots,
+    own_slot = None,
+):
     backend = LlamaCppBackend.__new__(LlamaCppBackend)
     backend._process = object()
     backend._healthy = True
@@ -127,7 +133,9 @@ def _backend(monkeypatch, streams, busy_slots):
 
     def fake_get(url, **_kw):
         assert url.endswith("/slots")
-        return _Resp(200, [{"id": i, "is_processing": i in busy_slots} for i in range(4)])
+        # closing the stream frees only the slot still decoding it
+        busy = busy_slots - {own_slot} if closed else busy_slots
+        return _Resp(200, [{"id": i, "is_processing": i in busy} for i in range(4)])
 
     def fake_post(
         url,
@@ -166,7 +174,9 @@ def _slashes(field, n = 500):
 @pytest.mark.parametrize("run", [_plain, _tools])
 @pytest.mark.parametrize("field", ["reasoning_content", "content"])
 def test_a_slash_run_is_cut_and_its_slot_erased(monkeypatch, run, field):
-    backend, closed, erased = _backend(monkeypatch, [_slashes(field)], busy_slots = {2})
+    backend, closed, erased = _backend(
+        monkeypatch, [_slashes(field)], busy_slots = {1, 2, 3}, own_slot = 2
+    )
     seen = []
     with pytest.raises(LlamaStreamError) as info:
         for event in run(backend):
@@ -184,7 +194,13 @@ def test_a_slash_run_is_cut_and_its_slot_erased(monkeypatch, run, field):
 
 @pytest.mark.parametrize("run", [_plain, _tools])
 def test_the_slot_is_left_alone_when_it_cannot_be_told(monkeypatch, run):
-    backend, _closed, erased = _backend(monkeypatch, [_slashes("content")], busy_slots = {1, 2})
+    # this task already finished server-side; slot 2 is another request still decoding
+    backend, _closed, erased = _backend(monkeypatch, [_slashes("content")], busy_slots = {2})
+    monkeypatch.setattr(
+        backend,
+        "_slot_freed_by_close",
+        functools.partial(backend._slot_freed_by_close, timeout = 0.2),
+    )
     with pytest.raises(LlamaStreamError) as info:
         list(run(backend))
     assert info.value.friendly == DEGENERATE_OUTPUT_MESSAGE_NO_RESET
