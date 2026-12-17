@@ -917,6 +917,30 @@ async def test_a_new_heartbeat_cadence_counts_from_its_next_run(claw):
 
 
 @pytest.mark.asyncio
+async def test_turning_the_heartbeat_on_again_waits_one_interval(claw):
+    """2026-12-17: /heartbeat on kept the next run from before it was turned off, so it ran at
+    once, and the run after it, on the old cadence, came 11 s later."""
+    service, script, fake = claw
+    fake.inject_text("/heartbeat on")
+    await _sent(fake, 0)
+    workspace.heartbeat_add("Check the render")
+    seq = len(fake.sent)
+    fake.inject_text("/heartbeat off")
+    await _sent(fake, seq)
+    # Off long enough for its next run to pass, 11 s before a slot of the old cadence.
+    job = store.get_job("heartbeat")
+    now = store.now_ms()
+    store.update_job(job["id"], nextRunAt = now - 60_000, anchorAt = now - 30 * 60_000 + 11_000)
+    seq = len(fake.sent)
+    fake.inject_text("/heartbeat on")
+    await _sent(fake, seq)
+    job = store.get_job("heartbeat")
+    assert job["nextRunAt"] - now >= 30 * 60_000 and job["anchorAt"] == job["nextRunAt"]
+    await asyncio.sleep(0.5)
+    assert store.recent_runs(job["id"], 1) == [] and script.calls == []
+
+
+@pytest.mark.asyncio
 async def test_timeout_does_not_kill_the_lane(claw):
     """2026-12-12: a timed-out turn left its event set, the retry hit Studio's gate with it, and
     the CancelledError ended the chat lane; nothing was answered after that."""

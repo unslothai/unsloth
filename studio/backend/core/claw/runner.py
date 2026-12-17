@@ -486,9 +486,13 @@ class JobRunner:
             )
             return
         fields: dict[str, Any] = {"enabled": enabled}
-        if enabled and not job["enabled"]:
+        turned_on = enabled and not job["enabled"]
+        if turned_on:
             fields["consecutiveFailures"] = 0
-        if job["schedule"] != schedule or (enabled and not job["nextRunAt"]):
+        # Turned on, the first check is one interval from now: the next run left from before the
+        # pause is stale, and running it at once would put the run after it on the old cadence,
+        # possibly seconds later.
+        if job["schedule"] != schedule or turned_on or (enabled and not job["nextRunAt"]):
             from core.claw.schedule_text import next_run_ms
             fields["schedule"] = schedule
             # The cadence counts from here, as a job's schedule update does, not the old anchor.
