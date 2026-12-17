@@ -1512,7 +1512,9 @@ async def start_oauth_sign_in(
     no_credential: WithoutCredential = False,
 ):
     if via_api_key or no_credential:
-        raise HTTPException(status_code = 403, detail = "Sign in to connected apps from the Unsloth UI.")
+        raise HTTPException(
+            status_code = 403, detail = "Sign in to connected apps from the Unsloth UI."
+        )
     server = _oauth_row_or_404(server_id)
     try:
         redirect_uri = mcp_connectors.validate_callback_url(payload.callback_url)
