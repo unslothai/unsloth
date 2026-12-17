@@ -1954,3 +1954,58 @@ def test_the_sse_transport_cache_keeps_path_case_and_query_apart():
         "https://example.com/mcp?server=modern"
     )
     assert key("https://example.com/Legacy") != key("https://example.com/legacy")
+
+
+def test_tool_switches_merge_independent_tabs(studio):
+    server = _add(display_name = "Issues", url = "https://example.invalid/mcp")
+    _update(server.id, disable_tools = ["write"])
+    second = _update(server.id, disable_tools = ["read"])
+    assert second.disabled_tools == ["read", "write"]
+    assert _update(server.id, enable_tools = ["read"]).disabled_tools == ["write"]
+
+
+def test_pending_retry_does_not_replace_a_saved_account(studio, oauth_server):
+    url = f"{oauth_server}/mcp"
+    existing = _create(url)
+    first = _create(url, pending_setup = True)
+    assert not mcp_servers_db.get_server(first)["is_enabled"]
+    retry = _create(url, pending_setup = True)
+    assert mcp_servers_db.get_server(first) is None
+    assert asyncio.run(_sign_in(retry, oauth_server)).status == "connected"
+    assert mcp_servers_db.get_server(retry)["is_enabled"]
+    _create(url, pending_setup = True)
+    assert _states()[retry] == "signed_in"
+    assert mcp_servers_db.get_server(existing)
+
+
+def test_oauth_edit_is_committed_only_on_success(provider_api):
+    server = _provider_row("dropbox")
+    asyncio.run(_provider_login(server, provider_api))
+    old = mcp_servers_db.get_server(server)
+
+    async def replace_client(approve):
+        payload = McpOAuthStart(
+            callback_url = CALLBACK,
+            edits = McpServerUpdate(oauth_client_id = "another", oauth_client_secret = "test-secret"),
+        )
+        flow = await routes.start_oauth_sign_in(server, payload, current_subject = "u")
+        live = mcp_connectors.get_flow(flow["flow_id"])
+        assert mcp_servers_db.get_server(server) == old
+        assert flow["status"] == "waiting"
+        if approve:
+            query = parse_qs(urlsplit(flow["authorization_url"]).query)
+            mcp_connectors.complete_callback(
+                live, {"code": "authorized", "state": query["state"][0]}
+            )
+            await asyncio.wait_for(live.task, 10)
+            assert live.status == "connected", live.error
+        else:
+            mcp_connectors.cancel_flow(live)
+
+    asyncio.run(replace_client(False))
+    assert mcp_servers_db.get_server(server) == old
+    assert _states()[server] == "signed_in"
+    asyncio.run(replace_client(True))
+    new = mcp_servers_db.get_server(server)
+    assert new["oauth_client_id"] == "another" and new["oauth_session"] != old["oauth_session"]
+    assert _states()[server] == "signed_in"

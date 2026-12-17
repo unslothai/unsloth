@@ -71,6 +71,7 @@ import {
   matchesConnector,
   probeRequiresSignIn,
   sameConnectorView,
+  setToolsEnabled,
   serverHost,
   signInKeyFor,
   tokenHeaders,
@@ -185,10 +186,8 @@ export function ConnectorsPage() {
       ]);
       if (!mounted.current || revision.current !== currentRevision) return rows;
       setServers(rows);
-      if (states) {
-        setAuthState(states.states);
-        setAccounts(states.accounts);
-      }
+      setAuthState(states?.states ?? {});
+      setAccounts(states?.accounts ?? {});
       setLoaded(true);
       return rows;
     } catch (error) {
@@ -414,15 +413,25 @@ export function ConnectorsPage() {
     setServers((current) => current.some((row) => row.id === server.id) ? current : [...current, server]);
   }
 
-  async function saveServer(server: McpServerConfig, edits: { isEnabled?: boolean; disabledTools?: string[] }) {
+  async function saveServer(
+    server: McpServerConfig,
+    edits: { isEnabled?: boolean; tools?: McpServerToolInfo[]; enabled?: boolean },
+  ) {
     setServers((current) => current.map((row) => row.id !== server.id ? row : {
       ...row,
       is_enabled: edits.isEnabled ?? row.is_enabled,
-      disabled_tools: edits.disabledTools ?? row.disabled_tools,
+      disabled_tools: edits.tools
+        ? setToolsEnabled(new Set(row.disabled_tools), edits.tools, Boolean(edits.enabled))
+        : row.disabled_tools,
     }));
     await withBusy(server.id, async () => {
       try {
-        applyServer(await updateMcpServer(server.id, edits));
+        // Bulk actions apply to every visible tool, even if another tab changed one.
+        const names = edits.tools?.map((tool) => tool.name);
+        const change = names
+          ? edits.enabled ? { enableTools: names } : { disableTools: names }
+          : { isEnabled: edits.isEnabled };
+        applyServer(await updateMcpServer(server.id, change));
       } catch (error) {
         applyServer(server);
         throw error;
@@ -550,7 +559,19 @@ export function ConnectorsPage() {
       if (signInChanged) {
         const detail: View = { kind: "detail", serverId: editing.id };
         setView(detail);
-        beginSignIn(editing.id, detail, { create: async () => (await save()).id });
+        // Narrowing Slack permissions takes effect immediately, even if consent is cancelled.
+        const narrowing = edits.slackPermissions && editing.slack_permissions?.some(
+          (permission) => !edits.slackPermissions?.includes(permission),
+        );
+        if (editing.use_oauth && !narrowing) {
+          beginSignIn(editing.id, detail, { edits: {
+            display_name: edits.displayName, url: edits.url,
+            oauth_client_id: edits.oauthClientId, oauth_client_secret: edits.oauthClientSecret,
+            slack_permissions: edits.slackPermissions,
+          } });
+        } else {
+          beginSignIn(editing.id, detail, { create: async () => (await save()).id });
+        }
         return;
       }
       setConnectBusy(true);
@@ -569,6 +590,7 @@ export function ConnectorsPage() {
 
     const payload = {
       displayName: name,
+      pendingSetup: auth === "oauth",
       url,
       useOauth: auth === "oauth",
       oauthFlow: auth === "oauth" ? ("web" as const) : null,
@@ -746,10 +768,10 @@ export function ConnectorsPage() {
           onEnabledChange={(enabled) => void saveServer(server, { isEnabled: enabled })}
           onSignIn={(fresh) => beginSignIn(server.id, view, { fresh })}
           onSignOut={() => void signOut(server)}
-          onCheck={() => void check(server)}
+          onCheck={() => server.use_oauth && !authState[server.id] ? void reload() : void check(server)}
           onEdit={() => navigate({ kind: "connect", entryId: entry?.id ?? null, editId: server.id })}
           onDelete={() => setPendingDelete(server)}
-          onToolsChange={(disabled) => void saveServer(server, { disabledTools: disabled })}
+          onToolsChange={(tools, enabled) => void saveServer(server, { tools, enabled })}
           onReopen={() => signIn.reopen(signInKey)}
           onCancelSignIn={() => void signIn.cancel(signInKey)}
         />
@@ -851,7 +873,7 @@ export function ConnectorsPage() {
                       fresh: authState[server.id] === "expired",
                     });
                   }}
-                  onCheck={() => void check(server)}
+                  onCheck={() => server.use_oauth && !authState[server.id] ? void reload() : void check(server)}
                   onDelete={() => setPendingDelete(server)}
                   onEnabledChange={(enabled) => void saveServer(server, { isEnabled: enabled })}
                 />

@@ -2708,6 +2708,7 @@ TOOL_CACHE_INVALIDATING_FIELDS = frozenset(
         "oauth_callback_host",
         "oauth_flow",
         "oauth_session",
+        "pending_setup",
         "slack_permissions",
         "connector_id",
         "is_enabled",

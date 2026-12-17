@@ -103,6 +103,12 @@ test("the + menu lists remote connectors in order with a short description, or t
   assert.deepEqual(menuConnectors(servers, catalog, "blender"), []);
 });
 
+test("an auth outage has a retry action", () => {
+  const unknown = connectorStatus(t, server(), {});
+  assert.equal(unknown.label, "Unknown");
+  assert.equal(unknown.action, "check");
+});
+
 test("status walks off, sign-in, failure and connected", () => {
   assert.equal(connectorStatus(t, server({ is_enabled: false }), {}).label, "Off");
   assert.equal(connectorStatus(t, server(), { signingIn: true }).label, "Signing in");

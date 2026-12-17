@@ -15560,7 +15560,8 @@ def _enabled_mcp_servers(servers: list[dict]) -> list[dict]:
     enabled = [
         server
         for server in servers
-        if (server.get("is_enabled") or _mcp_run_selects(server))
+        if not server.get("pending_setup")
+        and (server.get("is_enabled") or _mcp_run_selects(server))
         and (selected is None or server["id"] in selected)
         and not (keyless and is_studio_tools(server["url"]))
     ]

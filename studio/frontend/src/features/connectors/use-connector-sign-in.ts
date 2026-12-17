@@ -248,7 +248,7 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
   }, [cancel]);
 
   const start = useCallback(
-    async (serverId: string, options: { fresh?: boolean; create?: () => Promise<string> } = {}) => {
+    async (serverId: string, options: { fresh?: boolean; edits?: Record<string, unknown>; create?: () => Promise<string> } = {}) => {
       if (attempts.current.has(serverId)) return;
       const attempt: { target?: string; deadline?: number } = {};
       attempts.current.set(serverId, attempt);
@@ -268,7 +268,7 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
             current[serverId] ? { ...current, [serverId]: { ...current[serverId], target } } : current,
           );
         }
-        flow = await startConnectorSignIn(target, connectorCallbackUrl(), options.fresh ?? false);
+        flow = await startConnectorSignIn(target, connectorCallbackUrl(), options.fresh ?? false, options.edits);
         if (attempts.current.get(serverId) !== attempt) {
           await cancelConnectorSignIn(flow.flow_id).catch(() => undefined);
           return;

@@ -45,6 +45,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         "oauth_flow",
         "oauth_session",
         "disabled_tools_json",
+        "pending_setup",
         "slack_permissions",
     ):
         if column not in cols:
@@ -53,6 +54,11 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     conn.execute(
         "UPDATE mcp_servers SET oauth_callback_host = 'localhost'"
         " WHERE use_oauth = 1 AND oauth_callback_host IS NULL"
+    )
+    # A process restart loses in-memory consent flows. Never prune an edited or committed row.
+    conn.execute(
+        "DELETE FROM mcp_servers WHERE pending_setup IS NOT NULL AND oauth_session IS NULL"
+        " AND created_at = updated_at AND datetime(created_at) < datetime('now', '-1 hour')"
     )
     # DML, unlike the DDL above: a read-only first connection would roll it back on close.
     conn.commit()
@@ -100,6 +106,8 @@ def create_server(
     connector_id: Optional[str] = None,
     oauth_flow: Optional[str] = None,
     slack_permissions: Optional[str] = None,
+    disabled_tools_json: Optional[str] = None,
+    pending_setup: Optional[str] = None,
 ) -> None:
     from core.inference.mcp_client import DEFAULT_OAUTH_CALLBACK_HOST, validate_mcp_address
 
@@ -115,8 +123,9 @@ def create_server(
                 (id, display_name, url, headers_json,
                  is_enabled, use_oauth, created_at, updated_at, builtin_id, builtin_config_json,
                  image_input_mappings_json, oauth_client_id, oauth_client_secret,
-                 oauth_callback_host, connector_id, oauth_flow, slack_permissions)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 oauth_callback_host, connector_id, oauth_flow, slack_permissions,
+                 disabled_tools_json, pending_setup)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 id,
@@ -136,6 +145,8 @@ def create_server(
                 connector_id,
                 oauth_flow,
                 slack_permissions,
+                disabled_tools_json,
+                pending_setup,
             ),
         )
         conn.commit()

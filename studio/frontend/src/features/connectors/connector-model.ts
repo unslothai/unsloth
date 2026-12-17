@@ -236,6 +236,9 @@ export function connectorStatus(
   if (options.checking) return { tone: "muted", label: t("settings.apiKeys.decisionApi.checking") };
   const probe = options.probe;
   if (server.use_oauth) {
+    if (!options.authState && server.is_enabled) {
+      return { tone: "warn", label: t("settings.resources.environment.unknown"), action: "check" };
+    }
     if (options.authState === "expired") {
       return { tone: "warn", label: t("settings.connectors.expired"), action: "reconnect" };
     }
