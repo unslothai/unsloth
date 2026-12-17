@@ -52252,13 +52252,14 @@ class LlamaCppBackend:
                         intent, _oom_notice = fallback
                         logger.warning(_oom_notice)
                     self._note_gpu_oom_strike(intent, proc)
-                    _dev_margins = getattr(self, "_gpu_oom_device_margins", None)
-                    if _dev_margins is not None and _dev_margins[0] == self._metal_oom_key(intent):
-                        _oom_recovery = (
-                            _dev_margins[0],
-                            dict(_dev_margins[1]),
-                            self._gpu_oom_headroom_mib(intent),
-                        )
+                # Any respawn of the struck load keeps its device margins, whatever this exit was.
+                _dev_margins = getattr(self, "_gpu_oom_device_margins", None)
+                if _dev_margins is not None and _dev_margins[0] == self._metal_oom_key(intent):
+                    _oom_recovery = (
+                        _dev_margins[0],
+                        dict(_dev_margins[1]),
+                        self._gpu_oom_headroom_mib(intent),
+                    )
                 graphs_dir = self._hip_graph_crash_dir_of(proc)
                 ckpt_key = None if graphs_dir is not None else self._vulkan_ckpt_crash_key(proc)
                 if graphs_dir is not None:

@@ -326,3 +326,32 @@ def test_real_recovery_spawn_grows_only_the_crashed_device(tmp_path, monkeypatch
 def h_margins(cmd):
     from . import _sidecar_fit_helpers as h
     return h.margins(cmd)
+
+
+def test_a_non_oom_respawn_keeps_the_device_margin(hip_binary):
+    backend, spawned = _recovering_backend()
+    backend.load_model(INTENT)
+    assert backend._respawn_if_dead()
+    grown = _fitt(spawned[-1])
+    # The next child exits for another reason (an external stop): no OOM in its log.
+    backend._process = _dead_child([FOUND, READY], spawned[-1])
+    real_load = backend.load_model
+
+    def quiet_load(intent):
+        hook = backend._device_fit_target_argv
+        cmd = list(spawned[-1])
+        cmd[cmd.index("--fit-target") + 1] = str(
+            int(
+                LlamaCppBackend._fit_target_margin_mib(
+                    auto_fit = True, fit_target_delta_mib = backend._gpu_oom_headroom_mib(intent)
+                )
+            )
+        )
+        spawned.append(hook(cmd, {}, None))
+        backend._healthy = True
+        return True
+
+    backend.load_model = quiet_load
+    assert backend._respawn_if_dead()
+    backend.load_model = real_load
+    assert _fitt(spawned[-1]) == grown == "1024,1024,2048"
