@@ -178,6 +178,8 @@ def _mixed_host(
         for arch in packs:
             (root / ".kpack" / f"torch_{arch}.kpack").write_bytes(b"")
     monkeypatch.setattr(fixes.sys, "platform", "win32")
+    for var in ("HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"):
+        monkeypatch.delenv(var, raising = False)
     monkeypatch.setattr(torch.version, "hip", "7.14.0", raising = False)
     monkeypatch.setattr(torch, "__file__", str(root / "__init__.py"))
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
@@ -213,3 +215,11 @@ def test_multi_arch_wheel_covers_only_installed_kernel_packs(monkeypatch, tmp_pa
 def test_coverage_fails_open_on_a_generic_arch_token(monkeypatch, tmp_path):
     fixes = _mixed_host(monkeypatch, tmp_path, 0, ["gfx1010"], ["gfx10-1-generic", "gfx1034"])
     assert not fixes._rocm_device_lacks_torch_kernels(torch, torch.device("cuda", 0), "gfx1010")
+
+
+def test_hint_names_the_masked_hip_id(monkeypatch, tmp_path, caplog):
+    fixes = _mixed_host(monkeypatch, tmp_path, 0, ["gfx1010", "gfx1034"], ["gfx1034"])
+    monkeypatch.setenv("HIP_VISIBLE_DEVICES", "3,2")
+    with caplog.at_level("WARNING"):
+        assert fixes._rocm_device_lacks_torch_kernels(torch, torch.device("cuda", 0), "gfx1010")
+    assert "HIP_VISIBLE_DEVICES to 2 " in caplog.text

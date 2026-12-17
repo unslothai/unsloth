@@ -8832,12 +8832,19 @@ def _rocm_device_lacks_torch_kernels(torch, device, arch):
                 usable.append(f"{i} ({other})")
     except Exception:
         pass
-    hint = (
-        f" Set HIP_VISIBLE_DEVICES to {usable[0].split()[0]} before starting Python to use "
-        f"GPU {usable[0]} instead."
-        if usable
-        else " Reinstall Unsloth for this GPU."
-    )
+    hint = " Reinstall Unsloth for this GPU."
+    if usable:
+        # Torch ordinals index into an existing mask, so name the id HIP itself was given.
+        ordinal = int(usable[0].split()[0])
+        mask = os.environ.get("HIP_VISIBLE_DEVICES") or os.environ.get("CUDA_VISIBLE_DEVICES")
+        ids = [x.strip() for x in mask.split(",")] if mask else None
+        hip_id = str(ordinal) if ids is None else (ids[ordinal] if ordinal < len(ids) else None)
+        hint = (
+            f" Set HIP_VISIBLE_DEVICES to {hip_id} before starting Python to use "
+            f"GPU {usable[0]} instead."
+            if hip_id
+            else f" Make GPU {usable[0]} the only visible device before starting Python."
+        )
     logger.warning(
         f"Unsloth: GPU {device.index} ({arch}) cannot run this PyTorch build, which has kernels for "
         f"{', '.join(sorted(covered))} only, so anything run on it will crash.{hint}"
