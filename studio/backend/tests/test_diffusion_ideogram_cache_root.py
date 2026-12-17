@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Ideogram 4 and Ideogram 4.6 loads across Hugging Face cache-folder changes and cache-only picks."""
-
 from __future__ import annotations
 
 import json
@@ -235,7 +233,6 @@ def _write_ideogram_snapshot(
 
 @pytest.fixture
 def two_roots(monkeypatch, tmp_path, tmp_cache_home_allowed):
-    """``(original, active)``: the import-time Hub root and the Settings root chosen afterwards."""
     from huggingface_hub import constants
 
     store = {}
@@ -289,7 +286,7 @@ def _load_backend(repo: str, **kwargs):
     pipe = loader._state.pipe if loader._state is not None else None
     try:
         loader.unload()
-    except Exception:  # noqa: BLE001 -- best-effort cleanup
+    except Exception:  # noqa: BLE001
         pass
     return progress, pipe
 
@@ -305,8 +302,7 @@ def test_ideogram46_fp8_loads_from_active_or_original_root_after_cache_change(
     root = active if where == "active" else original
     snap = _snapshot(root, IDEOGRAM46_FP8_REPO, "a" * 40)
     te_expected = _write_ideogram_snapshot(snap, is_46 = True, fp8 = True)
-    # Tight host RAM (~36 GiB total, ~34 GiB free): widened Ideogram 4.6 (~33.5 GiB + reserve) exceeds available RAM,
-    # so _ideogram4_fp8_storage must read the cached fp8 shard headers and engage fp8_storage=True.
+    # ~34 GiB free can't hold widened 4.6 (~33.5 GiB + reserve), so fp8 storage must engage from the shard headers.
     monkeypatch.setattr(d, "host_ram_mib", lambda: (int(36.0 * 1024), int(34.0 * 1024)))
     progress, pipe = _load_backend(
         IDEOGRAM46_FP8_REPO,
@@ -334,7 +330,6 @@ def test_ideogram4_fp8_loads_from_active_or_original_root_after_cache_change(
     root = active if where == "active" else original
     snap = _snapshot(root, mirror, "c" * 40)
     te_expected = _write_ideogram_snapshot(snap, is_46 = False, fp8 = True)
-    # 50.6 GiB Colab L4 host: _ideogram4_fp8_storage engages fp8_storage=True when shard headers are readable.
     monkeypatch.setattr(d, "host_ram_mib", lambda: (int(50.6 * 1024), int(49.5 * 1024)))
     progress, pipe = _load_backend(
         IDEOGRAM4_REPO,

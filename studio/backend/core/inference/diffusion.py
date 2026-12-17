@@ -13298,7 +13298,7 @@ class DiffusionBackend:
                         if kind == "pipeline":
                             if fam.name in (IDEOGRAM4_FAMILY_NAME, IDEOGRAM46_FAMILY_NAME):
                                 # ideogram ships the same transformers-5.x Qwen stack as krea; assemble per-component too,
-                                # from the resolved snapshot offline or when the listed snapshot is complete online.
+                                # from the resolved snapshot offline, or the listed one online once complete.
                                 _ideogram_cache_ok = ideogram_cache_root_enabled()
                                 _ideogram_dir = (
                                     _base_local_dir

@@ -59,9 +59,7 @@ _QKV_SPLIT = ("to_q", "to_k", "to_v")
 
 # "1" stores the vendor fp8 DiT codes even when the widened load fits host RAM, "0" always widens at load.
 FP8_STORAGE_ENV = "UNSLOTH_DIFFUSION_IDEOGRAM4_FP8_STORAGE"
-# "0" restores the pre-fix cache-root / local_files_only behaviour for Ideogram 4 and Ideogram 4.6 loads.
 IDEOGRAM4_CACHE_ROOT_ENV = "UNSLOTH_IDEOGRAM_CACHE_ROOT"
-# Fixed component folders load_ideogram4_pipeline opens from a snapshot directory.
 IDEOGRAM4_COMPONENT_FOLDERS = {
     "tokenizer": ("tokenizer", "transformers", "AutoTokenizer"),
     "scheduler": ("scheduler", "diffusers", "FlowMatchEulerDiscreteScheduler"),
