@@ -23,6 +23,8 @@ OVERLAP_ENV = "UNSLOTH_VIDEO_HOSTED_FETCH_OVERLAP"
 # How long one fake download waits for the other to start before calling the run serial.
 MEET_S = 2.0
 REAL_DOWNLOAD_WORKERS = diffusion_download_pool.download_workers
+# Covers the cold load setup before the fake downloads start, not just their meeting.
+START_S = 30.0
 
 
 def _h3_backend(monkeypatch, events: list, *, barrier: threading.Barrier) -> tuple:
@@ -189,7 +191,7 @@ def test_overlap_gate(monkeypatch):
 
 
 def _stall_until(event: threading.Event, started: threading.Barrier) -> None:
-    started.wait(timeout = MEET_S)
+    started.wait(timeout = START_S)
     assert event.wait(timeout = 10), "the download was never stopped"
 
 
@@ -225,7 +227,7 @@ def test_load_cancel_stops_both_overlapped_downloads(monkeypatch):
     cancel = backend._cancel_event
 
     def cancel_once_both_run():
-        started.wait(timeout = MEET_S)
+        started.wait(timeout = START_S)
         cancel.set()
 
     threading.Thread(target = cancel_once_both_run, daemon = True).start()
@@ -259,7 +261,7 @@ def test_first_error_stops_the_sibling_download_and_is_surfaced(monkeypatch):
         cancel_event = None,
         **_kw,
     ):
-        started.wait(timeout = MEET_S)
+        started.wait(timeout = START_S)
         raise OSError("denoiser download failed")
 
     monkeypatch.setattr(backend, "_fetch_h3_te_quant", fetch_h3_te)
