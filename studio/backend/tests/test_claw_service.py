@@ -22,6 +22,7 @@ from core.claw import config as claw_config
 from core.claw import conversation, delivery, engine, lane
 from core.claw import service as claw_service
 from core.claw import store, tools, workspace
+from core.claw.channels.base import Inbound
 from core.claw.lane import ChatLane
 from core.claw.models import ModelKeeper
 from core.claw.runner import JobRunner
@@ -179,6 +180,40 @@ async def _sent(
 
 def _texts(out: list[dict]) -> list[str]:
     return [m.get("text") or m.get("caption") or "" for m in out]
+
+
+async def _until(predicate, timeout: float = 10.0) -> bool:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if predicate():
+            return True
+        await asyncio.sleep(0.05)
+    return predicate()
+
+
+def _inbound_statuses() -> list[str]:
+    with store.connect() as conn:
+        return [r["status"] for r in conn.execute("SELECT status FROM claw_inbound")]
+
+
+def _window(
+    service,
+    text: str,
+    client_id: str = "",
+):
+    return service.receive(
+        Inbound(
+            channel = "studio",
+            key = f"studio:{client_id or uuid.uuid4()}",
+            text = text,
+            sent_at = store.now_ms(),
+        )
+    )
+
+
+def _buttons(message: dict) -> list[str]:
+    markup = message.get("reply_markup") or {}
+    return [button["text"] for row in markup.get("inline_keyboard") or [] for button in row]
 
 
 @pytest.mark.asyncio

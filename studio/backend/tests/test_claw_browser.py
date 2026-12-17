@@ -10,54 +10,32 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-import uuid
 from pathlib import Path
 
 import pytest
 import pytest_asyncio
 
-from core.claw import browser, engine, prompt, store
-from core.claw.channels.base import Inbound
+from core.claw import browser, engine, prompt
 from state import browser_actions
 from utils.account_context import current_account_id
 
-from .test_claw_service import _job_finished, _run_job, _sent, claw, fake  # noqa: F401
+from .test_claw_service import (  # noqa: F401
+    _buttons,
+    _inbound_statuses,
+    _job_finished,
+    _run_job,
+    _sent,
+    _until,
+    _window,
+    claw,
+    fake,
+)
 
 FRONTEND_TOOLS = (
     Path(__file__).resolve().parents[2] / "frontend/src/features/browser/agent/tools.ts"
 )
 HOST_A = "host-aaaaaaaa"
 HOST_B = "host-bbbbbbbb"
-
-
-async def _until(predicate, timeout: float = 10.0) -> bool:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if predicate():
-            return True
-        await asyncio.sleep(0.05)
-    return predicate()
-
-
-def _inbound_statuses() -> list[str]:
-    with store.connect() as conn:
-        return [r["status"] for r in conn.execute("SELECT status FROM claw_inbound")]
-
-
-def _window(service, text: str):
-    return service.receive(
-        Inbound(
-            channel = "studio",
-            key = f"studio:{uuid.uuid4()}",
-            text = text,
-            sent_at = store.now_ms(),
-        )
-    )
-
-
-def _buttons(message: dict) -> list[str]:
-    markup = message.get("reply_markup") or {}
-    return [button["text"] for row in markup.get("inline_keyboard") or [] for button in row]
 
 
 def _browser_lines(system: str) -> list[str]:

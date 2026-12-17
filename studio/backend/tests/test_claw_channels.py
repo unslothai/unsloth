@@ -6,8 +6,6 @@
 from __future__ import annotations
 
 import asyncio
-import time
-import uuid
 
 import pytest
 import pytest_asyncio
@@ -15,35 +13,20 @@ import pytest_asyncio
 from core.claw import config as claw_config
 from core.claw import conversation, engine, store
 from core.claw import service as claw_service
-from core.claw.channels.base import Inbound
 from core.claw.models import ModelKeeper
 
 from ._fake_telegram_api import OWNER_ID
-from .test_claw_service import TOKEN, Script, _sent, _texts, claw, fake  # noqa: F401
-
-
-def _window(
-    service,
-    text: str,
-    client_id: str = "",
-):
-    return service.receive(
-        Inbound(
-            channel = "studio",
-            key = f"studio:{client_id or uuid.uuid4()}",
-            text = text,
-            sent_at = store.now_ms(),
-        )
-    )
-
-
-async def _until(predicate, timeout: float = 10.0) -> bool:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if predicate():
-            return True
-        await asyncio.sleep(0.05)
-    return predicate()
+from .test_claw_service import (  # noqa: F401
+    TOKEN,
+    Script,
+    _inbound_statuses,
+    _sent,
+    _texts,
+    _until,
+    _window,
+    claw,
+    fake,
+)
 
 
 def _thread_messages() -> list[dict]:
@@ -54,17 +37,12 @@ def _thread_messages() -> list[dict]:
     return _shown_branch(studio_db.list_chat_messages(thread))
 
 
-def _statuses() -> list[str]:
-    with store.connect() as conn:
-        return [r["status"] for r in conn.execute("SELECT status FROM claw_inbound")]
-
-
 @pytest.mark.asyncio
 async def test_a_window_only_turn_sends_telegram_nothing(claw):
     service, script, fake = claw
     script.reply = lambda messages, context, thread: "Hello from the window turn."
     await _window(service, "hi from the window")
-    assert await _until(lambda: _statuses() == ["done"])
+    assert await _until(lambda: _inbound_statuses() == ["done"])
     await asyncio.sleep(0.5)
     assert [m for m in fake.sent if m["method"] != "sendChatAction"] == []
     assert fake.calls.get("sendChatAction") is None  # no typing either
@@ -159,7 +137,7 @@ async def test_a_telegram_outage_does_not_hold_back_the_window(claw, monkeypatch
     assert await _until(lambda: store.outbox_count() == 1)
     script.reply = lambda messages, context, thread: "window answer"
     await _window(service, "from the window")
-    assert await _until(lambda: _statuses() == ["done", "done"])
+    assert await _until(lambda: _inbound_statuses() == ["done", "done"])
     assert _thread_messages()[-1]["content"][-1]["text"] == "window answer"
     assert store.outbox_count() == 1  # only the Telegram reply waits
 
@@ -171,7 +149,7 @@ async def test_a_stopped_window_turn_keeps_what_it_streamed(claw):
     await _window(service, "write a long answer")
     assert await _until(lambda: service.lane.mirror is not None)
     service.lane.request_stop()
-    assert await _until(lambda: _statuses() == ["done"])
+    assert await _until(lambda: _inbound_statuses() == ["done"])
     reply = _thread_messages()[-1]
     assert reply["metadata"]["generationStatus"] == "cancelled"
     assert reply["metadata"]["incomplete"] == {"reason": "cancelled"}
@@ -203,7 +181,7 @@ async def test_the_claw_starts_without_telegram(bare):
     assert claw_config.load_config()["enabled"] is True
     script.reply = lambda messages, context, thread: "no phone needed"
     await _window(service, "hello")
-    assert await _until(lambda: _statuses() == ["done"])
+    assert await _until(lambda: _inbound_statuses() == ["done"])
     assert _thread_messages()[-1]["content"][-1]["text"] == "no phone needed"
 
 
@@ -254,8 +232,12 @@ async def test_the_windows_model_notice_follows_the_model(claw, monkeypatch):
 
     assert await _until(lambda: window_notice().startswith("No model is loaded"), 10)
     assert "Settings › Model" in window_notice()
-    assert await _until(lambda: window_notice() == "Qwen4-8B is loading. Claw replies when it's ready.", 15)
+    assert await _until(
+        lambda: window_notice() == "Qwen4-8B is loading. Claw replies when it's ready.", 15
+    )
     assert await _until(lambda: window_notice() == "", 15)
     sent = [m.get("text") for m in fake.sent if m["method"] == "sendMessage"]
-    assert sent.count("[claw] No model is loaded in Unsloth Studio. Load one, or send /model ID.") == 1
+    assert (
+        sent.count("[claw] No model is loaded in Unsloth Studio. Load one, or send /model ID.") == 1
+    )
     assert not any("is loading" in (text or "") for text in sent)

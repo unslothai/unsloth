@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import threading
-import time
 import uuid
 from types import SimpleNamespace
 
@@ -17,41 +16,25 @@ import pytest
 
 from core.claw import config as claw_config
 from core.claw import engine, store
-from core.claw.channels.base import Inbound
 from core.claw.engine import TurnFailed
 from storage import mcp_servers_db
 
-from .test_claw_service import _job_finished, _run_job, _sent, _texts, claw, fake  # noqa: F401
+from .test_claw_service import (  # noqa: F401
+    _inbound_statuses,
+    _job_finished,
+    _run_job,
+    _sent,
+    _texts,
+    _until,
+    _window,
+    claw,
+    fake,
+)
 
 UNREACHABLE = (
     "No tools are available from the selected MCP servers. "
     "Check that they are enabled and reachable."
 )
-
-
-async def _until(predicate, timeout: float = 10.0) -> bool:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if predicate():
-            return True
-        await asyncio.sleep(0.05)
-    return predicate()
-
-
-def _inbound_statuses() -> list[str]:
-    with store.connect() as conn:
-        return [r["status"] for r in conn.execute("SELECT status FROM claw_inbound")]
-
-
-def _window(service, text: str):
-    return service.receive(
-        Inbound(
-            channel = "studio",
-            key = f"studio:{uuid.uuid4()}",
-            text = text,
-            sent_at = store.now_ms(),
-        )
-    )
 
 
 def _server(

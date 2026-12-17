@@ -14,11 +14,18 @@ from types import SimpleNamespace
 import pytest
 
 from core.claw import conversation, engine, live, store
-from core.claw.channels.base import Inbound
 from storage import chat_generation_runs_db as runs_db
 from storage import studio_db
 
-from .test_claw_service import _sent, _texts, claw, fake  # noqa: F401
+from .test_claw_service import (  # noqa: F401
+    _inbound_statuses,
+    _sent,
+    _texts,
+    _until,
+    _window,
+    claw,
+    fake,
+)
 
 
 def _seed_thread(thread_id = "thread-1", user_id = "user-1"):
@@ -159,35 +166,10 @@ def test_list_server_runs_finds_only_finished_empty_placeholders():
 # The claw's turns, live (FINAL.md M3).
 
 
-async def _until(predicate, timeout: float = 10.0) -> bool:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if predicate():
-            return True
-        await asyncio.sleep(0.05)
-    return predicate()
-
-
 def _branch() -> list[dict]:
     from core.scheduled_tasks.scheduler import _shown_branch
     return _shown_branch(
         studio_db.list_chat_messages(store.get_state(conversation.THREAD_STATE_KEY))
-    )
-
-
-def _inbound_statuses() -> list[str]:
-    with store.connect() as conn:
-        return [r["status"] for r in conn.execute("SELECT status FROM claw_inbound")]
-
-
-def _window(service, text: str):
-    return service.receive(
-        Inbound(
-            channel = "studio",
-            key = f"studio:{uuid.uuid4()}",
-            text = text,
-            sent_at = store.now_ms(),
-        )
     )
 
 

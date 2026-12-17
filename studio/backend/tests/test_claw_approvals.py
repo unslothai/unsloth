@@ -9,19 +9,28 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
-import uuid
 
 import anyio
 import pytest
 
-from core.claw import approvals, engine, store, workspace
-from core.claw.channels.base import Inbound
+from core.claw import approvals, engine, workspace
 from core.claw.engine import TurnFailed
 from core.inference import studio_tool_loop as loop_mod
 from state import tool_approvals, tool_policy
 
 from ._fake_telegram_api import OWNER_ID, STRANGER_ID
-from .test_claw_service import Script, _job_finished, _run_job, _sent, claw, fake  # noqa: F401
+from .test_claw_service import (  # noqa: F401
+    Script,
+    _buttons,
+    _inbound_statuses,
+    _job_finished,
+    _run_job,
+    _sent,
+    _until,
+    _window,
+    claw,
+    fake,
+)
 from .test_studio_tool_loop import (  # noqa: F401
     _DONE,
     FakeTransport,
@@ -323,11 +332,6 @@ class Gated:
         return result
 
 
-def _buttons(message: dict) -> list[str]:
-    markup = message.get("reply_markup") or {}
-    return [button["text"] for row in markup.get("inline_keyboard") or [] for button in row]
-
-
 def _press_data(message: dict, label: str) -> str:
     markup = message.get("reply_markup") or {}
     return next(
@@ -370,35 +374,10 @@ async def _edit_of(
     return edits[-1]
 
 
-async def _until(predicate, timeout: float = 10.0) -> bool:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if predicate():
-            return True
-        await asyncio.sleep(0.05)
-    return predicate()
-
-
-def _window(service, text: str):
-    return service.receive(
-        Inbound(
-            channel = "studio",
-            key = f"studio:{uuid.uuid4()}",
-            text = text,
-            sent_at = store.now_ms(),
-        )
-    )
-
-
 def _pending_key(service) -> str:
     pending = service.broker.pending()
     assert len(pending) == 1
     return pending[0].key
-
-
-def _inbound_statuses() -> list[str]:
-    with store.connect() as conn:
-        return [r["status"] for r in conn.execute("SELECT status FROM claw_inbound")]
 
 
 @pytest.fixture()
