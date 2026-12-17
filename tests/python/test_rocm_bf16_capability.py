@@ -374,6 +374,7 @@ def test_fp32_attention_downcast_keeps_fp16_on_a_gfx10_card(monkeypatch, index, 
     """Import on an RDNA4 card leaves SUPPORTS_BFLOAT16 True; a tensor on the gfx10 iGPU must still get fp16 (#7922)."""
     torch = pytest.importorskip("torch")
     ad = pytest.importorskip("unsloth.utils.attention_dispatch")
+    monkeypatch.setattr(ad, "_SHARED_BF16", False)
     monkeypatch.setattr(ad, "SUPPORTS_BFLOAT16", True)
     monkeypatch.setattr(ad, "_BF16_LACKING_DEVICES", frozenset({2}))
     monkeypatch.setattr(torch, "is_autocast_enabled", lambda *a, **k: False)
@@ -397,6 +398,7 @@ def test_fp32_attention_downcast_follows_the_tensors_card(
     """SUPPORTS_BFLOAT16 False at import must not force fp16 on a bf16 card picked later (#7922)."""
     torch = pytest.importorskip("torch")
     ad = pytest.importorskip("unsloth.utils.attention_dispatch")
+    monkeypatch.setattr(ad, "_SHARED_BF16", False)
     monkeypatch.setattr(ad, "SUPPORTS_BFLOAT16", False)
     monkeypatch.setattr(ad, "DEVICE_TYPE", device_type)
     monkeypatch.setattr(ad, "_BF16_BY_DEVICE", by_device)
@@ -406,3 +408,23 @@ def test_fp32_attention_downcast_follows_the_tensors_card(
     monkeypatch.setattr(torch, "is_autocast_enabled", lambda *a, **k: False)
     q = _FakeQKV(index, torch.float32)
     assert ad._downcast_fp32_qkv(q, q, q) == (getattr(torch, expected),) * 3
+
+
+@pytest.mark.parametrize("device_type", ["hip", "cuda"])
+@pytest.mark.parametrize("index", [0, 1])
+def test_fp32_attention_downcast_agrees_across_ranks(monkeypatch, device_type, index):
+    """A distributed gfx12 + gfx10 pair: both ranks keep the shared fp16 answer, not one bf16 each."""
+    torch = pytest.importorskip("torch")
+    ad = pytest.importorskip("unsloth.utils.attention_dispatch")
+    monkeypatch.setattr(ad, "_SHARED_BF16", True)
+    monkeypatch.setattr(ad, "SUPPORTS_BFLOAT16", False)
+    monkeypatch.setattr(ad, "DEVICE_TYPE", device_type)
+    monkeypatch.setattr(
+        ad, "_BF16_BY_DEVICE", {0: True, 1: False} if device_type == "cuda" else None
+    )
+    monkeypatch.setattr(
+        ad, "_BF16_LACKING_DEVICES", frozenset({1}) if device_type == "hip" else frozenset()
+    )
+    monkeypatch.setattr(torch, "is_autocast_enabled", lambda *a, **k: False)
+    q = _FakeQKV(index, torch.float32)
+    assert ad._downcast_fp32_qkv(q, q, q) == (torch.float16,) * 3

@@ -28,7 +28,7 @@ from torch import Tensor
 import torch.nn.functional as F
 from packaging.version import Version
 
-from ..device_type import DEVICE_TYPE
+from ..device_type import DEVICE_TYPE, distributed_launch
 from ..import_fixes import _unmask_rows_attending_to_nothing
 from ..models._utils import *
 from ..models._utils import _BF16_BY_DEVICE, _BF16_LACKING_DEVICES
@@ -1658,9 +1658,13 @@ def _packed_block_mask(cu_seqlens, total, sliding_window, is_causal, device):
     return mask[None, None]
 
 
+# Ranks must cast alike, so a distributed launch keeps the process-wide answer (every visible card).
+_SHARED_BF16 = distributed_launch()
+
+
 def _bf16_on_device(index):
     """bf16 on the tensor's card, not the one current at import (a set_device after it, #7922)."""
-    if index is None:
+    if index is None or _SHARED_BF16:
         return SUPPORTS_BFLOAT16
     if index in _BF16_LACKING_DEVICES:
         return False
