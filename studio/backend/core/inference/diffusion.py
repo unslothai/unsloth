@@ -10895,8 +10895,7 @@ class DiffusionBackend:
                 declared_sizes,
                 hf_token,
             )
-            # The scoped worker verifies and publishes a live pinned copy even
-            # when main points elsewhere. Count only bytes it still needs to fetch.
+            # The scoped worker publishes refs/main for a live pinned copy: count only bytes still to fetch.
             if revision and os.environ.get("UNSLOTH_DIFFUSION_CHECK_PINNED_REF", "1") != "0":
                 reusable.update(
                     name
@@ -11089,8 +11088,7 @@ class DiffusionBackend:
                 continue
             if hits != wanted:
                 return set()
-            # The picker loads by repo ID. A full SHA download need not move
-            # refs/main. All files in this root share one ref, so check it once.
+            # A repo-id load reads refs/main, which a by-SHA download leaves behind; one ref per root.
             if os.environ.get("UNSLOTH_DIFFUSION_CHECK_PINNED_REF", "1") != "0":
                 if not DiffusionBackend._hub_file_is_cached(
                     repo_id, files[0], revision, roots = (root,)
