@@ -2440,8 +2440,9 @@ export function resolveToolsEnabledOnLoad(
   return {
     deepResearchEnabled:
       !live.incognito &&
+      live.permissionMode !== "full" &&
       (pillOverride("deepResearchEnabled") ??
-        (live.permissionMode === "full" ? undefined : remembered?.deepResearchEnabled) ??
+        remembered?.deepResearchEnabled ??
         pillPreference("deepResearchEnabled")),
     toolsEnabled: preference("toolsEnabled"),
     codeToolsEnabled: preference("codeToolsEnabled"),
@@ -4372,7 +4373,7 @@ function getHydratedSettingsState(
     ) {
       if (
         key === "deepResearchEnabled" &&
-        isPillClampedOff(state, "deepResearchEnabled")
+        (state.permissionMode === "full" || isPillClampedOff(state, "deepResearchEnabled"))
       ) {
         nextState.deepResearchEnabled = false;
         continue;
@@ -5885,6 +5886,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       const nextGgufVariant = ggufVariant ?? null;
       const nextDeepResearchEnabled = isExternalModelId(modelId)
         ? !clampsDeepResearch &&
+          state.permissionMode !== "full" &&
           !state.incognito &&
           pillPreference("deepResearchEnabled")
         : state.deepResearchEnabled;
@@ -6137,6 +6139,20 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           target[key] = value;
         }
       }
+      // Full Access and explicitly pinned tools take priority over inherited Research.
+      if (
+        (nextState.deepResearchEnabled ?? state.deepResearchEnabled) &&
+        (state.permissionMode === "full" ||
+          MODEL_PILL_KEYS.some(
+            (key) =>
+              key !== "deepResearchEnabled" &&
+              applied[key] === true &&
+              (heldFields.has(key) || stored?.[key] === true),
+          ))
+      ) {
+        nextState.deepResearchEnabled = false;
+        applied.deepResearchEnabled = false;
+      }
       if (hasKeys(paramsPatch)) {
         nextState.params = { ...state.params, ...paramsPatch };
       }
@@ -6238,7 +6254,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       codeToolsEnabled: pillPreference("codeToolsEnabled"),
       webFetchToolsEnabled: pillPreference("webFetchToolsEnabled"),
       deepResearchEnabled:
-        !state.incognito && pillPreference("deepResearchEnabled"),
+        state.permissionMode !== "full" && !state.incognito && pillPreference("deepResearchEnabled"),
       kvCacheDtype: null,
       mlxKvQuant: null,
       loadedMlxKvQuantRequested: null,
@@ -7473,20 +7489,22 @@ function adoptParamsFromAnotherWindow(raw: string, checkpoint: unknown): void {
     return;
   }
   const state = useChatRuntimeStore.getState();
-  if (checkpoint !== state.params.checkpoint) return;
+  if (typeof checkpoint !== "string") return;
+  const live = checkpoint === state.params.checkpoint;
+  if (!live && !state.rememberParamsPerModel) return;
   const received: PersistedInferenceParams = {};
   const adopted: PersistedInferenceParams = {};
   for (const key of PERSISTED_INFERENCE_PARAM_KEYS) {
     if (!(key in changed)) continue;
     (received as Record<string, unknown>)[key] = changed[key];
-    if (isThreadScopedParamKey(key) && openChatHolds(key)) continue;
+    if (!live || (isThreadScopedParamKey(key) && openChatHolds(key))) continue;
     inferenceParamMutationVersions()[key] += 1;
     (adopted as Record<string, unknown>)[key] = changed[key];
   }
-  noteThreadScopedDefaults(received);
+  if (live) noteThreadScopedDefaults(received);
   // A later defaults replay reads per-model memory before the live sliders.
   // Merge only the received keys, without going through a persisting setter.
-  const modelId = state.params.checkpoint;
+  const modelId = checkpoint;
   const remembered = modelId && state.rememberParamsPerModel
     ? recordMaxTokensAsMax(pickRememberedChanges(received), rememberedWindow(modelId))
     : {};

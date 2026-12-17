@@ -12,7 +12,7 @@ localStorageFake.set("unsloth_chat_settings_imported_to_studio_db", "true");
 register("./store-settings-resolver.mjs", import.meta.url);
 
 const { settingsHttp } = await import("./helpers/store-stubs/settings-http.ts");
-const { CROSS_WINDOW_EDIT_KEY, CHAT_DEEP_RESEARCH_ENABLED_KEY, CHAT_TOOLS_ENABLED_KEY, useChatRuntimeStore } = await import(
+const { CROSS_WINDOW_EDIT_KEY, CHAT_DEEP_RESEARCH_ENABLED_KEY, CHAT_TOOLS_ENABLED_KEY, resolveToolsEnabledOnLoad, useChatRuntimeStore } = await import(
   "../src/features/chat/stores/chat-runtime-store.ts"
 );
 
@@ -135,4 +135,47 @@ test("received Search and Research defaults survive navigation without changing 
   assert.equal(useChatRuntimeStore.getState().toolsEnabled, false);
   assert.equal(useChatRuntimeStore.getState().deepResearchEnabled, true);
   open(null, null);
+});
+
+test("an inactive model receives its edit before the next defaults replay", () => {
+  const other = "unsloth/other-GGUF";
+  useChatRuntimeStore.setState({
+    rememberParamsPerModel: true,
+    paramsByModel: { [other]: { temperature: 0.6, topP: 0.9 } },
+  });
+  const before = useChatRuntimeStore.getState();
+  const last = localStorageFake.get(CROSS_WINDOW_EDIT_KEY);
+  deliver(JSON.stringify({ key: "inferenceParams", checkpoint: other, raw: '{"temperature":0.2}' }));
+  const state = useChatRuntimeStore.getState();
+  assert.equal(state.params, before.params);
+  assert.equal(state.queuedSettingsEpoch, before.queuedSettingsEpoch);
+  assert.deepEqual(state.paramsByModel[other], { temperature: 0.2, topP: 0.9 });
+  assert.equal(localStorageFake.get(CROSS_WINDOW_EDIT_KEY), last);
+  state.setParams({ ...state.params, checkpoint: other, temperature: 0.6 }, { fromModelDefaults: true });
+  assert.equal(useChatRuntimeStore.getState().params.temperature, 0.2);
+});
+
+test("inherited Research stays off when Full Access was retained across chats", () => {
+  useChatRuntimeStore.setState({
+    supportsTools: true, toolsEnabled: true, deepResearchEnabled: false,
+    permissionMode: "full", bypassPermissions: true, confirmToolCalls: false,
+  });
+  const open = useChatRuntimeStore.getState().applyThreadScopedSettings;
+  open("search", { toolsEnabled: true });
+  deliver(JSON.stringify({ key: CHAT_DEEP_RESEARCH_ENABLED_KEY, raw: "true" }));
+  assert.equal(useChatRuntimeStore.getState().deepResearchEnabled, false);
+  open("inherited", {});
+  const state = useChatRuntimeStore.getState();
+  assert.equal(state.permissionMode, "full");
+  assert.equal(state.deepResearchEnabled, false);
+  assert.equal(resolveToolsEnabledOnLoad(true).deepResearchEnabled, false);
+  open(null, null);
+  assert.equal(useChatRuntimeStore.getState().deepResearchEnabled, false);
+});
+
+test("inactive edits leave memory alone when per-model remembering is disabled", () => {
+  useChatRuntimeStore.setState({ rememberParamsPerModel: false });
+  const before = useChatRuntimeStore.getState();
+  deliver(JSON.stringify({ key: "inferenceParams", checkpoint: "inactive", raw: '{"temperature":0.2}' }));
+  assert.equal(useChatRuntimeStore.getState(), before);
 });
