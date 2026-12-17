@@ -614,8 +614,6 @@ def _new_cudagraph_state():
 
 # Auto mode: phase "probe" (graphs off, watching), "on" or "off" (final). first: the layer whose
 # call starts a forward pass; passes: forward passes seen, all with batch shape `shape` on `device`.
-# ddp: None, or the agreement session of the DDP wrapper built for this run (UNSLOTH_BLOCK_CUDAGRAPHS_DDP=1
-# only), see _auto_ddp_enroll.
 def _new_auto_state():
     return {
         "ddp": None,
@@ -1859,10 +1857,9 @@ def _auto_off(auto, why):
     _auto_note(f"Unsloth: block CUDA graphs stay off ({why}).")
 
 
-# DDP, opt-in: UNSLOTH_BLOCK_CUDAGRAPHS_DDP=1, set the same on every rank before Unsloth loads a model.
-# Without it any process group keeps graphs off and nothing below runs (no hook, no collective).
-# With it, every DDP wrapper is enrolled when it is built (every rank builds it together: its
-# constructor runs collectives), so every rank has the agreement hook before its first forward,
+# UNSLOTH_BLOCK_CUDAGRAPHS_DDP=0 must match on every rank and be set before import.
+# Graphs cover block compute only; DDP's all_reduce runs after each block's backward replay, outside them.
+# Enrolled at build (all ranks build DDP together), so every rank has the hook before its first forward,
 # whatever its data does. The hook sits on the DDP wrapper, so it runs eagerly before DDP's own forward
 # on every rank, also when one rank compiled ddp.module (a vote of 0 there). On grad-synced
 # forwards (the forwards DDP itself needs every rank to run) it runs one all_reduce(MIN) of every rank's
@@ -1875,7 +1872,7 @@ def _auto_off(auto, why):
 # and on the others at the next check. Under DDP.join() no vote is taken and the count stands still on
 # every rank (a joined rank shadows only DDP's own collectives); a rank that forwards there turns its
 # graphs off, and the next vote after the window turns them off everywhere.
-_AUTO_DDP = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_DDP", "0").strip() == "1"
+_AUTO_DDP = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_DDP", "1").strip() != "0"
 _AUTO_DDP_RECHECK = 64
 _AUTO_DDP_MAX_PROBES = 64  # synced forwards a rank may still be probing before graphs stay off
 _AUTO_DDP_NOTE = "Unsloth: block CUDA graphs turned off on every DDP rank ({})."
@@ -2293,8 +2290,6 @@ def _auto_static_reason(layer, hidden_states):
 
 
 def _auto_distributed_reason(layer):
-    """None on one process, or in a DDP run enrolled for agreement (UNSLOTH_BLOCK_CUDAGRAPHS_DDP=1)
-    whose local rules allow graphs; any other multi-process layout keeps graphs off."""
     if _auto_world() <= 1:
         return None
     if not _AUTO_DDP:
@@ -2340,13 +2335,21 @@ def _auto_observe(layer, hidden_states, args, kwargs):
         why = _auto_ddp_call_reason(session, layer)
         if why is _NOT_OURS:
             return "plain"
+        if why is None and layer.training and _packed_kwargs(kwargs):
+            # Packed rows are measured in one process only, so DDP vetoes them.
+            why = "packed / padding-free rows under DDP"
         if why is not None:
             _auto_ddp_veto(auto, why)
             return "plain"
     if auto["phase"] == "on":
         if session:
-            if session["switching"] and tuple(hidden_states.shape) != auto["shape"]:
-                # The forward graphs went on in runs a shape the probe never saw on this rank.
+            shape = _graph_key(hidden_states, kwargs)
+            # Padded length buckets are fine here, as in one process.
+            if (
+                session["switching"]
+                and shape != auto["shape"]
+                and not (_bucketed_shape(shape) and _bucketed_shape(auto["shape"]))
+            ):
                 _auto_ddp_veto(auto, "batch shape changed at the DDP switch")
                 return "plain"
         elif _AUTO_DDP and _auto_world() > 1:
@@ -2496,7 +2499,6 @@ except Exception:
 
 
 def _install_ddp_enrollment():
-    """UNSLOTH_BLOCK_CUDAGRAPHS_DDP=1 only: every DDP wrapper is enrolled as it is built."""
     if not _AUTO_DDP or _DDP is None:
         return
     init = _DDP.__init__
