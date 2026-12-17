@@ -3651,7 +3651,7 @@ def _collective_device(pg, params = ()):
     for name, kind in (("nccl", "cuda"), ("xccl", "xpu")):
         module = getattr(torch, kind, None)
         if name in backend and module is not None and module.is_available():
-            # The replica's own GPU: DDP on cuda:rank / xpu:rank without set_device leaves every rank's current device at device 0.
+            # The replica's own GPU: DDP on <kind>:rank without set_device leaves every current device at 0.
             for p in params:
                 if p.device.type == kind:
                     return p.device
