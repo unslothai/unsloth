@@ -163,6 +163,7 @@ def detect_driver_only(
         "ROCM_PATH",
         "UNSLOTH_ENABLE_AMD_SMI",
         "UNSLOTH_ROCM_GFX_ARCH",
+        "GPU_DEVICE_ORDINAL",
     ):
         monkeypatch.delenv(var, raising = False)
     for var, value in (env or {}).items():
@@ -265,3 +266,12 @@ def test_sdk_hipinfo_without_an_arch_still_maps_the_gpu_name(monkeypatch):
     host, calls = detect_driver_only(monkeypatch, [("AMD Radeon RX 9070 XT", 0)], which = which)
     assert which["hipinfo"] in [c[0] for c in calls]
     assert (host.has_rocm, host.rocm_gfx_target) == (True, "gfx1201")
+
+
+def test_driver_only_host_under_gpu_device_ordinal_does_not_guess_from_names(monkeypatch):
+    host, calls = detect_driver_only(
+        monkeypatch,
+        [("AMD Radeon RX 6500 XT", 0), ("AMD Radeon RX 7900 XTX", 0)],
+        env = {"GPU_DEVICE_ORDINAL": "1"},
+    )
+    assert (host.has_rocm, host.rocm_gfx_target) == (False, None)

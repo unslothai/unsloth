@@ -3253,7 +3253,12 @@ def detect_host(*, probe_rocm_with_nvidia: bool = False) -> HostInfo:
             has_rocm = True
             rocm_gfx_targets = _list_rocm_gfx_targets(_out)
             rocm_gfx_target = _pick_rocm_gfx_target(_out, hip_filtered = True)
-        elif not _hip_visible_device_mask_set() and windows_amd_gpu_in_registry():
+        elif (
+            not _hip_visible_device_mask_set()
+            # GPU_DEVICE_ORDINAL renumbers HIP devices too, so adapter names cannot say which is visible.
+            and not os.environ.get("GPU_DEVICE_ORDINAL", "").strip()
+            and windows_amd_gpu_in_registry()
+        ):
             _named, _pick = _windows_amd_gfx_from_gpu_names()
             if _pick:
                 has_rocm = True
