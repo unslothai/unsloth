@@ -10973,6 +10973,54 @@ _QWEN4_PROMPT_GROUP_BATCH = 3072
 _QWEN4_PROMPT_GROUP_MAX_CTX = 32768
 
 
+# Default-on ROCm pins for one discrete RDNA3.0 / RDNA4 GPU (AMD APUs plan as "unified"): unslothai/llama.cpp#589
+# input batching (every model) and #680 MoE scale reduce (Gemma-4), both bit-exact; set only if the HIP library reads it.
+_HIP_INPUT_BATCH_SWITCH = "UNSLOTH_HIP_INPUT_BATCH"
+_CUDA_INPUT_BATCH_ENV = "GGML_CUDA_INPUT_BATCH"
+_HIP_PIN_ARCH_PREFIXES = ("gfx110", "gfx120")
+
+
+def _hip_pin_arch_measured(arch: Optional[str]) -> bool:
+    """gfx1100-gfx1103 (RDNA3.0) and gfx1200 / gfx1201 (RDNA4); gfx1150+ APUs and older cards stay off."""
+    base = str(arch or "").split(":")[0].strip().lower()
+    return len(base) == 7 and base.startswith(_HIP_PIN_ARCH_PREFIXES)
+
+
+def _hip_pin_env(
+    env: Mapping[str, str],
+    *,
+    gpu_backend: str,
+    single_gpu: bool,
+    arch: Union[Optional[str], Callable[[], Optional[str]]],
+    gemma4: bool,
+    lib_dir: Optional[Path] = None,
+    switch_env: Optional[Mapping[str, str]] = None,
+) -> Optional[dict]:
+    """``env`` plus the default-on ROCm pins this launch qualifies for, or None. ``arch`` is the one GPU's base gfx
+    target (a callable is only asked once the backend and device count qualify); unknown (no ROCm torch) adds
+    nothing. A value the user already set is left alone."""
+    if gpu_backend != "rocm" or not single_gpu:
+        return None
+    hip_libs = _GGML_GPU_LIB_GLOBS["hip"]
+    added: dict = {}
+    if (
+        _moe_switch(_HIP_INPUT_BATCH_SWITCH, switch_env) != "off"
+        and _CUDA_INPUT_BATCH_ENV not in env
+        and _lib_reads_env(lib_dir, hip_libs, _CUDA_INPUT_BATCH_ENV)
+    ):
+        added[_CUDA_INPUT_BATCH_ENV] = "1"
+    if (
+        gemma4
+        and _moe_switch(_GEMMA_MOE_SCALE_REDUCE_ENV, switch_env) != "off"
+        and _CUDA_MOE_SCALE_REDUCE_ENV not in env
+        and _lib_reads_env(lib_dir, hip_libs, _CUDA_MOE_SCALE_REDUCE_ENV)
+    ):
+        added[_CUDA_MOE_SCALE_REDUCE_ENV] = "1"
+    if not added or not _hip_pin_arch_measured(arch() if callable(arch) else arch):
+        return None
+    return {**env, **added}
+
+
 def _qwen4_prompt_group_batch(
     cmd: Sequence[str],
     env: Mapping[str, str],
@@ -45490,6 +45538,29 @@ class LlamaCppBackend:
                                         )
                                     )
                                 ),
+                            )
+                        _hip_env = (
+                            None
+                            if _spawn_cpu_only or not _detected_gpus or len(_pin_gpu_ids) != 1
+                            else _hip_pin_env(
+                                _attempt_env,
+                                gpu_backend = self._mtp_draft_gpu_backend(binary),
+                                single_gpu = _fit_devices == 1,
+                                arch = lambda _i = _pin_gpu_ids[
+                                    0
+                                ]: self._rocm_arch_by_physical_id().get(_i),
+                                gemma4 = _is_gemma_mtp_name(model_identifier, model_path),
+                                lib_dir = _llama_lib_dir(binary) if binary else None,
+                            )
+                        )
+                        if _hip_env is not None:
+                            _hip_added = sorted(set(_hip_env) - set(_attempt_env))
+                            _attempt_env = _hip_env
+                            logger.info(
+                                "ROCm pins: %s (set %s=0 / %s=0 to keep the library default).",
+                                ", ".join(f"{k}=1" for k in _hip_added),
+                                _HIP_INPUT_BATCH_SWITCH,
+                                _GEMMA_MOE_SCALE_REDUCE_ENV,
                             )
                         _ka_env = (
                             None
