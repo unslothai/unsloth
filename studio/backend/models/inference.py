@@ -6206,7 +6206,6 @@ class DiffusionGenerateRequest(BaseModel):
                 "stays JSON-safe (lower the seed or the batch_size)"
             )
         if self.variation_strength and self.variation_seed is not None:
-            # List-driven batches save one variation seed per job, even across forward chunks.
             count = len(self.prompts or self.seeds or []) or self.batch_size
             if self.variation_seed + count - 1 > 2**53 - 1:
                 raise ValueError("variation_seed plus the last image index must be JSON-safe")

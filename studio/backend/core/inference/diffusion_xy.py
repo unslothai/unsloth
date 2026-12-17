@@ -133,8 +133,7 @@ def expand(request: Any, rng: Optional[random.Random] = None) -> XYPlan:
     y_values = list(spec.y.values) if spec.y else [None]
     x_labels = [axis_label(spec.x, v) for v in x_values]
     y_labels = [axis_label(spec.y, v) for v in y_values] if spec.y else [""]
-    # MediaSeed maps -1 to None. Draw once per axis position so the other axis compares
-    # the same initial noise, including when several positions each requested a random seed.
+    # Draw once per axis position, not per cell, so the other axis compares the same initial noise.
     fix_seeds = os.environ.get("UNSLOTH_XY_FIX_AXIS_SEEDS", "1") != "0"
     random_seeds: dict[int, int] = {}
     cells: list[XYCell] = []
