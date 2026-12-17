@@ -12104,6 +12104,36 @@ def _moe_linear_targets_to_restore(twc, model, before, peft_config):
     return restore
 
 
+def _scope_moe_regex_parameters(
+    pattern,
+    targets,
+    names,
+    aliases,
+    *,
+    path_prefix = "",
+    inferred = False,
+):
+    """A resolved suffix applies to every layer. Keep it only when the regex selected them all."""
+    match = re.compile(pattern).fullmatch
+    scoped = []
+    for target in targets:
+        if target not in aliases:
+            scoped.append(target)
+            continue
+        paths = [name for name in names if name == target or name.endswith("." + target)]
+        selected = []
+        for name in paths:
+            prefix = path_prefix + name[: -len(target)]
+            if match(path_prefix + name) or any(match(prefix + old) for old in aliases[target]):
+                selected.append(name)
+        # Generated family regexes can imply experts without naming any of their parameters.
+        if len(selected) == len(paths) or (inferred and not selected):
+            scoped.append(target)
+        else:
+            scoped.extend(selected)
+    return scoped
+
+
 def _narrow_regex_leaf_targets(model, before, peft_config):
     """PEFT >= 0.22 converts a regex target_modules to the bare leaf names it resolves to, so a regex scoped
     to one layer's projections puts LoRA on every layer's namesakes. A leaf that names only Linears, some of
@@ -12147,6 +12177,16 @@ def _patch_peft_moe_keep_linear_targets(twc, *, preserve_parameter_targets = Fal
             return
         before = getattr(peft_config, "target_modules", None)
         before = before if isinstance(before, str) or before is None else list(before)
+        scope_parameters = (
+            isinstance(before, str)
+            and before.lower() != "all-linear"
+            and not getattr(peft_config, "target_parameters", None)
+        )
+        if scope_parameters:
+            patterns = {
+                key: dict(getattr(peft_config, key, None) or {})
+                for key in ("rank_pattern", "alpha_pattern")
+            }
         # PEFT also maps a qualified live Linear's suffix to the routed stack; keep those out of the conversion.
         pinned = set()
         if (
@@ -12179,6 +12219,34 @@ def _patch_peft_moe_keep_linear_targets(twc, *, preserve_parameter_targets = Fal
             peft_config.target_modules = set(peft_config.target_modules or ()) | pinned
         if before is None or not hasattr(model, "named_modules"):
             return result
+        # PEFT also reduces the pre-fusion expert and router paths to parameter suffixes.
+        parameters = getattr(peft_config, "target_parameters", None)
+        if scope_parameters and parameters:
+            kind = getattr(getattr(model, "config", None), "model_type", None)
+            family = getattr(twc, "_MODEL_TO_CONVERSION_PATTERN", {}).get(kind)
+            aliases = {}
+            for old, new in getattr(twc, "_MOE_TARGET_MODULE_MAPPING", {}).get(family, {}).items():
+                aliases.setdefault(new, []).append(old)
+            if aliases:
+                scoped = _scope_moe_regex_parameters(
+                    before, parameters, [name for name, _ in model.named_parameters()], aliases
+                )
+                peft_config.target_parameters = set(scoped)
+                # A shared-only regex can remove a routed stack entirely. Undo PEFT's
+                # generated fused rank/alpha for that stack without losing user patterns.
+                for target in parameters:
+                    if len(aliases.get(target, ())) < 2 or any(
+                        name == target or name.endswith("." + target) for name in scoped
+                    ):
+                        continue
+                    key = rf".*\.{re.escape(target)}"
+                    for field, previous in patterns.items():
+                        current = getattr(peft_config, field, None)
+                        if current and key in current:
+                            if key in previous:
+                                current[key] = previous[key]
+                            else:
+                                current.pop(key)
         try:
             _narrow_regex_leaf_targets(model, before, peft_config)
         except Exception as exc:
