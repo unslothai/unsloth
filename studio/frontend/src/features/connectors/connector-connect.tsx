@@ -217,7 +217,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
   const waiting = signIn && signIn.status !== "failed";
   const slack = entry?.slack_scopes;
   const dropbox = entry?.id === "dropbox";
-  const needsClient = Boolean(entry?.needs_client || ((slack || dropbox) && editing?.oauth_client_id));
+  const needsClient = Boolean(signIn?.needsClient || entry?.needs_client || ((slack || dropbox) && editing?.oauth_client_id));
   const newSlack = !editing && slack;
   const accessChanged = Boolean(editing && values.slackPermissions && slackPermissionsChanged(editing, values.slackPermissions));
   const url = completeConnectorUrl(values.url);

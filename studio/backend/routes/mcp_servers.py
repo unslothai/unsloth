@@ -48,6 +48,8 @@ from core.inference.mcp_client import (
     close_mcp_sessions,
     complete_oauth_signin,
     connection_error_detail,
+    allowed_tool_names,
+    mcp_server_snapshot_guard,
     disabled_tool_names,
     tool_enabled,
     oauth_account_label,
@@ -220,7 +222,7 @@ def _normalize_headers(headers: dict[str, str] | None) -> dict[str, str] | None:
 
 
 def _credential(url: str, headers: dict | None, use_oauth: bool) -> str | list[tuple[str, str]]:
-    # OAuth tokens are keyed by url, so every OAuth server on one url is one account.
+    # Bulk import groups OAuth entries by URL. Interactive web sign-ins use named accounts.
     if use_oauth:
         return "oauth"
     # HTTP header names are case-insensitive; env names and all values stay exact.
@@ -236,14 +238,13 @@ def _image_mappings_active(row: dict) -> bool:
         return False
     if is_stdio(row["url"]) and not stdio_mcp_enabled():
         return False
-    disabled = disabled_tool_names(row)
-    if not any(mapping.get("tool") not in disabled for mapping in image_input_mappings(row)):
+    if not any(tool_enabled(row, mapping.get("tool")) for mapping in image_input_mappings(row)):
         return False
     tools = get_cached_tools(row["id"])
     return tools is None or any(
         image_mapping(row, tool)
         for tool in tools
-        if tool.get("name") not in disabled and tool_visible_to(tool, "model")
+        if tool_enabled(row, tool.get("name")) and tool_visible_to(tool, "model")
     )
 
 
@@ -259,12 +260,27 @@ def _oauth_client(
 _MASKED_TOKEN_CONNECTORS = ("discord", "github", "telegram")
 
 
+def _masked_token(row: dict) -> bool:
+    if row.get("connector_id") in _MASKED_TOKEN_CONNECTORS:
+        return True
+    # Older imports have no connector ID. Recognize the same token endpoints as Settings.
+    return bool(
+        not row.get("use_oauth")
+        and _auth_header(parse_server_headers(row))
+        and any(
+            mcp_local_configs.same_endpoint(row["url"], entry.url)
+            for entry in mcp_connectors.CONNECTORS
+            if entry.id in _MASKED_TOKEN_CONNECTORS
+        )
+    )
+
+
 def _restore_masked_token(
     row: dict, url: str, use_oauth: bool, headers: dict | None
 ) -> dict | None:
     # Clients get these rows' Authorization blanked and echo it back on Test and Save.
     if (
-        row.get("connector_id") not in _MASKED_TOKEN_CONNECTORS
+        not _masked_token(row)
         or url != row["url"]
         or use_oauth
         or not headers
@@ -285,7 +301,7 @@ def _without_auth(headers: dict | None) -> dict:
 
 
 def _visible_headers(row: dict, include_headers: bool) -> dict | None:
-    if row.get("connector_id") in _MASKED_TOKEN_CONNECTORS:
+    if _masked_token(row):
         return (
             {**_without_auth(parse_server_headers(row)), "Authorization": ""}
             if include_headers
@@ -854,6 +870,8 @@ def _validated_edits(
             changes["oauth_callback_host"] = None
     elif not changes.get("oauth_callback_host", old.get("oauth_callback_host")):
         changes["oauth_callback_host"] = DEFAULT_OAUTH_CALLBACK_HOST
+    if changes.get("url", old["url"]) != old["url"] or changes.get("use_oauth") is False:
+        changes["oauth_scopes_json"] = None
     client_id = changes.get("oauth_client_id", old.get("oauth_client_id"))
     # A secret belongs to one client at one origin: a new client ID or URL drops it unless replaced.
     if "oauth_client_secret" not in changes and (
@@ -1001,6 +1019,7 @@ def list_mcp_server_tools(
     tools = get_cached_tools(server_id)
     if tools is None:
         raise HTTPException(status_code = 409, detail = "Refresh this server's tools first")
+    allowed = allowed_tool_names(server)
     listed = [
         {
             "name": tool["name"],
@@ -1010,9 +1029,14 @@ def list_mcp_server_tools(
         for tool in tools
         if isinstance(tool, dict)
         and isinstance(tool.get("name"), str)
+        and (allowed is None or tool["name"] in allowed)
         and (tool_visible_to(tool, "model") or (permissions and tool_visible_to(tool, "app")))
     ]
-    if permissions and getattr(tools, "resources", None):
+    if (
+        permissions
+        and getattr(tools, "resources", None)
+        and (allowed is None or MCP_RESOURCE_TOOL in allowed)
+    ):
         if not any(tool["name"] == MCP_RESOURCE_TOOL for tool in listed):
             listed.append({"name": MCP_RESOURCE_TOOL, "readOnly": True})
     return listed
@@ -1081,9 +1105,10 @@ async def _refresh_tools(server_id: str, server: dict) -> McpServerProbeResult:
         current.get(k) != server.get(k) for k in TOOL_CACHE_INVALIDATING_FIELDS
     ):
         cache_tools(server_id, tools)
+    allowed = allowed_tool_names(server)
     return McpServerProbeResult(
         ok = True,
-        tool_count = len(tools),
+        tool_count = sum(1 for tool in tools if allowed is None or tool.get("name") in allowed),
         discord_app = getattr(tools, "discord_app", None),
     )
 
@@ -1110,23 +1135,53 @@ def _may_read_this_computer(via_api_key: bool, no_credential: bool) -> bool:
     return not (via_api_key or no_credential) and is_owner_context() and stdio_mcp_enabled()
 
 
+def _saved_identities(no_credential: bool, *, via_api_key: bool = False):
+    seen = []
+    for row in mcp_servers_db.list_servers():
+        if row.get("pending_setup"):
+            continue
+        # Only the owner UI may distinguish accounts by their masked tokens.
+        visible = _visible_headers(row, include_headers = not no_credential)
+        if _masked_token(row):
+            visible = None
+            if not (no_credential or via_api_key) and is_owner_context():
+                visible = parse_server_headers(row) or {}
+        oauth = bool(row.get("use_oauth")) and not is_stdio(row["url"])
+        credential = None if visible is None else _credential(row["url"], visible, oauth)
+        seen.append((row["display_name"], row["url"], credential))
+    return seen
+
+
+def _import_name(name, project):
+    return f"{name} · {project}" if project else name
+
+
+def _already_saved(seen, name, url, credential, *, local: bool):
+    # A web grant belongs to the individual server, even for a shared OAuth endpoint.
+    named_grant = local and credential == "oauth"
+    return any(
+        seen_url == url
+        and (
+            seen_name == name or seen_cred is None or (not named_grant and seen_cred == credential)
+        )
+        for seen_name, seen_url, seen_cred in seen
+    )
+
+
 def _import_config(
     config: dict,
     via_api_key: bool,
     no_credential: bool,
     env,
     web_sign_in: bool = False,
+    selection: McpLocalImportRequest | None = None,
+    resolved = None,
 ) -> McpServerImportResult:
-    entries, errors = parse_mcp_config(config, env)
+    entries, errors = resolved if resolved is not None else parse_mcp_config(config, env)
     created: list[McpServerResponse] = []
     skipped: list[str] = []
-    seen = []
-    for row in mcp_servers_db.list_servers():
-        # Hidden headers match any entry on their url, so the result cannot confirm a guessed secret.
-        visible = _visible_headers(row, include_headers = not no_credential)
-        oauth = bool(row.get("use_oauth")) and not is_stdio(row["url"])
-        credential = None if visible is None else _credential(row["url"], visible, oauth)
-        seen.append((row["display_name"], row["url"], credential))
+    seen = _saved_identities(no_credential, via_api_key = via_api_key)
+    project = config.get("project") if web_sign_in else None
 
     for entry in entries:
         try:
@@ -1140,27 +1195,48 @@ def _import_config(
         except HTTPException as exc:
             errors.append(f"{entry.display_name}: {exc.detail}")
             continue
-        use_oauth = entry.use_oauth and not is_stdio(url)
-        if web_sign_in and not is_stdio(url) and not headers:
-            use_oauth = True
+        use_oauth = mcp_local_configs.uses_oauth(entry) if web_sign_in else entry.use_oauth
+        provider = mcp_local_configs.connector(entry) if web_sign_in else None
+        if provider:
+            url = provider.url
         credential = _credential(url, headers, use_oauth)
-        if any(
-            seen_url == url and (seen_name == entry.display_name or seen_cred in (None, credential))
-            for seen_name, seen_url, seen_cred in seen
-        ):
+        name = _import_name(entry.display_name, project)
+        if _already_saved(seen, name, url, credential, local = web_sign_in):
             skipped.append(entry.display_name)
             continue
+        connector_id = provider.id if provider else None
+        client_id = entry.client_id if use_oauth else None
+        secret = None
+        pending = None
+        enabled = entry.is_enabled and not project
+        if selection and use_oauth:
+            client_id, secret = _oauth_client(
+                selection.client_id or client_id, selection.client_secret
+            )
+            _replace_pending(name, url, connector_id)
+            pending = "on" if enabled else "off"
         server_id = uuid.uuid4().hex[:16]
         mcp_servers_db.create_server(
             id = server_id,
-            display_name = entry.display_name,
+            display_name = name,
             url = url,
             headers_json = json.dumps(headers) if headers else None,
-            is_enabled = entry.is_enabled,
+            is_enabled = enabled and pending is None,
+            pending_setup = pending,
             use_oauth = use_oauth,
+            connector_id = connector_id,
+            oauth_client_id = client_id,
+            oauth_client_secret = secret,
+            oauth_scopes_json = json.dumps(entry.scopes)
+            if use_oauth and entry.scopes and not provider
+            else None,
+            disabled_tools_json = _disabled_tools_json(entry.disabled_tools),
+            allowed_tools_json = json.dumps(entry.allowed_tools)
+            if entry.allowed_tools is not None
+            else None,
             oauth_flow = OAUTH_FLOW_WEB if web_sign_in and use_oauth else None,
         )
-        seen.append((entry.display_name, url, None if no_credential else credential))
+        seen.append((name, url, None if no_credential else credential))
         created.append(_row_to_response(mcp_servers_db.get_server(server_id)))
 
     return McpServerImportResult(created = created, skipped = skipped, errors = errors)
@@ -1175,16 +1251,60 @@ def list_local_mcp_servers(
     """Servers set up in Claude, Cursor or Codex on this computer that Studio does not have yet."""
     if not _may_read_this_computer(via_api_key, no_credential):
         return []
-    saved = {row["url"] for row in mcp_servers_db.list_servers()}
-    return [
-        mcp_local_configs.summary(source, app, entry)
-        for source, app, entry in mcp_local_configs.discover(os.environ)
-        if entry.url not in saved
-    ]
+    return _local_scan()["servers"]
+
+
+def _local_scan():
+    seen = _saved_identities(False)
+    warnings = []
+    servers = []
+    for info, entry in mcp_local_configs.discover(os.environ, warnings):
+        provider = mcp_connectors.get_connector(info.get("connector_id"))
+        url = provider.url if provider else entry.url
+        credential = _credential(url, entry.headers, mcp_local_configs.uses_oauth(entry))
+        name = _import_name(entry.display_name, info.get("project"))
+        if not _already_saved(seen, name, url, credential, local = True):
+            servers.append(info)
+    return {"servers": servers, "warnings": warnings}
+
+
+@router.get("/import/local/scan")
+def scan_local_servers(
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: ViaApiKey = False,
+    no_credential: WithoutCredential = False,
+):
+    if not _may_read_this_computer(via_api_key, no_credential):
+        return {"servers": [], "warnings": []}
+    return _local_scan()
+
+
+def _resolve_local_import(payload: McpLocalImportRequest):
+    config = mcp_local_configs.load(payload.source)
+    if config is None:
+        raise HTTPException(status_code = 404, detail = "That app has no MCP servers to import.")
+    wanted = {
+        name: spec for name, spec in config["mcpServers"].items() if name.strip() in payload.names
+    }
+    if not wanted:
+        raise HTTPException(status_code = 404, detail = "Those servers are no longer in that app.")
+    resolved = mcp_local_configs.parse_local(wanted, os.environ)
+    if payload.revision is not None:
+        entries, errors = resolved
+        if (
+            errors
+            or len(entries) != 1
+            or entries[0].is_stdio
+            or mcp_local_configs.revision(payload.source, entries[0]) != payload.revision
+        ):
+            raise HTTPException(
+                status_code = 409,
+                detail = "This server changed. Review the refreshed entry and reconnect.",
+            )
+    return config, resolved
 
 
 @router.post("/import/local", response_model = McpServerImportResult)
-@serialize_mcp_server_mutation
 async def import_local_mcp_servers(
     payload: McpLocalImportRequest,
     current_subject: str = Depends(get_current_subject),
@@ -1196,15 +1316,29 @@ async def import_local_mcp_servers(
             status_code = 403,
             detail = "Open Unsloth Studio on this computer to import from other apps.",
         )
-    config = mcp_local_configs.load(payload.source)
-    if config is None:
-        raise HTTPException(status_code = 404, detail = "That app has no MCP servers to import.")
-    wanted = {name: spec for name, spec in config["mcpServers"].items() if name in payload.names}
-    if not wanted:
-        raise HTTPException(status_code = 404, detail = "Those servers are no longer in that app.")
-    return _import_config(
-        {"mcpServers": wanted}, via_api_key, no_credential, os.environ, web_sign_in = True
-    )
+    config, resolved = _resolve_local_import(payload)
+    if payload.revision is not None:
+        entry = resolved[0][0]
+        if not mcp_local_configs.uses_oauth(entry):
+            provider = mcp_local_configs.connector(entry)
+            url = _validate_url(provider.url if provider else entry.url)
+            probe = await _test_server(url, _normalize_headers(entry.headers), False, {})
+            if not probe.ok:
+                return McpServerImportResult(errors = [probe.error or "Connection failed"])
+    # Do not hold the mutation lock over the network probe. Check duplicates at commit.
+    async with mcp_server_snapshot_guard():
+        # The file or an expanded environment value can change during the probe or lock wait.
+        if payload.revision is not None:
+            config, resolved = _resolve_local_import(payload)
+        return _import_config(
+            config,
+            via_api_key,
+            no_credential,
+            os.environ,
+            web_sign_in = True,
+            selection = payload if payload.revision is not None else None,
+            resolved = resolved,
+        )
 
 
 @router.post("/test", response_model = McpServerProbeResult)

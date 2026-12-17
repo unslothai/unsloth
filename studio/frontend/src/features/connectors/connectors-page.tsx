@@ -12,6 +12,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Spinner } from "@/components/ui/spinner";
@@ -79,7 +80,7 @@ import {
 import { ConnectorRow } from "./connector-row";
 import { useConnectorsDeepLink } from ".";
 import { GoogleWorkspace } from "./google-workspace";
-import { type SignInResult, useConnectorSignIn } from "./use-connector-sign-in";
+import { connectorCallbackUrl, type SignInResult, useConnectorSignIn } from "./use-connector-sign-in";
 
 const PROBE_TTL_MS = 10 * 60 * 1000;
 const probeCache = new Map<string, ConnectorProbe>();
@@ -137,6 +138,60 @@ function useConnectorRequests() {
   return { pending, begin, clear };
 }
 
+function LocalConnection({ item, adding, needsClient, onConnect }: {
+  item: LocalServer;
+  adding: boolean;
+  needsClient: boolean;
+  onConnect: (clientId?: string, secret?: string) => void;
+}) {
+  const t = useT();
+  const [id, setId] = useState(item.client_id ?? "");
+  const [secret, setSecret] = useState("");
+  return (
+    <form
+      data-connector-local={item.name}
+      className="flex min-w-0 flex-wrap items-center gap-3 px-4 py-2.5"
+      onSubmit={(event) => {
+        event.preventDefault();
+        onConnect(id.trim() || undefined, secret || undefined);
+        setSecret("");
+      }}
+    >
+      <ConnectorLogo connectorId={item.connector_id} name={item.name} />
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="truncate text-sm font-medium">
+          {item.name}{item.provider_name && item.provider_name !== item.name && " · " + item.provider_name}
+        </span>
+        <span className="truncate text-xs text-muted-foreground">{item.app} · {item.target}</span>
+        {(item.project || item.disabled) && (
+          <span className="text-xs">
+            {item.project ? "Project " + item.project : "Disabled in " + item.app} · Off in chat until enabled
+          </span>
+        )}
+      </div>
+      <Button type="submit" size="sm" variant="outline" className="h-8 px-3 text-xs" disabled={adding}>
+        {adding && <Spinner className="size-3.5" />}
+        {t("settings.connectors.connect")}
+      </Button>
+      <details className="w-full text-xs" open={needsClient || undefined} hidden={item.auth !== "oauth"}>
+        <summary className="cursor-pointer">OAuth client settings</summary>
+        <p className="my-2">
+          {needsClient && "Create an OAuth app or use an existing client. "}
+          Register this callback with the provider before connecting.
+          <code className="block select-all break-all" data-connector-callback>{connectorCallbackUrl()}</code>
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <Input aria-label="Client ID" placeholder="Client ID" autoComplete="off" required={needsClient}
+            value={id} onChange={(event) => setId(event.target.value)} />
+          <Input aria-label="Client secret" type="password" autoComplete="new-password"
+            placeholder={t("settings.connectors.secret")} required={item.needs_secret}
+            value={secret} onChange={(event) => setSecret(event.target.value)} />
+        </div>
+      </details>
+    </form>
+  );
+}
+
 export function ConnectorsPage() {
   const t = useT();
   const [catalog, setCatalog] = useState<ConnectorEntry[]>([]);
@@ -148,6 +203,7 @@ export function ConnectorsPage() {
   const [loaded, setLoaded] = useState(false);
   const [authState, setAuthState] = useState<Record<string, ConnectorAuthState>>({});
   const [accounts, setAccounts] = useState<Record<string, string>>({});
+  const [localWarnings, setLocalWarnings] = useState<string[]>([]);
   const [local, setLocal] = useState<LocalServer[]>([]);
   const [probes, setProbes] = useState<Record<string, ConnectorProbe>>(freshProbes);
   const { pending: checking, begin: beginCheck, clear: clearCheck } = useConnectorRequests();
@@ -206,10 +262,20 @@ export function ConnectorsPage() {
       .finally(() => mounted.current && setCatalogLoading(false));
   }, []);
 
+  const scanRevision = useRef(0);
   const loadLocal = useCallback(() => {
+    const scan = ++scanRevision.current;
     listLocalServers()
-      .then((rows) => mounted.current && setLocal(rows.filter((row) => row.kind === "remote")))
-      .catch(() => undefined);
+      .then(({ servers, warnings }) => {
+        if (!mounted.current || scanRevision.current !== scan) return;
+        setLocal(servers.filter((row) => row.kind === "remote"));
+        setLocalWarnings(warnings);
+      })
+      .catch((error) => {
+        if (!mounted.current || scanRevision.current !== scan) return;
+        setLocal([]);
+        setLocalWarnings([errorText(error)]);
+      });
   }, []);
 
   useEffect(() => {
@@ -218,7 +284,12 @@ export function ConnectorsPage() {
     void reload();
     loadCatalog();
     loadLocal();
-    return subscribeToMcpServerMutationSettlements((epoch) => void reload(epoch));
+    const unsubscribe = subscribeToMcpServerMutationSettlements((epoch) => void reload(epoch));
+    window.addEventListener("focus", loadLocal);
+    return () => {
+      unsubscribe();
+      window.removeEventListener("focus", loadLocal);
+    };
   }, [loadCatalog, loadLocal, reload]);
 
   const listed = useMemo(() => servers.filter(isRemoteServer), [servers]);
@@ -336,7 +407,12 @@ export function ConnectorsPage() {
       // After the delete: the list hides servers Studio already has.
       loadLocal();
       if (mounted.current) await reload();
-      if (result.cancelled) return;
+      if (result.cancelled) {
+        if (mounted.current && result.key.startsWith("local:")) {
+          toast.info("Sign-in cancelled. You can close the provider window.");
+        }
+        return;
+      }
       // The form the user is looking at shows the error itself; a toast is for when they have moved on.
       // A detail view of a row just undone has nothing left to show the error in.
       const shown = viewRef.current.kind !== "list" && !(initialRevision && viewRef.current.kind === "detail");
@@ -462,9 +538,12 @@ export function ConnectorsPage() {
 
   const localKey = (item: LocalServer) => `local:${item.source}:${item.name}`;
 
-  async function addLocal(item: LocalServer) {
+  async function addLocal(item: LocalServer, clientId?: string, secret?: string) {
     const bring = async () => {
-      const created = await importLocalServer(item);
+      const created = await importLocalServer(item, clientId, secret).catch((error) => {
+        loadLocal();
+        throw error;
+      });
       addServer(created);
       setLocal((current) => current.filter((row) => localKey(row) !== localKey(item)));
       return created;
@@ -762,7 +841,7 @@ export function ConnectorsPage() {
           checking={checking.has(server.id)}
           signIn={signIn.states[signInKey]}
           onBack={() => {
-            void signIn.cancel(server.id);
+            void signIn.cancel(signInKey);
             setView(view.fromGoogle ? { kind: "google" } : { kind: "list" });
           }}
           onEnabledChange={(enabled) => void saveServer(server, { isEnabled: enabled })}
@@ -793,7 +872,7 @@ export function ConnectorsPage() {
   );
   const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
   const found = local.filter((item) => {
-    const text = `${item.name} ${item.app} ${item.target}`.toLowerCase();
+    const text = [item.name, item.app, item.target, item.project, item.provider_name].join(" ").toLowerCase();
     return terms.every((term) => text.includes(term));
   });
   const checkable = matches.filter((server) => canAutoCheck(server, authState));
@@ -882,6 +961,12 @@ export function ConnectorsPage() {
           </div>
         </section>
       )}
+      {localWarnings.length > 0 && (
+        <div role="alert" className="text-sm text-muted-foreground">
+          {localWarnings.slice(0, 5).map((warning, index) => <p key={index}>{warning}</p>)}
+          <Button type="button" size="sm" variant="outline" onClick={loadLocal}>{t("desktopStartup.retry")}</Button>
+        </div>
+      )}
       {found.length > 0 && (
         <section className="flex flex-col gap-2" data-settings-label={t("settings.connectors.found")}>
           <h2 className="text-base font-semibold font-heading">{t("settings.connectors.found")}</h2>
@@ -890,24 +975,13 @@ export function ConnectorsPage() {
               const state = signIn.states[localKey(item)];
               const adding = busyIds.has(localKey(item)) || Boolean(state && state.status !== "failed");
               return (
-                <div
-                  key={localKey(item)}
-                  data-connector-local={item.name}
-                  className="flex min-w-0 items-center gap-3 px-4 py-2.5"
-                >
-                  <ConnectorLogo name={item.name} />
-                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="truncate text-sm font-medium" title={item.name}>{item.name}</span>
-                    <span className="truncate text-xs text-muted-foreground">{item.app} · {item.target}</span>
-                  </div>
-                  <Button
-                    type="button" size="sm" variant="outline" className="h-8 px-3 text-xs"
-                    disabled={adding} onClick={() => void addLocal(item)}
-                  >
-                    {adding && <Spinner className="size-3.5" />}
-                    {t("settings.connectors.connect")}
-                  </Button>
-                </div>
+                <LocalConnection
+                  key={item.revision}
+                  item={item}
+                  adding={adding}
+                  needsClient={Boolean(item.needs_client || state?.needsClient)}
+                  onConnect={(id, secret) => void addLocal(item, id, secret)}
+                />
               );
             })}
           </div>

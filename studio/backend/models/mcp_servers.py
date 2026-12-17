@@ -230,9 +230,20 @@ class McpLocalServer(BaseModel):
     kind: Literal["remote", "command"]
     target: str
     auth: Literal["oauth", "token"]
+    revision: Optional[str] = None
+    provider_name: Optional[str] = None
+    disabled: bool = False
+    project: Optional[str] = None
+    connector_id: Optional[str] = None
+    client_id: Optional[str] = None
+    needs_client: bool = False
+    needs_secret: bool = False
 
 
 class McpLocalImportRequest(BaseModel):
+    revision: Optional[StrictStr] = None
+    client_id: Optional[StrictStr] = None
+    client_secret: Optional[StrictStr] = Field(None, repr = False)
     source: StrictStr
     names: list[StrictStr] = Field(min_length = 1, max_length = 100)
 

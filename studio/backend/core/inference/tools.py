@@ -121,6 +121,7 @@ from core.inference.mcp_client import (
     tool_ui_resource_uri,
     tool_visible_to,
     tools_stale,
+    allowed_tool_names,
     disabled_tool_names,
     tool_enabled,
     sign_in_required,
@@ -15062,9 +15063,16 @@ def _listed_tools(server: dict) -> list[dict] | None:
 def _catalog_tools(server: dict) -> list[dict] | None:
     tools = _listed_tools(server)
     disabled = disabled_tool_names(server)
-    if tools is None or not disabled:
+    allowed = allowed_tool_names(server)
+    if tools is None or (not disabled and allowed is None):
         return tools
-    return [tool for tool in tools if not (isinstance(tool, dict) and tool.get("name") in disabled)]
+    return [
+        tool
+        for tool in tools
+        if isinstance(tool, dict)
+        and tool.get("name") not in disabled
+        and (allowed is None or tool.get("name") in allowed)
+    ]
 
 
 def _cached_mcp_catalog() -> list[dict]:
@@ -15355,7 +15363,7 @@ def _mcp_listed_resources(server: dict) -> list[dict]:
     """Readable resources; none when the server ships its own tool by that name."""
     tools = get_cached_tools(server["id"])
     resources = get_cached_resources(server["id"])
-    if tools is None or not resources or MCP_RESOURCE_TOOL in disabled_tool_names(server):
+    if tools is None or not resources or not tool_enabled(server, MCP_RESOURCE_TOOL):
         return []
     if any(
         isinstance(tool, dict)
