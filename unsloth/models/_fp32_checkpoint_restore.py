@@ -130,8 +130,7 @@ def restore_float32_checkpoint_weights(
     if not sixteen:
         return 0
     loaded_dtype = sixteen[0].dtype
-    # A float32 parameter of a 16-bit load was upcast after the load had rounded it (some model code and
-    # loader patches keep norms in float32), so it is restored like the 16-bit ones.
+    # float32 params of a 16-bit load were upcast after the load rounded them: restore them too.
     params = [
         (n, p) for n, p in loaded if p.dtype in (torch.bfloat16, torch.float16, torch.float32)
     ]

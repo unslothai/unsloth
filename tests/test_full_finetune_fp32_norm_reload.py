@@ -75,8 +75,6 @@ def test_restore_keeps_saved_float32_norms(tmp_path):
 
 
 def test_restore_covers_norms_the_load_already_upcast(tmp_path):
-    """Some model code keeps norms in float32 and upcasts them during the load, after the 16-bit read
-    rounded them (Qwen4's gated, hyper-connection and indexer norms): those are restored too."""
     restore_float32_checkpoint_weights = _restore()
 
     norms = _save_full_finetune(tmp_path)
@@ -84,9 +82,7 @@ def test_restore_covers_norms_the_load_already_upcast(tmp_path):
     params = dict(model.named_parameters())
     upcast = sorted(norms)[: len(norms) // 2 or 1]
     for name in upcast:
-        params[name].data = params[
-            name
-        ].data.float()  # rounded, then upcast: the value is already lost
+        params[name].data = params[name].data.float()
     assert not torch.equal(params[upcast[0]], norms[upcast[0]])
 
     assert restore_float32_checkpoint_weights(model, str(tmp_path), full_finetuning = True) == len(
