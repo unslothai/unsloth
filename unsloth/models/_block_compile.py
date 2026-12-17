@@ -648,11 +648,20 @@ try:
 except ValueError:
     _BUCKETS_PER_OCTAVE = 4
 _BUCKETS_PER_OCTAVE = max(0, min(_BUCKETS_PER_OCTAVE, 64))
-# Graph sets one run may record across buckets (each is a full fwd + bwd graph set of every block).
-_BUCKET_MAX_SHAPES = 24
+# At most this many pad tokens per bucket step (UNSLOTH_BLOCK_CUDAGRAPHS_BUCKET_MAX_STEP, 0 = uncapped):
+# up to 2048 tokens the octave steps are already <= 256; longer rows get 256-token steps, as serving
+# engines size their capture ladders (fine steps first, a fixed coarse step after).
+try:
+    _BUCKET_MAX_STEP = int(os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_BUCKET_MAX_STEP", "256") or 0)
+except ValueError:
+    _BUCKET_MAX_STEP = 256
+_BUCKET_MAX_STEP = max(0, _BUCKET_MAX_STEP)
+# Graph sets one run may record across buckets (each is a full fwd + bwd graph set of every block; all
+# share one cudagraph tree memory pool per device).
+_BUCKET_MAX_SHAPES = 32
 # padded: micro batches padded to a bucket; extra_tokens: padding tokens they added; skipped: training
 # micro batches left as they were (packed rows, a 4-D mask, unknown layout).
-BUCKET_STATS = {"padded": 0, "packed": 0, "extra_tokens": 0, "kept": 0, "skipped": 0}
+BUCKET_STATS = {"padded": 0, "packed": 0, "converted": 0, "extra_tokens": 0, "kept": 0, "skipped": 0}
 # Packed / padding-free rows ([1, total] with packed_seq_lengths) bucket too, so their attention metadata
 # has a few fixed shapes: the collator pads the total to a bucket length with one pad document (labels
 # -100, positions from 0), and the compiled block (prepare_packed_block) pads cu_seqlens to a document
@@ -664,6 +673,14 @@ _PACKED_GRAPHS = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_PACKED", "1").strip().
     "false",
     "no",
     "off",
+)
+# Padded micro batches become one packed row of their real tokens (UNSLOTH_BLOCK_CUDAGRAPHS_PACK_PADDED=1):
+# the padding is then one tail of at most a bucket step instead of every row's own tail.
+_PACK_PADDED = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_PACK_PADDED", "0").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+    "on",
 )
 # Document count buckets: powers of two from _DOC_BUCKET_MIN (cu_seqlens holds bucket + 1 offsets).
 _DOC_BUCKET_MIN = 4
@@ -686,6 +703,8 @@ def graph_bucket_length(length):
         return _BUCKET_MIN
     top = 1 << (length - 1).bit_length()  # next power of two >= length
     step = max(top // (2 * _BUCKETS_PER_OCTAVE), 1)
+    if _BUCKET_MAX_STEP > 0:
+        step = min(step, _BUCKET_MAX_STEP)
     return -(-length // step) * step
 
 
@@ -738,6 +757,42 @@ _BUCKET_PACKED_KEYS = (
 )
 
 
+def _padded_to_packed(inputs, ids, mask):
+    """Right-padded [batch, seq] rows as one packed [1, real tokens] row (packed_seq_lengths, positions per
+    row, each later row's first label masked as packing does), or None for any other layout."""
+    if ids.shape[0] < 2 or inputs.get("shift_labels") is not None or mask.is_floating_point():
+        return None
+    batch, length = ids.shape
+    keep = mask.bool()
+    lengths = keep.sum(1)
+    if (lengths == 0).any() or not torch.equal(
+        keep, torch.arange(length, device = mask.device)[None, :] < lengths[:, None]
+    ):
+        return None
+    out = {}
+    for key, value in inputs.items():
+        if key == "attention_mask":
+            continue
+        if isinstance(value, torch.Tensor) and tuple(value.shape) == (batch, length):
+            out[key] = value[keep].unsqueeze(0)
+        elif isinstance(value, torch.Tensor) and value.dim() >= 2 and length in value.shape[1:]:
+            return None
+        else:
+            out[key] = value
+    out["position_ids"] = torch.cat(
+        [torch.arange(int(n), dtype = torch.long, device = ids.device) for n in lengths.tolist()]
+    ).unsqueeze(0)
+    out["packed_seq_lengths"] = lengths.to(torch.int32)
+    labels = out.get("labels")
+    if isinstance(labels, torch.Tensor):
+        try:
+            from unsloth.utils.packing import mask_packed_boundary_labels
+        except Exception:
+            return None
+        out["labels"] = mask_packed_boundary_labels(labels, out["packed_seq_lengths"])
+    return out
+
+
 def bucket_training_inputs(
     model,
     inputs,
@@ -759,6 +814,20 @@ def bucket_training_inputs(
             return inputs
         ids = inputs.get("input_ids")
         mask = inputs.get("attention_mask")
+        if (
+            _PACK_PADDED
+            and _PACKED_GRAPHS
+            and isinstance(ids, torch.Tensor)
+            and ids.dim() == 2
+            and isinstance(mask, torch.Tensor)
+            and tuple(mask.shape) == tuple(ids.shape)
+            and not any(inputs.get(k) is not None for k in _BUCKET_PACKED_KEYS)
+        ):
+            converted = _padded_to_packed(inputs, ids, mask)
+            if converted is not None:
+                BUCKET_STATS["converted"] += 1
+                inputs = converted
+                ids, mask = inputs["input_ids"], None
         lengths = inputs.get("packed_seq_lengths")
         packed = (
             _PACKED_GRAPHS

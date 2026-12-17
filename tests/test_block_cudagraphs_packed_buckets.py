@@ -251,3 +251,57 @@ def test_forced_graphs_keep_static_packed_rows_and_drop_plain_ones(monkeypatch):
     assert bc._CUDAGRAPH_STATE["off"] is None
     _step(layers, calls, marked, 128, 4, static = False)
     assert bc._CUDAGRAPH_STATE["off"] == "packed"
+
+
+# ---- padded rows packed into one row (UNSLOTH_BLOCK_CUDAGRAPHS_PACK_PADDED=1) ----
+
+
+def _padded(lengths = (100, 60), L = 100):
+    ids = torch.randint(10, 50, (len(lengths), L))
+    mask = torch.zeros(len(lengths), L, dtype = torch.long)
+    for i, n in enumerate(lengths):
+        mask[i, :n] = 1
+    labels = torch.where(mask.bool(), ids, torch.full_like(ids, -100))
+    return {"input_ids": ids, "attention_mask": mask, "labels": labels}
+
+
+def test_padded_rows_become_one_packed_row(monkeypatch):
+    monkeypatch.setattr(bc, "_PACK_PADDED", True)
+    batch = _padded()
+    out = bc.bucket_training_inputs(_Model().train(), batch)
+    # 160 real tokens (a bucket length already): no pad document, no per-row padding.
+    assert out["input_ids"].shape == (1, 160)
+    assert "attention_mask" not in out
+    assert out["packed_seq_lengths"].tolist() == [100, 60]
+    assert torch.equal(out["input_ids"][0, :100], batch["input_ids"][0])
+    assert torch.equal(out["input_ids"][0, 100:], batch["input_ids"][1, :60])
+    assert torch.equal(out["position_ids"][0], torch.cat([torch.arange(100), torch.arange(60)]))
+    # The second row's first token is never a target (a padded row's first label is shifted away too).
+    assert out["labels"][0, 100] == -100
+    assert torch.equal(out["labels"][0, 101:], batch["labels"][1, 1:60])
+    assert bc.BUCKET_STATS["converted"] == 1
+
+
+def test_packed_padded_rows_pad_only_the_total(monkeypatch):
+    monkeypatch.setattr(bc, "_PACK_PADDED", True)
+    out = bc.bucket_training_inputs(_Model().train(), _padded((100, 50)))
+    assert out["input_ids"].shape == (1, 160)
+    assert out["packed_seq_lengths"].tolist() == [100, 50, 10]
+    assert (out["labels"][0, 150:] == -100).all()
+
+
+@pytest.mark.parametrize("case", ["off", "left_padded", "empty_row", "shift_labels", "one_row"])
+def test_padded_rows_not_packed(monkeypatch, case):
+    monkeypatch.setattr(bc, "_PACK_PADDED", case != "off")
+    batch = _padded()
+    if case == "left_padded":
+        batch["attention_mask"] = batch["attention_mask"].flip(1)
+    elif case == "empty_row":
+        batch["attention_mask"][1] = 0
+    elif case == "shift_labels":
+        batch["shift_labels"] = batch["labels"].clone()
+    elif case == "one_row":
+        batch = _padded((60,), L = 100)
+    out = bc.bucket_training_inputs(_Model().train(), batch)
+    assert "packed_seq_lengths" not in out
+    assert bc.BUCKET_STATS["converted"] == 0
