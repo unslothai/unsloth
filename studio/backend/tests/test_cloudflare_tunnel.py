@@ -833,7 +833,6 @@ def test_edge_verification_leaves_the_fallback_room_in_the_deadline(monkeypatch)
 
 
 def test_edge_that_starts_serving_35s_after_registration_verifies(monkeypatch):
-    # Measured on live quick tunnels: 530 at the edge for ~33s after "Registered tunnel connection".
     clock = [0.0]
 
     def probe(
@@ -2077,7 +2076,6 @@ def test_download_later_attempts_get_only_the_remaining_time(monkeypatch, tmp_pa
 
 
 def test_edge_addresses_try_ipv4_when_ipv6_records_come_first(monkeypatch):
-    # A host with no IPv6 route would find two IPv6 frontends unreachable and never try IPv4.
     import socket as socket_module
 
     resolved = [

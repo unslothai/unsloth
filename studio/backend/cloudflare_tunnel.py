@@ -47,8 +47,7 @@ _PUBLIC_PROBE_READ_LIMIT = 4096
 # cloudflared prints "quick tunnel provisioning failed with status 429" when Cloudflare refuses new quick tunnels.
 _RATE_LIMITED_RE = re.compile(r"status 429|too many requests|rate.?limit", re.IGNORECASE)
 RATE_LIMITED_ERROR = "Cloudflare rate limited the request"
-# One deadline for DNS propagation + the health probe, bounding the startup stall. The edge can answer
-# 530 for ~35s after the connection registers (#23967), so 45s left too little room for the fallback.
+# The edge can answer 530 for ~35s after registering (#23967); 45s left too little room for the fallback.
 _PUBLIC_PROBE_TIMEOUT = 90.0
 _PUBLIC_PROBE_ATTEMPT_TIMEOUT = 5.0
 _PUBLIC_PROBE_RETRY_DELAY = 1.0
@@ -66,12 +65,10 @@ _DNS_WAIT_MAX = 20.0
 # Cloudflare's edge routes by TLS SNI, so it serves the tunnel before the hostname resolves anywhere.
 _EDGE_HOST = "trycloudflare.com"
 _EDGE_PROBE_RETRY_DELAY = 0.5
-# Outlasts the edge's slow propagation, which needs no DNS; the hostname fallback keeps the rest.
 _EDGE_WAIT_MAX = 60.0
 # A network that blocks the edge blocks every attempt, so stop spending the wait.
 _EDGE_MAX_UNREACHABLE = 2
 
-# Why the last probe on this thread did not see Studio, so a failed verification can say why.
 _probe_detail = threading.local()
 
 
@@ -374,8 +371,7 @@ def _edge_addresses() -> list:
         # macOS reports the A records as IPv4-mapped under AF_INET6; the mapped and bare forms are one frontend.
         if address.startswith("::ffff:"):
             address = address[len("::ffff:") :]
-        # One frontend per family: the resolver can list two IPv6 records first, and a host without an
-        # IPv6 route would then find the edge unreachable without ever trying IPv4.
+        # One per family: when the resolver lists IPv6 first, a host without an IPv6 route never tries IPv4.
         family = ":" in address
         if family not in families:
             families.add(family)
