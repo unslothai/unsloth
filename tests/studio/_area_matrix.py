@@ -1010,11 +1010,13 @@ CHRISTMAS_SHIM = """(() => {
   const m = now.getMonth(), d = now.getDate();
   if (m === 11 || (m === 0 && d <= 6)) return;
   const offset = new Real(now.getFullYear(), 11, 20, 12).getTime() - now.getTime();
-  class Shifted extends Real {
-    constructor(...a) { if (a.length) super(...a); else super(Real.now() + offset); }
-    static now() { return Real.now() + offset; }
-  }
-  globalThis.Date = Shifted;
+  const shifted = () => Real.now() + offset;
+  // A Proxy, not a subclass: Date() called without new must still return a string.
+  globalThis.Date = new Proxy(Real, {
+    construct: (t, a, nt) => Reflect.construct(t, a.length ? a : [shifted()], nt),
+    apply: () => new Real(shifted()).toString(),
+    get: (t, p, r) => (p === "now" ? shifted : Reflect.get(t, p, r)),
+  });
 })"""
 
 
