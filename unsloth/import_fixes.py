@@ -170,7 +170,7 @@ if not UNSLOTH_ENABLE_LOGGING:
     )
     # torch >= 2.11: torchao logs failed _C*.so loads (ABI tag/arch) then falls back; harmless.
     logging.getLogger("torchao").addFilter(HideLoggingMessage("Failed to load "))
-    # transformers 5 logs an eetq-worded warning when a bnb load skips every nn.Linear (MoE experts); the load is fine.
+    # transformers 5 wrongly says "eetq" when bnb skips every nn.Linear (MoE experts); harmless.
     logging.getLogger("transformers.integrations.bitsandbytes").addFilter(
         HideLoggingMessage("You are loading your model using eetq but no linear modules were found")
     )
