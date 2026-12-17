@@ -5818,6 +5818,7 @@ export const es419 = {
       gradientNorm: "Norma del gradiente",
       grpoRewards: "Recompensas GRPO",
       grpoReward: "Recompensa",
+      grpoEvalReward: "Recompensa (eval)",
       grpoKl: "Divergencia KL",
       grpoCompletionLength: "Longitud de respuesta",
       step: "Paso {step}",

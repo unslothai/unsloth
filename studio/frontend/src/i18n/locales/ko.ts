@@ -5386,6 +5386,7 @@ export const ko = {
       gradientNorm: "그래디언트 노름",
       grpoRewards: "GRPO 보상",
       grpoReward: "보상",
+      grpoEvalReward: "평가 보상",
       grpoKl: "KL 발산",
       grpoCompletionLength: "답변 길이",
       step: "스텝 {step}",

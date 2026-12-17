@@ -3434,6 +3434,9 @@ class TrainingBackend:
                     )
                     if step > 0 and (_last_rl is None or step > _last_rl):
                         self.rl_metric_history.append({"step": step, **rl_metrics})
+                    elif step > 0 and step == _last_rl:
+                        # An evaluation record logged at the step that just trained adds eval_* numbers.
+                        self.rl_metric_history[-1].update(rl_metrics)
 
                 eval_loss = event.get("eval_loss")
                 if eval_loss is not None:
@@ -3459,6 +3462,7 @@ class TrainingBackend:
                         "epoch": event.get("epoch"),
                         "num_tokens": event.get("num_tokens"),
                         "elapsed_seconds": event.get("elapsed_seconds"),
+                        "rl_metrics": rl_metrics if isinstance(rl_metrics, dict) else None,
                     }
                 )
 

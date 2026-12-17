@@ -5613,6 +5613,7 @@ export const sv = {
       gradientNorm: "Gradientnorm",
       grpoRewards: "GRPO-belöningar",
       grpoReward: "Belöning",
+      grpoEvalReward: "Belöning (utvärdering)",
       grpoKl: "KL-divergens",
       grpoCompletionLength: "Svarslängd",
       step: "Steg {step}",

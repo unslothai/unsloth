@@ -5731,6 +5731,7 @@ export const vi = {
       gradientNorm: "Chuẩn gradient",
       grpoRewards: "Phần thưởng GRPO",
       grpoReward: "Phần thưởng",
+      grpoEvalReward: "Phần thưởng (đánh giá)",
       grpoKl: "Phân kỳ KL",
       grpoCompletionLength: "Độ dài câu trả lời",
       step: "Bước {step}",

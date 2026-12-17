@@ -162,8 +162,10 @@ export function upsertRlPoint(
   points: RlMetricPoint[],
   point: RlMetricPoint,
 ): RlMetricPoint[] {
-  const next = points.filter((existing) => existing.step !== point.step);
-  next.push(point);
+  // An evaluation record at a trained step adds eval_* numbers to that step's point.
+  const existing = points.find((candidate) => candidate.step === point.step);
+  const next = points.filter((candidate) => candidate.step !== point.step);
+  next.push(existing ? { ...existing, ...point } : point);
   next.sort((a, b) => a.step - b.step);
   return next;
 }
@@ -178,7 +180,8 @@ export function mergeRlHistory(
   let changed = false;
   for (const point of incoming) {
     if (typeof point?.step === "number" && Number.isFinite(point.step)) {
-      byStep.set(point.step, point);
+      const existing = byStep.get(point.step);
+      byStep.set(point.step, existing ? { ...existing, ...point } : point);
       changed = true;
     }
   }

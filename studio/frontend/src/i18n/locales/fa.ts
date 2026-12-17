@@ -5708,6 +5708,7 @@ export const fa = {
       gradientNorm: "نرم گرادیان",
       grpoRewards: "پاداش‌های GRPO",
       grpoReward: "پاداش",
+      grpoEvalReward: "پاداش ارزیابی",
       grpoKl: "واگرایی KL",
       grpoCompletionLength: "طول پاسخ",
       step: "گام {step}",

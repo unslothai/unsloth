@@ -5459,6 +5459,7 @@ export const zhTW = {
       gradientNorm: "梯度範數",
       grpoRewards: "GRPO 獎勵",
       grpoReward: "獎勵",
+      grpoEvalReward: "評估獎勵",
       grpoKl: "KL 散度",
       grpoCompletionLength: "回答長度",
       step: "步驟 {step}",

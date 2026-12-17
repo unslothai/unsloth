@@ -5424,6 +5424,7 @@ export const hi = {
       gradientNorm: "ग्रेडिएंट नॉर्म",
       grpoRewards: "GRPO रिवॉर्ड",
       grpoReward: "रिवॉर्ड",
+      grpoEvalReward: "रिवॉर्ड (eval)",
       grpoKl: "KL डाइवर्जेंस",
       grpoCompletionLength: "उत्तर की लंबाई",
       step: "स्टेप {step}",
