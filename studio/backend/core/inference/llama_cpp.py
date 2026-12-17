@@ -8933,10 +8933,16 @@ def _fit_refused_load(lines: Iterable[str]) -> bool:
 
 
 _TP_KEEP_EXPLICIT_CTX_ENV = "UNSLOTH_TP_KEEP_EXPLICIT_CTX"
+_TP_DOWNGRADE_MATCH_ENV = "UNSLOTH_TP_DOWNGRADE_MATCH"
 
 
 def _tp_keep_explicit_ctx_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
     raw = str((os.environ if env is None else env).get(_TP_KEEP_EXPLICIT_CTX_ENV, "1"))
+    return raw.strip().lower() not in ("0", "false", "no", "off")
+
+
+def _tp_downgrade_match_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    raw = str((os.environ if env is None else env).get(_TP_DOWNGRADE_MATCH_ENV, "1"))
     return raw.strip().lower() not in ("0", "false", "no", "off")
 
 
@@ -15446,24 +15452,25 @@ class LlamaCppBackend:
             intent.cache_type_kv
         ):
             return False
+        _tp_extras = _invoked_extras if _tp_downgrade_match_enabled() else extra_args
         # Virtualised Metal never launches a tensor split, so judge the normalized request, else an extras -sm tensor the pin leaves in place would never match.
         if _metal_device_is_paravirtual():
             if self._tensor_parallel:
                 return False
         elif not _tensor_parallel_matches_loaded(
-            extra_args, intent.tensor_parallel, self._tensor_parallel
+            _tp_extras, intent.tensor_parallel, self._tensor_parallel
         ) and not (
             # Auto picked tensor for this same request; an identical repeat picks it again.
             self._auto_tensor_parallel
             and self._tensor_parallel
-            and not _effective_tensor_parallel(extra_args, intent.tensor_parallel)
+            and not _effective_tensor_parallel(_tp_extras, intent.tensor_parallel)
         ):
             # Only a RECORDED drop excuses a live layer server against a tensor request.
             if not (self._arch_gate_dropped_tensor_parallel and not self._tensor_parallel):
                 return False
         if (
             self._layer_preserves_tensor_intent
-            and not _effective_tensor_parallel(extra_args, intent.tensor_parallel)
+            and not _effective_tensor_parallel(_tp_extras, intent.tensor_parallel)
             and not intent.preserve_multi_gpu_on_layer
         ):
             return False
@@ -35165,6 +35172,15 @@ class LlamaCppBackend:
                     )
 
                 # Extras --split-mode wins and inherited tensor env flips it on.
+                _tp_downgrade_match = _tp_downgrade_match_enabled()
+                _tp_requested_by_caller = (
+                    _effective_tensor_parallel(extra_args, tensor_parallel, env = {})
+                    if _tp_downgrade_match
+                    else False
+                )
+                _extra_args_before_tp_strip = (
+                    list(extra_args) if _tp_downgrade_match and extra_args is not None else None
+                )
                 split_mode_override = parse_split_mode_override(extra_args)
                 tensor_parallel = _effective_tensor_parallel(extra_args, tensor_parallel)
                 # Nothing to split; tensor mode under the CPU-only mask would abort.
@@ -35176,6 +35192,8 @@ class LlamaCppBackend:
                         )
                     tensor_parallel = False
                     tensor_split = None
+                    if _tp_downgrade_match:
+                        extra_args = strip_split_mode_only(extra_args)
                     # Planned under tensor (sole AUTO-on state); same for later downgrades.
                     planned_flash_attn = _replanned_flash_attn(tensor_parallel)
                 # Auto ratio is set only on the auto tensor branch; reset so a manual load cannot carry it forward.
@@ -35233,6 +35251,8 @@ class LlamaCppBackend:
                         "than 2 GPUs are in use; ignoring (needs >= 2)."
                     )
                     tensor_parallel = False
+                    if _tp_downgrade_match:
+                        extra_args = strip_split_mode_only(extra_args)
                     planned_flash_attn = _replanned_flash_attn(tensor_parallel)
                 if tensor_parallel and gpu_memory_mode == "manual" and gpu_layers < 0:
                     logger.info(
@@ -35241,6 +35261,8 @@ class LlamaCppBackend:
                         "parallelism; ignoring the tensor split."
                     )
                     tensor_parallel = False
+                    if _tp_downgrade_match:
+                        extra_args = strip_split_mode_only(extra_args)
                     planned_flash_attn = _replanned_flash_attn(tensor_parallel)
                 if ctx_override is not None and ctx_override > 0:
                     logger.info(f"User --ctx-size {ctx_override} honored; skipping auto-reduce")
@@ -43176,7 +43198,11 @@ class LlamaCppBackend:
 
                 auto_fit = gpu_memory_mode == "manual" and gpu_layers < 0
                 # Keep the unstripped request: it is the reuse comparator, stripping it forced reloads.
-                _extra_args_as_requested = list(extra_args) if extra_args is not None else None
+                _extra_args_as_requested = (
+                    _extra_args_before_tp_strip
+                    if _extra_args_before_tp_strip is not None
+                    else (list(extra_args) if extra_args is not None else None)
+                )
                 if self._metal_drops_zero_ctx_override(ctx_override, _caller_owns_budget):
                     extra_args = strip_context_only(extra_args)
                     logger.warning(
@@ -43796,6 +43822,12 @@ class LlamaCppBackend:
                     # The opt-in floor alone is not a tensor intent; repeats must still reuse.
                     if _auto_tp_dropped or _use_all_gpus_only:
                         self._layer_preserves_tensor_intent = False
+                    if (
+                        _tp_requested_by_caller
+                        and not _auto_tp_dropped
+                        and not _paravirtual_cpu_forced
+                    ):
+                        self._arch_gate_dropped_tensor_parallel = True
                     _pool_ids = [i for i, _f in _detected_gpus if total_by_idx.get(i, 1) > 0]
                     if (
                         gpu_memory_mode != "manual"
