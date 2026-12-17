@@ -9763,12 +9763,18 @@ def _kv_write_stepdown(
     The context is never cut, and neither is a --parallel the user set."""
     out = [str(a) for a in cmd]
     flags = {_flag_name(a) for a in out}
-    unified = bool(flags & {"--kv-unified", "-kvu"}) or env.get("LLAMA_ARG_KV_UNIFIED") is not None
-    if slots > 1 and supports_kv_unified and not unified and not failure.get("ignores_unified"):
+    # Set either way (a user's --no-kv-unified last-wins over an inserted --kv-unified): leave it.
+    unified_set = bool(flags & {"--kv-unified", "-kvu", "--no-kv-unified", "-no-kvu"}) or (
+        env.get("LLAMA_ARG_KV_UNIFIED") is not None
+    )
+    if slots > 1 and supports_kv_unified and not unified_set and not failure.get("ignores_unified"):
         at = out.index("--parallel") + 2 if "--parallel" in out else len(out)
         out[at:at] = ["--kv-unified"]
         return out, "--kv-unified (one KV stream shared by the slots)", slots
-    if _kv_offload_from_args(out, env) and host_room_for_kv:
+    user_kv_offload = bool(flags & {"--kv-offload", "-kvo"}) or (
+        env.get("LLAMA_ARG_KV_OFFLOAD") in _LLAMA_ARG_TRUE_VALUES
+    )
+    if _kv_offload_from_args(out, env) and host_room_for_kv and not user_kv_offload:
         return (
             [*out, "--no-kv-offload"],
             "--no-kv-offload (the KV cache in system memory, model layers stay on the GPU)",
@@ -42442,6 +42448,7 @@ class LlamaCppBackend:
                     _fit_load_mode = None
                     _planned_cache_ram = cache_ram
                     _placement_unpriced = True
+                    kv_cache_bytes = None
                     _managed_lazy_flags = None
                     _moe_cache_candidate = _moe_cache_ram_ok = _moe_cache_lazy_table = False
                     _moe_cache_on_mmap = _moe_cache_on_mmap_rocm = False
@@ -47918,6 +47925,8 @@ class LlamaCppBackend:
                     self._kill_process()
                     cmd = _kvw_cmd
                     n_parallel = _kvw_slots
+                    # Admission and the per-slot context read it: keep it on the argv now running.
+                    kv_cache_unified = _kv_unified_from_args(cmd)
                     healthy = _spawn_and_wait(cmd, label = "-kvwrite")
 
                 # FA kernels hard-crash on some ROCm builds; retry FA-off before dropping vision or MTP.

@@ -179,3 +179,45 @@ def test_no_host_room_skips_kv_offload():
 def test_a_users_kv_offload_choice_is_kept():
     unified = [*BASE, "--kv-unified", "--no-kv-offload"]
     assert _step(unified) is None
+
+
+def test_a_users_kv_offload_or_unified_flag_is_not_overridden():
+    # An appended --no-kv-offload / inserted --kv-unified would last-win over (or lose to) the user's.
+    assert _step([*BASE, "--kv-unified", "--kv-offload"]) is None
+    cmd, _, _ = _step([*BASE, "--no-kv-unified"])
+    assert cmd[-1] == "--no-kv-offload" and "--kv-unified" not in cmd
+    assert (
+        lc._kv_write_stepdown(
+            [*BASE, "--kv-unified"],
+            {"LLAMA_ARG_KV_OFFLOAD": "1"},
+            {"ignores_unified": False},
+            slots = 4,
+            slots_from_default = False,
+            supports_kv_unified = True,
+            host_room_for_kv = True,
+        )
+        is None
+    )
+
+
+def test_recorded_kv_unified_follows_the_stepped_down_argv(tmp_path, monkeypatch):
+    real = lc._kv_write_stepdown
+
+    def no_unified(cmd, *a, **kw):
+        out, what, slots = real(cmd, *a, **kw)
+        return [*out, "--no-kv-unified"], what, slots
+
+    monkeypatch.setattr(lc, "_kv_write_stepdown", no_unified)
+    backend, gguf = h.cuda_backend(tmp_path, vulkan = True)
+    cmds = h.spawns(
+        backend,
+        gguf,
+        healthy = lambda i, cmd: i > 0,
+        crash = lambda i, cmd: -6 if i == 0 else None,
+        stdout = lambda i, cmd: (SET_ROWS,) if i == 0 else ("model loaded",),
+        n_ctx = 1040768,
+        n_parallel = 4,
+    )
+    assert cmds.loaded and len(cmds) == 2
+    assert "--kv-unified" in cmds[0] and cmds[1][-1] == "--no-kv-unified"
+    assert backend._kv_cache_unified is False
