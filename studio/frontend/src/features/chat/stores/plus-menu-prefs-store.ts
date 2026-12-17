@@ -280,7 +280,6 @@ export interface PlusMenuPrefsState {
   addHeading: () => void;
   showDescriptions: boolean;
   setShowDescriptions: (on: boolean) => void;
-  /** The Connected apps and Skills sections; search still finds their rows when hidden. */
   showConnectedApps: boolean;
   setShowConnectedApps: (on: boolean) => void;
   showSkills: boolean;
@@ -421,7 +420,6 @@ export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
 
 syncAcrossWindows(usePlusMenuPrefsStore);
 
-/** A connected app picked in the menu or whose tool a chat called. */
 export function noteConnectorUse(serverId: string): void {
   const recent = usePlusMenuPrefsStore.getState().recentConnectorIds;
   if (recent[0] === serverId) return;
@@ -430,7 +428,6 @@ export function noteConnectorUse(serverId: string): void {
   });
 }
 
-/** The server id inside a composed `mcp__<server>__<tool>` name. */
 export function mcpToolServerId(toolName: unknown): string | null {
   if (typeof toolName !== "string" || !toolName.startsWith("mcp__")) return null;
   const id = toolName.slice(5).split("__")[0];

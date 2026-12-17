@@ -4,10 +4,11 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 
 from core.inference import mcp_provider_auth as auth
-from core.inference.mcp_connectors import DISCORD_URL, DROPBOX_URL
+from core.inference.mcp_connectors import DISCORD_URL, DROPBOX_URL, TELEGRAM_URL
 
 _DOWNLOAD = "https://content.dropboxapi.com/2/files/download"
 _MAX_BYTES = 8 * 1024 * 1024
@@ -16,6 +17,33 @@ _MAX_BYTES = 8 * 1024 * 1024
 def _discord_id(value: str) -> str:
     if not re.fullmatch(r"[0-9]{1,20}", value):
         raise ValueError("Use a numeric Discord ID.")
+    return value
+
+
+_TELEGRAM_TOKEN_IN_URL = re.compile(r"(api\.telegram\.org/bot)[^/\s'\"]+")
+
+
+class _HideTelegramToken(logging.Filter):
+    """Telegram puts the bot token in the request path, which HTTP clients log."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            message = record.getMessage()
+        except Exception:  # noqa: BLE001
+            return True
+        if "api.telegram.org/bot" in message:
+            record.msg, record.args = _TELEGRAM_TOKEN_IN_URL.sub(r"\1***", message), None
+        return True
+
+
+for _name in ("httpx", "httpx2", "httpcore", "httpcore2"):
+    logging.getLogger(_name).addFilter(_HideTelegramToken())
+
+
+def _telegram_chat(value: str) -> str:
+    value = str(value).strip()
+    if not re.fullmatch(r"-?[0-9]{1,20}|@[A-Za-z0-9_]{4,32}", value):
+        raise ValueError("Use a numeric Telegram chat ID or a public @username.")
     return value
 
 
@@ -103,6 +131,57 @@ class _Discord:
         }
 
 
+class _Telegram:
+    name = "Telegram"
+
+    def __init__(self, headers):
+        token = next((v for k, v in (headers or {}).items() if k.lower() == "authorization"), "")
+        token = token.removeprefix("Bot ").strip()
+        if not re.fullmatch(r"[0-9]{3,20}:[A-Za-z0-9_-]{20,80}", token):
+            raise ValueError("Enter the bot token from @BotFather.")
+        self.base = f"{TELEGRAM_URL}/bot{token}/"
+
+    async def request(self, method, **params):
+        try:
+            status, _, raw = await _read("POST", self.base + method, json = params)
+        except ValueError:
+            raise
+        except Exception:  # noqa: BLE001 - the client's own text carries the token in the URL
+            raise ValueError("Could not reach Telegram. Try again.") from None
+        try:
+            reply = json.loads(raw)
+        except ValueError:
+            reply = {}
+        if status == 200 and reply.get("ok"):
+            return reply["result"]
+        if status == 401:
+            raise ValueError("Telegram refused the bot token. Replace it in Settings > Connectors.")
+        if status == 409:
+            raise ValueError(
+                "This bot delivers its messages to a webhook, so they cannot be read here. "
+                "Remove the webhook or use another bot."
+            )
+        if status == 429:
+            raise ValueError("Telegram is rate limiting this bot. Try again later.")
+        detail = str(reply.get("description") or f"HTTP {status}")[:200]
+        raise ValueError(f"Telegram refused the request: {detail}")
+
+    async def verify(self):
+        bot = await self.request("getMe")
+        return f"@{bot['username']}" if bot.get("username") else None
+
+    async def messages(self):
+        """Recent messages, newest first. No offset: any offset confirms, so Telegram would delete
+        earlier updates, while without one it returns only the oldest 100 still waiting. No
+        allowed_updates either: Telegram keeps it as the bot's subscription for later calls."""
+        updates = await self.request("getUpdates", limit = 100)
+        self.queue_full = len(updates) >= 100
+        found = [u.get("message") or u.get("channel_post") for u in updates]
+        return [
+            m for m in reversed(found) if isinstance(m, dict) and isinstance(m.get("chat"), dict)
+        ]
+
+
 class _Dropbox:
     name = "Dropbox"
 
@@ -134,13 +213,19 @@ class _Dropbox:
         return raw
 
     async def verify(self):
-        if not (await self.request("/users/get_current_account")).get("account_id"):
+        account = await self.request("/users/get_current_account")
+        if not account.get("account_id"):
             raise ValueError("Dropbox account verification failed.")
+        name = (account.get("name") or {}).get("display_name")
+        label = account.get("email") or name
+        return label[:120] if isinstance(label, str) and label.strip() else None
 
 
 def provider_api(url, headers, use_oauth, oauth):
     if url == DISCORD_URL and not use_oauth:
         return _Discord(headers)
+    if url == TELEGRAM_URL and not use_oauth:
+        return _Telegram(headers)
     if url == DROPBOX_URL and use_oauth and oauth.get("oauth_scopes"):
         return _Dropbox(oauth)
     raise ValueError("Add this service from Settings > Connected apps.")
@@ -159,6 +244,8 @@ def provider_server(url, headers, use_oauth, oauth):
 
     if url == DISCORD_URL:
         _discord_tools(api, read)
+    elif url == TELEGRAM_URL:
+        _telegram_tools(api, read, server.tool(annotations = ToolAnnotations(readOnlyHint = False)))
     elif url == DROPBOX_URL:
         _dropbox_tools(api, read)
     return server
@@ -207,6 +294,66 @@ def _discord_tools(api, read):
         return [
             {**_pick(m, "id timestamp content"), "author": m["author"]["username"]} for m in rows
         ]
+
+
+_TELEGRAM_EMPTY = (
+    "No recent messages. Telegram keeps a bot's messages for 24 hours, and in a group the bot only "
+    "sees commands and replies to it unless privacy mode is off or it is an admin."
+)
+_TELEGRAM_FULL = (
+    "Telegram returned only the oldest 100 waiting updates; newer messages are not shown. "
+    "Studio does not clear them, since that would delete them for this bot."
+)
+
+
+def _telegram_result(api, rows):
+    if not getattr(api, "queue_full", False):
+        return rows or {"notice": _TELEGRAM_EMPTY}
+    return {"notice": _TELEGRAM_FULL, "results": rows}
+
+
+def _telegram_tools(api, read, write):
+    def chat(row):
+        return _pick(row, "id type title username first_name")
+
+    @read
+    async def list_chats():
+        """List Telegram chats and groups that messaged this bot in the last 24 hours."""
+        chats = {m["chat"]["id"]: chat(m["chat"]) for m in await api.messages()}
+        return _telegram_result(api, list(chats.values()))
+
+    @read
+    async def read_messages(chat_id: str = "", limit: int = 20):
+        """Read recent Telegram messages sent to this bot, newest first. Pass chat_id for one chat."""
+        wanted = _telegram_chat(chat_id).lstrip("@").lower() if chat_id else ""
+        rows = [
+            m
+            for m in await api.messages()
+            if not wanted
+            or wanted in (str(m["chat"].get("id")), str(m["chat"].get("username", "")).lower())
+        ][: _limit(limit)]
+        return _telegram_result(
+            api,
+            [
+                {
+                    **_pick(m, "message_id date"),
+                    "chat": chat(m["chat"]),
+                    "from": (m.get("from") or {}).get("username")
+                    or (m.get("from") or {}).get("first_name"),
+                    "text": m.get("text") or m.get("caption") or "",
+                }
+                for m in rows
+            ],
+        )
+
+    @write
+    async def send_message(chat_id: str, text: str):
+        """Send a Telegram message as this bot to a chat that has already messaged it or a group it is in."""
+        text = text.strip()
+        if not text or len(text) > 4096:
+            raise ValueError("A Telegram message needs 1 to 4096 characters.")
+        sent = await api.request("sendMessage", chat_id = _telegram_chat(chat_id), text = text)
+        return {"sent": True, **_pick(sent, "message_id date")}
 
 
 def _dropbox_tools(api, read):

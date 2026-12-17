@@ -109,6 +109,7 @@ from core.inference.mcp_client import (
     is_studio_tools,
     is_stdio,
     list_tools_async,
+    mark_tools_checked,
     needs_discovery,
     oauth_client_kwargs,
     parse_server_headers,
@@ -119,6 +120,7 @@ from core.inference.mcp_client import (
     stdio_mcp_enabled,
     tool_ui_resource_uri,
     tool_visible_to,
+    tools_stale,
     disabled_tool_names,
     tool_enabled,
     sign_in_required,
@@ -15525,6 +15527,13 @@ def set_mcp_server_scope(
     _MCP_ALLOW_DISABLED.set(allow_disabled and server_ids is not None)
 
 
+def narrow_mcp_server_scope(server_ids) -> None:
+    """Keeps only these servers within whatever scope is already set (a project's, say)."""
+    chosen = frozenset(server_ids)
+    current = _MCP_SERVER_IDS.get()
+    set_mcp_server_scope(chosen if current is None else current & chosen)
+
+
 def _mcp_run_selects(server: dict) -> bool:
     # Not for managed integrations: their on/off switch records consent (and Blender's hosted/local mode).
     return (
@@ -15617,6 +15626,56 @@ async def _discover_mcp_tools(server: dict) -> list[dict]:
     )
 
 
+_mcp_tool_refreshes: dict[tuple, asyncio.Task] = {}
+
+
+def _refresh_stale_mcp_tools(servers: list[dict]) -> None:
+    """Re-read an old remote tool list in the background: this send keeps the cached one, the next sees what
+    the provider added or removed. Local commands and managed apps are left to their own checks."""
+    for server in servers:
+        url = (server.get("url") or "").strip().lower()
+        if (
+            server.get("builtin_id")
+            or not url.startswith(("http://", "https://"))
+            or not tools_stale(server["id"])
+        ):
+            continue
+        key = (current_account_id(), server["id"])
+        running = _mcp_tool_refreshes.get(key)
+        if running is not None and not running.done():
+            continue
+        # One attempt per window, also when it fails.
+        mark_tools_checked(server["id"])
+        task = asyncio.create_task(_refresh_mcp_tools(server))
+        _mcp_tool_refreshes[key] = task
+        task.add_done_callback(
+            lambda done, key = key: _mcp_tool_refreshes.get(key) is done
+            and _mcp_tool_refreshes.pop(key, None)
+        )
+
+
+async def _refresh_mcp_tools(server: dict) -> None:
+    try:
+        payload = await _discover_mcp_tools(server)
+    except Exception as exc:  # noqa: BLE001
+        logger.info(
+            "MCP server '%s' tool refresh failed: %s",
+            server.get("display_name") or server["id"],
+            exc,
+        )
+        return
+    fresh = await asyncio.to_thread(mcp_servers_db.get_server, server["id"])
+    if (
+        fresh is None
+        or any(fresh.get(k) != server.get(k) for k in TOOL_CACHE_INVALIDATING_FIELDS)
+        # Signed out or edited while this ran: that eviction wins.
+        or get_cached_tools(server["id"]) is None
+        or not getattr(payload, "complete", True)
+    ):
+        return
+    cache_tools(server["id"], payload)
+
+
 async def get_enabled_mcp_tools(
     include_stdio: bool = True, server_ids: set[str] | None = None
 ) -> list[dict]:
@@ -15666,6 +15725,8 @@ async def get_enabled_mcp_tools(
                     invalidate_tool_cache(server["id"])
                 continue
             cache_tools(server["id"], payload)
+
+    _refresh_stale_mcp_tools([s for s in servers if s not in uncached])
 
     def _listing() -> list[dict]:
         listed: list[tuple[dict, list[dict], list[dict]]] = []

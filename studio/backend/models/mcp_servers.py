@@ -217,6 +217,22 @@ class McpServerImportResult(BaseModel):
     errors: list[str] = Field(default_factory = list)
 
 
+class McpLocalServer(BaseModel):
+    """A server found in another app's config; never its address, arguments or credentials."""
+
+    source: str
+    app: str
+    name: str
+    kind: Literal["remote", "command"]
+    target: str
+    auth: Literal["oauth", "token"]
+
+
+class McpLocalImportRequest(BaseModel):
+    source: StrictStr
+    names: list[StrictStr] = Field(min_length = 1, max_length = 100)
+
+
 class McpUiResourceResponse(BaseModel):
     uri: str
     mime_type: str
@@ -287,9 +303,11 @@ class McpOAuthFlowResponse(BaseModel):
     status: Literal["starting", "waiting", "finishing", "connected", "failed", "cancelled"]
     authorization_url: Optional[str] = None
     error: Optional[str] = None
+    needs_client: bool = False
     tool_count: Optional[int] = None
 
 
 class McpAuthState(BaseModel):
     server_id: str
     state: Literal["signed_in", "signed_out", "expired", "not_applicable"]
+    account: Optional[str] = None

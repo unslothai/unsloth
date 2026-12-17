@@ -18,6 +18,7 @@ import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { useId, useMemo, useRef, useState } from "react";
 
+import { useHolidayStore } from "../../holiday/holiday-store";
 import { SettingsRow } from "../components/settings-row";
 import { SettingsSection } from "../components/settings-section";
 import { COLOR_THEMES } from "../lib/color-themes";
@@ -228,6 +229,7 @@ function ImportForm({
     setBusy(true);
     try {
       const before = await readLoadedAppearanceSnapshot();
+      const { restorePalette, removedSeason } = useHolidayStore.getState();
       const [loadable, badFonts] = applyAssets
         ? await withLoadableFonts(theme)
         : [theme, []];
@@ -254,6 +256,8 @@ function ImportForm({
               applyAppearanceSnapshot(
                 undoTarget(before, readAppearanceSnapshot()),
               );
+              // Undo is not a holiday pick: restore the holiday state as it was.
+              useHolidayStore.setState({ restorePalette, removedSeason });
               const restoring =
                 next.background === "keep"
                   ? Promise.resolve(true)

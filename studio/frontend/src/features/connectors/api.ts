@@ -33,6 +33,7 @@ export interface SignInFlow {
   status: "starting" | "waiting" | "finishing" | "connected" | "failed" | "cancelled";
   authorization_url: string | null;
   error: string | null;
+  needs_client?: boolean;
   tool_count: number | null;
 }
 
@@ -40,9 +41,23 @@ export function listConnectorCatalog(): Promise<ConnectorEntry[]> {
   return mcpRequest("/connectors");
 }
 
+export interface ConnectorSignIns {
+  states: Record<string, ConnectorAuthState>;
+  accounts: Record<string, string>;
+}
+
+export async function listConnectorAuth(): Promise<ConnectorSignIns> {
+  const rows = await mcpRequest<{ server_id: string; state: ConnectorAuthState; account?: string | null }[]>(
+    "/auth-state",
+  );
+  return {
+    states: Object.fromEntries(rows.map((row) => [row.server_id, row.state])),
+    accounts: Object.fromEntries(rows.flatMap((row) => (row.account ? [[row.server_id, row.account]] : []))),
+  };
+}
+
 export async function listConnectorAuthState(): Promise<Record<string, ConnectorAuthState>> {
-  const rows = await mcpRequest<{ server_id: string; state: ConnectorAuthState }[]>("/auth-state");
-  return Object.fromEntries(rows.map((row) => [row.server_id, row.state]));
+  return (await listConnectorAuth()).states;
 }
 
 export function startConnectorSignIn(
@@ -73,6 +88,31 @@ export function cancelConnectorSignIn(flowId: string): Promise<void> {
 
 export function signOutConnector(serverId: string): Promise<McpServerConfig> {
   return trackMcpServerMutation(mcpRequest(`/${serverId}/oauth/sign-out`, { method: "POST" }));
+}
+
+export interface LocalServer {
+  source: string;
+  app: string;
+  name: string;
+  kind: "remote" | "command";
+  target: string;
+  auth: "oauth" | "token";
+}
+
+export function listLocalServers(): Promise<LocalServer[]> {
+  return mcpRequest("/import/local");
+}
+
+export async function importLocalServer(item: LocalServer): Promise<McpServerConfig> {
+  const result = await trackMcpServerMutation(
+    mcpRequest<{ created: McpServerConfig[]; skipped: string[]; errors: string[] }>("/import/local", {
+      method: "POST",
+      body: { source: item.source, names: [item.name] },
+    }),
+  );
+  const created = result.created[0];
+  if (!created) throw new Error(result.errors[0] ?? `${item.name} · ${item.app}`);
+  return created;
 }
 
 export function replaceGoogleClient(previous: string, clientId: string, secret: string): Promise<void> {

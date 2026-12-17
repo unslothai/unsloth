@@ -547,7 +547,6 @@ export function useMcpMenu({
     servers.some((server) => server.builtin_id === id && server.is_enabled);
   const shownPresets = presets.filter((preset) => enabledUrls.has(normalizeMcpUrl(preset.url)));
   const morePresets = presets.filter((preset) => !enabledUrls.has(normalizeMcpUrl(preset.url)));
-  // Remote servers, apps or custom, are listed under Connected apps instead.
   const localServers = customServers.filter((server) => !isRemoteServer(server));
   const anyListed =
     shownPresets.length > 0 || blenderEnabled || editorIds.some(editorEnabled) || localServers.length > 0;
@@ -608,7 +607,6 @@ export function useMcpMenu({
             hint: server.probe_error ?? undefined,
           }),
         )}
-        {/* Examples that are off wait here; turning one on brings it up to the list. */}
         <DropdownMenuSub>
           <DropdownMenuSubTrigger>More</DropdownMenuSubTrigger>
           <McpMoreSubContent>
