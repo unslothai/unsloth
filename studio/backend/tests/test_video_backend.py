@@ -7233,7 +7233,17 @@ def _h3_native_backend(
     from core.inference import video_minimax_h3 as h3_mod
 
     monkeypatch.setattr(h3_mod, "inspect_video", lambda path: (1344, 768, 124, True))
-    monkeypatch.setattr(h3_mod, "transcode_video_to_mp4", lambda path, fps: b"MP4")
+
+    def transcode(
+        path,
+        fps,
+        *,
+        h3 = False,
+    ):
+        assert h3
+        return b"MP4"
+
+    monkeypatch.setattr(h3_mod, "transcode_video_to_mp4", transcode)
     return backend
 
 
