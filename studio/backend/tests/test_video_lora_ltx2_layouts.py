@@ -455,5 +455,7 @@ def test_read_deltas_keeps_16_bit_factors_as_stored(tmp_path):
         },
         str(path),
     )
-    ((a, b, _scale),) = video_lora.read_deltas([(str(path), 1.0)], family = "ltx-2")["proj_in"]
+    ((a, b, _scale),) = video_lora.read_deltas([(str(path), 1.0)], family = "ltx-2", as_stored = True)[
+        "proj_in"
+    ]
     assert a.dtype == b.dtype == torch.bfloat16

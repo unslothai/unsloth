@@ -655,7 +655,12 @@ def _pattern_value(patterns: Any, module: str, default: Any) -> Any:
     return default
 
 
-def read_deltas(files: Iterable[tuple[str, float]], *, family: Optional[str] = None) -> dict:
+def read_deltas(
+    files: Iterable[tuple[str, float]],
+    *,
+    family: Optional[str] = None,
+    as_stored: bool = False,
+) -> dict:
     """``{module path: [(A, B, scale * weight), ...]}`` for ``[(path, weight), ...]`` diffusers / PEFT LoRA files.
     Scale is ``lora_alpha / r`` from the file's adapter config (``/ sqrt(r)`` under rsLoRA), else from ``.alpha``
     keys, else from the Studio trainer sidecar, else 1 (alpha = r, as diffusers reads such a file). ``family``
@@ -699,9 +704,7 @@ def read_deltas(files: Iterable[tuple[str, float]], *, family: Optional[str] = N
                 raise ValueError(
                     f"{Path(str(path)).name}: {module} has only one of its LoRA factors"
                 )
-            # 16-bit factors stay as stored (each consumer casts per layer): an fp32 copy of a multi-GB
-            # distilled LoRA would double its host footprint during the bake.
-            a, b = _factor(slots["a"]), _factor(slots["b"])
+            a, b = _factor(slots["a"], as_stored), _factor(slots["b"], as_stored)
             r = int(a.shape[0])
             rank = int(_pattern_value(meta.get("rank_pattern"), module, meta.get("r", r)) or r)
             if "alpha" in slots:
@@ -726,11 +729,11 @@ def read_deltas(files: Iterable[tuple[str, float]], *, family: Optional[str] = N
     return out
 
 
-def _factor(tensor: Any) -> Any:
+def _factor(tensor: Any, as_stored: bool) -> Any:
     import torch
-    return (
-        tensor if tensor.dtype in (torch.float32, torch.bfloat16, torch.float16) else tensor.float()
-    )
+    if as_stored and tensor.dtype in (torch.float32, torch.bfloat16, torch.float16):
+        return tensor
+    return tensor.float()
 
 
 def _plain_float(tensor: Any) -> bool:
@@ -791,11 +794,12 @@ def bake_into_module_(
     ``pipe.connectors``, which takes the ``connectors.`` deltas (without it they are refused as missing layers)."""
     import torch
 
-    deltas = read_deltas(files, family = family)
+    # 16-bit factors as stored (the merge casts per layer): an fp32 copy of a multi-GB distilled LoRA would
+    # double its host footprint.
+    deltas = read_deltas(files, family = family, as_stored = True)
     if connectors is None and any(m.startswith(LTX2_CONNECTORS) for m in deltas):
         raise ValueError(
-            "This LoRA also adapts the LTX-2 text connectors, which this load does not bake "
-            f"(no text connectors, or {LTX2_LORA_KEYS_ENV}=0)."
+            "This LoRA also adapts the LTX-2 text connectors, which this load does not have to bake into."
         )
     targets = [(module, label, deltas)]
     if connectors is not None and any(m.startswith(LTX2_CONNECTORS) for m in deltas):
