@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A KV-write step-down that halves Studio-chosen slots (4 -> 2, no host room for the cache) kept
-the request recorded at 4 and never recorded the cut, so a later explicit 4-slot request matched
-the 2-slot process and was served silently. The cut is now recorded like the host-RAM slot cut: an
-Auto request still reuses the process, an explicit request for more slots reloads."""
+"""A KV-write step-down that cuts Studio-chosen slots is recorded, so an explicit request for the
+old count reloads while an Auto request still reuses the process."""
 
 from __future__ import annotations
 
@@ -56,9 +54,7 @@ def test_a_slot_cut_makes_an_explicit_request_reload(tmp_path, monkeypatch):
     assert h.last(cmds[1], "--parallel") == "2"
     assert backend.effective_parallel_slots == 2
     intent = backend._last_load_intent
-    # Another Auto request may reuse the 2-slot process.
     assert backend._runtime_matches_intent(intent, None)
-    # An explicit 4 must not be served by 2 slots.
     assert not backend._runtime_matches_intent(replace(intent, n_parallel_from_default = False), None)
 
 

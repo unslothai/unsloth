@@ -47930,8 +47930,7 @@ class LlamaCppBackend:
                     )
                     self._kill_process()
                     cmd = _kvw_cmd
-                    # A cut of Studio-chosen slots is recorded like the host-RAM cut, so a later
-                    # explicit request for the old count reloads instead of reusing fewer slots.
+                    # Recorded like the host-RAM cut: an explicit request for the old count reloads.
                     if _kvw_slots < int(n_parallel or 1) and _host_ram_slots_asked is None:
                         _host_ram_slots_asked = n_parallel
                     n_parallel = _kvw_slots
