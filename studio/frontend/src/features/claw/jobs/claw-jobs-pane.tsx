@@ -49,6 +49,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { type TranslationKey, useT } from "@/i18n";
+import { browserTimeZone } from "@/lib/time-format";
 import { cn } from "@/lib/utils";
 import {
   clawJobAction,
@@ -61,7 +62,7 @@ import {
 import { elapsedLabel } from "../chat/claw-state";
 import { useClawView } from "../chat/use-claw-view";
 import { onClawEffect, useClawStore } from "../store";
-import { browserTimeZone, clawTime } from "../time-zone";
+import { clawTime } from "../time-zone";
 import type { ClawJob, ClawJobs, ClawRun } from "../types";
 
 const ROW_BUTTON =

@@ -5,9 +5,10 @@ import "@/i18n/en/surfaces";
 import { useState } from "react";
 import { toast } from "sonner";
 import { useT } from "@/i18n";
+import { browserTimeZone } from "@/lib/time-format";
 import { patchClawSettings, startClaw, stopClaw } from "../api";
 import { refreshClawStatus, useClawStore } from "../store";
-import { browserTimeZone, firstStartZone } from "../time-zone";
+import { firstStartZone } from "../time-zone";
 
 /** Start and Stop, shared by the header, the setup card and the stopped composer. */
 export function useClawLifecycle(): {

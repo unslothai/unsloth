@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** The zone this browser reports, the claw's default for its schedules. */
-export function browserTimeZone(): string {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-  } catch {
-    return "UTC";
-  }
-}
-
 /** The zone to give a claw on its first start, when nothing chose one: the browser's, rather than
  * the settings' UTC default. Null when the claw has started before or a zone was chosen. */
 export function firstStartZone(
