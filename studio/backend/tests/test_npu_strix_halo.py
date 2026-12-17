@@ -88,6 +88,14 @@ def test_a_nameless_amd_gpu_with_no_kfd_answer_is_unknown_not_no(monkeypatch):
     nameless = {"vendor": "amd", "name": None}
     _pin_inventory(monkeypatch, _inventory(nameless), system = "Linux", kfd = None)
     assert hw.strix_halo_gpu_present() is None
+    # Readable topology that lists no AMD GPU agent names nothing either.
+    _pin_inventory(monkeypatch, _inventory(nameless), system = "Linux", kfd = [])
+    assert hw.strix_halo_gpu_present() is None
+    # Two nameless GPUs, one KFD target: the other is still unplaced.
+    _pin_inventory(
+        monkeypatch, _inventory(nameless, dict(nameless)), system = "Linux", kfd = ["gfx1150"]
+    )
+    assert hw.strix_halo_gpu_present() is None
 
 
 def test_an_unanswered_amd_probe_is_unknown_not_no(monkeypatch):
