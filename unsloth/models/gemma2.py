@@ -588,7 +588,6 @@ def Gemma2Model_fast_forward_inference(
     for idx, decoder_layer in enumerate(self.model.layers):
         if block_swap is not None:
             block_swap.enter(idx)
-        # Direct reads of the layer's weights bypass accelerate's per-module offload hooks.
         onloaded = onload_offloaded(decoder_layer)
         # For pipeline parallelism every tensor must be on the same device; this movement happens once per GPU in PP.
         layer_device, device_index = per_layer_device(decoder_layer)

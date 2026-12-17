@@ -1,22 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Onloads accelerate-offloaded weights for Unsloth's fast decoder paths.
-
-A device_map that puts a decoder layer (or the final norm / lm_head) on "cpu" or "disk" makes accelerate park
-each submodule's weights on meta and attach an AlignDevicesHook to that submodule, which copies the weights
-onto the execution device only inside the submodule's own forward. Unsloth's fast paths read submodule
-weights directly (fast_rms_layernorm(layer.input_layernorm, X), the q_norm / k_norm kernels, the fused LoRA
-MLP / QKV / O kernels, fast_linear_forward and the decode loop, lm_head.weight for the fused cross entropy),
-so those hooks never ran and the Triton kernels were handed a meta (null) pointer: an illegal memory access.
-
-install_accelerate_onload(model) gives each owner (every decoder layer holding offloaded weights, and the
-model itself for offloaded modules outside the layers) a forward pre-hook that onloads all of its offloaded
-weights once, and a forward hook that parks them back on meta. While onloaded the submodule hooks are
-switched to offload = False, so a submodule that is still called normally neither copies its weights twice
-nor drops them mid-forward. Layers without offloaded weights get nothing, so the normal path is untouched.
-Loops that call layer parts directly (the decode loops) use onload_offloaded / release_offloaded.
-"""
+"""Onload accelerate-offloaded weights for Unsloth's fast paths, which read them directly and would get meta pointers.
+Onloaded submodule hooks are disarmed (offload = False) so a normal call neither re-copies nor drops them."""
 
 import torch
 
@@ -26,7 +12,6 @@ __all__ = [
     "release_offloaded",
 ]
 
-# owner.__dict__ keys: the offloaded (module, ...) tuple this owner onloads, and the stack of held hooks.
 _MODULES = "_unsloth_accelerate_onload"
 _HELD = "_unsloth_accelerate_onload_held"
 
@@ -40,14 +25,12 @@ def _hooks_of(module):
 
 
 def _is_offloading(hook):
-    # AlignDevicesHook with offload = True and a weights_map to restore from.
     return (
         getattr(hook, "offload", False) is True and getattr(hook, "weights_map", None) is not None
     )
 
 
 def _offloaded_modules(root, skip = ()):
-    """Modules under root (root included) whose accelerate hook offloads their weights, not descending into skip."""
     found = []
     skip_ids = {id(m) for m in skip}
     stack = [root]
@@ -62,8 +45,6 @@ def _offloaded_modules(root, skip = ()):
 
 
 def onload_offloaded(owner):
-    """Copy every offloaded weight under owner onto its execution device. Returns what release_offloaded needs,
-    or None (one dict lookup) when owner has nothing offloaded."""
     modules = owner.__dict__.get(_MODULES)
     if not modules:
         return None
@@ -77,7 +58,7 @@ def onload_offloaded(owner):
                 if hasattr(hook, "_onload_weights"):
                     hook._onload_weights(module)
                 else:
-                    # accelerate before _onload_weights: pre_forward onloads, args are only moved.
+                    # Older accelerate (no _onload_weights): pre_forward does the onload.
                     hook.pre_forward(module)
                 hook.offload = False
                 held.append((module, hook))
@@ -88,7 +69,6 @@ def onload_offloaded(owner):
 
 
 def release_offloaded(held):
-    """Park the weights onload_offloaded brought in back on meta and re-arm their hooks."""
     if not held:
         return
     for module, hook in reversed(held):
@@ -137,15 +117,13 @@ def _decoder_layers(model):
 
 
 def install_accelerate_onload(model):
-    """Hook every owner that holds accelerate-offloaded weights. Returns how many owners were hooked (0 when
-    nothing is offloaded, the usual case: then nothing is attached)."""
+    """Hook each owner holding offloaded weights; returns how many were hooked (0 when nothing is offloaded)."""
     if model is None or not any(_is_offloading(h) for m in model.modules() for h in _hooks_of(m)):
         return 0
     layers = _decoder_layers(model)
     hooked = 0
     for layer in layers:
         hooked += _attach(layer, _offloaded_modules(layer))
-    # The final norm, lm_head, embeddings: onloaded for the model's whole forward, as the fused cross entropy and
-    # the decode loop read them directly.
+    # Outside the layers (final norm, lm_head): onloaded for the whole forward; fused CE and decode read them directly.
     hooked += _attach(model, _offloaded_modules(model, skip = tuple(layers)))
     return hooked

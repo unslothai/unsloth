@@ -533,7 +533,6 @@ def _FalconH1_fast_forward_inference(
         for idx, decoder_layer in enumerate(self.model.layers):
             if block_swap is not None:
                 block_swap.enter(idx)
-            # Direct reads of the layer's weights bypass accelerate's per-module offload hooks.
             onloaded = onload_offloaded(decoder_layer)
             residual.copy_(X)
             X = fast_rms_layernorm_inference(

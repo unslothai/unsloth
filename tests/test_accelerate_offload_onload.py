@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A device_map that offloads a decoder layer to cpu / disk leaves its weights on meta until each submodule's own
-accelerate hook runs. Unsloth's fast paths read submodule weights directly (fast_rms_layernorm(layer.input_layernorm,
-X), fused LoRA, the decode loop), so the Triton kernels got a meta pointer: "illegal memory access". These tests run
-on CPU: accelerate offloads to meta with execution device "cpu", and a layer forward that reads its norm weight
-directly stands in for the fast path. The GPU test loads a real model with its last layer on cpu."""
+"""Accelerate-offloaded (meta) weights must be onloaded before Unsloth's fast paths read them directly."""
 
 import ast
 import importlib.util
@@ -45,8 +41,6 @@ def _rms(x, w, eps):
 
 
 class _Layer(torch.nn.Module):
-    """Reads its submodules' weights directly, as Unsloth's fast decoder forward does."""
-
     def __init__(self, dim):
         super().__init__()
         self.input_layernorm = _Norm(dim)
@@ -71,13 +65,11 @@ class _Model(torch.nn.Module):
     def forward(self, x):
         for layer in self.layers:
             x = layer(x)
-        # Direct read of the final norm and head weights, like the fused cross entropy path.
         x = _rms(x, self.norm.weight, self.norm.eps)
         return torch.nn.functional.linear(x, self.lm_head.weight)
 
 
 def _offload(model, names):
-    """accelerate's cpu offload for the named submodules: weights to meta, hooks that onload per submodule."""
     from accelerate.utils import OffloadedWeightsLoader
 
     state = {k: v.detach().clone() for k, v in model.state_dict().items()}
@@ -119,7 +111,6 @@ def _forward_or_error(model, x):
 
 
 def test_direct_weight_reads_see_meta_without_onload():
-    # The defect: the direct read bypasses the submodule hook and sees meta.
     model, x, _ = _reference_and_offloaded(["layers.2", "norm", "lm_head"])
     out, err = _forward_or_error(model, x)
     assert out is None and err is not None
@@ -137,7 +128,6 @@ def test_install_onloads_offloaded_layers(names):
         out, err = _forward_or_error(model, x)
         assert err is None, err
         torch.testing.assert_close(out, ref)
-        # Parked back on meta after the forward, hooks re-armed.
         for name in names:
             for p in model.get_submodule(name).parameters():
                 assert p.device.type == "meta"
@@ -159,7 +149,6 @@ def test_onload_release_pair_for_decode_loops():
     assert layer.input_layernorm.weight.device.type == "cpu"
     onload.release_offloaded(held)
     assert layer.input_layernorm.weight.device.type == "meta"
-    # Not offloaded: one dict lookup, nothing held.
     assert onload.onload_offloaded(model.layers[0]) is None
 
 
@@ -206,7 +195,6 @@ def _calls(tree, name):
     "model_file", ["llama", "gemma", "gemma2", "cohere", "granite", "falcon_h1"]
 )
 def test_decode_loops_onload_each_layer(model_file):
-    # Every decode loop that walks self.model.layers and calls layer parts directly brackets them.
     tree = ast.parse((MODELS / f"{model_file}.py").read_text())
     loops = [
         n

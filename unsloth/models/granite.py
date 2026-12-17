@@ -482,7 +482,6 @@ def GraniteModel_fast_forward_inference(
     for idx, decoder_layer in enumerate(self.model.layers):
         if block_swap is not None:
             block_swap.enter(idx)
-        # Direct reads of the layer's weights bypass accelerate's per-module offload hooks.
         onloaded = onload_offloaded(decoder_layer)
         layer_device, _ = per_layer_device(decoder_layer)
         hidden_states, position_ids = move_to_device(layer_device, hidden_states, position_ids)
