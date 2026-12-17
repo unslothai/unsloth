@@ -45,6 +45,11 @@ import {
 } from "../stores/user-profile-store";
 import type { AvatarShape } from "../stores/user-profile-store";
 import { markPersonalizationHydrated } from "../personalization-hydrated";
+import { useHolidayStore } from "@/features/holiday/holiday-store";
+import {
+  isColorThemeId,
+  isHolidayThemeId,
+} from "@/features/settings/lib/color-themes";
 
 const PUSH_DEBOUNCE_MS = 800;
 
@@ -206,7 +211,13 @@ function payload(
   return {
     version: PERSONALIZATION_VERSION,
     profile: normalizeProfile(profile),
-    appearance: { theme, palette, language, customization },
+    appearance: {
+      theme,
+      palette,
+      restorePalette: useHolidayStore.getState().restorePalette,
+      language,
+      customization,
+    },
   };
 }
 
@@ -354,6 +365,7 @@ export function usePersonalizationSync(enabled: boolean): void {
     (s) => s.greetingImageDataUrl,
   );
   const { theme } = useTheme();
+  const restorePalette = useHolidayStore((s) => s.restorePalette);
   const { palette } = usePalette();
   const customization = useAppearanceCustomStore((s) => s.customization);
   const language = useLocalePreference();
@@ -501,6 +513,15 @@ export function usePersonalizationSync(enabled: boolean): void {
             : latestLanguageRef.current;
           useUserProfileStore.setState(nextProfile);
           if (nextTheme !== latestThemeRef.current) setTheme(nextTheme);
+          // Another client chose the holiday palette: take its saved palette to return to.
+          const remoteRestore = remote.appearance.restorePalette;
+          if (
+            isColorThemeId(remoteRestore) &&
+            !isHolidayThemeId(remoteRestore) &&
+            useHolidayStore.getState().restorePalette === null
+          ) {
+            useHolidayStore.setState({ restorePalette: remoteRestore });
+          }
           if (nextPalette !== latestPaletteRef.current) setPalette(nextPalette);
           if (
             !keepLocalCustomization &&
@@ -532,18 +553,21 @@ export function usePersonalizationSync(enabled: boolean): void {
             }
           }
           // lastSaved records the server's actual values so the push re-uploads preserved local values.
+          const remoteBaseline = payload(
+            {
+              ...nextProfile,
+              ...remoteCustomGreeting,
+              showGreetingSloth: remoteGreeting,
+            },
+            nextTheme,
+            remotePalette,
+            storedRemoteCustomization,
+            nextLanguage,
+          );
+          remoteBaseline.appearance.restorePalette =
+            remote.appearance.restorePalette ?? null;
           lastSavedRef.current = serialized({
-            ...payload(
-              {
-                ...nextProfile,
-                ...remoteCustomGreeting,
-                showGreetingSloth: remoteGreeting,
-              },
-              nextTheme,
-              remotePalette,
-              storedRemoteCustomization,
-              nextLanguage,
-            ),
+            ...remoteBaseline,
             // Keep the server's version so a legacy record is re-saved even with a customized layout.
             version: remote.version,
           });
@@ -663,6 +687,7 @@ export function usePersonalizationSync(enabled: boolean): void {
     greetingImageDataUrl,
     theme,
     palette,
+    restorePalette,
     customization,
     language,
     drainSaveQueue,

@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
@@ -61,4 +62,14 @@ test("a band flake fades out over the last 10px, as it settles on the snowcap", 
   assert.equal(landing(295, 300), 0.5);
   assert.equal(landing(300, 300), 0);
   assert.equal(landing(320, 300), 0);
+});
+
+test("the snow globe's flakes write to the array three.js renders", () => {
+  // Float32BufferAttribute copies its input, so stepping `pos` would leave the drawn snow frozen.
+  const src = readFileSync(
+    new URL("../src/features/holiday/snow-globe.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(src, /new BufferAttribute\(pos, 3\)/);
+  assert.doesNotMatch(src, /Float32BufferAttribute\(pos/);
 });

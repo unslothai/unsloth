@@ -5607,6 +5607,8 @@ class PersonalizationAppearance(BaseModel):
         "frost-night",
         "fireside",
     ] = "standard"
+    # The palette the holiday theme returns to, kept with the account so every client restores it.
+    restorePalette: Optional[str] = Field(None, max_length = 40)
     language: Optional[str] = Field(None, max_length = 20)
     customization: PersonalizationCustomization = Field(
         default_factory = PersonalizationCustomization

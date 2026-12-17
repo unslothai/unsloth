@@ -5,12 +5,12 @@ import {
   ACESFilmicToneMapping,
   AmbientLight,
   BackSide,
+  BufferAttribute,
   BufferGeometry,
   CanvasTexture,
   CircleGeometry,
   Color,
   DirectionalLight,
-  Float32BufferAttribute,
   FrontSide,
   Group,
   HemisphereLight,
@@ -262,7 +262,8 @@ export function createSnowGlobe(
     pos[i * 3 + 2] = r * Math.sin(ph) * Math.sin(th) * 0.6;
   }
   const geo = new BufferGeometry();
-  const posAttr = new Float32BufferAttribute(pos, 3);
+  // BufferAttribute shares `pos`; Float32BufferAttribute would copy it and freeze the snow.
+  const posAttr = new BufferAttribute(pos, 3);
   geo.setAttribute("position", posAttr);
   const dot = dotTexture();
   const flakes = new Points(

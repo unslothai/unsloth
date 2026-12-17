@@ -293,6 +293,16 @@ function setup(
     },
     "../greeting": greeting,
     "../personalization-hydrated": { markPersonalizationHydrated: () => {} },
+    "@/features/holiday/holiday-store": {
+      useHolidayStore: Object.assign(() => null, {
+        getState: () => ({ restorePalette: null }),
+        setState: () => {},
+      }),
+    },
+    "@/features/settings/lib/color-themes": {
+      isColorThemeId: () => false,
+      isHolidayThemeId: () => false,
+    },
     "../stores/user-profile-store": {
       PROFILE_TEXT_MAX_LENGTH: 200,
       useUserProfileStore: profileStore,
