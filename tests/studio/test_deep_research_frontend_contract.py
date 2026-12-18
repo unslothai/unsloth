@@ -37,10 +37,14 @@ def test_research_api_is_isolated_and_cursor_based() -> None:
     assert "ensureResearchRunFollowed(run.id, run);" in store
     assert "export async function* watchResearchRun" in store
     assert re.search(
-        r'export const cancelResearchRun = \([^)]*\) =>\s*mutate\(\s*id,[^;]*"cancel"', api
+        r'export const cancelResearchRun = \([^)]*\) =>\s*mutate\(\s*id,[^;]*"cancel"'
+        r"[^;]*`cancel\?expected_attempt=\$\{expectedAttempt\}`",
+        api,
     )
     assert re.search(
-        r"export const cancelResearchHandoff = \([^)]*\) =>\s*mutate\(\s*id,\s*`cancel\?", api
+        r"export const cancelResearchHandoff = \([^)]*\) =>\s*mutate\(\s*id,\s*"
+        r"`cancel\?expected_attempt=\$\{attempt\}&original_attempt_only=true`",
+        api,
     )
     # Retry carries the current time budget and website access (#11837).
     assert re.search(r'mutate\(\s*id,\s*"retry",', api)
@@ -407,7 +411,7 @@ def test_research_stop_is_prompt_only_and_deduplicated() -> None:
     assert "Stop research" not in activity
     assert "abortSignal.reason as { detach?: boolean }" in adapter
     assert re.search(
-        r"if \(!detached\) \{\s*try \{\s*ingestResearchUpdate\(\s*await cancelResearch(?:Run|Handoff)\(\s*createdRun\.id\b",
+        r"if \(!detached\) \{\s*try \{\s*ingestResearchUpdate\(\s*await cancelResearchHandoff\(\s*createdRun\.id,\s*researchAttempt\s*\)",
         adapter,
     )
 
