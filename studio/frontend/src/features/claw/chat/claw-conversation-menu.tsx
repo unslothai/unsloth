@@ -215,7 +215,7 @@ export function ClawConversationMenu({ compact }: { compact: boolean }): ReactEl
           <Button
             variant="ghost"
             size={compact ? "icon-sm" : "sm"}
-            className={cn("rounded-[10px] text-muted-foreground aria-expanded:bg-nav-surface-hover", compact && "!size-[calc(30px*var(--ui-space-scale,1))]")}
+            className={cn("rounded-full text-muted-foreground aria-expanded:bg-nav-surface-hover", compact && "!size-[calc(30px*var(--ui-space-scale,1))]")}
             aria-label={t("claw.conversations.menu")}
             title={t("claw.conversations.menu")}
             data-claw-conversations=""

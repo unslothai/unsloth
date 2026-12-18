@@ -143,15 +143,15 @@ export function ClawHeader({
               onClick={() => void newConversation()}
               title={t("claw.actions.newTooltip")}
               aria-label={t("claw.actions.new")}
-              className={cn("rounded-[10px] text-muted-foreground", tight && "!size-[calc(30px*var(--ui-space-scale,1))]")}
+              className={cn("rounded-full text-muted-foreground", tight && "!size-[calc(30px*var(--ui-space-scale,1))]")}
             >
               <HugeiconsIcon icon={PencilEdit02Icon} strokeWidth={1.75} className="size-icon" />
               {tight ? null : t("claw.actions.new")}
             </Button>
           ) : null}
           {isMobile || !showMeter ? null : <ClawContextMeter />}
-          {isValidElement<{ ariaLabel?: string }>(browserToggle)
-            ? cloneElement(browserToggle, { ariaLabel: t("claw.header.browserPanel", { name }) })
+          {isValidElement<{ ariaLabel?: string; className?: string }>(browserToggle)
+            ? cloneElement(browserToggle, { ariaLabel: t("claw.header.browserPanel", { name }), className: "rounded-full" })
             : browserToggle}
           {status && !status.configured && !status.running ? null : (
             <Button

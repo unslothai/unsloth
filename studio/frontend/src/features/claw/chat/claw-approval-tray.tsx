@@ -118,7 +118,7 @@ export function ClawApprovalTray({ compact = false }: { compact?: boolean }): Re
         <Button
           variant="ghost"
           size="sm"
-          className="gap-1.5 rounded-[10px] text-amber-700 aria-expanded:bg-nav-surface-hover dark:text-amber-400"
+          className="gap-1.5 rounded-full text-amber-700 aria-expanded:bg-nav-surface-hover dark:text-amber-400"
           aria-label={label}
           title={label}
           data-claw-approval-tray=""
