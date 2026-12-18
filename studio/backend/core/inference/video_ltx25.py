@@ -1074,12 +1074,9 @@ _NEVER_PARKED = ("transformer", "transformer_2", "unconditional_transformer")
 _PARK_HOST_ATTR = "_unsloth_ltx25_park_host"
 # "0" lends only resident denoiser blocks (a short card then encodes on the CPU, as before).
 PARK_COMPANIONS_ENV = "UNSLOTH_LTX25_PARK_FOR_ENCODE"
-# ROCm, short host: the kept host copy of a parked companion is freed once it is back on the card. Held through the
-# render it pins RAM the streamed denoiser's checkpoint pages need: RX 9060 XT, 15 GiB host, the connectors' 6 GiB copy
-# left about 4.8 GiB of page cache for a 12 GiB GGUF re-read every step, so Stage 1 swapped (36 GB in and out) and the
-# render took 929-999 s. "0" keeps the copy (the old behaviour), "1" frees it on any host.
+# ROCm, short host: free a parked companion's kept host copy after its restore, else it starves the streamed denoiser's
+# page cache through the render. "0" keeps the copy, "1" frees it on any host.
 PARK_RELEASE_ENV = "UNSLOTH_LTX25_PARK_RELEASE_HOST"
-# Released host copies (engagement): count and MiB.
 _PARK_RELEASED = {"count": 0, "mib": 0}
 # "0" lends the denoiser's room once per prompt encode again, so a CFG request's two misses park and restore twice.
 ONE_LEASE_ENV = "UNSLOTH_LTX25_TE_ONE_LEASE"
