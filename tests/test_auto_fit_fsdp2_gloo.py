@@ -180,6 +180,13 @@ def test_planner_reads_which_fsdp2_groups_stay_whole(results):
         assert tuple(got["got"]) == tuple(got["want"]), got
 
 
+def test_planner_sizes_whole_weights_in_the_param_dtype(results):
+    """torch 2.15 keeps the MixedPrecisionPolicy on each FSDPParam only, not on the group."""
+    for rank in (0, 1):
+        got = results[rank]["_gathered_mp"]
+        assert tuple(got["got"]) == tuple(got["want"]), got
+
+
 def test_ranks_agree_on_the_memory_budget(results):
     assert results[0]["_min_over_ranks"] == results[1]["_min_over_ranks"] == 1000
 
