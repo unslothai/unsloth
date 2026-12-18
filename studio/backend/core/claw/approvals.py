@@ -250,7 +250,10 @@ class ApprovalBroker:
         self.claw.spawn(self.route(request, turn.origins), "claw-approval-ask")
         return request
 
-    def open_browser(self, question: dict, turn: Optional[TurnInfo]) -> ApprovalRequest:
+    def open_browser(self, question: dict, turn: Optional[TurnInfo]) -> Optional[ApprovalRequest]:
+        """None when the turn's runs refuse what needs approval: nobody is asked."""
+        if turn is not None and turn.refuse:
+            return None
         now = int(time.time() * 1000)
         timeout = turn.timeout_s if turn else self.claw.approval_timeout_s("chat")
         prompt = str(question.get("prompt") or question.get("ask") or "").strip()

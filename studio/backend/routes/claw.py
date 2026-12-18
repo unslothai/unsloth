@@ -1030,6 +1030,8 @@ async def claw_browser_question(
     service = _service(request)
     turn = service.turn_info_for(payload.thread_id)
     request_ = service.broker.open_browser(payload.model_dump(), turn)
+    if request_ is None:
+        return {"key": None, "decision": "deny"}
     return {"key": request_.key}
 
 

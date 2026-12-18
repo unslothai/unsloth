@@ -136,7 +136,7 @@ export const askBrowserQuestion = (question: {
   prompt: string;
   detail: string;
   thread_id: string | null;
-}) => call<{ key: string }>("/browser/questions", json("POST", question));
+}) => call<{ key: string | null; decision?: "deny" }>("/browser/questions", json("POST", question));
 export const settleBrowserQuestion = (key: string, decision: "allow" | "deny" | "dismissed") =>
   call<{ ok: true }>(`/browser/questions/${encodeURIComponent(key)}/settled`, json("POST", { decision }));
 

@@ -94,7 +94,12 @@ export function ClawBrowserHost(): null {
               detail: question.detail,
               thread_id: chat.startsWith("single:") ? chat.slice("single:".length) : null,
             }).then(
-              ({ key }) => {
+              ({ key, decision }) => {
+                // A job or heartbeat set to refuse what needs approval: denied, nobody asked.
+                if (key === null || decision === "deny") {
+                  void agent.then(({ answerQuestion }) => answerQuestion(id, false));
+                  return;
+                }
                 keyOf.set(id, key);
                 questionOf.set(key, id);
               },

@@ -207,6 +207,24 @@ async def test_a_lapsed_lease_ends_the_browser_tool_at_once(claw, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_refusing_run_denies_browser_questions_without_asking(claw, api):
+    """The heartbeat refuses what needs approval by default: its browser questions too."""
+    service, script, fake = claw
+    service.turn_events(None, "heartbeat", "t-hb", [], [])
+    question = {
+        "host_id": HOST_A,
+        "question_id": 9,
+        "ask": "open",
+        "host": "example.com",
+        "prompt": "Open example.com?",
+        "thread_id": "t-hb",
+    }
+    answer = await api.post("/api/claw/browser/questions", json = question)
+    assert answer.json() == {"key": None, "decision": "deny"}
+    assert service.broker.pending() == []
+
+
+@pytest.mark.asyncio
 async def test_gate_questions_are_broker_requests_settled_from_telegram(claw, api):
     service, script, fake = claw
     service.turn_events(None, "chat", "t-1", ["studio"], [{"text": "book it"}])
