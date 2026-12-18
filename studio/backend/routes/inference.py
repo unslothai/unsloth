@@ -34991,7 +34991,7 @@ async def _proxy_to_external_provider(
                 payload.compaction_uncapped
                 and not payload.compaction_percent
                 and payload.compaction_threshold
-                and payload.compaction_threshold < _served_window
+                and payload.compaction_threshold <= _served_window
             )
             payload = payload.model_copy(
                 update = {

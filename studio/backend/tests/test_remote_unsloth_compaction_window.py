@@ -271,9 +271,10 @@ def test_an_http_400_overflow_retry_lands_under_llama_servers_stated_window():
     assert resent <= window
 
 
-def test_the_connections_own_token_threshold_stands_within_the_running_window():
+@pytest.mark.parametrize("share", [1.1, 1.2])
+def test_the_connections_own_token_threshold_stands_within_the_running_window(share):
     tokens = estimate_messages_tokens_conservative(_long_chat())
-    window, threshold = int(tokens * 1.2), int(tokens * 1.1)
+    window, threshold = int(tokens * 1.2), int(tokens * share)
     remote = _remote([_remote_row(True, window)])
     chunks, sent = _proxy(
         "unsloth_studio",
