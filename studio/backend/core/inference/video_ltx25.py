@@ -1049,6 +1049,11 @@ def _server_reserved_mib(device: Optional[str]) -> Optional[int]:
         return None
 
 
+def _server_anon_mib() -> Optional[int]:
+    from .diffusion_memory import _rss_anon_mib
+    return _rss_anon_mib()
+
+
 def _encode_room_mib(client: Any) -> Optional[int]:
     """The room the worker's encode plan sees now (``video_ltx25_te_worker._encode_room_mib``); None when unreadable."""
     from .video_ltx25_te_worker import _encode_room_mib as worker_room
@@ -1067,6 +1072,11 @@ PARK_COMPANIONS_ENV = "UNSLOTH_LTX25_PARK_FOR_ENCODE"
 # page cache through the render. "0" keeps the copy, "1" frees it on any host.
 PARK_RELEASE_ENV = "UNSLOTH_LTX25_PARK_RELEASE_HOST"
 _PARK_RELEASED = {"count": 0, "mib": 0}
+# Where the parked copy would be freed after the encode (``_park_release_wanted``), the companions stay on the card when
+# the room after lending covers the worker's fit tier: the park is then a fresh anonymous copy and its round trip
+# (RX 9060 XT, 15 GiB host: 6 GiB out and back in 10-17 s of swap per render). "0" parks as before, "1" on any host.
+PARK_FIT_ENV = "UNSLOTH_LTX25_PARK_FIT"
+_PARK_FIT_SKIPPED = {"count": 0, "mib": 0}
 # "0" lends the denoiser's room once per prompt encode again, so a CFG request's two misses park and restore twice.
 ONE_LEASE_ENV = "UNSLOTH_LTX25_TE_ONE_LEASE"
 # "0" encodes a batched render's clips one worker request (one lease, one encoder onload) per clip again.
@@ -1214,6 +1224,21 @@ def _park_release_wanted(pipe: Any, device: Any, kept_bytes: int) -> bool:
         return False
 
 
+def _fit_skips_park(
+    pipe: Any, device: Any, info: dict, room: Optional[int], parkable_mib: int
+) -> bool:
+    """Whether the companions stay on the card: ``room`` already covers the worker's streamed fit need (see ``PARK_FIT_ENV``)."""
+    raw = (os.environ.get(PARK_FIT_ENV) or "").strip().lower()
+    if raw in ("0", "off", "false", "no"):
+        return False
+    fit = info.get("stream_fit_need_mib")
+    if fit is None or room is None or int(room) < int(fit):
+        return False
+    if raw in ("1", "on", "true", "yes", "force"):
+        return True
+    return _park_release_wanted(pipe, device, int(parkable_mib) << 20)
+
+
 def _park_for_encode(pipe: Any, device: Any, need_mib: int) -> Optional[Callable[[], None]]:
     """Park companions on their host copy, largest first, until ``need_mib`` is freed; returns the restore or None."""
     if (os.environ.get(PARK_COMPANIONS_ENV) or "").strip() == "0" or need_mib <= 0:
@@ -1348,9 +1373,20 @@ def lend_resident_dit_for_encode(pipe: Any, client: Any) -> Optional[Callable[..
                 torch.cuda.empty_cache()
                 room = _encode_room_mib(client)
         if parkable and room is not None and room < target:
-            restore = _park_for_encode(pipe, config["device"], target - room)
-            if restore is not None:
-                restores.append(restore)
+            if _fit_skips_park(pipe, config["device"], info, room, parkable):
+                _PARK_FIT_SKIPPED["count"] += 1
+                _PARK_FIT_SKIPPED["mib"] += int(parkable)
+                logger.info(
+                    "video.ltx25_te: companions (%d MiB) stay on the card: %d MiB of room covers the streamed encode "
+                    "(%s MiB) on this host",
+                    parkable,
+                    room,
+                    info.get("stream_fit_need_mib"),
+                )
+            else:
+                restore = _park_for_encode(pipe, config["device"], target - room)
+                if restore is not None:
+                    restores.append(restore)
         if not restores:
             return None
 
@@ -1363,6 +1399,14 @@ def lend_resident_dit_for_encode(pipe: Any, client: Any) -> Optional[Callable[..
     except Exception as exc:  # noqa: BLE001 -- the encode still runs, maybe on the CPU
         logger.warning("video.ltx25_te: lending resident blocks skipped (%s)", exc)
         return None
+
+
+def _log_encode(config: dict, last: dict, message: str, *args: Any) -> None:
+    """The worker's encode report; a warning when an encoder meant for the card ran on the CPU (minutes, not seconds)."""
+    configured = str((config or {}).get("device") or "").split(":", 1)[0]
+    on_cpu = str(last.get("device") or "") == "cpu"
+    fallback = on_cpu and configured in ("cuda", "xpu") and not (config or {}).get("resident")
+    (logger.warning if fallback else logger.info)("video.ltx25_te: " + message + " %s", *args, last)
 
 
 class TextEncoderWorkerError(RuntimeError):
@@ -1726,6 +1770,7 @@ class Ltx25TextEncoderClient:
                     "prompts": list(prompts),
                     "max_sequence_length": int(max_sequence_length),
                     "server_reserved_mib": _server_reserved_mib(self.config.get("device")),
+                    "server_anon_mib": _server_anon_mib(),
                     # Encoder pin waits on server's first-render pins, so their RAM stays free.
                     "pin_host": self.renders > 1,
                     "compact": compact,
@@ -1754,8 +1799,8 @@ class Ltx25TextEncoderClient:
             self.last_encode["host_mib"] = round(
                 (_tensor_bytes(embeds) + _tensor_bytes(mask)) / 2**20, 2
             )
-            logger.info(
-                "video.ltx25_te: encoded on %s %s", self.last_encode.get("device"), self.last_encode
+            _log_encode(
+                self.config, self.last_encode, "encoded on %s", self.last_encode.get("device")
             )
             self._cache.append((key, (embeds, mask)))
             self._trim_rows()
@@ -1790,6 +1835,7 @@ class Ltx25TextEncoderClient:
                     "rows": True,
                     "max_sequence_length": int(max_sequence_length),
                     "server_reserved_mib": _server_reserved_mib(self.config.get("device")),
+                    "server_anon_mib": _server_anon_mib(),
                     "pin_host": self.renders > 1,
                     "compact": compact,
                 }
@@ -1823,11 +1869,12 @@ class Ltx25TextEncoderClient:
                 self._cache.append((((text,), int(max_sequence_length), compact), (embeds, mask)))
             self.last_encode["host_mib"] = round(host / 2**20, 2)
             self.last_encode["rows"] = len(prompts)
-            logger.info(
-                "video.ltx25_te: encoded %d prompts on %s %s",
+            _log_encode(
+                self.config,
+                self.last_encode,
+                "encoded %d prompts on %s",
                 len(prompts),
                 self.last_encode.get("device"),
-                self.last_encode,
             )
             self._trim_rows()
 

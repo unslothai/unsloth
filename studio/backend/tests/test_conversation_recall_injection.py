@@ -2112,3 +2112,60 @@ def test_a_regenerated_turn_reuses_an_unkept_block_only_when_it_fits(sticky, mon
 
     assert "passage about question 1" in _text(send(100_000)[-1])
     assert _text(send(10)[-1]) == "question 1"
+
+
+def test_a_retried_lookup_encodes_its_query_once(sticky, monkeypatch):
+    from core.rag import retrieval
+
+    sticky(_summarised(("user", "q1")))
+    memos = []
+
+    def miss(thread_id, query, **_kwargs):
+        memos.append(retrieval._query_vectors.get())
+        return None
+
+    monkeypatch.setattr(conversation_archive, "recall", miss)
+    llama_cpp._archive_and_recall(
+        _summarised(("user", "q1"), ("assistant", "a1"), ("user", "q2")),
+        _summarised(("user", "q1"), ("assistant", "a1"), ("user", "q2")),
+        thread_id = THREAD,
+        style = "inline",
+        recall_done = False,
+        force_recall = True,
+        recall_budget_tokens = 1_200,
+        replacement_budget_tokens = 100_000,
+        count_tokens = _chars,
+        keep_sent = True,
+    )
+
+    assert len(memos) >= 2
+    assert memos[0] is not None and all(memo is memos[0] for memo in memos)
+
+
+def test_sent_recall_is_priced_with_the_transcript_link_it_is_sent_with(monkeypatch):
+    import collections
+
+    monkeypatch.setattr(llama_cpp, "_STICKY_RECALL", collections.OrderedDict(), raising = False)
+    monkeypatch.setattr(conversation_archive, "enabled", lambda: True)
+    monkeypatch.setattr(conversation_archive, "can_archive", lambda thread_id: True)
+    link = " See the transcript."
+
+    def with_link(messages, thread_id):
+        return [{**messages[0], "content": messages[0]["content"] + link}, *messages[1:]]
+
+    monkeypatch.setattr(llama_cpp, "_with_transcript_link", with_link)
+    chat = [
+        {"role": "system", "content": "Earlier turns were compacted."},
+        {"role": "user", "content": "first"},
+        {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": "second"},
+    ]
+    head, keys, _, _ = llama_cpp._sticky_recall_state("t", with_link(chat, "t"))
+    llama_cpp._remember_recall("t", head, {keys[1]: {"prefix": "[recalled] ", "cost": 3}})
+
+    resent, cost = llama_cpp._sent_recall_blocks(chat, "t")
+
+    assert cost == 3
+    assert resent[0]["content"].endswith(link)
+    assert resent[1]["content"] == "[recalled] first"
+    assert resent[3] is chat[3]

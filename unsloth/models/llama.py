@@ -1252,7 +1252,7 @@ def fast_rms_layernorm_inference_gemma(
     XX *= variance.rsqrt_()
 
     if out_weight is None:
-        out_weight = self.weight + 1.0
+        out_weight = self.weight.to(torch.float32) + 1.0
     else:
         out_weight[:] = self.weight
         out_weight += 1.0
@@ -6005,6 +6005,7 @@ class FastLlamaModel:
         from .lora_init import fast_lora_init, record_fast_pissa
         from ._utils import block_swap_shaped
         from .loader_utils import _patch_peft_for_native_fp8
+        from ._accelerate_onload import adapters_on_execution_device
 
         fp8_checkpoint_before_peft(model, lora_config, qat_scheme)
         _patch_peft_for_native_fp8(model)  # DoRA on native fp8 linears reads the dense weight
@@ -6015,6 +6016,7 @@ class FastLlamaModel:
                 init_lora_weights,
                 lora_config = lora_config,
             ),
+            adapters_on_execution_device(model),
         ):
             try:
                 model = _get_peft_model(model, lora_config)

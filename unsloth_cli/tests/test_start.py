@@ -185,11 +185,13 @@ def test_claude_settings_files_preserve_concurrent_sessions(tmp_path):
     [
         (20_480, ["--lean"], True),
         (32_768, [], True),
-        (65_536, [], False),
+        (39_936, [], True),
+        (40_000, [], False),
         (20_480, ["--lean", "--permission-mode", "auto"], False),
         (20_480, ["--lean", "--permission-mode=default"], False),
         (20_480, ["--lean", "--yolo"], False),
         (20_480, ["--lean", "--settings", '{"permissions": {"defaultMode": "auto"}}'], False),
+        (20_480, ["--lean", "--settings", '{"permissions": {"allow": ["Bash(ls)"]}}'], True),
     ],
 )
 def test_claude_turns_auto_mode_off_when_its_check_cannot_fit(fake_studio, window, flags, disabled):
@@ -201,6 +203,10 @@ def test_claude_turns_auto_mode_off_when_its_check_cannot_fit(fake_studio, windo
     permissions = settings.get("permissions", {})
     assert (permissions.get("disableAutoMode") == "disable") is disabled
     assert ("Auto mode is off" in result.output) is disabled
+    assert ("Your allow rules apply instead." in result.output) is disabled
+    if "--settings" in flags:
+        forwarded = json.loads(flags[flags.index("--settings") + 1])["permissions"]
+        assert forwarded.items() <= permissions.items()
 
 
 def test_claude_subagent_settings_turn_auto_mode_off_on_a_small_window(monkeypatch, tmp_path):

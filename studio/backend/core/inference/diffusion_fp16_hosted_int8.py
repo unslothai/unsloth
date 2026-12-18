@@ -25,15 +25,19 @@ import os
 from typing import Any, Optional
 
 FP16_CARD_HOSTED_INT8_ENV = "UNSLOTH_FP16_CARD_HOSTED_INT8"
+FP16_CARD_HOSTED_INT8_FLUX2_KLEIN_ENV = "UNSLOTH_FP16_CARD_HOSTED_INT8_FLUX2_KLEIN"
 FP16_CARD_HOSTED_INT8_ZIMAGE_ENV = "UNSLOTH_FP16_CARD_HOSTED_INT8_ZIMAGE"
 FP16_CARD_HOSTED_INT8_QWEN21_TURBO_ENV = "UNSLOTH_FP16_CARD_HOSTED_INT8_QWEN21_TURBO"
-# Families whose hosted read was scored on a T4 against a dense float16 reference (Qwen-Image-2.1 16 prompts, FLUX.3
-# klein 8, Z-Image-Turbo 16; MOSS-Image against float32, see below). Others keep the at-load build until measured: the
-# hosted codes are not the at-load codes (see the module docstring). The undistilled Tongyi-MAI/Z-Image is not the
-# family's Hub base, so _official_hub_base keeps it out.
+# Families whose hosted read was scored on a T4 against a dense reference; others keep the at-load build (hosted codes
+# differ, see the module docstring). Non-base variants (Tongyi-MAI/Z-Image, FLUX.2 klein base / 9B) stay out via
+# _official_hub_base unless listed in FP16_CARD_HOSTED_INT8_VARIANT_BASES.
 FP16_CARD_HOSTED_INT8_FAMILIES = frozenset(
-    {"qwen-image-2.1", "flux.3-klein", "moss-image", "z-image"}
+    {"qwen-image-2.1", "flux.2-klein", "flux.3-klein", "moss-image", "z-image"}
 )
+_FP16_CARD_HOSTED_INT8_FAMILY_ENVS: dict[str, str] = {
+    "flux.2-klein": FP16_CARD_HOSTED_INT8_FLUX2_KLEIN_ENV,
+    "z-image": FP16_CARD_HOSTED_INT8_ZIMAGE_ENV,
+}
 # Variant bases (canonical, lower keys) hosting their own int8 ConvRot DiT; each value is its kill switch.
 FP16_CARD_HOSTED_INT8_VARIANT_BASES: dict[str, dict[str, str]] = {
     "qwen-image-2.1": {"qwen/qwen-image-2.1-turbo": FP16_CARD_HOSTED_INT8_QWEN21_TURBO_ENV},
@@ -52,10 +56,11 @@ def fp16_card_hosted_int8_enabled() -> bool:
 
 
 def fp16_card_hosted_int8_family_enabled(family_name: Optional[str]) -> bool:
-    if family_name == "z-image":
-        raw = (os.environ.get(FP16_CARD_HOSTED_INT8_ZIMAGE_ENV) or "").strip().lower()
-        return raw not in ("0", "off", "false", "no")
-    return True
+    env = _FP16_CARD_HOSTED_INT8_FAMILY_ENVS.get(str(family_name or ""))
+    if env is None:
+        return True
+    raw = (os.environ.get(env) or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
 
 
 def _official_hub_base(fam: Any, base: Optional[str]) -> bool:

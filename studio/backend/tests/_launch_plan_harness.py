@@ -117,6 +117,12 @@ PROFILES = {
     },
     "txt32_mmap": {"cpus": 32, "phys": 16, "disable_vision": True, "load_mode": "mmap"},
     "rows_txt16": {"cpus": 16, "phys": 16, "disable_vision": True, "qsa_rows": True},
+    "bigub": {"bigub_lib": True},
+    "bigub_rows": {"bigub_lib": True, "qsa_rows": True},
+    "bigub_off": {
+        "bigub_lib": True,
+        "env": {"UNSLOTH_QWEN4_QSA_COMPACT": "off", "UNSLOTH_INKLING_CAUSAL_SEQS": "off"},
+    },
     "rows_txt16_f11931": {
         "cpus": 16,
         "phys": 16,
@@ -250,6 +256,11 @@ def cells(full = None):
         add("cuda-linux", "qwen4_35b_a3b_q4kxl", 12, gen, 64, "rows_txt16_f11931")
     add("cuda-linux", "qwen4_35b_a3b_q4kxl", 10, 3, 64, "rows_txt16_ub_off")
     add("cuda-linux", "qwen4_35b_a3b_iq3xxs", 10, 3, 64, "rows_txt16")
+    for group in ("cuda-linux", "cuda-win", "rocm-linux"):
+        for model in ("qwen4_35b_a3b_q4kxl", "qwen4_35b_a3b_iq3xxs", "inkling2_mini_q4kxl"):
+            for vram in (24, 32):
+                for profile in ("bigub", "bigub_rows", "bigub_off"):
+                    add(group, model, vram, 4, 32, profile)
     for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl"):
         for vram in (8, 10):
             for ram in (64, 128):
@@ -554,6 +565,10 @@ def run_group(group, group_cells, models_dir, workdir, jobs):
     cdp.prime_cuda_driver = lambda *a, **k: None
     from utils import host_memory as HM
     from core.inference import llama_cpp as L
+
+    if os.environ.get("LAUNCH_PLAN_LOG_LEVEL") == "INFO":
+        _std = logging.getLogger("studio")
+        L.logger.info = lambda msg, *a, **k: _std.info(str(msg) % a if a else str(msg))
     from core.inference import cpu_quota as CQ
     from utils.hardware import nvidia as NV
     from routes import inference as RI
@@ -862,6 +877,20 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         # Stub llama.cpp#33007 as present: QSA row lists, Turing-to-Ada SMs.
         L._llama_lib_has_qsa_kv_rows = lambda *a, **k: True
         B._installed_llama_cuda_sms = staticmethod(lambda *a, **k: frozenset({75, 80, 86, 89}))
+    if prof.get("bigub_lib"):
+        _bigub_reads = L._lib_reads_env
+        _bigub_names = frozenset(
+            {
+                "LLAMA_QSA_COMPACT_ALLFIT",
+                "LLAMA_INKLING_BANDED_CAUSAL_SEQS",
+                "GGML_CUDA_MOE_REDUCE_INPLACE",
+            }
+        )
+        L._lib_reads_env = lambda d, g, name, *a, **k: name in _bigub_names or _bigub_reads(
+            d, g, name, *a, **k
+        )
+        L._llama_lib_has_multi_seq_dense = lambda *a, **k: True
+        L._llama_lib_has_banded_pos = lambda *a, **k: True
     if prof.get("kvr_lib"):
         _reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: name == "GGML_CUDA_KV_RESIDENT" or _reads(
