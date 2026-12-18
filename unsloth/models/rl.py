@@ -6542,9 +6542,7 @@ def _stock_patch_tree(original, model, *args):
 
 
 def _tree_global_names(fn, names):
-    # The `names` that `fn` reads as globals, in order. co_names alone also lists attribute names and what a
-    # `from module import name` inside the body binds (unsloth_zoo's fla_vendor._import_reference fetches the torch
-    # reference that way): no global lookup there, so nothing to patch in that namespace.
+    # co_names also holds attribute names and `from m import n` bindings: only LOAD_GLOBAL/LOAD_NAME read globals.
     code = fn.__code__
     names = tuple(name for name in names if name in code.co_names)
     if not names:
@@ -6576,8 +6574,7 @@ def _tree_gdn_callers(
             continue
         seen_types.add(type(module))
         callers, seen = [], set()
-        # A wrapper around the class forward is the same call, not a deeper one: unwrap it at depth 0. Otherwise one
-        # more wrapper (the float16 gated-norm one) pushes the conv helper past the cap and the layer gets no plan.
+        # Wrappers of the class forward are the same call: start them at depth 0, or they use up the depth cap.
         todo, fn = [], getattr(type(module), "forward", None)
         while fn is not None and len(todo) < 8:
             fn = getattr(fn, "__func__", fn)

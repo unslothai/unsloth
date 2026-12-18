@@ -84,8 +84,7 @@ def forward(self, x):
 )
 
 
-# The real chain on transformers >= 5.25: class forward, the compiled layer forward behind three wrappers, the conv
-# helper as a module, the helper's function. That function sits at the walk's depth cap.
+# Mirrors transformers >= 5.25's chain; the conv helper's function sits exactly at the walk's depth cap.
 AT_THE_CAP = (
     OPS
     + """
@@ -118,8 +117,7 @@ def _modeling_at_the_cap(class_wrappers):
 
 @pytest.mark.parametrize("class_wrappers", [0, 1, 3])
 def test_wrapping_the_class_forward_keeps_the_plan(ns, class_wrappers):
-    # unsloth_zoo's float16 gated-norm patch wraps the layer's class forward (unsloth-zoo#3925 made it the default).
-    # The wrapper must not use up depth: with it counted, the conv helper is out of reach and the plan is refused.
+    # unsloth_zoo's float16 gated-norm patch wraps the layer's class forward (unsloth-zoo#3925).
     model, space = _modeling_at_the_cap(class_wrappers)
     callers = ns["_tree_gdn_callers"](model, GDN[0])
     assert sorted(fn.__name__ for fn in callers) == ["causal_conv1d_forward", "layer_forward"]
@@ -128,15 +126,11 @@ def test_wrapping_the_class_forward_keeps_the_plan(ns, class_wrappers):
 
 
 def test_a_helper_past_the_cap_is_still_out_of_reach(ns):
-    # The cap itself is unchanged: one more call level below the class forward is not followed.
     model, space = _modeling(AT_THE_CAP, helper_as_module = True)
     space["layer_forward"] = _wrapped(_wrapped(_wrapped(_wrapped(space["layer_forward"]))))
     assert ns["_tree_gdn_plan"](model, GDN) is None
 
 
-# A function the walk reaches in another namespace that names an op without reading it as a global: unsloth_zoo's
-# fla_vendor._import_reference imports the torch reference inside its body, and an attribute read looks the same in
-# co_names. The walk reaches it once flash-linear-attention is installed, through unsloth_zoo's CPU route for fla.
 WITH_REFERENCE = (
     OPS
     + """
@@ -166,7 +160,6 @@ def test_naming_an_op_without_a_global_lookup_is_not_a_caller(ns, kind):
     assert "torch_chunk_gated_delta_rule" in vendor["reference"].__code__.co_names
     callers = ns["_tree_gdn_callers"](model, GDN[0])
     assert [fn.__name__ for fn in callers] == ["forward"]
-    # Counted as a caller, the vendor namespace joins the plan, has no such global to patch, and the tree is refused.
     plan = ns["_tree_gdn_plan"](model, GDN)
     assert [(s is space, set(n)) for s, n in plan] == [(True, set(GDN[0]))]
 
@@ -181,8 +174,6 @@ def forward(self, x):
 
 
 def test_kernels_bound_on_the_layer_are_refused(ns):
-    # transformers < 5.16 binds the kernels in the layer's __init__: patching the namespace leaves them untouched,
-    # so the plan must refuse instead of reporting that no layer reaches an op.
     model, space = _modeling(INSTANCE_BOUND)
     model[0].causal_conv1d_fn = space["causal_conv1d_fn"]
     model[0].chunk_gated_delta_rule = space["torch_chunk_gated_delta_rule"]
