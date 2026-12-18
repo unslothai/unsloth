@@ -188,8 +188,7 @@ def render_need_mib(
 def _learned_read_labels(
     pipe: Any, label: str, cfg: Optional[bool], workflow: Optional[str]
 ) -> list[str]:
-    """Learned-peak keys a request reads, most specific first: a guidance-off render on a CFG family records under
-    ``cfg:off``; a non-txt2img workflow under ``wf:<name>`` (``_record_peak_probe``)."""
+    """Learned-peak keys a request reads, most specific first (``_record_peak_probe`` writes them)."""
     from .diffusion_memory import (
         CFG_OFF_PART,
         cfg_off_peaks_enabled,
@@ -218,13 +217,9 @@ def _batch_from_measured_rows(
     cfg: Optional[bool],
     workflow: Optional[str],
 ) -> int:
-    """A multi-image render priced from what this card measured, not the static one-image seed times the batch.
-
-    The static seed is the worst phase of one image (often its untiled VAE decode) measured elsewhere; times the batch
-    it priced a 4-image Z-Image render at 12288 MiB on an RTX 5090 that measured 1482 MiB per image, so the encoders
-    left the card and never came back. When this card recorded a peak for the same load and request key, the batch is
-    priced from it (a recorded batch bucket as is, else the per-image peak times the batch, with the usual margin),
-    never under the one-image price and never above the seeded batch price. Unrecorded: the seeded price stands."""
+    """A batch priced from this card's learned peak for the same load and request key, clamped to
+    [one-image price, seeded batch price]: the static one-image seed times the batch overprices it, so streamed
+    encoders never come back. Unrecorded: the seeded price stands."""
     if os.environ.get(MEASURED_ROWS_ENV, "").strip().lower() in ("0", "false", "no", "off"):
         return seeded
     try:
