@@ -6550,7 +6550,12 @@ def _tree_global_names(fn, names):
     if not names:
         return names
     import dis
-    loaded = {ins.argval for ins in dis.get_instructions(code) if ins.opname in ("LOAD_GLOBAL", "LOAD_NAME")}
+
+    loaded = {
+        ins.argval
+        for ins in dis.get_instructions(code)
+        if ins.opname in ("LOAD_GLOBAL", "LOAD_NAME")
+    }
     return tuple(name for name in names if name in loaded)
 
 
