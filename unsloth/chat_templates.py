@@ -2628,6 +2628,59 @@ yi_chat_template_eos_token = "<|endoftext|>"
 CHAT_TEMPLATES["yi-chat"] = (yi_chat_template, yi_chat_template_eos_token, False, yi_chat_ollama)
 DEFAULT_SYSTEM_MESSAGE["yi-chat"] = None
 
+# =========================================== Hermes-3
+# Same text as the hermes-3 Ollama template, so a fine-tune is trained in the format its Modelfile serves.
+hermes3_template = \
+"""{%- if tools %}
+    {{- '<|im_start|>system\nYou are a function calling AI model. You are provided with function signatures within <tools></tools> XML tags. You may call one or more functions to assist with the user query. Don\\'t make assumptions about what values to plug into functions. Here are the available tools: <tools>' }}
+    {%- for tool in tools %}
+        {%- set fn = tool.function if tool.function is defined else tool %}
+        {{- '\n{"type": "function", "function": ' }}
+        {{- fn | tojson }}
+        {{- '}' }}
+    {%- endfor %}
+    {{- '  </tools> Use the following pydantic model json schema for each tool call you will make: {"properties": {"arguments": {"title": "Arguments", "type": "object"}, "name": {"title": "Name", "type": "string"}}, "required": ["arguments", "name"], "title": "FunctionCall", "type": "object"} For each function call return a json object with function name and arguments within <tool_call></tool_call> XML tags as follows:\n<tool_call>\n{"arguments": <args-dict>, "name": <function-name>}\n</tool_call><|im_end|>\n' }}
+{%- endif %}
+{%- for message in messages %}
+    {%- if message['role'] == 'assistant' %}
+        {{- '<|im_start|>assistant\n' }}
+        {%- if message['content'] %}
+            {{- message['content'] }}
+        {%- endif %}
+        {%- if message['tool_calls'] %}
+            {%- if message['content'] %}
+                {{- '\n' }}
+            {%- endif %}
+            {{- '<tool_call>\n' }}
+            {%- for tool_call in message['tool_calls'] %}
+                {%- set call = tool_call.function if tool_call.function is defined else tool_call %}
+                {{- '{"name": "' + call.name + '", "arguments": ' }}
+                {%- if call.arguments is string %}
+                    {{- call.arguments }}
+                {%- else %}
+                    {{- call.arguments | tojson }}
+                {%- endif %}
+                {{- '}\n' }}
+            {%- endfor %}
+            {{- '</tool_call>' }}
+        {%- endif %}
+        {{- '<|im_end|>\n' }}
+    {%- elif message['role'] == 'tool' %}
+        {{- '<|im_start|>user\n<tool_response>\n' + message['content'] + '\n</tool_response><|im_end|>\n' }}
+    {%- else %}
+        {{- '<|im_start|>' + message['role'] + '\n' + message['content'] + '<|im_end|>\n' }}
+    {%- endif %}
+{%- endfor %}
+{%- if add_generation_prompt %}
+    {{- '<|im_start|>assistant\n' }}
+{%- endif %}"""
+
+hermes3_ollama = _ollama_template("hermes-3")
+
+hermes3_template_eos_token = "<|im_end|>"
+CHAT_TEMPLATES["hermes-3"] = (hermes3_template, hermes3_template_eos_token, True, hermes3_ollama)
+DEFAULT_SYSTEM_MESSAGE["hermes-3"] = None
+
 # Caller text is spliced into Jinja '...' / "..." literals: a bare quote closes the literal, a
 # backslash reads as an escape, and \r becomes \n before unescaping.
 def _escape_jinja_literal(text):

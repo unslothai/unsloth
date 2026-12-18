@@ -365,6 +365,8 @@ TEMPLATE_TO_MODEL_MAPPER = {
         "unsloth/OpenHermes-2.5-Mistral-7B-bnb-4bit",
         "unsloth/OpenHermes-2.5-Mistral-7B",
         "teknium/OpenHermes-2.5-Mistral-7B",
+    ),
+    "hermes-3": (
         "unsloth/Hermes-3-Llama-3.1-8B-bnb-4bit",
         "unsloth/Hermes-3-Llama-3.1-8B",
         "NousResearch/Hermes-3-Llama-3.1-8B",
@@ -560,6 +562,10 @@ TEMPLATE_TO_RESPONSES_MAPPER = {
     "starling": {
         "instruction": "GPT4 Correct User:",
         "response": "GPT4 Correct Assistant:",
+    },
+    "hermes-3": {
+        "instruction": "<|im_start|>user\n",
+        "response": "<|im_start|>assistant\n",
     },
     "yi-chat": {
         "instruction": "<|im_start|>user\n",

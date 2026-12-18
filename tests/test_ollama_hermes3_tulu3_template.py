@@ -98,7 +98,7 @@ def test_tulu3_skips_instead_of_writing_llama31(name):
 def test_studio_trains_with_the_template_the_modelfile_uses():
     # Studio fine-tunes with its own mapping and exports with the Ollama one; they must agree.
     for name in HERMES3:
-        assert STUDIO.MODEL_TO_TEMPLATE_MAPPER[name.lower()] == "chatml"
+        assert STUDIO.MODEL_TO_TEMPLATE_MAPPER[name.lower()] == "hermes-3"
     for name in TULU3:
         assert name.lower() not in STUDIO.MODEL_TO_TEMPLATE_MAPPER
 
@@ -117,3 +117,43 @@ def test_hermes3_keeps_system_prompt_and_text_beside_tools():
     # Assistant text and tool calls are rendered together, not one instead of the other.
     assert "{{ .Content }}\n{{- if .ToolCalls }}" in body
     assert "else if .ToolCalls" not in body
+
+
+def _hermes3_chat_template():
+    with open(os.path.join(_ROOT, "unsloth", "chat_templates.py"), encoding = "utf-8") as f:
+        tree = ast.parse(f.read())
+    for node in tree.body:
+        if (
+            isinstance(node, ast.Assign)
+            and getattr(node.targets[0], "id", None) == "hermes3_template"
+        ):
+            return ast.literal_eval(node.value)
+    raise AssertionError("hermes3_template not found in chat_templates.py")
+
+
+def test_hermes3_training_template_keeps_tool_calls():
+    sandbox = pytest.importorskip("jinja2.sandbox")
+
+    template = sandbox.ImmutableSandboxedEnvironment().from_string(_hermes3_chat_template())
+    call = {"type": "function", "function": {"name": "get_weather", "arguments": {"city": "Paris"}}}
+    conversation = [
+        {"role": "system", "content": "Be brief."},
+        {"role": "user", "content": "w"},
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "content": "20C"},
+        {"role": "assistant", "content": "It is 20C."},
+    ]
+    turns = (
+        "<|im_start|>system\nBe brief.<|im_end|>\n<|im_start|>user\nw<|im_end|>\n"
+        '<|im_start|>assistant\n<tool_call>\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n'
+        "</tool_call><|im_end|>\n<|im_start|>user\n<tool_response>\n20C\n</tool_response><|im_end|>\n"
+        "<|im_start|>assistant\nIt is 20C.<|im_end|>\n"
+    )
+    assert template.render(messages = conversation) == turns
+    tools = [{"type": "function", "function": {"name": "get_weather", "parameters": {}}}]
+    with_tools = template.render(messages = conversation, tools = tools)
+    assert with_tools.endswith(turns)
+    assert (
+        '<tools>\n{"type": "function", "function": {"name": "get_weather", "parameters": {}}}  </tools>'
+        in with_tools
+    )
