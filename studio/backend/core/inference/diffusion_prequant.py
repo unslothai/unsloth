@@ -2746,6 +2746,8 @@ def _download_checkpoint_name(
                 hf_token,
                 cache_dir = target_cache,
                 cancel_event = cancel_event,
+                # None means the other root's copy: without reuse it would resolve to Studio's root and re-download.
+                reuse_other_cache_root = target_cache is None,
                 local_files_only = local_files_only,
             )
         return hf_hub_download(

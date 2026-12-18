@@ -12118,7 +12118,8 @@ class DiffusionBackend:
         else:
             _nvfp4_install_outcome = None
 
-        _h3_cancel_event = _H3_IMAGE_LOAD_CANCEL.get() or self._cancel_event
+        # Only the worker's own event: self._cancel_event stays set after an unload, so a later direct load would cancel.
+        _h3_cancel_event = _H3_IMAGE_LOAD_CANCEL.get()
         _h3_baked_loras: Optional[tuple] = None
         _h3_staged_root: Optional[Path] = None
         _h3_pre_staged = False

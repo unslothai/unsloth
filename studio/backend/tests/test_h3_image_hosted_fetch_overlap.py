@@ -681,3 +681,63 @@ def test_link_measurements_without_probe_reads_only_cached_values(monkeypatch):
     monkeypatch.setattr(h3i, "_INT8_RATE_PROBES", {("cuda", 0): 400.0})
     h2d, tops = h3i.link_measurements("cuda:0", "int8", probe = False)
     assert h2d == 20.0 and tops == pytest.approx(400.0 * h3i.INT8_BLOCK_EFFICIENCY)
+
+
+def test_cancellable_checkpoint_revalidation_keeps_the_other_cache_root(monkeypatch, tmp_path):
+    seen: list = []
+
+    def fake_fetch(repo, name, token, **kw):
+        seen.append(kw)
+        return str(tmp_path / name)
+
+    other = tmp_path / "other" / HOSTED_INT8
+    other.parent.mkdir(parents = True)
+    other.write_bytes(b"x")
+    monkeypatch.setattr(hf_xet_fallback, "hf_hub_download_with_xet_fallback", fake_fetch)
+    monkeypatch.setattr(
+        dpreq,
+        "_cached_in_root",
+        lambda source, root, name: None if root is not None else str(other),
+    )
+    source = SimpleNamespace(location = HOSTED, kind = "repo")
+    dpreq._download_checkpoint_name(
+        source,
+        HOSTED_INT8,
+        None,
+        str(tmp_path / "studio_root"),
+        propagate_missing = False,
+        cancel_event = threading.Event(),
+    )
+    assert seen and seen[0]["cache_dir"] is None and seen[0]["reuse_other_cache_root"] is True
+
+
+def test_direct_h3_image_load_after_unload_does_not_inherit_the_set_cancel_event(monkeypatch):
+    backend = DiffusionBackend()
+    backend._cancel_event.set()
+    assert dmod._H3_IMAGE_LOAD_CANCEL.get() is None
+    captured: dict = {}
+
+    def fake_stage(self, **kw):
+        captured["cancel_event"] = kw["cancel_event"]
+        raise RuntimeError("stop")
+
+    monkeypatch.setattr(DiffusionBackend, "_stage_h3_image_outside_lock", fake_stage)
+    monkeypatch.setattr(h3i, "h3_image_device_refusal", lambda _dev: None)
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "_target_for_ordinal",
+        lambda self, _fam, _ord = None: DiffusionDeviceTarget(
+            device = "cpu",
+            dtype = __import__("torch").float32,
+            backend = "cpu",
+            vendor = None,
+            supports_model_cpu_offload = False,
+            supports_default_torch_compile = False,
+            supports_pinned_transfer = False,
+            ordinal = None,
+        ),
+    )
+    monkeypatch.setattr(dmod, "apply_diffusion_device_ordinal", lambda _target: None)
+    with pytest.raises(RuntimeError, match = "stop"):
+        backend.load_pipeline(repo_id = BASE, local_files_only = True)
+    assert "cancel_event" in captured and captured["cancel_event"] is None
