@@ -767,16 +767,17 @@ export function GgufDownloadCard({
         ggufFilenamesMatch(variant.filename, preferredFile),
       )?.quant ?? null)
     : null;
-  const selectedQuantOverride =
+  const overrideFromState =
     selectedQuantState.repoId === repoId &&
     ggufSelectionOverrideMatchesIntent(
       preferredFile,
       preferredFileIntent,
       selectedQuantState.preferredFile,
       selectedQuantState.preferredFileIntent,
-    )
-      ? selectedQuantState.quant
-      : preferredQuant;
+    );
+  const selectedQuantOverride = overrideFromState
+    ? selectedQuantState.quant
+    : preferredQuant;
   const [open, setOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
   const [updateTarget, setUpdateTarget] = useState<string | null>(null);
@@ -834,6 +835,7 @@ export function GgufDownloadCard({
   // A running download only takes the card over when nothing is on disk yet; otherwise the
   // quants already downloaded stay selectable and runnable, and the progress shows below.
   const adoptedOverOnDevice =
+    overrideFromState &&
     selectedQuantState.adopted === true &&
     sortedVariants?.some((v) => v.downloaded && !v.partial) === true;
   const selectedQuant =
