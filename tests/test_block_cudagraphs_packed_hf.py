@@ -257,7 +257,9 @@ def test_static_row_ok_off_on_rocm(monkeypatch):
     _gpu_probes(monkeypatch)
     monkeypatch.setattr(torch.version, "hip", "7.1")
     hidden = torch.empty(1, 128, 8)
-    assert hpa._static_row_ok(_Attention().train(), {}, hidden, torch.bfloat16, 64, 8, 2, 512) is False
+    assert (
+        hpa._static_row_ok(_Attention().train(), {}, hidden, torch.bfloat16, 64, 8, 2, 512) is False
+    )
 
 
 # Setup checks (the trainer's packed-row self-check runs 44 tokens, no bucket) never decide block graphs.
