@@ -35,7 +35,7 @@ const {
 const catalog = await import("../src/features/chat/model-catalog.ts");
 
 test("Max on a self-hosted connection sends no limit; the window bounds it", () => {
-  for (const providerType of ["llama_cpp", "vllm", "ollama", "custom", "sglang"]) {
+  for (const providerType of ["llama_cpp", "vllm", "ollama", "custom", "sglang", "omlx"]) {
     assert.equal(
       externalRequestMaxTokens(
         providerType,

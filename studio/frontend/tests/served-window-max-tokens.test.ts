@@ -75,7 +75,7 @@ test("Remote Unsloth: Max sends no limit and reaches the remote's loaded context
 });
 
 test("only listings that carry a window are read for it", () => {
-  for (const type of ["vllm", "llama_cpp", "custom", "sglang", "unsloth_studio"]) {
+  for (const type of ["vllm", "llama_cpp", "custom", "sglang", "omlx", "unsloth_studio"]) {
     assert.equal(listingReportsServedWindow(type), true, type);
   }
   for (const type of ["ollama", "openai", "openrouter", null]) {
