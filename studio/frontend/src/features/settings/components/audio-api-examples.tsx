@@ -182,13 +182,17 @@ export function AudioApiExamples({
         ? (serverUrl ?? origin)
         : origin;
   const [os, setOs] = useExampleOs(base);
-  const key = audioApiKey(apiKey, {
-    base,
-    tunnel: useTunnel && !!cloudflareUrl,
-    scope: keylessScope,
-    exposure: keylessExposure,
-  });
   const example: AudioApiExample = tab === "workflows" ? run : tab;
+  const key = audioApiKey(
+    apiKey,
+    {
+      base,
+      tunnel: useTunnel && !!cloudflareUrl,
+      scope: keylessScope,
+      exposure: keylessExposure,
+    },
+    example,
+  );
   const picked =
     pageModel?.example === example &&
     audioApiModelFits(models, pageModel.model, example)

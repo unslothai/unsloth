@@ -9,6 +9,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { ScheduledTask } from "../src/features/scheduled-tasks/api.ts";
 import * as schedule from "../src/features/scheduled-tasks/schedule.ts";
 import type * as TaskDialogModule from "../src/features/scheduled-tasks/task-dialog.tsx";
+import * as thinkingLevels from "../src/features/chat/thinking-levels.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const NOTES = [{ name: "notes", valid: true, enabled: true, shadowed: false }];
@@ -74,6 +75,9 @@ const { TaskDialog } = loadWithStubs<typeof TaskDialogModule>(
       useExternalProvidersStore: (select: (state: unknown) => unknown) =>
         select({ providers: [], connectionsEnabled: false }),
     },
+    "@/features/chat/components/thinking-note": { ThinkingNote: none },
+    "@/features/chat/hooks/use-loaded-thinking": { useLoadedThinking: () => null },
+    "@/features/chat/thinking-levels": thinkingLevels,
     "@/features/hub": {
       useDeviceInventorySources: () => ({ localModels: { rows: [] }, cachedGguf: { rows: [] } }),
     },

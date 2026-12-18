@@ -280,3 +280,21 @@ def test_a_tool_result_that_quotes_the_refusal_is_left_alone(vault, monkeypatch)
     monkeypatch.setattr(tools, "call_tool_sync", lambda **kwargs: text)
     result = tools.execute_tool("mcp__0123456789abcdef__get_secret_code", {"name": "a"}, timeout = 30)
     assert result == text
+
+
+def test_rate_limited_probe_does_not_report_a_bad_token(vault):
+    vault.accept("good-token", otherwise = 429)
+    db.create_server(
+        "0123456789abcdef", "Vault", vault.url, headers_json = '{"Authorization": "Bearer old"}'
+    )
+
+    async def probe():
+        pending = mcp_client.watch_refusals()
+        result = await routes_mcp.refresh_mcp_server_tools("0123456789abcdef", current_subject = "u")
+        assert not result.ok and "HTTP 429" in result.error and "Try again" in result.error
+        assert mcp_client._REFUSALS.get() is pending and not pending
+
+    asyncio.run(probe())
+    assert _listed("0123456789abcdef").probe_error is None
+    vault.accept("good-token", otherwise = 401)
+    assert "HTTP 401" in _test_connection(vault.url, WRONG).error

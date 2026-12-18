@@ -42,8 +42,16 @@ import {
   LibrariesIcon,
   LicenseIcon,
   LinkSquare02Icon,
-  PackageIcon,
+  HardDriveIcon,
+  AiImageIcon,
+  AudioWave01Icon,
+  Mic01Icon,
+  ScanImageIcon,
+  TextIcon,
+  TranslateIcon,
+  Video01Icon,
 } from "@hugeicons/core-free-icons";
+import { BulbIcon } from "@/lib/bulb-icon";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { TextToSpeechIcon } from "@/lib/hugeicons-derived";
 import type { IconSvgElement } from "@hugeicons/react";
@@ -52,6 +60,7 @@ import { memo, useDeferredValue, useMemo } from "react";
 import { selectActiveJob, useDownloadManagerStore } from "../download-manager";
 import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { useDatasetSize } from "../hooks/use-dataset-size";
+import { useTemplateReasoning } from "../hooks/use-template-reasoning";
 import {
   type HubModelRunSelection,
   hubModelRunsOnAudioPage,
@@ -284,6 +293,28 @@ export function BaseModelSearchChip({
   );
 }
 
+const TASK_ICONS: Record<string, IconSvgElement> = {
+  "text-generation": TextIcon,
+  "text2text-generation": TextIcon,
+  conversational: TextIcon,
+  "image-text-to-text": ScanImageIcon,
+  "image-to-text": ScanImageIcon,
+  "visual-question-answering": ScanImageIcon,
+  "video-text-to-text": Video01Icon,
+  "text-to-image": AiImageIcon,
+  "image-to-image": AiImageIcon,
+  "text-to-video": Video01Icon,
+  "image-to-video": Video01Icon,
+  "automatic-speech-recognition": Mic01Icon,
+  "text-to-speech": TextToSpeechIcon,
+  "text-to-audio": TextToSpeechIcon,
+  "audio-to-audio": AudioWave01Icon,
+  "audio-text-to-text": AudioWave01Icon,
+  translation: TranslateIcon,
+  "feature-extraction": Database02Icon,
+  "sentence-similarity": Database02Icon,
+};
+
 type VramInfo = { est: number; status: "fits" | "tight" | "exceeds" } | null;
 
 function ModelStatusChips({
@@ -473,6 +504,8 @@ export type ModelInspectorActions = {
     selection: HubModelRunSelection,
     mediaPage: ReturnType<typeof studioPageForTask> | "audio",
   ) => void;
+  onConfigure?: (selection: HubModelRunSelection) => void;
+  configureIntent?: number;
   runConfigPending?: boolean;
 };
 
@@ -511,6 +544,8 @@ export const ModelInspector = memo(function ModelInspector({
     onInventoryChange,
     onSearchHub,
     onRun,
+    onConfigure,
+    configureIntent,
     runConfigPending = false,
   } = actions;
   const deviceType = usePlatformStore((s) => s.deviceType);
@@ -575,6 +610,28 @@ export const ModelInspector = memo(function ModelInspector({
     supportQuantMethod,
     supportTagsKey,
   ]);
+
+  const reasoningProbeId =
+    !model || isDataset
+      ? null
+      : model.isLocal && model.localSource !== "hf_cache"
+        ? model.path
+        : model.hubRepoId;
+  const templateReasoning = useTemplateReasoning(
+    reasoningProbeId,
+    isDataset ? null : (model?.baseModelHubId ?? null),
+  );
+  const capabilities = useMemo(() => {
+    // Kept in the data for Run eligibility; every chat model converses, so it is no pill.
+    const listed = (model?.capabilities ?? []).filter(
+      (capability) => capability.key !== "conversational",
+    );
+    if (templateReasoning === undefined) return listed;
+    const rest = listed.filter((capability) => capability.key !== "reasoning");
+    return templateReasoning
+      ? [...rest, { key: "reasoning" as const, label: "Reasoning" }]
+      : rest;
+  }, [model?.capabilities, templateReasoning]);
 
   const deferredReadmeRepoId = useDeferredValue(readmeRepoId);
   const readmeReady = deferredReadmeRepoId === readmeRepoId;
@@ -671,6 +728,9 @@ export const ModelInspector = memo(function ModelInspector({
     unslothSupport.status !== "unsupported"
       ? (selection: HubModelRunSelection) => onRun(selection, mediaPage)
       : undefined;
+  const configureAction =
+    runAction && !runsOnMediaRuntime ? onConfigure : undefined;
+  const precisionConfigureAction = precisionRunAction ? onConfigure : undefined;
 
   const languages = parseLanguageTags(model.tags);
   const datasetSizeBytes =
@@ -721,12 +781,7 @@ export const ModelInspector = memo(function ModelInspector({
           {!isDataset && (
             <span className="inline-flex h-6 items-center gap-1.5 rounded-full bg-muted px-2.5 text-ui-11p5 font-medium text-foreground dark:bg-[rgb(255_255_255_/_calc(0.04*var(--contrast-wash-gain,1)))]">
               <HugeiconsIcon
-                icon={
-                  model.pipelineTag === "text-to-speech" ||
-                  model.pipelineTag === "text-to-audio"
-                    ? TextToSpeechIcon
-                    : CubeIcon
-                }
+                icon={TASK_ICONS[model.pipelineTag ?? ""] ?? CubeIcon}
                 strokeWidth={1.75}
                 className="size-3 text-muted-foreground"
               />
@@ -735,9 +790,15 @@ export const ModelInspector = memo(function ModelInspector({
           )}
           {model.private && <AccessChip label="Private" />}
           {gatedAccess && <AccessChip label="Gated" />}
-          {model.capabilities.map((capability) => (
+          {capabilities.map((capability) => (
             <CapabilityPill key={capability.key} capability={capability} />
           ))}
+          {templateReasoning === false && (
+            <span className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full bg-muted px-2.5 text-ui-11p5 font-medium text-muted-foreground dark:bg-[rgb(255_255_255_/_calc(0.04*var(--contrast-wash-gain,1)))]">
+              <BulbIcon className="size-3 shrink-0 opacity-60" />
+              No reasoning
+            </span>
+          )}
           {!isDataset && model.baseModel && baseModelSearchTerm && (
             <BaseModelSearchChip
               baseModel={model.baseModel}
@@ -807,6 +868,8 @@ export const ModelInspector = memo(function ModelInspector({
                   : null
               }
               onRun={runAction}
+              onConfigure={configureAction}
+              configureIntent={configureAction ? configureIntent : undefined}
               runPending={runConfigPending}
               onChange={onInventoryChange}
             />
@@ -835,10 +898,15 @@ export const ModelInspector = memo(function ModelInspector({
               cachePath={model.path}
               knownBytes={model.cachedBytes}
               onRun={runAction}
+              onConfigure={configureAction}
+              configureIntent={configureAction ? configureIntent : undefined}
+              onConfigurePrecision={precisionConfigureAction}
               runPending={runConfigPending}
               onChange={onInventoryChange}
               isMlx={isMlx}
+              foldersOnly={isMlx && !model.isGguf && model.requiresVariant === true}
               onRunPrecision={precisionRunAction}
+              loadId={model.loadId}
               onRunCheckpoint={mediaPage === "images" && onRun && model.hubRepoId
                 ? (checkpointFilename) => onRun({ checkpointFilename }, "images")
                 : undefined}
@@ -906,7 +974,7 @@ export const ModelInspector = memo(function ModelInspector({
             <StatRow
               label="Size"
               value={formatBytes(datasetSizeBytes)}
-              icon={PackageIcon}
+              icon={HardDriveIcon}
             />
           )}
           {isDataset &&

@@ -84,6 +84,7 @@ def test_empty_state_entry_still_converts(source_bnb):
 _LAYOUT = r"""
 import json, os, sys
 root, path, source_bnb, dest_bnb = sys.argv[1], sys.argv[2], sys.argv[3] == "1", sys.argv[4] == "1"
+loader = sys.argv[5]
 import unsloth
 assert os.path.realpath(unsloth.__file__).startswith(os.path.realpath(root)), unsloth.__file__
 import torch, bitsandbytes as bnb
@@ -114,17 +115,31 @@ dst = trainer.create_optimizer()
 assert isinstance(dst, bnb.optim.AdamW if dest_bnb else torch.optim.AdamW), type(dst)
 assert dst.param_groups[0]["params"][0] is a and dst.param_groups[1]["params"][0] is b
 trainer.create_scheduler(4)
-trainer._load_optimizer_and_scheduler(path)
+if loader == "trainer":
+    trainer._load_optimizer_and_scheduler(path)
+else:
+    # Expert / pipeline parallel rank loaders: the same positional checkpoint, outside the Trainer hook.
+    from unsloth.models import ep_native, tp_native
+    saved = torch.load(os.path.join(path, "optimizer.pt"), weights_only = True)
+    if loader == "ep":
+        ep_native._load_rank_optimizer(model, dst, path, {"optimizer": saved}, trainer)
+    else:
+        tp_native._load_optimizer_local_state(dst, dict(saved, dtensor = []))
 key = "state1" if dest_bnb else "exp_avg"
 print("RESULT " + json.dumps({
     "remap": getattr(dst, "_unsloth_previous_group_indices", None),
     "moments": [round(float(dst.state[p][key].reshape(-1)[0]), 5) for p in (a, b)],
 }))
+a.grad = torch.ones_like(a)
+b.grad = torch.ones_like(b)
+dst.step()  # the restored state steps
+print("STEPPED")
 """
 
 
+@pytest.mark.parametrize("loader", ["trainer", "ep", "pp"])
 @pytest.mark.parametrize("source_bnb,dest_bnb", [(False, True), (True, False), (False, False)])
-def test_backend_switch_keeps_embedding_group_remap(tmp_path, source_bnb, dest_bnb):
+def test_backend_switch_keeps_embedding_group_remap(tmp_path, source_bnb, dest_bnb, loader):
     env = dict(os.environ)
     env.update(
         CUDA_VISIBLE_DEVICES = "",
@@ -148,6 +163,7 @@ def test_backend_switch_keeps_embedding_group_remap(tmp_path, source_bnb, dest_b
             str(tmp_path),
             str(int(source_bnb)),
             str(int(dest_bnb)),
+            loader,
         ],
         env = env,
         capture_output = True,
@@ -155,7 +171,9 @@ def test_backend_switch_keeps_embedding_group_remap(tmp_path, source_bnb, dest_b
         timeout = 900,
     )
     lines = [l for l in proc.stdout.splitlines() if l.startswith("RESULT ")]
-    assert proc.returncode == 0 and lines, proc.stdout[-3000:] + proc.stderr[-6000:]
+    assert proc.returncode == 0 and lines and "STEPPED" in proc.stdout, (
+        proc.stdout[-3000:] + proc.stderr[-6000:]
+    )
     got = json.loads(lines[-1][len("RESULT ") :])
     # Saved first moments: (1 - 0.9) * grad = 0.1 for a, 0.3 for b; the remap puts each back on its weight.
     assert got["remap"] == [1, 0], got

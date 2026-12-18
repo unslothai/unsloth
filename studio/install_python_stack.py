@@ -1804,6 +1804,10 @@ def _detect_rocm_version_uncached() -> tuple[int, int] | None:
         except Exception:
             pass
 
+    # ROCm 10 versions HIP on its own 7.x line, so hipconfig only counts below 10.
+    if any(source != "hipconfig" and version[0] >= 10 for source, version in readings):
+        readings = [(source, version) for source, version in readings if source != "hipconfig"]
+
     if not readings:
         return None
 
@@ -1902,6 +1906,35 @@ def _pick_visible_index(
     return 0
 
 
+def _hip_sdk_hipinfo() -> str | None:
+    """hipinfo.exe outside this Python install: AMD torch wheels ship an unsigned copy Smart App Control blocks."""
+    _own = [
+        os.path.normcase(os.path.abspath(d)) + os.sep
+        for d in (sys.prefix, os.path.dirname(sys.executable or ""))
+        if d
+    ]
+
+    def _sdk(path: str) -> bool:
+        return not os.path.normcase(os.path.abspath(path)).startswith(tuple(_own))
+
+    found = shutil.which("hipinfo")
+    if found and _sdk(found):
+        return found
+    if found:
+        for entry in os.environ.get("PATH", "").split(os.pathsep):
+            entry = entry.strip().strip('"')
+            found = shutil.which("hipinfo", path = entry) if entry else None
+            if found and _sdk(found):
+                return found
+    for _env in ("HIP_PATH", "ROCM_PATH"):
+        _root = os.environ.get(_env)
+        if _root:
+            _candidate = os.path.join(_root, "bin", "hipinfo.exe")
+            if os.path.isfile(_candidate) and _sdk(_candidate):
+                return _candidate
+    return None
+
+
 def _detect_windows_gfx_arch() -> str | None:
     """Return the gcnArchName on Windows (e.g. 'gfx1200'), or None.
 
@@ -1971,20 +2004,7 @@ def _detect_windows_gfx_arch() -> str | None:
         )
         return _pick
 
-    hipinfo = shutil.which("hipinfo")
-    if not hipinfo:
-        for _env_var in ("HIP_PATH", "ROCM_PATH"):
-            _root = os.environ.get(_env_var)
-            if _root:
-                _candidate = os.path.join(_root, "bin", "hipinfo.exe")
-                if os.path.isfile(_candidate):
-                    hipinfo = _candidate
-                    break
-    if not hipinfo:
-        # AMD torch wheels drop hipInfo.exe into venv Scripts, so driver-only hosts re-detect.
-        _venv_hipinfo = os.path.join(os.path.dirname(sys.executable), "hipInfo.exe")
-        if os.path.isfile(_venv_hipinfo):
-            hipinfo = _venv_hipinfo
+    hipinfo = _hip_sdk_hipinfo()
     if hipinfo:
         try:
             result = subprocess.run(
@@ -10167,7 +10187,7 @@ _MLX_PINS: tuple[str, ...] = ("mlx==0.32.5", "mlx-metal==0.32.5")
 _MLX_ZOO_PIN_FLOOR = "0.32.3"
 # A range, like mlx-vlm: 0.32 requires Python 3.11, so Python 3.10 resolves 0.31.3.
 _MLX_LM_SPEC = "mlx-lm>=0.31.3,<=0.32.2"
-_MLX_VLM_SPEC = "mlx-vlm>=0.6.4,<=0.8.4"
+_MLX_VLM_SPEC = "mlx-vlm>=0.6.4,<=0.8.5"
 # Exact: llguidance.mlx / llguidance.hf are the API grammar_constraint.py binds to.
 _LLGUIDANCE_PIN = "llguidance==1.8.0"
 _MLX_NAMES: tuple[str, ...] = tuple(spec.partition("==")[0] for spec in _MLX_PINS) + (
@@ -11186,6 +11206,32 @@ def _triton_kernels_step() -> None:
     )
 
 
+ZIGLANG_SPEC = "ziglang>=0.13.0"
+USER_CC_FALLBACK_ENV = "UNSLOTH_USER_CC_FALLBACK"
+
+
+def _host_has_c_compiler() -> bool:
+    return bool(
+        (os.environ.get("CC") or "").strip()
+        or shutil.which("gcc")
+        or shutil.which("clang")
+        or shutil.which("cc")
+    )
+
+
+def _ensure_user_c_compiler() -> None:
+    if not IS_LINUX or _host_has_c_compiler():
+        return
+    if (os.environ.get(USER_CC_FALLBACK_ENV) or "1").strip().lower() in ("0", "off", "false", "no"):
+        _note("no C compiler, and the user-level fallback is off -- Triton kernels need gcc")
+        return
+    if _installed_distribution_version("ziglang"):
+        return
+    _note("no C compiler found -- adding zig cc (ziglang) so Triton can build Unsloth's kernels")
+    if not pip_install_try("Installing a user-level C compiler", ZIGLANG_SPEC, constrain = False):
+        _note("could not install ziglang -- install gcc (sudo apt install gcc) for Triton kernels")
+
+
 DIFFUSERS_MAIN_ENV = "UNSLOTH_DIFFUSERS_MAIN"
 
 # Diffusers main needs 3.11+ (huggingface/diffusers 15030); 3.10 keeps 0.41.0, 3.9 0.36.0.
@@ -12192,7 +12238,7 @@ def install_python_stack() -> int:
 
     if IS_WINDOWS and not NO_TORCH and not _has_usable_nvidia_gpu():
         _win_amd_gpu = False
-        _hipinfo = shutil.which("hipinfo")
+        _hipinfo = _hip_sdk_hipinfo()
         if _hipinfo:
             try:
                 _wr = subprocess.run(
@@ -12248,6 +12294,8 @@ def install_python_stack() -> int:
     # 5. Triton kernels (no-deps, from source); not on Windows/macOS or without git. Warn only.
     if not IS_WINDOWS and not IS_MACOS:
         _triton_kernels_step()
+        if not NO_TORCH:
+            _ensure_user_c_compiler()
 
     if not IS_MACOS and not NO_TORCH:
         _progress("flash-attn")

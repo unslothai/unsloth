@@ -21,7 +21,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
 import { Reorder, useDragControls } from "motion/react";
 import { Switch } from "@/components/ui/switch";
-import { AiSpeechIcon, TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
+import { AiSpeechIcon, TestTubeOutlineIcon, AssistantIcon } from "@/lib/hugeicons-derived";
 import { useT } from "@/i18n";
 import type { TranslationKey } from "@/i18n";
 import type { IconSvgElement } from "@hugeicons/react";
@@ -33,6 +33,7 @@ import {
 } from "../stores/appearance-custom-store";
 import { useChatProjects } from "@/features/chat";
 import { useSidebarOrganizationStore } from "@/features/chat";
+import { HolidayNavSettingsRow } from "@/features/holiday";
 
 const ITEM_META: Record<
   SidebarNavItemPref["id"],
@@ -51,6 +52,7 @@ const ITEM_META: Record<
   tasks: { icon: Clock01Icon, labelKey: "shell.navigation.tasks" },
   translate: { icon: AiTranslateIcon, labelKey: "shell.navigation.translate" },
   characters: { icon: MaskTheater02Icon, labelKey: "shell.navigation.characters" },
+  assistants: { icon: AssistantIcon, labelKey: "shell.navigation.assistants" },
   monitor: { icon: ActivityIcon, labelKey: "shell.navigation.monitor" },
 };
 
@@ -177,6 +179,7 @@ export function SidebarNavCustomizer() {
           />
         ))}
       </Reorder.Group>
+      <HolidayNavSettingsRow />
       {unpinnedCount > 1 && (
         <>
           <div className="mx-2 my-1 border-t border-border/70" />

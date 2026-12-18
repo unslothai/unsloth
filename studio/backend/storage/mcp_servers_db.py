@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import hashlib
+import json
 import sqlite3
 import threading
 from pathlib import Path
@@ -41,6 +43,14 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         "oauth_client_id",
         "oauth_client_secret",
         "oauth_callback_host",
+        "connector_id",
+        "oauth_flow",
+        "oauth_session",
+        "disabled_tools_json",
+        "allowed_tools_json",
+        "oauth_scopes_json",
+        "pending_setup",
+        "slack_permissions",
     ):
         if column not in cols:
             conn.execute(f"ALTER TABLE mcp_servers ADD COLUMN {column} TEXT")
@@ -48,6 +58,11 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     conn.execute(
         "UPDATE mcp_servers SET oauth_callback_host = 'localhost'"
         " WHERE use_oauth = 1 AND oauth_callback_host IS NULL"
+    )
+    # Restarts lose in-memory consent flows; prune only untouched pending rows.
+    conn.execute(
+        "DELETE FROM mcp_servers WHERE pending_setup IS NOT NULL AND oauth_session IS NULL"
+        " AND created_at = updated_at AND datetime(created_at) < datetime('now', '-1 hour')"
     )
     # DML, unlike the DDL above: a read-only first connection would roll it back on close.
     conn.commit()
@@ -92,6 +107,13 @@ def create_server(
     oauth_client_id: Optional[str] = None,
     oauth_client_secret: Optional[str] = None,
     oauth_callback_host: Optional[str] = None,
+    connector_id: Optional[str] = None,
+    oauth_flow: Optional[str] = None,
+    slack_permissions: Optional[str] = None,
+    disabled_tools_json: Optional[str] = None,
+    allowed_tools_json: Optional[str] = None,
+    pending_setup: Optional[str] = None,
+    oauth_scopes_json: Optional[str] = None,
 ) -> None:
     from core.inference.mcp_client import DEFAULT_OAUTH_CALLBACK_HOST, validate_mcp_address
 
@@ -107,8 +129,9 @@ def create_server(
                 (id, display_name, url, headers_json,
                  is_enabled, use_oauth, created_at, updated_at, builtin_id, builtin_config_json,
                  image_input_mappings_json, oauth_client_id, oauth_client_secret,
-                 oauth_callback_host)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 oauth_callback_host, connector_id, oauth_flow, slack_permissions,
+                 disabled_tools_json, allowed_tools_json, pending_setup, oauth_scopes_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 id,
@@ -125,6 +148,13 @@ def create_server(
                 oauth_client_id,
                 oauth_client_secret,
                 oauth_callback_host,
+                connector_id,
+                oauth_flow,
+                slack_permissions,
+                disabled_tools_json,
+                allowed_tools_json,
+                pending_setup,
+                oauth_scopes_json,
             ),
         )
         conn.commit()
@@ -159,6 +189,20 @@ def update_server(id: str, changes: dict) -> bool:
         conn.close()
 
 
+def replace_google_client(server_ids: list[str], client_id: str, secret: str) -> None:
+    conn = get_connection()
+    try:
+        now = datetime.now(timezone.utc).isoformat()
+        with conn:
+            conn.executemany(
+                """UPDATE mcp_servers SET oauth_client_id = ?, oauth_client_secret = ?,
+                   oauth_session = NULL, updated_at = ? WHERE id = ?""",
+                [(client_id, secret, now, server_id) for server_id in server_ids],
+            )
+    finally:
+        conn.close()
+
+
 def delete_server(id: str) -> bool:
     conn = get_connection()
     try:
@@ -182,7 +226,7 @@ def list_servers() -> list[dict]:
     conn = get_connection()
     try:
         rows = conn.execute("SELECT * FROM mcp_servers ORDER BY created_at").fetchall()
-        return [_effective_row(dict(row)) for row in rows]
+        return [server for row in rows if (server := _effective_row(dict(row))) is not None]
     finally:
         conn.close()
 
@@ -191,13 +235,46 @@ def list_servers() -> list[dict]:
 MANAGED_MCP_IDS = frozenset({"blender", "unity", "unreal", "godot", "figma", "roblox"})
 
 
+def approval_identity(row: dict) -> bytes:
+    fields = (
+        "id",
+        "url",
+        "headers_json",
+        "use_oauth",
+        "oauth_session",
+        "oauth_flow",
+        "connector_id",
+        "oauth_client_id",
+        "oauth_client_secret",
+        "oauth_callback_host",
+        "slack_permissions",
+        "oauth_scopes_json",
+    )
+    return hashlib.sha256(json.dumps([row.get(field) for field in fields]).encode()).digest()
+
+
 def get_server_for_tool(key: str) -> Optional[dict]:
     if key in MANAGED_MCP_IDS:
         return next((row for row in list_servers() if row.get("builtin_id") == key), None)
     return get_server(key)
 
 
-def _effective_row(row: dict) -> dict:
+def _effective_row(row: dict) -> Optional[dict]:
+    if row.get("connector_id"):
+        from core.inference.mcp_connectors import connector_for_row, get_connector
+
+        # A retired connector must not become an active custom server after an upgrade.
+        if get_connector(row["connector_id"]) is None:
+            return None
+        if not connector_for_row(row):
+            # Rows edited by older versions must never inherit catalog credentials.
+            row.update(
+                connector_id = None,
+                oauth_client_id = None,
+                oauth_client_secret = None,
+                headers_json = None,
+                oauth_session = None,
+            )
     if row.get("builtin_id") == "blender":
         from integrations.blender.service import resolve_server
         return resolve_server(row)

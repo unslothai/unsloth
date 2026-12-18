@@ -178,6 +178,12 @@ def test_upscale_without_init_image_keeps_its_own_refusal(monkeypatch):
     [
         {"workflow": "reference", "init_image": PNG_URL, "reference_images": [PNG_URL]},
         {"init_image": PNG_URL, "reference_images": [PNG_URL, PNG_URL]},
+        {
+            "workflow": "reference",
+            "init_image": PNG_URL,
+            "reference_images": [PNG_URL],
+            "reference_resolution": 512,
+        },
         {"workflow": "outpaint", "init_image": PNG_URL, "mask_image": PNG_URL},
         {"init_image": PNG_URL, "mask_image": PNG_URL},
         {"workflow": "edit", "init_image": PNG_URL},

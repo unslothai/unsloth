@@ -80,6 +80,7 @@ export const CHAT_PROJECTS_UPDATED_EVENT = "unsloth-chat-projects-updated";
 
 export type ChatHistoryUpdatedDetail = {
   thread?: ThreadRecord;
+  savedMessageThreadId?: string;
   coalesce?: boolean;
 };
 
@@ -701,6 +702,8 @@ export interface CachedGgufRepo {
 
 export interface CachedRepoCapabilities {
   can_chat?: boolean;
+  /** Only precision folders are cached: a load must name one. */
+  requires_variant?: boolean;
 }
 
 export async function getGgufDownloadProgress(
@@ -1763,7 +1766,10 @@ export async function saveChatMessage(
   const savedMessage = await parseJsonOrThrow<MessageRecord>(response);
   confirmChatMessages(message.threadId, [message]);
   // Only the per-chunk streaming autosave coalesces; manual edits publish at once.
-  notifyChatHistoryUpdated({ coalesce: options.coalesce === true });
+  notifyChatHistoryUpdated({
+    savedMessageThreadId: message.threadId,
+    coalesce: options.coalesce === true,
+  });
   return savedMessage;
 }
 
@@ -1797,7 +1803,10 @@ export async function syncChatMessages(
   const data = await parseJsonOrThrow<{ messages: MessageRecord[] }>(response);
   confirmChatMessages(threadId, skipEcho ? messages : data.messages);
   // Pruning deletes messages, which other tabs must see immediately, so it does not coalesce.
-  notifyChatHistoryUpdated({ coalesce: options.pruneMissing !== true });
+  notifyChatHistoryUpdated({
+    savedMessageThreadId: (skipEcho ? messages : data.messages).length ? threadId : undefined,
+    coalesce: options.pruneMissing !== true,
+  });
   // An older backend ignores the flag and echoes as before; either answer resolves the same.
   return skipEcho ? messages : data.messages;
 }
@@ -2263,39 +2272,125 @@ export function createReasoningOnlyLengthCheck({
   };
 }
 
+const RESUMABLE_STREAM_HEADER = "X-Unsloth-Resumable-Stream";
+const RESUME_WINDOW_MS = 10 * 60_000;
+
+/** getRandomValues, not randomUUID: plain-http LAN pages are not a secure context. */
+export function newResumableStreamId(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** authFetch marks a request that never reached the backend instead of rethrowing the TypeError. */
+function isTransportFailure(error: unknown): boolean {
+  return (
+    error instanceof TypeError ||
+    (error as { unslothTransportFailure?: boolean } | null)?.unslothTransportFailure === true
+  );
+}
+
+/** The rest of a dropped stream, "ended" once the server says it was read to its end, else null. */
+async function resumeChatStream(
+  streamId: string,
+  offset: number,
+  signal: AbortSignal,
+  // A POST lost while queued (e.g. behind a model load) is not reserved yet, so its 404 is not final.
+  notYetReserved = false,
+  deadline = Date.now() + RESUME_WINDOW_MS,
+): Promise<ReadableStreamDefaultReader<Uint8Array> | "ended" | null> {
+  for (let delay = 500; !signal.aborted && Date.now() < deadline; delay = Math.min(delay * 2, 5_000)) {
+    try {
+      const response = await authFetch(
+        `/v1/chat/completions/resume/${encodeURIComponent(streamId)}?offset=${offset}`,
+        { method: "POST", signal },
+      );
+      if (response.status === 204) return "ended";
+      if (response.ok && response.body) return response.body.getReader();
+      if (response.status === 404 && !notYetReserved) return null;
+    } catch (error) {
+      if (signal.aborted) throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, delay));
+  }
+  return null;
+}
+
 export async function* streamChatCompletions(
   payload: OpenAIChatCompletionsRequest,
   signal: AbortSignal,
   /** Served context window for length-stop attribution; null or omitted when unknown. */
   loadedContextLength?: number | null,
   kvCacheHint = false,
+  /** A dropped connection reattaches; the server keeps generating, so `stop` ends it on Stop or giving up. */
+  options?: { resumable?: { id: string; stop: () => void } },
 ): AsyncGenerator<OpenAIChatChunk> {
-  const response = await authFetch("/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      // Opt into UI control frames; the endpoint defaults to a clean OpenAI stream.
-      "X-Unsloth-Events": "1",
-    },
-    body: JSON.stringify(payload),
-    signal,
-  });
+  const streamId = options?.resumable?.id ?? null;
+  const stopStream = () => {
+    if ((signal.reason as { detach?: boolean } | undefined)?.detach) return;
+    options?.resumable?.stop();
+  };
+  if (streamId) signal.addEventListener("abort", stopStream, { once: true });
 
-  if (!response.ok) {
-    const body = await response.json().catch(() => null);
-    throw new Error(parseErrorText(response.status, body));
+  let reader: ReadableStreamDefaultReader<Uint8Array>;
+  try {
+    const response = await authFetch(
+      "/v1/chat/completions",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          // Opt into UI control frames; the endpoint defaults to a clean OpenAI stream.
+          "X-Unsloth-Events": "1",
+          ...(streamId ? { [RESUMABLE_STREAM_HEADER]: streamId } : {}),
+        },
+        body: JSON.stringify(payload),
+        signal,
+      },
+      // A resent POST would start a second generation; a lost response is recovered by reattaching.
+      streamId ? { retryNetworkErrors: false } : undefined,
+    );
+
+    if (!response.ok) {
+      const body = await response.json().catch(() => null);
+      throw new Error(parseErrorText(response.status, body));
+    }
+
+    if (!response.body) {
+      throw new Error("Stream response missing body");
+    }
+    reader = response.body.getReader();
+  } catch (error) {
+    const resumed =
+      streamId && !signal.aborted && isTransportFailure(error)
+        ? await resumeChatStream(streamId, 0, signal, true)
+        : null;
+    if (!resumed || resumed === "ended") {
+      signal.removeEventListener("abort", stopStream);
+      if (streamId && !signal.aborted) stopStream();
+      throw error;
+    }
+    reader = resumed;
   }
-
-  if (!response.body) {
-    throw new Error("Stream response missing body");
-  }
-
-  const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
   let completed = false;
   // EOF without `[DONE]` or a finish_reason chunk means the stream was cut mid-generation.
   let sawTerminalSignal = false;
+  let received = 0;
+  let resumedAt: number | null = null;
+  let deadline = 0;
+  const reattach = async (): Promise<boolean | "ended"> => {
+    if (!streamId) return "ended";
+    // A resumed stream cut again before any byte backs off and keeps its deadline.
+    if (resumedAt === received) await new Promise((resolve) => setTimeout(resolve, 1_000));
+    else deadline = Date.now() + RESUME_WINDOW_MS;
+    const next = await resumeChatStream(streamId, received, signal, false, deadline);
+    if (next === null || next === "ended") return next ?? false;
+    reader = next;
+    resumedAt = received;
+    return true;
+  };
   const lengthCheck = createReasoningOnlyLengthCheck({
     cap: payload.max_tokens ?? null,
     contextLength: loadedContextLength ?? null,
@@ -2310,20 +2405,25 @@ export async function* streamChatCompletions(
       } catch (error) {
         // A dropped socket rejects with TypeError: treat it as a cut stream.
         if (!signal.aborted && error instanceof TypeError) {
+          if ((await reattach()) === true) continue;
           throw new StreamInterruptedError();
         }
         throw error;
       }
       const { done, value } = chunk;
       if (done) {
-        completed = true;
-        if (!sawTerminalSignal) {
+        // A proxy can close a stream cleanly mid-reply, and a tool loop sends a finish_reason per round.
+        const reattached = await reattach();
+        if (reattached === true) continue;
+        if (!reattached || !sawTerminalSignal) {
           throw new StreamInterruptedError();
         }
+        completed = true;
         lengthCheck.throwIfReasoningOnlyLength();
         break;
       }
 
+      received += value.byteLength;
       buffer += decoder.decode(value, { stream: true });
 
       for (
@@ -2418,8 +2518,10 @@ export async function* streamChatCompletions(
       }
     }
   } finally {
+    signal.removeEventListener("abort", stopStream);
     // Abort only on early exit: cancelling after [DONE] can mark a finished request cancelled.
     if (!completed) {
+      if (!signal.aborted) stopStream();
       try {
         await reader.cancel();
       } catch {

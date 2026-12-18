@@ -37,7 +37,7 @@ from .engine_install import (
     stale,
     support_reason,
 )
-from .engine_specs import SERVER_ENGINES, Launch, model_format
+from .engine_specs import SERVER_ENGINES, STACK_ENGINES, Launch, model_format
 from .chat_template_helpers import INLINE_THOUGHT_PAIRS, compile_runtime_chat_template
 from .managed_engine_log import ManagedEngineLog
 from .engine_adapters import (
@@ -122,6 +122,63 @@ def _mig_cards() -> set[int] | None:
         return None
 
 
+def _windows_amd_adapter_names() -> list[str] | None:
+    if sys.platform != "win32":
+        return None
+    script = (
+        "$ErrorActionPreference='Stop';"
+        "(Get-CimInstance Win32_VideoController"
+        " | Where-Object { $_.PNPDeviceID -match 'VEN_1002&DEV_' }"
+        ' | Select-Object -ExpandProperty Name) -join "`n"'
+    )
+    try:
+        done = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output = True,
+            text = True,
+            encoding = "utf-8",
+            errors = "replace",
+            timeout = 10,
+            **windows_hidden_subprocess_kwargs(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    return [line.strip() for line in done.stdout.splitlines() if line.strip()]
+
+
+def _windows_rows_matching_hip() -> dict[int, bool] | None:
+    """{GPU id: is discrete} where Windows and HIP name the same card; None unless only some do."""
+    names = _windows_amd_adapter_names()
+    if not names or len(names) < 2:
+        return None
+    from utils.hardware import hardware
+
+    def key(name):
+        return hardware._normalize_adapter_name(str(name or "")).replace(" ", "")
+
+    try:
+        devices = hardware.get_backend_visible_gpu_info().get("devices") or []
+        usable = {
+            int(device["index"])
+            for device in devices
+            if not 0 <= int(device["index"]) < len(names)
+            or key(names[int(device["index"])]) == key(device.get("name"))
+        }
+    except Exception:
+        return None
+    discrete = {
+        int(d["index"])
+        for d in devices
+        if not d.get("unified_memory") and not d.get("shared_memory")
+    }
+    # Only integrated ids left (or none): steering there turns a discrete default into a failing load.
+    if not usable & discrete or len(usable) == len(devices):
+        return None
+    return {gpu_id: gpu_id in discrete for gpu_id in usable}
+
+
 def _card_numbers(name: str, platform: str, gpu_ids: list[int]) -> list[int]:
     """Studio's GPU ids as the card numbers an engine that masks itself puts in its own mask."""
     from utils.hardware import hardware
@@ -161,10 +218,31 @@ def validate_load(engine: str, request) -> list[int]:
         reason = support_reason(engine)
         if reason:
             raise ValueError(reason)
-    # The engine's CUDA_VISIBLE_DEVICES replaces Studio's, so an omitted selection is the first GPU Studio sees.
-    gpu_ids = resolve_requested_gpu_ids(gpu_ids) if gpu_ids else resolve_requested_gpu_ids(None)[:1]
+    if gpu_ids:
+        gpu_ids = resolve_requested_gpu_ids(gpu_ids)
+    else:
+        gpu_ids = resolve_requested_gpu_ids(None)
+        if (
+            engine not in STACK_ENGINES
+            or getattr(request, "engine_parallelism", "tensor") == "tensor"
+        ):
+            gpu_ids = gpu_ids[:1]
     if not gpu_ids:
         raise ValueError("Unsloth has no GPU it can assign to this engine.")
+    server = SERVER_ENGINES.get(engine)
+    if server is not None and server.sets_device_mask and profile(engine)["platform"] == "rocm":
+        # Before the support checks below, so they read the card the engine will run on.
+        usable = _windows_rows_matching_hip()
+        if usable and not request.gpu_ids:
+            picks = [i for i in resolve_requested_gpu_ids(None) if i in usable]
+            gpu_ids = sorted(picks, key = lambda i: not usable[i])[:1] or gpu_ids
+        elif usable and not usable.keys() >= set(gpu_ids):
+            refused = next(gpu_id for gpu_id in gpu_ids if gpu_id not in usable)
+            raise ValueError(
+                f"{server.name} cannot run on GPU {refused} on this PC: Windows lists the AMD "
+                f"GPUs in a different order than ROCm, and {server.name} would start on "
+                f"another one. Select GPU {', '.join(str(i) for i in sorted(usable))}."
+            )
     from . import wsl_host
 
     if len(gpu_ids) > 1 and wsl_host.active() and profile(engine)["platform"] == "rocm":
@@ -193,7 +271,6 @@ def validate_load(engine: str, request) -> list[int]:
         reason = support_reason(engine, checked)
         if reason:
             raise ValueError(f"GPU {gpu_id}: {reason}")
-    server = SERVER_ENGINES.get(engine)
     if server is not None and server.sets_device_mask:
         # Refused here, before the resident model is unloaded.
         _card_numbers(server.name, profile(engine)["platform"], gpu_ids)
@@ -443,7 +520,8 @@ def validate_model(
             "Select one GPU, use Replicas, or load an unquantized checkpoint with 4-bit precision."
         )
     template = _model_chat_template(config, hf_token)
-    reasoning_parser = reasoning_parser_for_template(template, engine)
+    identifier = getattr(config, "identifier", None) or str(config.path)
+    reasoning_parser = reasoning_parser_for_template(template, engine, identifier)
     options = {
         "tool_parser": tool_parser_for_template(template, engine),
         "precision": precision,
@@ -478,9 +556,9 @@ def validate_model(
         options["reasoning_flags"] = detect_reasoning_flags(
             template,
             # The detector reads DeepSeek's `thinking` toggle off the id; a renamed local directory loses it.
-            f"deepseek {config.identifier}"
+            f"deepseek {identifier}"
             if reasoning_parser in ("deepseek_v3", "deepseek-v3")
-            else config.identifier,
+            else identifier,
             log_source = "managed engine",
         )
     if (precision == "fp8" or kv_cache_dtype == "fp8") and profile(engine)["platform"] == "cuda":
@@ -705,6 +783,7 @@ def _port_accepts(base_url: str, timeout: float = 2) -> bool:
 # Measures engine silence, not total startup: a first load can compile unlogged for tens of minutes.
 STARTUP_STALL_S = 3600
 STARTUP_LIMIT_S = 4 * 3600
+UNSIZED_READY_S = 60
 
 # vLLM 0.30 on hybrid models when its default max_num_seqs outruns the KV budget (Qwen3.8 NVFP4 on 32 GB, #8861).
 _MAMBA_SEQ_LIMIT = re.compile(
@@ -856,6 +935,7 @@ class ManagedEngine:
         self._tail = deque(maxlen = 200)
         self._mamba_blocks = None
         self._last_output = time.monotonic()
+        self._unsized_since = None
         self.base_url = ""
         self.reasoning_parser = None
         self.opens_thought = False
@@ -1001,7 +1081,8 @@ class ManagedEngine:
                 if self.engine == "sglang" and model_path and ":" in model:
                     # SGLang reserves colons for LoRA aliases. Keep the real path separate.
                     model = "unsloth-local-" + hashlib.sha256(model.encode()).hexdigest()[:16]
-                self.model, self.context = model, context or 4096
+                picks = self.server is not None and self.server.picks_context
+                self.model, self.context = model, context or (0 if picks else 4096)
                 self.reasoning_parser = (options or {}).get("reasoning_parser")
                 self.opens_thought = bool((options or {}).get("opens_thought"))
                 self.thought_template = (options or {}).get("thought_template")
@@ -1131,6 +1212,7 @@ class ManagedEngine:
                 self.stop()
                 raise
         started = self._last_output = time.monotonic()
+        self._unsized_since = None
         from core.inference.llama_cpp import LlamaCppBackend
 
         try:
@@ -1210,6 +1292,17 @@ class ManagedEngine:
             health = None
         if not self.server.ready(health, get):
             return False
+        if not self.context:
+            self.context = self.server.served_context(health, get)
+            if not self.context:
+                # Loaded but silent about its window: fail after UNSIZED_READY_S, not at the hour-long stall limit.
+                self._unsized_since = self._unsized_since or time.monotonic()
+                if time.monotonic() - self._unsized_since > UNSIZED_READY_S:
+                    raise RuntimeError(
+                        f"{self.server.name} loaded the model but did not report its context "
+                        "window. Set a Context Length and load again."
+                    )
+                return False
         props = get("/props")
         template = props.get("chat_template") if isinstance(props, dict) else None
         self.served_template = template if isinstance(template, str) and template.strip() else None

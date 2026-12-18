@@ -21,7 +21,7 @@ import {
 } from "@/lib/speculative-modes";
 
 import type { InferenceStatusResponse } from "../types/api";
-import { isManagedEngineId, isStackEngine } from "../../../lib/managed-engine.ts";
+import { isGgufEngine, isManagedEngineId, isStackEngine } from "../../../lib/managed-engine.ts";
 import { isCpuFallbackReason } from "./gpu-placement";
 
 type ResidentRuntime = Pick<
@@ -619,7 +619,15 @@ export function residentRuntimeMatchesConfig(
         (config.engineGpuMemoryUtilization ?? null))
     )
       return false;
-    if (
+    if (isGgufEngine(status.engine)) {
+      // A GGUF load reads only customContextLength, and 0 asks for Auto.
+      if (
+        standing.resolveContextLength(config.customContextLength ?? null) !==
+        (status.requested_context_length ?? 0)
+      ) {
+        return false;
+      }
+    } else if (
       config.maxSeqLength != null &&
       config.maxSeqLength > 0 &&
       config.maxSeqLength !==

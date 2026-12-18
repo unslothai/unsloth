@@ -4,6 +4,10 @@
 import type { ParallelModeChoice } from "./parallel";
 import type { ModelInventoryFormat } from "@/features/hub";
 import type {
+  GrpoRewardOptions,
+  PreferenceLossType,
+} from "@/config/training";
+import type {
   FullFinetuningPrecision,
   GgufInt8Base,
   LoraBasePrecision,
@@ -89,6 +93,8 @@ export interface TrainingStartRequest {
   use_rslora: boolean;
   use_loftq: boolean;
   use_dora: boolean;
+  use_pissa: boolean;
+  loraplus_lr_ratio: number | null;
   train_on_completions: boolean;
   finetune_vision_layers: boolean;
   finetune_language_layers: boolean;
@@ -107,6 +113,49 @@ export interface TrainingStartRequest {
   resume_from_checkpoint?: string | null;
   /** Omitted unless the user turned drafter training on (requests stay byte-identical otherwise). */
   drafter?: DrafterTrainingRequest;
+  grpo?: GrpoTrainingRequest;
+  /** DPO / ORPO / KTO runs only (training_type names the method). */
+  preference?: PreferenceTrainingRequest;
+}
+
+/** Unset (null) columns auto-detect; unset numbers keep TRL's defaults. */
+export interface PreferenceTrainingRequest {
+  prompt_column: string | null;
+  chosen_column: string | null;
+  rejected_column: string | null;
+  completion_column?: string | null;
+  label_column?: string | null;
+  system_prompt: string | null;
+  beta: number | null;
+  loss_type: PreferenceLossType | null;
+  desirable_weight?: number | null;
+  undesirable_weight?: number | null;
+  max_prompt_length?: number;
+}
+
+export interface GrpoRewardRequest extends GrpoRewardOptions {
+  type: "exact_match" | "numeric_match" | "regex_match" | "length_penalty" | "xml_format";
+  weight: number;
+  pattern?: string;
+  tolerance?: number;
+  target_chars?: number;
+}
+
+/** Unset (null) optional fields keep Unsloth's GRPO defaults. */
+export interface GrpoTrainingRequest {
+  prompt_column: string | null;
+  answer_column: string | null;
+  system_prompt: string | null;
+  num_generations: number;
+  max_completion_length: number;
+  max_prompt_length?: number | null;
+  temperature: number;
+  beta: number | null;
+  loss_type: "grpo" | "bnpo" | "dr_grpo" | "dapo" | null;
+  use_vllm: boolean;
+  vllm_gpu_memory_utilization: number | null;
+  importance_sampling_correction: boolean | null;
+  rewards: GrpoRewardRequest[];
 }
 
 export interface DrafterTrainingRequest {

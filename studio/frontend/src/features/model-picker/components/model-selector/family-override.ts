@@ -22,6 +22,7 @@ const LABELS: Readonly<Record<string, string>> = {
   "hunyuanimage-2.1": "HunyuanImage 2.1",
   "hidream-i1": "HiDream-I1",
   "ideogram-4": "Ideogram 4",
+  "ideogram-4.6": "Ideogram 4.6",
   "moss-image": "MOSS-Image",
   "minimax-h3-image": "MiniMax-H3-Image",
   chroma: "Chroma",

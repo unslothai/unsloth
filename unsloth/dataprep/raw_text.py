@@ -139,6 +139,21 @@ class RawTextDataLoader:
         else:
             return Dataset.from_dict({"text": chunks})
 
+    def _bos_prefix(self):
+        cached = getattr(self, "_bos_cache", None)
+        if cached is not None and cached[0] is self.tokenizer:
+            return cached[1]
+        bos_id = getattr(self.tokenizer, "bos_token_id", None)
+        prefix = []
+        if bos_id is not None:
+            probe = self.tokenizer("a")["input_ids"]
+            if len(probe) and hasattr(probe[0], "__len__"):
+                probe = probe[0]
+            if list(probe[:1]) == [bos_id]:
+                prefix = [bos_id]
+        self._bos_cache = (self.tokenizer, prefix)
+        return prefix
+
     def smart_chunk_text(
         self,
         text,
@@ -163,6 +178,13 @@ class RawTextDataLoader:
         if not text or not text.strip():
             return []
 
+        # Tokenized rows are never re-tokenized, so BOS is added here and takes a chunk_size slot.
+        bos = self._bos_prefix() if return_tokenized and chunk_size > 2 else []
+        bos_id = bos[0] if bos else None
+        if bos:
+            chunk_size -= 1
+            stride = min(stride, chunk_size - 1)
+
         tokenized = self.tokenizer(text, return_tensors = "pt", add_special_tokens = False)
         tokens = tokenized["input_ids"]
 
@@ -171,6 +193,10 @@ class RawTextDataLoader:
                 tokens = tokens[0]
         elif isinstance(tokens, int):
             tokens = list(range(tokens))
+
+        # A literal leading BOS is re-added below; keeping it would spend a second slot.
+        if bos and len(tokens) and int(tokens[0]) == bos_id:
+            tokens = tokens[1:]
 
         eos_token_id = getattr(self.tokenizer, "eos_token_id", None)
         eos_token = getattr(self.tokenizer, "eos_token", None) or ""
@@ -184,6 +210,8 @@ class RawTextDataLoader:
                 tokens = tokens.tolist() if hasattr(tokens, "tolist") else list(tokens)
                 if eos_token_id is not None:
                     tokens.append(eos_token_id)
+                if tokens[:1] != bos:
+                    tokens = bos + tokens
 
                 attention_mask = [1] * len(tokens)
                 return [{"input_ids": tokens, "attention_mask": attention_mask}]
@@ -241,6 +269,8 @@ class RawTextDataLoader:
                 )
                 if is_last and eos_token_id is not None:
                     chunk_tokens_list.append(eos_token_id)
+                if chunk_tokens_list[:1] != bos:
+                    chunk_tokens_list = bos + chunk_tokens_list
 
                 attention_mask = [1] * len(chunk_tokens_list)
 

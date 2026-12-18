@@ -1555,24 +1555,27 @@ def amd_node_permission_hint(*, needs_kfd: bool = True) -> Optional[str]:
     return " ".join(parts) or None
 
 
-def _rocm_tools_installed() -> bool:
-    """The probes the llama.cpp resolver uses to find ROCm (install_llama_prebuilt.detect_host)."""
-    return bool(
-        shutil.which("rocminfo")
-        or os.access("/opt/rocm/bin/rocminfo", os.X_OK)
-        or shutil.which("amd-smi")
-    )
+def _rocm_detectable() -> bool:
+    """Explicit ROCm needs a probed tool or an amdkfd AMD GPU (the bundle has its own runtime)."""
+    roots = (os.environ.get("HIP_PATH"), os.environ.get("ROCM_PATH"), "/opt/rocm")
+    for name in ("rocminfo", "amd-smi"):
+        if shutil.which(name) or any(
+            root and os.access(os.path.join(root, "bin", name), os.X_OK) for root in roots
+        ):
+            return True
+    return any(amd_kfd_gpu_gfx_targets() or [])
 
 
 def rocm_runtime_blocker() -> "tuple[str, str] | None":
     """Why ROCm cannot run for this Linux user: ("rocm_not_installed" | "rocm_no_access", hint), else None."""
     if platform.system() != "Linux":
         return None
-    if not _rocm_tools_installed():
+    if not _rocm_detectable():
         return (
             "rocm_not_installed",
-            "ROCm is not installed, so llama.cpp cannot use the AMD card through it. "
-            "Install ROCm, then reopen Settings.",
+            "No ROCm-capable AMD GPU was found: the kernel lists none in /sys/class/kfd, and "
+            "rocminfo and amd-smi are missing. Check that the amdgpu driver is loaded, or "
+            "install ROCm, then reopen Settings.",
         )
     if amd_closed_nodes_block_the_runtime():
         return (
