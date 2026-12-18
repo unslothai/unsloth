@@ -185,3 +185,34 @@ def test_stack_apply_matches_torch_muon(monkeypatch, device):
     for a, b, p0 in zip(ours, ref, _params(device, shapes = shapes)):
         moved = (b.detach() - p0).norm()
         assert ((a.detach() - b.detach()).norm() / moved).item() < 5e-2
+
+
+@pytest.mark.parametrize(
+    "dtype, ns_dtype",
+    [
+        (torch.float16, torch.bfloat16),
+        (torch.bfloat16, torch.float32),
+        (torch.float16, torch.float32),
+    ],
+)
+def test_stack_apply_never_rounds_the_update(monkeypatch, dtype, ns_dtype):
+    # A cast that is not exact (narrowing, or bfloat16 into float16) would round the update before the add.
+    monkeypatch.setattr(M, "_STACK_CAST_SKIP_DEVICES", ())
+    monkeypatch.setenv(M._GRAPH_ENV, "0")
+    out = []
+    for on in (False, True):
+        monkeypatch.setenv(M._STACK_APPLY_ENV, "1" if on else "0")
+        for k in M._STACK_APPLY_CALLS:
+            M._STACK_APPLY_CALLS[k] = 0
+        params = _params("cpu", dtype, shapes = _LORA)
+        opt = M.UnslothMuon(
+            [{"params": params, "use_muon": True}], lr = 0.02, weight_decay = 0.1, ns_dtype = ns_dtype
+        )
+        for step in range(3):
+            for p, g in zip(params, _grads(params, step)):
+                p.grad = g
+            opt.step()
+        assert M._STACK_APPLY_CALLS["cast"] == 0
+        out.append([p.detach().clone() for p in params])
+    for b, h in zip(*out):
+        assert torch.equal(b, h)

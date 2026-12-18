@@ -848,7 +848,13 @@ def _stack_cast_ok(chunk, O, device, sr_steps):
     ):
         return False
     dtype = chunk[0][0].dtype
-    if O.dtype == dtype or not O.is_floating_point() or not dtype.is_floating_point:
+    # Widening casts only (bfloat16 or float16 into float32): a narrowing or bfloat16 to float16 cast rounds the update
+    # before the add, which the per-weight path does in float32.
+    if (
+        O.dtype == dtype
+        or not O.is_floating_point()
+        or torch.promote_types(O.dtype, dtype) != dtype
+    ):
         return False
     if O.numel() * dtype.itemsize > _STACK_APPLY_MAX_BYTES:
         return False
