@@ -218,7 +218,15 @@ export function ConnectorsPage() {
     void reload();
     loadCatalog();
     loadLocal();
-    return subscribeToMcpServerMutationSettlements((epoch) => void reload(epoch));
+    const unsubscribe = subscribeToMcpServerMutationSettlements((epoch) => void reload(epoch));
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void reload();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      unsubscribe();
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [loadCatalog, loadLocal, reload]);
 
   const listed = useMemo(() => servers.filter(isRemoteServer), [servers]);
@@ -288,6 +296,8 @@ export function ConnectorsPage() {
         } else {
           recordProbe(server.id, probe);
           if (result.ok) void loadTools(server.id);
+          // Discovery returns schemas. Tool permissions live on the server row.
+          if (!quiet) void reload();
         }
         if (!quiet && !result.ok) {
           toast.error(`${server.display_name} · ${t("settings.connectors.failed")}`, {
@@ -564,7 +574,7 @@ export function ConnectorsPage() {
           (permission) => !edits.slackPermissions?.includes(permission),
         );
         if (editing.use_oauth && !narrowing) {
-          beginSignIn(editing.id, detail, { edits: {
+          beginSignIn(editing.id, detail, { connectorId: entry?.id, edits: {
             display_name: edits.displayName, url: edits.url,
             oauth_client_id: edits.oauthClientId, oauth_client_secret: edits.oauthClientSecret,
             slack_permissions: edits.slackPermissions,
@@ -604,6 +614,7 @@ export function ConnectorsPage() {
     if (auth === "oauth") {
       const key = `new:${entry?.id ?? "custom"}`;
       beginSignIn(key, origin, {
+        connectorId: entry?.id,
         create: async () => {
           const created = await createMcpServer(payload);
           newServers.current.set(created.id, created.updated_at);
@@ -762,11 +773,11 @@ export function ConnectorsPage() {
           checking={checking.has(server.id)}
           signIn={signIn.states[signInKey]}
           onBack={() => {
-            void signIn.cancel(server.id);
+            void signIn.cancel(signInKey);
             setView(view.fromGoogle ? { kind: "google" } : { kind: "list" });
           }}
           onEnabledChange={(enabled) => void saveServer(server, { isEnabled: enabled })}
-          onSignIn={(fresh) => beginSignIn(server.id, view, { fresh })}
+          onSignIn={(fresh) => beginSignIn(server.id, view, { fresh, connectorId: entry?.id })}
           onSignOut={() => void signOut(server)}
           onCheck={() => server.use_oauth && !authState[server.id] ? void reload() : void check(server)}
           onEdit={() => navigate({ kind: "connect", entryId: entry?.id ?? null, editId: server.id })}
@@ -870,6 +881,7 @@ export function ConnectorsPage() {
                   onSignIn={() => {
                     openServer(server);
                     beginSignIn(server.id, { kind: "detail", serverId: server.id }, {
+                      connectorId: entryFor(server)?.id,
                       fresh: authState[server.id] === "expired",
                     });
                   }}
