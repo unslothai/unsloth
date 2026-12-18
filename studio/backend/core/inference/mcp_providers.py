@@ -111,7 +111,7 @@ class _Bot:
         from core.inference.mcp_client import (
             BotTokenRefused,
             parse_server_headers,
-            record_probe_failure,
+            record_bot_refusal,
         )
         from storage import mcp_servers_db
 
@@ -128,7 +128,7 @@ class _Bot:
                     k.lower() == "authorization" and v == self.authorization
                     for k, v in headers.items()
                 ):
-                    record_probe_failure(row["id"], False, error)
+                    record_bot_refusal(row, error)
 
         await asyncio.to_thread(invalidate)
         raise error

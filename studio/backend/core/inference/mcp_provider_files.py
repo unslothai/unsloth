@@ -54,7 +54,9 @@ def _office_text(archive):
             elif cell.get("t") == "inlineStr":
                 value = "".join(t.text or "" for t in cell.iter("{*}t"))
             formula = cell.find("{*}f")
-            if formula is not None and not value:
+            # A string formula can deliberately cache the empty string.
+            cached_blank = cell.get("t") == "str" and cell.find("{*}v") is not None
+            if formula is not None and not value and not cached_blank:
                 expression = f"={formula.text}" if formula.text else "Shared formula"
                 value = f"{expression} [cached result unavailable]"
             if value:

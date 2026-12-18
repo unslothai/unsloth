@@ -2676,7 +2676,7 @@ async def list_tools_async(
 
 # Probe only on cache miss, off the chat send's critical path. Complete probes cached forever.
 _tool_cache: dict[str | tuple[str, str], list[dict]] = {}
-_tool_cache_lock = threading.Lock()
+_tool_cache_lock = threading.RLock()
 _tool_cached_at: dict[str | tuple[str, str], float] = {}
 TOOL_REFRESH_SECONDS = 600.0
 
@@ -2744,6 +2744,19 @@ def cache_tools(server_id: str, tools: list[dict]) -> None:
         record_probe_failure(server_id, tools.use_oauth)
 
 
+def record_bot_refusal(server: dict, error: BotTokenRefused) -> None:
+    from storage import mcp_servers_db
+
+    # Edits invalidate the cache after committing. Hold the same lock from the
+    # credential check through eviction so a replacement always wins.
+    with _tool_cache_lock:
+        current = mcp_servers_db.get_server(server["id"])
+        if current and all(
+            current.get(k) == server.get(k) for k in ("url", "use_oauth", "headers_json")
+        ):
+            record_probe_failure(server["id"], False, error)
+
+
 def record_probe_failure(
     server_id: str,
     use_oauth: bool = False,
@@ -2794,18 +2807,19 @@ def _invalidate_oauth_catalog(server_id: Optional[str], session: Optional[str]) 
 
 def invalidate_tool_cache(server_id: Optional[str] = None) -> None:
     """Evict one server's cached tools, or every entry when server_id is None."""
-    if server_id is None:
-        account_id = current_account_id()
-        for cache in (_tool_cache, _tool_cached_at, _probe_cooloff_until, _probe_refusals):
-            for key in list(cache):
-                owner = key[0] if isinstance(key, tuple) else OWNER_ACCOUNT_ID
-                if owner == account_id:
-                    cache.pop(key, None)
-    else:
-        _tool_cache.pop(_account_key(server_id), None)
-        _tool_cached_at.pop(_account_key(server_id), None)
-        _probe_cooloff_until.pop(_account_key(server_id), None)
-        _probe_refusals.pop(_account_key(server_id), None)
+    with _tool_cache_lock:
+        if server_id is None:
+            account_id = current_account_id()
+            for cache in (_tool_cache, _tool_cached_at, _probe_cooloff_until, _probe_refusals):
+                for key in list(cache):
+                    owner = key[0] if isinstance(key, tuple) else OWNER_ACCOUNT_ID
+                    if owner == account_id:
+                        cache.pop(key, None)
+        else:
+            _tool_cache.pop(_account_key(server_id), None)
+            _tool_cached_at.pop(_account_key(server_id), None)
+            _probe_cooloff_until.pop(_account_key(server_id), None)
+            _probe_refusals.pop(_account_key(server_id), None)
 
 
 UI_RESOURCE_SCHEME = "ui://"

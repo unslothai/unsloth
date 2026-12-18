@@ -1717,6 +1717,29 @@ def test_bot_delivery_mode_and_refusal_change_the_inventory(provider_api, monkey
     assert refresh().tool_count == 3 and not mcp_client.probe_refusal(row.id)
 
 
+def test_late_bot_refusal_keeps_the_replacement_inventory(studio, monkeypatch):
+    from core.inference.mcp_providers import _Telegram
+    from .fixtures.mcp_provider_api import TELEGRAM_TOKEN
+
+    url = mcp_connectors.TELEGRAM_URL
+    headers = {"Authorization": "Bot " + TELEGRAM_TOKEN}
+    row = _add(display_name = "Telegram", url = url, connector_id = "telegram", headers = headers)
+    old = mcp_servers_db.list_servers()
+    replacement = [{"name": "send_message"}]
+    mcp_servers_db.update_server(
+        row.id, {"headers_json": json.dumps({"Authorization": "Bot 123:" + "x" * 30})}
+    )
+    mcp_client.invalidate_tool_cache(row.id)
+    mcp_client.cache_tools(row.id, replacement)
+    # The worker enumerated servers just before the user replaced the token.
+    monkeypatch.setattr(mcp_servers_db, "list_servers", lambda: old)
+    with pytest.raises(mcp_client.BotTokenRefused):
+        asyncio.run(_Telegram(headers).refused(url))
+    assert mcp_client.get_cached_tools(row.id) == replacement
+    assert not mcp_client.probe_refusal(row.id)
+    assert not mcp_client.in_failure_cooloff(row.id)
+
+
 def test_workbook_preserves_sheet_names_formulas_and_zero():
     import io
     import zipfile
@@ -1736,7 +1759,9 @@ def test_workbook_preserves_sheet_names_formulas_and_zero():
             "xl/worksheets/sheet1.xml", '<worksheet><c r="B4"><f>SUM(B2:B3)</f><v/></c></worksheet>'
         )
         archive.writestr(
-            "xl/worksheets/sheet2.xml", '<worksheet><c r="C1"><f>1-1</f><v>0</v></c></worksheet>'
+            "xl/worksheets/sheet2.xml",
+            '<worksheet><c r="C1"><f>1-1</f><v>0</v></c>'
+            '<c r="C2" t="str"><f>IF(TRUE,"","x")</f><v/></c></worksheet>',
         )
     assert _text(data.getvalue()).splitlines() == [
         "Invoice",
