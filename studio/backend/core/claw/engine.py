@@ -136,63 +136,6 @@ async def run_turn(
     renders). confirmation_rule decides which tool calls ask for approval (see
     state.tool_policy.confirmation_override); private_attrs are set on the validated request, as
     scheduled tasks pass their MCP server scope."""
-    collected: list = []
-    try:
-        return await _run_turn(
-            app,
-            run_id = run_id,
-            owner_subject = owner_subject,
-            messages = messages,
-            tool_fields = tool_fields,
-            model = model,
-            timezone = timezone,
-            cancel_event = cancel_event,
-            timeout_s = timeout_s,
-            extra_fields = extra_fields,
-            sampling = sampling,
-            claw_context = claw_context,
-            on_text = on_text,
-            on_event = on_event,
-            confirmation_rule = confirmation_rule,
-            private_attrs = private_attrs,
-            collected = collected,
-        )
-    except TurnFailed as failure:
-        if collected:
-            failure.partial = _partial_parts(collected[0])
-        raise
-
-
-def _partial_parts(steps: Any) -> list[dict]:
-    """What a cut-off turn showed: its finished parts, then the reasoning and text in progress."""
-    parts = list(steps.parts)
-    if steps.reasoning.strip():
-        parts.append({"type": "reasoning", "text": steps.reasoning})
-    if steps.text.strip():
-        parts.append({"type": "text", "text": steps.text})
-    return parts
-
-
-async def _run_turn(
-    app: Any,
-    *,
-    run_id: str,
-    owner_subject: str,
-    messages: list[dict],
-    tool_fields: dict,
-    model: Optional[str],
-    timezone: str,
-    cancel_event: threading.Event,
-    timeout_s: Optional[float],
-    extra_fields: Optional[dict],
-    sampling: Optional[dict],
-    claw_context: Any,
-    on_text: Optional[Callable[[str], None]],
-    on_event: Optional[Callable[[dict], None]],
-    confirmation_rule: Optional[Callable[[str, Any], Optional[bool]]],
-    private_attrs: Optional[dict],
-    collected: list,
-) -> TurnResult:
     from fastapi import HTTPException
 
     from core.claw import tools as claw_tools
@@ -243,110 +186,123 @@ async def _run_turn(
 
     serving: dict = {}
     steps = _ToolSteps(on_text, on_event)
-    collected.append(steps)
     producer: Optional[asyncio.Future] = None
     response = None
-    with unattended_activity():
-        activity = InferenceActivityReservation()
-        activity.reserve()
-        try:
+    try:
+        with unattended_activity():
+            activity = InferenceActivityReservation()
+            activity.reserve()
             try:
-                await asyncio.wait_for(activity.start(cancel_event), timeout = time_left())
-            except asyncio.TimeoutError:
-                raise TurnFailed("timeout", "The model stayed busy for too long.") from None
-            except asyncio.CancelledError:
-                # Studio's gate raises CancelledError for a set cancel event; only a cancellation
-                # of this task itself (shutdown) may propagate as one.
-                if _task_cancelling():
-                    raise
-                raise TurnFailed("cancelled") from None
-            stamp_progress()
-            if cancel_event.is_set():
-                raise TurnFailed("cancelled")
+                try:
+                    await asyncio.wait_for(activity.start(cancel_event), timeout = time_left())
+                except asyncio.TimeoutError:
+                    raise TurnFailed("timeout", "The model stayed busy for too long.") from None
+                except asyncio.CancelledError:
+                    # Studio's gate raises CancelledError for a set cancel event; only a cancellation
+                    # of this task itself (shutdown) may propagate as one.
+                    if _task_cancelling():
+                        raise
+                    raise TurnFailed("cancelled") from None
+                stamp_progress()
+                if cancel_event.is_set():
+                    raise TurnFailed("cancelled")
 
-            # The task copies the context it is created in: only this request offers and runs
-            # the claw's tools.
-            token = claw_tools.activate(claw_context)
-            rule = confirmation_override.set(confirmation_rule)
-            try:
-                producer = asyncio.ensure_future(
-                    produce_collected(
-                        payload,
-                        request,
-                        owner_subject,
-                        cancel_event,
-                        provider,
-                        stamp_progress,
-                        serving,
-                        steps,
+                # The task copies the context it is created in: only this request offers and runs
+                # the claw's tools.
+                token = claw_tools.activate(claw_context)
+                rule = confirmation_override.set(confirmation_rule)
+                try:
+                    producer = asyncio.ensure_future(
+                        produce_collected(
+                            payload,
+                            request,
+                            owner_subject,
+                            cancel_event,
+                            provider,
+                            stamp_progress,
+                            serving,
+                            steps,
+                        )
                     )
-                )
+                finally:
+                    confirmation_override.reset(rule)
+                    claw_tools.deactivate(token)
+                while not (await asyncio.wait({producer}, timeout = max(0.05, time_left())))[0]:
+                    if not time_left():
+                        raise TurnFailed(
+                            "timeout",
+                            f"No answer within {int(timeout_s)} s."
+                            if timeout_s and loop.time() >= deadline
+                            else "The model stopped making progress.",
+                        )
+                try:
+                    response = producer.result()
+                except asyncio.CancelledError:
+                    if _task_cancelling():
+                        raise
+                    raise TurnFailed("cancelled") from None
+                except HTTPException as exc:
+                    raise _classify_http_error(exc.detail) from None
+                except GpuBusyForAnotherAccountError:
+                    raise TurnFailed("busy", "The GPU is busy with another account.") from None
+                except (ConnectionError, OSError) as exc:
+                    raise TurnFailed("connection", str(exc)) from None
             finally:
-                confirmation_override.reset(rule)
-                claw_tools.deactivate(token)
-            while not (await asyncio.wait({producer}, timeout = max(0.05, time_left())))[0]:
-                if not time_left():
-                    raise TurnFailed(
-                        "timeout",
-                        f"No answer within {int(timeout_s)} s."
-                        if timeout_s and loop.time() >= deadline
-                        else "The model stopped making progress.",
-                    )
-            try:
-                response = producer.result()
-            except asyncio.CancelledError:
-                if _task_cancelling():
-                    raise
-                raise TurnFailed("cancelled") from None
-            except HTTPException as exc:
-                raise _classify_http_error(exc.detail) from None
-            except GpuBusyForAnotherAccountError:
-                raise TurnFailed("busy", "The GPU is busy with another account.") from None
-            except (ConnectionError, OSError) as exc:
-                raise TurnFailed("connection", str(exc)) from None
-        finally:
-            if producer is not None and not producer.done():
-                cancel_event.set()
-                producer.cancel()
-                await asyncio.wait({producer}, timeout = _CANCEL_GRACE_S)
+                if producer is not None and not producer.done():
+                    cancel_event.set()
+                    producer.cancel()
+                    await asyncio.wait({producer}, timeout = _CANCEL_GRACE_S)
 
-            def release(*_: Any) -> None:
-                activity.finish(request.scope)
-                if producer is None:
-                    end_in_process_request(request.scope, answered = False)
+                def release(*_: Any) -> None:
+                    activity.finish(request.scope)
+                    if producer is None:
+                        end_in_process_request(request.scope, answered = False)
 
-            if producer is not None and not producer.done():
-                producer.add_done_callback(release)
-            else:
-                release()
-    if cancel_event.is_set() and not serving.get("failed"):
-        raise TurnFailed("cancelled")
-    body = getattr(response, "body", None)
-    if body is None:
-        raise TurnFailed("empty", "The model did not return a reply.")
-    data = json.loads(bytes(body))
-    if int(getattr(response, "status_code", 200)) >= 400:
-        raise _classify_http_error(data)
-    choices = data.get("choices") or [{}]
-    message = choices[0].get("message") or {}
-    content = steps.text if steps.parts else message.get("content") or ""
-    if steps.parts:
-        steps.flush_reasoning()
-    return TurnResult(
-        content = content,
-        reasoning = "" if steps.parts else message.get("reasoning_content") or "",
-        model = serving.get("model") or data.get("model") or None,
-        checkpoint = serving.get("checkpoint"),
-        gguf_variant = serving.get("gguf_variant"),
-        provider = provider,
-        steps = steps.parts,
-        reasoning_durations = steps.reasoning_durations,
-        replay = steps.replay,
-        usage = data.get("usage") or {},
-        started_at = started_at,
-        finished_at = now_ms(),
-        finish_reason = choices[0].get("finish_reason"),
-    )
+                if producer is not None and not producer.done():
+                    producer.add_done_callback(release)
+                else:
+                    release()
+        if cancel_event.is_set() and not serving.get("failed"):
+            raise TurnFailed("cancelled")
+        body = getattr(response, "body", None)
+        if body is None:
+            raise TurnFailed("empty", "The model did not return a reply.")
+        data = json.loads(bytes(body))
+        if int(getattr(response, "status_code", 200)) >= 400:
+            raise _classify_http_error(data)
+        choices = data.get("choices") or [{}]
+        message = choices[0].get("message") or {}
+        content = steps.text if steps.parts else message.get("content") or ""
+        if steps.parts:
+            steps.flush_reasoning()
+        return TurnResult(
+            content = content,
+            reasoning = "" if steps.parts else message.get("reasoning_content") or "",
+            model = serving.get("model") or data.get("model") or None,
+            checkpoint = serving.get("checkpoint"),
+            gguf_variant = serving.get("gguf_variant"),
+            provider = provider,
+            steps = steps.parts,
+            reasoning_durations = steps.reasoning_durations,
+            replay = steps.replay,
+            usage = data.get("usage") or {},
+            started_at = started_at,
+            finished_at = now_ms(),
+            finish_reason = choices[0].get("finish_reason"),
+        )
+    except TurnFailed as failure:
+        failure.partial = _partial_parts(steps)
+        raise
+
+
+def _partial_parts(steps: Any) -> list[dict]:
+    """What a cut-off turn showed: its finished parts, then the reasoning and text in progress."""
+    parts = list(steps.parts)
+    if steps.reasoning.strip():
+        parts.append({"type": "reasoning", "text": steps.reasoning})
+    if steps.text.strip():
+        parts.append({"type": "text", "text": steps.text})
+    return parts
 
 
 def answer_parts(result: TurnResult, source: dict) -> tuple[list[dict], dict]:
