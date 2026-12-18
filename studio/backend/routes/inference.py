@@ -57738,13 +57738,16 @@ _GENERATE_FAILURE_FALLBACK = "Image generation failed."
 _GENERATE_OOM_DETAIL = (
     "The device ran out of memory. Try a smaller size, fewer steps, or a smaller batch."
 )
+# The last one is stable-diffusion.cpp's model manager: classified here only for a render that failed.
+_GENERATE_OOM_NEEDLES = (
+    "out of memory",
+    "outofmemory",
+    "oom",
+    "cannot make enough memory available",
+)
 # Failure classes worth naming in the UI, as FIXED text: the engine's own message can embed local paths and argv, so only the class is reported.
 _GENERATE_FAILURE_CLASSES: tuple[tuple[tuple[str, ...], str], ...] = (
-    (
-        # The last one is stable-diffusion.cpp's model manager: classified here only for a render that failed.
-        ("out of memory", "outofmemory", "oom", "cannot make enough memory available"),
-        _GENERATE_OOM_DETAIL,
-    ),
+    (_GENERATE_OOM_NEEDLES, _GENERATE_OOM_DETAIL),
     (
         ("decoded image contains nan",),
         "The model or VAE overflowed at this resolution and precision. Try a smaller resolution or another "
@@ -57758,12 +57761,17 @@ _GENERATE_FAILURE_CLASSES: tuple[tuple[tuple[str, ...], str], ...] = (
 )
 
 
-async def _input_image_memory_remedies(request: Any, backend: Any, status: Any) -> list[str]:
-    """What to try when a request with input images runs out of memory, or [] without any for the general text. Fewer
-    steps are never listed: they do not lower the memory the images take."""
+async def _input_image_memory_remedies(
+    request: Any, backend: Any, status: Any, message: str
+) -> list[str]:
+    """What to try when a request with input images runs out of memory, or [] for the general text. Fewer steps are
+    never listed: they do not lower the memory the images take."""
     from core.inference.diffusion_conditioning import DEFAULT_REFERENCE_RESOLUTION
 
-    if request.init_image is None:
+    text = str(message or "").lower()
+    if request.init_image is None or not any(
+        _failure_text_mentions(text, n) for n in _GENERATE_OOM_NEEDLES
+    ):
         return []
     if status is None:
         try:
@@ -57774,7 +57782,13 @@ async def _input_image_memory_remedies(request: Any, backend: Any, status: Any) 
     allowed = ((status or {}).get("conditioning") or {}).get("reference_resolutions") or []
     # With no named workflow, a mask or an upscale redraws the source and takes no reference resolution.
     redraw = request.workflow is None and (request.mask_image or (request.upscale or 0) > 1)
-    used = request.reference_resolution or DEFAULT_REFERENCE_RESOLUTION
+    # effective_reference_resolution's default
+    default = (
+        DEFAULT_REFERENCE_RESOLUTION
+        if DEFAULT_REFERENCE_RESOLUTION in allowed
+        else min(allowed or [0])
+    )
+    used = request.reference_resolution or default
     if allowed and not redraw and min(allowed) < used:
         remedies.append("a lower reference detail (reference_resolution in the API)")
     remedies.append("a smaller size")
@@ -58608,11 +58622,11 @@ async def _generate_diffusion_image_run(
                     headers = {IMAGE_REFUSAL_HEADER: refusal},
                 )
             logger.error("diffusion.generate_failed: %s", exc, exc_info = True)
-            remedies = await _input_image_memory_remedies(request, backend, status)
+            remedies = await _input_image_memory_remedies(request, backend, status, msg)
             raise HTTPException(status_code = 500, detail = _generate_failure_detail(msg, remedies))
         except Exception as exc:
             logger.error("diffusion.generate_failed: %s", exc, exc_info = True)
-            remedies = await _input_image_memory_remedies(request, backend, status)
+            remedies = await _input_image_memory_remedies(request, backend, status, str(exc))
             raise HTTPException(
                 status_code = 500, detail = _generate_failure_detail(str(exc), remedies)
             )

@@ -730,6 +730,8 @@ _TWO_IMAGES = {"init_image": "a", "reference_images": ["b"], "workflow": "refere
             "a smaller size or a smaller batch.",
         ),
         ({"init_image": "a"}, [], "a smaller size."),
+        # A family without 1024 defaults to its lowest: nothing lower to offer.
+        ({"init_image": "a"}, [512, 768], "a smaller size."),
         ({"init_image": "a", "mask_image": "m"}, _SIZES, "a smaller size."),
         ({"init_image": "a", "upscale": 2.0}, _SIZES, "a smaller size."),
         # 1.0 is no upscale: the image is a reference.
@@ -761,6 +763,27 @@ def test_generate_oom_names_what_lowers_the_input_images_memory(
     assert resp.json()["detail"].startswith(
         f"Image generation failed. The device ran out of memory. Try {remedies}"
     )
+
+
+def test_generate_non_oom_failure_with_input_images_skips_the_status_read(client, monkeypatch):
+    backend = diffusion_module.get_diffusion_backend()
+    backend.loaded = True
+    status = backend.status()
+    reads = []
+    monkeypatch.setattr(backend, "status", lambda: reads.append(1) or status)
+
+    def _boom(**kwargs):
+        raise RuntimeError("pipeline exploded")
+
+    monkeypatch.setattr(backend, "generate", _boom)
+    body = {"prompt": "p", "steps": 4, "guidance": 1.0, "width": 512, "height": 512, "loras": []}
+    counts = []
+    for extra in ({}, _TWO_IMAGES):
+        reads.clear()
+        resp = client.post("/api/inference/images/generate", json = body | extra)
+        assert resp.json()["detail"] == "Image generation failed."
+        counts.append(len(reads))
+    assert counts[1] == counts[0]
 
 
 def test_generate_native_job_failure_names_an_oom_from_its_log_tail(client, monkeypatch):
