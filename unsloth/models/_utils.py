@@ -5124,6 +5124,11 @@ def _patch_trainer_marks_models(Trainer):
 
 _patch_trainer_marks_models(transformers.trainer.Trainer)
 
+# Backport for transformers < 5.27.1 (UNSLOTH_GA_WINDOW_SYNC=0 disables).
+from ._ga_window_sync import patch_trainer_short_window_sync as _patch_trainer_short_window_sync
+
+_patch_trainer_short_window_sync(transformers.trainer.Trainer)
+
 
 def patch_mistral_nemo_config(config):
     if "head_dim (" not in config:
