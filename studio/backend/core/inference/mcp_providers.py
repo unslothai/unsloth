@@ -4,12 +4,15 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import json
 import logging
 import re
+import threading
 
 from core.inference import mcp_provider_auth as auth
 from core.inference.mcp_connectors import DISCORD_URL, DROPBOX_URL, TELEGRAM_URL
+from utils.account_context import current_account_id
 
 _DOWNLOAD = "https://content.dropboxapi.com/2/files/download"
 _MAX_BYTES = 8 * 1024 * 1024
@@ -167,6 +170,12 @@ class _Discord(_Bot):
         }
 
 
+# Tool calls can run on different event loops. Overlapping getUpdates calls
+# for the same bot can return only the first message to one of the readers.
+_telegram_polls: dict[tuple[str, str], concurrent.futures.Future] = {}
+_telegram_polls_lock = threading.Lock()
+
+
 class _Telegram(_Bot):
     name = "Telegram"
 
@@ -208,11 +217,32 @@ class _Telegram(_Bot):
         self.webhook = bool((await self.request("getWebhookInfo")).get("url"))
         return f"@{bot['username']}" if bot.get("username") else None
 
+    async def _updates(self):
+        key = (current_account_id(), self.base)
+        with _telegram_polls_lock:
+            poll = _telegram_polls.get(key)
+            leader = poll is None
+            if leader:
+                poll = _telegram_polls[key] = concurrent.futures.Future()
+        if not leader:
+            # Cancelling a waiting chat must not cancel another chat's poll.
+            return await asyncio.shield(asyncio.wrap_future(poll))
+        try:
+            updates = await self.request("getUpdates", limit = 100)
+            poll.set_result(updates)
+            return updates
+        except BaseException as exc:
+            poll.set_exception(exc)
+            raise
+        finally:
+            with _telegram_polls_lock:
+                del _telegram_polls[key]
+
     async def messages(self):
         """Recent messages, newest first. No offset: any offset confirms, so Telegram would delete
         earlier updates, while without one it returns only the oldest 100 still waiting. No
         allowed_updates either: Telegram keeps it as the bot's subscription for later calls."""
-        updates = await self.request("getUpdates", limit = 100)
+        updates = await self._updates()
         self.queue_full = len(updates) >= 100
         found = [u.get("message") or u.get("channel_post") for u in updates]
         return [
