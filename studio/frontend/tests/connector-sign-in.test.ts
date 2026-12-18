@@ -264,3 +264,42 @@ test("a transient poll failure is retried; a flow the backend no longer has fail
   ]);
   harness.unmount();
 });
+
+test("Notion cancellation closes the login and removes its sandbox", async (context) => {
+  const browser = browserWindow(context);
+  const harness = hookHarness();
+  let removed = 0;
+  let sandbox = "";
+  const frame = {
+    contentWindow: { open: window.open },
+    setAttribute: (name: string, value: string) => {
+      if (name === "sandbox") sandbox = value;
+    },
+    remove: () => { removed++; },
+  };
+  const doc = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", {
+    configurable: true,
+    value: { createElement: () => frame, body: { appendChild: () => undefined } },
+  });
+  context.after(() => {
+    if (doc) Object.defineProperty(globalThis, "document", doc);
+    else Reflect.deleteProperty(globalThis, "document");
+  });
+  const { useConnectorSignIn, cancelled } = loadSignIn(harness, {
+    tauri: false,
+    start: async () => ({ ...WAITING, authorization_url: "https://mcp.notion.com/authorize" }),
+  });
+  const signIn = () => useConnectorSignIn(() => undefined);
+  await harness.render(signIn).start("s1", { connectorId: "notion" });
+  assert.match(sandbox, /allow-popups/);
+  assert.doesNotMatch(sandbox, /allow-top-navigation|escape-sandbox/);
+  const popup = browser.opened[0].popup;
+  let closed = false;
+  popup.close = () => { closed = true; };
+  await harness.render(signIn).cancel("s1");
+  assert.equal(closed, true);
+  assert.equal(removed, 1);
+  assert.deepEqual(cancelled, ["flow"]);
+  harness.unmount();
+});

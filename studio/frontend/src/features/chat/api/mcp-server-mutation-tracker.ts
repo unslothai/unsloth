@@ -16,23 +16,51 @@ export function subscribeToMcpServerMutationSettlements(
   return () => mutationSettlementListeners.delete(listener);
 }
 
+function notifyMutation(): void {
+  mcpServerMutationEpoch += 1;
+  const settledEpoch = mcpServerMutationEpoch;
+  for (const listener of [...mutationSettlementListeners]) {
+    try {
+      listener(settledEpoch);
+    } catch {
+      // Observers must not change caller promise semantics or block siblings.
+    }
+  }
+}
+
+function openMutationChannel(): BroadcastChannel | null {
+  if (typeof window === "undefined" || !window.BroadcastChannel) return null;
+  try {
+    const channel = new window.BroadcastChannel("unsloth-mcp-servers");
+    channel.onmessage = ({ data }) => {
+      if (data === "changed") notifyMutation();
+    };
+    return channel;
+  } catch {
+    return null;
+  }
+}
+
+const channel = openMutationChannel();
+
 export function trackMcpServerMutation<T>(mutation: Promise<T>): Promise<T> {
   // The settlement promise always fulfills, so background waiters never add unhandled rejections.
   mcpServerMutationEpoch += 1;
+  let succeeded = false;
   const settlement = mutation.then(
-    () => undefined,
+    () => { succeeded = true; },
     () => undefined,
   );
   pendingMcpServerMutations.add(settlement);
   void settlement.then(() => {
     pendingMcpServerMutations.delete(settlement);
-    mcpServerMutationEpoch += 1;
-    const settledEpoch = mcpServerMutationEpoch;
-    for (const listener of [...mutationSettlementListeners]) {
+    notifyMutation();
+    if (succeeded) {
+      // Only signal invalidation. Each tab reloads with its own session.
       try {
-        listener(settledEpoch);
+        channel?.postMessage("changed");
       } catch {
-        // Observers must not change caller promise semantics or block siblings.
+        // A closed channel must never affect the save.
       }
     }
   });

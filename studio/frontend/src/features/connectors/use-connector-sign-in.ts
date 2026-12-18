@@ -41,28 +41,47 @@ export function connectorCallbackUrl(): string {
   return new URL(apiUrl(CONNECTOR_CALLBACK_PATH), window.location.href).href;
 }
 
-function openPlaceholderPopup(title: string, key: string): Window | null {
+interface SignInPopup {
+  window: Window;
+  frame?: HTMLIFrameElement;
+}
+
+function openPlaceholderPopup(title: string, notion: boolean): SignInPopup | null {
   if (isTauri) return null;
   const left = Math.max(0, window.screenX + (window.outerWidth - POPUP_WIDTH) / 2);
   const top = Math.max(0, window.screenY + (window.outerHeight - POPUP_HEIGHT) / 2);
-  const popup = window.open(
+  // Chromium cannot close a cross-origin popup after its opener has been severed.
+  // For Notion keep an empty sandbox as the opener. The popup inherits the
+  // sandbox, including the prohibition on navigating the Studio tab.
+  let frame: HTMLIFrameElement | undefined;
+  if (notion) {
+    frame = document.createElement("iframe");
+    frame.hidden = true;
+    frame.setAttribute("sandbox", "allow-popups allow-scripts allow-same-origin allow-forms");
+    document.body.appendChild(frame);
+  }
+  const owner = frame ? frame.contentWindow : window;
+  const popup = owner?.open(
     "about:blank",
-    `unsloth-connector-sign-in-${key}`,
+    "_blank",
     `popup=yes,width=${POPUP_WIDTH},height=${POPUP_HEIGHT},left=${Math.round(left)},top=${Math.round(top)}`,
   );
-  if (!popup) return null;
-  try {
-    popup.opener = null;
-  } catch {
-    // a reused window is already on the provider's origin
+  if (!popup) {
+    frame?.remove();
+    return null;
   }
-  try {
-    popup.document.title = title;
-    popup.document.body.textContent = title;
-  } catch {
-    // already navigated cross-origin
+  if (!frame) popup.opener = null;
+  popup.document.title = title;
+  popup.document.body.textContent = title;
+  return { window: popup, frame };
+}
+
+function navigatePopup(popup: SignInPopup, url: string): void {
+  const target = new URL(url);
+  if (target.origin !== "https://mcp.notion.com" || target.pathname !== "/authorize") {
+    popup.window.opener = null;
   }
-  return popup;
+  popup.window.location.href = url;
 }
 
 function isTerminal(status: SignInFlow["status"]): boolean {
@@ -82,7 +101,7 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
   const t = useT();
   const tRef = useRef(t);
   const [states, setStates] = useState<Record<string, SignInState>>({});
-  const popups = useRef(new Map<string, Window>());
+  const popups = useRef(new Map<string, SignInPopup>());
   const flows = useRef(new Map<string, string>());
   const timers = useRef(new Map<string, number>());
   const finished = useRef(onFinished);
@@ -111,9 +130,11 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
     const popup = popups.current.get(serverId);
     popups.current.delete(serverId);
     try {
-      if (popup && !popup.closed) popup.close();
+      if (popup && !popup.window.closed) popup.window.close();
     } catch {
       // the callback page closes itself
+    } finally {
+      popup?.frame?.remove();
     }
   }, []);
 
@@ -248,11 +269,11 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
   }, [cancel]);
 
   const start = useCallback(
-    async (serverId: string, options: { fresh?: boolean; edits?: Record<string, unknown>; create?: () => Promise<string> } = {}) => {
+    async (serverId: string, options: { connectorId?: string; fresh?: boolean; edits?: Record<string, unknown>; create?: () => Promise<string> } = {}) => {
       if (attempts.current.has(serverId)) return;
       const attempt: { target?: string; deadline?: number } = {};
       attempts.current.set(serverId, attempt);
-      const popup = openPlaceholderPopup(tRef.current("settings.connectors.signingIn"), serverId);
+      const popup = openPlaceholderPopup(tRef.current("settings.connectors.signingIn"), options.connectorId === "notion");
       if (popup) popups.current.set(serverId, popup);
       update(serverId, { flowId: null, status: "starting", authorizationUrl: null, error: null, popupBlocked: false });
       let flow: SignInFlow;
@@ -293,8 +314,8 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
       let blocked = false;
       if (isTauri) {
         openExternalLink(url);
-      } else if (popup && !popup.closed) {
-        popup.location.href = url;
+      } else if (popup && !popup.window.closed) {
+        navigatePopup(popup, url);
       } else {
         blocked = true;
       }
@@ -315,16 +336,22 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
         openExternalLink(url);
         return;
       }
-      const popup = openPlaceholderPopup(tRef.current("settings.connectors.signingIn"), serverId);
+      const previous = popups.current.get(serverId);
+      if (previous?.frame && !previous.window.closed) {
+        previous.window.focus();
+        return;
+      }
+      closePopup(serverId);
+      const popup = openPlaceholderPopup(tRef.current("settings.connectors.signingIn"), !!previous?.frame);
       if (popup) {
-        popup.location.href = url;
+        navigatePopup(popup, url);
         popups.current.set(serverId, popup);
         setStates((current) =>
           current[serverId] ? { ...current, [serverId]: { ...current[serverId], popupBlocked: false } } : current,
         );
       }
     },
-    [states],
+    [closePopup, states],
   );
 
   return { states, start, reopen, cancel };
