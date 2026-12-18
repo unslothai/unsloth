@@ -9994,9 +9994,7 @@ html.webkit-cpu-paint .holiday-glint { display: none; }
 	filter: drop-shadow(-1px 1px 1.5px rgb(90 45 15 / 0.35));
 }
 
-/* The custom titlebar's drag region starts at the live sidebar edge and ends
-   at the caption buttons. Bend the sidebar trim around the 12px corner, then
-   fade a rotated piece of the same texture into the available space. */
+/* Bend the sidebar trim around the titlebar corner and fade it along the drag region. */
 :root[data-palette="candy-cane"] {
 	--deco-edge-w: 9px;
 	--deco-edge: var(--candy-gloss-x), repeating-linear-gradient(150deg,
@@ -10012,7 +10010,6 @@ html.webkit-cpu-paint .holiday-glint { display: none; }
 	--deco-corner: radial-gradient(circle at bottom right, #f4e4c9 12px, #fff8ec 15px, #ead5b2 16px, transparent 17px);
 }
 :root[data-palette="evergreen"] {
-	/* Crossfade both ends of the diagonal sprig into the straight sections. */
 	--deco-join: 2px;
 	--deco-side-mask: linear-gradient(transparent, #000 7px, #000 90%, transparent);
 	--deco-top-mask: linear-gradient(transparent, #000 60%, #000 calc(100% - 7px), transparent);
@@ -10027,8 +10024,7 @@ html.webkit-cpu-paint .holiday-glint { display: none; }
 		mask-image: var(--deco-side-mask, linear-gradient(#000 90%, transparent));
 	}
 
-	/* The titlebar's backdrop misses the bend below it and is transparent over a wallpaper,
-	   so the trim sits above it and dims itself by the same amounts. */
+	/* The trim paints above the titlebar's backdrop, so it dims itself to match. */
 	&[data-viewport-backdrop-open] > [data-slot="window-titlebar-drag"] { filter: brightness(0.7); }
 	&[data-viewport-backdrop-tone="strong"] > [data-slot="window-titlebar-drag"] { filter: brightness(0.6); }
 	&[data-viewport-backdrop-tone="dense"] > [data-slot="window-titlebar-drag"] { filter: brightness(0.3); }
