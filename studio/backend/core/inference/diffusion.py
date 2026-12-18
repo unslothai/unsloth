@@ -2088,6 +2088,8 @@ def _with_supplied_components(load: Callable[..., dict]) -> Callable[..., dict]:
 
 
 FLUX3_ROWS_SERIAL_ENV = "UNSLOTH_DIFFUSION_FLUX3_ROWS_SERIAL"
+# "0": a multi-image Z-Image request on one card goes back to one batched call of all its rows.
+ZIMAGE_ROWS_SERIAL_ENV = "UNSLOTH_DIFFUSION_ZIMAGE_ROWS_SERIAL"
 
 
 def _generation_chunks(
@@ -5955,6 +5957,31 @@ class _KeyPipe:
             import types
             return types.SimpleNamespace(tokenizer = self._own(value.tokenizer))
         return value
+
+
+def _zimage_rows_spread(pipe: Any) -> bool:
+    """Split placement or armed CFG-parallel router (the Z-Image CFG split arms on every one-card load, so not it)."""
+    if pipe is None:
+        return False
+    try:
+        from . import diffusion_multigpu as mg
+        return bool(mg.is_split(pipe) or mg._CFG_ROUTERS.get(pipe) is not None)
+    except Exception:  # noqa: BLE001 - unknown placement: keep the batched call
+        return True
+
+
+def _zimage_rows_nvidia(pipe: Any) -> bool:
+    """Only measured on NVIDIA CUDA; ROCm, MPS and CPU keep the batched call."""
+    try:
+        import torch
+
+        if getattr(torch.version, "hip", None) or not torch.cuda.is_available():
+            return False
+        transformer = getattr(pipe, "transformer", None)
+        param = next(iter(transformer.parameters()), None) if transformer is not None else None
+        return param is not None and param.device.type == "cuda"
+    except Exception:  # noqa: BLE001 - unknown device: keep the batched call
+        return False
 
 
 def _flux3_pair_coalesce(
@@ -20444,6 +20471,12 @@ class DiffusionBackend:
                 # failed chunk; layered: one input per forward, as its layer stride fits one.
                 rows_alone = len(jobs) > 1 and self._flux3_rows_alone(state)
                 rows_pairs = rows_alone and self._flux3_rows_pairs(state, guidance)
+                if rows_alone:
+                    logger.info(
+                        "diffusion.rows_alone: %d images render one per call (%s)",
+                        len(jobs),
+                        getattr(state.family, "name", "?"),
+                    )
                 row_order: list[int] = []
                 chunks = _generation_chunks(
                     state.family,
@@ -21743,16 +21776,26 @@ class DiffusionBackend:
     def _flux3_rows_alone(self, state: Any) -> bool:
         """Multi-image FLUX.3 renders one image per call where ``request_batching`` is serial: batched rows there are
         no faster per image, compile a new batch size in the first such request, and differ from single renders.
-        A batch race (idle or explicit: batch_rows > 1) keeps its rows, as it measures them."""
-        if not is_flux3_family(getattr(state, "family", None)) or batch_idle_race.racing():
+        A batch race (idle or explicit: batch_rows > 1) keeps its rows, as it measures them.
+        Z-Image too, on one NVIDIA card: its CUDA graphs are captured at batch 1 only."""
+        family = getattr(state, "family", None)
+        zimage = getattr(family, "name", None) == "z-image"
+        if not (zimage or is_flux3_family(family)) or batch_idle_race.racing():
             return False
         if (cuda_graph.current_batch_rows() or (1,))[0] > 1:
             return False
-        if (os.environ.get(FLUX3_ROWS_SERIAL_ENV) or "").strip().lower() in (
+        if (
+            os.environ.get(ZIMAGE_ROWS_SERIAL_ENV if zimage else FLUX3_ROWS_SERIAL_ENV) or ""
+        ).strip().lower() in (
             "0",
             "off",
             "false",
             "no",
+        ):
+            return False
+        if zimage and (
+            not _zimage_rows_nvidia(getattr(state, "pipe", None))
+            or _zimage_rows_spread(getattr(state, "pipe", None))
         ):
             return False
         try:
