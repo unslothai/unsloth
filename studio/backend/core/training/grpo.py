@@ -128,7 +128,11 @@ def extract_answer(text: Any, mode: str = "auto") -> str:
         found = _last_line(text)
     elif mode == "last_number":
         found = _last_number_text(text)
-    else:  # auto: the most explicit marker present wins
+    else:  # auto: the most explicit marker in the final response wins
+        # The prompt may open <think>; drafts in the reasoning never override the final response.
+        text = text.rpartition("</think>")[2]
+        if "<think>" in text:
+            return ""
         found = _tagged(text, "answer")
         if found is None:
             found = _boxed(text)

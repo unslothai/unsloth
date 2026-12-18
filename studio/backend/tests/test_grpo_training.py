@@ -230,6 +230,26 @@ def test_numeric_match_keeps_a_spaced_minus_before_a_currency_sign_positive():
     assert _score(spec, completions, answers) == [1.0, 1.0, 1.0, 1.0, 0.0, 0.0]
 
 
+def test_auto_answer_ignores_reasoning():
+    draft = r"<think>Try \boxed{5}.</think>"
+    completions = [
+        _chat(draft + " Final answer: 4"),
+        _chat(r"Try \boxed{4}.</think> Final answer: 5"),
+        draft,
+        "  <think>Maybe 5",
+        r"first attempt </think> wait <think>\boxed{5}",
+        "<think><answer>4</answer></think> #### 5",
+        r"<think>4</think><answer>5</answer>",
+        "5",
+    ]
+    assert _score({"type": "numeric_match"}, completions, ["5"] * 8) == [0, 1, 0, 0, 0, 1, 1, 1]
+    assert _score({"type": "exact_match"}, ["<think>no</think> Yes"], ["yes"]) == [1]
+    assert _score({"type": "numeric_match"}, ["4"], [draft + " 4"]) == [1]
+    extract = _grpo_module().extract_answer
+    assert extract(draft, "boxed") == "5"
+    assert extract(draft, "full") == draft
+
+
 def test_exact_match_normalizes_case_space_and_markers():
     completions = ["<answer> Paris </answer>", "\\boxed{x^2}", "paris", "PARIS"]
     answers = ["paris", "x^2", "Paris.", "Paris"]
