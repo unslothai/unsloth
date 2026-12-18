@@ -26,6 +26,7 @@ const GGUF: ResidentRunTarget = {
   checkpoint: "unsloth/Qwen3-4B-GGUF",
   ggufVariant: "UD-Q4_K_XL",
   isGguf: true,
+  onLlamaCpp: true,
   isLora: false,
   isDiffusion: false,
   loadId: null,
@@ -56,6 +57,7 @@ test("Settings also supports non-GGUF residents without offering a Slots shortcu
     ...GGUF,
     checkpoint: "unsloth/Qwen3-0.6B",
     isGguf: false,
+    onLlamaCpp: false,
     ggufVariant: null,
     isLora: true,
   };
@@ -95,7 +97,10 @@ test("models without a Parallel Slots field stay a plain readout", () => {
   assert.equal(residentHasSlotsSetting(null), false);
   assert.equal(slotsSettingsRequest(null, "req"), null);
   // Transformers, MLX and NPU loads: the monitor reports no llama-server slots for them.
-  assert.equal(residentHasSlotsSetting({ ...GGUF, isGguf: false }), false);
+  assert.equal(residentHasSlotsSetting({ ...GGUF, isGguf: false, onLlamaCpp: false }), false);
+  const strata = { ...GGUF, onLlamaCpp: false };
+  assert.equal(residentHasSlotsSetting(strata), false);
+  assert.equal(runSettingsRequest(strata, "req")?.meta.isGguf, true);
   // The diffusion runner never receives --parallel.
   assert.equal(residentHasSlotsSetting({ ...GGUF, isDiffusion: true }), false);
 });
