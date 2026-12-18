@@ -7272,7 +7272,7 @@ export function AppSidebar() {
           "relative pb-[calc(11px*var(--ui-space-scale,1))] group-data-[collapsible=icon]:px-0",
           unrailedRowPadding,
           // Cancels the profile button's -3px margin so 8px sits above and below it.
-          showUpdateCard ? "pt-1" : "pt-[calc(3px*var(--ui-space-scale,1))]",
+          showUpdateCard ? "pt-1" : "pt-[calc(3px*var(--ui-space-scale,1))] [html.client-windows_&]:pt-0",
         )}
       >
         {/* Fade above the profile box, shown only when there's more list below
@@ -7284,9 +7284,8 @@ export function AppSidebar() {
           data-slot="sidebar-footer-fade"
           aria-hidden="true"
           className={cn(
-            // from-[8px] holds the fade opaque across the hard clip, matching the list's pb-2.
-            "pointer-events-none absolute start-0 end-[var(--sidebar-rail,0px)] bottom-full bg-gradient-to-t from-[var(--sidebar-surface)] from-[8px] to-[rgb(from_var(--sidebar-surface)_r_g_b/0)] transition-opacity duration-200",
-            showUpdateCard ? "h-7" : "h-10",
+            "pointer-events-none absolute start-0 end-[var(--sidebar-rail,0px)] bottom-full transition-opacity duration-200",
+            showUpdateCard ? "h-7" : "h-12",
             // data-visible is written by syncFade, not React.
             "opacity-0 data-[visible=true]:opacity-100",
           )}

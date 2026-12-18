@@ -429,7 +429,7 @@ test("a GGUF row expands to every quantization, the repo default marked", () => 
 
 test("the image picker uses the inventory cache and distinguishes on-device files from loaded models", () => {
   const picker = readSrc("features/chat/create-image-model-picker.tsx");
-  assert.match(picker, /Model files on device/);
+  assert.match(picker, /Image models on device/);
   assert.match(picker, /Additional files may be needed/);
   assert.match(picker, /listGgufVariants\(repoId,/);
   assert.doesNotMatch(picker, /const quantCache/);
