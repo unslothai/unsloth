@@ -123,6 +123,31 @@ export async function listEngines(): Promise<EngineStatus[]> {
   return engines;
 }
 
+/** Per-engine verdicts for Hub rows (#23159): engine id -> repo id -> accept? (absent = no opinion). */
+export type HubEngineVerdicts = Partial<Record<string, Record<string, boolean>>>;
+
+export async function fetchHubEngineAccepts(
+  repos: readonly { id: string; isGguf: boolean; quantMethod?: string | null }[],
+): Promise<HubEngineVerdicts> {
+  const response = await authFetch("/api/engines/hub-accepts", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      repos: repos.map((repo) => ({
+        id: repo.id,
+        is_gguf: repo.isGguf,
+        quant_method: repo.quantMethod ?? null,
+      })),
+    }),
+  });
+  if (!response.ok) {
+    throw new Error(
+      await readFastApiError(response, "Could not read engine model filters"),
+    );
+  }
+  return (await response.json()) as HubEngineVerdicts;
+}
+
 export async function changeEngine(
   engine: string,
   operation: "install" | "cancel" | "remove" | "rollback",

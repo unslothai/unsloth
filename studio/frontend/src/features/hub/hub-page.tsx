@@ -17,6 +17,19 @@ import {
 import { AUDIO_DEVICE_KEY } from "@/features/audio/audio-workspace-constants";
 import { audioPickSearch } from "@/features/audio/route-search";
 import { useHubInfiniteScroll } from "@/features/hub";
+// eslint-disable-next-line no-restricted-imports -- the feature index would pull the picker into the hub bundle.
+import {
+  type EngineStatus,
+  fetchHubEngineAccepts,
+  listEngines,
+} from "@/features/model-picker/api/engines";
+import {
+  ANY_ENGINE,
+  type HubEngineVerdicts,
+  engineAcceptsRepo,
+  engineVerdictsSettled,
+  hubEngineOptions,
+} from "./lib/engine-filters";
 import { useOnlineStatus } from "@/features/hub/hooks/use-online-status";
 import {
   type ModelConfigHandoffRequest,
@@ -654,6 +667,10 @@ export function ModelsPage() {
   const [discoverFormat, setDiscoverFormat] = useState<ModelFormatFilter>(
     () => findChannel(DEFAULT_DISCOVER_CHANNEL)?.format ?? "recommended",
   );
+  // Discover engine facet (#23159): backend verdicts per repo for the visible page.
+  const [discoverEngine, setDiscoverEngine] = useState<string>(ANY_ENGINE);
+  const [hubEngines, setHubEngines] = useState<EngineStatus[]>([]);
+  const [hubVerdicts, setHubVerdicts] = useState<HubEngineVerdicts | null>(null);
   const [downloadedFormat, setDownloadedFormat] =
     useState<ModelFormatFilter>("all");
   const isDiscoverTab = tab === "discover";
@@ -1272,7 +1289,10 @@ export function ModelsPage() {
 
   const discoverRows = isDatasetMode ? datasetDiscoverRows : modelDiscoverRows;
 
-  const filteredDiscoverRows = useMemo(() => {
+  // Every non-engine filter first (#23358 review): verdicts must be built from
+  // rows BEFORE the engine facet hides any, or a rejection removes its own
+  // input and the list flickers between fetch cycles.
+  const preEngineDiscoverRows = useMemo(() => {
     if (isDatasetMode) return discoverRows;
     return discoverRows.filter(
       (row) =>
@@ -1314,6 +1334,105 @@ export function ModelsPage() {
     activeChannel,
     fitOnDeviceOnly,
   ]);
+
+  const filteredDiscoverRows = useMemo(
+    () =>
+      preEngineDiscoverRows.filter((row) =>
+        engineAcceptsRepo(hubVerdicts, discoverEngine, row.id, isDatasetMode),
+      ),
+    [preEngineDiscoverRows, hubVerdicts, discoverEngine, isDatasetMode],
+  );
+
+  // Engines + verdicts for the facet (#23159): list once on Discover; verdicts
+  // refetch per page of rows. Failures leave rows unfiltered, never blanked.
+  useEffect(() => {
+    if (!isDiscoverTab || isDatasetMode) return;
+    let canceled = false;
+    void listEngines()
+      .then((engines) => {
+        if (!canceled) setHubEngines(engines);
+      })
+      .catch(() => {});
+    return () => {
+      canceled = true;
+    };
+  }, [isDiscoverTab, isDatasetMode]);
+
+  // Verdict inputs come from preEngineDiscoverRows (never the filtered list),
+  // in batches of at most 200 (the route cap), merged into — never replacing —
+  // what earlier pages already decided.
+  const verdictRepoKey = useMemo(
+    () =>
+      discoverEngine === ANY_ENGINE
+        ? ""
+        : preEngineDiscoverRows.map((row) => row.id).join("\u0000"),
+    [discoverEngine, preEngineDiscoverRows],
+  );
+  useEffect(() => {
+    if (!verdictRepoKey) {
+      // No facet selected: verdicts are irrelevant; engineAcceptsRepo ignores them.
+      return;
+    }
+    let canceled = false;
+    const byId = new Map(preEngineDiscoverRows.map((row) => [row.id, row]));
+    const pending = verdictRepoKey
+      .split("\u0000")
+      .filter(Boolean)
+      .filter((id) => byId.has(id));
+    void (async () => {
+      for (let i = 0; i < pending.length; i += 200) {
+        if (canceled) return;
+        const batch = pending.slice(i, i + 200).map((id) => {
+          const row = byId.get(id);
+          return {
+            id,
+            isGguf: row?.result.isGguf ?? false,
+            quantMethod: row?.result.quantMethod ?? null,
+          };
+        });
+        try {
+          const verdicts = await fetchHubEngineAccepts(batch);
+          if (canceled) return;
+          setHubVerdicts((prev) => {
+            const next: HubEngineVerdicts = { ...(prev ?? {}) };
+            for (const [engine, rows] of Object.entries(verdicts)) {
+              next[engine] = { ...(next[engine] ?? {}), ...rows };
+            }
+            return next;
+          });
+        } catch {
+          // Fail open: rows stay unfiltered rather than blanked.
+          if (!canceled) setHubVerdicts((prev) => prev ?? null);
+          return;
+        }
+      }
+    })();
+    return () => {
+      canceled = true;
+    };
+    // verdictRepoKey already encodes the repo set; row objects are incidental.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [verdictRepoKey]);
+
+  // While verdicts for the current rows are still pending, newly fetched pages
+  // show provisionally and then vanish as rejections land. Reporting the frozen
+  // settled count to infinite scroll keeps a rejected page consuming the
+  // auto-fill budget instead of resetting it on every shrink.
+  const verdictsSettled = engineVerdictsSettled(
+    hubVerdicts,
+    discoverEngine,
+    preEngineDiscoverRows.map((row) => row.id),
+    isDatasetMode,
+  );
+  const settledResultCountRef = useRef(filteredDiscoverRows.length);
+  useEffect(() => {
+    if (verdictsSettled) {
+      settledResultCountRef.current = filteredDiscoverRows.length;
+    }
+  }, [verdictsSettled, filteredDiscoverRows.length]);
+  const scrollResultCount = verdictsSettled
+    ? filteredDiscoverRows.length
+    : settledResultCountRef.current;
 
   const listRows = filteredDiscoverRows;
 
@@ -1531,6 +1650,7 @@ export function ModelsPage() {
     ],
   );
   const handleClearFilters = useCallback(() => {
+    setDiscoverEngine(ANY_ENGINE);
     if (isDiscoverTab) {
       setDiscoverFormat("all");
       if (urlSection) {
@@ -1556,6 +1676,7 @@ export function ModelsPage() {
     setInventoryFirstPickArmed(true);
   }, []);
   const handleResetPopoverFilters = useCallback(() => {
+    setDiscoverEngine(ANY_ENGINE);
     setCapabilityFilters([]);
     setDatasetModalities([]);
     setSearchFilters({});
@@ -1579,7 +1700,7 @@ export function ModelsPage() {
       enabled: online && isDiscoverTab && hasMore,
       // No phase gate: the footer outlives the failed page and the manual fetch clears the backoff.
       isFetching: isLoading || isLoadingMore,
-      resultCount: filteredDiscoverRows.length,
+      resultCount: scrollResultCount,
       maxAutoFillFetches: 5,
       manualFetchAfterAutoFill: true,
       onFetchIntent: handleDiscoverFetchIntent,
@@ -2373,6 +2494,9 @@ export function ModelsPage() {
         onManageLocalFolders={handleManageLocalFolders}
         onFreeUpSpace={handleFreeUpSpace}
         onOpenFineTune={() => handleOpenList("finetune")}
+        engineFilter={discoverEngine}
+        onEngineFilterChange={setDiscoverEngine}
+        engineOptions={hubEngineOptions(hubEngines)}
         npuAvailable={npuSource !== undefined}
         inventorySort={inventorySort}
         onInventorySortChange={setInventorySort}
