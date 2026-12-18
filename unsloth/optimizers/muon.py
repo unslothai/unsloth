@@ -868,6 +868,14 @@ def _stack_cast_ok(chunk, O, device, sr_steps):
     return True
 
 
+def _stack_cast(O, dtype):
+    try:
+        return O.to(dtype, memory_format = torch.contiguous_format)
+    except torch.cuda.OutOfMemoryError:
+        # Optional copy, outside the out of memory split: no weight changed yet, so add the uncast stack instead.
+        return O
+
+
 def _apply_kernel():
     try:
         if __package__:
@@ -2915,7 +2923,7 @@ class UnslothMuon(torch.optim.Optimizer):
             # One contiguous cast of the stack: foreach then adds into float32 weights with one multi-tensor kernel,
             # not one add per weight (mixed dtypes or a transposed tall stack take the per-tensor path). The cast is
             # exact and the add is the same fma, so weights match bit for bit.
-            O = O.to(chunk[0][0].dtype, memory_format = torch.contiguous_format)
+            O = _stack_cast(O, chunk[0][0].dtype)
         for (p, g, _, owner, start_at), out in zip(chunk, _stack_views(O, chunk, m, n)):
             if id(owner) in sr_steps:
                 sr.update_(

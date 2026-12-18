@@ -216,3 +216,21 @@ def test_stack_apply_never_rounds_the_update(monkeypatch, dtype, ns_dtype):
         out.append([p.detach().clone() for p in params])
     for b, h in zip(*out):
         assert torch.equal(b, h)
+
+
+def test_stack_apply_cast_out_of_memory_keeps_the_step(monkeypatch):
+    monkeypatch.setattr(M, "_STACK_CAST_SKIP_DEVICES", ())
+    base, _, _ = _run(monkeypatch, "cpu", False, steps = 2)
+    to = torch.Tensor.to
+
+    def failing_to(self, *args, **kwargs):
+        if "memory_format" in kwargs:
+            raise torch.cuda.OutOfMemoryError("stack cast")
+        return to(self, *args, **kwargs)
+
+    monkeypatch.setattr(torch.Tensor, "to", failing_to)
+    head, _, calls = _run(monkeypatch, "cpu", True, steps = 2)
+    monkeypatch.setattr(torch.Tensor, "to", to)
+    assert calls["cast"] > 0, calls
+    for b, h in zip(base, head):
+        assert torch.equal(b, h)
