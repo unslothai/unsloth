@@ -4,6 +4,7 @@
 """LTX-2.5 text encode on a host a little short of the whole owned copy: the part that fits above the floor is owned,
 the rest stays mapped, later encodes own more once room appears, outputs stay bit-identical."""
 
+import queue
 import sys
 from types import SimpleNamespace
 
@@ -163,18 +164,24 @@ def test_a_short_host_owns_what_fits_above_the_floor(tmp_path, monkeypatch):
     assert worker._own_host_copy(model)  # already owned: no further copy
 
 
+HEAVY_MIB = 20  # server anonymous RSS at half of the 40 MiB host below: a baked LoRA's host weights
+LIGHT_MIB = 2
+
+
 @linux_only
-def test_a_partial_copy_keeps_the_full_pin_reserve(tmp_path, monkeypatch):
-    """A short host's partial copy stops at the 15% pin reserve, not the bare floor: the server's own anonymous memory
-    (baked LoRA weights, compile workers, stream buffers) keeps growing after this budget is read (L4: the floor-only
-    copy took MemAvailable from 22.8 to 0.9 GiB and the host OOM killer stopped the render)."""
+def test_a_partial_copy_next_to_an_anon_heavy_server_keeps_the_full_pin_reserve(
+    tmp_path, monkeypatch
+):
+    """Next to a server whose memory is mostly anonymous (a baked LoRA), a short host's partial copy stops at the 15% pin
+    reserve, not the bare floor: that memory cannot be evicted and keeps growing after this budget is read (L4: the
+    floor-only copy took MemAvailable from 22.8 to 0.9 GiB and the host OOM killer stopped the render)."""
     model = _mapped_encoder(tmp_path)
     ids = torch.tensor([[3, 2, 1, 7]])
     with torch.inference_mode():
         ref = model(ids).clone()
     # 40 MiB host: 6 MiB reserve (15%) over a 4 MiB floor. 7.5 MiB available: 1.5 MiB of room, one projection.
     _host(monkeypatch, 7.5, total_mib = 40)
-    assert not worker._own_host_copy(model)
+    assert not worker._own_host_copy(model, server_anon_mib = HEAVY_MIB)
     assert worker._owned_bytes(model) == 1 * MIB
     assert _mapped_count(model) == 3
     with torch.inference_mode():
@@ -182,10 +189,25 @@ def test_a_partial_copy_keeps_the_full_pin_reserve(tmp_path, monkeypatch):
 
 
 @linux_only
-def test_room_under_the_pin_reserve_owns_nothing(tmp_path, monkeypatch):
+@pytest.mark.parametrize("server_anon_mib", [LIGHT_MIB, None])
+def test_a_partial_copy_next_to_a_light_or_unknown_server_keeps_the_floor(
+    tmp_path, monkeypatch, server_anon_mib
+):
+    """No LoRA bake: the server's pages are file-backed, so the partial copy keeps its floor-only room (as on main)."""
+    model = _mapped_encoder(tmp_path)
+    _host(monkeypatch, 7.5, total_mib = 40)  # 3 MiB above the floor: three projections
+    assert not worker._own_host_copy(model, server_anon_mib = server_anon_mib)
+    assert worker._owned_bytes(model) == 3 * MIB
+    assert _mapped_count(model) == 1
+
+
+@linux_only
+def test_room_under_the_pin_reserve_owns_nothing_next_to_an_anon_heavy_server(
+    tmp_path, monkeypatch
+):
     model = _mapped_encoder(tmp_path)
     _host(monkeypatch, 6.5, total_mib = 40)  # 2.5 MiB above the floor, 0.5 MiB above the reserve
-    assert not worker._own_host_copy(model)
+    assert not worker._own_host_copy(model, server_anon_mib = HEAVY_MIB)
     assert _mapped_count(model) == 4
 
 
@@ -195,8 +217,61 @@ def test_whole_copy_still_needs_only_the_floor(tmp_path, monkeypatch):
     _host(
         monkeypatch, 8.5, total_mib = 40
     )  # the whole 4 MiB fits above the 4 MiB floor, under the reserve
-    assert worker._own_host_copy(model)
+    assert worker._own_host_copy(model, server_anon_mib = HEAVY_MIB)
     assert _mapped_count(model) == 0
+
+
+def test_encode_request_carries_the_server_anon_rss_to_the_worker(monkeypatch):
+    """The server sends its anonymous RSS with each encode; the worker keeps it for its host copy."""
+    from core.inference import video_ltx25 as v25
+
+    if sys.platform.startswith("linux"):
+        assert isinstance(v25._server_anon_mib(), int)
+    seen = []
+    model = SimpleNamespace(
+        config = SimpleNamespace(
+            model_type = "gemma4_unified", text_config = SimpleNamespace(hidden_size = 4)
+        )
+    )
+    monkeypatch.setattr(worker, "_SERVER_ANON_MIB", [None])
+    monkeypatch.setattr(worker, "_activate_sidecar", lambda venv: None)
+    monkeypatch.setattr(worker, "_load", lambda config: ("tok", model))
+
+    def encode_on(
+        tok,
+        m,
+        config,
+        prompts,
+        n,
+        server_reserved_mib = None,
+    ):
+        seen.append(worker._SERVER_ANON_MIB[0])
+        return torch.ones(len(prompts), n, 8), torch.ones(len(prompts), n), "cpu"
+
+    monkeypatch.setattr(worker, "_encode_on", encode_on)
+    cmd, resp = queue.Queue(), queue.Queue()
+    cmd.put(
+        {
+            "type": "encode",
+            "id": 1,
+            "prompts": ["a"],
+            "max_sequence_length": 5,
+            "server_anon_mib": 12345,
+        }
+    )
+    cmd.put({"type": "encode", "id": 2, "prompts": ["b"], "max_sequence_length": 5})
+    cmd.put({"type": "shutdown"})
+    worker.run_text_encoder_worker(cmd_queue = cmd, resp_queue = resp, config = {"venv_dir": "/x"})
+    assert seen == [12345, None]
+
+
+@linux_only
+def test_the_host_copy_reads_the_last_server_anon_rss(tmp_path, monkeypatch):
+    model = _mapped_encoder(tmp_path)
+    _host(monkeypatch, 7.5, total_mib = 40)
+    monkeypatch.setattr(worker, "_SERVER_ANON_MIB", [HEAVY_MIB])
+    assert not worker._own_host_copy(model)
+    assert worker._owned_bytes(model) == 1 * MIB
 
 
 @linux_only

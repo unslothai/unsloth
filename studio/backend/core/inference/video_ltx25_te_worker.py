@@ -849,8 +849,13 @@ def _pin_host_copy(model: Any, config: dict) -> int:
 # ``0``: own the host copy only when all of it fits above the floor (a short host then rereads the file every prompt).
 OWN_PARTIAL_ENV = "UNSLOTH_LTX25_TE_OWN_PARTIAL"
 ROCM_OWN_HOST_ENV = "UNSLOTH_LTX25_TE_ROCM_OWN_HOST"
-# A smaller remainder above the reserve is not worth a pass over the weights.
+# A smaller remainder above the floor is not worth a pass over the weights.
 _OWN_PARTIAL_MIN_BYTES = 256 << 20
+# A server holding this share of host RAM as anonymous memory (a baked LoRA) cannot give pages back under pressure: a
+# partial copy then stops at the full pin reserve. Below it the floor is kept (the server's pages are file-backed).
+_SERVER_ANON_HEAVY_SHARE = 0.25
+# The server's anonymous RSS (MiB) from its latest encode request; None when it did not send one.
+_SERVER_ANON_MIB: list = [None]
 # On the model: data_ptr -> bytes of each host tensor this process owns (a clone made here).
 _OWNED_ATTR = "_unsloth_ltx25_owned_host"
 
@@ -969,14 +974,25 @@ def _owned_bytes(model: Any) -> int:
     return int(sum(_owned_map(model).values()))
 
 
-def _own_host_copy(model: Any) -> bool:
+def _server_anon_heavy(server_anon_mib: Optional[int]) -> bool:
+    if server_anon_mib is None:
+        return False
+    from core.inference.diffusion_memory import _host_ram_capacity_mib
+
+    total = _host_ram_capacity_mib()
+    return bool(total) and int(server_anon_mib) >= int(total) * _SERVER_ANON_HEAVY_SHARE
+
+
+def _own_host_copy(model: Any, server_anon_mib: Optional[int] = None) -> bool:
     """Copy host weights off the checkpoint's file mapping before the card encodes: kept mapped, the server's pins
-    evict the pages and each onload re-reads 23 GB. A short host copies what fits above the pin reserve and later calls
-    copy more; True once every host tensor is owned."""
+    evict the pages and each onload re-reads 23 GB. A short host copies what fits above the floor (above the full pin
+    reserve when the server is anonymous-heavy) and later calls copy more; True once every host tensor is owned."""
     import torch
 
     from core.inference.diffusion_te_embed_host import is_host_embedding
 
+    if server_anon_mib is None:
+        server_anon_mib = _SERVER_ANON_MIB[0]
     owned = _owned_map(model)
     widened = _widened_table_bytes(model)
     pending = [t for t in _owned_tensors(model) if t.data_ptr() not in owned]
@@ -985,10 +1001,12 @@ def _own_host_copy(model: Any) -> bool:
     pending_ids = {id(t) for t in pending}
     budget: Optional[int] = None
     if not _host_fits(pending, copies = 1, floor_only = True, widened_bytes = widened):
-        # A short host keeps the mapping rather than risk the OOM killer; what fits above the full pin reserve is
-        # owned. Not the bare floor: the server's anonymous memory (baked LoRA layers, compile workers, stream buffers)
-        # keeps growing after this read, and a floor-only copy left an L4 host 0.9 GiB at the first render.
-        room = _host_room_bytes(floor_only = False, widened_bytes = widened)
+        # A short host keeps the mapping rather than risk the OOM killer; what fits above the floor is owned. Next to
+        # an anonymous-heavy server (a baked LoRA) only what fits above the full pin reserve: its memory cannot be
+        # evicted and keeps growing after this read (a floor-only copy left an L4 host 0.9 GiB at the first render).
+        room = _host_room_bytes(
+            floor_only = not _server_anon_heavy(server_anon_mib), widened_bytes = widened
+        )
         if not _own_partial_enabled() or room is None or room < _OWN_PARTIAL_MIN_BYTES:
             return False
         budget = int(room)
@@ -1977,6 +1995,8 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
             continue
         try:
             config["_pin_host"] = bool(msg.get("pin_host"))
+            anon = msg.get("server_anon_mib")
+            _SERVER_ANON_MIB[0] = int(anon) if anon is not None else None
             config["_compact"] = bool(msg.get("compact"))
             rows = bool(msg.get("rows"))
             embeds, mask, device = _encode_on(
