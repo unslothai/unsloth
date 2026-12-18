@@ -1061,7 +1061,6 @@ def _server_reserved_mib(device: Optional[str]) -> Optional[int]:
 
 
 def _server_anon_mib() -> Optional[int]:
-    """This (server) process's anonymous RSS: high once a LoRA bake leaves host weights the kernel cannot evict."""
     from .diffusion_memory import _rss_anon_mib
     return _rss_anon_mib()
 

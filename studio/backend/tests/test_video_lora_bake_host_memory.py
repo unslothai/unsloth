@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A LoRA bake must not write into the denoiser's mmapped checkpoint pages.
-
-Diffusers keeps a safetensors load as views into one private mapping per shard. Writing a merged weight back in place
-turns those pages into copy-on-write anonymous memory that stays held as long as any weight of the shard is still
-mapped, so on LTX-2.5 the whole 38 GB bf16 denoiser became unreclaimable anonymous memory beside the int8 copy the
-quantizer builds next, and a 53 GB host was OOM-killed."""
-
 from __future__ import annotations
 
 import sys
@@ -35,7 +28,6 @@ class _Block(torch.nn.Module):
 
 
 def _mapped_module(tmp_path, seed: int = 0):
-    """A bf16 module whose tensors are views into a safetensors mmap, as a diffusers load leaves them."""
     torch.manual_seed(seed)
     ref = _Block().to(torch.bfloat16)
     ckpt = tmp_path / "ckpt.safetensors"
@@ -59,7 +51,6 @@ def _lora(tmp_path):
 
 
 def _mapping_kb(path) -> dict:
-    """``{"Rss": kB, "Anonymous": kB}`` summed over this process's mappings of ``path``; None when it is unmapped."""
     out, cur = {"Rss": 0, "Anonymous": 0}, False
     seen = False
     with open("/proc/self/smaps", encoding = "utf-8", errors = "surrogateescape") as fh:
@@ -84,7 +75,6 @@ def test_a_bake_leaves_the_mapped_checkpoint_clean(tmp_path, monkeypatch):
     params = {n: p for n, p in module.named_parameters()}
     assert video_lora.bake_into_module_(module, [(str(_lora(tmp_path)), 1.0)]) == 2
     after = _mapping_kb(ckpt)
-    # Main wrote the merged bytes through the mapping: every page of to_q / to_k went anonymous (copy-on-write).
     assert after is None or after["Anonymous"] == 0, after
     # Same Parameter objects (hooks and optimizers that hold them still see the merged weights).
     assert all(p is params[n] for n, p in module.named_parameters())

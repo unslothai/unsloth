@@ -783,7 +783,6 @@ BAKE_FRESH_HOST_ENV = "UNSLOTH_VIDEO_LORA_BAKE_FRESH_HOST"
 
 
 def bake_fresh_host_weights_enabled() -> bool:
-    """``UNSLOTH_VIDEO_LORA_BAKE_FRESH_HOST=0`` bakes into the loaded (often mmapped) host weights in place."""
     import os
     return (os.environ.get(BAKE_FRESH_HOST_ENV) or "").strip().lower() not in (
         "0",
