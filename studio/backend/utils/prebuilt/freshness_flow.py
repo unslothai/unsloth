@@ -439,8 +439,9 @@ def _fetch_release_assets_into(
     if assets is None:
         cached = memo.get(repo)
         return cached[1] if cached else None
-    # Not stored if an install invalidated the memo during the read.
-    if single_flight.generation(memo) == gen:
+    # Not stored if an install invalidated the memo during the read, or a fill started later already stored.
+    current = memo.get(repo)
+    if single_flight.generation(memo) == gen and (current is None or current[0] <= now):
         memo[repo] = (now, assets)
     return assets
 

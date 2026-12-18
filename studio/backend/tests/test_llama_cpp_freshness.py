@@ -889,6 +889,7 @@ def test_a_forced_asset_read_does_not_join_an_ordinary_one():
     ordinary.join(5)
     assert forced == {"new.tar.gz": 2}
     assert results == [{"old.tar.gz": 1}]
+    assert memo["r/x"][1] == {"new.tar.gz": 2}
 
 
 def test_a_failed_forced_read_leaves_the_held_answer_for_the_next_ordinary_read(monkeypatch):
