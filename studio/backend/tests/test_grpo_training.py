@@ -225,9 +225,9 @@ def test_numeric_match_reads_a_minus_sign_before_a_currency_sign_or_as_u2212():
 
 def test_numeric_match_keeps_a_spaced_minus_before_a_currency_sign_positive():
     spec = {"type": "numeric_match"}
-    completions = ["Answer:\n- $5", "$8 - $5", "-$5", "\u2212$5"]
-    answers = ["5", "5", "5", "5"]
-    assert _score(spec, completions, answers) == [1.0, 1.0, 0.0, 0.0]
+    completions = ["Answer:\n- $5", "$8 - $5", "$3 -$5", "10 -$5", "-$5", "\u2212$5"]
+    answers = ["5", "5", "5", "5", "5", "5"]
+    assert _score(spec, completions, answers) == [1.0, 1.0, 1.0, 1.0, 0.0, 0.0]
 
 
 def test_exact_match_normalizes_case_space_and_markers():
