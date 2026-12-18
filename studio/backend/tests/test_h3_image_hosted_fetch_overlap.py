@@ -239,7 +239,7 @@ def _install_fake_hub(
         "_target_for_ordinal",
         lambda self, _fam, _ord = None: DiffusionDeviceTarget(
             device = "cpu",
-            dtype = torch.float32,
+            dtype = __import__("torch").float32,
             backend = "cpu",
             vendor = None,
             supports_model_cpu_offload = False,
@@ -729,7 +729,7 @@ def test_direct_h3_image_load_after_unload_does_not_inherit_the_set_cancel_event
         "_target_for_ordinal",
         lambda self, _fam, _ord = None: DiffusionDeviceTarget(
             device = "cpu",
-            dtype = __import__("torch").float32,
+            dtype = torch.float32,
             backend = "cpu",
             vendor = None,
             supports_model_cpu_offload = False,
