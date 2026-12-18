@@ -2382,7 +2382,7 @@ class ModuleListStreamer:
 
         from .diffusion_offload_prefetch import _to_device
 
-        # A mapped prompt can read 27 GB before the first denoise callback. Stop before the next read.
+        # A mapped encode runs long before the first step callback: honour Stop per layer.
         if getattr(self, "_unsloth_role", None) == "text_encoder":
             _check_te_stop()
         for owner, kind, name, tensor, host in self._host[id(module)]:

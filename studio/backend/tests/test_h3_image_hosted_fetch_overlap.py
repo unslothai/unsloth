@@ -482,7 +482,6 @@ def test_h3_image_stop_during_mapped_encoder(monkeypatch, tmp_path, tiny_assets,
     monkeypatch.delenv("UNSLOTH_H3_IMAGE_TE_STOP", raising = False)
     if not stop_enabled:
         monkeypatch.setenv("UNSLOTH_H3_IMAGE_TE_STOP", "0")
-    # The picker already staged the files. The remaining work is streaming them on a prompt miss.
     transfers = []
     _install_fake_hub(
         monkeypatch, tiny_assets, tmp_path / "hub_stop", on_download = lambda *a: transfers.append(a)
