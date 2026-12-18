@@ -161,6 +161,26 @@ test("a pane whose model is active runs without loading", async () => {
   assert.equal(pane.state.loads, 0);
 });
 
+test("a pane with a connected model selects it instead of loading it", async () => {
+  const pane = paneModel(false);
+  let selected = 0;
+  const run = loadComparePaneModel(
+    {
+      ...pane.model,
+      selectConnected: () => {
+        selected += 1;
+        pane.state.active = true;
+      },
+    },
+    live(),
+  );
+  const loads = pane.state.loads;
+  pane.finishLoad(true);
+  await run;
+  assert.equal(loads, 0);
+  assert.equal(selected, 1);
+});
+
 test("a pane loads its own model before it runs", async () => {
   const pane = paneModel(false);
   const run = loadComparePaneModel(pane.model, live());
@@ -281,6 +301,11 @@ test("Refresh or Edit in a compare pane loads that pane's own model", () => {
     generalCompareSource,
     /throwOnError: true,\s*previousConfig: currentRuntimePerModelConfig\(\{\s*includeMaxSeqLength: true,/,
     "a failed pane load restores the resident model's settings, as a regular pick does",
+  );
+  assert.match(
+    generalCompareSource,
+    /selectConnected: isExternalModelId\(sel\.id\)\s*\? \(\) => store\(\)\.setCheckpoint\(sel\.id, null\)\s*: undefined,/,
+    "a connected pane is selected, never sent to the local loader",
   );
   assert.match(chatPageSource, /loadPaneModel=\{selectModel\}/);
   assert.match(chatPageSource, /cancelPaneModelLoad=\{cancelLoading\}/);

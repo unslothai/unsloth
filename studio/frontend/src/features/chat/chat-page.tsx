@@ -1910,6 +1910,9 @@ const GeneralCompareContent = memo(function GeneralCompareContent({
               ),
             isLoading: () => isLoadingPick(store().loadingModelPick, sel),
             cancelLoad: () => void cancelPaneModelLoad(),
+            selectConnected: isExternalModelId(sel.id)
+              ? () => store().setCheckpoint(sel.id, null)
+              : undefined,
             load: () =>
               loadPaneModel({
                 id: sel.id,
