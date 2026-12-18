@@ -6541,6 +6541,19 @@ def _stock_patch_tree(original, model, *args):
             _TREE_STOCK_PATCHED_KEYS.append((cache, key))
 
 
+def _tree_global_names(fn, names):
+    # The `names` that `fn` reads as globals, in order. co_names alone also lists attribute names and what a
+    # `from module import name` inside the body binds (unsloth_zoo's fla_vendor._import_reference fetches the torch
+    # reference that way): no global lookup there, so nothing to patch in that namespace.
+    code = fn.__code__
+    names = tuple(name for name in names if name in code.co_names)
+    if not names:
+        return names
+    import dis
+    loaded = {ins.argval for ins in dis.get_instructions(code) if ins.opname in ("LOAD_GLOBAL", "LOAD_NAME")}
+    return tuple(name for name in names if name in loaded)
+
+
 def _tree_gdn_callers(
     model,
     names = _TREE_GDN_NAMES,
@@ -6571,7 +6584,7 @@ def _tree_gdn_callers(
             if not isinstance(fn, types.FunctionType) or id(fn) in seen:
                 continue
             seen.add(id(fn))
-            if any(name in fn.__code__.co_names for name in names):
+            if _tree_global_names(fn, names):
                 callers.append(fn)
             if depth >= 6:
                 continue
@@ -6606,12 +6619,12 @@ def _tree_gdn_plan(model, families):
     names = tuple(dict.fromkeys(name for family in families for name in family))
     plan = []
     for callers in _tree_gdn_callers(model, names, grouped = True):
-        reached = {name for fn in callers for name in names if name in fn.__code__.co_names}
+        reached = {name for fn in callers for name in _tree_global_names(fn, names)}
         family = next((f for f in families if all(name in reached for name in f)), None)
         if family is None:
             return None
         for fn in callers:
-            wanted = tuple(name for name in family if name in fn.__code__.co_names)
+            wanted = _tree_global_names(fn, family)
             if not wanted:
                 continue
             for i, (space, chosen) in enumerate(plan):

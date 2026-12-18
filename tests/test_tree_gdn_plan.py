@@ -11,7 +11,7 @@ import torch
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir))
 RL_SOURCE_PATH = os.path.join(REPO_ROOT, "unsloth", "models", "rl.py")
-NAMES = ("_tree_gdn_callers", "_tree_gdn_plan")
+NAMES = ("_tree_global_names", "_tree_gdn_callers", "_tree_gdn_plan")
 GDN = (("causal_conv1d_fn", "torch_chunk_gated_delta_rule"),)
 
 
@@ -132,6 +132,43 @@ def test_a_helper_past_the_cap_is_still_out_of_reach(ns):
     model, space = _modeling(AT_THE_CAP, helper_as_module = True)
     space["layer_forward"] = _wrapped(_wrapped(_wrapped(_wrapped(space["layer_forward"]))))
     assert ns["_tree_gdn_plan"](model, GDN) is None
+
+
+# A function the walk reaches in another namespace that names an op without reading it as a global: unsloth_zoo's
+# fla_vendor._import_reference imports the torch reference inside its body, and an attribute read looks the same in
+# co_names. The walk reaches it once flash-linear-attention is installed, through unsloth_zoo's CPU route for fla.
+WITH_REFERENCE = (
+    OPS
+    + """
+def forward(self, x):
+    return torch_chunk_gated_delta_rule(causal_conv1d_fn(x)) + reference(x)
+"""
+)
+NOT_A_GLOBAL_LOOKUP = {
+    "local import": """
+def reference(x):
+    from fake_modeling import torch_chunk_gated_delta_rule as fn
+    return fn(x)
+""",
+    "attribute": """
+def reference(x):
+    return ops.torch_chunk_gated_delta_rule(x)
+""",
+}
+
+
+@pytest.mark.parametrize("kind", sorted(NOT_A_GLOBAL_LOOKUP))
+def test_naming_an_op_without_a_global_lookup_is_not_a_caller(ns, kind):
+    vendor = {"__name__": "fake_vendor"}
+    exec(NOT_A_GLOBAL_LOOKUP[kind], vendor)
+    model, space = _modeling(WITH_REFERENCE)
+    space["reference"] = vendor["reference"]
+    assert "torch_chunk_gated_delta_rule" in vendor["reference"].__code__.co_names
+    callers = ns["_tree_gdn_callers"](model, GDN[0])
+    assert [fn.__name__ for fn in callers] == ["forward"]
+    # Counted as a caller, the vendor namespace joins the plan, has no such global to patch, and the tree is refused.
+    plan = ns["_tree_gdn_plan"](model, GDN)
+    assert [(s is space, set(n)) for s, n in plan] == [(True, set(GDN[0]))]
 
 
 def test_inline_family_is_planned(ns):
