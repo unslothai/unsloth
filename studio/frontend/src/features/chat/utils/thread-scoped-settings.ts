@@ -21,6 +21,21 @@ import {
 /** Never "full": a chat's Full access is the separate `fullAccess` flag. */
 export type ThreadPermissionMode = Exclude<PermissionMode, "full">;
 
+// Both inference APIs accept up to 64 server IDs of at most 256 characters.
+export const MAX_CHAT_MCP_SERVERS = 64;
+
+export function boundedMcpServerIds(ids: readonly unknown[], imageServer?: string | null): string[] {
+  const valid = ids.filter((id): id is string => typeof id === "string" && id.length <= 256);
+  const unique = [...new Set(valid)];
+  if (unique.length <= MAX_CHAT_MCP_SERVERS) return unique;
+  const limited = unique.slice(0, MAX_CHAT_MCP_SERVERS);
+  // Only reserve a slot if the image server survived the assistant restriction.
+  if (imageServer && unique.includes(imageServer) && !limited.includes(imageServer)) {
+    limited[MAX_CHAT_MCP_SERVERS - 1] = imageServer;
+  }
+  return limited;
+}
+
 export const THREAD_SAMPLING_EDIT_MARKERS = {
   temperature: "temperatureEdited",
   topP: "topPEdited",
@@ -236,7 +251,7 @@ export function sanitizeThreadScopedSettings(
     if (typeof value[key] === "string") target[key] = value[key];
   }
   if (Array.isArray(value.mcpChatServerIds)) {
-    settings.mcpChatServerIds = value.mcpChatServerIds.filter((id): id is string => typeof id === "string");
+    settings.mcpChatServerIds = boundedMcpServerIds(value.mcpChatServerIds);
   }
   if (value.seed === null) settings.seed = null;
   if (typeof value.fullAccess === "boolean") settings.fullAccess = value.fullAccess;

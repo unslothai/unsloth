@@ -142,6 +142,8 @@ import { DEFAULT_AUTO_COMPACT_ENABLED } from "../utils/auto-compaction";
 import { DEFAULT_KEEP_RUNNING_WHEN_TAB_CLOSED } from "../utils/keep-running-when-tab-closed";
 import { preserveThinkingDefaultFromLoad } from "../lib/resolve-preserve-thinking-default";
 import {
+  MAX_CHAT_MCP_SERVERS,
+  boundedMcpServerIds,
   THREAD_SAMPLING_EDIT_MARKERS,
   THREAD_SCOPED_PARAM_KEYS,
   THREAD_SCOPED_SETTING_KEYS,
@@ -3177,7 +3179,7 @@ type ChatRuntimeStore = {
   // Invalidate pending app requests on navigation or a mode change, not on the first send.
   mcpChatEpoch: number;
   selectMcpServers: (ids: string[]) => void;
-  includeMcpServer: (id: string) => void;
+  includeMcpServer: (id: string) => boolean;
   ragEnabled: boolean;
   /** The files panel's X: hides the panel while retrieval stays on; turning RAG on or picking a source shows it again. */
   ragPanelHidden: boolean;
@@ -4579,8 +4581,6 @@ function getHydratedSettingsState(
     ) {
       continue;
     }
-    // Cache the installation default as usual, but keep the draft's newer app selection live.
-    if (appSelectionOwnsPill(state, key)) continue;
     // A click made before this response landed is held for the open chat rather than written
     // globally, so it advances no mutation version and the server's value would replace it.
     if (isHeldThreadScopedField(key)) {
@@ -4593,6 +4593,8 @@ function getHydratedSettingsState(
       }
       continue;
     }
+    // Cache the installation default as usual, but keep the draft's newer app selection live.
+    if (appSelectionOwnsPill(state, key)) continue;
     if (
       value !== undefined &&
       scalarSettingMutationVersions[key] === versions.scalarSettings[key]
@@ -6992,11 +6994,21 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     }),
   includeMcpServer: (id) => {
     const state = get();
-    if (state.mcpEnabledForChat && !state.mcpChatServerIds) return;
+    if (state.mcpEnabledForChat && !state.mcpChatServerIds) return true;
     const ids = state.mcpEnabledForChat ? state.mcpChatServerIds ?? [] : [];
-    state.selectMcpServers([...new Set([...ids, id])]);
+    if (ids.includes(id)) return true;
+    if (ids.length >= MAX_CHAT_MCP_SERVERS) {
+      toast.warning(`Uncheck an app first. A chat can select up to ${MAX_CHAT_MCP_SERVERS} apps.`);
+      return false;
+    }
+    state.selectMcpServers([...ids, id]);
+    return true;
   },
-  selectMcpServers: (ids) => {
+  selectMcpServers: (requested) => {
+    const ids = boundedMcpServerIds(requested);
+    if (requested.length > ids.length && ids.length === MAX_CHAT_MCP_SERVERS) {
+      toast.warning(`Only the first ${MAX_CHAT_MCP_SERVERS} apps are selected. Uncheck an app to add another.`);
+    }
     const enabled = ids.length > 0;
     if (enabled && !get().mcpEnabledForChat) saveCapPickedWithMcp(false);
     captureThreadScopedEdit("mcpChatServerIds", null, ids);

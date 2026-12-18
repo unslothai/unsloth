@@ -377,3 +377,38 @@ test("later Research and MCP edits supersede pending app restores", async (t) =>
   assert.equal(await another, false);
   assert.equal(store.getState().mcpEnabledForChat, false);
 });
+
+test("hydration updates the default behind an app edit while pairing an existing chat", async (t) => {
+  storage.clear();
+  storage.set("unsloth_chat_settings_imported_to_studio_db", "true");
+  settingsHttp.settings = { mcpEnabledForChat: false, rememberParamsPerModel: false };
+  settingsHttp.hold();
+  const runtime = await import(`${runtimeUrl}?scenario=pair-apps`) as RuntimeModule;
+  t.after(() => runtime.flushPendingChatSettings());
+  const store = runtime.useChatRuntimeStore;
+  const state = store.getState;
+  store.setState({ supportsTools: true, mcpEnabledForChat: true });
+  const hydration = state().hydratePersistedSettings();
+  state().setActiveThreadId("paired");
+  runtime.beginThreadScopedPairing("paired");
+  state().selectMcpServers(["docs"]);
+  settingsHttp.release?.();
+  settingsHttp.gate = null;
+  await hydration;
+  state().applyThreadScopedSettings("paired", { mcpEnabledForChat: true });
+  assert.equal(state().mcpEnabledForChat, true);
+  assert.deepEqual(state().mcpChatServerIds, ["docs"]);
+  state().setActiveThreadId(null);
+  state().applyThreadScopedSettings(null, null);
+  assert.equal(state().mcpEnabledForChat, false);
+  assert.equal(state().mcpChatServerIds, undefined);
+});
+
+test("app selection fits the inference limit and never drops an earlier app for a later one", async (t) => {
+  const { useChatRuntimeStore: store } = await boot(t);
+  const ids = Array.from({ length: 65 }, (_, i) => String(i));
+  store.getState().selectMcpServers(ids);
+  assert.deepEqual(store.getState().mcpChatServerIds, ids.slice(0, 64));
+  assert.equal(store.getState().includeMcpServer("extra"), false);
+  assert.deepEqual(store.getState().mcpChatServerIds, ids.slice(0, 64));
+});

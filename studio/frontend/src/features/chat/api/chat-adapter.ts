@@ -163,7 +163,7 @@ import {
   releasePreStreamRunReservation,
 } from "../utils/pre-stream-run-reservation";
 import { readThreadCreationClaim } from "../utils/chat-thread-creation-claim";
-import { withRunThreadScopedSettings } from "../utils/thread-scoped-settings";
+import { boundedMcpServerIds, withRunThreadScopedSettings } from "../utils/thread-scoped-settings";
 import { contextUsageMarkers, threadBranchRecords } from "../utils/saved-context-usage";
 import { contextUsageReasoningKey } from "../utils/context-usage-reasoning";
 import {
@@ -2799,9 +2799,9 @@ export function mcpServerScope(
   const assistant = assistantMcpServerIds(threadId);
   // Create image can turn on MCP for one turn. Keep unrelated apps off in that case.
   const scoped = mcpPillOn ? selected : [];
-  const requested = scoped && imageServer ? [...new Set([...scoped, imageServer])] : scoped;
+  const requested = scoped && imageServer ? [...scoped, imageServer] : scoped;
   const ids = assistant && requested ? requested.filter((id) => assistant.includes(id)) : requested ?? assistant;
-  return ids ? { mcp_server_ids: ids } : {};
+  return ids ? { mcp_server_ids: boundedMcpServerIds(ids, imageServer) } : {};
 }
 
 function displayModelName(id: string | null | undefined): string | undefined {

@@ -430,7 +430,7 @@ export function useMcpMenu({
     if (store.mcpChatEpoch !== chatEpoch || store.activeProjectId !== projectId) return false;
     if (enabled) {
       // Another preset may have finished while this one was being created.
-      store.includeMcpServer(target.id);
+      return store.includeMcpServer(target.id);
     } else {
       const ids = store.mcpChatServerIds ?? servers.filter(checked).map((server) => server.id);
       store.selectMcpServers(ids.filter((id) => id !== target.id));
