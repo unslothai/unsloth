@@ -38274,6 +38274,36 @@ class LlamaCppBackend:
                                             )
                                         )
                                     break
+                            if (
+                                not _slot_cands
+                                and _qwen4_ctx_shrink
+                                and not explicit_ctx
+                                and (
+                                    getattr(self, "_qsa_compact", False)
+                                    or getattr(self, "_inkling2_seqs", False)
+                                )
+                                and _target_placements
+                            ):
+                                # With the big-ubatch pins the drafter's context shrink can keep every
+                                # slot where today's plan dropped slots for more context: context comes
+                                # first, so take the fewer slots whenever they reach further.
+                                _n, _ctx_c, _budget_c, _ckpts_c = _target_placements[0]
+                                _best = max(
+                                    (
+                                        (_ctx_with_drafter(_n, _ctx_c, _budget_c, _s, _ckpts_c), _s)
+                                        for _s in range(n_parallel - 1, 0, -1)
+                                    ),
+                                    default = (0, 0),
+                                )
+                                if _best[0] > _qwen4_ctx_shrink[1]:
+                                    _slot_cands = [
+                                        (
+                                            _best[1],
+                                            _best[0],
+                                            _ctx_c,
+                                            _slot_ctx_reach(_n, _budget_c, _best[1], _ckpts_c),
+                                        )
+                                    ]
                             _slot_strict_cands = list(_slot_cands)
                             if _slot_near_on:
                                 _slot_cands = _mtp_slot_near_admit(_slot_cands, _slot_near)
