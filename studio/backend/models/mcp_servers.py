@@ -42,6 +42,7 @@ SlackPermissions = Annotated[
 
 
 class McpServerCreate(BaseModel):
+    pending_setup: bool = False
     display_name: str
     url: str
     headers: Optional[dict[str, str]] = None
@@ -58,6 +59,8 @@ class McpServerCreate(BaseModel):
 
 
 class McpServerUpdate(BaseModel):
+    disable_tools: DisabledTools = Field(default_factory = list)
+    enable_tools: DisabledTools = Field(default_factory = list)
     display_name: Optional[str] = None
     url: Optional[str] = None
     # Absent in request body = leave as-is; null = drop all headers; dict = set.
@@ -290,6 +293,7 @@ class McpGoogleClientUpdate(BaseModel):
 
 
 class McpOAuthStart(BaseModel):
+    edits: Optional[McpServerUpdate] = None
     callback_url: StrictStr = Field(min_length = 1, max_length = 2048)
     fresh: bool = False
 

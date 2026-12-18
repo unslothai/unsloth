@@ -650,7 +650,22 @@ async def list_research_search_tools(
     ]
 
 
+def _replace_pending(name: str, url: str, connector_id: str | None) -> None:
+    for row in mcp_servers_db.list_servers():
+        if (
+            row.get("pending_setup")
+            and not row.get("oauth_session")
+            and row["created_at"] == row["updated_at"]
+            and (row["display_name"], row["url"], row.get("connector_id"))
+            == (name, url, connector_id)
+        ):
+            mcp_connectors.cancel_server_flows(row["id"])
+            mcp_servers_db.delete_server(row["id"])
+            invalidate_tool_cache(row["id"])
+
+
 @router.post("/", response_model = McpServerResponse, status_code = 201)
+@serialize_mcp_server_mutation
 async def create_mcp_server(
     payload: McpServerCreate,
     current_subject: str = Depends(get_current_subject),
@@ -687,13 +702,19 @@ async def create_mcp_server(
     if use_oauth and client_id and not client_secret and mcp_connectors.is_google(connector_id):
         client_secret = mcp_connectors.saved_google_secret(client_id, mcp_servers_db.list_servers())
 
+    if payload.pending_setup:
+        if not use_oauth or payload.oauth_flow != OAUTH_FLOW_WEB:
+            raise HTTPException(status_code = 400, detail = "Only web sign-in can be pending.")
+        _replace_pending(display_name, url, connector_id)
     server_id = uuid.uuid4().hex[:16]
     mcp_servers_db.create_server(
         id = server_id,
         display_name = display_name,
+        pending_setup = ("on" if payload.is_enabled else "off") if payload.pending_setup else None,
+        disabled_tools_json = _disabled_tools_json(payload.disabled_tools),
         url = url,
         headers_json = json.dumps(headers) if headers else None,
-        is_enabled = payload.is_enabled,
+        is_enabled = payload.is_enabled and not payload.pending_setup,
         use_oauth = use_oauth,
         image_input_mappings_json = _mappings_json(payload.image_input_mappings),
         oauth_client_id = client_id,
@@ -703,10 +724,6 @@ async def create_mcp_server(
         slack_permissions = _slack_permissions(payload.slack_permissions),
         oauth_flow = payload.oauth_flow if use_oauth else None,
     )
-    if payload.disabled_tools:
-        mcp_servers_db.update_server(
-            server_id, {"disabled_tools_json": _disabled_tools_json(payload.disabled_tools)}
-        )
     return _row_to_response(mcp_servers_db.get_server(server_id))
 
 
@@ -785,19 +802,17 @@ async def _retire_oauth_grant(server: dict) -> None:
     await clear_oauth_tokens_async(server["url"], **storage)
 
 
-@router.put("/{server_id}", response_model = McpServerResponse)
-@serialize_mcp_server_mutation
-async def update_mcp_server(
-    server_id: str,
-    payload: McpServerUpdate,
-    current_subject: str = Depends(get_current_subject),
-    via_api_key: ViaApiKey = False,
-    no_credential: WithoutCredential = False,
-):
-    old = mcp_servers_db.get_server(server_id)
-    if not old:
-        raise HTTPException(status_code = 404, detail = "MCP server not found")
+def _validated_edits(
+    old: dict, payload: McpServerUpdate, via_api_key: bool, no_credential: bool
+) -> dict:
     changes = _changes_from_payload(payload)
+    if payload.disable_tools or payload.enable_tools:
+        if "disabled_tools" in payload.model_fields_set:
+            raise HTTPException(status_code = 400, detail = "Use either a tool list or tool changes.")
+        disabled = (disabled_tool_names(old) - set(payload.enable_tools)) | set(
+            payload.disable_tools
+        )
+        changes["disabled_tools_json"] = _disabled_tools_json(disabled)
     restored = _restore_masked_token(
         old,
         changes.get("url", old["url"]),
@@ -869,6 +884,22 @@ async def update_mcp_server(
         and _http_origin(changes["url"]) != _http_origin(old["url"])
     ):
         changes["headers_json"] = None
+    return changes
+
+
+@router.put("/{server_id}", response_model = McpServerResponse)
+@serialize_mcp_server_mutation
+async def update_mcp_server(
+    server_id: str,
+    payload: McpServerUpdate,
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: ViaApiKey = False,
+    no_credential: WithoutCredential = False,
+):
+    old = mcp_servers_db.get_server(server_id)
+    if not old:
+        raise HTTPException(status_code = 404, detail = "MCP server not found")
+    changes = _validated_edits(old, payload, via_api_key, no_credential)
     changed = {
         k for k in changes.keys() & TOOL_CACHE_INVALIDATING_FIELDS if changes[k] != old.get(k)
     }
@@ -899,6 +930,9 @@ async def update_mcp_server(
             is_stdio(current["url"]) or is_stdio(changes.get("url", current["url"]))
         ):
             require_ui_session_for_local_commands(via_api_key)
+    if old.get("pending_setup"):
+        mcp_connectors.cancel_server_flows(server_id)
+        changes["pending_setup"] = None
     mcp_servers_db.update_server(server_id, changes)
     if changed - {"is_enabled"}:
         invalidate_tool_cache(server_id)
@@ -1593,10 +1627,17 @@ def _oauth_row_or_404(server_id: str) -> dict:
 
 
 @serialize_mcp_server_mutation
-async def _on_signed_in(server: dict, tools, session: Optional[str]) -> None:
+async def _on_signed_in(
+    server: dict,
+    tools,
+    session: Optional[str],
+    staged: Optional[dict] = None,
+) -> None:
     if not _row_still_matches(server["id"], server, ignore = frozenset({"is_enabled"})):
         raise mcp_connectors.SignInError("Connector settings changed. Please sign in again.")
     if session is None:
+        if staged:
+            raise mcp_connectors.SignInError("The replacement did not complete sign-in.")
         changes = dict.fromkeys(
             ("oauth_flow", "oauth_session", "oauth_client_id", "oauth_client_secret"), None
         )
@@ -1604,6 +1645,9 @@ async def _on_signed_in(server: dict, tools, session: Optional[str]) -> None:
         tools.use_oauth, tools.oauth_session = False, None
     else:
         changes = {"oauth_flow": OAUTH_FLOW_WEB, "oauth_session": session}
+    if server.get("pending_setup"):
+        changes.update(is_enabled = server["pending_setup"] == "on", pending_setup = None)
+    changes.update(staged or {})
     mcp_servers_db.update_server(server["id"], changes)
     invalidate_tool_cache(server["id"])
     cache_tools(server["id"], tools)
@@ -1624,6 +1668,29 @@ async def start_oauth_sign_in(
             status_code = 403, detail = "Sign in to connected apps from the Unsloth UI."
         )
     server = _oauth_row_or_404(server_id)
+    original = server
+    staged = None
+    if payload.edits:
+        if not payload.edits.model_fields_set <= {
+            "display_name",
+            "url",
+            "oauth_client_id",
+            "oauth_client_secret",
+            "slack_permissions",
+        }:
+            raise HTTPException(status_code = 400, detail = "Unsupported sign-in edit.")
+        staged = _validated_edits(original, payload.edits, False, False)
+        if is_stdio(staged.get("url", original["url"])) or not staged.get("use_oauth", True):
+            raise HTTPException(status_code = 400, detail = "Expected a remote OAuth server.")
+        server = {**original, **staged}
+
+    async def commit(candidate, tools, session):
+        # Sign in with the candidate but compare and retire the actual previous grant.
+        await _on_signed_in(original, tools, session, staged)
+
+    async def retire_previous(candidate):
+        await _retire_oauth_grant(original)
+
     try:
         redirect_uri = mcp_connectors.validate_callback_url(payload.callback_url)
     except ValueError as exc:
@@ -1632,8 +1699,8 @@ async def start_oauth_sign_in(
         server,
         redirect_uri,
         fresh = payload.fresh,
-        on_connected = _on_signed_in,
-        retire_grant = _retire_oauth_grant,
+        on_connected = commit,
+        retire_grant = retire_previous,
     )
     return flow.public()
 

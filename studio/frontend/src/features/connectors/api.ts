@@ -64,10 +64,11 @@ export function startConnectorSignIn(
   serverId: string,
   callbackUrl: string,
   fresh = false,
+  edits?: Record<string, unknown>,
 ): Promise<SignInFlow> {
   return mcpRequest(`/${serverId}/oauth/start`, {
     method: "POST",
-    body: { callback_url: callbackUrl, fresh },
+    body: { callback_url: callbackUrl, fresh, edits },
   });
 }
 
