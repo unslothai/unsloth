@@ -5451,7 +5451,28 @@ export function ComposerModelPicker({
       renderOffer(row)
     ) : quantsOpen || (partials.length > 0 && !row.favoriteQuant) ? (
       <Fragment key={`quants:${row.key}`}>
-        {quantsOpen ? renderDeviceQuants(row, onDisk) : null}
+        {quantsOpen ? (
+          // Memoized like the row: a hover or one row's update answer re-renders the picker, and
+          // every open quant list re-rendered with it, each quant with its own menu and tooltips.
+          <MemoRow
+            deps={[
+              row,
+              onDisk,
+              chosen,
+              activeVariant,
+              quantBudget,
+              source,
+              pinned,
+              canEject,
+              servedId,
+              cachedGgufById,
+              cachedModelById,
+              inventory.refreshInventory,
+              t,
+            ]}
+            render={() => renderDeviceQuants(row, onDisk)}
+          />
+        ) : null}
         {quantsOpen || !manyQuants
           ? partials.length > 0
             ? renderPartialQuants(row, partials)
