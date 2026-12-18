@@ -272,7 +272,7 @@ def _needs_i64(*tensors):
 
 
 def _tensor_version(t):
-    # In-place edits bump _version; inference tensors have none and cannot be edited outside inference mode.
+    # Inference tensors have no _version and can only be edited in inference mode, so -1 is safe.
     return None if t is None else (-1 if t.is_inference() else t._version)
 
 
@@ -292,7 +292,7 @@ def _has_strided_inputs(packed, qs):
 
 def _launch_args(packed, qs):
     """``((P, S, Z, G), (N, K, KP), strides, constexprs)``, cached on the quant state (decode is launch bound)."""
-    # Identity checks only: the cached args hold these tensors, so in-place edits are read at launch.
+    # Cached args alias these tensors, so in-place edits are seen at launch without a version check.
     cached = qs._launch
     if (
         cached is not None
@@ -303,7 +303,7 @@ def _launch_args(packed, qs):
     ):
         return cached[4]
     if _has_strided_inputs(packed, qs):
-        # Contiguous copies would go stale on an in-place edit of the original: never cache them.
+        # Contiguous copies would go stale on in-place edits; never cache them.
         return _make_launch_args(packed, qs, store = False)
     args = _make_launch_args(packed, qs, store = True)
     qs._launch = (packed.data_ptr(), qs.scale, qs.zero_point, qs.g_idx, args)
@@ -808,7 +808,7 @@ def int4_unpack(packed, qs):
 
 def _fast_args(packed, qs):
     """Cached fused-kernel call for a repacked weight, self-checked once per (layout, device, zero points, dtype)."""
-    # The call holds repacked copies of the scales and zero points: an in-place edit (version bump) invalidates it.
+    # The call holds repacked scale/zero-point copies, so an in-place edit (version bump) makes it stale.
     scale, zp = qs.scale, qs.zero_point
     fast = qs._fast
     if (
@@ -1072,7 +1072,7 @@ def int4_matmul(
                 enable_fp_fusion = True,
             )
     else:
-        # Reuse the compiled kernel (half the JIT launch cost); Triton specializes on ==1 and 16-divisibility.
+        # Triton specializes on ==1 and 16-divisibility; the key must mirror those.
         key = (
             x.device.index,
             M,
