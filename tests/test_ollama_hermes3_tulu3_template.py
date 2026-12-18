@@ -1,19 +1,29 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Hermes-3 gets the ChatML Ollama template and Tulu-3 is not given the Llama-3.1 one."""
+"""Hermes-3 exports a ChatML Modelfile and Tulu-3 is not given the Llama-3.1 one."""
 
+import ast
+import importlib.util
 import os
-import runpy
 
 import pytest
 
-MAPPERS_PATH = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    "unsloth",
-    "ollama_template_mappers.py",
-)
-MAPPER = runpy.run_path(MAPPERS_PATH)["MODEL_TO_OLLAMA_TEMPLATE_MAPPER"]
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_SAVE = os.path.join(_ROOT, "unsloth", "save.py")
+
+
+def _load(*parts):
+    """stdlib-only modules, so they load without save.py's GPU import chain."""
+    path = os.path.join(_ROOT, *parts)
+    spec = importlib.util.spec_from_file_location("_m_" + parts[-1][:-3], path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+MAPPERS = _load("unsloth", "ollama_template_mappers.py")
+STUDIO = _load("studio", "backend", "utils", "datasets", "model_mappings.py")
 
 HERMES3 = [
     "unsloth/Hermes-3-Llama-3.1-8B-bnb-4bit",
@@ -35,20 +45,65 @@ TULU3 = [
 ]
 
 
+def _create_ollama_modelfile():
+    with open(_SAVE, encoding = "utf-8") as f:
+        source = f.read()
+    node = next(
+        n
+        for n in ast.parse(source).body
+        if isinstance(n, ast.FunctionDef) and n.name == "create_ollama_modelfile"
+    )
+    namespace = {
+        "OLLAMA_TEMPLATES": MAPPERS.OLLAMA_TEMPLATES,
+        "MODEL_TO_OLLAMA_TEMPLATE_MAPPER": MAPPERS.MODEL_TO_OLLAMA_TEMPLATE_MAPPER,
+    }
+    exec(compile(ast.get_source_segment(source, node), _SAVE, "exec"), namespace)
+    return namespace["create_ollama_modelfile"]
+
+
+class _Tokenizer:
+    def __init__(
+        self,
+        eos_token,
+        ollama_modelfile = None,
+    ):
+        self.eos_token = eos_token
+        self._ollama_modelfile = ollama_modelfile
+
+
 @pytest.mark.parametrize("name", HERMES3)
-def test_hermes3_uses_chatml(name):
-    # Hermes-3 is trained on ChatML (<|im_start|>), not the Llama-3.1 header format.
-    assert MAPPER[name] == "chatml"
-    assert MAPPER[name.lower()] == "chatml"
+def test_hermes3_modelfile_is_chatml_with_tools(name):
+    # A freshly loaded checkpoint (as Studio export does) carries no chosen Ollama template.
+    for model in (name, name.lower()):
+        modelfile = _create_ollama_modelfile()(_Tokenizer("<|im_end|>"), model, "./m.gguf")
+        assert modelfile.startswith("\nFROM ./m.gguf\n")
+        assert "<|im_start|>user\n{{ .Content }}<|im_end|>" in modelfile
+        assert "<tools>" in modelfile and "<tool_call>" in modelfile
+        assert "<|start_header_id|>" not in modelfile and "<|eot_id|>" not in modelfile
+        assert 'PARAMETER stop "<|im_end|>"' in modelfile
+        assert "temperature" not in modelfile
 
 
 @pytest.mark.parametrize("name", TULU3)
-def test_tulu3_is_not_given_the_llama31_template(name):
-    # Tulu-3 uses <|user|>/<|assistant|>. No matching template exists, so skip rather than
-    # write a Modelfile with the wrong prompt format and stop tokens.
-    assert MAPPER.get(name) != "llama-3.1"
-    assert MAPPER.get(name.lower()) != "llama-3.1"
+def test_tulu3_skips_instead_of_writing_llama31(name):
+    create = _create_ollama_modelfile()
+    for model in (name, name.lower()):
+        assert MAPPERS.MODEL_TO_OLLAMA_TEMPLATE_MAPPER.get(model) is None
+        assert create(_Tokenizer("<|end_of_text|>"), model, "./m.gguf") is None
+        # A template picked in-session with get_chat_template still wins.
+        chosen = MAPPERS.OLLAMA_TEMPLATES["llama-3.1"]
+        assert "<|start_header_id|>" in create(_Tokenizer("<|eot_id|>", chosen), model, ".")
+
+
+def test_studio_trains_with_the_template_the_modelfile_uses():
+    # Studio fine-tunes with its own mapping and exports with the Ollama one; they must agree.
+    for name in HERMES3:
+        assert STUDIO.MODEL_TO_TEMPLATE_MAPPER[name.lower()] == "chatml"
+    for name in TULU3:
+        assert name.lower() not in STUDIO.MODEL_TO_TEMPLATE_MAPPER
 
 
 def test_llama31_instruct_keeps_its_template():
-    assert MAPPER["meta-llama/Llama-3.1-8B-Instruct"] == "llama-3.1"
+    assert (
+        MAPPERS.MODEL_TO_OLLAMA_TEMPLATE_MAPPER["meta-llama/Llama-3.1-8B-Instruct"] == "llama-3.1"
+    )
