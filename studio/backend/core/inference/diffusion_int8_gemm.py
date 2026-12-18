@@ -1818,6 +1818,12 @@ def _lost_after(index: int, owner: Any, logger: Any, missed: tuple) -> int:
     won = _defer_after(index, owner)
     back = 0
     for module, rec, key in missed:
+        if not _cutlass_fused(index, *key) and key in (_CUT_HUGE_UNSEEN.get(index) or {}):
+            # main raced the 16384-row point at load; the stock forward never asks for it (``_huge_later``)
+            try:
+                won += int(_huge_unit_run(index, key, int(key[0]), int(key[1])) or 0)
+            except Exception:  # noqa: BLE001 - the shape keeps cuBLAS
+                pass
         if _cutlass_fused(index, *key):
             continue
         d = getattr(module, "__dict__", {})

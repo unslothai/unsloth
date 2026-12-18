@@ -372,6 +372,21 @@ def test_a_shape_no_tile_won_goes_back_to_the_stock_forward(monkeypatch):
     assert lost[0].__dict__[g8._REC][4] is False  # main never put a lost shape on the op
 
 
+def test_a_shape_that_lost_4096_rows_still_races_its_16384_row_point(monkeypatch):
+    table: dict = {}
+    raced = _env(monkeypatch, table, winners = {96: {512: None, 4096: None, 16384: 2}})
+    _rtx3060()
+    lost = _rec(n = 96)
+    lost[0].__dict__[g8._REC] = (lost[1][0], lost[1][1], False, lost[1][3], True)
+    _image_load(0, [lost])
+    _wait_state("done")
+    # the stock forward never calls ``_huge_later``: main raced this point at load, so the held race does too
+    assert (96, 16384, True) in raced
+    assert g8._CUT_PLAN[0][_key(96)][16384] == 2
+    assert lost[0].__dict__[g8._REC][4] is True
+    assert table["ck"][repr(_key(96))]["16384"] == 2
+
+
 def test_a_failed_load_drops_its_held_race(monkeypatch):
     table: dict = {}
     raced = _env(monkeypatch, table)
