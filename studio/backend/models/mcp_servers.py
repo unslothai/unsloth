@@ -184,6 +184,8 @@ class DiscordApp(BaseModel):
 
 
 class McpServerProbeResult(BaseModel):
+    telegram_webhook: bool = False
+    access_refused: bool = False
     discord_app: Optional[DiscordApp] = None
     sign_in_required: bool = False
     ok: bool

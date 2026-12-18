@@ -1684,6 +1684,125 @@ def test_discord_probe_with_masked_token(provider_api):
     assert result.ok and result.tool_count == 4
 
 
+def test_bot_delivery_mode_and_refusal_change_the_inventory(provider_api, monkeypatch):
+    from .fixtures.mcp_provider_api import TELEGRAM_TOKEN, http
+
+    row = _add(
+        display_name = "Telegram",
+        url = mcp_connectors.TELEGRAM_URL,
+        connector_id = "telegram",
+        headers = {"Authorization": "Bot " + TELEGRAM_TOKEN},
+    )
+
+    def refresh():
+        return asyncio.run(routes.refresh_mcp_server_tools(row.id, current_subject = "u"))
+
+    provider_api.telegram_webhook = True
+    result = refresh()
+    assert result.telegram_webhook and result.tool_count == 1
+    assert [t["name"] for t in mcp_client.get_cached_tools(row.id)] == ["send_message"]
+    assert not any(r.url.path.endswith("/getUpdates") for r in provider_api.requests)
+    provider_api.telegram_webhook = False
+    assert refresh().tool_count == 3
+    with monkeypatch.context() as patch:
+        patch.setattr(provider_api, "handle", lambda req: http.Response(429, json = {}))
+        assert not refresh().ok and len(mcp_client.get_cached_tools(row.id)) == 3
+        patch.setattr(provider_api, "handle", lambda req: http.Response(401, json = {}))
+        # A live tool can be the first place revocation is observed.
+        assert "401" in _chat(row.id, "list_chats")
+        assert mcp_client.get_cached_tools(row.id) is None
+        assert refresh().access_refused
+        assert mcp_client.get_cached_tools(row.id) is None
+        assert "401" in mcp_client.probe_refusal(row.id)
+    assert refresh().tool_count == 3 and not mcp_client.probe_refusal(row.id)
+
+
+@pytest.mark.parametrize("refused", [True, False])
+def test_refresh_cannot_overwrite_a_replacement_after_the_worker_returns(
+    studio, monkeypatch, refused
+):
+    server_id = _add(display_name = "Open", url = "https://open.example/mcp").id
+    row = mcp_servers_db.get_server(server_id)
+    mcp_client.cache_tools(server_id, [{"name": "old"}])
+    replacement = [{"name": "replacement"}]
+
+    async def discover(server):
+        if refused:
+            raise mcp_client.McpAccessRefused(401)
+        return [{"name": "stale"}]
+
+    to_thread = asyncio.to_thread
+
+    async def replace_before_resume(fn, *args):
+        result = await to_thread(fn, *args)
+        # Interleave the edit between the worker finishing and the coroutine resuming.
+        mcp_servers_db.update_server(server_id, {"headers_json": '{"Authorization":"new"}'})
+        mcp_client.invalidate_tool_cache(server_id)
+        mcp_client.cache_tools(server_id, replacement)
+        return result
+
+    monkeypatch.setattr(tools_module, "_discover_mcp_tools", discover)
+    monkeypatch.setattr(asyncio, "to_thread", replace_before_resume)
+    asyncio.run(tools_module._refresh_mcp_tools(row))
+    assert mcp_client.get_cached_tools(server_id) == replacement
+    assert not mcp_client.probe_refusal(server_id)
+    assert not mcp_client.in_failure_cooloff(server_id)
+
+
+def test_late_bot_refusal_keeps_the_replacement_inventory(studio, monkeypatch):
+    from core.inference.mcp_providers import _Telegram
+    from .fixtures.mcp_provider_api import TELEGRAM_TOKEN
+
+    url = mcp_connectors.TELEGRAM_URL
+    headers = {"Authorization": "Bot " + TELEGRAM_TOKEN}
+    row = _add(display_name = "Telegram", url = url, connector_id = "telegram", headers = headers)
+    old = mcp_servers_db.list_servers()
+    replacement = [{"name": "send_message"}]
+    mcp_servers_db.update_server(
+        row.id, {"headers_json": json.dumps({"Authorization": "Bot 123:" + "x" * 30})}
+    )
+    mcp_client.invalidate_tool_cache(row.id)
+    mcp_client.cache_tools(row.id, replacement)
+    # The worker enumerated servers just before the user replaced the token.
+    monkeypatch.setattr(mcp_servers_db, "list_servers", lambda: old)
+    with pytest.raises(mcp_client.BotTokenRefused):
+        asyncio.run(_Telegram(headers).refused(url))
+    assert mcp_client.get_cached_tools(row.id) == replacement
+    assert not mcp_client.probe_refusal(row.id)
+    assert not mcp_client.in_failure_cooloff(row.id)
+
+
+def test_workbook_preserves_sheet_names_formulas_and_zero():
+    import io
+    import zipfile
+    from core.inference.mcp_provider_files import _text
+
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        archive.writestr(
+            "xl/workbook.xml",
+            '<workbook xmlns:r="urn:r"><sheet r:id="r1" name="Invoice"/><sheet r:id="r2" name="Other"/></workbook>',
+        )
+        archive.writestr(
+            "xl/_rels/workbook.xml.rels",
+            '<Relationships><Relationship Id="r1" Target="/xl/worksheets/sheet1.xml"/><Relationship Id="r2" Target="worksheets/sheet2.xml"/></Relationships>',
+        )
+        archive.writestr(
+            "xl/worksheets/sheet1.xml", '<worksheet><c r="B4"><f>SUM(B2:B3)</f><v/></c></worksheet>'
+        )
+        archive.writestr(
+            "xl/worksheets/sheet2.xml",
+            '<worksheet><c r="C1"><f>1-1</f><v>0</v></c>'
+            '<c r="C2" t="str"><f>IF(TRUE,"","x")</f><v/></c></worksheet>',
+        )
+    assert _text(data.getvalue()).splitlines() == [
+        "Invoice",
+        "B4 =SUM(B2:B3) [cached result unavailable]",
+        "Other",
+        "C1 0",
+    ]
+
+
 def test_discord_bot_chat_and_access(provider_api):
     url = mcp_connectors.DISCORD_URL
     with pytest.raises(ValueError):

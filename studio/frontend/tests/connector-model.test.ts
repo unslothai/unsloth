@@ -132,6 +132,14 @@ test("status walks off, sign-in, failure and connected", () => {
   assert.equal(connectorStatus(t, off, { probe: { ok: true, toolCount: 2, error: null, checkedAt: 1 } }).label, "Connected");
 });
 
+test("webhook delivery shows limited capabilities", () => {
+  const limited = connectorStatus(t, server({ use_oauth: false }), {
+    probe: { telegramWebhook: true, ok: true, toolCount: 1, checkedAt: 1, error: null },
+  });
+  assert.equal(limited.tone, "warn");
+  assert.match(limited.detail ?? "", /webhook/);
+});
+
 test("only http(s) sign-in pages are opened", () => {
   assert.equal(isSafeAuthorizationUrl("https://www.notion.so/install-integration?x=1"), true);
   assert.equal(isSafeAuthorizationUrl("javascript:alert(1)"), false);

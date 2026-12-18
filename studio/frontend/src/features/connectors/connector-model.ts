@@ -203,6 +203,7 @@ export function buildConnectorGallery(
 }
 
 export interface ConnectorProbe {
+  telegramWebhook?: boolean;
   discordApp?: McpServerProbeResult["discord_app"];
   ok: boolean;
   toolCount: number;
@@ -247,6 +248,9 @@ export function connectorStatus(
   if (probe && !probe.ok) {
     const message = (probe.error ?? "").trim() || t("settings.connectors.failed");
     return { tone: "error", label: t("settings.connectors.failed"), detail: message, full: message, action: "check" };
+  }
+  if (probe?.telegramWebhook) {
+    return { tone: "warn", label: "Send only", detail: "Telegram webhook active", action: "check" };
   }
   if (probe) {
     return {
