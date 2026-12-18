@@ -6163,10 +6163,9 @@ def _auto_mode_drops_mtp(
     return req_mode == "auto" and size_b is not None and size_b < _MTP_MIN_SIZE_B
 
 
-# unslothai/llama.cpp prebuilts up to this upstream build (the b13171-mix releases) crash on any NemoChonk
-# draft-mtp launch, so Auto skips MTP there; upstream builds, newer prebuilts and forced MTP keep it.
-# Remove once no supported install can still be on an affected prebuilt.
-_NEMOCHONK_MTP_LAST_BAD_PREBUILT_BUILD = 13171
+# The b13171-mix-8dc11a8 prebuilt (r14) crashes on any NemoChonk draft-mtp launch, so Auto skips MTP there.
+# Exact tags only: every fork release reuses the b13171 base. Upstream builds and forced MTP keep it.
+_NEMOCHONK_MTP_BROKEN_RELEASES = frozenset({"b13171-mix-8dc11a8"})
 # glm5next (upstream glm5-next): MTP covers only the NextN block, so Auto keeps MTP and the fit reserves no copy; old builds retry without speculation.
 _MLA_MTP_FAST_ARCHS = frozenset({"glm5next", "glm5-next"})
 # Smallest context Auto shrinks to so a fast MLA head still launches.
@@ -16633,7 +16632,7 @@ class LlamaCppBackend:
         return build
 
     def _auto_mtp_crashes_prebuilt(self, binary: Optional[str] = None) -> bool:
-        """NemoChonk on an Unsloth prebuilt at or below _NEMOCHONK_MTP_LAST_BAD_PREBUILT_BUILD (unknown build counts)."""
+        """NemoChonk on a prebuilt release in _NEMOCHONK_MTP_BROKEN_RELEASES; no marker or any other tag keeps MTP."""
         if getattr(self, "_architecture", None) != "nemochonk":
             return False
         try:
@@ -16641,19 +16640,11 @@ class LlamaCppBackend:
 
             binary = self._exec_path_for_launch(binary or self._find_llama_server_binary())
             marker = read_install_marker(binary) or {}
-            repos = {marker.get(k) for k in ("binary_repo", "published_repo", "source_repo")}
-            tags = [
-                str(marker.get(k) or "")
-                for k in ("binary_release_tag", "release_tag", "upstream_tag")
-            ]
-            tag_builds = [int(m.group(1)) for m in map(_FORK_RELEASE_TAG_RE.match, tags) if m]
-            if _CUDA_SPARSE_QUANT_KV_REPO not in repos and not tag_builds:
-                return False
-            build = self.probe_build_number(binary) or next(iter(tag_builds), None)
+            tag = marker.get("binary_release_tag") or marker.get("release_tag") or marker.get("tag")
         except Exception as exc:  # noqa: BLE001 -- unknown install: keep MTP
             logger.debug("NemoChonk MTP prebuilt probe failed: %s", exc)
             return False
-        return build is None or build <= _NEMOCHONK_MTP_LAST_BAD_PREBUILT_BUILD
+        return isinstance(tag, str) and tag.strip() in _NEMOCHONK_MTP_BROKEN_RELEASES
 
     @classmethod
     def reserves_micro_batch_outputs(cls, binary: Optional[str] = None) -> bool:
