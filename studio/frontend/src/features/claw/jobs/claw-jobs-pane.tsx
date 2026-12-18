@@ -66,7 +66,7 @@ const TIME_LIMITS = [5, 10, 15, 30, 60, 120];
 const SCHEDULE_COLUMN = "hidden w-36 shrink-0 truncate @3xl/jobs:block";
 const NEXT_COLUMN = "hidden w-32 shrink-0 truncate @3xl/jobs:block";
 const DELIVER_COLUMN = "hidden w-48 shrink-0 @3xl/jobs:block";
-const ACTIONS_COLUMN = "flex min-w-[4.75rem] shrink-0 items-center justify-end gap-1";
+const ACTIONS_COLUMN = "flex min-w-[calc(4.75rem*var(--ui-space-scale,1))] shrink-0 items-center justify-end gap-1";
 
 function useWhen(): (ms: number | null) => string {
   const zone = useClawStore((state) => state.status?.timezone) || undefined;
