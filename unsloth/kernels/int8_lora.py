@@ -1266,10 +1266,11 @@ def _dgrad_mm(
 _XQ = [None]
 
 
-def _xq_drop(ref):
-    entry = _XQ[0]
+def _xq_drop(ref, _cache = _XQ):
+    # The cache is bound here: at interpreter exit this can run after the module's globals were cleared to None.
+    entry = _cache[0]
     if entry is not None and entry[1] is ref:
-        _XQ[0] = None
+        _cache[0] = None
 
 
 def _xq_key(x):
