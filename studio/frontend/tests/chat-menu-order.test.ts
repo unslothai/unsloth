@@ -430,7 +430,7 @@ test("+ menu search also matches each row's label in the UI language, in both co
   for (const key of keys) {
     assert.equal(typeof (en.settings.chat.menu as Record<string, unknown>)[key], "string", key);
   }
-  assert.equal((zhCN.settings.chat.menu as Record<string, string>).webSearch !== undefined, true);
+  assert.equal((zhCN.settings.chat.menu as Record<string, unknown>).webSearch !== undefined, true);
   for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
     assert.match(readSrc(file), /matchesPlusQuery\(key, query, searchLabel\(key\)\)/, file);
   }
