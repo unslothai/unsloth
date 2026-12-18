@@ -165,6 +165,11 @@ import {
 } from "./stores/chat-runtime-store";
 import { useCreateImageStore } from "./stores/create-image-store";
 import {
+  enabledCodeToolNames,
+  isCodeToolEnabled,
+  useCodeToolSelectionStore,
+} from "./stores/code-tool-selection-store";
+import {
   ensureResearchRunFollowed,
   watchResearchRun,
   ingestResearchUpdate,
@@ -1227,7 +1232,15 @@ export function pythonToolRunsInStudio(
   // The effective Code state, as the send path computes it: Full access turns it on locally.
   const codeToolsEnabled = codeToolsOn(state);
   const external = parseExternalModelId(state.params.checkpoint);
-  if (!external) return state.supportsTools && codeToolsEnabled;
+  if (!external) {
+    // The picker can untick Python under an on pill; tool-only attachments then
+    // have no sandbox tool to open them, exactly as chat-adapter sends it.
+    return (
+      state.supportsTools &&
+      codeToolsEnabled &&
+      isCodeToolEnabled(useCodeToolSelectionStore.getState().enabled, "python")
+    );
+  }
   const provider = (
     loadConnectionsEnabled() ? loadExternalProviders() : []
   ).find((p) => p.id === external.providerId);
@@ -1242,6 +1255,9 @@ export function pythonToolRunsInStudio(
   }
   return selectCodeToolNames({
     codeToolsEnabled,
+    allowedLocalTools: enabledCodeToolNames(
+      useCodeToolSelectionStore.getState().enabled,
+    ),
     hostedCodeExecutionForThisTurn: providerSupportsBuiltinCodeExecution(
       provider.providerType,
       external.modelId,

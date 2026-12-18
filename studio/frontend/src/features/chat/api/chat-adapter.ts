@@ -320,6 +320,10 @@ import {
   providerSupportsFastMode,
 } from "../provider-capabilities";
 import { selectCodeToolNames } from "./code-tool-placement";
+import {
+  enabledCodeToolNames,
+  useCodeToolSelectionStore,
+} from "../stores/code-tool-selection-store";
 import { skillToolNames } from "./skill-tools";
 import { useSkillsSwitchStore } from "../stores/skills-switch-store";
 import { noteMcpToolUse } from "../stores/plus-menu-prefs-store";
@@ -2655,7 +2659,7 @@ export async function buildLocalTokenCountExtras(
     enabled_tools: [
       ...(ragOn ? ["search_knowledge_base"] : []),
       ...(toolsEnabled ? ["web_search"] : []),
-      ...(codeToolsEnabled ? ["python", "terminal", "edit_file", "view_image"] : []),
+      ...(codeToolsEnabled ? [...enabledCodeToolNames(useCodeToolSelectionStore.getState().enabled)] : []),
       // match the request gate so token pricing includes only sent skill tools.
       ...skillTools,
       ...browserTools,
@@ -5934,6 +5938,11 @@ export function createOpenAIStreamAdapter(
         hosted: hostedCodeToolsForThisTurn,
       } = selectCodeToolNames({
         codeToolsEnabled,
+        // A queued turn keeps the allowlist it was queued with; the live store
+        // may have moved in another chat since.
+        allowedLocalTools:
+          queuedRunSettings?.allowedLocalTools ??
+          enabledCodeToolNames(useCodeToolSelectionStore.getState().enabled),
         hostedCodeExecutionForThisTurn: codeExecEnabledForThisTurn,
         providerHostsCodeExecution: providerHostsCodeExecution(
           externalProvider?.providerType,
@@ -7898,7 +7907,12 @@ export function createOpenAIStreamAdapter(
                     ...(toolsEnabled ? ["web_search"] : []),
                     ...skillTools,
                     ...(codeToolsEnabled
-                      ? ["python", "terminal", "edit_file", "view_image"]
+                      ? [
+                          ...(queuedRunSettings?.allowedLocalTools ??
+                            enabledCodeToolNames(
+                              useCodeToolSelectionStore.getState().enabled,
+                            )),
+                        ]
                       : []),
                     ...browserTools,
                     ...computerTools,

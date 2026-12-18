@@ -349,7 +349,10 @@ import {
 import { FIND_SKIP_ATTRIBUTE } from "@/features/find-in-page";
 import { translate, useLocale, useT } from "@/i18n";
 import type { TranslationKey } from "@/i18n";
-import { kimiSearchExcludesThinking } from "@/features/chat/provider-capabilities";
+import {
+  kimiSearchExcludesThinking,
+  providerHostsCodeExecution,
+} from "@/features/chat/provider-capabilities";
 import { useRagToolDisabled } from "@/features/chat/hooks/use-rag-tool-disabled";
 import { BypassPermissionsMenuItem } from "@/features/chat/bypass-permissions-menu-item";
 import { MemoryMenuItem } from "@/features/chat/memory-menu-item";
@@ -491,6 +494,7 @@ import {
   useCreateImageStore,
 } from "@/features/chat/stores/create-image-store";
 import { ComputerUseMenuItem, ComputerUsePill } from "@/features/computer-use/lazy-composer-toggle";
+import { CodeToolsPill } from "@/features/chat/code-tools-picker";
 import {
   BranchNextIcon,
   BranchPrevIcon,
@@ -7085,31 +7089,41 @@ const CodeToolsToggle: FC = () => {
   const supportsBuiltinCodeExecution = useChatRuntimeStore(
     (s) => s.supportsBuiltinCodeExecution,
   );
+  const checkpoint = useChatRuntimeStore((s) => s.params.checkpoint);
+  const connectionsEnabled = useExternalProvidersStore(
+    (s) => s.connectionsEnabled,
+  );
+  const externalProvidersAll = useExternalProvidersStore((s) => s.providers);
+  const externalProviders = connectionsEnabled ? externalProvidersAll : [];
+  const externalSelection = parseExternalModelId(checkpoint);
+  const selectedExternalProvider =
+    externalSelection != null
+      ? externalProviders.find((p) => p.id === externalSelection.providerId)
+      : undefined;
+  // The store keeps no providerHostsCodeExecution field; derive it from the
+  // checkpoint the way connectionOwnsCodeSandbox does. No external selection
+  // (or an unresolved provider) means the pill runs local tools, as there.
+  const providerHostsCodeExec =
+    externalSelection != null &&
+    (!selectedExternalProvider ||
+      providerHostsCodeExecution(
+        selectedExternalProvider.providerType,
+        selectedExternalProvider.baseUrl,
+        selectedExternalProvider.apiType,
+      ));
   const codeToolsEnabled = useChatRuntimeStore(codeToolsOn);
   const setCodeToolsEnabled = useChatRuntimeStore((s) => s.setCodeToolsEnabled);
   const disabled = modelLoaded && !(supportsTools || supportsBuiltinCodeExecution);
 
   return (
-    <button
-      type="button"
+    <CodeToolsPill
+      active={codeToolsEnabled}
       disabled={disabled}
-      onClick={() => setCodeToolsEnabled(!codeToolsEnabled)}
-      className="composer-pill-btn"
-      data-pill-label="Tools"
-      data-active={codeToolsEnabled && !disabled ? "true" : "false"}
-      aria-label={
-        codeToolsEnabled ? t("chatComposer.disableTools") : t("chatComposer.enableTools")
-      }
-    >
-      <PillGlyph>
-        <HugeiconsIcon
-          icon={CodeIcon}
-          className="size-[calc(18.5px*var(--ui-space-scale,1))]"
-          strokeWidth={2}
-        />
-      </PillGlyph>
-      <span>{t("settings.chat.menu.tools")}</span>
-    </button>
+      onToggle={() => setCodeToolsEnabled(!codeToolsEnabled)}
+      // A sandbox-owning provider runs hosted code_execution from this pill;
+      // the local picker must not switch that on as a side effect.
+      pickerEnablesPill={!providerHostsCodeExec}
+    />
   );
 };
 

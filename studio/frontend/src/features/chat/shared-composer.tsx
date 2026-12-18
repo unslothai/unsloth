@@ -176,6 +176,7 @@ import { StopIcon } from "@/lib/media-control-icons";
 import { useNavigate } from "@tanstack/react-router";
 import { useChatActive } from "./runtime-provider";
 import { ToolCallsPausedNotice } from "./tool-calls-paused-notice";
+import { CodeToolsPill } from "./code-tools-picker";
 import { useChatProjectScope } from "./chat-project-scope";
 import { claimThreadCreation } from "./utils/chat-thread-creation-claim";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -1041,6 +1042,16 @@ export function SharedComposer({
   const codeDisabled =
     (modelLoaded && (isGeminiImageTier || !canRunCode)) ||
     imageModeDisablesCode;
+  // Picking a local tool may only switch the pill on when the pill runs local
+  // tools here; on a sandbox-owning provider it would enable hosted execution
+  // the picker does not represent. A local model always runs local tools.
+  const pickerEnablesPill =
+    !isExternalModel ||
+    !providerHostsCodeExecution(
+      selectedExternalProvider?.providerType,
+      selectedExternalProvider?.baseUrl,
+      selectedExternalProvider?.apiType,
+    );
   // Fetch pill: Anthropic-only (web_fetch_20250910 / web_fetch_20260209).
   const webFetchDisabled = !modelLoaded || !supportsBuiltinWebFetch;
   const showWebFetchPill = supportsBuiltinWebFetch;
@@ -3172,28 +3183,13 @@ export function SharedComposer({
               </PillGlyph>
               <span>{t("chatComposer.searchPill")}</span>
             </button>
-            <button
-              type="button"
+            <CodeToolsPill
+              active={codeToolsEnabled}
               disabled={codeDisabled}
-              onClick={() => setCodeToolsEnabled(!codeToolsEnabled)}
-              className="composer-pill-btn"
-              data-pill-label="Tools"
-              data-active={codeToolsEnabled && !codeDisabled ? "true" : "false"}
-              aria-label={
-                codeToolsEnabled
-                  ? t("chatComposer.disableTools")
-                  : t("chatComposer.enableTools")
-              }
-            >
-              <PillGlyph>
-                <HugeiconsIcon
-                  icon={CodeIcon}
-                  className="size-[calc(18.5px*var(--ui-space-scale,1))]"
-                  strokeWidth={2}
-                />
-              </PillGlyph>
-              <span>{t("settings.chat.menu.tools")}</span>
-            </button>
+              onToggle={() => setCodeToolsEnabled(!codeToolsEnabled)}
+              side="top"
+              pickerEnablesPill={pickerEnablesPill}
+            />
             <CreateImagePill />
             <BrowserAgentPill glyph={(icon) => <PillGlyph>{icon}</PillGlyph>} />
             <ComputerUsePill glyph={(icon) => <PillGlyph>{icon}</PillGlyph>} />

@@ -5,6 +5,10 @@ import type { RecommendedSamplingKey } from "../presets/preset-policy";
 import type { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import type { ThreadRecord } from "../types";
 import { useCreateImageStore } from "../stores/create-image-store.ts";
+import {
+  enabledCodeToolNames,
+  useCodeToolSelectionStore,
+} from "../stores/code-tool-selection-store";
 
 const QUEUED_SETTING_KEYS = [
   "activeGgufVariant",
@@ -72,6 +76,9 @@ export type QueuedChatRunSettings = Pick<
   modelIntent?: number;
   // Create image lives in its own store; a queued turn sent with it off stays off.
   createImageEnabled?: boolean;
+  // The Tools pill's per-tool allowlist lives in its own store too; a queued turn
+  // keeps the tools it was queued with, not whatever the picker holds at dispatch.
+  allowedLocalTools?: readonly string[];
 };
 
 type PendingSettings = {
@@ -98,6 +105,9 @@ export function snapshotQueuedChatRunSettings(
     Object.assign(snapshot, { [key]: state[key] });
   }
   snapshot.createImageEnabled = useCreateImageStore.getState().enabled;
+  snapshot.allowedLocalTools = [
+    ...enabledCodeToolNames(useCodeToolSelectionStore.getState().enabled),
+  ];
   if (options?.chatOwnedSamplingKeys) {
     snapshot.chatOwnedSamplingKeys = [...options.chatOwnedSamplingKeys];
   }

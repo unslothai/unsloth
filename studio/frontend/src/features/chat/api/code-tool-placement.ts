@@ -14,6 +14,8 @@
 export interface CodeToolPlacementInput {
   /** The composer's Tools pill (persisted as unsloth_chat_code_tools_enabled). */
   codeToolsEnabled: boolean;
+  /** Per-tool picker (#23368): local tools to offer. Null/omitted = all of them. */
+  allowedLocalTools?: readonly string[] | null;
   /** This provider AND this model expose the provider's own code sandbox. */
   hostedCodeExecutionForThisTurn: boolean;
   /** This provider type ships a code sandbox at all, model aside. */
@@ -32,7 +34,14 @@ export function selectCodeToolNames(input: CodeToolPlacementInput): CodeToolName
   if (input.hostedCodeExecutionForThisTurn) return { local: [], hosted: ["code_execution"] };
   if (input.providerHostsCodeExecution) return { local: [], hosted: [] };
   // edit_file is local-only: hosted execution keeps files in the provider's sandbox.
-  return { local: ["python", "terminal", "edit_file", "view_image"], hosted: [] };
+  const local = ["python", "terminal", "edit_file", "view_image"];
+  return {
+    local:
+      input.allowedLocalTools == null
+        ? local
+        : local.filter((name) => input.allowedLocalTools!.includes(name)),
+    hosted: [],
+  };
 }
 
 /** Whether the Tools pill can do anything on this connection, so the composer can offer it and a
