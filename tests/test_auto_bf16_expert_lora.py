@@ -96,53 +96,11 @@ def test_auto_lora_dtype_guards():
         "torch.cuda.is_available()",
         "_float16_frozen_weights(model)",
         '".experts." in name',
-        "_lora_free_bytes(device, distributed)",
-        "distributed = is_distributed()",
+        "torch.cuda.mem_get_info(device)",
+        "or is_distributed()",
         "torch.cuda.is_bf16_supported()",
     ):
         assert guard in body, guard
-
-
-def _free_bytes_fn(free, totals, allocated):
-    tree = ast.parse(SOURCE)
-    node = next(
-        n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_lora_free_bytes"
-    )
-
-    def props(index):
-        return type("props", (), {"total_memory": totals[index]})
-
-    cuda = type(
-        "cuda",
-        (),
-        {
-            "mem_get_info": staticmethod(lambda device: (free, totals[0])),
-            "memory_allocated": staticmethod(lambda device: allocated),
-            "device_count": staticmethod(lambda: len(totals)),
-            "get_device_properties": staticmethod(props),
-        },
-    )
-    namespace = {"torch": type("torch", (), {"cuda": cuda})}
-    exec(compile(ast.Module(body = [node], type_ignores = []), "loader", "exec"), namespace)
-    return namespace["_lora_free_bytes"]
-
-
-def test_free_bytes_single_process_uses_live_free_memory():
-    assert _free_bytes_fn(8 * GIB, [24 * GIB], 14 * GIB)(0, False) == 8 * GIB
-
-
-@pytest.mark.parametrize("other_tenant", [0, 3 * GIB, 9 * GIB])
-def test_free_bytes_distributed_ignores_other_processes(other_tenant):
-    # Two ranks with the same model allocations but different foreign usage must get the same figure.
-    free = 24 * GIB - 14 * GIB - other_tenant
-    assert _free_bytes_fn(free, [24 * GIB, 24 * GIB], 14 * GIB)(0, True) == 10 * GIB
-
-
-def test_free_bytes_distributed_mixed_cards_agree():
-    # A 24 GB rank and an 80 GB rank read the same figure, from the smaller card.
-    on_24 = _free_bytes_fn(10 * GIB, [24 * GIB, 80 * GIB], 14 * GIB)(0, True)
-    on_80 = _free_bytes_fn(66 * GIB, [24 * GIB, 80 * GIB], 14 * GIB)(1, True)
-    assert on_24 == on_80 == 10 * GIB
 
 
 def _sr_module():

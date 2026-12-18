@@ -1667,20 +1667,6 @@ def _auto_bf16_lora_choice(
     return 2 * adapter_bytes > _AUTO_BF16_LORA_FREE_SHARE * free_bytes
 
 
-def _lora_free_bytes(device, distributed):
-    """Free memory on device for the bfloat16 choice. Under DDP / FSDP every rank must pick the same dtype, so it is
-    the smallest visible card's total minus this process's own allocations (equal across ranks loading one model,
-    mixed cards included, as SUPPORTS_BFLOAT16 keeps the weakest card), not mem_get_info's free figure, which other
-    processes move per rank."""
-    if distributed:
-        total = min(
-            torch.cuda.get_device_properties(index).total_memory
-            for index in range(torch.cuda.device_count())
-        )
-        return total - torch.cuda.memory_allocated(device)
-    return torch.cuda.mem_get_info(device)[0]
-
-
 def _auto_lora_dtype(model):
     """torch.bfloat16 when _auto_bf16_lora_choice says the float32 expert adapters would crowd a GPU, else None."""
     enabled = os.environ.get("UNSLOTH_AUTO_BF16_LORA", "1").strip().lower() not in (
@@ -1689,7 +1675,8 @@ def _auto_lora_dtype(model):
         "no",
         "off",
     )
-    if not enabled or not torch.cuda.is_available():
+    # Distributed ranks (DDP / FSDP / TP / EP) would each decide alone and could disagree; they pass lora_dtype.
+    if not enabled or not torch.cuda.is_available() or is_distributed():
         return None
     from ..optimizers.bf16_stochastic_rounding import (
         _ADAPTER_KEYS,
@@ -1716,11 +1703,10 @@ def _auto_lora_dtype(model):
     if not any(expert_bytes for expert_bytes, _ in per_device.values()):
         return None
     try:
-        distributed = is_distributed()
         bf16_supported = torch.cuda.is_bf16_supported()
         crowded = None
         for device, (expert_bytes, adapter_bytes) in per_device.items():
-            free_bytes = _lora_free_bytes(device, distributed)
+            free_bytes = torch.cuda.mem_get_info(device)[0]
             if _auto_bf16_lora_choice(expert_bytes, adapter_bytes, free_bytes, bf16_supported):
                 crowded = (adapter_bytes, free_bytes)
                 break
