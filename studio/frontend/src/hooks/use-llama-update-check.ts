@@ -373,7 +373,7 @@ let forcedAt: number | null = null;
 /** "cached" reads the server's cache, "auto" is a scheduled check, "explicit" is a user's Check. */
 type StatusRead = "cached" | "auto" | "explicit";
 
-// Only "Whenever available" gains from hourly GitHub checks; a cached read already refreshes the server's daily release cache.
+// Only "Whenever available" needs hourly GitHub checks; a cached read already refreshes the daily server cache.
 function scheduledChecksForce(): boolean {
   return (
     getNotificationFrequency("llama") === "always" ||

@@ -69,7 +69,6 @@ def _fetch_latest_release_tag(repo: str, timeout: float = 5.0) -> Optional[str]:
 
 
 def latest_published_release(repo: str, *, force_refresh: bool = False) -> Optional[str]:
-    """Latest release tag with a 24h success cache and a failure hold backing off from 60s."""
     return _flow.latest_published_release(
         repo,
         force_refresh = force_refresh,

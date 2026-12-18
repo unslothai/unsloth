@@ -245,7 +245,6 @@ def test_consecutive_failures_back_off_until_a_success(monkeypatch):
     assert len(calls) == 3
     mono[0] += 4 * ttl + 1
     assert fr.latest_published_release(repo) == "b1"
-    # A success resets the streak: the next failure is held for the base TTL again.
     fr._release_memo.clear()
     fr.latest_published_release(repo)
     assert fr._release_failed_at[repo][1] == ttl
@@ -757,13 +756,11 @@ def test_release_fetch_asks_for_gzip_and_hands_each_answer_out_once(monkeypatch)
 
     monkeypatch.setattr(freshness_flow, "auth_safe_open", gzipped)
     assert fr._fetch_latest_release_tag("unslothai/llama.cpp") == "b9600"
-    # An answer its caller took in time is not replayed to the next read.
     assert fr._fetch_latest_release_tag("unslothai/llama.cpp") == "b9600"
     assert seen == ["gzip", "gzip"]
 
 
 def test_a_slow_release_fetch_is_not_restarted_and_its_late_answer_is_kept(monkeypatch):
-    """A body slower than the deadline must finish once and be used, not be re-downloaded on every poll."""
     release_body = threading.Event()
     calls = []
 
@@ -781,7 +778,6 @@ def test_a_slow_release_fetch_is_not_restarted_and_its_late_answer_is_kept(monke
         worker.join(5)
     assert fr._fetch_latest_release_tag("unslothai/llama.cpp", timeout = 0.05) == "b9600"
     assert len(calls) == 1
-    # Claimed once: the next read asks GitHub again.
     monkeypatch.setattr(freshness_flow, "auth_safe_open", lambda req, timeout = 5.0: _GzipResp([]))
     assert fr._fetch_latest_release_tag("unslothai/llama.cpp", timeout = 0.05) is None
 
@@ -819,7 +815,6 @@ def test_reset_caches_disowns_a_fetch_still_in_flight(monkeypatch):
     release_body.set()
     worker.join(5)
     waiter.join(5)
-    # Neither a later read nor a caller already waiting takes the pre-reset answer.
     assert freshness_flow._unclaimed_releases == {}
     assert waiting == [None]
 
@@ -829,7 +824,6 @@ def _park(
     tag: str,
     age: float = 0.0,
 ) -> list:
-    """Hold an answer as if a timed-out read's worker had just finished, and count later GitHub reads."""
     freshness_flow._unclaimed_releases["unslothai/llama.cpp"] = (
         time.monotonic() - age,
         {"tag_name": tag, "published_at": "2026-06-12T00:00:00Z"},

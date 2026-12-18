@@ -29,7 +29,7 @@ logger = structlog.get_logger(__name__)
 RELEASE_CACHE_TTL_SECONDS = 24 * 60 * 60
 # Briefly memoize failed lookups so recurring status reads do not retry an unreachable GitHub endpoint on every request.
 RELEASE_FAILURE_CACHE_TTL_SECONDS = 60
-# Consecutive failures double the hold up to this: a link that drops mid-transfer otherwise restarts the download every minute.
+# Caps the doubling: a fixed 60s hold would restart a dropped mid-transfer download every minute.
 RELEASE_FAILURE_CACHE_MAX_SECONDS = 60 * 60
 GITHUB_RATE_LIMITED_DEFAULT_SECONDS = 15 * 60
 # A skewed or proxied reset header is held to one primary window.
@@ -155,12 +155,10 @@ def save_disk_cache(
         logger.debug(log_message, repo = repo, error = str(exc))
 
 
-# One release download per repo; a caller that stops waiting leaves it to finish for the next caller.
-# Restarting it instead re-downloads the whole body on every status poll of a slow link.
+# A caller that stops waiting leaves the download running; restarting it re-downloads the body on every status poll of a slow link.
 _fetch_lock = threading.Lock()
 _fetches_in_flight: dict[str, threading.Thread] = {}
 _unclaimed_releases: dict[str, tuple[float, dict]] = {}
-# Outlives the hourly automatic read; forced reads never take a held answer.
 UNCLAIMED_RELEASE_MAX_AGE_SECONDS = 2 * 60 * 60
 _skip_unclaimed: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "prebuilt_freshness_skip_unclaimed", default = False
@@ -187,7 +185,6 @@ def _fetch_newest_published_release(
             time.monotonic() - unclaimed[0] >= UNCLAIMED_RELEASE_MAX_AGE_SECONDS
         ):
             del _unclaimed_releases[repo]
-        # A forced read leaves it for the next ordinary read, in case its own fetch fails.
         elif unclaimed is not None and not _skip_unclaimed.get():
             del _unclaimed_releases[repo]
             return unclaimed[1]
@@ -217,11 +214,11 @@ def _fetch_newest_published_release(
 def _run_release_fetch(repo: str, timeout: float, log_message: str) -> None:
     try:
         release = _fetch_newest_published_release_blocking(repo, timeout, log_message = log_message)
-    except Exception as exc:  # noqa: BLE001 - a failed fetch reads as None
+    except Exception as exc:  # noqa: BLE001
         logger.debug(log_message, repo = repo, error = str(exc))
         release = None
     with _fetch_lock:
-        # A reset_caches() since this started disowns it: its answer predates the install.
+        # reset_caches() disowns a fetch started before it: its answer predates the install.
         if _fetches_in_flight.get(repo) is not threading.current_thread():
             return
         del _fetches_in_flight[repo]
@@ -360,7 +357,6 @@ def latest_published_release(
     save: Callable[[str, Optional[str]], None],
     failed_at: Optional[dict[str, tuple[float, float]]] = None,
 ) -> Optional[str]:
-    """Latest release tag with optional short-lived failure caching. Successes use the 24h memory and disk cache; supplying ``failed_at`` also caches failures for ``RELEASE_FAILURE_CACHE_TTL_SECONDS``, doubling per consecutive failure up to ``RELEASE_FAILURE_CACHE_MAX_SECONDS``, while omitting it keeps retry-on-every-call behavior."""
     if not repo:
         return None
     # Success timestamps persist to disk and need wall time. Failure timestamps are process-local and use monotonic time so clock changes cannot extend them.
@@ -425,7 +421,7 @@ def latest_release_assets(
             return cached[1]
     gen = single_flight.generation(memo)
     with _forced_read(force_refresh):
-        # Forced in the key, so a forced read never inherits an ordinary read's held answer.
+        # Forced in the key, so a forced read never joins an ordinary read's in-flight fetch.
         return single_flight.run(
             ("release_assets", id(memo), gen, repo, force_refresh),
             lambda: _fetch_release_assets_into(repo, memo, fetch, gen),
