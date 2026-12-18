@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image stages its hosted DiT, hosted INT8 conditioner (only when ``plan.te_kept_on_host`` keeps it in
-system memory) and base VAE/tokenizer/processor files side by side through ``diffusion_download_pool.run_downloads``
-outside ``DiffusionBackend._lock`` under ``cancel_event``.
-
-UI Cancel / Unload (``POST /images/unload`` -> ``DiffusionBackend.unload()``) therefore preempts multi-GB H3-Image
-downloads at once without waiting on ``_lock``, cancelling a load before completion preserves any already-resident
-model, cancelled hosted fetches never trigger dense BF16 fallback downloads, and short-RAM hosts keep deferring the
-27.1 GB conditioner to per-prompt loads."""
-
 from __future__ import annotations
 
 import copy
@@ -54,7 +45,6 @@ REAL_DOWNLOAD_WORKERS = diffusion_download_pool.download_workers
 
 @pytest.fixture(scope = "module")
 def tiny_assets(tmp_path_factory):
-    """One tiny native MiniMax-H3-Image release + tiny 51-layer Qwen3-VL conditioner shared across the module."""
     pytest.importorskip("torch")
     pytest.importorskip("diffusers")
     pytest.importorskip("transformers")
@@ -102,7 +92,6 @@ def _install_fake_hub(
     *,
     on_download = None,
 ):
-    """Stubs Hub listings, file downloads and hosted weight deserializers onto ``tiny_assets`` with zero network I/O."""
     repo_sources = {
         BASE: tiny_assets.release_dir,
         HOSTED: tiny_assets.hosted_dir,
@@ -343,7 +332,6 @@ def test_h3_image_cold_load_stages_dit_conditioner_and_base_side_by_side_outside
     overlap_pixels = _render_pixels(backend._state.pipe)
     backend.unload()
 
-    # Legacy in-lock path renders bit-identically on the same tiny checkpoint.
     monkeypatch.setenv(H3_PRELOCK_ENV, "0")
     _install_fake_hub(monkeypatch, tiny_assets, tmp_path / "hub_legacy")
     backend._load_token = 12
@@ -499,8 +487,7 @@ def test_h3_image_short_host_ram_defers_conditioner_download_outside_lock(
         h3i.VRAM_BUDGET_ENV,
     ):
         monkeypatch.delenv(env, raising = False)
-    # 12 GB VRAM + 28 GB host RAM < 19.1 GB host DiT + 27.2 GB INT8 conditioner + 4.0 GB margin ->
-    # plan_placement sets plan.te_kept_on_host = False (mapped per-prompt TE).
+    # 28 GB host RAM < 19.1 GB host DiT + 27.2 GB INT8 conditioner + 4 GB margin, so plan.te_kept_on_host is False.
     monkeypatch.setenv(h3i.VRAM_BUDGET_ENV, "12")
     monkeypatch.setenv(h3i.HOST_BUDGET_ENV, "28")
     monkeypatch.setattr(diffusion_download_pool, "download_workers", lambda n: min(3, n))
@@ -603,7 +590,6 @@ def test_h3_image_kill_switches_serialize_outside_lock_and_direct_loader_overlap
     assert lock_states == [False, False, False]
     assert cancel_seen == [True, True, True]
 
-    # Direct load_minimax_h3_image_pipeline callers also overlap hosted DiT + INT8 conditioner when overlap is on.
     for key in (H3_OVERLAP_ENV, DIFFUSION_OVERLAP_ENV, diffusion_download_pool.WORKERS_ENV):
         monkeypatch.delenv(key, raising = False)
     monkeypatch.setattr(diffusion_download_pool, "download_workers", lambda n: min(3, n))

@@ -16159,9 +16159,7 @@ class DiffusionBackend:
         cancel_event: Optional[threading.Event],
         loras: Any = None,
     ) -> tuple[Optional[tuple], Optional[Path], bool]:
-        """Resolves LoRA adapters and stages MiniMax-H3-Image Hub files outside ``self._lock`` under ``cancel_event``,
-        so ``POST /images/unload`` preempts multi-GB downloads at once without waiting on ``_lock`` and a cancelled load
-        never evicts an already-resident model."""
+        """Resolves LoRA adapters and stages H3-Image Hub files outside ``self._lock``; a cancelled load never evicts the resident model."""
         from . import diffusion_minimax_h3_image as h3i
 
         self._raise_if_load_cancelled(load_token)

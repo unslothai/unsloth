@@ -177,9 +177,7 @@ MEASURED_WORKING_SET_ENV = "UNSLOTH_H3_IMAGE_MEASURED_WORKING_SET"
 TE_MAPPED_ENV = "UNSLOTH_H3_IMAGE_TE_MAPPED"
 # "0": place the VAE once per image instead of once per lockstep decode group on sequential / parked-VAE tiers.
 GROUP_VAE_DECODE_ENV = "UNSLOTH_H3_IMAGE_GROUP_VAE_DECODE"
-# "0": download hosted DiT, hosted conditioner and base files one phase after another instead of side by side.
 H3_IMAGE_FETCH_OVERLAP_ENV = "UNSLOTH_H3_IMAGE_FETCH_OVERLAP"
-# "0": keep MiniMax-H3-Image Hub fetches inside load_minimax_h3_image_pipeline instead of pre-lock staging.
 H3_IMAGE_PRELOCK_STAGE_ENV = "UNSLOTH_H3_IMAGE_PRELOCK_STAGE"
 # Posteriors kept per pipeline (a 2720x1536 reference is about 3 MB of mean / log-variance on the device)
 REF_CACHE_ENTRIES = 8
@@ -4848,8 +4846,7 @@ def link_measurements(
     *,
     probe: bool = True,
 ) -> tuple[Optional[float], Optional[float]]:
-    """(host-to-device GiB/s, effective block TOPS), cached; (None, None) when unmeasurable: least parked layout.
-    ``probe=False`` reads only earlier measurements: a probe beside a resident model would cache its contention."""
+    """``probe=False`` reads only earlier measurements: a probe beside a resident model would cache its contention."""
     import torch
 
     dev = torch.device(device)
@@ -7492,10 +7489,6 @@ def stage_minimax_h3_image_downloads(
     on_dit_source: Optional[Callable[[Optional[str]], None]] = None,
     on_te_source: Optional[Callable[[str], None]] = None,
 ) -> Optional[Path]:
-    """Stages the MiniMax-H3-Image files this load will read (hosted or dense DiT, hosted or dense conditioner when
-    ``plan.te_kept_on_host`` keeps it in system memory, and base VAE/tokenizer/processor) through
-    ``diffusion_download_pool.run_downloads`` under ``cancel_event``. Returns the staged base snapshot directory when
-    every base file landed under one root, else None."""
     import threading as _threading
     from fnmatch import fnmatch
 
@@ -7756,8 +7749,7 @@ def stage_minimax_h3_image_downloads(
     t_stage = time.perf_counter()
     workers = 1
     if overlap:
-        # Put the three multi-GB transfers (hosted DiT, hosted conditioner, VAE / dense DiT shards) first so a
-        # 3-worker pool overlaps all three from t=0 before tiny JSON/tokenizer files drain on the first free worker.
+        # Multi-GB transfers queue first so they start together; tiny JSON/tokenizer files drain last.
         large_base = [
             functools.partial(_fetch_base, name)
             for name in matched_base
