@@ -1898,8 +1898,7 @@ const GeneralCompareContent = memo(function GeneralCompareContent({
           throw new Error(translate("chatCompare.chooseModel"));
         }
         const store = () => useChatRuntimeStore.getState();
-        // A connected model runs at the provider, so select it as shared Send does: an exact ID match,
-        // since provider model IDs are case-sensitive and the local match folds case.
+        // Connected models run at the provider, as in shared Send; exact match, as provider IDs are case-sensitive.
         if (isExternalModelId(sel.id)) {
           if (store().params.checkpoint !== sel.id) store().setCheckpoint(sel.id, null);
           return;
