@@ -3568,7 +3568,7 @@ RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__generate_single_turn)
 def _unsloth_prompt_no_padding_kwargs(processing_class):
     """apply_chat_template kwargs that keep a processor from padding a batch of prompts.
 
-    Some processors pad text by default (Gemma 4: text_kwargs padding=True), so TRL 1.19 / 1.20's _tokenize_prompts
+    Some processors pad text by default (Gemma 4: text_kwargs padding=True), so TRL 1.1 to 1.20's _tokenize_prompts
     gets shorter prompts back with pad tokens, which then count as prompt tokens (prompt_mask 1) for generation and the
     policy / reference log-probs. transformers 5 takes processor kwargs in `processor_kwargs` (a bare `padding` is
     still honoured but warns on every call); tokenizers and older processors take `padding`."""
@@ -3591,8 +3591,9 @@ def _unsloth_prompt_no_padding_kwargs(processing_class):
 
 
 def grpo_trainer__tokenize_prompts(function_name, function):
-    """TRL 1.19 / 1.20 `_tokenize_prompts`: tokenize each prompt unpadded, as TRL main does. A no-op on TRL versions
-    without these lines (older ones pad and keep the attention mask; newer ones already pass padding=False)."""
+    """TRL 1.0 to 1.20 `_tokenize_prompts`: tokenize each prompt unpadded, as TRL main does (conversational call in
+    1.1+, plain-text call in 1.0+). A no-op on TRL versions without these lines (0.x pads and keeps the attention mask;
+    newer ones already pass padding=False)."""
     if function_name != "_tokenize_prompts":
         return function
     function = function.replace(
@@ -3601,6 +3602,10 @@ def grpo_trainer__tokenize_prompts(function_name, function):
     )
     function = function.replace(
         'self.processing_class(text=prompts, return_tensors=None)["input_ids"]',
+        'self.processing_class(text=prompts, return_tensors=None, padding=False)["input_ids"]',
+    )
+    function = function.replace(
+        'self.processing_class(text=prompts)["input_ids"]',
         'self.processing_class(text=prompts, return_tensors=None, padding=False)["input_ids"]',
     )
     return function
