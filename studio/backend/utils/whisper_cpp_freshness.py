@@ -24,6 +24,7 @@ _INSTALL_MARKER_NAME = "UNSLOTH_WHISPER_PREBUILT_INFO.json"
 
 _marker_cache: dict[str, Optional[dict]] = {}
 _release_memo: dict[str, tuple[float, Optional[str]]] = {}
+_release_failed_at: dict[str, float] = {}
 # Newest-release asset sizes (name -> bytes), memoized like the tag (24h TTL).
 _assets_memo: dict[str, tuple[float, dict[str, int]]] = {}
 
@@ -63,11 +64,12 @@ def _fetch_latest_release_tag(repo: str, timeout: float = 5.0) -> Optional[str]:
 
 
 def latest_published_release(repo: str, *, force_refresh: bool = False) -> Optional[str]:
-    """Latest release tag for `repo`. Memo + disk-cached (24h TTL). None when offline and never previously cached."""
+    """Latest release tag for `repo` with 24h success and 60s failure caches. None when offline and never previously cached."""
     return _flow.latest_published_release(
         repo,
         force_refresh = force_refresh,
         memo = _release_memo,
+        failed_at = _release_failed_at,
         cache_dir = lambda: _cache_dir(),
         fetch = lambda r: _fetch_latest_release_tag(r),
         save = lambda r, tag: _save_disk_cache(r, tag),
@@ -195,7 +197,7 @@ def check_prebuilt_freshness(
 def reset_caches(*, drop_disk: bool = False) -> None:
     """Drop the in-memory freshness caches. The no-arg form is test-only. With ``drop_disk = True`` also delete the on-disk 24h release cache, used by the post-install/update path: clearing memory alone leaves the stale same-version value on disk, so an offline post-install GitHub refresh would replay it (latest_published_release's last-good fallback) and the banner could linger. Dropping the disk cache makes latest read None in that offline case, so the banner fails open rather than pointing at the just-replaced build."""
     _flow.reset_caches(
-        (_marker_cache, _release_memo, _assets_memo),
+        (_marker_cache, _release_memo, _release_failed_at, _assets_memo),
         drop_disk = drop_disk,
         cache_dir = lambda: _cache_dir(),
     )

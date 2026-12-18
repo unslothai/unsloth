@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import gzip
 import http.client
 import json
 import threading
 import time
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -48,7 +50,10 @@ def rate_limit_wait(exc: BaseException) -> Optional[float]:
     spent = str(headers.get("X-RateLimit-Remaining") or "").strip() == "0"
     if code != 429 and not retry_after and not spent:
         try:
-            body = exc.read(2048).decode("utf-8", errors = "replace").lower()  # type: ignore[attr-defined]
+            raw = exc.read(2048)  # type: ignore[attr-defined]
+            if str(headers.get("Content-Encoding") or "").lower() == "gzip":
+                raw = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(raw)
+            body = raw.decode("utf-8", errors = "replace").lower()
         except Exception:  # noqa: BLE001 - an unreadable body names nothing
             body = ""
         if not any(marker in body for marker in _RATE_LIMIT_BODY_MARKERS):
@@ -148,22 +153,79 @@ def save_disk_cache(
         logger.debug(log_message, repo = repo, error = str(exc))
 
 
+# One release download per repo; a caller that stops waiting leaves it to finish for the next caller.
+# Restarting it instead re-downloads the whole body on every status poll of a slow link.
+_fetch_lock = threading.Lock()
+_fetches_in_flight: dict[str, threading.Thread] = {}
+_unclaimed_releases: dict[str, tuple[float, dict]] = {}
+# Outlives the hourly automatic read; forced reads never take a held answer.
+UNCLAIMED_RELEASE_MAX_AGE_SECONDS = 2 * 60 * 60
+_skip_unclaimed: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "prebuilt_freshness_skip_unclaimed", default = False
+)
+
+
+@contextlib.contextmanager
+def _forced_read(force_refresh: bool):
+    token = _skip_unclaimed.set(True) if force_refresh else None
+    try:
+        yield
+    finally:
+        if token is not None:
+            _skip_unclaimed.reset(token)
+
+
 def _fetch_newest_published_release(
     repo: str, timeout: float, *, log_message: str
 ) -> Optional[dict]:
     """Newest published release object for `repo`, bounded by a wall-clock deadline. Not redundant with `timeout`: urllib applies that per address, so a host whose leading addresses blackhole pays it once for each, and /api/inference/status reads this, so that multiplication becomes the route's response time."""
-    from utils.utils import call_with_deadline
+    with _fetch_lock:
+        unclaimed = _unclaimed_releases.get(repo)
+        if unclaimed is not None and (
+            time.monotonic() - unclaimed[0] >= UNCLAIMED_RELEASE_MAX_AGE_SECONDS
+        ):
+            del _unclaimed_releases[repo]
+        # A forced read leaves it for the next ordinary read, in case its own fetch fails.
+        elif unclaimed is not None and not _skip_unclaimed.get():
+            del _unclaimed_releases[repo]
+            return unclaimed[1]
+        worker = _fetches_in_flight.get(repo)
+        if worker is None:
+            worker = threading.Thread(
+                target = _run_release_fetch,
+                args = (repo, timeout, log_message),
+                daemon = True,
+                name = "prebuilt-freshness-fetch",
+            )
+            worker.start()
+            # Registered after start, under the lock the worker needs to finish, so a failed start leaves nothing behind.
+            _fetches_in_flight[repo] = worker
+    worker.join(timeout + 1)
+    with _fetch_lock:
+        if worker.is_alive():
+            logger.debug(log_message, repo = repo, error = "release fetch still in flight")
+            return None
+        release = getattr(worker, "release", None)
+        unclaimed = _unclaimed_releases.get(repo)
+        if unclaimed is not None and unclaimed[1] is release:
+            del _unclaimed_releases[repo]
+    return release
+
+
+def _run_release_fetch(repo: str, timeout: float, log_message: str) -> None:
     try:
-        return call_with_deadline(
-            lambda: _fetch_newest_published_release_blocking(
-                repo, timeout, log_message = log_message
-            ),
-            timeout + 1,
-            name = "prebuilt-freshness-fetch",
-        )
-    except TimeoutError as exc:
+        release = _fetch_newest_published_release_blocking(repo, timeout, log_message = log_message)
+    except Exception as exc:  # noqa: BLE001 - a failed fetch reads as None
         logger.debug(log_message, repo = repo, error = str(exc))
-        return None
+        release = None
+    with _fetch_lock:
+        # A reset_caches() since this started disowns it: its answer predates the install.
+        if _fetches_in_flight.get(repo) is not threading.current_thread():
+            return
+        del _fetches_in_flight[repo]
+        threading.current_thread().release = release  # type: ignore[attr-defined]
+        if release is not None:
+            _unclaimed_releases[repo] = (time.monotonic(), release)
 
 
 def _fetch_newest_published_release_blocking(
@@ -179,6 +241,7 @@ def _fetch_newest_published_release_blocking(
     url = f"https://api.github.com/repos/{repo}/releases?per_page=30"
     headers = {
         "Accept": "application/vnd.github+json",
+        "Accept-Encoding": "gzip",
         "User-Agent": "unsloth-studio-freshness-check",
     }
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
@@ -187,7 +250,11 @@ def _fetch_newest_published_release_blocking(
     req = urllib.request.Request(url, headers = headers)
     try:
         with auth_safe_open(req, timeout = timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+            body = resp.read()
+            encoding = (getattr(resp, "headers", None) or {}).get("Content-Encoding")
+            if str(encoding or "").lower() == "gzip":
+                body = gzip.decompress(body)
+            data = json.loads(body.decode("utf-8"))
     except urllib.error.HTTPError as exc:
         wait = rate_limit_wait(exc)
         hold_github_api(wait)
@@ -314,7 +381,8 @@ def latest_published_release(
         if disk and wall_now - disk[0] < RELEASE_CACHE_TTL_SECONDS:
             memo[repo] = disk
             return disk[1]
-    latest = fetch(repo)
+    with _forced_read(force_refresh):
+        latest = fetch(repo)
     if latest is None:
         if failed_at is not None:
             failed_at[repo] = time.monotonic()
@@ -351,10 +419,12 @@ def latest_release_assets(
         if force_refresh and max_age is not None and 0 <= age < max_age:
             return cached[1]
     gen = single_flight.generation(memo)
-    return single_flight.run(
-        ("release_assets", id(memo), gen, repo),
-        lambda: _fetch_release_assets_into(repo, memo, fetch, gen),
-    )
+    with _forced_read(force_refresh):
+        # Forced in the key, so a forced read never inherits an ordinary read's held answer.
+        return single_flight.run(
+            ("release_assets", id(memo), gen, repo, force_refresh),
+            lambda: _fetch_release_assets_into(repo, memo, fetch, gen),
+        )
 
 
 def _fetch_release_assets_into(
@@ -456,6 +526,10 @@ def reset_caches(
     caches: tuple[dict, ...], *, drop_disk: bool, cache_dir: Callable[[], Path]
 ) -> None:
     """Drop the in-memory freshness caches; with drop_disk also the on-disk 24h release cache (see the component modules for why)."""
+    # Fetches first: a reader of the bumped generation must not join a pre-install fetch.
+    with _fetch_lock:
+        _fetches_in_flight.clear()
+        _unclaimed_releases.clear()
     # Bumps generations so in-flight fills do not write pre-install answers back.
     for cache in caches:
         single_flight.invalidate(cache)

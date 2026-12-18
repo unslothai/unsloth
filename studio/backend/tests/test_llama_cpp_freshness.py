@@ -5,9 +5,12 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 import os
+import random
 import sys
+import threading
 import time
 import types as _types
 from datetime import datetime, timedelta, timezone
@@ -691,6 +694,199 @@ def test_release_fetch_cannot_outlive_its_deadline(monkeypatch, fetch):
     assert time.monotonic() - started < 2.0
 
 
+class _GzipResp:
+    def __init__(self, payload):
+        self._p = gzip.compress(json.dumps(payload).encode())
+        self.headers = {"Content-Encoding": "gzip"}
+
+    def read(self):
+        return self._p
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+_ONE_RELEASE = [{"tag_name": "b9600", "published_at": "2026-06-12T00:00:00Z"}]
+
+
+def test_release_fetch_asks_for_gzip_and_hands_each_answer_out_once(monkeypatch):
+    seen = []
+
+    def gzipped(req, timeout = 5.0):
+        seen.append(req.get_header("Accept-encoding"))
+        return _GzipResp(_ONE_RELEASE)
+
+    monkeypatch.setattr(freshness_flow, "auth_safe_open", gzipped)
+    assert fr._fetch_latest_release_tag("unslothai/llama.cpp") == "b9600"
+    # An answer its caller took in time is not replayed to the next read.
+    assert fr._fetch_latest_release_tag("unslothai/llama.cpp") == "b9600"
+    assert seen == ["gzip", "gzip"]
+
+
+def test_a_slow_release_fetch_is_not_restarted_and_its_late_answer_is_kept(monkeypatch):
+    """A body slower than the deadline must finish once and be used, not be re-downloaded on every poll."""
+    release_body = threading.Event()
+    calls = []
+
+    def slow(req, timeout = 5.0):
+        calls.append(req.full_url)
+        release_body.wait(10)
+        return _GzipResp(_ONE_RELEASE)
+
+    monkeypatch.setattr(freshness_flow, "auth_safe_open", slow)
+    assert fr._fetch_latest_release_tag("unslothai/llama.cpp", timeout = 0.05) is None
+    assert fr._fetch_latest_release_assets("unslothai/llama.cpp", timeout = 0.05) is None
+    release_body.set()
+    worker = freshness_flow._fetches_in_flight.get("unslothai/llama.cpp")
+    if worker is not None:
+        worker.join(5)
+    assert fr._fetch_latest_release_tag("unslothai/llama.cpp", timeout = 0.05) == "b9600"
+    assert len(calls) == 1
+    # Claimed once: the next read asks GitHub again.
+    monkeypatch.setattr(freshness_flow, "auth_safe_open", lambda req, timeout = 5.0: _GzipResp([]))
+    assert fr._fetch_latest_release_tag("unslothai/llama.cpp", timeout = 0.05) is None
+
+
+def _wait_until_joining(thread: threading.Thread) -> None:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        frame = sys._current_frames().get(thread.ident)
+        while frame is not None:
+            if frame.f_code.co_name == "join":
+                return
+            frame = frame.f_back
+        time.sleep(0.01)
+    raise AssertionError("the waiter never joined the running fetch")
+
+
+def test_reset_caches_disowns_a_fetch_still_in_flight(monkeypatch):
+    release_body = threading.Event()
+    monkeypatch.setattr(
+        freshness_flow,
+        "auth_safe_open",
+        lambda req, timeout = 5.0: (release_body.wait(10), _GzipResp(_ONE_RELEASE))[1],
+    )
+    assert fr._fetch_latest_release_tag("unslothai/llama.cpp", timeout = 0.05) is None
+    worker = freshness_flow._fetches_in_flight["unslothai/llama.cpp"]
+    waiting = []
+    waiter = threading.Thread(
+        target = lambda: waiting.append(
+            fr._fetch_latest_release_tag("unslothai/llama.cpp", timeout = 4)
+        )
+    )
+    waiter.start()
+    _wait_until_joining(waiter)
+    fr.reset_caches()
+    release_body.set()
+    worker.join(5)
+    waiter.join(5)
+    # Neither a later read nor a caller already waiting takes the pre-reset answer.
+    assert freshness_flow._unclaimed_releases == {}
+    assert waiting == [None]
+
+
+def _park(
+    monkeypatch,
+    tag: str,
+    age: float = 0.0,
+) -> list:
+    """Hold an answer as if a timed-out read's worker had just finished, and count later GitHub reads."""
+    freshness_flow._unclaimed_releases["unslothai/llama.cpp"] = (
+        time.monotonic() - age,
+        {"tag_name": tag, "published_at": "2026-06-12T00:00:00Z"},
+    )
+    calls = []
+
+    def fresh(req, timeout = 5.0):
+        calls.append(req.full_url)
+        return _GzipResp([{"tag_name": "b9700", "published_at": "2026-06-13T00:00:00Z"}])
+
+    monkeypatch.setattr(freshness_flow, "auth_safe_open", fresh)
+    return calls
+
+
+def test_reset_caches_drops_a_held_answer(monkeypatch):
+    calls = _park(monkeypatch, "b9600")
+    fr.reset_caches()
+    assert fr._fetch_latest_release_tag("unslothai/llama.cpp") == "b9700"
+    assert len(calls) == 1
+
+
+def test_a_held_answer_expires(monkeypatch):
+    calls = _park(monkeypatch, "b9600", age = freshness_flow.UNCLAIMED_RELEASE_MAX_AGE_SECONDS + 1)
+    assert fr._fetch_latest_release_tag("unslothai/llama.cpp") == "b9700"
+    assert len(calls) == 1
+    calls = _park(monkeypatch, "b9600", age = freshness_flow.UNCLAIMED_RELEASE_MAX_AGE_SECONDS - 5)
+    assert fr._fetch_latest_release_tag("unslothai/llama.cpp") == "b9600"
+    assert calls == []
+
+
+def test_a_forced_read_asks_github_instead_of_taking_a_held_answer(monkeypatch):
+    calls = _park(monkeypatch, "b9600")
+    assert fr.latest_published_release("unslothai/llama.cpp", force_refresh = True) == "b9700"
+    assert len(calls) == 1
+    calls = _park(monkeypatch, "b9600")
+    assert fr.latest_release_assets("unslothai/llama.cpp", force_refresh = True) == {}
+    assert len(calls) == 1
+
+
+def test_a_forced_asset_read_does_not_join_an_ordinary_one():
+    memo: dict = {}
+    entered, release = threading.Event(), threading.Event()
+
+    def ordinary_fetch(repo):
+        entered.set()
+        release.wait(5)
+        return {"old.tar.gz": 1}
+
+    results = []
+    ordinary = threading.Thread(
+        target = lambda: results.append(
+            freshness_flow.latest_release_assets(
+                "r/x", force_refresh = False, memo = memo, fetch = ordinary_fetch
+            )
+        )
+    )
+    ordinary.start()
+    entered.wait(5)
+    forced = freshness_flow.latest_release_assets(
+        "r/x", force_refresh = True, memo = memo, fetch = lambda repo: {"new.tar.gz": 2}
+    )
+    release.set()
+    ordinary.join(5)
+    assert forced == {"new.tar.gz": 2}
+    assert results == [{"old.tar.gz": 1}]
+
+
+def test_a_failed_forced_read_leaves_the_held_answer_for_the_next_ordinary_read(monkeypatch):
+    mono = [1000.0]
+    monkeypatch.setattr(freshness_flow.time, "monotonic", lambda: mono[0])
+    _park(monkeypatch, "b9600")
+    monkeypatch.setattr(freshness_flow, "auth_safe_open", lambda req, timeout = 5.0: _GzipResp([]))
+    assert fr.latest_published_release("unslothai/llama.cpp", force_refresh = True) is None
+    mono[0] += freshness_flow.RELEASE_FAILURE_CACHE_TTL_SECONDS + 1
+    assert fr.latest_published_release("unslothai/llama.cpp") == "b9600"
+
+
+def test_a_failed_worker_start_leaves_no_registration(monkeypatch):
+    monkeypatch.setattr(
+        freshness_flow, "auth_safe_open", lambda req, timeout = 5.0: _GzipResp(_ONE_RELEASE)
+    )
+    real_start = threading.Thread.start
+
+    def refuse(self):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", refuse)
+    with pytest.raises(RuntimeError):
+        fr._fetch_latest_release_tag("unslothai/llama.cpp")
+    monkeypatch.setattr(threading.Thread, "start", real_start)
+    assert fr._fetch_latest_release_tag("unslothai/llama.cpp") == "b9600"
+
+
 def _refusal(
     code: int,
     headers: dict | None = None,
@@ -722,6 +918,19 @@ def _refusal(
         (403, {"Retry-After": "60"}, b"", 60, 60),
         (403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "+42"}, b"", 35, 42),
         (403, {}, b'{"message": "You have exceeded a secondary rate limit"}', 900, 900),
+        pytest.param(
+            403,
+            {"Content-Encoding": "gzip"},
+            # Longer than the 2 KiB read even compressed, so only a partial stream is decoded.
+            gzip.compress(
+                b'{"message": "You have exceeded a secondary rate limit", "pad": "'
+                + random.Random(0).randbytes(4096).hex().encode()
+                + b'"}'
+            ),
+            900,
+            900,
+            id = "gzip-secondary-limit",
+        ),
         (429, {"X-RateLimit-Remaining": "4998"}, b"", 900, 900),
         (403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "+21600"}, b"", 3600, 3600),
     ],
