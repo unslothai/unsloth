@@ -6259,8 +6259,8 @@ def list_chat_message_changes(
             if have is None or not have(message_id, digest):
                 wanted.append(message_id)
         found: dict[str, dict] = {}
-        for start in range(0, len(wanted), 500):
-            chunk = wanted[start : start + 500]
+        for start in range(0, len(wanted), _SQLITE_IN_CHUNK_SIZE):
+            chunk = wanted[start : start + _SQLITE_IN_CHUNK_SIZE]
             for row in conn.execute(
                 f"SELECT * FROM chat_messages WHERE thread_id = ? AND id IN "
                 f"({', '.join('?' for _ in chunk)})",
