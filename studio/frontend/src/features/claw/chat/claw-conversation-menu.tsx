@@ -105,7 +105,7 @@ const PastConversation = memo(function PastConversation({
       <DropdownMenuRadioItem
         value={item.thread_id}
         className={cn(
-          "pr-[calc(4.25rem*var(--ui-space-scale,1))] group-has-[[data-row-action][data-highlighted]]/row:bg-accent",
+          "pr-[calc(4.25rem*var(--ui-space-scale,1))] has-[~_*_[data-row-action][data-highlighted]]:bg-accent",
           conversationTitle(item) ? TWO_LINE_ROW : undefined,
         )}
       >
