@@ -4068,7 +4068,7 @@ export const it = {
       description: "Gestisci provider e connessioni esterne.",
     },
     remoteLan: {
-      toolsPaused: "Gli strumenti di Studio e le app collegate sono in pausa per questo link di accesso remoto.",
+      toolsPaused: "Gli strumenti di Unsloth e le app collegate sono in pausa per questo link di accesso remoto.",
       imagePaused: "Anche Crea immagine è in pausa.",
       allowToolCalls: "Consenti chiamate agli strumenti",
       title: "Remoto e LAN",

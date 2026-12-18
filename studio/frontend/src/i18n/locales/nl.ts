@@ -4545,7 +4545,7 @@ export const nl = {
       description: "Beheer providers en externe verbindingen.",
     },
     remoteLan: {
-      toolsPaused: "Studio-tools en gekoppelde apps zijn gepauzeerd voor deze link voor externe toegang.",
+      toolsPaused: "Unsloth-tools en gekoppelde apps zijn gepauzeerd voor deze link voor externe toegang.",
       imagePaused: "Afbeelding maken is ook gepauzeerd.",
       allowToolCalls: "Toolaanroepen toestaan",
       title: "Extern en LAN",

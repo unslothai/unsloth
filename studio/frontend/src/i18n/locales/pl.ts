@@ -4549,7 +4549,7 @@ export const pl = {
       description: "Zarządzaj dostawcami i połączeniami zewnętrznymi.",
     },
     remoteLan: {
-      toolsPaused: "Narzędzia Studio i połączone aplikacje są wstrzymane dla tego linku do zdalnego dostępu.",
+      toolsPaused: "Narzędzia Unsloth i połączone aplikacje są wstrzymane dla tego linku do zdalnego dostępu.",
       imagePaused: "Utwórz obraz też jest wstrzymane.",
       allowToolCalls: "Zezwól na wywołania narzędzi",
       title: "Zdalnie i LAN",

@@ -4501,7 +4501,7 @@ export const id = {
       description: "Kelola penyedia dan koneksi eksternal.",
     },
     remoteLan: {
-      toolsPaused: "Alat Studio dan aplikasi terhubung dijeda untuk tautan akses jarak jauh ini.",
+      toolsPaused: "Alat Unsloth dan aplikasi terhubung dijeda untuk tautan akses jarak jauh ini.",
       imagePaused: "Buat gambar juga dijeda.",
       allowToolCalls: "Izinkan pemanggilan alat",
       title: "Jarak jauh & LAN",

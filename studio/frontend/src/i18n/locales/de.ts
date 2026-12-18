@@ -4281,7 +4281,7 @@ export const de = {
       description: "Verwalten Sie Anbieter und externe Verbindungen.",
     },
     remoteLan: {
-      toolsPaused: "Studio-Tools und verbundene Apps sind für diesen Fernzugriffslink pausiert.",
+      toolsPaused: "Unsloth-Tools und verbundene Apps sind für diesen Fernzugriffslink pausiert.",
       imagePaused: "Bild erstellen ist ebenfalls pausiert.",
       allowToolCalls: "Tool-Aufrufe zulassen",
       title: "Remote & LAN",

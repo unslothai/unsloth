@@ -4282,7 +4282,7 @@ export const fr = {
       description: "Gérez les fournisseurs et les connexions externes.",
     },
     remoteLan: {
-      toolsPaused: "Les outils de Studio et les applications connectées sont suspendus pour ce lien d’accès à distance.",
+      toolsPaused: "Les outils de Unsloth et les applications connectées sont suspendus pour ce lien d’accès à distance.",
       imagePaused: "Créer une image est également suspendu.",
       allowToolCalls: "Autoriser les appels d’outils",
       title: "Accès distant et LAN",

@@ -4246,7 +4246,7 @@ export const en = {
       description: "Manage providers and external connections.",
     },
     remoteLan: {
-      toolsPaused: "Studio tools and connected apps are paused for this remote link.",
+      toolsPaused: "Unsloth tools and connected apps are paused for this remote link.",
       imagePaused: "Create image is paused too.",
       allowToolCalls: "Allow tool calls",
       title: "Remote & LAN",
@@ -5995,6 +5995,7 @@ export const en = {
     },
     select: "Select",
     settings: "Character settings",
+    assistantSettings: "Assistant settings",
     selectedCount: "{count} selected",
     startGroupChat: "Start group chat",
     groupNeedsTwo: "Pick at least two characters",

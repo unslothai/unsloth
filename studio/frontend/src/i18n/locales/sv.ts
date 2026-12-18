@@ -4409,7 +4409,7 @@ export const sv = {
       description: "Hantera leverantörer och externa anslutningar.",
     },
     remoteLan: {
-      toolsPaused: "Verktyg och anslutna appar i Studio är pausade för den här fjärråtkomstlänken.",
+      toolsPaused: "Verktyg och anslutna appar i Unsloth är pausade för den här fjärråtkomstlänken.",
       imagePaused: "Skapa bild är också pausat.",
       allowToolCalls: "Tillåt verktygsanrop",
       title: "Fjärråtkomst och LAN",

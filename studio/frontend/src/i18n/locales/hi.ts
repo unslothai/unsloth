@@ -4238,7 +4238,7 @@ export const hi = {
       description: "प्रदाता और बाहरी कनेक्शन प्रबंधित करें।",
     },
     remoteLan: {
-      toolsPaused: "इस रिमोट लिंक पर Studio के टूल और कनेक्टेड ऐप्स फ़िलहाल बंद हैं।",
+      toolsPaused: "इस रिमोट लिंक पर Unsloth के टूल और कनेक्टेड ऐप्स फ़िलहाल बंद हैं।",
       imagePaused: "इमेज बनाएँ भी फ़िलहाल बंद है।",
       allowToolCalls: "टूल कॉल की अनुमति दें",
       title: "रिमोट और LAN",

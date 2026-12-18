@@ -4303,7 +4303,7 @@ export const zhTW = {
       description: "管理供應商與外部連線。",
     },
     remoteLan: {
-      toolsPaused: "此遠端存取連結已暫停使用 Studio 工具和已連結的應用程式。",
+      toolsPaused: "此遠端存取連結已暫停使用 Unsloth 工具和已連結的應用程式。",
       imagePaused: "建立圖片也已暫停。",
       allowToolCalls: "允許呼叫工具",
       title: "遠端與區域網路",

@@ -4519,7 +4519,7 @@ export const cs = {
       description: "Spravujte poskytovatele a externí připojení.",
     },
     remoteLan: {
-      toolsPaused: "Nástroje Studia a propojené aplikace jsou pro tento odkaz pro vzdálený přístup pozastavené.",
+      toolsPaused: "Nástroje Unslothu a propojené aplikace jsou pro tento odkaz pro vzdálený přístup pozastavené.",
       imagePaused: "Vytvořit obrázek je také pozastaveno.",
       allowToolCalls: "Povolit volání nástrojů",
       title: "Vzdálený přístup a LAN",

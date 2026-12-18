@@ -4501,7 +4501,7 @@ export const vi = {
       description: "Quản lý nhà cung cấp và các kết nối bên ngoài.",
     },
     remoteLan: {
-      toolsPaused: "Các công cụ và ứng dụng đã kết nối của Studio đang tạm dừng trên liên kết truy cập từ xa này.",
+      toolsPaused: "Các công cụ và ứng dụng đã kết nối của Unsloth đang tạm dừng trên liên kết truy cập từ xa này.",
       imagePaused: "Tạo hình ảnh cũng đang tạm dừng.",
       allowToolCalls: "Cho phép gọi công cụ",
       title: "Từ xa và LAN",

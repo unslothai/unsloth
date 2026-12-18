@@ -6371,6 +6371,30 @@ html.dark .translate-page .hub-tab-toggle-pill {
 	.scroll-rounded.max-sm\:rounded-2xl { --scroll-radius: var(--radius-2xl); }
 }
 
+/* Startup and update log: a slim thumb floating inside the frame, clear of its border and corners. */
+@supports selector(::-webkit-scrollbar) {
+	.log-details .log-details-log {
+		scrollbar-width: auto;
+		scrollbar-color: auto;
+	}
+}
+.log-details .log-details-log::-webkit-scrollbar {
+	width: 12px;
+	height: 12px;
+}
+.log-details .log-details-log::-webkit-scrollbar-track {
+	background: transparent;
+	margin-block: 6px;
+}
+.log-details .log-details-log::-webkit-scrollbar-thumb {
+	border: 4px solid transparent;
+	border-radius: 9999px;
+	background: color-mix(in oklab, var(--foreground) 20%, transparent) padding-box;
+}
+.log-details .log-details-log::-webkit-scrollbar-thumb:hover {
+	background-color: color-mix(in oklab, var(--foreground) 32%, transparent);
+}
+
 /* Start and end the track where the corners do. */
 @supports selector(::-webkit-scrollbar) {
 	:is(.scroll-rounded, .hub-readme-prose pre) {
@@ -7920,6 +7944,18 @@ html[data-palette="gingerbread"] [data-sidebar="sidebar"] [data-slot="sidebar-fo
 html[data-palette="fireside"] [data-sidebar="sidebar"] [data-slot="sidebar-footer-fade"] {
   display: none;
 }
+/* Eased: a linear ramp reads as a hard band with a half-faded row cut under it. */
+[data-slot="sidebar-footer-fade"] {
+  background: linear-gradient(
+    to top,
+    var(--sidebar-surface) 8px,
+    color-mix(in oklab, var(--sidebar-surface) 90%, transparent) 30%,
+    color-mix(in oklab, var(--sidebar-surface) 70%, transparent) 48%,
+    color-mix(in oklab, var(--sidebar-surface) 42%, transparent) 66%,
+    color-mix(in oklab, var(--sidebar-surface) 16%, transparent) 84%,
+    transparent
+  );
+}
 /* The footer fade paints the opaque sidebar colour, so where the sidebar is not that flat colour (glass,
    Gingerbread's texture, Fireside's glow) the list masks its own bottom edge (data-footer-fade, set by syncFade in app-sidebar.tsx). */
 html[data-glass][data-chat-wallpaper-workspace-ready] [data-slot="sidebar-inner"] .sidebar-scroll-fade[data-footer-fade="true"],
@@ -7927,9 +7963,9 @@ html[data-glass="macos"] [data-slot="sidebar-inner"] .sidebar-scroll-fade[data-f
 html[data-glass-clear] [data-slot="sidebar-inner"] .sidebar-scroll-fade[data-footer-fade="true"],
 html[data-palette="gingerbread"] [data-sidebar="sidebar"] .sidebar-scroll-fade[data-footer-fade="true"],
 html[data-palette="fireside"] [data-sidebar="sidebar"] .sidebar-scroll-fade[data-footer-fade="true"] {
-  -webkit-mask-image: linear-gradient(to bottom, var(--sidebar-fade-top, #000) 0, #000 14px, #000 calc(100% - 40px), transparent calc(100% - 8px)),
+  -webkit-mask-image: linear-gradient(to bottom, var(--sidebar-fade-top, #000) 0, #000 14px, #000 calc(100% - 56px), rgb(0 0 0 / 0.7) calc(100% - 38px), rgb(0 0 0 / 0.3) calc(100% - 22px), transparent calc(100% - 8px)),
     linear-gradient(var(--sidebar-rail-side, to left), #000 var(--sidebar-rail, 0px), transparent 0);
-  mask-image: linear-gradient(to bottom, var(--sidebar-fade-top, #000) 0, #000 14px, #000 calc(100% - 40px), transparent calc(100% - 8px)),
+  mask-image: linear-gradient(to bottom, var(--sidebar-fade-top, #000) 0, #000 14px, #000 calc(100% - 56px), rgb(0 0 0 / 0.7) calc(100% - 38px), rgb(0 0 0 / 0.3) calc(100% - 22px), transparent calc(100% - 8px)),
     linear-gradient(var(--sidebar-rail-side, to left), #000 var(--sidebar-rail, 0px), transparent 0);
 }
 .sidebar-scroll-fade.is-scrolled {

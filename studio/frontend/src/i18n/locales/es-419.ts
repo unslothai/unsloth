@@ -4561,7 +4561,7 @@ export const es419 = {
       description: "Administra proveedores y conexiones externas.",
     },
     remoteLan: {
-      toolsPaused: "Las herramientas de Studio y las apps conectadas están en pausa para este enlace de acceso remoto.",
+      toolsPaused: "Las herramientas de Unsloth y las apps conectadas están en pausa para este enlace de acceso remoto.",
       imagePaused: "Crear imagen también está en pausa.",
       allowToolCalls: "Permitir llamadas a herramientas",
       title: "Remoto y LAN",

@@ -4501,7 +4501,7 @@ export const tr = {
       description: "Sağlayıcıları ve harici bağlantıları yönetin.",
     },
     remoteLan: {
-      toolsPaused: "Bu uzaktan erişim bağlantısında Studio araçları ve bağlı uygulamalar duraklatıldı.",
+      toolsPaused: "Bu uzaktan erişim bağlantısında Unsloth araçları ve bağlı uygulamalar duraklatıldı.",
       imagePaused: "Görsel oluştur da duraklatıldı.",
       allowToolCalls: "Araç çağrılarına izin ver",
       title: "Uzak ve LAN",

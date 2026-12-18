@@ -4201,7 +4201,7 @@ export const ko = {
       description: "제공자 및 외부 연결을 관리합니다.",
     },
     remoteLan: {
-      toolsPaused: "이 원격 접속 링크에서는 Studio 도구와 연결된 앱 사용이 일시 중지되었습니다.",
+      toolsPaused: "이 원격 접속 링크에서는 Unsloth 도구와 연결된 앱 사용이 일시 중지되었습니다.",
       imagePaused: "이미지 만들기도 일시 중지되었습니다.",
       allowToolCalls: "도구 호출 허용",
       title: "원격 및 LAN",

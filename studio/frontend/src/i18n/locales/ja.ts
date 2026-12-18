@@ -4188,7 +4188,7 @@ export const ja = {
       description: "プロバイダーと外部接続を管理します。",
     },
     remoteLan: {
-      toolsPaused: "このリモートアクセスリンクでは Studio のツールと連携アプリが一時停止しています。",
+      toolsPaused: "このリモートアクセスリンクでは Unsloth のツールと連携アプリが一時停止しています。",
       imagePaused: "画像を作成も一時停止しています。",
       allowToolCalls: "ツールの呼び出しを許可",
       title: "リモートとLAN",
