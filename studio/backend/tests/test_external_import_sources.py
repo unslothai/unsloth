@@ -265,6 +265,39 @@ def test_opencode_reads_the_2x_tables_first(opencode_db):
     assert [p.get("text") or p.get("result") for m in rows for p in m["content"]] == expected
 
 
+def test_opencode_imports_current_structured_tool_errors(opencode_db):
+    _sql(opencode_db, OPENCODE_V2)
+    _sql(
+        opencode_db,
+        """
+        UPDATE session_part SET data = '{"type": "tool", "id": "c1", "name": "bash",
+            "state": {"status": "error", "input": {"cmd": "cat secret"},
+            "error": {"type": "PermissionDenied", "message": "Permission denied"}}}'
+        WHERE message_id = 'msg_b' AND ordinal = 0;
+        """,
+    )
+    run_import(opencode.SOURCE)
+    call = _messages(opencode.SOURCE, "ses_1")[1]["content"][0]
+    assert call["result"] == "Permission denied"
+
+
+def test_opencode_combines_current_tool_error_content_and_message(opencode_db):
+    _sql(opencode_db, OPENCODE_V2)
+    _sql(
+        opencode_db,
+        """
+        UPDATE session_part SET data = '{"type": "tool", "id": "c1", "name": "bash",
+            "state": {"status": "error", "input": {"cmd": "cat secret"},
+            "content": [{"type": "text", "text": "partial output"}],
+            "error": {"type": "PermissionDenied", "message": "Permission denied"}}}'
+        WHERE message_id = 'msg_b' AND ordinal = 0;
+        """,
+    )
+    run_import(opencode.SOURCE)
+    call = _messages(opencode.SOURCE, "ses_1")[1]["content"][0]
+    assert call["result"] == "partial output\n\nPermission denied"
+
+
 def _msg(tid, n, parent, role, content, **extra):
     msg = {"id": f"{tid}-m{n}", "threadId": tid, "parentId": parent, "role": role}
     return {**msg, "content": content, "createdAt": 10 + n, **extra}

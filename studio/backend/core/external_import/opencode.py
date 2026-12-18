@@ -212,6 +212,12 @@ def _v2_messages(
                         for c in state.get("content") or []
                         if isinstance(c, dict) and c.get("type") == "text"
                     )
+                    error = state.get("error")
+                    if state.get("status") == "error" and isinstance(error, dict):
+                        message = (
+                            error.get("message") if isinstance(error.get("message"), str) else ""
+                        )
+                        output = "\n\n".join(text for text in (output, message) if text)
                     content.append(
                         _tool(
                             str(part.get("id") or f"{row['id']}-{index}"),
