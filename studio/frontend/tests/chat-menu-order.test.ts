@@ -480,3 +480,9 @@ test("Connected apps and the skill list are menu entries: ordered and pinned lik
   assert.match(settings, /id: "connectedApps",\s*labelKey: "settings\.chat\.menu\.connectedApps",/);
   assert.match(settings, /id: "skillList",\s*labelKey: "settings\.chat\.menu\.skillList",/);
 });
+
+test("the + menu's scrollbar thumb is 8px wide and sits 10px in from the edge", () => {
+  const css = readSrc("index.css");
+  assert.match(css, /\[data-slot="dropdown-menu-viewport"\]::-webkit-scrollbar \{\s*width: 19px;/);
+  assert.match(css, /border-width: 0 10px 0 1px;\s*\/\*[^*]*\*\/\s*border-radius: 5px 14px 14px 5px \/ 4px;/);
+});
