@@ -3908,6 +3908,19 @@ def _h3_explicit_audio_pairing(runtime: Any) -> bool:
     return sd_cpp_supports_ref_video_audio_index(binary)
 
 
+def _h3_native_nfc_prompt(text: Optional[str], files: Any) -> Optional[str]:
+    """sd.cpp's embedded Qwen2 tokenizer skips the NFC step Qwen3-VL's tokenizer.json declares (as in sd_cpp_backend)."""
+    if (
+        not text
+        or getattr(files, "tokenizer", None)
+        or os.environ.get("UNSLOTH_SD_CPP_QWEN_NFC") == "0"
+    ):
+        return text
+    import unicodedata
+
+    return unicodedata.normalize("NFC", text)
+
+
 def _h3_native_reference_prefix_enabled() -> bool:
     return os.environ.get("UNSLOTH_H3_NATIVE_REF_PREFIX", "").strip().lower() not in (
         "0",
@@ -20386,7 +20399,7 @@ class VideoBackend:
                                 "was checked against. Reload the model and try again."
                             )
                         video_params = SdCppVideoGenParams(
-                            prompt = prompt,
+                            prompt = _h3_native_nfc_prompt(prompt, getattr(runtime, "files", None)),
                             width = width,
                             height = height,
                             num_frames = frames,
