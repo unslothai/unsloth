@@ -305,10 +305,19 @@ def _discord_tools(api, read):
         return [_pick(c, "id name topic type") for c in channels if c.get("type") in (0, 5, 15, 16)]
 
     @read
-    async def list_active_threads(server_id: str):
-        """Find active Discord discussion threads and forum posts."""
+    async def list_active_threads(server_id: str, after: str = ""):
+        """List active threads and forum posts by ID. Pass next_after as after for more."""
+        start = int(_discord_id(after)) if after else -1
         data = await api.request(f"/guilds/{_discord_id(server_id)}/threads/active")
-        return [_pick(t, "id name parent_id") for t in data["threads"][:100]]
+        threads = sorted(
+            (row for row in data["threads"] if int(row["id"]) > start),
+            key = lambda row: int(row["id"]),
+        )
+        page = [_pick(t, "id name parent_id") for t in threads[:50]]
+        return {
+            "threads": page,
+            "next_after": page[-1]["id"] if len(threads) > len(page) else None,
+        }
 
     @read
     async def read_messages(
