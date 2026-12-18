@@ -14,7 +14,10 @@ transformers = pytest.importorskip("transformers")
 try:
     import unsloth.utils.packing as packing_module
 except ImportError:
-    pytest.skip("unsloth.utils.packing needs the GPU import path", allow_module_level = True)
+    pytest.skip(
+        reason = "unsloth.utils.packing cannot import on this host (no supported accelerator)",
+        allow_module_level = True,
+    )
 
 from trl.trainer.sft_trainer import DataCollatorForLanguageModeling
 
