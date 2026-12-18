@@ -161,26 +161,6 @@ test("a pane whose model is active runs without loading", async () => {
   assert.equal(pane.state.loads, 0);
 });
 
-test("a pane with a connected model selects it instead of loading it", async () => {
-  const pane = paneModel(false);
-  let selected = 0;
-  const run = loadComparePaneModel(
-    {
-      ...pane.model,
-      selectConnected: () => {
-        selected += 1;
-        pane.state.active = true;
-      },
-    },
-    live(),
-  );
-  const loads = pane.state.loads;
-  pane.finishLoad(true);
-  await run;
-  assert.equal(loads, 0);
-  assert.equal(selected, 1);
-});
-
 test("a pane loads its own model before it runs", async () => {
   const pane = paneModel(false);
   const run = loadComparePaneModel(pane.model, live());
@@ -302,13 +282,26 @@ test("Refresh or Edit in a compare pane loads that pane's own model", () => {
     /throwOnError: true,\s*previousConfig: currentRuntimePerModelConfig\(\{\s*includeMaxSeqLength: true,/,
     "a failed pane load restores the resident model's settings, as a regular pick does",
   );
-  assert.match(
-    generalCompareSource,
-    /selectConnected: isExternalModelId\(sel\.id\)\s*\? \(\) => store\(\)\.setCheckpoint\(sel\.id, null\)\s*: undefined,/,
-    "a connected pane is selected, never sent to the local loader",
-  );
   assert.match(chatPageSource, /loadPaneModel=\{selectModel\}/);
   assert.match(chatPageSource, /cancelPaneModelLoad=\{cancelLoading\}/);
+});
+
+test("Refresh or Edit selects a connected pane's model instead of loading it", () => {
+  const preparer = generalCompareSource.slice(
+    generalCompareSource.indexOf("registerComparePaneRunPreparer(pairId,"),
+  );
+  const guard = preparer.indexOf("if (isExternalModelId(sel.id)) {");
+  assert.ok(guard !== -1, "the pane preparer checks for a connected model");
+  assert.ok(guard < preparer.indexOf("loadComparePaneModel("), "before the local load helper");
+  // Exact match: the local helper folds case, which would treat Model-A as model-a.
+  assert.match(
+    preparer.slice(guard),
+    /^if \(isExternalModelId\(sel\.id\)\) \{\s*if \(store\(\)\.params\.checkpoint !== sel\.id\) store\(\)\.setCheckpoint\(sel\.id, null\);\s*return;/,
+  );
+  assert.ok(
+    checkpointMatchesPick("external::p::model-a", null, { id: "external::p::Model-A" }),
+    "the local match folds case, so a connected pane cannot rely on it",
+  );
 });
 
 test("a standalone GGUF pane matches the quant the backend derives", () => {

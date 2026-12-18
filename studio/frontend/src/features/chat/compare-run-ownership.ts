@@ -93,8 +93,6 @@ export type ComparePaneModel = {
   isLoading: () => boolean;
   load: () => Promise<void>;
   cancelLoad: () => void;
-  /** Set for a connected model: it runs at the provider, so the pane selects it instead of loading. */
-  selectConnected?: () => void;
 };
 
 const CANCEL_POLL_MS = 100;
@@ -116,10 +114,6 @@ export async function loadComparePaneModel(
 ): Promise<void> {
   if (model.isActive()) return;
   signal.throwIfAborted();
-  if (model.selectConnected) {
-    model.selectConnected();
-    return;
-  }
   // Stopping cancels this pane's load, as stopping a shared Send does. The load is published only
   // after its preflight, so a stop before then watches for it until a newer pane load takes over.
   const thisLoad = ++latestPaneLoad;
