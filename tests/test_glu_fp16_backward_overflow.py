@@ -6,8 +6,15 @@ import math
 import pytest
 import torch
 
-if not torch.cuda.is_available():
-    pytest.skip("needs a CUDA or ROCm GPU for the Triton kernels", allow_module_level = True)
+from real_accelerator import (
+    has_real_unsloth_accelerator,
+    unsloth_device_type,
+)  # tests/_shared, on sys.path via tests/conftest.py
+
+DEVICE = unsloth_device_type()
+
+if not has_real_unsloth_accelerator():
+    pytest.skip("needs a supported accelerator for the Triton kernels", allow_module_level = True)
 triton = pytest.importorskip("triton")
 import triton.language as tl  # noqa: E402
 
@@ -103,12 +110,12 @@ def _previous_de(kind, DW, e, g):
 
 
 def _overflowing_inputs(dtype = torch.float16):
-    gen = torch.Generator(device = "cuda").manual_seed(0)
+    gen = torch.Generator(device = DEVICE).manual_seed(0)
     shape = (16, 4096)
-    sign = lambda: torch.sign(torch.randn(shape, device = "cuda", generator = gen))
-    DW = (torch.rand(shape, device = "cuda", generator = gen) * 300 + 100) * sign()
-    g = (torch.rand(shape, device = "cuda", generator = gen) * 300 + 100) * sign()
-    e = torch.rand(shape, device = "cuda", generator = gen) * 14 - 13
+    sign = lambda: torch.sign(torch.randn(shape, device = DEVICE, generator = gen))
+    DW = (torch.rand(shape, device = DEVICE, generator = gen) * 300 + 100) * sign()
+    g = (torch.rand(shape, device = DEVICE, generator = gen) * 300 + 100) * sign()
+    e = torch.rand(shape, device = DEVICE, generator = gen) * 14 - 13
     return DW.to(dtype), e.to(dtype), g.to(dtype)
 
 
@@ -140,11 +147,11 @@ def test_fp16_traced_swiglu_de_is_finite():
 @pytest.mark.parametrize("kind", list(KERNELS))
 @pytest.mark.parametrize("shape", [(3, 1000), (8, 11008)])
 def test_bf16_is_unchanged(kind, shape):
-    gen = torch.Generator(device = "cuda").manual_seed(1)
+    gen = torch.Generator(device = DEVICE).manual_seed(1)
     for scale in (1.0, 64.0):
-        DW = (torch.randn(shape, device = "cuda", generator = gen) * scale).bfloat16()
-        e = (torch.randn(shape, device = "cuda", generator = gen) * 3).bfloat16()
-        g = (torch.randn(shape, device = "cuda", generator = gen) * scale).bfloat16()
+        DW = (torch.randn(shape, device = DEVICE, generator = gen) * scale).bfloat16()
+        e = (torch.randn(shape, device = DEVICE, generator = gen) * 3).bfloat16()
+        g = (torch.randn(shape, device = DEVICE, generator = gen) * scale).bfloat16()
         expected = _previous_de(kind, DW, e, g)
         _, _, de = KERNELS[kind](DW.clone(), e.clone(), g.clone())
         assert torch.equal(de.view(torch.int16), expected.view(torch.int16)), (kind, shape, scale)
@@ -152,11 +159,11 @@ def test_bf16_is_unchanged(kind, shape):
 
 @pytest.mark.parametrize("kind", list(KERNELS))
 def test_fp16_de_is_no_less_accurate(kind):
-    gen = torch.Generator(device = "cuda").manual_seed(2)
+    gen = torch.Generator(device = DEVICE).manual_seed(2)
     shape = (8, 11008)
-    DW = torch.randn(shape, device = "cuda", generator = gen).half()
-    e = (torch.randn(shape, device = "cuda", generator = gen) * 3).half()
-    g = torch.randn(shape, device = "cuda", generator = gen).half()
+    DW = torch.randn(shape, device = DEVICE, generator = gen).half()
+    e = (torch.randn(shape, device = DEVICE, generator = gen) * 3).half()
+    g = torch.randn(shape, device = DEVICE, generator = gen).half()
     reference = DW.double() * g.double() * _derivative64(kind, e)
     _, _, de = KERNELS[kind](DW.clone(), e.clone(), g.clone())
     previous = _previous_de(kind, DW, e, g)

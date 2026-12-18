@@ -126,6 +126,22 @@ def has_native_bf16() -> bool:
     return bool(probe()) if probe is not None else True
 
 
+def has_fp8_e4m3() -> bool:
+    """float8_e4m3fn on the Unsloth accelerator: NVIDIA sm_89+ on the torch.cuda family (not ROCm), elsewhere a
+    round trip through the dtype on the device."""
+    if not has_real_unsloth_accelerator():
+        return False
+    import torch
+
+    if has_real_cuda():
+        return torch.version.hip is None and torch.cuda.get_device_capability() >= (8, 9)
+    try:
+        x = torch.tensor([1.5, -2.0], device = unsloth_device_type())
+        return bool(torch.equal(x.to(torch.float8_e4m3fn).float(), x))
+    except Exception:
+        return False
+
+
 def device_module():
     """The torch module for unsloth_device_type() (torch.cuda, torch.xpu, torch.npu, ...)."""
     import torch
