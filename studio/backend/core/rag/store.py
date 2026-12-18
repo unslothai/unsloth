@@ -520,7 +520,7 @@ def add_chunks(
     ``vectors`` parallels ``chunks``; optional ``regions`` (also parallel) holds
     per-chunk PDF highlight rects, stored as JSON.
 
-    ``model_name`` names the embedder that made ``vectors``. When ``_vectors_refused`` holds, only
+    ``model_name`` names the embedder that made ``vectors``. When ``vectors_refused`` holds, only
     the text rows are written and the document is marked ``VECTORS_DROPPED`` for Re-embed."""
     if len(vectors) != len(chunks):
         # zip() below would silently drop the unpaired chunks from all three indexes.
@@ -530,7 +530,7 @@ def add_chunks(
     if not conn.in_transaction:
         # The width check and the write must share one lock, or another writer resizes in between.
         conn.execute("BEGIN IMMEDIATE")
-    if len(vectors) and _vectors_refused(
+    if len(vectors) and vectors_refused(
         conn, len(vectors[0]), model_name, _vector_identity(conn, document_id)
     ):
         logger.warning(
@@ -599,7 +599,7 @@ def _vector_identity(conn: sqlite3.Connection, document_id: str) -> str | None:
     return identity.removeprefix(rag_db.VECTORS_DROPPED) if identity else None
 
 
-def _vectors_refused(
+def vectors_refused(
     conn: sqlite3.Connection, dim: int, model_name: str | None, identity: str | None
 ) -> bool:
     """Whether ``dim``-wide vectors that ``model_name`` encoded as ``identity`` must not be written: they
