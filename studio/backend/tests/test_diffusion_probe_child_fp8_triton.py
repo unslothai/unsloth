@@ -1,10 +1,4 @@
-"""The scheme probe child judges fp8 support without the fused Triton fp8 GEMM self-check.
-
-The child is thrown away after one smoke GEMM per scheme. On a card without a row-wise fp8 _scaled_mm (sm_12x) the fp8
-smoke probe used to install the unit-scale dispatcher, whose fused Triton GEMM compiles and bit-checks every config
-(~10 s on Windows with a cold Triton cache) before the engine is even picked, for an int8 or bf16 load too. The fused
-kernel only ever replaces the tensorwise fallback after its own self-check, so the verdict does not depend on it.
-"""
+"""The scheme probe child judges fp8 support without the fused Triton fp8 GEMM self-check (sm_12x cold start)."""
 
 from __future__ import annotations
 

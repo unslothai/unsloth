@@ -54,9 +54,8 @@ _STATE: dict = {
 }
 # device index -> True (row-wise kernel runs), False (only tensorwise runs), None (neither / unknown); per process.
 _ROWWISE: dict = {}
-# True in the scheme probe's throwaway child (diffusion_transformer_quant._child_probe_entry): its fp8 smoke GEMM is
-# judged on the tensorwise fallback, so the fused Triton GEMM's per-config compile + self-check (~10 s on Windows with
-# a cold Triton cache) is left to the process that serves an fp8 load.
+# Set in the scheme probe child: its fp8 verdict is the tensorwise fallback's, so the fused GEMM self-check waits for
+# the serving process.
 _PROBE_CHILD = False
 
 
