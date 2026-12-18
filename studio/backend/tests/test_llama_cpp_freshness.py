@@ -1024,3 +1024,49 @@ def test_a_rate_limit_parks_every_github_fetch_until_it_resets(monkeypatch):
     mono[0] += 1801
     assert fr._fetch_latest_release_tag("unslothai/llama.cpp") is None
     assert len(calls) == 2
+
+
+def test_an_ordinary_read_during_a_forced_refresh_joins_it_instead_of_taking_a_held_answer(
+    monkeypatch,
+):
+    repo = "unslothai/llama.cpp"
+    freshness_flow._unclaimed_releases[repo] = (
+        time.monotonic(),
+        {
+            "tag_name": "b9600",
+            "published_at": "2026-06-12T00:00:00Z",
+            "assets": [{"name": "old.tar.gz", "size": 1}],
+        },
+    )
+    entered, release = threading.Event(), threading.Event()
+
+    def slow_fresh(req, timeout = 5.0):
+        entered.set()
+        release.wait(5)
+        return _GzipResp(
+            [
+                {
+                    "tag_name": "b9700",
+                    "published_at": "2026-06-13T00:00:00Z",
+                    "assets": [{"name": "new.tar.gz", "size": 2}],
+                }
+            ]
+        )
+
+    monkeypatch.setattr(freshness_flow, "auth_safe_open", slow_fresh)
+    forced = []
+    t = threading.Thread(
+        target = lambda: forced.append(fr.latest_release_assets(repo, force_refresh = True))
+    )
+    t.start()
+    entered.wait(5)
+    tags = []
+    reader = threading.Thread(target = lambda: tags.append(fr._fetch_latest_release_tag(repo)))
+    reader.start()
+    time.sleep(0.2)
+    release.set()
+    t.join(5)
+    reader.join(5)
+    assert forced == [{"new.tar.gz": 2}]
+    assert tags == ["b9700"]
+    assert fr._assets_memo[repo][1] == {"new.tar.gz": 2}

@@ -185,10 +185,12 @@ def _fetch_newest_published_release(
             time.monotonic() - unclaimed[0] >= UNCLAIMED_RELEASE_MAX_AGE_SECONDS
         ):
             del _unclaimed_releases[repo]
-        elif unclaimed is not None and not _skip_unclaimed.get():
+            unclaimed = None
+        worker = _fetches_in_flight.get(repo)
+        # Only while nothing fresher is running, so a held answer never lands after a newer one.
+        if worker is None and unclaimed is not None and not _skip_unclaimed.get():
             del _unclaimed_releases[repo]
             return unclaimed[1]
-        worker = _fetches_in_flight.get(repo)
         if worker is None:
             worker = threading.Thread(
                 target = _run_release_fetch,
@@ -427,7 +429,7 @@ def latest_release_assets(
         # Forced in the key, so a forced read never joins an ordinary read's in-flight fetch.
         return single_flight.run(
             ("release_assets", id(memo), gen, repo, force_refresh),
-            lambda: _fetch_release_assets_into(repo, memo, fetch, gen),
+            lambda: _fetch_release_assets_into(repo, memo, fetch, gen, force_refresh),
         )
 
 
@@ -436,15 +438,16 @@ def _fetch_release_assets_into(
     memo: dict[str, tuple[float, dict[str, int]]],
     fetch: Callable[[str], Optional[dict[str, int]]],
     gen: int,
+    forced: bool = False,
 ) -> Optional[dict[str, int]]:
     now = time.time()
     assets = fetch(repo)
     if assets is None:
         cached = memo.get(repo)
         return cached[1] if cached else None
-    # Not stored if an install invalidated the memo during the read, or a fill started later already stored.
+    # Not stored if an install invalidated the memo during the read; an ordinary fill also yields to one stored after it started.
     current = memo.get(repo)
-    if single_flight.generation(memo) == gen and (current is None or current[0] <= now):
+    if single_flight.generation(memo) == gen and (forced or current is None or current[0] <= now):
         memo[repo] = (now, assets)
     return assets
 
