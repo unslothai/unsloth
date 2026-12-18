@@ -5801,6 +5801,11 @@ def _active_vram_fraction() -> float:
         return _CTX_FIT_VRAM_FRACTION
 
 
+def _gguf_is_mla(key_length_mla: Optional[int], value_length_mla: Optional[int]) -> bool:
+    """llama_hparams::is_mla: both MLA head lengths set and non-zero; kv_lora_rank alone is not MLA."""
+    return bool(key_length_mla) and bool(value_length_mla)
+
+
 def _kv_bytes_per_elem(cache_type: Optional[str]) -> float:
     """Bytes per KV-cache element for a llama.cpp cache type (f16 default)."""
     return {
@@ -14354,6 +14359,7 @@ class LlamaCppBackend:
         self._full_attention_interval: Optional[int] = None
         self._kv_lora_rank: Optional[int] = None
         self._key_length_mla: Optional[int] = None
+        self._value_length_mla: Optional[int] = None
         self._kv_key_length_swa: Optional[int] = None
         self._kv_value_length_swa: Optional[int] = None
         self._indexer_key_length: Optional[int] = None
@@ -27371,6 +27377,7 @@ class LlamaCppBackend:
                 "_ssm_conv_kernel",
                 "_full_attention_interval",
                 "_key_length_mla",
+                "_value_length_mla",
                 "_n_kv_heads_by_layer",
                 "_kv_key_length_swa",
                 "_kv_value_length_swa",
@@ -29352,6 +29359,7 @@ class LlamaCppBackend:
         self._full_attention_interval = None
         self._kv_lora_rank = None
         self._key_length_mla = None
+        self._value_length_mla = None
         self._kv_key_length_swa = None
         self._kv_value_length_swa = None
         self._indexer_key_length = None
@@ -29491,6 +29499,7 @@ class LlamaCppBackend:
                                         f"{arch}.full_attention_interval": "full_attention_interval",
                                         f"{arch}.attention.kv_lora_rank": "kv_lora_rank",
                                         f"{arch}.attention.key_length_mla": "key_length_mla",
+                                        f"{arch}.attention.value_length_mla": "value_length_mla",
                                         f"{arch}.attention.key_length_swa": "kv_key_length_swa",
                                         f"{arch}.attention.value_length_swa": "kv_value_length_swa",
                                         f"{arch}.attention.indexer.key_length": "indexer_key_length",
@@ -29613,6 +29622,18 @@ class LlamaCppBackend:
                 self._sliding_window_pattern = [
                     (i + 1) % sliding_window_pattern_period != 0 for i in range(self._n_layers)
                 ]
+
+            # llama.cpp runs MLA (one K-only latent per token) only when the header carries BOTH MLA head
+            # lengths (llama-hparams.cpp:llama_hparams::is_mla). Older DeepSeek-R1 / V3 conversions write
+            # kv_lora_rank alone and get the full per-head K and V cache, so keep the rank only for real MLA.
+            if self._kv_lora_rank is not None and not _gguf_is_mla(
+                self._key_length_mla, self._value_length_mla
+            ):
+                logger.info(
+                    f"GGUF metadata: kv_lora_rank={self._kv_lora_rank} without both MLA head lengths; "
+                    "llama.cpp allocates the full K/V cache, pricing it as non-MLA"
+                )
+                self._kv_lora_rank = None
 
             # Family hints for per-model defaults (see _is_qwen4_family).
             self._gguf_general_names = tuple(
@@ -33462,8 +33483,9 @@ class LlamaCppBackend:
         """Whether llama.cpp rejects K != V for a model with this metadata.
 
         Mirrors ``is_mla() || arch == LLM_ARCH_DEEPSEEK4 || arch == LLM_ARCH_DEEPSEEK41``:
-        kv_lora_rank stands in for is_mla() (the MLA archs' converter writes it
-        alongside the MLA head dims), and deepseek4 / deepseek41 are checked by name
+        kv_lora_rank stands in for is_mla() because _read_gguf_metadata keeps it only
+        when both MLA head lengths are present (a rank-only DeepSeek-R1 / V3 GGUF is
+        plain K/V and accepts K != V), and deepseek4 / deepseek41 are checked by name
         because they set neither.
         """
         if kv_lora_rank is not None:
@@ -51119,6 +51141,7 @@ class LlamaCppBackend:
             self._full_attention_interval = None
             self._kv_lora_rank = None
             self._key_length_mla = None
+            self._value_length_mla = None
             self._kv_key_length_swa = None
             self._kv_value_length_swa = None
             self._indexer_key_length = None
