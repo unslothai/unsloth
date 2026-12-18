@@ -291,7 +291,6 @@ def test_the_env_layout_reaches_the_import(runs):
 def test_the_zygote_path_is_taken(runs):
     _, _, summary = runs
     counts, reasons = summary["counts"], summary["reasons"]
-    # Counts and reasons first: pytest cuts a long message, and a reason names what restarted the rank.
     why = (counts, reasons)
     # imports_first's 2 ranks import transformers before the conftest, so they respawn.
     assert counts["hit"] >= 4, why

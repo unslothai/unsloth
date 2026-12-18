@@ -1177,7 +1177,6 @@ def _why_not(module) -> str | None:
         )
         if _Z["rank_neutral"] and not unlisted:
             continue
-        # Names the read missing from _RANK_NEUTRAL_READS, so a new import-time reader is found from the summary.
         return f"env {key}" + (f" (read by {', '.join(unlisted)})" if unlisted else "")
     for scan in _Z["env_scans"]:
         prefix = _PREFIX_SCANS.get(scan)
