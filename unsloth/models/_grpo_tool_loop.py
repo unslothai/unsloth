@@ -181,8 +181,8 @@ def _generate_sleeps_per_call(cls):
 class _RolloutEndSleep:
     """Issues the deferred sleep from a method of an object that owns the engine (`self.llm`), and records it as the
     caller of this rollout, so Unsloth Zoo's standby keep-awake decision treats it as the rollout-ending sleep, as it
-    did each per-turn sleep. The rollout shape is the largest turn (rows, prompt + completion), never smaller than
-    the last turn the per-turn sleep was sized by."""
+    did each per-turn sleep. The rollout shape is the per-dimension maximum over turns (rows, prompt, completion), so
+    it is never smaller than the last turn the per-turn sleep was sized by."""
 
     def __init__(self, llm):
         self.llm = llm
@@ -204,13 +204,15 @@ class _RolloutEndSleep:
 
 
 def _output_shape(outputs):
-    rows, longest = 0, 0
+    # Same (rows, prompt max, completion max) shape Unsloth Zoo sizes a rollout by: trainers pad each separately.
+    rows, prompt_max, completion_max = 0, 0, 0
     for out in outputs if isinstance(outputs, (list, tuple)) else ():
         prompt = len(getattr(out, "prompt_token_ids", None) or ())
         for completion in getattr(out, "outputs", None) or ():
             rows += 1
-            longest = max(longest, prompt + len(getattr(completion, "token_ids", None) or ()))
-    return rows, longest
+            prompt_max = max(prompt_max, prompt)
+            completion_max = max(completion_max, len(getattr(completion, "token_ids", None) or ()))
+    return rows, prompt_max, completion_max
 
 
 @contextlib.contextmanager
@@ -234,7 +236,7 @@ def rollout_sleep_scope(trainer):
     ):
         yield
         return
-    state = {"deferred": None, "rows": 0, "longest": 0}
+    state = {"deferred": None, "shape": (0, 0, 0)}
     saved = []
 
     def override(obj, name, make):
@@ -274,9 +276,7 @@ def rollout_sleep_scope(trainer):
     def make_engine_call(original):
         def call(*args, **kwargs):
             outputs = original(*args, **kwargs)
-            rows, longest = _output_shape(outputs)
-            state["rows"] = max(state["rows"], rows)
-            state["longest"] = max(state["longest"], longest)
+            state["shape"] = tuple(map(max, state["shape"], _output_shape(outputs)))
             return outputs
 
         return call
@@ -319,6 +319,6 @@ def rollout_sleep_scope(trainer):
             pass
         if state["deferred"] is not None:
             args, kwargs = state["deferred"]
-            shape = (state["rows"], state["longest"], 0) if state["rows"] else None
+            shape = state["shape"] if state["shape"][0] else None
             _RolloutEndSleep(llm).sleep(args, kwargs, shape)
             vg._llm_weights_sleeping = True

@@ -273,8 +273,22 @@ def test_rollout_end_sleep_is_the_owner_call_zoo_keep_awake_expects(mod, monkeyp
 
     llm.sleep = zoo_like_sleep
     _rollout(mod, trainer, turns = 3)
-    # Largest turn: 2 rows, the third turn's prompt (30 tokens) + 5 completion tokens.
-    assert seen == [(True, (2, 35, 0))]
+    # Per-dimension maximum over turns: 2 rows, the third turn's prompt (30 tokens), 5 completion tokens.
+    assert seen == [(True, (2, 30, 5))]
+
+
+def test_rollout_shape_never_undercounts_a_turn(mod):
+    """A turn whose longest prompt and longest completion sit on different rows: the shape keeps each maximum, so
+    the keep-awake size (rows * (prompt + completion)) is never below that turn's own size."""
+    outputs = [
+        types.SimpleNamespace(
+            prompt_token_ids = [0] * 1000, outputs = [types.SimpleNamespace(token_ids = [1] * 10)]
+        ),
+        types.SimpleNamespace(
+            prompt_token_ids = [0] * 100, outputs = [types.SimpleNamespace(token_ids = [1] * 500)]
+        ),
+    ]
+    assert mod._output_shape(outputs) == (2, 1000, 500)
 
 
 def _trl_trees():
