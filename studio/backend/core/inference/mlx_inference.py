@@ -2904,6 +2904,10 @@ def _mlx_reply_thought(
     return "<think>", "</think>", False
 
 
+def _mlx_guided_thought(constraint, *reply):
+    return None if constraint and not constraint.allows_reasoning else _mlx_reply_thought(*reply)
+
+
 def _mlx_answer_start(text: str, stops) -> Optional[int]:
     """Where the answer starts: past a leading reasoning block (a later literal tag is answer), None inside one."""
     thought = getattr(stops, "thought", None)
@@ -3229,6 +3233,12 @@ def _mlx_partial_stop_cut(
     return len(text) - held
 
 
+def _mlx_stop_match(text: str, cut: int, stops) -> str:
+    """The sequence a stop at ``cut`` matched: the first listed there, as llama-server names it."""
+    resolved = text.rstrip("\ufffd")
+    return next(sequence for sequence in stops if resolved.startswith(sequence, cut))
+
+
 def _mlx_stable_stop_cut(text: str, stops, stopped: bool) -> int:
     if stopped:
         return _mlx_stop_cut(text, stops)[0]
@@ -3258,6 +3268,7 @@ def _build_generation_stats(
     cached_n = 0,
     finish_reason = None,
     drafts = None,
+    stop_sequence = None,
 ):
     """Map mlx stream stats onto the usage/timings shape llama-server emits, plus the reason
     generation ended. ``drafts`` is a speculative reply's (drafted, accepted) token counts."""
@@ -3291,6 +3302,7 @@ def _build_generation_stats(
         },
         # Latched at generation exit so a later cancel cannot rewrite the finish reason
         "finish_reason": finish_reason,
+        **({} if stop_sequence is None else {"stop_sequence": stop_sequence}),
     }
 
 
@@ -5092,6 +5104,8 @@ def _build_grammar_constraint(
     tools = None,
     reasoning_is_extracted = False,
     reply_keeps_special_tokens = False,
+    messages = None,
+    continue_final_message = False,
 ):
     from core.inference.forced_tool_call import ForcedToolCall, build_forced_call_constraint
 
@@ -5107,16 +5121,19 @@ def _build_grammar_constraint(
         return None
     from core.inference.grammar_constraint import build_constraint
 
+    partial = trailing_assistant_text(messages) if continue_final_message else None
     constraint = build_constraint(
         response_format,
         tokenizer,
-        prompt,
+        prompt[: -len(partial)] if partial and prompt.endswith(partial) else prompt,
         reasoning_markers = reasoning_markers,
         tools = tools,
         reasoning_is_extracted = reasoning_is_extracted,
         reply_keeps_special_tokens = reply_keeps_special_tokens,
     )
     if constraint is not None:
+        if partial and not constraint.allows_reasoning:
+            constraint.resume(partial)
         logger.info("Guided decoding active: response_format=%s", response_format.get("type"))
     return constraint
 
@@ -5586,6 +5603,10 @@ class _RowStream:
         self.sampled += text
         self._cut, self.stopped = _mlx_stop_cut(self.sampled, self._sequences)
         return []
+
+    @property
+    def stop_sequence(self):
+        return _mlx_stop_match(self.sampled, self._cut, self._sequences) if self.stopped else None
 
     def settle(self):
         if not self._sequences:
@@ -6157,6 +6178,7 @@ class _TextBatchSession:
             row.generated / max(decoded, 1e-9),
             row.cached,
             finish_reason = row.reason,
+            stop_sequence = stream.stop_sequence,
         )
         yield row.handle, None
 
@@ -6566,6 +6588,7 @@ class _VisionBatchSession:
             cached_n = row.cached_tokens,
             finish_reason = row.reason or "stop",
             drafts = row.drafts,
+            stop_sequence = stream.stop_sequence,
         )
         yield row.handle, None
 
@@ -8905,10 +8928,11 @@ class MLXInferenceBackend:
         else:
             yield from self._generate_text(None, *args, **sampling)
 
-    def _mark_stopped(self):
-        """Record that a text sequence ended the turn, not the runtime."""
+    def _mark_stopped(self, sequence):
+        """Record that a text sequence ended the turn, not the runtime, and which one."""
         if isinstance(self.last_generation_stats, dict):
             self.last_generation_stats["finish_reason"] = "stop"
+            self.last_generation_stats["stop_sequence"] = sequence
 
     def _generate_text(
         self,
@@ -8992,6 +9016,8 @@ class MLXInferenceBackend:
                 reasoning_is_extracted = reasoning_is_extracted,
                 # Must match the prefill's answer, or a closer it re-emits would be refused.
                 reply_keeps_special_tokens = preserve_native_channels or think_close_survives,
+                messages = messages,
+                continue_final_message = continue_final_message,
             )
             if constraint is not None and not constraint.allows_reasoning:
                 think_prefix = ""
@@ -9098,7 +9124,8 @@ class MLXInferenceBackend:
         # Match sampled text, ahead of prefill and think rewriting: delivered markup would end turns the model never wrote, and never find a requested native marker
         sequences = _mlx_stop_sequences(
             stop,
-            _mlx_reply_thought(
+            _mlx_guided_thought(
+                constraint,
                 think_prefix,
                 reasoning_channel_markers if preserve_native_channels else None,
                 prompt,
@@ -9299,7 +9326,7 @@ class MLXInferenceBackend:
                 normalized_output += tail
                 yield with_thought_spans(normalized_output, normalizer, think_prefix)
         if stopped:
-            self._mark_stopped()
+            self._mark_stopped(_mlx_stop_match(sampled, cut, sequences))
 
     def _plan_text_row(
         self,
@@ -9372,6 +9399,8 @@ class MLXInferenceBackend:
                 reasoning_markers = reasoning_channel_markers,
                 reasoning_is_extracted = reasoning_is_extracted,
                 reply_keeps_special_tokens = preserve_native_channels or think_close_survives,
+                messages = messages,
+                continue_final_message = continue_final_message,
             )
             if constraint is not None and not constraint.allows_reasoning:
                 think_prefix = ""
@@ -9475,7 +9504,8 @@ class MLXInferenceBackend:
             prefix = think_prefix,
             sequences = _mlx_stop_sequences(
                 stop,
-                _mlx_reply_thought(
+                _mlx_guided_thought(
+                    constraint,
                     think_prefix,
                     reasoning_channel_markers if preserve_native_channels else None,
                     prompt,
@@ -9779,6 +9809,8 @@ class MLXInferenceBackend:
                     tools = tools,
                     reasoning_is_extracted = reasoning_is_extracted,
                     reply_keeps_special_tokens = True,
+                    messages = messages,
+                    continue_final_message = continue_final_message,
                 )
             if constraint is not None and not constraint.allows_reasoning:
                 think_prefix = ""
@@ -9808,8 +9840,12 @@ class MLXInferenceBackend:
             prefix = think_prefix,
             sequences = _mlx_stop_sequences(
                 stop,
-                _mlx_reply_thought(
-                    think_prefix, markers if normalizer is not None else None, prompt, _continued
+                _mlx_guided_thought(
+                    constraint,
+                    think_prefix,
+                    markers if normalizer is not None else None,
+                    prompt,
+                    _continued,
                 ),
             ),
             normalizer = normalizer,
@@ -9964,6 +10000,7 @@ class MLXInferenceBackend:
         # Matched on the sampled text, for the reason _generate_text gives.
         sequences = _mlx_stop_sequences(stop)
         stopped = False
+        stopped_on = None
         budget_kwargs = dict(
             max_tokens = max_new_tokens,
             enable_thinking = enable_thinking,
@@ -10018,6 +10055,8 @@ class MLXInferenceBackend:
                 tools = tools,
                 reasoning_is_extracted = reasoning_is_extracted,
                 reply_keeps_special_tokens = True,
+                messages = messages,
+                continue_final_message = continue_final_message,
             )
         )
         document_only = constraint is not None and not constraint.allows_reasoning
@@ -10166,7 +10205,7 @@ class MLXInferenceBackend:
         live = self._live_progress()
 
         def _stream_vlm_snapshots():
-            nonlocal stopped
+            nonlocal stopped, stopped_on
             sampled = ""
             released = 0
             # Hold the lock and adapter state for the whole stream (Base-vs-LoRA compare)
@@ -10316,6 +10355,8 @@ class MLXInferenceBackend:
                     # As in _generate_text: what was withheld is ordinary text now.
                     if sequences and not stopped and released < len(sampled):
                         yield prefill + sampled
+                    if stopped:
+                        stopped_on = _mlx_stop_match(sampled, cut, sequences)
                 finally:
                     for clip_path in clip_paths:
                         _discard_video_clip(clip_path)
@@ -10378,7 +10419,7 @@ class MLXInferenceBackend:
                 prefix = prefill,
             )
         if stopped:
-            self._mark_stopped()
+            self._mark_stopped(stopped_on)
 
     def _kv_policy_batch_reason(self, resident = False):
         if self._kv_quant_bits() is None and not getattr(self, "_kv_context_budget", None):
@@ -10999,7 +11040,7 @@ class MLXInferenceBackend:
             if tail:
                 yield tail
         if stopped:
-            self._mark_stopped()
+            self._mark_stopped(_mlx_stop_match(sampled, cut, sequences))
 
     def _speak_audio_reply(
         self,

@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
+from pydantic import ValidationError
 
 from auth import storage as auth_storage
 from core.inference.providers import PROVIDER_REGISTRY
@@ -367,6 +368,7 @@ def test_a_failed_credential_write_restores_the_previous_override(
             base_url = "https://example.com/v1",
             models = ["vendor/model"],
             max_output_tokens = 131072,
+            first_token_timeout_minutes = 30,
         )
     )
 
@@ -375,5 +377,33 @@ def test_a_failed_credential_write_restores_the_previous_override(
 
     monkeypatch.setattr(providers_route.credential_secrets, "save_provider_api_key", _boom)
     with pytest.raises(Exception):
-        _update(created.id, ProviderUpdate(max_output_tokens = 262144, encrypted_api_key = "x"))
+        _update(
+            created.id,
+            ProviderUpdate(
+                max_output_tokens = 262144, first_token_timeout_minutes = None, encrypted_api_key = "x"
+            ),
+        )
     assert _raw_override(provider_routes, created.id) == 131072
+    assert providers_db.get_provider(created.id)["first_token_timeout_minutes"] == 30
+
+
+def test_a_connection_can_set_preserve_and_clear_its_first_token_limit(provider_routes: Path):
+    created = _create(
+        ProviderCreate(
+            provider_type = "custom",
+            display_name = "Custom",
+            base_url = "https://example.com/v1",
+            models = ["vendor/model"],
+            first_token_timeout_minutes = 0,
+        )
+    )
+    assert created.first_token_timeout_minutes == 0
+    for update, expected in [
+        ({"first_token_timeout_minutes": 90}, 90),
+        ({"display_name": "R"}, 90),
+        ({"first_token_timeout_minutes": None}, None),
+    ]:
+        assert _update(created.id, ProviderUpdate(**update)).first_token_timeout_minutes == expected
+    for bad in (-1, 10081, "5"):
+        with pytest.raises(ValidationError):
+            ProviderUpdate(first_token_timeout_minutes = bad)

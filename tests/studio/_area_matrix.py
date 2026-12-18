@@ -616,6 +616,8 @@ SHORTCUT_NOT_AREAS = {
         "copyChatAsMarkdown",
         "copySessionId",
         "forkChat",
+        # Flips the auto read aloud setting and only shows a toast.
+        "toggleAutoReadAloud",
     ],
     "needs a running model, a tool call or a device the gate does not have": [
         "approveToolRequest",
@@ -625,6 +627,8 @@ SHORTCUT_NOT_AREAS = {
         "steerMessage",
         "stopGeneration",
         "startDictation",
+        # Read aloud needs a finished reply and a TTS engine (#24329).
+        "readLastReplyAloud",
         "cycleReasoningEffort",
         "decreaseReasoningEffort",
         "increaseReasoningEffort",

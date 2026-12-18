@@ -409,6 +409,14 @@ async def note_probe_answer(response) -> None:
     if response.is_redirect and location:
         seen["endpoints"].add(_endpoint(urljoin(str(response.request.url), location)))
         return
+    # Diagnostics only: the header is spoofable, so never base trust on it.
+    seen["studio_mcp"] = (
+        response.status_code == 404
+        and response.request.url.path == "/mcp/"
+        and _is_loopback_url(str(response.request.url))
+        and "unsloth-studio"
+        in {s.strip().lower() for s in response.headers.get("server", "").split(",")}
+    )
     seen["status"] = response.status_code
     seen["html"] = "html" in response.headers.get("content-type", "").lower()
 
@@ -710,16 +718,16 @@ def registration_refused(error: BaseException) -> bool:
     return status is not None and status != 429 and status < 500
 
 
-def _http_answer(chain: list[BaseException]) -> tuple[Optional[int], bool]:
+def _http_answer(chain: list[BaseException]) -> tuple[Optional[int], bool, bool]:
     for item in chain:
         answer = getattr(item, "mcp_probe_answer", None)
         if isinstance(answer, dict) and answer.get("status") is not None:
-            return answer["status"], bool(answer.get("html"))
+            return answer["status"], bool(answer.get("html")), bool(answer.get("studio_mcp"))
     for item in chain:
         status = getattr(getattr(item, "response", None), "status_code", None)
         if isinstance(status, int):
-            return status, False
-    return None, False
+            return status, False, False
+    return None, False, False
 
 
 def connection_error_detail(
@@ -740,9 +748,9 @@ def connection_error_detail(
     if is_stdio(url):
         return safe_curated_detail(error, fallback)
     parts = urlsplit(url)
-    host = parts.netloc or url
+    host = parts.netloc.rpartition("@")[2] or url
     lowered = " ".join(str(item) for item in chain).lower()
-    status, html = _http_answer(chain)
+    status, html, studio_mcp = _http_answer(chain)
     if registration_refused(error):
         return (
             f"{host} does not let apps register for sign-in automatically. Create an OAuth app "
@@ -773,6 +781,11 @@ def connection_error_detail(
         )
     if server_unreachable(error):
         return f"Nothing answered at {host}. Check the address and that the server is running."
+    if studio_mcp and _is_loopback_url(url):
+        return (
+            f"Unsloth Studio at {host} returned HTTP 404. Agent connections may be off. "
+            "Its owner can turn on Settings → Agents → Allow agent connections."
+        )
     if status in (404, 405, 410):
         return f"{host} has no MCP server at this address (HTTP {status}). {NOT_AN_MCP_ENDPOINT}"
     if status is not None and status >= 500:
@@ -1058,8 +1071,24 @@ def disabled_tool_names(row: Optional[dict]) -> frozenset[str]:
     return frozenset(name for name in parsed if isinstance(name, str))
 
 
+def allowed_tool_names(row: dict) -> Optional[frozenset[str]]:
+    raw = row.get("allowed_tools_json")
+    if raw is None:
+        return None
+    try:
+        names = json.loads(raw)
+        if isinstance(names, list) and all(isinstance(n, str) for n in names):
+            return frozenset(names)
+    except (TypeError, ValueError):
+        pass
+    return frozenset()
+
+
 def tool_enabled(row: Optional[dict], name: str) -> bool:
     if not row or name in disabled_tool_names(row):
+        return False
+    allowed = allowed_tool_names(row)
+    if allowed is not None and name not in allowed:
         return False
     if row.get("connector_id"):
         from core.inference.mcp_connectors import connector_for_row, slack_scopes, slack_tools
@@ -1626,6 +1655,8 @@ def oauth_client_kwargs(row: dict) -> dict:
         kwargs["oauth_callback_host"] = row["oauth_callback_host"]
     if row.get("use_oauth"):
         kwargs.update(oauth_storage_kwargs(row))
+        if row.get("oauth_scopes_json"):
+            kwargs["oauth_scopes"] = json.loads(row["oauth_scopes_json"])
     if row.get("use_oauth") and row.get("oauth_flow") == OAUTH_FLOW_WEB:
         kwargs["oauth_flow"] = OAUTH_FLOW_WEB
         if row.get("id"):
@@ -2718,6 +2749,8 @@ TOOL_CACHE_INVALIDATING_FIELDS = frozenset(
         "oauth_callback_host",
         "oauth_flow",
         "oauth_session",
+        "oauth_scopes_json",
+        "pending_setup",
         "slack_permissions",
         "connector_id",
         "is_enabled",

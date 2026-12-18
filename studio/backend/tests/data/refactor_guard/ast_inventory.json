@@ -1165,6 +1165,7 @@
       "_SENTENCE_END": "'[.!?。！？\\\\n]' flags=32",
       "_STREAM_FUNCTION_MARKER": "'<function(?=\\\\W)' flags=32",
       "_STREAM_XML_FUNCTION": "'<function(?=[=\\\\s])' flags=32",
+      "_STREAM_XML_FUNCTION_REPR": "'<function(?==|\\\\s(?:\\\\s|name=\"))' flags=32",
       "_STREAM_XML_TOOL_CALL": "'<tool_call(?=>|\\\\|>)' flags=32",
       "_TC_END_TAG_RE": "'</(?:tool_call|function)>' flags=32",
       "_TC_FUNC_CLOSE_RE": "'\\\\s*</function>\\\\s*$' flags=32",
@@ -1229,6 +1230,7 @@
       "re.compile('<function(?:=[\\\\w.\\\\-]+|\\\\s+name=\"[\\\\w.\\\\-]+\")>(?:(?!<function(?:=[\\\\w.\\\\-]+|\\\\s+name=\"[\\\\w.\\\\-]+\")>).)*</function>', re.DOTALL)": 1,
       "re.compile('<function(?:=[\\\\w.\\\\-]+|\\\\s+name=\"[\\\\w.\\\\-]+\")>.*$', re.DOTALL)": 1,
       "re.compile('<function(?:=[\\\\w\\\\.\\\\-]+|\\\\s+name=\"[\\\\w\\\\.\\\\-]+\")>')": 1,
+      "re.compile('<function(?==|\\\\s(?:\\\\s|name=\"))')": 1,
       "re.compile('<function(?=[=\\\\s])')": 1,
       "re.compile('<function(?=\\\\W)')": 1,
       "re.compile('<function\\\\s+name=\"')": 1,
@@ -1805,6 +1807,9 @@
       "_STREAM_FUNCTION_MARKER": {
         "kind": "assign"
       },
+      "_STREAM_FUNCTION_REPR": {
+        "kind": "assign"
+      },
       "_STREAM_NAMED_CALL": {
         "kind": "assign"
       },
@@ -1821,6 +1826,9 @@
         "kind": "assign"
       },
       "_STREAM_XML_FUNCTION": {
+        "kind": "assign"
+      },
+      "_STREAM_XML_FUNCTION_REPR": {
         "kind": "assign"
       },
       "_STREAM_XML_PREFIX": {

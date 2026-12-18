@@ -256,6 +256,7 @@ export function listMcpServers({
 }
 
 export function createMcpServer(payload: {
+  pendingSetup?: boolean;
   displayName: string;
   url: string;
   headers?: Record<string, string>;
@@ -273,6 +274,7 @@ export function createMcpServer(payload: {
     mcpRequest("/", {
       method: "POST",
       body: {
+        pending_setup: payload.pendingSetup,
         display_name: payload.displayName,
         url: payload.url,
         headers: payload.headers ?? null,
@@ -307,6 +309,8 @@ export function updateMcpServer(
     oauthFlow?: "web" | null;
     slackPermissions?: SlackPermission[];
     disabledTools?: string[];
+    enableTools?: string[];
+    disableTools?: string[];
   },
 ): Promise<McpServerConfig> {
   const body: Record<string, unknown> = {};
@@ -326,6 +330,8 @@ export function updateMcpServer(
     body.image_input_mappings = payload.imageInputMappings;
   if (payload.oauthFlow !== undefined) body.oauth_flow = payload.oauthFlow;
   if (payload.slackPermissions !== undefined) body.slack_permissions = payload.slackPermissions;
+  if (payload.enableTools) body.enable_tools = payload.enableTools;
+  if (payload.disableTools) body.disable_tools = payload.disableTools;
   if (payload.disabledTools !== undefined)
     body.disabled_tools = payload.disabledTools;
   return trackMcpServerMutation(

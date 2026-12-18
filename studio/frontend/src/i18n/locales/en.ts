@@ -3928,7 +3928,7 @@ export const en = {
       keepRunningWhenTabClosedKeywords:
         "background tab close closed leave keep running continue stop cancel deep research web search resume reconnect device phone",
       firstTokenLabel: "First-token waiting limit",
-      firstTokenDescription: "How long local GGUF models may wait without prompt-processing progress before the first token. Applies to new waits for all accounts. Unlimited keeps waiting until you stop.",
+      firstTokenDescription: "How long a local GGUF model or a connection may wait without prompt-processing progress before the first token. Connections always get at least 5 minutes. Applies to new waits for all accounts. Unlimited keeps waiting until you stop.",
       firstTokenDefault: "20 min (default)",
       firstTokenCustom: "Custom",
       firstTokenUnlimited: "Unlimited",
@@ -4293,6 +4293,10 @@ export const en = {
       requestUsage: {
         label: "Report token usage",
         description: "Asks the endpoint for exact token counts so the context bar shows real usage. Turn this off if the endpoint rejects requests.",
+      },
+      firstTokenWait: {
+        useSettings: "Settings limit",
+        description: "How long this connection may wait for its first token. Settings limit uses the app-wide waiting limit from Settings.",
       },
       title: "API & Deploy",
       description: "Access Unsloth through an API compatible with OpenAI and Anthropic.",

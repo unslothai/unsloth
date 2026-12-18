@@ -14,6 +14,58 @@ let wokeEarly = false;
 
 type Frame = (now: number) => void;
 
+// Infinite decoration CSS animations step with this clock while a canvas holds it, so they change only in frames
+// already drawn; at the display rate, software compositing redrew their whole union in every frame between.
+const LOCK_PREFIXES = ["holiday-", "deco-", "fireside-"];
+const RESCAN_TICKS = 15;
+const locked = new Map<Animation, number>();
+let sinceScan = RESCAN_TICKS;
+
+function lockable(a: Animation): boolean {
+  const name = (a as Partial<CSSAnimation>).animationName;
+  return (
+    typeof name === "string" &&
+    LOCK_PREFIXES.some((p) => name.startsWith(p)) &&
+    a.playState === "running" &&
+    a.effect?.getComputedTiming().iterations === Number.POSITIVE_INFINITY
+  );
+}
+
+function stepLocked(now: number): void {
+  if (typeof document === "undefined" || !document.getAnimations) {
+    return;
+  }
+  if (++sinceScan >= RESCAN_TICKS) {
+    sinceScan = 0;
+    for (const a of document.getAnimations()) {
+      if (!locked.has(a) && lockable(a)) {
+        locked.set(a, (Number(a.currentTime) || 0) - now);
+        a.pause();
+      }
+    }
+  }
+  for (const [a, offset] of locked) {
+    // Cancelled by a style change (reduced motion, palette switch, unmount): setting a time would revive it.
+    if (a.playState !== "paused") {
+      locked.delete(a);
+      continue;
+    }
+    a.currentTime = offset + now;
+  }
+}
+
+function releaseLocked(): void {
+  const now = performance.now();
+  for (const [a, offset] of locked) {
+    if (a.playState === "paused") {
+      a.currentTime = offset + now;
+      a.play();
+    }
+  }
+  locked.clear();
+  sinceScan = RESCAN_TICKS;
+}
+
 const subscribers = new Set<Frame>();
 let raf = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -60,6 +112,15 @@ function tick(now: number): void {
       }
     }
   }
+  if (!wokeEarly && subscribers.size > 0) {
+    try {
+      stepLocked(now);
+    } catch (err) {
+      setTimeout(() => {
+        throw err;
+      });
+    }
+  }
   // From the clock, not the vsync: the draws and the dispatch delay come off the sleep.
   schedule(performance.now());
 }
@@ -76,6 +137,7 @@ export function onHolidayFrame(frame: Frame): () => void {
       raf = 0;
       clearTimeout(timer);
       timer = undefined;
+      releaseLocked();
     }
   };
 }

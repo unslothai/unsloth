@@ -177,3 +177,23 @@ def test_gemma4_user_processor_kwargs_are_merged(gemma4_processor):
     assert user == {"processor_kwargs": {"images_kwargs": {}}}
     assert all(gemma4_processor.tokenizer.pad_token_id not in x for x in edited)
     assert len(edited[0]) < len(edited[1])
+
+
+def test_edit_is_registered_for_every_trainer_with_tokenize_prompts():
+    """GRPO, RLOO and DistillationTrainer share TRL's `_tokenize_prompts`; each needs the edit and its helper."""
+    tree = ast.parse(open(RL_REPLACEMENTS, encoding = "utf-8").read())
+    registered = {}
+    for node in tree.body:
+        if not (isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)):
+            continue
+        call = node.value
+        if not (isinstance(call.func, ast.Attribute) and call.func.attr == "append"):
+            continue
+        target = call.func.value
+        if not (isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name)):
+            continue
+        arg = ast.unparse(call.args[0]) if call.args else ""
+        if "grpo_trainer__tokenize_prompts" in arg or "_unsloth_prompt_no_padding_kwargs" in arg:
+            registered.setdefault(ast.literal_eval(target.slice), set()).add(target.value.id)
+    for trainer in ("grpo_trainer", "rloo_trainer", "distillation_trainer"):
+        assert registered.get(trainer) == {"RL_FUNCTIONS", "RL_PRE_ITEMS"}, (trainer, registered)

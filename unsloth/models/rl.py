@@ -5102,8 +5102,8 @@ def _is_rl_ref_adapter_multiline_header(lines, close, indent):
 
 
 def _skip_rl_ref_adapter(init):
-    """Disable the frozen "ref" adapter copy (vLLM's LoRA sync rejects its weights; the base model is the reference).
-    The header stays and its body goes under `if False:`, so an elif / else chain keeps its meaning."""
+    """Drop the frozen "ref" adapter copy (vLLM's LoRA sync rejects its weights); disable_adapter() is the reference."""
+    # The header stays and its body goes under `if False:`, so an elif / else chain keeps its meaning.
     lines = init.split("\n")
     for i, line in enumerate(lines):
         if line.lstrip().startswith("#") or not re.search(r"\.add_adapter\(\s*[\"']ref[\"']", line):
@@ -5352,7 +5352,7 @@ def patch_functions(
     init = init.replace("model = self._prepare_peft_model(model, peft_config, args)\n", "pass\n")
     init = init.replace("model = prepare_peft_model(model, peft_config, args)", "pass")
 
-    # Skip add_adapter("ref"): the BASE model is the wanted reference, and PEFT forbids multiple adapters under target_parameters (MoE). Without "ref", GRPO/RLOO falls back to disable_adapter(), which is exactly the base model logits.
+    # Skip add_adapter("ref"): PEFT forbids multiple adapters under target_parameters (MoE).
     add_adapter_block_pattern = (
         r"([ \t]*)"  # Capture leading indentation
         r"if\s+is_peft_available\(\)\s+and\s+is_peft_model\(model\)\s+and\s+args\.beta\s*!=\s*0\.0\s*:"
@@ -6244,12 +6244,19 @@ def _packing_honored(
                 return value.float()
         return (out[0] if isinstance(out, (tuple, list)) else out).float()
 
+    # Its packed rows fit no CUDA graph bucket: they must not decide block graphs for training.
+    import contextlib
+    import sys
+
+    block_compile = sys.modules.get("unsloth.models._block_compile")
+    quiet = getattr(block_compile, "graphs_quiet", contextlib.nullcontext)
     try:
         arange = lambda n: torch.arange(n, device = device)[None]
-        packed = hidden(ids, torch.cat([arange(first), arange(second)], dim = 1), [first, second])
-        packed = packed[0, first:]
-        alone = hidden(ids[:, first:], arange(second), [second])[0]
-        crossed = hidden(ids, arange(first + second), [first + second])[0, first:]
+        with quiet():
+            packed = hidden(ids, torch.cat([arange(first), arange(second)], dim = 1), [first, second])
+            packed = packed[0, first:]
+            alone = hidden(ids[:, first:], arange(second), [second])[0]
+            crossed = hidden(ids, arange(first + second), [first + second])[0, first:]
     finally:
         # Through train(), not only the flag: Int4PackedLinear syncs its quant_state there and
         # PreTrainedModel re-kernelizes under use_kernels. modules() is parent-first, so the children's
@@ -6541,6 +6548,22 @@ def _stock_patch_tree(original, model, *args):
             _TREE_STOCK_PATCHED_KEYS.append((cache, key))
 
 
+def _tree_global_names(fn, names):
+    # co_names also holds attribute names and `from m import n` bindings: only LOAD_GLOBAL/LOAD_NAME read globals.
+    code = fn.__code__
+    names = tuple(name for name in names if name in code.co_names)
+    if not names:
+        return names
+    import dis
+
+    loaded = {
+        ins.argval
+        for ins in dis.get_instructions(code)
+        if ins.opname in ("LOAD_GLOBAL", "LOAD_NAME")
+    }
+    return tuple(name for name in names if name in loaded)
+
+
 def _tree_gdn_callers(
     model,
     names = _TREE_GDN_NAMES,
@@ -6558,14 +6581,19 @@ def _tree_gdn_callers(
             continue
         seen_types.add(type(module))
         callers, seen = [], set()
-        todo = [(getattr(type(module), "forward", None), 0)]
+        # Wrappers of the class forward are the same call: start them at depth 0, or they use up the depth cap.
+        todo, fn = [], getattr(type(module), "forward", None)
+        while fn is not None and len(todo) < 8:
+            fn = getattr(fn, "__func__", fn)
+            todo.append((fn, 0))
+            fn = getattr(fn, "__wrapped__", None)
         while todo:
             fn, depth = todo.pop()
             fn = getattr(fn, "__func__", fn)
             if not isinstance(fn, types.FunctionType) or id(fn) in seen:
                 continue
             seen.add(id(fn))
-            if any(name in fn.__code__.co_names for name in names):
+            if _tree_global_names(fn, names):
                 callers.append(fn)
             if depth >= 6:
                 continue
@@ -6598,14 +6626,21 @@ def _tree_gdn_callers(
 def _tree_gdn_plan(model, families):
     # [(globals, names)]; [] = no layer reaches a name; None = some layer reaches no complete family (refuse).
     names = tuple(dict.fromkeys(name for family in families for name in family))
+    # transformers < 5.16 binds the kernels on each layer (self.causal_conv1d_fn): no namespace patch reaches them.
+    if any(
+        name in vars(module)
+        for module in model.modules()
+        for name in _TREE_GDN_NAMES + ("chunk_gated_delta_rule",)
+    ):
+        return None
     plan = []
     for callers in _tree_gdn_callers(model, names, grouped = True):
-        reached = {name for fn in callers for name in names if name in fn.__code__.co_names}
+        reached = {name for fn in callers for name in _tree_global_names(fn, names)}
         family = next((f for f in families if all(name in reached for name in f)), None)
         if family is None:
             return None
         for fn in callers:
-            wanted = tuple(name for name in family if name in fn.__code__.co_names)
+            wanted = _tree_global_names(fn, family)
             if not wanted:
                 continue
             for i, (space, chosen) in enumerate(plan):
