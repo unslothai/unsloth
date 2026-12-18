@@ -33,6 +33,7 @@ _GUARDED = (
     "unsloth/models/_windows_safetensors.py",
     "unsloth/models/float8_training.py",
     "unsloth/models/onthefly_quant.py",
+    "unsloth/optimizers/muon.py",
     "unsloth/optimizers/state_offload.py",
     "unsloth/parallel_auto.py",
     "unsloth/utils/prefix_grouper_kernel.py",
@@ -140,6 +141,7 @@ def test_is_rocm_torch_sees_sdk_wheels_without_version_hip():
         _load("unsloth/models/_uma_safetensors.py")._is_rocm_torch,
         _load("unsloth/models/_windows_safetensors.py")._is_rocm_torch,
         _load("unsloth/models/float8_training.py")._is_rocm_torch,
+        _load("unsloth/optimizers/muon.py")._is_rocm_torch,
         _load("unsloth/bnb_shim/bitsandbytes/cextension.py")._is_rocm_torch,
         _load("unsloth/bnb_shim/__init__.py")._is_rocm_torch,
     ]
@@ -196,3 +198,54 @@ def test_adam8bit_takes_the_ieee_path_on_rocm_tagged_builds():
     env["torch"] = _torch(None, "2.11.0+cu130")
     exec(line, env)
     assert env["_EXACT"] is (os.environ.get("TRITON_INTERPRET", "0") != "1")
+
+
+def test_muon_gates_recognise_rocm_tagged_builds(monkeypatch):
+    # A +rocm wheel with torch.version.hip unset must still take the ROCm branch in Muon's CUDA-only gates.
+    import torch
+
+    muon = _load("unsloth/optimizers/muon.py")
+    monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
+    monkeypatch.delenv("UNSLOTH_MUON_GRAM_NS", raising = False)
+    monkeypatch.setattr(torch.version, "hip", None)
+    monkeypatch.setattr(torch, "__version__", "2.11.0+rocm7.14.0")
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: (7, 5))
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda index = None: "NVIDIA A100-SXM4-40GB")
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(muon, "_on_cuda", lambda Y: True)
+    monkeypatch.setattr(muon, "_capturing", lambda device: False)
+    monkeypatch.setattr(muon, "_half_gram_kernel", lambda: object())
+    muon._HALF_GRAM_ROWS_BY_DEVICE.clear()
+
+    dev = torch.device("cuda", 0)
+    assert muon._per_matrix_device(dev) is False
+    assert muon._ns_dtype(dev, None) == torch.bfloat16
+    assert muon._gram_stack_bytes(dev, 512, 2048, torch.bfloat16) == 0
+    assert muon._gram_gpu_planned_rows(dev) is None
+    with torch.no_grad():
+        assert (
+            muon._use_half_gram(torch.empty(2048, 2056, dtype = torch.bfloat16), torch.bfloat16)
+            is False
+        )
+    opt = muon.UnslothMuon([torch.nn.Parameter(torch.zeros(4, 4))])
+    monkeypatch.setattr(muon, "_graph_device", lambda device: True)
+    reached = []
+    monkeypatch.setattr(muon, "_graph_enabled", lambda: (reached.append(True), False)[1])
+    t = torch.zeros(4, 4)
+    assert opt._graph_step({}, [t], [t], [t], 1e-3) is False
+    assert reached == []
+
+    # Same gates with a CUDA build take the CUDA branch.
+    monkeypatch.setattr(torch, "__version__", "2.11.0+cu130")
+    muon._HALF_GRAM_ROWS_BY_DEVICE.clear()
+    assert muon._per_matrix_device(dev) is True
+    assert muon._ns_dtype(dev, None) == torch.float16
+    assert muon._gram_stack_bytes(dev, 512, 2048, torch.bfloat16) > 0
+    assert muon._gram_gpu_planned_rows(dev) is not None
+    with torch.no_grad():
+        assert (
+            muon._use_half_gram(torch.empty(2048, 2056, dtype = torch.bfloat16), torch.bfloat16)
+            is True
+        )
+    assert opt._graph_step({}, [t], [t], [t], 1e-3) is False
+    assert reached == [True]
