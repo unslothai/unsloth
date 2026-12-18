@@ -20861,6 +20861,8 @@ class DiffusionBackend:
                             extra_mib = extra_mib,
                             measured_activation = guard_measured,
                             tiled = verdict.action == ACTIVATION_TILE,
+                            cfg = guard_cfg,
+                            workflow = _peak_workflow(fam, workflow),
                         )
                         # streamed encoders come back for this encode only if they and the whole render fit
                         te_residency.before_encode(state.pipe, te_residency_need, logger = logger)
