@@ -138,6 +138,7 @@ const CodeExecutionToolUIImpl: ToolCallMessagePartComponent = ({
     >
       <ToolFallbackTrigger
         toolName={isRunning ? runningLabel : completedLabel}
+        unapprovedName={kind === "text_editor" ? "File operation" : "Command"}
         status={status}
         icon={Icon}
       />
