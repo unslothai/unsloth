@@ -5045,6 +5045,8 @@ _TP_DROP_REASONS = {
     "reserve": "fewer than 2 GPUs have enough free VRAM for a tensor split's compute buffer",
     "ctx_short": "the requested context does not fit in VRAM under a tensor split",
     "budget": "free VRAM cannot hold the weights and every GPU's compute buffer under a tensor split",
+    "arch_gate": "the installed llama.cpp build has kernels for only one of the GPUs",
+    "arch_gate_cpu": "the installed llama.cpp build has kernels for none of the GPUs",
 }
 
 
@@ -25710,6 +25712,15 @@ class LlamaCppBackend:
             and (*key, architecture.strip().lower()) in cls._tensor_split_unsupported_archs
         )
 
+    def _tensor_request_dropped(self, reason: Optional[str]) -> None:
+        why = _TP_DROP_REASONS.get(reason, "the placement needed a layer split").format(
+            arch = self._architecture
+        )
+        if not tensor_split_fallback_enabled():
+            raise tensor_split_refused(why)
+        if self._tensor_parallel_notice is None:
+            self._tensor_parallel_notice = f"Tensor parallelism was requested but not used: {why}."
+
     def note_tensor_split_fallback(self) -> None:
         self._tensor_parallel_notice = (
             "Tensor parallelism was requested but llama-server did not start with it, so the "
@@ -44468,15 +44479,7 @@ class LlamaCppBackend:
                     )
                 else:
                     if _tp_requested:
-                        _tp_why = _TP_DROP_REASONS.get(
-                            _tp_drop_reason, "the placement needed a layer split"
-                        ).format(arch = self._architecture)
-                        if not tensor_split_fallback_enabled():
-                            raise tensor_split_refused(_tp_why)
-                        if self._tensor_parallel_notice is None:
-                            self._tensor_parallel_notice = (
-                                f"Tensor parallelism was requested but not used: {_tp_why}."
-                            )
+                        self._tensor_request_dropped(_tp_drop_reason)
                     _auto_tp_dropped = self._auto_tensor_parallel
                     self._tensor_parallel = False
                     self._auto_tensor_parallel = False
@@ -46200,6 +46203,8 @@ class LlamaCppBackend:
                             "Forced-CPU launch: dropped the split-mode/tensor-split "
                             "flags, which abort a server with no visible device."
                         )
+                        if self._tensor_parallel and not self._auto_tensor_parallel:
+                            self._tensor_request_dropped("arch_gate_cpu")
                         cmd = _cpu_cmd
                         # Recorded, or Apply sees a new server and rebuilds a multi-GB model.
                         if self._tensor_parallel:
@@ -46326,6 +46331,8 @@ class LlamaCppBackend:
                         # on the FULL device count. _without_tensor_split takes only the
                         # ratio, so drop the mode too, as the arch-crash retry does.
                         if len(_survivors) < 2 and self._tensor_parallel:
+                            if not self._auto_tensor_parallel:
+                                self._tensor_request_dropped("arch_gate")
                             _no_tensor_mode = self._without_flags(cmd, ("--split-mode", "-sm"))
                             if _no_tensor_mode is not None:
                                 cmd = _no_tensor_mode
@@ -48688,6 +48695,8 @@ class LlamaCppBackend:
                             self._auto_tensor_split_emitted = None
                         # The fit's none assumed the pinned devices, and KV can exceed RAM with mmap off; drop the none.
                         if len(_remaining) < 2 and self._tensor_parallel:
+                            if not self._auto_tensor_parallel:
+                                self._tensor_request_dropped("arch_gate")
                             _no_tensor_mode = self._without_flags(cmd, ("--split-mode", "-sm"))
                             if _no_tensor_mode is not None:
                                 cmd = _no_tensor_mode
