@@ -93,3 +93,17 @@ def test_llama31_template_matches_official(name, scenario, add_generation_prompt
         add_generation_prompt = add_generation_prompt,
     )
     assert out == expected
+
+
+@pytest.mark.parametrize("name", TEMPLATES)
+def test_tools_trim_the_first_user_message(name):
+    tokenizer = _tokenizer(name)
+    tools = [{"type": "function", "function": {"name": "weather", "parameters": {}}}]
+    out = tokenizer.apply_chat_template(
+        [{"role": "user", "content": "  Forecast?  "}],
+        tools = tools,
+        tools_in_user_message = True,
+        tokenize = False,
+    )
+    assert "Given the following functions" in out
+    assert out.endswith("\n\nForecast?<|eot_id|>")
