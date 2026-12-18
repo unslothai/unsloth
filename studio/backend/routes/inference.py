@@ -37357,9 +37357,11 @@ async def produce_openai_chat_completions(
         if payload.context_window and not memory_provider_type and payload.provider_id:
             row = await asyncio.to_thread(providers_db.get_provider, payload.provider_id)
             memory_provider_type = row["provider_type"] if row else None
-        # Ollama's loaded num_ctx, read in the proxy, can be far below the catalogued window.
+        # The proxy reads a loaded window, often far below the catalogued one.
         memory_window = (
-            payload.context_window if memory_provider_type != "ollama" else None
+            payload.context_window
+            if memory_provider_type not in _LOADS_OWN_WINDOW_PROVIDERS
+            else None
         ) or await asyncio.to_thread(
             connection_memory_window,
             payload.provider_type,
