@@ -271,6 +271,7 @@ test("custom OAuth opens outside the iframe sandbox for providers with COOP", as
   const { useConnectorSignIn, cancelled } = loadSignIn(harness, { tauri: false });
   const useSignIn = () => useConnectorSignIn(() => undefined);
   await harness.render(useSignIn).start("local:codex", { connectorId: "custom", create: async () => "s1" });
+  assert.equal(harness.render(useSignIn).states["local:codex"].openInTab, true);
   const first = browser.opened[0].popup;
   assert.equal(first.opener, null);
   assert.deepEqual(first.location, { href: WAITING.authorization_url });

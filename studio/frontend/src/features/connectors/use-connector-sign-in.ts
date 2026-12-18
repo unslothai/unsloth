@@ -15,6 +15,7 @@ export interface SignInState {
   authorizationUrl: string | null;
   error: string | null;
   popupBlocked: boolean;
+  openInTab?: boolean;
   dropboxCodeRequired?: boolean;
   needsClient?: boolean;
   target?: string;
@@ -327,6 +328,7 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
       update(serverId, {
         flowId: flow.flow_id, status: "waiting", authorizationUrl: url, error: null, popupBlocked: blocked, target: attempt.target,
         dropboxCodeRequired: flow.dropbox_code_required,
+        openInTab: !isTauri && attempt.connectorId === "custom",
       });
       poll(serverId, flow.flow_id);
     },
