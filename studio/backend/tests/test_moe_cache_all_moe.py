@@ -339,20 +339,25 @@ def test_a_cuda_cache_pin_discounts_a_lazy_table_only_once(tmp_path, _moe_cache_
 
 
 @pytest.mark.parametrize(
-    "arch, ident, rocm_pin_env, expected_pin",
+    "arch, ident, rocm_pin_env, answered, expected_pin",
     [
-        ("qwen4exp", "unsloth/Qwen4-GGUF", None, True),
-        ("qwen4exp", "unsloth/Qwen4-GGUF", "off", False),
-        ("qwen3moe", "unsloth/Qwen3-30B-A3B-GGUF", None, False),
+        ("qwen4exp", "unsloth/Qwen4-GGUF", None, True, True),
+        ("qwen4exp", "unsloth/Qwen4-GGUF", "off", True, False),
+        # No torch to tell an APU from a discrete card: the install keeps its plan (#21766).
+        ("qwen4exp", "unsloth/Qwen4-GGUF", None, False, False),
+        ("qwen3moe", "unsloth/Qwen3-30B-A3B-GGUF", None, True, False),
     ],
 )
 def test_a_rocm_pin_refused_with_default_cache_retries_with_lazy_cache_pin(
-    tmp_path, _moe_cache_host, monkeypatch, arch, ident, rocm_pin_env, expected_pin
+    tmp_path, _moe_cache_host, monkeypatch, arch, ident, rocm_pin_env, answered, expected_pin
 ):
     # #24172: when the resident lookup table + default prompt cache exceed the ROCm pin margin,
     # Qwen4 retries the cache pin with the table read lazily and a smaller prompt cache; unmeasured
     # MoE families and UNSLOTH_ROCM_MOE_PIN=off keep mmap.
     monkeypatch.setattr(LlamaCppBackend, "_host_torch_is_rocm", staticmethod(lambda: True))
+    monkeypatch.setattr(
+        LlamaCppBackend, "_rocm_classification_answered", staticmethod(lambda: answered)
+    )
     monkeypatch.setattr(
         LlamaCppBackend, "_rocm_moe_pin_ignores_share", lambda self, gpus = (): rocm_pin_env != "off"
     )
