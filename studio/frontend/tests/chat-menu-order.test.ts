@@ -452,7 +452,6 @@ test("the Glass + menu's copied heading follows the panel and fits its one-line 
   assert.match(parts, /content\.style\.setProperty\("--plus-push", `\$\{push\}px`\);/);
   assert.match(block, /clip-path: inset\(max\(0px, calc\([^;]*- var\(--plus-push, 0px\)\)\) 0 0\);/);
   assert.match(block, /translate: 0 calc\(-1 \* var\(--plus-push, 0px\)\);/);
-  // Solid gradient bands would paint the opaque fill over the glass; both ends fade as a mask instead.
   assert.match(block, /&::before,\s*& \.create-image-top-fade::after \{\s*content: none;/);
   assert.match(block, /&\[data-more-below\] > \[data-slot="dropdown-menu-viewport"\] \{\s*--plus-fade-bottom:/);
   assert.match(parts, /for \(const child of viewport\.children\) observer\.observe\(child\);/, "rows that grow after open must refresh data-more-below");

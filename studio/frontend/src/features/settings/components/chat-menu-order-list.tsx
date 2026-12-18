@@ -329,7 +329,6 @@ export function ChatMenuOrderList({
   );
 }
 
-/** The keys the + menu answers while open (usePlusMenuSearch), plus the chords that open it. */
 function PlusMenuKeyHints() {
   const t = useT();
   const openChord = useShortcutLabel("openComposerMenu");
@@ -342,7 +341,6 @@ function PlusMenuKeyHints() {
     { keys: ["Esc"], label: t(`${K}.close`) },
   ];
   return (
-    // p-3 is the list card's p-1 plus a row's px-2, so both columns line up.
     <div className="mb-3 flex flex-col gap-3 rounded-lg border border-border/70 p-3">
       <span className="text-ui-13 leading-none font-medium text-foreground">{t(`${K}.title`)}</span>
       <ul className="flex flex-wrap items-center gap-x-5 gap-y-2.5 text-ui-13 text-muted-foreground">

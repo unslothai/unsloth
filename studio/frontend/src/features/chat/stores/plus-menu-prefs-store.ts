@@ -177,7 +177,6 @@ export function migrateV3Pins<T extends { pins?: Partial<Record<string, boolean>
   return { ...saved, pins: { ...DEFAULT_PINS } };
 }
 
-// Layout 4's default, where Create image led Tools.
 const V4_ORDER: PlusMenuEntry[] = [
   "heading:add", "addFiles", "library", "projects",
   "heading:tools", "webSearch", "tools", "createImage", "chatWithFiles", "skills", "browserUse", "mcp",
@@ -367,7 +366,6 @@ export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
         const layout = typeof saved?.layout === "number" ? saved.layout : 0;
         if (layout >= PLUS_MENU_LAYOUT) return;
         const { pins, order } = get();
-        // Layout 4 already had its pins settled; only the order moves.
         const next = migrateV4Order(layout >= 4 ? { pins, order } : migrateLayoutDefaults({ pins, order }));
         if (next.pins === pins && next.order === order) return;
         // Forced: the new stamp may already be here, and the account must get it with the layout.

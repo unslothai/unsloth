@@ -66,7 +66,6 @@ export function SkillsMenuBody({ onManage, onEnable }: { onManage: () => void; o
 
   return (
     <>
-      {/* Turning on brings the ticked skills back without touching the catalog. */}
       <DropdownMenuItem onSelect={() => setSkillsOn(!skillsOn)}>
         <HugeiconsIcon icon={PowerIcon} strokeWidth={2} />
         {t(skillsOn ? "skills.turnOff" : "skills.turnOn")}

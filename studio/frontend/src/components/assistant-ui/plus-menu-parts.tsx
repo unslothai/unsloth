@@ -599,7 +599,7 @@ export function usePlusMenuSearch(
       };
       content.addEventListener("scroll", pin, { passive: true });
       viewport.addEventListener("scroll", update, { passive: true });
-      // The rows too: ones that grow after open (late fonts, async rows) leave the viewport's size alone.
+      // Rows can grow after open (late fonts) without resizing the viewport.
       const observer = new ResizeObserver(update);
       const watch = () => {
         observer.disconnect();
