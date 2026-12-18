@@ -129,7 +129,6 @@ def _gguf_skip(f, vtype: int) -> bool:
             # A tokenizer is ~150k strings: one buffered walk, then this per-entry path for any rest
             # (an entry over 1 MiB, or a truncated file), as every other GGUF reader skips them.
             from utils.models.gguf_metadata import skip_gguf_strings
-
             for _ in range(alen - skip_gguf_strings(f, alen)):
                 if not _gguf_skip(f, 8):
                     return False

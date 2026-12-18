@@ -56,7 +56,9 @@ def _both(tmp_path, monkeypatch, data: bytes, name: str):
     monkeypatch.undo()
     with monkeypatch.context() as m:
         real_skip = dc._gguf_skip
-        m.setattr(dc, "_gguf_skip", lambda f, vt: _per_entry_skip(f, vt) if vt == 9 else real_skip(f, vt))
+        m.setattr(
+            dc, "_gguf_skip", lambda f, vt: _per_entry_skip(f, vt) if vt == 9 else real_skip(f, vt)
+        )
         slow = dc._read_gguf_header(str(path))
     return fast, slow, walked
 

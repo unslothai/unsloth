@@ -301,7 +301,12 @@ class TestHeaderScan:
         reads = []
         real_open = open
 
-        def spy_open(file, mode = "r", *args, **kwargs):
+        def spy_open(
+            file,
+            mode = "r",
+            *args,
+            **kwargs,
+        ):
             handle = real_open(file, mode, *args, **kwargs)
             if str(file) == path:
                 read = handle.read
