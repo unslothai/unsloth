@@ -37,38 +37,9 @@ class ModelKeeper:
         self.launch: Optional[tuple] = None
 
     def internal_request(self, path: str) -> Any:
-        """A request object for calling Studio's own route functions in-process, shaped like a
-        signed-in UI request. Nothing leaves the process, so no credential travels anywhere."""
-        from starlette.requests import Request
-
-        from utils.current_date_prompt_settings import CURRENT_DATE_TIMEZONE_HEADER
-        from utils.keyless_api_access import KEYLESS_ADMISSION_STATE_KEY
-
-        scope = {
-            "type": "http",
-            "asgi": {"version": "3.0", "spec_version": "2.3"},
-            "http_version": "1.1",
-            "method": "POST",
-            "scheme": "http",
-            "path": path,
-            "raw_path": path.encode("ascii", "ignore"),
-            "query_string": b"",
-            "headers": [
-                (
-                    CURRENT_DATE_TIMEZONE_HEADER.lower().encode("latin-1"),
-                    self.claw.timezone.encode("latin-1", "ignore"),
-                )
-            ],
-            "client": ("127.0.0.1", 0),
-            "server": ("127.0.0.1", 0),
-            "app": self.claw.app,
-            "state": {"api_monitor_via_api_key": False, KEYLESS_ADMISSION_STATE_KEY: False},
-        }
-
-        async def receive():
-            return {"type": "http.request", "body": b"", "more_body": False}
-
-        return Request(scope, receive)
+        """A request for calling Studio's own route functions in-process."""
+        from core.scheduled_tasks.scheduler import in_process_request
+        return in_process_request(self.claw.app, path, self.claw.timezone)
 
     async def model_state(self) -> dict:
         """The model turns name, as the Studio slot serving it reports: ready, loading, model,

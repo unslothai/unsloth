@@ -473,22 +473,18 @@ def _loop_cancelled(current: Optional[asyncio.Task], stopping: bool) -> bool:
     return bool(cancelling()) if cancelling is not None else stopping
 
 
-def _producer_request(
+def in_process_request(
     app: Any,
-    run_id: str,
-    cancel_event: threading.Event,
+    path: str,
     tz: str,
-    loaded_only: bool = True,
+    headers: tuple = (),
+    state: Optional[dict] = None,
 ) -> Request:
+    """A request for calling Studio's own route functions in-process, shaped like a signed-in UI
+    request. Nothing leaves the process, so no credential travels anywhere."""
     from utils.current_date_prompt_settings import CURRENT_DATE_TIMEZONE_HEADER
     from utils.keyless_api_access import KEYLESS_ADMISSION_STATE_KEY
-    from routes.inference import (
-        LOADED_MODELS_ONLY_SCOPE_KEY,
-        REQUIRE_TEXT_HEADER,
-        disable_auto_download_for_request,
-    )
 
-    path = f"/api/scheduled-tasks/runs/{run_id}"
     scope = {
         "type": "http",
         "asgi": {"version": "3.0", "spec_version": "2.3"},
@@ -500,28 +496,50 @@ def _producer_request(
         "query_string": b"",
         "headers": [
             (CURRENT_DATE_TIMEZONE_HEADER.encode("latin-1"), tz.encode("latin-1", "ignore")),
-            (REQUIRE_TEXT_HEADER.lower().encode("latin-1"), b"1"),
+            *headers,
         ],
         "client": ("127.0.0.1", 0),
         "server": ("127.0.0.1", 0),
         "app": app,
         "state": {
-            "generation_cancel_event": cancel_event,
             "api_monitor_via_api_key": False,
             # Created by a signed-in user, so never classified as keyless loopback traffic.
             KEYLESS_ADMISSION_STATE_KEY: False,
+            **(state or {}),
         },
     }
-
-    if loaded_only:
-        # The kept model it names may be unloaded before routing: never load it back.
-        scope[LOADED_MODELS_ONLY_SCOPE_KEY] = True
-    disable_auto_download_for_request(scope)
 
     async def receive():
         return {"type": "http.request", "body": b"", "more_body": False}
 
     return Request(scope, receive)
+
+
+def _producer_request(
+    app: Any,
+    run_id: str,
+    cancel_event: threading.Event,
+    tz: str,
+    loaded_only: bool = True,
+) -> Request:
+    from routes.inference import (
+        LOADED_MODELS_ONLY_SCOPE_KEY,
+        REQUIRE_TEXT_HEADER,
+        disable_auto_download_for_request,
+    )
+
+    request = in_process_request(
+        app,
+        f"/api/scheduled-tasks/runs/{run_id}",
+        tz,
+        headers = ((REQUIRE_TEXT_HEADER.lower().encode("latin-1"), b"1"),),
+        state = {"generation_cancel_event": cancel_event},
+    )
+    if loaded_only:
+        # The kept model it names may be unloaded before routing: never load it back.
+        request.scope[LOADED_MODELS_ONLY_SCOPE_KEY] = True
+    disable_auto_download_for_request(request.scope)
+    return request
 
 
 def _error_text(detail: Any) -> str:
