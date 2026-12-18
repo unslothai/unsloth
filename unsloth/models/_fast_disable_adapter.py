@@ -12,8 +12,7 @@ weights lose ``requires_grad`` inside the context, and on exit the flags PEFT it
 else runs PEFT's method unchanged and refreshes the snapshot: prompt learning, non-LoRA tuners, saved modules or
 trainable tokens, FSDP / DTensor parameters, merged or already disabled layers, a non-"none" bias (PEFT warns),
 or any change to the adapters, their ``requires_grad`` flags or the active adapter since the snapshot.
-UNSLOTH_FAST_DISABLE_ADAPTER=0 turns it off.
-Both paths score a residual LoRA init (PiSSA, OLoRA, ...) as its initial model (_initial_lora_reference.py)."""
+"""
 
 import contextlib
 import functools
