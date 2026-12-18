@@ -2604,8 +2604,7 @@ yi_chat_template_eos_token = "<|endoftext|>"
 CHAT_TEMPLATES["yi-chat"] = (yi_chat_template, yi_chat_template_eos_token, False, yi_chat_ollama)
 DEFAULT_SYSTEM_MESSAGE["yi-chat"] = None
 
-# =========================================== Hermes-3
-# Same text as the hermes-3 Ollama template, so a fine-tune is trained in the format its Modelfile serves.
+# Same format as the hermes-3 Ollama template, so a fine-tune is trained in the format its Modelfile serves.
 hermes3_template = \
 """{%- if tools %}
     {{- '<|im_start|>system\nYou are a function calling AI model. You are provided with function signatures within <tools></tools> XML tags. You may call one or more functions to assist with the user query. Don\\'t make assumptions about what values to plug into functions. Here are the available tools: <tools>' }}

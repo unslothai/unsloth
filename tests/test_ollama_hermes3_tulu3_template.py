@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Hermes-3 exports a ChatML Modelfile and Tulu-3 is not given the Llama-3.1 one."""
-
 import ast
 import importlib.util
 import os
@@ -73,7 +71,6 @@ class _Tokenizer:
 
 @pytest.mark.parametrize("name", HERMES3)
 def test_hermes3_modelfile_is_chatml_with_tools(name):
-    # A freshly loaded checkpoint (as Studio export does) carries no chosen Ollama template.
     for model in (name, name.lower()):
         modelfile = _create_ollama_modelfile()(_Tokenizer("<|im_end|>"), model, "./m.gguf")
         assert modelfile.startswith("\nFROM ./m.gguf\n")
@@ -90,13 +87,11 @@ def test_tulu3_skips_instead_of_writing_llama31(name):
     for model in (name, name.lower()):
         assert MAPPERS.MODEL_TO_OLLAMA_TEMPLATE_MAPPER.get(model) is None
         assert create(_Tokenizer("<|end_of_text|>"), model, "./m.gguf") is None
-        # A template picked in-session with get_chat_template still wins.
         chosen = MAPPERS.OLLAMA_TEMPLATES["llama-3.1"]
         assert "<|start_header_id|>" in create(_Tokenizer("<|eot_id|>", chosen), model, ".")
 
 
 def test_studio_trains_with_the_template_the_modelfile_uses():
-    # Studio fine-tunes with its own mapping and exports with the Ollama one; they must agree.
     for name in HERMES3:
         assert STUDIO.MODEL_TO_TEMPLATE_MAPPER[name.lower()] == "hermes-3"
     for name in TULU3:
@@ -111,10 +106,8 @@ def test_llama31_instruct_keeps_its_template():
 
 def test_hermes3_keeps_system_prompt_and_text_beside_tools():
     body = MAPPERS.OLLAMA_TEMPLATES["hermes-3"]
-    # The system prompt is its own turn, rendered whether or not tools are present.
     assert "</tool_call><|im_end|>\n{{ end }}\n{{- if .System }}<|im_start|>system\n" in body
     assert "else if .System" not in body
-    # Assistant text and tool calls are rendered together, not one instead of the other.
     assert "{{ .Content }}\n{{- if .ToolCalls }}" in body
     assert "else if .ToolCalls" not in body
 

@@ -86,8 +86,7 @@ PARAMETER min_p 0.1
 
 OLLAMA_TEMPLATES["chatml"] = chatml_ollama
 
-# Hermes-3: Ollama's hermes3 library template (blob c7ec478a7939), except that, as in Hermes-3's own
-# tool_use template, a system prompt is kept beside tools, text beside tool calls, and each call gets its own tags.
+# Ollama's hermes3 library template (blob c7ec478a7939), changed to match Hermes-3's own tool_use template.
 hermes3_ollama = '''
 FROM {__FILE_LOCATION__}
 TEMPLATE """{{- if .Messages }}
