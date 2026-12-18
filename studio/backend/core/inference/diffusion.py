@@ -5228,6 +5228,42 @@ def _rocm_hosted_int8_route_reason(
         return None
 
 
+def _rdna_auto_w8a8_after_failed_seed(
+    fam: Any,
+    target: Any,
+    transformer_quant: Optional[str],
+    *,
+    kind: str,
+    speed_mode: Optional[str],
+    memory_mode: Optional[str],
+    cpu_offload: bool,
+) -> Optional[str]:
+    """AUTO's at-load W8A8 reason once its hosted int8 seed failed at load, for rows that otherwise build at load
+    (Qwen-Image-2.1), else None: hosted-only rows keep bf16 as before. Never raises."""
+    try:
+        if (
+            transformer_quant != TQ_AUTO
+            or getattr(fam, "name", None) in RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY
+        ):
+            return None
+        if (
+            _rocm_hosted_int8_route_reason(
+                fam,
+                target,
+                None,
+                kind = kind,
+                speed_mode = speed_mode,
+                memory_mode = memory_mode,
+                cpu_offload = cpu_offload,
+            )
+            is None
+        ):
+            return None
+        return rdna_auto_w8a8_reason(target, getattr(fam, "name", None))
+    except Exception:  # noqa: BLE001 - unanswerable keeps bf16
+        return None
+
+
 def _pipeline_quant_uncompilable_reason(
     target: Any,
     fam: Any,
@@ -13598,6 +13634,39 @@ class DiffusionBackend:
                                         )
                                         pipeline_seed_scheme = None
                                         plan = bf16_pipeline_plan
+                                        rdna_auto_w8a8 = _rdna_auto_w8a8_after_failed_seed(
+                                            fam,
+                                            target,
+                                            transformer_quant,
+                                            kind = kind,
+                                            speed_mode = speed_mode,
+                                            memory_mode = memory_mode,
+                                            cpu_offload = cpu_offload,
+                                        )
+                                        if rdna_auto_w8a8 is not None:
+                                            # The seed stood in for AUTO's at-load W8A8 build: fall back to it, not bf16.
+                                            logger.info(
+                                                "diffusion.transformer_quant: auto keeps its at-load native int8 "
+                                                "W8A8 build on this RDNA GPU (%s)",
+                                                rdna_auto_w8a8,
+                                            )
+                                            transformer_quant = TQ_INT8
+                                            native_scheme = native_quant_scheme(
+                                                target, TQ_INT8, family = getattr(fam, "name", None)
+                                            )
+                                            native_resident_act = _native_resident_cache_act(
+                                                target,
+                                                native_scheme,
+                                                native_offload_scheme,
+                                                getattr(fam, "name", None),
+                                                kind = kind,
+                                                rdna_auto_w8a8 = rdna_auto_w8a8,
+                                                rdna_explicit_int8 = rdna_explicit_int8,
+                                                forced_offload = _memory_request_forces_offload(
+                                                    memory_mode, cpu_offload
+                                                ),
+                                                lora_active = _has_active_lora(loras),
+                                            )
                                         raise_on_unified_memory_shortfall(
                                             self._resident_sized_plan(
                                                 plan,

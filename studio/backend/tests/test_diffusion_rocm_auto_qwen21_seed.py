@@ -147,3 +147,43 @@ def test_rocm_auto_planner_seeds_qwen21_turbo_on_resident_plan(monkeypatch):
         types.SimpleNamespace(offload_policy = OFFLOAD_GROUP, stream_transformer = True)
     )
     assert D.DiffusionBackend._rocm_hosted_int8_seed(off_planner, fam, GPU_BF16, **kw) is None
+
+
+def test_failed_hosted_seed_restores_auto_at_load_w8a8_for_qwen21_only(monkeypatch):
+    _setup_rocm(monkeypatch, arch = "gfx1151")
+    args = dict(kind = "pipeline", speed_mode = None, memory_mode = None, cpu_offload = False)
+    pick = D._rdna_auto_w8a8_after_failed_seed
+    for pair in (QWEN21, QWEN21_TURBO):
+        assert (
+            pick(detect_family(pair[0], override = pair[1]), GPU_BF16, tq.TQ_AUTO, **args) is not None
+        )
+    qwen21 = detect_family(QWEN21[0], override = QWEN21[1])
+    # Explicit int8 keeps its own fallback; hosted-only rows keep bf16; offload never took the seed.
+    assert pick(qwen21, GPU_BF16, tq.TQ_INT8, **args) is None
+    assert pick(detect_family(FLUX3[0], override = FLUX3[1]), GPU_BF16, tq.TQ_AUTO, **args) is None
+    assert pick(qwen21, GPU_BF16, tq.TQ_AUTO, **{**args, "memory_mode": "low_vram"}) is None
+
+
+def test_failed_seed_branch_re_picks_the_auto_build():
+    import ast
+    import inspect
+
+    tree = ast.parse(
+        inspect.getsource(D.DiffusionBackend.load_pipeline).replace("\n    ", "\n")[4:]
+    )
+    branches = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.If)
+        and any(
+            isinstance(s, ast.Assign)
+            and isinstance(s.value, ast.Name)
+            and s.value.id == "bf16_pipeline_plan"
+            for s in node.orelse
+        )
+    ]
+    assert len(branches) == 1
+    body = ast.unparse(ast.Module(body = branches[0].orelse, type_ignores = []))
+    assert "rdna_auto_w8a8 = _rdna_auto_w8a8_after_failed_seed(" in body
+    assert "native_scheme = native_quant_scheme(" in body
+    assert "native_resident_act = _native_resident_cache_act(" in body
