@@ -272,22 +272,8 @@ def _needs_i64(*tensors):
 
 
 def _tensor_version(t):
-    return -1 if t.is_inference() else t._version
-
-
-def _launch_key(packed, qs):
-    zp, gi, scale = qs.zero_point, qs.g_idx, qs.scale
-    return (
-        packed.data_ptr(),
-        packed.shape,
-        packed.stride(),
-        scale.data_ptr(),
-        scale.shape,
-        scale.stride(),
-        scale.dtype,
-        None if zp is None else (zp.data_ptr(), zp.shape, zp.stride(), zp.dtype),
-        None if gi is None else (gi.data_ptr(), gi.shape, gi.stride(), gi.dtype),
-    )
+    # In-place edits bump _version; inference tensors have none and cannot be edited outside inference mode.
+    return None if t is None else (-1 if t.is_inference() else t._version)
 
 
 def _needs_contig_2d(t):
@@ -306,16 +292,28 @@ def _has_strided_inputs(packed, qs):
 
 def _launch_args(packed, qs):
     """``((P, S, Z, G), (N, K, KP), strides, constexprs)``, cached on the quant state (decode is launch bound)."""
-    if _has_strided_inputs(packed, qs):
-        return _make_launch_args(packed, qs, store = False)
-    key = _launch_key(packed, qs)
+    # Identity checks only: the cached args hold these tensors, so in-place edits are read at launch.
     cached = qs._launch
-    if cached is not None and cached[0] == key:
-        return cached[1]
+    if (
+        cached is not None
+        and cached[0] == packed.data_ptr()
+        and cached[1] is qs.scale
+        and cached[2] is qs.zero_point
+        and cached[3] is qs.g_idx
+    ):
+        return cached[4]
+    if _has_strided_inputs(packed, qs):
+        # Contiguous copies would go stale on an in-place edit of the original: never cache them.
+        return _make_launch_args(packed, qs, store = False)
     args = _make_launch_args(packed, qs, store = True)
-    qs._launch = (_launch_key(packed, qs), args)
+    qs._launch = (packed.data_ptr(), qs.scale, qs.zero_point, qs.g_idx, args)
     qs._launchers = None
     return args
+
+
+def _is_cached_launch(qs, args):
+    cached = qs._launch
+    return cached is not None and cached[4] is args
 
 
 def _make_launch_args(packed, qs, store):
@@ -419,11 +417,10 @@ def int4_dequantize(
             return copy_back
         return res
     compiling = torch.compiler.is_compiling()
-    uncached = _has_strided_inputs(packed, qs)
     # Traced: data_ptr caches and cached launchers would break the graph.
-    (P, S, Z, G), (N, K, KP), (sp, ss, sz), meta = (
-        _make_launch_args(packed, qs, store = False) if compiling else _launch_args(packed, qs)
-    )
+    launch = _make_launch_args(packed, qs, store = False) if compiling else _launch_args(packed, qs)
+    uncached = not compiling and not _is_cached_launch(qs, launch)
+    (P, S, Z, G), (N, K, KP), (sp, ss, sz), meta = launch
     if out is None:
         out = torch.empty((N, K), dtype = dtype, device = packed.device)
         big = N * K >= 2**31
@@ -809,29 +806,29 @@ def int4_unpack(packed, qs):
     return _dequant_repacked(packed, qs, None, words_out = True)
 
 
-def _fast_key(packed, qs):
-    zp, scale = qs.zero_point, qs.scale
-    return (
-        packed.data_ptr(),
-        packed.stride(),
-        _tensor_version(packed),
-        scale.data_ptr(),
-        scale.stride(),
-        scale.dtype,
-        _tensor_version(scale),
-        None if zp is None else (zp.data_ptr(), zp.stride(), zp.dtype, _tensor_version(zp)),
-        qs.layout,
-        qs.dtype,
-        qs.group_size,
-    )
-
-
 def _fast_args(packed, qs):
     """Cached fused-kernel call for a repacked weight, self-checked once per (layout, device, zero points, dtype)."""
-    fast_key = _fast_key(packed, qs)
+    # The call holds repacked copies of the scales and zero points: an in-place edit (version bump) invalidates it.
+    scale, zp = qs.scale, qs.zero_point
     fast = qs._fast
-    if fast is not None and fast[0] == fast_key:
-        return fast[1]
+    if (
+        fast is not None
+        and fast[0] == packed.data_ptr()
+        and fast[1] is scale
+        and fast[2] is zp
+        and fast[3] == _tensor_version(scale)
+        and fast[4] == _tensor_version(zp)
+        and fast[5] == qs.layout
+    ):
+        return fast[6]
+    fast_key = (
+        packed.data_ptr(),
+        scale,
+        zp,
+        _tensor_version(scale),
+        _tensor_version(zp),
+        qs.layout,
+    )
     N, K = qs.shape
     group, zp, scale = qs.group_size, qs.zero_point, qs.scale
     if qs.layout == "tinygemm":
@@ -926,7 +923,7 @@ def _fast_args(packed, qs):
             # An op signature this code does not know: keep the exact dequantize + matmul path.
             _FAST_CHECKED[key] = False
     call = call if call is not None and _FAST_CHECKED[key] else None
-    qs._fast = (fast_key, call)
+    qs._fast = (*fast_key, call)
     return call
 
 
@@ -1037,11 +1034,10 @@ def int4_matmul(
     if x2.stride(-1) != 1:
         x2 = x2.contiguous()
     compiling = torch.compiler.is_compiling()
-    uncached = False if compiling else _has_strided_inputs(packed, qs)
     # Traced: data_ptr caches and cached launchers would break the graph (as in int4_dequantize).
-    (P, S, Z, G), (N, K, KP), (sp, ss, sz), meta = (
-        _make_launch_args(packed, qs, store = False) if compiling else _launch_args(packed, qs)
-    )
+    launch = _make_launch_args(packed, qs, store = False) if compiling else _launch_args(packed, qs)
+    uncached = not compiling and not _is_cached_launch(qs, launch)
+    (P, S, Z, G), (N, K, KP), (sp, ss, sz), meta = launch
     BLOCK_N, BLOCK_KP = 8, max(1, 512 // meta["PF"])
     n_blocks = triton.cdiv(N, BLOCK_N)
     # Split K only when the rows alone cannot fill the GPU (the fp32 atomics cost two extra launches).
