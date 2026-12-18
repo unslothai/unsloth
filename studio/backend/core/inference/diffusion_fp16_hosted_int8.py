@@ -28,10 +28,8 @@ FP16_CARD_HOSTED_INT8_ENV = "UNSLOTH_FP16_CARD_HOSTED_INT8"
 FP16_CARD_HOSTED_INT8_FLUX2_KLEIN_ENV = "UNSLOTH_FP16_CARD_HOSTED_INT8_FLUX2_KLEIN"
 FP16_CARD_HOSTED_INT8_ZIMAGE_ENV = "UNSLOTH_FP16_CARD_HOSTED_INT8_ZIMAGE"
 FP16_CARD_HOSTED_INT8_QWEN21_TURBO_ENV = "UNSLOTH_FP16_CARD_HOSTED_INT8_QWEN21_TURBO"
-# Families whose hosted read was scored on a T4 against a dense float16 reference (Qwen-Image-2.1 16 prompts, FLUX.3
-# klein 8, Z-Image-Turbo 16; MOSS-Image against float32, see below) or already runs W8A8 ConvRot on Turing Auto
-# (FLUX.2 klein 4B). Others keep the at-load build until measured: the hosted codes are not the at-load codes (see the
-# module docstring). Non-base variants (Tongyi-MAI/Z-Image, FLUX.2 klein base 4B / 9B / 9B KV) stay out via
+# Families whose hosted read was scored on a T4 against a dense reference; others keep the at-load build (hosted codes
+# differ, see the module docstring). Non-base variants (Tongyi-MAI/Z-Image, FLUX.2 klein base / 9B) stay out via
 # _official_hub_base unless listed in FP16_CARD_HOSTED_INT8_VARIANT_BASES.
 FP16_CARD_HOSTED_INT8_FAMILIES = frozenset(
     {"qwen-image-2.1", "flux.2-klein", "flux.3-klein", "moss-image", "z-image"}
