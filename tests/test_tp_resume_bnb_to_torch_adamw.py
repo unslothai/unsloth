@@ -51,8 +51,6 @@ def test_bitsandbytes_adamw_state_resumes_into_torch_adamw(bits):
 
 @pytest.mark.parametrize("bits", [8, 32])
 def test_bitsandbytes_adamw_state_resumes_into_adamw_bf16(bits):
-    # Same-layout tensor / pipeline / expert parallel resume of a bitsandbytes checkpoint by AdamWBF16, the
-    # backend switch portable_resume already accepts: the moments carry over instead of KeyError 'exp_avg'.
     bnb = pytest.importorskip("bitsandbytes")
     from unsloth.models.fsdp2_bnb_optim import _dequantize, bnb_steps_cpu_tensors
     from unsloth.optimizers import AdamWBF16
@@ -80,3 +78,8 @@ def test_bitsandbytes_adamw_state_resumes_into_adamw_bf16(bits):
     assert torch.equal(state["exp_avg_sq"].float(), moments["state2"])
     assert float(state["step"]) == 3.0
     assert "optim_bits" not in opt.param_groups[0] and opt.param_groups[0].get("seed") == 3407
+
+    param.grad = torch.randn(n).to(torch.bfloat16)
+    before = param.detach().clone()
+    opt.step()
+    assert not torch.equal(param.detach(), before) and int(state["step"]) == 4

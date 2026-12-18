@@ -9431,9 +9431,8 @@ def _load_optimizer_local_state(optimizer, saved):
     from .portable_resume import _is_bnb
 
     host = callable(on_host) and not _is_bnb(inner)  # bitsandbytes state: loaded as before
-    # A bitsandbytes Adam checkpoint resumed by torch Adam / AdamW / AdamWBF16 (Studio steps sharded full finetunes
-    # with torch AdamW, and PP / EP can resume bitsandbytes checkpoints into AdamWBF16): its moments become
-    # exp_avg / exp_avg_sq, 8-bit codes dequantized on this rank's shard.
+    # A bitsandbytes Adam checkpoint resumed by torch Adam / AdamW / AdamWBF16: its moments become exp_avg /
+    # exp_avg_sq, 8-bit codes dequantized on this rank's shard.
     from .portable_resume import _is_adamw_bf16
 
     is_bf16_adam = _is_adamw_bf16(inner)
