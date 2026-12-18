@@ -211,8 +211,7 @@ def _no_real_windows_commit_reading(monkeypatch):
 
 @pytest.fixture(autouse = True)
 def _no_leaked_archive_ingest_failure(monkeypatch):
-    """A failed archive write sets a process-wide flag that stops recall room being reserved until
-    the next write succeeds. Left set by an earlier test, it changes where a later test's fit cuts."""
+    """Reset the ingest-failure flag so one test's failure can't shift a later test's fit cut."""
     module = sys.modules.get("core.rag.conversation_archive")
     if module is not None and hasattr(module, "_INGEST_FAILED"):
         monkeypatch.setattr(module, "_INGEST_FAILED", False)
