@@ -147,6 +147,9 @@ let vulkanRetryAttempt = 0;
 let vulkanRetryDeferred = false;
 // A hung request must not hold systemFetchPromise, which every refreshMemory caller awaits.
 const SYSTEM_FETCH_TIMEOUT_MS = 15_000;
+// Set wherever a refresh_memory reading lands, so the chat picker's probes count too.
+let lastMemoryRefreshAt: number | null = null;
+let memoryRefreshPromise: Promise<SystemInfoResponse | null> | null = null;
 
 const DEFAULT_SYSTEM: SystemInfoResponse = {
   status: "pending",
@@ -288,6 +291,7 @@ export async function fetchSystemInfo({
       const data = await res.json();
 
       cachedSystem = { ...(data as SystemInfoResponse), status: "ready" };
+      if (cachedSystem.memory_refreshed === true) lastMemoryRefreshAt = Date.now();
       refreshDeviceTypeAfterSystemInfo();
       systemSubscribers.forEach((subscriber) => subscriber(cachedSystem!));
       return cachedSystem;
@@ -302,6 +306,25 @@ export async function fetchSystemInfo({
   })();
 
   return systemFetchPromise;
+}
+
+export function refreshSystemMemory({
+  maxAgeMs,
+}: { maxAgeMs: number }): Promise<SystemInfoResponse | null> {
+  if (
+    cachedSystem &&
+    lastMemoryRefreshAt !== null &&
+    Date.now() - lastMemoryRefreshAt < maxAgeMs
+  ) {
+    return Promise.resolve(cachedSystem);
+  }
+  // Not fetchSystemInfo's coalescing: that re-issues a refresh requested mid-flight, which the
+  // picker needs (a probe strictly after its estimate) and a StrictMode double mount does not.
+  if (memoryRefreshPromise) return memoryRefreshPromise;
+  memoryRefreshPromise = fetchSystemInfo({ refreshMemory: true }).finally(() => {
+    memoryRefreshPromise = null;
+  });
+  return memoryRefreshPromise;
 }
 
 interface UseSystemInfoOptions {
