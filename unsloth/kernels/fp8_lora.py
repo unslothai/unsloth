@@ -659,10 +659,18 @@ if triton is not None:
         tl.store(out_ptr + offset, out, mask)
 
 
-def _fp8_accum_epilogue(raw, x_inv, w_inv, delta):
+def _fp8_accum_epilogue(
+    raw,
+    x_inv,
+    w_inv,
+    delta,
+    inplace = False,
+):
+    use_inplace = inplace and delta.is_contiguous() and delta.shape == raw.shape
     if triton is None or not raw.is_cuda or _ROCM:
-        return (raw * x_inv * w_inv + delta.float()).to(delta.dtype)
-    out = torch.empty(raw.shape, device = raw.device, dtype = delta.dtype)
+        res = (raw * x_inv * w_inv + delta.float()).to(delta.dtype)
+        return delta.copy_(res) if use_inplace else res
+    out = delta if use_inplace else torch.empty(raw.shape, device = raw.device, dtype = delta.dtype)
     with torch.cuda.device(raw.device) if _MULTI_GPU else contextlib.nullcontext():
         _launch(
             _fp8_accum_epilogue_kernel,
@@ -686,12 +694,7 @@ def _fp8_accum_epilogue(raw, x_inv, w_inv, delta):
     return out
 
 
-def _accum_fake(x, w8, w_inv, delta, unit_scale, backward, transpose_weight):
-    return delta.new_empty(delta.shape)
-
-
-@_opaque_under_compile("fp8_lora_accum", _accum_fake)
-def fp8_lora_accum(
+def _fp8_lora_accum_impl(
     x: torch.Tensor,
     w8: torch.Tensor,
     w_inv: torch.Tensor,
@@ -699,6 +702,7 @@ def fp8_lora_accum(
     unit_scale: torch.Tensor,
     backward: bool,
     transpose_weight: bool,
+    inplace: bool = False,
 ) -> torch.Tensor:
     _count("dgrad" if backward else "fwd")
     if transpose_weight:
@@ -720,7 +724,26 @@ def fp8_lora_accum(
         torch.float32,
         _DGRAD_FAST_ACCUM if backward else _FWD_FAST_ACCUM,
     )
-    return _fp8_accum_epilogue(raw, x_inv, w_inv, delta)
+    return _fp8_accum_epilogue(raw, x_inv, w_inv, delta, inplace = inplace)
+
+
+def _accum_fake(x, w8, w_inv, delta, unit_scale, backward, transpose_weight):
+    return delta.new_empty(delta.shape)
+
+
+@_opaque_under_compile("fp8_lora_accum", _accum_fake)
+def fp8_lora_accum(
+    x: torch.Tensor,
+    w8: torch.Tensor,
+    w_inv: torch.Tensor,
+    delta: torch.Tensor,
+    unit_scale: torch.Tensor,
+    backward: bool,
+    transpose_weight: bool,
+) -> torch.Tensor:
+    return _fp8_lora_accum_impl(
+        x, w8, w_inv, delta, unit_scale, backward, transpose_weight, inplace = False
+    )
 
 
 def _first_fake(x, w8, w_inv, xa, bt, alpha, unit_scale, backward, transpose_weight):
@@ -741,7 +764,9 @@ def fp8_lora_first(
 ) -> torch.Tensor:
     delta = x.new_empty((x.shape[0], bt.shape[1]))
     delta.addmm_(xa, bt, alpha = alpha, beta = 0)
-    return fp8_lora_accum(x, w8, w_inv, delta, unit_scale, backward, transpose_weight)
+    return _fp8_lora_accum_impl(
+        x, w8, w_inv, delta, unit_scale, backward, transpose_weight, inplace = True
+    )
 
 
 def _is_transposed(W):
@@ -950,6 +975,10 @@ class Fp8LoRABaseState:
             _count("dgrad_16bit")
             return delta.addmm_(dY, self._dense(W).to(dY.dtype))
         w8, transposed = self._dgrad_weight()
+        if not _compiling() and delta.is_cuda and delta.is_contiguous() and not delta.requires_grad:
+            return _fp8_lora_accum_impl(
+                dY, w8, self.w_inv_dgrad, delta, self.unit_scale, True, not transposed, inplace = True
+            )
         return fp8_lora_accum(
             dY, w8, self.w_inv_dgrad, delta, self.unit_scale, True, not transposed
         )

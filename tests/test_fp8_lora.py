@@ -2017,3 +2017,63 @@ def test_host_master_decode_rows_follow_an_in_place_edit(offload_on_cpu):
     quantizations = state.quantizations
     lin(x)
     assert state.quantizations == quantizations
+
+
+@pytest.mark.parametrize("rowwise", [False, True])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_fp8_accum_epilogue_inplace_matches_and_reuses_delta(rowwise, dtype):
+    devices = ["cpu"]
+    if has_real_cuda() and FL.triton is not None and not FL._ROCM:
+        if dtype != torch.bfloat16 or torch.cuda.is_bf16_supported():
+            devices.append("cuda")
+    for dev in devices:
+        g = torch.Generator(device = dev).manual_seed(31)
+        raw = torch.randn(128, 256, generator = g, device = dev, dtype = torch.float32)
+        x_inv = (
+            torch.rand(128, 1, generator = g, device = dev)
+            if rowwise
+            else torch.tensor(0.25, device = dev)
+        )
+        w_inv = (
+            torch.rand(1, 256, generator = g, device = dev)
+            if rowwise
+            else torch.tensor(0.5, device = dev)
+        )
+        delta0 = torch.randn(128, 256, generator = g, device = dev, dtype = dtype)
+
+        out_oop = FL._fp8_accum_epilogue(raw, x_inv, w_inv, delta0.clone(), inplace = False)
+
+        # Contiguous delta: reused in place with bit-exact output and zero extra CUDA peak bytes.
+        d_ip = delta0.clone()
+        ptr = d_ip.data_ptr()
+        if dev == "cuda":
+            torch.cuda.synchronize()
+            torch.cuda.reset_peak_memory_stats()
+            mem0 = torch.cuda.memory_allocated()
+        out_ip = FL._fp8_accum_epilogue(raw, x_inv, w_inv, d_ip, inplace = True)
+        if dev == "cuda":
+            torch.cuda.synchronize()
+            assert torch.cuda.max_memory_allocated() - mem0 == 0
+        assert out_ip.data_ptr() == ptr
+        assert torch.equal(out_ip, out_oop)
+
+        # Non-contiguous delta must fall back out-of-place without aliasing or corrupting input.
+        d_nc = delta0.t().contiguous().t()
+        assert not d_nc.is_contiguous()
+        snap = d_nc.clone()
+        out_nc = FL._fp8_accum_epilogue(raw, x_inv, w_inv, d_nc, inplace = True)
+        assert out_nc.data_ptr() != d_nc.data_ptr()
+        assert torch.equal(d_nc, snap)
+        assert torch.equal(out_nc, out_oop)
+
+
+@needs_cpu_scaled_mm
+def test_fp8_lora_accum_stays_non_mutating_while_first_reuses_delta():
+    W = _weight(N = 64, K = 64, dtype = torch.bfloat16)
+    x = torch.randn(32, 64, dtype = torch.bfloat16)
+    state = FL.Fp8LoRABaseState(W)
+    delta = torch.randn(32, 64, dtype = torch.bfloat16)
+    snap = delta.clone()
+    out = FL.fp8_lora_accum(x, state.w8, state.w_inv_fwd, delta, state.unit_scale, False, False)
+    assert out.data_ptr() != delta.data_ptr()
+    assert torch.equal(delta, snap)
