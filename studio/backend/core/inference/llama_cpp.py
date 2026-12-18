@@ -516,6 +516,7 @@ from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
 from utils.prebuilt.runtime_libs import oneapi_lib_dirs as _oneapi_lib_dirs
 from utils.log_retention import prune_log_dir
 from utils.subprocess_compat import (
+    windows_disable_power_throttling as _windows_disable_power_throttling,
     windows_hidden_subprocess_kwargs as _windows_hidden_subprocess_kwargs,
 )
 from utils.process_lifetime import child_popen_kwargs as _child_popen_kwargs
@@ -7991,6 +7992,76 @@ def _dspark_default_draft_n_max(architecture: Optional[str]) -> int:
     """DSpark draft depth when nothing names one. Inkling 2 drafts 2: on B200 it decodes 1.15-1.28x vs 1.04-1.13x
     at 3 (both Studio sampling defaults, UD-Q4_K_XL and UD-IQ1_S), since the third token is rarely accepted."""
     return 2 if architecture in _INKLING2_ARCHS else 3
+
+
+# Windows resident CUDA decode (RTX 5090, Windows 11, driver 616.56, published b01aa90 with Studio's own Auto argv; 5 rounds,
+# A/A band 1-2%, greedy text identical). llama.cpp's opt-in clock keep-alive (GGML_CUDA_KEEPALIVE=1, ggml-cuda/keepalive.cu)
+# keeps a 1-thread sleep kernel queued on a low-priority stream while graphs run, so the GPU does not down-clock in the host
+# gaps between decode submissions: Inkling +3.2-4.4%, Qwen4 +1.5-2.3%, gemma-4-26B +1.2-1.9% decode. It stops 0.2 s after the
+# last graph, so an idle server costs nothing. Discrete CUDA, one GPU, model fully on the GPU only (on several GPUs it was
+# suspected of slowing decode and is unmeasured). A GGML_CUDA_KEEPALIVE in the environment always wins;
+# UNSLOTH_WIN_CUDA_KEEPALIVE=0 turns Studio's default off.
+_WIN_CUDA_KEEPALIVE_ENV = "UNSLOTH_WIN_CUDA_KEEPALIVE"
+_GGML_CUDA_KEEPALIVE_ENV = "GGML_CUDA_KEEPALIVE"
+_WIN_CUDA_KEEPALIVE_DEFAULT = True
+# llama-server is spawned windowless, so Windows may power-throttle it (EcoQoS). ggml opts out only the threads of its
+# multi-threaded CPU graphs; until the first long prompt runs one, the thread that submits the CUDA graphs stays throttled.
+# Opting the whole child out at spawn (SetProcessInformation ProcessPowerThrottling, as Strata does for its server)
+# gave +7-14% decode before the first long prompt on the same 5090 (also after an 8 s idle), and no change once a 16K prompt
+# had run (the state ggml reaches by itself). It missed the 2-of-3 cell gate, so it stays opt-in for now:
+# UNSLOTH_WIN_NO_POWER_THROTTLE=1 turns it on.
+_WIN_NO_POWER_THROTTLE_ENV = "UNSLOTH_WIN_NO_POWER_THROTTLE"
+_WIN_NO_POWER_THROTTLE_DEFAULT = False
+_SWITCH_OFF = ("0", "off", "false", "no")
+_SWITCH_ON = ("1", "on", "true", "yes")
+
+
+def _env_switch(env: Mapping[str, str], name: str, default: bool) -> bool:
+    raw = str(env.get(name) or "").strip().lower()
+    if raw in _SWITCH_OFF:
+        return False
+    if raw in _SWITCH_ON:
+        return True
+    return default
+
+
+def _win_cuda_keepalive_value(
+    env: Mapping[str, str], *, platform: str, backend: str, full_offload: bool, n_gpus: int
+) -> Optional[str]:
+    """GGML_CUDA_KEEPALIVE value to give llama-server, or None to leave its env as it is."""
+    if platform != "win32" or backend != "cuda" or not full_offload or n_gpus != 1:
+        return None
+    if _GGML_CUDA_KEEPALIVE_ENV in env:
+        return None
+    if not _env_switch(env, _WIN_CUDA_KEEPALIVE_ENV, _WIN_CUDA_KEEPALIVE_DEFAULT):
+        return None
+    return "1"
+
+
+def _win_no_power_throttle_wanted(env: Mapping[str, str], *, platform: str) -> bool:
+    """Whether to opt a freshly spawned llama-server out of Windows power throttling."""
+    return platform == "win32" and _env_switch(
+        env, _WIN_NO_POWER_THROTTLE_ENV, _WIN_NO_POWER_THROTTLE_DEFAULT
+    )
+
+
+def _win_no_power_throttle_child(process, env: Mapping[str, str]) -> int:
+    """Opt the child out of Windows power throttling when wanted; the ControlMask Windows accepted, else 0. Never raises."""
+    if not _win_no_power_throttle_wanted(env, platform = sys.platform):
+        return 0
+    try:
+        mask = _windows_disable_power_throttling(process)
+    except Exception as exc:  # noqa: BLE001 -- best effort; the launch goes on either way
+        logger.debug("power throttling opt-out failed: %s", exc)
+        return 0
+    if mask:
+        logger.info(
+            "llama-server pid %s opted out of Windows power throttling (mask 0x%x; %s=0 disables)",
+            getattr(process, "pid", "?"),
+            mask,
+            _WIN_NO_POWER_THROTTLE_ENV,
+        )
+    return mask
 
 
 # Qwen4 MTP draft depth on every platform (see _mtp_default_draft_n_max).
@@ -34665,6 +34736,7 @@ class LlamaCppBackend:
             self._process = _spawned
             # The env picks companions too (LLAMA_ARG_MMPROJ, ...): load_progress sizes them from it.
             self._process_env = (_spawned, env)
+            _win_no_power_throttle_child(_spawned, env)
             _invalidate_gpu_memory("llama-server spawned")
             # Serialise loads so two llama-servers never coexist; /unload is not blocked; lifecycle read first.
             self._note_server_pid(_spawned.pid)
@@ -46430,6 +46502,23 @@ class LlamaCppBackend:
                     env.setdefault("OMP_WAIT_POLICY", "PASSIVE")
                     if not threads_overridden:
                         env.setdefault("OMP_NUM_THREADS", "2")
+                    # Keep the GPU out of its idle clock between decode submissions (see _win_cuda_keepalive_value).
+                    _win_keepalive = _win_cuda_keepalive_value(
+                        env,
+                        platform = sys.platform,
+                        backend = self._mtp_draft_gpu_backend(binary),
+                        full_offload = full_offload_tuning_active,
+                        n_gpus = len(
+                            gpu_indices if gpu_indices is not None else (_detected_gpus or ())
+                        ),
+                    )
+                    if _win_keepalive is not None:
+                        env[_GGML_CUDA_KEEPALIVE_ENV] = _win_keepalive
+                        logger.info(
+                            "GGML_CUDA_KEEPALIVE=%s for this Windows CUDA launch (%s=0 disables)",
+                            _win_keepalive,
+                            _WIN_CUDA_KEEPALIVE_ENV,
+                        )
 
                 # Managed allocations trade ROCm APU carve-out capacity for host RAM; Vulkan indices
                 # are not ROCm ids, so track ownership to keep inherited values on retries.
@@ -48059,6 +48148,7 @@ class LlamaCppBackend:
                             )
                             self._process = _spawned
                             self._process_env = (_spawned, _attempt_env)
+                            _win_no_power_throttle_child(_spawned, _attempt_env)
                             self._launched_argv = list(_spawn_argv)
                             _invalidate_gpu_memory("llama-server spawned")
                             # Inside the lock: written after a sweep reaped the child,
