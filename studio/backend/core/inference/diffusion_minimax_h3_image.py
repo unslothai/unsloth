@@ -4843,23 +4843,36 @@ def _int8_gemm_tops(device: Any) -> Optional[float]:
 
 
 def link_measurements(
-    device: Any, scheme: Optional[str] = None
+    device: Any,
+    scheme: Optional[str] = None,
+    *,
+    probe: bool = True,
 ) -> tuple[Optional[float], Optional[float]]:
-    """(host-to-device GiB/s, effective block TOPS), cached; (None, None) when unmeasurable: least parked layout."""
+    """(host-to-device GiB/s, effective block TOPS), cached; (None, None) when unmeasurable: least parked layout.
+    ``probe=False`` reads only earlier measurements: a probe beside a resident model would cache its contention."""
     import torch
 
     dev = torch.device(device)
     h2d = tops = None
     if dev.type == "cuda" and torch.cuda.is_available():
         try:
-            from .diffusion_memory import _offload_cost_measurements
+            from . import diffusion_memory
 
             with torch.cuda.device(dev):
-                measured = _offload_cost_measurements()
+                measured = (
+                    diffusion_memory._offload_cost_measurements()
+                    if probe
+                    else diffusion_memory._OFFLOAD_COST_PROBES.get(torch.cuda.current_device())
+                )
             if measured is not None:
                 h2d, tops = float(measured[0]), float(measured[1])
             if scheme == "int8":
-                tops = _int8_gemm_tops(dev) or tops
+                if probe:
+                    int8_tops = _int8_gemm_tops(dev)
+                else:
+                    idx = dev.index if dev.index is not None else torch.cuda.current_device()
+                    int8_tops = _INT8_RATE_PROBES.get((dev.type, idx))
+                tops = int8_tops or tops
             if tops is not None:
                 tops *= INT8_BLOCK_EFFICIENCY
         except Exception:  # noqa: BLE001 - unpriced
@@ -7592,12 +7605,17 @@ def stage_minimax_h3_image_downloads(
         hosted_int8 = hosted_reachable
         and _rdna_auto_may_apply(transformer_quant, dev)
         and _hosted_int8_reachable(repo_id, hf_token, cache_dir, local_files_only),
+        rdna_probe = False,
     )
     rdna_reason = (
         _rdna_reason(dev, dtype, probe = False) if scheme == "int8" and hosted_reachable else None
     )
     table = adaln_table_enabled()
-    h2d, block_tops = link_measurements(dev, scheme) if dev.type == "cuda" else (None, None)
+    # Runs before eviction: a resident model may be generating on the card, so only reuse earlier measurements.
+    link_probe = not resident_present
+    h2d, block_tops = (
+        link_measurements(dev, scheme, probe = link_probe) if dev.type == "cuda" else (None, None)
+    )
     plan_args = {
         "vram_gb": vram if dev.type == "cuda" else None,
         "host_gb": host,
@@ -7625,7 +7643,7 @@ def stage_minimax_h3_image_downloads(
         )
         plan_args["dit_gb"] = dit_gb_for(scheme, table)
         plan_args["h2d_gib_s"], plan_args["block_tops"] = (
-            link_measurements(dev, scheme) if dev.type == "cuda" else (None, None)
+            link_measurements(dev, scheme, probe = link_probe) if dev.type == "cuda" else (None, None)
         )
         try:
             plan = plan_placement(te_gb = te_gb_now, **plan_args)

@@ -633,3 +633,65 @@ def test_h3_image_kill_switches_serialize_outside_lock_and_direct_loader_overlap
         assert pair_met == {HOSTED_INT8: True, TE_INT8_FILE: True}
     finally:
         pipe.release()
+
+
+@pytest.mark.parametrize("resident_present", [True, False])
+def test_h3_image_staging_plan_never_probes_the_card_beside_a_resident_model(
+    monkeypatch, resident_present
+):
+    # Staging runs before eviction: a GPU timing probe there would cache the resident model's contention.
+    monkeypatch.delenv(H3_PRELOCK_ENV, raising = False)
+    seen: dict = {}
+
+    class _Stop(Exception):
+        pass
+
+    def fake_resolve(*args, **kwargs):
+        seen["rdna_probe"] = kwargs.get("rdna_probe", True)
+        return None, "fit"
+
+    def fake_link(
+        device,
+        scheme = None,
+        *,
+        probe = True,
+    ):
+        seen["link_probe"] = probe
+        raise _Stop
+
+    monkeypatch.setattr(h3i, "resolve_dit_scheme", fake_resolve)
+    monkeypatch.setattr(h3i, "link_measurements", fake_link)
+    monkeypatch.setattr(h3i, "_planning_budgets", lambda *a, **k: (24.0, 64.0))
+    monkeypatch.setattr(h3i, "device_budgets", lambda *a, **k: (24.0, 64.0))
+    monkeypatch.setattr(h3i, "stream_inflight", lambda: 1)
+    with pytest.raises(_Stop):
+        h3i.stage_minimax_h3_image_downloads(
+            BASE,
+            device = "cuda",
+            transformer_quant = "none",
+            resident_present = resident_present,
+            listings = {BASE: {VAE_WEIGHTS: (10, None)}},
+        )
+    assert seen == {"rdna_probe": False, "link_probe": not resident_present}
+
+
+def test_link_measurements_without_probe_reads_only_cached_values(monkeypatch):
+    torch = pytest.importorskip("torch")
+    from core.inference import diffusion_memory
+
+    def boom(*_a, **_k):
+        raise AssertionError("probed the card")
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "device", lambda _d: __import__("contextlib").nullcontext())
+    monkeypatch.setattr(diffusion_memory, "_offload_cost_measurements", boom)
+    monkeypatch.setattr(h3i, "_int8_gemm_tops", boom)
+    monkeypatch.delenv(h3i.H2D_ENV, raising = False)
+    monkeypatch.setattr(diffusion_memory, "_OFFLOAD_COST_PROBES", {})
+    monkeypatch.setattr(h3i, "_INT8_RATE_PROBES", {})
+    assert h3i.link_measurements("cuda:0", "int8", probe = False) == (None, None)
+    monkeypatch.setattr(diffusion_memory, "_OFFLOAD_COST_PROBES", {0: (20.0, 100.0)})
+    monkeypatch.setattr(h3i, "_INT8_RATE_PROBES", {("cuda", 0): 400.0})
+    h2d, tops = h3i.link_measurements("cuda:0", "int8", probe = False)
+    assert h2d == 20.0 and tops == pytest.approx(400.0 * h3i.INT8_BLOCK_EFFICIENCY)
