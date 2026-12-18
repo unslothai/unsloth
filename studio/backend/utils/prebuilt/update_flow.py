@@ -173,8 +173,24 @@ def reset_job(job: dict, job_lock: threading.Lock) -> None:
         job.update(_IDLE_JOB_FIELDS)
 
 
+_utcnow_lock = threading.Lock()
+_utcnow_seq = 0
+
+
 def utcnow() -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    """Millisecond UTC stamp with a per-process sequence suffix.
+
+    Job started_at/finished_at values double as identity keys (the frontend
+    dedupes start signals and reload notices by them), so two jobs claimed in
+    the same whole second must never share a stamp (#23334 review).
+    """
+    global _utcnow_seq
+    now = time.time()
+    with _utcnow_lock:
+        _utcnow_seq += 1
+        seq = _utcnow_seq
+    base = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now))
+    return f"{base}.{int(now % 1 * 1000):03d}Z#{seq:06d}"
 
 
 def is_under(path: Path, root: Path) -> bool:

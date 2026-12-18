@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  resetLlamaJobStartedSignalForTests,
   signalLlamaJobStarted,
   signalRunningLlamaJob,
   subscribeToLlamaJobStarted,
@@ -68,4 +69,58 @@ test("job starts notify this window and other-tab storage listeners", (t) => {
   unsubscribe();
   signalLlamaJobStarted(null);
   assert.equal(notifications, 3);
+});
+
+test("the same running job is signalled once per window (#23318)", (t) => {
+  const target = new EventTarget();
+  Object.defineProperty(globalThis, "window", { configurable: true, value: target });
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: { setItem() {} },
+  });
+  t.after(() => {
+    Reflect.deleteProperty(globalThis, "window");
+    Reflect.deleteProperty(globalThis, "localStorage");
+    resetLlamaJobStartedSignalForTests();
+  });
+  resetLlamaJobStartedSignalForTests();
+  let notifications = 0;
+  const unsubscribe = subscribeToLlamaJobStarted(() => {
+    notifications += 1;
+  });
+  signalRunningLlamaJob({ state: "running", started_at: "2026-08-11T12:00:00Z" });
+  signalRunningLlamaJob({ state: "running", started_at: "2026-08-11T12:00:00Z" });
+  signalLlamaJobStarted("2026-08-11T12:00:00Z");
+  assert.equal(notifications, 1);
+  signalRunningLlamaJob({ state: "running", started_at: "2026-08-11T12:05:00Z" });
+  assert.equal(notifications, 2);
+  unsubscribe();
+});
+
+test("a terminal observation re-arms signalling for a same-stamp retry (#23334)", (t) => {
+  const target = new EventTarget();
+  Object.defineProperty(globalThis, "window", { configurable: true, value: target });
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: { setItem() {} },
+  });
+  t.after(() => {
+    Reflect.deleteProperty(globalThis, "window");
+    Reflect.deleteProperty(globalThis, "localStorage");
+    resetLlamaJobStartedSignalForTests();
+  });
+  resetLlamaJobStartedSignalForTests();
+  let notifications = 0;
+  const unsubscribe = subscribeToLlamaJobStarted(() => {
+    notifications += 1;
+  });
+  const stamp = "2026-08-11T12:00:00Z";
+  signalRunningLlamaJob({ state: "running", started_at: stamp });
+  signalRunningLlamaJob({ state: "running", started_at: stamp });
+  assert.equal(notifications, 1);
+  // Attempt fails fast; the retry reuses the same whole-second stamp.
+  signalRunningLlamaJob({ state: "error", started_at: stamp });
+  signalRunningLlamaJob({ state: "running", started_at: stamp });
+  assert.equal(notifications, 2);
+  unsubscribe();
 });
