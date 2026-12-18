@@ -101,7 +101,7 @@ def _configs(source: str, warnings: list[str], text: str):
     try:
         if path.suffix == ".toml":
             if sys.version_info >= (3, 11):
-                # Python 3.10 uses the tomli backport below. Vermin cannot infer the version guard.
+                # Vermin cannot infer this version guard.
                 import tomllib  # novermin
             else:
                 import tomli as tomllib
@@ -126,7 +126,7 @@ def _configs(source: str, warnings: list[str], text: str):
                     settings.get("mcpServers"), dict
                 ):
                     continue
-                # Only read this file. Never follow a project path or expose its absolute location.
+                # Never expose the project's absolute path.
                 key = hashlib.sha256(project.encode(errors = "replace")).hexdigest()[:16]
                 label = project.replace(chr(92), "/").rstrip("/").split("/")[-1]
                 yield (
@@ -151,13 +151,11 @@ def load(source: str) -> Optional[dict]:
 
 
 def parse_local(servers: dict, env):
-    """Validate remote cards and parse the same resolved values again at Connect."""
     prepared = {}
     for name, spec in servers.items():
         if isinstance(spec, dict):
             spec = dict(spec)
-            # Other applications' secrets are never copied. An unset secret variable
-            # should still let the owner supply Studio's client secret in the form.
+            # Keep only whether a secret is set, so an unset one stays editable.
             for field in ("oauth", "auth"):
                 registration = spec.get(field)
                 if isinstance(registration, dict):
@@ -189,7 +187,6 @@ def parse_local(servers: dict, env):
 
 
 def same_endpoint(url: str, canonical: str) -> bool:
-    """Compare HTTP endpoints without ignoring path case, queries or user info."""
     try:
         actual, expected = urlsplit(url), urlsplit(canonical)
         return (
@@ -229,13 +226,12 @@ def connector(entry: ParsedMcpEntry):
 
 
 def revision(source: str, entry: ParsedMcpEntry) -> str:
-    # Include expanded headers and tool policy without exposing a digest usable to guess secrets.
+    # Keyed HMAC so the digest cannot be used to guess secrets.
     data = json.dumps([source, vars(entry)], sort_keys = True).encode()
     return hmac.digest(_REVISION_KEY, data, "sha256").hex()
 
 
 def replacement_revision(revision: str, row: dict) -> str:
-    # Bind the reviewed source to this exact saved connection, including edits and re-creation.
     data = json.dumps([revision, row["id"], row["updated_at"]]).encode()
     return hmac.digest(_REVISION_KEY, data, "sha256").hex()
 

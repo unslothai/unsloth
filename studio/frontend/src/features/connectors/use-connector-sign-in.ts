@@ -57,9 +57,7 @@ function openPlaceholderPopup(title: string, connectorId?: string): SignInPopup 
   if (isTauri) return null;
   const left = Math.max(0, window.screenX + (window.outerWidth - POPUP_WIDTH) / 2);
   const top = Math.max(0, window.screenY + (window.outerHeight - POPUP_HEIGHT) / 2);
-  // Chromium cannot close a cross-origin popup after its opener has been severed.
-  // For Notion and custom apps keep an empty sandbox as the opener. The popup inherits the
-  // sandbox, including the prohibition on navigating the Studio tab.
+  // Chromium can't close a cross-origin popup whose opener was severed, so keep a sandboxed opener; it also blocks navigating Studio.
   let frame: HTMLIFrameElement | undefined;
   const custom = connectorId === "custom";
   if (custom || connectorId === "notion") {
@@ -350,7 +348,6 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
         return;
       }
       closePopup(serverId);
-      // A blocked first attempt has no popup or frame to recover this from.
       const popup = openPlaceholderPopup(
         tRef.current("settings.connectors.signingIn"),
         attempts.current.get(serverId)?.connectorId,

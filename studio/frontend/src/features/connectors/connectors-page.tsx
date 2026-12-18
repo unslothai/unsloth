@@ -338,7 +338,7 @@ export function ConnectorsPage() {
   const listed = useMemo(() => servers.filter(isRemoteServer), [servers]);
   const entryFor = (server: McpServerConfig) => connectorForServer(server, catalog);
 
-  // Local editors can save, rename or delete a config without changing browser focus.
+  // Local config edits don't change focus, so poll while the list is open.
   useEffect(() => {
     if (view.kind !== "list") return;
     loadLocal();
@@ -348,8 +348,7 @@ export function ConnectorsPage() {
     return () => window.clearInterval(timer);
   }, [loadLocal, view.kind]);
 
-  // Expiry and revocation during a tool call happen without a settings mutation.
-  // Read only local auth status. Never probe providers on a timer.
+  // Expiry and revocation happen without a settings mutation, so poll local auth status; never probe providers.
   const hasOAuth = listed.some((server) => server.use_oauth);
   useEffect(() => {
     if (!hasOAuth) return;
@@ -511,12 +510,10 @@ export function ConnectorsPage() {
         }
         return;
       }
-      // The form the user is looking at shows the error itself; a toast is for when they have moved on.
-      // A detail view of a row just undone has nothing left to show the error in.
+      // Inline errors need a visible form; otherwise (including a just-undone detail view) toast it.
       const shown = viewRef.current.kind !== "list" && !(initialRevision && viewRef.current.kind === "detail");
       if (mounted.current && stillThere() && shown) {
-        // The connect form reads its failed attempt directly. Cleanup may finish
-        // after the user edits the address and clears that attempt.
+        // The connect form reads its failed attempt directly; cleanup can finish after edits.
         if (viewRef.current.kind !== "connect") setConnectError(result.error);
       } else if (result.error) toast.error(t("settings.connectors.failed"), { description: result.error });
     },

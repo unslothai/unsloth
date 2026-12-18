@@ -266,7 +266,7 @@ _MASKED_TOKEN_CONNECTORS = ("discord", "github", "telegram")
 def _masked_token(row: dict) -> bool:
     if row.get("connector_id") in _MASKED_TOKEN_CONNECTORS:
         return True
-    # Older imports have no connector ID. Recognize the same token endpoints as Settings.
+    # Older imports lack a connector ID; match the same token endpoints.
     return bool(
         not row.get("use_oauth")
         and _auth_header(parse_server_headers(row))
@@ -670,7 +670,6 @@ async def list_research_search_tools(
 
 
 def _replace_pending(name: str, url: str, connector_id: str | None) -> None:
-    """Retry only an untouched, uncommitted setup. Never replace a connected account."""
     for row in mcp_servers_db.list_servers():
         if (
             row.get("pending_setup")
@@ -925,7 +924,7 @@ async def update_mcp_server(
 
 
 async def _apply_server_update(old, payload, via_api_key, no_credential):
-    # The caller holds mcp_server_snapshot_guard through validation and cache invalidation.
+    # Callers hold mcp_server_snapshot_guard across validation and invalidation.
     server_id = old["id"]
     changes = _validated_edits(old, payload, via_api_key, no_credential)
     changed = {
@@ -1154,7 +1153,6 @@ def _saved_identities(
     for row in rows if rows is not None else mcp_servers_db.list_servers():
         if row.get("pending_setup"):
             continue
-        # Only the owner UI may distinguish accounts by their masked tokens.
         visible = _visible_headers(row, include_headers = not no_credential)
         if _masked_token(row):
             visible = None
@@ -1171,8 +1169,6 @@ def _import_name(name, project):
 
 
 def _matches_import_url(saved: str, url: str, provider) -> bool:
-    # Older local imports kept the source spelling. Only catalog providers
-    # supply a canonical endpoint. Custom paths and bulk imports stay exact.
     return saved == url or (
         provider is not None and mcp_local_configs.same_endpoint(saved, provider.url)
     )
@@ -1276,13 +1272,11 @@ def list_local_mcp_servers(
     return _local_scan()["servers"]
 
 
-# Keep just the last public result. Never retain config text, credentials, or
-# parsed entries. Imports always resolve independently from disk.
+# Cache only the public result; never keep config text or credentials.
 _last_local_scan = None
 
 
 def _token_target(rows, name, url, entry, provider):
-    """Offer only an unambiguous change to credentials, never a new endpoint or grant."""
     if entry.is_stdio or mcp_local_configs.uses_oauth(entry):
         return None
     matches = [
@@ -1295,7 +1289,6 @@ def _token_target(rows, name, url, entry, provider):
     row = matches[0]
     if row.get("pending_setup") or row.get("builtin_id") or row.get("use_oauth"):
         return None
-    # Replacing a token keeps the saved permissions. Never bypass a stricter source policy.
     allowed = allowed_tool_names(row)
     if entry.allowed_tools is not None and (
         allowed is None or not allowed.issubset(entry.allowed_tools)
@@ -1389,7 +1382,6 @@ def _resolve_local_import(payload: McpLocalImportRequest):
     current = {
         entry.display_name: mcp_local_configs.revision(payload.source, entry) for entry in entries
     }
-    # Reject partial selections and ambiguous names (including whitespace collisions).
     if (
         errors
         or len(entries) != len(current)
@@ -1458,9 +1450,8 @@ async def import_local_mcp_servers(
             probe = await _test_server(url, _normalize_headers(entry.headers), False, {})
             if not probe.ok:
                 return McpServerImportResult(errors = [probe.error or "Connection failed"])
-    # Do not hold the mutation lock over the network probe. Check duplicates at commit.
     async with mcp_server_snapshot_guard():
-        # The file or an expanded environment value can change during the probe or lock wait.
+        # Probe runs outside the lock, so re-read the config and env here.
         config, resolved = _resolve_local_import(payload)
         return _import_config(
             config,
@@ -1947,7 +1938,7 @@ async def start_oauth_sign_in(
         server = {**original, **staged}
 
     async def commit(candidate, tools, session):
-        # Sign in with the candidate but compare and retire the actual previous grant.
+        # Sign in with the candidate, but retire the original grant.
         await _on_signed_in(original, tools, session, staged)
 
     async def retire_previous(candidate):

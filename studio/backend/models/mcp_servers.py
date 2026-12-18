@@ -247,7 +247,6 @@ class McpLocalScan(BaseModel):
 
 
 class McpLocalImportRequest(BaseModel):
-    # Connect sends one revision. Batch clients must pin each selected card by name.
     revision: Optional[StrictStr] = None
     revisions: Optional[dict[StrictStr, StrictStr]] = Field(None, max_length = 100)
     client_id: Optional[StrictStr] = None

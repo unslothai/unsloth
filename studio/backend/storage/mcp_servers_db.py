@@ -59,7 +59,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         "UPDATE mcp_servers SET oauth_callback_host = 'localhost'"
         " WHERE use_oauth = 1 AND oauth_callback_host IS NULL"
     )
-    # A process restart loses in-memory consent flows. Never prune an edited or committed row.
+    # Restarts lose in-memory consent flows; prune only untouched pending rows.
     conn.execute(
         "DELETE FROM mcp_servers WHERE pending_setup IS NOT NULL AND oauth_session IS NULL"
         " AND created_at = updated_at AND datetime(created_at) < datetime('now', '-1 hour')"
@@ -236,7 +236,7 @@ MANAGED_MCP_IDS = frozenset({"blender", "unity", "unreal", "godot", "figma", "ro
 
 
 def approval_identity(row: dict) -> bytes:
-    """Bind an approval to a destination and grant. Access-token refresh keeps the grant."""
+    """Access-token refresh keeps the grant."""
     fields = (
         "id",
         "url",

@@ -324,7 +324,7 @@ export function connectorClientReady(
   if (values.auth !== "oauth") return true;
   const id = values.clientId.trim();
   if (!id) return !needsClient && !values.clientSecret;
-  // A registration refusal asks for an ID. Public clients use PKCE without a secret.
+  // Public clients use PKCE without a secret.
   const needsSecret = needsClient && entry?.id !== "dropbox" && (entry?.needs_client || entry?.slack_scopes);
   return !needsSecret || Boolean(values.clientSecret ||
     (editing?.has_oauth_client_secret && id === editing.oauth_client_id));

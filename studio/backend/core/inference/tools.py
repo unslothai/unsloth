@@ -16140,7 +16140,7 @@ def execute_tool(
         server = mcp_servers_db.get_server_for_tool(server_id)
         if not server:
             return f"Error: MCP server for tool '{tool_name}' not found"
-        # An Allow can wait behind another call before the worker gets to dispatch it.
+        # Allowed calls can queue, so recheck the connection at dispatch.
         if mcp_approval is not None and mcp_servers_db.approval_identity(server) != mcp_approval:
             from state.tool_approvals import CONNECTION_CHANGED_MESSAGE
             return f"Error: {CONNECTION_CHANGED_MESSAGE}"
