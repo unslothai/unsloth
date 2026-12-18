@@ -5981,16 +5981,24 @@ transformers.utils.quantization_config.BitsAndBytesConfig.__init__ = _BitsAndByt
 import pickle
 
 
+def _offload_location(temporary_location, name_or_path):
+    # os.path.join drops temporary_location when the name is absolute, and ".." can leave it.
+    # The drive stays as a folder (C: -> C, \\server\share -> server\share), so models from
+    # different drives do not overwrite each other's mmapped files.
+    drive, name_or_path = os.path.splitdrive(str(name_or_path))
+    drive = drive.replace(":", "").strip("\\/")
+    name_or_path = os.path.join(os.sep, drive, name_or_path.lstrip("\\/"))
+    name_or_path = os.path.normpath(name_or_path).lstrip(os.sep)
+    return os.path.join(temporary_location, name_or_path)
+
+
 def offload_to_disk(
     W,
     model,
     name,
     temporary_location: str = "_unsloth_temporary_saved_buffers",
 ):
-    # os.path.join drops temporary_location when the name is absolute, and ".." can leave it.
-    name_or_path = os.path.splitdrive(model.config._name_or_path)[1]
-    name_or_path = os.path.normpath(os.path.join(os.sep, name_or_path)).lstrip(os.sep)
-    file_location = os.path.join(temporary_location, name_or_path)
+    file_location = _offload_location(temporary_location, model.config._name_or_path)
     if not os.path.exists(file_location):
         os.makedirs(file_location)
 

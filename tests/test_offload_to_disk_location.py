@@ -4,6 +4,7 @@
 """Slices offload_to_disk out of _utils with ast: importing _utils needs a GPU."""
 
 import ast
+import ntpath
 import os
 import pickle
 import types
@@ -15,14 +16,19 @@ import torch
 UTILS_PATH = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "_utils.py"
 
 
-def _offload_to_disk():
+def _load(os_module = os):
     src = UTILS_PATH.read_text(encoding = "utf-8")
+    ns = {"os": os_module, "pickle": pickle, "torch": torch}
+    wanted = {"offload_to_disk", "_offload_location"}
     for node in ast.parse(src).body:
-        if isinstance(node, ast.FunctionDef) and node.name == "offload_to_disk":
-            ns = {"os": os, "pickle": pickle, "torch": torch}
+        if isinstance(node, ast.FunctionDef) and node.name in wanted:
             exec(ast.get_source_segment(src, node), ns)
-            return ns["offload_to_disk"]
-    raise AssertionError("offload_to_disk not found in _utils.py")
+    assert "offload_to_disk" in ns, "offload_to_disk not found in _utils.py"
+    return ns
+
+
+def _offload_to_disk():
+    return _load()["offload_to_disk"]
 
 
 def _model(name_or_path):
@@ -64,3 +70,20 @@ def test_hub_id_keeps_its_org_model_layout(tmp_path, monkeypatch):
     )
     expected = Path("tmp") / "unsloth" / "Llama-3.2-1B" / "output_embeddings.pt"
     assert Path(offloaded._offloaded_file_location) == expected
+
+
+def test_windows_paths_stay_under_temporary_location_and_keep_the_drive():
+    # Run the path logic with ntpath so the Windows cases are checked on any OS.
+    ns = _load(types.SimpleNamespace(path = ntpath, sep = "\\"))
+    assert "_offload_location" in ns, "_offload_location not found in _utils.py"
+    location = ns["_offload_location"]
+    cases = {
+        "C:\\models\\llama": "tmp\\C\\models\\llama",
+        "D:\\models\\llama": "tmp\\D\\models\\llama",
+        "C:/models/llama": "tmp\\C\\models\\llama",
+        "\\\\server\\share\\llama": "tmp\\server\\share\\llama",
+        "..\\..\\evil": "tmp\\evil",
+        "unsloth/Llama-3.2-1B": "tmp\\unsloth\\Llama-3.2-1B",
+    }
+    for name, expected in cases.items():
+        assert location("tmp", name) == expected, name
