@@ -37,6 +37,8 @@ import {
   useRef,
   useState,
 } from "react";
+import { ShortcutKbd } from "@/components/ui/shortcut-kbd";
+import { useShortcutLabel } from "../hooks/use-shortcut";
 import { SettingsRow } from "./settings-row";
 
 type ItemMeta = { label: string; icon: ReactNode };
@@ -270,6 +272,8 @@ export function ChatMenuOrderList({
     ...items,
   };
   return (
+    <>
+    <PlusMenuKeyHints />
     <div
       data-testid="chat-menu-order"
       className="flex flex-col rounded-lg border border-border/70 p-2.5"
@@ -320,6 +324,38 @@ export function ChatMenuOrderList({
           ) : null;
         })}
       </Reorder.Group>
+    </div>
+    </>
+  );
+}
+
+function PlusMenuKeyHints() {
+  const t = useT();
+  const openChord = useShortcutLabel("openComposerMenu");
+  const K = "settings.chat.menu.keys";
+  const hints: { keys: string[]; label: string }[] = [
+    { keys: openChord ? [openChord, "@"] : ["@"], label: t(`${K}.open`) },
+    { keys: ["▲▼"], label: t(`${K}.select`) },
+    { keys: ["→"], label: t(`${K}.submenu`) },
+    { keys: ["Tab", "↩"], label: t(`${K}.choose`) },
+    { keys: ["Esc"], label: t(`${K}.close`) },
+  ];
+  return (
+    <div className="mb-3 flex flex-col gap-3 rounded-lg border border-border/70 p-3">
+      <span className="text-ui-13 leading-none font-medium text-foreground">{t(`${K}.title`)}</span>
+      <ul className="flex flex-wrap items-center gap-x-5 gap-y-2.5 text-ui-13 text-muted-foreground">
+        {hints.map(({ keys, label }) => (
+          <li key={label} className="flex items-center gap-1.5">
+            {keys.map((key, index) => (
+              <span key={key} className="flex items-center gap-1.5">
+                {index > 0 ? <span aria-hidden="true">/</span> : null}
+                <ShortcutKbd>{key}</ShortcutKbd>
+              </span>
+            ))}
+            <span>{label}</span>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
