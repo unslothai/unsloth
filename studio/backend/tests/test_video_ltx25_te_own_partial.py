@@ -124,6 +124,9 @@ def _host(
     monkeypatch.setattr(dm, "_windows_commit_headroom_mib", lambda: int(available_mib))
     monkeypatch.setattr(dm, "_PIN_RESERVE_MIN_BYTES", floor_mib * MIB)
     monkeypatch.setattr(worker, "_OWN_PARTIAL_MIN_BYTES", MIB, raising = False)
+    # The worker loop stores each request's server anon RSS in a module global; an earlier test that drives the loop
+    # in this process leaves its real RSS there, which reads as an anon-heavy server on this tiny host.
+    monkeypatch.setattr(worker, "_SERVER_ANON_MIB", [None])
 
 
 def _mapped_count(model):
