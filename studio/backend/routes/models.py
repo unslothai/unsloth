@@ -3590,6 +3590,7 @@ async def get_kv_cache_estimate(
                 "_ssm_inner_size",
                 "_full_attention_interval",
                 "_key_length_mla",
+                "_value_length_mla",
                 "_n_kv_heads_by_layer",
                 "_kv_key_length_swa",
                 "_kv_value_length_swa",
