@@ -13,7 +13,6 @@ import {
 const ROW_CLASS = "flex min-h-8 items-center justify-between gap-3";
 const LABEL_CLASS =
   "min-w-0 truncate text-ui-13 font-medium leading-[1.25] tracking-nav text-foreground";
-/** The narrow Run settings sidebar has no room for the slider beside the label and value. */
 export const GpuSliderStackedContext = createContext(true);
 
 const NUMBER_INPUT_CLASS =
@@ -75,7 +74,6 @@ export function AdvancedGpuSlider({
     />
   );
   if (!stacked) {
-    // Context Length's row: the hint floats after the label, so the slider's gap counts from its text.
     return (
       <div className="config-row flex min-h-8 items-center">
         <div className="relative flex shrink-0 items-center">

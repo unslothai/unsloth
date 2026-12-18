@@ -832,8 +832,7 @@ export function GgufDownloadCard({
         : v,
     );
   }, [completedVariantKeys, liveVariantStates, rawSortedVariants]);
-  // A running download only takes the card over when nothing is on disk yet; otherwise the
-  // quants already downloaded stay selectable and runnable, and the progress shows below.
+  // An adopted download yields to quants already on disk; its progress shows below.
   const adoptedOverOnDevice =
     overrideFromState &&
     selectedQuantState.adopted === true &&

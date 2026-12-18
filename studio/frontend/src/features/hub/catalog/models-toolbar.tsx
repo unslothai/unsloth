@@ -350,7 +350,6 @@ export const ModelsToolbar = memo(function ModelsToolbar({
         data-tour="hub-search"
         className={cn(
           "relative min-w-0 flex-1",
-          // On Device has two more controls; a narrower floor keeps them on the search's row.
           tab === "downloaded"
             ? "lg:min-w-[calc(150px*var(--ui-space-scale,1))] lg:flex-[1_1_150px]"
             : "lg:min-w-[calc(220px*var(--ui-space-scale,1))] lg:flex-[1_1_220px]",

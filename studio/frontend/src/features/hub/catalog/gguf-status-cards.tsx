@@ -118,7 +118,6 @@ export function GgufDownloadingFallbackCard({
   );
 }
 
-/** Progress for whichever quant of the repo is downloading, under a card that stays usable. */
 export function ActiveGgufDownloadStrip({ repoId }: { repoId: string }) {
   const job = useRepoDownload({ kind: "model", repoId });
   if (!job.progress) return null;
