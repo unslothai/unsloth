@@ -91,6 +91,29 @@ OUTETTS_SOURCE = PinnedSource(
     ),
 )
 
+# Stable Fast 3D (https://github.com/Stability-AI/stable-fast-3d), the image-to-3D backend.
+# Only the pure-Python sf3d package is pinned: the repo's texture_baker and uv_unwrapper
+# subprojects are compiled C++ extensions the Studio path does not use, and they never
+# enter the manifest or the runtime (both are scoped to the sf3d package directory).
+SF3D_SOURCE = PinnedSource(
+    name = "Stable Fast 3D",
+    package = "sf3d",
+    repository = "https://github.com/Stability-AI/stable-fast-3d",
+    revision = "ff21fc491b4dc5314bf6734c7c0dabd86b5f5bb2",
+    required_files = (
+        "sf3d/system.py",
+        "sf3d/utils.py",
+        "sf3d/models/network.py",
+    ),
+    generated_files = (("sf3d/__init__.py", ""),),
+    source_tree_digest = "b9edaffb275b0ea869bb444d60de0d1474ec8536d46aca8163e32f162f9cc578",
+    runtime_tree_digest = "d0ba3be32c287520b09c927eeac6fdb8231133be5e80ef5a0312d8c2036bb6df",
+    archive_url = (
+        "https://github.com/Stability-AI/stable-fast-3d/archive/"
+        "ff21fc491b4dc5314bf6734c7c0dabd86b5f5bb2.tar.gz"
+    ),
+)
+
 _REVISION_PATTERN = re.compile(r"[0-9a-f]{40}")
 _SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
 _IMPORT_LOCK = threading.RLock()
@@ -867,6 +890,14 @@ def ensure_outetts_source() -> Path:
             backend_root / "core" / "training" / "inference" / "OuteTTS",
         ),
     )
+
+
+def ensure_stable_fast_3d_source() -> Path:
+    return ensure_pinned_source(SF3D_SOURCE)
+
+
+def import_sf3d_module(module_name: str, source: Path | str) -> ModuleType:
+    return import_pinned_module(module_name, package = "sf3d", source = source)
 
 
 def _deepseek_ocr_runtime() -> Path:
