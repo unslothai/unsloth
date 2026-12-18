@@ -109,3 +109,12 @@ def test_failed_probe_is_retried_on_next_call():
     assert dd._mps_supports_bfloat16(fake) is True
     assert dd._mps_supports_bfloat16(fake) is True
     assert fake.ones_calls == 2
+
+
+def test_repeated_exceptions_do_not_poison_the_probe():
+    fake = _FakeMpsTorch(raises = 2)
+    assert dd._mps_supports_bfloat16(fake) is False
+    assert dd._mps_supports_bfloat16(fake) is False
+    assert dd._mps_supports_bfloat16(fake) is True
+    assert dd._mps_supports_bfloat16(fake) is True
+    assert fake.ones_calls == 3
