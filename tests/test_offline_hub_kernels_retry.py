@@ -546,3 +546,44 @@ def test_kernel_behind_a_hook_follows_the_mode_and_a_kept_override_is_not_one(pa
     ):
         assert model.train(mode) is model and vars(model.norm)["forward"] is override
         assert model.norm.forward() == out
+
+
+@pytest.mark.parametrize("outcome", ["fallback", "rebind", "offline"])
+def test_mode_switch_keeps_private_function_override(patched, outcome):
+    class Func(_Norm):
+        kernel_layer_name = "rotary_pos_emb"
+
+    left, right = Func(), Func()
+
+    def kernelize(model, mode):
+        model.norm._kernel_funcs = {"left": left, "right": right}
+        for func in model.norm._kernel_funcs.values():
+            if mode == "training" and outcome != "rebind":
+                vars(func).pop("forward", None)
+                vars(func).pop("_kernel_repo", None)
+            else:
+                func.forward = _kernel(func, mode)
+                func._kernel_repo = f"repo {mode}"
+        if mode == "training" and outcome == "offline":
+            raise ValueError(_MISS)
+
+    model = _with_kernelize(patched(None), kernelize).from_pretrained("repo")
+    override = types.MethodType(lambda func: "custom", left)
+    left.forward = override
+    model.train()
+    assert left.forward is override and left.forward() == "custom"
+    assert "_kernel_repo" not in vars(left)
+    assert right.forward() == ("kernel training" if outcome == "rebind" else "torch")
+    if outcome == "offline":
+        assert model.resets == 1
+        return
+    for mode in (False, True, False):
+        assert model.train(mode) is model and left.forward is override
+        assert "_kernel_repo" not in vars(left)
+        if mode:
+            assert right.forward() == ("kernel training" if outcome == "rebind" else "torch")
+        else:
+            assert right.forward() == "kernel inference"
+    # An explicit kernel request still takes precedence.
+    model.set_use_kernels(True)
+    assert left.forward() == right.forward() == "kernel inference"
