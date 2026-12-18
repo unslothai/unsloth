@@ -1,0 +1,191 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""A Remote Unsloth connection compacts against the window the remote Studio runs, not the GGUF's
+native window its listing carries before a load, and an overflow retry lands under the window the
+refusal states (#24295)."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+import routes.inference as ri
+from core.inference import cloud_compaction
+from core.inference import external_provider as ep_mod
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_external_auto_compaction import (  # noqa: E402
+    _ServedWindowHandler,
+    _fits,
+    _long_chat,
+    _proxy,
+    _truncations,
+)
+
+_MODEL = "unsloth/Qwen4-35B-A3B-GGUF"
+_NATIVE = 1_048_576
+# What the chat sends today for that model: the native window and 75% of it.
+_CLIENT_SIZED = dict(
+    context_overflow = "truncate_oldest",
+    context_window = _NATIVE,
+    compaction_threshold = _NATIVE * 3 // 4,
+    compaction_mode = "rolling",
+)
+
+
+def _remote_row(loaded: bool, context_length: int | None = None) -> dict:
+    row = {"id": _MODEL, "object": "model", "owned_by": "unsloth", "loaded": loaded}
+    if loaded:
+        row.update(context_length = context_length, native_context_length = _NATIVE)
+    else:
+        row.update(native_context_length = _NATIVE, max_context_length = _NATIVE)
+    row["status"] = {"value": "loaded" if loaded else "unloaded"}
+    return row
+
+
+class _RemoteStudio(_ServedWindowHandler):
+    """A remote Studio: lists its models, answers a chat, and refuses a prompt over its window the
+    way context_refusal.describe_oversize words it, counting one token per two characters."""
+
+    window: int = 0
+    chat_sizes: list[int] = []
+
+    def do_POST(self) -> None:  # noqa: N802
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        self.server.recorded.append(body)  # type: ignore[attr-defined]
+        tokens = len(json.dumps(body.get("messages") or [])) // 2
+        type(self).chat_sizes.append(tokens)
+        if self.window and tokens > self.window:
+            event = {
+                "error": {
+                    "message": f"Message too long: {tokens} tokens exceeds the "
+                    f"{self.window}-token context window. Try increasing the Context Length.",
+                    "code": "context_length_exceeded",
+                }
+            }
+            sse = f"data: {json.dumps(event)}\n\ndata: [DONE]\n\n".encode()
+        else:
+            sse = (
+                'data: {"choices":[{"index":0,"delta":{"content":"ok"}}]}\n\n'
+                'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n'
+                "data: [DONE]\n\n"
+            ).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Content-Length", str(len(sse)))
+        self.end_headers()
+        self.wfile.write(sse)
+
+
+def _remote(models: list[dict], window: int = 0):
+    ep_mod._served_windows.clear()
+    ep_mod._served_templates.clear()
+    ep_mod._ollama_last_windows.clear()
+    return type(
+        "Remote", (_RemoteStudio,), {"gets": [], "chat_sizes": [], "models": models, "window": window}
+    )
+
+
+@pytest.fixture(autouse = True)
+def _no_remembered_summaries():
+    cloud_compaction._memory_summaries.clear()
+    yield
+    cloud_compaction._memory_summaries.clear()
+
+
+def test_the_running_window_is_the_loaded_rows_context_length():
+    rows = [_remote_row(True, 200_192)]
+    assert ep_mod.remote_unsloth_running_window(rows, _MODEL) == 200_192
+    assert ep_mod.remote_unsloth_running_window(rows, _MODEL.lower()) == 200_192
+    # Before a load the row lists only the GGUF's ceiling, which the remote may never run.
+    assert ep_mod.remote_unsloth_running_window([_remote_row(False)], _MODEL) is None
+    assert ep_mod.remote_unsloth_running_window(rows, "unsloth/other-model") is None
+
+
+def test_a_remote_unsloth_chat_compacts_to_the_window_the_remote_runs():
+    remote = _remote([_remote_row(True, 8_192)])
+    chunks, sent = _proxy(
+        "unsloth_studio", _long_chat(), handler = remote, model = _MODEL, **_CLIENT_SIZED
+    )
+    assert len(sent["messages"]) < len(_long_chat())
+    assert sent["messages"][-1]["content"] == "latest question"
+    assert _fits(sent, 8_192)
+    [truncation] = _truncations(chunks)
+    assert truncation["fits"] is True
+    assert "/v1/models" in remote.gets
+
+
+def test_a_remote_unsloth_chat_within_the_running_window_is_sent_whole():
+    remote = _remote([_remote_row(True, 200_192)])
+    chunks, sent = _proxy(
+        "unsloth_studio", _long_chat(), handler = remote, model = _MODEL, **_CLIENT_SIZED
+    )
+    assert len(sent["messages"]) == len(_long_chat())
+    assert _truncations(chunks) == []
+
+
+def test_a_model_the_remote_has_not_loaded_keeps_the_window_the_chat_sent():
+    remote = _remote([_remote_row(False)])
+    chunks, sent = _proxy(
+        "unsloth_studio", _long_chat(), handler = remote, model = _MODEL, **_CLIENT_SIZED
+    )
+    assert len(sent["messages"]) == len(_long_chat())
+    assert _truncations(chunks) == []
+
+
+def test_auto_compact_off_never_reads_the_remote_window():
+    remote = _remote([_remote_row(True, 8_192)])
+    _, sent = _proxy("unsloth_studio", _long_chat(), handler = remote, model = _MODEL)
+    assert len(sent["messages"]) == len(_long_chat())
+    assert remote.gets == []
+
+
+def test_an_overflow_retry_lands_under_the_window_the_refusal_states():
+    # The refused prompt is well over twice the window, so half of it is still too long.
+    chat = _long_chat(turns = 12)
+    window = len(json.dumps(chat)) // 2 // 3
+    remote = _remote([_remote_row(False)], window = window)
+    chunks, _ = _proxy("unsloth_studio", chat, handler = remote, model = _MODEL, **_CLIENT_SIZED)
+    assert [c for c in chunks if "error" in c] == []
+    refused, resent = remote.chat_sizes
+    assert refused > 2 * window
+    assert resent <= window
+    [truncation] = _truncations(chunks)
+    assert truncation["dropped_messages"] > 0
+
+
+@pytest.mark.parametrize(
+    ("text", "counts"),
+    [
+        (
+            "Message too long: 613830 tokens exceeds the 200192-token context window. Try",
+            (613_830, 200_192),
+        ),
+        (
+            '{"type":"exceed_context_size_error","n_prompt_tokens":5000,"n_ctx":4096}',
+            (5_000, 4_096),
+        ),
+        (
+            "This model's maximum context length is 32768 tokens. However, you requested "
+            "40000 tokens (39000 in the messages, 1000 in the completion).",
+            (40_000, 32_768),
+        ),
+        ("prompt is too long: 210000 tokens > 200000 maximum", (210_000, 200_000)),
+        ("context length exceeded", None),
+    ],
+)
+def test_the_refusal_counts_are_read_from_each_servers_wording(text, counts):
+    assert cloud_compaction.overflow_counts(text) == counts
+
+
+def test_stated_counts_try_the_trigger_for_that_window_first():
+    # Our count of the refused prompt is 300k; the server counted 600k against a 200k window.
+    probes = ri._overflow_retry_thresholds(300_000, None, (600_000, 200_000))
+    unstated = ri._overflow_retry_thresholds(300_000, None)
+    assert unstated[0] == 150_000
+    # Capped first; the old probes stay behind it for a latest turn too large to fit under it.
+    assert probes == [75_000] + unstated
