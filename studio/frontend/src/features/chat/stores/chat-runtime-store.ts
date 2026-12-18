@@ -1076,14 +1076,26 @@ function readThreadScopedSettings(
   return sanitizeThreadScopedSettings(source);
 }
 
+function appSelectionOwnsPill(state: ChatRuntimeStore, key: string): boolean {
+  return state.mcpChatServerIds !== undefined &&
+    (key === "mcpEnabledForChat" || (key === "deepResearchEnabled" && state.mcpEnabledForChat));
+}
+
 function clearDraftChatSettings(state: ChatRuntimeStore): Partial<ChatRuntimeStore> {
-  return {
+  const cleared: Partial<ChatRuntimeStore> = {
     codexFastMode: false,
     mcpChatServerIds: undefined,
-    ...(state.activeThreadId === null && state.mcpChatServerIds
-      ? { mcpEnabledForChat: loadBool(CHAT_MCP_ENABLED_KEY, false) }
-      : {}),
+    mcpChatEpoch: state.mcpChatEpoch + 1,
   };
+  if (state.activeThreadId === null && state.mcpChatServerIds) {
+    const checkpoint = state.params.checkpoint;
+    const remembered = loadModelPills()[checkpoint];
+    cleared.mcpEnabledForChat = remembered?.mcpEnabledForChat ?? installationPill(checkpoint, "mcpEnabledForChat");
+    cleared.deepResearchEnabled = !cleared.mcpEnabledForChat && state.permissionMode !== "full" &&
+      !isPillClampedOff(state, "deepResearchEnabled") &&
+      (remembered?.deepResearchEnabled ?? installationPill(checkpoint, "deepResearchEnabled"));
+  }
+  return cleared;
 }
 
 /** The defaults new chats fall back to: an NPU model's forced-off pills are not the installation's. */
@@ -1093,6 +1105,7 @@ function readInstallationDefaults(state: ChatRuntimeStore): ThreadScopedSettings
   if (state.mcpChatServerIds) {
     // The draft's app choices must never turn on the installation-wide MCP default.
     settings.mcpEnabledForChat = loadOptionalBool(CHAT_MCP_ENABLED_KEY) ?? false;
+    settings.deepResearchEnabled = loadBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
     delete settings.mcpChatServerIds;
   }
   if (npuPillDefault(state.params.checkpoint, "toolsEnabled") === undefined) return settings;
@@ -3161,6 +3174,8 @@ type ChatRuntimeStore = {
   searchImages: boolean;
   mcpEnabledForChat: boolean;
   mcpChatServerIds?: string[];
+  // Changes on navigation and New Chat, but not when the draft receives its first id.
+  mcpChatEpoch: number;
   selectMcpServers: (ids: string[]) => void;
   includeMcpServer: (id: string) => void;
   ragEnabled: boolean;
@@ -4565,7 +4580,7 @@ function getHydratedSettingsState(
       continue;
     }
     // Cache the installation default as usual, but keep the draft's newer app selection live.
-    if (state.mcpChatServerIds && key === "mcpEnabledForChat") continue;
+    if (appSelectionOwnsPill(state, key)) continue;
     // A click made before this response landed is held for the open chat rather than written
     // globally, so it advances no mutation version and the server's value would replace it.
     if (isHeldThreadScopedField(key)) {
@@ -5476,6 +5491,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   loadedChatTemplateOverride: null,
   activeThreadId: null,
   activeThreadEpoch: 0,
+  mcpChatEpoch: 0,
   queuedSettingsEpoch: 0,
   activeProjectId: null,
   incognito: false,
@@ -7923,6 +7939,7 @@ function openChatHolds(key: ThreadScopedSettingKey): boolean {
 }
 
 function hasPinnedResearchConflict(): boolean {
+  if (appSelectionOwnsPill(useChatRuntimeStore.getState(), "deepResearchEnabled")) return true;
   return MODEL_PILL_KEYS.some(
     (key) =>
       key !== "deepResearchEnabled" &&
@@ -8155,6 +8172,7 @@ function applyRememberedModelPills(state: ChatRuntimeStore): void {
   const patch: Partial<Record<ModelPillKey, boolean>> = {};
   for (const key of MODEL_PILL_KEYS) {
     if (isClampedPillKey(key) && isPillClampedOff(state, key)) continue;
+    if (appSelectionOwnsPill(state, key)) continue;
     if (key === "deepResearchEnabled" && state.permissionMode === "full") continue;
     const value =
       remembered?.[key] ??

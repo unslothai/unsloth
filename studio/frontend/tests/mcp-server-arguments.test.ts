@@ -980,7 +980,7 @@ test("turning MCP back on restores only allowed apps and ignores a late list for
   const { loadWithStubs } = await import("./helpers/module-stubs.ts");
   const selections: string[][] = [];
   const state = {
-    activeThreadId: "chat", activeProjectId: "project", activeThreadEpoch: 1,
+    activeThreadId: "chat", activeProjectId: "project", mcpChatEpoch: 1,
     mcpChatServerIds: [] as string[],
     selectMcpServers: (ids: string[]) => selections.push(ids),
   };
@@ -1001,7 +1001,7 @@ test("turning MCP back on restores only allowed apps and ignores a late list for
   );
   assert.equal(await setMcpEnabledForChat(true), true);
   const pending = setMcpEnabledForChat(true);
-  state.activeThreadEpoch++;
+  state.mcpChatEpoch++;
   assert.equal(await pending, false);
   assert.deepEqual(selections, [["docs"]]);
 });

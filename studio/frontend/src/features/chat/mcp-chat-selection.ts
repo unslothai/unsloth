@@ -33,7 +33,7 @@ export async function setMcpEnabledForChat(enabled: boolean): Promise<boolean> {
     const threadId = state.activeThreadId;
     const [rows, project] = await listChatMcpServers(threadId, state.activeProjectId);
     const current = useChatRuntimeStore.getState();
-    if (current.activeThreadEpoch !== state.activeThreadEpoch ||
+    if (current.mcpChatEpoch !== state.mcpChatEpoch ||
         current.activeProjectId !== state.activeProjectId ||
         current.mcpChatServerIds !== state.mcpChatServerIds) return false;
     const ids = mcpServerScope(threadId, project?.mcpServerIds ?? undefined).mcp_server_ids;

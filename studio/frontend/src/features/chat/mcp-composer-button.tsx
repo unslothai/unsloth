@@ -163,6 +163,7 @@ export function useMcpMenu({
   const supportsTools = useChatRuntimeStore((s) => s.supportsTools);
   const paused = usePlatformStore((s) => s.toolCallsPaused);
   const threadId = useChatRuntimeStore((s) => s.activeThreadId);
+  const chatEpoch = useChatRuntimeStore((s) => s.mcpChatEpoch);
   const projectId = useChatRuntimeStore((s) => s.activeProjectId);
   const selected = useChatRuntimeStore((s) => s.mcpChatServerIds);
   const [projectIds, setProjectIds] = useState<string[] | null>(null);
@@ -426,7 +427,7 @@ export function useMcpMenu({
   function selectServer(target: McpServerConfig, enabled: boolean) {
     if (!available(target.id) || !target.is_enabled) return false;
     const store = useChatRuntimeStore.getState();
-    if (store.activeThreadId !== threadId || store.activeProjectId !== projectId) return false;
+    if (store.mcpChatEpoch !== chatEpoch || store.activeProjectId !== projectId) return false;
     if (enabled) {
       // Another preset may have finished while this one was being created.
       store.includeMcpServer(target.id);
@@ -451,10 +452,8 @@ export function useMcpMenu({
     try {
       let target = args.existing;
       if (!target) {
-        const epoch = useChatRuntimeStore.getState().activeThreadEpoch;
         target = await createMcpServer({ displayName: args.displayName, url: args.url, isEnabled: true });
         applyServer(target);
-        if (useChatRuntimeStore.getState().activeThreadEpoch !== epoch) return;
       }
       if (selectServer(target, args.checked) && args.checked && args.disablesWebSearch) setToolsEnabled(false);
     } catch (err) {

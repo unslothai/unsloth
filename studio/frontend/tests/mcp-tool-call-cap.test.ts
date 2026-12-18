@@ -298,11 +298,12 @@ test("replacing a draft clears the previous draft's apps", async (t) => {
 test("a draft app selection survives the initial settings response without changing defaults", async (t) => {
   storage.clear();
   storage.set("unsloth_chat_settings_imported_to_studio_db", "true");
-  settingsHttp.settings = { mcpEnabledForChat: false, rememberParamsPerModel: false };
+  settingsHttp.settings = { mcpEnabledForChat: false, deepResearchEnabled: true, rememberParamsPerModel: false };
   settingsHttp.hold();
   const runtime = await import(`${runtimeUrl}?draft-before-hydration`) as RuntimeModule;
   t.after(() => runtime.flushPendingChatSettings());
   const state = () => runtime.useChatRuntimeStore.getState();
+  runtime.useChatRuntimeStore.setState({ supportsTools: true });
   const hydration = state().hydratePersistedSettings();
   state().includeMcpServer("telegram");
   settingsHttp.release?.();
@@ -310,7 +311,43 @@ test("a draft app selection survives the initial settings response without chang
   await hydration;
   assert.equal(state().mcpEnabledForChat, true);
   assert.deepEqual(state().mcpChatServerIds, ["telegram"]);
+  assert.equal(state().deepResearchEnabled, false);
   state().resetDraftChatSettings();
+  assert.equal(state().deepResearchEnabled, true);
+  assert.equal(settingsHttp.settings.deepResearchEnabled, true);
   assert.equal(state().mcpEnabledForChat, false);
   assert.equal(settingsHttp.settings.mcpEnabledForChat, false);
+});
+
+test("finishing a model load keeps the draft selection over remembered pills", async (t) => {
+  const { useChatRuntimeStore: store } = await boot(t);
+  const state = store.getState;
+  const remembered = JSON.stringify({ model: { mcpEnabledForChat: false, deepResearchEnabled: true } });
+  storage.set("unsloth_chat_pills_by_model", remembered);
+  store.setState({ params: { ...state().params, checkpoint: "model" }, modelLoading: true });
+  state().includeMcpServer("docs");
+  store.setState({ modelLoading: false });
+  assert.equal(state().mcpEnabledForChat, true);
+  assert.equal(state().deepResearchEnabled, false);
+  assert.equal(storage.get("unsloth_chat_pills_by_model"), remembered);
+  state().resetDraftChatSettings();
+  assert.equal(state().mcpEnabledForChat, false);
+  assert.equal(state().deepResearchEnabled, true);
+});
+
+test("pending app selection follows a first send but never a different chat or draft", async (t) => {
+  const { useChatRuntimeStore: store } = await boot(t);
+  const state = store.getState;
+  const draft = state().mcpChatEpoch;
+  state().setActiveThreadId("first", { draftMaterialized: true });
+  state().applyThreadScopedSettings("first", null);
+  assert.equal(state().mcpChatEpoch, draft);
+  state().includeMcpServer("docs");
+  assert.deepEqual(state().mcpChatServerIds, ["docs"]);
+  state().setActiveThreadId("second");
+  assert.notEqual(state().mcpChatEpoch, draft);
+  state().setActiveThreadId(null);
+  const next = state().mcpChatEpoch;
+  state().resetDraftChatSettings();
+  assert.notEqual(state().mcpChatEpoch, next);
 });
