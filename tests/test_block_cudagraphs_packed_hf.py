@@ -72,6 +72,21 @@ def test_static_cu_seqlens_pad_to_the_document_bucket(monkeypatch, docs, bucket)
     assert (out[cu.numel() :] == cu[-1]).all()
 
 
+def test_static_layout_refuses_when_padded_documents_overflow_int32(monkeypatch):
+    monkeypatch.setitem(sys.modules, "unsloth.models._block_compile", bc)
+    from unsloth.utils.attention_dispatch import _varlen_backward_overflows_int32
+
+    # 2100 documents fit the int32 backward; padded to their bucket they do not.
+    docs, total, n_heads, head_dim = 2100, 16384, 32, 128
+    assert not _varlen_backward_overflows_int32(docs, total, n_heads, head_dim)
+    cu = torch.arange(docs + 1, dtype = torch.int32) * (total // docs)
+    padded = hpa._static_cu_seqlens(cu)
+    assert _varlen_backward_overflows_int32(padded.numel() - 1, total, n_heads, head_dim)
+    assert hpa._static_layout(cu, total, n_heads, head_dim) is None
+    small = torch.tensor([0, 64, 128], dtype = torch.int32)
+    assert torch.equal(hpa._static_layout(small, 128, 32, 128), hpa._static_cu_seqlens(small))
+
+
 def _static_varlen(total = 128, docs = 4):
     cu = torch.zeros(docs + 1, dtype = torch.int32)
     hpa._STATIC_ROWS.append(weakref.ref(cu))

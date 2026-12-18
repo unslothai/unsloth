@@ -1208,10 +1208,13 @@ def _block_varlen_prepare(
     static = _static_row_ok(
         attention, kwargs, hidden_states, dtype, head_dim, n_heads, n_kv_heads, window
     )
+    if static:
+        padded = _static_layout(cu_seqlens, total, n_heads, head_dim)
+        static = padded is not None
+        if static:
+            cu_seqlens, max_seqlen = padded, total
     if impl == "flex_attention" and not static:
         return None
-    if static:
-        cu_seqlens, max_seqlen = _static_cu_seqlens(cu_seqlens), total
     # The segment count changes every step: one graph for all of them.
     torch._dynamo.maybe_mark_dynamic(cu_seqlens, 0)
     # Longest document as a dynamic length (prepare_packed_block's carrier): a guarded Python int
@@ -1373,6 +1376,18 @@ def _static_cu_seqlens(cu_seqlens):
     if pad > 0:
         cu_seqlens = torch.cat([cu_seqlens, cu_seqlens[-1:].expand(pad)])
     return cu_seqlens
+
+
+def _static_layout(cu_seqlens, total, n_heads, head_dim):
+    """_static_cu_seqlens, or None when the padded document count overflows flash varlen's int32 backward."""
+    from .attention_dispatch import _VARLEN_INT32_GUARD_DISABLED, _varlen_backward_overflows_int32
+
+    padded = _static_cu_seqlens(cu_seqlens)
+    if not _VARLEN_INT32_GUARD_DISABLED and _varlen_backward_overflows_int32(
+        padded.numel() - 1, total, n_heads, head_dim
+    ):
+        return None
+    return padded
 
 
 def block_varlen_static(varlen) -> bool:
