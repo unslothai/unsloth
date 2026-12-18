@@ -2,8 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """A top-level llama-server ``grammar`` / ``json_schema`` on /v1/chat/completions must reach
-llama-server on GGUF, constrain MLX decoding, and be refused where it cannot be applied, never
-silently dropped."""
+llama-server on GGUF, constrain MLX decoding, or be refused, never silently dropped."""
 
 from __future__ import annotations
 

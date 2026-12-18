@@ -27,7 +27,6 @@ except Exception:
     LLGUIDANCE_VERSION = None
 
 SUPPORTED_RESPONSE_FORMAT_TYPES = ("text", "json_object", "json_schema")
-# The route's form of a top-level GBNF ``grammar``; no client sends it as a response_format.
 GRAMMAR_FORMAT_TYPE = "grammar"
 
 MISSING_ENGINE_MESSAGE = (
@@ -226,7 +225,6 @@ _GBNF_ESCAPES = {"n": "\n", "r": "\r", "t": "\t"}
 
 
 def _gbnf_to_lark(gbnf: str) -> str:
-    """llguidance's GBNF conversion, reading escapes, classes, names and ``.`` as llama.cpp does."""
     from llguidance import gbnf_to_lark as converter
 
     class Parser(converter.GrammarParser):
@@ -391,7 +389,6 @@ class GrammarConstraint:
         if error:
             raise ResponseFormatError(f"response_format grammar rejected: {error}")
         if self._resumed:
-            # Greedy keeps <think> as text; llama-server refuses a partial that begins no document.
             resumed = self._resumed.lstrip()
             for text in dict.fromkeys((resumed, _unescaped(resumed))):
                 continued = matcher.deep_copy()
@@ -595,17 +592,13 @@ _SUBSCHEMA_KEYS = frozenset(
     | {"not", "if", "then", "else", "contains", "propertyNames"}
 )
 _SUBSCHEMA_MAP_KEYS = frozenset({"properties", "patternProperties", "$defs", "definitions"})
-# _SUBSCHEMA_KEYS is every schema position; _BUILT_KEYS only those that build a document.
 _BUILT_KEYS = frozenset({"additionalProperties", "items", "prefixItems", "anyOf", "oneOf", "allOf"})
 _BUILT_KEYS |= {"properties"}
 _STRING_KEYWORDS = frozenset({"pattern", "minLength", "maxLength"})
 _LITERALS = frozenset({"const", "enum"})
-# llama.cpp writes only these of a node, never its type or format.
 _CHOOSES = frozenset({"$ref", "anyOf", "oneOf", "allOf"})
 _DEFINITION = re.compile(r"#/(\$defs|definitions)/[^/]+")
-# What says which keys an object holds, so closing it, or a part composed with it, could contradict.
 _KEEPS_OPEN = frozenset({"additionalProperties", "minProperties"})
-# llguidance intersects these with any _INTERSECTED keyword beside them, nested parts included.
 _INTERSECTING = frozenset({"allOf", "anyOf", "oneOf", "$ref", "patternProperties"})
 _INTERSECTED = _KEEPS_OPEN | {"properties", "required", "type"}
 _INTERSECTED |= {"items", "prefixItems", "minItems", "maxItems"}
@@ -615,7 +608,6 @@ _LLAMA_CPP_FORMATS = ("date", "time", "date-time", "uuid", *(f"uuid{i}" for i in
 
 
 def _canonical_key_order(node):
-    # Property order and const or enum key order are the document's own, so only keywords sort.
     if not isinstance(node, dict):
         return node
     canonical = {}
@@ -634,8 +626,6 @@ def _canonical_key_order(node):
 
 
 def _in_llama_cpp_shape(schema: dict) -> dict:
-    """The schema in the shape llama.cpp's converter gives a GGUF reply (property order, closed
-    objects, its uuid pattern), never admitting a document the schema itself rejects."""
     _hoist_references(schema)
     shapeable = _shapeable(schema)
     # Before 2020-12, llguidance reads a tuple only as an items array.
@@ -649,7 +639,6 @@ def _in_llama_cpp_shape(schema: dict) -> dict:
         declared, required = node.get("properties"), node.get("required")
         required = required if isinstance(required, list) else []
         if isinstance(declared, dict) and not _KEEPS_OPEN & node.keys():
-            # A required key the object does not declare stays allowed.
             if set(required) <= declared.keys():
                 node["additionalProperties"] = False
         if isinstance(declared, dict):
@@ -660,8 +649,7 @@ def _in_llama_cpp_shape(schema: dict) -> dict:
 
 
 def _shapeable(schema: dict) -> list:
-    # Shaping a node changes it at every use, so only nodes llama.cpp builds and llguidance reaches
-    # through nothing else (an allOf part, a pattern, an intersection, a literal) are shaped.
+    # Shape only nodes reached solely as llama.cpp builds them; shaping changes every use.
     def edges(node):
         plain, built, other = _plain(node), [], []
         for key in _ENFORCED_KEYS & node.keys():
@@ -700,7 +688,6 @@ def _shapeable(schema: dict) -> list:
 
 
 def _plain(node: dict) -> bool:
-    # llama.cpp writes only a literal; llguidance also intersects these parts and reads the tuple.
     parts, items = _INTERSECTING & node.keys(), node.get("items")
     return not (
         _LITERALS & node.keys()
@@ -710,7 +697,6 @@ def _plain(node: dict) -> bool:
 
 
 def _unescaped(text: str) -> str:
-    # llguidance writes only control characters as \uXXXX, and a quote or backslash as \" or \\.
     def literal(match):
         try:
             char = json.loads(f'"{match.group(0)}"')
@@ -726,11 +712,10 @@ def _unescaped(text: str) -> str:
 
 
 def _hoist_references(schema: dict) -> None:
-    # llama.cpp resolves a reference in the client's whole schema, so a target that is not a whole
-    # definition gets a copy in $defs, which shaping the node it points into cannot change.
+    # Copy a non-definition reference target into $defs, so shaping its origin cannot change it.
     defs, names, pending = schema.get("$defs"), {}, list(_subschemas(schema))
     if any("$id" in node for node in pending[1:]):
-        return  # A nested resource scopes its own references, which llguidance resolves.
+        return
     while pending:
         node = pending.pop()
         ref = node.get("$ref")
@@ -765,7 +750,6 @@ def _resolve_pointer(schema: dict, ref: str):
 
 def _shape_node(node: dict, legacy: bool) -> None:
     items = node.get("items")
-    # Before 2020-12 prefixItems is unknown, so items: false still forbids every element.
     tuple_items = items if isinstance(items, list) else node.get("prefixItems")
     if legacy and items is False:
         tuple_items = None
@@ -773,7 +757,6 @@ def _shape_node(node: dict, legacy: bool) -> None:
         tuple_items = tuple_items[: node["maxItems"]]
     minimum = node.get("minItems", 0)
     if isinstance(tuple_items, list) and isinstance(minimum, int) and minimum <= len(tuple_items):
-        # A tuple holds exactly its listed items, as llama.cpp writes it.
         if isinstance(items, list) or legacy:
             node.update(items = tuple_items, additionalItems = False)
         else:
@@ -854,7 +837,6 @@ def _compile_grammar(schema_json: str, prelude_close: Optional[str]) -> str:
 
 
 def _prelude_lark(prelude_close: str) -> str:
-    """A reasoning block up to ``prelude_close``, then the ``doc`` rule the caller appends."""
     # No textual closer in reasoning (the route splits there); a {0,N} bound exhausts the lexer.
     closer_rx = re.escape(prelude_close).replace("/", "\\/")
     return (
@@ -873,7 +855,6 @@ def _cached_gbnf_grammar(gbnf: str, *, prelude_close: str) -> str:
 
 
 def _compile_gbnf_after_prelude(gbnf: str, prelude_close: str) -> str:
-    # The GBNF keeps its own rule names as a nested grammar, so none can clash with the prelude's.
     grammar = json.dumps(
         {
             "grammars": [

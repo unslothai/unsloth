@@ -11339,7 +11339,7 @@ def test_a_gbnf_grammar_constrains_the_reply_after_any_reasoning(tiny_tokenizer,
 
 
 def _constraint_accepts(response_format, text, partial):
-    tokenizer = _char_tokenizer("<t>", extra_chars = "&$#/<>TZ\\\u010a")  # \u010a: newline
+    tokenizer = _char_tokenizer("<t>", extra_chars = "&$#/<>TZ\\\u010a")
     constraint = build_constraint(response_format, tokenizer, "chat\n")
     constraint.resume(partial)
     width = len(tokenizer)

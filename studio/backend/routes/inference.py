@@ -37698,7 +37698,6 @@ async def produce_openai_chat_completions(
                 f"{_raw_param} is a llama-server field and is applied only to GGUF models and "
                 "to MLX models run without a separate inference engine.",
             )
-        # On MLX a top-level grammar or json_schema is guided decoding as response_format is.
         _guided_param = _guided_decoding_param(payload)
         _guided = bool(_raw_param) or _response_format_constrains_decoding(payload)
         if _guided:
@@ -37732,7 +37731,6 @@ async def produce_openai_chat_completions(
                     "call: guided decoding admits only the document, so no tool would be "
                     "called. Use tool_choice 'auto' or 'none'.",
                 )
-            # MLX continues a document from partial content, but not from inside a resumed thought.
             if _continue_final_message(payload, thought = True) and (
                 _engine_grammar or not _continue_final_message(payload)
             ):
@@ -40938,7 +40936,6 @@ async def produce_openai_chat_completions(
         if _sf_continued_turn[0]:
             _sf_continued_turn[0] = False
             prefilled = _sf_resumes_thought
-            # A guided continuation resumes its document, so a leading <think> there is document text.
             parse = parse and not _sf_single_block
         return _TallyingReasoningExtractor(
             _sf_text_tally,
@@ -54976,8 +54973,6 @@ def _reject_unhonorable_raw_grammar(payload) -> None:
 
 
 def _reject_unhonorable_response_format(payload) -> None:
-    """Validates the client's response_format, then folds a top-level ``grammar`` or
-    ``json_schema`` into it as the format MLX constrains with, read as llama-server reads them."""
     from core.inference.grammar_constraint import (
         GRAMMAR_FORMAT_TYPE,
         ResponseFormatError,
@@ -55002,7 +54997,6 @@ def _reject_unhonorable_response_format(payload) -> None:
         constraint_spec_from_response_format(response_format, accepts_grammar = True)
     except ResponseFormatError as exc:
         _raise_unsupported_openai_parameter(param, str(exc))
-    # The top-level field stays on the payload so later refusals can name it.
     payload.response_format = response_format
 
 
@@ -55011,7 +55005,6 @@ def _guided_decoding_param(payload) -> str:
 
 
 def _named_refusal(message: str, param: Optional[str]) -> str:
-    """Name the top-level field the client sent in place of ``response_format``."""
     if param and message.removeprefix("Error: ").startswith("response_format"):
         return message.replace("response_format", param, 1)
     return message

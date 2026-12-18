@@ -2905,7 +2905,6 @@ def _mlx_reply_thought(
 
 
 def _mlx_guided_thought(constraint, *reply):
-    # A document-only reply holds no reasoning block, whatever its text spells.
     return None if constraint and not constraint.allows_reasoning else _mlx_reply_thought(*reply)
 
 
@@ -5118,7 +5117,6 @@ def _build_grammar_constraint(
     constraint = build_constraint(
         response_format,
         tokenizer,
-        # A reasoning block opens before the partial reply, never inside its text.
         prompt[: -len(partial)] if partial and prompt.endswith(partial) else prompt,
         reasoning_markers = reasoning_markers,
         tools = tools,
