@@ -39,6 +39,8 @@ def clean_env(monkeypatch):
 
     for key in _ENV:
         monkeypatch.delenv(key, raising = False)
+    # No process group starts here; the no-NCCL refusal is covered in test_parallel_preflight_gloo.py.
+    monkeypatch.setattr(parallel_env.ParallelLayout, "check_backend", lambda self: None)
     yield monkeypatch
     for key in _ENV:  # what apply_parallel_env / parallelize wrote around monkeypatch
         os.environ.pop(key, None)
@@ -1008,11 +1010,14 @@ def test_a_shard_unaware_muon_is_refused_on_fsdp2_and_tp_shards():
     caps.refuse_shard_unaware_optimizer(ours, "fsdp2")
     caps.refuse_shard_unaware_optimizer("muon", "fsdp2")
     fsdp2_native._refuse_bnb_optimizer_instance(ours)
+    caps.refuse_shard_unaware_optimizer(ours_8bit, "fsdp2")
+    caps.refuse_shard_unaware_optimizer("muon_8bit", "fsdp2")
+    fsdp2_native._refuse_bnb_optimizer_instance(ours_8bit)
     for optimizer, what in (
         (ours, "tp"),
         ("muon", "tp"),
-        (ours_8bit, "fsdp2"),
-        ("muon_8bit", "fsdp2"),
+        (ours_8bit, "tp"),
+        ("muon_8bit", "tp"),
     ):
         with pytest.raises(NotImplementedError, match = r"^Unsloth: fsdp2 / tp x optimizer: Muon "):
             caps.refuse_shard_unaware_optimizer(optimizer, what)
@@ -1020,6 +1025,11 @@ def test_a_shard_unaware_muon_is_refused_on_fsdp2_and_tp_shards():
         optim = "adamw_torch", optim_args = "unsloth_muon=1,momentum_8bit=true"
     )
     assert caps._optimizer_name(marked) == "muon_8bit"
+    caps.check(_q(fsdp2 = True, optim = caps._optimizer_name(marked)))
+    # A name alone must not let an unrelated optimizer through the instance check.
+    foreign = type("Muon_8bit", (Muon,), {})([torch.nn.Parameter(torch.randn(4, 4))], lr = 0.1)
+    with pytest.raises(NotImplementedError, match = "Muon"):
+        caps.refuse_shard_unaware_optimizer(foreign, "fsdp2")
     assert caps._optimizer_name(None, muon) != "muon"
 
     with pytest.raises(NotImplementedError, match = "Muon"):
@@ -1983,3 +1993,187 @@ def test_default_schedule_resolved_in_the_layout(clean_env, schedule, microbatch
     layout = pe.read_layout()
     assert layout.schedule == expect
     assert layout.schedule_auto is auto
+
+
+@pytest.mark.parametrize(
+    "cuda, xpu, force_cpu, allow_cpu, expect",
+    [
+        (True, True, False, False, "cuda"),
+        (False, True, False, False, "xpu"),
+        (False, False, False, False, None),
+        (False, True, True, False, None),
+        (True, False, True, False, None),
+        (True, False, True, True, "cuda"),
+        (False, True, True, True, "xpu"),
+    ],
+)
+def test_local_accelerator_is_cuda_then_xpu(clean_env, cuda, xpu, force_cpu, allow_cpu, expect):
+    from unsloth import parallel_env as pe
+
+    clean_env.setattr(torch.cuda, "is_available", lambda: cuda)
+    clean_env.setattr(torch.xpu, "is_available", lambda: xpu, raising = False)
+    for name, on in (("UNSLOTH_FORCE_CPU", force_cpu), ("UNSLOTH_ALLOW_CPU", allow_cpu)):
+        if on:
+            clean_env.setenv(name, "1")
+        else:
+            clean_env.delenv(name, raising = False)
+    assert pe._local_accelerator(torch) == expect
+
+
+@pytest.mark.parametrize(
+    "cuda, xpu, force_cpu, backend, device",
+    [
+        (False, True, False, "cpu:gloo,xpu:xccl", "xpu"),
+        (True, False, False, "nccl", "cuda"),
+        (False, False, False, "gloo", "cpu"),
+        (False, True, True, "gloo", "cpu"),
+        (True, False, True, "gloo", "cpu"),
+    ],
+)
+def test_mesh_builds_the_process_group_and_mesh_on_the_rank_device(
+    clean_env, cuda, xpu, force_cpu, backend, device
+):
+    from torch.distributed import device_mesh
+    from unsloth import nccl_env
+    from unsloth import parallel_env as pe
+
+    calls = {}
+    clean_env.delenv("UNSLOTH_ALLOW_CPU", raising = False)
+    if force_cpu:
+        clean_env.setenv("UNSLOTH_FORCE_CPU", "1")
+    else:
+        clean_env.delenv("UNSLOTH_FORCE_CPU", raising = False)
+    clean_env.setenv("LOCAL_RANK", "1")
+    clean_env.setattr(torch.cuda, "is_available", lambda: cuda)
+    clean_env.setattr(torch.xpu, "is_available", lambda: xpu, raising = False)
+    for name in ("cuda", "xpu"):
+        clean_env.setattr(
+            getattr(torch, name),
+            "set_device",
+            lambda i, name = name: calls.setdefault("set_device", (name, i)),
+            raising = False,
+        )
+    clean_env.setattr(torch.distributed, "is_initialized", lambda: "backend" in calls)
+    clean_env.setattr(torch.distributed, "get_world_size", lambda *a: 2)
+    clean_env.setattr(torch.distributed, "get_rank", lambda *a: 0)
+    clean_env.setattr(
+        nccl_env, "init_default_process_group", lambda b, **k: calls.setdefault("backend", b)
+    )
+    clean_env.setattr(
+        device_mesh, "init_device_mesh", lambda d, shape, **k: calls.setdefault("mesh", (d, shape))
+    )
+    layout = pe.ParallelLayout(tp = 2, dp = 1, world = 2, fsdp2 = False)
+    clean_env.setattr(layout, "check_backend", lambda: None)
+    layout.mesh()
+    assert calls["backend"] == backend
+    assert calls["mesh"] == (device, (2,))
+    assert calls.get("set_device") == (None if device == "cpu" else (device, 1))
+
+
+@pytest.mark.parametrize("kind", ["cuda", "xpu"])
+@pytest.mark.parametrize(
+    "device_map, index",
+    [
+        (lambda kind: None, 3),
+        (lambda kind: "auto", 3),
+        (lambda kind: 1, 1),
+        (lambda kind: f"{kind}:1", 1),
+        (lambda kind: torch.device(kind, 1), 1),
+        (lambda kind: {"": 1}, 1),
+        (lambda kind: {"": f"{kind}:1"}, 1),
+        (lambda kind: kind, 3),
+        (lambda kind: torch.device(kind), 3),
+        (lambda kind: {"": kind}, 3),
+    ],
+    ids = [
+        "none",
+        "auto",
+        "int",
+        "str",
+        "device",
+        "dict-int",
+        "dict-str",
+        "str-bare",
+        "device-bare",
+        "dict-bare",
+    ],
+)
+def test_load_device_honors_an_explicit_device_on_cuda_and_xpu(clean_env, kind, device_map, index):
+    import types
+
+    from unsloth.models import tp_native
+
+    clean_env.setattr(getattr(torch, kind), "current_device", lambda: 3, raising = False)
+    device_map = device_map(kind)
+    mesh = types.SimpleNamespace(device_type = kind)
+    assert tp_native._load_device(device_map, mesh) == torch.device(kind, index)
+    assert tp_native._load_device(
+        device_map, types.SimpleNamespace(device_type = "cpu")
+    ) == torch.device("cpu")
+
+
+def test_gather_agreements_use_no_float64_tensors(clean_env):
+    import types
+
+    import torch.distributed as dist
+    from unsloth.models import tp_native, tp_replica
+
+    seen = []
+
+    def collective(*args, **kwargs):
+        tensors = [a for a in args if isinstance(a, torch.Tensor)]
+        tensors += [
+            t for a in args if isinstance(a, list) for t in a if isinstance(t, torch.Tensor)
+        ]
+        seen.extend(t.dtype for t in tensors)
+
+    fake = types.SimpleNamespace(get_world_size = lambda *a: 2, get_backend = lambda g = None: "gloo")
+
+    def all_gather(rows, mine):
+        collective(rows, mine)
+        for row in rows:
+            row.copy_(mine)
+
+    fake.all_gather = all_gather
+    clean_env.setattr(tp_replica, "_dist", lambda: fake)
+    room = tp_replica._room(3 << 30, 5 << 30, torch.device("cpu"))
+    assert room[0] == (3 << 30, 5 << 30)
+
+    mesh = types.SimpleNamespace(ndim = 1, get_group = lambda d: "g")
+    local = torch.zeros(4)
+    shard = types.SimpleNamespace(
+        _local_tensor = local, numel = local.numel, element_size = local.element_size, device_mesh = mesh
+    )
+    from unsloth.models import coalesced_gather
+
+    clean_env.setattr(coalesced_gather, "_enabled", lambda: True)
+    clean_env.setattr(tp_native, "_local_free_bytes", lambda device: 1 << 40)
+    clean_env.setattr(dist, "is_available", lambda: True)
+    clean_env.setattr(dist, "is_initialized", lambda: True)
+    clean_env.setattr(dist, "get_rank", lambda g = None: 0)
+    clean_env.setattr(dist, "get_backend", lambda g = None: "gloo")
+    clean_env.setattr(dist, "all_reduce", lambda t, **k: collective(t))
+    assert tp_native._coalesce_agreed([shard]) is True
+    assert seen and torch.float64 not in seen
+
+
+def test_portable_size_vote_uses_no_float64_tensor(clean_env):
+    import types
+
+    from unsloth.models import portable_resume, tp_native
+
+    seen = []
+
+    def all_reduce(t, *a, **k):
+        seen.append(t.dtype)
+        t.mul_(2)
+
+    clean_env.setattr(
+        portable_resume, "_dist", lambda: types.SimpleNamespace(all_reduce = all_reduce)
+    )
+    clean_env.setattr(tp_native, "_flag_device", lambda group = None: torch.device("cpu"))
+    clean_env.delenv("UNSLOTH_PORTABLE_RESUME", raising = False)
+    model = torch.nn.Linear(4, 4)
+    model.bias.requires_grad_(False)
+    assert portable_resume.portable_size_decision(model) == (True, None)
+    assert seen == [torch.int64]

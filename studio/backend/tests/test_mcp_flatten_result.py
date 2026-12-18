@@ -9,6 +9,8 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
@@ -442,6 +444,73 @@ def test_json_text_mirror_is_not_duplicated():
         _result(_text('{ "total": 42 }'), _text("done"), structured = {"total": 42})
     )
     assert flat == '{ "total": 42 }\ndone'
+
+
+@pytest.mark.parametrize("value", [[{"name": "main", "protected": False}], [], 0, False, "ok"])
+def test_unwrapped_json_mirror_is_not_duplicated(value):
+    text = json.dumps(value)
+    assert _flatten_result(_result(_text(text), structured = value)) == text
+
+
+def test_unwrapped_split_list_only_drops_complete_mirrors():
+    rows = [{"id": 1}, {"id": 2}]
+    first, second = map(_text, map(json.dumps, rows))
+    assert (
+        _flatten_result(_result(first, second, structured = rows)) == f"{first.text}\n{second.text}"
+    )
+    assert _flatten_result(_result(first, structured = rows)) == f"{first.text}\n{rows}"
+    assert _flatten_result(_result(_text("[true]"), structured = [1])) == "[true]\n[1]"
+
+
+@pytest.mark.parametrize(
+    "connector, tool, payload, summary",
+    [
+        ("google-drive", "search_files", {}, "Google Drive returned 0 files on this page."),
+        (
+            "google-drive",
+            "search_files",
+            {"files": []},
+            "Google Drive returned 0 files on this page.",
+        ),
+        (
+            "google-drive",
+            "list_recent_files",
+            {"files": [{}]},
+            "Google Drive returned 1 file on this page.",
+        ),
+        (
+            "notion",
+            "notion-search",
+            {"results": [{}] * 7, "has_more": True},
+            "Notion returned 7 results on this page.",
+        ),
+        ("notion", "notion-search", {"results": []}, "Notion returned 0 results on this page."),
+        ("notion", "notion-search", {}, ""),
+        ("notion", "notion-search", {"results": "bad"}, ""),
+        ("google-drive", "search_files", {"error": "failed", "files": []}, ""),
+        ("google-drive", "search_files", {"nextPageToken": "more"}, ""),
+        ("google-drive", "get_file_metadata", {}, ""),
+        ("dropbox", "search_files", {}, ""),
+    ],
+)
+def test_chat_search_page_counts(monkeypatch, connector, tool, payload, summary):
+    from core.inference.mcp_connectors import get_connector
+
+    url = get_connector(connector).url
+    text = json.dumps(payload)
+    result = _result(_text(text), structured = payload)
+    monkeypatch.setattr(mcp_client, "_call_session_tool", lambda *a, **kw: result)
+
+    def call(endpoint):
+        return call_tool_sync(endpoint, None, tool, {}, scope = "test")
+
+    expected = f"{summary}\n{text}" if summary else text
+    assert call(url) == expected
+    assert call(url + "/other") == text
+    result.structured_content = None
+    assert call(url) == expected
+    result.is_error = True
+    assert call(url) == f"Error: {text}"
 
 
 def test_json_wrapped_result_text_is_not_duplicated():

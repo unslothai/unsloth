@@ -502,12 +502,14 @@ def test_download_progress_hides_the_cache_dir_it_measured(
 _ROUTES_WITHOUT_HOST_PATHS = {
     "remove_scan_folder_endpoint": "status and id only",
     "get_gguf_variants": "filenames and quant labels, no directory",
+    "get_checkpoint_update": "the repo id and a boolean",
     "is_sdxl_checkpoint": "a boolean; repo_id must be a Hub id",
     "download_model": "job id and status",
     "cancel_download_model": "job id and status",
     "get_active_downloads": "repo ids and byte counts",
     "delete_impact": "repo ids, byte counts and blockers",
     "delete_cached_model": "status, repo id and variant",
+    "delete_engram_table": "status, repo id, precision and a byte count",
     "reveal_local_model": "status only",
     "delete_local_model": "status only",
 }

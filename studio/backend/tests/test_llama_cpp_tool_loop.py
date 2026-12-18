@@ -173,6 +173,9 @@ def _make_backend(
     backend._reasoning_always_on = False
     backend._reasoning_style = "enable_thinking"
     backend._supports_preserve_thinking = False
+    # As __init__ sets it: no crash reload pending.
+    backend._crash_reload_done = threading.Event()
+    backend._crash_reload_done.set()
 
     @contextlib.contextmanager
     def fake_stream_with_retry(
@@ -2907,6 +2910,53 @@ def test_a_turn_asking_the_user_to_approve_is_not_nudged(monkeypatch):
     assert content_texts and content_texts[-1].endswith("Green light? \U0001f6a6")
 
 
+@pytest.mark.parametrize(
+    "ending",
+    [
+        "Let me know if you'd like me to go ahead.",
+        "Please confirm before I make any changes.",
+        "Should I go ahead? Just say the word.",
+        "Want me to apply these? (yes/no)",
+        "Nothing has been changed yet. Reply yes to apply.",
+        "If you approve, I'll apply them.",
+        "I'll wait for your go-ahead.",
+        "Let me know and I'll apply them.",
+        "If you'd like, I'll apply them now.",
+        "Shall I go ahead? If so, I'll apply them.",
+        "I'll wait for your reply.",
+        "I'll hold off until you confirm.",
+    ],
+)
+def test_a_turn_asking_for_a_go_ahead_without_a_question_mark_is_not_nudged(monkeypatch, ending):
+    proposal = (
+        "I've read every stack. I'll add `homepage.*` labels to each stack and "
+        "fix the healthcheck port in norish. " + ending
+    )
+    streams = [
+        [_tool_call_sse("web_search", {"query": "stack list"}, "call_stacks"), _done()],
+        [_sse({"content": proposal}), _done()],
+        [_tool_call_sse("web_search", {"query": "update stack"}, "call_update"), _done()],
+    ]
+    backend, payloads = _backend_and_payloads(monkeypatch, streams)
+    executed: list = []
+    monkeypatch.setattr(
+        "core.inference.tools.execute_tool",
+        lambda *a, **_k: executed.append(a) or "Stacks: norish, homepage, paperless.",
+    )
+
+    events = _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "Review my stacks and suggest fixes. Do not edit."}],
+        [_WEB_SEARCH_TOOL],
+        max_tool_iterations = 5,
+        nudge_tool_calls = True,
+    )
+
+    assert NUDGE_TOOL_CALLS_STATUS not in _status_texts(events)
+    assert len(payloads) == 2
+    assert len(executed) == 1
+
+
 def test_a_question_left_in_reasoning_is_still_nudged(monkeypatch):
     streams = [
         [_sse({"reasoning_content": "Let me check the docs. Is this option supported?"}), _done()],
@@ -3190,6 +3240,8 @@ def test_confirm_tool_calls_deny_skips_gguf_tool_and_retry_can_execute(monkeypat
     ends = [event for event in events if event.get("type") == "tool_end"]
     assert len(starts) == 2
     assert [event["result"] for event in ends] == [TOOL_REJECTED_MESSAGE, "OK"]
+    assert ends[0]["provenance"]["approval_outcome"] == "denied"
+    assert "approval_outcome" not in ends[1]["provenance"]
     assert calls == [("python", {"code": "print(1)"})]
     assert [payload.get("tool_choice") for payload in payloads] == ["required", "auto", "auto"]
 
@@ -4713,7 +4765,8 @@ def test_gguf_oversized_disabled_name_json_is_preserved(monkeypatch):
     """An oversized still-open JSON answer with a non-enabled name streams as content, not a phantom drain."""
 
     cap = 16384
-    big = "A" * (cap + 5000)
+    # Varied text: one character repeated this long is what the degenerate-output guard cuts.
+    big = ("oversized argument text " * cap)[: cap + 5000]
     answer = '{"name":"Alice","parameters":{"bio":"' + big
     first_stream = [_sse({"content": answer[i : i + 2000]}) for i in range(0, len(answer), 2000)]
     first_stream.append(_done())
@@ -5376,7 +5429,8 @@ def test_gguf_oversized_bare_json_not_leaked_and_executes(monkeypatch):
     """An oversized bare-JSON call drains rather than streams, and still executes via the safety net."""
 
     cap = 16384
-    big = "A" * (cap + 5000)
+    # Varied text: one character repeated this long is what the degenerate-output guard cuts.
+    big = ("oversized argument text " * cap)[: cap + 5000]
     full = '{"name":"web_search","parameters":{"query":"' + big + '"}}'
     first_stream = [_sse({"content": full[i : i + 2000]}) for i in range(0, len(full), 2000)]
     first_stream.append(_done())
@@ -5929,8 +5983,9 @@ def test_ordinary_json_answer_streams_no_tool_args(monkeypatch):
 def test_provisional_text_card_closed_when_parse_fails(monkeypatch):
     """A text-sniffed provisional card must close with tool_end when its drained text fails to parse."""
 
-    call_text = '<tool_call>{"name": "python", "arguments": {"code": "' + "x" * (
-        _PROVISIONAL_ARGS_MIN_CHARS + 64
+    call_text = (
+        '<tool_call>{"name": "python", "arguments": {"code": "'
+        + ("x = x + 1; " * _PROVISIONAL_ARGS_MIN_CHARS)[: _PROVISIONAL_ARGS_MIN_CHARS + 64]
     )
     chunks = [call_text[i : i + 48] for i in range(0, len(call_text), 48)]
     stream = [_sse({"content": chunk}) for chunk in chunks] + [_done()]

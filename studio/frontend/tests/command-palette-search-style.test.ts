@@ -24,9 +24,11 @@ test("the palette dialog uses the chat search surface", () => {
 });
 
 test("the palette header is chat search's search, input and close row", () => {
-  const header = 'className="flex items-center gap-3 border-b border-border/40 px-4 py-3"';
-  assert.ok(SEARCH.includes(header));
-  assert.ok(PALETTE.includes(header));
+  assert.ok(SEARCH.includes('className="flex items-center gap-3 pt-4 pr-5 pb-2 pl-7"'));
+  assert.ok(PALETTE.includes('className="flex items-center gap-3 border-b border-border/40 py-3 pr-4 pl-6"'));
+  const input = 'className="h-9 flex-1 bg-transparent text-ui-16 outline-none placeholder:text-muted-foreground"';
+  assert.ok(SEARCH.includes(input));
+  assert.ok(PALETTE.includes(input));
   assert.doesNotMatch(PALETTE, /<CommandInput\b/);
   assert.match(PALETTE, /<CommandPrimitive\.Input\s+placeholder=\{t\("shell\.commandPalette\.placeholder"\)\}/);
   assert.match(PALETTE, /icon=\{Cancel01Icon\}/);
@@ -39,15 +41,15 @@ test("Enter on the close button closes instead of running the selected row", () 
   assert.match(button[1], /onKeyDown=\{\(e\) => \{\s*if \(e\.key === "Enter"\) e\.stopPropagation\(\);\s*\}\}/);
 });
 
-test("palette rows are chat search's pill rows", () => {
-  assert.match(PALETTE, /const ROW_CLASS =\s*"gap-3 rounded-full px-3 py-2\.5 text-ui-13 font-medium data-selected:bg-muted/);
-  assert.match(SEARCH, /rounded-full px-3 py-2\.5 text-sm outline-hidden data-selected:bg-muted/);
+test("palette rows are chat search's rounded rows", () => {
+  assert.match(PALETTE, /const ROW_CLASS =\s*"gap-3 rounded-xl px-3 py-2\.5 text-ui-14 data-selected:bg-muted/);
+  assert.match(SEARCH, /rounded-xl px-3 py-2\.5 text-sm outline-hidden data-selected:bg-muted/);
   assert.doesNotMatch(PALETTE.split("function PaletteContent()")[1], /<CommandItem\b/);
 });
 
 test("the list keeps chat search's fixed height and scrollbar", () => {
   assert.match(
     PALETTE,
-    /<CommandList className="cmd-native-scrollbar hover-scrollbar h-\[calc\(420px\*var\(--ui-space-scale,1\)\)\] max-h-\[60dvh\] p-1">/,
+    /<CommandList className="cmd-native-scrollbar hover-scrollbar h-\[calc\(420px\*var\(--ui-space-scale,1\)\)\] max-h-\[60dvh\] px-2 py-1\.5">/,
   );
 });

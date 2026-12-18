@@ -1007,6 +1007,24 @@ def _resident_identity(status: dict, state) -> tuple:
     )
 
 
+def _check_ltx25_switch_frame(
+    fam,
+    source: Optional[str],
+    match_source: bool,
+    decoded_images = None,
+) -> None:
+    """Apply the same start-frame limits as _resolve_ltx25_first_frame before replacing the resident."""
+    if fam.name != "ltx-2.5" or not source:
+        return
+    from core.inference.video_ltx25 import ltx25_canvas_for_aspect
+    from core.inference.video_minimax_h3 import take_decoded_image
+
+    pool = decoded_images.pool() if decoded_images is not None else None
+    first = take_decoded_image(pool, source, max_side = 4096, max_pixels = None)
+    if match_source:
+        ltx25_canvas_for_aspect(*first.size)
+
+
 async def _start_page_video(
     request: VideoGenerateRequest,
     current_subject: str,
@@ -1043,6 +1061,7 @@ async def _start_page_video(
         kind = resolve_video_model_kind(pick.gguf_filename, pick.model_kind)
         engine = "sd_cpp" if is_h3_native(fam, kind) else None
         _refuse_page_request_for(request, fam, expected_partition(pick), engine)
+        _check_ltx25_switch_frame(fam, request.first_frame, request.width is None)
 
     # Before the backend is resolved: the requested model may be the one this brings up.
     try:
@@ -2674,12 +2693,14 @@ async def _start_openai_video(
         from core.inference.media_model_index import expected_partition
         from core.inference.video import _detect_load_family
 
-        # Release pixels before loading another model.
-        inputs.decoded_images = None
-        fam = _detect_load_family(pick.model_path, pick.gguf_filename, None)
-        if fam is None:
-            return
-        _refuse_family_inputs(fam, expected_partition(pick), body, reference, inputs)
+        try:
+            fam = _detect_load_family(pick.model_path, pick.gguf_filename, None)
+            if fam is None:
+                return
+            _refuse_family_inputs(fam, expected_partition(pick), body, reference, inputs)
+            _check_ltx25_switch_frame(fam, reference, size is None, inputs.decoded_images)
+        finally:
+            inputs.decoded_images = None
         # Decoded here, like the images above, so unreadable audio never costs a switch.
         decoded_audios[0] = _refuse_unreadable_audio(reference_audios)
         audio_checked[0] = True

@@ -401,8 +401,7 @@ def _pick_dtype(descriptor: Any, device: Any) -> Any:
 
 
 def _weights_only_refuses_torchscript() -> bool:
-    """Checked by version: below torch 2.6, weights_only still hands a TorchScript archive to torch.jit.load
-    (CVE-2025-32434)."""
+    """weights_only refuses TorchScript only from torch 2.6."""
     try:
         import torch
         parts = str(torch.__version__).split("+")[0].split(".")

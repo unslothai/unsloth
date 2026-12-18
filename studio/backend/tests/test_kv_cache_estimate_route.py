@@ -249,6 +249,29 @@ class TestMtpReserveFollowsTheLoader:
         )
         assert out["spec_bytes"] is None
 
+    @pytest.mark.parametrize(
+        "mode, tag, charged",
+        [
+            ("auto", "b13171-mix-8dc11a8", False),
+            ("auto", "b13171-mix-0000000", True),
+            ("mtp", "b13171-mix-8dc11a8", True),
+        ],
+    )
+    def test_nemochonk_on_the_crashing_prebuilt(self, monkeypatch, tmp_path, mode, tag, charged):
+        import utils.llama_cpp_freshness as freshness
+
+        monkeypatch.setattr(freshness, "read_install_marker", lambda _b: {"release_tag": tag})
+        fields = dict(_PLAIN_GQA)
+        fields["nextn_predict_layers"] = 1
+        gguf = _write_gguf(tmp_path / "NemoChonk-Q4_K_M.gguf", fields, arch = "nemochonk")
+        out = _call_std_route(
+            monkeypatch,
+            path = gguf,
+            repo_id = "org/NemoChonk",
+            speculative_type = mode,
+        )
+        assert bool(out["spec_bytes"]) is charged, out["spec_bytes"]
+
 
 class TestDrafterDiscoveryMatchesTheLoader:
     """_resolve_mtp_drafter must name the file _pick_mtp names."""

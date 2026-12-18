@@ -22,7 +22,6 @@ from unsloth import FastLanguageModel
 import torch
 from safetensors.torch import load_file
 from transformers import LlamaConfig, LlamaForCausalLM, Trainer, TrainerCallback, TrainingArguments
-from unsloth.optimizers.adamw_4bit import AdamW4bit
 
 out = sys.argv[1]
 base = os.path.join(out, "base")
@@ -60,8 +59,10 @@ def make(output_dir):
         save_strategy = "steps", save_steps = 1, report_to = "none", use_cpu = True, disable_tqdm = True,
         lr_scheduler_type = "constant", dataloader_num_workers = 0, seed = 3407,
     )
+    # torch Adam cannot round bfloat16 updates stochastically, so the CPU trainer trains these adapters in float32.
+    # (Unsloth's AdamW4bit and Muon round bfloat16 themselves since unsloth-zoo #3970 and keep them in bfloat16.)
     return Trainer(model = model, args = args, train_dataset = rows, callbacks = [Begin()],
-                   optimizer_cls_and_kwargs = (AdamW4bit, {"lr": 2e-5}))
+                   optimizer_cls_and_kwargs = (torch.optim.Adam, {"lr": 2e-5}))
 
 
 full = make(os.path.join(out, "full"))

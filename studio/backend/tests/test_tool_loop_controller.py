@@ -25,6 +25,7 @@ if _BACKEND_DIR not in sys.path:
 
 from core.inference.tool_loop_controller import (
     UNPARSED_ARGUMENTS_KEY,
+    ToolCallDecision,
     ToolLoopController,
     _noop_result,
     append_deferred_nudges,
@@ -1373,3 +1374,26 @@ def test_unsloths_own_generators_run_again_on_identical_arguments():
         other.prepare_call(_call("mcp__other__generate_image", {"prompt": "a cat"})).action
         == "duplicate"
     )
+
+
+@pytest.mark.parametrize(
+    "reason, expected",
+    [
+        ("answered", "denied"),
+        ("expired", "expired"),
+        ("cancelled", "cancelled"),
+        ("unattended", "unattended"),
+    ],
+)
+def test_unapproved_card_keeps_its_identity_and_reason(reason, expected):
+    decision = ToolCallDecision(
+        action = "execute",
+        tool_name = "mcp__server__read",
+        arguments = {},
+        card_call_id = "visible-id",
+        provenance = {"mcp_server": "Server"},
+    )
+    event = decision.tool_denied_event(reason)
+    assert event["tool_call_id"] == "visible-id"
+    assert event["provenance"] == {"mcp_server": "Server", "approval_outcome": expected}
+    assert decision.provenance == {"mcp_server": "Server"}

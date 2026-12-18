@@ -21,6 +21,8 @@ export type ResidentRunTarget = {
   checkpoint: string;
   ggufVariant: string | null;
   isGguf: boolean;
+  /** False for a GGUF on another engine, which has no llama-server slots. */
+  onLlamaCpp: boolean;
   isLora: boolean;
   isDiffusion: boolean;
   loadId: string | null;
@@ -50,7 +52,7 @@ export function residentHasSlotsSetting(
 ): resident is ResidentRunTarget {
   return (
     residentHasRunSettings(resident, nowMs) &&
-    resident.isGguf &&
+    resident.onLlamaCpp &&
     !resident.isDiffusion
   );
 }
@@ -159,8 +161,15 @@ export function residentMatchesMonitor(
       selectedId,
       activeGgufVariant: monitor.ggufVariant,
     });
+  // An API request can rename the resident (auto-switch records its name), so the monitor's name
+  // may only reach the server's resident through the served model it labels.
+  const named = (monitor.served ?? []).filter((served) => modelIdsMatch(served.id, monitor.id));
   return (
     isResident(monitor.id) ||
+    (named.length === 1 &&
+      monitor.checkpoint != null &&
+      named[0].checkpoint === monitor.checkpoint &&
+      isResident(monitor.checkpoint)) ||
     (checkpointNamesMonitor(monitor.checkpoint, monitor.id) &&
       (monitor.served ?? []).filter(
         (served) =>
