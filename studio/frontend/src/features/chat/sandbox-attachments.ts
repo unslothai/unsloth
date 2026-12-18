@@ -38,7 +38,7 @@ export function sandboxAttachmentPath(sha256: string, name: string): string {
 // Backend cap: past it the whole request is refused.
 const MAX_SANDBOX_ATTACHMENTS = 64;
 
-type Attachment = { name?: string; content?: readonly unknown[] };
+type Attachment = { name?: string; type?: string; content?: readonly unknown[] };
 
 // attachmentContentText's wrapper, which the server-document adapter sends.
 function hasInlineText(content: readonly unknown[]): boolean {
@@ -49,6 +49,7 @@ function hasInlineText(content: readonly unknown[]): boolean {
 }
 
 function sandboxCopy(attachment: unknown): { sha256: string; path: string } | null {
+  if ((attachment as { mcpToolOnly?: unknown } | null)?.mcpToolOnly === true) return null;
   const original = attachmentOriginal(attachment);
   if (!original || !/^[0-9a-f]{64}$/.test(original.sha256)) return null;
   const name = (attachment as Attachment).name ?? "";
@@ -57,7 +58,10 @@ function sandboxCopy(attachment: unknown): { sha256: string; path: string } | nu
 
 export function withSandboxAttachmentPaths<
   M extends { attachments?: readonly unknown[] },
->(messages: readonly M[]) {
+>(
+  messages: readonly M[],
+  { canViewImages = true }: { canViewImages?: boolean } = {},
+) {
   const latest = new Map<string, string>();
   for (const message of messages) {
     for (const attachment of message.attachments ?? []) {
@@ -78,12 +82,13 @@ export function withSandboxAttachmentPaths<
       const copy = sandboxCopy(attachment);
       if (!copy || !carried.has(copy.path)) return attachment;
       changed = true;
-      const { name = "", content = [] } = attachment as Attachment;
-      const reader = sandboxReader(copy.path);
+      const { name = "", type, content = [] } = attachment as Attachment;
+      const image = type === "image";
+      const reader = image ? "PIL.Image.open(path)" : sandboxReader(copy.path);
       const path = JSON.stringify(copy.path);
       // By content, not name: an .epub sent before its text was inlined still holds only a placeholder.
-      const note = isToolOnlyAttachmentName(name) && !hasInlineText(content)
-        ? `[${name} is saved at ${copy.path} in the python tool's working directory${reader ? `; open it with ${reader}, where path = ${path}` : ""}]`
+      const note = image || (isToolOnlyAttachmentName(name) && !hasInlineText(content))
+        ? `[${name} is saved at ${copy.path} in the python tool's working directory${reader ? `; open it with ${reader}, where path = ${path}` : ""}${image && canViewImages ? ". To catch small details or take a closer look, crop it and view the crops" : ""}]`
         : `[${name}: its text is below, so answer from it. For calculations, the python tool has the file at path = ${path}${reader ? `; ${reader}` : ""}]`;
       return {
         ...(attachment as object),

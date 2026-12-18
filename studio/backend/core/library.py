@@ -427,11 +427,14 @@ def _attachment_items() -> list[dict]:
         )
         sha256 = attachment.get("originalSha256")
         if sha256:
-            text_bytes = attachment.get("textBytes") or 0
-            first = attachment.get("hasOriginal") and sha256 not in counted
-            items[-1]["storageBytes"] = text_bytes + (
-                (attachment.get("sizeBytes") or 0) if first else 0
+            size_bytes = attachment.get("sizeBytes") or 0
+            inline_bytes = (
+                size_bytes
+                if attachment.get("type") == "image"
+                else (attachment.get("textBytes") or 0)
             )
+            first = attachment.get("hasOriginal") and sha256 not in counted
+            items[-1]["storageBytes"] = inline_bytes + (size_bytes if first else 0)
             counted.add(sha256)
     return items
 

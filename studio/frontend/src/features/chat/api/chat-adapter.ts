@@ -5746,7 +5746,11 @@ export function createOpenAIStreamAdapter(
       const { messages: renderedMessages, sandboxAttachments } =
         supportsStudioToolsForThisTurn &&
         studioLocalCodeTools.includes("python")
-          ? withSandboxAttachmentPaths(survivingMessages)
+          ? withSandboxAttachmentPaths(survivingMessages, {
+              canViewImages:
+                targetReadsImages &&
+                studioLocalCodeTools.includes("view_image"),
+            })
           : { messages: survivingMessages, sandboxAttachments: [] };
       // The backend Gemini translator rebuilds functionCall/functionResponse parts from these.
       // A character chat's turns carry the speaker names, notes and turn instructions.

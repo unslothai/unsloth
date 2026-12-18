@@ -39,6 +39,29 @@ export function attachmentOriginal(attachment: unknown): ChatAttachmentOriginal 
   return typeof sha256 === "string" && typeof sizeBytes === "number" ? { sha256, sizeBytes } : null;
 }
 
+function isMcpToolOnlyAttachment(value: unknown): boolean {
+  return (value as { mcpToolOnly?: unknown } | null)?.mcpToolOnly === true;
+}
+
+function imageUploadFile(file: File, complete: CompleteAttachment): File | null {
+  const part = complete.content?.find(
+    (entry): entry is { type: "image"; image: string } =>
+      entry.type === "image" && typeof (entry as { image?: unknown }).image === "string",
+  );
+  if (!part) return null;
+  if (
+    complete.name === file.name &&
+    (!complete.contentType || complete.contentType === file.type)
+  ) {
+    return file;
+  }
+  const match = /^data:([^;,]+);base64,(.+)$/.exec(part.image);
+  if (!match) return null;
+  return new File([decodeBase64Bytes(match[2]!)], complete.name || file.name, {
+    type: complete.contentType || match[1]!,
+  });
+}
+
 export async function withAttachmentOriginal(
   pending: Pick<PendingAttachment, "file">,
   complete: CompleteAttachment,
@@ -46,14 +69,20 @@ export async function withAttachmentOriginal(
   epoch: number,
   forPythonTool: boolean,
 ): Promise<CompleteAttachment> {
-  // Other documents are uploaded only for the python tool's sandbox.
+  // Other documents, and non-MCP images, are uploaded only for the python tool's sandbox.
   const upload =
-    complete.type === "document" && !attachmentOriginal(complete)
-      ? (originalUpload(pending.file) ?? (forPythonTool ? pending.file : null))
-      : null;
+    attachmentOriginal(complete) ||
+    isMcpToolOnlyAttachment(complete) ||
+    isMcpToolOnlyAttachment(pending)
+      ? null
+      : complete.type === "document"
+        ? (originalUpload(pending.file) ?? (forPythonTool ? pending.file : null))
+        : complete.type === "image" && forPythonTool
+          ? imageUploadFile(pending.file, complete)
+          : null;
   if (!upload) return complete;
   // A temporary chat keeps its files in memory, python tool or not: it promises nothing is saved.
-  if (temporary) return { ...complete, file: pending.file } as CompleteAttachment;
+  if (temporary) return { ...complete, file: upload } as CompleteAttachment;
   try {
     const original: ChatAttachmentOriginal = await uploadChatAttachmentOriginal(upload, epoch);
     return { ...complete, original } as CompleteAttachment;
@@ -133,10 +162,10 @@ function backupAttachments(messages: readonly unknown[]) {
   return messages.flatMap((message) => {
     const { id: messageId, attachments } = (message ?? {}) as { id?: unknown; attachments?: unknown };
     if (typeof messageId !== "string" || !Array.isArray(attachments)) return [];
-    return attachments.flatMap((attachment: { id?: unknown; name?: unknown }) => {
+    return attachments.flatMap((attachment: { id?: unknown; name?: unknown; type?: unknown }) => {
       const original = attachmentOriginal(attachment);
       return original && SHA256_RE.test(original.sha256) && typeof attachment.id === "string"
-        ? [{ messageId, attachmentId: attachment.id, name: String(attachment.name ?? ""), original }]
+        ? [{ messageId, attachmentId: attachment.id, name: String(attachment.name ?? ""), type: attachment.type, original }]
         : [];
     });
   });
@@ -149,12 +178,17 @@ export async function backupAttachmentOriginals(
 ): Promise<Record<string, string>> {
   const originals: Record<string, string> = {};
   let remaining = BACKUP_ORIGINALS_MAX_BYTES;
-  for (const { messageId, attachmentId, name, original } of backupAttachments(messages)) {
+  for (const { messageId, attachmentId, name, type, original } of backupAttachments(messages)) {
     if (Object.hasOwn(originals, original.sha256)) continue;
     const entryBytes = 4 * Math.ceil(original.sizeBytes / 3) + original.sha256.length + ',"":""'.length;
     if (entryBytes > remaining) continue;
     const blob = await fetchChatAttachmentBlob(messageId, attachmentId, true);
-    if (blob?.type === "application/octet-stream" && blob.size === original.sizeBytes) {
+    const isOriginal =
+      blob !== null &&
+      blob.size === original.sizeBytes &&
+      (blob.type === "application/octet-stream" ||
+        (type === "image" && blob.type.startsWith("image/")));
+    if (isOriginal) {
       originals[original.sha256] = await fileToBase64(new File([blob], name));
       remaining -= entryBytes;
     }

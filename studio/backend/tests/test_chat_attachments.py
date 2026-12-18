@@ -865,3 +865,35 @@ def test_originals_upload_takes_any_name_and_caps_tool_only_files_higher(tmp_pat
 
 def test_rtf_label_is_stripped_from_the_stored_text():
     assert chat_history._attachment_body_text("[RTF: notes.rtf]\nhello") == "hello"
+
+
+def test_image_original_keeps_safe_raster_media_type(tmp_path, monkeypatch):
+    from core import chat_originals
+
+    _reset_studio_db(tmp_path, monkeypatch)
+    studio_db.upsert_chat_thread(_thread())
+    png_sha, png_size = chat_originals.save([b"\x89PNG\r\n\x1a\n"])
+    svg_sha, svg_size = chat_originals.save([b"<svg/>"])
+    studio_db.upsert_chat_message(
+        _message(
+            "msg-img",
+            attachments = [
+                {
+                    **_image_attachment("att-png"),
+                    "original": {"sha256": png_sha, "sizeBytes": png_size},
+                },
+                {
+                    "id": "att-svg",
+                    "type": "image",
+                    "name": "bad.svg",
+                    "contentType": "image/svg+xml",
+                    "content": [{"type": "image", "image": "data:image/svg+xml;base64,PHN2Zy8+"}],
+                    "original": {"sha256": svg_sha, "sizeBytes": svg_size},
+                },
+            ],
+        )
+    )
+    png_resp = chat_history.get_attachment_file("msg-img", "att-png", current_subject = "unsloth")
+    svg_resp = chat_history.get_attachment_file("msg-img", "att-svg", current_subject = "unsloth")
+    assert png_resp.media_type == "image/png"
+    assert svg_resp.media_type == "application/octet-stream"
