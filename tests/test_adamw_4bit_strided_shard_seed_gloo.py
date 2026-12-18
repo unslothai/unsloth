@@ -1,18 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-import importlib.util
-import multiprocessing
-import os
-import sys
-import types
-
-if multiprocessing.parent_process() is not None or getattr(
-    multiprocessing.current_process(), "_inheriting", False
-):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
-    os.environ["HIP_VISIBLE_DEVICES"] = ""
-    os.environ["ACCELERATE_USE_CPU"] = "1"
 """AdamW4bit's stochastic-rounding seed on a 2D (data parallel, tensor parallel) mesh: FSDP2 over a TP weight
 places it as (_StridedShard, Shard), and each of the four shards must draw its own noise (ordinals 0..3), not
 repeat the TP rank's sequence on every data parallel rank."""
@@ -34,7 +22,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 _strided = pytest.importorskip("torch.distributed.tensor.placement_types")
 if not hasattr(_strided, "_StridedShard"):
-    pytest.skip("this torch has no _StridedShard", allow_module_level = True)
+    pytest.skip(
+        reason = "torch without _StridedShard: FSDP2 over TP never produces it",
+        allow_module_level = True,
+    )
 
 
 def _worker(rank, world, port, out):
