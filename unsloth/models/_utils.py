@@ -6377,13 +6377,27 @@ transformers.utils.quantization_config.BitsAndBytesConfig.__init__ = _BitsAndByt
 import pickle
 
 
+def _offload_location(temporary_location, name_or_path):
+    name_or_path = str(name_or_path)
+    # Resolve local paths: os.path.join drops temporary_location for absolute names and ".." can escape it.
+    if os.path.isabs(name_or_path) or name_or_path.startswith(".") or os.path.exists(name_or_path):
+        name_or_path = os.path.abspath(name_or_path)
+    drive, name_or_path = os.path.splitdrive(name_or_path)
+    # Keep the drive as a folder; drop "?" and "." of \\?\ prefixes (invalid folder names).
+    parts = drive.replace(":", "").replace("/", "\\").split("\\")
+    drive = "\\".join(p for p in parts if p not in ("", "?", "."))
+    name_or_path = os.path.join(os.sep, drive, name_or_path.lstrip("\\/"))
+    name_or_path = os.path.normpath(name_or_path).lstrip(os.sep)
+    return os.path.join(temporary_location, name_or_path)
+
+
 def offload_to_disk(
     W,
     model,
     name,
     temporary_location: str = "_unsloth_temporary_saved_buffers",
 ):
-    file_location = os.path.join(temporary_location, model.config._name_or_path)
+    file_location = _offload_location(temporary_location, model.config._name_or_path)
     if not os.path.exists(file_location):
         os.makedirs(file_location)
 
