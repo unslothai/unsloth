@@ -1278,8 +1278,15 @@ def _rtf_text(data: str) -> str:
             continue
         pos = m.end()
         word, arg, hex_byte, symbol, brace, text = m.groups()
-        if to_skip and (hex_byte or text or symbol):
-            # Fallback characters after \uN.
+        if word == "bin":
+            # The control and its payload count as one fallback character.
+            pos = min(len(data), pos + max(int(arg or 0), 0))
+            to_skip = max(to_skip - 1, 0)
+            continue
+        if brace:
+            # Unicode fallback text ends at a group boundary.
+            to_skip = 0
+        elif to_skip > 0 and (word or hex_byte or text or symbol):
             if text and len(text) > to_skip:
                 text, to_skip = text[to_skip:], 0
             else:
@@ -1297,7 +1304,7 @@ def _rtf_text(data: str) -> str:
         elif brace == "}":
             flush()
             skip, uc, deleted, codepage = stack.pop() if stack else (False, 1, False, codepage)
-            to_skip, upr = 0, False
+            upr = False
         elif symbol is not None:
             if symbol == "*":
                 ignorable = True
@@ -1307,10 +1314,6 @@ def _rtf_text(data: str) -> str:
                     {"~": "\u00a0", "_": "-", "-": "", "\n": "\n", "\r": "\n"}.get(symbol, symbol)
                 )
         elif word is not None:
-            if word == "bin":
-                # Raw bytes follow; a negative length would rewind and loop forever.
-                pos = min(len(data), pos + max(int(arg or 0), 0))
-                continue
             if word == "ansicpg" and arg:
                 document_codepage = _rtf_codec(arg) or document_codepage
                 codepage = fonts.get(default_font, document_codepage)
