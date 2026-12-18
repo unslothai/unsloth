@@ -299,11 +299,14 @@ def test_the_ram_cap_adds_the_unseen_pool():
 def test_a_vulkan_bios_carve_out_is_not_capped_by_os_ram(tmp_path, monkeypatch):
     monkeypatch.setattr(lc, "_is_wsl", lambda: False)
     monkeypatch.setattr(LlamaCppBackend, "_total_system_memory_mib", staticmethod(lambda: OS_RAM))
+    monkeypatch.setattr(lc, "_kv_host_fallback_available", lambda _binary, env = None: True)
     box = dict(m.GFX1151, memory = [(0, CARVE_OUT_POOL, 0)], ram_gib = OS_AVAIL / 1024)
-    _cmd, fit_target = _plan(tmp_path, monkeypatch, box, OS_AVAIL)
+    cmd, fit_target = _plan(tmp_path, monkeypatch, box, OS_AVAIL)
     margin = lc._unified_fit_margin_mib(CARVE_OUT_POOL, env = {})
     # The fitter may fill the carve-out plus what available RAM backs, less the host side and margin.
     assert fit_target == pytest.approx(margin + OS_RAM - (OS_AVAIL - 2560), abs = 1)
+    # The Auto budget takes the same credit; without it the context stops at 171008.
+    assert cmd[cmd.index("-c") + 1] == "1048576"
 
 
 def test_integrated_cuda_above_total_ram_stays_capped_by_the_host(tmp_path, monkeypatch):
