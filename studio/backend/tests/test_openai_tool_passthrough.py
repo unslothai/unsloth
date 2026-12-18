@@ -6912,6 +6912,80 @@ class TestGgufVisionToolRouting:
             expected += "\n\nUse French."
         assert sent[0] == {"role": "system", "content": expected}
 
+    @pytest.mark.parametrize("stream", [False, True])
+    @pytest.mark.parametrize("first", [False, True])
+    def test_qwen4_reuses_only_the_answered_image_prefix(self, monkeypatch, stream, first):
+        import routes.inference as inf_mod
+
+        date = "The current date is 2026-12-18."
+        monkeypatch.setattr(inf_mod, "current_date_prompt_line", lambda **_kw: date)
+        template = "{% for m in messages %}{{ m.role }}: {{ m.content }}{% endfor %}"
+        sent = []
+        process = SimpleNamespace(pid = 12345)
+        metadata = _stop_metadata()
+
+        def generate(**kwargs):
+            sent.append(kwargs["messages"])
+            yield "Red"
+            yield metadata
+
+        def call(messages, thread = "image-thread", **kwargs):
+            self._run_gguf_case(
+                monkeypatch,
+                generate = generate,
+                backend_kwargs = {
+                    "is_vision": True,
+                    "reasoning_always_on": False,
+                    "chat_template": template,
+                    "chat_template_override": None,
+                    "gguf_path": "Qwen4.gguf",
+                    "_process": process,
+                    "_architecture": "qwen4exp",
+                    "_is_qwen4_model": lambda _: True,
+                    "_request_reasoning_kwargs": lambda *_: {
+                        "enable_thinking": False,
+                        "reasoning_effort": "off",
+                    },
+                },
+                payload_kwargs = {
+                    "messages": messages,
+                    "enable_thinking": False,
+                    "thread_id": thread,
+                    "stream": stream,
+                    **kwargs,
+                },
+            )
+            return sent[-1]
+
+        start = [] if first else [
+            {"role": "user", "content": "Hi"},
+            {"role": "assistant", "content": "Hello"},
+        ]
+        image = {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{_RED_PNG_B64}"}}
+        question = {"role": "user", "content": [{"type": "text", "text": "Color?"}, image]}
+        prompt = [*start, question]
+        answer = {"role": "assistant", "content": "Red"}
+        follow = {"role": "user", "content": "Explain in three steps."}
+        replay = [*prompt, answer, follow]
+        # An unfinished image answer must never qualify as a reusable exchange.
+        metadata["finish_reason"] = "length"
+        call(prompt, thread = "truncated")
+        metadata["finish_reason"] = "stop"
+        assert "thinking tags" not in str(call(replay, thread = "truncated"))
+        original = call(prompt)
+        assert "thinking tags" in str(original)
+        assert call(replay) == [*original, answer, follow]
+        assert call([*replay, answer, follow]) == [*original, answer, follow, answer, follow]
+        assert "thinking tags" not in str(call(replay, thread = "different"))
+        assert "thinking tags" not in str(call(replay, seed = 42))
+        assert "thinking tags" not in str(call([*prompt, {**answer, "content": "Edited"}, follow]))
+        assert "thinking tags" not in str(call([*start, {**question, "name": "new"}, answer, follow]))
+        with monkeypatch.context() as other:
+            other.setattr(inf_mod, "current_account_id", lambda: "different-account")
+            assert "thinking tags" not in str(call(replay))
+        process.pid += 1
+        assert "thinking tags" not in str(call(replay))
+
     @pytest.mark.parametrize(
         ("seed", "expected"),
         [
