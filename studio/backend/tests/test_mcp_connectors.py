@@ -2550,3 +2550,12 @@ def test_local_provider_matches_previously_saved_endpoint(studio, tmp_path, monk
     path.write_text(json.dumps({"mcpServers": entries}))
     cards = routes.list_local_mcp_servers(current_subject = "u")
     assert next(item for item in cards if item["name"] == "work")["replacement"]
+
+
+def test_resource_only_server_counts_its_reader_as_a_chat_tool(studio):
+    server_id = _create("https://server.example/mcp")
+    catalog = mcp_client.McpToolList()
+    catalog.resources = [{"uri": "notes://one", "name": "Notes"}]
+    mcp_client.cache_tools(server_id, catalog)
+    assert _update(server_id, disabled_tools = ["read_resource"]).all_chat_tools_off
+    assert not _update(server_id, disabled_tools = []).all_chat_tools_off

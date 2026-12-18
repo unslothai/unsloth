@@ -448,3 +448,14 @@ test("a signed-out or expired OAuth app cannot count as active for chat", () => 
   assert.equal(connectorNeedsSignIn(server(), "signed_in"), false);
   assert.equal(connectorNeedsSignIn(server({ use_oauth: false }), "signed_out"), false);
 });
+
+test("a stored refusal keeps the OAuth action needed to restore access", () => {
+  const row = server({ probe_error: "Forbidden" });
+  for (const [authState, action] of [
+    ["expired", "reconnect"], ["signed_out", "sign-in"], ["signed_in", "check"],
+  ] as const) {
+    const status = connectorStatus(t, row, { authState });
+    assert.equal(status.full, "Forbidden");
+    assert.equal(status.action, action);
+  }
+});

@@ -240,23 +240,23 @@ export function connectorStatus(
 ): ConnectorStatus {
   if (options.signingIn) return { tone: "muted", label: t("settings.connectors.signingIn") };
   if (options.checking) return { tone: "muted", label: t("settings.apiKeys.decisionApi.checking") };
-  if (server.probe_error) {
-    return {
-      tone: "error", label: t("settings.connectors.failed"),
-      detail: server.probe_error, full: server.probe_error, action: "check",
-    };
-  }
   const probe = options.probe;
+  const refusal = server.probe_error
+    ? { detail: server.probe_error, full: server.probe_error }
+    : {};
   if (server.use_oauth) {
-    if (!options.authState && server.is_enabled) {
-      return { tone: "warn", label: t("settings.resources.environment.unknown"), action: "check" };
-    }
     if (options.authState === "expired") {
-      return { tone: "warn", label: t("settings.connectors.expired"), action: "reconnect" };
+      return { tone: "warn", label: t("settings.connectors.expired"), action: "reconnect", ...refusal };
     }
     if (options.authState === "signed_out" || (probe && probeRequiresSignIn(probe))) {
-      return { tone: "warn", label: t("settings.connectors.signedOut"), action: "sign-in" };
+      return { tone: "warn", label: t("settings.connectors.signedOut"), action: "sign-in", ...refusal };
     }
+  }
+  if (server.probe_error) {
+    return { tone: "error", label: t("settings.connectors.failed"), action: "check", ...refusal };
+  }
+  if (server.use_oauth && !options.authState && server.is_enabled) {
+    return { tone: "warn", label: t("settings.resources.environment.unknown"), action: "check" };
   }
   if (!server.is_enabled && !probe) return { tone: "muted", label: t("settings.mcp.status.off") };
   if (probe && !probe.ok) {

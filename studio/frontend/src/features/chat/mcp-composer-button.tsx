@@ -509,17 +509,14 @@ export function useMcpMenu({
       onSelect={(e) => {
         e.preventDefault();
         if (opts.existing) noteConnectorUse(opts.existing.id);
-        if (opts.existing && (unknown || !opts.existing.is_enabled)) {
+        const needsSetup = !opts.enabled && (signIn || toolsOff);
+        if (opts.existing && (unknown || !opts.existing.is_enabled || needsSetup)) {
           if (isRemoteServer(opts.existing)) {
-            openConnectors(opts.existing.id);
+            openConnectors(opts.existing.id, Boolean(opts.existing.is_enabled && signIn));
           } else {
             closeRef.current();
             openDialog(() => setDialogOpen(true));
           }
-          return;
-        }
-        if (opts.existing && !opts.enabled && (signIn || toolsOff)) {
-          openConnectors(opts.existing.id, Boolean(signIn));
           return;
         }
         void toggleServer({

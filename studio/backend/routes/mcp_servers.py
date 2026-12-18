@@ -322,13 +322,13 @@ def _all_chat_tools_off(row: dict) -> bool:
     tools = get_cached_tools(row["id"])
     if tools is None or not getattr(tools, "complete", True):
         return False
-    if getattr(tools, "resources", None) and tool_enabled(row, MCP_RESOURCE_TOOL):
-        return False
     names = {
         tool["name"]
         for tool in tools
         if isinstance(tool, dict) and tool.get("name") and tool_visible_to(tool, "model")
     }
+    if getattr(tools, "resources", None):
+        names.add(MCP_RESOURCE_TOOL)
     return bool(names & disabled) and not any(tool_enabled(row, name) for name in names)
 
 
