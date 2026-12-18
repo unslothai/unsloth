@@ -79,6 +79,7 @@ from hub.utils.paths import (
 from utils.paths import normalize_path as _loader_normalize_path
 from utils.paths import is_unfinished_hf_local_dir
 from utils.utils import hf_env_offline
+from utils.scan_memo import in_scan_memo
 from hub.services.models.common import (
     _STRATA_PLE_FILENAMES,
     _has_strata_ple_header,
@@ -3471,8 +3472,10 @@ async def get_gguf_variants_answer(
         configured_cache_key(),
     )
     try:
+        # One scan memo per answer, as the inventory scans have: its lookups resolve the same
+        # Studio and cache roots hundreds of times, ~4 ms of a ~9 ms local listing.
         answer = await _shared_variants_scan(
-            inflight_key, _compute_with_cleanables, offline = bool(offline)
+            inflight_key, in_scan_memo(_compute_with_cleanables), offline = bool(offline)
         )
         # Only after an empty GGUF listing, so GGUF answers never change.
         if not answer.response.variants and not local_path:
