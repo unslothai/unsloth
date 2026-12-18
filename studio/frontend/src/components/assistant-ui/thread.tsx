@@ -7431,10 +7431,12 @@ const ComposerToolsMenu: FC<{
 
   const [plusOpen, setPlusOpen] = useState(false);
   const plusText = useAuiState(({ composer }) => (plusOpen ? composer.text : ""));
+  const setPlusText = (next: string) =>
+    flushResourcesSync(() => aui.composer().setText(next));
   const search = usePlusMenuSearch(
     plusOpen,
     plusText,
-    (next) => aui.composer().setText(next),
+    setPlusText,
     inputRef,
     () => setPlusMenuOpen(false),
     () => setPlusMenuOpen(true),
@@ -7635,7 +7637,7 @@ const ComposerToolsMenu: FC<{
           {recentPrompts.map((p) => (
             <DropdownMenuItem
               key={`prompt:${p.id}`}
-              onSelect={() => insertSavedPrompt(inputRef.current, p.text, (next) => aui.composer().setText(next))}
+              onSelect={() => insertSavedPrompt(inputRef.current, p.text, setPlusText)}
             >
               <span className="truncate">{p.name}</span>
             </DropdownMenuItem>
@@ -7884,7 +7886,7 @@ const ComposerToolsMenu: FC<{
     ) : (
       <>
         {query ? null : <PlusMenuSection>{t("skills.title")}</PlusMenuSection>}
-        <PlusSkillRows skills={skillMatches} inputRef={inputRef} setText={(next) => aui.composer().setText(next)} />
+        <PlusSkillRows skills={skillMatches} inputRef={inputRef} setText={setPlusText} />
         {addSkillShown ? (
           <PlusAddSkillRow onAdd={() => afterPlusPanelCloses(() => { setSkillsDialogNew(true); setSkillsDialogOpen(true); })} />
         ) : null}
