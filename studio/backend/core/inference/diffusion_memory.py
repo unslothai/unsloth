@@ -9013,17 +9013,32 @@ def _setup_oom_retry_modules(pipe: Any) -> list:
     ]
 
 
+def _off_host_nbytes(tensor: Any, depth: int = 0) -> int:
+    # torchao wrappers can report the card while their inner tensors already sit on the host (see ``_placed_on``)
+    flatten = getattr(type(tensor), "__tensor_flatten__", None)
+    if flatten is not None and depth < 4:
+        try:
+            names, _ctx = tensor.__tensor_flatten__()
+            inner = [getattr(tensor, name, None) for name in names]
+            if inner and all(t is not None for t in inner):
+                return sum(_off_host_nbytes(t, depth + 1) for t in inner)
+        except Exception:  # noqa: BLE001
+            pass
+    if getattr(tensor, "device", None) is None or tensor.device.type == "cpu":
+        return 0
+    return sum(_storage_nbytes(tensor))
+
+
 def _off_host_mib(modules: list) -> int:
     """MiB of the modules' weights and buffers not on the CPU (what returning them to the host allocates anew)."""
     seen: set[int] = set()
     nbytes = 0
     for _name, module in modules:
         for tensor in (*module.parameters(), *module.buffers()):
-            if id(tensor) in seen or getattr(tensor, "device", None) is None:
+            if id(tensor) in seen:
                 continue
             seen.add(id(tensor))
-            if tensor.device.type != "cpu":
-                nbytes += sum(_storage_nbytes(tensor))
+            nbytes += _off_host_nbytes(tensor)
     return -(-nbytes // (1024 * 1024))
 
 

@@ -187,3 +187,35 @@ def test_whole_module_fallback_kept_with_room_or_switches(monkeypatch, rocm_host
         policy, _ = dm.apply_memory_plan(pipe, _plan(), device = "cuda:0")
         assert policy == dm.OFFLOAD_MODEL and len(whole) == 1
         monkeypatch.delenv(env)
+
+
+class _Wrapper:
+    """A torchao-style wrapper that reports the card while its inner tensors may already be on the host."""
+
+    device = torch.device("meta")
+
+    def __init__(self, qdata, scale):
+        self.qdata, self.scale = qdata, scale
+
+    def __tensor_flatten__(self):
+        return ["qdata", "scale"], None
+
+
+class _Holder:
+    def __init__(self, t):
+        self._t = t
+
+    def parameters(self):
+        return iter([self._t])
+
+    def buffers(self):
+        return iter([])
+
+
+def test_off_host_mib_judges_torchao_wrappers_by_their_inner_tensors():
+    on_host = _Wrapper(torch.empty(8 * 1024 * 1024, dtype = torch.int8), torch.empty(4))
+    on_card = _Wrapper(
+        torch.empty(8 * 1024 * 1024, dtype = torch.int8, device = "meta"), torch.empty(4)
+    )
+    assert dm._off_host_mib([("transformer", _Holder(on_host))]) == 0
+    assert dm._off_host_mib([("transformer", _Holder(on_card))]) == 8
