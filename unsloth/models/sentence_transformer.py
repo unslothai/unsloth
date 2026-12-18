@@ -653,7 +653,6 @@ def _save_pretrained_gguf(
         api.create_repo(repo_id = repo_id, exist_ok = True, private = kwargs.get("private", False))
         from ..save import _refuse_private_push_to_public_repo
 
-        # Outside the try below: a refusal must stop the upload, not print as a failed one.
         _refuse_private_push_to_public_repo(repo_id, kwargs.get("private", False), api = api)
         api.upload_folder(
             folder_path = save_directory,
