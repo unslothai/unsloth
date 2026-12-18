@@ -398,7 +398,7 @@ def rebind_cancelled(
         if run is None:
             conn.commit()
             return None
-        # A late follower cannot undo Stop; only a newer generation can rebind, checked under the same lock.
+        # A late follower cannot undo Stop; a recovered rebind needs a newer finished generation, checked under the same lock.
         if assistant_message_id and run["assistant_message_id"] == assistant_message_id:
             conn.commit()
             return None
