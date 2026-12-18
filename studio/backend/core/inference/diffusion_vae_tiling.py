@@ -467,10 +467,8 @@ def _strips_tile_area(vae: Any, z: Any, budget_mib: float) -> Optional[int]:
         return None
 
 
-# Discrete ROCm cards of 16 GB or more decode Qwen-Image-2.1 in 40x40 tiles when the free VRAM covers the peak measured
-# on ROCm (RX 9060 XT 16 GB, Qwen-Image-2.1-Turbo int8 Auto, 1024^2: decode peak over base 1890 / 2945 / 3764 MiB at
-# 32 / 40 / 48 latents, about 1.85 MiB per latent; 9 tiles 2.26 s, 4 tiles 1.58 s per image, -6.9% of the render).
-# An untiled 64x64 decode ran out of memory on that card. "0" keeps the 32x32 cap on every ROCm card.
+# Discrete 16 GB+ ROCm cards decode Qwen-Image-2.1 in 40x40 tiles when free VRAM covers the ROCm-measured peak
+# (RX 9060 XT: ~1.85 MiB per latent); "0" keeps the 32x32 cap on every ROCm card.
 ROCM_WIDE_TILE_ENV = "UNSLOTH_DIFFUSION_VAE_ROCM_WIDE_TILE"
 ROCM_WIDE_TILE_LATENTS = 40
 _ROCM_QWEN21_DECODE_MIB_PER_LATENT = 1.85
@@ -486,8 +484,7 @@ def _card_total_mib(device: Any) -> Optional[float]:
 
 
 def _rocm_wide_tile_ok(vae: Any, z: Any) -> bool:
-    """Whether a 40x40 Qwen-Image-2.1 tile may decode on this ROCm card: discrete (not an APU), 16 GB or more, and the
-    free VRAM covers the ROCm-measured tile peak."""
+    """Discrete (not an APU), 16 GB+, and free VRAM for a 40x40 Qwen-Image-2.1 tile."""
     if (os.environ.get(ROCM_WIDE_TILE_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         return False
     try:
