@@ -62,7 +62,10 @@ def _run(
     monkeypatch.setenv(M._STACK_APPLY_ENV, "1" if on else "0")
     # CUDA graphs would take the float32 step past the eager stacks under test.
     monkeypatch.setenv(M._GRAPH_ENV, "0")
-    monkeypatch.setattr(M, "_STACK_CAST_SKIP_DEVICES", ())
+    # CPU keeps its production skip (no cast, unbind only): a CPU add of a bfloat16 operand into float32 may round
+    # differently from the float32 add (1 ulp on Windows), and the CPU never casts.
+    if device != "cpu":
+        monkeypatch.setattr(M, "_STACK_CAST_SKIP_DEVICES", ())
     for k in M._STACK_APPLY_CALLS:
         M._STACK_APPLY_CALLS[k] = 0
     params = _params(device, dtype)
@@ -92,8 +95,9 @@ def test_stack_apply_matches_per_weight_path(monkeypatch, device, weight_decay, 
         monkeypatch, device, True, weight_decay = weight_decay, nesterov = nesterov
     )
     assert base_calls == {"cast": 0, "unbind": 0}
-    # The new path ran: casts on mixed-dtype stacks, unbind on whole 2-D stacks.
-    assert head_calls["cast"] > 0 and head_calls["unbind"] > 0, head_calls
+    # The new path ran: casts on mixed-dtype stacks off CPU, unbind on whole 2-D stacks.
+    assert head_calls["unbind"] > 0, head_calls
+    assert (head_calls["cast"] > 0) == (device != "cpu"), head_calls
     for b, h in zip(base, head):
         assert torch.equal(b, h), (b - h).abs().max()
     for pb, ph in zip(base_opt.param_groups[0]["params"], head_opt.param_groups[0]["params"]):
