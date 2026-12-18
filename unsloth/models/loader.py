@@ -1667,8 +1667,18 @@ def _auto_bf16_lora_choice(
     return 2 * adapter_bytes > _AUTO_BF16_LORA_FREE_SHARE * free_bytes
 
 
+def _lora_free_bytes(device, distributed):
+    """Free memory on device for the bfloat16 choice. Under DDP / FSDP every rank must pick the same dtype, so it is
+    the device total minus this process's own allocations (equal across ranks loading one model on one GPU model),
+    not mem_get_info's free figure, which other processes move per rank."""
+    free, total = torch.cuda.mem_get_info(device)
+    if distributed:
+        return total - torch.cuda.memory_allocated(device)
+    return free
+
+
 def _auto_lora_dtype(model):
-    """torch.bfloat16 when _auto_bf16_lora_choice says the float32 expert adapters would crowd the GPU, else None."""
+    """torch.bfloat16 when _auto_bf16_lora_choice says the float32 expert adapters would crowd a GPU, else None."""
     enabled = os.environ.get("UNSLOTH_AUTO_BF16_LORA", "1").strip().lower() not in (
         "0",
         "false",
@@ -1682,24 +1692,35 @@ def _auto_lora_dtype(model):
     # A float16 model keeps float32 adapters (cast_lora_adapters_).
     if _float16_frozen_weights(model):
         return None
-    expert_bytes = adapter_bytes = 0
-    device = None
+    # Per device: under a device_map spread each GPU holds only its share of the adapters.
+    per_device = {}
     for name, p in model.named_parameters():
-        if p.requires_grad and p.dtype == torch.float32 and any(k in name for k in _ADAPTER_KEYS):
-            adapter_bytes += p.numel() * p.element_size()
+        if (
+            p.requires_grad
+            and p.dtype == torch.float32
+            and p.is_cuda
+            and any(k in name for k in _ADAPTER_KEYS)
+        ):
+            sizes = per_device.setdefault(p.device, [0, 0])
+            sizes[1] += p.numel() * p.element_size()
             if ".experts." in name:
-                expert_bytes += p.numel() * p.element_size()
-            if device is None and p.is_cuda:
-                device = p.device
-    if device is None or expert_bytes == 0:
+                sizes[0] += p.numel() * p.element_size()
+    if not any(expert_bytes for expert_bytes, _ in per_device.values()):
         return None
     try:
-        free_bytes = torch.cuda.mem_get_info(device)[0]
+        distributed = is_distributed()
         bf16_supported = torch.cuda.is_bf16_supported()
+        crowded = None
+        for device, (expert_bytes, adapter_bytes) in per_device.items():
+            free_bytes = _lora_free_bytes(device, distributed)
+            if _auto_bf16_lora_choice(expert_bytes, adapter_bytes, free_bytes, bf16_supported):
+                crowded = (adapter_bytes, free_bytes)
+                break
     except Exception:
         return None
-    if not _auto_bf16_lora_choice(expert_bytes, adapter_bytes, free_bytes, bf16_supported):
+    if crowded is None:
         return None
+    adapter_bytes, free_bytes = crowded
     print(
         f"Unsloth: the float32 LoRA adapters on the MoE experts ({adapter_bytes / 2**30:.2f} GiB, twice that with "
         f"gradients) would take a large share of the {free_bytes / 2**30:.1f} GiB of free GPU memory, so they train "
