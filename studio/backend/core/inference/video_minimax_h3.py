@@ -189,13 +189,18 @@ def h3_process_held_host_bytes() -> int:
     return (fields["RssAnon"] + fields["RssShmem"]) * 1024
 
 
+# "0" restores the uncredited cgroup headroom.
+H3_HOST_GUARD_CREDIT_MAPPED_ENV = "UNSLOTH_H3_HOST_GUARD_CREDIT_MAPPED"
+
+
 def h3_host_capacity_bytes() -> int:
-    """Usable host RAM plus memory this process and render hold, capped at the cgroup limit."""
+    """Clean mapped pages count as reclaimable, else MGLRU list moves flip the reading."""
     import psutil
     from utils import host_memory
 
     available = int(psutil.virtual_memory().available)
-    budgets = host_memory.cgroup_memory_budgets()
+    credit = str(os.environ.get(H3_HOST_GUARD_CREDIT_MAPPED_ENV, "1")).strip() != "0"
+    budgets = host_memory.cgroup_memory_budgets(credit_mapped = credit)
     headroom_mib = host_memory.cgroup_headroom_mib(budgets)
     if headroom_mib is not None:
         available = min(available, int(headroom_mib) << 20)
