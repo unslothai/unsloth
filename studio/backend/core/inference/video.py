@@ -4147,6 +4147,59 @@ def _h3_card_free_bytes(
     return _h3_card_memory_bytes(device, ordinal, allow_context = allow_context)[0]
 
 
+# 0 keeps every Auto H3 native render on an Apple Silicon Mac offloaded (--offload-to-cpu), as before.
+H3_NATIVE_METAL_RESIDENT_ENV = "UNSLOTH_H3_NATIVE_METAL_RESIDENT"
+
+
+def _h3_metal_unified_free_bytes(credit_bytes: int = 0) -> Optional[int]:
+    """What a resident sd.cpp render can hold on an Apple Silicon Mac running Metal: the host RAM available now (the
+    one unified pool, less sd.cpp's own host overhead), capped at Metal's recommended working set for one process.
+    None off Metal (paravirtual GPU, Intel Mac, another OS), with the kill switch, or when either reading fails."""
+    import sys
+
+    if sys.platform != "darwin":
+        return None
+    if os.environ.get(H3_NATIVE_METAL_RESIDENT_ENV, "").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return None
+    try:
+        from . import sd_cpp_args as _sd_args
+
+        if not _sd_args._runs_on_apple_metal():
+            return None
+        from utils import host_memory
+        from utils.hardware.hardware import _metal_recommended_working_set_bytes
+
+        from .video_minimax_h3 import H3_NATIVE_HOST_OVERHEAD_BYTES
+
+        ram_mib = host_memory.usable_host_ram_mib()
+        working_set = int(_metal_recommended_working_set_bytes(allow_import = False) or 0)
+    except Exception:  # noqa: BLE001 -- an unreadable Mac decides nothing
+        return None
+    if ram_mib is None or working_set <= 0:
+        return None
+    # credit_bytes (a live resident server's weights) is added before the cap: the working set bounds the total.
+    room = (int(ram_mib) << 20) - H3_NATIVE_HOST_OVERHEAD_BYTES + int(credit_bytes)
+    return max(0, min(room, working_set))
+
+
+def _h3_resident_free_bytes(
+    device: Optional[str],
+    ordinal: Optional[int],
+    credit_bytes: int = 0,
+) -> Optional[int]:
+    """Free memory the Auto resident-vs-offloaded H3 native decision compares against, plus credit_bytes: the card's
+    free VRAM, or on Apple Metal (``_h3_card_memory_bytes`` answers CUDA only) the unified-memory room."""
+    if device == "mps":
+        return _h3_metal_unified_free_bytes(credit_bytes)
+    free = _h3_card_free_bytes(device, ordinal)
+    return None if free is None else free + int(credit_bytes)
+
+
 def _h3_split_card_free_bytes(device: Optional[str], split: Any) -> Optional[dict[str, int]]:
     """``{sd.cpp name: free bytes}`` of the denoiser card, so ``--max-vram`` budgets only that card; None if unread."""
     free = _h3_card_free_bytes(device, int(split.primary), allow_context = False)
@@ -9842,7 +9895,7 @@ class VideoBackend:
                 _flags, could_be_resident = h3_native_render_flags(
                     native_offload,
                     memory_mode = requested_mode,
-                    free_bytes = _h3_card_free_bytes(native_device, native_ordinal),
+                    free_bytes = _h3_resident_free_bytes(native_device, native_ordinal),
                     need_bytes = resident_need,
                 )
                 if fit.refusal and not could_be_resident and not outgoing_in_process:
@@ -20258,10 +20311,11 @@ class VideoBackend:
                     and live[2] == tuple(resident_flags)
                     and "--offload-to-cpu" not in live[2]
                 ):
-                    card_free = _h3_card_free_bytes(state.device, state.gpu_ordinal)
-                    free = None if card_free is None else card_free + file_bytes
+                    free = _h3_resident_free_bytes(
+                        state.device, state.gpu_ordinal, credit_bytes = file_bytes
+                    )
                 else:
-                    free = _h3_card_free_bytes(state.device, state.gpu_ordinal)
+                    free = _h3_resident_free_bytes(state.device, state.gpu_ordinal)
             render_flags, render_resident = h3_native_render_flags(
                 runtime.offload_flags,
                 memory_mode = state.memory_mode,
