@@ -2675,6 +2675,8 @@ class _MarkdownRenderer(HTMLParser):
 _POST_ITEMTYPES = frozenset({"comment", "discussionforumposting", "answer", "question"})
 _POST_ITEMPROPS = frozenset({"comment", "answer", "suggestedanswer", "acceptedanswer"})
 _POST_CLASS_WORDS = frozenset({"message", "comment", "reply", "answer"})
+# data-thread-id, data-comment-id: a post id alone also fits a blog's post cards
+_POST_DATA_WORDS = frozenset({"thread", "topic", "discussion", "comment", "reply"})
 _CLASS_WORD = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
 
 
@@ -2684,6 +2686,11 @@ def _is_post_markup(attrs: dict) -> bool:
     if itemtype.casefold() in _POST_ITEMTYPES:
         return True
     if not _POST_ITEMPROPS.isdisjoint((attrs.get("itemprop") or "").casefold().split()):
+        return True
+    if any(
+        name.startswith("data-") and not _POST_DATA_WORDS.isdisjoint(re.split(r"[-_]", name))
+        for name in attrs
+    ):
         return True
     # message--post, CommentPost and post-reply all name a post by one of their words
     words = _CLASS_WORD.findall(attrs.get("class") or "")
@@ -2887,8 +2894,8 @@ def _select_main_scope_render(
     span_char_limit: int | None = None,
     tokens: _TokenLog | None = None,
     revealed: list[bool] | None = None,
-) -> tuple[int, str, int, int, tuple[int, str] | None]:
-    """return the best eligible score, subtree, count, visible length, and its thread's score and render; cap header credit at retained prose."""
+) -> tuple[int, str, int, int, tuple[int, str, bool] | None]:
+    """return the best eligible score, subtree, count, visible length, and its thread's score, render and whether its posts are marked up as posts; cap header credit at retained prose."""
     renderer = _new_renderer(
         source_html,
         frozenset({tag}),
@@ -2950,14 +2957,19 @@ def _select_main_scope_render(
             + render
         )
 
-    thread = None
     posts = _thread_posts(segments, best_at) if best_len else []
+    marked = len(posts) > 1
+    if not marked and len(segments) == 2 and _is_thread_pair(segments):
+        # the two-post rule from before post markup was required; it holds only without <main>
+        posts = segments
+    thread = None
     if len(posts) > 1:
         # the page headline leads the opening post even when a reply has a heading of its own
         lead = with_headline(posts[0][5], posts[0][2], sum(post[6] for post in posts))
         thread = (
             sum(post[0] for post in posts),
             "\n\n".join([lead] + [post[2] for post in posts[1:]]),
+            marked,
         )
     return (
         best_len,
@@ -2980,22 +2992,33 @@ def _thread_posts(segments: list, best_at: int) -> list:
         if text not in seen:
             seen.add(text)
             posts.append(seg)
-    # one other post with real text makes a thread; after that a short reply is a post too
-    if not any(post is not best and post[1] >= _MIN_THREAD_POST_CHARS for post in posts):
-        return []
     return posts
+
+
+def _is_thread_pair(segments: list) -> bool:
+    (
+        (_, prose0, _, text0, (shape0, parent0, _), _, _),
+        (_, prose1, _, text1, (shape1, parent1, _), _, _),
+    ) = segments
+    return (
+        parent0 == parent1
+        and _LINK_DESTINATION.sub("]", text0) != _LINK_DESTINATION.sub("]", text1)
+        and min(prose0, prose1) >= _MIN_THREAD_POST_CHARS
+        and max(prose0, prose1) >= _MIN_MAIN_CONTENT_CHARS
+        and _shares_markup(shape0, shape1)
+    )
 
 
 def _same_thread(best: tuple, other: tuple) -> bool:
     (_, _, _, _, (shape0, parent0, post0), _, _) = best
     (_, _, _, _, (shape1, parent1, post1), _, _) = other
-    return (
-        post0
-        and post1
-        and parent0 == parent1
-        # posts share a class and per-post metadata (itemtype or data-* names); a reused class alone is a card
-        and not set(shape0[0]).isdisjoint(shape1[0])
-        and any(part and part == other for part, other in zip(shape0[1:], shape1[1:]))
+    return post0 and post1 and parent0 == parent1 and _shares_markup(shape0, shape1)
+
+
+def _shares_markup(shape0: tuple, shape1: tuple) -> bool:
+    # posts share a class and per-post metadata (itemtype or data-* names); a reused class alone is a card
+    return not set(shape0[0]).isdisjoint(shape1[0]) and any(
+        part and part == other for part, other in zip(shape0[1:], shape1[1:])
     )
 
 
@@ -3200,9 +3223,7 @@ def _destination_ends(line: str) -> dict:
 _MIN_MAIN_CONTENT_CHARS = 200
 _MIN_THREAD_POST_CHARS = 40
 _LINK_DESTINATION = re.compile(r"\]\(([^()\n]*)\)")
-_TRACKING_PARAM = re.compile(
-    r"(?:utm\w*|fbclid|gclid|dclid|msclkid|mc_cid|mc_eid|ref|ref_src)=", re.I
-)
+_TRACKING_PARAM = re.compile(r"(?:utm\w*|fbclid|gclid|dclid|msclkid|mc_cid|mc_eid|ref_src)=", re.I)
 # absent text = no such tag can tokenize, so that scope finds nothing and its pass is skipped
 _ARTICLE_START = re.compile(r"<article", re.IGNORECASE)
 _MAIN_START = re.compile(r"<main", re.IGNORECASE)
@@ -3273,9 +3294,9 @@ def _render_body(
                 or main_visible > 2 * article_visible
             ):
                 length, rendered = main_length, main_rendered
-            elif thread is not None:
+            elif thread is not None and (thread[2] or main_length < _MIN_MAIN_CONTENT_CHARS):
                 # the selected article is one post of a thread: keep its sibling posts with it
-                length, rendered = thread
+                length, rendered = thread[:2]
         if length < _MIN_MAIN_CONTENT_CHARS:
             if not full_rendered:
                 _, full_rendered = _render_main_document(

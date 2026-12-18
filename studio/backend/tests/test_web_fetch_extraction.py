@@ -2638,8 +2638,8 @@ def test_thread_does_not_take_in_a_differently_built_sibling_card():
     assert "premium support plan" not in out
 
 
-@pytest.mark.parametrize("wrap_main", [False, True])
-@pytest.mark.parametrize("cards", [1, 3])
+# one card without <main> is a two-article page, which keeps the earlier two-post rule
+@pytest.mark.parametrize("cards, wrap_main", [(1, True), (3, False), (3, True)])
 def test_story_and_related_cards_with_shared_markup_are_not_a_thread(cards, wrap_main):
     story = "The main story paragraph with the real details readers came for. " * 8
     related = "".join(
@@ -2672,13 +2672,42 @@ def test_thread_keeps_replies_after_an_aside_between_posts(wrap_main):
     assert "Sponsored hosting offer." not in out
 
 
-def test_replies_with_the_same_words_but_different_links_are_both_kept():
+@pytest.mark.parametrize(
+    "link", ["https://paste.example/{}", "https://git.example/driver.c?ref={}"]
+)
+def test_replies_with_the_same_words_but_different_links_are_both_kept(link):
     question = "My RAID1 array is degraded and the surviving disk reports bad sectors. " * 10
-    reply = "Same crash here on 9.1, my log is attached: <a href='https://paste.example/{}'>log</a>"
+    reply = f"Same crash here on 9.1, see <a href='{link}'>this</a>"
     page = _thread_page([question, reply.format("first"), reply.format("second")], False)
     out = html_to_markdown(page, main_content = True)
-    assert "paste.example/first" in out
-    assert "paste.example/second" in out
+    assert link.format("first") in out
+    assert link.format("second") in out
+
+
+@pytest.mark.parametrize("wrap_main", [False, True])
+def test_long_question_keeps_replies_that_are_all_short(wrap_main):
+    question = "My RAID1 array is degraded and the surviving disk reports bad sectors. " * 10
+    page = _thread_page([question, "Thanks, that worked.", "Same here."], wrap_main)
+    out = html_to_markdown(page, main_content = True)
+    assert out.index("My RAID1 array") < out.index("Thanks, that worked.") < out.index("Same here.")
+
+
+@pytest.mark.parametrize("posts", [2, 4])
+@pytest.mark.parametrize("wrap_main", [False, True])
+def test_thread_and_post_ids_mark_articles_as_posts(posts, wrap_main):
+    question = "How do I pass a GPU through to a VM after enabling IOMMU on the host?"
+    answer = "Bind the card to vfio-pci before the VM starts and add the vfio modules. " * 12
+    texts = [question, answer, "Thanks, that worked.", "Same here."][:posts]
+    articles = "".join(
+        f"<article class='forum-post' data-thread-id='7' data-post-id='{i}'><p>{text}</p></article>"
+        for i, text in enumerate(texts)
+    )
+    body = f"<div>{articles}</div>"
+    if wrap_main:
+        body = f"<main>{body}</main>"
+    out = html_to_markdown(f"<body>{body}</body>", main_content = True)
+    marks = [text[:20] for text in texts]
+    assert [out.index(mark) for mark in marks] == sorted(out.index(mark) for mark in marks)
 
 
 @pytest.mark.parametrize("utm", ["?utm_source=feed", "?utm_source=feed&id=1", "?id=1&utm=m"])
