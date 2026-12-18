@@ -201,9 +201,7 @@ def test_checkpointed_layers_between_kept_layers_keep_saved_tensors(monkeypatch)
 
 
 def _reserved_outside_blas():
-    # Collected first: the deleted models can sit in reference cycles (on Windows ROCm their 4 MiB weights kept six
-    # 20 MiB segments, 102 MiB, until a collection). cuBLAS / hipBLASLt keep one workspace per (handle, stream) for
-    # the process (cudagraph trees clear them around recording for the same reason), sized by the library.
+    # Deleted models can sit in reference cycles until a collection; cuBLAS / hipBLASLt workspaces live per process.
     gc.collect()
     torch.cuda.synchronize()
     torch._C._cuda_clearCublasWorkspaces()
