@@ -157,3 +157,21 @@ def test_hermes3_training_template_keeps_tool_calls():
         '<tools>\n{"type": "function", "function": {"name": "get_weather", "parameters": {}}}  </tools>'
         in with_tools
     )
+
+
+def test_hermes3_parallel_tool_calls_each_get_their_own_tags():
+    sandbox = pytest.importorskip("jinja2.sandbox")
+    template = sandbox.ImmutableSandboxedEnvironment().from_string(_hermes3_chat_template())
+    calls = [
+        {"type": "function", "function": {"name": "a", "arguments": {"x": 1}}},
+        {"type": "function", "function": {"name": "b", "arguments": '{"y": 2}'}},
+    ]
+    text = template.render(
+        messages = [{"role": "assistant", "content": "On it.", "tool_calls": calls}]
+    )
+    assert text == (
+        '<|im_start|>assistant\nOn it.\n<tool_call>\n{"name": "a", "arguments": {"x": 1}}\n</tool_call>\n'
+        '<tool_call>\n{"name": "b", "arguments": {"y": 2}}\n</tool_call><|im_end|>\n'
+    )
+    ollama = MAPPERS.OLLAMA_TEMPLATES["hermes-3"]
+    assert "{{ range $j, $call := .ToolCalls }}{{ if $j }}\n{{ end }}<tool_call>\n" in ollama

@@ -2627,18 +2627,19 @@ hermes3_template = \
             {%- if message['content'] %}
                 {{- '\n' }}
             {%- endif %}
-            {{- '<tool_call>\n' }}
             {%- for tool_call in message['tool_calls'] %}
                 {%- set call = tool_call.function if tool_call.function is defined else tool_call %}
-                {{- '{"name": "' + call.name + '", "arguments": ' }}
+                {%- if not loop.first %}
+                    {{- '\n' }}
+                {%- endif %}
+                {{- '<tool_call>\n{"name": "' + call.name + '", "arguments": ' }}
                 {%- if call.arguments is string %}
                     {{- call.arguments }}
                 {%- else %}
                     {{- call.arguments | tojson }}
                 {%- endif %}
-                {{- '}\n' }}
+                {{- '}\n</tool_call>' }}
             {%- endfor %}
-            {{- '</tool_call>' }}
         {%- endif %}
         {{- '<|im_end|>\n' }}
     {%- elif message['role'] == 'tool' %}

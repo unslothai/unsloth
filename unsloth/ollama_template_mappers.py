@@ -87,7 +87,7 @@ PARAMETER min_p 0.1
 OLLAMA_TEMPLATES["chatml"] = chatml_ollama
 
 # Hermes-3: Ollama's hermes3 library template (blob c7ec478a7939), except that, as in Hermes-3's own
-# tool_use template, a system prompt is kept beside tools and text beside tool calls.
+# tool_use template, a system prompt is kept beside tools, text beside tool calls, and each call gets its own tags.
 hermes3_ollama = '''
 FROM {__FILE_LOCATION__}
 TEMPLATE """{{- if .Messages }}
@@ -110,9 +110,10 @@ You are a function calling AI model. You are provided with function signatures w
 {{ else if eq .Role "assistant" }}<|im_start|>assistant
 {{ .Content }}
 {{- if .ToolCalls }}{{ if .Content }}
+{{ end }}{{ range $j, $call := .ToolCalls }}{{ if $j }}
 {{ end }}<tool_call>
-{{ range .ToolCalls }}{"name": "{{ .Function.Name }}", "arguments": {{ .Function.Arguments }}}
-{{ end }}</tool_call>
+{"name": "{{ $call.Function.Name }}", "arguments": {{ $call.Function.Arguments }}}
+</tool_call>{{ end }}
 {{- end }}{{ if not $last }}<|im_end|>
 {{ end }}
 {{- else if eq .Role "tool" }}<|im_start|>user
