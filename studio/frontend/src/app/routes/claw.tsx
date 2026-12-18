@@ -7,7 +7,6 @@ import { createRoute } from "@tanstack/react-router";
 import { requireAuth } from "../auth-guards";
 import { Route as rootRoute } from "./__root";
 
-// The Claw window is the persistent ChatPage on its claw surface (see __root.tsx), as a chat thread is.
 export const Route = createRoute({
   getParentRoute: () => rootRoute,
   path: "/claw",

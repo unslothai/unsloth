@@ -324,11 +324,8 @@ import { isAssistantLocalThreadId } from "./utils/thread-ids";
 import { sanitizeThreadScopedSettings } from "./utils/thread-scoped-settings";
 import { VideoAttachmentAdapter } from "./video-attachment-adapter";
 
-// The Claw window's header shows what the claw's model took in; Chat's meter is not shown there.
 setContextUsageCountedElsewhere(isShownClawThread);
 
-/** The read a history load makes (its live runs, then its messages in the display view), for a
- * view that starts it early: the same call as in load() below. */
 function readThreadOpening(threadId: string) {
   return loadGenerationOverlaySnapshot(
     threadId,
@@ -1465,7 +1462,6 @@ function toThreadMessage(m: MessageRecord): ThreadMessage {
           ...(typeof m.metadata?.revision === "number" ? { revision: m.metadata.revision } : {}),
           // A character chat's hidden opening and turn markers must stay hidden after a reload.
           ...(m.metadata?.roleplay ? { roleplay: m.metadata.roleplay } : {}),
-          // A claw message's channel and files, shown beside it in the Claw window.
           ...((m.metadata as Record<string, unknown> | undefined)?.claw
             ? { claw: (m.metadata as Record<string, unknown>).claw }
             : {}),
@@ -1651,10 +1647,7 @@ function scheduleGenerationRecovery(
           : [];
       });
 
-    // A run whose producer writes the reply itself (the claw): this view follows it, never saves.
     let serverWrites = false;
-    // Its stored row stays empty until it settles, so a view that had not imported the row when
-    // the replay was published (the window opened during a long approval wait) is published again.
     let republish: ReturnType<typeof setTimeout> | null = null;
     let republishes = 0;
     let lastRunning = true;
@@ -1740,7 +1733,6 @@ function scheduleGenerationRecovery(
             exported.headId === storedMessage.id ? dropped.parentId : exported.headId;
           view.thread().import({ ...exported, headId, messages });
         } catch {
-          // Storage remains authoritative if the thread unmounted between awaits.
         }
       }
     };
@@ -1789,9 +1781,7 @@ function scheduleGenerationRecovery(
       }
       const settled = nextMetadata.generationSettled === true;
       if (settled && serverWrites) {
-        // The producer saved the reply with metadata the run's events do not carry (the claw's
-        // sent files): its row is the final word. No row: it discarded a reply that failed
-        // before it had any, so this view drops what it streamed (a retry answers afresh).
+        // The producer's saved row is final (it carries metadata the events lack); no row: drop the stream.
         const saved = await getChatMessage(threadId, storedMessage.id).catch(() => undefined);
         if (saved === null) {
           dropFromViews();
@@ -2053,8 +2043,7 @@ function scheduleGenerationRecovery(
         followStalled = true;
       }
       if (followStalled || generationNeedsRecovery(currentMetadata)) {
-        // Fence the run server-side, or create_run 409s Continue and the next message. A run its
-        // producer writes (the claw) is that producer's to end: this view only stops following.
+        // Fence the run server-side, or create_run 409s; a producer-written run is the producer's to end.
         if (!serverWrites) serverCancel();
         // The follow hit its no-progress deadline; settle the reply, keeping replayed content.
         await commit(
@@ -2076,8 +2065,6 @@ function scheduleGenerationRecovery(
       }
     } catch (error) {
       if (serverWrites && error instanceof ChatGenerationApiError && error.status === 404) {
-        // The producer discarded a reply that failed before it had any (its row, and the run
-        // with it, are gone): drop what this view streamed; a retry answers afresh.
         dropFromViews();
         return;
       }
@@ -2689,8 +2676,6 @@ function useStudioRuntimeAdapters(
       const confirmedAtRead = confirmedChatMessageIds(remoteId);
       try {
         const thread = aui.thread();
-        // The history load in flight brings the saved history, so a second read now only
-        // repeats it; false keeps a watched change pending for the next poll.
         if (thread.getState().isLoading) return Promise.resolve(false);
         runningAtRead = thread.getState().isRunning;
         parentsAtRead = new Map(thread.export().messages.map((item) => [item.message.id, item.parentId]));
@@ -2704,8 +2689,7 @@ function useStudioRuntimeAdapters(
       const generation = beginSavedHistoryReconciliation(remoteId);
       return readStoredChatMessages(remoteId, { view: "display" })
         .then(async (read) => {
-          // Before the import: a reply whose run began after this tab's last active-runs read
-          // would otherwise import as interrupted, an error until the next read.
+          // Before the import: a run newer than the last active-runs read would import as interrupted.
           await confirmLiveRuns(remoteId, read.messages, async (id) =>
             (await getActiveChatGenerationRuns(id))
               .filter((run) => !isTerminalChatGenerationRun(run))
@@ -3015,7 +2999,6 @@ function useStudioRuntimeAdapters(
         let activeGenerationRuns: ChatGenerationRun[];
         let activeGenerationRunsLoaded: boolean;
         try {
-          // The Claw window may have started this same read already (lib/thread-open-prefetch.ts).
           const started = (await (
             takeThreadOpen(remoteId) as ReturnType<typeof readThreadOpening> | null
           )?.catch(() => null)) ?? null;
@@ -3416,7 +3399,6 @@ function useStudioRuntimeAdapters(
         };
       },
     );
-    // A claw thread's files go to the claw as they are, whatever Chat's model reads.
     return new ClawAwareAttachmentAdapter(chat, () =>
       isShownClawThread(aui.threadListItem().getState().remoteId),
     );

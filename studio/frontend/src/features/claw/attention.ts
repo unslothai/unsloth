@@ -5,8 +5,6 @@ import { useEffect, useMemo } from "react";
 import { openApprovals } from "./events";
 import { useClawStore } from "./store";
 
-/** What the sidebar's Claw row shows: approvals waiting, and job reports written to the
- * conversation since the owner last had the Claw window open. */
 export function useClawAttention(onClaw: boolean): { notice: boolean; approvals: number } {
   const approvals = useClawStore((state) => openApprovals(state.status).length);
   const unseen = useClawStore((state) => state.unseen);
@@ -16,8 +14,6 @@ export function useClawAttention(onClaw: boolean): { notice: boolean; approvals:
   return { notice: approvals > 0 || (!onClaw && unseen > 0), approvals };
 }
 
-/** The claw's threads Studio knows of now: its conversation, its live turn, its running jobs and
- * the job runs the window opened. They have the Claw row, so Chat's sidebar leaves them out. */
 function useClawThreadKey(): string {
   return useClawStore((state) => {
     const ids = new Set<string>(Object.keys(state.runThreads));
@@ -30,7 +26,6 @@ function useClawThreadKey(): string {
   });
 }
 
-/** Chat's running threads, less the claw's (a claw turn is not a chat to return to). */
 export function useRunningOutsideClaw(
   running: Record<string, boolean>,
 ): Record<string, boolean> {
@@ -43,7 +38,6 @@ export function useRunningOutsideClaw(
   }, [running, key]);
 }
 
-/** Threads waiting for an approval, less the claw's (its row and tray show those). */
 export function useWaitingOutsideClaw(waiting: ReadonlySet<string>): ReadonlySet<string> {
   const key = useClawThreadKey();
   return useMemo(() => {

@@ -164,10 +164,6 @@ type ThreadFilter = (threadId: string) => boolean;
 
 let countedElsewhere: ThreadFilter | null = null;
 
-/**
- * Threads whose usage another view reports (the Claw window shows the claw's own count): Chat
- * neither reads them nor counts their tokens, which for a long one meant reading it whole.
- */
 export function setContextUsageCountedElsewhere(filter: ThreadFilter | null): void {
   countedElsewhere = filter;
 }

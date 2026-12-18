@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tool approvals for the claw: which calls ask the owner first, and where the question goes.
-
-Studio's own tool loop parks a call that needs approval and announces it in the turn's stream; the
-broker sees that frame, shows the request in the Claw window and, when that is where the owner is,
-on Telegram with Allow and Deny buttons. The first answer wins (Studio's approval slot decides)."""
+"""Tool approvals for the claw: which calls ask the owner first, and where the question goes."""
 
 from __future__ import annotations
 
@@ -28,7 +24,6 @@ logger = get_logger(__name__)
 # Telegram goes unasked for a window turn only while a Studio tab listened this recently.
 VIEWER_GRACE_S = 15.0
 SUMMARY_CHARS = 600
-# Outcomes kept on a settled request, so a late press or tray click reads it.
 SETTLED_KEEP_S = 600
 
 
@@ -38,15 +33,13 @@ def claw_confirmation_rule(
     workspace_dir: Optional[str],
     trusted_prefixes: tuple[str, ...] = (),
 ) -> Callable[[str, Any], Optional[bool]]:
-    """The claw's rule for state.tool_policy.confirmation_override: True asks, False runs, None
-    leaves it to Studio's off-mode rule. "risky" asks only where the sandbox does not protect."""
+    """The claw's rule for state.tool_policy.confirmation_override: True asks, False runs, None leaves it to Studio's off-mode rule."""
     from core.inference.tools import is_always_safe_tool, is_high_risk_tool_call
 
     def rule(name: str, arguments: Any) -> Optional[bool]:
         args = arguments if isinstance(arguments, dict) else {}
         if mode == "never":
-            # In the sandbox, Studio still runs an unasked high-risk python or terminal call only
-            # under OS isolation (requires_os_isolation), and refuses it without.
+            # Sandboxed: an unasked high-risk python/terminal call runs only under OS isolation.
             return False
         if name == "web_search":
             return mode == "all" and bool(args.get("url"))
@@ -59,7 +52,6 @@ def claw_confirmation_rule(
         if mode == "all":
             return True
         if name == "edit_file":
-            # Sandboxed edits are confined to the workspace.
             return full_access and not _inside(args, workspace_dir)
         if name in ("python", "terminal"):
             return _risky(is_high_risk_tool_call, name, args) if full_access else None
@@ -88,7 +80,6 @@ def _inside(args: dict, workspace_dir: Optional[str]) -> bool:
 
 
 def trusted_prefixes(server_ids: list[str]) -> tuple[str, ...]:
-    """Tool name prefixes of the trusted MCP servers that still exist."""
     if not server_ids:
         return ()
     from core.inference.tools import _mcp_tool_prefix
@@ -103,8 +94,7 @@ def trusted_prefixes(server_ids: list[str]) -> tuple[str, ...]:
 
 
 def summarize(tool: str, arguments: Any) -> str:
-    """One plain line about a call, for a phone: the command, the code's start, the URL, or the
-    path."""
+    """One plain line about a call, for a phone: the command, the code's start, the URL, or the path."""
     args = arguments if isinstance(arguments, dict) else {}
     if tool == "terminal":
         text = str(args.get("command") or args.get("cmd") or "")
@@ -128,7 +118,6 @@ def summarize(tool: str, arguments: Any) -> str:
 
 @dataclass
 class TurnInfo:
-    """What the broker needs about the turn a frame came from."""
 
     origin: str  # "chat" | "job:<slug>" | "heartbeat"
     thread_id: str
@@ -159,7 +148,6 @@ class ApprovalRequest:
     asked: list = field(default_factory = list)
     outcome: Optional[str] = None
     by: Optional[str] = None
-    # Who answered through the broker, before the run confirms it.
     answering: Optional[str] = None
 
     def view(self) -> dict:
@@ -301,12 +289,10 @@ class ApprovalBroker:
             except Exception:
                 logger.exception("claw: could not ask %s for an approval", channel.name)
         if request.outcome is not None:
-            # Settled while it was being asked (an instant answer): tidy what was just sent.
             await self._tell_settled(request)
 
     async def decide(self, key: str, decision: str, by: str) -> str:
-        """An answer from the window's tray or a Telegram button: "done", "stale" or
-        "studio_only" (a call that would reach files outside the sandbox)."""
+        """An answer from the window's tray or a Telegram button: "done", "stale" or "studio_only" (a call that would reach files outside the sandbox)."""
         from state.tool_approvals import resolve_tool_decision
         from utils.account_context import run_as
 
@@ -329,8 +315,7 @@ class ApprovalBroker:
         if request.host_access and by != "studio" and decision == "allow":
             return "studio_only"
         if request.answering is not None:
-            # Answered already; the run has not confirmed it yet. A late answer must not take
-            # over who the outcome names.
+            # Answered but not yet confirmed: a late answer must not change who the outcome names.
             return "stale"
         request.answering = by
         resolved = await asyncio.to_thread(
@@ -345,7 +330,6 @@ class ApprovalBroker:
             request.answering = None
             return "stale"
         if decision == "deny":
-            # The run reports the denial as the call's end; settle now so the buttons go at once.
             await self.settle(key, "denied", by)
         return "done"
 
@@ -401,7 +385,6 @@ def _outcome_of(result: str) -> str:
 
 
 def telegram_prompt(request: ApprovalRequest) -> str:
-    """The approval question as Telegram HTML."""
     lines = ["Approve this action?", f"<code>{html.escape(_label(request))}</code>"]
     if request.origin.startswith("job:"):
         lines.append(f"Job: {html.escape(request.origin[4:])}")

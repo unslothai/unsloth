@@ -1,15 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * The last answer of a thread's delta read (POST .../messages:delta), so the next read asks only
- * for what changed. The server answers with every id in order plus the messages whose digest is
- * not one this tab holds, so a merged answer is the same list a full read returns.
- */
-
-/** A thread larger than this is not kept: it is read whole each time, as before. */
 export const DELTA_THREAD_MAX_CHARS = 8 * 1024 * 1024;
-/** All kept threads together; the least recently read go first. */
 export const DELTA_TOTAL_MAX_CHARS = 24 * 1024 * 1024;
 
 export type DeltaAnswer<T extends { id: string }> = {
@@ -29,7 +21,6 @@ function cacheKey(threadId: string, view: string): string {
   return `${view}\u0000${threadId}`;
 }
 
-/** What this tab holds for the thread, read under the same auth session; empty when nothing. */
 export function deltaSnapshot<T>(
   threadId: string,
   view: string,
@@ -46,10 +37,7 @@ export function knownDigests<T>(snapshot: DeltaSnapshot<T>): Record<string, stri
   return known;
 }
 
-/**
- * The full list: answered messages, and for the rest the rows of the snapshot the request named.
- * Null when an id is in neither (the answer does not fit the snapshot).
- */
+/** The full list, or null when an id is in neither the answer nor the snapshot. */
 export function mergeDelta<T extends { id: string }>(
   snapshot: DeltaSnapshot<T>,
   answer: DeltaAnswer<T>,
@@ -79,7 +67,6 @@ export function mergeDelta<T extends { id: string }>(
   return { rows, kept: next, chars };
 }
 
-/** Keeps a merged answer for the next read, within the size limits. */
 export function rememberDelta<T>(
   threadId: string,
   view: string,

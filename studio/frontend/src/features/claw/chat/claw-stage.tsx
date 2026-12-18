@@ -38,13 +38,9 @@ const ClawSettingsPane = lazy(() =>
   import("../settings/claw-settings-pane").then((module) => ({ default: module.ClawSettingsPane })),
 );
 
-/** Below the claw's two-row header, which overlays the page as Chat's header does. */
 export const CLAW_PANE_TOP =
   "pt-[calc(var(--studio-content-top-inset,0px)+var(--studio-chat-header-height,48px)+0.75rem)]";
 
-/** The Claw window around Studio's Thread: the claw's tabs share the chat's place (the Thread stays
- * mounted behind the other tabs, so a live reply keeps streaming), and the chat components learn
- * they show a claw thread. */
 export function ClawStage({
   threadId,
   children,
@@ -61,7 +57,6 @@ export function ClawStage({
   useEffect(() => (threadId ? showClawThread(threadId) : undefined), [threadId]);
   const chatColumn = useRef<HTMLDivElement>(null);
   const chatTab = pane === "chat";
-  // The header fade follows what this window shows: a tab pane resets it on mount, Chat restores it.
   useLayoutEffect(() => {
     if (chatTab) syncShownThreadScroll(chatColumn.current);
   }, [chatTab]);
@@ -88,7 +83,6 @@ export function ClawStage({
   return (
     <ClawThreadContext.Provider value={value}>
       <div className="relative flex min-h-0 min-w-0 flex-1 basis-0 flex-col" data-claw-stage={pane}>
-        {/* The claw's browser tools run in this window's browser panel while it can show one. */}
         {panelAvailable && status?.running ? <ClawBrowserHost /> : null}
         <div ref={chatColumn} className={cn("relative flex min-h-0 min-w-0 flex-1 basis-0 flex-col", !chatTab && "hidden")}>
           {status === null ? (
@@ -107,7 +101,6 @@ export function ClawStage({
               <ClawEmptyState />
             </>
           ) : (
-            // Set up, but no conversation yet (stopped before its first one): never a blank tab.
             <div className={cn("flex flex-1 flex-col items-center justify-between gap-6 px-4 pb-4", CLAW_PANE_TOP)}>
               <div className="w-full pt-[12vh]">
                 <ClawGreeting running={false} />
@@ -140,12 +133,10 @@ export function ClawStage({
   );
 }
 
-/** An empty current conversation: who the claw is, and something to start with. */
 function ClawEmptyState(): ReactElement | null {
   const aui = useAui();
   const empty = useAuiState(({ thread }) => thread.isEmpty && !thread.isLoading);
   const status = useClawStore((state) => state.status);
-  // The first message shows at once, before the conversation reloads with it.
   const sending = (useClawAnswering()?.sends.length ?? 0) > 0;
   const running = Boolean(status?.running);
   if (!empty || sending || !status?.thread_id) return null;
@@ -168,7 +159,6 @@ function ClawEmptyState(): ReactElement | null {
   );
 }
 
-/** The claw's name, what it is, and (while it runs) three things to ask it. */
 function ClawGreeting({
   running,
   onExample,
@@ -184,7 +174,6 @@ function ClawGreeting({
     <div className="flex w-full flex-col items-center gap-5">
       <div className="flex max-w-xl flex-col items-center gap-2 text-center">
         <h2 className="font-heading text-3xl tracking-[-0.02em]">{name}</h2>
-        {/* Stopped, the stand under it says so and offers Start. */}
         {running ? <p className="font-heading text-ui-15 text-foreground/85">{t("claw.empty.title")}</p> : null}
         <p className="font-heading text-sm text-muted-foreground">{t("claw.empty.subtitle", { name })}</p>
       </div>

@@ -5,8 +5,6 @@ import { useAuiState } from "@assistant-ui/react";
 import { useEffect } from "react";
 import { useClawStore } from "./store";
 
-/** Mounted on Chat's surface: keeps the saved id of the chat on screen, so returning from the
- * Claw window reopens it even when it was a new chat that had no saved id in the URL. */
 export function ChatThreadMemory(): null {
   const remoteId = useAuiState(({ threadListItem }) => threadListItem.remoteId ?? null);
   useEffect(() => {

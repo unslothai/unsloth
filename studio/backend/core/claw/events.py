@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The claw's activity events, as `GET /api/claw/events` streams them to `unsloth claw` and the
-Claw window."""
+"""The claw's activity events, as `GET /api/claw/events` streams them to `unsloth claw` and the Claw window."""
 
 from __future__ import annotations
 
@@ -19,14 +18,11 @@ logger = get_logger(__name__)
 
 
 class ClawEvents:
-    """A numbered event log with live subscribers. A subscriber is either a lease follower (the
-    `unsloth claw` that started the claw; only these keep a CLI claw alive) or a viewer (a Studio
-    tab; only used to know whether the owner is at the window)."""
+    """A numbered event log with live subscribers."""
 
     def __init__(self) -> None:
         self._events: collections.deque = collections.deque(maxlen = 500)
         self._seq = 0
-        # queue -> the lease it follows, or None for a viewer
         self._subscribers: dict[asyncio.Queue, Optional[str]] = {}
         self._viewer_seen = 0.0
         self.follower_seen = 0.0
@@ -74,7 +70,6 @@ class ClawEvents:
         return self._seq
 
     def following(self, lease_id: Optional[str]) -> bool:
-        """Whether a subscriber follows `lease_id` now."""
         return lease_id is not None and lease_id in self._subscribers.values()
 
     def viewer_seen_within(self, seconds: float) -> bool:

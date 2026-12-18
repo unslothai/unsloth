@@ -2450,11 +2450,8 @@ export const Thread: FC<{
       const distance = viewportEl
         ? viewportEl.scrollHeight - viewportEl.scrollTop - viewportEl.clientHeight
         : Number.POSITIVE_INFINITY;
-      // A send's own shrink (its chips clearing) goes with the send's scroll.
       const justSent = performance.now() - runStartAtRef.current < RUN_SHRINK_WINDOW_MS;
-      // Mid-reply (a queued prompt removed, say), a shrink at the bottom moved the conversation
-      // down, and the reply's follow lifted it back when it went on: the blank stays instead,
-      // until the next send or a scroll that cannot clamp releases it.
+      // Mid-reply shrink keeps the blank instead of moving the conversation, until the next send or an unclamped scroll.
       const midReply = aui.thread().getState().isRunning && !justSent;
       // At the bottom the shrink only drops blank spacer, so apply it now.
       if (
@@ -2860,7 +2857,6 @@ const ThreadComposerDock: FC<{
   );
   const clawQueueLength = useClawPromptQueue()?.items.length ?? 0;
   const queueVisible = localQueueVisible || clawQueueLength > 0;
-  // A prompt sent now is queued: its list is ready before it shows.
   const replyRunning = useAuiState(({ thread }) => thread.isRunning);
   useEffect(() => {
     if (replyRunning) preloadPromptQueueList();
@@ -3347,7 +3343,6 @@ const Composer: FC<{
   const nativeDragging = useContext(NativeAttachmentDragContext);
   const { overlay, closeOverlay } = useGeneratedImageOverlay();
   const characterPlaceholder = useCharacterComposerPlaceholder();
-  // A claw thread: Send goes to the claw (its queue, its model and tools), not to Chat's model.
   const inClawThread = useInClawThread();
   const clawSubmit = useClawComposerSubmit();
   const clawPlaceholder = useClawComposerPlaceholder();
@@ -3584,7 +3579,6 @@ const Composer: FC<{
   const inputId = useId();
   const uiSpaceScale = useUiSpaceScale();
   // A conversation opening from the URL reads empty until it attaches; it must not get the new-chat floor.
-  // Nor does a claw conversation: its composer stays docked at the bottom, empty or not.
   const threadEmpty = useAuiState(
     ({ thread, threads }) =>
       !inClawThread &&
@@ -6146,8 +6140,6 @@ const Composer: FC<{
       );
       submitIntentRef.current = "default";
       pendingFollowUpBehaviorRef.current = behavior;
-      // Ahead of every model, queue and command gate: the claw answers in its own queue, and its
-      // commands (/context included) are its own.
       if (clawSubmit) {
         event.preventDefault();
         clawSubmit();
@@ -7301,7 +7293,6 @@ function usePickComposerAttachment(): () => void {
   }, [aui, audioAttachmentsEnabled]);
 }
 
-/** A claw thread's "+": files only (they go to the claw's inbox); its tools are the claw's own. */
 const ClawAttachButton: FC = () => {
   const t = useT();
   const pickAttachment = usePickComposerAttachment();
@@ -7321,8 +7312,6 @@ const ClawAttachButton: FC = () => {
   );
 };
 
-/** A claw thread's send controls: Send queues with the claw even while it answers, and Stop ends
- * the turn it is on, whichever channel it answers. */
 const ClawComposerActions: FC<{
   disabled: boolean;
   dictationDisabled: boolean;
@@ -8146,7 +8135,6 @@ const PromptQueueStack: FC<{ queueThreadIds: string[] }> = ({
     findPromptQueueEntry(s, queueThreadIds),
   );
   const items = usePromptQueueUI((s) => s.items);
-  // The claw's queue is on the server, shared with Telegram: the same list, without local edits.
   const clawQueue = useClawPromptQueue();
   const visibleItems = queueEntry
     ? items.filter((item) => item.runId === queueEntry.runId)
@@ -8526,11 +8514,9 @@ const MessageError: FC = () => {
 };
 
 const GeneratingIndicator: FC = () => {
-  // The claw's reply can show before its run is followed here: still Working, never blank.
   const clawReplyDue = useClawReplyDue();
   const show = useAuiState(
     ({ message, thread }) =>
-      // A reloaded reply in progress can hold one empty text part: nothing to show yet either.
       message.content.every((part) => part.type === "text" && part.text === "") &&
       (message.status?.type === "running" ||
         (clawReplyDue && message.role === "assistant" && thread.messages.at(-1)?.id === message.id)),
@@ -8966,7 +8952,6 @@ const ToolGroupThenCompaction = memo<
 });
 ToolGroupThenCompaction.displayName = "ToolGroupThenCompaction";
 
-// A card for a result the display view sent as a preview loads the rest when opened.
 const withToolCard = (component: ToolCallMessagePartComponent) =>
   withToolConfirmation((props) => <ToolPartWithFullResult Component={component} props={props} />);
 
@@ -9851,7 +9836,6 @@ const AssistantActionBar: FC = () => {
   );
 };
 
-/** The claw writes its conversation, so a claw reply offers copy and read aloud only. */
 const ClawAssistantActionBar: FC = () => {
   const speaking = useAuiState(({ message }) => message.speech != null);
   return (
@@ -9867,7 +9851,6 @@ const ClawAssistantActionBar: FC = () => {
   );
 };
 
-/** Read aloud, and the Stop that ends it. */
 const SpeechButtons: FC = () => {
   const t = useT();
   const ttsEnabled = useVoiceSettingsStore((s) => s.ttsEnabled);
@@ -9974,18 +9957,13 @@ const UserMessageMedia: FC<{ align: SentMessageAlign }> = ({ align }) => (
   </>
 );
 
-/** The claw's current conversation between Send and its reload: the owner's message as a prompt,
- * then the reply's pending state, as Chat shows a sent prompt at once. A message that waits
- * behind a running reply shows in the prompt queue instead. Both copies are built like the
- * UserMessage and AssistantMessage that replace them (the same boxes, footer rows and trailing
- * stops), so the swap changes no height and nothing on screen moves. */
+/** Pending copy of the claw's turn, built like the real messages so the swap moves nothing. */
 const ClawAnsweringTurn: FC = () => {
   const t = useT();
   const answering = useClawAnswering();
   const scrollToBottom = useScrollThreadToBottom();
   const sends = answering?.sends ?? [];
   const ids = sends.flatMap((send) => (send.inboundId ? [send.inboundId] : []));
-  // The conversation's copy takes the send's claw id; it is among the last few messages.
   const shown = useAuiState(({ thread }) => {
     if (ids.length === 0) return "";
     const recent = thread.messages.slice(-40);
@@ -9997,10 +9975,7 @@ const ClawAnsweringTurn: FC = () => {
   useLayoutEffect(() => {
     if (newest) scrollToBottom("auto");
   }, [newest, scrollToBottom]);
-  // The message that replaces a copy on screen takes its place as it is, without the arrival.
   for (const send of visible) if (send.inboundId) shownPrompts.add(send.inboundId);
-  // Until the reply's own message appears, which then shows the same "Working..."; a send the
-  // turn took keeps it due even before the claw's status says the turn runs here.
   const replyDue =
     visible.length > 0 || Boolean((answering?.turnHere || sends.length > 0) && lastRole === "user");
   if (!answering || !replyDue) return null;
@@ -10148,7 +10123,6 @@ const UserActionBar: FC<{ showTime?: boolean }> = ({ showTime }) => {
   const researchActive = useThreadResearchActive();
   const inClawThread = useInClawThread();
   if (inClawThread) {
-    // The claw writes its conversation: no edit, rewind, fork or delete.
     return (
       <UserMessageActionBar showTime={showTime}>
         <CopyButton />
@@ -10331,7 +10305,6 @@ const BranchPicker: FC<BranchPickerPrimitive.Root.Props> = ({
   ...rest
 }) => {
   const t = useT();
-  // A claw conversation has one branch: the claw's.
   const inClawThread = useInClawThread();
   if (inClawThread) return null;
   return (

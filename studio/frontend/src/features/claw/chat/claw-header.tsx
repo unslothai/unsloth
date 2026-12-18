@@ -52,14 +52,9 @@ const DOT: Record<string, string> = {
   error: "bg-destructive",
 };
 
-/** Below this header width, the header's controls show as icons and the tabs as a menu. */
 const COMPACT_BELOW_PX = 620;
-/** Below this one, the conversation menu, New and the approvals button drop their words (their
- * names stay as tooltips), so the claw's name keeps its room. */
 const TIGHT_BELOW_PX = 900;
 
-/** The Claw window's header, in the chat header's slot: who and how it is, its conversations and
- * the switch on the first row; the tabs and a one-line status on the second. */
 export function ClawHeader({
   showMeter,
   browserToggle,
@@ -68,8 +63,7 @@ export function ClawHeader({
   browserToggle: ReactNode;
 }): ReactElement {
   const t = useT();
-  // Narrow by the header's own width, not the window's: a docked browser panel or side panel
-  // takes the room, and the controls must then fold to icons rather than run under it.
+  // Narrow by the header's own width: docked panels take room the window width does not show.
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const width = useWidth(root);
   const isMobile = useIsMobile() || (width > 0 && width < COMPACT_BELOW_PX);
@@ -106,7 +100,6 @@ export function ClawHeader({
   return (
     <div
       ref={setRoot}
-      // Inset as Chat's title menu (6px margin, 10px padding), so the name lines up with the title there.
       className="pointer-events-auto flex w-full min-w-0 flex-col gap-1.5 pl-[calc(6px*var(--ui-space-scale,1))]"
       data-claw-header=""
       data-compact={isMobile ? "" : undefined}
@@ -185,7 +178,6 @@ export function ClawHeader({
           )}
         </div>
       </div>
-      {/* Inset like the name above (pl-2.5), so the tabs start under its first letter. */}
       <div className="flex min-w-0 items-center gap-3 pl-2.5">
         {isMobile ? (
           <Select value={pane} onValueChange={(value) => setPane(value as ClawTab)}>
@@ -221,9 +213,7 @@ export function ClawHeader({
   );
 }
 
-/** The claw's conversation as the model last took it in, out of the model's window: the same
- * figure /context falls back to. Not Chat's estimate of the whole thread, which counts what
- * Studio leaves out when it fits a long conversation to the window. */
+/** Context the model last took in, not Chat's whole-thread estimate. */
 function ClawContextMeter(): ReactElement | null {
   const t = useT();
   const tokens = useClawStore((state) => state.status?.context_tokens ?? null);
@@ -243,7 +233,6 @@ function ClawContextMeter(): ReactElement | null {
   );
 }
 
-/** One line of what matters now: the model, how tools run, Telegram, jobs, approvals. */
 export function ClawStatusStrip({ compact = false }: { compact?: boolean }): ReactElement | null {
   const t = useT();
   const isMobile = useIsMobile() || compact;
@@ -266,8 +255,6 @@ export function ClawStatusStrip({ compact = false }: { compact?: boolean }): Rea
     if (model.state === "loading") {
       items.push(<span key="model">{t("claw.status.modelLoading", { model: label })}</span>);
     } else if (model.state === "idle") {
-      // A model that loads when a message arrives (after Studio's idle unload, say): a normal
-      // state, so neither a warning colour nor something to do.
       items.push(<span key="model">{t("claw.status.modelIdle", { model: label })}</span>);
     } else if (model.state === "none") {
       items.push(
@@ -289,7 +276,6 @@ export function ClawStatusStrip({ compact = false }: { compact?: boolean }): Rea
       );
     }
   }
-  // A phone has room for what needs attention only.
   if (!isMobile || status.access === "full") items.push(
     <button
       key="access"
@@ -302,7 +288,6 @@ export function ClawStatusStrip({ compact = false }: { compact?: boolean }): Rea
     </button>,
   );
   const telegram = status.channels.telegram;
-  // While stopped the claw reads nothing from Telegram, so its state is not shown then.
   if (status.running && telegram.token_set && telegram.paired) {
     const bad = telegram.enabled && !telegram.connected;
     if (!isMobile || bad) items.push(

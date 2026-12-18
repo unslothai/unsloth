@@ -39,7 +39,6 @@ type TrimmedResultState = {
 
 const TrimmedResultContext = createContext<TrimmedResultState | null>(null);
 
-/** Where a card's full result loads early: near the viewport, so images beside the card show. */
 const MEDIA_MARGIN = "600px 0px";
 
 function useNearViewport(
@@ -67,12 +66,7 @@ function useNearViewport(
 
 const noSubscription = () => () => {};
 
-/**
- * A tool card. When the display view sent its result as a preview, the card shows the preview
- * with a notice, and the full result once the card opens (or, for images and widgets shown beside
- * a collapsed card, once it comes near). The tree keeps one shape either way, so a result that
- * loads never remounts an open card.
- */
+/** A tool card showing a result preview until opened; one tree shape so loading never remounts it. */
 export function ToolPartWithFullResult({
   Component,
   props,
@@ -115,10 +109,6 @@ export function ToolPartWithFullResult({
   );
 }
 
-/**
- * Inside an open card: says the result is a preview and loads the rest when it shows; keeps a
- * loaded result while the card stays open.
- */
 export function TrimmedToolResultNotice() {
   const state = useContext(TrimmedResultContext);
   const t = useT();

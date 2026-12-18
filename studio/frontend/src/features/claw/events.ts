@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** The claw's event stream: a pure reducer over the window's state, and the follower that keeps
- * one stream open (reconnecting from the last event seen). */
-
 import type {
   ClawApproval,
   ClawEvent,
@@ -20,17 +17,13 @@ export interface CommandCard {
   kind: "reply" | "notice" | "error" | "help";
 }
 
-/** A message sent from this window, from Send until the conversation shows it. */
 export interface PendingSend {
   clientId: string;
   text: string;
   files: number;
-  /** The claw's id for it, once the send is answered; the conversation's message takes it. */
   inboundId: string | null;
   at: number;
-  /** A reply was running when it was sent, so it waits behind that reply. */
   queued: boolean;
-  /** A turn took it and wrote it to the conversation. */
   saved: boolean;
 }
 
@@ -38,14 +31,11 @@ export interface ClawEventState {
   status: ClawStatus | null;
   pendingSends: PendingSend[];
   commandCards: CommandCard[];
-  /** Deliveries written to the conversation since the window was last looked at. */
   unseen: number;
   lastSeq: number;
-  /** The messages the running turn took: a queue snapshot read before that still lists them. */
   savedIds: string[];
 }
 
-/** What a consumer does beside the state change. */
 export type ClawEffect =
   | { kind: "refetchStatus" }
   | { kind: "historyUpdated" }
@@ -57,7 +47,6 @@ export type ClawEffect =
   | { kind: "approvalSettled"; key: string; outcome: string; by: string | null; decision?: string }
   | { kind: "browserAction"; event: ClawEvent }
   | { kind: "turnFinished"; threadId: string | null; status: string }
-  /** A job or heartbeat run ended: what it left running in the window stops. */
   | { kind: "runEnded"; threadId: string };
 
 export const MAX_CARDS = 6;
@@ -70,7 +59,6 @@ function withStatus(
   return state.status ? { ...state, status: change(state.status) } : state;
 }
 
-/** One event applied to the window's state; never mutates its input. */
 export function applyClawEvent(
   state: ClawEventState,
   event: ClawEvent,
@@ -81,7 +69,6 @@ export function applyClawEvent(
   switch (event.type) {
     case "ping": {
       if (typeof event.seq === "number" && event.seq < state.lastSeq) {
-        // Studio restarted: its numbering began again.
         next = { ...next, lastSeq: event.seq };
         effects.push({ kind: "refetchStatus" });
       }
@@ -91,7 +78,6 @@ export function applyClawEvent(
       break;
     }
     case "notice":
-      // The model went away or came back: the strip says so.
       if (typeof event.model_state === "string") effects.push({ kind: "refetchStatus" });
       break;
     case "status":
@@ -102,7 +88,6 @@ export function applyClawEvent(
       if (event.type === "job_live") effects.push({ kind: "jobsChanged" });
       break;
     case "queue": {
-      // A snapshot read before a turn took a message can arrive after that turn's start.
       const taken = new Set(next.savedIds);
       const queue = ((event.queue as ClawQueued[] | undefined) ?? []).filter(
         (item) => !taken.has(item.inbound_id),
@@ -111,7 +96,6 @@ export function applyClawEvent(
       break;
     }
     case "inbound_saved": {
-      // Taken by a turn: no longer waiting, and in the conversation once it reloads.
       const saved = (event.inbound_ids as string[] | undefined) ?? [];
       const ids = new Set(saved);
       next = withStatus(
@@ -142,14 +126,11 @@ export function applyClawEvent(
       break;
     }
     case "turn_finished": {
-      // The conversation has the messages this turn took by now. A message requeued later
-      // (/retry) waits again.
       next = withStatus({ ...dropSaved(next), savedIds: [] }, (status) => ({
         ...status,
         turn: { active: false, started_at: null, origins: [], run_id: null, thread_id: null },
       }));
       effects.push({ kind: "historyUpdated" });
-      // The conversation's size changed (the context meter).
       effects.push({ kind: "refetchStatus" });
       effects.push({
         kind: "turnFinished",
@@ -271,8 +252,6 @@ export function applyClawEvent(
   return { state: next, effects };
 }
 
-/** The claw answered a send with its id; kept until the conversation shows it. A turn may have
- * taken it already (its inbound_saved came first), and with no id it was not queued at all. */
 export function resolvePendingSend(
   state: Pick<ClawEventState, "pendingSends" | "savedIds">,
   clientId: string,
@@ -287,9 +266,6 @@ export function resolvePendingSend(
   );
 }
 
-/** Drops the sends a turn took (the conversation shows them) or that left the queue unsaved
- * (a turn that failed before writing them): only those still waiting, or not yet answered by
- * the claw, stay. */
 function dropSaved(state: ClawEventState): ClawEventState {
   const queued = new Set((state.status?.queue ?? []).map((item) => item.inbound_id));
   const keep = (send: PendingSend) => !send.saved && (!send.inboundId || queued.has(send.inboundId));
@@ -302,8 +278,6 @@ function addCard(state: ClawEventState, card: CommandCard): ClawEventState {
   return { ...state, commandCards: [...state.commandCards, card].slice(-MAX_CARDS) };
 }
 
-/** A pending approval still waiting for an answer (settled ones linger briefly for "Allowed on
- * Telegram"). */
 export function openApprovals(status: ClawStatus | null): ClawApproval[] {
   return (status?.approvals ?? []).filter((approval) => approval.outcome === null);
 }

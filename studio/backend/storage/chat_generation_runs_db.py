@@ -1073,9 +1073,7 @@ def settle_server_run(
     finish_reason: str | None = None,
     error: str | None = None,
 ) -> dict[str, Any] | None:
-    """Finish a run whose producer writes the reply itself (the claw), and write that reply into its
-    assistant row, in one transaction: a reload never sees a finished run without its content. A
-    run the lease sweeper already settled still gets its content; its producer is the authority."""
+    """Finish a run whose producer writes the reply itself (the claw), and write that reply into its assistant row, in one transaction: a reload never sees a finished run without its content."""
     if status not in TERMINAL_STATUSES:
         raise ValueError(f"Invalid terminal status: {status}")
     conn = _connect()
@@ -1138,9 +1136,7 @@ def settle_server_run(
 
 
 def discard_server_run(run_id: str, *, error: str) -> bool:
-    """Fail a server-written run (if still active) and delete its reply placeholder when nothing was
-    written into it, in one transaction; the deletion leaves a tombstone, as Studio's delete does,
-    so an open tab does not save the placeholder back. True when a placeholder was deleted."""
+    """Fail a server-written run (if still active) and delete its reply placeholder when nothing was written into it, in one transaction; the deletion leaves a tombstone, as Studio's delete does, so an open tab does not save the placeholder back."""
     conn = _connect()
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -1181,8 +1177,7 @@ def discard_server_run(run_id: str, *, error: str) -> bool:
 
 
 def list_server_runs(id_prefix: str) -> list[str]:
-    """Finished runs of a server producer (ids starting with `id_prefix`) whose reply placeholder is
-    still empty: what a restart left behind, for discard_server_run."""
+    """Finished runs of a server producer (ids starting with `id_prefix`) whose reply placeholder is still empty: what a restart left behind, for discard_server_run."""
     conn = _connect()
     try:
         rows = conn.execute(

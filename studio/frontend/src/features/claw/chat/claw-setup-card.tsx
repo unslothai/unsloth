@@ -22,7 +22,6 @@ import { useClawLifecycle } from "./use-claw-lifecycle";
 import { CLAW_PANE_TOP } from "./claw-stage";
 import { useClawView } from "./use-claw-view";
 
-/** The Chat tab before the claw's first start: the few choices that matter, then Start. */
 export function ClawSetupCard(): ReactElement {
   const t = useT();
   const status = useClawStore((state) => state.status);

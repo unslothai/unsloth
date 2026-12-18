@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The Telegram channel: long polling for the paired owner's messages and button presses, and
-sending through the outbox. Only the paired owner, in their private chat, is answered. The chat
-follows the whole conversation: what the owner writes in the Claw window comes back quoted, and
-the replies to it follow."""
+"""The Telegram channel: long polling for the paired owner's messages and button presses, and sending through the outbox."""
 
 from __future__ import annotations
 
@@ -32,15 +29,10 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 OFFSET_STATE_KEY = "telegram_offset"
-# The bot id behind the token, as getMe last answered: replies are queued for it while Telegram
-# cannot be reached, and go out once it can.
 BOT_STATE_KEY = "telegram_bot"
 TYPING_EVERY_S = 4.0
-# Telegram sends an album as one update per photo, the caption with the first.
 ALBUM_WAIT_S = 2.0
-# getMe refused or Telegram unreachable at start: tried again after these, the last repeating.
 CONNECT_RETRY_S = (5, 15, 30, 60, 120, 300)
-# The line above the owner's message from another channel, quoted in the Telegram chat.
 OWNER_LABELS = {"studio": "You, in Unsloth Studio:"}
 CONFLICT_TEXT = (
     "Another program is reading this bot's updates (Telegram 409). Stop it and restart the claw."
@@ -66,7 +58,6 @@ class TelegramChannel(Channel):
         self.polling = asyncio.Event()
         self.polling.set()
 
-    # The paired owner, from the live config: settings and pairing may change while running.
     @property
     def owner_user(self) -> Optional[int]:
         value = (self.claw.config.get("telegram") or {}).get("owner_user_id")
@@ -145,7 +136,6 @@ class TelegramChannel(Channel):
         for item in out.files:
             caption = markdown_to_telegram_html(item.get("caption") or "")
             if utf16_len(caption) > CAPTION_LIMIT:
-                # Too long for a caption: it goes out as a message just before the file.
                 steps += [{"html": chunk} for chunk in render_chunks(item["caption"])]
                 caption = ""
             steps.append({"file": item["path"], "caption": caption})
@@ -238,8 +228,7 @@ class TelegramChannel(Channel):
         }
 
     async def poll_loop(self) -> None:
-        """Connect (retrying with backoff while Telegram refuses or cannot be reached), then read
-        updates until the claw stops."""
+        """Connect (retrying with backoff while Telegram refuses or cannot be reached), then read updates until the claw stops."""
         attempt = 0
         while self.claw.running and not self.connected:
             try:
@@ -252,11 +241,8 @@ class TelegramChannel(Channel):
                 await asyncio.sleep(delay)
                 continue
             self.claw.emit("status", f"Telegram connected as @{self.bot_username}.")
-            # Replies queued while Telegram was away go out now.
             self.claw.delivery.wake(self.name)
             self.claw.lane.wake.set()
-        # Per bot: update ids of one bot mean nothing to another, and a stale higher offset would
-        # make Telegram return nothing.
         offset_key = f"{OFFSET_STATE_KEY}:{self.bot_id}"
         offset = await asyncio.to_thread(store.get_state, offset_key)
         backoff = 1.0
@@ -285,8 +271,7 @@ class TelegramChannel(Channel):
                 try:
                     await self.handle_update(update)
                 except sqlite3.OperationalError as exc:
-                    # Studio's database is busy: keep the offset, so Telegram sends this update
-                    # again instead of the message being lost. Its queue key makes that safe.
+                    # Database busy: keep the offset so Telegram resends the update (its queue key dedupes).
                     logger.warning("claw: database busy, reading the update again: %s", exc)
                     await asyncio.sleep(2)
                     break
@@ -336,7 +321,6 @@ class TelegramChannel(Channel):
         await self.claw.receive(
             Inbound(
                 channel = self.name,
-                # Telegram redelivers an unacknowledged update with the same update_id (per bot).
                 key = f"tg:{self.bot_id}:{update.get('update_id')}",
                 text = text,
                 files = files,
@@ -367,7 +351,6 @@ class TelegramChannel(Channel):
         if query.get("id"):
             await self.client.answer_callback_query(str(query["id"]), answer)
         if expired and message.get("message_id") and self.owner_chat is not None:
-            # A prompt from before a restart: its call is gone.
             await self.client.edit_message_text(
                 self.owner_chat, int(message["message_id"]), "Expired: this request is gone."
             )
@@ -421,9 +404,6 @@ def _token_key(token: str) -> str:
 
 
 def _refused(exc: Exception) -> bool:
-    """Whether a send failed for good: Telegram refused the content itself (a bad request, a file
-    too large), or the file to send is gone. A blocked bot (403), a missing chat or an outage is
-    about reaching the owner: that waits and goes out once Telegram takes it."""
     from core.claw.channels.telegram import TelegramError
 
     if not isinstance(exc, TelegramError):

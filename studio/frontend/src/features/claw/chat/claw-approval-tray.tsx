@@ -17,10 +17,8 @@ import { useNow } from "../use-now";
 import { elapsedLabel } from "./claw-state";
 import { useClawView } from "./use-claw-view";
 
-// One empty list: a selector that returns a fresh [] each call re-renders without end.
 const NO_APPROVALS: ClawApproval[] = [];
 
-/** "Allowed on Telegram" and the like, for an answer given elsewhere. */
 function settledLabel(approval: ClawApproval, t: ReturnType<typeof useT>): string {
   if (approval.outcome === "allowed" || approval.outcome === "denied") {
     const verb = approval.outcome === "allowed" ? "allowed" : "denied";
@@ -105,8 +103,6 @@ export function ApprovalItem({ approval }: { approval: ClawApproval }): ReactEle
   );
 }
 
-/** Every request waiting for the owner (job and browser ones too), from the header. Shown only
- * while something waits: a settled request is told in its card in the conversation. */
 export function ClawApprovalTray({ compact = false }: { compact?: boolean }): ReactElement | null {
   const t = useT();
   const approvals = useClawStore((state) => state.status?.approvals ?? NO_APPROVALS);

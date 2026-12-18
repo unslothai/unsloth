@@ -14,7 +14,6 @@ import type { PendingSend } from "../events";
 import { clawMessagePlaces } from "../queue";
 import { refreshClawStatus, useClawStore } from "../store";
 
-/** The claw's queue in the shape of Chat's prompt queue, for Chat's own list above the composer. */
 export interface ClawPromptQueue {
   entry: PromptQueueUIEntry;
   items: PromptQueueUIItem[];
@@ -36,8 +35,6 @@ function usePlaces() {
   );
 }
 
-/** A waiting message is withdrawn before its turn, from either channel; one a turn already took
- * is answered now, and Stop ends that reply. */
 function withdraw(inboundId: string): void {
   const store = useClawStore.getState();
   store.setWithdrawing(inboundId, true);
@@ -56,8 +53,6 @@ function withdraw(inboundId: string): void {
     .finally(() => useClawStore.getState().setWithdrawing(inboundId, false));
 }
 
-/** Messages waiting behind the running reply in the claw's current conversation; null elsewhere
- * (Chat's own queue shows there). Empty while no reply runs: a message is answered at once then. */
 export function useClawPromptQueue(): ClawPromptQueue | null {
   const thread = useClawThread();
   const { waiting } = usePlaces();
@@ -75,7 +70,6 @@ export function useClawPromptQueue(): ClawPromptQueue | null {
         status: index === 0 ? "next" : "queued",
         threadIds: thread ? [thread.threadId] : [],
         canEdit: false,
-        // Until this window's send reaches the claw, there is nothing to withdraw yet.
         canRemove: item.inboundId !== null,
       })),
     [waiting, thread, t],
@@ -128,8 +122,6 @@ export function useClawPromptQueue(): ClawPromptQueue | null {
   };
 }
 
-/** In the claw's current conversation (null elsewhere): this window's sends the claw is taking
- * now, which the conversation shows before it reloads, and whether a turn is answering there. */
 export function useClawAnswering(): { sends: PendingSend[]; turnHere: boolean } | null {
   const thread = useClawThread();
   const { answering } = usePlaces();
@@ -143,8 +135,6 @@ export function useClawAnswering(): { sends: PendingSend[]; turnHere: boolean } 
   );
 }
 
-/** In the claw's current conversation, a reply is on its way: a turn answers here, or one of
- * this window's sends is being answered. */
 export function useClawReplyDue(): boolean {
   const answering = useClawAnswering();
   return Boolean(answering && (answering.turnHere || answering.sends.length > 0));

@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""What a channel is to the claw: a way the owner reaches it (Telegram, the Claw window in
-Studio). Every channel feeds one inbound queue and one conversation; a push channel (one that
-delivers to the owner's device) also has a durable outbox. A new platform is one Channel subclass,
-a config block and a status block."""
+"""What a channel is to the claw: a way the owner reaches it (Telegram, the Claw window in Studio)."""
 
 from __future__ import annotations
 
@@ -17,24 +14,19 @@ if TYPE_CHECKING:
 
 @dataclass(frozen = True)
 class Inbound:
-    """One owner message as a channel received it."""
 
     channel: str
-    # Idempotency: the same key arriving twice is queued once ("tg:<bot>:<update>", "studio:<id>").
     key: str
     text: str
     files: list[dict] = field(default_factory = list)
     reply_to: Optional[dict] = None
     sent_at: int = 0
-    # Channel-specific: Telegram's {"bot_id", "chat_id", "message_id"}.
     address: dict = field(default_factory = dict)
-    # Telegram albums arrive as one update per photo: wait this long so one turn sees them all.
     settle_s: float = 0.0
 
 
 @dataclass(frozen = True)
 class Outgoing:
-    """Something for the owner, before a channel renders it."""
 
     kind: str  # "reply" | "notice" | "delivery" | "owner" (the owner's message from `channel`)
     text: str
@@ -53,9 +45,6 @@ class ChannelRefused(Exception):
 
 class Channel:
     name: ClassVar[str]
-    # True: delivers to the owner's device through the durable outbox, and follows every chat turn
-    # while bound (the owner's messages from other channels, typing, interim texts, the reply).
-    # False: the owner reads the conversation itself.
     pushes: ClassVar[bool]
 
     async def start(self) -> None:
@@ -90,9 +79,7 @@ class Channel:
         kind: str = "info",
         action: Optional[str] = None,
     ) -> None:
-        """A system line for the owner, best effort. `kind` ("turn", "model", "info") lets a
-        channel that keeps notices drop them once they stop being true; `action` ("retry") is
-        what the owner can do about it."""
+        """A system line for the owner, best effort."""
 
     async def typing(self, on: bool) -> None:
         pass

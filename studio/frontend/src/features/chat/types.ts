@@ -62,7 +62,6 @@ export interface ThreadRecord {
   scheduledTaskId?: string | null;
   sleepUntil?: number | null;
   sleepEvent?: "run" | null;
-  /** Server-set: the Studio feature whose project holds this chat ("claw"), shown in its own window. */
   systemProject?: string | null;
   /** this chat's own settings, applied when it is opened; absent means the global ones. */
   settings?:

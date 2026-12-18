@@ -19,8 +19,7 @@ import { ShieldAlertGlyph } from "@/lib/shield-alert-icon";
 import { useClawStore } from "../store";
 import { ChoiceRow } from "./settings-ui";
 
-/** Where the claw's tools run; full access only after a confirmation that says what it reaches.
- * The claw's own words: its approvals still apply with full access, unlike Chat's Full access. */
+/** Unlike Chat's Full access, the claw's approvals still apply with full access. */
 export function ClawAccessChoice({
   value,
   onChange,

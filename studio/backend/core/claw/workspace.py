@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Persona and memory files in the claw home, the Claw project that gives tools their workspace,
-and the per-job files."""
+"""Persona and memory files in the claw home, the Claw project that gives tools their workspace, and the per-job files."""
 
 from __future__ import annotations
 
@@ -20,8 +19,6 @@ from core.claw.config import _write_private, claw_home
 PROJECT_STATE_KEY = "project_id"
 PROJECT_NAME = "Claw"
 
-# The agent's own files, kept in its workspace where it reads and edits them with its file tools,
-# as OpenClaw does. (file, byte cap in the prompt), in prompt order.
 PERSONA_FILES: tuple[tuple[str, int], ...] = (
     ("IDENTITY.md", 1024),
     ("SOUL.md", 4096),
@@ -113,7 +110,6 @@ def seed_templates() -> list[str]:
 
 
 def _read(name: str) -> str:
-    """One of the agent's files, read without following links; "" when absent."""
     try:
         data = read_file(name, 1 << 20)
     except OSError:
@@ -122,8 +118,6 @@ def _read(name: str) -> str:
 
 
 def _write(name: str, text: str) -> None:
-    """Studio's confined write, as edit_file's: atomic, and a planted link is replaced, not
-    followed."""
     from core.inference import file_history
 
     root = workspace_dir()
@@ -158,7 +152,6 @@ def persona_sections(include_memory: bool) -> list[tuple[str, str]]:
 
 
 def identity_name() -> Optional[str]:
-    """The claw's name from IDENTITY.md ("- Name: Jarvis"), if it has one."""
     for line in _read("IDENTITY.md").splitlines():
         match = re.match(r"^\s*[-*]?\s*\**name\**\s*:\s*(.+?)\s*$", line, flags = re.IGNORECASE)
         if match and match.group(1).strip("*_ "):
@@ -170,7 +163,6 @@ _TASK_RE = re.compile(r"^\s*[-*]\s*\[( |x|X)\]\s*(.+?)\s*$")
 
 
 def heartbeat_tasks() -> list[str]:
-    """Unchecked items under `## Active`."""
     active = _section(_read(HEARTBEAT_FILE), "Active")
     tasks = []
     for line in active.splitlines():
@@ -209,7 +201,6 @@ def heartbeat_done(task: str) -> str:
         return "Error: there are no active heartbeat tasks."
     wanted = " ".join((task or "").split()).lower()
     listing = "; ".join(tasks)
-    # By text only: a position shifts as soon as one task is done.
     if wanted.isdigit():
         return f"Error: name the task by its text, not a number. Active tasks: {listing}"
     scored = [
@@ -330,11 +321,7 @@ def remove_job_files(slug: str) -> None:
 
 
 def write_new_file(rel: str, data: bytes) -> str:
-    """Create `rel` inside the workspace without following a link at any step and without
-    replacing anything: a taken name becomes name-1, name-2... Returns the path written.
-
-    The workspace is writable by sandboxed tools, so the backend never writes there by a plain
-    path (a planted symlink would redirect it); this is edit_file's confined create."""
+    """Create `rel` inside the workspace without following a link at any step and without replacing anything: a taken name becomes name-1, name-2..."""
     import posixpath
 
     from core.inference import file_history
@@ -374,8 +361,7 @@ def write_new_file(rel: str, data: bytes) -> str:
 
 
 def read_file(rel: str, limit: int) -> Optional[bytes]:
-    """A workspace file's bytes, or None past `limit`. Links are never followed where the OS
-    allows (see write_new_file); elsewhere the opened file's real location must be inside."""
+    """A workspace file's bytes, or None past `limit`."""
     from core.inference import file_history
     from utils.paths.path_utils import _opened_path
 
@@ -397,7 +383,6 @@ def read_file(rel: str, limit: int) -> Optional[bytes]:
         if dir_fd is None:
             real = _opened_path(handle.fileno())
             if real is None:
-                # By name, so it must still be the file that was opened.
                 real = os.path.realpath(full)
                 same = os.stat(real)
                 if (same.st_dev, same.st_ino) != (info.st_dev, info.st_ino):
@@ -424,7 +409,6 @@ def ensure_project() -> dict:
                 "instructions": "",
                 "mcpServerIds": None,
                 "archived": False,
-                # Studio's own: kept out of Projects, the chat sidebar and chat search.
                 "system": "claw",
                 "createdAt": now,
                 "updatedAt": now,
@@ -443,7 +427,6 @@ def session_id() -> Optional[str]:
 
 
 def workspace_dir() -> Optional[str]:
-    """The sandbox cwd tools see, resolved the same way the tool executor resolves it."""
     sid = session_id()
     if not sid:
         return None

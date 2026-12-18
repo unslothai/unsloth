@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The chat lane: one turn at a time over the one inbound queue every channel feeds. A turn
-answers the oldest queued message's conversation together with the messages after it there, from
-any channel. The window always shows the turn through its live run. Every bound push channel
-follows it too, whichever channel the owner wrote on: the owner's messages from the others, quoted,
-then the reply and the turn's notices, so each channel reads as the same conversation."""
+"""The chat lane: one turn at a time over the one inbound queue every channel feeds."""
 
 from __future__ import annotations
 
@@ -43,14 +39,11 @@ class ChatLane:
         self.turn_active = False
         self.turn_started = 0.0
         self.origins: list[str] = []
-        # The push channels following this turn: every bound one at its start.
         self.reach: list[str] = []
         self.thread_id: Optional[str] = None
         self.mirror: Optional[RunMirror] = None
         self.stop_requested = False
-        # Channels told this turn that their new message waits (see receive).
         self.acked: set[str] = set()
-        # Texts of this turn sent before its end (see live_text).
         self.live_count = 0
         self.live_sent = False
         self.live_queue: Optional[asyncio.Future] = None
@@ -76,7 +69,6 @@ class ChatLane:
     async def loop(self) -> None:
         claw = self.claw
         while claw.running:
-            # Cleared before looking, so a message that lands during a turn wakes the next pass.
             self.wake.clear()
             await claw.conversation.drain_deliveries()
             queued = await asyncio.to_thread(store.queued_inbound, claw.telegram_binding())
@@ -87,8 +79,6 @@ class ChatLane:
 
     async def chat_turn(self, queued: list[dict]) -> None:
         claw = self.claw
-        # One turn answers one conversation: the oldest queued message's, with the messages that
-        # follow it there. Messages sent after a /new get the next turn.
         sent_in = queued[0].get("threadId")
         batch = []
         for item in queued:
@@ -113,7 +103,6 @@ class ChatLane:
         reach = self.reach = [channel.name for channel in pushed]
         for channel in pushed:
             await channel.typing(True)
-        # What the last turn reported (stopped, failed) is over now.
         await claw.studio.clear("turn")
         claw.emit_queue()
         try:
@@ -126,8 +115,6 @@ class ChatLane:
                 if await asyncio.to_thread(claw.conversation.save_user_message, item, thread_id):
                     await self.show_elsewhere(item, context.workspace)
             claw.emit("inbound_saved", thread_id = thread_id, inbound_ids = ids)
-            # The window shows the turn as under way now; its run (run_id) may start only after
-            # the model is ready, which can take a while.
             claw.emit(
                 "turn_started",
                 run_id = None,
@@ -163,7 +150,6 @@ class ChatLane:
                 claw.delivery.wake(entry["channel"])
             usage = result.usage or {}
             if usage.get("prompt_tokens"):
-                # What the conversation occupied after this reply: /context falls back to it.
                 await asyncio.to_thread(
                     store.set_state,
                     USAGE_PREFIX + thread_id,
@@ -183,13 +169,11 @@ class ChatLane:
             claw.emit("turn_finished", thread_id = thread_id, status = "completed")
         except TurnFailed as failure:
             if failure.code == "cancelled" and not claw.running:
-                # Shutdown, not /stop: the next start answers.
                 if self.mirror is not None:
                     self.mirror.discard_now("The claw stopped.")
                 raise asyncio.CancelledError from None
             if failure.code == "cancelled":
                 if self.mirror is not None:
-                    # What was streamed stays, marked stopped, as Chat keeps a stopped reply.
                     await self.mirror.settle(
                         "cancelled",
                         failure.partial,
@@ -197,16 +181,12 @@ class ChatLane:
                         finish_reason = "cancelled",
                     )
                 await asyncio.to_thread(store.mark_inbound, ids, "done")
-                # Nothing waits for a model any more: its window notice goes, and comes back if
-                # the next message waits again.
                 await claw.studio.clear("model")
                 claw.models.notice_state = None
                 await claw.delivery.notify(
                     "[claw] Stopped.",
                     origins = reach,
                     kind = "turn",
-                    # The window marks a kept reply stopped in the thread, as Chat does; a card
-                    # would repeat it. Stopped before a reply opened, the card is all it shows.
                     window_text = "" if self.mirror is not None else "Reply stopped.",
                 )
                 claw.emit("notice", "Turn cancelled.")
@@ -221,14 +201,12 @@ class ChatLane:
                     durable = True,
                     kind = "turn",
                     action = "retry",
-                    # The window offers Retry, and keeps the error code out of the sentence.
                     window_text = f"Couldn't reply: {failure.message[:300].rstrip('.')}.",
                 )
                 claw.emit("error", f"Turn failed: {failure.code}: {failure.message}")
                 claw.emit("turn_finished", thread_id = self.thread_id, status = "failed")
         except asyncio.CancelledError:
             if not claw.running or _task_cancelling():
-                # Shutting down: the next start answers what was not answered yet.
                 if self.mirror is not None:
                     self.mirror.discard_now("The claw stopped.")
                 raise
@@ -280,13 +258,11 @@ class ChatLane:
             self.mirror = None
 
     async def answer(self, thread_id: str, context: "ClawContext", batch: list[dict]):
-        """Run the turn until it answers, waiting for the model and retrying transient failures.
-        Returns the result, with self.mirror holding its live run; raises TurnFailed."""
+        """Run the turn until it answers, waiting for the model and retrying transient failures."""
         claw = self.claw
         attempt = 0
         with_tools = True
         while True:
-            # A fresh event per attempt: Studio's gate refuses to start under a set one.
             cancel = claw.cancel_event("chat")
             self.cancel = cancel
             if self.stop_requested:
@@ -300,7 +276,6 @@ class ChatLane:
                 await self._discard(failure.message)
                 context.files.clear()
                 if failure.code == "mcp_unavailable" and context.mcp:
-                    # Answer without them rather than not at all.
                     unreachable = claw.mcp_names(context.mcp)
                     servers = ", ".join(unreachable) or "MCP"
                     context.mcp = ()
@@ -316,8 +291,6 @@ class ChatLane:
                     )
                     continue
                 if failure.code == "failed" and with_tools:
-                    # A replayed tool call the chat template rejects must not break the chat for
-                    # good.
                     with_tools = False
                     claw.emit("notice", "Turn failed; retrying with text-only history.")
                     continue
@@ -347,9 +320,7 @@ class ChatLane:
         history = await asyncio.to_thread(
             lambda: prompt.history_messages(thread_id, with_tools = with_tools)
         )
-        # Answer the conversation up to its last message from the owner. A reply after it was
-        # saved but never sent (a restart, or /retry after Telegram refused it) is answered
-        # again, and the new reply becomes its sibling, as Regenerate does in the Chat UI.
+        # Answer up to the owner's last message; an unsent saved reply is regenerated as a sibling.
         while history and history[-1]["role"] != "user":
             history.pop()
         if not history:
@@ -390,17 +361,13 @@ class ChatLane:
             model = model,
             timezone = claw.timezone,
             cancel_event = cancel,
-            # No wall-clock limit: the owner is there to /stop, and a stalled stream fails anyway.
             timeout_s = None,
             sampling = await asyncio.to_thread(chat_sampling, thread_id, model),
             extra_fields = {
                 "thread_id": thread_id,
-                # With thread_id it keys Studio's file history, so Rewind restores what tools
-                # changed.
                 "user_message_id": queued[-1]["id"],
                 "max_tool_calls_per_message": self.chat_tool_calls(),
                 "session_id": workspace.session_id(),
-                # Compacted as Chat does with auto-compaction on: the server's policy, at the limit.
                 "context_overflow": "truncate_oldest",
                 # The replayed calls came from Studio's own tool loop, not a client contract.
                 **({"studio_tool_history": True} if prompt.has_tool_history(history) else {}),
@@ -421,10 +388,7 @@ class ChatLane:
             return DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
 
     def live_text(self, text: str) -> None:
-        """A text the model wrote before a tool call goes out now, to the push channels following
-        the turn, as its own message (as Hermes agent sends interim messages), and leaves
-        the final reply. Queued in order through the outbox, so a restart cannot lose it. The
-        window sees it in the live run."""
+        """A text the model wrote before a tool call goes out now, to the push channels following the turn, as its own message (as Hermes agent sends interim messages), and leaves the final reply."""
         self.live_count += 1
         text = final_text(text).strip()
         if not text:
@@ -446,9 +410,7 @@ class ChatLane:
         self.claw.emit("reply", text)
 
     async def show_elsewhere(self, item: dict, workspace: Optional[str]) -> None:
-        """An owner message, once it is in the conversation, goes to the push channels following
-        the turn that it was not written on, with its files, ahead of the reply in their outbox. A
-        bot cannot post as the owner, so the channel shows it quoted under a label."""
+        """An owner message, once it is in the conversation, goes to the push channels following the turn that it was not written on, with its files, ahead of the reply in their outbox."""
         written_on = item.get("channel") or "telegram"
         others = [name for name in self.reach if name != written_on]
         if not others:
@@ -488,13 +450,11 @@ def final_text(text: str) -> str:
 
 
 def reply_text(result, sent: int = 0) -> str:
-    """Every text of the turn in order, as Chat shows it, past the first `sent` that already went
-    out mid-turn: an answer written before a last tool call belongs to the reply too."""
+    """Every text of the turn in order, as Chat shows it, past the first `sent` that already went out mid-turn: an answer written before a last tool call belongs to the reply too."""
     texts = [part.get("text") for part in result.steps if part.get("type") == "text"][sent:]
     segments = (final_text(text).strip() for text in [*texts, result.content])
     return "\n\n".join(segment for segment in segments if segment)
 
 
 def _file_view(item: dict) -> dict:
-    """A sent file as the window lists it (no host path)."""
     return {key: item.get(key) for key in ("id", "name", "mime", "size", "caption") if key in item}

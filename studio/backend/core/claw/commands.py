@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Slash commands, the same from every channel. They are answered without the model, at the
-channel that sent them, and never enter the conversation."""
+"""Slash commands, the same from every channel."""
 
 from __future__ import annotations
 
@@ -16,7 +15,6 @@ from core.claw import jobs, store, workspace
 if TYPE_CHECKING:
     from core.claw.service import ClawService
 
-# reply(text, markdown=False): one line back to whoever sent the command.
 Reply = Callable[..., Awaitable[None]]
 
 HELP = (
@@ -108,7 +106,6 @@ class CommandRouter:
             await reply(await claw.retry())
         elif command == "/new":
             await claw.new_conversation(origin)
-            # The window shows the empty conversation, as Chat's New chat does: nothing to say.
             if origin != "studio":
                 await reply("Started a fresh conversation. The old one stays in the Claw window.")
         elif command == "/heartbeat":

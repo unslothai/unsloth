@@ -6,12 +6,10 @@ import { useCallback, useMemo } from "react";
 import { type ClawTab, validateClawSearch } from "../claw-search";
 import { type ClawSettingsSection, useClawStore } from "../store";
 
-/** The Claw window's open tab and conversation, from /claw's search (these render only there). */
 export function useClawView(): {
   pane: ClawTab;
   conversation: string | null;
   setPane: (pane: ClawTab) => void;
-  /** The Settings tab, scrolled to one section, which it highlights briefly. */
   openSettings: (section: ClawSettingsSection) => void;
   openConversation: (threadId: string | null, pane?: ClawTab) => void;
 } {

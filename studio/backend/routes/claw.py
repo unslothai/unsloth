@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The claw's API, for the Claw window and `unsloth claw`: lifecycle and status, the event stream,
-messages and commands from the window, settings, Telegram setup, jobs, memory files, attachments,
-approvals and the browser host. The signed-in owner only; API keys are refused."""
+"""The claw's API, for the Claw window and `unsloth claw`: lifecycle and status, the event stream, messages and commands from the window, settings, Telegram setup, jobs, memory files, attachments, approvals and the browser host."""
 
 from __future__ import annotations
 
@@ -22,7 +20,6 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
 
-# The memory files the window edits, in the order it lists them.
 from core.claw.workspace import TEMPLATES as MEMORY_FILES
 
 router = APIRouter()
@@ -30,7 +27,6 @@ router = APIRouter()
 _PING_S = 15.0
 MAX_FILES = 10
 MAX_FILE_BYTES = 50 * 1024 * 1024
-# What a memory file may hold at all; past its prompt cap the claw reads it cut.
 MAX_MEMORY_FILE_BYTES = 256 * 1024
 
 
@@ -49,7 +45,6 @@ class StopRequest(_Body):
 
 
 class TokenRequest(_Body):
-    # Checked by the route, which says what a token looks like rather than a validator's text.
     token: str = Field(max_length = 200)
 
 
@@ -88,7 +83,6 @@ class QuestionSettled(_Body):
 
 
 def _require_owner(via_api_key: bool) -> None:
-    """The claw acts as the owner with tools and the owner's bot: signed-in owner only, no API keys."""
     from utils.account_context import is_owner_context
 
     if via_api_key:
@@ -112,7 +106,6 @@ def _service(request: Request):
     return get_service(request.app)
 
 
-# Lifecycle and status
 
 
 @router.get("/status")
@@ -154,7 +147,6 @@ async def claw_stop(
 ):
     from core.claw.service import ClawConflict
     try:
-        # From the window (no lease): stop whatever runs, and keep it off at Studio's start.
         return await _service(request).stop(payload.lease_id, disable = payload.lease_id is None)
     except ClawConflict as exc:
         raise HTTPException(status_code = 409, detail = str(exc)) from None
@@ -193,7 +185,6 @@ async def claw_events(
     )
 
 
-# The window as a channel
 
 
 @router.post("/messages")
@@ -255,8 +246,6 @@ async def claw_message(
 
 
 async def _command(service, text: str, client_id: str) -> dict:
-    """A slash command from the window: replies made before it returns come back in the response;
-    later ones (a model load finishing) as `command_reply` events."""
     replies: list[tuple[str, bool]] = []
     answered = False
 
@@ -354,7 +343,6 @@ async def claw_conversations(
                 {
                     "thread_id": thread["id"],
                     "title": thread.get("title"),
-                    # False until the window titles it; the menu shows its first message meanwhile.
                     "titled": titled,
                     "opening": None if titled else titles.opening(thread["id"])["user"],
                     "created_at": thread.get("createdAt"),
@@ -371,7 +359,6 @@ async def claw_conversations(
 
 
 def _listed_thread(thread_id: str) -> dict:
-    """A conversation the menu lists; a job's run (archived) or a user's chat is not one."""
     from core.claw import store, workspace
     from storage import studio_db
 
@@ -444,7 +431,6 @@ async def claw_delete_conversation(
     return {"deleted": True}
 
 
-# Settings
 
 
 @router.get("/settings")
@@ -496,7 +482,6 @@ def _validation_text(exc) -> str:
     return "; ".join(parts) or "Invalid settings."
 
 
-# Telegram
 
 
 @router.put("/telegram/token")
@@ -541,7 +526,6 @@ async def claw_set_token(
 
 
 def _save_token(token: str, bot_id, username: str) -> None:
-    """Store the token; a token of another bot clears the pairing made with the old one."""
     from core.claw import config as claw_config
     from core.claw import store
     from core.claw.channels.telegram_channel import BOT_STATE_KEY, _token_key
@@ -643,7 +627,6 @@ async def claw_unpair(request: Request, subject: str = Depends(owner)):
     return {"unpaired": True}
 
 
-# Jobs
 
 
 @router.get("/jobs")
@@ -720,7 +703,6 @@ def _manage_job(action: str, slug: str, tz: str) -> str:
 
     message = jobs.manage({"action": action, "name": slug}, tz)
     if message.startswith("Error: "):
-        # Nothing changed: the heartbeat has no tasks to run, or is not paused or deleted here.
         raise HTTPException(status_code = 409, detail = message.removeprefix("Error: "))
     return message
 
@@ -799,7 +781,6 @@ async def claw_job_delete(
     return {"message": message}
 
 
-# Memory files
 
 
 def _workspace_ready() -> str:
@@ -902,7 +883,6 @@ async def claw_write_file(
     return await asyncio.to_thread(write)
 
 
-# Attachments
 
 
 @router.get("/attachments/workspace/{path:path}")
@@ -980,7 +960,6 @@ def _bytes_response(data: bytes, name: str) -> Response:
     )
 
 
-# Approvals
 
 
 @router.get("/approvals")
@@ -999,7 +978,6 @@ async def claw_decide(
     return {"result": "done" if result == "done" else "stale"}
 
 
-# Browser host
 
 
 @router.post("/browser/host")

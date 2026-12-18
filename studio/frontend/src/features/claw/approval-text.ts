@@ -6,8 +6,6 @@ import type { ClawApproval } from "./types";
 export type ApprovalActionId = "terminal" | "python" | "editFile" | "webSearch" | "mcp" | "browser" | "other";
 export type ApprovalOriginId = "chat" | "job" | "heartbeat" | "browser";
 
-/** What an approval asks to do, as the id of its wording (claw.approvals.action.<id>) and the
- * values it takes, instead of the tool's internal name. */
 export function approvalAction(
   approval: Pick<ClawApproval, "kind" | "tool">,
 ): { id: ApprovalActionId; values?: Record<string, string> } {
@@ -22,7 +20,6 @@ export function approvalAction(
   return { id: "other", values: { tool } };
 }
 
-/** Where an approval came from: the id of its wording (claw.approvals.origin.<id>) and values. */
 export function approvalOrigin(
   approval: Pick<ClawApproval, "kind" | "origin">,
 ): { id: ApprovalOriginId; values?: Record<string, string> } {

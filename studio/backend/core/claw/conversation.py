@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The claw's conversation: one current Studio chat thread in the Claw project, shared by every
-channel, rotated by /new. The ones left behind stay in Studio, where search_past_conversations
-finds them."""
+"""The claw's conversation: one current Studio chat thread in the Claw project, shared by every channel, rotated by /new."""
 
 from __future__ import annotations
 
@@ -24,10 +22,7 @@ THREAD_STATE_KEY = "thread_id"
 THREAD_OWNER_KEY = "thread_owner"
 USAGE_PREFIX = "usage:"
 LAST_INBOUND_KEY = "last_inbound_ms"
-# Job and heartbeat reports waiting to be written into the conversation between turns.
 DELIVERIES_KEY = "pending_deliveries"
-# Job runs add to that list from worker threads while the lane drains it: one read-modify-write at
-# a time, or the last writer drops the other's report.
 _deliveries_lock = threading.Lock()
 
 
@@ -73,9 +68,7 @@ class Conversation:
         from storage import studio_db
 
         thread_id = store.get_state(THREAD_STATE_KEY)
-        # A different Telegram account never inherits someone else's conversations (it could read
-        # them back with search_conversation or search_past_conversations). Pairing a first
-        # account, or unpairing, keeps them: the window's owner is the same person throughout.
+        # Another Telegram account never inherits conversations (search tools could read them back).
         stored, current = store.get_state(THREAD_OWNER_KEY), self.owner_key()
         if thread_id and studio_db.get_chat_thread(thread_id):
             if stored is None or current is None or stored == current:
@@ -83,7 +76,6 @@ class Conversation:
                     store.set_state(THREAD_OWNER_KEY, current)
                 return thread_id
         if stored is not None and current is not None and stored != current:
-            # Nor its earlier ones: the conversations before this account are not searched.
             store.set_state(SINCE_KEY, store.now_ms())
         return self.new_thread()
 
@@ -121,8 +113,7 @@ class Conversation:
         """Write an owner message into the conversation; False when it is there already."""
         from storage import studio_db
 
-        # The Studio message takes the inbound message's id: saving it again (a turn that is
-        # answered again after a restart or /retry) finds it instead of adding a second copy.
+        # Same id as the inbound message, so a re-answered turn finds it instead of duplicating it.
         if studio_db.get_chat_message(thread_id, inbound["id"]) is not None:
             return False
         previous = store.get_state(LAST_INBOUND_KEY)
@@ -156,8 +147,7 @@ class Conversation:
             store.set_state(DELIVERIES_KEY, [*store.get_state(DELIVERIES_KEY, []), *items])
 
     async def drain_deliveries(self) -> None:
-        """Write waiting reports into the current conversation, between turns only: one written
-        beside a reply in flight would fork the branch."""
+        """Write waiting reports into the current conversation, between turns only: one written beside a reply in flight would fork the branch."""
         items = await asyncio.to_thread(store.get_state, DELIVERIES_KEY, [])
         if not items:
             return
@@ -200,8 +190,7 @@ class Conversation:
         return branch[-1]["id"] if branch else None
 
     async def count_tokens(self, body: dict, context: "ClawContext") -> tuple[Optional[int], Any]:
-        """Studio's own count route, called in-process with the claw's tools active, so the
-        breakdown includes them as the next turn would send them."""
+        """Studio's own count route, called in-process with the claw's tools active, so the breakdown includes them as the next turn would send them."""
         from fastapi import HTTPException
 
         from core.claw import tools as claw_tools
@@ -226,15 +215,13 @@ class Conversation:
             return None, str(exc)
         finally:
             claw_tools.deactivate(token)
-        # The route answers with a JSONResponse; the UI reads the same body.
         try:
             return result.status_code, json.loads(bytes(result.body))
         except ValueError:
             return result.status_code, None
 
     async def context_report(self) -> str:
-        """The conversation's size as Studio's context meter counts it: the request the next turn
-        would send, counted by the loaded model's own template and tokenizer."""
+        """The conversation's size as Studio's context meter counts it: the request the next turn would send, counted by the loaded model's own template and tokenizer."""
         claw = self.claw
         state = await claw.models.model_state()
         window = state.get("context")
@@ -250,7 +237,6 @@ class Conversation:
             "messages": messages,
             "thread_id": thread_id,
             "session_id": workspace.session_id(),
-            # As the turn sends it, so a compacted conversation counts as the model sees it.
             "context_overflow": "truncate_oldest",
             "breakdown": True,
             **claw.tool_fields("chat", state.get("vision", False)),

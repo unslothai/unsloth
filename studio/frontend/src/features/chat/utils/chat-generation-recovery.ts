@@ -961,8 +961,6 @@ export function isServerActiveGenerationRun(runId: string): boolean {
   return serverActiveGenerationRuns.has(runId);
 }
 
-/** A stored reply whose run this tab cannot yet vouch for: unfinished in storage, but neither
- *  streamed here nor named by this tab's last /chat-runs/active read for its thread. */
 export function hasUnconfirmedLiveRun(
   threadId: string,
   messages: readonly { role: string; metadata?: unknown }[],
@@ -983,9 +981,7 @@ export function hasUnconfirmedLiveRun(
   });
 }
 
-/** Re-reads the thread's active runs when a stored reply names a run started after this tab's
- *  last read (a run another tab or a server producer began since): without it the reply reads as
- *  interrupted ("An error occurred") until the next read. A failed read is "unknown", not "none". */
+/** Re-reads active runs when a stored reply names a newer run, else it reads as interrupted. */
 export async function confirmLiveRuns(
   threadId: string,
   messages: readonly { role: string; metadata?: unknown }[],

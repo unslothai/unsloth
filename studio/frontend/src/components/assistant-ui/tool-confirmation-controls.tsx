@@ -57,8 +57,6 @@ export function ToolConfirmationControls({
       ? s.toolConfirmations[toolCallId]
       : undefined,
   );
-  // The claw answers from its own settings: no grant here outlives this one call, and its tool
-  // access is a claw setting.
   const inClawThread = useInClawThread();
   const fullAccessAllowed = useFullAccessAllowed() && !inClawThread;
   const permissionMode = useChatRuntimeStore((s) =>

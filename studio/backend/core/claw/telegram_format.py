@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Model Markdown to Telegram Bot API HTML, split into messages Telegram accepts.
-
-Markdown is parsed with markdown-it (CommonMark with tables and strikethrough), so a reply reads
-on the phone as it does in Studio's chat. Telegram's HTML mode knows only a few tags, needs every
-other `<`, `>` and `&` escaped, rejects unbalanced or wrongly nested tags, and caps a message at
-4096 UTF-16 code units (captions at 1024). Every chunk this module returns is valid on its own:
-splitting closes the open tags at the cut and reopens them in the next chunk.
-"""
+"""Model Markdown to Telegram Bot API HTML, split into messages Telegram accepts."""
 
 from __future__ import annotations
 
@@ -44,12 +37,10 @@ def _u16(text: str) -> int:
 
 
 def utf16_len(text: str) -> int:
-    """Length as Telegram counts it: UTF-16 code units."""
     return _u16(text)
 
 
 def _strip_think(text: str) -> str:
-    """Drop reasoning: closed think blocks, anything before a stray close tag, an unclosed open tag on."""
     text = _THINK_PAIR.sub("", text)
     closes = list(_THINK_CLOSE.finditer(text))
     if closes:
@@ -77,7 +68,6 @@ def markdown_to_telegram_html(md: str) -> str:
 
 
 def _join(nodes: list[SyntaxTreeNode], render) -> str:
-    """Rendered blocks with the spacing of the source: a blank line where it had one."""
     out, end = "", None
     for node in nodes:
         text = render(node)
@@ -87,7 +77,6 @@ def _join(nodes: list[SyntaxTreeNode], render) -> str:
         if out:
             out += "\n" if start is not None and start == end else "\n\n"
         out += text
-        # Where its last line of content ends: a list's own range runs on over blank lines.
         while node.children and node.children[-1].map:
             node = node.children[-1]
         end = node.map[1] if node.map else None
@@ -157,7 +146,6 @@ def _inline(node: SyntaxTreeNode, open_tags: frozenset = frozenset()) -> str:
         elif kind in ("softbreak", "hardbreak"):
             out.append("\n")
         elif kind == "code_inline":
-            # Telegram allows no code inside a link: there it is plain text.
             code = _escape(child.content)
             out.append(code if "a" in open_tags else f"<code>{code}</code>")
         elif kind in _STYLE:
@@ -177,7 +165,6 @@ def _inline(node: SyntaxTreeNode, open_tags: frozenset = frozenset()) -> str:
 
 
 def _plain(node: SyntaxTreeNode) -> str:
-    """The visible text of an inline node, without formatting."""
     return html.unescape(re.sub(r"<[^<>]*>", "", _inline(node)))
 
 
@@ -209,7 +196,6 @@ def _table_text(rows: list[list[str]]) -> str:
 
 
 def plain_from_html(text: str) -> str:
-    """Visible text of Telegram HTML: tags dropped, entities decoded."""
     return html.unescape(re.sub(r"<[^<>]*>", "", text))
 
 
@@ -299,7 +285,6 @@ def _split(text: str, limit: int, is_html: bool) -> list[str]:
             break
         choice = next((best[p] for p in (4, 3, 2, 1) if p in best), last)
         if choice is None:
-            # No text fits beside the open tags: drop formatting rather than exceed the limit.
             if stack:
                 drop_pair(stack.pop())
             elif cur:
@@ -311,7 +296,6 @@ def _split(text: str, limit: int, is_html: bool) -> list[str]:
             continue
         end, state_stack = choice
         cur = list(state_stack)
-        # Close tags right after the cut cost nothing (they equal the closers), so keep them here.
         while end < n and (end in skip or kind[end] == -1):
             if end not in skip and cur:
                 cur.pop()
@@ -337,7 +321,6 @@ def split_html(text: str, limit: int = MESSAGE_LIMIT) -> list[str]:
 
 
 def split_plain(text: str, limit: int = MESSAGE_LIMIT) -> list[str]:
-    """Split plain text into chunks of at most limit UTF-16 units, at blank lines, lines, spaces."""
     return _split(text, limit, False) if text and text.strip() else []
 
 
@@ -351,8 +334,7 @@ def quoted_chunks(
     text: str,
     limit: int = MESSAGE_LIMIT,
 ) -> list[str]:
-    """The owner's own message from another channel, as the bot can post it: a bold label, then
-    the text as typed (not read as Markdown) in a quote. Long text continues the quote."""
+    """The owner's own message from another channel, as the bot can post it: a bold label, then the text as typed (not read as Markdown) in a quote."""
     text = (text or "").replace("\r\n", "\n").replace("\r", "\n")
     text = text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
     body = _escape(_CONTROL.sub("", text).strip())

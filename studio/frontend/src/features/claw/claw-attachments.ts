@@ -10,11 +10,9 @@ import type {
 import { toast } from "sonner";
 import { translate } from "@/i18n";
 
-/** What a window message may carry, as the claw's API accepts it. */
 export const CLAW_MAX_FILES = 10;
 export const CLAW_MAX_FILE_BYTES = 50 * 1024 * 1024;
 
-/** The claw threads the Claw window shows now (ClawStage marks them). */
 const shown = new Set<string>();
 
 export function showClawThread(threadId: string): () => void {
@@ -28,8 +26,6 @@ export function isShownClawThread(threadId: string | null | undefined): boolean 
   return Boolean(threadId) && shown.has(threadId as string);
 }
 
-/** A file for the claw kept as it is: the claw saves it in its inbox when the message is sent and
- * tells its model about it, whatever Chat's own model could read. */
 class ClawAttachmentAdapter implements AttachmentAdapter {
   readonly accept = "*";
 
@@ -56,7 +52,6 @@ class ClawAttachmentAdapter implements AttachmentAdapter {
   async remove(): Promise<void> {}
 }
 
-/** Chat's adapter, or the claw's while the composer belongs to a claw thread. */
 export class ClawAwareAttachmentAdapter implements AttachmentAdapter {
   readonly accept = "*";
   private readonly claw = new ClawAttachmentAdapter();

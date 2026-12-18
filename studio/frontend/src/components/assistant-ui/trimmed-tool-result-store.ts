@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** The server's mark on a tool-call part whose result it sent as a preview (core/chat_display.py). */
 export type TrimmedToolResult = {
-  /** Bytes of the full result. */
   size: number;
-  /** Images or a widget were left out of the preview. */
   media?: boolean;
 };
 
@@ -14,7 +11,6 @@ export type FullToolResultEntry =
   | { status: "failed" }
   | { status: "loaded"; result: unknown; size: number };
 
-/** Loaded results kept for cards that close and open again; the oldest go first past this. */
 export const FULL_TOOL_RESULT_CACHE_BYTES = 64 * 1024 * 1024;
 
 const entries = new Map<string, FullToolResultEntry>();
@@ -48,7 +44,6 @@ function set(key: string, entry: FullToolResultEntry): void {
   if (entry.status === "loaded") {
     let total = 0;
     for (const item of entries.values()) if (item.status === "loaded") total += item.size;
-    // Map order is insertion order: the first loaded entries are the oldest.
     for (const [old, item] of entries) {
       if (total <= FULL_TOOL_RESULT_CACHE_BYTES) break;
       if (item.status !== "loaded" || old === key || retained.has(old)) continue;
@@ -59,7 +54,6 @@ function set(key: string, entry: FullToolResultEntry): void {
   for (const listener of [...listeners]) listener();
 }
 
-/** Keeps a result while a card shows it. */
 export function retainFullToolResult(key: string): () => void {
   retained.set(key, (retained.get(key) ?? 0) + 1);
   return () => {
@@ -69,7 +63,6 @@ export function retainFullToolResult(key: string): () => void {
   };
 }
 
-/** One request per result at a time; a failed one can be asked again. */
 export function loadFullToolResult(
   key: string,
   size: number,

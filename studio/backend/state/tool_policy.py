@@ -20,17 +20,14 @@ _force_disabled: contextvars.ContextVar[bool] = contextvars.ContextVar(
 _direct_local: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "tool_policy_direct_local", default = False
 )
-# A caller's own approval rule for the requests it makes in-process (the claw sets one around its
-# turns): (name, arguments) -> True asks, False never asks, None leaves it to the rules below.
-# Tasks and tool threads copy the context they start in, so the request's tool loop sees it.
+# In-process approval rule: (name, args) -> True asks, False never, None defers; inherited by tasks and tool threads.
 confirmation_override: contextvars.ContextVar[Optional[Callable[[str, Any], Optional[bool]]]] = (
     contextvars.ContextVar("tool_policy_confirmation_override", default = None)
 )
 
 
 def confirm_gate_armed(confirm_tool_calls: bool, bypass_permissions: bool) -> bool:
-    """Bypass Permissions disarms the confirm gate, unless the caller set its own rule: full
-    access drops the sandbox, and that rule still decides what asks."""
+    """Bypass Permissions disarms the confirm gate, unless the caller set its own rule: full access drops the sandbox, and that rule still decides what asks."""
     return bool(confirm_tool_calls) and (
         not bypass_permissions or confirmation_override.get() is not None
     )

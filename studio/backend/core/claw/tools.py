@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Claw tools (send_file, job, job_done, heartbeat, claw_status, search_past_conversations),
-offered only to the claw's own requests.
-
-Offered from `routes.inference._select_request_tools` and executed from
-`core.inference.tools.execute_tool`, both through a context variable the claw sets around its own
-completion: no request field (a thread id, say) can make another request get these tools.
-"""
+"""Claw tools (send_file, job, job_done, heartbeat, claw_status, search_past_conversations), offered only to the claw's own requests."""
 
 from __future__ import annotations
 
@@ -25,7 +19,6 @@ logger = get_logger(__name__)
 
 PHOTO_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 MAX_SEND_BYTES = 50 * 1024 * 1024
-# Copies of the files send_file sends, kept for the window (pruned by delivery.prune_sent_files).
 SENT_DIR = "sent"
 
 
@@ -43,14 +36,11 @@ class ClawContext:
     wake: Optional[Callable[[], None]] = None
     status: Optional[Callable[[], str]] = None
     heartbeat_on: Optional[Callable[[], str]] = None
-    # Studio MCP server ids this turn may use (also how a turn drops them after a failure).
     mcp: tuple[str, ...] = ()
-    # The conversation this chat turn answers: search_past_conversations leaves it out.
     thread_id: Optional[str] = None
 
 
-# Set by the claw around its own completion request only. Tasks and tool threads copy the context
-# they start in, so the request's tool selection and its tool calls see it; no request field can.
+# Set around the claw's own completion only; tasks and tool threads inherit it, no request field can.
 _current: contextvars.ContextVar[Optional[ClawContext]] = contextvars.ContextVar(
     "unsloth_claw_context", default = None
 )
@@ -268,9 +258,6 @@ def _resolve(context: ClawContext, raw: str) -> tuple[Optional[Path], str]:
 
 
 def _stage(context: ClawContext, path: Path) -> Path:
-    """A private copy of exactly the file that passed the checks, from one open handle that refuses
-    a symlink and is checked against the workspace (Studio's open-in-app staging), kept in the claw
-    home: Studio prunes its staging cache after a day, and a message can wait longer to be sent."""
     root = None if context.full_access or not context.workspace else Path(context.workspace)
     return _keep_copy(path, root)
 
@@ -290,9 +277,7 @@ def _keep_copy(path: Path, root: Optional[Path]) -> Path:
 
 
 def stage_received(workspace: Optional[str], relative: str) -> Optional[Path]:
-    """A file the owner sent on one channel, staged as send_file stages a file so another channel
-    can be sent it: always confined to the workspace, which tools could have changed meanwhile.
-    None when it is gone or no longer a regular file there."""
+    """A file the owner sent on one channel, staged as send_file stages a file so another channel can be sent it: always confined to the workspace, which tools could have changed meanwhile."""
     if not workspace:
         return None
     try:
@@ -317,7 +302,6 @@ def _listing(workspace: Optional[Path], limit: int = 12) -> list[str]:
 
 
 def _flat_colour(path: Path) -> Optional[str]:
-    """'#rrggbb' when an image is a single colour, else None."""
     try:
         from PIL import Image
         with Image.open(path) as image:
@@ -383,7 +367,6 @@ def _send_file(context: ClawContext, args: dict) -> str:
             "path": str(path),
             "caption": caption,
             "source": str(raw),
-            # What the window shows: the copy in the claw home, by its folder's id.
             "id": path.parent.name,
             "name": path.name,
             "mime": mimetypes.guess_type(path.name)[0] or "application/octet-stream",

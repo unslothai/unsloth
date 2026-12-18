@@ -19,7 +19,6 @@ import {
 
 /** matches currency bodies after `$`, including separators, decimals, and K/M/B suffixes. */
 const CURRENCY_REGEX = /\d+(?:,\d{3})*(?:\.\d+)?[KMBkmb]?(?:\s|$|[^a-zA-Z\d])/y;
-/** matches the space-separated amount in `US$ 13.99` or `C$ 5`. */
 const SPACED_NUMBER_RE = /[ \t]+\d/y;
 
 const HEADING_LINE_RE = / {0,3}#{1,6}(?=[ \t\r\n]|$)/y;
@@ -1325,7 +1324,6 @@ export function preprocessLaTeX(content: string, isStreaming = false): string {
       nextNewline,
       tableRow,
     );
-    // `$ 3 + x $` is padded math; `US$ 13.99 ... US$ 9.90` has no space before its closer, so it stays text.
     SPACED_NUMBER_RE.lastIndex = offset + 1;
     if (SPACED_NUMBER_RE.test(text)) {
       const body = text.slice(offset + 1, next);

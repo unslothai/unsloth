@@ -1649,10 +1649,7 @@ export function confirmedChatMessageIds(threadId: string): Set<string> {
   return new Set(confirmedMessageIdsByThread.get(threadId));
 }
 
-/**
- * "display" is for a view that only shows the thread: a thread the server writes (the claw's)
- * then comes with long tool results cut to a preview; any other thread comes whole.
- */
+/** "display": a server-written thread (the claw's) comes with long tool results previewed. */
 export type ChatMessagesView = "display";
 
 export async function listChatMessages(
@@ -1675,11 +1672,7 @@ export async function listChatMessages(
   return data.messages;
 }
 
-/**
- * A view's read that downloads only the messages changed since this tab's last read of the
- * thread, merged into the same list a full read returns. Null sends the caller to a full read
- * (a missing thread, or a server without the delta route).
- */
+/** Delta read merged into the full list; null means fall back to a full read. */
 async function readChatMessagesDelta(
   threadId: string,
   view: ChatMessagesView,
@@ -1707,10 +1700,8 @@ async function readChatMessagesDelta(
     }
     const answer = JSON.parse(text) as DeltaAnswer<MessageRecord>;
     const merged = mergeDelta(snapshot, answer, text.length);
-    // An answer that names a message this tab never had: ask once more for everything.
     if (!merged) continue;
     if (getAuthSessionEpoch() !== epoch) return merged.rows;
-    // Kept rows stay as read; callers get copies they may change.
     return rememberDelta(threadId, view, epoch, merged.kept, merged.chars)
       ? structuredClone(merged.rows)
       : merged.rows;
@@ -1719,7 +1710,6 @@ async function readChatMessagesDelta(
   return null;
 }
 
-/** One tool call's whole result, for a card the display view sent as a preview. */
 export async function getChatToolResult(
   threadId: string,
   messageId: string,

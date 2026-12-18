@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Browser use for the claw, through Studio's own browser panel in the open Claw window.
-
-Studio's browser tools ask a chat tab to run each action and wait for its answer. For the claw
-that tab is the Claw window: it registers as the host while it is open, the claw offers browser
-tools only while one is live, and each action of a claw turn is forwarded to it. When the window
-goes away, the actions it held fail at once instead of waiting out their timeout."""
+"""Browser use for the claw, through Studio's own browser panel in the open Claw window."""
 
 from __future__ import annotations
 
@@ -23,11 +18,7 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 LEASE_S = 30.0
-# How often a registered host's lease is checked, so a window that vanished without saying so
-# lets its actions go within this, not at the next look at the hosts.
 WATCH_S = 1.0
-# The tools Chat offers with its browser toggle on (features/browser/agent/tools.ts
-# BROWSER_AGENT_TOOLS); tests check the two lists match.
 CLAW_BROWSER_TOOLS = (
     "browser_navigate",
     "browser_snapshot",
@@ -49,9 +40,7 @@ WINDOW_CLOSED = "The Claw window was closed, so the browser could not finish thi
 class BrowserHosts:
     def __init__(self, claw: "ClawService") -> None:
         self.claw = claw
-        # host id -> last heartbeat (monotonic)
         self._hosts: dict[str, float] = {}
-        # host id -> {action id: session id}
         self._held: dict[str, dict[str, str]] = {}
         self._watch: Optional[asyncio.Task] = None
 
@@ -77,7 +66,6 @@ class BrowserHosts:
             self.claw.emit("browser_host", live = self.live() is not None)
 
     def live(self) -> Optional[str]:
-        """The newest host whose lease holds; lapsed ones let their actions go."""
         now = time.monotonic()
         for host_id, seen in list(self._hosts.items()):
             if now - seen > LEASE_S:
@@ -108,7 +96,6 @@ class BrowserHosts:
                 "thread_id": turn.thread_id,
                 "kind": turn.origin,
                 "user_text": turn.user_text,
-                # "Ask before: Nothing" covers the browser too: its gate then asks nothing.
                 "full_access": (self.claw.config.get("approvals") or {}).get("mode") == "never",
             },
         )

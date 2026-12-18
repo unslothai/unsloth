@@ -226,8 +226,6 @@ def wait_tool_decision(
     # Run ids are account-local, so ask attendance under the same account, or one tenant follower answers for another tenant run.
     account_id = getattr(cancel_event, "durable_account_id", "") or ""
     renew_lease = getattr(cancel_event, "renew_lease", None)
-    # A caller that answers approvals itself (the claw, from its window or Telegram) sets its own
-    # wait on the event, or tells the gate to refuse at once; unattended work may then still ask.
     attended_s = getattr(cancel_event, "approval_timeout_s", None)
     refuse = bool(getattr(cancel_event, "approval_refuse", False))
 

@@ -10,7 +10,6 @@ import { toast } from "@/lib/toast";
 import { approvalAction } from "./approval-text";
 import { onClawEffect, useClawStore } from "./store";
 
-// Each approval is announced once, whatever replays or remounts.
 const announced = new Set<string>();
 
 function inBackground(): boolean {
@@ -42,9 +41,7 @@ function clawName(): string {
   return useClawStore.getState().status?.name || "Claw";
 }
 
-/** Tells the owner when the claw needs them or has something, away from the Claw window: a toast
- * for an approval, and a desktop notification when Studio is in the background (deliveries only
- * when Telegram did not get them). Renders nothing. */
+/** Toasts approvals and sends desktop notifications while Studio is in the background. */
 export function ClawNotifier(): null {
   const navigate = useNavigate();
   const pathname = useRouterState({ select: (state) => state.location.pathname });

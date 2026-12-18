@@ -56996,7 +56996,6 @@ class LlamaCppBackend:
                                                 "provenance": provisional_tool_provenance(
                                                     current_name
                                                 ),
-                                                # Still being written: the model holds its slot.
                                                 "argument_preview": True,
                                             }
                                         # Stream argument text so the UI shows code being written:

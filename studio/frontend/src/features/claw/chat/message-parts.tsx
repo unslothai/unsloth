@@ -28,7 +28,6 @@ interface ClawMeta {
   channel?: string;
   files?: ClawFileView[];
   delivery?: { kind?: string; job?: string; jobKind?: string; at?: number; telegram?: boolean };
-  /** A job or heartbeat run's opening message: the brief the claw works from. */
   brief?: string;
   job?: string;
 }
@@ -65,8 +64,6 @@ function useClawFileUrl(url: string | null): string | null {
   return objectUrl;
 }
 
-/** Read with the session's credentials, then saved as Studio saves files (a native dialog in the
- * desktop app). */
 async function download(url: string, name: string): Promise<void> {
   const response = await authFetch(url);
   if (!response.ok) return;
@@ -83,7 +80,6 @@ function sizeLabel(bytes: number | undefined): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-/** A Telegram glyph before a message the owner sent from the phone. */
 export const ClawChannelBadge: FC = () => {
   const t = useT();
   const meta = useClawMeta();
@@ -144,7 +140,6 @@ const ImageTile: FC<{ url: string; name: string; caption?: string; align: "start
   );
 };
 
-/** Files the owner sent with a message (saved in the claw's inbox). */
 export const ClawMessageFiles: FC = () => {
   const meta = useClawMeta();
   const files = meta?.files ?? [];
@@ -164,7 +159,6 @@ export const ClawMessageFiles: FC = () => {
   );
 };
 
-/** Files the claw sent with send_file, under its reply. */
 export const ClawSentFiles: FC = () => {
   const meta = useClawMeta();
   const files = (meta?.files ?? []).filter((file) => file.id);
@@ -188,14 +182,12 @@ export const ClawSentFiles: FC = () => {
   );
 };
 
-/** What a job or the heartbeat reported, above its text in the conversation. */
 export const ClawDeliveryHeader: FC = () => {
   const t = useT();
   const meta = useClawMeta();
   const zone = useClawStore((state) => state.status?.timezone) || undefined;
   const delivery = meta?.delivery;
   if (!delivery) return null;
-  // In the claw's zone and clock, as the Jobs tab shows the same run.
   const time = typeof delivery.at === "number" ? clawTime(delivery.at, zone) : "";
   const alert = delivery.kind === "alert";
   const who =
@@ -227,7 +219,6 @@ export const ClawDeliveryHeader: FC = () => {
   );
 };
 
-/** A user bubble; a job run's brief (long, written by Studio, not the owner) shows folded. */
 export const ClawUserBubble: FC<{ children: ReactNode }> = ({ children }) => {
   const t = useT();
   const meta = useClawMeta();

@@ -2140,7 +2140,6 @@ def _openai_admission_status_sse(
 
 # A server-side tool still running, unlike a stall keep-alive: durable runs renew their lease on it.
 _OPENAI_TOOL_HEARTBEAT_SSE = ": tool-heartbeat\n\n"
-# Frames a server-side tool sends while it runs: the model is idle, so its slot stays parked.
 _WHILE_TOOL_RUNS = frozenset(
     {
         "heartbeat",
@@ -15402,7 +15401,7 @@ def _gguf_runtime_bytes(
     # True also reserves for a flash-attention-off respawn the fitter cannot re-place (guard use).
     reserve_no_flash_respawn: bool = False,
 ) -> _GgufRuntimeBytes:
-    """Max of max_seq_length and -c; 0 if metadata unreadable; diffusion skips compute. ctx_last_wins uses the -c the launch runs, not the over-reserving guard rule"""
+    """Max of max_seq_length and -c; 0 if metadata unreadable; diffusion skips compute."""
     try:
         from core.inference.llama_cpp import (
             _ASSUMED_MAX_VOCAB,
@@ -38994,8 +38993,7 @@ async def produce_openai_chat_completions(
                     perf_callback = _gguf_perf_callback,
                     on_conversation_grew = _gguf_recost,
                     chat_template_kwargs = _extra_chat_template_kwargs(payload),
-                    # Only streams park and reclaim. Every streamed tool turn parks while its tools
-                    # run, so the slot is tracked for reclaim with or without an approval gate.
+                    # Every streamed tool turn parks while its tools run, gate or not.
                     on_decode_slot = _gguf_record_decode_slot if payload.stream else None,
                     context_overflow = _rolling_context_policy(payload),
                     context_policy = _request_context_policy(payload),
@@ -39043,8 +39041,7 @@ async def produce_openai_chat_completions(
                 gen = None
                 next_task = None
                 stream_completed = False
-                # A call parked on approval or a running tool gives its slot back, else unanswered
-                # prompts and long tools hold every slot while the model idles.
+                # Parked calls give their slot back, else pending prompts and long tools hold every slot.
                 _parked = False
                 _tools_running: set = set()
 
@@ -39243,9 +39240,7 @@ async def produce_openai_chat_completions(
                             _tool_decode_finished = True
                             break
 
-                        # The argument preview opens while the model still writes the call:
-                        # only the start that runs (or gates) the tool releases the slot. The real
-                        # start keeps the provisional provenance, which cannot tell them apart.
+                        # Only the start that runs (or gates) the tool releases the slot, not the argument preview.
                         running_start = event["type"] == "tool_start" and not event.get(
                             "argument_preview"
                         )
@@ -39253,8 +39248,7 @@ async def produce_openai_chat_completions(
                             _tools_running.add(event.get("tool_call_id"))
                         elif event["type"] == "tool_end":
                             _tools_running.discard(event.get("tool_call_id"))
-                        # The slot is taken back for the model's next turn: not while a tool of
-                        # this round still runs, and not for the context meter sent before a wait.
+                        # Not reclaimed while a tool of this round runs, nor for the pre-wait context meter.
                         if not (
                             running_start
                             or event["type"] == "context_usage"
@@ -39323,8 +39317,6 @@ async def produce_openai_chat_completions(
                                     yield chunk
                                 prev_text = ""
                                 reasoning_extractor = _new_chat_reasoning_extractor()
-                                # Yielded just before the loop blocks on the user or the tool:
-                                # either way the model idles, so another chat may use the slot.
                                 if running_start:
                                     await _park_admission(True)
                                 approval_flush_pending = bool(event.get("awaiting_confirmation"))
@@ -43917,7 +43909,7 @@ def _servable_catalog_scan(catalog, catalog_at: Optional[float]):
 def _servable_catalog_rows(
     catalog, catalog_at: Optional[float] = None
 ) -> list[tuple[object, bool, tuple[str, ...], bool]]:
-    """Only the scan is cached; residency and the HF snapshot are read per request. Always call via asyncio.to_thread: it stats files and reads the singleton"""
+    """Only the scan is cached; residency and the HF snapshot are read per request."""
     from core.inference.local_model_resolver import local_load_dir
     return [
         (

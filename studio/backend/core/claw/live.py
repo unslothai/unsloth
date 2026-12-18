@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Claw turns, live in the Claw window: each attempt is mirrored into a Studio chat generation run,
-which Studio's chat view already follows (reasoning, text, tool and approval cards), and the claw
-writes the reply into the run's assistant row when the turn ends."""
+"""Claw turns, live in the Claw window: each attempt is mirrored into a Studio chat generation run, which Studio's chat view already follows (reasoning, text, tool and approval cards), and the claw writes the reply into the run's assistant row when the turn ends."""
 
 from __future__ import annotations
 
@@ -42,8 +40,6 @@ class RunMirror:
         self._pending: list[tuple] = []
         self._closed = False
         self._task: Optional[asyncio.Task] = None
-        # Tool cards as the window's follower names them (see _card_ids): one record per card,
-        # [backend id, seq of its first tool_start, seq of its latest one].
         self._cards: list[list] = []
         self._open_cards: dict[str, list] = {}
         self._seq_for: dict[int, tuple[list, int]] = {}
@@ -67,7 +63,6 @@ class RunMirror:
             "model": model or "",
             "messages": [],
             "session_id": session_id,
-            # Read by the window: it follows this run but never saves its content.
             "contentWriter": "server",
             "claw": {"kind": kind, "origins": origins},
         }
@@ -83,7 +78,6 @@ class RunMirror:
                     request_payload = payload,
                 )
             except runs_db.ChatGenerationConflictError:
-                # A claw run an earlier attempt could not close still holds the thread.
                 for run in runs_db.list_active(thread_id):
                     if str(run["id"]).startswith(RUN_PREFIX):
                         runs_db.discard_server_run(run["id"], error = "Superseded.")
@@ -146,8 +140,6 @@ class RunMirror:
                     card[2] = seq
 
     async def _keepalive(self) -> None:
-        """Write events as they come, keep the run's lease while tools or approvals wait, and turn
-        the window's Stop on the run into a stop of the turn."""
         touched = checked = time.monotonic()
         cancelled = False
         while not self._closed:
@@ -194,10 +186,6 @@ class RunMirror:
         )
 
     def _card_ids(self, parts: list[dict]) -> tuple[list[dict], dict[str, str]]:
-        """The reply's tool calls under the ids the window's follower gave their cards
-        ("<backend id>:<run>:<seq of the first tool_start>"), as Chat saves a followed run: the
-        view then reads the saved reply as the one it showed, not as other cards beside it.
-        Also returns {old id: new id}."""
         calls = [
             part for part in parts if isinstance(part, dict) and part.get("type") == "tool-call"
         ]
@@ -232,8 +220,7 @@ class RunMirror:
 
     @staticmethod
     def sweep_orphans() -> int:
-        """At claw start: the empty replies of runs a restart cut off. Their messages are answered
-        again, with new runs."""
+        """At claw start: the empty replies of runs a restart cut off."""
         count = 0
         for run_id in runs_db.list_server_runs(RUN_PREFIX):
             count += int(runs_db.discard_server_run(run_id, error = "Unsloth restarted."))
@@ -241,7 +228,6 @@ class RunMirror:
 
 
 def _renamed_ledgers(metadata: dict, renamed: dict[str, str]) -> dict:
-    """Provider replay data keyed by tool call (OpenAI reasoning items) under the new ids."""
     if not renamed:
         return metadata
     out = dict(metadata)

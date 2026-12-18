@@ -10,7 +10,6 @@ import { patchClawSettings, startClaw, stopClaw } from "../api";
 import { refreshClawStatus, useClawStore } from "../store";
 import { firstStartZone } from "../time-zone";
 
-/** Start and Stop, shared by the header, the setup card and the stopped composer. */
 export function useClawLifecycle(): {
   busy: "start" | "stop" | null;
   start: (options?: { zoneChosen?: boolean }) => Promise<void>;
@@ -22,8 +21,6 @@ export function useClawLifecycle(): {
   const start = async ({ zoneChosen = false }: { zoneChosen?: boolean } = {}) => {
     setBusy("start");
     try {
-      // A first start from the header skips the setup card: schedules still get this computer's
-      // zone, not UTC.
       const zone = zoneChosen ? null : firstStartZone(useClawStore.getState().status, browserTimeZone());
       if (zone) await patchClawSettings({ timezone: zone }).catch(() => undefined);
       useClawStore.getState().setStatus(await startClaw());

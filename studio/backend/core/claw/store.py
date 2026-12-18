@@ -18,8 +18,6 @@ from zoneinfo import ZoneInfo
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS claw_state (
         key TEXT PRIMARY KEY, value TEXT NOT NULL)""",
-    # Owner messages from every channel. status: queued -> running -> done | failed. thread_id is
-    # the conversation the message was sent in. bot_id, chat_id and message_id are Telegram's.
     """CREATE TABLE IF NOT EXISTS claw_inbound (
         id TEXT PRIMARY KEY,
         update_key TEXT NOT NULL UNIQUE,
@@ -67,9 +65,7 @@ _SCHEMA = (
         error_code TEXT,
         error TEXT)""",
     """CREATE INDEX IF NOT EXISTS claw_job_runs_job ON claw_job_runs(job_id, created_at)""",
-    # Messages for the owner not yet sent, per push channel: written in the transaction that
-    # records the answer or the finished run, deleted once sent. payload_json is
-    # {"steps": [...], "sent": n}. bot_id and chat_id are the Telegram binding it was written for.
+    # Unsent owner messages per push channel, written in the answering transaction; payload {"steps", "sent"}.
     """CREATE TABLE IF NOT EXISTS claw_outbox (
         id TEXT PRIMARY KEY,
         created_at INTEGER NOT NULL,
@@ -92,7 +88,6 @@ def now_ms() -> int:
 
 
 def local_time(ms: int, tz: str) -> datetime:
-    """Epoch `ms` in time zone `tz`, or in UTC when `tz` is unknown."""
     try:
         zone = ZoneInfo(tz)
     except Exception:
@@ -104,7 +99,6 @@ def local_time(ms: int, tz: str) -> datetime:
 def connect(begin: Optional[str] = None) -> Iterator[sqlite3.Connection]:
     from storage import studio_db
     with studio_db.connection() as conn:
-        # Once per database file, as studio_db does for its own tables.
         key = str(studio_db.studio_db_path())
         if key not in _schema_ready:
             with _schema_lock:
@@ -159,13 +153,11 @@ def _inbound_from_row(row: sqlite3.Row) -> dict:
     }
 
 
-# A Telegram binding: (bot id, owner chat id). Rows Telegram queued for another binding (an
-# earlier pairing, another bot) are never answered and their replies never sent.
+# Rows queued for another (bot id, chat id) binding are never answered or sent.
 Binding = Optional[tuple[Optional[int], int]]
 
 
 def _owned(binding: Binding) -> tuple[str, tuple]:
-    """SQL condition (and its arguments) for rows of the Studio channel or this Telegram binding."""
     if binding is None:
         return "channel = 'studio'", ()
     return (
@@ -187,8 +179,7 @@ def add_inbound(
     chat_id: Optional[int] = None,
     message_id: Optional[int] = None,
 ) -> Optional[dict]:
-    """Queue one owner message; None when this key was already queued (a Telegram redelivery, a
-    window retry)."""
+    """Queue one owner message; None when this key was already queued (a Telegram redelivery, a window retry)."""
     inbound_id = str(uuid.uuid4())
     with connect() as conn:
         try:
@@ -238,9 +229,7 @@ def queued_inbound(binding: Binding) -> list[dict]:
 
 
 def remove_queued(inbound_id: str) -> str:
-    """Withdraw a message, from either channel, that is still waiting: "removed"; "started" when a
-    turn already took it, "unknown" otherwise. The row stays (status "removed") so a Telegram
-    update delivered again is still known and not answered after all."""
+    """Withdraw a message, from either channel, that is still waiting: "removed"; "started" when a turn already took it, "unknown" otherwise."""
     with connect() as conn:
         if conn.execute(
             "UPDATE claw_inbound SET status = 'removed' WHERE id = ? AND status = 'queued'",
@@ -252,7 +241,6 @@ def remove_queued(inbound_id: str) -> str:
 
 
 def thread_busy(thread_id: str, binding: Binding) -> bool:
-    """A message in this conversation is still waiting or being answered."""
     where, args = _owned(binding)
     with connect() as conn:
         return (
@@ -273,8 +261,7 @@ def mark_inbound(ids: list[str], status: str) -> None:
 
 
 def claim_inbound(ids: list[str]) -> list[str]:
-    """Take waiting messages for a turn: only those still queued, so a withdrawal that came first
-    wins. The ids taken, in the given order."""
+    """Take waiting messages for a turn: only those still queued, so a withdrawal that came first wins."""
     with connect() as conn:
         return [
             i
@@ -295,8 +282,7 @@ def requeue_running() -> int:
 
 
 def requeue_failed(thread_id: str, binding: Binding) -> int:
-    """/retry: the failed messages at the end of the conversation go back to the queue. One that
-    newer messages followed stays failed: answering it now would answer the newer ones again."""
+    """/retry: the failed messages at the end of the conversation go back to the queue."""
     where, args = _owned(binding)
     with connect() as conn:
         return conn.execute(
@@ -308,8 +294,7 @@ def requeue_failed(thread_id: str, binding: Binding) -> int:
 
 
 def record_answer(inbound_ids: list[str], entries: list[dict]) -> None:
-    """The answer to these messages is ready: queue it for each push channel that should get it
-    and mark them done, together."""
+    """The answer to these messages is ready: queue it for each push channel that should get it and mark them done, together."""
     with connect() as conn:
         for entry in entries:
             _insert_outbox(conn, entry)
@@ -498,8 +483,7 @@ def delete_job(job_id: str) -> None:
 
 
 def claim_due_runs(now: int, following: Callable[[dict], Optional[int]]) -> int:
-    """Queue a run for every due job and move its schedule on, in one transaction: a restart
-    can never advance a schedule without leaving the run it owes."""
+    """Queue a run for every due job and move its schedule on, in one transaction: a restart can never advance a schedule without leaving the run it owes."""
     with connect("BEGIN IMMEDIATE") as conn:
         rows = conn.execute(
             "SELECT * FROM claw_jobs WHERE enabled = 1 AND next_run_at IS NOT NULL"
@@ -604,10 +588,7 @@ def finish_run(
     deliver: tuple[dict, ...] = (),
     delivered: bool = False,
 ) -> None:
-    """Record the run's result and, when it has a message for the owner, queue it for each push
-    channel in `deliver` in the same transaction; `delivered` records that the owner got it (in
-    the conversation, if no push channel took it). Old runs past the history limit are dropped,
-    except the latest delivered one, which the repeat check compares against."""
+    """Record the run's result and, when it has a message for the owner, queue it for each push channel in `deliver` in the same transaction; `delivered` records that the owner got it (in the conversation, if no push channel took it)."""
     with connect() as conn:
         conn.execute(
             "UPDATE claw_job_runs SET status = ?, finished_at = ?, outcome = ?, message = ?,"
@@ -651,7 +632,6 @@ def recent_runs(job_id: str, limit: int = 10) -> list[dict]:
 
 
 def last_delivered_message(job_id: str) -> Optional[str]:
-    """The job's latest message queued for the owner, for the repeat check."""
     with connect() as conn:
         row = conn.execute(
             "SELECT message FROM claw_job_runs WHERE job_id = ? AND delivered = 1"

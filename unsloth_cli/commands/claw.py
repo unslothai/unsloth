@@ -45,13 +45,10 @@ class _ClawGroup(TyperGroup):
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
         if any(arg in self.commands for arg in args):
             return super().parse_args(ctx, args)
-        # A group stops at its first positional, such as the value of --context-length.
         ctx.allow_interspersed_args = True
         return click.Command.parse_args(self, ctx, args)
 
     def make_parser(self, ctx: click.Context):
-        # Unknown short tokens pass whole, as in `unsloth run`: Click would split `-ctv q8_0`
-        # into `-ct q8_0` plus our -v.
         from unsloth_cli.commands.studio import _pass_unknown_short_opts
         return _pass_unknown_short_opts(super().make_parser(ctx))
 
@@ -71,11 +68,9 @@ claw_app = typer.Typer(
 )
 
 _DEFAULT_STUDIO_URL = "http://127.0.0.1:8888"
-# A saved connection's model, which its provider answers: Studio loads nothing for it.
 _CONNECTION_PREFIX = "external::"
 _TOKEN_RE = re.compile(r"^\d+:[A-Za-z0-9_-]{30,}$")
 _POLL_TIMEOUT_S = 30
-# Pings arrive every ~15 s, so three missed ones mean a dead stream.
 _EVENTS_READ_TIMEOUT_S = 45.0
 _RECONNECT_INITIAL_S = 1.0
 _RECONNECT_MAX_S = 15.0
@@ -91,7 +86,6 @@ _FULL_ACCESS_BANNER = (
 
 
 def _claw_config():
-    """The backend's claw config module (plain files, no heavy imports)."""
     ensure_studio_backend_path(seed_cache_env = False)
     from core.claw import config
 
@@ -131,7 +125,6 @@ def _telegram(
     params: Optional[dict] = None,
     timeout: float = 20.0,
 ):
-    """Call one Bot API method and return its `result`, else raise TelegramError."""
     request = urllib.request.Request(
         f"{api_base.rstrip('/')}/bot{token}/{method}",
         data = json.dumps(params or {}).encode(),
@@ -177,7 +170,6 @@ def _bot_username(api_base: str, token: str) -> str:
 
 
 def _pairing():
-    """The pairing checks the Claw window uses too (standard library only)."""
     ensure_studio_backend_path(seed_cache_env = False)
     from core.claw.channels import telegram_pairing
 
@@ -189,12 +181,10 @@ def _new_pairing_code() -> str:
 
 
 def _pairing_attempt(update: dict, code: str, bot_username: str) -> Optional[bool]:
-    """True for the right code in a private chat, False for a wrong guess, else None."""
     return _pairing().pairing_attempt(update, code, bot_username)
 
 
 def _acknowledge(api_base: str, token: str, offset: Optional[int]) -> None:
-    """Confirm processed updates so the backend's poller does not replay them."""
     if offset is None:
         return
     try:
@@ -220,7 +210,6 @@ def _wait_for_pairing(api_base: str, token: str, bot_username: str) -> tuple:
             _acknowledge(api_base, token, offset)
             _fail("The pairing code expired. Run `unsloth claw pair` for a new one.")
         wait = int(max(1, min(_POLL_TIMEOUT_S, left)))
-        # Unset, getUpdates keeps the filter of whatever polled this bot before.
         params: dict = {"timeout": wait, "allowed_updates": ["message"]}
         if offset is not None:
             params["offset"] = offset
@@ -270,7 +259,6 @@ def _effective_api_base(cfg, flag: Optional[str]) -> str:
 
 
 def _save_config(cfg, updates: dict, api_base_flag: Optional[str]) -> None:
-    # Without the env override, which applies to one run only.
     config = _load_config_or_fail(cfg, apply_env = False)
     if api_base_flag:
         config["telegram"]["api_base"] = api_base_flag.strip().rstrip("/")
@@ -357,7 +345,6 @@ class _StudioAuthError(RuntimeError):
 
 
 class _Studio:
-    """Authenticated JSON calls to a local Studio; a 401 re-mints the desktop token once."""
 
     def __init__(self, base: str):
         self.base = base.rstrip("/")
@@ -413,7 +400,6 @@ class _Studio:
 
 
 def _local_studio(timeout: float = 3.0) -> Optional[str]:
-    """A running Studio on this machine that proved its identity, else None."""
     base = find_studio_server(timeout = timeout)
     if base and is_loopback_url(base) and verify_studio_identity(base, timeout = timeout):
         return base
@@ -421,7 +407,6 @@ def _local_studio(timeout: float = 3.0) -> Optional[str]:
 
 
 def _remote_status(base: str) -> Optional[dict]:
-    """/api/claw/status, or None when this Studio has no claw routes or does not answer."""
     try:
         return _Studio(base).json("GET", "/api/claw/status", timeout = 10)
     except (urllib.error.URLError, OSError, ValueError, _StudioAuthError):
@@ -429,7 +414,6 @@ def _remote_status(base: str) -> Optional[dict]:
 
 
 def _refuse_while_running() -> None:
-    """Pairing consumes getUpdates, which Telegram allows one consumer at a time."""
     base = _local_studio(timeout = 2.0)
     status = _remote_status(base) if base else None
     if status and status.get("running"):
@@ -491,13 +475,11 @@ def _run_setup(
     tz = _choose_timezone(timezone, interactive)
     if (os.environ.get(cfg.TOKEN_ENV) or "").strip() != token:
         cfg.save_token(token)
-    # Saved before pairing, so `unsloth claw pair` can resume if the code expires.
     _save_config(cfg, {"timezone": tz, "telegram": {"bot_username": bot_username}}, api_base_flag)
     typer.echo(f"Timezone: {tz}")
     if owner_id is not None:
         if owner_id <= 0:
             _fail("--owner-id must be a positive Telegram user id.", code = 2)
-        # A private chat's id is the user's id.
         _save_config(
             cfg, {"telegram": {"owner_user_id": owner_id, "owner_chat_id": owner_id}}, api_base_flag
         )
@@ -618,7 +600,6 @@ def status():
 
 
 def _clock(value, with_date: bool = False) -> str:
-    """Local wall-clock time for an epoch in ms (or s), or an ISO string passed through."""
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         seconds = value / 1000 if value > 1e11 else value
         return time.strftime("%Y-%m-%d %H:%M" if with_date else "%H:%M:%S", time.localtime(seconds))
@@ -648,7 +629,6 @@ def _plural(n: int, word: str) -> str:
 
 
 def _format_event(event: dict, verbose: bool) -> Optional[str]:
-    """One terminal line for a claw event, or None for keepalives."""
     kind = event.get("type")
     if kind == "ping" or not kind:
         return None
@@ -668,7 +648,6 @@ def _format_event(event: dict, verbose: bool) -> Optional[str]:
         return f"{line}: {text}" if verbose and text else line
     if kind == "job_run":
         slug = str(event.get("job") or event.get("slug") or "?")
-        # The backend's text already reads "<slug>: <status>, <outcome>, delivered".
         if text.startswith(f"{slug}:"):
             line = f"{stamp}  job {_clip(text, verbose)}"
         else:
@@ -676,7 +655,6 @@ def _format_event(event: dict, verbose: bool) -> Optional[str]:
         message = event.get("message")
         return f"{line}\n{message}" if verbose and message else line
     if not text:
-        # Window bookkeeping (queue, live runs, settings): nothing to print.
         return None
     if kind == "notice":
         return f"{stamp}  [notice] {_clip(text, verbose)}"
@@ -690,7 +668,6 @@ def _format_event(event: dict, verbose: bool) -> Optional[str]:
 
 
 def _iter_sse(response):
-    """Decoded `data:` payloads of a Server-Sent Events stream."""
     data: list = []
     while True:
         raw = response.readline()
@@ -760,11 +737,6 @@ def _follow_events(
     server = None,
     since_ms: int = 0,
 ) -> str:
-    """Print events until the claw stops and return why; reconnect with backoff on drops.
-
-    The stream opens with a backlog of recent events: `after` resumes past the last one seen,
-    and events older than `since_ms` (earlier sessions) are skipped.
-    """
     backoff = _RECONNECT_INITIAL_S
     lost_since: Optional[float] = None
     last_seq = 0
@@ -801,7 +773,6 @@ def _follow_events(
                             continue
                         stats.count(event)
                         _emit(event, verbose)
-                        # Pings carry the service state, so a claw stopped elsewhere ends this too.
                         if event.get("running") is False:
                             return "The claw stopped" + (
                                 f": {event['text']}" if event.get("text") else "."
@@ -843,14 +814,11 @@ def _free_port(host: str) -> int:
 
 
 def _start_studio(base: str, model: Optional[str], run_args: list[str]) -> tuple:
-    """Start Studio on loopback, with `unsloth run` when there is a model so every load setting
-    of that command applies; return (base, server) once it serves, and the model is loaded."""
     import atexit
 
     from unsloth_cli.commands import start as start_mod
     from unsloth_cli.commands.studio import _managed_cli_argv
 
-    # The claw waits for the load banner these hide; Studio's output goes to a log here anyway.
     run_args = [arg for arg in run_args if arg not in ("--silent", "-q")]
     parsed = urlparse(base)
     host = parsed.hostname or "127.0.0.1"
@@ -889,8 +857,6 @@ def _start_studio(base: str, model: Optional[str], run_args: list[str]) -> tuple
         typer.echo(f"Loading {model}{' ' + ' '.join(run_args) if run_args else ''}")
     deadline = time.monotonic() + _PLAIN_STUDIO_START_TIMEOUT_S
     healthy = False
-    # No deadline once Studio serves: a download can take long, and `unsloth run` exits if the
-    # load fails.
     while healthy or time.monotonic() < deadline:
         if server.poll() is not None:
             tail = start_mod._redacted_log_tail(log_path)
@@ -911,7 +877,6 @@ def _start_studio(base: str, model: Optional[str], run_args: list[str]) -> tuple
 def _attach_or_start(
     api_base_flag: Optional[str], cfg, model: Optional[str], run_args: list[str]
 ) -> tuple:
-    """Return (base, server); server is a Popen only when this command started Studio."""
     from unsloth_cli.commands import start as start_mod
 
     base = find_studio_server()
@@ -963,7 +928,6 @@ def _load_model(base: str, studio: _Studio, model: str) -> None:
 
 
 def _stop_claw(studio: _Studio, lease_id: str, server, keep_studio: bool) -> None:
-    """Best-effort stop; a second Ctrl+C exits at once."""
     from unsloth_cli.commands import start as start_mod
 
     previous = None
@@ -1029,14 +993,11 @@ def _run_claw(
     studio = _Studio(base)
     lease_id = str(uuid.uuid4())
     try:
-        # A Studio this command started has loaded the claw's model; a running one loads only
-        # what --model names, so the claw does not swap the model of a Studio someone is using.
+        # A running Studio loads only what --model names, so we never swap a model someone is using.
         if model and local_model and server is None:
-            # Checked before the load, which would swap the model of the claw already running.
             if (_remote_status(base) or {}).get("running"):
                 _fail("A claw is already running. Stop it first (Ctrl+C in its terminal).")
             _load_model(base, studio, model)
-        # A margin for the clock granularity between this process and the backend.
         since_ms = int(time.time() * 1000) - 2000
         try:
             started = studio.json(
@@ -1065,12 +1026,10 @@ def _run_claw(
         raise
     telegram = (started.get("channels") or {}).get("telegram") or {}
     bot = telegram.get("bot_username") or (config.get("telegram") or {}).get("bot_username") or ""
-    # The backend's answer: claw.json can grant full access without the flag.
     full = started.get("access", "full" if full_access else "sandbox") == "full"
     access = "full access" if full else "sandboxed tools"
     stats = _Stats()
     if started.get("attached"):
-        # Started from the Claw window: this terminal follows it and leaves it running.
         typer.echo(
             f"The claw runs in Unsloth Studio at {base} (@{bot}, {access}), started from the "
             "Claw window. Following it; Ctrl+C stops following."

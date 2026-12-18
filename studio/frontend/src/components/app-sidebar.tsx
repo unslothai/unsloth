@@ -1443,7 +1443,6 @@ export function AppSidebar() {
   const routeTourId = getTourId(pathname);
   const scheduledNotice =
     useUnseenScheduledRuns((state) => state.page) && pathname !== "/tasks";
-  // Approvals waiting, and job reports written to its conversation since the owner last looked.
   const clawAttention = useClawAttention(pathname === "/claw");
   const tourAvailable = useTourAvailable(routeTourId);
   const {
@@ -2172,7 +2171,6 @@ export function AppSidebar() {
     });
   const storeThreadId = useChatRuntimeStore((s) => s.activeThreadId);
   const setActiveThreadId = useChatRuntimeStore((s) => s.setActiveThreadId);
-  // The claw's threads live under the Claw row, not among the chats.
   const runningByThreadId = useRunningOutsideClaw(
     useChatRuntimeStore((s) => s.runningByThreadId),
   );
@@ -3908,7 +3906,6 @@ export function AppSidebar() {
   const navRowPinned = (item: SidebarNavItemPref) =>
     sidebarNavRowPinned(item, sidebarNavAuto, { projectsSectionShowing });
   // audio and images are temporarily pinned while active without saving the preference.
-  // The claw acts as the owner: only the owner's sidebar offers it.
   const sidebarNav = isOwner
     ? sidebarNavPrefs
     : sidebarNavPrefs.filter((item) => item.id !== "claw");

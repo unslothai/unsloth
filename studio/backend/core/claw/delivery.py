@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""What reaches the owner outside the conversation itself: system notices, and the durable outbox
-each push channel sends from, oldest first and at least once."""
+"""What reaches the owner outside the conversation itself: system notices, and the durable outbox each push channel sends from, oldest first and at least once."""
 
 from __future__ import annotations
 
@@ -25,7 +24,6 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 OUTBOX_RETRY_S = 20.0
-# Files send_file staged: kept this long so the window can still show them.
 SENT_KEEP_S = 30 * 24 * 3600
 
 
@@ -40,7 +38,6 @@ class Delivery:
                 event.set()
 
     def targets(self, origins: Optional[Iterable[str]]) -> list[Channel]:
-        """Bound push channels among these names (None: every bound one)."""
         wanted = None if origins is None else set(origins)
         return [
             channel
@@ -49,8 +46,7 @@ class Delivery:
         ]
 
     def entries(self, out: Outgoing, origins: Optional[Iterable[str]]) -> list[dict]:
-        """Outbox rows for `out`, one per bound push channel among `origins` that renders
-        something."""
+        """Outbox rows for `out`, one per bound push channel among `origins` that renders something."""
         rows = []
         for channel in self.targets(origins):
             steps = channel.render(out)
@@ -71,14 +67,7 @@ class Delivery:
         action: Optional[str] = None,
         window_text: Optional[str] = None,
     ) -> None:
-        """A system notice, never presented as the assistant's reply. The window shows it (as
-        `window_text` when given: the window offers buttons where Telegram names a command; an
-        empty one when the window already shows the fact elsewhere);
-        a push channel gets it when it is among `origins` (None: every bound one). A durable one
-        (a failure the owner must hear about) goes through the outbox, so the outage that caused
-        the failure cannot also lose the notice. So does any notice for a channel with messages
-        still waiting there: it never overtakes the message it follows (the owner's own, quoted
-        from another channel, or a text sent mid-turn)."""
+        """A system notice, never presented as the assistant's reply."""
         for channel in self.claw.channels:
             if not channel.pushes:
                 await channel.notice(
@@ -104,8 +93,7 @@ class Delivery:
                 await channel.notice(text)
 
     async def sender_loop(self, channel: Channel) -> None:
-        """Send this channel's queued messages oldest first. While the owner cannot be reached the
-        rest wait, and sending is tried again every OUTBOX_RETRY_S or when something is queued."""
+        """Send this channel's queued messages oldest first."""
         wake = self.wakes.setdefault(channel.name, asyncio.Event())
         next_prune = 0.0
         while self.claw.running:
@@ -125,8 +113,7 @@ class Delivery:
                 pass
 
     async def deliver(self, channel: Channel, row: dict) -> bool:
-        """Send one queued message from the step it reached; False when the owner cannot be
-        reached. A step the platform refuses is reported to the owner and skipped."""
+        """Send one queued message from the step it reached; False when the owner cannot be reached."""
         if not channel.owns(row):
             # Written for an earlier pairing: never sent to whoever is paired now.
             logger.warning("claw: dropped a %s meant for an earlier pairing", row["source"])

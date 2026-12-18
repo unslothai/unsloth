@@ -227,7 +227,6 @@ class ChatThread(BaseModel):
     sleepUntil: Optional[SqliteInt] = None
     sleepEvent: Optional[Literal["run"]] = None
     settings: Optional[ChatThreadSettings] = None
-    # Server-set: Studio's own feature whose project holds this chat ("claw"), shown elsewhere.
     systemProject: Optional[str] = None
 
     @field_serializer("settings")
@@ -1014,7 +1013,6 @@ def get_thread(thread_id: str, current_subject: str = Depends(get_current_subjec
 
 
 def _refuse_system_thread(thread_id: str) -> None:
-    """The claw is the only writer of its conversations: a tab's message write would race it."""
     if thread_system_project(thread_id):
         raise HTTPException(
             status_code = 409, detail = "The claw writes this conversation; use the Claw window."
@@ -2067,9 +2065,7 @@ def get_thread_messages(thread_id: str, current_subject: str = Depends(get_curre
 
 
 class ChatMessageDeltaRequest(BaseModel):
-    # "display": a view that only shows the thread (core/chat_display.py).
     view: Optional[Literal["display"]] = None
-    # {message id: digest} from an earlier answer; those messages come back only if they changed.
     known: dict[str, str] = Field(default_factory = dict, max_length = 200_000)
 
 

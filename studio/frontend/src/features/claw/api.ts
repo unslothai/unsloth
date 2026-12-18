@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** The claw's API (studio/backend/routes/claw.py), for the signed-in owner. */
-
 import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 import type {
@@ -51,15 +49,12 @@ export const stopClaw = () => call<ClawStatus>("/stop", json("POST", {}));
 export const stopClawTurn = () => call<{ stopped: boolean }>("/turn/stop", json("POST"));
 export const retryClaw = () => call<{ reply: string }>("/retry", json("POST"));
 export const newClawConversation = () => call<{ thread_id: string }>("/new", json("POST"));
-/** One page of conversations, latest start first; `next_cursor` is null on the last page. */
 export const listClawConversations = (cursor?: string | null) =>
   call<{ current: string | null; items: ClawConversation[]; next_cursor: string | null }>(
     cursor ? `/conversations?cursor=${encodeURIComponent(cursor)}` : "/conversations",
   );
-/** What a conversation is titled from: its first message, the reply, and the claw's model. */
 export const getClawConversationOpening = (threadId: string) =>
   call<ClawConversationOpening>(`/conversations/${encodeURIComponent(threadId)}/opening`);
-/** Deletes an earlier conversation; the current one is refused (409). */
 export const deleteClawConversation = (threadId: string) =>
   call<{ deleted: true }>(`/conversations/${encodeURIComponent(threadId)}`, json("DELETE"));
 export const dismissClawNotice = (id: string) =>
@@ -69,7 +64,6 @@ export type ClawSendResult =
   | { command: true; reply: string | null; markdown: boolean }
   | { command?: false; inbound_id: string | null; duplicate?: boolean; files?: string[] };
 
-/** A message or slash command from the window, with its files. `clientId` makes a retry safe. */
 export function sendClawMessage(
   clientId: string,
   text: string,
@@ -140,7 +134,6 @@ export const askBrowserQuestion = (question: {
 export const settleBrowserQuestion = (key: string, decision: "allow" | "deny" | "dismissed") =>
   call<{ ok: true }>(`/browser/questions/${encodeURIComponent(key)}/settled`, json("POST", { decision }));
 
-/** Where the window loads a file the owner sent (in the workspace) or one the claw sent. */
 export function clawWorkspaceFileUrl(path: string): string {
   return `${CLAW_API}/attachments/workspace/${path.split("/").map(encodeURIComponent).join("/")}`;
 }

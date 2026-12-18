@@ -58,10 +58,8 @@ type PromptQueueListProps = {
   onMove: (id: string, targetId: string) => boolean;
   onSteer: (id: string) => boolean;
   onResume: () => void;
-  /** A queue kept elsewhere (the claw's, on the server): its prompts can be copied and removed,
-   * not reordered, edited or steered, and Chat's queueing switch does not apply to it. */
+  /** The claw's server-side queue: copy and remove only, no reorder, edit or steer. */
   remote?: boolean;
-  /** Stands in for the queued icon, e.g. to say which channel a prompt came from. */
   itemIcon?: (item: PromptQueueUIItem) => ReactNode;
 };
 

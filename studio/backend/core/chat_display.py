@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The display view of a conversation the server writes (the claw's).
-
-A tab only shows such a conversation: it never saves it back or replays it to a model, so long tool
-results can travel as their start and load in full when a card is opened. The stored rows are never
-changed. Regular chats are not served this way: their tabs replay tool results to the model.
-"""
+"""The display view of a conversation the server writes (the claw's)."""
 
 from __future__ import annotations
 
@@ -15,18 +10,12 @@ import threading
 from collections import OrderedDict
 from typing import Any, Optional
 
-# Part of every display digest: a change to the preview rules below must change it, so a reader
-# never keeps a preview cut by the old rules.
+# Part of every display digest: change it when the preview rules below change.
 DIGEST_TAG = "display-1"
-# A result whose JSON is longer than this is sent as a preview.
 RESULT_LIMIT_CHARS = 2_000
-# How much of a long text the preview keeps.
 PREVIEW_CHARS = 500
-# Nested values (a file list, a session id) up to this size stay in the preview whole.
 KEEP_NESTED_CHARS = 2_000
-# Where Studio appends a result's images to its text; the preview stops before them.
 _IMAGE_MARKERS = ("\n__MCP_IMAGES__:", "\n__IMAGES__:")
-# Keys whose values a card shows beside the text, outside the collapsed card.
 _MEDIA_KEYS = frozenset(("images", "webImages", "ui"))
 
 
@@ -43,7 +32,6 @@ def _text_preview(text: str) -> str:
 
 
 def _preview(result: Any) -> tuple[Any, bool]:
-    """The start of a long result, in its own shape, and whether media were left out."""
     if isinstance(result, str):
         media = any(marker in result for marker in _IMAGE_MARKERS)
         return _text_preview(result), media
@@ -70,8 +58,7 @@ def _preview(result: Any) -> tuple[Any, bool]:
 
 
 def trimmed_part(part: Any) -> Any:
-    """A tool-call part with a long result cut to its preview, marked with the full result's size
-    in bytes (of its text, or of its JSON when it is not text)."""
+    """A tool-call part with a long result cut to its preview, marked with the full result's size in bytes (of its text, or of its JSON when it is not text)."""
     if not isinstance(part, dict) or part.get("type") != "tool-call" or "result" not in part:
         return part
     result = part["result"]
@@ -115,9 +102,7 @@ def tool_result(message: dict, tool_call_id: str) -> Optional[tuple[Any]]:
 
 
 class DisplayRows:
-    """Display-view messages as sent, by message id and digest, so a conversation opened again
-    is served without reading and trimming its stored rows. A digest names one revision of a
-    message, so a kept entry is never out of date; the least recently used go past the limit."""
+    """Display-view messages as sent, by message id and digest, so a conversation opened again is served without reading and trimming its stored rows."""
 
     def __init__(self, max_bytes: int) -> None:
         self._max = max_bytes
@@ -147,5 +132,4 @@ class DisplayRows:
                 self._bytes -= len(dropped)
 
 
-# A long claw conversation's display view is about 1 MB.
 DISPLAY_ROWS = DisplayRows(32 * 1024 * 1024)

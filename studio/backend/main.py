@@ -1231,7 +1231,6 @@ async def lifespan(app: FastAPI):
 
     _api_usage_writer_lease = _acquire_api_usage_writer()
     _api_usage_callback_lease = _api_monitor.acquire_terminal_callback(_enqueue_api_usage)
-    # A claw left running (Start in the Claw window) runs again, once Studio serves requests.
     from core.claw.service import autostart as _claw_autostart
 
     app.state.claw_autostart = asyncio.create_task(_claw_autostart(app), name = "claw-autostart")

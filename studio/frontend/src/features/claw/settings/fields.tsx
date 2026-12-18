@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** A control the Settings and Jobs tabs share (kept apart from settings-ui, which Jobs does not use). */
-
 import { type ReactElement, useState } from "react";
 import { Input } from "@/components/ui/input";
 
-/** A number saved when it is left or entered, kept within its range. */
 export function NumberInput({
   value,
   min,
@@ -20,11 +17,9 @@ export function NumberInput({
   max: number;
   label: string;
   onSave: (value: number) => void;
-  /** The Jobs tab's shorter box. */
   compact?: boolean;
 }): ReactElement {
   const [draft, setDraft] = useState(String(value));
-  // A saved value (here or from another tab) replaces the draft.
   const [shown, setShown] = useState(value);
   if (shown !== value) {
     setShown(value);

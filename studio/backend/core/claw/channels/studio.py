@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The Studio channel: the Claw window. It pushes nothing: the conversation thread is the window's
-record, and replies, interim texts and deliveries are written there whatever the channel. Notices
-and approval prompts reach the window as events."""
+"""The Studio channel: the Claw window."""
 
 from __future__ import annotations
 
@@ -48,7 +46,6 @@ class StudioChannel(Channel):
             "text": text,
             "markdown": markdown,
             "kind": kind,
-            # "retry": the window offers Retry, as Telegram users send /retry.
             **({"action": action} if action else {}),
         }
         await asyncio.to_thread(_keep_notice, entry)

@@ -55,14 +55,12 @@ import { clawTime } from "../time-zone";
 import type { ClawJob, ClawJobs, ClawRun } from "../types";
 import { useNow } from "../use-now";
 
-// Studio's Scheduled page row button and columns.
 const ROW_BUTTON =
   "flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition hover:bg-[rgb(0_0_0_/_calc(0.05*var(--contrast-wash-gain,1)))] hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 data-[state=open]:bg-[rgb(0_0_0_/_calc(0.05*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] dark:data-[state=open]:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]";
 const ROW =
   "rounded-xl px-5 py-4 transition-colors duration-150 hover:bg-muted/70 dark:hover:bg-[rgb(255_255_255_/_calc(0.055*var(--contrast-wash-gain,1)))]";
 const TIME_LIMITS = [5, 10, 15, 30, 60, 120];
-// The columns switch on the pane's own width (a container query), not the window's: with
-// Studio's sidebar open, a 1024 px window leaves too little room for them.
+// Container query, not the window: with the sidebar open a 1024 px window is too narrow.
 const SCHEDULE_COLUMN = "hidden w-36 shrink-0 truncate @3xl/jobs:block";
 const NEXT_COLUMN = "hidden w-32 shrink-0 truncate @3xl/jobs:block";
 const DELIVER_COLUMN = "hidden w-48 shrink-0 @3xl/jobs:block";
@@ -87,7 +85,6 @@ function outcomeLabel(run: ClawRun, t: ReturnType<typeof useT>): string {
   return outcome;
 }
 
-/** Jobs the claw keeps: each one's schedule, what it delivers, its runs (each a thread to open). */
 export function ClawJobsPane(): ReactElement {
   const t = useT();
   const zone = useClawStore((state) => state.status?.timezone);
@@ -109,7 +106,6 @@ export function ClawJobsPane(): ReactElement {
     load();
     const timer = window.setInterval(load, 15_000);
     const off = onClawEffect((effect) => {
-      // A turn may have changed the heartbeat checklist with the heartbeat tool.
       if (effect.kind === "jobsChanged" || effect.kind === "settingsChanged" || effect.kind === "turnFinished") load();
     });
     return () => {
@@ -182,9 +178,6 @@ export function ClawJobsPane(): ReactElement {
   );
 }
 
-/** The heartbeat: what it is, whether it runs, how often, and its checklist. */
-/** A job action that reloads the list after it or says why it failed, and a run's conversation
- * opened under its job's name. */
 function useJobActions(reload: () => void) {
   const t = useT();
   const { openConversation } = useClawView();
@@ -273,7 +266,6 @@ function HeartbeatCard({
               {t("claw.jobs.openLive")}
             </Button>
           ) : (
-            // As a job row's Run now: one check of the list, on or off; an empty list says so.
             <Button size="sm" variant="outline" onClick={() => act(() => clawJobAction("heartbeat", "run"))}>
               <PlayIcon strokeWidth={1.75} className="size-icon" />
               {t("claw.jobs.run")}
@@ -308,7 +300,6 @@ function DeliverSelect({ job, act }: { job: ClawJob; act: (action: () => Promise
         aria-label={t("claw.jobs.delivers")}
         title={t("claw.jobs.deliversHint")}
       >
-        {/* The trigger names the choice; the menu also says what each one does. */}
         <SelectValue>{t(`claw.jobs.deliver.${job.deliver}`)}</SelectValue>
       </SelectTrigger>
       <SelectContent className="max-w-80">
@@ -338,7 +329,6 @@ function JobRow({ job, reload }: { job: ClawJob; reload: () => void }): ReactEle
     getClawJobRuns(job.slug).then(
       (result) => {
         setRuns(result.runs);
-        // The Chat tab names a run's thread after its job.
         const named = Object.fromEntries(
           result.runs.filter((run) => run.thread_id).map((run) => [run.thread_id as string, job.slug]),
         );
@@ -433,7 +423,6 @@ function JobRow({ job, reload }: { job: ClawJob; reload: () => void }): ReactEle
               align="end"
               className="app-user-menu menu-soft-surface menu-flat-destructive ring-0 w-52 font-heading rounded-[14px] border-0"
             >
-              {/* As on Studio's Scheduled page: Pause and Resume live in the row's menu. */}
               <DropdownMenuItem onSelect={() => act(() => clawJobAction(job.slug, job.enabled ? "pause" : "resume"))}>
                 {job.enabled ? (
                   <HugeiconsIcon icon={PauseIcon} strokeWidth={1.75} className="size-icon" />
@@ -465,7 +454,6 @@ function JobRow({ job, reload }: { job: ClawJob; reload: () => void }): ReactEle
       </div>
       {expanded ? (
         <div className="mb-2 flex flex-col px-5 text-ui-13" data-claw-runs="">
-          {/* On narrow widths the row's columns are hidden: they are listed here instead. */}
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-2 border-b border-border/60 pb-3 @3xl/jobs:hidden" data-claw-job-details="">
             <dt className="text-muted-foreground">{t("claw.jobs.next")}</dt>
             <dd>{next}</dd>
@@ -493,7 +481,6 @@ function JobRow({ job, reload }: { job: ClawJob; reload: () => void }): ReactEle
                 >
                   {outcomeLabel(run, t)}
                 </span>
-                {/* The run's own message, where there is room; Open run shows all of it. */}
                 <span className="hidden min-w-0 flex-1 truncate text-muted-foreground @3xl/jobs:block">
                   {run.status === "failed" ? "" : (run.message ?? "")}
                 </span>

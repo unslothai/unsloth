@@ -10,8 +10,6 @@ function clip(input: string, maxLen: number): string {
   return text.slice(0, maxLen).trimEnd();
 }
 
-/** A chat's title from its first exchange, written by `checkpoint`; null when it cannot be had.
- * Chat names a new chat with it, and the Claw window its conversations. */
 export async function generateTitleWithModel(payload: {
   checkpoint: string;
   userText: string;
@@ -27,7 +25,6 @@ export async function generateTitleWithModel(payload: {
   }
 
   try {
-    // Inside the try: building this encrypts a browser key over the network.
     const request = await buildTitleRequest(
       payload.checkpoint,
       parts.join("\n"),

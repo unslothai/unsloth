@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pairing a Telegram account with the claw: the owner sends `/pair CODE` (or opens the bot's
-`t.me/<bot>?start=CODE` link, which sends `/start CODE`) from their own private chat.
-
-The code checks are shared with `unsloth claw pair`, which polls with its own client; the Claw
-window's pairing runs here, as a session that is the bot's only getUpdates reader while it waits.
-"""
+"""Pairing a Telegram account with the claw: the owner sends `/pair CODE` (or opens the bot's `t.me/<bot>?start=CODE` link, which sends `/start CODE`) from their own private chat."""
 
 from __future__ import annotations
 
@@ -45,7 +40,6 @@ def pairing_attempt(update: dict, code: str, bot_username: str) -> Optional[bool
         return None
     if mention and mention.lower() != bot_username.lower():
         return None
-    # As bytes: compare_digest raises TypeError on a non-ASCII str ("/start café" from anyone).
     return secrets.compare_digest(parts[1].encode(), code.encode())
 
 
@@ -117,7 +111,6 @@ class PairingSession:
                         message = update["message"]
                         self.owner_user_id = int(message["from"]["id"])
                         self.owner_chat_id = int(message["chat"]["id"])
-                        # "paired" once the owner is saved (on_done).
                         self.state = "saving"
                         break
                     if verdict is False:
@@ -129,7 +122,6 @@ class PairingSession:
                             )
                             break
             if offset is not None:
-                # Confirm what was read, so the claw's own reader does not see it again.
                 try:
                     await client.get_updates(offset, timeout = 0)
                 except Exception:

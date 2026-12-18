@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** The claw's API shapes (studio/backend/routes/claw.py). */
-
 export type ClawChannel = "studio" | "telegram";
 
 export interface ClawApproval {
@@ -24,7 +22,6 @@ export interface ClawApproval {
 export interface ClawQueued {
   inbound_id: string;
   channel: ClawChannel;
-  /** The id this window sent a message with; null for Telegram (absent from older servers). */
   client_id?: string | null;
   text: string;
   files: number;
@@ -37,7 +34,6 @@ export interface ClawNotice {
   text: string;
   markdown?: boolean;
   kind?: string;
-  /** "retry": a failed turn the owner can send again. */
   action?: "retry";
 }
 
@@ -74,15 +70,12 @@ export interface ClawStatus {
   timezone: string;
   model: {
     id: string | null;
-    /** "idle": nothing is served, but the claw loads its model by itself when a message arrives
-     * (the configured one, or the one Studio unloaded for being idle). "none": nothing to load. */
     state?: "ready" | "loading" | "idle" | "none";
     name?: string | null;
     context?: number | null;
     variant?: string | null;
   };
   thread_id: string | null;
-  /** The current conversation's tokens at its last reply, as the model took them in. */
   context_tokens?: number | null;
   project_id: string | null;
   session_id: string | null;
@@ -175,7 +168,6 @@ export interface ClawJobs {
 export interface ClawConversation {
   thread_id: string;
   title: string | null;
-  /** False until the conversation is titled; `opening` (its first message) stands in meanwhile. */
   titled: boolean;
   opening: string | null;
   created_at: number;
@@ -187,7 +179,6 @@ export interface ClawConversationOpening {
   titled: boolean;
   user: string | null;
   assistant: string | null;
-  /** The model the claw answers with, null when none is ready. */
   model: string | null;
 }
 
@@ -198,7 +189,6 @@ export interface ClawMemoryFile {
   etag: string;
 }
 
-/** One event of GET /api/claw/events. */
 export interface ClawEvent {
   seq?: number;
   type: string;
@@ -207,7 +197,6 @@ export interface ClawEvent {
   [key: string]: unknown;
 }
 
-/** A file shown on a message: what the owner sent (workspace) or what the claw sent. */
 export interface ClawFileView {
   id?: string;
   name: string;

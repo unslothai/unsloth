@@ -91,8 +91,6 @@ def system_prompt(
     *,
     browser: str = "off",
 ) -> str:
-    """`kind` is chat, job or heartbeat. Byte-stable while the files and settings are unchanged
-    (browser: "available", "window_closed" or "off")."""
     preamble = {"chat": PREAMBLE, "job": JOB_PREAMBLE, "heartbeat": HEARTBEAT_PREAMBLE}[kind]
     blocks = [preamble, environment_facts(access, tz, workspace_dir, browser)]
     for name, text in workspace.persona_sections(include_memory = kind == "chat"):
@@ -158,8 +156,6 @@ def user_text(message: dict) -> str:
 
 
 def _result_text(result: Any) -> str:
-    """A stored tool result as Studio's chat replays it: a string as is, a {text, images} result
-    as its text (the backend handles any image envelope), anything else as JSON."""
     if isinstance(result, str):
         return result
     if isinstance(result, dict) and isinstance(result.get("text"), str):
@@ -173,7 +169,6 @@ def _result_text(result: Any) -> str:
 
 
 def _call_arguments(part: dict) -> str:
-    """The call's arguments as stored; valid JSON always, since the chat template parses it."""
     text = part.get("argsText")
     if isinstance(text, str):
         try:
@@ -190,13 +185,6 @@ def _assistant_messages(
     counter: list[int],
     metadata: Optional[dict] = None,
 ) -> list[dict]:
-    """A saved assistant message as OpenAI messages: each tool round as an assistant message with
-    tool_calls followed by its tool results, then the final text. Nothing is clipped here: Studio
-    fits the request to the served window with its own token budgets and compaction.
-
-    Replaying what tools really ran keeps a local model calling tools; text-only history teaches it
-    to answer "done" without them.
-    """
     from core.scheduled_tasks.scheduler import _REPLAY_LEDGERS
 
     out: list[dict] = []
@@ -204,14 +192,12 @@ def _assistant_messages(
     reasoning: list[str] = []
     calls: list[dict] = []
     results: list[dict] = []
-    # A round's native reasoning items (OpenAI Responses, Codex), saved under its first call.
     ledgers = {
         key: ((metadata or {}).get(name) or {}).get("byToolCall") or {}
         for key, name in _REPLAY_LEDGERS.items()
     }
 
     def message(**fields) -> dict:
-        # As Chat replays it; Studio forwards it only to backends that want it back.
         if reasoning:
             fields["reasoning_content"] = "\n".join(reasoning)
             reasoning.clear()
@@ -248,14 +234,12 @@ def _assistant_messages(
             if text:
                 (pending_text if kind == "text" else reasoning).append(text)
         elif kind == "tool-call":
-            # A changed round id starts a new round, as in Chat: sequential calls are not parallel.
             provenance = part.get("provenance") if isinstance(part.get("provenance"), dict) else {}
             round_id = provenance.get("round_id") if provenance.get("source") == "local" else None
             if calls and None not in (round_id, current_round) and round_id != current_round:
                 flush_round()
             current_round = round_id
             counter[0] += 1
-            # The stored id, as Studio's chat replays it; Studio maps it back for local models.
             call_id = str(part.get("toolCallId") or f"call_{counter[0]}")
             arguments = _call_arguments(part)
             call = {
@@ -263,7 +247,6 @@ def _assistant_messages(
                 "type": "function",
                 "function": {"name": str(part.get("toolName") or "tool"), "arguments": arguments},
             }
-            # A provider's per-call replay data, such as Gemini's thought signature.
             if isinstance(part.get("extra_content"), dict):
                 call["extra_content"] = part["extra_content"]
             calls.append(call)
@@ -283,17 +266,13 @@ def _assistant_messages(
 
 
 def history_messages(thread_id: str, *, with_tools: bool = True) -> list[dict]:
-    """The thread's shown branch, opening on the user; Studio compacts it when it outgrows the
-    window. Owner turns are merged when consecutive; assistant turns replay their tool calls
-    unless `with_tools` is off."""
+    """The thread's shown branch, opening on the user; Studio compacts it when it outgrows the window."""
     from core.scheduled_tasks.scheduler import _shown_branch
     from storage import studio_db
 
     branch = _shown_branch(studio_db.list_chat_messages(thread_id))
     turns: list[dict] = []
     counter = [0]
-    # Job and heartbeat reports written between turns: the model reads them at the start of the
-    # owner's next message, which keeps the roles alternating as strict templates require.
     away: list[str] = []
     for message in branch:
         role = message.get("role")
@@ -325,7 +304,6 @@ def history_messages(thread_id: str, *, with_tools: bool = True) -> list[dict]:
             if not replay:
                 continue
             if replay[-1]["role"] != "assistant" or replay[-1].get("tool_calls"):
-                # A turn cut off after its tools: close it so the roles keep alternating.
                 replay.append({"role": "assistant", "content": "(no reply was recorded)"})
             if (
                 turns

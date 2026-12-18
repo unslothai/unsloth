@@ -531,7 +531,6 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE chat_projects ADD COLUMN root_path TEXT")
     if "mcp_server_ids" not in chat_project_cols:
         conn.execute("ALTER TABLE chat_projects ADD COLUMN mcp_server_ids TEXT")
-    # A project Studio keeps for a feature of its own ("claw"): never listed with the user's.
     if "system" not in chat_project_cols:
         conn.execute("ALTER TABLE chat_projects ADD COLUMN system TEXT")
     # The user's folder, never deleted; only root_path (Studio's own) is removed on project delete.
@@ -3059,7 +3058,6 @@ def _bump_revision_sql(scope_expr: str, only_live_thread: bool = False) -> str:
     )
 
 
-# What a read of a message returns; a write that changes none of them keeps its revision.
 _CHAT_MESSAGE_READ_COLUMNS = (
     "id",
     "thread_id",
@@ -3073,9 +3071,6 @@ _CHAT_MESSAGE_READ_COLUMNS = (
 
 
 def _ensure_chat_message_revision_triggers(conn: sqlite3.Connection) -> None:
-    """Each message's revision: a number from one counter (the row with an empty id), taken anew
-    by every write that changes what a read of the message returns, whichever writer makes it. A
-    delta read compares these instead of reading and hashing every stored row."""
     created = (
         conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chat_message_revisions'"
@@ -3091,7 +3086,6 @@ def _ensure_chat_message_revision_triggers(conn: sqlite3.Connection) -> None:
         """
     )
     if created:
-        # Rows stored before the table share revision 0; any later write gives them a new one.
         conn.execute("INSERT OR IGNORE INTO chat_message_revisions VALUES ('', 0)")
         conn.execute(
             "INSERT OR IGNORE INTO chat_message_revisions (message_id, revision) "
@@ -3295,7 +3289,6 @@ def get_chat_history_revisions(thread_ids: list[str]) -> tuple[int, dict[str, in
     )
 
 
-# Projects Studio keeps for its own features; their chats stay out of the user's lists.
 _SYSTEM_PROJECT_IDS_SQL = "(SELECT id FROM chat_projects WHERE system IS NOT NULL)"
 
 
@@ -4353,8 +4346,7 @@ def list_chat_project_root_paths() -> list[str]:
 
 
 def list_chat_projects(include_archived: bool = False) -> list[dict]:
-    """Projects with `lastActivityAt`: their own last edit or newest unarchived chat, whichever is
-    later. Studio's own projects (the claw's) are left out."""
+    """Projects with `lastActivityAt`: their own last edit or newest unarchived chat, whichever is later."""
     conn = get_connection()
     try:
         where = "WHERE p.system IS NULL" + ("" if include_archived else " AND p.archived = 0")
@@ -6322,7 +6314,6 @@ def list_chat_messages(thread_id: str) -> list[dict]:
 
 
 def _chat_message_digest(row: sqlite3.Row, tag: str) -> str:
-    """Changes whenever anything a read returns for the row changes (or the tag does)."""
     digest = hashlib.blake2b(digest_size = 12)
     for value in (
         tag,
@@ -6346,10 +6337,7 @@ def list_chat_message_changes(
     tag: str = "",
     have: Optional[Callable[[str, str], bool]] = None,
 ) -> tuple[list[str], list[dict], dict[str, str]]:
-    """A thread's message ids in list_chat_messages order, the messages whose digest is not the
-    one in `known`, and those messages' digests. A digest is the tag and the message's revision,
-    so unchanged rows are never read; a row without a revision is hashed. A message `have` says
-    the caller holds (by id and digest) is left out of the list but keeps its digest."""
+    """A thread's message ids in list_chat_messages order, the messages whose digest is not the one in `known`, and those messages' digests."""
     conn = get_connection()
     try:
         heads = conn.execute(

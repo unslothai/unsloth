@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Files the owner sends: how each is described to the model, and images inlined for a vision
-model. The same for every channel."""
+"""Files the owner sends: how each is described to the model, and images inlined for a vision model."""
 
 from __future__ import annotations
 
@@ -86,7 +85,6 @@ def _is_text(name: str, data: bytes, mime: str) -> bool:
 
 
 def _extract_pdf(relative: str, data: bytes) -> tuple[Optional[int], Optional[str]]:
-    """Page count and where the extracted text was saved, beside the PDF under a new name."""
     try:
         import fitz
         with fitz.open(stream = data, filetype = "pdf") as document:

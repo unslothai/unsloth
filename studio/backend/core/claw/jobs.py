@@ -96,7 +96,6 @@ _DELIVER_ALIASES = {
 
 
 def _run_limit_s(value: Any) -> int:
-    """max_minutes as seconds, within MIN_TIMEOUT_S and MAX_TIMEOUT_S."""
     try:
         minutes = float(str(value).strip().lower().removesuffix("min").removesuffix("m"))
     except ValueError:
@@ -149,8 +148,6 @@ _OUTCOME_WORDS = {
 
 
 def _when(ms: Optional[int], tz: str) -> str:
-    """A time as it reads on a phone: today 09:00, tomorrow 09:00, Mon 09:00 within the week,
-    else Mon 6 Apr 09:00."""
     if not ms:
         return "never"
     when = store.local_time(ms, tz)
@@ -195,7 +192,6 @@ def list_text() -> str:
 
 
 def _find(name: Any, *, heartbeat: bool = False) -> dict:
-    """A job by its exact name; the heartbeat too when `heartbeat`, as only a run applies to it."""
     slug = workspace.slugify(str(name or ""))
     if not slug:
         raise JobError("name is required. Use job with action list to see the jobs.")
@@ -364,7 +360,6 @@ def manage(
             return confirmation(job, "updated") + (" Focus changed." if focus is not None else "")
         if action == "pause":
             job = store.update_job(job["id"], enabled = False)
-            # A pause stops the schedule; a run already going is not cut short.
             last = next(iter(store.recent_runs(job["id"], 1)), None)
             running = last is not None and last["status"] == "running"
             return confirmation(job, "paused") + (
@@ -383,7 +378,6 @@ def manage(
             workspace.remove_job_files(job["slug"])
             return f"Job '{job['slug']}' deleted."
         if action == "run":
-            # A manual run of its own, as Studio's Run now: the schedule and a pause stay as they are.
             if job["kind"] == "heartbeat":
                 return _run_heartbeat(job, wake)
             if not store.request_run(job["id"]):
@@ -406,7 +400,6 @@ def manage(
 def _run_heartbeat(job: dict, wake: Optional[Callable[[], None]]) -> str:
     tasks = workspace.heartbeat_tasks()
     if not tasks:
-        # A scheduled heartbeat with nothing to check is skipped; one asked for says why it can't.
         raise JobError(
             "HEARTBEAT.md has no active tasks, so the heartbeat has nothing to check. Add one "
             "under ## Active first."
@@ -455,7 +448,6 @@ def heartbeat_user_message(
     last = (
         f"\n\nLast heartbeat message the owner received: {last_delivered}" if last_delivered else ""
     )
-    # What the last check found, from its job_done state, as a job's run gets its own.
     state = workspace.read_job_state(HEARTBEAT_SLUG)
     return (
         f"[Heartbeat · {_local(now_ms, tz)} {tz}]\n\nActive tasks:\n{listing}{last}\n\n"
@@ -475,7 +467,6 @@ def looks_like_error(text: str) -> bool:
     return bool(text) and len(text) <= 400 and bool(_ERROR_REPLY.search(text))
 
 
-# Numbers keep their sign and decimals: "-5%" and "+5%" are different findings.
 _WORD = re.compile(r"[-+\u2212]?\d+(?:[.,]\d+)*|\w+|[^\w\s]")
 
 
@@ -489,7 +480,6 @@ def _words(text: Optional[str]) -> list[str]:
 
 
 def is_repeat(message: str, previous: Optional[str]) -> bool:
-    """A word-for-word repeat of the last message sent, case and punctuation aside: the model
-    decides what is news, and a changed word, number or status symbol may be it."""
+    """A word-for-word repeat of the last message sent, case and punctuation aside: the model decides what is news, and a changed word, number or status symbol may be it."""
     words = _words(message)
     return bool(words) and words == _words(previous)

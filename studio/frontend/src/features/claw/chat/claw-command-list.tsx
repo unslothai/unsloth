@@ -7,14 +7,12 @@ import { type TranslationKey, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import type { ClawCommand } from "../commands";
 
-/** "/run NAME": a command as it is typed, its argument word in the reader's language. */
 function commandUsage(item: ClawCommand, t: ReturnType<typeof useT>): string {
   if (!item.arg) return item.command;
   const arg = "key" in item.arg ? t(`claw.commands.${item.arg.key}` as TranslationKey) : item.arg.text;
   return `${item.command} ${arg}`;
 }
 
-/** The claw's commands with what each does; a row fills the composer when `onPick` is given. */
 export function ClawCommandList({
   commands,
   onPick,
@@ -39,7 +37,6 @@ export function ClawCommandList({
             {onPick ? (
               <button
                 type="button"
-                // Keeps the composer focused, so the caret stays where the command was written.
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => onPick(item)}
                 className={cn(

@@ -482,7 +482,6 @@ function RootLayout() {
   const cpuTraining = usePlatformStore((s) => s.cpuTraining);
   const videoDisabled =
     videoNavHint(chatOnlyMeasured, chatOnlyReason, videoCpuOptIn, cpuTraining) !== undefined;
-  // The Claw window is the same persistent ChatPage on its claw surface.
   const isClawRoute = pathname === "/claw";
   const isChatRoute = pathname === "/chat" || isClawRoute;
   const chatSurface: ChatSurface = isClawRoute ? "claw" : "chat";
@@ -523,7 +522,6 @@ function RootLayout() {
   if (isChatRoute && !chatMounted) {
     setChatMounted(true);
   }
-  // Each surface keeps its own: leaving /claw brings /chat back to its last thread.
   const chatSearch = onChatSurface ? liveChatSearch : frozenChatSearch;
   const rawConversation =
     typeof rawSearch?.conversation === "string" ? rawSearch.conversation : undefined;

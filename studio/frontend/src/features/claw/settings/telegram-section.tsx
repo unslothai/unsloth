@@ -33,7 +33,6 @@ function countdown(expiresAt: number | null, now: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-/** The steps for pairing: open the bot (link or QR) and send the code, which the link does. */
 export function TelegramPairingCard({
   pairing,
   onRetry,
@@ -135,7 +134,6 @@ export function TelegramPairingCard({
   );
 }
 
-/** The bot token (write-only), the paired account, and whether Telegram is used. */
 export function TelegramSection({
   settings,
   save,
@@ -260,7 +258,6 @@ export function TelegramSection({
           <span className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
             <HugeiconsIcon icon={TelegramIcon} strokeWidth={1.75} className="size-4 text-[#229ED9]" />
             {telegram.bot_username ? `@${telegram.bot_username}` : t("claw.settings.telegram.tokenSet")}
-            {/* Unpaired, the bot is only read for the pairing code: the row below says so. */}
             {telegram.paired && status?.running ? (
               <span
                 className={telegram.connected ? "text-emerald-600 dark:text-emerald-400" : "text-destructive"}

@@ -36,7 +36,6 @@ interface Opened {
   cap: number | null;
 }
 
-/** The persona and memory files the claw reads every turn, to read and fix by hand. */
 export function ClawMemoryPane(): ReactElement {
   const t = useT();
   const name = useClawStore((state) => state.status?.name) || t("claw.defaultName");
@@ -46,12 +45,10 @@ export function ClawMemoryPane(): ReactElement {
   const [draft, setDraft] = useState("");
   const [state, setState] = useState<"idle" | "loading" | "saving" | "saved" | "conflict" | "error">("loading");
   const [error, setError] = useState<string | null>(null);
-  // The server's reason when the shown file could not be read.
   const [loadFailed, setLoadFailed] = useState<string | null>(null);
   const loadList = useCallback(() => {
     listClawFiles().then((result) => setFiles(result.files), () => setFiles((current) => current ?? []));
   }, []);
-  // Bumped to read the shown file again (after a conflict).
   const [reads, setReads] = useState(0);
   useEffect(() => {
     let live = true;
@@ -74,13 +71,10 @@ export function ClawMemoryPane(): ReactElement {
       live = false;
     };
   }, [selected, reads]);
-  // The pane as last rendered: a check decides on what is on screen when its answer arrives.
   const shown = useRef({ selected, opened, draft, state });
   useLayoutEffect(() => {
     shown.current = { selected, opened, draft, state };
   });
-  // Lists the files again and reads the shown one, as a tool, a job or an editor outside Studio
-  // may have written it: shown at once, or under unsaved edits the conflict banner.
   const sync = useCallback(() => {
     loadList();
     const { selected: asked, opened: was } = shown.current;
@@ -88,7 +82,6 @@ export function ClawMemoryPane(): ReactElement {
     getClawFile(asked).then(
       (file) => {
         const now = shown.current;
-        // Another file picked, or the shown one saved or read again since: this answer is stale.
         if (now.selected !== asked || now.opened !== was || now.state === "loading" || now.state === "saving") return;
         if (file.etag === was.etag) return;
         if (now.draft !== was.text) {
@@ -105,11 +98,8 @@ export function ClawMemoryPane(): ReactElement {
     );
   }, [loadList]);
   useEffect(() => {
-    // Opened from a link to a given file: that link is used up.
     useClawStore.setState({ memoryFile: null });
     loadList();
-    // Checked again when a turn or a job ends, and on coming back to the window, as Studio
-    // re-reads the loaded models.
     const off = onClawEffect((effect) => {
       if (effect.kind === "turnFinished" || effect.kind === "jobsChanged") sync();
     });
@@ -249,7 +239,6 @@ export function ClawMemoryPane(): ReactElement {
                 }
               }}
               spellCheck={false}
-              // Fills the pane and scrolls: sized to its text, a long file would stretch the pane.
               fieldSizing="fixed"
               aria-label={selected}
               className="min-h-0 flex-1 font-mono text-ui-13 leading-relaxed md:text-ui-13"

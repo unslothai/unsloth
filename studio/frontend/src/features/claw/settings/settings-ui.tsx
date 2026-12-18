@@ -5,14 +5,11 @@ import type { ReactElement, ReactNode } from "react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { SettingsRow as StudioSettingsRow, SettingsSection as StudioSettingsSection } from "@/features/settings";
 
-/** Studio's settings row, under the name Claw's surfaces import. */
 export const SettingsRow = StudioSettingsRow;
 
-/** SelectTrigger's default (filled pill) look, for pickers that are not a Select. */
 export const SELECT_TRIGGER =
   "h-9 w-fit justify-between gap-1.5 rounded-full border border-border bg-background px-3.5 text-sm outline-none transition-colors hover:bg-accent/50 focus-visible:border-ring disabled:opacity-50 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] dark:focus-visible:border-transparent dark:focus-visible:bg-[rgb(255_255_255_/_calc(0.12*var(--contrast-wash-gain,1)))]";
 
-/** Studio's settings section; `anchor` names it for links that open Settings at it. */
 export function SettingsSection({
   title,
   aside,
@@ -46,13 +43,10 @@ export interface ChoiceOption<T extends string> {
   value: T;
   label: string;
   description?: string;
-  /** Marked "(recommended)": the safe default. */
   recommended?: boolean;
   disabled?: boolean;
 }
 
-/** A setting with a few named options, as Studio's settings show one: a row and a Select, with the
- * chosen option's explanation under the label. */
 export function ChoiceRow<T extends string>({
   label,
   aside,

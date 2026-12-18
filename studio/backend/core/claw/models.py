@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The model claw turns use: what Studio serves now, waiting for it, and bringing it back after
-Studio unloads it."""
+"""The model claw turns use: what Studio serves now, waiting for it, and bringing it back after Studio unloads it."""
 
 from __future__ import annotations
 
@@ -27,23 +26,17 @@ class ModelKeeper:
     def __init__(self, claw: "ClawService") -> None:
         self.claw = claw
         self.notice_sent = False
-        # What the window's model notice says now: "none" or "loading".
         self.notice_state: Optional[str] = None
         self.loading_task: Optional[asyncio.Task] = None
-        # A start-time load of the configured model failed and the window was told so.
         self.start_failure_shown = False
-        # (identity, launch) of the last llama.cpp model the claw answered with, as Studio
-        # launched it.
         self.launch: Optional[tuple] = None
 
     def internal_request(self, path: str) -> Any:
-        """A request for calling Studio's own route functions in-process."""
         from core.scheduled_tasks.scheduler import in_process_request
         return in_process_request(self.claw.app, path, self.claw.timezone)
 
     async def model_state(self) -> dict:
-        """The model turns name, as the Studio slot serving it reports: ready, loading, model,
-        context, vision."""
+        """The model turns name, as the Studio slot serving it reports: ready, loading, model, context, vision."""
         from routes.inference import inference_status
 
         configured = self.claw.config.get("model")
@@ -56,7 +49,6 @@ class ModelKeeper:
                 "vision": False,
             }
         try:
-            # Its own task: the slot routing this sets stays out of the caller's context.
             status = await asyncio.create_task(
                 inference_status(
                     current_subject = self.claw.owner_subject,
@@ -86,8 +78,7 @@ class ModelKeeper:
         }
 
     def turn_model(self, job_model: Optional[str] = None) -> Optional[str]:
-        """A connection, or the configured local model while Studio holds it (primary or alongside,
-        as scheduled tasks route); None leaves the answer to what is loaded."""
+        """A connection, or the configured local model while Studio holds it (primary or alongside, as scheduled tasks route); None leaves the answer to what is loaded."""
         if is_connection(job_model):
             return job_model
         configured = self.claw.config.get("model")
@@ -108,9 +99,7 @@ class ModelKeeper:
         wait_s: float = MODEL_WAIT_S,
         origins: tuple[str, ...] = (),
     ) -> dict:
-        """Wait until a model can answer, bringing back the configured one, or the one Studio
-        unloaded for being idle, if nothing is loaded; tells the owner (at `origins`) once per
-        outage unless `notify` is off. Raises TurnFailed."""
+        """Wait until a model can answer, bringing back the configured one, or the one Studio unloaded for being idle, if nothing is loaded; tells the owner (at `origins`) once per outage unless `notify` is off."""
         from core.inference.llama_keepwarm import get_last_unloaded_model
 
         claw = self.claw
@@ -155,8 +144,6 @@ class ModelKeeper:
                 )
                 claw.emit("notice", "Waiting for the model.", model_state = waiting)
             elif notify and self.notice_state != waiting:
-                # The window's notice follows the model (Telegram was told once, as before): a
-                # model loaded in Studio meanwhile is no longer "no model".
                 self.notice_state = waiting
                 await claw.studio.clear("model")
                 await claw.studio.notice(_window_model_notice(waiting, model, wait_s), kind = "model")
@@ -168,10 +155,7 @@ class ModelKeeper:
             await asyncio.sleep(5)
 
     async def preload(self) -> None:
-        """At start: begin loading the configured model when nothing is served, so it is ready
-        before the first message instead of loading then. A model Studio already serves (one the
-        owner loaded, or this one) or is loading is left alone, as turns leave it alone: the
-        configured model is brought in only when nothing answers. Runs in the background."""
+        """At start: begin loading the configured model when nothing is served, so it is ready before the first message instead of loading then."""
         configured = self.claw.config.get("model")
         if not configured or is_connection(configured):
             return
@@ -194,8 +178,6 @@ class ModelKeeper:
         if ok:
             claw.emit("model", model_state = "ready")
             return
-        # Said once, in the window: the owner may not be at Telegram, and the next message (which
-        # loads it again) tells Telegram through the usual notice if it is still missing.
         logger.warning("claw: %s did not load at start: %s", configured, detail)
         from core.claw import workspace
 
@@ -214,8 +196,7 @@ class ModelKeeper:
         return self.loading_task is not None and not self.loading_task.done()
 
     def pending_model(self) -> Optional[str]:
-        """The model the claw brings in when none is served: the configured one, else the one
-        Studio unloaded for being idle."""
+        """The model the claw brings in when none is served: the configured one, else the one Studio unloaded for being idle."""
         configured = self.claw.config.get("model")
         if configured:
             return configured
@@ -228,10 +209,6 @@ class ModelKeeper:
         return str(unloaded[0]) if unloaded else None
 
     def state_label(self, state: dict) -> str:
-        """The window's word for the model: "ready", "loading" (Studio loads one, or the claw is
-        bringing its model in), "idle" (none served, but the claw loads one by itself when a
-        message arrives: the configured model, or the one Studio unloaded for being idle), or
-        "none" (nothing served and nothing to load: the owner has to choose)."""
         if state.get("ready"):
             return "ready"
         if state.get("loading") or self.preloading():
@@ -249,10 +226,7 @@ class ModelKeeper:
             self.launch = (identity, launch)
 
     async def reload_model(self, model: Optional[str]) -> tuple[bool, str]:
-        """Bring a model back as Studio launched it, with its context, KV cache and other load
-        settings: from Studio's own record after an idle unload, else from the launch the claw
-        last answered with. The configured model, when never seen loaded, is loaded by name;
-        with none configured, only Studio's record applies."""
+        """Bring a model back as Studio launched it, with its context, KV cache and other load settings: from Studio's own record after an idle unload, else from the launch the claw last answered with."""
         from core.inference.llama_keepwarm import (
             end_in_process_request,
             get_last_unloaded_model,
@@ -279,7 +253,6 @@ class ModelKeeper:
                 return False, ""
             if not self.launch or not configured(self.launch[0]):
                 return await self.load_model(model)
-            # As scheduled tasks put back a model they swapped out.
             stash_for_reload(*self.launch)
         self.claw.emit("status", f"Loading {model or 'the model'} as it was launched.")
         request = self.internal_request("/v1/chat/completions")
@@ -291,7 +264,6 @@ class ModelKeeper:
         except Exception as exc:
             return False, str(getattr(exc, "detail", None) or exc)[:400]
         finally:
-            # No middleware ends this in-process request; its admission would block previews.
             end_in_process_request(request.scope, answered = restored)
         return True, ""
 
@@ -310,9 +282,7 @@ class ModelKeeper:
         if variant:
             body["gguf_variant"] = variant
         self.claw.emit("status", f"Loading {model}.")
-        # What POST /load runs, without its padding for proxies: a slow load answers through a
-        # streaming body there, so only this await returns when the model is resident or failed.
-        # Studio picks the context as it does for any load.
+        # POST /load without its proxy padding: returns once the model is resident or failed.
         try:
             await load_model_gated(
                 LoadRequest.model_validate(body),
@@ -329,8 +299,7 @@ class ModelKeeper:
         return True, ""
 
     async def switch(self, arg: str, reply) -> None:
-        """/model [ID]: show the model, or load another and keep it as the claw's model. `reply`
-        sends a line to whoever asked."""
+        """/model [ID]: show the model, or load another and keep it as the claw's model. `reply`"""
         state = await self.model_state()
         if not arg:
             await reply(
@@ -355,8 +324,6 @@ class ModelKeeper:
 
 
 def _window_model_notice(waiting: str, model: str, wait_s: float) -> str:
-    """The window's model notice: the remedies the window has (Studio, Settings), not a command.
-    Empty while loading: the window's status line already says the model is loading."""
     from core.claw import workspace
 
     if waiting == "loading":
@@ -369,7 +336,6 @@ def _window_model_notice(waiting: str, model: str, wait_s: float) -> str:
 
 
 def model_label(model: str) -> str:
-    """A repo id's last part without the GGUF suffix, as the window's status strip shows it."""
     name = (model.rstrip("/").split("/")[-1] or model).split(":")[0]
     return name[:-5] if name.lower().endswith("-gguf") else name
 

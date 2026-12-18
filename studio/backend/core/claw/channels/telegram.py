@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Async Telegram Bot API client: long polling, formatted replies, file upload and download.
-
-The bot token is part of every request URL, so nothing here lets it reach an exception message or
-a log line: errors are built from redacted text, and httpx's own request log is filtered.
-"""
+"""Async Telegram Bot API client: long polling, formatted replies, file upload and download."""
 
 from __future__ import annotations
 
@@ -35,7 +31,6 @@ PHOTO_SIDE_SUM = 10000
 PHOTO_MAX_RATIO = 20
 
 _PHOTO_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
-# sendVideo is for MPEG-4; Telegram takes other containers as documents.
 _VIDEO_EXTS = {".mp4"}
 _FIELD = {
     "sendPhoto": "photo",
@@ -53,7 +48,6 @@ _MAX_FILENAME_BYTES = 200
 
 # Any "/bot<token>" path segment; the token format is not assumed.
 _BOT_PATH = re.compile(r"(/(?:file/)?bot)[^/\s\"'<>]+")
-# A bare token as BotFather issues it.
 _BARE_TOKEN = re.compile(r"\b\d{5,}:[A-Za-z0-9_-]{30,}\b")
 _UNSAFE_NAME_CHARS = re.compile(r'[<>:"/\\|?*]')
 
@@ -77,7 +71,6 @@ class _RedactBotUrls(logging.Filter):
 
 
 def _install_log_filter() -> None:
-    # httpx logs every request URL at INFO, and with it the token.
     for name in ("httpx", "httpcore"):
         target = logging.getLogger(name)
         if not any(isinstance(f, _RedactBotUrls) for f in target.filters):
@@ -112,8 +105,6 @@ class TelegramError(Exception):
 
 
 def safe_filename(name: Optional[str], fallback: Optional[str] = None) -> str:
-    """A plain file name: basename only, no control characters, at most 120 characters, extension
-    kept; falls back to fallback, then to "file"."""
     for candidate in (name, fallback, "file"):
         clean = _clean_filename(candidate)
         if clean:
@@ -171,7 +162,6 @@ class TelegramClient:
         self._base = (api_base or DEFAULT_API_BASE).rstrip("/")
         self._timeout = request_timeout
         self._http = httpx.AsyncClient(timeout = request_timeout)
-        # Tests replace this to skip real waiting.
         self._sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep
 
     def _redact(self, text: str) -> str:
@@ -188,12 +178,7 @@ class TelegramClient:
         *,
         timeout: Optional[float] = None,
     ) -> Any:
-        """POST a Bot API method and return its result; raises TelegramError.
-
-        files maps a field to (filename, bytes or path, mime type) and switches to multipart. A 429
-        is retried after its retry_after (3 times, at most 60 s each); a 5xx or network error after
-        1, 2 and 4 s.
-        """
+        """POST a Bot API method and return its result; raises TelegramError."""
         url = f"{self._base}/bot{self._token}/{method}"
         payload = {k: v for k, v in (params or {}).items() if v is not None}
         uploads: Optional[dict] = None
@@ -310,8 +295,7 @@ class TelegramClient:
     async def send_with_buttons(
         self, chat_id: int, html: str, buttons: list[list[tuple[str, str]]]
     ) -> int:
-        """One HTML message with an inline keyboard: rows of (label, callback data); returns its
-        message id. Text Telegram cannot parse as HTML goes out plain, with the same buttons."""
+        """One HTML message with an inline keyboard: rows of (label, callback data); returns its message id."""
         markup = {
             "inline_keyboard": [
                 [{"text": label, "callback_data": data} for label, data in row] for row in buttons
@@ -335,8 +319,6 @@ class TelegramClient:
         return int(result["message_id"])
 
     async def edit_message_text(self, chat_id: int, message_id: int, html: str) -> None:
-        """Replace a message's text and remove its inline keyboard. Best effort: an edit Telegram
-        refuses (the message is gone, or already says this) is logged, not raised."""
         try:
             await self.call(
                 "editMessageText",
@@ -357,8 +339,6 @@ class TelegramClient:
         callback_id: str,
         text: str = "",
     ) -> None:
-        """Acknowledge a button press, which stops the button's spinner; text shows as a short
-        notice (Telegram takes up to 200 characters). Best effort."""
         try:
             await self.call(
                 "answerCallbackQuery", {"callback_query_id": callback_id, "text": text[:200]}
@@ -392,8 +372,7 @@ class TelegramClient:
         path: str | Path,
         caption: str = "",
     ) -> int:
-        """Upload a file as a photo, animation, video or document by its type and size, with an
-        HTML caption that fits Telegram's caption limit; returns the message id."""
+        """Upload a file as a photo, animation, video or document by its type and size, with an HTML caption that fits Telegram's caption limit; returns the message id."""
         path = Path(path)
         if not path.is_file():
             raise FileNotFoundError(str(path))

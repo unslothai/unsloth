@@ -23,8 +23,6 @@ function merge<T>(base: T, patch: DeepPartial<T>): T {
   return out as T;
 }
 
-/** claw.json as the window edits it: each change saved at once, and reloaded when it changes
- * elsewhere (a command, the claw itself, another tab). */
 export function useClawSettings(): {
   settings: ClawSettings | null;
   loadError: string | null;
@@ -63,7 +61,6 @@ export function useClawSettings(): {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       setSaveState({ state: "error", error: message });
-      // Said where it is seen: the row that changed may be far below the pane's save line.
       toast.error(translate("claw.settings.saveFailed"), { description: message });
       load();
       return false;

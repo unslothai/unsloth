@@ -43,7 +43,6 @@ export function BrowserToggleButton({
   active?: boolean;
   hideWhenOpen?: boolean;
   layoutControls?: boolean;
-  /** The button's name where "New tab" says too little (the Claw window, where the claw browses). */
   ariaLabel?: string;
 }) {
   const t = useT();

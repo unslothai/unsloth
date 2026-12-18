@@ -28,19 +28,14 @@ import { useClawStore } from "../store";
 import type { ClawConversation } from "../types";
 import { useClawView } from "./use-claw-view";
 
-// A header menu as Chat's title menu: its surface, rows, section label and separator inset.
 const MENU = "library-actions-menu menu-soft-surface menu-flat-destructive rounded-[14px] border-0 ring-0";
 const LABEL = "px-3 pb-1 pt-2 font-normal text-muted-foreground";
 const SEPARATOR = "mx-3";
-// A two-line row: py-2 around both lines, rounded up to a whole pixel as min-h-menu-row is.
 const TWO_LINE_ROW =
   "min-h-[round(up,calc(1lh_+_2px_+_1.375_*_var(--text-ui-12)_+_16px_*_var(--ui-space-scale,1)),1px)]";
-// The row's delete button, shown on hover or keyboard focus (always on touch), as the RAG model
-// picker's pin. It is its own menu item, so arrow keys reach it.
 const ROW_ACTION =
   "pointer-events-auto flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-[var(--row-action-opacity,0)] outline-hidden transition-colors group-hover/row:opacity-100 [@media(hover:none)]:opacity-100 hover:bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] hover:text-destructive data-[highlighted]:bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] data-[highlighted]:text-destructive dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] dark:data-[highlighted]:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]";
 
-/** "today 09:12", "yesterday 18:40", or a date: when a conversation began. */
 function conversationWhen(
   createdAt: number,
   t: ReturnType<typeof useT>,
@@ -63,18 +58,15 @@ function conversationWhen(
         });
 }
 
-/** "Started today 09:12", "Started yesterday 18:40", or with a date. */
 function conversationLabel(createdAt: number, t: ReturnType<typeof useT>): string {
   return t("claw.conversations.started", { when: conversationWhen(createdAt, t) });
 }
 
-/** Its title, or until it has one its first message as Chat's fallback title; null before any. */
 function conversationTitle(item: ClawConversation): string | null {
   if (item.titled) return item.title;
   return item.opening ? fallbackTitleFromUserText(item.opening) : null;
 }
 
-/** The title over when it started, as Chat's chat rows; the start alone before any message. */
 function ConversationLines({ item }: { item: ClawConversation }): ReactElement {
   const t = useT();
   const title = conversationTitle(item);
@@ -88,8 +80,7 @@ function ConversationLines({ item }: { item: ClawConversation }): ReactElement {
   );
 }
 
-/** One earlier conversation, with its delete button. Memoized so a page added to a long list
- * draws only its own rows; the tick comes from the radio group. */
+/** Memoized so a page added to a long list draws only its own rows. */
 const PastConversation = memo(function PastConversation({
   item,
   onDelete,
@@ -131,7 +122,6 @@ const PastConversation = memo(function PastConversation({
   );
 });
 
-/** The current conversation and the earlier ones (each opens read only). */
 export function ClawConversationMenu({ compact }: { compact: boolean }): ReactElement {
   const t = useT();
   const current = useClawStore((state) => state.status?.thread_id ?? null);
@@ -139,12 +129,10 @@ export function ClawConversationMenu({ compact }: { compact: boolean }): ReactEl
   const { conversation, openConversation } = useClawView();
   const [items, setItems] = useState<ClawConversation[] | null>(null);
   const [failed, setFailed] = useState(false);
-  // Pages of 20 as Chat's sidebar: the next one loads as the list's end scrolls into view.
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [moreFailed, setMoreFailed] = useState(false);
   const [sentinel, setSentinel] = useState<HTMLDivElement | null>(null);
-  // Each open starts over from the first page; a page asked for before it is dropped.
   const generation = useRef(0);
   const [deleting, setDeleting] = useState<ClawConversation | null>(null);
   const shown = conversation ?? current;
@@ -300,7 +288,6 @@ export function ClawConversationMenu({ compact }: { compact: boolean }): ReactEl
           ) : null}
         </DropdownMenuContent>
       </DropdownMenu>
-      {/* Outside the menu, which closes as the delete button is chosen. */}
       <ConfirmDestructiveDialog
         open={deleting !== null}
         onOpenChange={(open) => (open ? undefined : setDeleting(null))}

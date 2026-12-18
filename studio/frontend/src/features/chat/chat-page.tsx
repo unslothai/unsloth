@@ -1019,13 +1019,11 @@ const SingleContent = memo(function SingleContent({
     >
       {surface === "claw" ? null : <ChatThreadMemory />}
       {surface === "claw" ? (
-        // The Claw window: the same thread, around which the claw adds its tabs and composer.
         <ClawStage threadId={threadId}>
           <Thread hideWelcome={true} targetThreadId={threadId} />
         </ClawStage>
       ) : (
         <CharacterStage threadId={threadId}>
-          {/* A floating chat has no welcome screen, so its composer shows in a new chat too. */}
           <Thread
             hideWelcome={Boolean(threadId) || browserFullView}
             targetThreadId={threadId}
@@ -3062,7 +3060,6 @@ export function ChatPage({
   clawSearch?: ClawSearch;
 }): ReactElement {
   const t = useT();
-  // The Claw window shows the claw's conversation (or a past one, or a job run) in this same page.
   const claw = surface === "claw";
   const clawCurrentThreadId = useClawStore((state) => state.status?.thread_id ?? null);
   const clawThreadId = claw ? (clawSearch?.conversation ?? clawCurrentThreadId) : null;
@@ -3140,7 +3137,6 @@ export function ChatPage({
       .then((thread) => {
         if (canceled) return;
         if (thread?.systemProject === "claw" && !claw) {
-          // The claw's conversations open in the Claw window.
           navigate({ to: "/claw", search: { conversation: threadId }, replace: true });
           return;
         }
@@ -3340,8 +3336,7 @@ export function ChatPage({
   const persistedActiveThreadId = isAssistantLocalThreadId(activeThreadId)
     ? null
     : activeThreadId;
-  // The claw's thread becomes the active one while the Claw window shows it; back on Chat, an
-  // implicit chat (no thread in the URL) is the one Chat showed before, not the claw's.
+  // Back on Chat, an implicit chat is the one Chat showed before, not the claw's.
   const [lastClawThreadId, setLastClawThreadId] = useState<string | null>(null);
   const [lastChatThreadId, setLastChatThreadId] = useState<string | null>(null);
   const savedChatThreadId = useClawStore((state) => state.chatThreadId);
@@ -3349,13 +3344,11 @@ export function ChatPage({
   if (claw && clawThreadId !== lastClawThreadId) {
     setLastClawThreadId(clawThreadId);
   }
-  // A new chat keeps a local id while it streams; its saved id is the one to come back to.
   const chatThreadShown = persistedActiveThreadId ?? savedChatThreadId;
   if (!claw && !showsClawThread && chatThreadShown !== lastChatThreadId) {
     setLastChatThreadId(chatThreadShown);
   }
   const chatPersistedThreadId = !claw && showsClawThread ? lastChatThreadId : persistedActiveThreadId;
-  // Back from the Claw window to a Chat that showed no saved chat: a new chat, not the claw's.
   const backToBlankChat =
     active && !claw && showsClawThread && lastChatThreadId === null &&
     !search.thread && !search.compare && !search.new && !search.project;
@@ -3891,7 +3884,6 @@ export function ChatPage({
 
   const view = useMemo<ChatView>(() => {
     if (claw) {
-      // No conversation yet (never started): ClawStage shows the setup, not a thread.
       return clawThreadId
         ? { mode: "single", threadId: clawThreadId, projectId: currentProjectId }
         : { mode: "single", projectId: null };
@@ -4909,7 +4901,6 @@ export function ChatPage({
     },
     [failedModelLoad, handleModelPickerChange],
   );
-  // The claw has its own settings (its Settings tab); Chat's run settings do not apply to it.
   const runSettingsOpen = active && !claw && modelConfigRequest === null && settingsOpen;
   const handleEject = useCallback(
     (modelId?: string) => {
@@ -5492,7 +5483,6 @@ export function ChatPage({
     <div
       data-chat-page-root=""
       className="flex min-h-0 min-w-0 flex-1 basis-0 overflow-hidden bg-background"
-      // The claw's header has a second row (its tabs and status); the thread offsets by this.
       style={claw ? CLAW_HEADER_HEIGHT : undefined}
     >
       {/* Portaled surfaces escape the hidden wrapper, so gate them on `active`. */}

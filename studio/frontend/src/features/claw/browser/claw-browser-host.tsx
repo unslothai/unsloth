@@ -15,7 +15,6 @@ const HEARTBEAT_MS = 10_000;
 
 type Question = { id: number; ask: string; host: string; name: string; detail: string };
 
-/** The gate's question as one line for Telegram and the tray (backend texts are English). */
 function questionText(question: Question): string {
   const host = question.host || "this site";
   switch (question.ask) {
@@ -38,18 +37,12 @@ function questionText(question: Question): string {
   }
 }
 
-/** While the Claw window is open, the claw's browser tools run in its browser panel: this tab
- * registers as the claw's browser host, runs the actions the claw sends, and lets the panel's
- * questions be answered from the tray or Telegram too. */
 export function ClawBrowserHost(): null {
   useEffect(() => {
     const hostId = crypto.randomUUID();
     let live = true;
-    // Actions in flight, by the thread of the turn that sent them (stopped when it finishes),
-    // and each thread's run keys, whose agent bar ends with the turn.
     const running = new Map<string, Set<AbortController>>();
     const runKeys = new Map<string, Set<string>>();
-    // Panel questions the broker knows: question id -> its approval key, and back.
     const keyOf = new Map<number, string>();
     const questionOf = new Map<string, number>();
     const watched = new Set<string>();
@@ -66,7 +59,6 @@ export function ClawBrowserHost(): null {
     const agent = import("@/features/browser/agent/agent-store");
     const executor = import("@/features/browser/agent/executor");
 
-    // A question in a claw chat goes to the broker; one that clears here settles there.
     void agent.then(({ useBrowserAgentStore, liveChat }) => {
       if (!live) return;
       const seen = new Map<string, number | null>();
@@ -95,7 +87,6 @@ export function ClawBrowserHost(): null {
               thread_id: chat.startsWith("single:") ? chat.slice("single:".length) : null,
             }).then(
               ({ key, decision }) => {
-                // A job or heartbeat set to refuse what needs approval: denied, nobody asked.
                 if (key === null || decision === "deny") {
                   void agent.then(({ answerQuestion }) => answerQuestion(id, false));
                   return;
@@ -136,7 +127,6 @@ export function ClawBrowserHost(): null {
             chat,
             scope: threadId,
             userText: turn.user_text ?? "",
-            // As Chat's Full Access: with "Ask before: Nothing" the panel's gate asks nothing.
             fullAccess: turn.full_access === true,
             temporary: false,
             signal: controller.signal,

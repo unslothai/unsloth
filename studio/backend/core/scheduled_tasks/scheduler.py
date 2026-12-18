@@ -482,8 +482,6 @@ def in_process_request(
     headers: tuple = (),
     state: Optional[dict] = None,
 ) -> Request:
-    """A request for calling Studio's own route functions in-process, shaped like a signed-in UI
-    request. Nothing leaves the process, so no credential travels anywhere."""
     from utils.current_date_prompt_settings import CURRENT_DATE_TIMEZONE_HEADER
     from utils.keyless_api_access import KEYLESS_ADMISSION_STATE_KEY
 
@@ -1029,9 +1027,7 @@ class _ToolSteps:
         on_text: Optional[Callable[[str], None]] = None,
         on_event: Optional[Callable[[dict], None]] = None,
     ) -> None:
-        # on_text: called with each text the model finished before moving on to a tool call.
         self._on_text = on_text
-        # on_event: called with each stream event as parsed, before anything here changes it.
         self._on_event = on_event
         self.parts: list[dict] = []
         self.text = ""
@@ -1198,9 +1194,6 @@ _REPLAY_LEDGERS = {
 
 
 def _merge_truncation(current: Optional[dict], incoming: dict) -> dict:
-    """A turn's context fits merged as Chat saves them (`mergeContextTruncation`). Studio reads the
-    compaction boundary back from the saved reply, so the next turn keeps the epoch in force
-    instead of compacting again."""
     if not current:
         return dict(incoming)
     merged = {
@@ -1224,7 +1217,6 @@ def _merge_truncation(current: Optional[dict], incoming: dict) -> dict:
         if key in current or key in incoming:
             merged[key] = (current.get(key) or 0) + (incoming.get(key) or 0)
     if incoming.get("fits"):
-        # The diagnosis describes one failed fit.
         for key in (
             "irreducible_tokens",
             "latest_turn_tokens",
@@ -1512,7 +1504,6 @@ async def generate_answer(
                 # Checked before the request ends, while nobody else can have loaded a model yet.
                 serving["loaded"] = _model_is_loaded(payload.model)
 
-            # The producer's task copies this context, so its computer calls see the guard.
             with _computer_guard(computer_since):
                 producer = asyncio.ensure_future(
                     produce_collected(
@@ -1624,9 +1615,7 @@ async def produce_collected(
     steps: _ToolSteps,
     answered: Optional[Callable[[], None]] = None,
 ) -> Any:
-    """Run the chat route in-process and collect its stream into `steps`, noting in `serving` the
-    model that answered. Run it as its own task: slot routing lives in that task's context, which
-    the caller never sees. `answered` runs after a successful reply, before the request ends."""
+    """Run the chat route in-process and collect its stream into `steps`, noting in `serving` the model that answered."""
     from fastapi.responses import StreamingResponse
 
     from core.inference.llama_keepwarm import end_in_process_request
@@ -1652,7 +1641,6 @@ async def produce_collected(
             reply.body_iterator = _stamping_progress(
                 reply.body_iterator,
                 stamp_progress,
-                # A connection run keeps its connection's name.
                 serving if provider is None else None,
             )
             reply.body_iterator = _relay_split_thinking(
@@ -1661,13 +1649,11 @@ async def produce_collected(
                 parse_thinking = (
                     payload.enable_thinking is not False
                     if provider is not None
-                    # The route's own rule: a model without reasoning keeps literal tags.
                     else _responses_should_parse_think_markers(payload, get_llama_cpp_backend())
                 ),
             )
             cancelled = cancel_event.is_set()
             reply = await _collected_reply(reply, payload.model, steps)
-            # The route sets the cancel event when an in-band error ends the stream.
             serving["failed"] = not cancelled and int(reply.status_code) >= 400
         if provider is None:
             serving.update(_serving_checkpoint())
@@ -1790,8 +1776,7 @@ def _answer_parts(
 def answer_parts(
     answer: Answer, source: dict, checkpoint: str, model: str, started_at: int, answered_at: int
 ) -> tuple[list[dict], dict]:
-    """An answer as the parts and metadata of a saved chat message, in the shape Studio's chat
-    renders. `source` is the metadata naming what asked, e.g. {"scheduledTask": {...}}."""
+    """An answer as the parts and metadata of a saved chat message, in the shape Studio's chat renders."""
     parts: list[dict] = []
     metadata: dict = {
         **source,

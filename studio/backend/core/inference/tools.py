@@ -7257,13 +7257,11 @@ _ALWAYS_SAFE_TOOLS = frozenset(
         *BROWSER_TOOL_NAMES,
         # Render on the resident image/video model; never load/unload a model or reach the network.
         *MEDIA_CHAT_TOOLS,
-        # Claw tools, offered only to the claw's own requests.
         "send_file",
         "job",
         "job_done",
         "heartbeat",
         "claw_status",
-        # Reads only the claw's own earlier conversations.
         "search_past_conversations",
     }
 )

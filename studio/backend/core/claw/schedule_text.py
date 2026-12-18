@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Schedule strings from the owner or the model ("daily 09:00", "every 30m", "in 2 hours", cron)
-to schedule JSON.
-
-The JSON forms are Studio's scheduled-task models (once, hourly, daily, weekly, monthly) plus the
-claw-only {"kind": "interval", "minutes": N} for cadences under an hour or not in whole hours.
-"""
+"""Schedule strings from the owner or the model ("daily 09:00", "every 30m", "in 2 hours", cron)"""
 
 from __future__ import annotations
 
@@ -100,7 +95,6 @@ def _cadence(minutes: int) -> dict:
 
 
 def _duration_minutes(text: str, allow_days: bool = True) -> Optional[float]:
-    """'30m', '2 hours', '1h30m', 'an hour', 'half an hour'; None when text is not only a duration."""
     text = text.strip()
     total = 0.0
     pos = 0
@@ -127,7 +121,6 @@ def _duration_minutes(text: str, allow_days: bool = True) -> Optional[float]:
 
 
 def _clock(match: re.Match) -> Optional[str]:
-    """HH:MM for a _TIME match that reads as a time of day, None for a bare number."""
     if match.group("noon"):
         return "12:00"
     if match.group("midnight"):
@@ -242,7 +235,6 @@ def _parse_cron(fields: list[str]) -> dict:
 def _normalize(text: str) -> str:
     text = text.strip().strip("\"'`").lower()
     text = text.replace("\u2013", "-").replace("\u2014", "-")
-    # ISO date-times: "2026-12-24t18:00" reads as a date then a time.
     text = re.sub(r"(\d{4}-\d{1,2}-\d{1,2})t(?=\d)", r"\1 ", text)
     text = re.sub(r"\s+", " ", text)
     return text.strip(" .!;")
@@ -285,14 +277,12 @@ def parse_schedule_text(
         )
         if target.second or target.microsecond:
             target = target.replace(second = 0, microsecond = 0) + timedelta(minutes = 1)
-        # A wall time in a repeated DST hour reads as its first occurrence (fold=0) when the job runs.
         return {"kind": "once", "at": target.strftime("%Y-%m-%dT%H:%M")}
 
     if s in ("hourly", "every hour", "each hour"):
         return {"kind": "hourly", "hours": 1}
     every = re.fullmatch(r"(?:every|each) (.+)", s)
     if every:
-        # "every day" is a calendar schedule that still needs its time of day.
         minutes = _duration_minutes(every.group(1), allow_days = False)
         if minutes is not None:
             if minutes != int(minutes):
@@ -422,11 +412,7 @@ def next_run_ms(
     after_ms: int,
     anchor_ms: Optional[int] = None,
 ) -> Optional[int]:
-    """First run strictly after after_ms (epoch ms), or None once a one-off has passed.
-
-    Interval cadence counts elapsed time from anchor_ms like Studio's hourly kind, so DST changes do
-    not shift it; without an anchor the first run is one interval out.
-    """
+    """First run strictly after after_ms (epoch ms), or None once a one-off has passed."""
     schedule = validate_schedule(schedule)
     if schedule["kind"] == "interval":
         _zone(tz)

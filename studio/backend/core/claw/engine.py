@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One in-process model turn with Studio's tool loop, collected into savable message parts.
-
-Built on the scheduled-task runner (`core.scheduled_tasks.scheduler`): the same in-process request
-into Studio's chat route, collected and saved the same way. Claw turns choose their own messages
-and tools and never swap the loaded local model.
-"""
+"""One in-process model turn with Studio's tool loop, collected into savable message parts."""
 
 from __future__ import annotations
 
@@ -21,11 +16,9 @@ from loggers import get_logger
 
 logger = get_logger(__name__)
 
-# No streamed progress for this long fails the turn, as scheduled tasks do.
 _PROGRESS_TIMEOUT_S = 20 * 60
 _CANCEL_GRACE_S = 10.0
 
-# Codes worth retrying after a pause: the model is loading, briefly gone, or the server restarted.
 TRANSIENT_CODES = frozenset({"no_model", "model_not_loaded", "connection", "busy"})
 
 
@@ -38,7 +31,6 @@ class TurnFailed(Exception):
         super().__init__(message or code or "failed")
         self.code = code or "failed"
         self.message = message or code or "failed"
-        # Message parts the turn produced before it failed (what a stopped reply keeps).
         self.partial: list[dict] = []
 
     @property
@@ -77,8 +69,7 @@ def _classify_http_error(detail: Any) -> TurnFailed:
 
 
 def chat_sampling(thread_id: str, model: Optional[str]) -> dict:
-    """The sampling fields Studio's Chat would send for this thread and model, read the way
-    scheduled tasks read them (saved defaults, per-model settings, the thread's own)."""
+    """The sampling fields Studio's Chat would send for this thread and model, read the way scheduled tasks read them (saved defaults, per-model settings, the thread's own)."""
     from core.scheduled_tasks.scheduler import _chat_checkpoint, _chat_sampling, _chat_settings
     try:
         settings = _chat_settings({"threadId": thread_id}, model or _chat_checkpoint(None))
@@ -89,15 +80,13 @@ def chat_sampling(thread_id: str, model: Optional[str]) -> dict:
 
 
 def _task_cancelling() -> bool:
-    """Whether the running asyncio task itself is being cancelled (not just a request's event)."""
     task = asyncio.current_task()
     cancelling = getattr(task, "cancelling", None) if task is not None else None
     return bool(cancelling()) if cancelling is not None else False
 
 
 def model_fields(model: Optional[str]) -> tuple[dict, Optional[dict]]:
-    """Request fields that route to `model` without loading anything: the loaded local model, or a
-    saved connection. A local model that is not loaded is refused."""
+    """Request fields that route to `model` without loading anything: the loaded local model, or a saved connection."""
     from core.scheduled_tasks.scheduler import RunFailed, _model_fields
 
     if not model:
@@ -130,12 +119,7 @@ async def run_turn(
     confirmation_rule: Optional[Callable[[str, Any], Optional[bool]]] = None,
     private_attrs: Optional[dict] = None,
 ) -> TurnResult:
-    """Run one completion (with Studio's tool loop) to the end and collect it; raises TurnFailed,
-    with the parts produced so far on `partial`. on_text gets each text the model finished before
-    a tool call, as soon as it moves on; on_event every stream event (the frames Studio's chat
-    renders). confirmation_rule decides which tool calls ask for approval (see
-    state.tool_policy.confirmation_override); private_attrs are set on the validated request, as
-    scheduled tasks pass their MCP server scope."""
+    """Run one completion (with Studio's tool loop) to the end and collect it; raises TurnFailed, with the parts produced so far on `partial`."""
     from fastapi import HTTPException
 
     from core.claw import tools as claw_tools
@@ -166,7 +150,6 @@ async def run_turn(
 
     request = _producer_request(app, run_id, cancel_event, timezone, loaded_only = True)
     if tool_fields.get("tool_choice") != "none":
-        # Tool events reach the collector only with UI frames on.
         request.state.ui_stream_events = True
     payload = ChatCompletionRequest.model_validate(
         {
@@ -198,8 +181,7 @@ async def run_turn(
                 except asyncio.TimeoutError:
                     raise TurnFailed("timeout", "The model stayed busy for too long.") from None
                 except asyncio.CancelledError:
-                    # Studio's gate raises CancelledError for a set cancel event; only a cancellation
-                    # of this task itself (shutdown) may propagate as one.
+                    # Only a cancellation of this task itself (shutdown) may propagate.
                     if _task_cancelling():
                         raise
                     raise TurnFailed("cancelled") from None
@@ -207,8 +189,7 @@ async def run_turn(
                 if cancel_event.is_set():
                     raise TurnFailed("cancelled")
 
-                # The task copies the context it is created in: only this request offers and runs
-                # the claw's tools.
+                # The task copies this context: only this request offers and runs the claw's tools.
                 token = claw_tools.activate(claw_context)
                 rule = confirmation_override.set(confirmation_rule)
                 try:
@@ -296,7 +277,6 @@ async def run_turn(
 
 
 def _partial_parts(steps: Any) -> list[dict]:
-    """What a cut-off turn showed: its finished parts, then the reasoning and text in progress."""
     parts = list(steps.parts)
     if steps.reasoning.strip():
         parts.append({"type": "reasoning", "text": steps.reasoning})

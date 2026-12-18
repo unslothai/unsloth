@@ -27,10 +27,7 @@ import { useClawStore } from "../store";
 import { useClawLifecycle } from "./use-claw-lifecycle";
 import { useClawView } from "./use-claw-view";
 
-// Notices older than this stay out of the strip; ones that stop being true are cleared sooner.
 const NOTICE_WINDOW_MS = 2 * 3600 * 1000;
-// Chat's amber notice (tool-calls-paused-notice) over an opaque page colour: these sit over the
-// thread, and a see-through notice would show the messages scrolling under it.
 const WARNING_SURFACE =
   "bg-background bg-[linear-gradient(rgb(245_158_11/0.1),rgb(245_158_11/0.1))] text-amber-900 dark:text-amber-200";
 
@@ -77,9 +74,6 @@ function Card({
   );
 }
 
-/** Above the composer in the claw's current conversation: command replies and the claw's notices
- * to this window, and a pointer to an approval waiting above. Waiting messages show in Chat's
- * prompt queue, under these. */
 export function ClawComposerTop(): ReactElement | null {
   const t = useT();
   const thread = useClawThread();
@@ -87,12 +81,10 @@ export function ClawComposerTop(): ReactElement | null {
   const dismissCard = useClawStore((state) => state.dismissCard);
   const status = useClawStore((state) => state.status);
   const aui = useAui();
-  // What is typed: "/" and a command's first letters list the commands to pick from.
   const typed = useAuiState(({ composer }) => composer.text);
   const slash = typed.startsWith("/") && !/\s/.test(typed);
   const matches = slash ? matchingCommands(typed) : [];
   const name = status?.name || t("claw.defaultName");
-  // Each second while an approval counts down, else each minute (old notices drop out).
   const now = useNow(openApprovals(status).length > 0 ? 1000 : 60_000);
   const notices = useMemo(() => {
     const cutoff = now - NOTICE_WINDOW_MS;
@@ -103,7 +95,6 @@ export function ClawComposerTop(): ReactElement | null {
     (approval) => approval.thread_id === thread.threadId && approval.origin === "chat",
   );
   const waiting = waitingFor.length > 0;
-  // A browser question waits in the browser panel's bar, not in the thread.
   const inPanel = waiting && waitingFor.every((approval) => approval.kind === "browser");
   if (cards.length === 0 && notices.length === 0 && !waiting && !slash) return null;
   const dismissNotice = (id: string) => {
@@ -115,7 +106,6 @@ export function ClawComposerTop(): ReactElement | null {
     void dismissClawNotice(id).catch(() => undefined);
   };
   return (
-    // The composer's own column, as Chat's banner above it uses, so the cards line up with it.
     <div
       className="mx-auto mb-2 flex w-full max-w-[var(--custom-chat-shell-max-width,var(--thread-content-max-width,46rem))] flex-col gap-1.5"
       data-claw-composer-top=""
@@ -145,7 +135,6 @@ export function ClawComposerTop(): ReactElement | null {
             <ClawCommandList
               commands={matches}
               onPick={(item) => {
-                // A command that takes a value leaves the cursor after it, to type that value.
                 aui.composer().setText(item.arg ? `${item.command} ` : item.command);
                 document.querySelector<HTMLTextAreaElement>(".aui-composer-input")?.focus();
               }}
@@ -165,7 +154,6 @@ export function ClawComposerTop(): ReactElement | null {
             </div>
           ) : card.markdown ? (
             <MarkdownPreview
-              // Each line is a line, as Telegram shows it.
               markdown={card.text.replace(/([^\n])\n(?!\n)/g, "$1  \n")}
               className="max-h-64 border-0 bg-transparent p-0 text-ui-14"
             />
@@ -196,7 +184,6 @@ export function ClawComposerTop(): ReactElement | null {
   );
 }
 
-/** The composer, or what stands in for it: a stopped claw, an earlier conversation, a job's run. */
 export function ClawComposerSlot({ children }: { children: ReactNode }): ReactElement {
   const t = useT();
   const thread = useClawThread();
@@ -221,8 +208,6 @@ export function ClawComposerSlot({ children }: { children: ReactNode }): ReactEl
   return <>{children}</>;
 }
 
-/** In place of the composer while the claw is stopped (or starting): what that means, and Start.
- * Also shown when there is no conversation yet to put a composer under. */
 export function ClawStoppedStand(): ReactElement {
   const t = useT();
   const status = useClawStore((state) => state.status);

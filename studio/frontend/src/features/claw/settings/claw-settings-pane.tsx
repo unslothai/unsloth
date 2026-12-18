@@ -57,8 +57,6 @@ function scrollBehavior(): ScrollBehavior {
   return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
 }
 
-/** Scrolls to the section a link asked for (useClawView's openSettings) once the pane shows it,
- * and highlights its heading as Studio's settings search does. */
 function useShowSettingsSection(loaded: boolean): void {
   const section = useClawStore((state) => state.settingsSection);
   useEffect(() => {
@@ -73,7 +71,6 @@ function useShowSettingsSection(loaded: boolean): void {
       const heading = target.querySelector<HTMLElement>(".settings-heading");
       if (heading) {
         heading.classList.remove("settings-search-hit");
-        // Restarts the animation when the same section is asked for again.
         void heading.offsetWidth;
         heading.classList.add("settings-search-hit");
         // Not tied to this effect, which ends as the request is cleared just above.
@@ -81,7 +78,6 @@ function useShowSettingsSection(loaded: boolean): void {
       }
       return true;
     };
-    // A section can render after the settings (Telegram waits for the status).
     const observer = new MutationObserver(() => {
       if (show()) observer.disconnect();
     });
@@ -102,7 +98,6 @@ function useShowSettingsSection(loaded: boolean): void {
   }, [section, loaded]);
 }
 
-/** The claw's settings, saved as they change: they apply from its next reply. */
 export function ClawSettingsPane(): ReactElement {
   const t = useT();
   const { settings, loadError, save, saveState } = useClawSettings();
@@ -127,7 +122,6 @@ export function ClawSettingsPane(): ReactElement {
       : t("claw.settings.claw.runningSince", { time: since })
     : t("claw.settings.claw.stopped");
   return (
-    // .settings-page sets max-w-full, which would override a max-w here.
     <div className="mx-auto w-full max-w-3xl px-5 pb-16 sm:px-8" data-claw-pane="settings">
       <div className="settings-page">
         <div className="flex min-h-5 flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs text-muted-foreground" data-claw-save-state="">
@@ -408,7 +402,6 @@ export function ClawSettingsPane(): ReactElement {
     <SettingsSection
       title={t("claw.settings.mcp.label")}
       aside={manage}
-      // With no servers, the empty row says what to do; there is nothing to tick.
       description={servers?.length ? t("claw.settings.mcp.intro", { name }) : undefined}
     >
       {body}

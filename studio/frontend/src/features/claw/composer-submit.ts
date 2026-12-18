@@ -12,8 +12,6 @@ import { isClawCommand, isHelpCommand } from "./commands";
 import { useClawThread } from "./claw-thread-context";
 import { useClawStore } from "./store";
 
-/** The composer's Send in a claw thread: the message (or slash command) goes to the claw, which
- * answers it in its own queue and lane, as a Telegram message would be. Null elsewhere. */
 export function useClawComposerSubmit(): (() => void) | null {
   const thread = useClawThread();
   const aui = useAui();
@@ -35,10 +33,8 @@ export function useClawComposerSubmit(): (() => void) | null {
     const command = isClawCommand(text, files.length);
     composer.setText("");
     void composer.clearAttachments();
-    // A new message moves on from the last command's answer.
     store.clearCards();
     if (command && isHelpCommand(text)) {
-      // The window has the list, translated, with what each command does: nothing to send.
       store.addCard({ text: "", markdown: false, kind: "help" });
       return;
     }
@@ -49,11 +45,9 @@ export function useClawComposerSubmit(): (() => void) | null {
         files: files.length,
         inboundId: null,
         at: Date.now(),
-        // Behind a running reply it waits; else the conversation shows it at once.
         queued: store.status?.turn.active === true,
         saved: false,
       });
-      // Chat's toast for a send while the model loads; the header's status line keeps saying so.
       if (store.status?.model.state === "loading") toast.info("Waiting for model to finish loading…");
     }
     sendClawMessage(clientId, text, files).then(
@@ -68,7 +62,6 @@ export function useClawComposerSubmit(): (() => void) | null {
       },
       (error: unknown) => {
         useClawStore.getState().dropPending(clientId);
-        // Give the draft back, so nothing typed or attached is lost.
         if (!aui.composer().getState().text) composer.setText(text);
         for (const file of files) void composer.addAttachment(file);
         const message = error instanceof ClawApiError ? error.message : String(error);
@@ -82,14 +75,12 @@ export function useClawComposerSubmit(): (() => void) | null {
   return thread && thread.current && !thread.readOnly ? submit : null;
 }
 
-/** "Message Jarvis, or type / for commands" in the claw's current conversation. */
 export function useClawComposerPlaceholder(): string | null {
   const thread = useClawThread();
   const t = useT();
   return thread ? t("claw.composer.placeholder", { name: thread.name }) : null;
 }
 
-/** Whether the claw is answering now (Stop is offered beside Send). */
 export function useClawTurnActive(): boolean {
   const thread = useClawThread();
   const active = useClawStore((state) => state.status?.turn.active ?? false);

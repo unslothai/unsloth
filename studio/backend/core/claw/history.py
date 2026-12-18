@@ -1,18 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The claw's earlier conversations, for its search_past_conversations tool: search, read, list.
-
-The conversations are the Claw project's unarchived Studio threads (the window and Telegram share
-them), minus the current one. Job and heartbeat runs are archived threads and stay out; a report
-that reached the owner is a message in the conversation, so it is found there. Only what the owner
-saw is searched: their messages, the replies, the tools the replies ran (with short arguments) and
-delivered reports, on the shown branch. Tool results and reasoning are not.
-
-Each search indexes the text in an in-memory SQLite FTS5 table, any query word matching (bm25
-ranks); a thread's text is parsed once per change and cached. No model is called, and nothing about
-earlier conversations goes into the prompt: the model finds them when it needs them.
-"""
+"""The claw's earlier conversations, for its search_past_conversations tool: search, read, list."""
 
 from __future__ import annotations
 
@@ -23,13 +12,10 @@ import threading
 from typing import Optional
 
 TOOL_NAME = "search_past_conversations"
-# Search: the best conversations, each with its best matching messages; the best one also with
-# its last messages, where a decision made after the matching words usually is.
 SEARCH_CONVERSATIONS = 5
 SEARCH_SNIPPETS = 2
 SNIPPET_CHARS = 300
 ENDING_MESSAGES = 2
-# Read: the opening message and the newest that fit; matching parts with a query.
 READ_CHARS = 8000
 READ_MATCH_CHARS = 6000
 MESSAGE_CHARS = 2000
@@ -39,7 +25,6 @@ TOOL_ARGS_CHARS = 200
 # Owner scoping: conversations before a newly paired Telegram account are not its owner's.
 SINCE_KEY = "history_since_ms"
 
-# Words that only make a query match everything.
 _STOPWORDS = frozenset(
     """a an the and or of to in on at for from with by about as is are was were be been it its
     this that these those i me my we our you your he she they them his her their what which who
@@ -48,7 +33,6 @@ _STOPWORDS = frozenset(
 )
 
 _cache_lock = threading.Lock()
-# thread id -> (updated_at, rows).
 _cache: dict[str, tuple[Optional[int], list]] = {}
 
 
@@ -58,7 +42,6 @@ def _stamp(ms: Optional[int], tz: str) -> str:
 
 
 def _tool_calls(content) -> list[tuple[str, str]]:
-    """(name, arguments as one line) for each tool call in a reply."""
     calls = []
     for part in content if isinstance(content, list) else []:
         if not isinstance(part, dict) or part.get("type") != "tool-call":
@@ -74,7 +57,6 @@ def _tool_calls(content) -> list[tuple[str, str]]:
     return calls
 
 
-# A message: (id, created_at ms, who, text, tool calls). who is owner, you, or the job's report.
 Row = tuple[str, int, str, str, list]
 
 
@@ -112,7 +94,6 @@ def _indexed(row: Row) -> str:
 
 
 def _who(row: Row, detail: bool) -> str:
-    """owner, you (ran terminal x2, send_file), or with `detail` each call's arguments."""
     calls = row[4]
     if not calls:
         return row[2]
@@ -183,7 +164,6 @@ def _cut(text: str, limit: int) -> str:
 
 
 def label(rows: list[Row]) -> str:
-    """A conversation's label: how the owner opened it."""
     first = next((row[3] for row in rows if row[2] == "owner" and row[3]), "")
     return f'"{_cut(first, LABEL_CHARS)}"' if first else "(no owner message)"
 
@@ -210,7 +190,6 @@ def _snippet(
     if len(text) <= limit:
         return text
     lower = text.lower()
-    # A stem finds "booked" for "booking".
     hits = [lower.find(w[:5] if len(w) > 5 else w) for w in words]
     hits = [h for h in hits if h >= 0]
     start = max(0, min(hits) - limit // 3) if hits else 0
@@ -231,8 +210,6 @@ def _line(
 def _rank(
     found: list[dict], words: list[str]
 ) -> tuple[list[tuple[dict, list[tuple[int, float]]]], list[str]]:
-    """Conversations by their best matching message, each with its matches (index, score), and
-    the words nothing matched."""
     db = sqlite3.connect(":memory:")
     try:
         db.execute(
@@ -301,7 +278,6 @@ def search(query: str, current: Optional[str], tz: str) -> str:
         + (f"; the best {len(shown)}, best first:" if count > len(shown) else ", best first:")
     ]
     if missing:
-        # Matches on the other words only: say so, so a missing topic does not look found.
         lines[0] = f"No earlier conversation mentions {', '.join(missing)}. " + lines[0]
     for rank, (conversation, matches) in enumerate(shown):
         rows = conversation["rows"]
@@ -336,7 +312,6 @@ def resolve(raw: str, current: Optional[str]) -> tuple[Optional[dict], str]:
 
 
 def _fit(lines: list[str], limit: int) -> tuple[list[str], int]:
-    """The first line and the newest that fit in `limit` characters, with how many were left out."""
     if not lines:
         return [], 0
     kept, size = [], len(lines[0])

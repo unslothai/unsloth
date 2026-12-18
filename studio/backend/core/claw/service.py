@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ClawService: the claw inside the backend. It wires the channels (the Claw window, Telegram)
-to one inbound queue, one conversation and one chat lane, runs jobs and the heartbeat, and owns
-the lifecycle: the Claw window starts and stops it, Studio starts an enabled one at boot, and
-`unsloth claw` runs one for as long as its terminal follows it."""
+"""ClawService: the claw inside the backend. It wires the channels (the Claw window, Telegram)"""
 
 from __future__ import annotations
 
@@ -37,7 +34,6 @@ logger = get_logger(__name__)
 
 WATCHDOG_S = 120.0
 OWNER_STATE_KEY = "owner_subject"
-# Written by the first start; the window shows its first-run card until then.
 STARTED_STATE_KEY = "first_started_at"
 
 CHAT_TOOLS = ["web_search", "python", "terminal", "edit_file", "view_image", "search_conversation"]
@@ -56,8 +52,7 @@ def get_service(app: Any = None) -> "ClawService":
 
 
 async def autostart(app: Any, delay_s: float = 3.0) -> None:
-    """At Studio's start: run the claw if it was left enabled. A failure is kept as the claw's
-    last error; Studio starts anyway."""
+    """At Studio's start: run the claw if it was left enabled."""
     from utils.account_context import OWNER_USERNAME
 
     try:
@@ -90,7 +85,6 @@ class ClawService:
         self.app = app
         self.running = False
         self.starting = False
-        # "studio" (the Claw window, or Studio's start-up) or "cli" (an `unsloth claw` lease).
         self.controller: Optional[str] = None
         self.lease_id: Optional[str] = None
         self.started_at: Optional[int] = None
@@ -110,9 +104,7 @@ class ClawService:
         self.hosts = BrowserHosts(self)
         self.studio = StudioChannel(self)
         self.telegram = None
-        # Off while a pairing session reads the bot's updates (Telegram allows one reader).
         self.telegram_paused = False
-        # The last turn info per thread, for browser questions that name their thread.
         self._turns: dict[str, TurnInfo] = {}
         self._full_access_flag = False
         self._home_lock = None
@@ -123,7 +115,6 @@ class ClawService:
         self._stopper: Optional[asyncio.Task] = None
         self._lock = asyncio.Lock()
 
-    # Events
 
     def emit(
         self,
@@ -135,7 +126,6 @@ class ClawService:
         return self.events.emit(kind, text, **extra)
 
     def emit_queue(self) -> None:
-        """The waiting messages changed (one arrived, a turn took some, one was taken back)."""
         if self._loop is not None:
             self.spawn(self._emit_queue(), "claw-queue")
 
@@ -147,8 +137,6 @@ class ClawService:
             {
                 "inbound_id": row["id"],
                 "channel": row["channel"],
-                # The window's own id for a message it sent, so it shows that message once
-                # even before its send returns.
                 "client_id": row["key"].removeprefix("studio:")
                 if row["channel"] == "studio" and row["key"].startswith("studio:")
                 else None,
@@ -171,7 +159,6 @@ class ClawService:
         task.add_done_callback(done)
         return task
 
-    # Channels
 
     @property
     def channels(self) -> list[Channel]:
@@ -181,7 +168,6 @@ class ClawService:
         return self.telegram.binding() if self.telegram is not None else None
 
     def _wants_telegram(self) -> Optional[str]:
-        """The bot token when Telegram should run: a token, a paired owner, Telegram on."""
         token = claw_config.load_token()
         telegram = self.config.get("telegram") or {}
         if self.telegram_paused:
@@ -209,7 +195,6 @@ class ClawService:
 
             self.telegram = channel = TelegramChannel(self, token)
             try:
-                # Connected when start returns, as a rule; the poll loop retries a failure.
                 await asyncio.wait_for(channel.connect(), timeout = 15)
             except Exception as exc:
                 channel.last_error = channel.redact(str(exc) or type(exc).__name__)
@@ -217,7 +202,6 @@ class ClawService:
                 self._supervised("telegram", channel.poll_loop),
                 self._supervised("delivery", lambda: self.delivery.sender_loop(channel)),
             ]
-        # Telegram's queued messages are answered only while it is bound.
         if self.lane.wake is not None:
             self.lane.wake.set()
         self.emit("status", channels = self.channels_view())
@@ -288,7 +272,6 @@ class ClawService:
             return self._turns[self.lane.thread_id]
         return None
 
-    # Lifecycle
 
     async def start(
         self,
@@ -298,9 +281,6 @@ class ClawService:
         model: Optional[str] = None,
         full_access: bool = False,
     ) -> dict:
-        """Start the claw. Without a lease the Claw window (or Studio's start-up) runs it until it
-        is stopped; with one, an `unsloth claw` does, for as long as it follows it. An `unsloth
-        claw` against a claw the window started follows it without owning it."""
         async with self._lock:
             if self.running:
                 if lease_id is not None and lease_id == self.lease_id:
@@ -320,8 +300,7 @@ class ClawService:
 
             from utils.account_context import current_account
 
-            # One claw per Studio home, across processes: start-up requeues the work that was
-            # running, which is only right when no other process is still running it.
+            # One claw per Studio home across processes: start-up requeues running work.
             claw_config.claw_home().mkdir(parents = True, exist_ok = True)
             home_lock = FileLock(str(claw_config.claw_home() / ".claw.lock"))
             try:
@@ -341,7 +320,6 @@ class ClawService:
                 self.full_access = bool(full_access) or config.get("access") == "full"
                 await asyncio.to_thread(self._prepare)
             except BaseException:
-                # A failed start holds nothing: the next one can try again.
                 home_lock.release()
                 self.starting = False
                 raise
@@ -355,15 +333,11 @@ class ClawService:
             self.runner.reset()
             self.models.notice_sent = False
             self.models.notice_state = None
-            # A hand unload before the first turn leaves Studio no record of this launch.
             self.models.keep_launch()
             self.running = True
             self.events.follower_seen = time.monotonic()
-            # Channels first: the loops route what they answer by the channels bound.
             await self.refresh_telegram()
             self.starting = False
-            # Each loop starts by doing what is waiting: messages queued before a restart are
-            # answered, and answers not sent yet go out.
             self._tasks = [
                 self._supervised("chat", self.lane.loop),
                 self._supervised("jobs", self.runner.loop),
@@ -372,8 +346,6 @@ class ClawService:
                 self._tasks.append(asyncio.create_task(self._watchdog(), name = "claw-watchdog"))
             else:
                 await asyncio.to_thread(self._set_enabled, True)
-            # Ready by the owner's first message: the configured model starts loading now when
-            # nothing is served (Studio's start, an idle unload), in the background.
             self.models.start_failure_shown = False
             await self.models.preload()
             access = "full access" if self.full_access else "sandboxed"
@@ -383,15 +355,11 @@ class ClawService:
 
     def _prepare(self) -> None:
         workspace.ensure_project()
-        # Set up for good once it has run: the window's first-run card goes away only then, not
-        # when a tab merely opened the workspace.
         store.set_state(STARTED_STATE_KEY, store.now_ms())
         workspace.seed_templates()
         self.conversation.ensure_thread()
         store.set_state(OWNER_STATE_KEY, self.owner_subject)
-        # Empty replies a restart cut off go; their messages are answered again.
         swept = RunMirror.sweep_orphans()
-        # Nothing runs yet: a message or job run cut short by the last stop is taken up again.
         messages, runs = store.requeue_running(), store.requeue_running_runs()
         if messages or runs or swept:
             logger.info(
@@ -421,8 +389,7 @@ class ClawService:
         *,
         disable: bool = False,
     ) -> dict:
-        """Stop the claw. With a lease, only that lease's claw; `disable` (Stop in the window)
-        also turns off running it at Studio's start."""
+        """Stop the claw. With a lease, only that lease's claw; `disable` (Stop in the window)"""
         async with self._lock:
             if disable:
                 await asyncio.to_thread(self._set_enabled, False)
@@ -434,8 +401,6 @@ class ClawService:
             if self.lane.cancel is not None:
                 self.lane.cancel.set()
             await self.broker.expire_all()
-            # Background work too (a delivery, a memory update): none may outlive the claw it
-            # was started by, or use the next start's pairing.
             tasks = self._tasks + self._telegram_tasks + list(self.runner.tasks.values())
             tasks += list(self._background)
             self._tasks, self._telegram_tasks = [], []
@@ -459,7 +424,6 @@ class ClawService:
             return self.status()
 
     def _supervised(self, name: str, loop: Callable[[], Awaitable[None]]) -> asyncio.Task:
-        """Run a long-lived loop while the claw runs; a crash is logged and the loop restarted."""
 
         async def run() -> None:
             while self.running:
@@ -468,7 +432,6 @@ class ClawService:
                 except asyncio.CancelledError:
                     if not self.running or _task_cancelling():
                         raise
-                    # Studio's request gate raises CancelledError for a cancelled request.
                     logger.exception("claw: the %s loop was cancelled from below", name)
                 except Exception:
                     logger.exception("claw: the %s loop failed", name)
@@ -479,7 +442,6 @@ class ClawService:
         return asyncio.create_task(run(), name = f"claw-{name}")
 
     async def _watchdog(self) -> None:
-        """Stop a claw `unsloth claw` started once nothing has followed its lease for WATCHDOG_S."""
         while self.running:
             await asyncio.sleep(10)
             if self.events.following(self.lease_id):
@@ -491,14 +453,12 @@ class ClawService:
                 )
                 return
 
-    # Settings shared by turns
 
     @property
     def timezone(self) -> str:
         return str(self.config.get("timezone") or "UTC")
 
     def persist_config(self) -> None:
-        """Save what the claw changes itself (heartbeat, model) into claw.json."""
         try:
             on_disk = claw_config.load_config(apply_env = False)
             on_disk["heartbeat"] = self.config.get("heartbeat") or on_disk.get("heartbeat")
@@ -580,12 +540,10 @@ class ClawService:
             "enable_tools": True,
             "enabled_tools": enabled,
             "permission_mode": "full" if self.full_access else "off",
-            # The claw's own rule decides what asks (confirmation_rule); Studio parks the call.
             "confirm_tool_calls": True,
             "run_tools_locally": True,
             "mcp_enabled": bool(context is not None and context.mcp),
-            # Jobs only: an unattended run that stops at a plan gets one nudge. In chat the
-            # model's reply to the nudge would reach the owner.
+            # Jobs only: in chat the reply to the nudge would reach the owner.
             "nudge_tool_calls": nudge,
             "background_tool_calls": True,
         }
@@ -618,8 +576,7 @@ class ClawService:
         return event
 
     def confirmation_rule(self, kind: str):
-        """Read at each tool call, as Chat's permission mode is: a change made during a reply
-        applies to its next call."""
+        """Read at each tool call, as Chat's permission mode is: a change made during a reply applies to its next call."""
 
         def rule(name: str, arguments):
             approvals = self.config.get("approvals") or {}
@@ -634,7 +591,6 @@ class ClawService:
         return rule
 
     def usable_mcp(self, server_ids: list[str]) -> list[str]:
-        """The chosen MCP servers that still exist and are enabled."""
         if not server_ids:
             return []
         try:
@@ -667,8 +623,7 @@ class ClawService:
         origins: list[str],
         queued: list[dict],
     ) -> Callable[[dict], None]:
-        """The on_event of a turn: frames to its live run, to the approval broker, and browser
-        actions to the window that hosts them."""
+        """The on_event of a turn: frames to its live run, to the approval broker, and browser actions to the window that hosts them."""
         kind = "chat" if origin == "chat" else "heartbeat" if origin == "heartbeat" else "job"
         turn = TurnInfo(
             origin = origin,
@@ -694,7 +649,6 @@ class ClawService:
 
         return on_event
 
-    # The hub channels call
 
     async def receive(self, inbound: Inbound) -> Optional[dict]:
         """Queue an owner message from a channel; None for a key already queued."""
@@ -707,7 +661,6 @@ class ClawService:
             inbound.text,
             inbound.files,
             sent_at = inbound.sent_at or store.now_ms(),
-            # The conversation it was sent in: a follow-up sent before /new belongs to the old one.
             thread_id = thread_id,
             reply_to = inbound.reply_to,
             bot_id = address.get("bot_id"),
@@ -798,7 +751,6 @@ class ClawService:
             await self.telegram.notice("New conversation started from Unsloth Studio.")
         return new
 
-    # Status
 
     def channels_view(self) -> dict:
         token = claw_config.load_token()
@@ -826,14 +778,12 @@ class ClawService:
         }
 
     async def full_status(self) -> dict:
-        """status, with the model as Studio serves it now (ready, loading, none)."""
         view = await asyncio.to_thread(self.status)
         if self.running:
             state = await self.models.model_state()
             view["model"] = {
                 "id": self.config.get("model"),
                 "state": self.models.state_label(state),
-                # Nothing served yet: the model the claw is loading, or loads when needed.
                 "name": state.get("model") or self.models.pending_model(),
                 "context": state.get("context"),
                 "variant": state.get("variant"),
@@ -860,8 +810,6 @@ class ClawService:
             "timezone": config.get("timezone"),
             "model": {"id": config.get("model")},
             "thread_id": store.get_state("thread_id"),
-            # What the current conversation took in the model at its last reply (prompt plus
-            # reply tokens, after Studio fitted it to the window): the window's context meter.
             "context_tokens": _last_usage(store.get_state("thread_id")),
             "project_id": store.get_state(workspace.PROJECT_STATE_KEY),
             "session_id": workspace.session_id(),

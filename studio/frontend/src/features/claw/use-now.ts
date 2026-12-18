@@ -3,7 +3,6 @@
 
 import { useEffect, useState } from "react";
 
-/** The time now, ticking every `everyMs` while it is not null (a countdown, a turn's timer). */
 export function useNow(everyMs: number | null): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {

@@ -89,7 +89,6 @@ class ClawSettings(_Strict):
         return (value or "").strip() or None
 
 
-# Owner fields the window shows but changes only through pairing.
 _READ_ONLY = {"telegram": {"bot_username", "owner_user_id", "owner_chat_id"}}
 
 
@@ -117,7 +116,6 @@ def _known_keys(
     model: type[BaseModel],
     where: str = "",
 ) -> None:
-    """A patch names only settings that exist."""
     for key, value in patch.items():
         field = model.model_fields.get(key)
         if field is None:
@@ -128,7 +126,6 @@ def _known_keys(
 
 
 def _known(data: dict) -> dict:
-    """Only the fields ClawSettings knows (claw.json may carry others, such as api_base)."""
     out: dict[str, Any] = {}
     for key, field in ClawSettings.model_fields.items():
         if key not in data:
