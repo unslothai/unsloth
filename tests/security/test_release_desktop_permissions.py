@@ -357,7 +357,6 @@ def test_discord_announce_runs_after_publish_in_parallel_with_the_scan():
     assert "!inputs.draft" in announce["if"]
     assert "github.repository == 'unslothai/unsloth'" in announce["if"]
     assert announce["permissions"] == {"contents": "read", "actions": "read"}
-    # A failed post must show; only virustotal-scan may be advisory.
     assert "continue-on-error" not in announce
 
     names = [step.get("name") for step in announce["steps"]]

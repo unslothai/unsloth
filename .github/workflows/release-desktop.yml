@@ -2170,18 +2170,14 @@ jobs:
 
 
   # ── Discord announcement once the desktop release is live ──
-  # Moved here from discord-release-announce.yml's `release: published` trigger, which fired
-  # before any desktop asset was attached and could be cancelled by a CI sweep on its own.
+  # Not on `release: published`: that fires before any desktop asset is attached.
   discord-announce:
     name: Announce release on Discord
-    # Same early-start pattern as virustotal-scan: hold a runner from the start and poll.
     needs: [prepare-version]
-    # A draft run uploads nothing and must announce nothing; forks have no webhook secret.
+    # Drafts upload nothing; forks have no webhook secret.
     if: ${{ !inputs.draft && github.repository == 'unslothai/unsloth' }}
     runs-on: ubuntu-latest
-    # No continue-on-error: a failed post turns the run red so the release gets re-announced by hand
-    # (Actions > Announce Release on Discord > Run workflow).
-    # The wait for publish-release (120 min job timeout) plus the post itself.
+    # No continue-on-error: a failed post must show so it gets re-announced by hand.
     timeout-minutes: 135
     permissions:
       contents: read
