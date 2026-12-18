@@ -8390,6 +8390,49 @@ def check_triton_py_ssize_t_clean():
     )
 
 
+def _python_include_dir():
+    """The directory triton's driver build (triton.runtime.build._build) adds to find Python.h."""
+    # get_default_scheme is public from Python 3.10; 3.9 has only the private name.
+    default_scheme = getattr(sysconfig, "get_default_scheme", None) or sysconfig._get_default_scheme
+    scheme = default_scheme()
+    # Debian's custom scheme, mapped the same way triton maps it.
+    if scheme == "posix_local":
+        scheme = "posix_prefix"
+    return sysconfig.get_paths(scheme = scheme)["include"]
+
+
+def check_python_headers_for_triton():
+    """Warn when Python.h is missing, before the model load instead of after it.
+
+    Triton compiles a small C launcher against Python.h the first time a kernel runs. Without
+    the header (a system Python without python3.X-dev, or a venv made from one) the first
+    training step fails with `fatal error: Python.h: No such file or directory`, after a load
+    that can take minutes. Linux only: there the headers ship in a separate distro package.
+    Warns rather than raises: a process that launches no Triton kernel never needs them.
+    """
+    if os.environ.get("UNSLOTH_SKIP_PYTHON_HEADERS_CHECK", "0").lower() in ("1", "true"):
+        return
+    if not sys.platform.startswith("linux"):
+        return
+    try:
+        if importlib.util.find_spec("triton") is None:
+            return
+        include = _python_include_dir()
+    except Exception:
+        return
+    if not include or os.path.isfile(os.path.join(include, "Python.h")):
+        return
+    version = f"{sys.version_info[0]}.{sys.version_info[1]}"
+    logger.warning(
+        f"Unsloth: Python.h is not in {include}. Triton compiles a C launcher with it the "
+        f"first time a kernel runs, so training will stop at its first step with "
+        f"`fatal error: Python.h: No such file or directory`, after the model has loaded.\n"
+        f"Install the headers for this Python, e.g. `sudo apt install python{version}-dev` "
+        f"(Debian/Ubuntu) or `sudo dnf install python3-devel` (Fedora), or use a Python that "
+        f"ships them (uv, conda). Set UNSLOTH_SKIP_PYTHON_HEADERS_CHECK=1 to silence this."
+    )
+
+
 def fix_triton_module_cache_python_key():
     """#2760: triton 3.2 / 3.3 cache `cuda_utils.so` and launchers by C source hash alone, so
     Python 3.12 reuses a 3.13 build and the first launch raises `SystemError: PY_SSIZE_T_CLEAN
