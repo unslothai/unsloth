@@ -172,3 +172,40 @@ def test_inner_cleanup_is_left_to_the_requesting_caller_on_rocm(
 
 
 from .test_diffusion_backend import fake_runtime  # noqa: E402,F401 - fixture
+
+
+def _real_rocm_torch():
+    try:
+        import torch
+    except Exception:  # noqa: BLE001
+        return None
+    if not (getattr(torch.version, "hip", None) and torch.cuda.is_available()):
+        return None
+    if not hasattr(torch.cuda, "host_memory_stats"):
+        return None
+    return torch
+
+
+def test_real_rocm_release_frees_the_pinned_host_cache():
+    torch = _real_rocm_torch()
+    if torch is None:
+        pytest.skip("needs a ROCm GPU and torch.cuda.host_memory_stats")
+    from core.inference import diffusion_failed_load_cleanup as flc
+
+    token = flc.request()
+    try:
+        assert flc.deferred()
+    finally:
+        flc.reset(token)
+    assert not flc.deferred()
+
+    pinned = [torch.empty(64 << 20, dtype = torch.uint8, pin_memory = True) for _ in range(4)]
+    del pinned
+    held = torch.cuda.host_memory_stats().get("allocated_bytes.current")
+    if held is None:
+        pytest.skip("this torch reports no pinned allocator bytes")
+    assert held >= 256 << 20
+    flc.begin()
+    flc.release(lambda: torch.cuda.empty_cache())
+    assert flc.wait_idle(timeout = 0)
+    assert torch.cuda.host_memory_stats()["allocated_bytes.current"] < held
