@@ -3174,7 +3174,7 @@ type ChatRuntimeStore = {
   searchImages: boolean;
   mcpEnabledForChat: boolean;
   mcpChatServerIds?: string[];
-  // Changes on navigation and New Chat, but not when the draft receives its first id.
+  // Invalidate pending app requests on navigation or a mode change, not on the first send.
   mcpChatEpoch: number;
   selectMcpServers: (ids: string[]) => void;
   includeMcpServer: (id: string) => void;
@@ -7003,7 +7003,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     captureThreadScopedEdit("mcpEnabledForChat", null, enabled);
     if (enabled) captureThreadScopedEdit("deepResearchEnabled", null, false);
     set((state) => ({
-      ...pillChange(state, "mcpEnabledForChat", enabled),
+      // Independent app additions can finish in either order. Only explicit
+      // mode switches below invalidate other pending additions.
+      ...changedPills("mcpEnabledForChat", enabled),
+      queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
       mcpChatServerIds: ids,
     }));
   },
@@ -7759,6 +7762,7 @@ function pillChange(
     const permissionMode = threadScopedOverride("permissionMode") ?? loadPermissionMode();
     return {
       ...changedPills(field, enabled),
+      mcpChatEpoch: state.mcpChatEpoch + 1,
       codeToolsDeclinedUnderFullAccess: false,
       bypassPermissions: false,
       permissionMode,
@@ -7773,6 +7777,9 @@ function pillChange(
   }
   return {
     ...changedPills(field, enabled),
+    ...(field === "mcpEnabledForChat" || field === "deepResearchEnabled"
+      ? { mcpChatEpoch: state.mcpChatEpoch + 1 }
+      : {}),
     ...(field === "codeToolsEnabled"
       ? { codeToolsDeclinedUnderFullAccess: !enabled && state.permissionMode === "full" }
       : {}),
@@ -7888,7 +7895,7 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
       if (globalThreadScopedDefaults) {
         globalThreadScopedDefaults = { ...globalThreadScopedDefaults, ...defaults };
       }
-      if (openChatHolds(field)) return;
+      if (appSelectionOwnsPill(state, field) || openChatHolds(field)) return;
       // Different models share installation defaults, but a remembered
       // choice wins on New chat, including a tool this mode would disable.
       const current = state.params.checkpoint;

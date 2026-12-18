@@ -263,7 +263,10 @@ export function CommandPaletteSpotlight({
     const next = !state.mcpEnabledForChat;
     // Load the chat API only when the user requests it.
     const { setMcpEnabledForChat } = await import("@/features/chat/mcp-chat-selection");
-    if (useChatRuntimeStore.getState().activeThreadEpoch !== state.activeThreadEpoch ||
+    const current = useChatRuntimeStore.getState();
+    if (current.mcpChatEpoch !== state.mcpChatEpoch ||
+        current.activeProjectId !== state.activeProjectId ||
+        current.mcpChatServerIds !== state.mcpChatServerIds ||
         !(await setMcpEnabledForChat(next))) return;
     toast.success(
       t(

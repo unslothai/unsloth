@@ -351,3 +351,29 @@ test("pending app selection follows a first send but never a different chat or d
   state().resetDraftChatSettings();
   assert.notEqual(state().mcpChatEpoch, next);
 });
+
+test("later Research and MCP edits supersede pending app restores", async (t) => {
+  const { useChatRuntimeStore: store } = await boot(t);
+  const { loadWithStubs } = await import("./helpers/module-stubs.ts");
+  const { setMcpEnabledForChat } = loadWithStubs<typeof import("../src/features/chat/mcp-chat-selection.ts")>(
+    new URL("../src/features/chat/mcp-chat-selection.ts", import.meta.url),
+    {
+      sonner: { toast: { error: assert.fail } },
+      "./stores/chat-runtime-store": { useChatRuntimeStore: store },
+      "./api/chat-api": {},
+      "./api/chat-adapter": { resolveProjectId: async () => null, mcpServerScope: () => ({}) },
+      "./api/mcp-servers-api": { listMcpServers: async () => [{ id: "docs", is_enabled: true }] },
+    },
+  );
+  store.getState().selectMcpServers([]);
+  const pending = setMcpEnabledForChat(true);
+  store.getState().setDeepResearchEnabled(true);
+  assert.equal(await pending, false);
+  assert.equal(store.getState().deepResearchEnabled, true);
+  assert.deepEqual(store.getState().mcpChatServerIds, []);
+
+  const another = setMcpEnabledForChat(true);
+  store.getState().setMcpEnabledForChat(false);
+  assert.equal(await another, false);
+  assert.equal(store.getState().mcpEnabledForChat, false);
+});
