@@ -16292,7 +16292,7 @@ def execute_tool(
                 )
             result = mcp_image.redact(result)
         fitted = _fit_result_to_room(result, name)
-        if fitted != result and server.get("connector_id") == "discord":
+        if fitted != result and server.get("connector_id") in ("dropbox", "discord"):
             from .mcp_providers import fit_page
             return fit_page(
                 tool_name,

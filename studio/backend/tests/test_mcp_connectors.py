@@ -1587,6 +1587,55 @@ def _chat(server_id, name, /, **args):
     return tools_module.execute_tool(f"mcp__{server_id}__{name}", args, timeout = 15)
 
 
+def test_dropbox_pages_fit_chat_without_skipping_data(provider_api, monkeypatch):
+    from .fixtures.mcp_provider_api import http
+
+    server = _provider_row("dropbox")
+    asyncio.run(_provider_login(server, provider_api))
+    original = provider_api.handle
+    text = ('line\n"\\É猫' * 2002) + "end"
+    names = [str(i) + "x" * 170 for i in range(50)]
+
+    def handle(request):
+        if request.url.path.endswith("/files/download"):
+            return http.Response(200, content = text.encode())
+        if request.url.path.endswith("/files/search_v2"):
+            matches = [
+                {"metadata": {"metadata": {"name": name, "path_display": "/" + name}}}
+                for name in names
+            ]
+            return http.Response(200, json = {"matches": matches, "has_more": True, "cursor": "next"})
+        return original(request)
+
+    monkeypatch.setattr(provider_api, "handle", handle)
+
+    def page(tool, **args):
+        output = tools_module.execute_tool(
+            f"mcp__{server}__{tool}",
+            args,
+            context_tokens = 65536,
+            result_budget_tokens = 10000,
+            timeout = 15,
+        )
+        assert len(output) <= 16000
+        return json.loads(output)
+
+    received = ""
+    while True:
+        data = page("read_file", path = "/file", offset = len(received))
+        assert data["text"]
+        received += data["text"]
+        if data["next_offset"] is None:
+            break
+        assert data["next_offset"] == len(received) < len(text)
+    assert received == text
+    one = page("search_files", query = "x", limit = 50)
+    assert "cursor" not in one and one["next_page_offset"] == len(one["files"])
+    two = page("search_files", query = "x", limit = 50, page_offset = one["next_page_offset"])
+    assert [item["name"] for item in one["files"] + two["files"]] == names
+    assert two["cursor"] == "next"
+
+
 def test_dropbox_chat_refresh_and_sign_out(provider_api):
     server = _provider_row("dropbox")
     asyncio.run(_provider_login(server, provider_api))

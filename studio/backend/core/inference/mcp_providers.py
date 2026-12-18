@@ -438,37 +438,47 @@ def _dropbox_tools(api, read):
     def item(row):
         return _pick(row, ".tag id name path_display size server_modified")
 
+    def page(result, rows, offset):
+        if not 0 <= offset <= len(rows):
+            raise ValueError("Invalid page offset. Retry the original request.")
+        return {
+            "files": [item(row) for row in rows[offset:]],
+            "cursor": result.get("cursor") if result.get("has_more") else None,
+        }
+
     @read
-    async def list_files(path: str = "", cursor: str = ""):
-        """Browse a Dropbox folder, starting at root. Pass the returned cursor for the next page."""
+    async def list_files(
+        path: str = "",
+        cursor: str = "",
+        page_offset: int = 0,
+    ):
+        """Browse from root. Retry the same call with next_page_offset as page_offset when present.
+        Otherwise use cursor for the next page and reset page_offset to zero."""
         if cursor:
             result = await api.request("/files/list_folder/continue", body = {"cursor": cursor})
         else:
             result = await api.request(
                 "/files/list_folder", body = {"path": path.rstrip("/"), "limit": 50}
             )
-        return {
-            "files": [item(r) for r in result["entries"]],
-            "cursor": result["cursor"] if result["has_more"] else None,
-        }
+        return page(result, result["entries"], page_offset)
 
     @read
     async def search_files(
         query: str,
         limit: int = 20,
         cursor: str = "",
+        page_offset: int = 0,
     ):
-        """Search Dropbox for files by keyword. Use the result path to read a file."""
+        """Search Dropbox by keyword. Retry the same call with next_page_offset as page_offset
+        when present. Otherwise use cursor for the next page and reset page_offset to zero."""
         if cursor:
             result = await api.request("/files/search/continue_v2", body = {"cursor": cursor})
         else:
             result = await api.request(
                 "/files/search_v2", body = {"query": query, "options": {"max_results": _limit(limit)}}
             )
-        return {
-            "files": [item(m["metadata"]["metadata"]) for m in result["matches"]],
-            "cursor": result.get("cursor") if result.get("has_more") else None,
-        }
+        rows = [m["metadata"]["metadata"] for m in result["matches"]]
+        return page(result, rows, page_offset)
 
     @read
     async def read_file(path: str, offset: int = 0):
