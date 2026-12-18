@@ -508,7 +508,57 @@ def _case_guards(rank, world, tmp):
     return res
 
 
+def _case_pissa_save(rank, world, tmp):
+    from peft import LoraConfig, get_peft_model
+    from torch.distributed.device_mesh import init_device_mesh
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    init = _load("lora_init")
+    torch.manual_seed(123)
+    model = LlamaForCausalLM(
+        LlamaConfig(
+            vocab_size = 64,
+            hidden_size = 32,
+            intermediate_size = 64,
+            num_hidden_layers = 2,
+            num_attention_heads = 4,
+            num_key_value_heads = 2,
+            tie_word_embeddings = False,
+        )
+    )
+    # Only the non-writing stage owns a fast adapter. A plain adapter on rank 0 stays unmarked.
+    model = get_peft_model(
+        model, LoraConfig(r = 4, target_modules = ["q_proj"], layers_to_transform = [0])
+    )
+    with init.fast_lora_init(force = True):
+        model.add_adapter(
+            "fast",
+            LoraConfig(
+                r = 4,
+                target_modules = ["v_proj"],
+                layers_to_transform = [1],
+                init_lora_weights = "pissa_niter_2",
+            ),
+        )
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("pp",))
+    pp = ppn.apply_pipeline_parallel(model, mesh["pp"], n_microbatches = 2)
+    local = any("fast" in getattr(m, "_unsloth_fast_pissa", ()) for m in model.modules())
+    # An unselected subfolder may contain an earlier, unrelated save.
+    named = os.path.join(tmp, "fast")
+    pp.save_adapter(named, selected_adapters = ["default"])
+    pp.save_adapter(tmp, selected_adapters = ["default"])
+    pp.save_adapter(tmp, selected_adapters = [])
+    assert not init.adapter_used_fast_pissa(named)
+    pp.save_adapter(tmp)
+    return local, init.adapter_used_fast_pissa(tmp), init.adapter_used_fast_pissa(named)
+
+
+def test_pp2_fast_pissa_on_later_stage_records_its_algorithm():
+    assert _spawn("pissa_save", 2) == [(False, False, True), (True, False, True)]
+
+
 CASES = {
+    "pissa_save": _case_pissa_save,
     "guards": _case_guards,
     "parity": _case_parity,
     "ga": _case_ga,

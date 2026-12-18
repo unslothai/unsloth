@@ -73,11 +73,40 @@ data = Dataset.from_list(
     [{"prompt": f"w{100 + k} w{200 + k} w{300 + k}", "pid": k} for k in range(8)]
 )
 prompt_len = 3
+custom = os.environ.get("UNSLOTH_TEST_CUSTOM_ROLLOUT") == "1"
+if custom:
+    # A separate generator sees TRL's per-device seed, unlike the TP training model.
+    sampler = Qwen3ForCausalLM.from_pretrained(fixture).eval()
+
+    @torch.no_grad()
+    def rollout(prompts, trainer):
+        inputs = tok(prompts, return_tensors = "pt")
+        out = sampler.generate(
+            **inputs,
+            do_sample = True,
+            top_k = 0,
+            min_new_tokens = 4,
+            max_new_tokens = 4,
+            return_dict_in_generate = True,
+            output_scores = True,
+        )
+        ids = out.sequences[:, prompt_len:]
+        logps = torch.stack(out.scores, dim = 1).log_softmax(-1)
+        return dict(
+            prompt_ids = inputs.input_ids.tolist(),
+            completion_ids = ids.tolist(),
+            logprobs = logps.gather(-1, ids.unsqueeze(-1)).squeeze(-1).tolist(),
+            rollout_ids = ids.tolist(),
+        )
+
+
 result = {}
 for algo in ("grpo", "rloo"):
     draws = []
 
     def reward(prompts, completions, completion_ids, pid, **kwargs):
+        if custom and algo == "grpo":
+            assert kwargs["rollout_ids"] == completion_ids
         scores = [sum(c) / 1000 for c in completion_ids]
         if peer_rewards_differ and rank % 2:
             scores = [s + 0.25 * j for j, s in enumerate(scores)]
@@ -109,6 +138,8 @@ for algo in ("grpo", "rloo"):
     )
     if "max_prompt_length" in Config.__dataclass_fields__:
         kwargs["max_prompt_length"] = 16
+    if os.environ.get("UNSLOTH_TEST_EXPLICIT_GENERATION_BATCH") == "1":
+        kwargs["generation_batch_size"] = 4
     if algo == "grpo":
         kwargs["scale_rewards"] = "batch"
     else:
@@ -119,6 +150,7 @@ for algo in ("grpo", "rloo"):
         processing_class = tok,
         args = Config(**kwargs),
         train_dataset = data,
+        **({"rollout_func": rollout} if custom and algo == "grpo" else {}),
     )
     steps = []
     generate = trainer._generate_and_score_completions

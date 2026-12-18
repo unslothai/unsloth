@@ -65,7 +65,6 @@ export interface PersistedChatSettings {
   reasoningEnabled?: boolean;
   toolsEnabled?: boolean;
   codeToolsEnabled?: boolean;
-  imageToolsEnabled?: boolean;
   webFetchToolsEnabled?: boolean;
   deepResearchEnabled?: boolean;
   researchWebsitePolicy?: ResearchWebsitePolicy;

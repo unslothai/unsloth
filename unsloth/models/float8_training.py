@@ -831,7 +831,14 @@ def int8_lora_from_4bit_disabled() -> bool:
     )
 
 
+def _nvfp4_linear(module) -> bool:
+    from ..kernels.int8_lora import _nvfp4_base
+    return isinstance(module, torch.nn.Linear) and _nvfp4_base(module)
+
+
 def _nf4_linear(module) -> bool:
+    if type(module).__name__ == "_UnslothNVFP4Linear":
+        return _nvfp4_linear(module)
     weight = getattr(module, "weight", None)
     return (
         isinstance(module, torch.nn.Linear)
@@ -2539,8 +2546,13 @@ def _rollout_room_for_codes(bases, master_bytes) -> bool:
         return False
     for device, nbytes in masters.items():
         try:
-            free, total = torch.cuda.mem_get_info(device)
-            free += torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+            from ._utils import _memory_fraction
+
+            total = torch.cuda.mem_get_info(device)[1]
+            fraction = _memory_fraction(device)
+            if 0.0 < fraction < 1.0:
+                total = int(total * fraction)
+            free = _cuda_free_bytes(device)
         except Exception:
             return False
         if free - nbytes < max(_ROLLOUT_ROOM_MIN, int(total * _ROLLOUT_ROOM_FRACTION)):
@@ -2934,7 +2946,11 @@ def _enable_fp8_lora(
     if offloaded:
         detail["master_offloaded"] = offloaded
     if nf4 is not None:
-        detail["from"] = "bnb 4-bit"
+        nvfp4 = any(
+            getattr(type(m.__dict__.get("_unsloth_fp8_lora")), "_unsloth_int8_nvfp4", False)
+            for m in model.modules()
+        )
+        detail["from"] = "nvfp4" if nvfp4 else "bnb 4-bit"
     _record_engagement(model, recipe, len(converted), detail = detail or None)
     # An automatic pick is not a request: converting nothing (DoRA, offload refusals) is not a strict-engage error.
     engaged = (

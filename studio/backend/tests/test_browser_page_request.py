@@ -642,11 +642,35 @@ def test_a_body_past_the_cap_is_refused():
 
 
 class _Client:
-    def __init__(self, disconnected = False):
+    def __init__(
+        self,
+        disconnected = False,
+        headers = None,
+    ):
         self.disconnected = disconnected
+        self.headers = headers or {}
 
     async def is_disconnected(self):
         return self.disconnected
+
+
+def test_page_requests_carry_the_viewers_browser_user_agent(monkeypatch):
+    import asyncio
+
+    agent = (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
+        "(KHTML, like Gecko) Version/27.3 Safari/605.1.15"
+    )
+    sent = _serve(monkeypatch, {"site.test/api": (200, b"", {})})
+    request = browser_mod.BrowserPageRequest(page = PAGE, url = "https://site.test/api")
+    asyncio.run(
+        browser_mod.browser_page_request(
+            request, _Client(headers = {"user-agent": agent}), current_subject = "user"
+        )
+    )
+    assert sent[0]["headers"]["user-agent"] == agent
+    _request(url = "https://site.test/api")
+    assert sent[1]["headers"]["user-agent"] == browser_mod._DEFAULT_BROWSER_UA
 
 
 def test_page_requests_hold_a_slot_until_their_worker_ends(monkeypatch):
@@ -660,6 +684,7 @@ def test_page_requests_hold_a_slot_until_their_worker_ends(monkeypatch):
         request,
         cancel_event,
         subject = None,
+        user_agent = None,
     ):
         release.wait(10)
         finished.set()

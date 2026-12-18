@@ -206,6 +206,31 @@ def test_chat_history_revisions_move_on_every_write(tmp_path, monkeypatch):
     assert after_delete[1] == {"thread-1": 0, "thread-2": before[1]["thread-2"]}
 
 
+def test_a_project_setting_change_moves_the_revision_on_an_older_database(tmp_path, monkeypatch):
+    _reset_studio_db(tmp_path, monkeypatch)
+    studio_db.upsert_chat_project(_project())
+    conn = studio_db.get_connection()
+    # The trigger an older build left, watching only the name.
+    conn.execute("DROP TRIGGER chat_history_revision_project_update")
+    conn.execute(
+        "CREATE TRIGGER chat_history_revision_project_update AFTER UPDATE ON chat_projects "
+        "WHEN OLD.name IS NOT NEW.name BEGIN " + studio_db._bump_revision_sql("''") + " END"
+    )
+    conn.commit()
+    conn.close()
+    studio_db._schema_ready.clear()
+    before = studio_db.get_chat_history_revisions([])[0]
+    studio_db.update_chat_project("project-1", {"memoryMode": "off"})
+    assert studio_db.get_chat_history_revisions([])[0] > before
+
+    # Current triggers are left alone, so later openers take no writer lock for them.
+    conn = studio_db.get_connection()
+    schema_version = conn.execute("PRAGMA schema_version").fetchone()[0]
+    studio_db._ensure_chat_history_revision_triggers(conn)
+    assert conn.execute("PRAGMA schema_version").fetchone()[0] == schema_version
+    conn.close()
+
+
 def test_chat_thread_updated_at_bumps_on_message_writes(tmp_path, monkeypatch):
     _reset_studio_db(tmp_path, monkeypatch)
     thread = studio_db.upsert_chat_thread(_thread())

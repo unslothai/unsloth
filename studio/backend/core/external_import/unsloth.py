@@ -93,10 +93,11 @@ def list_projects(home: Path) -> list[SourceProject]:
     with read_only_db(db) as conn:
         if not _TABLES <= table_names(conn):
             return []
-        # Older source installs have no color column; read it only where it exists.
-        has_color = "color" in {
-            row["name"] for row in conn.execute("PRAGMA table_info(chat_projects)")
-        }
+        # Older installs may lack either column; read each only where it exists.
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(chat_projects)")}
+        has_color = "color" in columns
+        has_mode = "memory_mode" in columns
+        mode_column = "memory_mode" if has_mode else "'default' AS memory_mode"
         projects = {
             row["id"]: SourceProject(
                 row["id"],
@@ -105,11 +106,14 @@ def list_projects(home: Path) -> list[SourceProject]:
                 instructions = row["instructions"] or "",
                 archived = bool(row["archived"]),
                 color = _source_color(row["color"]) if has_color else None,
+                memory_mode = row["memory_mode"]
+                if row["memory_mode"] in ("project_only", "off")
+                else "default",
             )
             for row in conn.execute(
                 "SELECT id, name, instructions, archived"
                 + (", color" if has_color else "")
-                + " FROM chat_projects"
+                + f", {mode_column} FROM chat_projects"
             )
         }
         recents = SourceProject(None, "", [])

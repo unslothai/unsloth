@@ -12,6 +12,10 @@ from typing import Any, Optional
 MANUAL_CAST_ENV = "UNSLOTH_STUDIO_MANUAL_CAST"
 MANUAL_CAST_ATTR = "_unsloth_manual_cast"
 MANUAL_CAST_LORA_ENV = "UNSLOTH_STUDIO_MANUAL_CAST_LORA"
+# "0": device-resident same-width weights (bf16 stored, fp16 compute) keep casting on every call.
+MANUAL_CAST_RESIDENT_ENV = "UNSLOTH_STUDIO_MANUAL_CAST_RESIDENT"
+# Set on a manual-cast module whose resident copy was converted to the compute dtype: it still computes as one.
+_STORED_ATTR = "_unsloth_manual_cast_stored"
 _PEFT_PATCHED = "_unsloth_manual_cast_lora"
 
 _CLASSES: dict[str, Any] = {}
@@ -30,12 +34,24 @@ def manual_cast_lora_disabled() -> bool:
     )
 
 
+def manual_cast_resident_disabled() -> bool:
+    return (os.environ.get(MANUAL_CAST_RESIDENT_ENV) or "").strip().lower() in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
 def lora_compute_dtype(base: Any) -> Any:
     if not _CLASSES or type(base) not in (_CLASSES["linear"], _CLASSES["embedding"]):
         return None
     dtype = getattr(base, "_unsloth_compute_dtype", None)
     weight = getattr(base, "weight", None)
-    if dtype is None or weight is None or weight.dtype == dtype or manual_cast_lora_disabled():
+    if dtype is None or weight is None or manual_cast_lora_disabled():
+        return None
+    # a resident copy converted once (convert_resident_) answers as its stored dtype would
+    if weight.dtype == dtype and getattr(base, _STORED_ATTR, None) is None:
         return None
     return dtype
 
@@ -216,6 +232,111 @@ def undo_same_width_manual_cast_(module: Any) -> int:
         else:
             delattr(module, MANUAL_CAST_ATTR)
     return converted
+
+
+def resident_cast_targets(module: Any) -> dict:
+    """``{id(tensor): compute dtype}`` for the weight / bias of every same-width manual-cast module (bf16 stored for
+    fp16 compute): a copy placed on the device can hold the compute dtype, since both are 2 bytes. Marks those modules
+    so LoRA keeps treating them as manual cast. Empty when disabled or nothing is same-width."""
+    if not _CLASSES or manual_cast_resident_disabled() or manual_cast_info(module) is None:
+        return {}
+    import torch
+
+    kinds = (_CLASSES["linear"], _CLASSES["embedding"])
+    out: dict = {}
+    for sub in module.modules():
+        if type(sub) not in kinds:
+            continue
+        dtype = getattr(sub, "_unsloth_compute_dtype", None)
+        if not isinstance(dtype, torch.dtype) or not dtype.is_floating_point:
+            continue
+        want = torch.empty(0, dtype = dtype).element_size()
+        for name in ("weight", "bias"):
+            t = getattr(sub, name, None)
+            if (
+                isinstance(t, torch.Tensor)
+                and type(t.data) is torch.Tensor
+                and t.is_floating_point()
+                and t.dtype != dtype
+                and t.element_size() == want
+            ):
+                out[id(t)] = dtype
+                if name == "weight":
+                    setattr(sub, _STORED_ATTR, t.dtype)
+    return out
+
+
+def _on_device(t: Any) -> bool:
+    dev = getattr(t, "device", None)
+    return dev is not None and dev.type not in ("cpu", "meta")
+
+
+def convert_resident_(module: Any) -> int:
+    """Convert the device-resident weight / bias of same-width manual-cast modules to the compute dtype in place,
+    once: their forward then skips the per-call ``weight.to(compute)`` (the same rounding, done once). Host and meta
+    tensors are never touched, the module keeps its manual-cast class (a later host copy still casts per call).
+    Returns bytes converted."""
+    targets = resident_cast_targets(module)
+    if not targets:
+        return 0
+    import torch
+
+    kinds = (_CLASSES["linear"], _CLASSES["embedding"])
+    converted = 0
+    with torch.no_grad():
+        for sub in module.modules():
+            if type(sub) not in kinds:
+                continue
+            for name in ("weight", "bias"):
+                t = getattr(sub, name, None)
+                want = targets.get(id(t))
+                if want is None or not _on_device(t):
+                    continue
+                converted += t.numel() * t.element_size()
+                t.data = t.data.to(want)
+    return converted
+
+
+def _hooked(module: Any) -> bool:
+    """Accelerate hooks or diffusers group offloading move this module's weights: its copies are not resident."""
+    try:
+        from .diffusion_memory import _has_offload_groups
+        if _has_offload_groups(module):
+            return True
+    except Exception:  # noqa: BLE001
+        return True
+    return any(getattr(sub, "_hf_hook", None) is not None for sub in module.modules())
+
+
+def convert_resident_pipe_(pipe: Any, logger: Any = None) -> int:
+    """``convert_resident_`` on each unhooked pipeline component once it is placed; returns bytes converted.
+    Group-offloaded components convert their resident groups in ``_keep_groups_resident`` instead."""
+    if pipe is None or not _CLASSES or manual_cast_resident_disabled():
+        return 0
+    import torch
+
+    components = getattr(pipe, "components", None)
+    if not isinstance(components, dict):
+        return 0
+    seen: set = set()
+    total = 0
+    for name, comp in components.items():
+        if not isinstance(comp, torch.nn.Module) or id(comp) in seen:
+            continue
+        seen.add(id(comp))
+        if manual_cast_info(comp) is None or _hooked(comp):
+            continue
+        n = convert_resident_(comp)
+        total += n
+        if n and logger is not None:
+            logger.info(
+                "diffusion.manual_cast: %s converts %.2f GiB of resident weights to the compute dtype once "
+                "(%s=0 casts per call)",
+                name,
+                n / (1 << 30),
+                MANUAL_CAST_RESIDENT_ENV,
+            )
+    return total
 
 
 def manual_cast_info(module: Any) -> Optional[dict]:

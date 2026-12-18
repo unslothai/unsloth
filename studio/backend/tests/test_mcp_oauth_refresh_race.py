@@ -111,3 +111,52 @@ def test_racing_store_init_still_refreshes_once(tmp_path, monkeypatch):
 
     monkeypatch.setattr(mcp_client, "_oauth_store", fresh_store)
     _run_parallel_refresh(tmp_path, monkeypatch)
+
+
+async def _call(server):
+    auth = mcp_client._oauth(URL)
+    gen = auth.async_auth_flow(http.Request("POST", URL))
+    response, status = None, None
+    try:
+        while True:
+            request = await gen.asend(response)
+            response = server.handle(request)
+            if request.url.path == "/mcp":
+                status = response.status_code
+    except StopAsyncIteration:
+        return status
+    finally:
+        await gen.aclose()
+
+
+def test_parallel_calls_refresh_a_refused_unexpired_token_once(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    monkeypatch.setattr(mcp_client, "_oauth_token_store", None)
+
+    async def seed():
+        adapter = mcp_client._oauth(URL).token_storage_adapter
+        await adapter.set_client_info(
+            OAuthClientInformationFull(
+                client_id = "client",
+                redirect_uris = ["http://localhost:1/callback"],
+                token_endpoint_auth_method = "none",
+            )
+        )
+        await adapter.set_tokens(
+            OAuthToken(access_token = "revoked", refresh_token = "r0", expires_in = 3600)
+        )
+
+    asyncio.run(seed())
+    server = _RotatingServer()
+    statuses = []
+    threads = [
+        threading.Thread(target = lambda: statuses.append(asyncio.run(_call(server))))
+        for _ in range(3)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+
+    assert statuses == [200, 200, 200]
+    assert server.refreshes == 1

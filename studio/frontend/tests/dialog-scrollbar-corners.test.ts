@@ -51,10 +51,16 @@ test("dialogs and inline rounded scrollers use it", () => {
     ["features/export/components/export-run-panel.tsx", "scroll-rounded rounded-lg"],
     ["features/chat/components/research-activity-panel.tsx", "scroll-rounded rounded-xl"],
     ["features/rag/components/knowledge-base-dialog.tsx", "scroll-rounded rounded-xl border"],
-    ["components/tauri/log-details.tsx", "scroll-rounded rounded-lg"],
   ] as const) {
     assert.ok(readSrc(file).includes(needle), `${file}: ${needle}`);
   }
+});
+
+test("the startup and update log scrolls inside a clipped frame, its thumb inset from the border", () => {
+  const details = readSrc("components/tauri/log-details.tsx");
+  assert.match(details, /overflow-hidden rounded-xl border[^"]*"\>\s*<pre[\s\S]*?className="log-details-log [^"]*overflow-auto/);
+  const css = readSrc("index.css");
+  assert.match(css, /\.log-details \.log-details-log::-webkit-scrollbar-thumb \{\s*border: 4px solid transparent;/);
 });
 
 test("command dialogs keep their shadow in Firefox", () => {

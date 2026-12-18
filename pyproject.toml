@@ -168,7 +168,7 @@ studio = [
     "hf-xet>=1.5.2,<2.0 ; python_version >= '3.10' and (platform_machine == 'x86_64' or platform_machine == 'amd64' or platform_machine == 'AMD64' or platform_machine == 'arm64' or platform_machine == 'aarch64' or platform_machine == 'ARM64')",
     "urllib3>=2.8.0 ; python_version >= '3.10'",
     "urllib3>=2.3.0 ; python_version < '3.10'",
-    "jinja2>=3.1.0",
+    "jinja2>=3.1.6",
     "structlog>=24.1.0",
     "diceware==1.0.1",
     "json5>=0.9.25",
@@ -193,6 +193,7 @@ studio = [
     "pymupdf==1.27.2.3 ; sys_platform != 'win32' or platform_machine != 'ARM64'",
     "pymupdf==1.28.2 ; sys_platform == 'win32' and platform_machine == 'ARM64'",
     "pymupdf4llm==0.3.4",
+    "fonttools>=4.22",
     "python-docx==1.2.0",
     "markdown-it-py>=3.0",
 ]
@@ -211,7 +212,7 @@ triton = [
 ]
 
 huggingfacenotorch = [
-    "unsloth_zoo>=2026.12.6",
+    "unsloth_zoo>=2026.12.9",
     "wheel>=0.42.0",
     "packaging",
     "numpy",
@@ -221,7 +222,7 @@ huggingfacenotorch = [
     # 0.2.3 ships no Intel macOS wheels, so it builds from source there and needs cmake.
     "sentencepiece>=0.2.0,<0.2.3 ; sys_platform == 'darwin' and platform_machine == 'x86_64'",
     "sentencepiece>=0.2.0 ; sys_platform != 'darwin' or platform_machine != 'x86_64'",
-    "datasets>=3.4.1,!=4.0.*,!=4.1.0,!=4.4.*,!=4.5.0,<5.0.0",
+    "datasets>=3.4.1,!=4.0.*,!=4.1.0,!=4.4.*,!=4.5.0,<=5.2.0",
     "accelerate>=0.34.1",
     "peft>=0.18.0,!=0.11.0",
     "huggingface_hub>=0.34.0",
@@ -233,7 +234,7 @@ huggingfacenotorch = [
     "diffusers ; python_version < '3.10'",
     # Ceiling = newest release the version matrix ran. Each `!=` was tested and rejected: keep them.
     # Apple Silicon stays at 5.5.0 via unsloth_zoo's marker-split requirement.
-    "transformers>=4.52.4,!=4.53.0,!=4.54.0,!=4.55.0,!=4.55.1,!=4.57.0,!=4.57.4,!=4.57.5,!=5.0.0,!=5.1.0,<=5.18.0",
+    "transformers>=4.52.4,!=4.53.0,!=4.54.0,!=4.55.0,!=4.55.1,!=4.57.0,!=4.57.4,!=4.57.5,!=5.0.0,!=5.1.0,<=5.27.1",
     "trl>=0.18.2,!=0.19.0,<=1.20.0",
     "sentence-transformers",
 ]
@@ -261,7 +262,7 @@ audio-torch280 = [
 ]
 huggingface = [
     "unsloth[huggingfacenotorch]",
-    "unsloth_zoo>=2026.12.6",
+    "unsloth_zoo>=2026.12.9",
     "torchvision",
     "unsloth[triton]",
 ]
@@ -900,10 +901,10 @@ colab-ampere-torch220 = [
     "flash-attn>=2.6.3 ; ('linux' in sys_platform)",
 ]
 colab-new = [
-    "unsloth_zoo>=2026.12.6",
+    "unsloth_zoo>=2026.12.9",
     "packaging",
-    "transformers>=4.52.4,!=4.53.0,!=4.54.0,!=4.55.0,!=4.55.1,!=4.57.0,!=4.57.4,!=4.57.5,!=5.0.0,!=5.1.0,<=5.18.0",
-    "datasets>=3.4.1,!=4.0.*,!=4.1.0,!=4.4.*,!=4.5.0,<5.0.0",
+    "transformers>=4.52.4,!=4.53.0,!=4.54.0,!=4.55.0,!=4.55.1,!=4.57.0,!=4.57.4,!=4.57.5,!=5.0.0,!=5.1.0,<=5.27.1",
+    "datasets>=3.4.1,!=4.0.*,!=4.1.0,!=4.4.*,!=4.5.0,<=5.2.0",
     "sentencepiece>=0.2.0",
     "tqdm",
     "psutil",

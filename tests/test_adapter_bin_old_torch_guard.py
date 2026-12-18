@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""torch < 2.6 runs code from a .bin even with weights_only=True (CVE-2025-32434): adapter /
+"""torch < 2.6 runs code from a .bin even with weights_only=True: adapter /
 checkpoint .bin reads must be refused there, before torch.load, and stay unchanged on >= 2.6."""
 
 import ast
@@ -88,7 +88,7 @@ def test_unsloth_bin_reads_refused_on_old_torch(
 ):
     fn = _function(relpath, name, package)
     monkeypatch.setattr(torch, "__version__", "2.5.1+cu124")
-    with pytest.raises(RuntimeError, match = "CVE-2025-32434"):
+    with pytest.raises(RuntimeError, match = "Upgrade to torch >= 2.6"):
         call(fn, bin_file)
     assert load_spy == [], "torch.load ran on torch < 2.6"
 
