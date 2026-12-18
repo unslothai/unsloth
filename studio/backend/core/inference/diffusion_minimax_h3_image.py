@@ -177,8 +177,34 @@ MEASURED_WORKING_SET_ENV = "UNSLOTH_H3_IMAGE_MEASURED_WORKING_SET"
 TE_MAPPED_ENV = "UNSLOTH_H3_IMAGE_TE_MAPPED"
 # "0": place the VAE once per image instead of once per lockstep decode group on sequential / parked-VAE tiers.
 GROUP_VAE_DECODE_ENV = "UNSLOTH_H3_IMAGE_GROUP_VAE_DECODE"
+# "0": download hosted DiT, hosted conditioner and base files one phase after another instead of side by side.
+H3_IMAGE_FETCH_OVERLAP_ENV = "UNSLOTH_H3_IMAGE_FETCH_OVERLAP"
+# "0": keep MiniMax-H3-Image Hub fetches inside load_minimax_h3_image_pipeline instead of pre-lock staging.
+H3_IMAGE_PRELOCK_STAGE_ENV = "UNSLOTH_H3_IMAGE_PRELOCK_STAGE"
 # Posteriors kept per pipeline (a 2720x1536 reference is about 3 MB of mean / log-variance on the device)
 REF_CACHE_ENTRIES = 8
+
+
+def _h3_image_fetch_overlap_enabled() -> bool:
+    for name in (H3_IMAGE_FETCH_OVERLAP_ENV, "UNSLOTH_DIFFUSION_HOSTED_FETCH_OVERLAP"):
+        if (os.environ.get(name) or "").strip().lower() in ("0", "off", "false", "no"):
+            return False
+    return True
+
+
+def _h3_image_prelock_stage_enabled() -> bool:
+    return (os.environ.get(H3_IMAGE_PRELOCK_STAGE_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def _is_download_cancelled(exc: BaseException, *events: Any) -> bool:
+    return any(ev is not None and ev.is_set() for ev in events) or (
+        isinstance(exc, RuntimeError) and str(exc) == "Cancelled"
+    )
 
 
 def te_mapped_for(te_scheme: Optional[str], *, supplied: bool, local_encoder: bool) -> bool:
@@ -4294,8 +4320,11 @@ def _hub_files(
     hf_token: Optional[str],
     cache_dir: Optional[str],
     local_files_only: bool,
+    cancel_event: Optional[Any] = None,
 ) -> Path:
     """Local root holding ``patterns`` of ``repo_id`` (a local folder is used as is)."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise RuntimeError("Cancelled")
     if os.path.isdir(str(repo_id)):
         return Path(repo_id)
     from huggingface_hub import snapshot_download
@@ -4311,6 +4340,8 @@ def _hub_files(
         max_workers = 8,
         **pinned_revision_kwargs(repo_id),
     )
+    if cancel_event is not None and cancel_event.is_set():
+        raise RuntimeError("Cancelled")
     return Path(root)
 
 
@@ -5551,6 +5582,7 @@ def load_hosted_prequant_transformer(
     cache_dir: Optional[str],
     local_files_only: bool,
     keep_on_device: bool,
+    cancel_event: Optional[Any] = None,
 ) -> Optional[Any]:
     """A hosted pre-quantized DiT for ``scheme`` when the family declares one (``prequant_repos`` /
     ``prequant_filenames``, the H3 video mechanism), else None and the caller quantizes on the fly.
@@ -5608,8 +5640,11 @@ def load_hosted_prequant_transformer(
             logger = logger,
             placement_device = str(device) if keep_on_device else "cpu",
             family = H3_IMAGE_FAMILY_NAME,
+            **({"cancel_event": cancel_event} if cancel_event is not None else {}),
         )
     except Exception as exc:  # noqa: BLE001 - a hosted artifact is an optimisation: quantize on the fly instead
+        if _is_download_cancelled(exc, cancel_event):
+            raise
         logger.warning(
             "diffusion.minimax_h3_image: hosted %s DiT unusable (%s); quantizing on the fly",
             scheme,
@@ -6048,6 +6083,7 @@ def load_h3_image_text_encoder(
     hf_token: Optional[str],
     cache_dir: Optional[str],
     local_files_only: bool,
+    cancel_event: Optional[Any] = None,
     fallback_check: Optional[Callable[[], None]] = None,
 ) -> tuple[Any, Optional[str]]:
     """(encoder on the host, scheme engaged). int8 = Studio's hosted ConvRot conditioner (the video family's file),
@@ -6070,6 +6106,7 @@ def load_h3_image_text_encoder(
             hf_token = hf_token,
             cache_dir = cache_dir,
             local_files_only = local_files_only,
+            cancel_event = cancel_event,
             logger = logger,
         )
         if encoder is not None:
@@ -7418,6 +7455,355 @@ def _place_text_encoder(
     return encoder
 
 
+def stage_minimax_h3_image_downloads(
+    repo_id: str = H3_IMAGE_BASE_REPO,
+    *,
+    dtype: Any = None,
+    device: Any = "cuda",
+    transformer_quant: Optional[str] = None,
+    text_encoder_quant: Optional[str] = "int8",
+    text_encoder_repo: Optional[str] = None,
+    hf_token: Optional[str] = None,
+    cache_dir: Optional[str] = None,
+    local_files_only: bool = False,
+    cancel_event: Optional[Any] = None,
+    check_cancelled: Optional[Callable[[], None]] = None,
+    plan_width: int = 2048,
+    plan_height: int = 2048,
+    has_loras: bool = False,
+    include_te: bool = True,
+    include_dit: bool = True,
+    resident_present: bool = False,
+    reclaimable_host_gb: float = 0.0,
+    listings: Optional[dict[str, dict[str, Any]]] = None,
+    on_dit_source: Optional[Callable[[Optional[str]], None]] = None,
+    on_te_source: Optional[Callable[[str], None]] = None,
+) -> Optional[Path]:
+    """Stages the MiniMax-H3-Image files this load will read (hosted or dense DiT, hosted or dense conditioner when
+    ``plan.te_kept_on_host`` keeps it in system memory, and base VAE/tokenizer/processor) through
+    ``diffusion_download_pool.run_downloads`` under ``cancel_event``. Returns the staged base snapshot directory when
+    every base file landed under one root, else None."""
+    import threading as _threading
+    from fnmatch import fnmatch
+
+    import torch
+    from huggingface_hub import HfApi
+
+    from . import hub_reachability
+    from .diffusion_download_pool import download_workers, run_downloads
+    from .diffusion_families import detect_family, family_prequant_filename, family_prequant_repo
+    from .diffusion_precision import torchao_quantize_importable
+    from .video_minimax_h3_te import h3_te_quant_filename, h3_te_quant_source
+    from .diffusion_families import pinned_revision_kwargs
+    from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
+
+    base_revision = pinned_revision_kwargs(repo_id).get("revision")
+    check = check_cancelled or (lambda: None)
+    if cancel_event is not None and cancel_event.is_set():
+        raise RuntimeError("Cancelled")
+    check()
+    if os.path.isdir(str(repo_id)):
+        return Path(repo_id)
+    if local_files_only or not _h3_image_prelock_stage_enabled():
+        return None
+
+    active_cancel = cancel_event if cancel_event is not None else _threading.Event()
+    known_listings: dict[str, dict[str, int]] = {}
+    if listings:
+        for l_repo, entries in listings.items():
+            known_listings[l_repo] = {
+                name: int(val[0] if isinstance(val, tuple) else val)
+                for name, val in entries.items()
+            }
+
+    def _repo_listing(target_repo: str) -> dict[str, int]:
+        if target_repo not in known_listings:
+            info = hub_reachability.model_info(
+                HfApi(token = hf_token or None),
+                target_repo,
+                files_metadata = True,
+                skip_when_unreachable = False,
+            )
+            known_listings[target_repo] = {
+                s.rfilename: int(getattr(s, "size", 0) or 0)
+                for s in getattr(info, "siblings", None) or ()
+                if getattr(s, "rfilename", None)
+            }
+        return known_listings[target_repo]
+
+    try:
+        base_listing = _repo_listing(repo_id)
+    except Exception as exc:  # noqa: BLE001 - unlistable offline/transient: inline loader handles cache/error
+        if _is_download_cancelled(exc, active_cancel):
+            raise
+        return None
+
+    def _announce(cb: Optional[Callable], arg: Any) -> None:
+        if cb is None:
+            return
+        try:
+            cb(arg)
+        except Exception:  # noqa: BLE001 - progress bookkeeping only
+            pass
+
+    staged_base_paths: dict[str, str] = {}
+    te_repo = text_encoder_repo
+    if te_repo is None and "model_index.json" in base_listing:
+        try:
+            idx_path = hf_hub_download_with_xet_fallback(
+                repo_id,
+                "model_index.json",
+                hf_token,
+                cache_dir = cache_dir,
+                revision = base_revision,
+                cancel_event = active_cancel,
+                reuse_other_cache_root = True,
+                local_files_only = local_files_only,
+            )
+            staged_base_paths["model_index.json"] = idx_path
+            index = _read_json(Path(idx_path))
+            te_entry = index.get("text_encoder")
+            if isinstance(te_entry, list) and len(te_entry) > 2 and isinstance(te_entry[2], dict):
+                te_repo = te_entry[2].get("pretrained_model_name_or_path")
+        except Exception as exc:  # noqa: BLE001
+            if _is_download_cancelled(exc, active_cancel):
+                raise
+    te_repo = te_repo or H3_IMAGE_TEXT_ENCODER_REPO
+    check()
+
+    dtype = dtype or torch.bfloat16
+    dev = torch.device(device)
+    vram, host = (
+        _planning_budgets(dev, reclaimable_host_gb) if resident_present else device_budgets(dev)
+    )
+    te_scheme = "int8" if (text_encoder_quant or "").strip().lower() == "int8" else None
+    inflight = stream_inflight() if dev.type == "cuda" else 1
+    hosted_reachable = include_dit and not has_loras and not os.path.isdir(str(repo_id))
+    scheme, scheme_reason = resolve_dit_scheme(
+        transformer_quant,
+        device = dev,
+        vram_gb = vram,
+        width = plan_width,
+        height = plan_height,
+        host_gb = host,
+        te_gb = te_gb_for(te_scheme),
+        inflight = inflight,
+        measured_bf16 = True,
+        hosted_int8 = hosted_reachable
+        and _rdna_auto_may_apply(transformer_quant, dev)
+        and _hosted_int8_reachable(repo_id, hf_token, cache_dir, local_files_only),
+    )
+    rdna_reason = (
+        _rdna_reason(dev, dtype, probe = False) if scheme == "int8" and hosted_reachable else None
+    )
+    table = adaln_table_enabled()
+    h2d, block_tops = link_measurements(dev, scheme) if dev.type == "cuda" else (None, None)
+    plan_args = {
+        "vram_gb": vram if dev.type == "cuda" else None,
+        "host_gb": host,
+        "dit_gb": dit_gb_for(scheme, table),
+        "width": plan_width,
+        "height": plan_height,
+        "forced": (os.environ.get(PLACEMENT_ENV) or "").strip().lower() or None,
+        "inflight": inflight,
+        "h2d_gib_s": h2d,
+        "block_tops": block_tops,
+        "park": park_setting(),
+        "te_mapped": te_mapped_for(te_scheme, supplied = not include_te, local_encoder = False),
+    }
+    try:
+        plan = plan_placement(te_gb = te_gb_for(te_scheme), **plan_args)
+    except RuntimeError:
+        # Leave the placement refusal to load_minimax_h3_image_pipeline after teardown frees exact budgets.
+        return None
+    if rdna_reason is not None and plan.placement not in (PLACE_RESIDENT, PLACE_DIT_RESIDENT):
+        rdna_reason = None
+    if rdna_reason is None and scheme_reason == _rdna_auto_reason_text():
+        te_gb_now = te_gb_for(te_scheme)
+        scheme, scheme_reason = _rdna_auto_fallback(
+            vram, plan_width, plan_height, host, te_gb_now, inflight
+        )
+        plan_args["dit_gb"] = dit_gb_for(scheme, table)
+        plan_args["h2d_gib_s"], plan_args["block_tops"] = (
+            link_measurements(dev, scheme) if dev.type == "cuda" else (None, None)
+        )
+        try:
+            plan = plan_placement(te_gb = te_gb_now, **plan_args)
+        except RuntimeError:
+            return None
+
+    dit_entries: list[tuple[str, str]] = []
+    if (
+        include_dit
+        and hosted_reachable
+        and scheme in QUANT_SCHEMES
+        and (rdna_reason is not None or torchao_quantize_importable())
+    ):
+        fam = detect_family(repo_id) or detect_family("", override = H3_IMAGE_FAMILY_NAME)
+        dit_repo = family_prequant_repo(fam, scheme, repo_id) if fam is not None else None
+        dit_file = family_prequant_filename(fam, scheme) if fam is not None else None
+        if (
+            dit_repo
+            and dit_file
+            and hosted_prequant_available(
+                dit_repo,
+                dit_file,
+                hf_token = hf_token,
+                cache_dir = cache_dir,
+                local_files_only = local_files_only,
+            )
+        ):
+            _announce(on_dit_source, scheme)
+            dit_entries.append((dit_repo, dit_file))
+    base_patterns = list(H3_IMAGE_BASE_PATTERNS)
+    if include_dit and not dit_entries:
+        _announce(on_dit_source, None)
+        base_patterns.extend(H3_IMAGE_DENSE_DIT_PATTERNS)
+
+    te_primary: list[tuple[str, str]] = []
+    te_aux: list[tuple[str, str]] = []
+    if include_te:
+        if not plan.te_kept_on_host:
+            _announce(on_te_source, "deferred")
+        elif te_scheme == "int8":
+            int8_te_repo = h3_te_quant_source("int8")
+            int8_te_file = h3_te_quant_filename("int8")
+            if int8_te_repo and int8_te_file:
+                te_primary.append((int8_te_repo, int8_te_file))
+            te_cfg_repo = h3_image_te_fetch_repo(te_repo, "int8", cache_dir)
+            te_aux.append((te_cfg_repo, H3_IMAGE_TE_CONFIG_FILE))
+        else:
+            bf16_repo = h3_image_te_fetch_repo(te_repo, None, cache_dir)
+            try:
+                bf16_files = sorted(
+                    (name for name in _repo_listing(bf16_repo) if name.startswith("text_encoder/")),
+                    key = lambda n: (-_repo_listing(bf16_repo).get(n, 0), n),
+                )
+                for name in bf16_files:
+                    (te_primary if name.endswith(".safetensors") else te_aux).append(
+                        (bf16_repo, name)
+                    )
+            except Exception as exc:  # noqa: BLE001
+                if _is_download_cancelled(exc, active_cancel):
+                    raise
+
+    matched_base = [
+        name
+        for name in base_listing
+        if name not in staged_base_paths and any(fnmatch(name, pat) for pat in base_patterns)
+    ]
+    matched_base.sort(key = lambda n: (not n.endswith(".safetensors"), -base_listing.get(n, 0), n))
+
+    def _fetch_optional(entry: tuple[str, str], ev: _threading.Event) -> Optional[str]:
+        t_repo, t_file = entry
+        try:
+            return hf_hub_download_with_xet_fallback(
+                t_repo,
+                t_file,
+                hf_token,
+                cache_dir = cache_dir,
+                cancel_event = ev,
+                reuse_other_cache_root = True,
+                local_files_only = local_files_only,
+            )
+        except Exception as exc:  # noqa: BLE001 - loader falls back to dense DiT / bf16 encoder
+            if _is_download_cancelled(exc, ev, active_cancel):
+                raise
+            logger.warning(
+                "diffusion.minimax_h3_image: pre-stage fetch %s/%s failed (%s)",
+                t_repo,
+                t_file,
+                exc,
+            )
+            return None
+
+    def _fetch_base(rfilename: str, ev: _threading.Event) -> tuple[str, str]:
+        local = hf_hub_download_with_xet_fallback(
+            repo_id,
+            rfilename,
+            hf_token,
+            cache_dir = cache_dir,
+            revision = base_revision,
+            cancel_event = ev,
+            reuse_other_cache_root = True,
+            local_files_only = local_files_only,
+        )
+        return rfilename, local
+
+    dit_tasks = [functools.partial(_fetch_optional, entry) for entry in dit_entries]
+    te_tasks = [functools.partial(_fetch_optional, entry) for entry in (*te_primary, *te_aux)]
+    base_tasks = [functools.partial(_fetch_base, name) for name in matched_base]
+
+    overlap = _h3_image_fetch_overlap_enabled()
+    t_stage = time.perf_counter()
+    workers = 1
+    if overlap:
+        # Put the three multi-GB transfers (hosted DiT, hosted conditioner, VAE / dense DiT shards) first so a
+        # 3-worker pool overlaps all three from t=0 before tiny JSON/tokenizer files drain on the first free worker.
+        large_base = [
+            functools.partial(_fetch_base, name)
+            for name in matched_base
+            if name.endswith(".safetensors")
+        ]
+        small_base = [
+            functools.partial(_fetch_base, name)
+            for name in matched_base
+            if not name.endswith(".safetensors")
+        ]
+        te_pri_tasks = [functools.partial(_fetch_optional, entry) for entry in te_primary]
+        te_aux_tasks = [functools.partial(_fetch_optional, entry) for entry in te_aux]
+        ordered = [*dit_tasks, *te_pri_tasks, *large_base, *te_aux_tasks, *small_base]
+        if ordered:
+            workers = download_workers(len(ordered))
+            if workers <= 1:
+                ordered = [*dit_tasks, *te_tasks, *base_tasks]
+            results = run_downloads(
+                ordered,
+                cancel = active_cancel,
+                cancelled = lambda: RuntimeError("Cancelled"),
+                workers = workers,
+            )
+            for item in results:
+                if isinstance(item, tuple) and len(item) == 2:
+                    staged_base_paths[item[0]] = item[1]
+    else:
+        for phase in (dit_tasks, te_tasks, base_tasks):
+            if not phase:
+                continue
+            results = run_downloads(
+                phase,
+                cancel = active_cancel,
+                cancelled = lambda: RuntimeError("Cancelled"),
+                workers = 1,
+            )
+            for item in results:
+                if isinstance(item, tuple) and len(item) == 2:
+                    staged_base_paths[item[0]] = item[1]
+
+    check()
+    logger.info(
+        "diffusion.minimax_h3_image.prestage: dit=%d te=%d base=%d files in %.1fs, %d worker(s), overlap=%s, te_kept_on_host=%s",
+        len(dit_entries),
+        len(te_primary) + len(te_aux),
+        len(matched_base),
+        time.perf_counter() - t_stage,
+        workers,
+        overlap,
+        plan.te_kept_on_host,
+    )
+    if not staged_base_paths:
+        return None
+    roots: set[str] = set()
+    for rfilename, local in staged_base_paths.items():
+        try:
+            roots.add(str(Path(local).parents[len(Path(rfilename).parts) - 1]))
+        except (IndexError, ValueError, OSError):
+            return None
+    if len(roots) == 1 and "" not in roots:
+        return Path(next(iter(roots)))
+    return None
+
+
 def load_minimax_h3_image_pipeline(
     repo_id: str = H3_IMAGE_BASE_REPO,
     *,
@@ -7429,6 +7815,7 @@ def load_minimax_h3_image_pipeline(
     hf_token: Optional[str] = None,
     cache_dir: Optional[str] = None,
     local_files_only: bool = False,
+    cancel_event: Optional[Any] = None,
     check_cancelled: Optional[Callable[[], None]] = None,
     text_encoder: Any = None,
     transformer: Any = None,
@@ -7439,6 +7826,8 @@ def load_minimax_h3_image_pipeline(
     attention_backend: Optional[str] = None,
     on_dit_source: Optional[Callable[[Optional[str]], None]] = None,
     on_te_source: Optional[Callable[[str], None]] = None,
+    _staged_base_root: Optional[Path] = None,
+    _pre_staged: bool = False,
 ) -> Any:
     """A ready ``MiniMaxH3ImagePipeline`` for ``repo_id`` (Hub id or local folder) placed for ``device``.
 
@@ -7475,13 +7864,56 @@ def load_minimax_h3_image_pipeline(
         | ({"transformer"} if transformer is None else set())
         | ({"text_encoder"} if text_encoder is None else set())
     )
-    check = check_cancelled or (lambda: None)
+    raw_check = check_cancelled or (lambda: None)
+
+    def check() -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("Cancelled")
+        raw_check()
+
     dtype = dtype or torch.bfloat16
     device = torch.device(device)
+    if (
+        not _pre_staged
+        and _staged_base_root is None
+        and _h3_image_prelock_stage_enabled()
+        and not local_files_only
+        and not os.path.isdir(str(repo_id))
+        and (transformer is None or text_encoder is None)
+    ):
+        _staged_base_root = stage_minimax_h3_image_downloads(
+            repo_id,
+            dtype = dtype,
+            device = device,
+            transformer_quant = transformer_quant,
+            text_encoder_quant = text_encoder_quant,
+            text_encoder_repo = text_encoder_repo,
+            hf_token = hf_token,
+            cache_dir = cache_dir,
+            local_files_only = local_files_only,
+            cancel_event = cancel_event,
+            check_cancelled = check,
+            plan_width = plan_width,
+            plan_height = plan_height,
+            has_loras = bool(loras),
+            include_te = text_encoder is None,
+            include_dit = transformer is None,
+            on_dit_source = on_dit_source,
+            on_te_source = on_te_source,
+        )
     vram, host = device_budgets(device)
     patterns = list(H3_IMAGE_BASE_PATTERNS)
-    hub = {"hf_token": hf_token, "cache_dir": cache_dir, "local_files_only": local_files_only}
-    root = _hub_files(repo_id, patterns, **hub)
+    hub = {
+        "hf_token": hf_token,
+        "cache_dir": cache_dir,
+        "local_files_only": local_files_only,
+        "cancel_event": cancel_event,
+    }
+    root = (
+        Path(_staged_base_root)
+        if _staged_base_root is not None
+        else _hub_files(repo_id, patterns, **hub)
+    )
     check()
     index = _read_json(root / "model_index.json") if (root / "model_index.json").is_file() else {}
     te_entry = index.get("text_encoder")
@@ -7595,6 +8027,7 @@ def load_minimax_h3_image_pipeline(
                 hf_token = hf_token,
                 cache_dir = cache_dir,
                 local_files_only = local_files_only,
+                cancel_event = cancel_event,
                 logger = logger,
             )
             if transformer is not None:
@@ -7635,6 +8068,7 @@ def load_minimax_h3_image_pipeline(
                 cache_dir = cache_dir,
                 local_files_only = local_files_only,
                 keep_on_device = plan.placement in (PLACE_RESIDENT, PLACE_DIT_RESIDENT),
+                cancel_event = cancel_event,
             )
         if transformer is not None and stats.get("layout") != "hosted_native_w8a8_rdna":
             for block in transformer.transformer_blocks:
@@ -7755,7 +8189,10 @@ def load_minimax_h3_image_pipeline(
             _announce_te("bf16")
 
         text_encoder, engaged_te = load_h3_image_text_encoder(
-            te_scheme, fallback_check = _bf16_fits, **te_kwargs
+            te_scheme,
+            fallback_check = _bf16_fits,
+            cancel_event = cancel_event,
+            **te_kwargs,
         )
     check()
     if text_encoder is not None:
@@ -7901,6 +8338,9 @@ def load_minimax_h3_image_pipeline(
         pass
     logger.info("diffusion.minimax_h3_image: loaded %s", report.as_dict())
     return pipe
+
+
+_ORIG_LOAD_MINIMAX_H3_IMAGE_PIPELINE = load_minimax_h3_image_pipeline
 
 
 def install_h3_image_vae_canvas(

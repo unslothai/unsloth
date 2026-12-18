@@ -1,0 +1,635 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""MiniMax-H3-Image stages its hosted DiT, hosted INT8 conditioner (only when ``plan.te_kept_on_host`` keeps it in
+system memory) and base VAE/tokenizer/processor files side by side through ``diffusion_download_pool.run_downloads``
+outside ``DiffusionBackend._lock`` under ``cancel_event``.
+
+UI Cancel / Unload (``POST /images/unload`` -> ``DiffusionBackend.unload()``) therefore preempts multi-GB H3-Image
+downloads at once without waiting on ``_lock``, cancelling a load before completion preserves any already-resident
+model, cancelled hosted fetches never trigger dense BF16 fallback downloads, and short-RAM hosts keep deferring the
+27.1 GB conditioner to per-prompt loads."""
+
+from __future__ import annotations
+
+import copy
+import shutil
+import sys
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import huggingface_hub
+import pytest
+from core.inference import (
+    diffusion as dmod,
+    diffusion_download_pool,
+    diffusion_families as df,
+    diffusion_minimax_h3_image as h3i,
+    diffusion_precision as dprec,
+    diffusion_prequant as dpreq,
+    video_minimax_h3_te as h3te,
+)
+from core.inference.diffusion import DiffusionBackend, _LoadingState
+from core.inference.diffusion_device import DiffusionDeviceTarget
+from utils import hf_xet_fallback
+
+BASE = "MiniMaxAI/MiniMax-H3-Image"
+HOSTED = "unsloth/MiniMax-H3-Image-FP8"
+HOSTED_INT8 = "MiniMax-H3-Image-INT8-ConvRot.safetensors"
+TE_UPSTREAM = "MiniMaxAI/MiniMax-H3"
+TE_MIRROR = "unsloth/MiniMax-H3"
+TE_INT8_REPO = "unsloth/MiniMax-H3-FP8"
+TE_INT8_FILE = "text_encoders/official/qwen3vl_32b_minimax_h3_int8_convrot.safetensors"
+VAE_WEIGHTS = "vae/diffusion_pytorch_model.safetensors"
+H3_OVERLAP_ENV = "UNSLOTH_H3_IMAGE_FETCH_OVERLAP"
+H3_PRELOCK_ENV = "UNSLOTH_H3_IMAGE_PRELOCK_STAGE"
+DIFFUSION_OVERLAP_ENV = "UNSLOTH_DIFFUSION_HOSTED_FETCH_OVERLAP"
+MEET_S = 1.2
+START_S = 2.0
+FIRST_START_S = 30.0
+REAL_DOWNLOAD_WORKERS = diffusion_download_pool.download_workers
+
+
+@pytest.fixture(scope = "module")
+def tiny_assets(tmp_path_factory):
+    """One tiny native MiniMax-H3-Image release + tiny 51-layer Qwen3-VL conditioner shared across the module."""
+    pytest.importorskip("torch")
+    pytest.importorskip("diffusers")
+    pytest.importorskip("transformers")
+    tests_dir = str(Path(__file__).resolve().parent)
+    if tests_dir not in sys.path:
+        sys.path.insert(0, tests_dir)
+    import _minimax_h3_image_tiny as tiny
+
+    src = tmp_path_factory.mktemp("h3_tiny_hub")
+    release_dir = src / "release"
+    ref = tiny.make_tiny_release(release_dir, seed = 0)
+    te = tiny.make_text_encoder(ref["tokenizer"], seed = 3)
+    te_dir = src / "te_mirror" / "text_encoder"
+    te_dir.mkdir(parents = True, exist_ok = True)
+    te.config.to_json_file(str(te_dir / "config.json"))
+    hosted_dir = src / "hosted"
+    hosted_dir.mkdir(parents = True, exist_ok = True)
+    (hosted_dir / HOSTED_INT8).write_bytes(b"tiny-int8-dit")
+    te_int8_path = src / "te_int8" / TE_INT8_FILE
+    te_int8_path.parent.mkdir(parents = True, exist_ok = True)
+    te_int8_path.write_bytes(b"tiny-int8-te")
+    return SimpleNamespace(
+        release_dir = release_dir,
+        te_mirror_dir = src / "te_mirror",
+        hosted_dir = hosted_dir,
+        te_int8_dir = src / "te_int8",
+        dense_transformer = ref["transformer"],
+        text_encoder = te,
+    )
+
+
+def _sib(name: str, size: int) -> SimpleNamespace:
+    return SimpleNamespace(
+        rfilename = name,
+        size = max(1, int(size)),
+        lfs = {"sha256": f"sha_{abs(hash(name))}"},
+        blob_id = None,
+    )
+
+
+def _install_fake_hub(
+    monkeypatch,
+    tiny_assets,
+    cache_root: Path,
+    *,
+    on_download = None,
+):
+    """Stubs Hub listings, file downloads and hosted weight deserializers onto ``tiny_assets`` with zero network I/O."""
+    repo_sources = {
+        BASE: tiny_assets.release_dir,
+        HOSTED: tiny_assets.hosted_dir,
+        TE_MIRROR: tiny_assets.te_mirror_dir,
+        TE_UPSTREAM: tiny_assets.te_mirror_dir,
+        TE_INT8_REPO: tiny_assets.te_int8_dir,
+    }
+    listings: dict[str, list[SimpleNamespace]] = {}
+    for repo, folder in repo_sources.items():
+        rows = []
+        for path in sorted(folder.rglob("*")):
+            if path.is_file():
+                rel = path.relative_to(folder).as_posix()
+                rows.append(_sib(rel, path.stat().st_size))
+        listings[repo] = rows
+
+    rev = "c" * 40
+
+    def _stage_into_cache(repo_id: str, filename: str) -> str:
+        src_folder = repo_sources.get(repo_id)
+        if src_folder is None or not (src_folder / filename).is_file():
+            raise FileNotFoundError(f"{repo_id}/{filename}")
+        snap = cache_root / ("models--" + repo_id.replace("/", "--")) / "snapshots" / rev
+        refs = snap.parent.parent / "refs"
+        refs.mkdir(parents = True, exist_ok = True)
+        (refs / "main").write_text(rev, encoding = "utf-8")
+        dst = snap / filename
+        dst.parent.mkdir(parents = True, exist_ok = True)
+        if not dst.is_file():
+            shutil.copy2(src_folder / filename, dst)
+        return str(dst)
+
+    def model_info(_api, repo, **_kw):
+        if repo not in listings:
+            raise FileNotFoundError(repo)
+        return SimpleNamespace(siblings = list(listings[repo]))
+
+    def _is_cached(repo_id: str, filename: str) -> bool:
+        snap = cache_root / ("models--" + repo_id.replace("/", "--")) / "snapshots" / rev
+        return (snap / filename).is_file()
+
+    def fake_xet_download(
+        repo_id,
+        filename,
+        _token = None,
+        *,
+        cancel_event = None,
+        **_kw,
+    ):
+        if not _is_cached(repo_id, filename) and on_download is not None:
+            on_download(repo_id, filename, cancel_event, "xet")
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("Cancelled")
+        return _stage_into_cache(repo_id, filename)
+
+    def fake_hf_download(repo_id, filename, **kw):
+        if not _is_cached(repo_id, filename) and on_download is not None:
+            on_download(repo_id, filename, None, "hf_hub_download")
+        return _stage_into_cache(repo_id, filename)
+
+    def fake_snapshot_download(
+        repo_id,
+        allow_patterns = None,
+        **_kw,
+    ):
+        from fnmatch import fnmatch
+
+        patterns = list(allow_patterns or ["*"])
+        snap = cache_root / ("models--" + repo_id.replace("/", "--")) / "snapshots" / rev
+        for sib in listings.get(repo_id, ()):
+            if any(fnmatch(sib.rfilename, pat) for pat in patterns):
+                if not (snap / sib.rfilename).is_file() and on_download is not None:
+                    on_download(repo_id, sib.rfilename, None, "snapshot_download")
+                _stage_into_cache(repo_id, sib.rfilename)
+        return str(snap)
+
+    def fake_load_prequant_transformer(_cls, base, source, **kw):
+        cancel_ev = kw.get("cancel_event")
+        path = dpreq._resolve_checkpoint_path(
+            source,
+            kw.get("hf_token"),
+            kw.get("cache_dir"),
+            local_files_only = bool(kw.get("local_files_only")),
+            scheme = kw.get("scheme"),
+            logger = kw.get("logger"),
+            **(
+                {"cancel_event": cancel_ev}
+                if "cancel_event" in dpreq._resolve_checkpoint_path.__code__.co_varnames
+                else {}
+            ),
+        )
+        assert path and Path(path).is_file()
+        return copy.deepcopy(tiny_assets.dense_transformer)
+
+    def fake_load_quantized_te(base, scheme, **kw):
+        cancel_ev = kw.get("cancel_event")
+        path = hf_xet_fallback.hf_hub_download_with_xet_fallback(
+            TE_INT8_REPO,
+            TE_INT8_FILE,
+            kw.get("hf_token"),
+            cache_dir = kw.get("cache_dir"),
+            cancel_event = cancel_ev,
+            reuse_other_cache_root = True,
+            local_files_only = bool(kw.get("local_files_only")),
+        )
+        cfg_path = hf_xet_fallback.hf_hub_download_with_xet_fallback(
+            base,
+            h3i.H3_IMAGE_TE_CONFIG_FILE,
+            kw.get("hf_token"),
+            cache_dir = kw.get("cache_dir"),
+            cancel_event = cancel_ev,
+            reuse_other_cache_root = True,
+            local_files_only = bool(kw.get("local_files_only")),
+        )
+        assert Path(path).is_file() and Path(cfg_path).is_file()
+        return copy.deepcopy(tiny_assets.text_encoder)
+
+    monkeypatch.setattr(dmod, "hub_cache_dir", lambda: str(cache_root))
+    monkeypatch.setattr(dmod.hub_reachability, "model_info", model_info)
+    monkeypatch.setattr(df, "_upstream_is_cached", lambda *a, **k: False)
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_NO_MIRROR", raising = False)
+    monkeypatch.setattr(h3te, "h3_te_quant_source", lambda _scheme: TE_INT8_REPO)
+    monkeypatch.setattr(h3te, "load_h3_quantized_text_encoder", fake_load_quantized_te)
+    monkeypatch.setattr(dpreq, "load_prequantized_transformer", fake_load_prequant_transformer)
+    monkeypatch.setattr(dprec, "torchao_quantize_importable", lambda: True)
+    monkeypatch.setattr(
+        h3i,
+        "hosted_prequant_available",
+        lambda repo, filename, **_kw: bool(
+            repo in listings and any(s.rfilename == filename for s in listings[repo])
+        ),
+    )
+    monkeypatch.setattr(
+        h3i,
+        "resolve_dit_scheme",
+        lambda *a, **k: ("int8", "auto: int8 ConvRot (auto order int8, fp8, bf16)"),
+    )
+    monkeypatch.setattr(h3i, "h3_image_device_refusal", lambda _dev: None)
+    monkeypatch.setattr(h3i, "te_mapped_for", lambda scheme, **_kw: scheme == "int8")
+    monkeypatch.setattr(hf_xet_fallback, "hf_hub_download_with_xet_fallback", fake_xet_download)
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", fake_hf_download)
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", fake_snapshot_download)
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "_target_for_ordinal",
+        lambda self, _fam, _ord = None: DiffusionDeviceTarget(
+            device = "cpu",
+            dtype = __import__("torch").float32,
+            backend = "cpu",
+            vendor = None,
+            supports_model_cpu_offload = False,
+            supports_default_torch_compile = False,
+            supports_pinned_transfer = False,
+            ordinal = None,
+        ),
+    )
+    monkeypatch.setattr(dmod, "apply_diffusion_device_ordinal", lambda _target: None)
+
+
+def _render_pixels(pipe):
+    import torch
+    out = pipe(
+        prompt = "a red cube",
+        height = 64,
+        width = 64,
+        generator = torch.Generator().manual_seed(11),
+    )
+    return torch.tensor(list(out.images[0].getdata()))
+
+
+def test_h3_image_cold_load_stages_dit_conditioner_and_base_side_by_side_outside_lock(
+    monkeypatch, tmp_path, tiny_assets
+):
+    import torch
+
+    for env in (
+        H3_OVERLAP_ENV,
+        H3_PRELOCK_ENV,
+        DIFFUSION_OVERLAP_ENV,
+        diffusion_download_pool.WORKERS_ENV,
+        h3i.VRAM_BUDGET_ENV,
+    ):
+        monkeypatch.delenv(env, raising = False)
+    monkeypatch.setenv(h3i.HOST_BUDGET_ENV, "64")
+    monkeypatch.setenv("UNSLOTH_H3_IMAGE_SOURCE_RESIZE", "0")
+    monkeypatch.setattr(diffusion_download_pool, "download_workers", lambda n: min(3, n))
+
+    barrier = threading.Barrier(3)
+    rec_lock = threading.Lock()
+    met: dict[str, bool] = {}
+    lock_during: dict[str, bool] = {}
+    resident_during: dict[str, bool] = {}
+    cancel_events: dict[str, object] = {}
+
+    backend = DiffusionBackend()
+    resident_state = dmod._LoadState(
+        pipe = SimpleNamespace(),
+        family = SimpleNamespace(name = "z-image"),
+        repo_id = "Tongyi-MAI/Z-Image-Turbo",
+        base_repo = "Tongyi-MAI/Z-Image-Turbo",
+        device = "cpu",
+        dtype = "float32",
+        cpu_offload = False,
+    )
+    backend._state = resident_state
+
+    def on_download(_repo, filename, cancel_ev, _via):
+        if filename in (HOSTED_INT8, TE_INT8_FILE, VAE_WEIGHTS):
+            try:
+                barrier.wait(timeout = MEET_S)
+                ok = True
+            except threading.BrokenBarrierError:
+                ok = False
+            with rec_lock:
+                met[filename] = ok
+                lock_during[filename] = backend._lock.locked()
+                resident_during[filename] = backend._state is resident_state
+                cancel_events[filename] = cancel_ev
+
+    _install_fake_hub(monkeypatch, tiny_assets, tmp_path / "hub_overlap", on_download = on_download)
+    token = 11
+    load_cancel = threading.Event()
+    backend._load_token = token
+    backend._loading = _LoadingState(repo_id = BASE, base_repo = BASE)
+    backend._run_load(
+        repo_id = BASE,
+        model_kind = "pipeline",
+        _load_token = token,
+        _cancel_event = load_cancel,
+    )
+
+    assert met == {HOSTED_INT8: True, TE_INT8_FILE: True, VAE_WEIGHTS: True}
+    assert lock_during == {HOSTED_INT8: False, TE_INT8_FILE: False, VAE_WEIGHTS: False}
+    assert resident_during == {HOSTED_INT8: True, TE_INT8_FILE: True, VAE_WEIGHTS: True}
+    for name in (HOSTED_INT8, TE_INT8_FILE, VAE_WEIGHTS):
+        assert cancel_events[name] is not None
+    assert backend._state is not None and backend._state is not resident_state
+    overlap_pixels = _render_pixels(backend._state.pipe)
+    backend.unload()
+
+    # Legacy in-lock path renders bit-identically on the same tiny checkpoint.
+    monkeypatch.setenv(H3_PRELOCK_ENV, "0")
+    _install_fake_hub(monkeypatch, tiny_assets, tmp_path / "hub_legacy")
+    backend._load_token = 12
+    backend._loading = _LoadingState(repo_id = BASE, base_repo = BASE)
+    backend._run_load(
+        repo_id = BASE,
+        model_kind = "pipeline",
+        _load_token = 12,
+        _cancel_event = threading.Event(),
+    )
+    try:
+        legacy_pixels = _render_pixels(backend._state.pipe)
+    finally:
+        backend.unload()
+    assert torch.equal(overlap_pixels, legacy_pixels)
+
+
+def test_h3_image_unload_cancels_inflight_downloads_at_once_without_dense_fallback(
+    monkeypatch, tmp_path, tiny_assets
+):
+    for env in (
+        H3_OVERLAP_ENV,
+        H3_PRELOCK_ENV,
+        DIFFUSION_OVERLAP_ENV,
+        diffusion_download_pool.WORKERS_ENV,
+        h3i.VRAM_BUDGET_ENV,
+    ):
+        monkeypatch.delenv(env, raising = False)
+    monkeypatch.setenv(h3i.HOST_BUDGET_ENV, "64")
+    monkeypatch.setattr(diffusion_download_pool, "download_workers", lambda n: min(3, n))
+
+    started = threading.Event()
+    requested: list[str] = []
+    seen_cancels: dict[str, object] = {}
+    rec_lock = threading.Lock()
+
+    def on_download(_repo, filename, cancel_ev, _via):
+        with rec_lock:
+            requested.append(filename)
+        if filename in (HOSTED_INT8, TE_INT8_FILE):
+            with rec_lock:
+                seen_cancels[filename] = cancel_ev
+            started.set()
+            if cancel_ev is None:
+                time.sleep(2.2)
+                return
+            assert cancel_ev.wait(timeout = 5.0)
+            raise RuntimeError("Cancelled")
+
+    _install_fake_hub(monkeypatch, tiny_assets, tmp_path / "hub_unload", on_download = on_download)
+    backend = DiffusionBackend()
+    load_cancel = backend._cancel_event
+    backend._load_token = 21
+    backend._loading = _LoadingState(repo_id = BASE, base_repo = BASE)
+
+    worker = threading.Thread(
+        target = lambda: backend._run_load(
+            repo_id = BASE,
+            model_kind = "pipeline",
+            _load_token = 21,
+            _cancel_event = load_cancel,
+        ),
+        daemon = True,
+    )
+    worker.start()
+    assert started.wait(timeout = FIRST_START_S)
+    t0 = time.perf_counter()
+    backend.unload()
+    unload_elapsed = time.perf_counter() - t0
+    worker.join(timeout = 5.0)
+
+    assert unload_elapsed < 0.8, f"unload() blocked for {unload_elapsed:.2f}s waiting on download"
+    assert not worker.is_alive()
+    assert seen_cancels and all(ev is not None for ev in seen_cancels.values())
+    assert not any(name.startswith("transformer/model-") for name in requested)
+    assert not any(name.startswith("text_encoder/model-") for name in requested)
+
+
+def test_h3_image_cancelled_load_before_lock_preserves_resident_model(
+    monkeypatch, tmp_path, tiny_assets
+):
+    for env in (
+        H3_OVERLAP_ENV,
+        H3_PRELOCK_ENV,
+        DIFFUSION_OVERLAP_ENV,
+        diffusion_download_pool.WORKERS_ENV,
+        h3i.VRAM_BUDGET_ENV,
+    ):
+        monkeypatch.delenv(env, raising = False)
+    monkeypatch.setenv(h3i.HOST_BUDGET_ENV, "64")
+    monkeypatch.setattr(diffusion_download_pool, "download_workers", lambda n: min(3, n))
+
+    both_started = threading.Barrier(2)
+    first_started = threading.Event()
+
+    def on_download(_repo, filename, cancel_ev, _via):
+        if filename in (HOSTED_INT8, TE_INT8_FILE):
+            first_started.set()
+            try:
+                both_started.wait(timeout = START_S)
+            except threading.BrokenBarrierError:
+                pass
+            if cancel_ev is not None:
+                assert cancel_ev.wait(timeout = 5.0)
+                raise RuntimeError("Cancelled")
+
+    _install_fake_hub(monkeypatch, tiny_assets, tmp_path / "hub_switch", on_download = on_download)
+    backend = DiffusionBackend()
+    resident_state = dmod._LoadState(
+        pipe = SimpleNamespace(),
+        family = SimpleNamespace(name = "flux.3-klein"),
+        repo_id = "black-forest-labs/FLUX.3-klein-4B",
+        base_repo = "black-forest-labs/FLUX.3-klein-4B",
+        device = "cpu",
+        dtype = "float32",
+        cpu_offload = False,
+    )
+    backend._state = resident_state
+    load_cancel = threading.Event()
+    backend._load_token = 31
+    backend._loading = _LoadingState(repo_id = BASE, base_repo = BASE)
+
+    def cancel_once_running() -> None:
+        first_started.wait(timeout = FIRST_START_S)
+        try:
+            both_started.wait(timeout = START_S)
+        except threading.BrokenBarrierError:
+            pass
+        load_cancel.set()
+
+    canceller = threading.Thread(target = cancel_once_running, daemon = True)
+    canceller.start()
+    backend._run_load(
+        repo_id = BASE,
+        model_kind = "pipeline",
+        _load_token = 31,
+        _cancel_event = load_cancel,
+    )
+    canceller.join(timeout = 5.0)
+
+    assert backend._state is resident_state
+    assert backend._loading is not None and backend._loading.error == "Cancelled"
+
+
+def test_h3_image_short_host_ram_defers_conditioner_download_outside_lock(
+    monkeypatch, tmp_path, tiny_assets
+):
+    for env in (
+        H3_OVERLAP_ENV,
+        H3_PRELOCK_ENV,
+        DIFFUSION_OVERLAP_ENV,
+        diffusion_download_pool.WORKERS_ENV,
+        h3i.VRAM_BUDGET_ENV,
+    ):
+        monkeypatch.delenv(env, raising = False)
+    # 12 GB VRAM + 28 GB host RAM < 19.1 GB host DiT + 27.2 GB INT8 conditioner + 4.0 GB margin ->
+    # plan_placement sets plan.te_kept_on_host = False (mapped per-prompt TE).
+    monkeypatch.setenv(h3i.VRAM_BUDGET_ENV, "12")
+    monkeypatch.setenv(h3i.HOST_BUDGET_ENV, "28")
+    monkeypatch.setattr(diffusion_download_pool, "download_workers", lambda n: min(3, n))
+    real_plan = h3i.plan_placement
+
+    def cpu_short_host_plan(**kw):
+        p = real_plan(**{**kw, "vram_gb": 12.0})
+        assert not p.te_kept_on_host and p.te_mapped
+        p.placement = h3i.PLACE_RESIDENT
+        return p
+
+    monkeypatch.setattr(h3i, "plan_placement", cpu_short_host_plan)
+
+    downloaded: list[tuple[str, str, bool, bool]] = []
+    planned_during_dit: list[set[str]] = []
+    rec_lock = threading.Lock()
+    backend = DiffusionBackend()
+
+    def on_download(repo, filename, cancel_ev, _via):
+        with rec_lock:
+            downloaded.append((repo, filename, backend._lock.locked(), cancel_ev is not None))
+            if filename == HOSTED_INT8 and backend._loading is not None:
+                planned_during_dit.append({r for r, _n, _s in backend._loading.planned_files})
+
+    _install_fake_hub(monkeypatch, tiny_assets, tmp_path / "hub_short", on_download = on_download)
+    backend._load_token = 41
+    backend._loading = _LoadingState(repo_id = BASE, base_repo = BASE)
+    backend._run_load(
+        repo_id = BASE,
+        model_kind = "pipeline",
+        _load_token = 41,
+        _cancel_event = threading.Event(),
+    )
+    try:
+        names = [name for _r, name, _locked, _has_cancel in downloaded]
+        assert HOSTED_INT8 in names and VAE_WEIGHTS in names
+        assert TE_INT8_FILE not in names
+        assert h3i.H3_IMAGE_TE_CONFIG_FILE not in names
+        assert not any(name.startswith("text_encoder/") for name in names)
+        for _repo, name, locked, has_cancel in downloaded:
+            if name in (HOSTED_INT8, VAE_WEIGHTS):
+                assert not locked and has_cancel
+        assert planned_during_dit and TE_INT8_REPO not in planned_during_dit[0]
+        pipe = backend._state.pipe
+        assert pipe.text_encoder is None and pipe._unsloth_h3_te_loader is not None
+    finally:
+        backend.unload()
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        (H3_OVERLAP_ENV, "0"),
+        (DIFFUSION_OVERLAP_ENV, "0"),
+        (diffusion_download_pool.WORKERS_ENV, "1"),
+    ],
+)
+def test_h3_image_kill_switches_serialize_outside_lock_and_direct_loader_overlaps(
+    monkeypatch, tmp_path, tiny_assets, env
+):
+    for key in (
+        H3_OVERLAP_ENV,
+        H3_PRELOCK_ENV,
+        DIFFUSION_OVERLAP_ENV,
+        diffusion_download_pool.WORKERS_ENV,
+        h3i.VRAM_BUDGET_ENV,
+    ):
+        monkeypatch.delenv(key, raising = False)
+    monkeypatch.setenv(h3i.HOST_BUDGET_ENV, "64")
+    monkeypatch.setenv(*env)
+    if env[0] == diffusion_download_pool.WORKERS_ENV:
+        monkeypatch.setattr(diffusion_download_pool, "download_workers", REAL_DOWNLOAD_WORKERS)
+    else:
+        monkeypatch.setattr(diffusion_download_pool, "download_workers", lambda n: min(3, n))
+
+    events: list[str] = []
+    lock_states: list[bool] = []
+    cancel_seen: list[bool] = []
+    backend = DiffusionBackend()
+
+    def on_download(_repo, filename, cancel_ev, _via):
+        tag = {HOSTED_INT8: "dit", TE_INT8_FILE: "te", VAE_WEIGHTS: "vae"}.get(filename)
+        if tag is not None:
+            events.append(tag)
+            lock_states.append(backend._lock.locked())
+            cancel_seen.append(cancel_ev is not None)
+
+    _install_fake_hub(monkeypatch, tiny_assets, tmp_path / "hub_serial", on_download = on_download)
+    backend._load_token = 51
+    backend._loading = _LoadingState(repo_id = BASE, base_repo = BASE)
+    backend._run_load(
+        repo_id = BASE,
+        model_kind = "pipeline",
+        _load_token = 51,
+        _cancel_event = threading.Event(),
+    )
+    backend.unload()
+
+    assert events == ["dit", "te", "vae"]
+    assert lock_states == [False, False, False]
+    assert cancel_seen == [True, True, True]
+
+    # Direct load_minimax_h3_image_pipeline callers also overlap hosted DiT + INT8 conditioner when overlap is on.
+    for key in (H3_OVERLAP_ENV, DIFFUSION_OVERLAP_ENV, diffusion_download_pool.WORKERS_ENV):
+        monkeypatch.delenv(key, raising = False)
+    monkeypatch.setattr(diffusion_download_pool, "download_workers", lambda n: min(3, n))
+    pair_barrier = threading.Barrier(2)
+    pair_met: dict[str, bool] = {}
+    pair_lock = threading.Lock()
+
+    def on_direct_download(_repo, filename, _cancel_ev, _via):
+        if filename in (HOSTED_INT8, TE_INT8_FILE):
+            try:
+                pair_barrier.wait(timeout = MEET_S)
+                ok = True
+            except threading.BrokenBarrierError:
+                ok = False
+            with pair_lock:
+                pair_met[filename] = ok
+
+    _install_fake_hub(
+        monkeypatch, tiny_assets, tmp_path / "hub_direct", on_download = on_direct_download
+    )
+    pipe = h3i.load_minimax_h3_image_pipeline(
+        BASE,
+        device = "cpu",
+        cache_dir = str(tmp_path / "hub_direct"),
+    )
+    try:
+        assert pair_met == {HOSTED_INT8: True, TE_INT8_FILE: True}
+    finally:
+        pipe.release()
