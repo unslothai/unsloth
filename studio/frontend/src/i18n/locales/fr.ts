@@ -5059,6 +5059,13 @@ export const fr = {
       targetFormat: "Format cible",
       targetFormatTooltip:
         "Format de vos données d'entraînement. La détection automatique fonctionne pour la plupart des jeux de données.",
+      chatTemplate: "Modèle de chat",
+      chatTemplateTooltip:
+        "Modèle Jinja facultatif pour l'entraînement au format chat. Laissez vide pour utiliser la valeur par défaut du modèle ou du jeu de données.",
+      chatTemplateEdit: "Modifier le modèle",
+      chatTemplateCustom: "Modèle personnalisé",
+      chatTemplateEditorDescription:
+        "Remplace le modèle de chat utilisé pour formater cette exécution d'entraînement. Enregistrer un modèle vide ou identique à celui par défaut du modèle efface le remplacement.",
       streamingInfoAriaLabel:
         "Informations sur le streaming du jeu de données",
       streaming: {

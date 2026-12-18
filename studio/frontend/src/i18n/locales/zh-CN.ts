@@ -4900,6 +4900,13 @@ export const zhCN = {
       advanced: "高级",
       targetFormat: "目标格式",
       targetFormatTooltip: "训练数据的格式。自动检测对大多数数据集都有效。",
+      chatTemplate: "聊天模板",
+      chatTemplateTooltip:
+        "用于聊天格式训练的可选 Jinja 模板。留空则使用模型或数据集的默认模板。",
+      chatTemplateEdit: "编辑模板",
+      chatTemplateCustom: "自定义模板",
+      chatTemplateEditorDescription:
+        "覆盖本次训练运行所使用的聊天模板。保存空模板或与模型默认模板相同的模板将清除覆盖。",
       streamingInfoAriaLabel: "数据集流式传输信息",
       streaming: {
         label: "启用流式传输",

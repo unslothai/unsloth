@@ -5342,6 +5342,13 @@ export const nl = {
       targetFormat: "Doelindeling",
       targetFormatTooltip:
         "Indeling van je trainingsgegevens. Automatisch detecteren werkt voor de meeste datasets.",
+      chatTemplate: "Chatsjabloon",
+      chatTemplateTooltip:
+        "Optionele Jinja-sjabloon voor training in chatformaat. Laat leeg om de standaard van het model of de dataset te gebruiken.",
+      chatTemplateEdit: "Sjabloon bewerken",
+      chatTemplateCustom: "Aangepaste sjabloon",
+      chatTemplateEditorDescription:
+        "Overschrijft de chatsjabloon die voor deze trainingsrun wordt gebruikt. Een lege sjabloon of de standaard van het model opslaan wist de overschrijving.",
       streamingInfoAriaLabel: "Informatie over het streamen van datasets",
       streaming: {
         label: "Streamen inschakelen",

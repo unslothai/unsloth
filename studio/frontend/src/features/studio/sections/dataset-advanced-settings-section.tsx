@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import {
+  ChatTemplateEditorDialog,
+  useDefaultChatTemplate,
+} from "@/features/model-picker";
 import { useTrainingConfigStore } from "@/features/training";
 import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { DatasetAdvancedSettings } from "./dataset-advanced-settings";
 import { getDatasetStreamingBlockers } from "./dataset-panel-helpers";
@@ -12,6 +16,7 @@ import { getDatasetStreamingBlockers } from "./dataset-panel-helpers";
 export function DatasetAdvancedSettingsSection() {
   const t = useT();
   const {
+    chatTemplate,
     datasetEvalSplit,
     datasetFormat,
     datasetSliceEnd,
@@ -27,13 +32,17 @@ export function DatasetAdvancedSettingsSection() {
     isDecisionModel,
     isVisionModel,
     maxSteps,
+    selectedModel,
+    setChatTemplate,
     setDatasetFormat,
     setDatasetSliceEnd,
     setDatasetSliceStart,
     setDatasetStreaming,
     trainOnCompletions,
+    trainingMethod,
   } = useTrainingConfigStore(
     useShallow((state) => ({
+      chatTemplate: state.chatTemplate,
       datasetEvalSplit: state.datasetEvalSplit,
       datasetFormat: state.datasetFormat,
       datasetSliceEnd: state.datasetSliceEnd,
@@ -49,13 +58,23 @@ export function DatasetAdvancedSettingsSection() {
       isDecisionModel: state.modelType === "decision",
       isVisionModel: state.isVisionModel,
       maxSteps: state.maxSteps,
+      selectedModel: state.selectedModel,
+      setChatTemplate: state.setChatTemplate,
       setDatasetFormat: state.setDatasetFormat,
       setDatasetSliceEnd: state.setDatasetSliceEnd,
       setDatasetSliceStart: state.setDatasetSliceStart,
       setDatasetStreaming: state.setDatasetStreaming,
       trainOnCompletions: state.trainOnCompletions,
+      trainingMethod: state.trainingMethod,
     })),
   );
+  const [templateEditorOpen, setTemplateEditorOpen] = useState(false);
+  const templateDefaults = useDefaultChatTemplate(
+    selectedModel || null,
+    null,
+    templateEditorOpen,
+  );
+
   const streamingBlockers = getDatasetStreamingBlockers({
     datasetEvalSplit,
     datasetSource,
@@ -91,18 +110,34 @@ export function DatasetAdvancedSettingsSection() {
   ]);
 
   return (
-    <DatasetAdvancedSettings
-      datasetFormat={datasetFormat}
-      datasetSliceEnd={datasetSliceEnd}
-      datasetSliceStart={datasetSliceStart}
-      datasetStreaming={datasetStreaming}
-      isDecisionModel={isDecisionModel}
-      isStreamingSupported={isStreamingSupported}
-      setDatasetFormat={setDatasetFormat}
-      setDatasetSliceEnd={setDatasetSliceEnd}
-      setDatasetSliceStart={setDatasetSliceStart}
-      setDatasetStreaming={setDatasetStreaming}
-      streamingBlockers={streamingBlockers}
-    />
+    <>
+      <DatasetAdvancedSettings
+        chatTemplate={chatTemplate}
+        datasetFormat={datasetFormat}
+        datasetSliceEnd={datasetSliceEnd}
+        datasetSliceStart={datasetSliceStart}
+        datasetStreaming={datasetStreaming}
+        isCpt={trainingMethod === "cpt"}
+        isDecisionModel={isDecisionModel}
+        isEmbeddingModel={isEmbeddingModel}
+        isStreamingSupported={isStreamingSupported}
+        onEditChatTemplate={() => setTemplateEditorOpen(true)}
+        setDatasetFormat={setDatasetFormat}
+        setDatasetSliceEnd={setDatasetSliceEnd}
+        setDatasetSliceStart={setDatasetSliceStart}
+        setDatasetStreaming={setDatasetStreaming}
+        streamingBlockers={streamingBlockers}
+      />
+      <ChatTemplateEditorDialog
+        open={templateEditorOpen}
+        onOpenChange={setTemplateEditorOpen}
+        value={chatTemplate.trim() ? chatTemplate : null}
+        defaultTemplate={templateDefaults.template}
+        defaultLoading={templateDefaults.loading}
+        defaultError={templateDefaults.error}
+        description={t("studio.dataset.chatTemplateEditorDescription")}
+        onSave={(override) => setChatTemplate(override ?? "")}
+      />
+    </>
   );
 }

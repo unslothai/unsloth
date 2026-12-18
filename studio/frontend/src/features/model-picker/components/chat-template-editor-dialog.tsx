@@ -28,8 +28,10 @@ interface ChatTemplateEditorDialogProps {
   value: string | null;
   defaultTemplate: string | null;
   defaultLoading: boolean;
+  defaultError?: string | null;
   onSave: (override: string | null) => void;
   readOnly?: boolean;
+  description?: string;
 }
 
 export function ChatTemplateEditorDialog({
@@ -38,8 +40,10 @@ export function ChatTemplateEditorDialog({
   value,
   defaultTemplate,
   defaultLoading,
+  defaultError = null,
   onSave,
   readOnly = false,
+  description,
 }: ChatTemplateEditorDialogProps) {
   const t = useT();
   const [draft, setDraft] = useState<string | null>(null);
@@ -115,7 +119,7 @@ export function ChatTemplateEditorDialog({
           <DialogDescription>
             {readOnly
               ? t("modelConfigPage.chatTemplateEditor.viewDescription")
-              : t("modelConfigPage.chatTemplateEditor.editDescription")}
+              : (description ?? t("modelConfigPage.chatTemplateEditor.editDescription"))}
           </DialogDescription>
         </DialogHeader>
         <div className="corner-squircle overflow-hidden rounded-xl">
@@ -143,9 +147,12 @@ export function ChatTemplateEditorDialog({
                 max: MAX_CHAT_TEMPLATE_BYTES.toLocaleString(),
               })}
             </span>
-            {error ? (
-              <span className="truncate text-red-500" title={error}>
-                {error}
+            {error ?? defaultError ? (
+              <span
+                className="truncate text-red-500"
+                title={error ?? defaultError ?? undefined}
+              >
+                {error ?? defaultError}
               </span>
             ) : null}
           </div>

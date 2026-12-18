@@ -5363,6 +5363,13 @@ export const es419 = {
       targetFormat: "Formato de destino",
       targetFormatTooltip:
         "Formato de tus datos de entrenamiento. La detección automática funciona para la mayoría de los conjuntos de datos.",
+      chatTemplate: "Plantilla de chat",
+      chatTemplateTooltip:
+        "Plantilla Jinja opcional para entrenamiento en formato de chat. Déjalo vacío para usar el valor predeterminado del modelo o del conjunto de datos.",
+      chatTemplateEdit: "Editar plantilla",
+      chatTemplateCustom: "Plantilla personalizada",
+      chatTemplateEditorDescription:
+        "Reemplaza la plantilla de chat usada para formatear esta ejecución de entrenamiento. Guardar una plantilla vacía o igual a la predeterminada del modelo borra el reemplazo.",
       streamingInfoAriaLabel:
         "Información sobre el streaming del conjunto de datos",
       streaming: {

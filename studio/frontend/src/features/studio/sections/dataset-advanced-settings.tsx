@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { PICKER_FOCUS_VISIBLE_CLASS } from "@/components/resource-picker/picker-focus";
+import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Collapsible,
@@ -49,24 +50,32 @@ const DATASET_STREAMING_BLOCKER_KEYS: Record<
 };
 
 export function DatasetAdvancedSettings({
+  chatTemplate,
   datasetFormat,
   datasetSliceEnd,
   datasetSliceStart,
   datasetStreaming,
+  isCpt,
   isDecisionModel,
+  isEmbeddingModel,
   isStreamingSupported,
+  onEditChatTemplate,
   setDatasetFormat,
   setDatasetSliceEnd,
   setDatasetSliceStart,
   setDatasetStreaming,
   streamingBlockers,
 }: {
+  chatTemplate: string;
   datasetFormat: DatasetFormat;
   datasetSliceEnd: string | null;
   datasetSliceStart: string | null;
   datasetStreaming: boolean;
+  isCpt: boolean;
   isDecisionModel: boolean;
+  isEmbeddingModel: boolean;
   isStreamingSupported: boolean;
+  onEditChatTemplate: () => void;
   setDatasetFormat: (format: DatasetFormat) => void;
   setDatasetSliceEnd: (value: string | null) => void;
   setDatasetSliceStart: (value: string | null) => void;
@@ -75,6 +84,8 @@ export function DatasetAdvancedSettings({
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
+  const showChatTemplate =
+    !isCpt && !isDecisionModel && !isEmbeddingModel && datasetFormat !== "raw";
 
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
@@ -222,6 +233,48 @@ export function DatasetAdvancedSettings({
               />
             </div>
           </div>
+          {showChatTemplate && (
+            <div className="flex flex-col gap-2">
+              <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                {t("studio.dataset.chatTemplate")}
+                <Tooltip>
+                  <TooltipTrigger asChild={true}>
+                    <button
+                      type="button"
+                      aria-label={t("studio.dataset.chatTemplateTooltip")}
+                      className={cn(
+                        "rounded-sm text-foreground/70 hover:text-foreground",
+                        PICKER_FOCUS_VISIBLE_CLASS,
+                      )}
+                    >
+                      <HugeiconsIcon
+                        icon={InformationCircleIcon}
+                        className="size-3"
+                      />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    {t("studio.dataset.chatTemplateTooltip")}
+                  </TooltipContent>
+                </Tooltip>
+              </span>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={onEditChatTemplate}
+                >
+                  {t("studio.dataset.chatTemplateEdit")}
+                </Button>
+                {chatTemplate.trim() ? (
+                  <span className="text-ui-11 text-muted-foreground">
+                    {t("studio.dataset.chatTemplateCustom")}
+                  </span>
+                ) : null}
+              </div>
+            </div>
+          )}
           {!isDecisionModel && (
             <div className="flex items-center gap-2">
               <Checkbox

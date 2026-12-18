@@ -96,6 +96,7 @@ export interface TrainingStartRequest {
   use_pissa: boolean;
   loraplus_lr_ratio: number | null;
   train_on_completions: boolean;
+  chat_template?: string | null;
   finetune_vision_layers: boolean;
   finetune_language_layers: boolean;
   finetune_attention_modules: boolean;
