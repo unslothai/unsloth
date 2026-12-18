@@ -453,7 +453,7 @@ export interface McpUiResource {
 
 export interface McpUiToolCallResult {
   content: Record<string, unknown>[];
-  structured_content: Record<string, unknown> | null;
+  structured_content: unknown;
   is_error: boolean;
   meta: Record<string, unknown> | null;
 }
