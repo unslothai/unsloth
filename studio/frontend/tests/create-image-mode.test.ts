@@ -127,7 +127,7 @@ test("Create image is a Tools item, shown by default", () => {
   const tools =
     plusMenuGroups(order).find((group) => group.heading === "heading:tools")
       ?.items ?? [];
-  assert.equal(tools[tools.indexOf("tools") + 1], "createImage");
+  assert.equal(tools[tools.indexOf("deepResearch") - 1], "createImage");
 });
 
 test("the row, pill and Settings entry are wired in both composers", () => {

@@ -4545,8 +4545,9 @@ html[data-chat-font] .aui-root {
 		height: var(--icon-size) !important;
 	}
 
-	.unsloth-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="context-menu-item"]).text-primary:is(:hover, :focus, :focus-visible, [data-highlighted]),
-	.unsloth-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="context-menu-item"]).text-primary:is(:hover, :focus, :focus-visible, [data-highlighted]) svg {
+	/* An on row keeps its accent under the pointer, submenu rows (Skills, MCP) included. */
+	.unsloth-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]).text-primary:is(:hover, :focus, :focus-visible, [data-highlighted], [data-state="open"]),
+	.unsloth-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]).text-primary:is(:hover, :focus, :focus-visible, [data-highlighted], [data-state="open"]) :is(svg, .plus-item-label) {
 		color: var(--primary) !important;
 	}
 
@@ -8548,12 +8549,49 @@ html.tauri.client-windows[data-glass-clear][data-glass-menus] .composer-plus-men
   &[data-plus-sections] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-track {
     margin-block-start: calc(var(--plus-heading-line) + 12px * var(--plus-s));
   }
-  /* --plus-push: the next heading's climb into the band. */
+  /* The solid menus' fades paint the opaque fill over the glass, so here both ends are a mask on the rows. */
+  &::before,
+  & .create-image-top-fade::after {
+    content: none;
+  }
+  & > [data-slot="dropdown-menu-viewport"] {
+    --plus-cut: 0px;
+    --plus-fade-top: 0px;
+    --plus-fade-bottom: 0px;
+    /* The viewport bleeds past the foot by its bottom padding, so the fade must end above that. */
+    --plus-fade-end: 0px;
+    mask-image: linear-gradient(
+      to bottom,
+      transparent var(--plus-cut),
+      #000 calc(var(--plus-cut) + var(--plus-fade-top)),
+      #000 calc(100% - var(--plus-fade-end) - var(--plus-fade-bottom)),
+      rgb(0 0 0 / 0.8) calc(100% - var(--plus-fade-end) - var(--plus-fade-bottom) * 0.7),
+      rgb(0 0 0 / 0.45) calc(100% - var(--plus-fade-end) - var(--plus-fade-bottom) * 0.42),
+      rgb(0 0 0 / 0.15) calc(100% - var(--plus-fade-end) - var(--plus-fade-bottom) * 0.16),
+      transparent calc(100% - var(--plus-fade-end))
+    );
+  }
+  &[data-more-above] > [data-slot="dropdown-menu-viewport"] {
+    --plus-fade-top: calc(14px * var(--plus-s));
+  }
+  /* Eased like the top, a little taller than it so the last row melts rather than snapping. */
+  &[data-more-below] > [data-slot="dropdown-menu-viewport"] {
+    --plus-fade-bottom: calc(26px * var(--plus-s));
+    --plus-fade-end: calc(8px * var(--plus-s));
+  }
+  /* --plus-push: the next heading's climb into the band; rows fade out under the pinned label. */
   &[data-plus-heading] > [data-slot="dropdown-menu-viewport"] {
     --plus-cut: max(0px, calc(var(--plus-heading-line) + 12px * var(--plus-s) - var(--plus-push, 0px)));
+    --plus-fade-top: calc(14px * var(--plus-s));
     clip-path: inset(max(0px, calc(var(--plus-heading-line) + 12px * var(--plus-s) - var(--plus-push, 0px))) 0 0);
-    /* The fade the solid menus draw with a gradient: here rows fade out under the pinned label. */
-    mask-image: linear-gradient(to bottom, transparent var(--plus-cut), #000 calc(var(--plus-cut) + 14px * var(--plus-s)));
+  }
+  /* Frosted but light: a thin milky fill plus a blur, so it blends with the glass yet rows do not read
+     crisply through it where WebKit skips a backdrop-filter nested in the menu's own. */
+  & [data-slot="dropdown-menu-item"].plus-customize-btn {
+    background-color: color-mix(in srgb, color-mix(in srgb, var(--plus-bg) 75%, var(--foreground)) 34%, transparent);
+    -webkit-backdrop-filter: blur(14px) saturate(1.3);
+    backdrop-filter: blur(14px) saturate(1.3);
+    box-shadow: var(--glass-rim, none);
   }
   &[data-plus-heading]::after {
     content: attr(data-plus-heading) / "";
@@ -8603,6 +8641,11 @@ html[data-glass][data-glass-menus].dark .browser-menu[data-slot] {
 @layer utilities {
 html[data-glass^="liquid"][data-glass-menus] :is([data-slot$="menu-content"], [data-slot$="menu-sub-content"], [data-slot="select-content"], [data-slot="combobox-content"], [data-slot="popover-content"], [data-slot="hover-card-content"], .menu-soft-surface, .menu-soft-surface-up, .dropdown-surface, .find-bar-surface, .glass-float-surface) {
   box-shadow: var(--glass-rim), var(--glass-lift) !important;
+}
+/* Outranks the solid hover fill (layered !important). */
+html[data-glass][data-glass-menus] .unsloth-plus-menu.composer-plus-menu[data-slot] :is([data-slot="dropdown-menu-item"], [data-slot="context-menu-item"]).plus-customize-btn:is(:hover, :focus, :focus-visible, [data-highlighted], [data-plus-active]),
+html.tauri.client-windows[data-glass-clear][data-glass-menus] .unsloth-plus-menu.composer-plus-menu[data-slot] :is([data-slot="dropdown-menu-item"], [data-slot="context-menu-item"]).plus-customize-btn:is(:hover, :focus, :focus-visible, [data-highlighted], [data-plus-active]) {
+  background-color: color-mix(in srgb, var(--foreground) 14%, transparent) !important;
 }
 /* Outranks the flat dark .sidebar-menu shadow. */
 html[data-glass^="liquid"][data-glass-menus].dark .unsloth-plus-menu.sidebar-menu[data-slot] {

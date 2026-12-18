@@ -31,10 +31,10 @@ test("deep research and browser use are menu items, shown by default", () => {
   assert.equal(pins.browserUse, true);
 });
 
-test("the default Tools order: create image, files, skills, browser, MCP, research, computer", () => {
+test("the default Tools order: files, skills, browser, MCP, create image, research, computer", () => {
   const { order } = usePlusMenuPrefsStore.getInitialState();
   assert.deepEqual(section(order, "heading:tools"), [
-    "webSearch", "tools", "createImage", "chatWithFiles", "skills", "browserUse", "mcp", "deepResearch", "computerUse",
+    "webSearch", "tools", "chatWithFiles", "skills", "browserUse", "mcp", "createImage", "deepResearch", "computerUse",
   ]);
   assert.deepEqual(section(order, "heading:add"), ["addFiles", "library", "projects"]);
   const saved = PLUS_MENU_ORDER.filter((id) => id !== "memory").reverse();
@@ -322,7 +322,20 @@ test("a + menu still on the v2 default order moves to the panel's; a reordered o
   const v1Order = ["deepResearch", "chatWithFiles", "browserUse", "computerUse", "mcp", "skills", "memory", "enhancePrompt", "savedPrompts", "compareChat", "exportChat", "projects", "characters"];
   const v1Pins = { deepResearch: true, chatWithFiles: true, browserUse: true, computerUse: true, mcp: false, skills: true };
   assert.deepEqual(migrateLayoutDefaults({ pins: v1Pins, order: v1Order }).order, PLUS_MENU_ORDER);
-  assert.equal(PLUS_MENU_LAYOUT, 4);
+  assert.equal(PLUS_MENU_LAYOUT, 5);
+});
+
+test("a + menu still on the layout 4 order moves Create image above Deep research; a reordered one stays", async () => {
+  const { migrateV4Order } = await import("../src/features/chat/stores/plus-menu-prefs-store.ts");
+  const v4Order: Order = [
+    "heading:add", "addFiles", "library", "projects",
+    "heading:tools", "webSearch", "tools", "createImage", "chatWithFiles", "skills", "browserUse", "mcp", "deepResearch", "computerUse",
+    "heading:chat", "enhancePrompt", "savedPrompts", "memory", "characters", "assistants", "compareChat", "exportChat", "connectedApps", "skillList",
+  ];
+  assert.deepEqual(migrateV4Order({ order: v4Order }).order, PLUS_MENU_ORDER);
+  assert.deepEqual(migrateV4Order({ order: v4Order.filter((id) => id !== "skillList") }).order, PLUS_MENU_ORDER);
+  const reordered = ["skills", ...v4Order.filter((id) => id !== "skills")];
+  assert.deepEqual(migrateV4Order({ order: reordered }).order, reordered);
 });
 
 test("v3 switches (top level or More) all turn on, since a switch now hides its item", async () => {
@@ -425,7 +438,7 @@ test("+ menu search also matches each row's label in the UI language, in both co
 
 test("the Glass + menu's copied heading follows the panel and fits its one-line clip", () => {
   const parts = readSrc("components/assistant-ui/plus-menu-parts.tsx");
-  assert.match(parts, /new MutationObserver\(update\);\s*\w+\.observe\(viewport, \{ childList: true \}\);/, "swapping in the image picker must refresh data-plus-heading");
+  assert.match(parts, /new MutationObserver\(\(\) => \{\s*watch\(\);\s*update\(\);\s*\}\);\s*\w+\.observe\(viewport, \{ childList: true \}\);/, "swapping in the image picker must refresh data-plus-heading");
   assert.match(parts, /if \(getComputedStyle\(heading\)\.position !== "sticky"\) continue;\s*sticky = true;\s*if \(stuck\) \{\s*pinned = heading;/, "the image picker's static labels must not be pinned over its rows");
   assert.match(readSrc("features/chat/create-image-model-picker.tsx"), /className="plus-menu-section[^"]*"[\s\S]{0,140}?style=\{\{ position: "static"/);
   const css = readSrc("index.css");
@@ -439,6 +452,10 @@ test("the Glass + menu's copied heading follows the panel and fits its one-line 
   assert.match(parts, /content\.style\.setProperty\("--plus-push", `\$\{push\}px`\);/);
   assert.match(block, /clip-path: inset\(max\(0px, calc\([^;]*- var\(--plus-push, 0px\)\)\) 0 0\);/);
   assert.match(block, /translate: 0 calc\(-1 \* var\(--plus-push, 0px\)\);/);
+  // Solid gradient bands would paint the opaque fill over the glass; both ends fade as a mask instead.
+  assert.match(block, /&::before,\s*& \.create-image-top-fade::after \{\s*content: none;/);
+  assert.match(block, /&\[data-more-below\] > \[data-slot="dropdown-menu-viewport"\] \{\s*--plus-fade-bottom:/);
+  assert.match(parts, /for \(const child of viewport\.children\) observer\.observe\(child\);/, "rows that grow after open must refresh data-more-below");
 });
 
 test("the + menu keeps its side and width while closing, and the panel itself never scrolls", () => {
