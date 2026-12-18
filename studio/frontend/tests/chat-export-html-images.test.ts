@@ -21,6 +21,7 @@ import {
 import { orderByParentChain } from "../src/features/chat/utils/message-order.ts";
 import { unwrapPastedTextContent } from "../src/features/chat/utils/pasted-text.ts";
 import { conversationModelLabel } from "../src/features/chat/utils/conversation-markdown-export.ts";
+import { replyModel } from "../src/features/chat/model-switch.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const DIALOG = readSrc("features/chat/prompt-storage/prompt-storage-dialog.tsx");
@@ -43,6 +44,10 @@ const TURNS = [
     parentId: "u1",
     role: "assistant",
     content: [{ type: "text", text: "The y axis starts at 50." }],
+    metadata: {
+      responseDetails: { modelId: "unsloth/Qwen3-8B-GGUF", modelLabel: "Qwen3-8B-GGUF" },
+      modelStamp: { modelId: "unsloth/Qwen3-8B-GGUF", ggufVariant: "UD-Q4_K_XL" },
+    },
   },
   {
     id: "u2",
@@ -60,6 +65,7 @@ const TURNS = [
       { type: "image", image: PNG },
       { type: "image", image: "https://example.com/remote.png" },
     ],
+    metadata: { modelStamp: { modelId: "unsloth/orpheus-3b-0.1-ft-GGUF", label: "orpheus-3b-0.1-ft" } },
   },
 ].map((turn, index) => ({ ...turn, threadId: "t", createdAt: index + 1 }));
 
@@ -71,7 +77,7 @@ function slice(source: string, startMarker: string, endMarker: string): string {
   return source.slice(start, end);
 }
 
-async function exportedBodies() {
+async function exportedBodies(turns: unknown[] = TURNS) {
   const javascript = ts.transpileModule(
     [
       slice(DIALOG, "function contentBlocksToText(", "/** A sidebar row as one markdown document."),
@@ -86,11 +92,12 @@ async function exportedBodies() {
   ).outputText;
   const html: string[] = [];
   const pdf: string[] = [];
+  const pdfModels: (string | undefined)[] = [];
   const context = {
     exports: {},
     toast: { info: () => {}, loading: () => 0, dismiss: () => {} },
-    listStoredChatMessages: async () => TURNS,
-    getStoredChatThread: async () => ({ id: "t", title: "Chart", createdAt: 0, settings: {} }),
+    listStoredChatMessages: async () => turns,
+    getStoredChatThread: async () => ({ id: "t", title: "Chart", createdAt: 0, settings: {}, modelId: "unsloth/Qwen3-0.6B" }),
     settleThreadScopedSettingsForCopy: async () => {},
     threadScopedDefault: () => "",
     resolveChatInstructions: async () => "",
@@ -98,6 +105,7 @@ async function exportedBodies() {
     savedBranchHead: () => undefined,
     conversationExportBasename: () => "chart",
     conversationModelLabel,
+    replyModel,
     orderByParentChain,
     characterChatTranscript,
     unwrapPastedTextContent,
@@ -112,8 +120,9 @@ async function exportedBodies() {
     downloadBlob: async (body: string) => {
       html.push(body);
     },
-    renderConversationPdf: async (_title: string, body: string) => {
+    renderConversationPdf: async (_title: string, body: string, model?: string) => {
       pdf.push(body);
+      pdfModels.push(model);
       return new Uint8Array();
     },
   } as Record<string, unknown>;
@@ -124,7 +133,7 @@ async function exportedBodies() {
   };
   await exporters.exportConversationHtml("t");
   await exporters.exportConversationPdf("t");
-  return { html: html[0] as string, pdf: pdf[0] as string };
+  return { html: html[0] as string, pdf: pdf[0] as string, pdfModel: pdfModels[0] };
 }
 
 test("HTML and PDF chat exports keep the pictures in the chat", async () => {
@@ -139,4 +148,18 @@ test("HTML and PDF chat exports keep the pictures in the chat", async () => {
     assert.doesNotMatch(document, /<img src="https/);
     assert.equal(document.split("[image attachment]").length - 1, 1);
   }
+});
+
+test("saved replies name their model in HTML and PDF exports", async () => {
+  const { html, pdf } = await exportedBodies();
+  for (const document of [html, pdf]) {
+    assert.ok(document.includes('<h3 class="role model-name">Qwen3-8B <span class="quant">UD-Q4_K_XL</span></h3>'));
+    assert.ok(document.includes('<h3 class="role model-name">orpheus-3b-0.1-ft</h3>'));
+  }
+});
+
+test("the PDF header names the chat's model only when no reply names its own", async () => {
+  assert.equal((await exportedBodies()).pdfModel, undefined);
+  const unlabelled = TURNS.map(({ metadata: _metadata, ...turn }) => turn);
+  assert.equal((await exportedBodies(unlabelled)).pdfModel, "Qwen3-0.6B");
 });
