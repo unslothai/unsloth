@@ -562,16 +562,14 @@ def status():
     base = _local_studio(timeout = 2.0)
     remote = _remote_status(base) if base else None
     if remote is not None:
-        bot = remote.get("bot_username") or ""
+        telegram = (remote.get("channels") or {}).get("telegram") or {}
+        bot = telegram.get("bot_username") or ""
+        owner = telegram.get("owner_user_id")
         rows = [
             ("Configured", _yes_no(remote.get("configured")) + (f" (bot @{bot})" if bot else "")),
-            (
-                "Paired",
-                _yes_no(remote.get("paired"))
-                + (f" (owner {remote['owner_user_id']})" if remote.get("owner_user_id") else ""),
-            ),
+            ("Paired", _yes_no(telegram.get("paired")) + (f" (owner {owner})" if owner else "")),
             ("Running", _yes_no(remote.get("running")) + f" (Studio at {base})"),
-            ("Model", remote.get("model") or "whatever Studio has loaded"),
+            ("Model", (remote.get("model") or {}).get("id") or "whatever Studio has loaded"),
             ("Access", remote.get("access") or "sandbox"),
             ("Timezone", remote.get("timezone") or "UTC"),
             ("Claw home", remote.get("claw_home") or str(cfg.claw_home())),
@@ -580,7 +578,10 @@ def status():
             rows.append(("Workspace", remote["workspace"]))
         if remote.get("last_error"):
             rows.append(("Last error", remote["last_error"]))
-        jobs = remote.get("jobs") or []
+        try:
+            jobs = _Studio(base).json("GET", "/api/claw/jobs", timeout = 10).get("jobs") or []
+        except (urllib.error.URLError, OSError, ValueError, _StudioAuthError):
+            jobs = []
     else:
         config = _load_config_or_fail(cfg)
         telegram = config.get("telegram") or {}
@@ -1062,9 +1063,10 @@ def _run_claw(
             from unsloth_cli.commands import start as start_mod
             start_mod._shutdown_auto_served()
         raise
-    bot = started.get("bot_username") or (config.get("telegram") or {}).get("bot_username") or ""
+    telegram = (started.get("channels") or {}).get("telegram") or {}
+    bot = telegram.get("bot_username") or (config.get("telegram") or {}).get("bot_username") or ""
     # The backend's answer: claw.json can grant full access without the flag.
-    full = started.get("access") == "full" or started.get("full_access", full_access)
+    full = started.get("access", "full" if full_access else "sandbox") == "full"
     access = "full access" if full else "sandboxed tools"
     stats = _Stats()
     if started.get("attached"):

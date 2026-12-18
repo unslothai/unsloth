@@ -847,7 +847,7 @@ class ClawService:
             return {"running": self.running, "configured": False, "last_error": str(exc)}
         name = workspace.identity_name() if store.get_state(workspace.PROJECT_STATE_KEY) else None
         approvals = [request.view() for request in self.broker.pending()]
-        view = {
+        return {
             "running": self.running,
             "starting": self.starting,
             "controller": self.controller,
@@ -895,29 +895,6 @@ class ClawService:
             else None,
             "claw_home": str(claw_config.claw_home()),
         }
-        # Kept for `unsloth claw` and its status command.
-        view["full_access"] = view["access"] == "full"
-        view["paired"] = view["channels"]["telegram"]["paired"]
-        view["bot_username"] = view["channels"]["telegram"]["bot_username"]
-        view["owner_user_id"] = view["channels"]["telegram"]["owner_user_id"]
-        try:
-            from core.claw.schedule_text import describe_schedule
-            view["jobs"] = [
-                {
-                    "slug": job["slug"],
-                    "title": job["title"],
-                    "kind": job["kind"],
-                    "schedule": describe_schedule(job["schedule"]),
-                    "enabled": job["enabled"],
-                    "deliver": job["deliver"],
-                    "next_run_at": job["nextRunAt"],
-                }
-                for job in store.list_jobs()
-            ]
-        except Exception:
-            logger.exception("claw status: jobs unavailable")
-            view["jobs"] = []
-        return view
 
 
 def _last_usage(thread_id: Optional[str]) -> Optional[int]:

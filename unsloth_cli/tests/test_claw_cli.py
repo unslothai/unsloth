@@ -299,6 +299,9 @@ def test_run_without_config_off_a_terminal_exits_2(home):
     assert "unsloth claw setup" in result.output
 
 
+_BOT = {"channels": {"telegram": {"bot_username": "fake_claw_bot"}}}
+
+
 class FakeStudio:
     """Just the claw routes, with a scripted event stream per connection."""
 
@@ -306,9 +309,10 @@ class FakeStudio:
         self.requests: list = []
         self.streams: list = []
         self.start_status = 200
-        self.start_body: dict = {"running": True, "bot_username": "fake_claw_bot"}
+        self.start_body: dict = {"running": True, **_BOT}
         self.unauthorized_once = {"/api/claw/start"}
         self.status_body: dict = {"running": False}
+        self.jobs_body: dict = {"jobs": []}
         self.closed = threading.Event()
         self.server = None
 
@@ -356,6 +360,8 @@ class FakeStudio:
                 path, _ = self._record()
                 if path == "/api/claw/status":
                     return self._json(200, fake.status_body)
+                if path == "/api/claw/jobs":
+                    return self._json(200, fake.jobs_body)
                 if path != "/api/claw/events":
                     return self._json(404, {"detail": "Not Found"})
                 script = fake.streams.pop(0) if fake.streams else []
@@ -548,7 +554,7 @@ def test_run_ends_when_a_ping_reports_the_claw_stopped(home, studio):
 def test_banner_shows_the_access_the_backend_chose(home, studio):
     """claw.json can grant full access without --full-access; the banner says what is in effect."""
     _write_paired_config()
-    studio.start_body = {"running": True, "bot_username": "fake_claw_bot", "full_access": True}
+    studio.start_body = {"running": True, **_BOT, "access": "full"}
     studio.streams = [[{"type": "ping", "running": False}]]
     result = CliRunner().invoke(app, ["claw"])
     assert "(full access)" in result.output
@@ -700,31 +706,33 @@ def test_setup_refuses_while_the_claw_is_running(home, studio, telegram):
 def test_status_from_a_running_studio(home, studio):
     studio.status_body = {
         "configured": True,
-        "paired": True,
         "running": True,
-        "bot_username": "fake_claw_bot",
-        "owner_user_id": OWNER_ID,
-        "model": "unsloth/Qwen4-8B-GGUF:UD-Q4_K_XL",
+        "channels": {
+            "telegram": {"paired": True, "bot_username": "fake_claw_bot", "owner_user_id": OWNER_ID}
+        },
+        "model": {"id": "unsloth/Qwen4-8B-GGUF:UD-Q4_K_XL"},
         "access": "sandbox",
         "timezone": "Europe/Berlin",
         "claw_home": "/x/claw",
         "workspace": "/x/workspace",
+        "last_error": None,
+    }
+    studio.jobs_body = {
         "jobs": [
             {
                 "slug": "morning-news",
-                "title": "Quote",
                 "schedule": "daily 09:00",
                 "enabled": True,
                 "deliver": "always",
                 "next_run_at": None,
             },
-        ],
-        "last_error": None,
+        ]
     }
     result = CliRunner().invoke(app, ["claw", "status"])
     assert result.exit_code == 0, result.output
     assert f"yes (Studio at {studio.base})" in result.output
     assert "unsloth/Qwen4-8B-GGUF:UD-Q4_K_XL" in result.output
+    assert f"yes (owner {OWNER_ID})" in result.output
     assert "morning-news  daily 09:00  (on, deliver always)" in result.output
 
 
