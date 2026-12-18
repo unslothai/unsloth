@@ -243,8 +243,35 @@ def test_gpu_namespace_is_curated():
     missing = [n for n in gpu_init.__all__ if not hasattr(unsloth, n)]
     if missing:
         pytest.fail(f"DRIFT DETECTED: unsloth is missing {missing}.")
-    for name in ("FastLanguageModel", "FastModel", "FastVisionModel", "get_chat_template"):
-        assert name in gpu_init.__all__, name
+    notebook_imports = {
+        "DecisionTrainer",
+        "DiffusionConfig",
+        "DiffusionTrainer",
+        "FastDecisionModel",
+        "FastLanguageModel",
+        "FastModel",
+        "FastQwen2Model",
+        "FastSentenceTransformer",
+        "FastVisionModel",
+        "PatchDPOTrainer",
+        "UnslothTrainer",
+        "UnslothTrainingArguments",
+        "apply_chat_template",
+        "check_python_modules",
+        "create_locked_down_function",
+        "execute_with_time_limit",
+        "get_chat_template",
+        "is_bfloat16_supported",
+        "is_port_open",
+        "launch_openenv",
+        "standardize_sharegpt",
+        "to_sharegpt",
+    }
+    if gpu_init.DEVICE_TYPE == "hip" or (
+        gpu_init.DEVICE_TYPE == "cuda" and gpu_init.torch.cuda.is_available()
+    ):
+        notebook_imports.add("is_bf16_supported")
+    assert notebook_imports <= set(gpu_init.__all__)
     leaked = sorted(n for n in ("np", "subprocess", "warnings", "functools") if n in vars(unsloth))
     if leaked:
         pytest.fail(f"DRIFT DETECTED: {leaked} leak into the unsloth namespace.")
