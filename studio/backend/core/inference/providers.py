@@ -128,8 +128,13 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "display_name": "DeepSeek",
         "api_key_url": "https://platform.deepseek.com/api_keys",
         "base_url": "https://api.deepseek.com/v1",
+        # https://api-docs.deepseek.com/guides/vision: deepseek-flash reads images, deepseek-v4-pro is text-only.
+        "model_capabilities": {
+            "deepseek-flash": {"vision": True},
+            "deepseek-v4-pro": {"vision": False},
+        },
         "supports_streaming": True,
-        "supports_vision": False,
+        "supports_vision": True,
         "supports_tool_calling": True,
         "studio_tools": True,
         "auth_header": "Authorization",

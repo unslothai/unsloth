@@ -11299,7 +11299,7 @@ def _names_a_non_mcp_tool(message) -> bool:
 
 
 # Mirrors NON_VISION_PROVIDER_TYPES in frontend external-providers.ts: the registry marks these vision-capable, but their chat endpoint is text-only.
-_TEXT_ONLY_PROVIDER_TYPES = frozenset({"cohere", "deepseek", "mistral"})
+_TEXT_ONLY_PROVIDER_TYPES = frozenset({"cohere", "mistral"})
 
 
 # Mixed catalogs require model-level vision capability; family flags do not
@@ -11371,6 +11371,14 @@ def _external_takes_mcp_images(
         # something that may not take one, and the failure lands mid-run.
         return False
     return True
+
+
+def _external_reads_caller_images(supports_vision: bool, model, info) -> bool:
+    """The provider flag, unless the registry names this model text-only (deepseek-v4-pro)."""
+    capability = ((info or {}).get("model_capabilities") or {}).get(model) if model else None
+    return supports_vision and not (
+        isinstance(capability, dict) and capability.get("vision") is False
+    )
 
 
 def _messages_mention_mcp_images(messages) -> bool:
@@ -34873,8 +34881,8 @@ async def _proxy_to_external_provider(
     _external_promoted_parts: list = []
     chat_messages = await _build_external_messages_async(
         payload.messages,
-        # Provider-wide flag for caller images; model-level answer gates MCP promotion only.
-        _supports_vision,
+        # Model-level answer gates MCP promotion; caller images drop only for a registry text-only model.
+        _external_reads_caller_images(_supports_vision, model, _pinfo),
         provider_type = provider_type,
         base_url = base_url,
         api_type = api_type,
