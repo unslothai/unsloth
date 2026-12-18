@@ -20,7 +20,7 @@ from loggers import get_logger
 
 from core.claw import engine, prompt, store, workspace
 from core.claw.channels.base import Outgoing
-from core.claw.conversation import PENDING_KEY, USAGE_PREFIX
+from core.claw.conversation import USAGE_PREFIX
 from core.claw.engine import TurnFailed, _task_cancelling, answer_parts, chat_sampling
 from core.claw.live import RunMirror
 from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
@@ -117,6 +117,7 @@ class ChatLane:
             thread_id = await asyncio.to_thread(claw.conversation.turn_thread, sent_in)
             self.thread_id = thread_id
             context = claw.context("chat")
+            context.thread_id = thread_id
             # Saved now, not on arrival: a message that lands mid-turn follows that turn's reply.
             for item in batch:
                 if await asyncio.to_thread(claw.conversation.save_user_message, item, thread_id):
@@ -177,9 +178,6 @@ class ChatLane:
                 prompt_tokens = usage.get("prompt_tokens"),
             )
             claw.emit("turn_finished", thread_id = thread_id, status = "completed")
-            if await asyncio.to_thread(store.get_state, PENDING_KEY):
-                # A conversation left with /new while the model could not write its note.
-                claw.spawn(claw.conversation.fold_pending(), "claw-consolidate")
         except TurnFailed as failure:
             if failure.code == "cancelled" and not claw.running:
                 # Shutdown, not /stop: the next start answers.

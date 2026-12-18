@@ -1558,17 +1558,17 @@ def _thread_texts(thread_id: str) -> list[tuple[str, str]]:
 @pytest.mark.asyncio
 async def test_follow_up_sent_before_new_stays_in_its_conversation(claw):
     """A is being answered; the owner sends B, then /new, then C. B belongs to A's conversation
-    and is answered there; C starts the new one on its own. The old conversation's note is
-    written once both answers are in."""
+    and is answered there; C starts the new one on its own, where search_past_conversations
+    finds the old one."""
     service, script, fake = claw
     script.delay = 1.0
-    notes = []
+    found = []
 
     def reply(messages, context, thread):
-        if context is None:
-            notes.append(messages[-1]["content"])
-            return "Asked A and B."
-        return f"answer to {_last_user_text(messages)[-1:]}"
+        text = _last_user_text(messages)
+        if text.endswith("question C"):
+            found.append(tools.execute("search_past_conversations", {"query": "follow-up"}))
+        return f"answer to {text[-1:]}"
 
     script.reply = reply
     old_thread = store.get_state(conversation.THREAD_STATE_KEY)
@@ -1589,10 +1589,7 @@ async def test_follow_up_sent_before_new_stays_in_its_conversation(claw):
     assert any("question C" in t for t in new) and "answer to C" in new
     c_call = [c for c in script.calls if c["kind"] == "chat"][-1]["messages"]
     assert not any("follow-up B" in str(m.get("content")) for m in c_call)
-    deadline = time.time() + 10
-    while time.time() < deadline and store.get_state(conversation.PENDING_KEY):
-        await asyncio.sleep(0.05)
-    assert len(notes) == 1 and "answer to A" in notes[0] and "answer to B" in notes[0]
+    assert len(found) == 1 and "owner: follow-up B" in found[0] and "you: answer to B" in found[0]
 
 
 @pytest.mark.asyncio
@@ -1719,39 +1716,35 @@ async def test_a_crash_in_a_turn_or_a_job_is_reported_and_retried(claw, monkeypa
 
 
 @pytest.mark.asyncio
-async def test_new_writes_one_handoff_note_and_a_compaction_writes_nothing(claw, monkeypatch):
-    """Inside a conversation Studio compacts and the claw writes no memory. /new writes one short
-    note from where the conversation ended, and never adds facts to MEMORY.md."""
+async def test_new_asks_the_model_nothing_and_a_compaction_writes_nothing(claw):
+    """Inside a conversation Studio compacts and the claw writes no memory. /new only starts the
+    next conversation: no model request, nothing written to the workspace, and the earlier one
+    is searchable while a newly paired Telegram account cannot search it."""
+    from core.claw import history
+
     service, script, fake = claw
-    monkeypatch.setattr(conversation, "SUMMARY_TOKENS", 400)  # 800 characters of transcript
-    notes = []
-
-    def reply(messages, context, thread):
-        if context is None:  # the note request
-            notes.append(messages[-1]["content"])
-            return "Took notes 0 to 3; nothing is open."
-        return "ok"
-
-    script.reply = reply
+    script.reply = lambda messages, context, thread: "ok"
     memory_file = Path(workspace.workspace_dir()) / workspace.MEMORY_FILE
     before = memory_file.read_text()
     # Every turn reports a compaction Studio started: nothing for the claw to write.
     script.replay = {"contextTruncation": {"fits": True, "checkpoint_started": True}}
     for n in range(4):
         seq = len(fake.sent)
-        fake.inject_text(f"note {n}: " + "detail " * 60)
+        fake.inject_text(f"note {n}: my dog Biscuit is a beagle")
         await _sent(fake, seq)
-    await asyncio.sleep(0.3)
-    assert notes == [] and not workspace.history_entries()
+    calls = len(script.calls)
+    files = sorted(p.name for p in Path(workspace.workspace_dir()).iterdir())
     seq = len(fake.sent)
     fake.inject_text("/new")
     await _sent(fake, seq)
-    deadline = time.time() + 10
-    while time.time() < deadline and store.get_state(conversation.PENDING_KEY):
-        await asyncio.sleep(0.05)
-    assert len(notes) == 1 and "note 3:" in notes[0] and "note 0:" not in notes[0]
-    assert workspace.history_entries()[-1].endswith("Took notes 0 to 3; nothing is open.")
-    assert memory_file.read_text() == before
+    await asyncio.sleep(0.3)
+    assert len(script.calls) == calls and memory_file.read_text() == before
+    assert sorted(p.name for p in Path(workspace.workspace_dir()).iterdir()) == files
+    current = store.get_state(conversation.THREAD_STATE_KEY)
+    assert "owner: note 3: my dog Biscuit" in history.search("beagle", current, "UTC")
+    service.config["telegram"]["owner_user_id"] = OWNER_ID + 1
+    current = await asyncio.to_thread(service.conversation.ensure_thread)
+    assert history.search("beagle", current, "UTC").startswith("No earlier conversation")
 
 
 @pytest.mark.asyncio
@@ -1934,54 +1927,6 @@ async def test_an_album_is_one_turn(claw, tmp_path):
     assert len(script.calls) == 1
     asked = script.calls[0]["messages"][-1]["content"]
     assert "compare these" in asked and asked.count("[Image received") == 3
-
-
-@pytest.mark.asyncio
-async def test_new_without_a_ready_model_writes_the_note_later(claw, monkeypatch):
-    """/new while the model is unloaded, then a note request that fails once: the old
-    conversation still gets its HISTORY.md note, after the next answered turns."""
-    service, script, fake = claw
-    ready = {"now": True}
-    real_state = ModelKeeper.model_state
-
-    async def state(self):
-        answer = await real_state(self)
-        return {**answer, "ready": ready["now"]}
-
-    monkeypatch.setattr(ModelKeeper, "model_state", state)
-    summaries = []
-
-    def reply(messages, context, thread):
-        if context is None:  # the summary request
-            summaries.append(1)
-            if len(summaries) == 1:
-                return TurnFailed("busy", "the model is busy")
-            return "Talked about the beagle Biscuit."
-        return "ok"
-
-    script.reply = reply
-    fake.inject_text("My dog Biscuit is a beagle.")
-    await _sent(fake, 0)
-    ready["now"] = False
-    seq = len(fake.sent)
-    fake.inject_text("/new")
-    await _sent(fake, seq)
-    await asyncio.sleep(0.5)
-    assert summaries == [] and store.get_state(conversation.PENDING_KEY)
-    ready["now"] = True
-    history = Path(workspace.workspace_dir()) / workspace.HISTORY_FILE
-    for question in ("first", "second"):
-        seq = len(fake.sent)
-        fake.inject_text(question)
-        await _sent(fake, seq)
-        deadline = time.time() + 5
-        while time.time() < deadline and len(summaries) < (1 if question == "first" else 2):
-            await asyncio.sleep(0.05)
-    deadline = time.time() + 5
-    while time.time() < deadline and store.get_state(conversation.PENDING_KEY):
-        await asyncio.sleep(0.05)
-    assert len(summaries) == 2 and not store.get_state(conversation.PENDING_KEY)
-    assert "Biscuit" in history.read_text() and "[RAW]" not in history.read_text()
 
 
 @pytest.mark.asyncio

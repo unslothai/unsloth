@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from core.claw import config as claw_config
-from core.claw import jobs, memory, prompt, store, tools, workspace
+from core.claw import history, jobs, prompt, store, tools, workspace
 
 
 @pytest.fixture(autouse = True)
@@ -255,7 +255,13 @@ def test_claw_tools_offered_only_inside_a_claw_request(ws):
     token = tools.activate(_context(ws))
     try:
         names = [t["function"]["name"] for t in tools.offered()]
-        assert names == ["send_file", "job", "heartbeat", "claw_status"]
+        assert names == [
+            "send_file",
+            "job",
+            "heartbeat",
+            "claw_status",
+            "search_past_conversations",
+        ]
         assert "not available" in tools.execute("job_done", {"notify": True, "message": "x"})
     finally:
         tools.deactivate(token)
@@ -347,10 +353,11 @@ def test_a_link_in_place_of_a_file_is_never_followed(ws):
     (ws / "SOUL.md").unlink()
     (ws / "SOUL.md").symlink_to(secret)
     assert "TOKEN-123" not in prompt.system_prompt("chat", "sandbox", "UTC", str(ws))
-    (ws / workspace.HISTORY_FILE).symlink_to(ws.parent / "elsewhere.md")
-    workspace.append_history("[2026-12-12 10:00] Talked about the cluster.")
+    (ws / workspace.HEARTBEAT_FILE).unlink()
+    (ws / workspace.HEARTBEAT_FILE).symlink_to(ws.parent / "elsewhere.md")
+    workspace.heartbeat_add("Check the cluster")
     assert not (ws.parent / "elsewhere.md").exists()
-    assert "cluster" in (ws / workspace.HISTORY_FILE).read_text()
+    assert "cluster" in (ws / workspace.HEARTBEAT_FILE).read_text()
 
 
 def test_job_done_writes_state_once(ws):
@@ -493,31 +500,6 @@ def test_history_messages_text_only_and_merged():
         "role": "assistant",
         "content": "done",
     }
-
-
-def test_handoff_note_reads_the_end_and_history_keeps_what_the_prompt_shows():
-    branch = [
-        {
-            "id": str(i),
-            "role": "user" if i % 2 == 0 else "assistant",
-            "content": [{"type": "text", "text": f"m{i} " + "x" * 300}],
-        }
-        for i in range(10)
-    ]
-    text = memory.transcript(branch, "UTC", max_chars = 1000)
-    assert text.startswith("[...]") and "m9 " in text and "m0 " not in text and len(text) < 1100
-    long = "First part is done. " * 30
-    entry = memory.note_entry(f"<think>x</think>Handoff note: {long}", 0, 0, "UTC")
-    assert entry.startswith("[1970-01-01 00:00] First part") and entry.endswith("done.")
-    assert (
-        len(entry) <= memory.NOTE_CHARS + 20
-        and memory.note_entry("<think>x</think>", 0, 0, "UTC") == ""
-    )
-    for n in range(7):
-        workspace.append_history(f"[2026-12-0{n + 1} 10:00] conversation {n}")
-    kept = workspace.history_entries()
-    assert len(kept) == workspace.HISTORY_KEEP and kept[-1].endswith("conversation 6")
-    assert memory.recent_history() == "\n".join(kept)
 
 
 def test_a_compacted_reply_keeps_the_epoch_studio_started():
@@ -940,3 +922,188 @@ def test_tool_steps_report_a_text_when_the_model_moves_on_to_a_tool():
     steps._tool_event({"type": "tool_start", "tool_call_id": "c1", "tool_name": "terminal"})
     steps._delta({"content": "12G free."})
     assert seen == ["Checking the disk."] and steps.text == "12G free."
+
+
+DAY_MS = 24 * 3600 * 1000
+NOV_3 = 1793750400000  # 2026-11-03 00:00 UTC
+
+
+@pytest.fixture()
+def project():
+    from storage import studio_db
+
+    project_id = str(uuid.uuid4())
+    studio_db.upsert_chat_project(
+        {
+            "id": project_id,
+            "name": "Claw",
+            "instructions": "",
+            "mcpServerIds": None,
+            "archived": False,
+            "system": "claw",
+            "createdAt": 1,
+            "updatedAt": 1,
+        }
+    )
+    store.set_state(workspace.PROJECT_STATE_KEY, project_id)
+    return project_id
+
+
+def _conversation(
+    project_id: str,
+    rows: list[tuple],
+    created: int,
+    archived: bool = False,
+) -> str:
+    """A claw conversation of (role, content, metadata) rows, a minute apart."""
+    from storage import studio_db
+
+    thread = str(uuid.uuid4())
+    studio_db.upsert_chat_thread(
+        {
+            "id": thread,
+            "title": "Claw",
+            "modelType": "base",
+            "modelId": "m",
+            "createdAt": created,
+            "updatedAt": created,
+            "projectId": project_id,
+            "archived": archived,
+        }
+    )
+    ids = [str(uuid.uuid4()) for _ in rows]
+    studio_db.sync_chat_messages(
+        thread,
+        [
+            {
+                "id": ids[n],
+                "threadId": thread,
+                "parentId": ids[n - 1] if n else None,
+                "role": role,
+                "content": [{"type": "text", "text": content}]
+                if isinstance(content, str)
+                else content,
+                "metadata": meta,
+                "createdAt": created + 60_000 * n,
+            }
+            for n, (role, content, meta) in enumerate(rows)
+        ],
+        return_rows = False,
+    )
+    return thread
+
+
+def _past(
+    ws: Path,
+    args: dict,
+    current = None,
+    kind: str = "chat",
+) -> str:
+    context = _context(ws, kind = kind)
+    context.thread_id = current
+    token = tools.activate(context)
+    try:
+        return tools.execute("search_past_conversations", args)
+    finally:
+        tools.deactivate(token)
+
+
+def test_past_conversations_find_an_old_decision(ws, project):
+    """Search reaches every earlier conversation, not only recent ones, and the best match shows
+    how it ended: the owner's decision came after the words searched for."""
+    old = _conversation(
+        project,
+        [
+            ("user", "I signed up for the half marathon. What target pace is realistic?", None),
+            (
+                "assistant",
+                "With a 52:00 10k, about 5:10 per km is a solid half marathon target.",
+                None,
+            ),
+            ("user", "Let's go with 5:35 per km then, a finish around 1:58.", None),
+            ("assistant", "5:35 it is.", None),
+        ],
+        NOV_3,
+    )
+    for n in range(12):
+        _conversation(project, [("user", f"Pasta idea {n}?", None)], NOV_3 + (n + 1) * DAY_MS)
+    current = _conversation(project, [("user", "half marathon pace?", None)], NOV_3 + 20 * DAY_MS)
+    found = _past(ws, {"query": "half marathon target pace"}, current)
+    assert found.startswith("1 earlier conversation match") and history.short_id(old) in found
+    assert "how it ended" in found and "Let's go with 5:35 per km" in found
+    listed = _past(ws, {}, current)
+    assert listed.startswith("13 earlier conversations; the newest 10:")
+    assert history.short_id(old) not in listed and history.short_id(current) not in listed
+    read = _past(ws, {"id": f"[{history.short_id(old)}]"}, current)
+    assert read.count("] owner: ") == 2 and read.rstrip().endswith("you: 5:35 it is.")
+    assert history.short_id(old) not in _past(ws, {"query": "pace"}, old)  # the current one
+    assert _past(ws, {"query": "Iceland trip"}, current).startswith("No earlier conversation")
+
+
+def test_past_conversations_search_reports_and_commands_not_runs_or_tool_output(ws, project):
+    """A job's report delivered into a conversation is found there, and so is the command a reply
+    ran; the job's own run thread (archived) and tool results are not."""
+    delivery = {"claw": {"delivery": {"kind": "finding", "job": "backup-check", "jobKind": "job"}}}
+    call = {
+        "type": "tool-call",
+        "toolCallId": "c1",
+        "toolName": "terminal",
+        "args": {"command": "python out/rename_receipts.py inbox/receipts"},
+        "result": "renamed zebra.txt",
+    }
+    thread = _conversation(
+        project,
+        [
+            ("user", "Rename my receipts", None),
+            ("assistant", [call, {"type": "text", "text": "Done."}], None),
+            ("assistant", "Backup FAILED: the NAS disk is full", delivery),
+        ],
+        NOV_3,
+    )
+    _conversation(
+        project,
+        [("user", "Check the NAS backup", None), ("assistant", "NAS run notes", None)],
+        NOV_3,
+        archived = True,
+    )
+    report = _past(ws, {"query": "NAS backup"})
+    assert report.startswith("1 earlier conversation match")
+    assert "job backup-check report: Backup FAILED" in report and "run notes" not in report
+    script = _past(ws, {"query": "rename_receipts"})
+    assert history.short_id(thread) in script and "out/rename_receipts.py" in script
+    assert _past(ws, {"query": "zebra"}).startswith("No earlier conversation mentions")
+
+
+def test_past_conversations_stay_out_of_runs_and_never_ask(ws, project):
+    from core.inference.tools import is_always_safe_tool
+
+    token = tools.activate(_context(ws, kind = "heartbeat"))
+    try:
+        assert "search_past_conversations" not in [t["function"]["name"] for t in tools.offered()]
+    finally:
+        tools.deactivate(token)
+    assert _past(ws, {"query": "x"}, kind = "job").startswith("Error: search_past_conversations")
+    assert is_always_safe_tool("search_past_conversations")
+
+
+def test_past_conversations_results_stay_bounded(ws, project):
+    words = "word " * 3000
+    roles = ("user", "assistant")
+    long = _conversation(
+        project, [(roles[n % 2], f"budget {n} {words}", None) for n in range(40)], NOV_3
+    )
+    for n in range(10):
+        _conversation(project, [("user", "budget " + words, None)], NOV_3 + (n + 1) * DAY_MS)
+    found = history.search("budget", None, "UTC")
+    assert len(found) < 5000 and "11 earlier conversations match" in found and "the best 5" in found
+    read = history.read(history.short_id(long), None, "UTC")
+    assert len(read) < history.READ_CHARS + 300 and "messages not shown" in read
+    assert "budget 39 " in read and "budget 0 " in read
+    part = history.read(history.short_id(long), None, "UTC", "budget 7")
+    assert len(part) < history.READ_MATCH_CHARS + 300
+    assert history.read("ffff", None, "UTC").startswith("No earlier conversation has the id")
+
+
+def test_past_conversations_match_unspaced_scripts(ws, project):
+    _conversation(project, [("user", "明天去京都的酒店是哪家", None)], NOV_3)
+    assert "京都的酒店" in history.search("京都", None, "UTC")

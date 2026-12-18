@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Claw tools (send_file, job, job_done, heartbeat, claw_status), offered only to the
-claw's own requests.
+"""Claw tools (send_file, job, job_done, heartbeat, claw_status, search_past_conversations),
+offered only to the claw's own requests.
 
 Offered from `routes.inference._select_request_tools` and executed from
 `core.inference.tools.execute_tool`, both through a context variable the claw sets around its own
@@ -45,6 +45,8 @@ class ClawContext:
     heartbeat_on: Optional[Callable[[], str]] = None
     # Studio MCP server ids this turn may use (also how a turn drops them after a failure).
     mcp: tuple[str, ...] = ()
+    # The conversation this chat turn answers: search_past_conversations leaves it out.
+    thread_id: Optional[str] = None
 
 
 # Set by the claw around its own completion request only. Tasks and tool threads copy the context
@@ -160,7 +162,27 @@ CLAW_STATUS = _fn(
     [],
 )
 
-TOOL_NAMES = frozenset({"send_file", "job", "job_done", "heartbeat", "claw_status"})
+SEARCH_PAST_CONVERSATIONS = _fn(
+    "search_past_conversations",
+    "Search and read all your earlier conversations with the owner (from the Claw window and "
+    "Telegram, with the job reports delivered in them); they are not in your context. Use it "
+    "when the owner refers to something from before this conversation: a decision, a name, a "
+    'number, a file, "where did we leave X".\n'
+    '- query: a few keywords, e.g. "invoice script error". Returns the best matching '
+    "conversations with their id, date and matching messages.\n"
+    "- id: a conversation id from a result, to read that conversation (with query: only its "
+    "matching parts).\n"
+    "- No arguments: lists the most recent conversations.",
+    {
+        "query": {"type": "string", "description": "Keywords to search for"},
+        "id": {"type": "string", "description": "A conversation id from a result, to read it"},
+    },
+    [],
+)
+
+TOOL_NAMES = frozenset(
+    {"send_file", "job", "job_done", "heartbeat", "claw_status", "search_past_conversations"}
+)
 
 
 def offered() -> Optional[list[dict]]:
@@ -169,7 +191,7 @@ def offered() -> Optional[list[dict]]:
     if context is None:
         return None
     if context.kind == "chat":
-        return [SEND_FILE, JOB, HEARTBEAT, CLAW_STATUS]
+        return [SEND_FILE, JOB, HEARTBEAT, CLAW_STATUS, SEARCH_PAST_CONVERSATIONS]
     if context.kind == "heartbeat":
         return [SEND_FILE, JOB_DONE, HEARTBEAT]
     return [SEND_FILE, JOB_DONE]
@@ -203,6 +225,8 @@ def execute(name: str, arguments: dict) -> Optional[str]:
             return _heartbeat(context, args)
         if name == "claw_status":
             return context.status() if context.status else "Status is unavailable."
+        if name == "search_past_conversations":
+            return _search_past_conversations(context, args)
     except Exception as exc:
         logger.exception("claw tool %s failed", name)
         return f"Error: {name} failed: {exc}"
@@ -381,6 +405,18 @@ def _send_file(context: ClawContext, args: dict) -> str:
         else "with this run's message if it is delivered"
     )
     return f"Queued {raw} ({kind}, {max(1, size // 1024)} KB); it will be sent {when}."
+
+
+def _search_past_conversations(context: ClawContext, args: dict) -> str:
+    from core.claw import history
+
+    conversation = _first(args, "id", "conversation", "conversation_id")
+    query = str(_first(args, "query", "q", "keywords", "search") or "").strip()
+    if conversation:
+        return history.read(str(conversation), context.thread_id, context.timezone, query)
+    if query:
+        return history.search(query, context.thread_id, context.timezone)
+    return history.listing(context.thread_id, context.timezone)
 
 
 def _bool(value: Any) -> bool:

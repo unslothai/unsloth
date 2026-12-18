@@ -7258,6 +7258,8 @@ _ALWAYS_SAFE_TOOLS = frozenset(
         "job_done",
         "heartbeat",
         "claw_status",
+        # Reads only the claw's own earlier conversations.
+        "search_past_conversations",
     }
 )
 

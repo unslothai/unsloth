@@ -2,19 +2,18 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """The claw's conversation: one current Studio chat thread in the Claw project, shared by every
-channel, rotated by /new, with a handoff note written for the one left behind."""
+channel, rotated by /new. The ones left behind stay in Studio, where search_past_conversations
+finds them."""
 
 from __future__ import annotations
 
 import asyncio
 import json
-import threading
 import time
 import uuid
 from typing import TYPE_CHECKING, Any, Optional
 
-from core.claw import engine, memory, prompt, store, workspace
-from core.claw.engine import TurnFailed
+from core.claw import prompt, store, workspace
 
 if TYPE_CHECKING:
     from core.claw.service import ClawService
@@ -24,20 +23,13 @@ THREAD_STATE_KEY = "thread_id"
 THREAD_OWNER_KEY = "thread_owner"
 USAGE_PREFIX = "usage:"
 LAST_INBOUND_KEY = "last_inbound_ms"
-# Conversations left with /new whose handoff note is not written yet: {thread id: failed tries}.
-PENDING_KEY = "consolidate_pending"
 # Job and heartbeat reports waiting to be written into the conversation between turns.
 DELIVERIES_KEY = "pending_deliveries"
-# A handoff note reads up to twice this many characters of the conversation's end (fewer when the
-# model's window is smaller); also the window assumed for a connection model.
-SUMMARY_TOKENS = 32768
 
 
 class Conversation:
     def __init__(self, claw: "ClawService") -> None:
         self.claw = claw
-        # Two passes must not write the same note twice.
-        self.memory_lock = asyncio.Lock()
 
     def owner_key(self) -> Any:
         """Who the conversation belongs to on Telegram: a newly paired account starts a new one."""
@@ -45,18 +37,22 @@ class Conversation:
         return telegram.get("owner_user_id")
 
     def ensure_thread(self) -> str:
+        from core.claw.history import SINCE_KEY
         from storage import studio_db
 
         thread_id = store.get_state(THREAD_STATE_KEY)
-        # A different Telegram account never inherits someone else's conversation (it could read
-        # it back with search_conversation). Pairing a first account, or unpairing, keeps it: the
-        # window's owner is the same person throughout.
+        # A different Telegram account never inherits someone else's conversations (it could read
+        # them back with search_conversation or search_past_conversations). Pairing a first
+        # account, or unpairing, keeps them: the window's owner is the same person throughout.
         stored, current = store.get_state(THREAD_OWNER_KEY), self.owner_key()
         if thread_id and studio_db.get_chat_thread(thread_id):
             if stored is None or current is None or stored == current:
                 if stored is None and current is not None:
                     store.set_state(THREAD_OWNER_KEY, current)
                 return thread_id
+        if stored is not None and current is not None and stored != current:
+            # Nor its earlier ones: the conversations before this account are not searched.
+            store.set_state(SINCE_KEY, store.now_ms())
         return self.new_thread()
 
     def new_thread(self) -> str:
@@ -183,71 +179,6 @@ class Conversation:
 
         branch = _shown_branch(studio_db.list_chat_messages(thread_id))
         return branch[-1]["id"] if branch else None
-
-    async def fold_pending(self) -> None:
-        """Write the handoff note of each conversation left with /new. One that cannot be written
-        now (no model ready, a failed request) waits for the next answered turn; after three failed
-        tries it is dropped: the conversation itself stays in Studio."""
-        claw = self.claw
-        state = await claw.models.model_state()
-        if not state["ready"]:
-            return
-        budget = 2 * min(int(state.get("context") or SUMMARY_TOKENS), SUMMARY_TOKENS)
-        async with self.memory_lock:
-            for thread_id, failures in list(
-                (await asyncio.to_thread(store.get_state, PENDING_KEY, {})).items()
-            ):
-                # Its last messages are still being answered: the note waits for their reply.
-                if await asyncio.to_thread(store.thread_busy, thread_id, claw.telegram_binding()):
-                    continue
-                done = await self.write_note(thread_id, budget)
-                if not done and failures >= 2:
-                    claw.emit("notice", "Gave up on a history note after three failed tries.")
-                left = None if done or failures >= 2 else failures + 1
-                await asyncio.to_thread(self.set_pending, thread_id, left)
-
-    @staticmethod
-    def set_pending(thread_id: str, failures: Optional[int]) -> None:
-        pending = store.get_state(PENDING_KEY, {})
-        if failures is None:
-            pending.pop(thread_id, None)
-        else:
-            pending[thread_id] = failures
-        store.set_state(PENDING_KEY, pending)
-
-    async def write_note(self, thread_id: str, budget_chars: int) -> bool:
-        from core.scheduled_tasks.scheduler import _shown_branch
-        from storage import studio_db
-
-        claw = self.claw
-        branch = await asyncio.to_thread(
-            lambda: _shown_branch(studio_db.list_chat_messages(thread_id))
-        )
-        text = memory.transcript(branch, claw.timezone, budget_chars)
-        if not text:
-            return True
-        try:
-            result = await engine.run_turn(
-                claw.app,
-                run_id = str(uuid.uuid4()),
-                owner_subject = claw.owner_subject,
-                messages = memory.build_request(text),
-                tool_fields = {"tool_choice": "none", "enabled_tools": []},
-                model = claw.models.turn_model(),
-                timezone = claw.timezone,
-                cancel_event = threading.Event(),
-                timeout_s = 600,
-                extra_fields = {"enable_thinking": False, "temperature": 0.3},
-            )
-        except TurnFailed as failure:
-            claw.emit("notice", f"History note failed ({failure.code}); it will be tried again.")
-            return False
-        entry = memory.note_entry(
-            result.content, branch[0].get("createdAt"), branch[-1].get("createdAt"), claw.timezone
-        )
-        await asyncio.to_thread(workspace.append_history, entry)
-        claw.emit("status", "History note written for the previous conversation.")
-        return True
 
     async def count_tokens(self, body: dict, context: "ClawContext") -> tuple[Optional[int], Any]:
         """Studio's own count route, called in-process with the claw's tools active, so the

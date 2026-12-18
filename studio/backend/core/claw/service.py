@@ -789,8 +789,6 @@ class ClawService:
 
         old = await asyncio.to_thread(self.conversation.ensure_thread)
         new = await asyncio.to_thread(self.conversation.new_thread)
-        # Before the reply: a stop right after it still leaves the old conversation's note due.
-        await asyncio.to_thread(self.conversation.set_pending, old, 0)
         try:
             await asyncio.to_thread(close_mcp_thread_sessions, old)
         except Exception:
@@ -798,7 +796,6 @@ class ClawService:
         self.emit("conversation_changed", thread_id = new, origin = origin)
         if origin != "telegram" and self.telegram is not None and self.telegram.bound():
             await self.telegram.notice("New conversation started from Unsloth Studio.")
-        self.spawn(self.conversation.fold_pending(), "claw-consolidate")
         return new
 
     # Status

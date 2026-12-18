@@ -22,7 +22,6 @@ const DESCRIPTION_KEYS: Record<string, string> = {
   "TOOLS.md": "tools",
   "MEMORY.md": "memory",
   "HEARTBEAT.md": "heartbeat",
-  "HISTORY.md": "history",
 };
 
 function kb(bytes: number): string {
@@ -187,11 +186,6 @@ export function ClawMemoryPane(): ReactElement {
               {t("claw.memory.keepMine")}
             </Button>
           </div>
-        ) : null}
-        {selected === "HISTORY.md" && opened?.name === selected && !draft.trim() ? (
-          <p className="border-b border-border/60 px-4 py-3 text-ui-13 text-muted-foreground" data-claw-history-empty="">
-            {t("claw.memory.historyEmpty", { name })}
-          </p>
         ) : null}
         {state === "loading" && opened?.name !== selected ? (
           <div className="flex flex-1 items-center justify-center">

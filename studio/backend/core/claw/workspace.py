@@ -31,9 +31,6 @@ PERSONA_FILES: tuple[tuple[str, int], ...] = (
 )
 MEMORY_FILE = "MEMORY.md"
 MEMORY_CAP = 8192
-HISTORY_FILE = "HISTORY.md"
-# Handoff notes kept: the chat prompt shows them all, so an older one would never be read.
-HISTORY_KEEP = 5
 HEARTBEAT_FILE = "HEARTBEAT.md"
 JOB_GOAL_CAP = 8192
 JOB_STATE_CAP = 8192
@@ -167,21 +164,6 @@ def identity_name() -> Optional[str]:
         if match and match.group(1).strip("*_ "):
             return match.group(1).strip("*_ ")[:60]
     return None
-
-
-def history_entries() -> list[str]:
-    text = _read(HISTORY_FILE)
-    return [
-        block.strip() for block in re.split(r"\n\s*\n", text) if block.strip()[:1] not in ("", "#")
-    ]
-
-
-def append_history(entry: str) -> None:
-    """Add a conversation's handoff note to HISTORY.md, keeping the newest HISTORY_KEEP."""
-    entry = entry.strip()
-    if entry:
-        kept = [*history_entries(), entry][-HISTORY_KEEP:]
-        _write(HISTORY_FILE, "# History\n\n" + "\n\n".join(kept) + "\n")
 
 
 _TASK_RE = re.compile(r"^\s*[-*]\s*\[( |x|X)\]\s*(.+?)\s*$")

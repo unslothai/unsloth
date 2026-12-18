@@ -37,7 +37,6 @@ MEMORY_FILES = (
     "TOOLS.md",
     "MEMORY.md",
     "HEARTBEAT.md",
-    "HISTORY.md",
 )
 
 
