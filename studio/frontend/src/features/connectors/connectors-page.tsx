@@ -277,6 +277,7 @@ export function ConnectorsPage() {
     });
   }, [clearCheck, clearListing, recordProbe]);
 
+  const previousRefusals = useRef(new Map<string, string>());
   const revision = useRef(0);
   const reload = useCallback(async (minimumMutationEpoch?: number) => {
     const currentRevision = ++revision.current;
@@ -290,11 +291,16 @@ export function ConnectorsPage() {
         listConnectorAuth().catch(() => null),
       ]);
       if (!mounted.current || revision.current !== currentRevision) return rows;
+      const refusals = new Map<string, string>();
       for (const row of rows) {
         if (!row.probe_error) continue;
+        refusals.set(row.id, row.probe_error);
+        // A focus reload can repeat the refusal that the user is already retrying.
+        if (previousRefusals.current.get(row.id) === row.probe_error) continue;
         resetConnection(row.id);
         autoChecked.current.delete(row.id);
       }
+      previousRefusals.current = refusals;
       setServers(rows);
       setAuthState(states?.states ?? {});
       setAccounts(states?.accounts ?? {});
@@ -456,7 +462,7 @@ export function ConnectorsPage() {
         } else {
           recordProbe(server.id, probe);
           if (result.ok) void loadTools(server.id);
-          if (!quiet) void reload();
+          if (!quiet || server.probe_error || result.access_refused) void reload();
         }
         if (!quiet && !result.ok) {
           toast.error(`${server.display_name} · ${t("settings.connectors.failed")}`, {
