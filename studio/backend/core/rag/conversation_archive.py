@@ -1138,6 +1138,15 @@ def _archive_groups(
                 # Widen here too, after the commit above, since widen carries its own: both occurrences can arrive in one compaction.
                 _widen_span(conn, scope, digest, span)
                 continue
+            if (
+                stale is not None
+                and len(group_vectors)
+                and store.vectors_refused(conn, len(group_vectors[0]), model, identity)
+            ):
+                # This pass's vectors would be text-only: keep the copy, which may hold the selected model's.
+                if _write_lock:
+                    conn.rollback()
+                continue
             ordinal = None
             archived_at = None
             archived_rowid = None

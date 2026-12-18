@@ -511,6 +511,40 @@ class _StageSlot:
             self._slots.release()
 
 
+def _adopt_current_copy(conn, scope, document_id, replaces, vectors, model_name) -> int | None:
+    """Chunk count of the copy this job replaces once its index is copied in, or None to write as usual.
+
+    Applies when this job's vectors would be refused (its model was switched away) while the copy it
+    replaces now holds the selected model's vectors, as after a Re-embed: replacing that copy with a
+    text-only one would lose them. Runs under the caller's write lock and commits only on success."""
+    if replaces is None or not len(vectors):
+        return None
+    identity = store.vector_identity(conn, document_id)
+    if not store.vectors_refused(conn, len(vectors[0]), model_name, identity):
+        return None
+    old = store.get_document(conn, replaces[0])
+    if old is None or old.get("status") != "completed" or not old.get("num_chunks"):
+        return None
+    try:
+        selected = embeddings.embedding_identity(config.effective_embedding_model(fresh = True))
+    except Exception:  # noqa: BLE001 - unverified: write text only
+        return None
+    if not config.embedding_identity_matches(old.get("embedding_model"), selected):
+        return None
+    conn.execute("SAVEPOINT adopt_current_copy")
+    if store.copy_document_index(conn, old, document_id, scope) != old["num_chunks"]:
+        # The copy is missing vectors after all.
+        conn.execute("ROLLBACK TO adopt_current_copy")
+        conn.execute("RELEASE adopt_current_copy")
+        return None
+    conn.execute("RELEASE adopt_current_copy")
+    conn.execute(
+        "UPDATE documents SET embedding_model=? WHERE id=?", (old["embedding_model"], document_id)
+    )
+    conn.commit()
+    return old["num_chunks"]
+
+
 def _finish_document(
     conn,
     job_id,
@@ -527,7 +561,12 @@ def _finish_document(
     if _abort_if_document_deleted(conn, job_id, document_id):
         return
     try:
-        store.add_chunks(conn, scope, document_id, chunks, vectors, regions, model_name = model_name)
+        num_chunks = _adopt_current_copy(conn, scope, document_id, replaces, vectors, model_name)
+        if num_chunks is None:
+            num_chunks = len(chunks)
+            store.add_chunks(
+                conn, scope, document_id, chunks, vectors, regions, model_name = model_name
+            )
     except Exception:
         if conn.in_transaction:
             conn.rollback()
@@ -535,7 +574,7 @@ def _finish_document(
     # add_chunks released the lock; re-check for a delete in that gap.
     if _abort_if_document_deleted(conn, job_id, document_id):
         return
-    store.set_document_status(conn, document_id, "completed", num_chunks = len(chunks))
+    store.set_document_status(conn, document_id, "completed", num_chunks = num_chunks)
     _replace_old_document(conn, replaces, stored_path, document_id)
 
     _set_job(conn, job_id, status = "completed", stage = "done", progress = 1.0)

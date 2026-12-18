@@ -1576,6 +1576,46 @@ def test_a_turn_is_re_embedded_when_the_embedder_changes(conn, monkeypatch):
     assert conversation_archive.archive_turns(thread_id, [dict(m) for m in turn]) == 0
 
 
+def test_a_pass_pinned_before_a_switch_keeps_the_re_embedded_copy(conn, monkeypatch):
+    """A pass that started under the old model must not swap a re-embedded copy for a text-only one."""
+    from core.rag import config, embeddings, store
+
+    thread_id = "pinned-thread"
+    turn = _turn("what is the deploy code", "the deploy code is 5150")
+    _save_thread(thread_id, turn, append = True)
+    real = embeddings.encode_with_identity
+    monkeypatch.setattr(
+        embeddings,
+        "encode_with_identity",
+        lambda texts, **kwargs: (real(texts, **kwargs)[0], "st:model-a"),
+    )
+    monkeypatch.setattr(embeddings, "embedding_identity", lambda *_a, **_k: "st:model-a")
+    monkeypatch.setattr(config, "effective_embedding_model", lambda fresh = False: "model-a")
+    assert conversation_archive.archive_turns(thread_id, [dict(m) for m in turn]) == 1
+    scope = store.conversation_archive_scope(thread_id)
+    (doc,) = [r["id"] for r in conn.execute("SELECT id FROM documents WHERE scope=?", (scope,))]
+    chunk_ids = [
+        r["id"]
+        for r in conn.execute(
+            "SELECT id FROM chunks WHERE document_id=? ORDER BY chunk_index", (doc,)
+        )
+    ]
+    # Re-embed under model-b, which is 48 wide; the next pass pinned model-a before the switch.
+    monkeypatch.setattr(
+        config, "effective_embedding_model", lambda fresh = False: "model-b" if fresh else "model-a"
+    )
+    vectors = [[1.0] + [0.0] * 47 for _ in chunk_ids]
+    assert store.replace_document_vectors(
+        conn, doc, "st:model-a", chunk_ids, vectors, "st:model-b", "model-b"
+    )
+
+    assert conversation_archive.archive_turns(thread_id, [dict(m) for m in turn]) == 0
+    rows = conn.execute("SELECT id, embedding_model FROM documents WHERE scope=?", (scope,))
+    assert [tuple(r) for r in rows] == [(doc, "st:model-b")]
+    assert rag_db.vec_table_dim(conn) == 48
+    assert conn.execute("SELECT COUNT(*) FROM chunks_vec").fetchone()[0] == len(chunk_ids)
+
+
 def test_a_first_compaction_embeds_its_turns_in_one_pass(conn, monkeypatch):
     """Embed a first compaction's turns in one pass; per-turn jobs serialise and delay the reply."""
     from core.rag import embeddings

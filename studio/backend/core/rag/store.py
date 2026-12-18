@@ -520,19 +520,23 @@ def add_chunks(
     ``vectors`` parallels ``chunks``; optional ``regions`` (also parallel) holds
     per-chunk PDF highlight rects, stored as JSON.
 
-    ``model_name`` names the embedder that made ``vectors``. When it is no longer the selected
-    model and its width differs from the shared table's, only the text rows are written and the
-    document is marked ``VECTORS_DROPPED`` for Re-embed: resizing would drop every vector the
-    selected model wrote. Returns whether the vectors were written."""
+    ``model_name`` names the embedder that made ``vectors``. When ``vectors_refused`` holds, only
+    the text rows are written and the document is marked ``VECTORS_DROPPED`` for Re-embed.
+    Returns whether the vectors were written."""
     if len(vectors) != len(chunks):
         # zip() below would silently drop the unpaired chunks from all three indexes.
         raise ValueError(
             f"{len(chunks)} chunks but {len(vectors)} vectors for document {document_id}"
         )
-    if len(vectors) and _resizes_for_unselected_model(conn, len(vectors[0]), model_name):
+    if not conn.in_transaction:
+        # The width check and the write must share one lock, or another writer resizes in between.
+        conn.execute("BEGIN IMMEDIATE")
+    if len(vectors) and vectors_refused(
+        conn, len(vectors[0]), model_name, vector_identity(conn, document_id)
+    ):
         logger.warning(
-            "Not writing %s vectors for document %s: the selected embedding model changed "
-            "while it was indexing. Re-embed documents to restore its dense search.",
+            "Not writing %s vectors for document %s: the embedding model changed while it was "
+            "indexing. Re-embed documents to restore its dense search.",
             model_name,
             document_id,
         )
@@ -588,11 +592,22 @@ def add_chunks(
     return True
 
 
-def _resizes_for_unselected_model(
-    conn: sqlite3.Connection, dim: int, model_name: str | None
+def vector_identity(conn: sqlite3.Connection, document_id: str) -> str | None:
+    """The identity ``document_id``'s vectors were encoded under, without another writer's drop mark."""
+    row = conn.execute(
+        "SELECT embedding_model FROM documents WHERE id=?", (document_id,)
+    ).fetchone()
+    identity = row["embedding_model"] if row else None
+    return identity.removeprefix(rag_db.VECTORS_DROPPED) if identity else None
+
+
+def vectors_refused(
+    conn: sqlite3.Connection, dim: int, model_name: str | None, identity: str | None
 ) -> bool:
-    """Whether ``dim``-wide vectors from ``model_name`` would resize ``chunks_vec`` though another
-    model is selected: a job that pinned its model before a Settings switch."""
+    """Whether ``dim``-wide vectors that ``model_name`` encoded as ``identity`` must not be written: they
+    would resize ``chunks_vec``, dropping every other document's vectors, though the selected model, or the
+    server behind a connection model, changed after the job pinned it. A setting that cannot be read refuses
+    too. Call under the write lock."""
     if model_name is None:
         return False
     existing = rag_db.vec_table_dim(conn)
@@ -600,10 +615,12 @@ def _resizes_for_unselected_model(
         return False
     try:
         # Uncached: the switch may have been saved moments ago, or by another process.
-        selected = config.effective_embedding_model(fresh = True)
-    except Exception:  # noqa: BLE001 - an unreadable store falls back like every other reader
-        selected = config.effective_embedding_model()
-    return selected != model_name
+        if config.effective_embedding_model(fresh = True) != model_name:
+            return True
+        return bool(identity) and _connection_moved(model_name, identity)
+    except Exception:  # noqa: BLE001 - unverified: text-only is recoverable, a wrong resize is not
+        logger.warning("Could not read the selected embedding model", exc_info = True)
+        return True
 
 
 def add_lexical_chunks(
