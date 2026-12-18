@@ -364,6 +364,11 @@ import {
 } from "./utils/chat-history-storage";
 import { isCoalescedHistoryEvent } from "./utils/chat-history-revision";
 import { persistChatModelSelection } from "./utils/chat-model-selection-persistence";
+import {
+  backInHubAutoLoadChat,
+  type HubAutoLoadChat,
+  hubAutoLoadOnComplete,
+} from "./utils/held-hub-auto-load";
 import { attachmentsSample } from "./utils/pasted-text";
 import {
   type DocumentAnnotations,
@@ -3013,9 +3018,8 @@ async function engramSwitchNeedsDownload(selection: SelectedModelInput): Promise
   }
 }
 
-type PendingHubAutoLoad = {
+type PendingHubAutoLoad = HubAutoLoadChat & {
   selection: SelectedModelInput;
-  contextKey: string;
   originCheckpoint: string;
   originGgufVariant: string | null;
 };
@@ -4111,6 +4115,14 @@ export function ChatPage({
   }, [shownChatKey]);
 
   const hasActiveModel = Boolean(inferenceCheckpoint);
+  // The saved chat on screen: a model pick is stored on it.
+  const shownThreadId =
+    view.mode === "single"
+      ? (view.threadId ??
+        newChatShownId ??
+        (view.newThreadNonce ? newChatThreadId : activeThreadId) ??
+        null)
+      : (projectChatShownId ?? null);
   const chatContextKey = `${view.mode}|${activeThreadId ?? ""}|${search.new ?? ""}|${search.project ?? ""}`;
   const [pendingHubAutoLoad, setPendingHubAutoLoad] =
     useState<PendingHubAutoLoad | null>(null);
@@ -4199,6 +4211,7 @@ export function ChatPage({
             : {
                 selection,
                 contextKey: chatContextKey,
+                threadId: shownThreadId,
                 originCheckpoint: store.params.checkpoint,
                 originGgufVariant: store.activeGgufVariant,
               },
@@ -4217,14 +4230,13 @@ export function ChatPage({
         previousConfig,
       });
     },
-    [selectModel, loadingModel, rememberedConfigFor, chatContextKey, readModelLoadEpochs],
+    [selectModel, loadingModel, rememberedConfigFor, chatContextKey, readModelLoadEpochs, shownThreadId],
   );
-  // Loads only if the user is still in the chat that picked it and nothing replaced the model since.
+  // Skipped if anything replaced the model since the pick.
   const runHubAutoLoad = useCallback(
     (pending: PendingHubAutoLoad) => {
       const store = useChatRuntimeStore.getState();
       if (
-        pending.contextKey !== chatContextKey ||
         normalizeModelRef(pending.originCheckpoint) !==
           normalizeModelRef(store.params.checkpoint) ||
         pending.originGgufVariant !== store.activeGgufVariant
@@ -4233,15 +4245,24 @@ export function ChatPage({
       }
       void stageOrLoad({ ...pending.selection, isDownloaded: true, engramStaged: true });
     },
-    [chatContextKey, stageOrLoad],
+    [stageOrLoad],
   );
   useEffect(() => {
     const ready = readyHubAutoLoadRef.current;
-    // A hidden Chat clears the open chat, and `active` returns a render before it does.
-    if (!active || !ready || ready.contextKey !== chatContextKey) return;
+    if (
+      !ready ||
+      !backInHubAutoLoadChat(ready, {
+        active,
+        contextKey: chatContextKey,
+        threadId: shownThreadId,
+        runtimeThreadId: activeThreadId,
+      })
+    ) {
+      return;
+    }
     readyHubAutoLoadRef.current = null;
     runHubAutoLoad(ready);
-  }, [active, chatContextKey, runHubAutoLoad]);
+  }, [active, activeThreadId, chatContextKey, runHubAutoLoad, shownThreadId]);
   useRepoDownload({
     kind: DOWNLOAD_KIND.MODEL,
     repoId: pendingHubAutoLoad?.selection.id ?? "__hub_autoload_idle__",
@@ -4256,11 +4277,9 @@ export function ChatPage({
       }
       setPendingHubAutoLoad(null);
       // Chat stays mounted while hidden: hold the load until the user is back, as Images and Video do.
-      if (!active) {
-        readyHubAutoLoadRef.current = pending;
-        return;
-      }
-      runHubAutoLoad(pending);
+      const next = hubAutoLoadOnComplete(pending, { active, contextKey: chatContextKey });
+      if (next === "hold") readyHubAutoLoadRef.current = pending;
+      else if (next === "load") runHubAutoLoad(pending);
     },
     onError: (variant) => {
       if (
@@ -4763,13 +4782,6 @@ export function ChatPage({
       const store = useChatRuntimeStore.getState();
       const currentCheckpoint = store.params.checkpoint;
       const currentVariant = store.activeGgufVariant;
-      const shownThreadId =
-        view.mode === "single"
-          ? (view.threadId ??
-            newChatShownId ??
-            (view.newThreadNonce ? newChatThreadId : activeThreadId) ??
-            undefined)
-          : (projectChatShownId ?? undefined);
       if (value && shownThreadId) {
         const variant =
           meta.ggufVariant !== undefined
@@ -4785,14 +4797,7 @@ export function ChatPage({
       }
       handleCheckpointChange(value, meta);
     },
-    [
-      activeThreadId,
-      handleCheckpointChange,
-      newChatShownId,
-      newChatThreadId,
-      projectChatShownId,
-      view,
-    ],
+    [handleCheckpointChange, shownThreadId],
   );
 
   useEffect(() => {

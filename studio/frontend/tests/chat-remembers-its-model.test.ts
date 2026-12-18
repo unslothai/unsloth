@@ -109,10 +109,12 @@ test("an explicit pick is written to the open chat before any send", () => {
     "const handleModelPickerChange",
     "useEffect(() => {\n    if (!active || !settingsHydrated",
   );
+  // Shared with the held Hub auto-load, which waits for the same chat.
   assert.match(
-    picker,
-    /const shownThreadId =\s*view\.mode === "single"\s*\? \(view\.threadId \?\?\s*newChatShownId \?\?\s*\(view\.newThreadNonce \? newChatThreadId : activeThreadId\) \?\?\s*undefined\)\s*: \(projectChatShownId \?\? undefined\);\s*if \(value && shownThreadId\) \{/,
+    page,
+    /const shownThreadId =\s*view\.mode === "single"\s*\? \(view\.threadId \?\?\s*newChatShownId \?\?\s*\(view\.newThreadNonce \? newChatThreadId : activeThreadId\) \?\?\s*null\)\s*: \(projectChatShownId \?\? null\);/,
   );
+  assert.match(picker, /if \(value && shownThreadId\) \{/);
   const persistAt = picker.indexOf("persistChatModelSelection(");
   const delegateAt = picker.indexOf("handleCheckpointChange(value, meta);", persistAt);
   assert.ok(persistAt !== -1 && delegateAt !== -1 && persistAt < delegateAt, "the chat is claimed before the pick can no-op");
