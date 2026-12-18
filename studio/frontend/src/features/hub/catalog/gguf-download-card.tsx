@@ -83,10 +83,12 @@ import { formatBytes } from "../lib/format";
 import {
   ggufFilenamesMatch,
   ggufSelectionOverrideMatchesIntent,
+  standardGgufBuilds,
 } from "../lib/gguf-filename";
 import {
   ggufVariantDisplayLabel,
   ggufVariantTransferLabel,
+  ggufWeightSizeLabel,
   sortDownloadableGgufVariants,
 } from "../lib/gguf-variant-sort";
 import {
@@ -279,6 +281,7 @@ interface GgufVariantMenuItem {
   downloaded: boolean;
   partial: boolean;
   downloadSizeLabel: string;
+  buildBytes?: number;
   footprint: GgufVariantFootprint | null;
 }
 
@@ -298,11 +301,27 @@ function GgufVariantSizeLabel({
   label,
   footprint,
   downloaded = false,
+  buildBytes,
+  partial,
 }: {
   label: string;
   footprint: GgufVariantFootprint | null;
   downloaded?: boolean;
+  buildBytes?: number;
+  partial?: boolean;
 }) {
+  if (buildBytes != null && !footprint) {
+    const bytes = `${buildBytes.toLocaleString()} bytes`;
+    return (
+      <span
+        className="cap-centered"
+        title={downloaded ? bytes : `${bytes} · ${label} to download`}
+      >
+        {ggufWeightSizeLabel(buildBytes)}
+        {partial && ` · ${label}`}
+      </span>
+    );
+  }
   if (!footprint) return <span className="cap-centered">{label}</span>;
   const companion = formatFootprintBytes(footprint.companionBytes);
   return (
@@ -373,6 +392,7 @@ function CompanionsPendingTag({
 
 function createGgufVariantMenuItems(
   variants: readonly GgufVariantDetail[] | null,
+  standardBuilds: ReadonlyMap<string, string>,
   resources: {
     gpuGb?: number;
     gpuCount?: number;
@@ -388,12 +408,18 @@ function createGgufVariantMenuItems(
     filename: variant.filename,
     key: normalizeGgufVariantIdentity(variant.quant),
     quant: variant.quant,
-    label: ggufVariantDisplayLabel(variant),
+    label: ggufVariantDisplayLabel(
+      variant,
+      standardBuilds.get(variant.filename),
+    ),
     fit: classifyGgufVariantFit(variant, resources),
     lookupTableBytes: ggufVariantLookupTableBytes(variant),
     downloaded: Boolean(variant.downloaded),
     partial: Boolean(variant.partial),
     downloadSizeLabel: ggufVariantTransferLabel(variant),
+    buildBytes: standardBuilds.has(variant.filename)
+      ? variant.size_bytes
+      : undefined,
     footprint: ggufVariantFootprint(variant, companionBytesByKey),
   }));
 }
@@ -670,6 +696,8 @@ const GgufVariantMenuRow = memo(function GgufVariantMenuRow({
             label={item.downloadSizeLabel}
             footprint={item.footprint}
             downloaded={item.downloaded}
+            buildBytes={item.buildBytes}
+            partial={item.partial}
           />
         </span>
         {item.downloaded || item.partial ? (
@@ -828,14 +856,21 @@ export function GgufDownloadCard({
         : v,
     );
   }, [completedVariantKeys, liveVariantStates, rawSortedVariants]);
+  const standardBuilds = useMemo(
+    () => standardGgufBuilds(variants ?? []),
+    [variants],
+  );
+  const firstVariant = sortedVariants?.[0];
+  const defaultQuant = firstVariant
+    ? standardBuilds.get(firstVariant.filename) ?? firstVariant.quant
+    : null;
   const selectedQuant =
     (selectedQuantOverride
       ? sortedVariants?.find((v) =>
           ggufVariantsMatch(v.quant, selectedQuantOverride),
         )?.quant
       : null) ??
-    sortedVariants?.[0]?.quant ??
-    null;
+    defaultQuant;
   const selected =
     sortedVariants?.find((v) => ggufVariantsMatch(v.quant, selectedQuant)) ??
     null;
@@ -850,6 +885,7 @@ export function GgufDownloadCard({
     () =>
       createGgufVariantMenuItems(
         sortedVariants,
+        standardBuilds,
         {
           gpuGb,
           gpuCount,
@@ -865,6 +901,7 @@ export function GgufDownloadCard({
       gpuCount,
       audioCppCardGb,
       sortedVariants,
+      standardBuilds,
       systemRamGb,
       budgetFraction,
       unifiedLoadBudgetGb,
@@ -1017,7 +1054,12 @@ export function GgufDownloadCard({
     partialResumable: selected?.partial_resumable === true,
     partialsResumable,
   });
-  const selectedLabel = selected ? ggufVariantDisplayLabel(selected) : null;
+  const selectedStandard = selected
+    ? standardBuilds.get(selected.filename)
+    : undefined;
+  const selectedLabel = selected
+    ? ggufVariantDisplayLabel(selected, selectedStandard)
+    : null;
   const deleteTargetVariant =
     deleteTarget && sortedVariants
       ? sortedVariants.find((v) => ggufVariantsMatch(v.quant, deleteTarget))
@@ -1282,12 +1324,14 @@ export function GgufDownloadCard({
                 <DotTag tone="gguf" label="GGUF" className="max-sm:hidden" />
                 {selected &&
                   selectedDownloadSizeLabel &&
-                  (!selected.downloaded || selectedFootprint) && (
+                  (!selected.downloaded || selectedFootprint || selectedStandard) && (
                     <span className="shrink-0 tabular-nums">
                       <GgufVariantSizeLabel
                         label={selectedDownloadSizeLabel}
                         footprint={selectedFootprint}
                         downloaded={Boolean(selected.downloaded)}
+                        buildBytes={selectedStandard ? selected.size_bytes : undefined}
+                        partial={selected.partial}
                       />
                     </span>
                   )}

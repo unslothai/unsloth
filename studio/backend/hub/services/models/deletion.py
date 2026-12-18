@@ -40,7 +40,7 @@ from hub.utils.gguf import (
     gguf_variant_key,
     gguf_variant_keys_by_checkpoint,
     is_qualified_gguf_variant_key,
-    quant_token_with_bpw,
+    quant_build_label,
     remove_appledouble_sidecar,
     is_reclaimable_drafter_path as _is_reclaimable_drafter_path,
 )
@@ -235,7 +235,7 @@ def _remove_empty_variant_dirs(
     # qualified keys own only their exact folder because token-only folders can be another build.
     qualified = (
         is_qualified_gguf_variant_key(variant)
-        or (quant_token_with_bpw(variant) or "").lower() == variant.lower()
+        or (quant_build_label(variant) or "").lower() == variant.lower()
     )
     variant_key = (
         variant.lower() if qualified else (extract_quant_token(variant) or variant).lower()
@@ -264,7 +264,7 @@ def _remove_empty_variant_dirs(
                 try:
                     if sub.is_symlink() or not sub.is_dir():
                         continue
-                    folder_quant = quant_token_with_bpw(sub.name)
+                    folder_quant = quant_build_label(sub.name)
                     matches = (
                         folder_quant is not None and folder_quant.lower() == variant_key
                     ) or sub.name.lower() == variant.lower()

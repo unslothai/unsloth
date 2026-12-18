@@ -8,8 +8,18 @@ import { type GgufFitInput, classifyGgufVariantFit } from "@/lib/gguf-fit";
 
 export function ggufVariantDisplayLabel(
   variant: Pick<GgufVariantDetail, "display_label" | "quant">,
+  standardQuant?: string,
 ): string {
-  return variant.display_label?.trim() || variant.quant;
+  const label = variant.display_label?.trim() || variant.quant;
+  if (standardQuant === undefined) return label;
+  if (standardQuant === variant.quant) return `${label} · Standard`;
+  return /\bmtp\b/i.test(label) ? label : `${label} · MTP`;
+}
+
+export function ggufWeightSizeLabel(bytes: number): string {
+  return bytes >= 1e9 && bytes < 1e12
+    ? `${(bytes / 1e9).toFixed(2)} GB`
+    : formatBytes(bytes);
 }
 
 export function ggufVariantDownloadSizeBytes(

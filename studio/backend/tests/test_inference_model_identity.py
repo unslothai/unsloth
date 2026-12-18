@@ -96,6 +96,9 @@ def test_same_model_and_repo(left, right, model, repo):
         ("Q4_K_M", "model-Q4_K_M.gguf", True, True),
         ("q4_k_m", "model-Q4_K_M.gguf", False, True),
         ("Q8_0", "model-Q4_K_M.gguf", True, False),
+        ("PTQ1_0", "Bonsai-PTQ1_0-mtp.gguf", True, False),
+        ("PTQ1_0-MTP", "Bonsai-PTQ1_0-mtp.gguf", True, True),
+        ("PTQ1_0-MTP", "Bonsai-PTQ1_0.gguf", True, False),
         # Status drops the bpw suffix: mid-load a sibling build cannot be told apart.
         ("IQ4_XS", "model-IQ4_XS-3.97bpw.gguf", True, True),
         ("IQ4_XS", "model-IQ4_XS-3.97bpw.gguf", False, False),
