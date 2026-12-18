@@ -184,6 +184,8 @@ def saving(monkeypatch, tmp_path):
         _mtp_head_tensor_names = lambda model: [],
         # Separately trained lm_head: these fixtures train no vocab layers.
         _untied_trained_vocab = lambda model: None,
+        # A merged save moves an earlier adapter out of its destination (#23847).
+        _move_aside_lora_adapter = _no_adapter_to_move_aside,
         raise_if_merging_mistral_format_view = lambda model, save_method: None,
         raise_if_merging_inkling2 = lambda model, save_method: None,
         is_inkling2_config = lambda config: False,
@@ -259,6 +261,17 @@ def saving(monkeypatch, tmp_path):
         if name not in env and not hasattr(builtins, name):
             env[name] = _NotExtracted(name)
     return env, records, artifacts
+
+
+def _no_adapter_to_move_aside(save_directory):
+    """Stands in for save.py's _move_aside_lora_adapter (#23847), whose relative import cannot run in this
+    exec'd namespace; tests/test_merged_save_moves_adapter.py covers the real helper. A fixture that leaves an
+    adapter in a merged destination fails here rather than passing with it unmoved."""
+    config = os.path.join(os.fspath(save_directory), "adapter_config.json")
+    assert not os.path.isfile(
+        config
+    ), f"a fixture left an adapter in the merged destination: {config}"
+    return None
 
 
 class _NotExtracted:

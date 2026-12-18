@@ -253,6 +253,17 @@ class ToolCallDecision:
             "approval_id": approval_id,
         }
 
+    def tool_denied_event(self, reason: str | None) -> dict[str, Any]:
+        from state.tool_approvals import DECISION_ANSWERED, denied_tool_message
+        outcome = "denied" if reason in (None, DECISION_ANSWERED) else reason
+        return {
+            "type": "tool_end",
+            "tool_name": self.tool_name,
+            "tool_call_id": self.card_id,
+            "result": denied_tool_message(reason),
+            "provenance": {**self.provenance, "approval_outcome": outcome},
+        }
+
     def as_assistant_tool_call(self) -> dict[str, Any]:
         """Return an OpenAI-style tool_call with normalized arguments."""
         fragment = self.unparsed_fragment

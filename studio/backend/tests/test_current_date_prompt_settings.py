@@ -491,6 +491,8 @@ _GEMMA4_LIKE = (
     "{% endif %}{% for m in loop_messages %}<|turn>{{ m['role'] }}\n{{ m['content'] }}<turn|>\n"
     "{% endfor %}"
 )
+# As mlx-community ships it: messages[0] unguarded, so the template cannot render an empty chat.
+_GEMMA4_UNGUARDED = _GEMMA4_LIKE.replace("messages and messages[0]", "messages[0]")
 _GLM_LIKE = "[gMASK]<sop>{% for m in messages %}<|{{ m['role'] }}|>{{ m['content'] }}{% endfor %}"
 
 
@@ -526,7 +528,9 @@ class TestTemplateSystemTurn:
     def test_templates_without_a_default_return_nothing(self, template):
         assert _turn(template) == (True, "")
 
-    @pytest.mark.parametrize("template", ["{{ bos_token }}" + _CHATML, _GLM_LIKE, _GEMMA4_LIKE])
+    @pytest.mark.parametrize(
+        "template", ["{{ bos_token }}" + _CHATML, _GLM_LIKE, _GEMMA4_LIKE, _GEMMA4_UNGUARDED]
+    )
     @pytest.mark.parametrize("thinking", [False, True])
     def test_a_fixed_prefix_is_not_a_default(self, template, thinking):
         assert _turn(template, controls = (("enable_thinking", thinking),)) == (True, "")

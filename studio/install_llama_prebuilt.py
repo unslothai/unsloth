@@ -182,6 +182,35 @@ if platform.system() == "Windows":
     os.environ.setdefault("__COMPAT_LAYER", "RunAsInvoker")
 
 
+def _hip_sdk_hipinfo() -> str | None:
+    """hipinfo.exe outside this Python install: AMD torch wheels ship an unsigned copy Smart App Control blocks."""
+    _own = [
+        os.path.normcase(os.path.abspath(d)) + os.sep
+        for d in (sys.prefix, os.path.dirname(sys.executable or ""))
+        if d
+    ]
+
+    def _sdk(path: str) -> bool:
+        return not os.path.normcase(os.path.abspath(path)).startswith(tuple(_own))
+
+    found = shutil.which("hipinfo")
+    if found and _sdk(found):
+        return found
+    if found:
+        for entry in os.environ.get("PATH", "").split(os.pathsep):
+            entry = entry.strip().strip('"')
+            found = shutil.which("hipinfo", path = entry) if entry else None
+            if found and _sdk(found):
+                return found
+    for _env in ("HIP_PATH", "ROCM_PATH"):
+        _root = os.environ.get(_env)
+        if _root:
+            _candidate = os.path.join(_root, "bin", "hipinfo.exe")
+            if os.path.isfile(_candidate) and _sdk(_candidate):
+                return _candidate
+    return None
+
+
 def _amd_smi_allowed() -> bool:
     """Never on Windows: amd-smi.exe elevates a child and pops a UAC/DiskPart prompt RunAsInvoker
     cannot suppress, with or without a HIP SDK.
@@ -2805,6 +2834,79 @@ def _pick_rocm_gfx_target(
     return _pick
 
 
+_WIN_GPU_NAME_ARCH_TABLE: "list[tuple[str, str]]" = [
+    (r"9070|9080|R9700|R9600D", "gfx1201"),
+    (r"9060|RX 9050", "gfx1200"),
+    (r"8065S|8060S|8050S|8040S|Strix Halo|Ryzen AI Max|AI Max", "gfx1151"),
+    (r"890M|880M|Strix Point|HX 37[05]|AI 9 HX|AI 9 36[05]|Z2 Extreme", "gfx1150"),
+    (r"820M|Krackan ?(?:Point ?)?2|AI 5 (?:PRO )?330", "gfx1153"),
+    (r"860M|840M|Krackan|AI 7 35[05]|AI 5 34[05]|AI 7 PRO 35", "gfx1152"),
+    (r"RX 7900|PRO W7900|PRO W7800", "gfx1100"),
+    (r"RX 7800|RX 7700(?!S)|PRO W7700|PRO V710", "gfx1101"),
+    (
+        r"RX 7600|RX 7700S|RX 7650|PRO W7600|PRO W7500|RX 7400|RX 7300|PRO W7400|Steam Machine",
+        "gfx1102",
+    ),
+    (r"780M|760M|740M|Phoenix|Hawk Point|Z1 Extreme", "gfx1103"),
+    # RDNA 2: Navi 23 must precede Navi 22; "RX 6700S" also matches "RX 6700".
+    (r"RX 6750 GRE 10|RX 6800S|RX 6700S|RX 6650|RX 6600|PRO W6600|PRO W6650", "gfx1032"),
+    (r"RX 6850|RX 6800M|RX 6750|RX 6700", "gfx1031"),
+    (r"RX 6950|RX 6900|RX 6800|PRO W6800|PRO W6900|PRO V620", "gfx1030"),
+    (
+        r"6550S|RX 6550|RX 6500|RX 6450|RX 6400|RX 6300|PRO W6400|PRO W6500|PRO W6300",
+        "gfx1034",
+    ),
+    (r"Radeon Pro V520|Radeon Pro 5600M", "gfx1011"),
+    (r"RX 5700|RX 5600|Radeon Pro 5600 XT|Radeon Pro 5700|Radeon Pro W5700", "gfx1010"),
+    (r"RX 5500|RX 5300|Radeon Pro W5500|Radeon Pro W5300", "gfx1012"),
+]
+
+
+def _windows_amd_gfx_from_gpu_names() -> tuple[list[str], str | None]:
+    _ps = shutil.which("powershell") or shutil.which("pwsh")
+    if not _ps:
+        return [], None
+    try:
+        result = run_capture(
+            [
+                _ps,
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Get-CimInstance Win32_VideoController | Where-Object { "
+                "$_.Name -match 'AMD|Radeon' } | ForEach-Object { "
+                '"$($_.Name)|$($_.ConfigManagerErrorCode)" }',
+            ],
+            timeout = 15,
+        )
+    except Exception:
+        return [], None
+    if result.returncode != 0:
+        return [], None
+    _names = []
+    for _line in result.stdout.splitlines():
+        _name, _sep, _code = _line.strip().rpartition("|")
+        if not _sep:
+            _name, _code = _line.strip(), "0"
+        _name = _name.strip()
+        if _name and re.search(r"AMD|Radeon", _name, re.IGNORECASE) and _code.strip() in ("", "0"):
+            _names.append(_name)
+    _arches = [
+        a
+        for a in (
+            next((a for p, a in _WIN_GPU_NAME_ARCH_TABLE if re.search(p, n, re.IGNORECASE)), None)
+            for n in _names
+        )
+        if a
+    ]
+    if not _arches:
+        return [], None
+    if len(_arches) < len(_names):
+        return _arches, _arches[0]
+    _listing = "".join(f"Device #{i}\ngcnArchName: {a}\n" for i, a in enumerate(_arches))
+    return _arches, _pick_rocm_gfx_target(_listing)
+
+
 _WINDOWS_DISPLAY_CLASS_KEY = (
     r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
 )
@@ -3140,25 +3242,7 @@ def detect_host(*, probe_rocm_with_nvidia: bool = False) -> HostInfo:
         # Present without an arch stays ROCm (source build), as before.
         has_rocm = _rocm_seen
     elif is_windows and (probe_rocm_with_nvidia or not has_usable_nvidia):
-        # The HIP SDK sets HIP_PATH / ROCM_PATH but may not add its bin dir to PATH.
-        def _resolve_exe(name: str) -> str | None:
-            """Return full path to `name`, checking PATH then HIP_PATH/ROCM_PATH bin."""
-            found = shutil.which(name)
-            if found:
-                return found
-            for _env in ("HIP_PATH", "ROCM_PATH"):
-                _root = os.environ.get(_env)
-                if _root:
-                    _candidate = os.path.join(_root, "bin", f"{name}.exe")
-                    if os.path.isfile(_candidate):
-                        return _candidate
-            # AMD torch wheels ship hipInfo.exe beside python.exe, usable on driver-only hosts.
-            _venv_candidate = os.path.join(os.path.dirname(sys.executable), f"{name}.exe")
-            if os.path.isfile(_venv_candidate):
-                return _venv_candidate
-            return None
-
-        _exe = _resolve_exe("hipinfo")
+        _exe = _hip_sdk_hipinfo()
         try:
             _out = run_capture([_exe], timeout = 10).stdout if _exe else ""
         except Exception:
@@ -3168,6 +3252,17 @@ def detect_host(*, probe_rocm_with_nvidia: bool = False) -> HostInfo:
             has_rocm = True
             rocm_gfx_targets = _list_rocm_gfx_targets(_out)
             rocm_gfx_target = _pick_rocm_gfx_target(_out, hip_filtered = True)
+        elif (
+            not _hip_visible_device_mask_set()
+            # GPU_DEVICE_ORDINAL renumbers HIP devices too, so names cannot say which one is visible.
+            and not os.environ.get("GPU_DEVICE_ORDINAL", "").strip()
+            and windows_amd_gpu_in_registry()
+        ):
+            _named, _pick = _windows_amd_gfx_from_gpu_names()
+            if _pick:
+                has_rocm = True
+                rocm_gfx_targets = _named
+                rocm_gfx_target = _pick
         # amdhip64.dll alone is not GPU evidence: the HIP SDK installs without an AMD GPU.
 
     # Only probed with no usable NVIDIA and no ROCm, so "without_rocm" holds by construction.
@@ -3177,7 +3272,7 @@ def detect_host(*, probe_rocm_with_nvidia: bool = False) -> HostInfo:
         # Vulkan honours no HIP mask, so a caller-hidden GPU must not be auto-routed to it. Linux reads
         # ROCR only (sysfs probe); Windows reads all three since its probe is hipinfo, a HIP app.
         _amd_hidden_by_mask = (
-            _hip_visible_device_mask_set()
+            _hip_visible_device_mask_set() or bool(os.environ.get("GPU_DEVICE_ORDINAL", "").strip())
             if is_windows
             else os.environ.get("ROCR_VISIBLE_DEVICES") is not None
         )
@@ -10522,6 +10617,9 @@ def _should_prefer_vulkan_for_amd_igpu(host: HostInfo) -> bool:
         return False
     if not (host.has_rocm and not host.has_physical_nvidia):
         return False
+    # Following ROCm torch clears has_physical_nvidia, but Vulkan would still reach that card.
+    if host.physical_compute_caps or host.compute_caps:
+        return False
     if _hip_visible_device_mask_set() or _vulkan_visible_device_mask_set():
         return False
     targets = list(dict.fromkeys([*_host_rocm_gfx_targets(host), active]))
@@ -11040,6 +11138,84 @@ def _installed_torch_is_rocm() -> bool | None:
         return None
 
 
+_KFD_DEVICE = "/dev/kfd"
+_DRI_DIR = "/dev/dri"
+
+
+def _device_opens(path: str) -> bool:
+    """Real open: os.access ignores device-cgroup denials. Not for /dev/kfd: its open initialises KFD."""
+    try:
+        os.close(os.open(path, os.O_RDWR | getattr(os, "O_CLOEXEC", 0)))
+    except OSError:
+        return False
+    return True
+
+
+def _kfd_rocm_gfx_targets() -> list[str]:
+    """sysfs lists every GPU, but ROCr drops those whose render node this process cannot open."""
+    try:
+        nodes = sorted(
+            (p for p in _KFD_TOPOLOGY_NODES.iterdir() if p.name.isdigit()),
+            key = lambda p: int(p.name),
+        )
+    except OSError:
+        return []
+    targets: list[str] = []
+    for node in nodes:
+        try:
+            props = (node / "properties").read_text(encoding = "utf-8")
+        except (OSError, UnicodeDecodeError):
+            return []
+        version = re.search(r"\bgfx_target_version\s+(\d+)\b", props)
+        raw = int(version.group(1)) if version else 0
+        simd = re.search(r"\bsimd_count\s+(\d+)\b", props)
+        if (
+            not re.search(r"\bvendor_id\s+4098\b", props)
+            or raw <= 0
+            or (simd is not None and int(simd.group(1)) == 0)
+        ):
+            continue
+        render = re.search(r"\bdrm_render_minor\s+(\d+)\b", props)
+        if render is None or not _device_opens(os.path.join(_DRI_DIR, f"renderD{render.group(1)}")):
+            continue
+        major, minor, step = raw // 10000, (raw // 100) % 100, raw % 100
+        if minor > 9 or step > 15:
+            return []
+        targets.append(f"gfx{major}{minor}{step:x}")
+    return targets
+
+
+def _host_with_kernel_rocm(host: HostInfo) -> HostInfo:
+    """Explicit ROCm only: the bundle's own HIP runtime means a kernel-listed AMD GPU is enough."""
+    if host.has_rocm or not host.is_linux or not os.access(_KFD_DEVICE, os.R_OK | os.W_OK):
+        return host
+    if os.environ.get("ROCR_VISIBLE_DEVICES", "x").strip() in ("", "-1"):
+        return host
+    targets = _kfd_rocm_gfx_targets()
+    if not targets:
+        return host
+    # Targets are pre-mask: keep an arch only when no mask or override can move it.
+    masked = any(
+        os.environ.get(_v) is not None
+        for _v in ("ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES")
+    )
+    overridden = any(
+        _k.startswith("HSA_OVERRIDE_GFX_VERSION") and _v.strip() for _k, _v in os.environ.items()
+    )
+    target = (
+        None
+        if overridden or (masked and len(set(targets)) > 1)
+        else _pick_rocm_gfx_target("\n".join(targets))
+    )
+    return dataclasses_replace(
+        host,
+        has_rocm = True,
+        rocm_gfx_target = target,
+        rocm_gfx_targets = targets,
+        has_amd_gpu_without_rocm = False,
+    )
+
+
 def _rocm_torch_preferred() -> bool:
     if (os.environ.get("UNSLOTH_FORCE_ROCM_TORCH") or "").strip().lower() in (
         "1",
@@ -11087,7 +11263,7 @@ def route_backend_request(
         detected_host = host
     if backend == "rocm":
         detected_host = dataclasses_replace(
-            detected_host,
+            _host_with_kernel_rocm(detected_host),
             has_physical_nvidia = False,
             has_usable_nvidia = False,
         )

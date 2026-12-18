@@ -118,6 +118,7 @@ import {
   customProviderDefaultBaseUrl,
   connectionCheckNeedsModel,
   isCloudPresetProviderType,
+  FIRST_TOKEN_TIMEOUT_MAX_MINUTES,
   PROVIDER_MAX_OUTPUT_TOKENS_MIN,
   connectionApiFields,
   getExternalProviderApiKey,
@@ -434,6 +435,7 @@ export function resolveCodexPickerModels(
   return { catalog, selected };
 }
 
+type FirstTokenMode = "settings" | "custom" | "unlimited";
 
 export function ChatProvidersSettings({
   providers,
@@ -460,6 +462,9 @@ export function ChatProvidersSettings({
   const [baseUrlDraft, setBaseUrlDraft] = useState("");
   const [apiType, setApiType] = useState<ConnectionApiType>("chat_completions");
   const [maxOutputTokensDraft, setMaxOutputTokensDraft] = useState("");
+  const [firstTokenModeDraft, setFirstTokenModeDraft] =
+    useState<FirstTokenMode>("settings");
+  const [firstTokenMinutesDraft, setFirstTokenMinutesDraft] = useState("");
   // A pre-percent token limit, kept until a percent replaces it.
   const [legacyAutoCompactTokens, setLegacyAutoCompactTokens] = useState<
     number | null
@@ -541,6 +546,9 @@ export function ChatProvidersSettings({
     providerType !== "openai_codex" &&
     providerType !== "github_copilot" &&
     !decisionsOnly;
+  // A Remote Unsloth peer runs tool chats under its own waiting limit, so it keeps the app-wide one.
+  const supportsFirstTokenWait =
+    supportsAutoCompactTokens && providerType !== REMOTE_UNSLOTH_PROVIDER_TYPE;
   const autoCompactModels = useMemo(
     () => [...new Set([...selectedModelIds, ...parseManualModelIds(manualModelIds)])],
     [selectedModelIds, manualModelIds],
@@ -863,6 +871,8 @@ export function ChatProvidersSettings({
     if (seededProviderTypeRef.current === providerType) return;
     seededProviderTypeRef.current = providerType;
     setMaxOutputTokensDraft("");
+    setFirstTokenModeDraft("settings");
+    setFirstTokenMinutesDraft("");
     setLegacyAutoCompactTokens(null);
     setAutoCompactPercentDraft("");
     setAutoCompactByModelDraft({});
@@ -976,6 +986,8 @@ export function ChatProvidersSettings({
     setShowApiKey(false);
     setBaseUrlDraft("");
     setMaxOutputTokensDraft("");
+    setFirstTokenModeDraft("settings");
+    setFirstTokenMinutesDraft("");
     setLegacyAutoCompactTokens(null);
     setAutoCompactPercentDraft("");
     setAutoCompactByModelDraft({});
@@ -1080,6 +1092,16 @@ export function ChatProvidersSettings({
     return apiType === "systemone"
       ? (baseUrl?.replace(/\/systemone$/, "") ?? null)
       : baseUrl;
+  }
+
+  function parseFirstTokenMinutes(): number | null {
+    if (firstTokenModeDraft !== "custom") return firstTokenModeDraft === "unlimited" ? 0 : null;
+    const trimmed = firstTokenMinutesDraft.trim();
+    const value = Number(trimmed);
+    if (!/^\d+$/.test(trimmed) || value < 1 || value > FIRST_TOKEN_TIMEOUT_MAX_MINUTES) {
+      throw new Error(t("settings.chat.firstTokenRange"));
+    }
+    return value;
   }
 
   function parseMaxOutputTokens(input: string): number | null {
@@ -1499,6 +1521,9 @@ export function ChatProvidersSettings({
       const maxOutputTokens = supportsMaxOutputTokens
         ? parseMaxOutputTokens(maxOutputTokensDraft)
         : undefined;
+      const firstTokenTimeoutMinutes = supportsFirstTokenWait
+        ? (parseFirstTokenMinutes() ?? undefined)
+        : undefined;
       const autoCompactPercent = supportsAutoCompactTokens
         ? parseAutoCompactPercent(autoCompactPercentDraft)
         : null;
@@ -1517,6 +1542,7 @@ export function ChatProvidersSettings({
           ? []
           : pruneProviderModelIds(providerType, availableModels),
         maxOutputTokens,
+        firstTokenTimeoutMinutes,
         autoCompactPercent: autoCompactPercent ?? undefined,
         ...(Object.keys(autoCompactPercentByModel).length > 0
           ? { autoCompactPercentByModel }
@@ -1555,6 +1581,7 @@ export function ChatProvidersSettings({
           ? []
           : pruneProviderModelIds(providerType, availableModels),
         maxOutputTokens: created.max_output_tokens ?? undefined,
+        firstTokenTimeoutMinutes: created.first_token_timeout_minutes ?? undefined,
         autoCompactTokens: created.auto_compact_tokens ?? undefined,
         autoCompactPercent: normalizeAutoCompactPercent(created.auto_compact_percent),
         autoCompactPercentByModel: normalizeAutoCompactPercentByModel(
@@ -1709,6 +1736,10 @@ export function ChatProvidersSettings({
       const maxOutputTokens = supportsMaxOutputTokens
         ? parseMaxOutputTokens(maxOutputTokensDraft)
         : undefined;
+      // null clears the column back to the Settings limit.
+      const firstTokenTimeoutMinutes = supportsFirstTokenWait
+        ? parseFirstTokenMinutes()
+        : undefined;
       const autoCompactPercent = supportsAutoCompactTokens
         ? parseAutoCompactPercent(autoCompactPercentDraft)
         : undefined;
@@ -1730,6 +1761,7 @@ export function ChatProvidersSettings({
         availableModels: keepSavedModels ? undefined : availableModelsToSave,
         manualModels: keepSavedModels ? undefined : manualModelsToSave,
         maxOutputTokens,
+        firstTokenTimeoutMinutes,
         autoCompactPercent,
         autoCompactPercentByModel,
         ...(autoCompactPercent != null ? { autoCompactTokens: null } : {}),
@@ -1777,6 +1809,7 @@ export function ChatProvidersSettings({
           : availableModelsToSave,
         manualModels: updated.manual_models ?? manualModelsToSave,
         maxOutputTokens: updated.max_output_tokens ?? undefined,
+        firstTokenTimeoutMinutes: updated.first_token_timeout_minutes ?? undefined,
         autoCompactTokens: updated.auto_compact_tokens ?? undefined,
         autoCompactPercent: normalizeAutoCompactPercent(updated.auto_compact_percent),
         autoCompactPercentByModel: normalizeAutoCompactPercentByModel(
@@ -1944,6 +1977,7 @@ export function ChatProvidersSettings({
     // Folded settings that are in use must not hide behind the fold.
     setAdvancedOpen(
       provider.maxOutputTokens != null ||
+        provider.firstTokenTimeoutMinutes != null ||
         Object.keys(provider.extraHeaders ?? {}).length > 0 ||
         provider.reasoningConfig?.enabled === true ||
         provider.isReasoningModel === true ||
@@ -1973,6 +2007,11 @@ export function ChatProvidersSettings({
           ).toString(),
     );
     setLegacyAutoCompactTokens(provider.autoCompactTokens ?? null);
+    const firstTokenMinutes = provider.firstTokenTimeoutMinutes;
+    setFirstTokenModeDraft(
+      firstTokenMinutes == null ? "settings" : firstTokenMinutes === 0 ? "unlimited" : "custom",
+    );
+    setFirstTokenMinutesDraft(firstTokenMinutes ? String(firstTokenMinutes) : "");
     setAutoCompactPercentDraft(
       provider.autoCompactPercent == null
         ? ""
@@ -2248,6 +2287,349 @@ export function ChatProvidersSettings({
   );
 
   if (page === "form") {
+    const advancedSettings = !isCopilotSubscription && (
+      <Collapsible
+        open={advancedOpen}
+        onOpenChange={setAdvancedOpen}
+        className="overflow-hidden"
+      >
+        <CollapsibleTrigger className="group/advanced flex items-center gap-1 rounded-md py-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">
+          Advanced settings
+          <HugeiconsIcon
+            icon={ChevronDownStandardIcon}
+            className="size-3.5 -rotate-90 transition-transform group-data-[state=open]/advanced:rotate-0"
+          />
+        </CollapsibleTrigger>
+        <CollapsibleContent>
+        <div>
+          {supportsMaxOutputTokens ? (
+            <div className="grid grid-cols-[minmax(140px,1fr)_minmax(0,calc(320px*var(--ui-space-scale,1)))] items-start gap-4 py-3 @max-[520px]:grid-cols-1">
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <Label
+                  htmlFor="provider-max-output-tokens"
+                  className="text-sm font-medium"
+                >
+                  Max Tokens limit
+                </Label>
+                <p
+                  id="provider-max-output-tokens-help"
+                  className="text-xs leading-snug text-muted-foreground"
+                >
+                  {externalMaxTokensUnboundedAtMax(providerType, null)
+                    ? "Caps Max Tokens for this connection. Blank lets Max use whatever the model's context window leaves after the prompt."
+                    : "Caps Max Tokens for this connection. Blank uses the model's published output limit, or 32,768 when it has none."}
+                </p>
+              </div>
+              <div className="mt-[var(--ui-title-cap-inset)] flex min-w-0 flex-col gap-1.5 @max-[520px]:mt-0">
+                {/* Text, not type=number: that blanks "131,072" and silently clears the override. */}
+                <Input
+                  id="provider-max-output-tokens"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={maxOutputTokensDraft}
+                  onChange={(event) =>
+                    setMaxOutputTokensDraft(event.target.value)
+                  }
+                  placeholder="Model's limit"
+                  aria-describedby="provider-max-output-tokens-help provider-max-output-tokens-warning"
+                  className="h-9 text-sm"
+                />
+                <p
+                  id="provider-max-output-tokens-warning"
+                  className="text-xs leading-snug text-amber-700 dark:text-amber-400"
+                >
+                  Requests may fail if the provider rejects this value.
+                </p>
+              </div>
+            </div>
+          ) : null}
+          {supportsFirstTokenWait ? (
+            <div className="grid grid-cols-[minmax(140px,1fr)_minmax(0,calc(320px*var(--ui-space-scale,1)))] items-start gap-4 py-3 @max-[520px]:grid-cols-1">
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <Label
+                  htmlFor="provider-first-token-wait"
+                  className="text-sm font-medium"
+                >
+                  {t("settings.chat.firstTokenLabel")}
+                </Label>
+                <p
+                  id="provider-first-token-wait-help"
+                  className="text-xs leading-snug text-muted-foreground"
+                >
+                  {t("settings.apiKeys.firstTokenWait.description")}
+                </p>
+              </div>
+              <div className="mt-[var(--ui-title-cap-inset)] flex min-w-0 flex-wrap items-center gap-2 @max-[520px]:mt-0">
+                <Select
+                  value={firstTokenModeDraft}
+                  onValueChange={(value) =>
+                    setFirstTokenModeDraft(value as FirstTokenMode)
+                  }
+                >
+                  <SelectTrigger
+                    id="provider-first-token-wait"
+                    aria-describedby="provider-first-token-wait-help"
+                    className="h-9 min-w-0 flex-1 text-sm"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="settings">
+                      {t("settings.apiKeys.firstTokenWait.useSettings")}
+                    </SelectItem>
+                    <SelectItem value="custom">
+                      {t("settings.chat.firstTokenCustom")}
+                    </SelectItem>
+                    <SelectItem value="unlimited">
+                      {t("settings.chat.firstTokenUnlimited")}
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+                {firstTokenModeDraft === "custom" ? (
+                  <>
+                    <Input
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="off"
+                      value={firstTokenMinutesDraft}
+                      onChange={(event) => setFirstTokenMinutesDraft(event.target.value)}
+                      aria-label={t("settings.chat.firstTokenMinutes")}
+                      placeholder="60"
+                      className="h-9 w-24 text-sm"
+                    />
+                    <p className="basis-full text-xs text-muted-foreground">
+                      {t("settings.chat.firstTokenRange")}
+                    </p>
+                  </>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+
+          {providerType !== "openai_codex" ? (
+            <div className="grid grid-cols-[minmax(140px,1fr)_minmax(0,calc(320px*var(--ui-space-scale,1)))] items-start gap-4 py-3 @max-[520px]:grid-cols-1">
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <Label
+                  htmlFor="provider-extra-headers"
+                  className="text-sm font-medium"
+                >
+                  Extra headers
+                </Label>
+                <p
+                  id="provider-extra-headers-help"
+                  className="text-xs leading-snug text-muted-foreground"
+                >
+                  One per line, as Name: value. {"{{CHAT_SESSION_ID}}"} is the open chat.
+                </p>
+              </div>
+              <Textarea
+                id="provider-extra-headers"
+                value={extraHeadersDraft}
+                onChange={(event) => setExtraHeadersDraft(event.target.value)}
+                placeholder={"X-Title: Unsloth\nX-Session-Id: {{CHAT_SESSION_ID}}"}
+                aria-describedby="provider-extra-headers-help"
+                className="min-h-20 font-mono text-xs md:text-xs"
+              />
+            </div>
+          ) : null}
+
+          {providerType === "llama_cpp" ? (
+            <div className="flex items-start justify-between gap-4 py-3">
+              <div className="space-y-1">
+                <Label
+                  htmlFor="provider-auto-reload-models"
+                  className="text-sm font-medium"
+                >
+                  Reload models automatically on connect
+                </Label>
+                <p
+                  id="provider-auto-reload-models-help"
+                  className="text-xs text-muted-foreground"
+                >
+                  Refresh once on connect and after a disconnect while Unsloth is open.
+                  New model IDs are enabled automatically. Saved in this browser.
+                </p>
+              </div>
+              <Switch
+                className="mt-[var(--ui-title-cap-inset)]"
+                id="provider-auto-reload-models"
+                checked={autoReloadModels}
+                onCheckedChange={setAutoReloadModels}
+                aria-describedby="provider-auto-reload-models-help"
+              />
+            </div>
+          ) : null}
+          {providerType === "openai_codex" ||
+          autoTicksNewlyListedModels({ providerType }) ? (
+            <div className="flex items-start justify-between gap-4 py-3">
+              <div className="space-y-1">
+                <Label
+                  htmlFor="provider-new-model-check"
+                  className="text-sm font-medium"
+                >
+                  Check for new models
+                </Label>
+                <p
+                  id="provider-new-model-check-help"
+                  className="text-xs text-muted-foreground"
+                >
+                  {newModelCheckDraft === "off"
+                    ? "New models stay unticked."
+                    : "New models are ticked for you. Saved in this browser."}
+                </p>
+              </div>
+              <Select
+                value={newModelCheckDraft}
+                onValueChange={(value) => {
+                  if (isNewModelCheckInterval(value)) setNewModelCheckDraft(value);
+                }}
+              >
+                <SelectTrigger
+                  id="provider-new-model-check"
+                  className="mt-[var(--ui-title-cap-inset)] w-36 shrink-0"
+                  aria-describedby="provider-new-model-check-help"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {NEW_MODEL_CHECK_INTERVALS.map((interval) => (
+                    <SelectItem key={interval} value={interval}>
+                      {NEW_MODEL_CHECK_LABELS[interval]}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          ) : null}
+
+          {showCustomReasoning ? (
+            <>
+              <div className="grid grid-cols-[minmax(140px,1fr)_minmax(0,calc(320px*var(--ui-space-scale,1)))] items-start gap-4 py-3 @max-[520px]:grid-cols-1">
+                <div className="flex min-w-0 flex-col gap-0.5">
+                  <Label htmlFor="provider-reasoning-support" className="text-sm font-medium">
+                    Reasoning support
+                  </Label>
+                  <p id="provider-reasoning-support-help" className="text-xs leading-snug text-muted-foreground">
+                    Turn on only if this endpoint accepts reasoning controls.
+                  </p>
+                </div>
+                <label htmlFor="provider-reasoning-support" className="flex cursor-pointer items-center gap-2 text-sm">
+                  <Checkbox
+                    id="provider-reasoning-support"
+                    checked={reasoningConfig?.enabled === true}
+                    aria-describedby="provider-reasoning-support-help"
+                    onCheckedChange={(checked) => setReasoningConfig({
+                      enabled: checked === true,
+                      style: reasoningConfig?.style ?? "reasoning_effort",
+                    })}
+                  />
+                  Enable reasoning controls
+                </label>
+              </div>
+              {reasoningConfig?.enabled ? (
+                <div className="grid grid-cols-[minmax(140px,1fr)_minmax(0,calc(320px*var(--ui-space-scale,1)))] items-start gap-4 py-3 @max-[520px]:grid-cols-1">
+                  <div className="flex min-w-0 flex-col gap-0.5">
+                    <Label htmlFor="provider-reasoning-style" className="text-sm font-medium">
+                      Reasoning parameter style
+                    </Label>
+                    <p className="text-xs leading-snug text-muted-foreground">
+                      The request format your endpoint supports.
+                    </p>
+                  </div>
+                  <div className="mt-[var(--ui-title-cap-inset)] flex min-w-0 flex-col gap-1.5 @max-[520px]:mt-0">
+                    <Select
+                      value={reasoningConfig.style}
+                      onValueChange={(style) => setReasoningConfig({
+                        enabled: true,
+                        style: style as CustomReasoningConfig["style"],
+                      })}
+                    >
+                      <SelectTrigger id="provider-reasoning-style" className="h-9 w-full text-sm" aria-describedby="provider-reasoning-style-help">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="reasoning_effort">reasoning_effort</SelectItem>
+                        <SelectItem value="reasoning">reasoning (enabled / effort)</SelectItem>
+                        <SelectItem value="thinking">thinking (enabled / disabled)</SelectItem>
+                        <SelectItem value="chat_template_kwargs.enable_thinking">chat_template_kwargs.enable_thinking</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <p id="provider-reasoning-style-help" className="text-xs leading-snug text-muted-foreground">
+                      {reasoningConfig.style === "reasoning_effort"
+                        ? 'Thinking off sends reasoning_effort: "none".'
+                        : reasoningConfig.style === "reasoning"
+                          ? "Thinking off sends reasoning: { enabled: false }."
+                          : reasoningConfig.style === "thinking"
+                            ? 'Thinking off sends thinking: { type: "disabled" }.'
+                            : "Thinking off sends chat_template_kwargs: { enable_thinking: false }."}
+                    </p>
+                  </div>
+                </div>
+              ) : null}
+            </>
+          ) : null}
+          {showCustomReasoning ? (
+            <div className="flex items-start justify-between gap-4 py-3">
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <Label
+                  htmlFor="provider-request-usage"
+                  className="text-sm font-medium"
+                >
+                  {t("settings.apiKeys.requestUsage.label")}
+                </Label>
+                <p
+                  id="provider-request-usage-help"
+                  className="text-xs leading-snug text-muted-foreground"
+                >
+                  {t("settings.apiKeys.requestUsage.description")}
+                </p>
+              </div>
+              <Switch
+                className="mt-[var(--ui-title-cap-inset)]"
+                id="provider-request-usage"
+                checked={requestUsage}
+                onCheckedChange={setRequestUsage}
+                aria-describedby="provider-request-usage-help"
+              />
+            </div>
+          ) : null}
+          {showReasoningToggle ? (
+            <div className="grid grid-cols-[minmax(140px,1fr)_minmax(0,calc(320px*var(--ui-space-scale,1)))] items-center gap-4 py-3 @max-[520px]:grid-cols-1">
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <Label
+                  htmlFor="provider-is-reasoning"
+                  className="text-sm font-medium"
+                >
+                  Unrecognized reasoning model
+                </Label>
+                <p className="text-xs leading-snug text-muted-foreground">
+                  Known models like Qwen3 and gpt-oss are detected
+                  automatically. Turn on to show a Thinking switch for any
+                  other model.
+                </p>
+              </div>
+              <label
+                htmlFor="provider-is-reasoning"
+                className="flex cursor-pointer items-center gap-2 text-sm"
+              >
+                <Checkbox
+                  id="provider-is-reasoning"
+                  checked={isReasoningModel}
+                  onCheckedChange={(checked) =>
+                    setIsReasoningModel(checked === true)
+                  }
+                />
+                Show a Thinking switch
+              </label>
+            </div>
+          ) : null}
+        </div>
+        </CollapsibleContent>
+      </Collapsible>
+    );
+
     return (
       <div ref={pageTopRef} className="@container -mt-3 flex shrink-0 flex-col gap-2">
         <header className="flex items-center gap-2 pr-8">
@@ -2738,286 +3120,7 @@ export function ChatProvidersSettings({
             </div>
           ) : null}
 
-          {!isCopilotSubscription && (
-          <Collapsible
-            open={advancedOpen}
-            onOpenChange={setAdvancedOpen}
-            className="overflow-hidden"
-          >
-            <CollapsibleTrigger className="group/advanced flex items-center gap-1 rounded-md py-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">
-              Advanced settings
-              <HugeiconsIcon
-                icon={ChevronDownStandardIcon}
-                className="size-3.5 -rotate-90 transition-transform group-data-[state=open]/advanced:rotate-0"
-              />
-            </CollapsibleTrigger>
-            <CollapsibleContent>
-            <div>
-              {supportsMaxOutputTokens ? (
-                <div className="grid grid-cols-[minmax(140px,1fr)_minmax(0,calc(320px*var(--ui-space-scale,1)))] items-start gap-4 py-3 @max-[520px]:grid-cols-1">
-                  <div className="flex min-w-0 flex-col gap-0.5">
-                    <Label
-                      htmlFor="provider-max-output-tokens"
-                      className="text-sm font-medium"
-                    >
-                      Max Tokens limit
-                    </Label>
-                    <p
-                      id="provider-max-output-tokens-help"
-                      className="text-xs leading-snug text-muted-foreground"
-                    >
-                      {externalMaxTokensUnboundedAtMax(providerType, null)
-                        ? "Caps Max Tokens for this connection. Blank lets Max use whatever the model's context window leaves after the prompt."
-                        : "Caps Max Tokens for this connection. Blank uses the model's published output limit, or 32,768 when it has none."}
-                    </p>
-                  </div>
-                  <div className="mt-[var(--ui-title-cap-inset)] flex min-w-0 flex-col gap-1.5 @max-[520px]:mt-0">
-                    {/* Text, not type=number: that blanks "131,072" and silently clears the override. */}
-                    <Input
-                      id="provider-max-output-tokens"
-                      type="text"
-                      inputMode="numeric"
-                      autoComplete="off"
-                      spellCheck={false}
-                      value={maxOutputTokensDraft}
-                      onChange={(event) =>
-                        setMaxOutputTokensDraft(event.target.value)
-                      }
-                      placeholder="Model's limit"
-                      aria-describedby="provider-max-output-tokens-help provider-max-output-tokens-warning"
-                      className="h-9 text-sm"
-                    />
-                    <p
-                      id="provider-max-output-tokens-warning"
-                      className="text-xs leading-snug text-amber-700 dark:text-amber-400"
-                    >
-                      Requests may fail if the provider rejects this value.
-                    </p>
-                  </div>
-                </div>
-              ) : null}
-
-              {providerType !== "openai_codex" ? (
-                <div className="grid grid-cols-[minmax(140px,1fr)_minmax(0,calc(320px*var(--ui-space-scale,1)))] items-start gap-4 py-3 @max-[520px]:grid-cols-1">
-                  <div className="flex min-w-0 flex-col gap-0.5">
-                    <Label
-                      htmlFor="provider-extra-headers"
-                      className="text-sm font-medium"
-                    >
-                      Extra headers
-                    </Label>
-                    <p
-                      id="provider-extra-headers-help"
-                      className="text-xs leading-snug text-muted-foreground"
-                    >
-                      One per line, as Name: value. {"{{CHAT_SESSION_ID}}"} is the open chat.
-                    </p>
-                  </div>
-                  <Textarea
-                    id="provider-extra-headers"
-                    value={extraHeadersDraft}
-                    onChange={(event) => setExtraHeadersDraft(event.target.value)}
-                    placeholder={"X-Title: Unsloth\nX-Session-Id: {{CHAT_SESSION_ID}}"}
-                    aria-describedby="provider-extra-headers-help"
-                    className="min-h-20 font-mono text-xs md:text-xs"
-                  />
-                </div>
-              ) : null}
-
-              {providerType === "llama_cpp" ? (
-                <div className="flex items-start justify-between gap-4 py-3">
-                  <div className="space-y-1">
-                    <Label
-                      htmlFor="provider-auto-reload-models"
-                      className="text-sm font-medium"
-                    >
-                      Reload models automatically on connect
-                    </Label>
-                    <p
-                      id="provider-auto-reload-models-help"
-                      className="text-xs text-muted-foreground"
-                    >
-                      Refresh once on connect and after a disconnect while Unsloth is open.
-                      New model IDs are enabled automatically. Saved in this browser.
-                    </p>
-                  </div>
-                  <Switch
-                    className="mt-[var(--ui-title-cap-inset)]"
-                    id="provider-auto-reload-models"
-                    checked={autoReloadModels}
-                    onCheckedChange={setAutoReloadModels}
-                    aria-describedby="provider-auto-reload-models-help"
-                  />
-                </div>
-              ) : null}
-              {providerType === "openai_codex" ||
-              autoTicksNewlyListedModels({ providerType }) ? (
-                <div className="flex items-start justify-between gap-4 py-3">
-                  <div className="space-y-1">
-                    <Label
-                      htmlFor="provider-new-model-check"
-                      className="text-sm font-medium"
-                    >
-                      Check for new models
-                    </Label>
-                    <p
-                      id="provider-new-model-check-help"
-                      className="text-xs text-muted-foreground"
-                    >
-                      {newModelCheckDraft === "off"
-                        ? "New models stay unticked."
-                        : "New models are ticked for you. Saved in this browser."}
-                    </p>
-                  </div>
-                  <Select
-                    value={newModelCheckDraft}
-                    onValueChange={(value) => {
-                      if (isNewModelCheckInterval(value)) setNewModelCheckDraft(value);
-                    }}
-                  >
-                    <SelectTrigger
-                      id="provider-new-model-check"
-                      className="mt-[var(--ui-title-cap-inset)] w-36 shrink-0"
-                      aria-describedby="provider-new-model-check-help"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {NEW_MODEL_CHECK_INTERVALS.map((interval) => (
-                        <SelectItem key={interval} value={interval}>
-                          {NEW_MODEL_CHECK_LABELS[interval]}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              ) : null}
-
-              {showCustomReasoning ? (
-                <>
-                  <div className="grid grid-cols-[minmax(140px,1fr)_minmax(0,calc(320px*var(--ui-space-scale,1)))] items-start gap-4 py-3 @max-[520px]:grid-cols-1">
-                    <div className="flex min-w-0 flex-col gap-0.5">
-                      <Label htmlFor="provider-reasoning-support" className="text-sm font-medium">
-                        Reasoning support
-                      </Label>
-                      <p id="provider-reasoning-support-help" className="text-xs leading-snug text-muted-foreground">
-                        Turn on only if this endpoint accepts reasoning controls.
-                      </p>
-                    </div>
-                    <label htmlFor="provider-reasoning-support" className="flex cursor-pointer items-center gap-2 text-sm">
-                      <Checkbox
-                        id="provider-reasoning-support"
-                        checked={reasoningConfig?.enabled === true}
-                        aria-describedby="provider-reasoning-support-help"
-                        onCheckedChange={(checked) => setReasoningConfig({
-                          enabled: checked === true,
-                          style: reasoningConfig?.style ?? "reasoning_effort",
-                        })}
-                      />
-                      Enable reasoning controls
-                    </label>
-                  </div>
-                  {reasoningConfig?.enabled ? (
-                    <div className="grid grid-cols-[minmax(140px,1fr)_minmax(0,calc(320px*var(--ui-space-scale,1)))] items-start gap-4 py-3 @max-[520px]:grid-cols-1">
-                      <div className="flex min-w-0 flex-col gap-0.5">
-                        <Label htmlFor="provider-reasoning-style" className="text-sm font-medium">
-                          Reasoning parameter style
-                        </Label>
-                        <p className="text-xs leading-snug text-muted-foreground">
-                          The request format your endpoint supports.
-                        </p>
-                      </div>
-                      <div className="mt-[var(--ui-title-cap-inset)] flex min-w-0 flex-col gap-1.5 @max-[520px]:mt-0">
-                        <Select
-                          value={reasoningConfig.style}
-                          onValueChange={(style) => setReasoningConfig({
-                            enabled: true,
-                            style: style as CustomReasoningConfig["style"],
-                          })}
-                        >
-                          <SelectTrigger id="provider-reasoning-style" className="h-9 w-full text-sm" aria-describedby="provider-reasoning-style-help">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="reasoning_effort">reasoning_effort</SelectItem>
-                            <SelectItem value="reasoning">reasoning (enabled / effort)</SelectItem>
-                            <SelectItem value="thinking">thinking (enabled / disabled)</SelectItem>
-                            <SelectItem value="chat_template_kwargs.enable_thinking">chat_template_kwargs.enable_thinking</SelectItem>
-                          </SelectContent>
-                        </Select>
-                        <p id="provider-reasoning-style-help" className="text-xs leading-snug text-muted-foreground">
-                          {reasoningConfig.style === "reasoning_effort"
-                            ? 'Thinking off sends reasoning_effort: "none".'
-                            : reasoningConfig.style === "reasoning"
-                              ? "Thinking off sends reasoning: { enabled: false }."
-                              : reasoningConfig.style === "thinking"
-                                ? 'Thinking off sends thinking: { type: "disabled" }.'
-                                : "Thinking off sends chat_template_kwargs: { enable_thinking: false }."}
-                        </p>
-                      </div>
-                    </div>
-                  ) : null}
-                </>
-              ) : null}
-              {showCustomReasoning ? (
-                <div className="flex items-start justify-between gap-4 py-3">
-                  <div className="flex min-w-0 flex-col gap-0.5">
-                    <Label
-                      htmlFor="provider-request-usage"
-                      className="text-sm font-medium"
-                    >
-                      {t("settings.apiKeys.requestUsage.label")}
-                    </Label>
-                    <p
-                      id="provider-request-usage-help"
-                      className="text-xs leading-snug text-muted-foreground"
-                    >
-                      {t("settings.apiKeys.requestUsage.description")}
-                    </p>
-                  </div>
-                  <Switch
-                    className="mt-[var(--ui-title-cap-inset)]"
-                    id="provider-request-usage"
-                    checked={requestUsage}
-                    onCheckedChange={setRequestUsage}
-                    aria-describedby="provider-request-usage-help"
-                  />
-                </div>
-              ) : null}
-              {showReasoningToggle ? (
-                <div className="grid grid-cols-[minmax(140px,1fr)_minmax(0,calc(320px*var(--ui-space-scale,1)))] items-center gap-4 py-3 @max-[520px]:grid-cols-1">
-                  <div className="flex min-w-0 flex-col gap-0.5">
-                    <Label
-                      htmlFor="provider-is-reasoning"
-                      className="text-sm font-medium"
-                    >
-                      Unrecognized reasoning model
-                    </Label>
-                    <p className="text-xs leading-snug text-muted-foreground">
-                      Known models like Qwen3 and gpt-oss are detected
-                      automatically. Turn on to show a Thinking switch for any
-                      other model.
-                    </p>
-                  </div>
-                  <label
-                    htmlFor="provider-is-reasoning"
-                    className="flex cursor-pointer items-center gap-2 text-sm"
-                  >
-                    <Checkbox
-                      id="provider-is-reasoning"
-                      checked={isReasoningModel}
-                      onCheckedChange={(checked) =>
-                        setIsReasoningModel(checked === true)
-                      }
-                    />
-                    Show a Thinking switch
-                  </label>
-                </div>
-              ) : null}
-            </div>
-            </CollapsibleContent>
-          </Collapsible>
-          )}
+          {!isCodexSubscription && advancedSettings}
 
           {isCopilotSubscription ? (
             <GitHubCopilotConnect
@@ -3188,6 +3291,7 @@ export function ChatProvidersSettings({
                     )}
                   </div>
                 </div>
+                {isCodexSubscription && advancedSettings}
                 {formCheck && !keyRejected ? (
                   <div
                     role={formCheck.state === "error" ? "alert" : "status"}

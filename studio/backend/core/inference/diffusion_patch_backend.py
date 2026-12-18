@@ -7,12 +7,10 @@ from __future__ import annotations
 
 from typing import Any, Callable, Optional
 
-# Memoised: resolution can import unsloth, too heavy per call.
 _HELPERS: Optional[dict] = None
 
 
 def _retry_could_help(exc: BaseException) -> bool:
-    """Whether importing unsloth could fix exc; it is costly, so only try where it can succeed."""
     import importlib.util
     import os
     import sys
@@ -36,7 +34,7 @@ def _retry_could_help(exc: BaseException) -> bool:
 
 
 def _helpers() -> Optional[dict]:
-    """Retries the unsloth import once, only with torch loaded and a supported accelerator; needed since UNSLOTH_IS_PRESENT gates zoo; importing costs ~940 MB."""
+    """Sets UNSLOTH_IS_PRESENT; importing unsloth would change LTX-2.3 prompt embeddings via process-wide patches."""
     global _HELPERS
     if _HELPERS is not None:
         return _HELPERS or None
@@ -52,10 +50,8 @@ def _helpers() -> Optional[dict]:
         except Exception as exc:  # noqa: BLE001 - no unsloth_zoo / no-GPU host -> skip the patch
             if attempt or not _retry_could_help(exc):
                 break
-            try:
-                import unsloth  # noqa: F401 - sets UNSLOTH_IS_PRESENT for the retry
-            except Exception:  # noqa: BLE001 - not installed / no accelerator: give up quietly
-                break
+            import os
+            os.environ.setdefault("UNSLOTH_IS_PRESENT", "1")
     _HELPERS = {}
     return None
 
