@@ -124,6 +124,8 @@ def _host(
     monkeypatch.setattr(dm, "_windows_commit_headroom_mib", lambda: int(available_mib))
     monkeypatch.setattr(dm, "_PIN_RESERVE_MIN_BYTES", floor_mib * MIB)
     monkeypatch.setattr(worker, "_OWN_PARTIAL_MIN_BYTES", MIB, raising = False)
+    # Earlier tests that drive the worker loop in-process leave their real RSS in this global.
+    monkeypatch.setattr(worker, "_SERVER_ANON_MIB", [None])
 
 
 def _mapped_count(model):
