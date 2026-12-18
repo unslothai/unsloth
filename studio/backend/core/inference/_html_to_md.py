@@ -1894,7 +1894,7 @@ class _MarkdownRenderer(HTMLParser):
                 self._seg_dropped_start = self._dropped_chars
                 self._seg_heading_texts = []
                 parent = self._open_serials[-2] if len(self._open_serials) > 1 else -1
-                self._scope_sig = (_scope_signature(attr_dict), parent, _is_post_markup(attr_dict))
+                self._scope_sig = (_scope_signature(attr_dict), parent, _post_markup(attr_dict))
             self._scope_depth += 1
         if self._hidden_marks:
             return False
@@ -2675,22 +2675,38 @@ class _MarkdownRenderer(HTMLParser):
 _POST_ITEMTYPES = frozenset({"comment", "discussionforumposting", "answer", "question"})
 _POST_ITEMPROPS = frozenset({"comment", "answer", "suggestedanswer", "acceptedanswer"})
 _POST_CLASS_WORDS = frozenset({"message", "comment", "reply", "answer"})
-# data-thread-id, data-comment-id: a post id alone also fits a blog's post cards
-_POST_DATA_WORDS = frozenset({"thread", "topic", "discussion", "comment", "reply"})
 _CLASS_WORD = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
+# a thread id, or a comment or reply id, marks a post; a post id alone also fits a blog's post cards
+_THREAD_ID_ATTRS = (
+    "data-thread-id",
+    "data-threadid",
+    "data-topic-id",
+    "data-topicid",
+    "data-discussion-id",
+)
+_COMMENT_ID_ATTRS = ("data-comment-id", "data-commentid", "data-reply-id", "data-replyid")
+_POST_ID_ATTRS = ("data-post-id", "data-postid", *_COMMENT_ID_ATTRS)
+
+
+def _post_markup(attrs: dict) -> tuple[bool, str, str]:
+    """whether a scope element is marked up as one post of a thread, and its thread id and post id if it names them"""
+    thread_id = next((attrs[name] for name in _THREAD_ID_ATTRS if attrs.get(name)), "")
+    post_id = next((attrs[name] for name in _POST_ID_ATTRS if attrs.get(name)), "")
+    return (
+        bool(thread_id)
+        or any(attrs.get(name) for name in _COMMENT_ID_ATTRS)
+        or _is_post_markup(attrs),
+        thread_id,
+        post_id,
+    )
 
 
 def _is_post_markup(attrs: dict) -> bool:
-    """whether a scope element is marked up as one post of a thread; a shared class alone also fits story cards"""
+    """whether schema.org or class words mark a scope element as a post; a shared class alone also fits story cards"""
     itemtype = (attrs.get("itemtype") or "").rstrip("/").rpartition("/")[2]
     if itemtype.casefold() in _POST_ITEMTYPES:
         return True
     if not _POST_ITEMPROPS.isdisjoint((attrs.get("itemprop") or "").casefold().split()):
-        return True
-    if any(
-        name.startswith("data-") and not _POST_DATA_WORDS.isdisjoint(re.split(r"[-_]", name))
-        for name in attrs
-    ):
         return True
     # message--post, CommentPost and post-reply all name a post by one of their words
     words = _CLASS_WORD.findall(attrs.get("class") or "")
@@ -2988,9 +3004,10 @@ def _thread_posts(segments: list, best_at: int) -> list:
     for seg in segments:
         if seg is not best and not _same_thread(best, seg):
             continue
-        text = _untracked_links(seg[3])
-        if text not in seen:
-            seen.add(text)
+        # distinct post ids are distinct posts even when their words match
+        copy = (seg[4][2][2], _untracked_links(seg[3]))
+        if copy not in seen:
+            seen.add(copy)
             posts.append(seg)
     return posts
 
@@ -3010,9 +3027,16 @@ def _is_thread_pair(segments: list) -> bool:
 
 
 def _same_thread(best: tuple, other: tuple) -> bool:
-    (_, _, _, _, (shape0, parent0, post0), _, _) = best
-    (_, _, _, _, (shape1, parent1, post1), _, _) = other
-    return post0 and post1 and parent0 == parent1 and _shares_markup(shape0, shape1)
+    (_, _, _, _, (shape0, parent0, (post0, thread0, _)), _, _) = best
+    (_, _, _, _, (shape1, parent1, (post1, thread1, _)), _, _) = other
+    return (
+        post0
+        and post1
+        and parent0 == parent1
+        # a post of another thread on the same page is not a reply
+        and not (thread0 and thread1 and thread0 != thread1)
+        and _shares_markup(shape0, shape1)
+    )
 
 
 def _shares_markup(shape0: tuple, shape1: tuple) -> bool:

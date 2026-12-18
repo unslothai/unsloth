@@ -2720,6 +2720,56 @@ def test_thread_keeps_one_copy_of_a_post_that_differs_only_by_tracking(utm):
     assert out.count("Back up the VMs first") == 1
 
 
+@pytest.mark.parametrize("attr", ["data-comment-count='{}'", "data-topic='topic-{}'"])
+@pytest.mark.parametrize("wrap_main", [False, True])
+def test_story_cards_with_comment_counts_or_topics_are_not_a_thread(attr, wrap_main):
+    story = "The main story paragraph with the real details readers came for. " * 8
+    cards = "".join(
+        f"<article class='story' {attr.format(i)}><p>Related: another story {i} "
+        "about something else entirely, read more here.</p></article>"
+        for i in range(3)
+    )
+    body = f"<div><article class='story' {attr.format(9)}><p>{story}</p></article>{cards}</div>"
+    if wrap_main:
+        body = f"<main>{body}</main>"
+    out = html_to_markdown(f"<body>{body}</body>", main_content = True)
+    assert "The main story paragraph" in out
+    assert "Related: another story" not in out
+
+
+def _forum_posts(posts, wrap_main):
+    articles = "".join(
+        f"<article class='forum-post' data-thread-id='{thread}' data-post-id='{post}'><p>{text}</p></article>"
+        for thread, post, text in posts
+    )
+    body = f"<div>{articles}</div>"
+    if wrap_main:
+        body = f"<main>{body}</main>"
+    return f"<body>{body}</body>"
+
+
+@pytest.mark.parametrize("wrap_main", [False, True])
+def test_post_of_another_thread_is_not_a_reply(wrap_main):
+    answer = "Bind the card to vfio-pci before the VM starts and add the vfio modules. " * 12
+    posts = [
+        (7, 1, answer),
+        (7, 2, "Reply in thread seven: that fixed it for me."),
+        (8, 3, "Post from thread eight about a different problem."),
+    ]
+    out = html_to_markdown(_forum_posts(posts, wrap_main), main_content = True)
+    assert "Reply in thread seven" in out
+    assert "thread eight" not in out
+
+
+@pytest.mark.parametrize("wrap_main", [False, True])
+def test_identical_replies_with_their_own_post_ids_are_both_kept(wrap_main):
+    answer = "Bind the card to vfio-pci before the VM starts and add the vfio modules. " * 12
+    reply = "+1, same problem here on my host too."
+    posts = [(7, 1, answer), (7, 2, reply), (7, 3, reply)]
+    out = html_to_markdown(_forum_posts(posts, wrap_main), main_content = True)
+    assert out.count(reply) == 2
+
+
 def test_teaser_article_under_another_parent_is_not_a_thread_post():
     post = "The main story paragraph with the real details readers came for. " * 8
     teaser = "Related: another story you might like about something else entirely."
