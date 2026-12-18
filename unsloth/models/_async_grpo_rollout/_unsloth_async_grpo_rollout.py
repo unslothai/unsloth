@@ -132,11 +132,14 @@ def wrap_generate_loop(original):
                     value = await get_reward()
             else:
                 value = await event_loop.run_in_executor(self._tool_pool, get_reward)
-            self._rates["env/reward_s"][0] += time.monotonic() - t0
+            elapsed = time.monotonic() - t0
 
             async def read_reward():
                 # TRL's loop calls this once, after the task finished, in place of grading.
                 restore(env, previous)
+                # Added here, not when grading ends: TRL pushes and clears its rates between the two, and
+                # adds this rate's count right after this call.
+                self._rates["env/reward_s"][0] += elapsed
                 counters = getattr(self, "_counters", None)
                 if counters is not None:
                     counters[METRIC] = counters.get(METRIC, 0) + 1
