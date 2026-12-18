@@ -98,6 +98,19 @@ def _pinned_host_ram(monkeypatch):
     monkeypatch.setattr(LlamaCppBackend, "_cgroup_memory_limit_mib", staticmethod(lambda: None))
 
 
+# iGPU budgets are capped by available host RAM (#24261); pin it so runner RAM can't shift picks.
+_PINNED_HOST_AVAILABLE_MIB = 240 * 1024
+
+
+@pytest.fixture(autouse = True)
+def _pinned_host_available_ram(monkeypatch):
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_available_system_memory_mib",
+        staticmethod(lambda: _PINNED_HOST_AVAILABLE_MIB),
+    )
+
+
 def _backend(tmp_path: Path, *, vulkan: bool, memory):
     backend = LlamaCppBackend()
     gguf = _write_gguf(tmp_path / "model.gguf")
@@ -1520,6 +1533,143 @@ def test_auto_drops_a_sidecar_on_a_shallow_spill_too(tmp_path):
     assert backend.spec_fallback_reason == "drafter_moe_spill"
 
 
+def _dsv41_spilled_backend(
+    tmp_path: Path,
+    monkeypatch,
+    *,
+    available_gib: int = 236,
+):
+    """DeepSeek-V4.1-Flash-1214 UD-IQ1_S with 120 GB of routed experts and its DSpark on one RTX 5090, 241 GiB host."""
+    gb = 1024**3
+    monkeypatch.setattr(llama_cpp_module.sys, "platform", "linux")
+    for key in list(os.environ):
+        if key.startswith(("LLAMA_MOE_CACHE", "UNSLOTH_MOE", "UNSLOTH_DSV41")):
+            monkeypatch.delenv(key)
+    backend, gguf, sidecar = _spilled_moe_backend(
+        tmp_path, card_mib = 32607, architecture = "deepseek41", loop_count = None
+    )
+    target = gguf.rename(tmp_path / llama_cpp_module._DSV41_EXPERT_FIRST_MODEL)
+    sidecar = sidecar.rename(tmp_path / llama_cpp_module._DSV41_EXPERT_FIRST_DRAFT)
+    backend._get_gguf_size_bytes = lambda path: (1 * gb if str(path) == str(sidecar) else 125 * gb)
+    backend._gguf_tensor_scan = lambda _path: (None, {}, 120 * gb)
+    backend._estimate_mtp_overhead_bytes = lambda *args, **kwargs: 9 * gb
+
+    def read_metadata(_path):
+        backend._n_layers = 40
+        backend._n_experts = 384
+        backend._expert_used_count = 6
+        backend._architecture = "deepseek41"
+        backend._loop_count = None
+        backend._context_length = 1048576
+
+    backend._read_gguf_metadata = read_metadata
+    caps = backend.probe_server_capabilities()
+    backend.probe_server_capabilities = lambda _binary = None: {
+        **caps,
+        "fit_measures_borrowed_drafts": True,
+        "supports_moe_cache_auto": True,
+    }
+    backend._mtp_draft_gpu_backend = lambda *args, **kwargs: "cuda"
+    # A desktop session holds some VRAM: free sits under the 31 GiB floor, the card's total does not.
+    backend._get_gpu_memory = lambda _binary = None, **_kw: [(0, 30_000, 32607)]
+    backend._get_gpu_free_memory = lambda _binary = None, **_kw: [(0, 30_000)]
+    # MemTotal 241 GiB; MemAvailable at plan time sits under the 240 GiB floor.
+    backend._host_memory_capacity_mib = lambda: 241 * 1024
+    backend._available_system_memory_mib = lambda: available_gib * 1024
+    return backend, target, sidecar
+
+
+def _launch_dsv41(backend, gguf, sidecar, **kwargs):
+    kwargs.setdefault("speculative_type", "auto")
+    return _launch(
+        backend,
+        gguf,
+        dspark_draft_path = str(sidecar),
+        n_ctx = 0,
+        n_parallel = 4,
+        n_parallel_from_default = True,
+        **kwargs,
+    )["cmd"]
+
+
+def test_auto_drops_dspark_for_dsv41_experts_on_a_32gb_card(tmp_path, monkeypatch):
+    backend, gguf, sidecar = _dsv41_spilled_backend(tmp_path, monkeypatch)
+
+    cmd = _launch_dsv41(backend, gguf, sidecar)
+
+    assert "--model-draft" not in cmd
+    assert cmd[cmd.index("--spec-type") + 1] == "ngram-mod"
+    assert cmd[cmd.index("--ubatch-size") + 1] == "1024"
+    assert backend.spec_fallback_reason == "drafter_moe_spill"
+
+
+@pytest.mark.parametrize("case", ["kill_switch", "explicit_dspark"])
+def test_dsv41_expert_first_leaves_dspark_otherwise(tmp_path, monkeypatch, case):
+    backend, gguf, sidecar = _dsv41_spilled_backend(tmp_path, monkeypatch)
+    if case == "kill_switch":
+        monkeypatch.setenv("UNSLOTH_DSV41_EXPERT_FIRST", "0")
+    spec = "dspark" if case == "explicit_dspark" else "auto"
+
+    cmd = _launch_dsv41(backend, gguf, sidecar, speculative_type = spec)
+
+    assert cmd[cmd.index("--model-draft") + 1] == str(sidecar)
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+
+
+@pytest.mark.parametrize(
+    "ctx, switch, spec, free, available, veto, drop",
+    [
+        (131072, "1", "auto", 32111, 241, False, True),
+        (160000, "1", "auto", 32111, 241, False, True),
+        (160768, "1", "auto", 32202, 500, False, True),
+        (131072, None, "auto", 32111, 241, False, True),
+        (160000, None, "auto", 32111, 241, False, True),
+        (131072, "0", "auto", 32111, 241, False, False),
+        (131072, "off", "auto", 32111, 241, False, False),
+        (131072, "junk", "auto", 32111, 241, False, True),
+        (131072, "1", "dspark", 32111, 241, False, False),
+        (131072, "1", "auto", 32111, 241, True, False),
+        (131072, "1", "auto", 30000, 241, False, False),
+        (131072, "1", "auto", 32111, 229, False, False),
+        (130816, "1", "auto", 32111, 241, False, False),
+        (161024, "1", "auto", 32111, 241, False, False),
+    ],
+)
+def test_dsv41_fixed_context_auto_spec(
+    tmp_path, monkeypatch, ctx, switch, spec, free, available, veto, drop
+):
+    backend, gguf, sidecar = _dsv41_spilled_backend(tmp_path, monkeypatch, available_gib = available)
+    caps = backend.probe_server_capabilities()
+    backend.probe_server_capabilities = lambda _binary = None: {**caps, "supports_fit_ctx": True}
+    backend._get_gpu_memory = lambda _binary = None, **_kw: [(0, free, 32607)]
+    backend._get_gpu_free_memory = lambda _binary = None, **_kw: [(0, free)]
+    if switch is not None:
+        monkeypatch.setenv("UNSLOTH_DSV41_FIXED_EXPERT_FIRST", switch)
+    if veto:
+        monkeypatch.setenv("UNSLOTH_DSV41_EXPERT_FIRST", "0")
+
+    cmd = _launch(
+        backend,
+        gguf,
+        dspark_draft_path = str(sidecar),
+        speculative_type = spec,
+        n_ctx = ctx,
+        n_parallel = 4,
+        n_parallel_from_default = True,
+    )["cmd"]
+
+    assert cmd[cmd.index("-c") + 1] == str(ctx)
+    assert cmd[cmd.index("--fit-ctx") + 1] == str(ctx)
+    if drop:
+        assert "--model-draft" not in cmd
+        assert cmd[cmd.index("--spec-type") + 1] == "ngram-mod"
+        assert cmd[cmd.index("--ubatch-size") + 1] == "1024"
+        assert backend.spec_fallback_reason == "drafter_moe_spill"
+    else:
+        assert cmd[cmd.index("--model-draft") + 1] == str(sidecar)
+        assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+
+
 def test_a_target_that_fits_keeps_its_sidecar(tmp_path):
     backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 24 * 1024)
 
@@ -2847,19 +2997,25 @@ def test_an_unmapped_load_that_fits_is_left_exactly_as_asked(tmp_path, monkeypat
     assert backend.last_load_warning is None
 
 
-def test_the_override_keeps_a_lock_rather_than_dropping_it(tmp_path, monkeypatch):
-    """`mlock` is unmapped too, but it also says "keep this in RAM". The pageable
-    equivalent is `mmap+mlock`, which upstream mmaps, so the request survives the
-    override instead of being silently discarded."""
+@pytest.mark.parametrize("keep_lock", [False, True], ids = ["default", "kill-switch"])
+def test_the_override_maps_a_lock_and_drops_it_unless_kept(tmp_path, monkeypatch, keep_lock):
+    """`mlock` is unmapped too, and also says "keep this in RAM". Locking a load larger than
+    the RAM left is an OOM kill (mmap+mlock pins every page), so the override maps it
+    unlocked; UNSLOTH_OVERSIZED_KEEP_MLOCK=1 carries the lock onto mmap+mlock as before."""
     backend, gguf = _offload_backend_std(tmp_path, monkeypatch = monkeypatch)
     monkeypatch.delenv("UNSLOTH_ALLOW_HOST_OFFLOAD", raising = False)
+    if keep_lock:
+        monkeypatch.setenv("UNSLOTH_OVERSIZED_KEEP_MLOCK", "1")
+    else:
+        monkeypatch.delenv("UNSLOTH_OVERSIZED_KEEP_MLOCK", raising = False)
 
     cmd = _launch(backend, gguf, extra_args = ["--load-mode", "mlock"])["cmd"]
 
     assert cmd, "the unmapped oversized load never spawned llama-server"
     _modes = [cmd[i + 1] for i, tok in enumerate(cmd) if tok == "--load-mode" and i + 1 < len(cmd)]
-    assert _modes == ["mmap+mlock"], f"the lock was not carried onto a mapping: {cmd}"
+    assert _modes == (["mmap+mlock"] if keep_lock else ["mmap"]), cmd
     assert "memory mapping instead" in (backend.last_load_warning or "")
+    assert ("without the lock" in (backend.last_load_warning or "")) is not keep_lock
 
 
 def test_the_override_reaches_the_env_twin_llama_cpp_reads_first(tmp_path, monkeypatch):
@@ -4652,10 +4808,17 @@ def test_the_opt_out_silences_the_replay_warning_without_licensing_the_oom(tmp_p
     assert backend.last_load_warning is None, backend.last_load_warning
 
 
-def test_an_effective_lock_survives_the_replay_override_as_a_mapped_one(tmp_path, monkeypatch):
-    """force_pageable_load's own rule, reached through this rung: "keep this in RAM" is
-    honoured over a mapping the kernel can fall back on, so --load-mode mlock becomes
-    mmap+mlock rather than losing the lock."""
+@pytest.mark.parametrize("keep_lock", [False, True], ids = ["default", "kill-switch"])
+def test_an_effective_lock_on_the_replay_override_maps_unlocked_unless_kept(
+    tmp_path, monkeypatch, keep_lock
+):
+    """Reached through this rung: an oversized --load-mode mlock maps without the lock, since
+    locking more than the RAM left is an OOM kill; UNSLOTH_OVERSIZED_KEEP_MLOCK=1 keeps
+    mmap+mlock as before."""
+    if keep_lock:
+        monkeypatch.setenv("UNSLOTH_OVERSIZED_KEEP_MLOCK", "1")
+    else:
+        monkeypatch.delenv("UNSLOTH_OVERSIZED_KEEP_MLOCK", raising = False)
     backend, gguf = _vulkan_cpu_replay_backend(
         tmp_path, monkeypatch, gguf_gb = 20.0, free_mib = 24 * 1024, avail_mib = 12 * 1024
     )
@@ -4664,7 +4827,8 @@ def test_an_effective_lock_survives_the_replay_override_as_a_mapped_one(tmp_path
 
     replay = captured["cmds"][-1]
     assert not _unmapped_tokens(replay), replay
-    assert "mmap+mlock" in replay, replay
+    assert ("mmap+mlock" in replay) is keep_lock, replay
+    assert "--mlock" not in replay, replay
 
 
 def test_a_shadowed_lock_is_not_resurrected_by_the_replay_override(tmp_path, monkeypatch):

@@ -41,6 +41,7 @@ interface StoreModule {
   useChatRuntimeStore: {
     getState: () => Record<string, (...args: never[]) => unknown> & {
       params: Record<string, unknown>;
+      codexFastMode: boolean;
     };
   };
   beginThreadScopedPairing: (threadId: string) => void;
@@ -81,13 +82,15 @@ test("a chat left mid-read keeps its edits, and the next chat gets the defaults"
     systemPrompt: EDITED_PROMPT,
   } as never);
 
+  state().setCodexFastMode(true as never);
   state().setActiveThreadId(CHAT_B as never);
+  assert.equal(state().codexFastMode, false);
   await commitHeldThreadScopedEditsToTheirThread();
   await settle();
 
   assert.deepEqual(
     threadRows.writesFor(CHAT_A).map((write) => write.settingsPatch),
-    [{ temperature: EDITED_TEMPERATURE, systemPrompt: EDITED_PROMPT }],
+    [{ temperature: EDITED_TEMPERATURE, systemPrompt: EDITED_PROMPT, codexFastMode: true }],
     "the held edits did not reach the chat they were made in",
   );
 
@@ -105,6 +108,7 @@ test("a chat left mid-read keeps its edits, and the next chat gets the defaults"
     "",
     "chat A's system prompt followed the user into chat B",
   );
+  assert.equal(state().codexFastMode, false);
   const pinned = threadRows.rows.get(CHAT_B) ?? {};
   assert.notEqual(
     pinned.temperature,
@@ -141,4 +145,19 @@ test("a commit made with the chat still open leaves the edit on screen", async (
     EDITED_TEMPERATURE,
     "the retry commit put the defaults back over an edit the user is looking at",
   );
+});
+
+test("leaving a chat for a fresh draft saves its pending Fast choice before clearing it", async () => {
+  const { useChatRuntimeStore } = await bootStore("draft-fast-reset-flushes");
+  const state = () => useChatRuntimeStore.getState();
+  const CHAT = "chat-with-pending-fast";
+  state().setActiveThreadId(CHAT as never);
+  state().applyThreadScopedSettings(CHAT as never, {} as never);
+  await settle();
+  state().setCodexFastMode(true as never);
+  state().resetDraftChatSettings();
+  assert.equal(state().codexFastMode, false);
+  await settle();
+  const writes = threadRows.writesFor(CHAT).map((write) => write.settingsPatch);
+  assert.equal(writes.at(-1)?.codexFastMode, true, JSON.stringify(writes));
 });

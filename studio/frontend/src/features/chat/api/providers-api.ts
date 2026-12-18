@@ -58,6 +58,7 @@ export interface ProviderConfig {
   manual_models?: string[];
   max_output_tokens?: number | null;
   auto_compact_tokens?: number | null;
+  first_token_timeout_minutes?: number | null;
   auto_compact_percent?: number | null;
   auto_compact_percent_by_model?: Record<string, number>;
   compaction_mode?: ProviderCompactionMode | null;
@@ -77,6 +78,7 @@ export interface ProviderModelInfo {
   owned_by?: string | null;
   /** Only the ChatGPT plan catalog reports this; the registry describes the rest. */
   vision?: boolean | null;
+  fast?: boolean;
   /** Only Ollama's /api/tags reports these; absent is not the same as none. */
   capabilities?: string[] | null;
 }
@@ -244,6 +246,7 @@ export async function createProviderConfig(payload: {
   manualModels?: string[];
   maxOutputTokens?: number | null;
   autoCompactTokens?: number | null;
+  firstTokenTimeoutMinutes?: number | null;
   autoCompactPercent?: number | null;
   autoCompactPercentByModel?: Record<string, number>;
   compactionMode?: ProviderCompactionMode | null;
@@ -273,6 +276,9 @@ export async function createProviderConfig(payload: {
         ...(payload.autoCompactTokens === undefined
           ? {}
           : { auto_compact_tokens: payload.autoCompactTokens }),
+        ...(payload.firstTokenTimeoutMinutes === undefined
+          ? {}
+          : { first_token_timeout_minutes: payload.firstTokenTimeoutMinutes }),
         ...(payload.autoCompactPercent === undefined
           ? {}
           : { auto_compact_percent: payload.autoCompactPercent }),
@@ -324,6 +330,7 @@ export async function updateProviderConfig(
     manualModels?: string[];
     maxOutputTokens?: number | null;
     autoCompactTokens?: number | null;
+    firstTokenTimeoutMinutes?: number | null;
     autoCompactPercent?: number | null;
     autoCompactPercentByModel?: Record<string, number>;
     compactionMode?: ProviderCompactionMode | null;
@@ -357,6 +364,9 @@ export async function updateProviderConfig(
         ...(payload.autoCompactTokens === undefined
           ? {}
           : { auto_compact_tokens: payload.autoCompactTokens }),
+        ...(payload.firstTokenTimeoutMinutes === undefined
+          ? {}
+          : { first_token_timeout_minutes: payload.firstTokenTimeoutMinutes }),
         ...(payload.autoCompactPercent === undefined
           ? {}
           : { auto_compact_percent: payload.autoCompactPercent }),
@@ -508,6 +518,17 @@ export async function listProviderModelCapabilities(payload: {
   });
 }
 
+
+export interface CodexUsageWindow {
+  used_percent: number;
+  seconds: number | null;
+  reset_at: number | null;
+}
+
+export async function fetchCodexUsage(providerId: string): Promise<CodexUsageWindow[]> {
+  const response = await authFetch(`/api/providers/${providerId}/codex/usage`);
+  return (await parseJsonOrThrow<{ windows: CodexUsageWindow[] }>(response)).windows;
+}
 
 export interface CodexSubscriptionModels {
   models: ProviderModelInfo[];

@@ -827,6 +827,13 @@ run_quiet_no_exit() {
     _run_quiet return "$@"
 }
 
+# Best-effort: the visual server is an example target, so examples are configured in only here, after every other build.
+_build_diffusion_visual_server() {
+    local _label=${1:-}
+    run_quiet_no_exit "configure diffusion visual server$_label" cmake -S "$_BUILD_TMP" -B "$_BUILD_TMP/build" -DLLAMA_BUILD_EXAMPLES=ON || return 0
+    run_quiet_no_exit "build diffusion visual server$_label" cmake --build "$_BUILD_TMP/build" --config Release --target llama-diffusion-gemma-visual-server -j"$NCPU" || true
+}
+
 _nvcc_meets_llama_minimum() {
     # Echo ok|too_old|unknown then X.Y. llama.cpp needs CUDA toolkit >= 12.4.
     _nvcc_bin=$1
@@ -2875,7 +2882,7 @@ _SETUP_UV_LOOKED=""
 _SETUP_UV_DIR=""
 _SETUP_UV_TOO_OLD=""
 # install.sh's UV_MIN_VERSION, for its reason: below it uv's bundled roots still trust the
-# compromised emSign CAs (GHSA-hq85-5cpj-mr62).
+# compromised emSign CAs.
 _SETUP_UV_MIN_VERSION="0.13.4"
 
 # Mirrors install.sh's _uv_is_astral (#21474); keep the two in step.
@@ -5334,9 +5341,8 @@ else
             if [ "$(uname -s 2>/dev/null)" = "Darwin" ]; then
                 run_quiet_no_exit "build llama-fit-params" cmake --build "$_BUILD_TMP/build" --config Release --target llama-fit-params -j"$NCPU" || true
             fi
-            # Best-effort: the target exists only on llama.cpp trees carrying the diffusion example.
-            run_quiet_no_exit "build diffusion visual server" cmake --build "$_BUILD_TMP/build" --config Release --target llama-diffusion-gemma-visual-server -j"$NCPU" || true
             run_quiet_no_exit "build llama-bench" cmake --build "$_BUILD_TMP/build" --config Release --target llama-bench -j"$NCPU" || true
+            _build_diffusion_visual_server
         fi
 
         # Opt-in smoke test (CUDA JIT stalls); runs before the install swap.
@@ -5365,8 +5371,8 @@ else
                         run_quiet_no_exit "build llama-server (cpu fallback)" cmake --build "$_BUILD_TMP/build" --config Release --target llama-server -j"$NCPU" || BUILD_OK=false
                         if [ "$BUILD_OK" = true ]; then
                             run_quiet_no_exit "build llama-quantize (cpu fallback)" cmake --build "$_BUILD_TMP/build" --config Release --target llama-quantize -j"$NCPU" || true
-                            run_quiet_no_exit "build diffusion visual server (cpu fallback)" cmake --build "$_BUILD_TMP/build" --config Release --target llama-diffusion-gemma-visual-server -j"$NCPU" || true
                             run_quiet_no_exit "build llama-bench (cpu fallback)" cmake --build "$_BUILD_TMP/build" --config Release --target llama-bench -j"$NCPU" || true
+                            _build_diffusion_visual_server " (cpu fallback)"
                         fi
                     else
                         BUILD_OK=false

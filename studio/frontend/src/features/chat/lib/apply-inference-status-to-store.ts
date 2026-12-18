@@ -12,13 +12,17 @@ import {
   savedContextPin,
 } from "@/features/model-picker/model-config/per-model-config";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the model-picker index pulls in chat.
-import { pinnedReasoningEnabled } from "@/features/model-picker/components/model-selector/reasoning-enabled-pin";
+import {
+  pinnedReasoningEnabled,
+  reasoningDefaultOnLoad,
+} from "@/features/model-picker/components/model-selector/reasoning-enabled-pin";
 import {
   modelDisplayName,
   withoutNamedQuant,
 } from "@/features/hub/lib/model-identity";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the npu index pulls in its React views.
 import { npuDisplayNameNow } from "@/features/npu/use-npu-display-name";
+import { isGgufEngine } from "@/lib/managed-engine";
 import { getInferenceStatus } from "../api/chat-api";
 import { isSpeechOnlyStatus } from "./speech-only-status";
 import { isTranslationHeldSlot } from "@/lib/translation-models";
@@ -379,6 +383,7 @@ export function applyActiveModelStatusToStore(
       (status.is_mlx ?? false) ||
       (status.is_npu ?? false),
     isMlx: (status.is_mlx ?? false) || (status.is_npu ?? false),
+    isStrata: isGgufEngine(status.engine),
     seedLoadParams,
     modelChanged: slotsModelChanged,
     // Both fields: older records still carry the MLX pin in maxSeqLength.
@@ -777,26 +782,9 @@ export function applyActiveModelStatusToStore(
     storedReasoningEnabled === null &&
     pinnedThinking === null
   ) {
-    // Anchored size regex; mirrors use-chat-model-runtime.ts and the inline regex in llama_cpp.py.
-    let reasoningDefault = true;
-    const mid = checkpointId.toLowerCase();
-    if (mid.includes("qwen3.5") || mid.includes("qwen3.6")) {
-      // Scan segments right to left; the trailing boundary prevents matching "8bit".
-      const sizeRe = /(?:^|[-_.])(\d+\.?\d*)\s*([bm])(?:$|[-_.])/;
-      const sizeMatch = mid
-        .replace(/\\/g, "/")
-        .split("/")
-        .reduceRight<RegExpMatchArray | null>(
-          (found, seg) => found ?? seg.match(sizeRe),
-          null,
-        );
-      if (sizeMatch) {
-        const size = Number.parseFloat(sizeMatch[1]);
-        const sizeB = sizeMatch[2] === "m" ? size / 1000 : size;
-        if (sizeB <= 9) reasoningDefault = false;
-      }
-    }
-    useChatRuntimeStore.setState({ reasoningEnabled: reasoningDefault });
+    useChatRuntimeStore.setState({
+      reasoningEnabled: reasoningDefaultOnLoad(checkpointId, true),
+    });
   }
 
   noteLoadedModelReasoningMode(

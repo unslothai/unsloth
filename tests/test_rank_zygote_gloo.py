@@ -291,14 +291,15 @@ def test_the_env_layout_reaches_the_import(runs):
 def test_the_zygote_path_is_taken(runs):
     _, _, summary = runs
     counts, reasons = summary["counts"], summary["reasons"]
+    why = (counts, reasons)
     # imports_first's 2 ranks import transformers before the conftest, so they respawn.
-    assert counts["hit"] >= 4, summary
-    assert counts["start"] >= 8, summary
-    assert counts["respawn"] <= 2, summary
+    assert counts["hit"] >= 4, why
+    assert counts["start"] >= 8, why
+    assert counts["respawn"] <= 2, why
     assert set(reasons) <= {
         "spawned: observed",
         "imported transformers before the conftest",
-    }, summary
+    }, why
 
 
 @pytest.mark.parametrize("name", sorted(GROUP_CASES))

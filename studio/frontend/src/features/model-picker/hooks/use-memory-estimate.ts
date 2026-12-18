@@ -122,6 +122,7 @@ export function estimateKey(
     request.selectedGpuIds ?? null,
     request.tensorSplit ?? null,
     request.llamaExtraArgs ?? null,
+    request.loadMode ?? null,
     inventory,
   ]);
 }

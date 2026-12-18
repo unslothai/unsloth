@@ -153,7 +153,7 @@ export const ModelsToolbar = memo(function ModelsToolbar({
   const mobile = useIsMobile();
   const viewPillId = useId();
   const tabClass = mobile
-    ? "min-h-11 border-b-2 border-transparent px-1 text-sm font-semibold aria-checked:border-current"
+    ? "h-10 flex-1 rounded-full px-3 text-ui-13"
     : "h-9 flex-1 rounded-full px-3 text-ui-12p5";
   // Recent searches surface while the empty search field is focused, only on
   // Discover (on-device search is a local filter and isn't recorded).
@@ -305,8 +305,8 @@ export const ModelsToolbar = memo(function ModelsToolbar({
       <div
         data-tour="hub-tabs"
         className={cn(
-          "hub-menu-trigger relative col-span-full inline-flex w-full shrink-0 items-center lg:w-[calc(280px*var(--ui-space-scale,1))]",
-          mobile ? "gap-4 border-b border-border" : "hub-tab-toggle h-9 rounded-full",
+          "hub-menu-trigger relative col-span-full inline-flex w-full shrink-0 items-center lg:w-[calc(340px*var(--ui-space-scale,1))]",
+          mobile ? "hub-tab-toggle h-10 rounded-full" : "hub-tab-toggle h-9 rounded-full",
         )}
         role="radiogroup"
         aria-label="View"
@@ -324,7 +324,7 @@ export const ModelsToolbar = memo(function ModelsToolbar({
               : "text-muted-foreground hover:text-foreground",
           )}
         >
-          {!mobile && tab === "discover" && <SegmentedPill group={viewPillId} />}
+          {tab === "discover" && <SegmentedPill group={viewPillId} />}
           Discover
         </button>
         <button
@@ -340,7 +340,7 @@ export const ModelsToolbar = memo(function ModelsToolbar({
               : "text-muted-foreground hover:text-foreground",
           )}
         >
-          {!mobile && tab === "downloaded" && <SegmentedPill group={viewPillId} />}
+          {tab === "downloaded" && <SegmentedPill group={viewPillId} />}
           On Device
         </button>
       </div>
@@ -348,7 +348,12 @@ export const ModelsToolbar = memo(function ModelsToolbar({
       <div
         ref={searchWrapRef}
         data-tour="hub-search"
-        className="relative min-w-0 flex-1 lg:min-w-[calc(220px*var(--ui-space-scale,1))] lg:flex-[1_1_220px]"
+        className={cn(
+          "relative min-w-0 flex-1",
+          tab === "downloaded"
+            ? "lg:min-w-[calc(150px*var(--ui-space-scale,1))] lg:flex-[1_1_150px]"
+            : "lg:min-w-[calc(220px*var(--ui-space-scale,1))] lg:flex-[1_1_220px]",
+        )}
       >
         <HugeiconsIcon
           icon={Search01Icon}
@@ -391,7 +396,7 @@ export const ModelsToolbar = memo(function ModelsToolbar({
                 : "Search all models"
           }
           className={cn(
-            "field-soft h-9 rounded-full !border-0 pl-10 text-ui-13 max-md:h-11 max-md:rounded-xl max-md:text-base placeholder:text-muted-foreground/80 focus-visible:!ring-0",
+            "field-soft h-9 rounded-full !border-0 pl-10 text-ui-13 max-md:h-10 max-md:text-base placeholder:text-muted-foreground/80 focus-visible:!ring-0",
             hasTrailing ? "pr-10" : "pr-4",
           )}
         />
@@ -450,7 +455,7 @@ export const ModelsToolbar = memo(function ModelsToolbar({
           onDevice={onDeviceFilters}
           className={cn(
             triggerBase,
-            "relative inline-flex size-9 shrink-0 items-center justify-center rounded-full p-0 max-md:size-11 max-md:rounded-xl",
+            "relative inline-flex size-9 shrink-0 items-center justify-center rounded-full p-0 max-md:size-10",
           )}
         />
         <div className="col-span-full flex min-w-0 items-center gap-2 md:contents">
@@ -463,7 +468,7 @@ export const ModelsToolbar = memo(function ModelsToolbar({
                   aria-label="Model folders"
                   className={cn(
                     triggerBase,
-                    "field-filter relative inline-flex size-9 shrink-0 items-center justify-center rounded-full p-0 max-md:size-11 max-md:rounded-xl",
+                    "field-filter relative inline-flex size-9 shrink-0 items-center justify-center rounded-full p-0 max-md:size-10",
                   )}
                 >
                   <HugeiconsIcon
@@ -489,7 +494,7 @@ export const ModelsToolbar = memo(function ModelsToolbar({
                   aria-label="Free up space"
                   className={cn(
                     triggerBase,
-                    "field-filter relative inline-flex size-9 shrink-0 items-center justify-center rounded-full p-0 max-md:size-11 max-md:rounded-xl",
+                    "field-filter relative inline-flex size-9 shrink-0 items-center justify-center rounded-full p-0 max-md:size-10",
                   )}
                 >
                   <HugeiconsIcon
@@ -519,7 +524,7 @@ export const ModelsToolbar = memo(function ModelsToolbar({
               ariaLabel="Format filter"
               className={cn(
                 triggerBase,
-                "w-[calc(160px*var(--ui-space-scale,1))] max-md:h-11 max-md:min-w-0 max-md:flex-1 max-md:gap-1 max-md:px-2.5",
+                "w-[calc(139px*var(--ui-space-scale,1))] max-md:h-10 max-md:min-w-0 max-md:flex-1 max-md:gap-1 max-md:px-3.5",
               )}
             />
           )}
@@ -532,7 +537,7 @@ export const ModelsToolbar = memo(function ModelsToolbar({
               ariaLabel="Sort on-device models"
               className={cn(
                 triggerBase,
-                "w-[calc(160px*var(--ui-space-scale,1))] max-md:h-11 max-md:min-w-0 max-md:flex-1 max-md:gap-1 max-md:px-2.5",
+                "w-[calc(139px*var(--ui-space-scale,1))] max-md:h-10 max-md:min-w-0 max-md:flex-1 max-md:gap-1 max-md:px-3.5",
               )}
               triggerContent={
                 <span className="flex items-center gap-1">
@@ -559,7 +564,7 @@ export const ModelsToolbar = memo(function ModelsToolbar({
               ariaLabel="Sort models"
               className={cn(
                 triggerBase,
-                "w-[calc(160px*var(--ui-space-scale,1))] max-md:h-11 max-md:min-w-0 max-md:flex-1 max-md:gap-1 max-md:px-2.5",
+                "w-[calc(144px*var(--ui-space-scale,1))] max-md:h-10 max-md:min-w-0 max-md:flex-1 max-md:gap-1 max-md:px-3.5",
               )}
               triggerContent={
                 <span className="flex items-center gap-1">

@@ -1615,6 +1615,35 @@ def test_a_new_prompt_length_after_the_first_render_records_nothing(stub_torch, 
     assert handle.stats["length_eager"] == 3
 
 
+@side_stream
+def test_a_packed_denoiser_seals_new_prompt_lengths_at_its_canvas(stub_torch, monkeypatch):
+    """Ideogram 4.6 packs [conditioning][image] into hidden_states: its length follows the prompt, so the scope is the
+    canvas its pipeline labelled the render with (track_packed_scopes), else no new prompt length ever sealed."""
+    monkeypatch.delenv(cg.EVERY_LENGTH_ENV, raising = False)
+    module = _len_dit("Ideogram46Transformer2DModel")
+    handle = _armed(module)
+    assert handle.length_varies is True
+
+    def render(
+        cond_len,
+        canvas = 64,
+        negative = 7,
+    ):
+        setattr(module, cg.PACKED_CANVAS_ATTR, ("canvas", canvas))
+        for i in range(3):
+            for n in (cond_len, negative):
+                handle(_t((1, n + canvas), value = float(i)), return_dict = False)
+
+    render(3)
+    cg.seal_lengths((handle,))
+    assert handle.stats["captures"] == 2 and handle.length_sealed is True
+    render(15)
+    assert handle.stats["captures"] == 2 and handle.stats["length_eager"] == 3
+    # A new canvas is a new scope: it records.
+    render(15, canvas = 96)
+    assert handle.stats["captures"] == 4
+
+
 def _planned_len_handle(stub_torch, monkeypatch):
     import contextlib
 

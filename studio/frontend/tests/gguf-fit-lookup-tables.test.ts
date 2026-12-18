@@ -19,8 +19,8 @@ import {
 } from "../src/lib/gguf-fit.ts";
 
 const GIB = 1024 ** 3;
-// 24 GB card + 64 GB RAM: Flash-Next without the table (54.6 GiB) just clears 23.28 + 32.
-const HOST_24_64 = { gpuGb: 24, systemRamGb: 64 };
+// 24 GB card + 48 GB RAM: Flash-Next without the table (54.6 GiB) clears 23.28 + 48; with it (85.5) it does not.
+const HOST_24_48 = { gpuGb: 24, systemRamGb: 48 };
 
 const flashNext = {
   quant: "UD-Q2_K_XL",
@@ -34,14 +34,14 @@ const dsv41 = {
 };
 const gemma3n = { quant: "Q4_K_M", size_bytes: 4.23 * GIB };
 
-test("Flash-Next on 24 GB + 64 GB runs with its table on disk instead of reading OOM", () => {
-  assert.equal(classifyGgufFit(flashNext.size_bytes, HOST_24_64), "oom");
-  assert.equal(classifyGgufVariantFit(flashNext, HOST_24_64), "streamed");
+test("Flash-Next on 24 GB + 48 GB runs with its table on disk instead of reading OOM", () => {
+  assert.equal(classifyGgufFit(flashNext.size_bytes, HOST_24_48), "oom");
+  assert.equal(classifyGgufVariantFit(flashNext, HOST_24_48), "streamed");
   assert.equal(ggufFitRuns("streamed"), true);
 });
 
-test("DeepSeek-V4.1 UD-IQ1_S on 24 GB + 64 GB stays OOM without the Engram table", () => {
-  assert.equal(classifyGgufVariantFit(dsv41, HOST_24_64), "oom");
+test("DeepSeek-V4.1 UD-IQ1_S on 24 GB + 48 GB stays OOM without the Engram table", () => {
+  assert.equal(classifyGgufVariantFit(dsv41, HOST_24_48), "oom");
 });
 
 test("a variant with no table keeps today's verdict", () => {
@@ -60,12 +60,12 @@ test("a table that would not change the verdict leaves it alone", () => {
 });
 
 test("a streamed quant runs but ranks below one that fits with everything resident", () => {
-  const fitOf = (bytes: number) => classifyGgufFit(bytes, HOST_24_64);
+  const fitOf = (bytes: number) => classifyGgufFit(bytes, HOST_24_48);
   const comfortable = { quant: "Q2", size_bytes: 15 * GIB, lookup_table_bytes: 0 };
   assert.equal(recommendedQuantForDevice([flashNext], fitOf), flashNext);
   assert.equal(recommendedQuantForDevice([flashNext, comfortable], fitOf), comfortable);
   const smaller = { quant: "UD-IQ1_S", size_bytes: 30 * GIB, lookup_table_bytes: 0 };
-  assert.notEqual(classifyGgufVariantFit(smaller, HOST_24_64), "streamed");
+  assert.notEqual(classifyGgufVariantFit(smaller, HOST_24_48), "streamed");
 });
 
 test("a table held in RAM is not charged to VRAM", () => {
@@ -96,5 +96,5 @@ test("a bare repo click picks the streamed quant rather than the smallest fallba
     { ...flashNext, filename: "Q2/a-00001-of-00003.gguf", downloaded: true },
     { quant: "Q8_0", filename: "Q8/a.gguf", size_bytes: 160 * GIB, lookup_table_bytes: 26.82 * GIB },
   ];
-  assert.equal(pickDefaultQuant(variants, "Q8_0", HOST_24_64)?.quant, "UD-Q2_K_XL");
+  assert.equal(pickDefaultQuant(variants, "Q8_0", HOST_24_48)?.quant, "UD-Q2_K_XL");
 });

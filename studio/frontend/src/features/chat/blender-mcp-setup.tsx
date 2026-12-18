@@ -107,12 +107,16 @@ export function BlenderMcpSetup({ servers, disabled, onBusyChange, onClose }: {
       } else {
         const updated = await updateBlenderMcp({ ...settings, is_enabled: action === "enable", consent });
         if (!mounted.current) return;
-        if (updated.is_enabled) useChatRuntimeStore.getState().setMcpEnabledForChat(true);
         setConfig(updated);
+        if (updated.is_enabled && updated.server_id &&
+            !useChatRuntimeStore.getState().includeMcpServer(updated.server_id)) {
+          setMessage("Settings saved. Uncheck another app to use this one in this chat.");
+          return;
+        }
         setMessage(updated.is_enabled
           ? updated.hosted
             ? "Blender MCP connected. This chat can edit the open scene."
-            : "Blender MCP enabled for this chat. Scene tools require a connected Blender add-on."
+            : "Blender MCP enabled, and MCP is on in this chat. In other chats, turn on MCP from the + menu. Keep Blender open with the add-on running."
           : "Settings saved; Blender is disabled.");
       }
     } catch (err) {
@@ -155,7 +159,7 @@ export function BlenderMcpSetup({ servers, disabled, onBusyChange, onClose }: {
       </p>}
       {config?.installed === false && !config.is_enabled && (
         <div className="flex flex-wrap items-center gap-2">
-          <p className="text-xs leading-relaxed text-muted-foreground">Blender was not found on this computer. Install it, or set its path in Advanced settings.</p>
+          <p className="text-xs leading-relaxed text-muted-foreground">Blender was not found on this computer. If it is already open with the MCP add-on, Test connection finds it. Otherwise install it, or set its path in Advanced settings.</p>
           <Button size="sm" variant="outline" disabled={locked} onClick={() => openInstallGuide("blender", onClose)}>Guide to Install</Button>
         </div>
       )}
@@ -195,6 +199,7 @@ export function BlenderMcpSetup({ servers, disabled, onBusyChange, onClose }: {
           <p>{config?.hosted
             ? "Start the add-on bridge on the Studio host at 127.0.0.1:9876, keep Blender open, then test the connection above."
             : "Enable the add-on, keep Blender open, then test the connection above."}</p>
+          <p>The live viewport in chat is a separate add-on: open <strong className="font-medium text-foreground">Editor preview</strong> and pair it. Scene edits from chat do not need it.</p>
         </div>
         </CollapsibleContent>
       </Collapsible>
