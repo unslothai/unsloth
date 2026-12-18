@@ -1641,6 +1641,75 @@ def _reattach_saved_mtp_head(
         )
 
 
+# lora_dtype unset: float32 adapters stay unless they are MoE expert LoRA whose float32 adapters and gradients would
+# take more than this share of the GPU memory left after get_peft_model (UNSLOTH_AUTO_BF16_LORA=0 keeps float32).
+_AUTO_BF16_LORA_FREE_SHARE = 0.25
+
+
+def _auto_bf16_lora_choice(
+    expert_bytes,
+    adapter_bytes,
+    free_bytes,
+    bf16_supported,
+    enabled = True,
+):
+    """True when unset lora_dtype should become bfloat16: routed-expert LoRA present, a bfloat16 GPU, and the float32
+    adapters plus their float32 gradients (2 x adapter_bytes) above _AUTO_BF16_LORA_FREE_SHARE of the free memory.
+    Inkling-2-Mini r 16 on a 24 GB card: 1.51 GiB of float32 adapters, 3.0 GiB with gradients, 8.4 GiB free -> 36%."""
+    if (
+        not enabled
+        or not bf16_supported
+        or expert_bytes <= 0
+        or free_bytes is None
+        or free_bytes <= 0
+    ):
+        return False
+    return 2 * adapter_bytes > _AUTO_BF16_LORA_FREE_SHARE * free_bytes
+
+
+def _auto_lora_dtype(model):
+    """torch.bfloat16 when _auto_bf16_lora_choice says the float32 expert adapters would crowd the GPU, else None."""
+    enabled = os.environ.get("UNSLOTH_AUTO_BF16_LORA", "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+    if not enabled or not torch.cuda.is_available():
+        return None
+    from ..optimizers.bf16_stochastic_rounding import _ADAPTER_KEYS, _float16_frozen_weights
+
+    if _float16_frozen_weights(
+        model
+    ):  # a float16 model keeps float32 adapters (cast_lora_adapters_)
+        return None
+    expert_bytes = adapter_bytes = 0
+    device = None
+    for name, p in model.named_parameters():
+        if p.requires_grad and p.dtype == torch.float32 and any(k in name for k in _ADAPTER_KEYS):
+            adapter_bytes += p.numel() * p.element_size()
+            if ".experts." in name:
+                expert_bytes += p.numel() * p.element_size()
+            if device is None and p.is_cuda:
+                device = p.device
+    if device is None or expert_bytes == 0:
+        return None
+    try:
+        free_bytes = torch.cuda.mem_get_info(device)[0]
+        bf16_supported = torch.cuda.is_bf16_supported()
+    except Exception:
+        return None
+    if not _auto_bf16_lora_choice(expert_bytes, adapter_bytes, free_bytes, bf16_supported):
+        return None
+    print(
+        f"Unsloth: the float32 LoRA adapters on the MoE experts ({adapter_bytes / 2**30:.2f} GiB, twice that with "
+        f"gradients) would take a large share of the {free_bytes / 2**30:.1f} GiB of free GPU memory, so they train "
+        "in bfloat16 with stochastic rounding. Pass lora_dtype = torch.float32 (or set UNSLOTH_AUTO_BF16_LORA=0) to "
+        "keep float32."
+    )
+    return torch.bfloat16
+
+
 def _lora_dtype_peft(fn):
     """get_peft_model(..., lora_dtype = torch.bfloat16): keep the LoRA / DoRA adapters in bfloat16 instead of
     Unsloth's float32. The trainer then steps them with stochastic rounding (optimizers/bf16_stochastic_rounding.py),
@@ -1659,6 +1728,8 @@ def _lora_dtype_peft(fn):
         dtype = resolve_lora_dtype(lora_dtype)  # a bad value raises before PEFT changes the model
         out = fn(model, *args, **kwargs)
         model_out = out[0] if isinstance(out, (tuple, list)) and out else out
+        if dtype is None and lora_dtype is None and isinstance(model_out, torch.nn.Module):
+            dtype = _auto_lora_dtype(model_out)
         if dtype is not None and isinstance(model_out, torch.nn.Module):
             cast_lora_adapters_(model_out, dtype)
         return out
