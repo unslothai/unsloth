@@ -24,6 +24,8 @@ import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
+import { ProjectColorPicker } from "./project-color-picker";
+import { normalizeProjectColor } from "../utils/project-colors";
 
 import {
   setChatProjectWorkingFolder,
@@ -215,6 +217,9 @@ export function EditProjectDialog({
   const [sandboxFolder, setSandboxFolder] = useState(
     project?.sandboxWorkingFolder ?? false,
   );
+  const [color, setColor] = useState<string | null>(
+    normalizeProjectColor(project?.color),
+  );
   const [memoryMode, setMemoryMode] = useState<ProjectMemoryMode>(
     project?.memoryMode ?? "default",
   );
@@ -238,6 +243,7 @@ export function EditProjectDialog({
     setInstructions(project?.instructions ?? "");
     setMcpServerIds(project?.mcpServerIds ?? null);
     setSandboxFolder(project?.sandboxWorkingFolder ?? false);
+    setColor(normalizeProjectColor(project?.color));
     setMemoryMode(project?.memoryMode ?? "default");
     setBusy(false);
     setFolderBusy(false);
@@ -261,12 +267,14 @@ export function EditProjectDialog({
       mcpServerIds.some((id) => !previousMcpServerIds.includes(id)));
   const sandboxChanged =
     sandboxFolder !== (project.sandboxWorkingFolder ?? false);
+  const colorChanged = color !== normalizeProjectColor(project.color);
   const memoryModeChanged = memoryMode !== (project.memoryMode ?? "default");
   const dirty =
     nameChanged ||
     instructionsChanged ||
     mcpChanged ||
     sandboxChanged ||
+    colorChanged ||
     memoryModeChanged;
 
   function close() {
@@ -295,6 +303,9 @@ export function EditProjectDialog({
         await updateStoredChatProject(target.id, {
           sandboxWorkingFolder: sandboxFolder,
         });
+      }
+      if (colorChanged) {
+        await updateStoredChatProject(target.id, { color });
       }
       if (memoryModeChanged) {
         await updateStoredChatProject(target.id, { memoryMode });
@@ -378,6 +389,16 @@ export function EditProjectDialog({
             placeholder={t("projectDialog.create.projectName")}
             aria-label={t("projectDialog.create.projectName")}
             className="min-w-0 flex-1 bg-transparent py-4 pr-4 pl-3.5 text-base outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed"
+          />
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <span className="text-ui-15 font-medium text-foreground">Colour</span>
+          <ProjectColorPicker
+            value={color}
+            onChange={setColor}
+            label="Project colour"
+            noneLabel="No colour"
+            disabled={busy || folderBusy}
           />
         </div>
         <div className="flex flex-col gap-1.5">

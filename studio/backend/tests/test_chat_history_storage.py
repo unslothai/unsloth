@@ -2311,3 +2311,49 @@ def test_concurrent_chat_settings_patch_seeds_defaults_without_overwriting_anoth
         assert settings == {"systemPrompt": "new prompt", "temperature": 0.7, "topP": 0.9}
     finally:
         connection.close()
+
+
+def test_chat_project_color_round_trips_and_clears(tmp_path, monkeypatch):
+    _reset_studio_db(tmp_path, monkeypatch)
+    project = _project()
+    project["color"] = "#E5484D"
+    saved = studio_db.upsert_chat_project(project)
+    assert saved["color"] == "#E5484D"
+    assert studio_db.get_chat_project(project["id"])["color"] == "#E5484D"
+
+    # PATCH semantics: set, then explicit null clears, absent leaves unchanged.
+    updated = studio_db.update_chat_project(project["id"], {"color": "#0090ff"})
+    assert updated["color"] == "#0090ff"
+    unchanged = studio_db.update_chat_project(project["id"], {"instructions": "Be brief."})
+    assert unchanged["color"] == "#0090ff"
+    cleared = studio_db.update_chat_project(project["id"], {"color": None})
+    assert cleared["color"] is None
+
+
+def test_chat_project_color_survives_reimport_without_color_and_bumps_revision(
+    tmp_path, monkeypatch
+):
+    # #23330 review: external re-imports upsert without a color key; the stored
+    # accent must survive, and a color-only PATCH must move the history revision
+    # so other devices refresh.
+    _reset_studio_db(tmp_path, monkeypatch)
+    project = _project()
+    project["color"] = "#e5484d"
+    studio_db.upsert_chat_project(project)
+
+    reimport = _project()
+    reimport["name"] = "Renamed by import"
+    assert "color" not in reimport
+    saved = studio_db.upsert_chat_project(reimport)
+    assert saved["color"] == "#e5484d"
+
+    before = studio_db.get_chat_history_revisions([])[0]
+    studio_db.update_chat_project(project["id"], {"color": "#0090ff"})
+    after = studio_db.get_chat_history_revisions([])[0]
+    assert after > before
+
+
+def test_chat_project_color_defaults_to_none(tmp_path, monkeypatch):
+    _reset_studio_db(tmp_path, monkeypatch)
+    saved = studio_db.upsert_chat_project(_project())
+    assert saved["color"] is None

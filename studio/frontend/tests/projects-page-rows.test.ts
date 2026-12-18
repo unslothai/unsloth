@@ -47,8 +47,10 @@ test("the disclosure sits with the name it opens", () => {
   assert.notEqual(chevron, -1, "the disclosure moved");
   assert.match(
     PAGE,
-    /<span className="flex min-w-0 flex-1 items-center gap-2">[\s\S]{0,1200}?<span className="min-w-0 truncate text-ui-15 font-semibold text-foreground">\n\s*\{project\.name\}/,
+    /<span className="flex min-w-0 flex-1 items-center gap-2">[\s\S]{0,1800}?<span className="min-w-0 truncate text-ui-15 font-semibold text-foreground">\n\s*\{project\.name\}/,
   );
+  // The optional accent colour tints the row icon only; the name stays the signal.
+  assert.match(PAGE, /normalizeProjectColor\(project\.color\)/);
   assert.match(
     PAGE,
     /<button\n\s*type="button"\n\s*onClick=\{\(\) => openProject\(project\.id\)\}/,
