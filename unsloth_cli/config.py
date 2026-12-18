@@ -40,7 +40,8 @@ class TrainingConfig(BaseModel):
     batch_size: int = Field(2, ge = 1, le = 4096)
     gradient_accumulation_steps: int = Field(4, ge = 1, le = 4096)
     warmup_steps: int = Field(5, ge = 0, le = 1_000_000)
-    max_steps: int = Field(0, ge = 0, le = 1_000_000)
+    # -1 is the Hugging Face "train by epochs" value that main accepted; keep it working like 0.
+    max_steps: int = Field(0, ge = -1, le = 1_000_000)
     save_steps: int = Field(0, ge = 0, le = 1_000_000)
     weight_decay: float = Field(0.01, ge = 0, le = 10)
     random_seed: int = Field(3407, ge = 0, le = 2**32 - 1)

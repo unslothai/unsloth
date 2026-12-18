@@ -58,7 +58,7 @@ def test_an_invalid_flag_value_exits_2_like_the_same_value_in_a_config(flag, val
         ("--batch-size", "0"),
         ("--gradient-accumulation-steps", "0"),
         ("--max-seq-length", "0"),
-        ("--max-steps", "-1"),
+        ("--max-steps", "-2"),
         ("--warmup-steps", "-1"),
         ("--random-seed", "-1"),
         ("--lora-r", "0"),
@@ -95,6 +95,12 @@ def test_an_out_of_range_number_in_a_config_exits_2(tmp_path):
     assert result.exit_code == 2
     assert "learning_rate" in result.output
     assert "lora_r" in result.output
+
+
+def test_max_steps_minus_one_still_trains_by_epochs():
+    result = _dry_run("--max-steps", "-1")
+
+    assert result.exit_code == 0, result.output
 
 
 def test_zero_is_still_accepted_where_it_means_off():
