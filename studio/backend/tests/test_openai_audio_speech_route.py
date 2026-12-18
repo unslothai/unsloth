@@ -1191,15 +1191,21 @@ def test_audio_generate_from_chat_completions_sends_no_voice(monkeypatch):
         ({"reference": {"input_id": "input1"}}, 403),
     ],
 )
-def test_keyless_inference_speech_uses_only_the_resident_model(monkeypatch, extra, status):
+@pytest.mark.parametrize("caller", ["keyless", "inference_key"])
+def test_inference_scope_speech_uses_only_the_resident_model(monkeypatch, caller, extra, status):
     import core.inference.audio_voices as audio_voices
+    import core.inference.load_policy as load_policy
 
     cli, calls, saved = _make_client(monkeypatch)
 
     async def _held_back(_request):
-        return True
+        return caller == "keyless"
 
     monkeypatch.setattr(routes_module, "_keyless_caller_held_back", _held_back)
+    if caller == "inference_key":
+        monkeypatch.setattr(
+            load_policy, "current_load_policy", lambda: load_policy.LoadPolicy.NEVER
+        )
     monkeypatch.setattr(audio_voices, "get", lambda voice_id: voice_id == "voice1")
     resp = cli.post("/v1/audio/speech", json = {"input": "hi", "response_format": "wav", **extra})
     assert resp.status_code == status

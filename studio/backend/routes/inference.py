@@ -28936,13 +28936,17 @@ async def openai_audio_speech(
         _raise_unsupported_openai_parameter(
             "stream_format", "stream_format 'sse' is not supported. Use 'audio'."
         )
-    # Keyless inference access speaks with the resident model only: no connection, saved audio or history.
-    held_back = await _keyless_caller_held_back(request)
+    # Keyless inference access and inference-only keys share one allowlist: resident model only, no connection, saved audio or history.
+    from core.inference.load_policy import LoadPolicy, current_load_policy
+
+    held_back = current_load_policy() is LoadPolicy.NEVER or await _keyless_caller_held_back(
+        request
+    )
     if body.provider_id:
         if held_back:
             raise HTTPException(
                 status_code = 403,
-                detail = "External providers can only be used from the Unsloth UI or with an API key.",
+                detail = "Saved TTS connections need the Unsloth UI or a full access API key.",
             )
         if fmt != "wav":
             raise HTTPException(
@@ -28989,7 +28993,7 @@ async def openai_audio_speech(
     if held_back and (voice_id or body.reference is not None):
         raise HTTPException(
             status_code = 403,
-            detail = "Saved voices and reference clips need an API key; keyless access uses the model's built-in voices.",
+            detail = "Saved voices and reference clips need the Unsloth UI or a full access API key; inference only access uses the model's built-in voices.",
         )
     run = None
     if voice_id or body.reference is not None:
