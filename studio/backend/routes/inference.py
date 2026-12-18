@@ -34986,12 +34986,18 @@ async def _proxy_to_external_provider(
                 _EXTERNAL_COMPACTION_THRESHOLD_MAX,
                 int(_served_window * _compaction_share(payload)),
             )
+            # The connection's own "Auto-compact after" count stands while the served window holds it.
+            _explicit = (
+                payload.compaction_uncapped
+                and payload.compaction_threshold
+                and payload.compaction_threshold < _served_window
+            )
             payload = payload.model_copy(
                 update = {
                     "context_window": _served_window,
-                    "compaction_threshold": min(
-                        payload.compaction_threshold or _threshold, _threshold
-                    ),
+                    "compaction_threshold": payload.compaction_threshold
+                    if _explicit
+                    else min(payload.compaction_threshold or _threshold, _threshold),
                 }
             )
 

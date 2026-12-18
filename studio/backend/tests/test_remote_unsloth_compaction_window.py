@@ -18,6 +18,7 @@ from core.inference import cloud_compaction
 from core.inference import external_provider as ep_mod
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from core.inference.context_window import estimate_messages_tokens_conservative  # noqa: E402
 from test_external_auto_compaction import (  # noqa: E402
     _ServedWindowHandler,
     _fits,
@@ -268,3 +269,23 @@ def test_an_http_400_overflow_retry_lands_under_llama_servers_stated_window():
     refused, resent = server.chat_sizes
     assert refused > 2 * window
     assert resent <= window
+
+
+def test_the_connections_own_token_threshold_stands_within_the_running_window():
+    tokens = estimate_messages_tokens_conservative(_long_chat())
+    window, threshold = int(tokens * 1.2), int(tokens * 1.1)
+    remote = _remote([_remote_row(True, window)])
+    chunks, sent = _proxy(
+        "unsloth_studio",
+        _long_chat(),
+        handler = remote,
+        model = _MODEL,
+        context_overflow = "truncate_oldest",
+        context_window = window,
+        compaction_threshold = threshold,
+        compaction_uncapped = True,
+        compaction_mode = "rolling",
+    )
+    # 75% of the window is below this chat; the connection's own count is above it.
+    assert len(sent["messages"]) == len(_long_chat())
+    assert _truncations(chunks) == []
