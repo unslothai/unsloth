@@ -10952,6 +10952,20 @@ _QWEN4_PAIR_RESERVE_MARKERS = (
     "LLAMA_MOE_LAYER_MAJOR_UNION",
     "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB",
 )
+# llama.cpp sizes the layer-major reserve and grow floor per group itself ("layer-major reserve auto v2"); a fixed
+# reserve on top cost the 24 GB class pp8k 0.935x vs 0.989x without it (RTX 4090). Such builds skip the class unless
+# its switch is on.
+_LM_RESERVE_AUTO_MARKERS = (b"layer-major reserve auto v2",)
+_LM_RESERVE_AUTO_RES = tuple(re.compile(re.escape(m)) for m in _LM_RESERVE_AUTO_MARKERS)
+
+
+def _llama_lib_sizes_lm_reserve(lib_dir: Optional[Path]) -> bool:
+    """Whether libllama beside llama-server sizes the layer-major reserve itself; fails closed."""
+    return lib_dir is not None and any(
+        _lib_dir_matches(lib_dir, _LLAMA_LIB_GLOBS, marker) for marker in _LM_RESERVE_AUTO_RES
+    )
+
+
 _QWEN4_SPILL_PREFILL_CLASSES = (
     {
         "switches": ("UNSLOTH_QWEN4_12GB_PAIR_RESERVE",),
@@ -10988,6 +11002,7 @@ _QWEN4_SPILL_PREFILL_CLASSES = (
         "env": {"LLAMA_MOE_LAYER_MAJOR_RESERVE_MIB": "448"},
         "markers": ("LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB",),
         "common_markers": ("LLAMA_MOE_LAYER_MAJOR_BATCH",),
+        "lib_sizes_reserve": True,
     },
 )
 
@@ -11060,6 +11075,12 @@ def _qwen4_spill_prefill_env(
     ) or not all(
         _lib_reads_env(lib_dir, _LLAMA_COMMON_LIB_NAMES, key)
         for key in entry.get("common_markers", ())
+    ):
+        return None
+    if (
+        entry.get("lib_sizes_reserve")
+        and not any(_moe_switch(sw, switch_env) == "on" for sw in entry["switches"])
+        and _llama_lib_sizes_lm_reserve(lib_dir)
     ):
         return None
     return {**env, **entry["env"]}
