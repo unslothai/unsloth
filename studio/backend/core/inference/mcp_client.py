@@ -27,7 +27,7 @@ import threading
 import time
 import uuid
 from contextlib import aclosing, contextmanager
-from functools import partial, wraps
+from functools import cache, partial, wraps
 from typing import Any, Optional, get_type_hints
 from urllib.parse import parse_qs, urljoin, urlsplit, urlunsplit
 from weakref import WeakKeyDictionary
@@ -1256,6 +1256,20 @@ OAUTH_CALLBACK_HOSTS = ("127.0.0.1", "localhost")
 DEFAULT_OAUTH_CALLBACK_HOST = "127.0.0.1"
 
 
+@cache
+def _scoped_client_metadata_type():
+    from mcp.shared.auth import OAuthClientMetadata
+    class ScopedClientMetadata(OAuthClientMetadata):
+        # Discovery assigns the challenge scope before dynamic registration.
+        # Keep the configured scope for both registration and consent, while
+        # allowing the callback URL and other metadata to change as usual.
+        def __setattr__(self, name, value):
+            if name != "scope":
+                super().__setattr__(name, value)
+
+    return ScopedClientMetadata
+
+
 def _oauth(
     url: str,
     oauth_client_id: Optional[str] = None,
@@ -1296,14 +1310,9 @@ def _oauth(
         auth.context.get_resource_url = lambda: oauth_resource
         auth.context.should_include_resource_param = lambda protocol_version = None: True
     if oauth_scopes:
-        # SDK discovery replaces the configured scope with the server challenge.
-        authorize = auth._perform_authorization
-
-        async def authorize_configured_scopes():
-            auth.context.client_metadata.scope = " ".join(oauth_scopes)
-            return await authorize()
-
-        auth._perform_authorization = authorize_configured_scopes
+        auth.context.client_metadata = _scoped_client_metadata_type().model_validate(
+            auth.context.client_metadata.model_dump()
+        )
     _strip_client_id_under_basic_auth(auth)
     _accept_root_issuer_slash(auth)
     _remember_server_metadata(auth, store)

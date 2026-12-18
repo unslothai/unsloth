@@ -2182,6 +2182,17 @@ def test_codex_oauth_overrides_reach_consent(studio, oauth_server, tmp_path, mon
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     monkeypatch.setattr(routes, "stdio_mcp_enabled", lambda: True)
 
+    registered = []
+    register = oauth2.create_client_registration_request
+
+    def capture_registration(*args, **kwargs):
+        request = register(*args, **kwargs)
+        registered.append(json.loads(request.content).get("scope"))
+        return request
+
+    monkeypatch.setattr(oauth2, "create_client_registration_request", capture_registration)
+    monkeypatch.setattr(oauth2, "get_client_metadata_scopes", lambda *args: "server.read")
+
     def scan(scope, resource):
         (tmp_path / "config.toml").write_text(
             f'[mcp_servers.ledger]\nurl="{oauth_server}/mcp"\n'
@@ -2203,7 +2214,8 @@ def test_codex_oauth_overrides_reach_consent(studio, oauth_server, tmp_path, mon
         flow = await _start(server)
         params = parse_qs(urlsplit(flow["authorization_url"]).query)
         assert params["scope"] == ["ledger.read"] and params["resource"] == [resource]
-        await routes.cancel_oauth_flow(flow["flow_id"], current_subject = "u")
+        assert registered == ["ledger.read"]
+        assert (await _finish(flow, oauth_server)).status == "connected"
         return server
 
     server = asyncio.run(bring())
