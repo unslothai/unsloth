@@ -210,19 +210,20 @@ def generation_is_mine(modality: str) -> bool:
         return False
     account_id = current_account_id()
     with _generation_lock:
-        holders = _holders_locked(modality)
+        holders = _generation_holders.get(modality)
         if holders:
             return account_id in holders
         return bool(_generation_accounts.get(modality, {}).get(account_id))
 
 
-def generation_is_foreign(modality: str) -> bool:
+def generation_is_foreign(modality: str, riders: bool = False) -> bool:
     # account_scope, not login mode: a deactivated account's job keeps running and stays foreign.
+    # ``riders``: eviction guards only; Stop and progress still key on the slot holder (a leader keeps its own view).
     if account_scope() is None:
         return False
     account_id = current_account_id()
     with _generation_lock:
-        holders = _holders_locked(modality)
+        holders = _holders_locked(modality) if riders else _generation_holders.get(modality)
         if holders:
             return any(holder != account_id for holder in holders)
         return any(

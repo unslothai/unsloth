@@ -461,3 +461,50 @@ def test_kill_switch_restores_leader_unload_that_cancels_the_rider(
 
     print("kill switch:", asyncio.run(scenario()))
     assert backend._state is None
+
+
+def test_managed_leader_keeps_its_progress_while_another_account_rides(multi_account_studio):
+    """Riders block eviction only: the leader's own progress poll is not hidden as another account's render."""
+    app, backend, hold_slot, slot_release, batch_entered, batch_release, _calls, _saved = (
+        multi_account_studio
+    )
+
+    async def scenario():
+        transport = httpx.ASGITransport(app = app)
+        async with httpx.AsyncClient(transport = transport, base_url = "http://studio") as client:
+            run_as(ALICE_ACCT, hold_slot)
+            leader_task = asyncio.ensure_future(
+                client.post(
+                    "/api/inference/images/generate",
+                    json = _create("alice fox"),
+                    headers = {"x-test-account": "alice"},
+                )
+            )
+            await _until(lambda: _waiting() >= 1)
+            rider_task = asyncio.ensure_future(
+                client.post(
+                    "/api/inference/images/generate",
+                    json = _create("bob cat"),
+                    headers = {"x-test-account": "bob"},
+                )
+            )
+            await _until(lambda: _waiting() >= 2)
+            slot_release.set()
+            while not batch_entered.is_set():
+                await asyncio.sleep(0.01)
+
+            assert account_access.foreign_media_generations(ALICE_ACCT.account_id) >= 1
+            leader_progress = await client.get(
+                "/api/inference/images/generate-progress", headers = {"x-test-account": "alice"}
+            )
+            assert "yours" not in leader_progress.json(), leader_progress.text
+            rider_progress = await client.get(
+                "/api/inference/images/generate-progress", headers = {"x-test-account": "bob"}
+            )
+            assert rider_progress.json().get("yours") is False
+
+            batch_release.set()
+            leader_resp, rider_resp = await asyncio.gather(leader_task, rider_task)
+            assert leader_resp.status_code == 200 and rider_resp.status_code == 200
+
+    asyncio.run(scenario())
