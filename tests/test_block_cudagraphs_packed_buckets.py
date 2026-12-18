@@ -45,6 +45,7 @@ def _block_env(monkeypatch):
         monkeypatch.delenv(key, raising = False)
     monkeypatch.setattr(bc, "_CUDAGRAPH_STATE", bc._new_cudagraph_state())
     monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "auto")
+    monkeypatch.setattr(bc, "_auto_platform_reason", lambda: None)
     monkeypatch.setattr(bc, "_BUCKETS_PER_OCTAVE", 4)
     monkeypatch.setattr(bc, "_PACKED_GRAPHS", True)
     for key in bc.BUCKET_STATS:
@@ -97,6 +98,20 @@ def test_packed_row_padded_with_one_pad_document():
     assert out["packed_seq_lengths"].dtype == torch.int32
     assert "attention_mask" not in out
     assert bc.BUCKET_STATS["packed"] == 1 and bc.BUCKET_STATS["extra_tokens"] == 12
+
+
+@pytest.mark.parametrize("why", ["ROCm", "torch < 2.13"])
+def test_auto_mode_never_pads_where_graphs_cannot_turn_on(monkeypatch, why):
+    monkeypatch.setattr(bc, "_auto_platform_reason", lambda: why)
+    assert bc._CUDAGRAPH_STATE["auto"]["phase"] != "off"
+    assert not bc.graph_buckets_wanted()
+    for batch in (_packed(), _packed(flash = True)):
+        out = bc.bucket_training_inputs(_Model().train(), batch)
+        assert out["input_ids"].shape == (1, 100)
+        assert out["packed_seq_lengths"].tolist() == [60, 40]
+    assert bc.BUCKET_STATS["padded"] == 0 and bc.BUCKET_STATS["extra_tokens"] == 0
+    monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "on")
+    assert bc.graph_buckets_wanted()
 
 
 def test_packed_row_flash_kwargs_follow_the_pad_document():

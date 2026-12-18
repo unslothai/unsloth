@@ -55,14 +55,34 @@ def test_gpt_oss_under_tp_is_refused_by_the_registry_before_weights_load(tp, pp)
     assert query.family == "gpt_oss" and query.direct_params
 
 
-def test_the_registry_and_tp_native_refuse_the_same_model():
-    from transformers import AutoModelForCausalLM
+def _tiny_gpt_oss():
+    """Not from_pretrained(GPT_OSS): it resolves mxfp4 kernels via the Hub, which 429'd CI."""
+    from transformers import AutoModelForCausalLM, GptOssConfig
 
+    config = GptOssConfig(
+        vocab_size = 128,
+        hidden_size = 32,
+        intermediate_size = 32,
+        head_dim = 64,
+        num_hidden_layers = 2,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        num_local_experts = 4,
+        num_experts_per_tok = 2,
+        layer_types = ["sliding_attention", "full_attention"],
+    )
+    assert getattr(config, "quantization_config", None) is None
+    return AutoModelForCausalLM.from_config(config, dtype = torch.float32)
+
+
+def test_the_registry_and_tp_native_refuse_the_same_model():
     from unsloth.models import tp_native
 
-    model = AutoModelForCausalLM.from_pretrained(GPT_OSS, dtype = torch.float32)
-    with pytest.raises(NotImplementedError, match = r"^Unsloth: tp x model: "):
+    model = _tiny_gpt_oss()
+    assert not any(p.is_meta for p in model.parameters())
+    with pytest.raises(NotImplementedError, match = r"^Unsloth: tp x model: ") as info:
         _check(model, tp = 2)
+    assert "own a parameter directly" in str(info.value), str(info.value)
     with pytest.raises(ValueError, match = "owns the parameter 'sinks'"):
         tp_native.derive_tp_plan(model, 2)
 

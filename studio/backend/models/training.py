@@ -234,7 +234,8 @@ class GRPOSettings(BaseModel):
         None,
         max_length = 256,
         description = "Dataset column holding the prompt (text or chat messages). Unset picks prompt / question / "
-        "problem / query / input / instruction / messages",
+        "problem / query / input / instruction / messages. With Alpaca text columns, auto uses "
+        "instruction and input together for an output reference.",
     )
     answer_column: Optional[str] = Field(
         None,

@@ -7466,11 +7466,16 @@ from core.inference.tool_call_parser import _DEEPSEEK_OPEN_RE_SRC as _DS_OPEN_SR
 from core.inference.tool_call_parser import _STREAM_SCAN_FAST
 from core.inference.tool_call_parser import _STREAM_TAG_MENTIONS, _StreamTagMentions
 from core.inference.tool_call_parser import (
+    _DEEPSEEK_TOOL_PREFIX,
     _STREAM_NAMED_CALL,
+    _STREAM_NONCALL_MARKERS,
     _STREAM_PLAIN_ARGS,
+    _STREAM_XML_PREFIX,
+    _STREAM_XML_TOOL_CALL,
+    _stream_args_until,
+    _stream_function_pos,
     _stream_plain_args_until,
 )
-from core.inference.tool_call_parser import _STREAM_FUNCTION_MARKER as _DISPLAY_FUNCTION_MARKER
 
 _TOOL_XML_RE = _re.compile(
     # Closed <function=...> arm first so a literal </function> in a value does not leak.
@@ -7914,7 +7919,16 @@ class _StreamingDisplayStrip:
         gemma_from = self._gemma_from
         for sentinel in _DISPLAY_NON_PARAM:
             if sentinel == "<function":
-                if _DISPLAY_FUNCTION_MARKER.search(text, start) is not None:
+                if _stream_function_pos(text, start) >= 0:
+                    return True
+            elif sentinel == "<tool_call" and _STREAM_XML_PREFIX:
+                if _STREAM_XML_TOOL_CALL.search(text, start) is not None:
+                    return True
+            elif sentinel == "</tool_call" and _STREAM_XML_PREFIX:
+                if text.find("</tool_call>", start) >= 0:
+                    return True
+            elif sentinel == "<｜" and _STREAM_NONCALL_MARKERS:
+                if text.find(_DEEPSEEK_TOOL_PREFIX, start) >= 0:
                     return True
             elif text.find(sentinel, start) >= 0:
                 return True
@@ -8026,7 +8040,7 @@ class _StreamingDisplayStrip:
                 self._param_skips += 1
                 return text
         if self._marked and self._args_checked >= 0:
-            self._args_checked = _stream_plain_args_until(self._args_checked, text)
+            self._args_checked = _stream_args_until(self._args_checked, text, self._names)
             if self._args_checked >= 0:
                 return text
         if self._mentions is not None and self._marked and self._mentions.unchanged(text):
@@ -57563,7 +57577,7 @@ async def load_diffusion_model_gated(
 
 
 def _expected_load_loras_kwarg(generate: Any, signature: Optional[tuple]) -> dict:
-    """``expected_load_loras`` for an engine whose generate() takes it (the diffusers backend), else nothing."""
+    """``expected_load_loras`` for an engine whose generate() takes it, else nothing."""
     if signature is None:
         return {}
     try:
@@ -61402,7 +61416,6 @@ async def _generate_openai_images(
         loras = _openai_image_loras(body, status)
         # An omitted loras was resolved from this load's adapters: the identity pin above is repo / base /
         # family only, so a same-model reload with other adapters must be refused and retried too (#17993).
-        # Only an engine reporting its load's adapters (diffusers) can check the pin.
         expected_load_loras = (
             load_lora_signature(status.get("load_lora_specs"))
             if body.loras is None and "load_lora_specs" in status

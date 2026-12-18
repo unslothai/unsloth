@@ -2997,9 +2997,9 @@ def remove_special_tokens(tokenizer, prompt):
     return prompt
 
 
-# The prompt is rendered with str.format, so `{{` / `}}` are literal braces, not columns.
+# Prompts go through str.format, so `{{` / `}}` are literal braces, not columns.
 _ESCAPED_BRACES_RE = re.compile(r"\{\{|\}\}")
-_COLUMN_RE = re.compile(r"\{(.+?)\}")
+_COLUMN_RE = re.compile(r"\{([^!:.\[}\n]+?)(?:[!:.\[][^}\n]*)?\}")
 
 
 def _column_names_in(text):
