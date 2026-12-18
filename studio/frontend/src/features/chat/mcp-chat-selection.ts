@@ -36,8 +36,14 @@ export async function setMcpEnabledForChat(enabled: boolean): Promise<boolean> {
     if (current.mcpChatEpoch !== state.mcpChatEpoch ||
         current.activeProjectId !== state.activeProjectId ||
         current.mcpChatServerIds !== state.mcpChatServerIds) return false;
-    const ids = mcpServerScope(threadId, project?.mcpServerIds ?? undefined).mcp_server_ids;
-    const allowed = rows.filter((s) => s.is_enabled && (!ids || ids.includes(s.id)));
+    // Project allowlists may exceed the request limit. Filter first, then let
+    // selectMcpServers bound only the enabled apps that survived both restrictions.
+    const projectIds = project?.mcpServerIds;
+    const assistantIds = mcpServerScope(current.activeThreadId).mcp_server_ids;
+    const allowed = rows.filter((s) =>
+      s.is_enabled && (!projectIds || projectIds.includes(s.id)) &&
+      (!assistantIds || assistantIds.includes(s.id)),
+    );
     if (!allowed.length) {
       toast.info("No apps are available in this chat.");
       return false;

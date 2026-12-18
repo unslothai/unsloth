@@ -1089,7 +1089,8 @@ function clearDraftChatSettings(state: ChatRuntimeStore): Partial<ChatRuntimeSto
     mcpChatServerIds: undefined,
     mcpChatEpoch: state.mcpChatEpoch + 1,
   };
-  if (state.activeThreadId === null && state.mcpChatServerIds) {
+  // An incognito chat gets an ID on first send but never pairs with a stored row.
+  if (threadScopedSettingsThreadId === null && state.mcpChatServerIds) {
     const checkpoint = state.params.checkpoint;
     const remembered = loadModelPills()[checkpoint];
     cleared.mcpEnabledForChat = remembered?.mcpEnabledForChat ?? installationPill(checkpoint, "mcpEnabledForChat");

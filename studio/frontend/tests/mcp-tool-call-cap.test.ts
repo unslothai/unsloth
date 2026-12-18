@@ -412,3 +412,16 @@ test("app selection fits the inference limit and never drops an earlier app for 
   assert.equal(store.getState().includeMcpServer("extra"), false);
   assert.deepEqual(store.getState().mcpChatServerIds, ids.slice(0, 64));
 });
+
+test("leaving an incognito chat without stored settings restores the app default", async (t) => {
+  const { useChatRuntimeStore: store } = await boot(t);
+  const state = store.getState;
+  state().setIncognito(true);
+  state().selectMcpServers(["docs"]);
+  state().setActiveThreadId("temporary", { draftMaterialized: true });
+  assert.equal(state().mcpEnabledForChat, true);
+  state().setActiveThreadId(null);
+  state().applyThreadScopedSettings(null, null);
+  assert.equal(state().mcpEnabledForChat, false);
+  assert.equal(state().mcpChatServerIds, undefined);
+});

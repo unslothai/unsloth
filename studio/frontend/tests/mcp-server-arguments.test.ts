@@ -989,13 +989,19 @@ test("turning MCP back on restores only allowed apps and ignores a late list for
     {
       sonner: { toast: { error: assert.fail } },
       "./stores/chat-runtime-store": { useChatRuntimeStore: { getState: () => ({ ...state }) } },
-      "./api/chat-api": { getChatProject: async () => ({ mcpServerIds: ["docs", "disabled"] }) },
+      "./api/chat-api": { getChatProject: async () => ({ mcpServerIds: [
+        ...Array.from({ length: 64 }, (_, i) => "disabled-" + i), "docs", "excluded",
+      ] }) },
       "./api/chat-adapter": {
         resolveProjectId: async () => "project",
-        mcpServerScope: (_thread: string, ids: string[]) => ({ mcp_server_ids: ids }),
+        mcpServerScope: (_thread: string, ids?: string[]) => ({
+          mcp_server_ids: ids ? ids.slice(0, 64).filter((id) => id !== "excluded") : ["docs", "elsewhere"],
+        }),
       },
       "./api/mcp-servers-api": {
-        listMcpServers: async () => ["docs", "disabled", "elsewhere"].map((id) => ({ id, is_enabled: id !== "disabled" })),
+        listMcpServers: async () => ["docs", "disabled-0", "elsewhere", "excluded"].map(
+          (id) => ({ id, is_enabled: !id.startsWith("disabled") }),
+        ),
       },
     },
   );
