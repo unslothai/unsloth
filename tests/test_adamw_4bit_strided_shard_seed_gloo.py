@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""AdamW4bit's stochastic-rounding seed on a 2D (data parallel, tensor parallel) mesh: FSDP2 over a TP weight
-places it as (_StridedShard, Shard), and each of the four shards must draw its own noise (ordinals 0..3), not
-repeat the TP rank's sequence on every data parallel rank."""
-
 import multiprocessing
 import os
 import sys
@@ -12,7 +8,7 @@ import sys
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
     os.environ["HIP_VISIBLE_DEVICES"] = ""
 
 import pytest  # noqa: E402
@@ -48,7 +44,7 @@ def _worker(rank, world, port, out):
             p = DTensor.from_local(local, mesh, placements, run_check = False)
             result[name] = A._shard_ordinal(p)
         out.put((rank, result))
-    except Exception as error:  # reported to the parent
+    except Exception as error:
         out.put((rank, {"crash": repr(error)}))
     finally:
         if torch.distributed.is_initialized():
@@ -83,7 +79,6 @@ def test_fsdp_over_tp_shards_draw_distinct_rounding_seeds():
     assert sorted(results) == list(range(world)), results
     for r in results.values():
         assert "crash" not in r, r
-    # Mesh coordinates (dp, tp) of ranks 0..3 are (0,0), (0,1), (1,0), (1,1).
     assert sorted(r["fsdp_tp"] for r in results.values()) == [0, 1, 2, 3], results
-    # Replicas along dp keep one sequence: they must round alike.
+    # dp replicas must round alike.
     assert [results[k]["replicated_dp"] for k in range(world)] == [0, 1, 0, 1], results

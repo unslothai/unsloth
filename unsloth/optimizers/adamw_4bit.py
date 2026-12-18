@@ -584,7 +584,7 @@ def _shard_ordinal(p):
             return 0
         ordinal = 0
         for dim, placement in enumerate(p.placements):
-            # FSDP2 over a tensor parallel weight shards its data parallel dim as _StridedShard, not a Shard.
+            # FSDP2 over TP gives the dp dim a _StridedShard, not a Shard subclass on newer torch.
             if isinstance(placement, Shard) or any(
                 c.__name__ in ("_StridedShard", "StridedShard") for c in type(placement).__mro__
             ):
