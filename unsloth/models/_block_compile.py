@@ -2092,6 +2092,9 @@ _AUTO_DDP_RECHECK = 64
 _AUTO_DDP_MAX_PROBES = 64  # synced forwards a rank may still be probing before graphs stay off
 _AUTO_DDP_NOTE = "Unsloth: block CUDA graphs turned off on every DDP rank ({})."
 _AUTO_FSDP2 = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_FSDP2", "1").strip() != "0"
+# DeepSpeed ZeRO-0/1/2 engines built by accelerate take part like DDP (gradients reduce in hooks after each
+# block's backward, outside any capture); ZeRO-3, offload, model / sequence / pipeline parallel stay off.
+_AUTO_DEEPSPEED = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_DEEPSPEED", "1").strip() != "0"
 _DISABLE_DYNAMO = (
     getattr(getattr(torch, "compiler", None), "disable", None) or torch._dynamo.disable
 )
@@ -2644,8 +2647,8 @@ def _auto_ddp_call_reason(session, layer):
         if session["owned"].get(layer, False):
             return _auto_ddp_admit(session, layer)
         return _NOT_OURS
-    fsdp2 = session.get("kind") == "FSDP2"
-    if not (session["active"] if fsdp2 else _DDP._get_active_ddp_module() is owner):
+    hooked = session.get("kind") in ("FSDP2", "DeepSpeed")
+    if not (session["active"] if hooked else _DDP._get_active_ddp_module() is owner):
         session["owned"][layer] = False
         return _NOT_OURS
     if layer not in session["members"]:
@@ -2745,7 +2748,7 @@ def _auto_observe(layer, hidden_states, args, kwargs):
             ):
                 _auto_ddp_veto(auto, "batch shape changed at the DDP switch")
                 return "plain"
-        elif (_AUTO_DDP or _AUTO_FSDP2) and _auto_world() > 1:
+        elif (_AUTO_DDP or _AUTO_FSDP2 or _AUTO_DEEPSPEED) and _auto_world() > 1:
             # Graphs went on in one process, then a process group came up without a DDP model.
             _auto_ddp_veto(auto, "distributed, not DDP")
             return "plain"
@@ -2908,6 +2911,177 @@ def _install_ddp_enrollment():
 
 
 _install_ddp_enrollment()
+
+
+def _auto_deepspeed_local_reason(engine):
+    """Why this DeepSpeed engine never takes part (None: it may); the same answer on every rank."""
+    if _CUDAGRAPH_MODE != "auto":
+        return "UNSLOTH_BLOCK_CUDAGRAPHS is not auto"
+    if not _enabled():
+        return "block compilation disabled"
+    module = engine.module
+    if not any(getattr(getattr(m, "forward", None), _MARK, False) for m in module.modules()):
+        return "no compiled blocks in the DeepSpeed model"
+    param = next(module.parameters(), None)
+    if param is None or not _auto_is_cuda(param):
+        return "not a CUDA device"
+    why = _auto_platform_reason()
+    if why is not None:
+        return why
+    # Measured: ZeRO-1 / ZeRO-2 (overlap_comm) LoRA. ZeRO-3 gathers weights inside the block.
+    if int(engine.zero_optimization_stage()) not in (0, 1, 2):
+        return "DeepSpeed ZeRO-3"
+    offload = getattr(engine, "zero_offload_optimizer", lambda: None)()
+    if (
+        offload is not None
+        and str(getattr(offload, "device", "none")).split(".")[-1].lower() != "none"
+    ):
+        return "DeepSpeed optimizer offload"
+    if type(engine).__name__ == "PipelineEngine" or getattr(engine, "pipeline_parallelism", False):
+        return "pipeline parallel"
+    if int(getattr(engine, "mp_world_size", 1) or 1) > 1:
+        return "DeepSpeed model parallel"
+    if int(getattr(engine, "sequence_parallel_size", 1) or 1) > 1:
+        return "DeepSpeed sequence parallel"
+    if getattr(engine, "_is_compiled", False) or _compiled_module(module):
+        return "torch.compile of the DeepSpeed engine"
+    if _has_dtensor(module.parameters()):
+        return "DTensor weights (tensor parallel)"
+    return None
+
+
+def _auto_deepspeed_enroll(engine):
+    """Right after accelerate builds a DeepSpeed engine, on every rank: the FSDP2-style agreement session."""
+    if not _AUTO_DEEPSPEED:
+        return
+    world = _auto_world()
+    if world <= 1:
+        return
+    auto = _CUDAGRAPH_STATE["auto"]
+    import torch.distributed as dist
+
+    try:
+        group = getattr(engine, "seq_data_parallel_group", None) or getattr(
+            engine, "data_parallel_group", None
+        )
+        group = group if group is not None else dist.group.WORLD
+        partial = dist.get_world_size(group) != world
+    except Exception:
+        group, partial = None, True
+    if partial:
+        _auto_ddp_veto(auto, "DeepSpeed over part of the ranks")
+        return
+    try:
+        why = _auto_deepspeed_local_reason(engine)
+    except Exception:
+        why = "DeepSpeed layout unavailable"
+    members = weakref.WeakSet()
+    try:
+        members.update(engine.module.modules())
+        backend = str(dist.get_backend(group)).lower()
+        param = next(engine.module.parameters(), None)
+        device = param.device if param is not None else torch.device("cpu")
+        if not (device.type == "cuda" and device.index is not None and "nccl" in backend):
+            device = torch.device("cpu")
+        rank = dist.get_rank(group)
+        vote = torch.zeros(4, dtype = torch.int64, device = device)
+    except Exception:
+        why = why or "DeepSpeed layout unavailable"
+        device, rank, vote = torch.device("cpu"), None, None
+    session = {
+        "kind": "DeepSpeed",
+        "owner": weakref.ref(engine),
+        "auto": auto,
+        "members": members,
+        "admitted": weakref.WeakKeyDictionary(),
+        "owned": weakref.WeakKeyDictionary(),
+        "why": why,
+        "device": device,
+        "group": group,
+        "rank": rank,
+        "vote": vote,
+        "count": 0,
+        "next": 1,
+        "interval": 1,
+        "done": False,
+        "switching": False,
+        "active": 0,
+    }
+    _AUTO_DDP_SESSIONS[engine] = session
+    if _auto_deepspeed_pre_forward not in engine._forward_pre_hooks.values():
+        engine.register_forward_pre_hook(_auto_deepspeed_pre_forward)
+        try:
+            engine.register_forward_hook(_auto_fsdp2_post_forward, always_call = True)
+        except TypeError:  # pragma: no cover - torch without always_call
+            engine.register_forward_hook(_auto_fsdp2_post_forward)
+    previous = auto["ddp"]
+    auto["ddp"] = session
+    if previous:
+        return
+    if auto["phase"] == "on":
+        _auto_ddp_veto(auto, "process group started after graphs went on")
+    elif auto["first"] is not None and auto["phase"] == "probe":
+        auto.update(first = None, shape = None, device = None, passes = 0, decision = None)
+        auto["host"].clear()
+        auto["gpu"].clear()
+
+
+def _auto_deepspeed_pre_forward(engine, args):
+    if torch.compiler.is_compiling():
+        return
+    _auto_deepspeed_step(engine, _dynamo_callback_active())
+
+
+@_DISABLE_DYNAMO
+def _auto_deepspeed_step(engine, compiling):
+    session = _AUTO_DDP_SESSIONS.get(engine)
+    if session is None:
+        return
+    if not session["done"]:
+        auto = session["auto"]
+        live = _CUDAGRAPH_STATE["auto"] is auto and auto["ddp"] is session
+        session["switching"] = False
+        # Every rank runs each training micro step (its gradient reduce is a collective); no_sync (ZeRO-0/1) may be rank-local.
+        if (
+            torch.is_grad_enabled()
+            and engine.training
+            and not getattr(engine, "inside_no_sync_ctxt", False)
+        ):
+            if compiling:
+                if live:
+                    _auto_ddp_veto(auto, "torch.compile around the DeepSpeed engine")
+            else:
+                session["count"] += 1
+                if session["count"] >= session["next"]:
+                    _auto_ddp_agree(auto, session, engine, live)
+    session["active"] += 1
+
+
+def _install_deepspeed_enrollment():
+    """accelerate builds the engine in Accelerator._prepare_deepspeed on every rank; enroll it there."""
+    if not _AUTO_DEEPSPEED:
+        return
+    try:
+        from accelerate import Accelerator
+    except Exception:
+        return
+    prepare = getattr(Accelerator, "_prepare_deepspeed", None)
+    if prepare is None or getattr(prepare, "_unsloth_block_deepspeed_enroll", False):
+        return
+
+    @functools.wraps(prepare)
+    def _prepare_deepspeed(self, *args, **kwargs):
+        out = prepare(self, *args, **kwargs)
+        engine = getattr(getattr(self, "deepspeed_engine_wrapped", None), "engine", None)
+        if isinstance(engine, torch.nn.Module) and hasattr(engine, "zero_optimization_stage"):
+            _auto_deepspeed_enroll(engine)
+        return out
+
+    _prepare_deepspeed._unsloth_block_deepspeed_enroll = True
+    Accelerator._prepare_deepspeed = _prepare_deepspeed
+
+
+_install_deepspeed_enrollment()
 
 
 def _no_ddp_graph_split():
