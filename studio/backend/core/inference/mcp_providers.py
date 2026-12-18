@@ -174,6 +174,7 @@ class _Discord(_Bot):
 # for the same bot can return only the first message to one of the readers.
 _telegram_polls: dict[tuple[str, str], concurrent.futures.Future] = {}
 _telegram_polls_lock = threading.Lock()
+_RETRY_POLL = object()
 
 
 class _Telegram(_Bot):
@@ -219,18 +220,24 @@ class _Telegram(_Bot):
 
     async def _updates(self):
         key = (current_account_id(), self.base)
-        with _telegram_polls_lock:
-            poll = _telegram_polls.get(key)
-            leader = poll is None
-            if leader:
-                poll = _telegram_polls[key] = concurrent.futures.Future()
-        if not leader:
-            # Cancelling a waiting chat must not cancel another chat's poll.
-            return await asyncio.shield(asyncio.wrap_future(poll))
+        while True:
+            with _telegram_polls_lock:
+                poll = _telegram_polls.get(key)
+                if poll is None:
+                    poll = _telegram_polls[key] = concurrent.futures.Future()
+                    break
+            # A waiting chat may stop without cancelling the shared request.
+            updates = await asyncio.shield(asyncio.wrap_future(poll))
+            if updates is not _RETRY_POLL:
+                return updates
         try:
             updates = await self.request("getUpdates", limit = 100)
             poll.set_result(updates)
             return updates
+        except asyncio.CancelledError:
+            # The requesting chat stopped. Remaining readers elect a new caller.
+            poll.set_result(_RETRY_POLL)
+            raise
         except BaseException as exc:
             poll.set_exception(exc)
             raise

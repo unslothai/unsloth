@@ -1876,6 +1876,41 @@ def test_discord_bot_chat_and_access(provider_api):
     assert "turned off" in _chat(row.id, "read_messages", channel_id = "456")
 
 
+@pytest.mark.parametrize("cancel_first", [False, True])
+def test_telegram_cancelling_one_reader_keeps_the_other_polling(monkeypatch, cancel_first):
+    from core.inference.mcp_providers import _Telegram
+    from .fixtures.mcp_provider_api import TELEGRAM_TOKEN
+
+    async def read():
+        started, release = asyncio.Event(), asyncio.Event()
+        calls = 0
+
+        async def request(self, method, **params):
+            nonlocal calls
+            calls += 1
+            started.set()
+            await release.wait()
+            return [{"message": {"chat": {"id": 77}, "message_thread_id": 123}}]
+
+        monkeypatch.setattr(_Telegram, "request", request)
+        headers = {"Authorization": "Bot " + TELEGRAM_TOKEN}
+        first = asyncio.create_task(_Telegram(headers).messages())
+        await started.wait()
+        second = asyncio.create_task(_Telegram(headers).messages())
+        await asyncio.sleep(0)
+        assert calls == 1
+        cancelled, remaining = (first, second) if cancel_first else (second, first)
+        cancelled.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+        release.set()
+        messages = await asyncio.wait_for(remaining, 5)
+        assert messages[0]["message_thread_id"] == 123
+        assert calls == (2 if cancel_first else 1)
+
+    asyncio.run(read())
+
+
 def test_telegram_forum_topic_round_trip(provider_api, monkeypatch):
     from .fixtures.mcp_provider_api import TELEGRAM_TOKEN, http
 
