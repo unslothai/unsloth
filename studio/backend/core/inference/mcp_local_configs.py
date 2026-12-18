@@ -101,7 +101,8 @@ def _configs(source: str, warnings: list[str], text: str):
     try:
         if path.suffix == ".toml":
             if sys.version_info >= (3, 11):
-                import tomllib
+                # Python 3.10 uses the tomli backport below. Vermin cannot infer the version guard.
+                import tomllib  # novermin
             else:
                 import tomli as tomllib
             config = _codex_servers(tomllib.loads(text), warnings)
