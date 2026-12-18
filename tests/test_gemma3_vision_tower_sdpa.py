@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Gemma 3 keeps its decoder on flex_attention, but its SigLIP vision tower runs SDPA: flex there only costs time
-(Gemma 3 4B vision QLoRA on an L4: 2.14 -> 1.72 s/step, same memory and loss)."""
+"""Gemma 3 keeps its decoder on flex_attention while its SigLIP vision tower runs SDPA."""
 
 from types import SimpleNamespace
 

@@ -1839,12 +1839,8 @@ def _flex_attn_impl_for(config, other_attn_implementation):
 
 
 def _flex_preferred_attn_impl(config, model_class):
-    """flex_attention for a _FLEX_PREFERRED_MODELS decoder, while its vision towers that support SDPA keep SDPA.
-
-    A SigLIP tower is plain bidirectional attention with no sliding window, so the flex template only costs time
-    there (Gemma 3 4B vision QLoRA on an L4: 2.14 -> 1.72 s/step with the vision layers trained, 0.85 -> 0.78 with
-    language layers only; same peak memory and loss). UNSLOTH_VISION_TOWER_SDPA=0 keeps every tower on flex.
-    """
+    """flex_attention for a _FLEX_PREFERRED_MODELS decoder; SDPA-capable vision towers (no sliding window) keep SDPA.
+    UNSLOTH_VISION_TOWER_SDPA=0 keeps every tower on flex."""
     if os.environ.get("UNSLOTH_VISION_TOWER_SDPA", "1").strip() == "0":
         return "flex_attention"
     if not _transformers_supports_attn_impl_mapping():
