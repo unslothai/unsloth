@@ -134,9 +134,12 @@ def test_trainer_keeps_float32_for_optimizers_without_rounding(name):
 
     sr = _sr_module()
     auto = _tagged(torch.float32)
+    before = auto.detach().clone()
     optimizer = getattr(torch.optim, name)([auto], lr = 0.1)
     assert _trainer_setup(sr, optimizer) == 1
     assert auto.dtype == torch.float32
+    assert torch.equal(auto.detach(), before)  # no bfloat16 round trip in the values
+    assert not hasattr(auto, "_unsloth_auto_fp32")
     # Adagrad builds its state eagerly: restored all the same.
     auto.grad = torch.ones_like(auto)
     optimizer.step()
@@ -150,6 +153,7 @@ def test_trainer_casts_tagged_adapters_for_rounded_optimizers():
     optimizer = torch.optim.AdamW([auto], lr = 0.1)
     assert _trainer_setup(sr, optimizer) == 0
     assert auto.dtype == torch.bfloat16
+    assert not hasattr(auto, "_unsloth_auto_fp32")  # the float32 copy is freed
 
 
 def _auto_cast_params():

@@ -2290,6 +2290,7 @@ def cast_auto_bf16_adapters_(optimizer):
         return 0
     cast = 0
     for p in list(_auto_adapters(optimizer, torch.float32)):
+        p._unsloth_auto_fp32 = p.data  # restored bit for bit if this optimizer does not round it
         p.data = p.data.to(torch.bfloat16)
         cast += 1
     return cast
@@ -2304,8 +2305,9 @@ def restore_unrounded_auto_bf16_adapters_(optimizer):
     covered = getattr(optimizer, "_unsloth_sr_index", None) or {}
     restored = 0
     for p in list(_auto_adapters(optimizer, torch.bfloat16)):
+        original = p.__dict__.pop("_unsloth_auto_fp32", None)
         if id(p) not in covered:
-            p.data = p.data.to(torch.float32)
+            p.data = original if original is not None else p.data.to(torch.float32)
             restored += 1
     if restored:
         print(
