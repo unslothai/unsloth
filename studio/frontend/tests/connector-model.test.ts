@@ -24,6 +24,7 @@ import {
   isSafeAuthorizationUrl,
   maskAccount,
   menuConnectors,
+  menuSuggestedConnectors,
   tokenHeaders,
   googleWorkspaceMatches,
   buildConnectorGallery,
@@ -91,7 +92,7 @@ test("the + menu lists remote connectors in order with a short description, or t
   const servers = [
     server({ id: "c", display_name: "Mine", url: "https://mcp.example.com/mcp", use_oauth: false }),
     server({ id: "b", builtin_id: "blender", url: "http://127.0.0.1:9876/mcp" }),
-    server({ id: "l", connector_id: "notion" }),
+    server({ id: "l", connector_id: "notion", display_name: "Work" }),
     server({ id: "t", url: "studio:tools" }),
   ];
   const rows = menuConnectors(servers, catalog);
@@ -99,6 +100,7 @@ test("the + menu lists remote connectors in order with a short description, or t
     ["c", "mcp.example.com"],
     ["l", "Search pages"],
   ]);
+  assert.equal(menuConnectors(servers, catalog, "Notion")[0]?.server.display_name, "Work");
   assert.deepEqual(menuConnectors(servers, catalog, "SEARCH not").map((row) => row.server.id), ["l"]);
   assert.deepEqual(menuConnectors(servers, catalog, "example").map((row) => row.server.id), ["c"]);
   assert.deepEqual(menuConnectors(servers, catalog, "blender"), []);
@@ -405,6 +407,12 @@ test("every app page's header tile has the same 10px corners, Google Workspace i
   for (const file of ["features/connectors/google-workspace.tsx", "features/connectors/connector-connect.tsx", "features/connectors/connector-detail.tsx"]) {
     assert.match(readSrc(file), /flex size-12 shrink-0 items-center justify-center rounded-\[10px\] border/, file);
   }
+});
+
+test("typed searches include apps outside the default suggestions", () => {
+  const catalog = [entry(), entry({ id: "github", name: "GitHub" })];
+  assert.deepEqual(menuSuggestedConnectors([], catalog), []);
+  assert.deepEqual(menuSuggestedConnectors([], catalog, "github").map((row) => row.id), ["github"]);
 });
 
 test("a failed OAuth registration only requires an ID in OAuth mode", () => {

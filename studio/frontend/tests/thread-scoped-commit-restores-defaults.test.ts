@@ -155,7 +155,7 @@ test("leaving a chat for a fresh draft saves its pending Fast choice before clea
   state().applyThreadScopedSettings(CHAT as never, {} as never);
   await settle();
   state().setCodexFastMode(true as never);
-  state().resetDraftCodexFastMode();
+  state().resetDraftChatSettings();
   assert.equal(state().codexFastMode, false);
   await settle();
   const writes = threadRows.writesFor(CHAT).map((write) => write.settingsPatch);

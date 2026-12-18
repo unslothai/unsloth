@@ -135,7 +135,7 @@ export function menuConnectors(
   return servers.filter(isRemoteServer).flatMap((server) => {
     const entry = connectorForServer(server, catalog);
     const description = entry ? entry.description.split(". ")[0].replace(/\.$/, "") : serverHost(server.url);
-    return hasTerms(`${server.display_name} ${description}`.toLowerCase(), query) ? [{ server, entry, description }] : [];
+    return matchesConnector(server, entry, query) ? [{ server, entry, description }] : [];
   });
 }
 
@@ -168,7 +168,8 @@ export function menuSuggestedConnectors(
 ): ConnectorEntry[] {
   if (!query && servers.filter(isRemoteServer).length >= MENU_SUGGEST_UNTIL) return [];
   const added = new Set(servers.flatMap((server) => connectorForServer(server, catalog)?.id ?? []));
-  return MENU_DEFAULT_IDS.flatMap((id) => catalog.filter((entry) => entry.id === id)).filter(
+  const candidates = query.trim() ? catalog : MENU_DEFAULT_IDS.flatMap((id) => catalog.filter((entry) => entry.id === id));
+  return candidates.filter(
     (entry) => !added.has(entry.id) && hasTerms(`${entry.name} ${entry.description}`.toLowerCase(), query),
   );
 }
