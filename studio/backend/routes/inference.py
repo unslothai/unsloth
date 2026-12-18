@@ -33028,18 +33028,20 @@ def _compaction_share(payload) -> float:
     return percent / 100 if percent else 1 - _EXTERNAL_COMPACTION_HEADROOM
 
 
+# Ollama loads its own num_ctx, and a remote Studio its own context length (#24295): both are
+# usually far below the catalogued or native window the client sized its threshold from.
+_LOADS_OWN_WINDOW_PROVIDERS = frozenset({"ollama", REMOTE_UNSLOTH_PROVIDER_TYPE})
+
+
 async def served_memory_window(
     provider_type, context_window, compaction_threshold, compaction_share, read_served
 ):
     loaded = None
-    if provider_type == "ollama" or not context_window:
+    loads_own = provider_type in _LOADS_OWN_WINDOW_PROVIDERS
+    if loads_own or not context_window:
         loaded = await read_served()
     window = min(filter(None, (context_window, loaded)), default = None)
-    if (
-        window
-        and compaction_share
-        and (not compaction_threshold or (provider_type == "ollama" and loaded))
-    ):
+    if window and compaction_share and (not compaction_threshold or (loads_own and loaded)):
         window = min(_EXTERNAL_COMPACTION_THRESHOLD_MAX, int(window * compaction_share))
     return window
 
@@ -33233,9 +33235,18 @@ def _external_fit_limits(payload, prompt_tokens: int) -> tuple[int, Optional[int
     return context_length, max_tokens
 
 
-def _overflow_retry_thresholds(refused_tokens: int, max_tokens: Optional[int]) -> list[int]:
+def _overflow_retry_thresholds(
+    refused_tokens: int,
+    max_tokens: Optional[int],
+    stated: Optional[tuple[int, int]] = None,
+) -> list[int]:
     """Half the refused prompt, then looser, then the trigger whose prompt budget is one token
-    under the refused prompt: a dominant latest turn still gets the older turns dropped."""
+    under the refused prompt: a dominant latest turn still gets the older turns dropped.
+
+    ``stated`` is the (prompt tokens, window) the refusal named. Half of a prompt over twice the
+    window is still over it (#24295), so the probes are first tried capped at the auto-compaction
+    trigger for that window, converted into the units ``refused_tokens`` counts in. The uncapped
+    ones follow for a latest turn too large to fit under that trigger by dropping older turns."""
     from core.inference.context_window import prompt_budget
 
     low, high = 1, max(2, 2 * refused_tokens + (max_tokens or 0))
@@ -33245,7 +33256,21 @@ def _overflow_retry_thresholds(refused_tokens: int, max_tokens: Optional[int]) -
             high = mid
         else:
             low = mid + 1
-    return [max(1, refused_tokens * eighths // 8) for eighths in (4, 5, 6, 7)] + [low]
+    probes = [max(1, refused_tokens * eighths // 8) for eighths in (4, 5, 6, 7)] + [low]
+    if not stated:
+        return probes
+    stated_prompt, stated_window = stated
+    # The provider counts its own tokens; scale its window by how our count of the same prompt compares.
+    cap = max(
+        1,
+        int(
+            stated_window
+            * (1 - _EXTERNAL_COMPACTION_HEADROOM)
+            * refused_tokens
+            / max(1, stated_prompt)
+        ),
+    )
+    return list(dict.fromkeys([min(probe, cap) for probe in probes] + probes))
 
 
 _CLIPPED_RESULT_MIN_CHARS = 400
@@ -34847,16 +34872,16 @@ async def _proxy_to_external_provider(
     )
     if _external_nudge:
         chat_messages = _append_to_system_message(chat_messages, _external_nudge)
+    _loads_own_window = provider_type in _LOADS_OWN_WINDOW_PROVIDERS
     # UNSLOTH_CONTEXT_OVERFLOW must not bypass Studio's auto-compact switch.
     if (
         managed is None
         and payload.context_overflow == "truncate_oldest"
-        and (provider_type == "ollama" or not payload.compaction_threshold)
+        and (_loads_own_window or not payload.compaction_threshold)
     ):
         # a self-hosted server reports its startup window when the catalog has none.
         _loaded_window = None
-        if provider_type == "ollama" or not payload.context_window:
-            # Ollama loads its own num_ctx, usually far below the catalogued window.
+        if _loads_own_window or not payload.context_window:
             _loaded_window = await client.served_context_window(model)
         _served_window = min(filter(None, (payload.context_window, _loaded_window)), default = None)
         if _served_window and (_loaded_window or not payload.compaction_threshold):
@@ -35091,7 +35116,9 @@ async def _proxy_to_external_provider(
             # The tightest probe that fit by shortening alone, used when no probe can drop a turn.
             clipped = None
             for threshold in _overflow_retry_thresholds(
-                refused_tokens, _effective_max_tokens(unbounded)
+                refused_tokens,
+                _effective_max_tokens(unbounded),
+                cloud_compaction.refused_overflow_counts(),
             ):
                 bound = {"compaction_threshold": threshold}
                 _evicting_payload = unbounded.model_copy(update = bound)
