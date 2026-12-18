@@ -2265,6 +2265,39 @@ def _refresh_accelerate_saved_step(optimizer):
         optimizer = inner
 
 
+def restore_unrounded_auto_bf16_adapters_(optimizer):
+    """get_peft_model's automatic bfloat16 expert LoRA (lora_dtype unset) relies on the rounding: adapters it cast
+    that this optimizer does not round (SGD, Adafactor, rounding turned off) go back to float32 before the first
+    step, which keeps the default float32 behavior. Returns how many it restored."""
+    seen = set()
+    while (
+        hasattr(getattr(optimizer, "optimizer", None), "param_groups") and id(optimizer) not in seen
+    ):
+        seen.add(id(optimizer))
+        optimizer = optimizer.optimizer
+    if optimizer is None or not hasattr(optimizer, "param_groups"):
+        return 0
+    covered = getattr(optimizer, "_unsloth_sr_index", None) or {}
+    restored = 0
+    for group in optimizer.param_groups:
+        for p in group["params"]:
+            if (
+                getattr(p, "_unsloth_auto_bf16_lora", False)
+                and p.dtype == torch.bfloat16
+                and id(p) not in covered
+                and not optimizer.state.get(p)
+            ):
+                p.data = p.data.to(torch.float32)
+                p._unsloth_auto_bf16_lora = False
+                restored += 1
+    if restored:
+        print(
+            f"Unsloth: this optimizer does not step bfloat16 weights with stochastic rounding, so {restored} LoRA "
+            "adapter tensors that were switched to bfloat16 to save memory go back to float32."
+        )
+    return restored
+
+
 def patch_trainer_bf16_stochastic_rounding(Trainer):
     """create_scheduler: the optimizer exists and the LR scheduler has not yet wrapped its step."""
     original = Trainer.create_scheduler
@@ -2315,6 +2348,10 @@ def patch_trainer_bf16_stochastic_rounding(Trainer):
             except Exception as exc:  # never block training on this
                 print(f"Unsloth: bfloat16 stochastic rounding was not enabled ({exc}).")
         if getattr(self, "lr_scheduler", None) is None:
+            try:
+                restore_unrounded_auto_bf16_adapters_(target)
+            except Exception as exc:
+                print(f"Unsloth: could not check the automatic bfloat16 LoRA adapters ({exc}).")
             try:
                 _refresh_accelerate_saved_step(target)
             except Exception as exc:

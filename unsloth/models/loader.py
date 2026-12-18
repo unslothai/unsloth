@@ -1687,10 +1687,14 @@ def _auto_lora_dtype(model):
     )
     if not enabled or not torch.cuda.is_available():
         return None
-    from ..optimizers.bf16_stochastic_rounding import _ADAPTER_KEYS, _float16_frozen_weights
+    from ..optimizers.bf16_stochastic_rounding import (
+        _ADAPTER_KEYS,
+        _float16_frozen_weights,
+        bf16_stochastic_rounding_enabled,
+    )
 
-    # A float16 model keeps float32 adapters (cast_lora_adapters_).
-    if _float16_frozen_weights(model):
+    # Without the rounding, bfloat16 adapters lose updates under their spacing; a float16 model keeps float32 ones.
+    if not bf16_stochastic_rounding_enabled() or _float16_frozen_weights(model):
         return None
     # Per device: under a device_map spread each GPU holds only its share of the adapters.
     per_device = {}
@@ -1748,10 +1752,21 @@ def _lora_dtype_peft(fn):
         dtype = resolve_lora_dtype(lora_dtype)  # a bad value raises before PEFT changes the model
         out = fn(model, *args, **kwargs)
         model_out = out[0] if isinstance(out, (tuple, list)) and out else out
+        auto = None
         if dtype is None and lora_dtype is None and isinstance(model_out, torch.nn.Module):
             dtype = _auto_lora_dtype(model_out)
+            if dtype is not None:
+                auto = [
+                    p
+                    for p in model_out.parameters()
+                    if p.requires_grad and p.dtype == torch.float32
+                ]
         if dtype is not None and isinstance(model_out, torch.nn.Module):
             cast_lora_adapters_(model_out, dtype)
+        # The trainer casts these back to float32 if its optimizer turns out not to round them.
+        for p in auto or ():
+            if p.dtype == torch.bfloat16:
+                p._unsloth_auto_bf16_lora = True
         return out
 
     return get_peft_model

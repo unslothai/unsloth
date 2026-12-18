@@ -130,3 +130,65 @@ def test_free_bytes_distributed_ignores_other_processes(other_tenant):
     # Two ranks with the same model allocations but different foreign usage must get the same figure.
     free = 24 * GIB - 14 * GIB - other_tenant
     assert _free_bytes_fn(free, 24 * GIB, 14 * GIB)(0, True) == 10 * GIB
+
+
+def _sr_module():
+    import importlib.util
+
+    path = ROOT / "unsloth" / "optimizers" / "bf16_stochastic_rounding.py"
+    spec = importlib.util.spec_from_file_location("_test_auto_bf16_sr", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _auto_cast_params():
+    import torch
+
+    auto = torch.nn.Parameter(torch.randn(4, 4, dtype = torch.bfloat16))
+    auto._unsloth_auto_bf16_lora = True
+    explicit = torch.nn.Parameter(torch.randn(4, 4, dtype = torch.bfloat16))
+    return auto, explicit
+
+
+def test_uncovered_optimizer_restores_auto_adapters_to_float32():
+    import torch
+
+    sr = _sr_module()
+    auto, explicit = _auto_cast_params()
+    optimizer = torch.optim.SGD([auto, explicit], lr = 0.1)
+    assert sr.enable_bf16_stochastic_rounding(optimizer, verbose = False) == 0
+    assert sr.restore_unrounded_auto_bf16_adapters_(optimizer) == 1
+    assert auto.dtype == torch.float32  # the automatic choice is undone
+    assert explicit.dtype == torch.bfloat16  # lora_dtype = torch.bfloat16 stays the caller's
+
+
+def test_rounding_off_restores_auto_adapters(monkeypatch):
+    import torch
+
+    monkeypatch.setenv("UNSLOTH_BF16_STOCHASTIC_ROUNDING", "0")
+    sr = _sr_module()
+    auto, _ = _auto_cast_params()
+    optimizer = torch.optim.AdamW([auto], lr = 0.1)
+    assert sr.enable_bf16_stochastic_rounding(optimizer, verbose = False) == 0
+    assert sr.restore_unrounded_auto_bf16_adapters_(optimizer) == 1
+    assert auto.dtype == torch.float32
+
+
+def test_rounded_optimizer_keeps_auto_adapters_bf16():
+    import torch
+
+    sr = _sr_module()
+    auto, _ = _auto_cast_params()
+    optimizer = torch.optim.AdamW([auto], lr = 0.1)
+    assert sr.enable_bf16_stochastic_rounding(optimizer, verbose = False) == 1
+    assert sr.restore_unrounded_auto_bf16_adapters_(optimizer) == 0
+    assert auto.dtype == torch.bfloat16
+
+
+def test_auto_choice_needs_the_rounding_and_tags_what_it_casts():
+    body = SOURCE[SOURCE.index("def _auto_lora_dtype(model):") :]
+    body = body[: body.index("\ndef ")]
+    assert "not bf16_stochastic_rounding_enabled()" in body
+    wrapper = SOURCE[SOURCE.index("def _lora_dtype_peft(fn):") :]
+    assert "p._unsloth_auto_bf16_lora = True" in wrapper[: wrapper.index("\ndef ", 10)]
