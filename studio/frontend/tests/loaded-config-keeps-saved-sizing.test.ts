@@ -39,12 +39,18 @@ test("a live pin or slot count still wins, and nothing saved means the live load
   assert.equal(withSavedSizing(apiLoaded, null), apiLoaded);
 });
 
+test("a one-time load's own Auto sizing is not replaced by the pinned set's", () => {
+  assert.equal(withSavedSizing(apiLoaded, saved, apiLoaded), apiLoaded);
+  const otherOnce = { ...apiLoaded, customContextLength: 8_192 };
+  assert.equal(withSavedSizing(apiLoaded, saved, otherOnce).maxSeqLength, 200_000);
+});
+
 test("the loaded model's editor seeds from the merge, so Load and Save cannot blank the row", () => {
   const page = readSrc(
     "features/model-picker/components/model-config-page.tsx",
   );
   assert.match(
     page,
-    /config: withSavedSizing\(\s*loadedConfig,\s*resolved\.remembered \? resolved\.config : null,\s*\)/,
+    /config: withSavedSizing\(\s*loadedConfig,\s*resolved\.remembered \? resolved\.config : null,\s*getRunSettingsLoadedOnce\(configId, target\.ggufVariant\)\?\.sent \?\? null,\s*\)/,
   );
 });

@@ -3301,6 +3301,7 @@ export function ModelConfigPage({
         config: withSavedSizing(
           loadedConfig,
           resolved.remembered ? resolved.config : null,
+          getRunSettingsLoadedOnce(configId, target.ggufVariant)?.sent ?? null,
         ),
         remembered: resolved.remembered,
       };
