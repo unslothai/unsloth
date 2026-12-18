@@ -1365,6 +1365,14 @@ def lend_resident_dit_for_encode(pipe: Any, client: Any) -> Optional[Callable[..
         return None
 
 
+def _log_encode(config: dict, last: dict, message: str, *args: Any) -> None:
+    """The worker's encode report; a warning when an encoder meant for the card ran on the CPU (minutes, not seconds)."""
+    configured = str((config or {}).get("device") or "").split(":", 1)[0]
+    on_cpu = str(last.get("device") or "") == "cpu"
+    fallback = on_cpu and configured in ("cuda", "xpu") and not (config or {}).get("resident")
+    (logger.warning if fallback else logger.info)("video.ltx25_te: " + message + " %s", *args, last)
+
+
 class TextEncoderWorkerError(RuntimeError):
     def __init__(
         self,
@@ -1754,8 +1762,8 @@ class Ltx25TextEncoderClient:
             self.last_encode["host_mib"] = round(
                 (_tensor_bytes(embeds) + _tensor_bytes(mask)) / 2**20, 2
             )
-            logger.info(
-                "video.ltx25_te: encoded on %s %s", self.last_encode.get("device"), self.last_encode
+            _log_encode(
+                self.config, self.last_encode, "encoded on %s", self.last_encode.get("device")
             )
             self._cache.append((key, (embeds, mask)))
             self._trim_rows()
@@ -1823,11 +1831,12 @@ class Ltx25TextEncoderClient:
                 self._cache.append((((text,), int(max_sequence_length), compact), (embeds, mask)))
             self.last_encode["host_mib"] = round(host / 2**20, 2)
             self.last_encode["rows"] = len(prompts)
-            logger.info(
-                "video.ltx25_te: encoded %d prompts on %s %s",
+            _log_encode(
+                self.config,
+                self.last_encode,
+                "encoded %d prompts on %s",
                 len(prompts),
                 self.last_encode.get("device"),
-                self.last_encode,
             )
             self._trim_rows()
 
