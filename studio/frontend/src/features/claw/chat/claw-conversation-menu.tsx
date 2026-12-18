@@ -7,6 +7,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui";
 import { type ReactElement, memo, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -23,7 +24,6 @@ import { fallbackTitleFromUserText } from "@/features/chat";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { deleteClawConversation, listClawConversations } from "../api";
-import { Confirm } from "../settings/fields";
 import { useClawStore } from "../store";
 import type { ClawConversation } from "../types";
 import { useClawView } from "./use-claw-view";
@@ -301,11 +301,11 @@ export function ClawConversationMenu({ compact }: { compact: boolean }): ReactEl
         </DropdownMenuContent>
       </DropdownMenu>
       {/* Outside the menu, which closes as the delete button is chosen. */}
-      <Confirm
+      <ConfirmDestructiveDialog
         open={deleting !== null}
         onOpenChange={(open) => (open ? undefined : setDeleting(null))}
         title={t("claw.conversations.delete")}
-        body={t("claw.conversations.deleteBody", {
+        description={t("claw.conversations.deleteBody", {
           when: deleting ? conversationWhen(deleting.created_at, t) : "",
         })}
         confirmLabel={t("common.delete")}

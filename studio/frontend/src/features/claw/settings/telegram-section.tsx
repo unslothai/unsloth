@@ -7,12 +7,13 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useState } from "react";
 import QRCode from "react-qr-code";
 import { toast } from "sonner";
+import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
+import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { useT } from "@/i18n";
-import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { openLink } from "@/lib/open-link";
 import {
   cancelTelegramPairing,
@@ -24,7 +25,6 @@ import {
 import { refreshClawStatus, useClawStore } from "../store";
 import type { ClawPairing, ClawSettings, DeepPartial } from "../types";
 import { useNow } from "../use-now";
-import { Confirm } from "./fields";
 import { SettingsRow, SettingsSection } from "./settings-ui";
 
 function countdown(expiresAt: number | null, now: number): string {
@@ -43,7 +43,7 @@ export function TelegramPairingCard({
 }): ReactElement {
   const t = useT();
   const now = useNow(pairing.state === "waiting" ? 1000 : null);
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopyFeedback();
   const bot = pairing.bot_username ?? "";
   const message = `/pair ${pairing.code ?? ""}`;
   if (pairing.state === "paired") {
@@ -96,13 +96,7 @@ export function TelegramPairingCard({
                 variant="ghost"
                 aria-label={t("claw.settings.pairing.copy")}
                 title={copied ? t("claw.settings.pairing.copied") : t("claw.settings.pairing.copy")}
-                onClick={() => {
-                  void copyToClipboard(message).then((ok) => {
-                    if (!ok) return;
-                    setCopied(true);
-                    window.setTimeout(() => setCopied(false), 1500);
-                  });
-                }}
+                onClick={() => void copy(message)}
               >
                 <HugeiconsIcon
                   icon={copied ? CheckmarkCircle02Icon : Copy01Icon}
@@ -339,7 +333,7 @@ export function TelegramSection({
           </Button>
         </SettingsRow>
       ) : null}
-      <Confirm
+      <ConfirmDestructiveDialog
         open={confirm !== null}
         onOpenChange={(open) => (open ? undefined : setConfirm(null))}
         title={
@@ -347,7 +341,7 @@ export function TelegramSection({
             ? t("claw.settings.telegram.removeBotConfirm")
             : t("claw.settings.telegram.unpairConfirm")
         }
-        body={
+        description={
           confirm === "remove"
             ? t("claw.settings.telegram.removeBotBody", { name })
             : t("claw.settings.telegram.unpairBody", { name })

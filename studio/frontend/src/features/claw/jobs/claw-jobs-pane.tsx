@@ -16,6 +16,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { useAui } from "@assistant-ui/react";
 import { type ReactElement, useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
+import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -49,7 +50,7 @@ import {
 } from "../api";
 import { elapsedLabel } from "../chat/claw-state";
 import { useClawView } from "../chat/use-claw-view";
-import { Confirm, NumberInput } from "../settings/fields";
+import { NumberInput } from "../settings/fields";
 import { onClawEffect, useClawStore } from "../store";
 import { clawTime } from "../time-zone";
 import type { ClawJob, ClawJobs, ClawRun } from "../types";
@@ -179,6 +180,26 @@ export function ClawJobsPane(): ReactElement {
 }
 
 /** The heartbeat: what it is, whether it runs, how often, and its checklist. */
+/** A job action that reloads the list after it or says why it failed, and a run's conversation
+ * opened under its job's name. */
+function useJobActions(reload: () => void) {
+  const t = useT();
+  const { openConversation } = useClawView();
+  return {
+    act: (action: () => Promise<unknown>) => {
+      void action().then(reload, (error: unknown) =>
+        toast.error(t("claw.jobs.actionFailed"), {
+          description: error instanceof Error ? error.message : String(error),
+        }),
+      );
+    },
+    openRun: (threadId: string, name: string) => {
+      useClawStore.setState((state) => ({ runThreads: { ...state.runThreads, [threadId]: name } }));
+      openConversation(threadId);
+    },
+  };
+}
+
 function HeartbeatCard({
   data,
   reload,
@@ -191,24 +212,10 @@ function HeartbeatCard({
   const t = useT();
   const when = useWhen();
   const { openConversation } = useClawView();
+  const { act, openRun } = useJobActions(reload);
   const beat = data.heartbeat;
-  const patch = (heartbeat: { enabled?: boolean; every_minutes?: number }) => {
-    void patchClawSettings({ heartbeat }).then(reload, (error: unknown) =>
-      toast.error(t("claw.jobs.actionFailed"), { description: String(error) }),
-    );
-  };
-  // As a job row's Run now: one check of the list, on or off; an empty list says so.
-  const runNow = () => {
-    void clawJobAction("heartbeat", "run").then(reload, (error: unknown) =>
-      toast.error(t("claw.jobs.actionFailed"), {
-        description: error instanceof Error ? error.message : String(error),
-      }),
-    );
-  };
-  const openLive = (threadId: string) => {
-    useClawStore.setState((state) => ({ runThreads: { ...state.runThreads, [threadId]: "heartbeat" } }));
-    openConversation(threadId);
-  };
+  const patch = (heartbeat: { enabled?: boolean; every_minutes?: number }) =>
+    act(() => patchClawSettings({ heartbeat }));
   const minutes = beat.every_minutes;
   const summary = !beat.enabled
     ? t("claw.jobs.heartbeatOff", { name })
@@ -260,11 +267,12 @@ function HeartbeatCard({
         </label>
         <span className="flex items-center gap-1">
           {beat.running ? (
-            <Button size="sm" variant="ghost" onClick={() => openLive(beat.running?.thread_id as string)}>
+            <Button size="sm" variant="ghost" onClick={() => openRun(beat.running?.thread_id as string, "heartbeat")}>
               {t("claw.jobs.openLive")}
             </Button>
           ) : (
-            <button type="button" className={ROW_BUTTON} onClick={runNow}>
+            // As a job row's Run now: one check of the list, on or off; an empty list says so.
+            <button type="button" className={ROW_BUTTON} onClick={() => act(() => clawJobAction("heartbeat", "run"))}>
               <HugeiconsIcon icon={PlayIcon} strokeWidth={1.75} className="size-3.5" />
               {t("claw.jobs.run")}
             </button>
@@ -318,7 +326,7 @@ function DeliverSelect({ job, act }: { job: ClawJob; act: (action: () => Promise
 function JobRow({ job, reload }: { job: ClawJob; reload: () => void }): ReactElement {
   const t = useT();
   const when = useWhen();
-  const { openConversation } = useClawView();
+  const { act, openRun } = useJobActions(reload);
   const [expanded, setExpanded] = useState(false);
   const [runs, setRuns] = useState<ClawRun[] | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -337,17 +345,6 @@ function JobRow({ job, reload }: { job: ClawJob; reload: () => void }): ReactEle
       () => setRuns([]),
     );
   }, [expanded, job.slug, job.last_run?.id, job.running]);
-  const act = (action: () => Promise<unknown>) => {
-    void action().then(reload, (error: unknown) =>
-      toast.error(t("claw.jobs.actionFailed"), {
-        description: error instanceof Error ? error.message : String(error),
-      }),
-    );
-  };
-  const openRun = (threadId: string) => {
-    useClawStore.setState((state) => ({ runThreads: { ...state.runThreads, [threadId]: job.slug } }));
-    openConversation(threadId);
-  };
   const last = job.last_run;
   const next = job.running ? (
     <span className="flex items-center gap-1.5 text-foreground">
@@ -402,7 +399,7 @@ function JobRow({ job, reload }: { job: ClawJob; reload: () => void }): ReactEle
         </span>
         <span className="row-span-2 flex items-center justify-end gap-0.5 @4xl/jobs:row-span-1">
           {job.running ? (
-            <Button size="sm" variant="ghost" onClick={() => openRun(job.running?.thread_id as string)}>
+            <Button size="sm" variant="ghost" onClick={() => openRun(job.running?.thread_id as string, job.slug)}>
               {t("claw.jobs.openLive")}
             </Button>
           ) : (
@@ -483,7 +480,7 @@ function JobRow({ job, reload }: { job: ClawJob; reload: () => void }): ReactEle
                   {run.status === "failed" ? "" : (run.message ?? "")}
                 </span>
                 {run.thread_id ? (
-                  <Button size="sm" variant="ghost" className="h-7 shrink-0" onClick={() => openRun(run.thread_id as string)}>
+                  <Button size="sm" variant="ghost" className="h-7 shrink-0" onClick={() => openRun(run.thread_id as string, job.slug)}>
                     {run.status === "running" ? t("claw.jobs.openLive") : t("claw.jobs.open")}
                   </Button>
                 ) : null}
@@ -492,11 +489,11 @@ function JobRow({ job, reload }: { job: ClawJob; reload: () => void }): ReactEle
           )}
         </div>
       ) : null}
-      <Confirm
+      <ConfirmDestructiveDialog
         open={confirmDelete}
         onOpenChange={setConfirmDelete}
         title={t("claw.jobs.deleteConfirm", { name: job.slug })}
-        body={t("claw.jobs.deleteBody")}
+        description={t("claw.jobs.deleteBody")}
         confirmLabel={t("claw.jobs.delete")}
         onConfirm={() => act(() => deleteClawJob(job.slug))}
       />
