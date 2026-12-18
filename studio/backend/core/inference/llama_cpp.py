@@ -35732,6 +35732,8 @@ class LlamaCppBackend:
                 )
             except Exception:
                 self._moe_reduce_inplace = False
+            # A previous Inkling load's value must not reach another architecture's plan.
+            self._inkling2_seqs = False
             if self._architecture in _INKLING2_ARCHS:
                 self._inkling2_banded_support = self.inkling2_banded_support(binary)
                 _ink = self._inkling2_banded_support

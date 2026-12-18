@@ -320,3 +320,24 @@ def test_rocm_keeps_the_dense_indexer(tmp_path, _inkling_host, _discrete_linux_h
     )
     backend, _cmd = _auto_qwen4(tmp_path)
     assert not backend._qsa_compact
+
+
+def test_a_previous_inkling_load_leaves_no_pin_behind(
+    tmp_path, _inkling_host, _inkling_log, _discrete_linux_host, monkeypatch
+):
+    # One backend serves every load: Inkling's causal_seqs must not reprice the next model's slots.
+    _proven_cards(monkeypatch, set())
+    _compact_build(monkeypatch, on = False)
+    (tmp_path / "clean").mkdir()
+    _backend, today = _auto_qwen4(tmp_path / "clean")
+    load = LlamaCppBackend.load_model
+
+    def after_inkling(self, *args, **kwargs):
+        self._inkling2_seqs = True
+        return load(self, *args, **kwargs)
+
+    monkeypatch.setattr(LlamaCppBackend, "load_model", after_inkling)
+    (tmp_path / "stale").mkdir()
+    backend, cmd = _auto_qwen4(tmp_path / "stale")
+    assert not backend._inkling2_seqs
+    assert _ctx(cmd) == _ctx(today), (cmd, today)
