@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import huggingface_hub
 import pytest
@@ -710,6 +710,9 @@ def test_cancellable_checkpoint_revalidation_keeps_the_other_cache_root(monkeypa
 
 
 def test_direct_h3_image_load_after_unload_does_not_inherit_the_set_cancel_event(monkeypatch):
+    torch = pytest.importorskip("torch")
+    # load_pipeline imports diffusers before staging; the stub returns before any diffusers use, so a bare module is enough.
+    monkeypatch.setitem(sys.modules, "diffusers", ModuleType("diffusers"))
     backend = DiffusionBackend()
     backend._cancel_event.set()
     assert dmod._H3_IMAGE_LOAD_CANCEL.get() is None
@@ -726,7 +729,7 @@ def test_direct_h3_image_load_after_unload_does_not_inherit_the_set_cancel_event
         "_target_for_ordinal",
         lambda self, _fam, _ord = None: DiffusionDeviceTarget(
             device = "cpu",
-            dtype = __import__("torch").float32,
+            dtype = torch.float32,
             backend = "cpu",
             vendor = None,
             supports_model_cpu_offload = False,
