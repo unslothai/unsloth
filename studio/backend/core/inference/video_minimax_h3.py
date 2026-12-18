@@ -844,8 +844,7 @@ def h3_video_frame_rgb(frame: Any, *, alignment: Optional[dict] = None) -> Any:
         source = sink.pull()
     rgb = source.to_ndarray(format = "gbrpf32le", **color)[: frame.height, : frame.width]
     pixels = h3_float_rgb_to_uint8(np.asarray(rgb, dtype = np.float32)[..., :3])
-    # PyAV 15.1 / swscale 8 can turn gray -> gbrpf32le green. A monochrome
-    # input has no chroma. Keep the reference truncation when the channels agree.
+    # swscale 8 (PyAV 15.1) tints gray -> gbrpf32le green; a monochrome frame has no chroma.
     if (
         name.startswith(("gray", "ya"))
         and os.environ.get("UNSLOTH_H3_REF_VIDEO_GRAY", "1") != "0"

@@ -336,7 +336,6 @@ def test_h3_reference_video_bt709(width, full_range, expected, monkeypatch):
 def test_h3_reference_video_monochrome(tmp_path, monkeypatch, fmt):
     monkeypatch.delenv("UNSLOTH_H3_REF_VIDEO_GRAY", raising = False)
     path = tmp_path / "gray.mkv"
-    # Eight known luma levels. FFV1 preserves the single plane and its bit depth.
     levels = np.array([0, 32, 64, 96, 128, 160, 200, 255], dtype = np.uint8)
     row = np.repeat(levels, 16)
     plane = np.tile(row, (96, 1))
