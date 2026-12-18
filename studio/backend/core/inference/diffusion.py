@@ -10895,6 +10895,19 @@ class DiffusionBackend:
                 declared_sizes,
                 hf_token,
             )
+            if revision and os.environ.get("UNSLOTH_DIFFUSION_CHECK_PINNED_REF", "1") != "0":
+                reusable.update(
+                    name
+                    for name in missing
+                    if self._hub_file_is_cached(
+                        repo,
+                        name,
+                        revision,
+                        declared_sizes.get(name),
+                        roots = (live,),
+                        pinned_only = True,
+                    )
+                )
             if checkpoint:
                 missing_checkpoints.add(repo)
             if hosted_denoiser:
@@ -11068,12 +11081,20 @@ class DiffusionBackend:
                 found.add(name)
             return found
 
-        live = _hits(roots[0])
-        if live == wanted:
+        for root in roots:
+            hits = _hits(root)
+            if not hits:
+                continue
+            if hits != wanted:
+                return set()
+            # A repo-id load reads refs/main, which a by-SHA download leaves behind; one ref per root.
+            if os.environ.get("UNSLOTH_DIFFUSION_CHECK_PINNED_REF", "1") != "0":
+                if not DiffusionBackend._hub_file_is_cached(
+                    repo_id, files[0], revision, roots = (root,)
+                ):
+                    return set()
             return wanted
-        if live:
-            return set()
-        return wanted if _hits(roots[1]) == wanted else set()
+        return set()
 
     @staticmethod
     def _reusable_from_older_snapshot(
@@ -11153,8 +11174,10 @@ class DiffusionBackend:
         revision: Optional[str] = None,
         expected_size: Optional[int] = None,
         roots: Optional[tuple[Optional[str], ...]] = None,
+        *,
+        pinned_only: bool = False,
     ) -> bool:
-        """Network-free; a pinned miss proves nothing; a hit must match the declared size, be a real file, and be the path the unpinned main ref resolves to."""
+        """Require a usable main ref to skip staging. Only the transfer estimate can count an unpublished pin."""
         try:
             from huggingface_hub import try_to_load_from_cache
 
@@ -11173,6 +11196,10 @@ class DiffusionBackend:
                 except OSError:
                     return False
 
+            if pinned_only:
+                return bool(revision) and any(
+                    sound(value) for root in search if (value := hit(root, revision))
+                )
             unpinned = [(root, value) for root in search if (value := hit(root, None))]
             if revision is None:
                 return any(sound(value) for _root, value in unpinned)
