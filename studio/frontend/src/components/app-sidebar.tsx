@@ -7284,7 +7284,6 @@ export function AppSidebar() {
           data-slot="sidebar-footer-fade"
           aria-hidden="true"
           className={cn(
-            // Eased in index.css; it holds opaque across the list's pb-2 clip.
             "pointer-events-none absolute start-0 end-[var(--sidebar-rail,0px)] bottom-full transition-opacity duration-200",
             showUpdateCard ? "h-7" : "h-12",
             // data-visible is written by syncFade, not React.

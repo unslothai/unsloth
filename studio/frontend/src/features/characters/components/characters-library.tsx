@@ -66,7 +66,6 @@ export function CharactersLibrary({ kind }: { kind: "character" | "assistant" })
   const [sort, setSort] = useState<SortKey>(readSort);
   useEffect(() => subscribeSort(setSort), []);
   const square = useCharacterPreferences((s) => s.cardShape === "square") || assistants;
-  // Assistant tiles are square, so a wider floor keeps the page to five a row.
   const gridCols = assistants
     ? "grid-cols-[repeat(auto-fill,minmax(190px,1fr))]"
     : "grid-cols-[repeat(auto-fill,minmax(168px,1fr))]";

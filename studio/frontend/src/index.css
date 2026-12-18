@@ -6371,7 +6371,6 @@ html.dark .translate-page .hub-tab-toggle-pill {
 	.scroll-rounded.max-sm\:rounded-2xl { --scroll-radius: var(--radius-2xl); }
 }
 
-/* Startup and update log: a slim thumb floating inside the frame, clear of its border and corners. */
 @supports selector(::-webkit-scrollbar) {
 	.log-details .log-details-log {
 		scrollbar-width: auto;
@@ -7944,7 +7943,6 @@ html[data-palette="gingerbread"] [data-sidebar="sidebar"] [data-slot="sidebar-fo
 html[data-palette="fireside"] [data-sidebar="sidebar"] [data-slot="sidebar-footer-fade"] {
   display: none;
 }
-/* Eased: a linear ramp reads as a hard band with a half-faded row cut under it. */
 [data-slot="sidebar-footer-fade"] {
   background: linear-gradient(
     to top,

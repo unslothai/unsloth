@@ -77,7 +77,6 @@ export function LogDetails({
           className="size-[calc(13px*var(--ui-space-scale,1))] shrink-0 transition-transform duration-200 group-open:rotate-90 motion-reduce:transition-none"
         />
       </summary>
-      {/* The frame clips; the log scrolls inside it, so the thumb sits inset from the border and corners. */}
       <div className="mt-2.5 overflow-hidden rounded-xl border border-border/40 bg-muted/40">
         <pre
           ref={logRef}

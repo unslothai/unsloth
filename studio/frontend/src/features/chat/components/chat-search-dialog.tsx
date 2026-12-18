@@ -689,7 +689,6 @@ export function ChatSearchDialog() {
   );
 }
 
-/** Marks a list with rows past its bottom edge, for the fade; cleared at the end so the last row shows whole. */
 function watchListFade(list: HTMLDivElement | null) {
   if (!list) return;
   const update = () =>
