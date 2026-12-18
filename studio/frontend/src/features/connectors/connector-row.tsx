@@ -60,7 +60,11 @@ export function ConnectorRow({
           <span className="truncate text-ui-15 leading-ui-20 font-medium" title={server.display_name}>
             {server.display_name}
           </span>
-          <ConnectionStatusLine status={line} className="min-h-[calc(20px*var(--ui-space-scale,1))] flex-wrap items-center overflow-hidden leading-ui-20 [overflow-wrap:anywhere]" />
+          <ConnectionStatusLine
+            status={line}
+            wrapDetail={status.tone === "error"}
+            className="min-h-[calc(20px*var(--ui-space-scale,1))] flex-wrap items-center overflow-hidden leading-ui-20 [overflow-wrap:anywhere]"
+          />
         </div>
       </button>
       {needsSignIn && (

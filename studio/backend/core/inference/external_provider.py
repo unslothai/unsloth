@@ -41,6 +41,12 @@ from core.inference.sse_control_frames import (
     UI_EVENTS_HEADER,
 )
 from core.inference.http_stream import aiter_sse_lines
+from utils.first_token_timeout import (
+    finish_first_token_wait,
+    socket_timeout,
+    start_first_token_wait,
+    timeout_seconds as first_token_timeout_s,
+)
 from core.inference.openai_realtime_speech import (
     create_openai_realtime_speech,
     uses_openai_realtime_speech,
@@ -101,7 +107,8 @@ def _json_object_refused_for_schema(
 
 
 # launch-time windows are absent from catalogues; custom covers unregistered self-hosted servers.
-_SERVED_WINDOW_PROVIDERS = frozenset({"vllm", "llama_cpp", "custom", "ollama"})
+# A remote Unsloth Studio lists a GGUF's native window until it loads it, then the one it runs (#24295).
+_SERVED_WINDOW_PROVIDERS = frozenset({"vllm", "llama_cpp", "custom", "ollama", "unsloth_studio"})
 # Hosted providers whose model listing carries each model's window; needs the saved key.
 _CATALOG_WINDOW_PROVIDERS = frozenset({"anthropic", "openrouter", "gemini"})
 # refresh within one or two turns to detect server restarts.
@@ -145,6 +152,17 @@ def _reported_window(entry: dict[str, Any]) -> Optional[int]:
     return _positive_int(meta.get("n_ctx") if isinstance(meta, dict) else None) or _positive_int(
         entry.get("max_model_len")
     )
+
+
+def remote_unsloth_running_window(entries: list[dict[str, Any]], model: str) -> Optional[int]:
+    """The window a remote Studio runs *model* with: its loaded row's context_length. An unloaded row
+    carries only native_context_length / max_context_length, a ceiling a load may never use."""
+    wanted = model.strip().lower()
+    for entry in entries:
+        entry_id = entry.get("id")
+        if entry.get("loaded") is True and isinstance(entry_id, str) and entry_id.lower() == wanted:
+            return _positive_int(entry.get("context_length"))
+    return None
 
 
 def reported_listing_window(entry: dict[str, Any], entries: list[dict[str, Any]]) -> Optional[int]:
@@ -1240,6 +1258,12 @@ def _with_max_completion_tokens(body: dict[str, Any]) -> dict[str, Any]:
     return body
 
 
+def _bound_error_body(response: httpx.Response, seconds: float) -> None:
+    # Its reads have not started, so this applies; the request itself may have no read bound.
+    with contextlib.suppress(AttributeError, KeyError, TypeError):
+        response.request.extensions["timeout"]["read"] = seconds
+
+
 @contextlib.asynccontextmanager
 async def _stream_post_with_compat_fallbacks(
     http: httpx.AsyncClient, url: str, body: dict[str, Any], **kwargs
@@ -1251,6 +1275,7 @@ async def _stream_post_with_compat_fallbacks(
             if response.status_code != 400:
                 yield response
                 return
+            _bound_error_body(response, _STREAM_STALL_TIMEOUT_S)
             error_text = (await response.aread()).decode("utf-8", errors = "replace")
             if "max_tokens" in body and _rejects_max_tokens(400, error_text):
                 body = _with_max_completion_tokens(body)
@@ -1323,6 +1348,7 @@ async def _gemini_stream_post_once(
         if response.status_code != 400 or "presencePenalty" not in gen_config:
             yield response
             return
+        _bound_error_body(response, _STREAM_STALL_TIMEOUT_S)
         error_text = (await response.aread()).decode("utf-8", errors = "replace")
         if "Penalty is not enabled" not in error_text:
             yield response
@@ -1755,6 +1781,216 @@ def custom_reasoning_fields(
     return {}
 
 
+_STREAM_STALL_TIMEOUT_S = 300.0
+_PRE_OUTPUT_EVENT_TYPES = frozenset(
+    {
+        "message_start",
+        "ping",
+        "content_block_start",
+        "response.created",
+        "response.in_progress",
+        "response.queued",
+        "response.content_part.added",
+        "response.reasoning_summary_part.added",
+    }
+)
+
+
+class _FirstTokenTimeout(httpx.ReadTimeout):
+    pass
+
+
+def _read_timeout_message(
+    provider_type: str,
+    exc: httpx.ReadTimeout,
+    own_minutes: Optional[int] = None,
+) -> str:
+    if isinstance(exc, _FirstTokenTimeout):
+        where = (
+            "This connection's Advanced settings set"
+            if own_minutes is not None
+            else "Settings → Chat → First-token waiting limit sets"
+        )
+        return f"Timeout waiting for {provider_type} to start responding. {where} how long to wait."
+    return f"Timeout waiting for {provider_type} response"
+
+
+def _starts_output(data: dict) -> bool:
+    kind = data.get("type")
+    if not isinstance(kind, str):  # Some OpenAI-compatible relays send a structured type.
+        kind = None
+    if kind in _PRE_OUTPUT_EVENT_TYPES:
+        return False
+    choices = data.get("choices")
+    if kind == "generation_progress" and not isinstance(choices, list):
+        # A Remote Unsloth peer reporting its prompt pass; a chat chunk with choices is read as one.
+        return data.get("phase") not in ("prefill", "compacting")
+    if kind == "response.output_item.added":
+        # Tool items are relayed as a visible tool start; an empty message or reasoning item is not.
+        item = data.get("item")
+        return not isinstance(item, dict) or item.get("type") not in ("message", "reasoning")
+    if not isinstance(choices, list):
+        return True
+    for choice in choices:
+        if not isinstance(choice, dict):
+            continue
+        delta = choice.get("delta")
+        if (
+            choice.get("finish_reason")
+            or choice.get("text") not in (None, "")
+            or isinstance(delta, dict)
+            and any(value not in (None, "", []) for key, value in delta.items() if key != "role")
+        ):
+            return True
+    return False
+
+
+async def _next_within(iterator, seconds: Optional[float]):
+    # A task, not wait_for: before 3.12 wait_for can swallow a Stop that lands as the read completes.
+    read = asyncio.ensure_future(iterator.__anext__())
+    try:
+        done, _ = await asyncio.wait({read}, timeout = seconds)
+    finally:
+        if not read.done():
+            read.cancel()
+            # Until it unwinds, even through a second Stop: closing a running generator raises.
+            stopped = False
+            while not read.done():
+                try:
+                    await asyncio.wait({read})
+                except asyncio.CancelledError:
+                    stopped = True
+            if not read.cancelled():
+                read.exception()  # Retrieved, or asyncio logs it as never retrieved.
+            if stopped:
+                raise asyncio.CancelledError
+        elif not read.cancelled():
+            read.exception()
+    if not done:
+        raise asyncio.TimeoutError
+    return read.result()
+
+
+class _StallBoundStream(httpx.AsyncByteStream):
+    def __init__(self, inner: httpx.AsyncByteStream):
+        self.inner = inner
+        self.stall_s: Optional[float] = None
+
+    async def __aiter__(self):
+        chunks = self.inner.__aiter__()
+        while True:
+            try:
+                if self.stall_s is None:
+                    chunk = await chunks.__anext__()
+                else:
+                    chunk = await _next_within(chunks, self.stall_s)
+            except StopAsyncIteration:
+                return
+            except asyncio.TimeoutError as exc:
+                raise httpx.ReadTimeout("The upstream stopped sending mid-response.") from exc
+            yield chunk
+
+    async def aclose(self):
+        await self.inner.aclose()
+
+
+class _StreamBounds:
+    """Read bounds for one stream request: the first-token wait, then a per-read stall bound."""
+
+    def __init__(self, base: httpx.Timeout, wait_s: Optional[float], stall_s: float):
+        self.wait_s = wait_s
+        self.stall_s = stall_s
+        self.timeout = httpx.Timeout(
+            connect = base.connect,
+            read = socket_timeout(stall_s if wait_s is None else max(wait_s, stall_s)),
+            write = base.write,
+            pool = base.pool,
+        )
+        self.deadline: Optional[float] = None
+        self._body: Optional[_StallBoundStream] = None
+        self._opened = False
+
+    @contextlib.asynccontextmanager
+    async def opened(self, request):
+        self._opened = True
+        if self.wait_s is not None:
+            self.deadline = start_first_token_wait(self.wait_s)
+        headers_seen = False
+        try:
+            async with request as response:
+                headers_seen = True
+                if response.status_code != 200:
+                    finish_first_token_wait()
+                    _bound_error_body(response, self.stall_s)
+                elif isinstance(getattr(response, "stream", None), httpx.AsyncByteStream):
+                    self._body = _StallBoundStream(response.stream)
+                    response.stream = self._body
+                yield response
+        except httpx.ReadTimeout as exc:
+            if headers_seen or self.wait_s is None:
+                raise
+            raise _FirstTokenTimeout(
+                "No response headers within the first-token waiting limit."
+            ) from exc
+        finally:
+            if self.wait_s is not None:
+                finish_first_token_wait()
+
+    async def lines(self, lines):
+        if not self._opened:
+            raise RuntimeError("Open the request with opened() before reading its lines.")
+        deadline = self.deadline
+        waiting = deadline is not None
+        progress = -math.inf
+        event = None
+        try:
+            while True:
+                if not waiting and self._body is not None:
+                    # A single SSE line can take longer than the stall limit while bytes arrive.
+                    self._body.stall_s = socket_timeout(self.stall_s)
+                    async for line in lines:
+                        yield line
+                    return
+                remaining = max(deadline - time.monotonic(), 0.0) if waiting else self.stall_s
+                try:
+                    line = await _next_within(lines, socket_timeout(remaining))
+                except StopAsyncIteration:
+                    return
+                except asyncio.TimeoutError:
+                    if waiting:
+                        raise _FirstTokenTimeout("No output within the first-token waiting limit.")
+                    raise httpx.ReadTimeout("The upstream stopped sending mid-response.")
+                if not line:
+                    event = None
+                elif line.startswith("event:"):
+                    event = line[6:].strip()
+                elif waiting and line.startswith("data:"):
+                    try:
+                        data = _json.loads(line[5:])
+                    except ValueError:
+                        data = None
+                    if isinstance(data, dict):
+                        if event and not data.get("type"):
+                            # As the Responses parser reads it: some servers name it only in the SSE field.
+                            data = {**data, "type": event}
+                        if _starts_output(data):
+                            waiting = False
+                            finish_first_token_wait()
+                        else:
+                            info = data.get("prompt_progress")
+                            if info is None and data.get("type") == "generation_progress":
+                                info = data
+                            processed = info.get("processed") if isinstance(info, dict) else None
+                            if type(processed) in (int, float) and processed > progress:
+                                progress = processed
+                                deadline = start_first_token_wait(self.wait_s)
+                yield line
+        finally:
+            if waiting:
+                finish_first_token_wait()
+            await lines.aclose()
+
+
 class ExternalProviderClient:
     """Async proxy for OpenAI-compatible external APIs."""
 
@@ -1770,6 +2006,7 @@ class ExternalProviderClient:
         request_usage: bool = False,
         extra_headers: Optional[dict] = None,
         managed_loopback: bool = False,
+        first_token_timeout_minutes: Optional[int] = None,
     ):
         if provider_type == "github_copilot" and base_url.rstrip("/") != "https://github.com":
             raise ValueError("GitHub Copilot subscription routing is fixed.")
@@ -1790,6 +2027,7 @@ class ExternalProviderClient:
             base_url.rstrip("/") if managed_loopback else validate_provider_base_url(base_url)
         )
         self._managed_loopback = managed_loopback
+        self._first_token_minutes = first_token_timeout_minutes
         # Strip legacy `/openai` suffix from Google bases so pre-switch configs route; custom proxies keep it.
         if self.provider_type == "gemini":
             _parsed_base = urlparse(self.base_url)
@@ -1803,16 +2041,21 @@ class ExternalProviderClient:
         self._engine = None
         self._served_as: Optional[str] = None
         self._timeout = httpx.Timeout(timeout, connect = 10.0)
-        # Generous read timeout for reasoning pauses, but a dead upstream must error, not hang forever.
-        self._stream_timeout = httpx.Timeout(timeout, connect = 10.0, read = 300.0)
+        # The remote-Unsloth relay's peer heartbeats its own wait, so it keeps the plain stall bound.
+        self._stream_timeout = httpx.Timeout(timeout, connect = 10.0, read = _STREAM_STALL_TIMEOUT_S)
 
-    def _stream_timeout_for(self, read_timeout: Optional[float]) -> httpx.Timeout:
-        if read_timeout is None:
-            return self._stream_timeout
-        t = self._stream_timeout
-        return httpx.Timeout(
-            connect = t.connect, read = max(t.read or 0.0, read_timeout), write = t.write, pool = t.pool
-        )
+    def _stream_bounds(self, read_timeout: Optional[float] = None) -> _StreamBounds:
+        """A caller's own read_timeout (compaction) replaces the first-token wait with a per-read bound."""
+        if read_timeout is not None:
+            return _StreamBounds(self._timeout, None, max(_STREAM_STALL_TIMEOUT_S, read_timeout))
+        minutes = self._first_token_minutes
+        if minutes is None:
+            limit = first_token_timeout_s()
+        else:
+            limit = minutes * 60.0 if minutes else math.inf
+        # Never shorter than the stall bound every connection had before the setting applied.
+        wait_s = max(limit, _STREAM_STALL_TIMEOUT_S)
+        return _StreamBounds(self._timeout, wait_s, _STREAM_STALL_TIMEOUT_S)
 
     def set_header_context(self, thread_id: Optional[str], model: Optional[str]) -> None:
         """Values for ``{{VAR}}`` in extra headers; set before any request of a chat turn."""
@@ -1954,9 +2197,7 @@ class ExternalProviderClient:
         on_prompt: Optional[Callable[[dict[str, Any]], None]] = None,
         prompt_progress: bool = False,
     ) -> AsyncGenerator[str, None]:
-        """tool_choice none disables all tools so they cannot bill or leak; top_k and penalties are opt-in.
-        read_timeout widens the read timeout for a server that is silent while it reads a long prompt.
-        prompt_progress asks a llama.cpp-compatible server for prompt_progress chunks."""
+        """tool_choice none disables all tools so they cannot bill or leak; top_k and penalties are opt-in; prompt_progress asks a llama.cpp-compatible server for prompt_progress chunks."""
         self.set_header_context(thread_id, model)
 
         if self.provider_type == "github_copilot":
@@ -2014,6 +2255,7 @@ class ExternalProviderClient:
                     tools,
                     tool_choice,
                     response_format,
+                    read_timeout = read_timeout,
                 ):
                     yield line
                 return
@@ -2034,6 +2276,7 @@ class ExternalProviderClient:
                 fast_mode = fast_mode,
                 tools = tools,
                 response_format = response_format,
+                read_timeout = read_timeout,
             ):
                 yield line
             return
@@ -2306,12 +2549,17 @@ class ExternalProviderClient:
                     body[field] = value
 
         try:
-            async with _stream_post_with_compat_fallbacks(
-                _loopback_http_client if getattr(self, "_managed_loopback", False) else _client(),
-                url,
-                body,
-                headers = headers,
-                timeout = self._stream_timeout_for(read_timeout),
+            bounds = self._stream_bounds(read_timeout)
+            async with bounds.opened(
+                _stream_post_with_compat_fallbacks(
+                    _loopback_http_client
+                    if getattr(self, "_managed_loopback", False)
+                    else _client(),
+                    url,
+                    body,
+                    headers = headers,
+                    timeout = bounds.timeout,
+                )
             ) as response:
                 if response.status_code != 200:
                     error_body = await response.aread()
@@ -2339,7 +2587,7 @@ class ExternalProviderClient:
                 # GeneratorExit -> RuntimeError on Python 3.13.
                 from .http_stream import closing_response_lines
 
-                lines_gen = closing_response_lines(response)
+                lines_gen = bounds.lines(closing_response_lines(response))
                 # Counters for OAI-compat streams: OpenRouter mid-stream errors are otherwise invisible server-side.
                 event_counts: dict[str, int] = {}
                 chosen_model: Optional[str] = None
@@ -2532,7 +2780,7 @@ class ExternalProviderClient:
             logger.error("Read timeout from %s: %s", self.provider_type, exc)
             yield _error_sse_line(
                 504,
-                f"Timeout waiting for {self.provider_type} response",
+                _read_timeout_message(self.provider_type, exc, self._first_token_minutes),
                 self.provider_type,
             )
         except httpx.HTTPError as exc:
@@ -2593,12 +2841,15 @@ class ExternalProviderClient:
         # A reasoning model's tool-call turn is replayed whole, reasoning included, or the follow-up is rejected.
         reasoning_parts: list[str] = []
         try:
-            async with _client().stream(
-                "POST",
-                url,
-                json = body,
-                headers = self._auth_headers(),
-                timeout = self._stream_timeout,
+            bounds = self._stream_bounds()
+            async with bounds.opened(
+                _client().stream(
+                    "POST",
+                    url,
+                    json = body,
+                    headers = self._auth_headers(),
+                    timeout = bounds.timeout,
+                )
             ) as response:
                 if response.status_code != 200:
                     error_body = await response.aread()
@@ -2616,7 +2867,7 @@ class ExternalProviderClient:
                     )
                     return
 
-                lines_gen = aiter_sse_lines(response).__aiter__()
+                lines_gen = bounds.lines(aiter_sse_lines(response))
                 try:
                     while True:
                         try:
@@ -2688,12 +2939,15 @@ class ExternalProviderClient:
             # Skips the common body injection, and Kimi sends no timings; include_usage supplies tokens and speed.
             fallback_body["stream_options"] = {"include_usage": True}
             try:
-                async with _client().stream(
-                    "POST",
-                    url,
-                    json = fallback_body,
-                    headers = self._auth_headers(),
-                    timeout = self._stream_timeout,
+                bounds = self._stream_bounds()
+                async with bounds.opened(
+                    _client().stream(
+                        "POST",
+                        url,
+                        json = fallback_body,
+                        headers = self._auth_headers(),
+                        timeout = bounds.timeout,
+                    )
                 ) as response:
                     if response.status_code != 200:
                         error_body = await response.aread()
@@ -2711,7 +2965,7 @@ class ExternalProviderClient:
                         )
                         return
                     # Manual __anext__ loop, not async for, avoids Python 3.13 + httpcore 1.0.x GeneratorExit interaction.
-                    lines_gen = aiter_sse_lines(response).__aiter__()
+                    lines_gen = bounds.lines(aiter_sse_lines(response))
                     try:
                         while True:
                             try:
@@ -2792,12 +3046,15 @@ class ExternalProviderClient:
 
         # Keep the tool on the second call so the model can search again mid-turn.
         try:
-            async with _client().stream(
-                "POST",
-                url,
-                json = followup_body,
-                headers = self._auth_headers(),
-                timeout = self._stream_timeout,
+            bounds = self._stream_bounds()
+            async with bounds.opened(
+                _client().stream(
+                    "POST",
+                    url,
+                    json = followup_body,
+                    headers = self._auth_headers(),
+                    timeout = bounds.timeout,
+                )
             ) as response:
                 if response.status_code != 200:
                     error_body = await response.aread()
@@ -2815,7 +3072,7 @@ class ExternalProviderClient:
                     )
                     return
 
-                lines_gen = aiter_sse_lines(response).__aiter__()
+                lines_gen = bounds.lines(aiter_sse_lines(response))
                 # Latch final usage; a big prompt_tokens is evidence the server injected search results into context.
                 last_usage: Optional[dict[str, Any]] = None
                 annotation_shapes: set[str] = set()
@@ -2926,6 +3183,7 @@ class ExternalProviderClient:
         fast_mode: Optional[bool] = None,
         tools: Optional[list[dict[str, Any]]] = None,
         response_format: Optional[dict[str, Any]] = None,
+        read_timeout: Optional[float] = None,
     ) -> AsyncGenerator[str, None]:
         """call Anthropic Messages and translate its SSE into OpenAI stream events."""
         import json as _json
@@ -3519,12 +3777,15 @@ class ExternalProviderClient:
             request_headers["anthropic-beta"] = ",".join(beta_parts)
 
         try:
-            async with _client().stream(
-                "POST",
-                url,
-                json = body,
-                headers = request_headers,
-                timeout = self._stream_timeout,
+            bounds = self._stream_bounds(read_timeout)
+            async with bounds.opened(
+                _client().stream(
+                    "POST",
+                    url,
+                    json = body,
+                    headers = request_headers,
+                    timeout = bounds.timeout,
+                )
             ) as response:
                 if response.status_code != 200:
                     error_body = await response.aread()
@@ -3557,7 +3818,7 @@ class ExternalProviderClient:
                     return
 
                 # NOTE: same manual __anext__ loop as stream_chat_completion — see comment there.
-                lines_gen = aiter_sse_lines(response).__aiter__()
+                lines_gen = bounds.lines(aiter_sse_lines(response))
                 thinking_open = False
                 client_tool_indices: dict[int, int] = {}
                 # Held until message_stop so an errored or cut-off stream never executes a partial call.
@@ -4346,7 +4607,7 @@ class ExternalProviderClient:
             logger.error("Read timeout from %s: %s", self.provider_type, exc)
             yield _error_sse_line(
                 504,
-                f"Timeout waiting for {self.provider_type} response",
+                _read_timeout_message(self.provider_type, exc, self._first_token_minutes),
                 self.provider_type,
             )
         except httpx.HTTPError as exc:
@@ -4373,6 +4634,7 @@ class ExternalProviderClient:
         tools: Optional[list[dict[str, Any]]] = None,
         tool_choice: Optional[Any] = None,
         response_format: Optional[dict[str, Any]] = None,
+        read_timeout: Optional[float] = None,
     ) -> AsyncGenerator[str, None]:
         """Translates Gemini's native streamGenerateContent SSE into OpenAI chunks; images ride tool_end."""
         import json as _json
@@ -5328,13 +5590,16 @@ class ExternalProviderClient:
         last_code_exec_result_text: str = ""
 
         try:
-            async with _gemini_stream_post(
-                _client(),
-                url,
-                body,
-                model_lc,
-                headers = self._auth_headers(),
-                timeout = self._stream_timeout,
+            bounds = self._stream_bounds(read_timeout)
+            async with bounds.opened(
+                _gemini_stream_post(
+                    _client(),
+                    url,
+                    body,
+                    model_lc,
+                    headers = self._auth_headers(),
+                    timeout = bounds.timeout,
+                )
             ) as response:
                 if response.status_code != 200:
                     error_body = await response.aread()
@@ -5364,7 +5629,7 @@ class ExternalProviderClient:
                     web_search_tool_started = True
 
                 # __anext__ loop as in stream_chat_completion (Python 3.13 + httpcore 1.0.x GeneratorExit ordering).
-                lines_gen = aiter_sse_lines(response).__aiter__()
+                lines_gen = bounds.lines(aiter_sse_lines(response))
                 final_finish_reason: Optional[str] = None
                 bare_json = ""
                 stream_error: Optional[str] = None
@@ -5869,7 +6134,7 @@ class ExternalProviderClient:
                 web_search_tool_ended = True
             yield _error_sse_line(
                 504,
-                f"Timeout waiting for {self.provider_type} response",
+                _read_timeout_message(self.provider_type, exc, self._first_token_minutes),
                 self.provider_type,
             )
         except httpx.HTTPError as exc:
@@ -6418,12 +6683,15 @@ class ExternalProviderClient:
             attempt_container_id = openai_code_exec_container_id
             while True:
                 attempt_body = _build_body(attempt_container_id)
-                async with _client().stream(
-                    "POST",
-                    url,
-                    json = attempt_body,
-                    headers = self._chat_headers(thread_id),
-                    timeout = self._stream_timeout_for(read_timeout),
+                bounds = self._stream_bounds(read_timeout)
+                async with bounds.opened(
+                    _client().stream(
+                        "POST",
+                        url,
+                        json = attempt_body,
+                        headers = self._chat_headers(thread_id),
+                        timeout = bounds.timeout,
+                    )
                 ) as response:
                     if response.status_code != 200:
                         error_body = await response.aread()
@@ -6458,6 +6726,7 @@ class ExternalProviderClient:
 
                     if not stream:
                         response_payload = _json.loads(await response.aread())
+                        finish_first_token_wait()
                         status = response_payload.get("status")
                         if status == "failed" or response_payload.get("error"):
                             yield _json.dumps(
@@ -6590,7 +6859,7 @@ class ExternalProviderClient:
                         return
 
                     # Same manual __anext__ loop as stream_chat_completion; see it for GeneratorExit/aclose ordering.
-                    lines_gen = aiter_sse_lines(response).__aiter__()
+                    lines_gen = bounds.lines(aiter_sse_lines(response))
                     done_emitted = False
                     reasoning_open = False
                     reasoning_emitted = False
@@ -7483,7 +7752,7 @@ class ExternalProviderClient:
             logger.error("Read timeout from %s: %s", self.provider_type, exc)
             error_line = _error_sse_line(
                 504,
-                f"Timeout waiting for {self.provider_type} response",
+                _read_timeout_message(self.provider_type, exc, self._first_token_minutes),
                 self.provider_type,
             )
             yield error_line if stream else error_line.removeprefix("data: ")
@@ -8012,6 +8281,8 @@ class ExternalProviderClient:
         if self.provider_type == "ollama":
             return await self._read_ollama_loaded_window(model)
         _, entries = await self._models_payload(_SERVED_WINDOW_TIMEOUT_S)
+        if self.provider_type == "unsloth_studio":
+            return remote_unsloth_running_window(entries, model)
         by_id = {e["id"]: e for e in entries if isinstance(e.get("id"), str)}
         matched = by_id.get(model) or next(
             (e for e in entries if isinstance(e.get("aliases"), list) and model in e["aliases"]),
@@ -9068,7 +9339,26 @@ def _error_sse_line(
     }
     if retry_after:
         error["retry_after"] = retry_after
+    error.update(_stated_overflow_fields(message))
     return f"data: {json.dumps({'error': error})}"
+
+
+def _stated_overflow_fields(message: str) -> dict[str, int]:
+    """llama-server's n_prompt_tokens / n_ctx, which an overflow retry sizes itself from."""
+    import json
+
+    try:
+        payload = json.loads(message)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    source = payload.get("error") if isinstance(payload.get("error"), dict) else payload
+    return {
+        key: source[key]
+        for key in ("n_prompt_tokens", "n_ctx")
+        if type(source.get(key)) is int and source[key] > 0
+    }
 
 
 def _build_usage_chunk(

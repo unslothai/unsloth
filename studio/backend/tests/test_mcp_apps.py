@@ -457,6 +457,19 @@ def test_a_widget_call_waits_for_the_same_answer_the_model_s_would(
     assert calls == [(tool_name, "s=p:t=t-1")]
 
 
+@pytest.mark.parametrize("value", [[{"name": "main", "protected": False}], [], 0, False, "ok"])
+def test_widget_preserves_non_object_structured_content(routes, monkeypatch, value):
+    routes.warm([_APP])
+    monkeypatch.setattr(
+        routes,
+        "call_tool_structured_sync",
+        lambda **kw: _structured_result(_result(structured = value)),
+    )
+    response = _call(routes, tool_name = "get_stats", permission_mode = "ask", approved = True)
+    encoded = json.loads(response.model_dump_json())["structured_content"]
+    assert type(encoded) is type(value) and encoded == value
+
+
 def test_a_widget_call_rides_the_conversation_stdio_session(routes, monkeypatch):
     from core.inference import tools as tools_mod
 

@@ -81,7 +81,7 @@ test("Recents ranks a kind that is not listed newest first", () => {
 
 test("the dialog keeps chat search's surface, header, rows and shortcut", () => {
   assert.match(DIALOG, /<CommandDialog[\s\S]*className="chat-search-surface /);
-  assert.ok(DIALOG.includes('className="flex items-center gap-3 pt-4 pr-4 pb-2 pl-6"'));
+  assert.ok(DIALOG.includes('className="flex items-center gap-3 pt-4 pr-5 pb-2 pl-7"'));
   assert.match(DIALOG, /rounded-xl px-3 py-2\.5 text-sm outline-hidden data-selected:bg-muted/);
   assert.match(DIALOG, /useShortcut\("searchChats"/);
   assert.match(DIALOG, /role="tablist"/);

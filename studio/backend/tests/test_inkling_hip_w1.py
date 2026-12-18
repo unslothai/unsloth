@@ -95,7 +95,7 @@ def test_the_kill_switch_keeps_old(value):
         dict(draft_engages = False),
         dict(architecture = "qwen4"),
         dict(model_path = "/m/Inkling-2-Mini-UD-Q5_K_XL.gguf"),
-        dict(draft_path = "/m/" + _INKLING_DSPARK_MAINLINE),
+        dict(draft_path = "/m/dspark-Inkling-2-Mini-BF16.gguf"),
         dict(draft_path = None),
         dict(caps = {**CAPS, "supports_draft_row_placement": False}),
         dict(caps = {**CAPS, "supports_spec_draft_n_ubatch": False}),
@@ -106,9 +106,16 @@ def test_each_near_miss_keeps_old(over):
     assert not _gate(**over)
 
 
-def test_selection_outside_the_gate_still_prefers_old():
-    assert _pick_dspark([_INKLING_DSPARK_MAINLINE, _INKLING_DSPARK_OLD]) == _INKLING_DSPARK_OLD
-    assert _pick_dspark([_INKLING_DSPARK_OLD, _INKLING_DSPARK_MAINLINE]) == _INKLING_DSPARK_OLD
+def test_the_gate_takes_either_inkling_sidecar():
+    assert _gate(draft_path = "/m/" + _INKLING_DSPARK_MAINLINE)
+    assert _gate(draft_path = "/m/" + _INKLING_DSPARK_OLD)
+
+
+def test_selection_prefers_mainline_unless_turned_off(monkeypatch):
+    for value, expected in (("1", _INKLING_DSPARK_MAINLINE), ("0", _INKLING_DSPARK_OLD)):
+        monkeypatch.setenv("UNSLOTH_INKLING_DSPARK_MAINLINE", value)
+        assert _pick_dspark([_INKLING_DSPARK_MAINLINE, _INKLING_DSPARK_OLD]) == expected
+        assert _pick_dspark([_INKLING_DSPARK_OLD, _INKLING_DSPARK_MAINLINE]) == expected
 
 
 def test_flags_and_host_bytes():
@@ -203,12 +210,12 @@ def test_rocm_torch_names_the_card_when_the_build_list_is_empty(backend, tmp_pat
 
 def test_one_sidecar_missing_keeps_today(backend, tmp_path):
     assert backend._inkling_hip_w1_mainline(None, _sidecars(tmp_path, main = False)) is None
-    # Mainline alone was never _Old: the gate needs the selected _Old file.
     other = tmp_path / "only_main"
     other.mkdir()
     _sidecars(other, old = False)
-    assert backend._inkling_hip_w1_mainline(None, str(other / _INKLING_DSPARK_MAINLINE)) is None
-    assert not _gate(draft_path = str(other / _INKLING_DSPARK_MAINLINE))
+    main = str(other / _INKLING_DSPARK_MAINLINE)
+    assert backend._inkling_hip_w1_mainline(None, main) == main
+    assert _gate(draft_path = main)
 
 
 def test_other_mainline_file_keeps_old(backend, tmp_path, monkeypatch):

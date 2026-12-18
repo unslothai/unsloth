@@ -1689,8 +1689,59 @@ def _block_cudagraphs_requested():
     return os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS", "0") == "1"
 
 
+def _block_cudagraphs_auto():
+    block_compile = sys.modules.get(f"{__package__}._block_compile") if __package__ else None
+    return (
+        getattr(block_compile, "_CUDAGRAPH_MODE", None) == "auto"
+        and getattr(block_compile, "_AUTO_FSDP2", False) is True
+        and callable(getattr(block_compile, "_auto_fsdp2_enroll", None))
+    )
+
+
 def _skip_free_unsharded_param():
     return None
+
+
+def _enroll_block_cudagraphs(
+    model,
+    mesh,
+    device,
+    config,
+    pp_stage = None,
+):
+    """Every input here is the same on every rank, so every rank attaches the agreement hook or none does."""
+    if not _block_cudagraphs_auto():
+        return
+    if not any(p.requires_grad for p in model.parameters()):
+        return  # a frozen reference / teacher never trains: the policy keeps its session
+    block_compile = sys.modules.get(f"{__package__}._block_compile")
+    why, group = None, None
+    try:
+        if pp_stage is not None:
+            why = "pipeline parallel"
+        elif getattr(mesh, "ndim", 1) != 1:
+            why = "FSDP2 over a multi-dimensional mesh (HSDP / tensor parallel)"
+        else:
+            group = mesh.get_group()
+    except Exception:
+        why = "FSDP2 mesh unreadable"
+    keep = model.__dict__.get("_unsloth_block_graph_keep")
+    if why is None:
+        if getattr(config, "cpu_offload", False):
+            why = "FSDP2 CPU offload"
+        elif getattr(model, "_unsloth_fsdp2_half_gather", 0):
+            why = "FSDP2 half-precision gather"
+        elif keep == "unsupported":
+            why = "this torch's FSDP2 cannot keep gathered weights"
+        elif keep == "over budget":
+            why = "gathered block weights over UNSLOTH_BLOCK_CUDAGRAPHS_FSDP2_KEEP_GB"
+    block_compile._auto_fsdp2_enroll(
+        model,
+        group,
+        why = why,
+        keep = keep.arm if isinstance(keep, _BlockWeightKeep) else None,
+        device = device,
+    )
 
 
 def _block_never_graphed(module):
@@ -1754,11 +1805,27 @@ class _BlockWeightKeep:
     """Which compiled blocks keep gathered weights. Flex-only blocks (every call took a BlockMask) run
     ungraphed, so they hold nothing and leave the budget; one non-BlockMask call regraphs them."""
 
-    def __init__(self, blocks, budget):
+    def __init__(
+        self,
+        blocks,
+        budget,
+        armed = True,
+    ):
         self.blocks = blocks  # [(block, [fsdp_param], nbytes)]
         self.budget = budget
         self.kept = None
         self.noted = False
+        self.armed = armed
+
+    def arm(self, on):
+        self.armed = bool(on)
+        keep, nbytes, _ = self.apply()
+        if on and keep:
+            _print_rank0(
+                f"Unsloth: block CUDA graphs under native FSDP2 keep the gathered weights of the compiled "
+                f"blocks allocated ({_gib(nbytes)} per rank) so the graphs replay; "
+                "UNSLOTH_BLOCK_CUDAGRAPHS_FSDP2=0 keeps graphs off under FSDP2."
+            )
 
     def apply(self):
         flex = [b.__dict__.get("_unsloth_block_flex_only") is True for b, _, _ in self.blocks]
@@ -1766,7 +1833,7 @@ class _BlockWeightKeep:
         keep = nbytes <= self.budget
         for (block, params, _), f in zip(self.blocks, flex):
             for fsdp_param in params:
-                _hold_unsharded(fsdp_param, keep and not f)
+                _hold_unsharded(fsdp_param, keep and not f and self.armed)
             if not f:
                 block.__dict__["_unsloth_block_graphs_off"] = not keep
         self.kept = keep
@@ -1782,7 +1849,7 @@ class _BlockWeightKeep:
                 "Unsloth: native FSDP2 frees the gathered weights of flex attention blocks "
                 "again: they run without block CUDA graphs."
             )
-        if keep != was:
+        if keep != was and self.armed:
             _print_rank0(
                 f"Unsloth: UNSLOTH_BLOCK_CUDAGRAPHS=1 under native FSDP2 now "
                 + (
@@ -1798,9 +1865,13 @@ def _keep_unsharded_for_block_cudagraphs(model):
     """FSDP2 frees gathered params at reshard, moving their addresses so block CUDA graphs re-record every
     step (2 x T4 Qwen3 LoRA: 6 records, 0 replays). Keep the storage; the next all-gather refills it in place.
     Only weights inside compiled blocks: the rest (embeddings, head, final norm) never enter a block graph.
-    Over the budget nothing is kept and those blocks run without graphs (never recorded)."""
+    """
+    auto = False
     if not _block_cudagraphs_requested():
-        return 0
+        if not _block_cudagraphs_auto():
+            return 0
+        auto = True
+        model.__dict__["_unsloth_block_graph_keep"] = None
     roots = {}
     blocks = _compiled_block_modules(model, roots)
     if not blocks:
@@ -1819,6 +1890,8 @@ def _keep_unsharded_for_block_cudagraphs(model):
             if owner not in blocks:
                 continue
             if not callable(getattr(type(fsdp_param), "free_unsharded_param", None)):
+                if auto:
+                    model.__dict__["_unsloth_block_graph_keep"] = "unsupported"
                 return 0  # a torch without this FSDP2 internal: graphs re-record as before
             block = roots[owner]
             entry = per_block.setdefault(id(block), [block, [], 0])
@@ -1836,9 +1909,14 @@ def _keep_unsharded_for_block_cudagraphs(model):
     if not per_block:
         return 0
     keeper = _BlockWeightKeep(
-        [tuple(e) for e in per_block.values()], _block_cudagraphs_keep_budget()
+        [tuple(e) for e in per_block.values()], _block_cudagraphs_keep_budget(), armed = not auto
     )
     keep, nbytes, _ = keeper.apply()
+    if auto:
+        model.__dict__["_unsloth_block_graph_keep"] = keeper if keep else "over budget"
+        for block, _, _ in keeper.blocks:
+            block.__dict__["_unsloth_block_flex_observer"] = keeper.observe
+        return 0
     for block, _, _ in keeper.blocks:
         block.__dict__["_unsloth_block_flex_observer"] = keeper.observe
     count = sum(len(params) for _, params, _ in keeper.blocks)
@@ -3485,6 +3563,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
     if pp_stage is not None:
         # The pipeline stage module becomes the outer FSDP2 root: one gradient reduce-scatter per step.
         pp_stage._attach_data_parallel(mesh, mp_policy)
+    _enroll_block_cudagraphs(model, mesh, device, config, pp_stage)
     global _SHARDED_ANY
     _SHARDED_ANY = True  # fsdp2_launch then leaves a custom loop's Accelerator alone
     classes = sorted({type(u).__name__.removeprefix("FSDP") for u in wrapped})

@@ -356,12 +356,29 @@ class TestTheDowngradesRePlanTheAttention:
                     ):
                         continue
                     checked += 1
-                    following = [
-                        getattr(getattr(later, "targets", [None])[0], "id", None)
-                        for later in block[index + 1 : index + 4]
-                        if isinstance(later, ast.Assign)
-                    ]
-                    assert "planned_flash_attn" in following, (
+                    # Same block, any later statement: bookkeeping such as the
+                    # drop reason or the extras strip may sit between the two,
+                    # but nothing in between may read the stale plan.
+                    replanned = False
+                    for later in block[index + 1 :]:
+                        if (
+                            isinstance(later, ast.Assign)
+                            and getattr(later.targets[0], "id", None) == "planned_flash_attn"
+                            and isinstance(later.value, ast.Call)
+                            and getattr(later.value.func, "id", None) == "_replanned_flash_attn"
+                        ):
+                            replanned = True
+                            break
+                        assert not any(
+                            isinstance(name, ast.Name)
+                            and name.id == "planned_flash_attn"
+                            and isinstance(name.ctx, ast.Load)
+                            for name in ast.walk(later)
+                        ), (
+                            f"line {later.lineno} reads the stale plan after the "
+                            f"tensor downgrade at line {statement.lineno}"
+                        )
+                    assert replanned, (
                         "a tensor downgrade at line "
                         f"{statement.lineno} does not re-plan the attention"
                     )
@@ -371,6 +388,27 @@ class TestTheDowngradesRePlanTheAttention:
         import ast
 
         func = self._load_model_body()
+        parents = {}
+        for node in ast.walk(func):
+            for attr in ("body", "orelse", "finalbody"):
+                block = getattr(node, attr, None)
+                if not isinstance(block, list):
+                    continue
+                for child in block:
+                    for child_attr in ("body", "orelse"):
+                        inner = getattr(child, child_attr, None)
+                        if isinstance(child, ast.If) and isinstance(inner, list):
+                            parents[id(inner)] = (child, block)
+
+        def next_executed(block, index):
+            # Only leave an `if` body: a loop body's last statement is followed by the next iteration.
+            while index + 1 >= len(block):
+                if id(block) not in parents:
+                    return None
+                owner, block = parents[id(block)]
+                index = block.index(owner)
+            return block[index + 1]
+
         strips = 0
         for node in ast.walk(func):
             for attr in ("body", "orelse", "finalbody"):
@@ -387,7 +425,7 @@ class TestTheDowngradesRePlanTheAttention:
                     ):
                         continue
                     strips += 1
-                    following = block[index + 1] if index + 1 < len(block) else None
+                    following = next_executed(block, index)
                     assert isinstance(following, ast.Assign), ast.dump(statement)
                     assert (
                         getattr(following.targets[0], "id", None) == "planned_flash_attn"

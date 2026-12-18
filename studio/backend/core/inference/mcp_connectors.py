@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import secrets
 import sys
@@ -344,6 +345,33 @@ NATIVE_URLS = frozenset({DROPBOX_URL, DISCORD_URL, TELEGRAM_URL})
 _GOOGLE_BY_URL = {entry.url: entry for entry in CONNECTORS if entry.client_env == _GOOGLE_ENV}
 _DRAFT_WRITES = frozenset({"create_draft", "update_draft"})
 _DRAFT_TOOLS = _DRAFT_WRITES | {"list_drafts", "get_draft"}
+
+
+def describe_search_page(url: str, tool: str, structured: Any, body: str) -> str:
+    """Give chat an exact page count before truncation, leaving the provider payload intact."""
+    if url == _BY_ID["google-drive"].url and tool in ("search_files", "list_recent_files"):
+        provider, key, noun = "Google Drive", "files", "file"
+    elif url == _BY_ID["notion"].url and tool == "notion-search":
+        provider, key, noun = "Notion", "results", "result"
+    else:
+        return body
+
+    if structured is None:
+        try:
+            structured = json.loads(body)
+        except (ValueError, RecursionError):
+            return body
+    if not isinstance(structured, dict) or "error" in structured:
+        return body
+    items = structured.get(key)
+    # Drive omits the repeated files field on an empty page. Don't infer zero
+    # from an unknown envelope, an error message or a continuation token.
+    if key == "files" and not structured and body.strip() == "{}":
+        items = []
+    if not isinstance(items, list):
+        return body
+    count = len(items)
+    return f"{provider} returned {count} {noun}{'' if count == 1 else 's'} on this page.\n{body}"
 
 
 def google_connector(url: str) -> Optional[Connector]:

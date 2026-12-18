@@ -955,6 +955,15 @@ def test_later_loads_reuse_older_encoder_snapshot_after_ref_advance(tmp_path, mo
     from utils import hf_cache_settings
     from core.inference.diffusion_fast_load import te_precast_files
 
+    if scheme.endswith("fp8"):
+        # _cast_fp8 needs diffusers' layerwise casting hooks; without diffusers (backend CI) stub it so the
+        # snapshot-reuse checks still run, as test_auto_reuses_only_the_cached_fp8_encoder does.
+        try:
+            import diffusers.hooks.layerwise_casting  # noqa: F401
+        except ImportError:
+            import core.inference.diffusion_precision as prec
+            monkeypatch.setattr(prec, "_cast_fp8", lambda *a, **kw: None)
+
     monkeypatch.delenv(tpq.TE_PREQUANT_MIRROR_ENV, raising = False)
     monkeypatch.delenv("UNSLOTH_QWEN_CACHED_TE_SNAPSHOT", raising = False)
     monkeypatch.setattr(hf_cache_settings, "active_hf_hub_cache", lambda: str(tmp_path))

@@ -10617,6 +10617,9 @@ def _should_prefer_vulkan_for_amd_igpu(host: HostInfo) -> bool:
         return False
     if not (host.has_rocm and not host.has_physical_nvidia):
         return False
+    # Following ROCm torch clears has_physical_nvidia, but Vulkan would still reach that card.
+    if host.physical_compute_caps or host.compute_caps:
+        return False
     if _hip_visible_device_mask_set() or _vulkan_visible_device_mask_set():
         return False
     targets = list(dict.fromkeys([*_host_rocm_gfx_targets(host), active]))

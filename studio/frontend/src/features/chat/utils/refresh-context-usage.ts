@@ -191,6 +191,7 @@ export function currentContextUsageSettingsKey(
     state.codeToolsEnabled,
     state.codeToolsDeclinedUnderFullAccess,
     state.mcpEnabledForChat,
+    state.mcpChatServerIds,
     state.ragEnabled,
     state.ragSource,
     state.ragMode,

@@ -264,3 +264,55 @@ test("a transient poll failure is retried; a flow the backend no longer has fail
   ]);
   harness.unmount();
 });
+
+for (const connectorId of ["notion", "custom"]) {
+  test(`${connectorId} cancellation closes the login and removes its sandbox`, async (context) => {
+    const browser = browserWindow(context);
+    const harness = hookHarness();
+    let removed = 0;
+    let sandbox = "";
+    const frame = {
+      contentWindow: { open: window.open },
+      setAttribute: (name: string, value: string) => {
+        if (name === "sandbox") sandbox = value;
+      },
+      remove: () => { removed++; },
+    };
+    const doc = Object.getOwnPropertyDescriptor(globalThis, "document");
+    Object.defineProperty(globalThis, "document", {
+      configurable: true,
+      value: { createElement: () => frame, body: { appendChild: () => undefined } },
+    });
+    context.after(() => {
+      if (doc) Object.defineProperty(globalThis, "document", doc);
+      else Reflect.deleteProperty(globalThis, "document");
+    });
+    const { useConnectorSignIn, cancelled } = loadSignIn(harness, {
+      tauri: false,
+      start: async () => ({
+        ...WAITING,
+        authorization_url: connectorId === "notion" ? "https://mcp.notion.com/authorize" : "https://example.org/login",
+      }),
+    });
+    const useSignIn = () => useConnectorSignIn(() => undefined);
+    await harness.render(useSignIn).start("s1", { connectorId });
+    assert.match(sandbox, /allow-popups/);
+    assert.doesNotMatch(sandbox, /allow-top-navigation|escape-sandbox/);
+    const popup = browser.opened[0].popup;
+    let closed = false;
+    popup.close = () => { closed = true; };
+    await harness.render(useSignIn).cancel("s1");
+    assert.equal(closed, true);
+    assert.equal(removed, 1);
+    assert.deepEqual(cancelled, ["flow"]);
+
+    frame.contentWindow.open = () => null;
+    await harness.render(useSignIn).start("s2", { connectorId });
+    assert.equal(removed, 2);
+    frame.contentWindow.open = window.open;
+    harness.render(useSignIn).reopen("s2");
+    await harness.render(useSignIn).cancel("s2");
+    assert.equal(removed, 3);
+    harness.unmount();
+  });
+}
