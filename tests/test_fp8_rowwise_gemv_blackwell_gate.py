@@ -55,7 +55,9 @@ def test_gate(F, monkeypatch, capability, version, hip, expected):
 
 
 # can_use_fp8_rowwise_gemv only accepts CUDA tensors, so this stays on CUDA.
-@pytest.mark.skipif(not has_real_cuda(), reason = "needs a GPU")
+@pytest.mark.skipif(
+    not has_real_cuda(), reason = "can_use_fp8_rowwise_gemv accepts CUDA tensors only"
+)
 @pytest.mark.parametrize(
     "N, K", [(5000, 1536), (40000, 1024), (4096, 4096), (256, 16384), (2, 4096)]
 )
