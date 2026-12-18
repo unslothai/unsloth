@@ -14,6 +14,62 @@ let wokeEarly = false;
 
 type Frame = (now: number) => void;
 
+// The decorations' infinite CSS animations (lights, glints, the fireplace's breathing, ornaments) are
+// stepped from this clock while a canvas holds it, so they change in the frames the canvases already
+// draw. Left to the compositor they ran at the display rate, and every frame in between was another
+// composite of the whole union of the moving parts: on software compositing (no GPU, CI) that doubled
+// the frames, each spanning the sidebar to the composer.
+const LOCK_PREFIXES = ["holiday-", "deco-", "fireside-"];
+const RESCAN_TICKS = 15;
+const locked = new Map<Animation, number>();
+let sinceScan = RESCAN_TICKS;
+
+function lockable(a: Animation): boolean {
+  const name = (a as Partial<CSSAnimation>).animationName;
+  return (
+    typeof name === "string" &&
+    LOCK_PREFIXES.some((p) => name.startsWith(p)) &&
+    a.playState === "running" &&
+    a.effect?.getComputedTiming().iterations === Number.POSITIVE_INFINITY
+  );
+}
+
+function stepLocked(now: number): void {
+  if (typeof document === "undefined" || !document.getAnimations) {
+    return;
+  }
+  if (++sinceScan >= RESCAN_TICKS) {
+    sinceScan = 0;
+    for (const a of document.getAnimations()) {
+      if (!locked.has(a) && lockable(a)) {
+        locked.set(a, (Number(a.currentTime) || 0) - now);
+        a.pause();
+      }
+    }
+  }
+  for (const [a, offset] of locked) {
+    // A style change (reduced motion, a palette switch, an unmount) cancels it: forget it, and never
+    // set a time on it, which would bring its effect back.
+    if (a.playState !== "paused") {
+      locked.delete(a);
+      continue;
+    }
+    a.currentTime = offset + now;
+  }
+}
+
+function releaseLocked(): void {
+  const now = performance.now();
+  for (const [a, offset] of locked) {
+    if (a.playState === "paused") {
+      a.currentTime = offset + now;
+      a.play();
+    }
+  }
+  locked.clear();
+  sinceScan = RESCAN_TICKS;
+}
+
 const subscribers = new Set<Frame>();
 let raf = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -60,6 +116,15 @@ function tick(now: number): void {
       }
     }
   }
+  if (!wokeEarly && subscribers.size > 0) {
+    try {
+      stepLocked(now);
+    } catch (err) {
+      setTimeout(() => {
+        throw err;
+      });
+    }
+  }
   // From the clock, not the vsync: the draws and the dispatch delay come off the sleep.
   schedule(performance.now());
 }
@@ -76,6 +141,7 @@ export function onHolidayFrame(frame: Frame): () => void {
       raf = 0;
       clearTimeout(timer);
       timer = undefined;
+      releaseLocked();
     }
   };
 }

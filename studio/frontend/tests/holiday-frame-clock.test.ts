@@ -152,3 +152,79 @@ test("a subscriber that unsubscribes inside its frame stops the clock", () => {
   assert.equal(calls, 1);
   assert.equal(frames.size + timers.size, 0);
 });
+
+test("the decorations' infinite CSS animations step with the clock's draws and resume on the compositor after", () => {
+  vsync = 1000 / 60;
+  const fake = (animationName: string, iterations: number) => {
+    const a = {
+      animationName,
+      playState: "running",
+      currentTime: 400 as number | null,
+      sets: 0,
+      effect: { getComputedTiming: () => ({ iterations }) },
+      pause() {
+        a.playState = "paused";
+      },
+      play() {
+        a.playState = "running";
+      },
+    };
+    return a;
+  };
+  const lights = fake("holiday-twinkle", Number.POSITIVE_INFINITY);
+  const glow = fake("fireside-breathe", Number.POSITIVE_INFINITY);
+  const dialog = fake("holiday-dialog-fade", 1);
+  const other = fake("spin", Number.POSITIVE_INFINITY);
+  const all = [lights, glow, dialog, other];
+  for (const a of all) {
+    let t = a.currentTime;
+    Object.defineProperty(a, "currentTime", {
+      get: () => t,
+      set: (v: number) => {
+        t = v;
+        a.sets++;
+      },
+    });
+  }
+  g.document = { getAnimations: () => all };
+  try {
+    let draws = 0;
+    const stop = onHolidayFrame(() => draws++);
+    const start = now;
+    run(1000);
+    assert.equal(lights.playState, "paused");
+    assert.equal(glow.playState, "paused");
+    assert.equal(
+      dialog.playState,
+      "running",
+      "a finite animation is left alone",
+    );
+    assert.equal(other.playState, "running", "an app animation is left alone");
+    assert.equal(other.sets + dialog.sets, 0);
+    // Stepped once per draw, never in between.
+    assert.ok(
+      Math.abs(lights.sets - draws) <= 1,
+      `${lights.sets} steps for ${draws} draws`,
+    );
+    // Its own clock keeps going: about the elapsed time on from where it was.
+    const advanced = Number(lights.currentTime) - 400;
+    assert.ok(
+      advanced > now - start - 1000 / 30 - vsync && advanced <= now - start,
+      `advanced ${advanced} in ${now - start} ms`,
+    );
+    // A style change cancels it: no time is ever set on it again.
+    glow.playState = "idle";
+    const glowSets = glow.sets;
+    run(500);
+    assert.equal(glow.sets, glowSets);
+    stop();
+    assert.equal(
+      lights.playState,
+      "running",
+      "handed back to the compositor once nothing draws",
+    );
+    assert.equal(frames.size + timers.size, 0);
+  } finally {
+    g.document = undefined;
+  }
+});
