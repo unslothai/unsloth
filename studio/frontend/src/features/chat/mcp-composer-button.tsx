@@ -2,8 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Button } from "@/components/ui/button";
-import { getChatProject } from "./api/chat-api";
-import { mcpServerScope, resolveProjectId } from "./api/chat-adapter";
+import { listChatMcpServers, setMcpEnabledForChat } from "./mcp-chat-selection";
+import { mcpServerScope } from "./api/chat-adapter";
 import "@/i18n/en/surfaces";
 import { useT } from "@/i18n";
 import { usePlatformStore } from "@/config/env";
@@ -75,7 +75,6 @@ import { subscribeToMcpServerMutationSettlements } from "./api/mcp-server-mutati
 import {
   type McpServerConfig,
   createMcpServer,
-  listMcpServers,
 } from "./api/mcp-servers-api";
 import type { EditorMcpId } from "./api/mcp-servers-api";
 import { BlenderMcpSetup } from "./blender-mcp-setup";
@@ -218,11 +217,9 @@ export function useMcpMenu({
         },
       );
       try {
-        const [rows, project] = await Promise.all([
-          listMcpServers({ waitForPendingMutations, minimumMutationEpoch }),
-          resolveProjectId(threadId ?? undefined, undefined, { composerProjectId: projectId, rethrowReadFailure: true })
-            .then((id) => id ? getChatProject(id) : null),
-        ]);
+        const [rows, project] = await listChatMcpServers(
+          threadId, projectId, waitForPendingMutations, minimumMutationEpoch,
+        );
         if (listRefreshGenerationRef.current !== generation) return;
         setProjectIds(project?.mcpServerIds ?? null);
         setServers(rows);
@@ -376,15 +373,6 @@ export function useMcpMenu({
     (!projectIds || projectIds.includes(id)) && (!assistantIds || assistantIds.includes(id));
   const checked = (server: McpServerConfig) => server.is_enabled && available(server.id) &&
     mcpEnabledForChat && (!selected || selected.includes(server.id));
-  function setMcpEnabledForChat(enabled: boolean) {
-    const state = useChatRuntimeStore.getState();
-    if (enabled && state.mcpChatServerIds?.length === 0) {
-      // The last unchecked app left an explicit empty scope. Restore allowed apps on Turn on.
-      state.selectMcpServers(servers.filter((s) => s.is_enabled && available(s.id)).map((s) => s.id));
-      return;
-    }
-    state.setMcpEnabledForChat(enabled);
-  }
   const enabledUrls = new Set(
     servers.filter(checked).map((s) => normalizeMcpUrl(s.url)),
   );
@@ -463,8 +451,10 @@ export function useMcpMenu({
     try {
       let target = args.existing;
       if (!target) {
+        const epoch = useChatRuntimeStore.getState().activeThreadEpoch;
         target = await createMcpServer({ displayName: args.displayName, url: args.url, isEnabled: true });
         applyServer(target);
+        if (useChatRuntimeStore.getState().activeThreadEpoch !== epoch) return;
       }
       if (selectServer(target, args.checked) && args.checked && args.disablesWebSearch) setToolsEnabled(false);
     } catch (err) {

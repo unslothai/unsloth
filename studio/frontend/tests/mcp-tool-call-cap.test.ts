@@ -285,3 +285,32 @@ test("leaving an unsent draft restores the MCP default for the next new chat", a
   assert.equal(state().mcpEnabledForChat, false);
   assert.equal(state().mcpChatServerIds, undefined);
 });
+
+test("replacing a draft clears the previous draft's apps", async (t) => {
+  const runtime = await boot(t);
+  const state = () => runtime.useChatRuntimeStore.getState();
+  state().includeMcpServer("telegram");
+  state().resetDraftChatSettings();
+  assert.equal(state().mcpEnabledForChat, false);
+  assert.equal(state().mcpChatServerIds, undefined);
+});
+
+test("a draft app selection survives the initial settings response without changing defaults", async (t) => {
+  storage.clear();
+  storage.set("unsloth_chat_settings_imported_to_studio_db", "true");
+  settingsHttp.settings = { mcpEnabledForChat: false, rememberParamsPerModel: false };
+  settingsHttp.hold();
+  const runtime = await import(`${runtimeUrl}?draft-before-hydration`) as RuntimeModule;
+  t.after(() => runtime.flushPendingChatSettings());
+  const state = () => runtime.useChatRuntimeStore.getState();
+  const hydration = state().hydratePersistedSettings();
+  state().includeMcpServer("telegram");
+  settingsHttp.release?.();
+  settingsHttp.gate = null;
+  await hydration;
+  assert.equal(state().mcpEnabledForChat, true);
+  assert.deepEqual(state().mcpChatServerIds, ["telegram"]);
+  state().resetDraftChatSettings();
+  assert.equal(state().mcpEnabledForChat, false);
+  assert.equal(settingsHttp.settings.mcpEnabledForChat, false);
+});

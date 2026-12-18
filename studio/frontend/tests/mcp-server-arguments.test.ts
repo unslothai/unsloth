@@ -814,7 +814,7 @@ test("every list consumer uses the shared pending-mutation read barrier", () => 
     "api/mcp-servers-api.ts",
     "chat-mcp-servers-dialog.tsx",
     "components/edit-project-dialog.tsx",
-    "mcp-composer-button.tsx",
+    "mcp-chat-selection.ts",
     "runtime-provider.tsx",
   ]);
 
@@ -853,7 +853,11 @@ test("every list consumer uses the shared pending-mutation read barrier", () => 
   );
   assert.match(
     composerRefresh,
-    /await Promise\.all\(\[\s*listMcpServers\(\{\s*waitForPendingMutations,\s*minimumMutationEpoch,?\s*\}\)/,
+    /await listChatMcpServers\(\s*threadId, projectId, waitForPendingMutations, minimumMutationEpoch,/,
+  );
+  assert.match(
+    readSrc("features/chat/mcp-chat-selection.ts"),
+    /listMcpServers\(\{ waitForPendingMutations, minimumMutationEpoch \}\)/,
   );
   // Project edits need a settled list so a just-disabled server is never preselected.
   assert.match(
@@ -970,4 +974,34 @@ test("an older Decision API settings response cannot replace a newer one", () =>
     SYSTEMONE_API,
     /new CustomEvent\(SYSTEMONE_SETTINGS_EVENT, \{ detail: settings \}\)/,
   );
+});
+
+test("turning MCP back on restores only allowed apps and ignores a late list for another chat", async () => {
+  const { loadWithStubs } = await import("./helpers/module-stubs.ts");
+  const selections: string[][] = [];
+  const state = {
+    activeThreadId: "chat", activeProjectId: "project", activeThreadEpoch: 1,
+    mcpChatServerIds: [] as string[],
+    selectMcpServers: (ids: string[]) => selections.push(ids),
+  };
+  const { setMcpEnabledForChat } = loadWithStubs<typeof import("../src/features/chat/mcp-chat-selection.ts")>(
+    new URL("../src/features/chat/mcp-chat-selection.ts", import.meta.url),
+    {
+      sonner: { toast: { error: assert.fail } },
+      "./stores/chat-runtime-store": { useChatRuntimeStore: { getState: () => ({ ...state }) } },
+      "./api/chat-api": { getChatProject: async () => ({ mcpServerIds: ["docs", "disabled"] }) },
+      "./api/chat-adapter": {
+        resolveProjectId: async () => "project",
+        mcpServerScope: (_thread: string, ids: string[]) => ({ mcp_server_ids: ids }),
+      },
+      "./api/mcp-servers-api": {
+        listMcpServers: async () => ["docs", "disabled", "elsewhere"].map((id) => ({ id, is_enabled: id !== "disabled" })),
+      },
+    },
+  );
+  assert.equal(await setMcpEnabledForChat(true), true);
+  const pending = setMcpEnabledForChat(true);
+  state.activeThreadEpoch++;
+  assert.equal(await pending, false);
+  assert.deepEqual(selections, [["docs"]]);
 });

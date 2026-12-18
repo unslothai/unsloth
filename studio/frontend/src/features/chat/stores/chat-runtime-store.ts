@@ -1076,6 +1076,16 @@ function readThreadScopedSettings(
   return sanitizeThreadScopedSettings(source);
 }
 
+function clearDraftChatSettings(state: ChatRuntimeStore): Partial<ChatRuntimeStore> {
+  return {
+    codexFastMode: false,
+    mcpChatServerIds: undefined,
+    ...(state.activeThreadId === null && state.mcpChatServerIds
+      ? { mcpEnabledForChat: loadBool(CHAT_MCP_ENABLED_KEY, false) }
+      : {}),
+  };
+}
+
 /** The defaults new chats fall back to: an NPU model's forced-off pills are not the installation's. */
 function readInstallationDefaults(state: ChatRuntimeStore): ThreadScopedSettings {
   const settings = readThreadScopedSettings(state);
@@ -3113,7 +3123,7 @@ type ChatRuntimeStore = {
   reasoningAlwaysOn: boolean;
   codexFastMode: boolean;
   setCodexFastMode: (enabled: boolean) => void;
-  resetDraftCodexFastMode: () => void;
+  resetDraftChatSettings: () => void;
   reasoningEnabled: boolean;
   lastOpenRouterChosenModel: string | null;
   reasoningStyle: ReasoningStyle;
@@ -4554,6 +4564,8 @@ function getHydratedSettingsState(
     ) {
       continue;
     }
+    // Cache the installation default as usual, but keep the draft's newer app selection live.
+    if (state.mcpChatServerIds && key === "mcpEnabledForChat") continue;
     // A click made before this response landed is held for the open chat rather than written
     // globally, so it advances no mutation version and the server's value would replace it.
     if (isHeldThreadScopedField(key)) {
@@ -5318,10 +5330,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     captureThreadScopedEdit("codexFastMode", null, codexFastMode);
     set((state) => ({ codexFastMode, queuedSettingsEpoch: state.queuedSettingsEpoch + 1 }));
   },
-  resetDraftCodexFastMode: () => {
+  resetDraftChatSettings: () => {
     // Flush first: the pending write reads the live value this clears.
     flushThreadScopedSettingsWrite();
-    set({ codexFastMode: false });
+    set(clearDraftChatSettings);
   },
   mcpEnabledForChat: loadBool(CHAT_MCP_ENABLED_KEY, false),
   // mirrors permissionMode so both controls agree on load.
@@ -6243,14 +6255,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         activeThreadId,
         // Keep the draft selection and speed through its first send.
         ...(activeThreadId !== state.activeThreadId && !options?.draftMaterialized
-          ? {
-              codexFastMode: false,
-              mcpChatServerIds: undefined,
-              // Restore the default before an abandoned draft loses its scope.
-              ...(state.activeThreadId === null && state.mcpChatServerIds
-                ? { mcpEnabledForChat: loadOptionalBool(CHAT_MCP_ENABLED_KEY) ?? false }
-                : {}),
-            }
+          ? clearDraftChatSettings(state)
           : {}),
         chatFullAccessPendingRunId: null,
         activeThreadEpoch: state.activeThreadEpoch + 1,

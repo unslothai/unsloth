@@ -3603,7 +3603,7 @@ function ThreadNewChatSwitch({
     if (!returningToOwnChat) {
       switchState.nonceThread = null;
       // Both drafts have no thread id, so setActiveThreadId cannot see this switch.
-      useChatRuntimeStore.getState().resetDraftCodexFastMode();
+      useChatRuntimeStore.getState().resetDraftChatSettings();
     }
     const shouldClearAttachments = switchState.hasSwitched;
     const clearAfterSwitch =
