@@ -4114,6 +4114,8 @@ export function ChatPage({
   const chatContextKey = `${view.mode}|${activeThreadId ?? ""}|${search.new ?? ""}|${search.project ?? ""}`;
   const [pendingHubAutoLoad, setPendingHubAutoLoad] =
     useState<PendingHubAutoLoad | null>(null);
+  // A pending load whose download finished while Chat was hidden, held until its chat is back.
+  const readyHubAutoLoadRef = useRef<PendingHubAutoLoad | null>(null);
   const stagePickRef = useRef(0);
   const userPickCountRef = useRef(0);
   const stageOrLoad = useCallback(
@@ -4217,6 +4219,29 @@ export function ChatPage({
     },
     [selectModel, loadingModel, rememberedConfigFor, chatContextKey, readModelLoadEpochs],
   );
+  // Loads only if the user is still in the chat that picked it and nothing replaced the model since.
+  const runHubAutoLoad = useCallback(
+    (pending: PendingHubAutoLoad) => {
+      const store = useChatRuntimeStore.getState();
+      if (
+        pending.contextKey !== chatContextKey ||
+        normalizeModelRef(pending.originCheckpoint) !==
+          normalizeModelRef(store.params.checkpoint) ||
+        pending.originGgufVariant !== store.activeGgufVariant
+      ) {
+        return;
+      }
+      void stageOrLoad({ ...pending.selection, isDownloaded: true, engramStaged: true });
+    },
+    [chatContextKey, stageOrLoad],
+  );
+  useEffect(() => {
+    const ready = readyHubAutoLoadRef.current;
+    // A hidden Chat clears the open chat, and `active` returns a render before it does.
+    if (!active || !ready || ready.contextKey !== chatContextKey) return;
+    readyHubAutoLoadRef.current = null;
+    runHubAutoLoad(ready);
+  }, [active, chatContextKey, runHubAutoLoad]);
   useRepoDownload({
     kind: DOWNLOAD_KIND.MODEL,
     repoId: pendingHubAutoLoad?.selection.id ?? "__hub_autoload_idle__",
@@ -4230,17 +4255,12 @@ export function ChatPage({
         return;
       }
       setPendingHubAutoLoad(null);
-      const store = useChatRuntimeStore.getState();
-      if (
-        !active ||
-        pending.contextKey !== chatContextKey ||
-        normalizeModelRef(pending.originCheckpoint) !==
-          normalizeModelRef(store.params.checkpoint) ||
-        pending.originGgufVariant !== store.activeGgufVariant
-      ) {
+      // Chat stays mounted while hidden: hold the load until the user is back, as Images and Video do.
+      if (!active) {
+        readyHubAutoLoadRef.current = pending;
         return;
       }
-      void stageOrLoad({ ...pending.selection, isDownloaded: true, engramStaged: true });
+      runHubAutoLoad(pending);
     },
     onError: (variant) => {
       if (
@@ -4443,6 +4463,8 @@ export function ChatPage({
         return;
       }
       setPendingHubAutoLoad(null);
+      // Opening a chat adopts and is not a pick; runHubAutoLoad checks whether it replaced the model.
+      if (!meta?.adoptOnly) readyHubAutoLoadRef.current = null;
       const isExternalSelection =
         meta?.source === "external" || isExternalModelId(value);
       const isActiveModelLoad = modelOperationInProgress || loadingModel;
