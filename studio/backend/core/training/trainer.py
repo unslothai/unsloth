@@ -147,6 +147,7 @@ from .preference import (
 from .training import (
     TrainingProgress,
     _optimizer_overrides,
+    _regularization_overrides,
     apply_save_strategy,
     create_mlx_trainer_adapter,
     should_use_mlx_training_backend,
@@ -1621,6 +1622,7 @@ class UnslothTrainer:
             config, training_args.get("save_steps", 0), training_args.get("save_total_limit", 2)
         )
         config.update(_optimizer_overrides(training_args))
+        config.update(_regularization_overrides(training_args))
         if extra_args:
             config.update(extra_args)
 
@@ -5566,6 +5568,7 @@ class UnslothTrainer:
                     )
 
             config_args.update(_optimizer_overrides(training_args))
+            config_args.update(_regularization_overrides(training_args))
 
             # Audio codec overrides - BiCodec/DAC use the text SFTTrainer path
             if self._audio_type == "bicodec":
@@ -5697,6 +5700,11 @@ class UnslothTrainer:
                     DiffusionConfig = require_diffusion_api("DiffusionConfig")
                     fields = getattr(DiffusionConfig, "__dataclass_fields__", {})
                     diffusion_args = {k: v for k, v in config_args.items() if k in fields}
+                    if diffusion_args.pop("label_smoothing_factor", None):
+                        # The denoising objective is not a next-token cross entropy.
+                        logger.warning(
+                            "Text-diffusion model: label smoothing does not apply; ignored\n"
+                        )
                     if (
                         "max_seq_length" in config_args
                         and "max_seq_length" not in fields
