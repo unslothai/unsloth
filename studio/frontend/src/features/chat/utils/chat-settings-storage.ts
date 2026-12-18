@@ -138,7 +138,7 @@ function loadInt(key: string, min: number): number | undefined {
   return Number.isInteger(value) && value >= min ? value : undefined;
 }
 
-function sanitizeInferenceParams(
+export function sanitizeInferenceParams(
   value: unknown,
 ): PersistedInferenceParams | undefined {
   if (!isRecord(value)) return undefined;
@@ -189,7 +189,7 @@ function sanitizeInferenceParamsByModel(
   return hasKeys(byModel) ? byModel : undefined;
 }
 
-function toFullPreset(preset: PersistedChatPreset): Preset {
+export function toFullPreset(preset: PersistedChatPreset): Preset {
   const loadConfig = normalizePresetLoadConfig(preset.loadConfig);
   return {
     name: preset.name,
