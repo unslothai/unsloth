@@ -13958,6 +13958,14 @@ async def _maybe_auto_switch_model(
         speech_cache_environment = None
         speech_codec_path = None
         if speech_type is not None:
+            from core.inference.load_policy import LoadPolicy, current_load_policy
+
+            # The codec preflight downloads; refuse an inference-only key before it, as ensure_load would after.
+            if current_load_policy() is LoadPolicy.NEVER:
+                from core.inference.ensure_model import needs_user_load
+                raise needs_user_load(switch_kind, named_model or target_id).http_exception(
+                    getattr(getattr(fastapi_request, "url", None), "path", None)
+                )
             try:
                 speech_preflight_result = await asyncio.to_thread(
                     _preflight_speech_codec_for_switch,
