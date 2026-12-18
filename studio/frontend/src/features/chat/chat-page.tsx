@@ -93,6 +93,7 @@ import { modelIdsMatch, withoutNamedQuant } from "@/features/hub/lib/model-ident
 import { ChatHeaderMenu, ChatTitleMenu } from "./components/chat-header-menu";
 import { EditorPreviewPanel } from "./editor-preview/editor-preview-panel";
 import { DeleteChatFilesSwitch } from "./components/delete-chat-files-switch";
+import { probeDeleteFiles } from "./utils/chat-sandbox-files";
 import { chatHasSandboxFiles } from "./components/chat-row-menu";
 import { chatLocalModelOptions } from "./local-model-options";
 import {
@@ -2369,16 +2370,11 @@ function ProjectLanding({
       if (confirmDeleteChats) {
         setDeleteFilesOnDelete(alwaysDeleteChatFiles);
         setConfirmingDelete(item);
-        const probe = ++deleteProbeRef.current;
-        setDeleteHasFiles(null);
-        void collectItemThreadIds([item])
-          .then(chatHasSandboxFiles)
-          .then((hasFiles) => {
-            if (deleteProbeRef.current === probe) setDeleteHasFiles(hasFiles);
-          })
-          .catch(() => {
-            if (deleteProbeRef.current === probe) setDeleteHasFiles(true);
-          });
+        void probeDeleteFiles(
+          deleteProbeRef,
+          collectItemThreadIds([item]).then(chatHasSandboxFiles),
+          setDeleteHasFiles,
+        );
         return;
       }
       void runDelete(item, alwaysDeleteChatFiles);

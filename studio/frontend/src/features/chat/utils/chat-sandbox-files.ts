@@ -19,3 +19,15 @@ export async function anySandboxHasFiles(
   }
   return false;
 }
+
+export async function probeDeleteFiles(
+  latest: { current: number },
+  result: Promise<boolean> | null,
+  setHasFiles: (value: boolean | null) => void,
+): Promise<void> {
+  const id = ++latest.current;
+  setHasFiles(null);
+  if (!result) return;
+  const hasFiles = await result.catch(() => true);
+  if (id === latest.current) setHasFiles(hasFiles);
+}

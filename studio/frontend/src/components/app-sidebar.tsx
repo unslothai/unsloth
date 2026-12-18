@@ -189,6 +189,7 @@ import {
   sleepPresets,
 } from "@/features/chat/utils/chat-sleep";
 import { ChatSearchDialog } from "@/features/chat/components/chat-search-dialog";
+import { probeDeleteFiles } from "@/features/chat/utils/chat-sandbox-files";
 import {
   canForkChatRow,
   chatHasSandboxFiles,
@@ -4159,18 +4160,11 @@ export function AppSidebar() {
       target.kind === "clearAll";
     setDeleteFilesOnDelete(chats && alwaysDeleteChatFiles);
     setConfirmingDelete(target);
-    const probe = ++deleteProbeRef.current;
-    setDeleteHasFiles(null);
-    if (target.kind !== "chat" && target.kind !== "chats") return;
-    // The same membership deletion uses, so archived compare panes are probed too.
-    void collectItemThreadIds(target.kind === "chat" ? [target.item] : target.items)
-      .then(chatHasSandboxFiles)
-      .then((hasFiles) => {
-        if (deleteProbeRef.current === probe) setDeleteHasFiles(hasFiles);
-      })
-      .catch(() => {
-        if (deleteProbeRef.current === probe) setDeleteHasFiles(true);
-      });
+    const files = target.kind === "chat" || target.kind === "chats"
+      ? collectItemThreadIds(target.kind === "chat" ? [target.item] : target.items)
+          .then(chatHasSandboxFiles)
+      : null;
+    void probeDeleteFiles(deleteProbeRef, files, setDeleteHasFiles);
   }
 
   /** A chat in a project still has its own sandbox; deletion never touches the project workspace. */

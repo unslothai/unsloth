@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 
-import { anySandboxHasFiles } from "../src/features/chat/utils/chat-sandbox-files.ts";
+import { anySandboxHasFiles, probeDeleteFiles } from "../src/features/chat/utils/chat-sandbox-files.ts";
 
 test("no session with files means the delete-files choice has nothing to delete", async () => {
   const probe = async () => false;
@@ -38,4 +38,17 @@ test("both dialogs probe every pane deletion removes and hide the switch only on
   const landing = await read("../src/features/chat/chat-page.tsx");
   assert.match(landing, /collectItemThreadIds\([\s\S]{0,120}\.then\(chatHasSandboxFiles\)/);
   assert.match(landing, /deleteHasFiles !== false \? \(/);
+});
+
+test("a late file probe for chat A cannot change chat B's confirmation", async () => {
+  const latest = { current: 0 };
+  const changes: (boolean | null)[] = [];
+  const update = (value: boolean | null) => changes.push(value);
+  let finish!: (value: boolean) => void;
+  const first = new Promise<boolean>((resolve) => { finish = resolve; });
+  const pending = probeDeleteFiles(latest, first, update);
+  await probeDeleteFiles(latest, Promise.resolve(false), update);
+  finish(true);
+  await pending;
+  assert.deepEqual(changes, [null, null, false]);
 });
