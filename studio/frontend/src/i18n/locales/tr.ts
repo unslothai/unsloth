@@ -2199,6 +2199,14 @@ export const tr = {
           label: "Dikte",
           description: "Yazma alanına dikte etmeyi başlatın veya durdurun",
         },
+        readLastReplyAloud: {
+          label: "Son yanıtı sesli oku",
+          description: "En yeni yanıtı sesli okur veya okumayı durdurur",
+        },
+        toggleAutoReadAloud: {
+          label: "Otomatik sesli okuma",
+          description: "Her yanıtın sesli okunmasını açar veya kapatır",
+        },
         attachFiles: {
           label: "Fotoğraf ve dosya ekle",
           description: "Yazma alanına bir ek ekleyin",
@@ -3246,7 +3254,7 @@ export const tr = {
         exportNamePlaceholder: "Temam",
         exportIncludeLayout: "Kenar çubuğu düzenini ekle",
         exportIncludeAssets: "İçe aktarılan yazı tiplerini ve arka plan görselini ekle",
-        exportAction: "İndir",
+        exportAction: "Dışa aktar",
         exported: "Tema {name} olarak kaydedildi",
         exportFailed: "Tema dışa aktarılamadı.",
         exportBackgroundOmitted: "Arka plan görseli eklemek için çok büyüktü, bu yüzden dosya onsuz kaydedildi.",
@@ -4501,7 +4509,7 @@ export const tr = {
       description: "Sağlayıcıları ve harici bağlantıları yönetin.",
     },
     remoteLan: {
-      toolsPaused: "Bu uzaktan erişim bağlantısında Studio araçları ve bağlı uygulamalar duraklatıldı.",
+      toolsPaused: "Bu uzaktan erişim bağlantısında Unsloth araçları ve bağlı uygulamalar duraklatıldı.",
       imagePaused: "Görsel oluştur da duraklatıldı.",
       allowToolCalls: "Araç çağrılarına izin ver",
       title: "Uzak ve LAN",
@@ -8256,6 +8264,9 @@ export const tr = {
   },
   messageActions: {
     label: "Mesaj işlemleri",
+    autoReadOn: "Yanıtlar sesli okunacak",
+    autoReadOff: "Yanıtlar sesli okunmayacak",
+    nothingToRead: "Henüz okunacak bir yanıt yok",
     copy: "Kopyala",
     edit: "Düzenle",
     editResponse: "Yanıtı düzenle",

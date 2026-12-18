@@ -1838,6 +1838,31 @@ def _flex_attn_impl_for(config, other_attn_implementation):
     return None
 
 
+def _flex_preferred_attn_impl(config, model_class):
+    """flex_attention for a _FLEX_PREFERRED_MODELS decoder; SDPA-capable vision towers (no sliding window) keep SDPA.
+    UNSLOTH_VISION_TOWER_SDPA=0 keeps every tower on flex."""
+    if os.environ.get("UNSLOTH_VISION_TOWER_SDPA", "1").strip() == "0":
+        return "flex_attention"
+    if not _transformers_supports_attn_impl_mapping():
+        return "flex_attention"
+    text_config = _text_sub_config(config)
+    if text_config is None:
+        return "flex_attention"
+    impl = {"": "flex_attention"}
+    for field_name, child_class in _sub_config_model_classes(config, model_class):
+        child_config = _config_get(config, field_name, None)
+        if child_config is None:
+            continue
+        # Named explicitly: Transformers leaves a sub-config the mapping omits at its current value.
+        if _is_same_config(child_config, text_config):
+            impl[field_name] = "flex_attention"
+        elif getattr(child_class, "_supports_sdpa", False) and not _is_sdpa_excluded(
+            _config_get(child_config, "model_type", "")
+        ):
+            impl[field_name] = "sdpa"
+    return impl if "sdpa" in impl.values() else "flex_attention"
+
+
 def _sibling_model_class_for_config(model_class, child_config):
     """Sibling PreTrainedModel for a tower the Auto classes do not register (Apertus 1.5 vision tokenizer)."""
     import sys
@@ -3809,7 +3834,7 @@ def resolve_attention_implementation(
             attn_impl = _set_attn_impl(config, "eager")
         elif prefers_flex_attention and supports_flex_attention:
             # _FLEX_PREFERRED_MODELS (the gemma3 family) prefer flex_attention over flash; a caller can still override with requested_attn_implementation="sdpa".
-            attn_impl = _set_attn_impl(config, "flex_attention")
+            attn_impl = _set_attn_impl(config, _flex_preferred_attn_impl(config, model_class))
         elif (
             not flash_attention_disabled
             and HAS_FLASH_ATTENTION

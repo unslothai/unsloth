@@ -39,6 +39,8 @@ def clean_env(monkeypatch):
 
     for key in _ENV:
         monkeypatch.delenv(key, raising = False)
+    # No process group starts here; the no-NCCL refusal is covered in test_parallel_preflight_gloo.py.
+    monkeypatch.setattr(parallel_env.ParallelLayout, "check_backend", lambda self: None)
     yield monkeypatch
     for key in _ENV:  # what apply_parallel_env / parallelize wrote around monkeypatch
         os.environ.pop(key, None)

@@ -220,7 +220,7 @@ test("the llama.cpp changelog uses the desktop update notes layout", () => {
       `${sharedClass} is not shared by both update panels`,
     );
   }
-  assert.match(NOTES_LAYOUT, /\bmax-h-64\b/);
+  assert.match(NOTES_LAYOUT, /\bmax-h-80\b/);
   assert.match(NOTES_LAYOUT, /\boverflow-y-auto\b/);
   assert.match(NOTES_LAYOUT, /\boverscroll-contain\b/);
 });
@@ -256,7 +256,7 @@ test("the collapsed notes summary scrolls, like the expanded notes", () => {
   const summary = classes(NOTES, "hover-scrollbar min-h-0 flex-1 space-y-1");
   assert.match(summary, /\boverflow-y-auto\b/);
   assert.match(summary, /\boverscroll-contain\b/);
-  const expanded = classes(NOTES_LAYOUT, "hover-scrollbar max-h-64");
+  const expanded = classes(NOTES_LAYOUT, "hover-scrollbar max-h-80");
   assert.match(expanded, /\boverflow-y-auto\b/);
   assert.match(expanded, /\boverscroll-contain\b/);
 });

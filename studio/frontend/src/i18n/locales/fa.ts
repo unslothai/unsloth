@@ -2190,6 +2190,14 @@ export const fa = {
           label: "دیکته",
           description: "شروع یا توقف دیکته در کادر نوشتن",
         },
+        readLastReplyAloud: {
+          label: "خواندن آخرین پاسخ با صدای بلند",
+          description: "خواندن تازه‌ترین پاسخ با صدای بلند، یا توقف خواندن",
+        },
+        toggleAutoReadAloud: {
+          label: "خواندن خودکار با صدای بلند",
+          description: "روشن یا خاموش کردن خواندن هر پاسخ با صدای بلند",
+        },
         attachFiles: {
           label: "پیوست عکس‌ها و فایل‌ها",
           description: "افزودن پیوست به کادر نوشتن",
@@ -3238,7 +3246,7 @@ export const fa = {
         exportNamePlaceholder: "پوسته‌ی من",
         exportIncludeLayout: "شامل چیدمان نوار کناری",
         exportIncludeAssets: "شامل فونت‌های وارد‌شده و تصویر پس‌زمینه",
-        exportAction: "دانلود",
+        exportAction: "صادر کردن",
         exported: "پوسته به‌عنوان {name} ذخیره شد",
         exportFailed: "پوسته صادر نشد.",
         exportBackgroundOmitted: "تصویر پس‌زمینه برای گنجاندن خیلی بزرگ بود، بنابراین فایل بدون آن ذخیره شد.",
@@ -4487,7 +4495,7 @@ export const fa = {
       description: "ارائه‌دهندگان و اتصال‌های خارجی را مدیریت کنید.",
     },
     remoteLan: {
-      toolsPaused: "ابزارهای Studio و برنامه‌های متصل برای این پیوند دسترسی از راه دور موقتاً غیرفعال‌اند.",
+      toolsPaused: "ابزارهای Unsloth و برنامه‌های متصل برای این پیوند دسترسی از راه دور موقتاً غیرفعال‌اند.",
       imagePaused: "ساخت تصویر هم موقتاً غیرفعال است.",
       allowToolCalls: "اجازهٔ فراخوانی ابزارها",
       title: "راه دور و LAN",
@@ -8228,6 +8236,9 @@ export const fa = {
   },
   messageActions: {
     label: "کنش‌های پیام",
+    autoReadOn: "پاسخ‌ها با صدای بلند خوانده می‌شوند",
+    autoReadOff: "پاسخ‌ها با صدای بلند خوانده نمی‌شوند",
+    nothingToRead: "هنوز پاسخی برای خواندن نیست",
     copy: "کپی",
     edit: "ویرایش",
     editResponse: "ویرایش پاسخ",

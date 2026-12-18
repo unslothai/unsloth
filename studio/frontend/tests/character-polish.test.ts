@@ -88,7 +88,9 @@ test("neither Settings nor the sidebar marks Characters as New", () => {
   assert.doesNotMatch(read("components/app-sidebar.tsx"), /shell\.navigation\.characters"\),\s*badge:/);
 });
 
-test("the Characters page has a settings button beside Select that opens Settings > Characters", () => {
+test("Characters and Assistants each have a settings button beside Select that opens their own Settings tab", () => {
   const library = read("features/characters/components/characters-library.tsx");
-  assert.match(library, /aria-label=\{t\("characters\.settings"\)\}[\s\S]*?openDialog\("characters"\)/);
+  assert.match(library, /aria-label=\{t\(assistants \? "characters\.assistantSettings" : "characters\.settings"\)\}/);
+  assert.match(library, /openDialog\(assistants \? "assistants" : "characters"\)/);
+  assert.match(library, /\? "grid-cols-\[repeat\(auto-fill,minmax\(190px,1fr\)\)\]"/);
 });

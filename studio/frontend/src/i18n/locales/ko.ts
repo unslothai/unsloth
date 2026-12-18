@@ -2053,6 +2053,14 @@ export const ko = {
           label: "받아쓰기",
           description: "입력창 받아쓰기를 시작하거나 중지합니다",
         },
+        readLastReplyAloud: {
+          label: "마지막 답변 읽어 주기",
+          description: "최신 답변을 소리 내어 읽거나 읽기를 멈춥니다",
+        },
+        toggleAutoReadAloud: {
+          label: "자동 읽어 주기",
+          description: "각 답변을 소리 내어 읽기를 켜거나 끕니다",
+        },
         attachFiles: {
           label: "사진 및 파일 첨부",
           description: "입력창에 첨부 파일을 추가합니다",
@@ -3042,7 +3050,7 @@ export const ko = {
         exportNamePlaceholder: "내 테마",
         exportIncludeLayout: "사이드바 레이아웃 포함",
         exportIncludeAssets: "가져온 글꼴 및 배경 이미지 포함",
-        exportAction: "다운로드",
+        exportAction: "내보내기",
         exported: "테마 저장됨: {name}",
         exportFailed: "테마를 내보내지 못했습니다.",
         exportBackgroundOmitted: "배경 이미지가 너무 커서 포함하지 못했으므로, 이미지 없이 파일을 저장했습니다.",
@@ -4201,7 +4209,7 @@ export const ko = {
       description: "제공자 및 외부 연결을 관리합니다.",
     },
     remoteLan: {
-      toolsPaused: "이 원격 접속 링크에서는 Studio 도구와 연결된 앱 사용이 일시 중지되었습니다.",
+      toolsPaused: "이 원격 접속 링크에서는 Unsloth 도구와 연결된 앱 사용이 일시 중지되었습니다.",
       imagePaused: "이미지 만들기도 일시 중지되었습니다.",
       allowToolCalls: "도구 호출 허용",
       title: "원격 및 LAN",
@@ -7799,6 +7807,9 @@ export const ko = {
   },
   messageActions: {
     label: "메시지 작업",
+    autoReadOn: "답변을 소리 내어 읽어 줍니다",
+    autoReadOff: "답변을 소리 내어 읽지 않습니다",
+    nothingToRead: "아직 읽을 답변이 없습니다",
     copy: "복사",
     edit: "편집",
     editResponse: "응답 편집",

@@ -2072,6 +2072,14 @@ export const es = {
           label: "Dictado",
           description: "Iniciar o detener el dictado en el redactor",
         },
+        readLastReplyAloud: {
+          label: "Leer en voz alta la última respuesta",
+          description: "Lee en voz alta la respuesta más reciente o detiene la lectura",
+        },
+        toggleAutoReadAloud: {
+          label: "Lectura automática en voz alta",
+          description: "Activa o desactiva la lectura en voz alta de cada respuesta",
+        },
         attachFiles: {
           label: "Adjuntar fotos y archivos",
           description: "Añadir un adjunto al redactor",
@@ -3089,7 +3097,7 @@ export const es = {
         exportNamePlaceholder: "Mi tema",
         exportIncludeLayout: "Incluir diseño de la barra lateral",
         exportIncludeAssets: "Incluir fuentes importadas e imagen de fondo",
-        exportAction: "Descargar",
+        exportAction: "Exportar",
         exported: "Tema guardado como {name}",
         exportFailed: "No se pudo exportar el tema.",
         exportBackgroundOmitted: "La imagen de fondo era demasiado grande para incluirla, así que el archivo se guardó sin ella.",
@@ -4272,7 +4280,7 @@ export const es = {
       description: "Gestiona proveedores y conexiones externas.",
     },
     remoteLan: {
-      toolsPaused: "Las herramientas de Studio y las aplicaciones conectadas están en pausa para este enlace de acceso remoto.",
+      toolsPaused: "Las herramientas de Unsloth y las aplicaciones conectadas están en pausa para este enlace de acceso remoto.",
       imagePaused: "Crear imagen también está en pausa.",
       allowToolCalls: "Permitir llamadas a herramientas",
       title: "Remoto y LAN",
@@ -7935,6 +7943,9 @@ export const es = {
   },
   messageActions: {
     label: "Acciones del mensaje",
+    autoReadOn: "Las respuestas se leerán en voz alta",
+    autoReadOff: "Las respuestas no se leerán en voz alta",
+    nothingToRead: "Aún no hay ninguna respuesta para leer",
     copy: "Copiar",
     edit: "Editar",
     editResponse: "Editar respuesta",
