@@ -24,9 +24,14 @@ import json, sys
 import torch
 import unsloth
 from unsloth import FastLanguageModel
-model_dir, out_dir, optim, optim_args = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4] or None
-model, tok = FastLanguageModel.from_pretrained(model_dir, max_seq_length = 64, dtype = torch.bfloat16,
-                                               load_in_4bit = False, full_finetuning = True)
+model_dir, out_dir, optim, optim_args, plain = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4] or None, sys.argv[5]
+if plain == "1":
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+    model = AutoModelForCausalLM.from_pretrained(model_dir, dtype = torch.bfloat16)
+    tok = AutoTokenizer.from_pretrained(model_dir)
+else:
+    model, tok = FastLanguageModel.from_pretrained(model_dir, max_seq_length = 64, dtype = torch.bfloat16,
+                                                   load_in_4bit = False, full_finetuning = True)
 from datasets import Dataset
 from trl import SFTConfig, SFTTrainer
 cfg = SFTConfig(output_dir = out_dir, optim = optim, optim_args = optim_args, per_device_train_batch_size = 2,
@@ -58,6 +63,7 @@ def _run(
     optim,
     sr,
     optim_args = "",
+    plain = "0",
 ):
     env = {
         k: v
@@ -80,9 +86,10 @@ def _run(
             "-c",
             _PROBE,
             model_dir,
-            str(tmp / f"out_{optim}_{sr}"),
+            str(tmp / f"out_{optim}_{sr}_{plain}"),
             optim,
             optim_args,
+            plain,
         ],
         capture_output = True,
         text = True,
@@ -117,3 +124,6 @@ def test_cpu_8bit_optimizer_rounds_bf16_stochastically(tmp_path, optim, package,
     if optim == "adamw_torch_8bit":
         named_off = _run(model_dir, tmp_path, optim, "1", "bf16_stochastic_round=false")
         assert not named_off["sr"], named_off
+    # Only a model Unsloth loaded, as on GPU: a plain transformers model keeps the stock optimizer.
+    stock = _run(model_dir, tmp_path, optim, "1", plain = "1")
+    assert stock["optimizer"] == on["optimizer"] and not stock["sr"], stock
