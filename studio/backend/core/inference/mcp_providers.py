@@ -394,7 +394,15 @@ def _telegram_tools(api, read, write):
         return {"sent": True, **_pick(sent, "message_id date")}
 
 
-def fit_page(tool_name, arguments, result, fallback, fit):
+def fit_page(
+    tool_name,
+    arguments,
+    result,
+    fallback,
+    fit,
+    *,
+    oauth_session = None,
+):
     """Fit a complete native page, accounting for JSON escaping and the actual chat budget."""
     if tool_name not in ("read_file", "search_files", "list_files", "list_active_threads"):
         return fallback
@@ -412,14 +420,18 @@ def fit_page(tool_name, arguments, result, fallback, fit):
         key = "files"
     if tool_name == "list_files" and "folder_totals" in data:
         # Optional metadata must never crowd the last entry out of a tight context.
-        del data["folder_totals"]
+        totals = data.pop("folder_totals")
         compact = json.dumps(data, ensure_ascii = False, separators = (",", ":"))
         if fit(compact) == compact:
             return compact
+        data["folder_totals"] = totals
     rows = data.get(key)
     if not isinstance(rows, str if key == "text" else list):
         return fallback
     # A partial provider page must be resumed before passing on its cursor.
+    if key == "files":
+        from . import mcp_dropbox_pages
+        cursor = mcp_dropbox_pages.new_cursor()
     lo, hi = 1, len(rows) - 1
     best = None
     while lo <= hi:
@@ -430,13 +442,28 @@ def fit_page(tool_name, arguments, result, fallback, fit):
         elif key == "threads":
             page["next_after"] = rows[count - 1]["id"]
         else:
-            page["next_page_offset"] = int(arguments.get("page_offset") or 0) + count
+            page["cursor"] = cursor
         encoded = json.dumps(page, ensure_ascii = False, separators = (",", ":"))
         if fit(encoded) == encoded:
             best = encoded
+            consumed = count
             lo = count + 1
         else:
             hi = count - 1
+    if best and key == "files":
+        # A fresh listing or search may be reordered, even for the same provider cursor.
+        # Release Dropbox's own cursor only after the remaining entries are delivered.
+        if tool_name == "list_files" and not arguments.get("cursor") and not data.get("cursor"):
+            tags = [row.get(".tag") for row in rows]
+            if all(tag in ("file", "folder") for tag in tags):
+                data["folder_totals"] = {
+                    "items": len(tags),
+                    "files": tags.count("file"),
+                    "folders": tags.count("folder"),
+                }
+        data["files"] = rows[consumed:]
+        if not mcp_dropbox_pages.remember(cursor, oauth_session, tool_name, data):
+            return fit("Error: Cannot retain the remaining Dropbox results. Retry with more space.")
     return best or fit("Error: Not enough context for one complete result. Free space and retry.")
 
 
@@ -444,59 +471,47 @@ def _dropbox_tools(api, read):
     def item(row):
         return _pick(row, ".tag id name path_display size server_modified")
 
-    def page(result, rows, offset):
-        if not 0 <= offset <= len(rows):
-            raise ValueError("Invalid page offset. Retry the original request.")
+    def page(result, rows):
         return {
-            "files": [item(row) for row in rows[offset:]],
+            "files": [item(row) for row in rows],
             "cursor": result.get("cursor") if result.get("has_more") else None,
         }
 
     @read
-    async def list_files(
-        path: str = "",
-        cursor: str = "",
-        page_offset: int = 0,
-    ):
-        """Browse from root. Retry the same call with next_page_offset as page_offset when present.
-        Otherwise use cursor for the next page and reset page_offset to zero."""
+    async def list_files(path: str = "", cursor: str = ""):
+        """Browse a Dropbox folder, starting at root. Pass the returned cursor for the next page."""
         if cursor:
+            from . import mcp_dropbox_pages
+
+            saved = mcp_dropbox_pages.resume(cursor, api.oauth.get("oauth_session"), "list_files")
+            if saved is not None:
+                return saved
             result = await api.request("/files/list_folder/continue", body = {"cursor": cursor})
         else:
             result = await api.request(
                 "/files/list_folder", body = {"path": path.rstrip("/"), "limit": 50}
             )
-        entries = result["entries"]
-        listing = page(result, entries, page_offset)
-        # Resuming a split listing re-fetches the whole Dropbox page. Only give
-        # folder totals when this one response contains the entire directory.
-        if page_offset and not cursor and result.get("has_more") is False:
-            tags = [row.get(".tag") for row in entries]
-            if all(tag in ("file", "folder") for tag in tags):
-                listing["folder_totals"] = {
-                    "items": len(tags),
-                    "files": tags.count("file"),
-                    "folders": tags.count("folder"),
-                }
-        return listing
+        return page(result, result["entries"])
 
     @read
     async def search_files(
         query: str,
         limit: int = 20,
         cursor: str = "",
-        page_offset: int = 0,
     ):
-        """Search Dropbox by keyword. Retry the same call with next_page_offset as page_offset
-        when present. Otherwise use cursor for the next page and reset page_offset to zero."""
+        """Search Dropbox by keyword. Repeat the query with the returned cursor for more files."""
         if cursor:
+            from . import mcp_dropbox_pages
+
+            saved = mcp_dropbox_pages.resume(cursor, api.oauth.get("oauth_session"), "search_files")
+            if saved is not None:
+                return saved
             result = await api.request("/files/search/continue_v2", body = {"cursor": cursor})
         else:
             result = await api.request(
                 "/files/search_v2", body = {"query": query, "options": {"max_results": _limit(limit)}}
             )
-        rows = [m["metadata"]["metadata"] for m in result["matches"]]
-        return page(result, rows, page_offset)
+        return page(result, (m["metadata"]["metadata"] for m in result["matches"]))
 
     @read
     async def read_file(path: str, offset: int = 0):

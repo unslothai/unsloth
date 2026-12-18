@@ -1587,42 +1587,83 @@ def _chat(server_id, name, /, **args):
     return tools_module.execute_tool(f"mcp__{server_id}__{name}", args, timeout = 15)
 
 
+@pytest.mark.parametrize("tool", ["list_files", "search_files"])
+def test_split_dropbox_page_survives_changes(provider_api, monkeypatch, tool):
+    from .fixtures.mcp_provider_api import http
+
+    server = _provider_row("dropbox")
+    asyncio.run(_provider_login(server, provider_api))
+    original = provider_api.handle
+    files = [{".tag": "file", "name": str(i) + "x" * 170} for i in range(13)]
+    remaining = files.copy()
+
+    def handle(request):
+        if request.url.path.endswith("/files/list_folder"):
+            return http.Response(200, json = {"entries": remaining, "has_more": False})
+        if request.url.path.endswith("/files/search_v2"):
+            matches = [{"metadata": {"metadata": row}} for row in remaining]
+            return http.Response(200, json = {"matches": matches, "has_more": False})
+        return original(request)
+
+    monkeypatch.setattr(provider_api, "handle", handle)
+    monkeypatch.setattr(tools_module, "_tool_result_max_chars", lambda: 2000)
+    args = {"query": "x"} if tool == "search_files" else {}
+    first = json.loads(_chat(server, tool, **args))
+    assert 0 < len(first["files"]) < len(files)
+    remaining.pop(0)
+    second = json.loads(_chat(server, tool, **args, cursor = first["cursor"]))
+    assert first["files"] + second["files"] == files
+    assert second["cursor"] is None
+    if tool == "list_files":
+        assert second["folder_totals"] == {"items": 13, "files": 13, "folders": 0}
+
+
 def test_dropbox_resumed_totals_require_a_whole_folder():
-    from core.inference.mcp_providers import _dropbox_tools, fit_page
+    from core.inference import mcp_dropbox_pages
+    from core.inference.mcp_providers import fit_page
 
-    class Dropbox:
-        has_more = False
-        entries = [{".tag": "file"}] * 11 + [{".tag": "folder"}] * 2
+    entries = [{".tag": "file"}] * 11 + [{".tag": "folder"}] * 2
 
-        async def request(self, endpoint, body):
-            return {"entries": self.entries, "has_more": self.has_more, "cursor": "next"}
+    def split(cursor = "", more = False):
+        result = json.dumps({"files": entries, "cursor": "next" if more else None})
+        first = fit_page(
+            "list_files",
+            {"cursor": cursor},
+            result,
+            "cut",
+            lambda text: text if len(json.loads(text)["files"]) <= 12 else "cut",
+            oauth_session = "grant",
+        )
+        return mcp_dropbox_pages.resume(json.loads(first)["cursor"], "grant", "list_files")
 
-    api = Dropbox()
-    tools = {}
-
-    def register(fn):
-        tools[fn.__name__] = fn
-        return fn
-
-    _dropbox_tools(api, register)
-
-    def listing(**args):
-        return asyncio.run(tools["list_files"](**args))
-
-    assert "folder_totals" not in listing()
-    last = listing(page_offset = 12)
+    last = split()
     assert last["folder_totals"] == {"items": 13, "files": 11, "folders": 2}
     assert last["files"] == [{".tag": "folder"}]
-    small = fit_page(
-        "list_files", {"page_offset": 12}, json.dumps(last), "cut", lambda text: text[:60]
-    )
+    small = fit_page("list_files", {}, json.dumps(last), "cut", lambda text: text[:60])
     assert json.loads(small) == {"files": last["files"], "cursor": None}
-    assert "folder_totals" not in listing(cursor = "previous", page_offset = 12)
-    api.has_more = True
-    assert "folder_totals" not in listing(page_offset = 12)
-    api.has_more = False
-    api.entries = [{".tag": "file"}, {".tag": "deleted"}]
-    assert "folder_totals" not in listing(page_offset = 1)
+    assert "folder_totals" not in split(cursor = "previous")
+    assert "folder_totals" not in split(more = True)
+    entries[0] = {".tag": "deleted"}
+    assert "folder_totals" not in split()
+
+
+def test_dropbox_split_cursors_are_scoped_and_expire(monkeypatch):
+    from core.inference import mcp_dropbox_pages as pages
+
+    cursor = pages.new_cursor()
+    assert pages.remember(cursor, "grant", "list_files", {"files": []})
+    with pytest.raises(ValueError):
+        pages.resume(cursor, "other", "list_files")
+    with pytest.raises(ValueError):
+        pages.resume(cursor, "grant", "search_files")
+    assert pages.resume(cursor, "grant", "list_files") == {"files": []}
+    with monkeypatch.context() as account:
+        account.setattr(pages, "current_account_id", lambda: "another")
+        with pytest.raises(ValueError):
+            pages.resume(cursor, "grant", "list_files")
+    monkeypatch.setattr(pages, "monotonic", lambda: float("inf"))
+    with pytest.raises(ValueError):
+        pages.resume(cursor, "grant", "list_files")
 
 
 def test_dropbox_pages_fit_chat_without_skipping_data(provider_api, monkeypatch):
@@ -1668,8 +1709,8 @@ def test_dropbox_pages_fit_chat_without_skipping_data(provider_api, monkeypatch)
         assert data["next_offset"] == len(received) < len(text)
     assert received == text
     one = page("search_files", query = "x", limit = 50)
-    assert "cursor" not in one and one["next_page_offset"] == len(one["files"])
-    two = page("search_files", query = "x", limit = 50, page_offset = one["next_page_offset"])
+    assert one["cursor"] and one["cursor"] != "next"
+    two = page("search_files", query = "x", limit = 50, cursor = one["cursor"])
     assert [item["name"] for item in one["files"] + two["files"]] == names
     assert two["cursor"] == "next"
 

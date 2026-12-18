@@ -16300,6 +16300,7 @@ def execute_tool(
                 result,
                 fitted,
                 lambda page: _fit_result_to_room(page, name),
+                oauth_session = server.get("oauth_session"),
             )
         return fitted
     if name == "deep_research":
