@@ -23412,6 +23412,7 @@ async def _load_model_impl(
                     extra_args = extra_llama_args,
                     label = config.identifier,
                     cancelled = lambda: _gguf_load_cancelled(llama_backend, load_cancel_event),
+                    on_fallback = getattr(llama_backend, "note_tensor_split_fallback", None),
                 )
             except Exception:
                 # A GGUF load can raise before killing the old server; restore the preview marker.
