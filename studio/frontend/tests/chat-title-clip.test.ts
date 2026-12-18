@@ -30,7 +30,6 @@ const {
   threadsMissingMessages,
   titleCheckpoint,
   titleFromStream,
-  toTitleCase,
 } = await import("../src/features/chat/utils/chat-title.ts");
 const { useExternalProvidersStore } = await import(
   "../src/features/chat/stores/external-providers-store.ts"
@@ -608,7 +607,8 @@ test("the title is assembled from the deltas, unless it was cut short or reasone
     await title(deltas("<think>The user asks about gardens.</think>Spring Garden Plan")),
     "Spring Garden Plan",
   );
-  assert.equal(await title(deltas("greeting exchange")), "Greeting Exchange");
+  assert.equal(await title(deltas("hola mundo")), "hola mundo");
+  assert.equal(await title(deltas("train LoRA models")), "train LoRA models");
   for (const raw of [
     "<think>hmm</think>",
     "<THINK>hmm Ok",
@@ -665,38 +665,6 @@ test("the answer is reduced to a short, plain line in its own language", () => {
     ["LoRA: what is this", null],
   ] as const) {
     assert.equal(normalizeTitle(raw), expected, JSON.stringify(raw));
-  }
-});
-
-test("english titles are formatted in title case, other languages keep their casing", () => {
-  for (const [raw, expected] of [
-    ["greeting exchange", "Greeting Exchange"],
-    ["Imran Khan location", "Imran Khan Location"],
-    ["salt and pepper", "Salt and Pepper"],
-    ["the art of war", "The Art of War"],
-    ["how to invert a matrix", "How to Invert a Matrix"],
-    ["fine-tuning Llama models with LoRA", "Fine-Tuning Llama Models With LoRA"],
-    ["using iPhone and QLoRA", "Using iPhone and QLoRA"],
-    ["the CSV importer in python", "The CSV Importer in Python"],
-    ["Matrix Inversion Steps", "Matrix Inversion Steps"],
-    ["HOW TO INVERT A MATRIX", "HOW to INVERT a MATRIX"],
-    ["café menu planning", "café menu planning"],
-    ["recette des crêpes à l'orange", "recette des crêpes à l'orange"],
-    ["Recette de tarte aux pommes", "Recette de tarte aux pommes"],
-    ["Fragen und Antworten", "Fragen und Antworten"],
-    ["guia de instalacion con fotos", "guia de instalacion con fotos"],
-    ["front door lock repair", "Front Door Lock Repair"],
-    ["why cells die under stress", "Why Cells Die Under Stress"],
-    ["los angeles travel guide", "Los Angeles Travel Guide"],
-    ["the perfect con job", "The Perfect Con Job"],
-    ["don\u2019t panic about deadlines", "Don\u2019t Panic About Deadlines"],
-    ["state-of-the-art design trends", "State-of-the-Art Design Trends"],
-    ["how to get an A in chemistry", "How to Get an A in Chemistry"],
-    ["receta de pollo al horno", "receta de pollo al horno"],
-    ["привет мир", "привет мир"],
-    ["行列の逆行列の求め方", "行列の逆行列の求め方"],
-  ] as const) {
-    assert.equal(toTitleCase(raw), expected, JSON.stringify(raw));
   }
 });
 

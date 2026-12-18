@@ -290,7 +290,7 @@ const DRIFTED: MessageRecord[] = [
 ];
 
 test("without a model the title follows where the chat went, not where it started", () => {
-  assert.equal(heuristicChatTitle(DRIFTED), "Indemnification and Limitation of Liability Clauses");
+  assert.equal(heuristicChatTitle(DRIFTED), "Indemnification and limitation of liability clauses");
 });
 
 test("without a model a closing thanks or nudge does not become the title", () => {
@@ -300,7 +300,7 @@ test("without a model a closing thanks or nudge does not become the title", () =
       message(1, "assistant", text("## LoRA fine-tuning on one GPU\nUse **QLoRA** with 4-bit quantization.")),
       message(2, "user", text("thanks!")),
     ]),
-    "LoRA on a Single GPU",
+    "LoRA on a single GPU",
   );
   assert.equal(
     heuristicChatTitle([
@@ -308,7 +308,7 @@ test("without a model a closing thanks or nudge does not become the title", () =
       message(1, "assistant", text("Once upon a time, a dragon named Ember baked bread.")),
       message(2, "user", text("ok continue")),
     ]),
-    "Dragon Who Loves Baking Bread",
+    "Dragon who loves baking bread",
   );
 });
 
@@ -328,7 +328,7 @@ test("without a model a closing thanks in another language does not become the t
         message(1, "assistant", text("## LoRA fine-tuning on one GPU\nUse **QLoRA** with 4-bit quantization.")),
         message(2, "user", text(thanks)),
       ]),
-      "LoRA on a Single GPU",
+      "LoRA on a single GPU",
       thanks,
     );
   }
@@ -336,13 +336,13 @@ test("without a model a closing thanks in another language does not become the t
 
 test("without a model a newest message that is more than a thanks still names the chat", () => {
   for (const [last, title] of [
-    ["Mille Miglia race history and cars", "Mille Miglia Race History and Cars"],
-    ["Grazie mille restaurant reviews", "Grazie Mille Restaurant Reviews"],
-    ["Dank memes generator in Python", "Dank Memes Generator in Python"],
+    ["Mille Miglia race history and cars", "Mille Miglia race history and cars"],
+    ["Grazie mille restaurant reviews", "Grazie mille restaurant reviews"],
+    ["Dank memes generator in Python", "Dank memes generator in Python"],
     ["बहुत अच्छा गाना लिखो", "बहुत अच्छा गाना लिखो"],
-    ["Dank memes", "Dank Memes"],
+    ["Dank memes", "Dank memes"],
     ["Docker? Docker!", "Docker"],
-    ["Kubernetes kubernetes", "Kubernetes Kubernetes"],
+    ["Kubernetes kubernetes", "Kubernetes kubernetes"],
     ["Gracias. ¿Y cómo exporto a GGUF?", "Exporto a GGUF"],
     ['Explain "merci beaucoup"', "Merci beaucoup"],
     ['How do I use "vielen Dank"?', "Vielen Dank"],
@@ -397,7 +397,7 @@ test("without a model reasoning and tool output never pick the title", () => {
         { type: "text", text: "Day one: **Kyoto temples** in autumn." },
       ] as unknown as MessageRecord["content"]),
     ]);
-  assert.equal(title, "Day Trip to Kyoto in Autumn");
+  assert.equal(title, "Day trip to Kyoto in autumn");
   assert.doesNotMatch(title ?? "", /database|migration/i);
 });
 
