@@ -739,9 +739,9 @@ export function ConnectorsPage() {
         const narrowing = edits.slackPermissions && editing.slack_permissions?.some(
           (permission) => !edits.slackPermissions?.includes(permission),
         );
-        if (editing.use_oauth && !narrowing) {
+        if (!narrowing) {
           beginSignIn(editing.id, detail, { connectorId: entry?.id ?? "custom", edits: {
-            display_name: edits.displayName, url: edits.url,
+            display_name: edits.displayName, url: edits.url, use_oauth: edits.useOauth,
             oauth_client_id: edits.oauthClientId, oauth_client_secret: edits.oauthClientSecret,
             slack_permissions: edits.slackPermissions,
           } });
