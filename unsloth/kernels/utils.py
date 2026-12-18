@@ -1340,6 +1340,9 @@ elif DEVICE_TYPE in ("cuda", "hip") and HAS_CUDA_STREAM:
         if shape[1] % blocksize != 0:
             # The gemv kernels assume each weight row starts a new quantization block.
             return torch_matmul(X, fast_dequantize(W, quant_state, dtype = X.dtype).t(), out = out)
+        if out is not None and not out.is_contiguous():
+            # cgemm_4bit_inference stores flat rows through the raw pointer.
+            return out.copy_(_fast_gemv_ctypes(X, W, quant_state).view(out.shape))
         device = W.device
         CUDA_STREAM = c_void_p(_gpu_getCurrentRawStream(device.index))
 
@@ -1435,17 +1438,15 @@ elif DEVICE_TYPE in ("cuda", "hip") and HAS_CUDA_STREAM:
                 and plan[1] is quant_state.absmax
                 and plan[2] is X.dtype
                 and X.data_ptr() & 15 == plan[3]
-                and X.dim() == 3
-                and X.shape[0] == 1
-                and X.shape[1] == 1
+                and X.numel() == plan[6]
                 and (
                     out is None
                     or (
                         out.dtype is X.dtype
-                        and out.device == X.device
                         and out.is_contiguous()
-                        and out.numel() == plan[4]
+                        and out.numel() >= plan[4]
                         and out.data_ptr() & 15 == 0
+                        and out.get_device() == X.get_device()
                     )
                 )
             ):
@@ -1478,10 +1479,10 @@ elif DEVICE_TYPE in ("cuda", "hip") and HAS_CUDA_STREAM:
                     out is None
                     or (
                         out.dtype is X.dtype
-                        and out.device == X.device
                         and out.is_contiguous()
-                        and out.numel() == int(shape[0])
+                        and out.numel() >= int(shape[0])
                         and out.data_ptr() & 15 == 0
+                        and out.get_device() == X.get_device()
                     )
                 )
             ):
@@ -1493,7 +1494,15 @@ elif DEVICE_TYPE in ("cuda", "hip") and HAS_CUDA_STREAM:
                 )
                 if rerun is not None:
                     quant_state._unsloth_gemv_plan = _NF4Plan(
-                        [W.data_ptr(), absmax, X.dtype, X.data_ptr() & 15, int(shape[0]), rerun]
+                        [
+                            W.data_ptr(),
+                            absmax,
+                            X.dtype,
+                            X.data_ptr() & 15,
+                            int(shape[0]),
+                            rerun,
+                            int(shape[1]),
+                        ]
                     )
                 return out
             return gemv_nf4(

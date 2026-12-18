@@ -144,3 +144,34 @@ def test_gemv_nf4_non_contiguous_taller_and_undersized_out():
     with pytest.raises(ValueError):
         kernel_utils.fast_gemv(x, q, qs, out = small)
     assert kernel_utils._USE_NF4_KERNELS
+
+
+def test_gemv_nf4_multi_row_without_out_allocates_every_row():
+    n, k, blocksize, dtype = 512, 256, 64, torch.bfloat16
+    q, absmax, code, _ = _make_nf4(n, k, dtype, blocksize)
+    gen = torch.Generator(device = "cuda").manual_seed(3)
+    x = torch.randn(3, 1, k, dtype = dtype, device = "cuda", generator = gen)
+    got = gemv_nf4(x, q, absmax, None, None, None, code, blocksize, 256, (n, k), dtype)
+    assert got.shape[0] == 3
+    for r in range(3):
+        row = gemv_nf4(
+            x[r : r + 1], q, absmax, None, None, None, code, blocksize, 256, (n, k), dtype
+        )
+        assert torch.equal(got[r].reshape(-1), row.reshape(-1))
+
+
+def test_fast_gemv_bitsandbytes_fallback_non_contiguous_out(monkeypatch):
+    pytest.importorskip("bitsandbytes")
+    dtype = torch.float16
+    n, k, blocksize = 512, 256, 64
+    q, absmax, code, qs = _make_nf4(n, k, dtype, blocksize)
+    gen = torch.Generator(device = "cuda").manual_seed(4)
+    x = torch.randn(1, 1, k, dtype = dtype, device = "cuda", generator = gen)
+    monkeypatch.setattr(kernel_utils, "_USE_NF4_KERNELS", False)
+    ref = kernel_utils.fast_gemv(x, q, qs)
+    buf = torch.full((1, 1, n * 2), 7.5, dtype = dtype, device = "cuda")
+    out_nc = buf[..., ::2]
+    got = kernel_utils.fast_gemv(x, q, qs, out = out_nc)
+    assert got is out_nc
+    assert torch.equal(got, ref)
+    assert torch.equal(buf[..., 1::2], torch.full_like(buf[..., 1::2], 7.5))

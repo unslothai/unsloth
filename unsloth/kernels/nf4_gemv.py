@@ -838,6 +838,31 @@ _is_compiling = torch.compiler.is_compiling
 _current_device = torch.cuda.current_device
 
 
+def _out_writable(out, X, M, out_features):
+    if (
+        out.dtype != X.dtype
+        or out.device != X.device
+        or out.stride(-1) != 1
+        or out.shape[-1] != out_features
+    ):
+        return False
+    return M <= 1 or (
+        out.dim() >= 2
+        and out.shape[0] >= M
+        and out.stride(0) >= out_features
+        and all(d == 1 for d in out.shape[1:-1])
+    )
+
+
+def _copy_rows(out, result):
+    # A taller out keeps its spare rows (see gemv_nf4's direct store).
+    dst = out if out.numel() == result.numel() else out[: result.shape[0]]
+    if dst.numel() != result.numel():
+        raise ValueError("Unsloth: gemv_nf4 out has the wrong shape")
+    dst.copy_(result.view(dst.shape))
+    return out
+
+
 def gemv_nf4(
     X,
     W_u8,
@@ -878,42 +903,16 @@ def gemv_nf4(
             in_features,
         )
         if out is not None:
-            if out.numel() == result.numel():
-                out.copy_(result.view(out.shape))
-            else:
-                out[: result.shape[0]].copy_(result.view(out[: result.shape[0]].shape))
-            return out
+            return _copy_rows(out, result)
         return result
-    copy_back = None
     if out is None:
-        out = torch.empty((1, 1, out_features), dtype = X.dtype, device = X.device)
-    else:
-        direct_ok = (
-            out.dtype == X.dtype
-            and out.device == X.device
-            and out.stride(-1) == 1
-            and out.shape[-1] == out_features
-            and (
-                M <= 1
-                or (
-                    out.dim() >= 2
-                    and out.shape[0] >= M
-                    and out.stride(0) >= out_features
-                    and all(d == 1 for d in out.shape[1:-1])
-                )
-            )
+        out = torch.empty((max(M, 1), 1, out_features), dtype = X.dtype, device = X.device)
+    elif not _out_writable(out, X, M, out_features):
+        # The kernel stores contiguous rows at out + r * stride(0): stage anything else.
+        result = gemv_nf4(
+            X, W_u8, absmax, code2, absmax2, offset, code, blocksize, blocksize2, shape, dtype
         )
-        if not direct_ok:
-            if out.numel() != M * out_features and not (
-                out.dim() >= 2
-                and out.shape[0] >= M
-                and out.shape[-1] == out_features
-                and all(d == 1 for d in out.shape[1:-1])
-            ):
-                raise ValueError("Unsloth: gemv_nf4 out has the wrong size")
-            copy_back = out
-            tmp_shape = (1, 1, out_features) if M <= 1 else (M, 1, out_features)
-            out = torch.empty(tmp_shape, dtype = X.dtype, device = X.device)
+        return _copy_rows(out, result)
     args = (
         _KERNELS,
         X,
@@ -931,17 +930,9 @@ def gemv_nf4(
     )
     # Triton launches on the current device's current stream, so only switch when X lives elsewhere.
     if X.device.index == _current_device():
-        res = _launch(*args)
-    else:
-        with torch.cuda.device(X.device):
-            res = _launch(*args)
-    if copy_back is not None:
-        if copy_back.numel() == res.numel():
-            copy_back.copy_(res.view(copy_back.shape))
-        else:
-            copy_back[:M].copy_(res.view(copy_back[:M].shape))
-        return copy_back
-    return res
+        return _launch(*args)
+    with torch.cuda.device(X.device):
+        return _launch(*args)
 
 
 def gemv_nf4_planned(
