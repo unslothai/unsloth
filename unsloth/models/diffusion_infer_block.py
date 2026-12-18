@@ -353,6 +353,7 @@ def cached_block_sample(
     check_stop = None,
     progress = None,
     cuda_graphs = True,
+    sdar_runner = None,
 ):
     from transformers import DynamicCache
 
@@ -383,9 +384,10 @@ def cached_block_sample(
             )
     else:
         attention = allowed
+        runner = _sdar_runner if sdar_runner is None else sdar_runner
 
         def run(ids, start, end, cache, store):
-            return _sdar_runner(
+            return runner(
                 base, ids, attention[..., start:end, :end], position_ids[:, start:end], cache, store
             )
 
