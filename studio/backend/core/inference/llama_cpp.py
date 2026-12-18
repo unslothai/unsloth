@@ -565,7 +565,6 @@ from state.tool_approvals import (
     begin_tool_decision,
     new_approval_id,
     decision_reason,
-    denied_tool_message,
     bind_mcp_approval,
     note_host_access,
     sandbox_paths_for_card,
@@ -58283,19 +58282,12 @@ class LlamaCppBackend:
                             decision_slot = None
                             _forced_choice_resolved = True
                             resolved_provisional_tool_call_ids.add(decision.tool_call_id)
-                            # Unanswered approval is not a user decision; this text is the call's only account once buttons go.
-                            _denied_text = denied_tool_message(_decision_reason)
-                            yield {
-                                "type": "tool_end",
-                                "tool_name": decision.tool_name,
-                                "tool_call_id": decision.tool_call_id,
-                                "result": _denied_text,
-                                "provenance": decision.provenance,
-                            }
+                            denial = decision.tool_denied_event(_decision_reason)
+                            yield denial
                             denied_message = {
                                 "role": "tool",
                                 "name": decision.tool_name,
-                                "content": _denied_text,
+                                "content": denial["result"],
                             }
                             if decision.tool_call_id:
                                 denied_message["tool_call_id"] = decision.tool_call_id

@@ -294,6 +294,37 @@ def test_a_failed_connection_is_explained_in_plain_words(error, expected):
         assert raw not in detail
 
 
+@pytest.mark.parametrize(
+    "url, server, status, hint",
+    [
+        ("http://127.0.0.1:8888/mcp/?key=secret", "unsloth-studio", 404, True),
+        ("http://user:secret@127.0.0.1:8888/mcp/", "unsloth-studio", 404, True),
+        ("http://user:secret@localhost:8888/mcp/", "another-server", 404, False),
+        ("http://[::1]:9000/mcp/", "uvicorn, unsloth-studio", 404, True),
+        ("http://localhost:8888/mcp/", "another-server", 404, False),
+        ("http://localhost:8888/wrong/", "unsloth-studio", 404, False),
+        ("https://example.com/mcp/", "unsloth-studio", 404, False),
+        ("http://localhost:8888/mcp/", "unsloth-studio", 503, False),
+    ],
+)
+def test_only_local_studio_mcp_404_suggests_agent_settings(url, server, status, hint):
+    answer = {"endpoints": {mcp_client._endpoint(url)}}
+    token = mcp_client._PROBE_ANSWER.set(answer)
+    try:
+        response = httpx.Response(
+            status, headers = {"server": server}, request = httpx.Request("POST", url)
+        )
+        asyncio.run(mcp_client.note_probe_answer(response))
+    finally:
+        mcp_client._PROBE_ANSWER.reset(token)
+    error = RuntimeError("bad endpoint")
+    error.mcp_probe_answer = answer
+    detail = mcp_client.connection_error_detail(error, url)
+    assert ("Allow agent connections" in detail) is hint
+    assert ("has no MCP server" in detail) is (not hint and status == 404)
+    assert "secret" not in detail
+
+
 def test_a_wrong_path_reports_the_status_the_server_answered(studio, oauth_server):
     url = f"{oauth_server}/not-mcp"
     with pytest.raises(Exception) as caught:

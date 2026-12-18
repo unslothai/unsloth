@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
+  approvalOutcomeOf,
   isToolCallCancelled,
   isToolCallRunning,
   knowledgeBaseToolName,
@@ -52,6 +53,18 @@ test("cancellation outranks the in-flight wording", () => {
     false,
   );
   assert.equal(isToolCallCancelled({ type: "running" }), false);
+});
+
+test("a denied call stays denied when restored without live status", () => {
+  assert.equal(toolFallbackLabel({ type: "complete" }, "denied"), "Denied tool");
+  assert.equal(toolFallbackLabel(undefined, "denied"), "Denied tool");
+  assert.equal(toolFallbackLabel(undefined, "expired"), "Approval expired");
+  assert.equal(toolFallbackLabel(undefined, "unattended"), "Skipped tool");
+  assert.equal(toolFallbackLabel(undefined, "cancelled"), "Cancelled tool");
+  for (const outcome of ["unexpected", "answered", "toString", 1]) {
+    const part = { provenance: { approval_outcome: outcome } };
+    assert.equal(toolFallbackLabel(undefined, approvalOutcomeOf(part)), "Used tool");
+  }
 });
 
 test("a running search is never named in the past tense", () => {

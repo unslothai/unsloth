@@ -99,7 +99,6 @@ from state.tool_approvals import (
     begin_tool_decision,
     new_approval_id,
     decision_reason,
-    denied_tool_message,
     bind_mcp_approval,
     note_host_access,
     sandbox_paths_for_card,
@@ -1771,20 +1770,13 @@ def run_safetensors_tool_loop(
                     decision_slot = None
                     if provisional_match:
                         provisional_resolved = True
-                    # An unanswered approval is not the user's decision; this string is the only record.
-                    _denied_text = denied_tool_message(_decision_reason)
-                    yield {
-                        "type": "tool_end",
-                        "tool_name": decision.tool_name,
-                        "tool_call_id": decision.tool_call_id,
-                        "result": _denied_text,
-                        "provenance": decision.provenance,
-                    }
+                    denial = decision.tool_denied_event(_decision_reason)
+                    yield denial
                     tool_denied = True
                     denied_message = {
                         "role": "tool",
                         "name": decision.tool_name,
-                        "content": _denied_text,
+                        "content": denial["result"],
                     }
                     if decision.tool_call_id:
                         denied_message["tool_call_id"] = decision.tool_call_id
