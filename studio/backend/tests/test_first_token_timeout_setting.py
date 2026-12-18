@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 
 from core.inference import external_provider as ep_mod
 from core.inference.external_provider import ExternalProviderClient
+from core.inference.http_stream import closing_response_lines
 from core.inference.remote_unsloth import REMOTE_UNSLOTH_PROVIDER_TYPE
 from core.inference.llama_cpp import LlamaCppBackend
 from routes import inference, settings
@@ -337,6 +338,37 @@ def test_a_connection_waits_for_its_first_token_but_not_mid_reply(monkeypatch):
         _run(go)
     assert any("late" in line and not waiting for line, waiting in out), out
     assert any("Timeout waiting for llama_cpp response" in line for line, _ in out), out
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wait_s", [math.inf, None], ids = ["unlimited", "compaction"])
+async def test_stall_timeout_measures_idle_reads_inside_a_single_sse_line(wait_s):
+    class Body(httpx.AsyncByteStream):
+        closed = False
+
+        async def __aiter__(self):
+            yield b'data: {"choices":[{"delta":{"content":"first"}}]}\n\n'
+            yield b'data: {"image":"'
+            for _ in range(8):
+                await asyncio.sleep(0.05)
+                yield b"x"
+            yield b'"}\n\n'
+            await asyncio.Future()  # Now the upstream really has stalled.
+
+        async def aclose(self):
+            self.closed = True
+
+    body = Body()
+    bounds = ep_mod._StreamBounds(httpx.Timeout(10.0), wait_s, 0.25)
+    async with bounds.opened(contextlib.aclosing(httpx.Response(200, stream = body))) as response:
+        reader = bounds.lines(closing_response_lines(response))
+        assert "first" in await _next(reader)
+        assert await _next(reader) == ""
+        assert await _next(reader) == 'data: {"image":"xxxxxxxx"}'
+        assert await _next(reader) == ""
+        with pytest.raises(httpx.ReadTimeout, match = "mid-response"):
+            await _next(reader)
+        assert body.closed
 
 
 def test_silence_refusal_and_stop_each_release_the_wait():

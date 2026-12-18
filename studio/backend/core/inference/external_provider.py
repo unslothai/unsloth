@@ -1835,9 +1835,9 @@ def _starts_output(data: dict) -> bool:
     return False
 
 
-async def _next_within(lines, seconds: Optional[float]):
+async def _next_within(iterator, seconds: Optional[float]):
     # A task, not wait_for: before 3.12 wait_for can swallow a Stop that lands as the read completes.
-    read = asyncio.ensure_future(lines.__anext__())
+    read = asyncio.ensure_future(iterator.__anext__())
     try:
         done, _ = await asyncio.wait({read}, timeout = seconds)
     finally:
@@ -1861,6 +1861,31 @@ async def _next_within(lines, seconds: Optional[float]):
     return read.result()
 
 
+class _StallBoundStream(httpx.AsyncByteStream):
+    """Apply the decode idle limit before HTTPX decodes bytes and SSE buffers lines."""
+
+    def __init__(self, inner: httpx.AsyncByteStream):
+        self.inner = inner
+        self.stall_s: Optional[float] = None
+
+    async def __aiter__(self):
+        chunks = self.inner.__aiter__()
+        while True:
+            try:
+                if self.stall_s is None:
+                    chunk = await chunks.__anext__()
+                else:
+                    chunk = await _next_within(chunks, self.stall_s)
+            except StopAsyncIteration:
+                return
+            except asyncio.TimeoutError as exc:
+                raise httpx.ReadTimeout("The upstream stopped sending mid-response.") from exc
+            yield chunk
+
+    async def aclose(self):
+        await self.inner.aclose()
+
+
 class _StreamBounds:
     """One stream request's read bounds. Until the first output the first-token wait applies,
     started when the request is sent and renewed while llama-server prompt_progress rises;
@@ -1877,6 +1902,7 @@ class _StreamBounds:
             pool = base.pool,
         )
         self.deadline: Optional[float] = None
+        self._body: Optional[_StallBoundStream] = None
         self._opened = False
 
     @contextlib.asynccontextmanager
@@ -1891,6 +1917,9 @@ class _StreamBounds:
                 if response.status_code != 200:
                     finish_first_token_wait()
                     _bound_error_body(response, self.stall_s)
+                elif isinstance(getattr(response, "stream", None), httpx.AsyncByteStream):
+                    self._body = _StallBoundStream(response.stream)
+                    response.stream = self._body
                 yield response
         except httpx.ReadTimeout as exc:
             if headers_seen or self.wait_s is None:
@@ -1911,6 +1940,13 @@ class _StreamBounds:
         event = None
         try:
             while True:
+                if not waiting and self._body is not None:
+                    # A single SSE line can take longer than the stall limit while bytes arrive.
+                    # Until first output only rising prompt progress may extend the deadline.
+                    self._body.stall_s = socket_timeout(self.stall_s)
+                    async for line in lines:
+                        yield line
+                    return
                 remaining = max(deadline - time.monotonic(), 0.0) if waiting else self.stall_s
                 try:
                     line = await _next_within(lines, socket_timeout(remaining))
