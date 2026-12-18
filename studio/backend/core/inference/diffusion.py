@@ -13415,7 +13415,11 @@ class DiffusionBackend:
                                             ),
                                             text_encoder = ideogram_te,
                                             **_ideogram_local_kw,
-                                            **({"fp8_storage": True} if ideogram_fp8_storage else {}),
+                                            **(
+                                                {"fp8_storage": True}
+                                                if ideogram_fp8_storage
+                                                else {}
+                                            ),
                                         )
                                     else:
                                         pipe = load_ideogram46_pipeline(
