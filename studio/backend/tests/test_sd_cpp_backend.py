@@ -881,6 +881,88 @@ def test_generate_qwen_passes_sampling_args():
     assert "--flow-shift" in (kw.get("extra_args") or [])
 
 
+# Edit-only families need an input image to generate: see test_native_qwen_nfc_edit_families.
+QWEN_TOKENIZER_FAMILIES = [
+    "qwen-image",
+    "qwen-image-2.1",
+    "flux.2-klein",
+    "flux.3-klein",
+    "flux.3-klein-base",
+    "krea-2",
+    "z-image",
+    "minimax-h3-image",
+]
+
+
+@pytest.mark.parametrize("family", QWEN_TOKENIZER_FAMILIES)
+def test_native_qwen_nfc_oneshot(monkeypatch, family):
+    monkeypatch.delenv("UNSLOTH_SD_CPP_QWEN_NFC", raising = False)
+    engine = _FakeEngine()
+    backend = _loaded_backend(family, engine = engine)
+    prompt = "(cafe\u0301:1.2) ①"
+    negative = "ne\u0301on"
+    result = backend.generate(prompt = prompt, negative_prompt = negative, guidance = 3, seed = 7)
+    params = engine.calls[-1][1]
+    assert params.prompt == "(café:1.2) ①"
+    assert params.negative_prompt == "néon"
+    assert result["negative_prompt"] == negative
+
+
+def test_native_qwen_nfc_server_and_override(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_SD_CPP_QWEN_NFC", raising = False)
+    backend = SdCppDiffusionBackend()
+    servers = []
+    _run_server_load(monkeypatch, backend, servers)
+    prompt = "\u1109\u1165\u110b\u116e\u11af"
+    backend.generate(prompt = prompt, seed = 7)
+    assert servers[0].payloads[-1]["prompt"] == "서울"
+    monkeypatch.setenv("UNSLOTH_SD_CPP_QWEN_NFC", "0")
+    backend.generate(prompt = prompt, seed = 7)
+    assert servers[0].payloads[-1]["prompt"] == prompt
+
+
+@pytest.mark.parametrize(
+    "family,external",
+    [("flux.1", False), ("flux.2-dev", False), ("z-image", True)],
+)
+def test_native_qwen_nfc_leaves_other_encoders_alone(family, external):
+    from dataclasses import replace
+
+    engine = _FakeEngine()
+    backend = _loaded_backend(family, engine = engine)
+    if external:
+        files = replace(backend._state.files, tokenizer = "/m/tokenizer.json")
+        backend._state = replace(backend._state, files = files)
+    prompt = "cafe\u0301"
+    backend.generate(prompt = prompt, seed = 7)
+    assert engine.calls[-1][1].prompt == prompt
+
+
+@pytest.mark.parametrize("family", ["qwen-image-edit", "qwen-image-layered"])
+def test_native_qwen_nfc_edit_families(family):
+    state = _loaded_backend(family)._state
+    assert bk._qwen_nfc_prompt(state, "cafe\u0301") == "café"
+    assert bk._qwen_nfc_prompt(state, "café") == "café"
+
+
+@pytest.mark.parametrize("family", QWEN_TOKENIZER_FAMILIES)
+def test_native_qwen_nfc_keeps_composed_prompts_byte_identical(family):
+    import unicodedata
+
+    engine = _FakeEngine()
+    backend = _loaded_backend(family, engine = engine)
+    prompts = [
+        "A poster for a blue train",
+        "(café:1.2) in Montréal, [soft] BREAK night",
+        "Tiệm bánh mì ở Hà Nội, 서울의 밤, さくらとりんご, ① ﬁ",
+        "emoji 🚂 and C:\\Temp \\(literal\\)",
+    ]
+    for prompt in prompts:
+        assert unicodedata.is_normalized("NFC", prompt)
+        backend.generate(prompt = prompt, seed = 7)
+        assert engine.calls[-1][1].prompt.encode() == prompt.encode()
+
+
 def test_generate_refuses_a_snapshot_naming_another_model():
     eng = _FakeEngine()
     b = _loaded_backend(engine = eng)

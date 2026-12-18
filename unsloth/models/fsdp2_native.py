@@ -24,9 +24,7 @@ import torch.nn as nn
 
 
 def _resume_torch_load(path, **kwargs):
-    """Refused on torch < 2.6 like Trainer's check_torch_load_is_safe (CVE-2025-32434)."""
     from ..import_fixes import refuse_pickle_checkpoint_on_old_torch
-
     refuse_pickle_checkpoint_on_old_torch(path)
     return torch.load(path, weights_only = True, **kwargs)
 
@@ -1344,8 +1342,28 @@ def _is_params4bit(p):
     return any(c.__name__ == "Params4bit" for c in type(p).__mro__)
 
 
+def _bf16_stored_weight_ids(model):
+    return {
+        id(m.weight)
+        for m in model.modules()
+        if type(m).__name__ == "Bf16StoredLinear" and getattr(m, "weight", None) is not None
+    }
+
+
 def _compute_dtype(model):
     """bfloat16 / float16 the model computes in (its config / most common 16-bit weight)."""
+    stored = _bf16_stored_weight_ids(model)
+    if stored:
+        # Stored-bf16 weights run in float32; counting them would give the head bf16 beside float32 hidden states.
+        counts = {}
+        for p in model.parameters():
+            if (
+                id(p) not in stored
+                and p.dtype in (torch.bfloat16, torch.float16)
+                and not _is_params4bit(p)
+            ):
+                counts[p.dtype] = counts.get(p.dtype, 0) + p.numel()
+        return max(counts, key = counts.get) if counts else None
     for attr in ("config",):
         cfg = getattr(model, attr, None)
         for key in ("torch_dtype", "dtype"):
@@ -1671,8 +1689,59 @@ def _block_cudagraphs_requested():
     return os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS", "0") == "1"
 
 
+def _block_cudagraphs_auto():
+    block_compile = sys.modules.get(f"{__package__}._block_compile") if __package__ else None
+    return (
+        getattr(block_compile, "_CUDAGRAPH_MODE", None) == "auto"
+        and getattr(block_compile, "_AUTO_FSDP2", False) is True
+        and callable(getattr(block_compile, "_auto_fsdp2_enroll", None))
+    )
+
+
 def _skip_free_unsharded_param():
     return None
+
+
+def _enroll_block_cudagraphs(
+    model,
+    mesh,
+    device,
+    config,
+    pp_stage = None,
+):
+    """Every input here is the same on every rank, so every rank attaches the agreement hook or none does."""
+    if not _block_cudagraphs_auto():
+        return
+    if not any(p.requires_grad for p in model.parameters()):
+        return  # a frozen reference / teacher never trains: the policy keeps its session
+    block_compile = sys.modules.get(f"{__package__}._block_compile")
+    why, group = None, None
+    try:
+        if pp_stage is not None:
+            why = "pipeline parallel"
+        elif getattr(mesh, "ndim", 1) != 1:
+            why = "FSDP2 over a multi-dimensional mesh (HSDP / tensor parallel)"
+        else:
+            group = mesh.get_group()
+    except Exception:
+        why = "FSDP2 mesh unreadable"
+    keep = model.__dict__.get("_unsloth_block_graph_keep")
+    if why is None:
+        if getattr(config, "cpu_offload", False):
+            why = "FSDP2 CPU offload"
+        elif getattr(model, "_unsloth_fsdp2_half_gather", 0):
+            why = "FSDP2 half-precision gather"
+        elif keep == "unsupported":
+            why = "this torch's FSDP2 cannot keep gathered weights"
+        elif keep == "over budget":
+            why = "gathered block weights over UNSLOTH_BLOCK_CUDAGRAPHS_FSDP2_KEEP_GB"
+    block_compile._auto_fsdp2_enroll(
+        model,
+        group,
+        why = why,
+        keep = keep.arm if isinstance(keep, _BlockWeightKeep) else None,
+        device = device,
+    )
 
 
 def _block_never_graphed(module):
@@ -1736,11 +1805,27 @@ class _BlockWeightKeep:
     """Which compiled blocks keep gathered weights. Flex-only blocks (every call took a BlockMask) run
     ungraphed, so they hold nothing and leave the budget; one non-BlockMask call regraphs them."""
 
-    def __init__(self, blocks, budget):
+    def __init__(
+        self,
+        blocks,
+        budget,
+        armed = True,
+    ):
         self.blocks = blocks  # [(block, [fsdp_param], nbytes)]
         self.budget = budget
         self.kept = None
         self.noted = False
+        self.armed = armed
+
+    def arm(self, on):
+        self.armed = bool(on)
+        keep, nbytes, _ = self.apply()
+        if on and keep:
+            _print_rank0(
+                f"Unsloth: block CUDA graphs under native FSDP2 keep the gathered weights of the compiled "
+                f"blocks allocated ({_gib(nbytes)} per rank) so the graphs replay; "
+                "UNSLOTH_BLOCK_CUDAGRAPHS_FSDP2=0 keeps graphs off under FSDP2."
+            )
 
     def apply(self):
         flex = [b.__dict__.get("_unsloth_block_flex_only") is True for b, _, _ in self.blocks]
@@ -1748,7 +1833,7 @@ class _BlockWeightKeep:
         keep = nbytes <= self.budget
         for (block, params, _), f in zip(self.blocks, flex):
             for fsdp_param in params:
-                _hold_unsharded(fsdp_param, keep and not f)
+                _hold_unsharded(fsdp_param, keep and not f and self.armed)
             if not f:
                 block.__dict__["_unsloth_block_graphs_off"] = not keep
         self.kept = keep
@@ -1764,7 +1849,7 @@ class _BlockWeightKeep:
                 "Unsloth: native FSDP2 frees the gathered weights of flex attention blocks "
                 "again: they run without block CUDA graphs."
             )
-        if keep != was:
+        if keep != was and self.armed:
             _print_rank0(
                 f"Unsloth: UNSLOTH_BLOCK_CUDAGRAPHS=1 under native FSDP2 now "
                 + (
@@ -1780,9 +1865,13 @@ def _keep_unsharded_for_block_cudagraphs(model):
     """FSDP2 frees gathered params at reshard, moving their addresses so block CUDA graphs re-record every
     step (2 x T4 Qwen3 LoRA: 6 records, 0 replays). Keep the storage; the next all-gather refills it in place.
     Only weights inside compiled blocks: the rest (embeddings, head, final norm) never enter a block graph.
-    Over the budget nothing is kept and those blocks run without graphs (never recorded)."""
+    """
+    auto = False
     if not _block_cudagraphs_requested():
-        return 0
+        if not _block_cudagraphs_auto():
+            return 0
+        auto = True
+        model.__dict__["_unsloth_block_graph_keep"] = None
     roots = {}
     blocks = _compiled_block_modules(model, roots)
     if not blocks:
@@ -1801,6 +1890,8 @@ def _keep_unsharded_for_block_cudagraphs(model):
             if owner not in blocks:
                 continue
             if not callable(getattr(type(fsdp_param), "free_unsharded_param", None)):
+                if auto:
+                    model.__dict__["_unsloth_block_graph_keep"] = "unsupported"
                 return 0  # a torch without this FSDP2 internal: graphs re-record as before
             block = roots[owner]
             entry = per_block.setdefault(id(block), [block, [], 0])
@@ -1818,9 +1909,14 @@ def _keep_unsharded_for_block_cudagraphs(model):
     if not per_block:
         return 0
     keeper = _BlockWeightKeep(
-        [tuple(e) for e in per_block.values()], _block_cudagraphs_keep_budget()
+        [tuple(e) for e in per_block.values()], _block_cudagraphs_keep_budget(), armed = not auto
     )
     keep, nbytes, _ = keeper.apply()
+    if auto:
+        model.__dict__["_unsloth_block_graph_keep"] = keeper if keep else "over budget"
+        for block, _, _ in keeper.blocks:
+            block.__dict__["_unsloth_block_flex_observer"] = keeper.observe
+        return 0
     for block, _, _ in keeper.blocks:
         block.__dict__["_unsloth_block_flex_observer"] = keeper.observe
     count = sum(len(params) for _, params, _ in keeper.blocks)
@@ -1999,6 +2095,32 @@ def _vote_pgs(group):
         mesh, "shard_process_group", None
     )
     return [pg for pg in (shard, getattr(mesh, "replicate_process_group", None)) if pg is not None]
+
+
+def _take_unused_pending(params):
+    """Pop unused-grad votes of `params`: flags (0.0 = unused here, else 1.0), local_unused; (None, False) if none."""
+    if not _UNUSED_PENDING or not _unused_vote_enabled():
+        return None, False
+    by_param = {}
+    for key, entry in _UNUSED_PENDING.items():
+        sharded = getattr(entry[1], "sharded_param", None)
+        if sharded is not None:
+            by_param[id(sharded)] = key
+    matched = [by_param.get(id(p)) for p in params]
+    if not any(k is not None for k in matched):
+        return None, False
+    flags = []
+    local_unused = False
+    for key in matched:
+        if key is None:
+            flags.append(1.0)
+            continue
+        _, _, used, filled, was_none = _UNUSED_PENDING.pop(key)
+        keep = bool(used or not filled or not was_none)
+        flags.append(1.0 if keep else 0.0)
+        if not keep:
+            local_unused = True
+    return flags, local_unused
 
 
 def _finish_unused_vote():
@@ -2546,6 +2668,22 @@ def _wrap_generate(model):
         module.generate = wrapped
 
 
+def _fsdp2_export_active():
+    from . import tp_replica
+    from .fsdp2_save import fsdp2_gather_active
+    return fsdp2_gather_active() or bool(tp_replica._ACTIVE)
+
+
+def _refuse_peft_unload(model):
+    from .peft_unload_guard import refuse_peft_unload
+    refuse_peft_unload(
+        model,
+        "native FSDP2",
+        _fsdp2_export_active,
+        advice = ", or gather the full weights with `native_full_state_dict(model)` (every rank)",
+    )
+
+
 def _all_trainable_float32(model):
     """Every trainable floating parameter is float32 (LoRA masters), none 16-bit (full FT, embeddings)."""
     trainable = [p for p in model.parameters() if p.requires_grad and _floating(p)]
@@ -2933,8 +3071,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
     _patch_recompute_input_cast()  # before any fully_shard registers FSDPState._pre_forward
     offload_policy = None
     if config.cpu_offload:
-        CPUOffloadPolicy = _fsdp_attr("CPUOffloadPolicy")
-        offload_policy = CPUOffloadPolicy(pin_memory = _offload_pin_memory(config, device))
+        offload_policy = _cpu_offload_policy(config, device)
         if device.type == "cuda":
             _install_offload_step_threads(None, True)  # also an optimizer built outside the Trainer
     from .fsdp2_perf import (
@@ -3386,6 +3523,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
         _wrap_generate(model)
     model._unsloth_fsdp2_mp_policy = mp_policy
     _wrap_zero_grad(model)
+    _refuse_peft_unload(model)
     model._unsloth_fsdp2_replicated = sum(1 for p in model.parameters() if p in replicated)
     # The replicated-gradient average and the media agreement run over this mesh's ranks only.
     model.__dict__["_unsloth_fsdp2_mesh"] = mesh
@@ -3425,6 +3563,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
     if pp_stage is not None:
         # The pipeline stage module becomes the outer FSDP2 root: one gradient reduce-scatter per step.
         pp_stage._attach_data_parallel(mesh, mp_policy)
+    _enroll_block_cudagraphs(model, mesh, device, config, pp_stage)
     global _SHARDED_ANY
     _SHARDED_ANY = True  # fsdp2_launch then leaves a custom loop's Accelerator alone
     classes = sorted({type(u).__name__.removeprefix("FSDP") for u in wrapped})
@@ -4958,7 +5097,8 @@ def _wait_packed_state(state):
 def _uneven_dtensor(value):
     sizes = list(value.shape)
     for axis, placement in enumerate(value.placements):
-        if placement.is_shard():
+        # fully_shard over a TP-sharded weight gives _StridedShard, which is_shard() misses.
+        if placement.is_shard() or _is_strided_shard(placement):
             ways = value.device_mesh.size(axis)
             if sizes[placement.dim] % ways:
                 return True
@@ -5029,6 +5169,15 @@ def native_save_optimizer(
         if writer_rank != 0:
             state = _gather_to_writer(state, writer_rank)
     _wait_packed_state(state)
+    # Keep the standard dense Adam entries portable. Only an AdamW4bit restart on matching
+    # shards needs the extra float per block to undo roundoff in the first-moment scale.
+    scales = {
+        name: entry.pop("_unsloth_m_scale")
+        for name, entry in ((state or {}).get("state") or {}).items()
+        if isinstance(entry, dict) and "_unsloth_m_scale" in entry
+    }
+    if scales:
+        state["_unsloth_m_scale"] = scales
     dist = _dist()
     if should_save is None or writer_rank != 0:
         # Only the sub-mesh writer holds the state; a global-rank-0 should_save would write nothing.
@@ -5190,7 +5339,11 @@ def _mixed_device_optimizer_state(root, optimizer):
     return local if len(_tensor_devices(values)) > 1 else None
 
 
-def _local_slice_of(value, like):
+def _local_slice_of(
+    value,
+    like,
+    dtype = None,
+):
     try:
         from torch.distributed.tensor._utils import compute_local_shape_and_global_offset
     except ImportError:
@@ -5204,30 +5357,66 @@ def _local_slice_of(value, like):
     if tuple(shape) != tuple(local.shape):
         return None
     index = tuple(slice(o, o + n) for o, n in zip(offset, shape))
-    piece = value[index].to(device = local.device, dtype = like.dtype).contiguous()
+    piece = (
+        value[index]
+        .to(device = local.device, dtype = like.dtype if dtype is None else dtype)
+        .contiguous()
+    )
     return _muon._dtensor_from_local(
         piece, like.device_mesh, like.placements, like.shape, like.stride()
     )
 
 
-def _place_full_momentum(inner):
+def _place_full_momentum(
+    inner,
+    root = None,
+    state = None,
+):
     """Drop the zero 8-bit codes torch's full-state load keeps beside the momentum, or the step restarts at zero."""
     if not hasattr(inner, "momentum_8bit"):
         return
     from ..optimizers import muon as _muon
 
+    eight = bool(inner.__dict__.get("momentum_8bit", False))
+    floor = _muon._muon_8bit_min_numel() if eight else 0
+    sr = inner.__dict__.get("_unsloth_sr_muon") if eight else None
+    muon_ids = (
+        {
+            id(p)
+            for group in inner.param_groups
+            if group.get("use_muon", False)
+            for p in group["params"]
+        }
+        if eight
+        else ()
+    )
+    saved_steps = set()
+    if eight and root is not None and isinstance(state, dict):
+        saved_state = state.get("state") or {}
+        for name, param in root.named_parameters():
+            saved_entry = saved_state.get(_clean_fqn(name))
+            if isinstance(saved_entry, dict) and "momentum_8bit_step" in saved_entry:
+                saved_steps.add(id(param))
     for param, entry in inner.state.items():
         full = entry.get("momentum_buffer") if isinstance(entry, dict) else None
         if full is None:
             continue
-        for key in ("momentum_q", "momentum_absmax", "momentum_8bit_step", "momentum_8bit_index"):
+        for key in ("momentum_q", "momentum_absmax", "momentum_8bit_index"):
             entry.pop(key, None)
+        if id(param) not in saved_steps:
+            entry.pop("momentum_8bit_step", None)
         if (
             type(full) is torch.Tensor
             and _muon._is_dtensor(param)
             and tuple(full.shape) == tuple(param.shape)
         ):
-            placed = _local_slice_of(full, param)
+            keep_fp32 = (
+                eight
+                and id(param) in muon_ids
+                and full.dtype == torch.float32
+                and _muon._q8_eligible(param, floor, sr)
+            )
+            placed = _local_slice_of(full, param, dtype = torch.float32 if keep_fp32 else None)
             if placed is not None:
                 entry["momentum_buffer"] = placed
 
@@ -5328,15 +5517,55 @@ def _match_saved_groups(
                 saved[key] = _saved_hyper(live[key], saved[key])
 
 
+def _is_adamw_bf16(optimizer):
+    return (
+        type(optimizer).__name__ == "AdamWBF16"
+        and getattr(optimizer, "_unsloth_moment_dtype", None) == torch.float32
+    )
+
+
+def _strip_adamw_bf16_keys(optimizer, state):
+    """Drop AdamWBF16's sr_seed state and seed key (torch's load refuses them); return whether any was dropped."""
+    if _is_adamw_bf16(optimizer) or not isinstance(state, dict):
+        return False
+    stripped = False
+    torch_adam = isinstance(optimizer, (torch.optim.Adam, torch.optim.AdamW))
+    for entry in (state.get("state") or {}).values():
+        if isinstance(entry, dict) and "sr_seed" in entry:
+            del entry["sr_seed"]
+            stripped = True
+            step = entry.get("step")
+            if torch_adam and torch.is_tensor(step) and not step.is_floating_point():
+                entry["step"] = step.to(torch.float32)
+    if stripped and not any("seed" in g for g in optimizer.param_groups):
+        for group in state.get("param_groups") or []:
+            if isinstance(group, dict):
+                group.pop("seed", None)
+    return stripped
+
+
+def _unsplit_adam_groups(optimizer):
+    from .portable_resume import _is_bnb_adam, _torchao_low_bit
+    return (
+        type(optimizer) in (torch.optim.Adam, torch.optim.AdamW)
+        or _torchao_low_bit(optimizer)
+        or _is_bnb_adam(optimizer)
+        or _is_adamw_bf16(optimizer)
+    )
+
+
 def _embedding_load_state(root, optimizer, state):
     optimizer.__dict__.pop("_unsloth_embedding_origins", None)
-    if not getattr(optimizer, "_embedding_numels", ()):
-        return state
-    from ..optimizers.adamw_4bit import AdamW4bitFromTrainer
-
-    if not isinstance(optimizer, AdamW4bitFromTrainer):
-        return state
     saved = state.get("param_groups", [])
+    if _unsplit_adam_groups(optimizer):
+        if not _marks_32(saved) and not _dropped_empty_group(saved, optimizer.param_groups):
+            return state
+    else:
+        if not getattr(optimizer, "_embedding_numels", ()):
+            return state
+        from ..optimizers.adamw_4bit import AdamW4bitFromTrainer
+        if not isinstance(optimizer, AdamW4bitFromTrainer):
+            return state
     live_split = any(g.get("optim_bits") == 32 for g in optimizer.param_groups)
     # embedding_bits = 32 also drops the Trainer's empty groups, even when no embedding trains.
     same_split = any(g.get("optim_bits") == 32 for g in saved) == live_split
@@ -5347,7 +5576,8 @@ def _embedding_load_state(root, optimizer, state):
     params = _model_tensors_by_fqn(root)
     names, source, index_of = {}, {}, {}
     for index, group in enumerate(saved):
-        options = {k: v for k, v in group.items() if k != "optim_bits"}
+        # param_names describe the saved group, not the merged one.
+        options = {k: v for k, v in group.items() if k not in ("optim_bits", "param_names")}
         for name in group["params"]:
             if name not in params:
                 return state
@@ -5365,7 +5595,9 @@ def _embedding_load_state(root, optimizer, state):
         # counterpart: follow saved group 0's schedule, keep its own weight decay.
         index = index_of[keys[0]] if keys else 0
         first = (
-            source[keys[0]] if keys else {k: v for k, v in saved[0].items() if k != "optim_bits"}
+            source[keys[0]]
+            if keys
+            else {k: v for k, v in saved[0].items() if k not in ("optim_bits", "param_names")}
         )
         if any(source[k].get("initial_lr") != first.get("initial_lr") for k in keys):
             raise RuntimeError(
@@ -5375,6 +5607,8 @@ def _embedding_load_state(root, optimizer, state):
         group = dict(first, params = keys)
         if not keys:
             group["weight_decay"] = live.get("weight_decay", group.get("weight_decay"))
+        if "param_names" in live:
+            group["param_names"] = live["param_names"]
         if "optim_bits" in live:
             group["optim_bits"] = live["optim_bits"]
         groups.append(group)
@@ -5384,9 +5618,126 @@ def _embedding_load_state(root, optimizer, state):
     return dict(state, param_groups = groups)
 
 
-def native_load_optimizer(model, optimizer, path_or_state):
+def _marks_32(groups):
+    return any(isinstance(g, dict) and g.get("optim_bits") == 32 for g in groups or ())
+
+
+def _dropped_empty_group(saved, live):
+    # AdamW4bit's embedding_bits = 32 drops the Trainer's empty groups even when no embedding trains (LoRA).
+    return len(saved) < len(live) and any(not g["params"] for g in live)
+
+
+def _regroup_positional_embeddings(trainer, inner, state, numels):
+    """One GPU's positional optimizer.pt across an AdamW4bit embedding_bits = 32 split change: rebuild the saved
+    layout from the Trainer's (unsplit) groups, then lay the saved ids over the live groups by parameter identity,
+    which also covers live groups split by DTensor / plain kind. Returns (state, saved group per live group)."""
+    from .portable_resume import _check_merged_groups
+
+    saved = state.get("param_groups") or []
+    live = inner.param_groups
+
+    def signature(groups):
+        return [(len(g["params"]), g.get("optim_bits") == 32) for g in groups]
+
+    if signature(saved) == signature(live):
+        return state, None
+    # Only an embedding split change: other layouts (custom groups) keep the size based positional path.
+    if _marks_32(saved) == _marks_32(live) and not _dropped_empty_group(saved, live):
+        return state, None
+    if any("param_names" in g or "unsloth_embedding_split" in g for g in (*saved, *live)):
+        return state, None
+    decay = set(trainer.get_decay_parameter_names(trainer.model))
+    plain = [[], []]
+    for name, p in trainer.model.named_parameters():
+        if p.requires_grad:
+            plain[int(name not in decay)].append(p)
+    layout = [(g, False) for g in plain]
+    if _marks_32(saved):
+        layout = [
+            (part, emb)
+            for emb in (False, True)
+            for g in plain
+            for part in [[p for p in g if (p.numel() in numels) == emb]]
+            if part
+        ]
+    if [(len(ps), emb) for ps, emb in layout] != signature(saved):
+        layout = [(ps, emb) for ps, emb in layout if ps]
+        if [(len(ps), emb) for ps, emb in layout] != signature(saved):
+            return state, None
+    slots = {
+        id(p): (i, k)
+        for i, ((ps, _), g) in enumerate(zip(layout, saved))
+        for p, k in zip(ps, g["params"])
+    }
+    source = [{k: v for k, v in g.items() if k != "optim_bits"} for g in saved]
+    groups, origin = [], []
+    for group in live:
+        ids = [id(p) for p in group["params"]]
+        if any(i not in slots for i in ids):
+            return state, None
+        if len({repr(source[slots[i][0]].get("initial_lr")) for i in ids}) > 1:
+            return state, None
+        index = slots[ids[0]][0] if ids else 0
+        _check_merged_groups(ids, {i: source[slots[i][0]] for i in ids}, source[index])
+        out = dict(source[index], params = [slots[i][1] for i in ids])
+        if not ids:
+            out["weight_decay"] = group.get("weight_decay", out.get("weight_decay"))
+        if "optim_bits" in group:
+            out["optim_bits"] = group["optim_bits"]
+        groups.append(out)
+        origin.append(index)
+    return dict(state, param_groups = groups), (origin, len(saved))
+
+
+@contextlib.contextmanager
+def _keep_torchao_float32_moments(enabled):
+    """Keep torchao's float32 moments uncast (load_state_dict casts to param.dtype: fp16 underflows, bf16 truncates)."""
+    if not enabled:
+        yield
+        return
+    from .portable_resume import _TORCHAO_MOMENTS
+
+    original = vars(torch.optim.Optimizer).get("_process_value_according_to_param_policy")
+    if not isinstance(original, staticmethod):
+        yield
+        return
+    policy = original.__func__
+
+    def _keep_fp32(
+        param,
+        value,
+        param_id,
+        param_groups,
+        key = None,
+    ):
+        if (
+            key in _TORCHAO_MOMENTS
+            and isinstance(value, torch.Tensor)
+            and value.is_floating_point()
+            and param.is_floating_point()
+            and param.dtype in (torch.float16, torch.bfloat16)
+            and value.dtype == torch.float32
+        ):
+            stand_in = torch.empty(0, dtype = torch.float32, device = param.device)
+            return policy(stand_in, value, param_id, param_groups, key)
+        return policy(param, value, param_id, param_groups, key)
+
+    torch.optim.Optimizer._process_value_according_to_param_policy = staticmethod(_keep_fp32)
+    try:
+        yield
+    finally:
+        torch.optim.Optimizer._process_value_according_to_param_policy = original
+
+
+def native_load_optimizer(
+    model,
+    optimizer,
+    path_or_state,
+    *,
+    trainer = None,
+):
     """Collective: every rank reads the full optimizer state (CPU) and keeps only its own shards. A
-    directory written by native_save_optimizer_sharded is read sharded instead (each rank its slice)."""
+    directory written by native_save_optimizer_sharded is read sharded instead."""
     from torch.distributed.checkpoint.state_dict import StateDictOptions, set_optimizer_state_dict
 
     state = path_or_state
@@ -5399,10 +5750,42 @@ def native_load_optimizer(model, optimizer, path_or_state):
     if not isinstance(state, dict):
         state = _load_full_optimizer_state(state)
     from .fsdp2_bnb_optim import rename_optimizer_state_for
-    from .portable_resume import as_named_state
+    from .portable_resume import (
+        _adamw_4bit,
+        _is_bnb_adam,
+        _is_named,
+        _torchao_low_bit,
+        as_named_state,
+    )
 
     root = _native_root(model)
     inner = _inner_optimizer(optimizer)
+    scales = state.get("_unsloth_m_scale")
+    positional_origins = None
+    if not _is_named(state):
+        numels = ()
+        if isinstance(inner, _adamw_4bit().AdamW4bitFromTrainer):
+            numels = inner._embedding_numels
+        elif trainer is not None and (
+            isinstance(inner, (torch.optim.Adam, torch.optim.AdamW))
+            or _is_bnb_adam(inner)
+            or _torchao_low_bit(inner)
+            or _is_adamw_bf16(inner)
+        ):
+            numels = _adamw_4bit().embedding_numels(trainer.model)
+        if trainer is not None and numels:
+            state, positional_origins = _regroup_positional_embeddings(
+                trainer, inner, state, numels
+            )
+        saved = state.get("param_groups") or []
+        named = saved and all(isinstance(g.get("param_names"), list) for g in saved)
+        if not named and _marks_32(saved) != _marks_32(inner.param_groups):
+            # Positions would name the wrong parameters: the groups no longer line up one to one.
+            raise RuntimeError(
+                "Unsloth: this one-GPU optimizer.pt splits the embeddings into their own group "
+                "(adamw_4bit_unsloth embedding_bits = 32) differently from this run, and its groups could "
+                "not be matched to this run's parameters; resume with the same optimizer settings."
+            )
     # One GPU's optimizer.pt (keyed by position, bitsandbytes 8-bit codes) keyed by FQN, float32 Adam moments.
     positional_packed = {}
     state = as_named_state(root, inner, state, packed_out = positional_packed)
@@ -5417,9 +5800,14 @@ def native_load_optimizer(model, optimizer, path_or_state):
     # torch cannot shard whole packed moments (no aten.split): load float32, repack, restore saved codes below.
     state, packed = _dense_packed_moments(state)
     packed.update(positional_packed)
+    if isinstance(inner, (torch.optim.Adam, torch.optim.AdamW)) or _is_adamw_bf16(inner):
+        # AdamW4bit's full save keeps replicated weights packed: torch Adam would start them from zero.
+        _decode_dcp_adamw4bit(root, state)
+        _fill_amsgrad_max(state)
+    from_bf16 = _strip_adamw_bf16_keys(inner, state)
     # A checkpoint from torch's AdamW resumed into a local-shard bitsandbytes Adam, or back.
     rename_optimizer_state_for(inner, state)
-    from .portable_resume import _TORCHAO_MOMENTS, _torchao_low_bit
+    from .portable_resume import _TORCHAO_MOMENTS
 
     # DCP matches flattened group keys before sharding: torchao lacks torch AdamW's maximize, foreach, ...
     _match_saved_groups(inner, state, root, align_keys = _torchao_low_bit(inner))
@@ -5461,18 +5849,23 @@ def native_load_optimizer(model, optimizer, path_or_state):
                 for fqn, entry in (state.get("state") or {}).items()
             }
             full = False
-        set_optimizer_state_dict(
-            root,
-            inner,
-            _embedding_load_state(root, inner, state),
-            options = StateDictOptions(full_state_dict = full),
-        )
+        load = _embedding_load_state(root, inner, state)
+        if isinstance(inner, _adamw_4bit().AdamW4bit) or _is_adamw_bf16(inner) or from_bf16:
+            # A torch AdamW file carries amsgrad, maximize, ...: the flattened load needs the live keys.
+            _match_saved_groups(inner, load, root, align_keys = True)
+        with _keep_torchao_float32_moments(_torchao_low_bit(inner)):
+            set_optimizer_state_dict(
+                root,
+                inner,
+                load,
+                options = StateDictOptions(full_state_dict = full),
+            )
     finally:
         for param in unstepped:
             param.requires_grad_(True)
     for param in unstepped:
         inner.state.pop(param, None)
-    _place_full_momentum(inner)
+    _place_full_momentum(inner, root = root, state = load)
 
     if _torchao_low_bit(inner):
         # as_named_state dequantized torchao's moments: repack them, or it steps float32 Adam.
@@ -5483,10 +5876,31 @@ def native_load_optimizer(model, optimizer, path_or_state):
                     continue
                 buffer = inner._new_buffer(param, _TORCHAO_MOMENTS[key])
                 if type(getattr(buffer, "_local_tensor", buffer)) is not torch.Tensor:
-                    buffer.copy_(value)
+                    buffer.copy_(value.float() if value.is_floating_point() else value)
                     entry[key] = buffer
+                elif (
+                    param.is_floating_point()
+                    and value.is_floating_point()
+                    and value.dtype != param.dtype
+                ):
+                    entry[key] = value.to(dtype = param.dtype)
     _restore_packed_slices(root, inner, packed)
+    if isinstance(scales, dict) and isinstance(inner, _adamw_4bit().AdamW4bit):
+        adam = _adamw_4bit()
+        params = _model_tensors_by_fqn(root)
+        for name, saved in scales.items():
+            p = params.get(name)
+            entry = inner.state.get(p, {})
+            if not torch.is_tensor(saved) or adam._full_m_scale_shape(p, entry) != saved.shape:
+                continue
+            scale = entry["m_scale"]
+            exact = saved[adam._shard_ordinal(p), : scale.numel()].to(scale)
+            # Dense moments stay authoritative if edited or requantized differently.
+            close = (scale - exact).abs() <= exact.abs() * torch.finfo(scale.dtype).eps
+            scale.copy_(torch.where(close, exact, scale))
     _repack_legacy_lora_b_optimizer(inner)
+    if positional_origins is not None:
+        inner.__dict__["_unsloth_embedding_origins"] = positional_origins
     return state
 
 
@@ -5560,10 +5974,7 @@ def _unstepped_optimizer_params(root, optimizer, state):
     return unstepped
 
 
-# Sharded (torch.distributed.checkpoint) resume. The optimizer directory is opt-in
-# (UNSLOTH_FSDP2_DCP_OPTIM=1): only a native FSDP2 run can read it back, while the full optimizer.pt
-# also loads into a plain (single GPU) Trainer resume, which would silently skip a directory it does
-# not know. Every resume reads both formats, whichever the checkpoint holds.
+# Sharded (torch.distributed.checkpoint) optimizer directory, opt-in via UNSLOTH_FSDP2_DCP_OPTIM=1.
 _OPTIMIZER_DCP_DIR = "optimizer_dcp"
 
 
@@ -5945,7 +6356,10 @@ def _q8_sharded_load_targets(root, optimizer, state, directory):
                 continue
         entry["momentum_q"] = torch.empty_like(param, dtype = torch.int8)
         entry["momentum_absmax"] = torch.empty(absmax_shape, dtype = torch.float32)
-        decode.append((entry, param))
+        decode_dtype = (
+            torch.float32 if (eight and _muon._q8_eligible(param, floor, sr)) else param.dtype
+        )
+        decode.append((entry, param, decode_dtype))
     return decode
 
 
@@ -6005,11 +6419,17 @@ def _q8_sharded_decode(state, decode):
     if not decode:
         return
     from ..optimizers import muon as _muon
-    for entry, param in decode:
+    for item in decode:
+        if len(item) == 3:
+            entry, param, dtype = item
+        else:
+            entry, param = item
+            dtype = param.dtype
         codes, absmax = entry.pop("momentum_q"), entry.pop("momentum_absmax")
-        for key in ("momentum_8bit_step", "momentum_8bit_index"):
-            entry.pop(key, None)
-        values = _q8_local_dequantize(codes, absmax, param.dtype)
+        entry.pop("momentum_8bit_index", None)
+        if dtype != torch.float32:
+            entry.pop("momentum_8bit_step", None)
+        values = _q8_local_dequantize(codes, absmax, dtype)
         entry["momentum_buffer"] = _muon._dtensor_from_local(
             values, param.device_mesh, param.placements, param.shape, param.stride()
         )
@@ -6022,6 +6442,78 @@ def _dcp_export(optimizer):
         yield
     finally:
         optimizer._unsloth_dcp_export = False
+
+
+def _decode_dcp_adamw4bit(
+    root,
+    state,
+    torchao = None,
+):
+    entries = state.get("state", {})
+    if not any(
+        isinstance(e, dict) and ("m_codes" in e or "absmax1" in e) for e in entries.values()
+    ):
+        return
+    from ..optimizers.adamw_4bit import AdamW4bit, _is_dtensor, _table
+    from ..optimizers.cpu_offload_step import (
+        _is_q4_entry,
+        _is_q8_blockwise_entry,
+        _q8_blockwise_dense,
+        float_moments,
+    )
+
+    params = _model_tensors_by_fqn(root)
+    codebook = _table()
+    for group in state["param_groups"]:
+        eps = group["eps"]
+        for name in group["params"]:
+            entry, p = entries.get(name), params.get(name)
+            if p is None:
+                continue
+            if _is_q4_entry(entry) and entry["m_codes"].dim() == 2:
+                # Sharded save: each row span keeps its own column scales.
+                entry = AdamW4bit._import_packed(p, entry, eps, codebook)
+                if not _is_dtensor(p) and "m_codes" in entry:
+                    entry = float_moments(entry, p.shape, eps)
+            elif _is_q4_entry(entry):
+                entry = float_moments(entry, p.shape, eps)
+            elif _is_q8_blockwise_entry(entry):
+                # Replicated save: a sharded target reads these codes as DTensors; gather them first.
+                entry = {k: v.full_tensor() if _is_dtensor(v) else v for k, v in entry.items()}
+                entry = _q8_blockwise_dense(entry, p.shape)
+            else:
+                continue
+            if _is_dtensor(p):
+                if "exp_avg" in entry and tuple(entry["exp_avg"].shape) == tuple(p.shape):
+                    from torch.distributed.tensor._utils import (
+                        compute_local_shape_and_global_offset,
+                    )
+
+                    size, offset = compute_local_shape_and_global_offset(
+                        p.shape, p.device_mesh, p.placements
+                    )
+                    rows = tuple(slice(o, o + n) for o, n in zip(offset, size))
+                    for key in ("exp_avg", "exp_avg_sq"):
+                        entry[key] = entry[key][rows]
+                entry = AdamW4bit._export_shard(p, entry, group, codebook)
+            if torchao is not None:
+                for key in ("exp_avg", "exp_avg_sq"):
+                    buffer = torchao._new_buffer(p, key == "exp_avg")
+                    buffer.copy_(entry[key])
+                    entry[key] = buffer
+            entries[name] = entry
+
+
+def _fill_amsgrad_max(state):
+    """AdamW4bit saves no AMSGrad max, which torch indexes when amsgrad is on: seed it from exp_avg_sq."""
+    entries = state.get("state", {})
+    for group in state.get("param_groups", []):
+        if not group.get("amsgrad"):
+            continue
+        for name in group["params"]:
+            entry = entries.get(name)
+            if isinstance(entry, dict) and "exp_avg_sq" in entry and "max_exp_avg_sq" not in entry:
+                entry["max_exp_avg_sq"] = entry["exp_avg_sq"].clone()
 
 
 def _per_shard_load_targets(optimizer, state, directory):
@@ -6040,27 +6532,83 @@ def _per_shard_load_targets(optimizer, state, directory):
 
 def _dcp_embedding_group_targets(optimizer, state, directory):
     """Target the saved groups after an embedding_bits 32 <-> 8 / 4 change: dcp.load reads only its target's groups."""
-    if not getattr(optimizer, "_embedding_numels", ()):
-        return
-    from ..optimizers.adamw_4bit import AdamW4bitFromTrainer
-
-    if not isinstance(optimizer, AdamW4bitFromTrainer):
-        return
+    unsplit = _unsplit_adam_groups(optimizer)
+    if not unsplit:
+        if not getattr(optimizer, "_embedding_numels", ()):
+            return
+        from ..optimizers.adamw_4bit import AdamW4bitFromTrainer
+        if not isinstance(optimizer, AdamW4bitFromTrainer):
+            return
     saved = {}
     for key, entry in _read_dcp_metadata(directory).items():
         if not key.startswith("param_groups."):
             continue
         _, index, field = key.split(".", 2)
-        if not index.isdigit() or "." in field or hasattr(entry, "size"):
+        if not index.isdigit() or "." in field:
+            return
+        # TorchAO saves lr as a tensor; _tensor_saved_group_targets allocates it once the group count is restored.
+        if hasattr(entry, "size") and field not in ("lr", "initial_lr"):
             return
         saved.setdefault(int(index), {})[field] = None
     if sorted(saved) != list(range(len(saved))) or any("params" not in g for g in saved.values()):
+        return
+    if unsplit and not (
+        any("optim_bits" in g for g in saved.values())
+        or _dropped_empty_group(saved, optimizer.param_groups)
+    ):
         return
     live_split = any(g.get("optim_bits") == 32 for g in state.get("param_groups") or [])
     same_split = any("optim_bits" in g for g in saved.values()) == live_split
     if not saved or (same_split and len(saved) == len(optimizer.param_groups)):
         return
     state["param_groups"] = [saved[i] for i in range(len(saved))]
+
+
+def _torchao_dcp_copy_mode(optimizer):
+    """torchao's cross-format copy_ needs a float32 plain source: dequantize packed ones; move plain ones to the
+    destination's device (its quantizing copy_ indexes qmap / scales with them) and upcast (fp16 underflow -> NaN)."""
+    from .portable_resume import _torchao_low_bit
+
+    if not _torchao_low_bit(optimizer):
+        return contextlib.nullcontext()
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    from .fsdp2_torchao_optim import _STATE_CLASSES
+
+    # A state tensor's class module is loaded by the time one exists, so read the classes from sys.modules.
+    state_types = tuple(
+        cls
+        for module_name, class_name in _STATE_CLASSES
+        if isinstance(cls := getattr(sys.modules.get(module_name), class_name, None), type)
+    )
+    if not state_types:
+        return contextlib.nullcontext()
+
+    class _CopyMoments(TorchDispatchMode):
+        def __torch_dispatch__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            if func is torch.ops.aten.copy_.default:
+                dst, src = args[:2]
+                if type(dst) in state_types:
+                    # Same-class copy_ also requires identical scale block boundaries.
+                    if type(src) in state_types and (
+                        type(src) is not type(dst) or src.block_size != dst.block_size
+                    ):
+                        args = (dst, src.dequantize().to(dst.device, torch.float32), *args[2:])
+                    elif type(src) is torch.Tensor and (
+                        src.device != dst.device
+                        or (src.is_floating_point() and src.dtype != torch.float32)
+                    ):
+                        dtype = torch.float32 if src.is_floating_point() else src.dtype
+                        args = (dst, src.to(device = dst.device, dtype = dtype), *args[2:])
+            return func(*args, **(kwargs or {}))
+
+    return _CopyMoments()
 
 
 def native_load_optimizer_sharded(model, optimizer, directory):
@@ -6085,7 +6633,7 @@ def native_load_optimizer_sharded(model, optimizer, directory):
     try:
         with _dcp_export(optimizer):
             state = get_optimizer_state_dict(root, optimizer, options = options)
-        unstepped = _match_saved_optimizer_keys(state, directory, root)
+        unstepped = _match_saved_optimizer_keys(state, directory, root, optimizer)
         _per_shard_load_targets(optimizer, state, directory)
         _dcp_embedding_group_targets(optimizer, state, directory)
         # Missing hyperparameter keys keep this optimizer's values; dcp.load would refuse them.
@@ -6099,8 +6647,10 @@ def native_load_optimizer_sharded(model, optimizer, directory):
         _raise_agreed_failure(
             error, group, f"Unsloth: cannot prepare the sharded optimizer checkpoint {directory}"
         )
-    dcp.load(state, checkpoint_id = os.fspath(directory), process_group = group)
+    with _torchao_dcp_copy_mode(optimizer):
+        dcp.load(state, checkpoint_id = os.fspath(directory), process_group = group)
     _q8_sharded_decode(state, decode)
+    from_bf16 = _strip_adamw_bf16_keys(optimizer, state)
     # dcp.load put the saved lr's type (torch AdamW's float, torchao's tensor) into the group.
     _match_saved_groups(optimizer, state)
     for index, key, value in unsaved:
@@ -6116,14 +6666,32 @@ def native_load_optimizer_sharded(model, optimizer, directory):
             )
         # torch's strict check refuses a trainable parameter without state; these were never stepped.
         options = StateDictOptions(full_state_dict = False, strict = False)
-    from .fsdp2_bnb_optim import rename_optimizer_state_for
+    from .fsdp2_bnb_optim import is_local_shard_bnb_optimizer, rename_optimizer_state_for
+    from .portable_resume import _torchao_low_bit
 
     # As the optimizer.pt path: torch Adam keys to the local-shard bitsandbytes keys, or back.
+    if isinstance(optimizer, (torch.optim.Adam, torch.optim.AdamW)) or _is_adamw_bf16(optimizer):
+        _decode_dcp_adamw4bit(root, state)
+        _fill_amsgrad_max(state)
+    elif (
+        is_local_shard_bnb_optimizer(optimizer)
+        and getattr(optimizer, "optimizer_name", None) == "adam"
+    ):
+        # Packed AdamW4bit codes have no state1 / state2; bitsandbytes would keep the step and zero both moments.
+        _decode_dcp_adamw4bit(root, state)
+    elif _torchao_low_bit(optimizer):
+        _decode_dcp_adamw4bit(root, state, torchao = optimizer)
     rename_optimizer_state_for(optimizer, state)
     # The saved groups stay in state for the scheduler remap.
-    set_optimizer_state_dict(
-        root, optimizer, _embedding_load_state(root, optimizer, state), options = options
-    )
+    load = _embedding_load_state(root, optimizer, state)
+    if (
+        (load is not state and _unsplit_adam_groups(optimizer))
+        or _is_adamw_bf16(optimizer)
+        or from_bf16
+    ):
+        # Saved groups replaced the live targets or carry another optimizer's keys (seed, amsgrad): align to ours.
+        _match_saved_groups(optimizer, load, root, align_keys = True)
+    set_optimizer_state_dict(root, optimizer, load, options = options)
     _repack_legacy_lora_b_optimizer(optimizer)
     return state
 
@@ -6182,6 +6750,7 @@ def _match_saved_optimizer_keys(
     state,
     directory,
     root = None,
+    optimizer = None,
 ):
     """dcp.load fills exactly the keys of its target, and the target comes from this optimizer's own
     (fresh) state, which get_optimizer_state_dict initialises for every trainable parameter. Match it
@@ -6211,8 +6780,24 @@ def _match_saved_optimizer_keys(
                 and tuple(value.shape) != tuple(size)
             ):
                 resized.add(f"state.{fqn}.{name}")
+    from .portable_resume import _torchao_low_bit
+
+    torchao = _torchao_low_bit(optimizer)
     for fqn in list(per_param):
         entry = per_param[fqn]
+        if torchao and "exp_avg" in entry and "exp_avg_sq" in entry:
+            # Saved float32 state1 / state2 (local-shard bnb): load torchao's exp_avg targets under those names.
+            prefix = f"state.{fqn}."
+            if (
+                all(
+                    getattr(getattr(metadata.get(prefix + key), "properties", None), "dtype", None)
+                    == torch.float32
+                    for key in ("state1", "state2")
+                )
+                and prefix + "exp_avg" not in metadata
+            ):
+                entry["state1"] = entry.pop("exp_avg")
+                entry["state2"] = entry.pop("exp_avg_sq")
         for name in [
             n for n in entry if f"state.{fqn}.{n}" not in metadata or f"state.{fqn}.{n}" in resized
         ]:
@@ -6224,6 +6809,27 @@ def _match_saved_optimizer_keys(
             dtype = getattr(getattr(md, "properties", None), "dtype", None)
             if not isinstance(value, torch.Tensor) and size is not None and dtype is not None:
                 entry[name] = torch.empty(tuple(size), dtype = dtype)
+            elif (
+                name in ("m_codes", "v_codes", "m_scale", "v_scale")
+                and isinstance(value, torch.Tensor)
+                and value.dim() == 1
+                and size is not None
+                and len(size) == 2
+                and dtype == value.dtype
+                and math.prod(size) == value.numel()
+            ):
+                # Flat DCP target: restore the saved row axes so _import_packed can slice rows.
+                entry[name] = value.view(size)
+            elif (
+                name in ("state1", "state2")
+                and dtype == torch.uint8
+                and isinstance(value, torch.Tensor)
+                and value.dtype != torch.uint8
+                and size is not None
+            ):
+                # Saved 8-bit codes into a float placeholder (local-shard bitsandbytes) would be cast to code
+                # values; read them as bytes so the decoder dequantizes them.
+                entry[name] = torch.empty(tuple(size), dtype = torch.uint8)
         if not entry:
             del per_param[fqn]
             unstepped.append(fqn)
@@ -6250,6 +6856,17 @@ def _match_saved_optimizer_keys(
                 continue
             if like is not None and tuple(like.shape) == tuple(size):
                 entry[name] = torch.empty_like(like, dtype = dtype)
+            elif (
+                name in ("m_codes", "v_codes", "m_scale", "v_scale")
+                and len(size) == 2
+                and hasattr(like, "placements")
+                and size[0] == like.shape[0]
+                and all(p.is_replicate() or p.is_shard(0) for p in like.placements)
+            ):
+                from torch.distributed.tensor import empty as dtensor_empty
+                entry[name] = dtensor_empty(
+                    size, dtype = dtype, device_mesh = like.device_mesh, placements = like.placements
+                )
             else:
                 entry[name] = torch.empty(tuple(size), dtype = dtype)
     return unstepped
@@ -6531,7 +7148,11 @@ def _peft_trained_layout(root, saved, adapter):
         from unsloth_zoo.temporary_patches.moe_lora_factor_swap import _from_vanilla
     except Exception:  # noqa: BLE001 - Zoo before 2026.11.1 saves the trained layout
         return saved
-    return _from_vanilla(root, saved, adapter)
+    from .ep_native import _whole_expert_counts
+
+    # The swap reshapes by num_experts, the per-rank count under EP; saved tensors hold every expert.
+    with _whole_expert_counts(root):
+        return _from_vanilla(root, saved, adapter)
 
 
 def _legacy_lora_b_configs(root, directories):
@@ -6801,12 +7422,41 @@ def _save_unwrapped(
     held = trainer.model
     trainer.model = root
     try:
-        if state_dict is None:
-            trainer._save(output_dir)
-        else:
-            trainer._save(output_dir, state_dict = state_dict)
+        with _writes_as_main_process(trainer.args):
+            if state_dict is None:
+                trainer._save(output_dir)
+            else:
+                trainer._save(output_dir, state_dict = state_dict)
     finally:
         trainer.model = held
+
+
+@contextlib.contextmanager
+def _writes_as_main_process(args):
+    """Only the writer calls _save_unwrapped, which off global rank 0 (a sub-mesh writer) has should_save
+    False. transformers >= 5.23's Trainer._save returns before writing on such a rank and passes
+    is_main_process = should_save to save_pretrained, so for the call should_save reads True on this
+    rank. Patched on the class (one process per rank): the training_args.bin it pickles stays loadable."""
+    cls = type(args)
+    if (
+        args is None
+        or getattr(args, "should_save", True)
+        or not isinstance(getattr(cls, "should_save", None), property)
+    ):
+        yield
+        return
+    own = cls.__dict__.get("should_save", _MISSING_ATTR)
+    cls.should_save = property(lambda self: True)
+    try:
+        yield
+    finally:
+        if own is _MISSING_ATTR:
+            del cls.should_save
+        else:
+            cls.should_save = own
+
+
+_MISSING_ATTR = object()
 
 
 def _trainer_save_writer(trainer, root):
@@ -7043,6 +7693,7 @@ def _install_trainer_hooks():
             model,
             self.optimizer,
             os.path.join(checkpoint, _OPTIMIZER_DCP_DIR if sharded else _OPTIMIZER_NAME),
+            trainer = self,
         )
         from .portable_resume import remap_scheduler_state
 
@@ -7574,6 +8225,19 @@ def _offload_pin_memory(config, device):
     if device.type != "cuda":
         return False
     return config.cpu_offload_pin_memory is None or bool(config.cpu_offload_pin_memory)
+
+
+def _cpu_offload_policy(config, device):
+    """CPUOffloadPolicy for `config`; before pinned shards, ask for exact-size pinned blocks
+    (torch 2.14+ CUDA; else a no-op), which only the other offload paths requested so far."""
+    pin_memory = _offload_pin_memory(config, device)
+    if pin_memory:
+        try:
+            from unsloth_zoo.gradient_checkpointing import _maybe_enable_exact_pinned
+            _maybe_enable_exact_pinned()
+        except Exception:
+            pass
+    return _fsdp_attr("CPUOffloadPolicy")(pin_memory = pin_memory)
 
 
 def _install_offload_step_threads(training_args, cpu_shards):
@@ -8250,6 +8914,87 @@ def _sync_replicated_reference(model, target_model, alpha):
         del value
 
 
+def _checkpoint_synced_reference(trainer, reference):
+    """Policy weights alone can't rebuild the mixed reference; one rank per mesh writes it, every rank holds a replica."""
+    from .fsdp2_save import _dist, _wait_for_writer
+    from .tp_native import _agree_write, _atomic_torch_save
+
+    save = trainer._save_optimizer_and_scheduler
+    load = trainer._load_optimizer_and_scheduler
+    if getattr(save, "_unsloth_synced_ref", False):
+        return
+    while hasattr(reference, "_orig_mod"):
+        reference = reference._orig_mod
+    filename = "unsloth_synced_ref.pt"
+
+    def native_root():
+        model = getattr(trainer, "model", None)
+        return _native_root(model) if is_native_fsdp2(model) else None
+
+    @functools.wraps(save)
+    def save_with_reference(output_dir, *args, **kwargs):
+        result = save(output_dir, *args, **kwargs)
+        path = os.path.join(output_dir, filename)
+        root = native_root()
+        if root is None:
+            # TP: the same world-wide agreement as its rank files and scheduler.
+            def write():
+                if trainer.args.should_save:
+                    _atomic_torch_save(reference.state_dict(), path)
+
+            _agree_write(write)
+            return result
+        # FSDP2: a sub-mesh without rank 0 writes from its own first rank; the store wait outlasts
+        # the collective timeout and keys per writer, so independent sub-meshes never block each other.
+        should_save, writer_rank = _trainer_save_writer(trainer, root)
+        dist = _dist()
+        failure = None
+        try:
+            if should_save:
+                _atomic_torch_save(reference.state_dict(), path)
+        except BaseException as exc:
+            failure = exc
+            raise
+        finally:
+            if dist is not None:
+                _wait_for_writer(dist, should_save, writer_rank, failed = failure)
+        return result
+
+    @functools.wraps(load)
+    def load_with_reference(checkpoint, *args, **kwargs):
+        result = load(checkpoint, *args, **kwargs)
+        if checkpoint is None:
+            return result
+        path = os.path.join(checkpoint, filename)
+        present = os.path.isfile(path)
+        root = native_root()
+        group, agree = (None, _dist() is not None) if root is None else _dcp_group(root)
+        agree = agree and _dist() is not None
+        if agree:
+            present, missing = _all_ranks_agree([present, not present], group)
+            if not present and not missing:
+                raise RuntimeError(f"Unsloth: ranks disagree on the presence of {path}.")
+        if not present:
+            _print_rank0(
+                f"Unsloth: {path} is absent. Keeping the initial reference for this checkpoint."
+            )
+            return result
+        error = None
+        try:
+            reference.load_state_dict(_resume_torch_load(path, map_location = "cpu", mmap = True))
+        except Exception as exc:
+            error = exc
+        if agree and not _all_ranks_agree(error is None, group):
+            _raise_agreed_failure(error, group, "Unsloth: loading the synced reference")
+        if error is not None:
+            raise error
+        return result
+
+    save_with_reference._unsloth_synced_ref = True
+    trainer._save_optimizer_and_scheduler = save_with_reference
+    trainer._load_optimizer_and_scheduler = load_with_reference
+
+
 def _install_reference_sync(trainer):
     if not getattr(getattr(trainer, "args", None), "sync_ref_model", False):
         return
@@ -8259,10 +9004,24 @@ def _install_reference_sync(trainer):
         return
     from trl.trainer.callbacks import SyncRefModelCallback
 
+    references = []
     for callback in trainer.callback_handler.callbacks:
         if type(callback) is SyncRefModelCallback and callback.ref_model is not None:
             if not any(hasattr(p, "device_mesh") for p in callback.ref_model.parameters()):
                 callback.sync_target_model = _sync_replicated_reference
+                references.append(callback.ref_model)
+    if not references:
+        return
+
+    def unwrap(module):
+        while hasattr(module, "_orig_mod"):
+            module = module._orig_mod
+        return module
+
+    # Persist the reference the trainer scores with, not a caller-supplied callback's model.
+    scored = unwrap(getattr(trainer, "ref_model", None))
+    reference = next((r for r in references if unwrap(r) is scored), references[0])
+    _checkpoint_synced_reference(trainer, reference)
 
 
 def wrap_native_fsdp2_shard_reference(trainer_cls):
@@ -8364,6 +9123,27 @@ def _restore_shards_after_eval(trainer, method):
     return wrapped
 
 
+def _native_causal_label_smoothing(trainer):
+    smoother = getattr(trainer, "label_smoother", None)
+    if smoother is None:
+        return
+    from transformers.models.auto.modeling_auto import MODEL_FOR_CAUSAL_LM_MAPPING_NAMES
+    from transformers.trainer_pt_utils import LabelSmoother
+
+    # Trainer shifts labels only if _get_name() is a causal LM, and fully_shard renames the class to
+    # FSDP<Original>. Rename the instance; wrapping the smoother would hide its type from fused CE.
+    root = _native_root(trainer.model)
+    if (
+        type(smoother) is not LabelSmoother
+        or getattr(root._get_name, "__func__", None) is not nn.Module._get_name
+    ):
+        return
+    for base in type(root).__bases__:
+        if base.__name__ in MODEL_FOR_CAUSAL_LM_MAPPING_NAMES.values():
+            root._get_name = functools.partial(getattr, base, "__name__")
+            break
+
+
 def native_fsdp2_trainer_setup(
     trainer = None,
     model = None,
@@ -8433,6 +9213,7 @@ def native_fsdp2_trainer_setup(
         return shard_model(model, config)
     if trainer is not None and is_native_fsdp2(getattr(trainer, "model", None)):
         _scaler_for_native(trainer)
+        _native_causal_label_smoothing(trainer)
         # Generated TRL trainers may already have captured the base Trainer methods.
         for name in ("evaluate", "predict"):
             method = getattr(trainer, name, None)

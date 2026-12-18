@@ -229,6 +229,14 @@ GATES: tuple = (
         since = "0.42.0",
     ),
     Gate(
+        "mps_glue.zimage",
+        "diffusion_mps_glue",
+        "_FINGERPRINTS[zimage.ZSingleStreamAttnProcessor.__call__]",
+        _TZ,
+        "ZSingleStreamAttnProcessor.__call__",
+        "source",
+    ),
+    Gate(
         "mps_glue.flux3",
         "diffusion_mps_glue",
         "_FINGERPRINTS[flux3.Flux3AttnProcessor.__call__]",

@@ -25,6 +25,7 @@ from ._custom_dtype import register_custom_dtype
 from ..bnb_shim import refuse_int8 as bnb_shim_refuse_int8, vllm_blocked as bnb_shim_vllm_blocked
 from .granite import FastGraniteModel
 from .llama import FastLlamaModel, logger, _vllm_will_load_weights, restore_transformers_family
+from ._rope_scaling import _fold_rope_parameters
 from .mistral import FastMistralModel
 from .qwen2 import FastQwen2Model
 from .qwen3 import FastQwen3Model
@@ -43,7 +44,7 @@ from .inkling2_default_load import (
     resolve_inkling2_nf4_experts_only,
     inkling2_resolver_target,
 )
-from .onthefly_quant import onthefly_lowbit_load
+from .onthefly_quant import onthefly_fp4_active, onthefly_lowbit_load
 from .fsdp2_load import sharded_load_env as fsdp2_sharded_load_env
 from .float8_training import (
     convert_model_to_float8_training,
@@ -64,7 +65,12 @@ from .mistral_format import (
     mistral_format_redirect,
     prepare_mistral_format_checkpoint,
 )
-from .lora_init import adapter_used_fast_pissa, fast_lora_init, record_fast_pissa
+from .lora_init import (
+    adapter_used_fast_pissa,
+    fast_lora_init,
+    guard_copied_adapter_init,
+    record_fast_pissa,
+)
 from ..tokenizers_v1 import tokenizers_v1_on_return
 from .mapper import bf16_repo_loads_16bit
 from .gguf_packed import gguf_packed_config_scope
@@ -77,6 +83,8 @@ from .loader_utils import (
     _exclude_rope_inv_freq_from_ddp,
     _get_fp8_mode_and_check_settings,
     _fp8_load_as_is,
+    _fp8_checkpoint_is_prequantized,
+    _first_fp8_notice_of_this_load,
     _keep_fp8_checkpoint_for_int8,
     _fp8_dequantize_quantization_config,
     _drop_fp8_dequantize_conversions,
@@ -284,20 +292,6 @@ for _mt in _FORCE_FLOAT32_FALLBACK:
 
 global DISABLE_COMPILE_MODEL_NAMES
 # Must be alphabetically sorted for each entry.
-
-
-def _fold_rope_parameters(rope_scaling, kwargs):
-    """transformers v5 and TRL's model_init_kwargs spell the RoPE override `rope_parameters`.
-    Read it as `rope_scaling`, else FastLanguageModel ignores it (and its auto linear scaling
-    replaces a YaRN request) and FastModel passes it to the model constructor, which fails."""
-    rope_parameters = kwargs.pop("rope_parameters", None)
-    if rope_parameters is None:
-        return rope_scaling
-    if rope_scaling is not None and dict(rope_scaling) != dict(rope_parameters):
-        raise ValueError(
-            "Unsloth: `rope_scaling` and `rope_parameters` were both given and differ; pass one."
-        )
-    return rope_parameters
 
 
 def _strip_unsloth_bnb_4bit_suffix(model_name: str) -> str:
@@ -716,7 +710,32 @@ def _adapter_vocab_rows(adapter_name, **hub_kwargs):
     return max(rows, default = None)
 
 
+def _output_vocab_rows(output):
+    """Row count of `output` without reading `.weight` on a packed GGUF head (which decodes the whole matrix)."""
+    if getattr(output, "_unsloth_packed_lm_head", False) or "weight" not in getattr(
+        output, "_parameters", {}
+    ):
+        out_features = getattr(output, "out_features", None)
+        if isinstance(out_features, int):
+            return out_features
+    return output.weight.shape[0]
+
+
 def _resize_vocab(model, new_size):
+    try:
+        getter = getattr(model, "get_output_embeddings", None)
+        output = getter() if callable(getter) else None
+    except Exception:
+        output = None
+    if (
+        output is not None
+        and getattr(output, "_unsloth_packed_lm_head", False)
+        and new_size != getattr(output, "out_features", None)
+    ):
+        # Densify once: resize_token_embeddings reads `.weight` repeatedly.
+        densify = getattr(output, "unsloth_densify", None)
+        if callable(densify):
+            densify(reason = "resizing the vocabulary needs a dense lm_head")
     model.resize_token_embeddings(new_size)
     # resize_token_embeddings rebuilds the embedding and drops _hf_hook, so this is the last module swap of all, after every repair above.
     try:
@@ -734,18 +753,86 @@ def _resize_vocab(model, new_size):
         )
 
 
+def _replay_added_rows(model, gguf_load = False):
+    """Rebuild the added rows from the tokenizer's recipe; PEFT saves only the trained ones on a GGUF base."""
+    # gguf_load: _remember_gguf_load runs after from_pretrained returns, so callers pass the flag.
+    if not gguf_load and "_unsloth_added_rows" not in getattr(model, "__dict__", {}):
+        return False
+    from ._utils import ADDED_ROWS_KEY, saved_tokenizer
+
+    tokenizer = saved_tokenizer(model)
+    history = (getattr(tokenizer, "init_kwargs", None) or {}).get(ADDED_ROWS_KEY)
+    if not isinstance(history, list) or not history:
+        return False
+    try:
+        from unsloth_zoo.tokenizer_utils import _initialize_added_rows, _round_up_vocab
+
+        first = history[0]
+        base = first[0] if isinstance(first, list) and first else None
+        if type(base) is not int:
+            return False
+        rows = model.get_input_embeddings().weight.shape[0]
+        output = model.get_output_embeddings()
+        out_rows = _output_vocab_rows(output) if output is not None else base
+    except Exception:
+        return False
+    if rows not in (base, len(tokenizer)) or out_rows not in (base, rows):
+        return False
+    size, previous = base, None
+    for entry in history:
+        if not isinstance(entry, list) or len(entry) != 6:
+            return False
+        old_rows, start, end, multiple, pieces, alpha = entry
+        if not all(type(i) is int for i in (old_rows, start, end)) or old_rows != size:
+            return False
+        if (
+            not 0 < start <= size
+            or not start < end <= len(tokenizer)
+            or previous not in (None, start)
+        ):
+            return False
+        if multiple is not None and (type(multiple) is not int or multiple <= 1):
+            return False
+        if type(alpha) not in (int, float) or not 0 <= alpha <= 1:
+            return False
+        if pieces is not None and (
+            not isinstance(pieces, list)
+            or len(pieces) != end - start
+            or any(
+                not isinstance(p, list) or any(type(i) is not int or not 0 <= i < start for i in p)
+                for p in pieces
+            )
+        ):
+            return False
+        previous = end
+        if end > size:
+            size = _round_up_vocab(end, multiple)
+    if previous != len(tokenizer):
+        return False
+    if rows != base or out_rows != base:
+        _resize_vocab(model, base)
+    for _, start, end, multiple, pieces, alpha in history:
+        _initialize_added_rows(model, start, end, multiple, pieces, alpha)
+    print(
+        f"Unsloth: rebuilt the {previous - base} token rows add_new_tokens added before training."
+    )
+    return True
+
+
 def _grow_vocab_for_adapter(model, adapter_name, **hub_kwargs):
     """An adapter trained after adding tokens saves more embedding rows than its base, which PeftModel refuses to load (#1215)."""
     rows = _adapter_vocab_rows(adapter_name, **hub_kwargs)
+    if rows is None:
+        return False
     try:
         current = model.get_input_embeddings().weight.shape[0]
         # patch_model_and_tokenizer grows only the input embedding to len(tokenizer), so lm_head can still be short.
         output = model.get_output_embeddings()
         if output is not None:
-            current = min(current, output.weight.shape[0])
+            current = min(current, _output_vocab_rows(output))
     except Exception:
         return False
-    if rows is None or rows <= current:
+    if rows <= current:
         return False
     print(f"Unsloth: the adapter adds tokens, so the vocabulary grows from {current} to {rows}.")
     _resize_vocab(model, rows)
@@ -1351,13 +1438,36 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
     kernels_device = model.__dict__.get("_kernels_device", forwards)
     try:
         output = original(model, *args, **kwargs)
+        if default is model:
+            # A train() / eval() mode switch only swaps the Hub kernels. Its kernelize also drops (fallback) or
+            # rebinds every instance forward set since the load (Ulysses context parallel exchanges, ...), which
+            # then silently stop running: put those back. A plain bound class forward is no override.
+            for m, name, forward in forwards:
+                if m.__dict__.get(name) is forward or (
+                    getattr(forward, "__self__", None) is m
+                    and getattr(forward, "__func__", None) is getattr(type(m), "forward", None)
+                ):
+                    continue
+                m.__dict__[name] = forward
+        # Hub kernels are the bound forwards kernelize just set: never an override kept from before, nor the class
+        # forward a fallback leaves behind accelerate's hook.
+        overrides = {id(forward) for _, _, forward in forwards}
         bound = [
             (m, forward)
             for m in model.modules()
             if "_kernel_repo" in m.__dict__
             for forward in (m.__dict__.get("forward"), m.__dict__.get("_old_forward"))
             if getattr(forward, "__self__", None) is m
+            and id(forward) not in overrides
+            and getattr(forward, "__func__", None) is not getattr(type(m), "forward", None)
         ]
+        if default is model:
+            # A restored override replaced the layer's new kernel: its marker no longer names a running kernel, and
+            # left there it would read as another kernelize on the next switch.
+            kernelized = {m for m, _ in bound}
+            for m in model.modules():
+                if "_kernel_repo" in m.__dict__ and m not in kernelized:
+                    del m.__dict__["_kernel_repo"]
         _HUB_KERNEL_FORWARDS[model] = (
             weakref.WeakKeyDictionary({m: m.__dict__["_kernel_repo"] for m, _ in bound}),
             {forward.__func__ for _, forward in bound},
@@ -1832,11 +1942,18 @@ class FastLanguageModel(FastLlamaModel):
             )
         if not full_finetuning:
             kwargs.pop("float8_training", None)
-        # The llama path reads offloaded layers from safetensors; FastModel loads packed GGUF layers to host.
-        _gguf_packed_offload = _gguf_packed and bool(
-            kwargs.get("offload_layers") or kwargs.get("block_swap_layers")
-        )
-        if load_in_8bit or full_finetuning or qat_scheme is not None or _gguf_packed_offload:
+        # The llama path reads offloaded layers from safetensors as dense or bnb 4-bit; FastModel loads packed
+        # GGUF and on-the-fly FP4 layers through load_layers_to_host so every layer keeps its quantized format.
+        _offload_requested = bool(kwargs.get("offload_layers") or kwargs.get("block_swap_layers"))
+        _gguf_packed_offload = _gguf_packed and _offload_requested
+        _onthefly_fp4_offload = bool(onthefly_fp4_active()) and _offload_requested
+        if (
+            load_in_8bit
+            or full_finetuning
+            or qat_scheme is not None
+            or _gguf_packed_offload
+            or _onthefly_fp4_offload
+        ):
             delegated, tokenizer = FastModel.from_pretrained(
                 on_model_resolved = on_model_resolved,
                 model_name = model_name,
@@ -1874,7 +1991,7 @@ class FastLanguageModel(FastLlamaModel):
                 **_gguf_dense,
                 **kwargs,
             )
-            if _gguf_packed_offload and not (
+            if (_gguf_packed_offload or _onthefly_fp4_offload) and not (
                 load_in_8bit or full_finetuning or qat_scheme is not None
             ):
                 # FastBaseModel.get_peft_model would leave the tokenizer left padded.
@@ -2007,6 +2124,7 @@ class FastLanguageModel(FastLlamaModel):
         old_model_name = model_name
         fp8_mode = None
         fp8_kept_for_int8 = False
+        fp8_prequantized_request = False
         if not use_exact_model_name:
             new_model_name = get_model_name(
                 model_name,
@@ -2023,6 +2141,18 @@ class FastLanguageModel(FastLlamaModel):
             )
         else:
             new_model_name = model_name
+        if (
+            load_in_fp8 != False
+            and fast_inference
+            and _fp8_checkpoint_is_prequantized(model_name, revision, token, trust_remote_code)
+        ):
+            # Already FP8: vLLM serves its own FP8 scheme, so no online FP8 (and its H100 gate) on top of it.
+            if _first_fp8_notice_of_this_load(model_name):
+                print(
+                    f"Unsloth: `{model_name}` is already an FP8 checkpoint, so `load_in_fp8` loads it as it is."
+                )
+            fp8_prequantized_request = load_in_fp8
+            load_in_fp8 = False
         # Unmapped names come back unchanged, not None; conflicting flags are left to the precision check below.
         if (
             load_in_fp8 != False
@@ -2518,7 +2648,8 @@ class FastLanguageModel(FastLlamaModel):
                 max_lora_rank = max_lora_rank,
                 disable_log_stats = disable_log_stats,
                 qat_scheme = qat_scheme,
-                load_in_fp8 = load_in_fp8,
+                # FastModel remaps old_model_name again: without the request an FP8 repo maps to its 16-bit copy.
+                load_in_fp8 = fp8_prequantized_request or load_in_fp8,
                 unsloth_tiled_mlp = unsloth_tiled_mlp,
                 text_only = text_only,
                 *args,
@@ -2695,6 +2826,7 @@ class FastLanguageModel(FastLlamaModel):
             if _grouped_config is not None:
                 peft_load_kwargs["config"] = _grouped_config
             if not fast_inference:
+                _replay_added_rows(model, gguf_load = bool(kwargs.get("gguf_file")))
                 _grow_vocab_for_adapter(
                     model,
                     old_model_name,
@@ -2704,6 +2836,7 @@ class FastLanguageModel(FastLlamaModel):
                     cache_dir = kwargs.get("cache_dir"),
                 )
             # PEFT re-runs PiSSA at load: rebuild the residual with the algorithm that made the adapter.
+            guard_copied_adapter_init()
             fast_pissa = adapter_used_fast_pissa(
                 old_model_name,
                 token = token,
@@ -3180,6 +3313,16 @@ class FastModel(FastBaseModel):
             )
         else:
             new_model_name = model_name
+        if (
+            load_in_fp8 != False
+            and fast_inference
+            and _fp8_checkpoint_is_prequantized(model_name, revision, token, trust_remote_code)
+        ):
+            if _first_fp8_notice_of_this_load(model_name):
+                print(
+                    f"Unsloth: `{model_name}` is already an FP8 checkpoint, so `load_in_fp8` loads it as it is."
+                )
+            load_in_fp8 = False
         # Unmapped names come back unchanged, not None; conflicting flags are left to the precision check below.
         if (
             load_in_fp8 != False
@@ -4453,6 +4596,7 @@ class FastModel(FastBaseModel):
             if _grouped_config is not None:
                 peft_load_kwargs["config"] = _grouped_config
             if not fast_inference:
+                _replay_added_rows(model, gguf_load = bool(kwargs.get("gguf_file")))
                 _grow_vocab_for_adapter(
                     model,
                     old_model_name,
@@ -4461,6 +4605,7 @@ class FastModel(FastBaseModel):
                     local_files_only = local_files_only,
                     cache_dir = kwargs.get("cache_dir"),
                 )
+            guard_copied_adapter_init()
             fast_pissa = adapter_used_fast_pissa(
                 old_model_name,
                 token = token,

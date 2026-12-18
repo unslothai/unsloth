@@ -471,7 +471,7 @@ def _decode_grid(hex_bytes, grid_map, width):
     for byte in bytes.fromhex(hex_bytes.decode("ascii")):
         for shift in range(0, 8, step):
             values.append(float(grid_map[(byte >> shift) & mask]))
-    return torch.tensor(values, dtype = torch.float32).reshape(-1, width)
+    return torch.tensor(values, dtype = torch.float32, device = "cpu").reshape(-1, width)
 
 
 def _e4m3_values():
@@ -502,12 +502,15 @@ def _ksigns_values():
     return [i | ((bin(i).count("1") & 1) << 7) for i in range(128)]
 
 
+# Built on the CPU: they are cached under the cpu key, whatever torch.set_default_device says.
 _TABLE_BUILDERS = {
-    "e2m1": lambda: torch.tensor(_E2M1_KVALUES, dtype = torch.float32),
-    "iq4nl": lambda: torch.tensor(_IQ4NL_KVALUES, dtype = torch.float32),
-    "e4m3": lambda: torch.tensor(_e4m3_values(), dtype = torch.float32),
-    "ue4m3_half": lambda: torch.tensor(_ue4m3_half_values(), dtype = torch.float32),
-    "ksigns": lambda: _sign_from_bits(_bits8(torch.tensor(_ksigns_values(), dtype = torch.uint8))),
+    "e2m1": lambda: torch.tensor(_E2M1_KVALUES, dtype = torch.float32, device = "cpu"),
+    "iq4nl": lambda: torch.tensor(_IQ4NL_KVALUES, dtype = torch.float32, device = "cpu"),
+    "e4m3": lambda: torch.tensor(_e4m3_values(), dtype = torch.float32, device = "cpu"),
+    "ue4m3_half": lambda: torch.tensor(_ue4m3_half_values(), dtype = torch.float32, device = "cpu"),
+    "ksigns": lambda: _sign_from_bits(
+        _bits8(torch.tensor(_ksigns_values(), dtype = torch.uint8, device = "cpu"))
+    ),
 }
 for _name, _spec in _GRID_SPECS.items():
     _TABLE_BUILDERS[_name] = lambda _spec = _spec: _decode_grid(*_spec)

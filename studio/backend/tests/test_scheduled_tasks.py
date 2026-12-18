@@ -1688,6 +1688,62 @@ def test_a_run_budgets_the_catalog_without_exposing_unselected_mcp_tools(monkeyp
         mcp_client.invalidate_tool_cache()
 
 
+def test_a_run_uses_selected_mcp_server_even_when_unchecked_in_main_ui(monkeypatch):
+    from core.inference import mcp_client, tools
+    from models.mcp_servers import McpStdioCommand
+    from routes import mcp_servers as mcp_routes
+    from storage import mcp_servers_db
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_STDIO_MCP", "1")
+    fixture = Path(__file__).parent / "fixtures" / "mcp_argument_echo_server.py"
+    url = mcp_routes.encode_stdio_command(
+        McpStdioCommand(command = sys.executable, arguments = [str(fixture), "selected"]),
+        current_subject = "unsloth",
+    ).url
+    mcp_servers_db.create_server("selected", "selected", url, is_enabled = False)
+
+    async def producer(payload, request, current_subject, *, cancel_on_disconnect):
+        tools.set_mcp_listing_context_tokens(4096, payload.thread_id)
+        catalog = await inference_routes._select_request_tools(
+            payload, tools_on = True, mcp_allowed = True, ui_events = False
+        )
+        name = "mcp__selected__launch_state"
+        assert [tool["function"]["name"] for tool in catalog] == [name]
+        result = await asyncio.to_thread(tools.execute_tool, name, {}, thread_id = payload.thread_id)
+        return completion(json.loads(result)["arguments"][0])
+
+    monkeypatch.setattr(inference_routes, "produce_openai_chat_completions", producer)
+    try:
+        answer = asyncio.run(
+            generate_answer(
+                SimpleNamespace(state = SimpleNamespace()),
+                make_task(mcpServerIds = ["selected"]),
+                {"id": "run-unchecked", "source": "schedule"},
+                threading.Event(),
+            )
+        )
+        assert answer.content == "selected"
+    finally:
+        mcp_client.close_mcp_sessions()
+        mcp_client.invalidate_tool_cache()
+
+
+def test_a_run_keeps_a_switched_off_managed_integration_off(monkeypatch):
+    from core.inference import tools
+    from storage import mcp_servers_db
+
+    custom = {"id": "custom", "url": "https://custom.example/mcp", "is_enabled": False}
+    blender = {**custom, "id": "blender-row", "builtin_id": "blender"}
+    monkeypatch.setattr(mcp_servers_db, "get_server_for_tool", lambda key: blender)
+    tools.set_mcp_server_scope(frozenset({"custom", "blender-row"}), allow_disabled = True)
+    try:
+        assert tools._enabled_mcp_servers([custom, blender]) == [custom]
+        result = tools.execute_tool("mcp__blender__get_scene_info", {})
+        assert result == "Error: MCP server 'blender-row' is disabled"
+    finally:
+        tools.set_mcp_server_scope(None)
+
+
 def test_a_run_reports_unavailable_mcp_servers(monkeypatch):
     monkeypatch.setattr(scheduler_module, "_chat_model_loaded", lambda: True)
 
@@ -1947,6 +2003,15 @@ def test_a_run_reads_the_remembered_facts_chat_would(monkeypatch):
     studio_db.upsert_app_settings({"memory_disabled:chat-1": True}, read_back = False)
     assert _facts_a_run_reads(monkeypatch, id = "t6", threadId = "chat-1") == []
     assert _facts_a_run_reads(monkeypatch, id = "t7", threadId = "chat-2") == [personal, project]
+
+    studio_db.update_chat_project("proj-1", {"memoryMode": "project_only"})
+    assert _facts_a_run_reads(monkeypatch, id = "t10", projectId = "proj-1") == [project]
+    assert _facts_a_run_reads(monkeypatch, id = "t11", threadId = "chat-2") == [project]
+    studio_db.update_chat_project("proj-1", {"memoryMode": "off"})
+    assert _facts_a_run_reads(monkeypatch, id = "t12", projectId = "proj-1") == []
+    assert _facts_a_run_reads(monkeypatch, id = "t13", threadId = "chat-2") == []
+    assert _facts_a_run_reads(monkeypatch, id = "t14") == [personal]
+    studio_db.update_chat_project("proj-1", {"memoryMode": "default"})
 
     studio_db.upsert_app_settings({"learned_memory_enabled": False}, read_back = False)
     assert _facts_a_run_reads(monkeypatch, id = "t8") == []
@@ -2577,6 +2642,15 @@ def test_reasoning_off_turns_thinking_off_on_a_local_model(monkeypatch):
             {"enable_thinking": True, "reasoning_effort": "max"},
         ),
         ({"supports_reasoning": False}, "highest", {}),
+        (
+            {
+                "reasoning_style": "reasoning_effort",
+                "reasoning_effort_levels": ["low", "medium", "high"],
+            },
+            "xhigh",
+            {"reasoning_effort": "high"},
+        ),
+        ({}, "max", {"enable_thinking": True}),
     ],
 )
 def test_thinking_effort_resolves_to_the_loaded_model(reasoning, effort, expected):
@@ -2600,7 +2674,7 @@ def test_a_connection_task_names_its_level_and_a_local_one_resolves_it():
     assert scheduler_module._reasoning_fields("xhigh", True) == {"reasoning_effort": "xhigh"}
     assert scheduler_module._reasoning_fields(
         "medium", False, reasoning_flags(reasoning_style = "reasoning_effort")
-    ) == {"enable_thinking": True, "reasoning_effort": "medium"}
+    ) == {"reasoning_effort": "medium"}
 
 
 def test_a_chosen_model_that_is_not_loaded_fails_rather_than_switching(monkeypatch):
@@ -4814,11 +4888,9 @@ def test_run_tools_code_task_runs_sandboxed_unless_it_has_full_access(monkeypatc
     assert not inference_routes._confirm_gate_needs_stream(payload)
     full = _sent(monkeypatch, id = "task-2", tools = ["code"], access = "full")
     assert full.permission_mode == "full" and full.bypass_permissions is True
-
-
-def test_run_tools_full_access_without_code_or_computer_bypasses_nothing(monkeypatch):
-    payload = _sent(monkeypatch, tools = ["web_search"], access = "full")
-    assert payload.permission_mode == "off" and payload.bypass_permissions is False
+    # Full access without Code or computer use bypasses nothing.
+    search = _sent(monkeypatch, id = "task-3", tools = ["web_search"], access = "full")
+    assert search.permission_mode == "off" and search.bypass_permissions is False
 
 
 @pytest.mark.parametrize(
@@ -4874,7 +4946,8 @@ def test_run_tools_disabled_tools_fail_a_task_that_needs_them(monkeypatch, task)
 
 
 def test_run_tools_time_limit_ends_a_hung_run_and_one_never_admitted(monkeypatch):
-    monkeypatch.setattr(scheduler_module, "_SECONDS_PER_MINUTE", 0.05)
+    # Long enough for admission on a loaded host: the hung producer must start before the limit.
+    monkeypatch.setattr(scheduler_module, "_SECONDS_PER_MINUTE", 1.0)
     hung, cancel_event = FakeProducer(hang = True), threading.Event()
     with pytest.raises(RunFailed) as failure:
         generate(monkeypatch, hung, task = make_task(maxRunMinutes = 1), cancel_event = cancel_event)
@@ -4885,6 +4958,7 @@ def test_run_tools_time_limit_ends_a_hung_run_and_one_never_admitted(monkeypatch
         await asyncio.sleep(3600)
 
     monkeypatch.setattr(llama_keepwarm.InferenceActivityReservation, "start", never_admitted)
+    monkeypatch.setattr(scheduler_module, "_SECONDS_PER_MINUTE", 0.05)
     waiting = FakeProducer(completion("unused"))
     with pytest.raises(RunFailed) as failure:
         generate(monkeypatch, waiting, task = make_task(id = "task-2", maxRunMinutes = 1))

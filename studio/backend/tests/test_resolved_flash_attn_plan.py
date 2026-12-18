@@ -134,7 +134,11 @@ def _flash_attn_in(cmd) -> bool:
 
 
 class TestTheTensorPlanPricesTheLaunch:
-    """A pool too small at f16-priced V and large enough once V is priced as launched."""
+    """The tensor plan only sizes the launch when it caps the context rather than keeping an explicit one."""
+
+    @pytest.fixture(autouse = True)
+    def _tensor_plan_caps_the_context(self, monkeypatch):
+        monkeypatch.setenv("UNSLOTH_TP_KEEP_EXPLICIT_CTX", "0")
 
     def test_the_planned_context_matches_the_emitted_flash_attention(self, tmp_path):
         backend, gguf = _tensor_backend(tmp_path, free_mib = 12000)
@@ -142,6 +146,7 @@ class TestTheTensorPlanPricesTheLaunch:
             backend, gguf, n_ctx = NATIVE, cache_type_kv = "q8_0", tensor_parallel = True
         )
         cmd = captured["cmd"]
+        assert "tensor" in cmd, "the load left tensor parallelism"
         assert _flash_attn_in(cmd), "the launch emits flash attention"
         planned = _ctx_of(cmd)
 
@@ -174,6 +179,7 @@ class TestTheTensorPlanPricesTheLaunch:
         captured = _placement._launch(
             backend, gguf, n_ctx = NATIVE, cache_type_kv = "q8_0", tensor_parallel = True
         )
+        assert "tensor" in captured["cmd"], "the load left tensor parallelism"
         assert backend.max_context_length == _ctx_of(captured["cmd"])
 
     def test_an_unquantized_cache_is_unaffected(self, tmp_path):
@@ -182,10 +188,23 @@ class TestTheTensorPlanPricesTheLaunch:
         captured = _placement._launch(
             backend, gguf, n_ctx = NATIVE, cache_type_kv = "f16", tensor_parallel = True
         )
+        assert "tensor" in captured["cmd"], "the load left tensor parallelism"
         planned = _ctx_of(captured["cmd"])
         assert backend._estimate_kv_cache_bytes(
             planned, "f16", flash_attn = True
         ) == backend._estimate_kv_cache_bytes(planned, "f16", flash_attn = False)
+
+
+def test_a_kept_explicit_context_publishes_the_fit_as_its_warning_threshold(tmp_path, monkeypatch):
+    monkeypatch.delenv("UNSLOTH_TP_KEEP_EXPLICIT_CTX", raising = False)
+    backend, gguf = _tensor_backend(tmp_path, free_mib = 12000)
+    captured = _placement._launch(
+        backend, gguf, n_ctx = NATIVE, cache_type_kv = "q8_0", tensor_parallel = True
+    )
+    cmd = captured["cmd"]
+    assert "tensor" not in cmd
+    assert _ctx_of(cmd) == NATIVE
+    assert 0 < backend.max_context_length < NATIVE
 
 
 class TestTheSizingCallsSeeTheResolvedState:
@@ -207,7 +226,11 @@ class TestTheSizingCallsSeeTheResolvedState:
         assert seen, "no KV estimate was taken during the load"
         return seen
 
-    def test_a_quantized_cache_is_priced_with_flash_attention_on(self, tmp_path):
+    @pytest.mark.parametrize("keep_explicit_ctx", ["0", "1"])
+    def test_a_quantized_cache_is_priced_with_flash_attention_on(
+        self, tmp_path, monkeypatch, keep_explicit_ctx
+    ):
+        monkeypatch.setenv("UNSLOTH_TP_KEEP_EXPLICIT_CTX", keep_explicit_ctx)
         seen = self._seen_flash_attn(
             tmp_path, n_ctx = NATIVE, cache_type_kv = "q8_0", tensor_parallel = True
         )
@@ -333,12 +356,29 @@ class TestTheDowngradesRePlanTheAttention:
                     ):
                         continue
                     checked += 1
-                    following = [
-                        getattr(getattr(later, "targets", [None])[0], "id", None)
-                        for later in block[index + 1 : index + 4]
-                        if isinstance(later, ast.Assign)
-                    ]
-                    assert "planned_flash_attn" in following, (
+                    # Same block, any later statement: bookkeeping such as the
+                    # drop reason or the extras strip may sit between the two,
+                    # but nothing in between may read the stale plan.
+                    replanned = False
+                    for later in block[index + 1 :]:
+                        if (
+                            isinstance(later, ast.Assign)
+                            and getattr(later.targets[0], "id", None) == "planned_flash_attn"
+                            and isinstance(later.value, ast.Call)
+                            and getattr(later.value.func, "id", None) == "_replanned_flash_attn"
+                        ):
+                            replanned = True
+                            break
+                        assert not any(
+                            isinstance(name, ast.Name)
+                            and name.id == "planned_flash_attn"
+                            and isinstance(name.ctx, ast.Load)
+                            for name in ast.walk(later)
+                        ), (
+                            f"line {later.lineno} reads the stale plan after the "
+                            f"tensor downgrade at line {statement.lineno}"
+                        )
+                    assert replanned, (
                         "a tensor downgrade at line "
                         f"{statement.lineno} does not re-plan the attention"
                     )
@@ -348,6 +388,27 @@ class TestTheDowngradesRePlanTheAttention:
         import ast
 
         func = self._load_model_body()
+        parents = {}
+        for node in ast.walk(func):
+            for attr in ("body", "orelse", "finalbody"):
+                block = getattr(node, attr, None)
+                if not isinstance(block, list):
+                    continue
+                for child in block:
+                    for child_attr in ("body", "orelse"):
+                        inner = getattr(child, child_attr, None)
+                        if isinstance(child, ast.If) and isinstance(inner, list):
+                            parents[id(inner)] = (child, block)
+
+        def next_executed(block, index):
+            # Only leave an `if` body: a loop body's last statement is followed by the next iteration.
+            while index + 1 >= len(block):
+                if id(block) not in parents:
+                    return None
+                owner, block = parents[id(block)]
+                index = block.index(owner)
+            return block[index + 1]
+
         strips = 0
         for node in ast.walk(func):
             for attr in ("body", "orelse", "finalbody"):
@@ -364,7 +425,7 @@ class TestTheDowngradesRePlanTheAttention:
                     ):
                         continue
                     strips += 1
-                    following = block[index + 1] if index + 1 < len(block) else None
+                    following = next_executed(block, index)
                     assert isinstance(following, ast.Assign), ast.dump(statement)
                     assert (
                         getattr(following.targets[0], "id", None) == "planned_flash_attn"

@@ -10,7 +10,9 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # gloo ranks stay on CPU
+    from real_accelerator import hide_accelerators
+
+    hide_accelerators()
     os.environ.setdefault("UNSLOTH_ALLOW_CPU", "1")
     os.environ.setdefault("UNSLOTH_IS_PRESENT", "1")
 
@@ -93,6 +95,10 @@ def _case(rank, world, tmp, mode):
     epn = load_models_module("ep_native")
     qes = load_models_module("qat_expert_stacks")
     out = {"file": epn.__file__}
+    from _roomy_host import pin_roomy_host
+
+    # A busy runner below unsloth_zoo's system reserve refused the ~1 MB host masters; nothing to undo in a rank.
+    pin_roomy_host(types.SimpleNamespace(setattr = setattr))
     x = torch.tensor([[3, 17, 42, 99, 5, 7]])
     os.environ["UNSLOTH_EP_SIZE"] = "1"
     ref = _model()

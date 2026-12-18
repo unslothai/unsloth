@@ -89,11 +89,24 @@ assert_eq "gfx906 reroute caps torch below 2.11 for the rocm6.3 index" "yes" "$_
 
 # Companions must always be bounded: torchaudio 2.11 dropped its exact torch pin, so a bare
 # companion beside a <2.11 torch resolves a mismatched build.
+# TORCHVISION_CONSTRAINT="$_VAR" counts as bounded only if _VAR is assigned and every assignment is bounded.
+_count_bounded_companion() {  # $1 = TORCHVISION / TORCHAUDIO, $2 = torchvision / torchaudio
+    local _bound="$2>=[0-9][0-9.]*,<([0-9][0-9.]*|[\$][{]_${1}_CEILING[}])"
+    local _n _var _all _ok
+    _n=$(grep -cE "^[[:space:]]*${1}_CONSTRAINT=\"${_bound}\"\$" "$INSTALL_SH" || true)
+    for _var in $(grep -oE "^[[:space:]]*${1}_CONSTRAINT=\"([\$]_[A-Za-z0-9_]+|[\$][{]_[A-Za-z0-9_]+[}])\"\$" "$INSTALL_SH" \
+                  | sed -E 's/.*="[$][{]?(_[A-Za-z0-9_]+)[}]?"$/\1/'); do
+        _all=$(grep -cE "^[[:space:]]*${_var}=" "$INSTALL_SH" || true)
+        _ok=$(grep -cE "^[[:space:]]*${_var}=\"${_bound}\"\$" "$INSTALL_SH" || true)
+        if [ "$_all" -ge 1 ] && [ "$_all" = "$_ok" ]; then _n=$((_n + 1)); fi
+    done
+    echo "$_n"
+}
 _total=$(grep -cE '^[[:space:]]*TORCHVISION_CONSTRAINT="' "$INSTALL_SH" || true)
-_bounded=$(grep -cE '^[[:space:]]*TORCHVISION_CONSTRAINT="torchvision>=[0-9][0-9.]*,<([0-9][0-9.]*|[$][{]_TORCHVISION_CEILING[}])"$' "$INSTALL_SH" || true)
+_bounded=$(_count_bounded_companion TORCHVISION torchvision)
 assert_eq "every torchvision constraint is upper-bounded" "$_total" "$_bounded"
 _total=$(grep -cE '^[[:space:]]*TORCHAUDIO_CONSTRAINT="' "$INSTALL_SH" || true)
-_bounded=$(grep -cE '^[[:space:]]*TORCHAUDIO_CONSTRAINT="torchaudio>=[0-9][0-9.]*,<([0-9][0-9.]*|[$][{]_TORCHAUDIO_CEILING[}])"$' "$INSTALL_SH" || true)
+_bounded=$(_count_bounded_companion TORCHAUDIO torchaudio)
 assert_eq "every torchaudio constraint is upper-bounded" "$_total" "$_bounded"
 
 _count=$(grep -c '^TORCHVISION_CONSTRAINT="torchvision>=0.19,<${_TORCHVISION_CEILING}"$' "$INSTALL_SH" || true)

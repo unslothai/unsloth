@@ -30,10 +30,13 @@ from ._optimizer_groups import (
     _EMBEDDING_SPLIT_MARKER,
     _MODULE_IDENTITY_SPLIT,
     _TOKEN_ROWS_SPLIT,
+    _EMBEDDING_LORA_SPLIT,
+    _input_embedding_lora_ids,
     _embedding_module_weight_ids,
     _group_layout,
     _install_legacy_resume,
     _install_legacy_scheduler_resume,
+    _token_rows,
     _trainable_token_row_ids,
 )
 
@@ -1554,13 +1557,15 @@ def _embedding_weight_ids(model):
     for owner in (model, getattr(model, "module", None)):
         for getter in ("get_input_embeddings", "get_output_embeddings"):
             try:
-                weight = getattr(getattr(owner, getter)(), "weight", None)
+                module = getattr(owner, getter)()
+                weight = getattr(module, "weight", None) if _token_rows(module) is None else None
             except Exception:
                 continue
             if weight is not None:
                 embedding_ids.add(id(weight))
         # Transformers 4.x can return None despite having an lm_head.
-        weight = getattr(getattr(owner, "lm_head", None), "weight", None)
+        head = getattr(owner, "lm_head", None)
+        weight = getattr(head, "weight", None) if _token_rows(head) is None else None
         if weight is not None:
             embedding_ids.add(id(weight))
     return embedding_ids
@@ -1575,6 +1580,7 @@ def _create_unsloth_optimizer(
     weight_decay = 0.0,
     decay_parameter_names = None,
     loraplus_lr_ratio = None,
+    pipeline_stage = False,
 ):
     lr = optimizer_kwargs["lr"]
     split_embeddings = embedding_lr is not None
@@ -1596,8 +1602,9 @@ def _create_unsloth_optimizer(
     getter_ids = _embedding_weight_ids(model)
     # trainable_token_indices rows: the getters' merged .weight is never the parameter the optimizer steps.
     row_ids = _trainable_token_row_ids(model) if split_embeddings else set()
+    factor_ids = _input_embedding_lora_ids(model) if split_embeddings else set()
     embedding_ids = (
-        getter_ids | _embedding_module_weight_ids(model) | row_ids
+        getter_ids | _embedding_module_weight_ids(model) | row_ids | factor_ids
         if split_embeddings
         else getter_ids
     )
@@ -1606,6 +1613,7 @@ def _create_unsloth_optimizer(
     base_groups = {"non_embeddings": {}, "embeddings": {}}
     # The layout before token rows took embedding_learning_rate (module_identity checkpoints).
     module_groups = {"non_embeddings": {}, "embeddings": {}}
+    row_groups = {"non_embeddings": {}, "embeddings": {}}
     for name, param in model.named_parameters():
         if not param.requires_grad:
             continue
@@ -1614,8 +1622,11 @@ def _create_unsloth_optimizer(
         was_embedding = by_name or id(param) in getter_ids
         base_groups["embeddings" if was_embedding else "non_embeddings"][name] = param
         is_embedding = id(param) in embedding_ids if split_embeddings else was_embedding
-        by_module = is_embedding and id(param) not in row_ids
+        by_rows = is_embedding and id(param) not in factor_ids
+        by_module = by_rows and id(param) not in row_ids
         module_groups["embeddings" if by_module else "non_embeddings"][name] = param
+        if factor_ids and row_ids:
+            row_groups["embeddings" if by_rows else "non_embeddings"][name] = param
         if is_embedding:
             partial_name = name.split(".token_adapter.")[0] if id(param) in row_ids else name
             partial_name = partial_name.removesuffix(".modules_to_save.default.weight")
@@ -1623,6 +1634,8 @@ def _create_unsloth_optimizer(
             partial_name = partial_name[partial_name.rfind(".") + 1 :]
             if id(param) in row_ids:
                 partial_name += " trainable token rows"
+            elif id(param) in factor_ids:
+                partial_name = name
             if embedding_lr != lr:
                 print(
                     f"Unsloth: Setting lr = {embedding_lr:.2e} instead of {lr:.2e} for {partial_name}."
@@ -1634,16 +1647,18 @@ def _create_unsloth_optimizer(
                 lora_plus_names.add(name)
 
     if loraplus_lr_ratio is not None:
-        if not lora_plus_names:
+        # A pipeline stage holds only its layers: pp_env checked the whole model for LoRA B before the split.
+        if not lora_plus_names and not pipeline_stage:
             raise ValueError(
                 "Unsloth: loraplus_lr_ratio was set but no trainable LoRA B parameter was found, "
                 "so LoRA+ would do nothing. Add LoRA adapters with get_peft_model, train "
                 "without FSDP1, or drop loraplus_lr_ratio."
             )
-        print(
-            f"Unsloth: LoRA+ enabled, lora_B lr = {lr * loraplus_lr_ratio:.2e} "
-            f"({loraplus_lr_ratio:g} x {lr:.2e}) for {len(lora_plus_names)} tensors."
-        )
+        if lora_plus_names:
+            print(
+                f"Unsloth: LoRA+ enabled, lora_B lr = {lr * loraplus_lr_ratio:.2e} "
+                f"({loraplus_lr_ratio:g} x {lr:.2e}) for {len(lora_plus_names)} tensors."
+            )
 
     if require_embedding_match and not param_groups["embeddings"] and not base_groups["embeddings"]:
         raise ValueError(
@@ -1692,8 +1707,12 @@ def _create_unsloth_optimizer(
     module_keys = module_groups["embeddings"].keys()
     if module_keys != current and module_keys != before:
         previous_layouts[_MODULE_IDENTITY_SPLIT] = _group_layout(_layout(module_groups)[0])
+    if factor_ids and row_ids:
+        previous_layouts[_TOKEN_ROWS_SPLIT] = _group_layout(_layout(row_groups)[0])
     if previous_layouts:
-        if module_keys != current:
+        if factor_ids:
+            marker = _EMBEDDING_LORA_SPLIT
+        elif module_keys != current:
             marker = _TOKEN_ROWS_SPLIT
         else:
             marker = _MODULE_IDENTITY_SPLIT if before != current else True
@@ -1742,6 +1761,21 @@ from .utils.nvtx_ranges import (
 )
 
 
+def _stock_create_optimizer(trainer, model = None):
+    """The optimizer the trainer builds without LoRA+ / embedding rates. A plain TRL trainer reaches
+    UnslothTrainer.create_optimizer through rl.py's routing wrapper, where super() would raise: run the wrapped one."""
+    if isinstance(trainer, UnslothTrainer):
+        parent = super(UnslothTrainer, trainer).create_optimizer
+    else:
+        method = type(trainer).create_optimizer
+        while getattr(method, "_unsloth_lr_groups", False) and hasattr(method, "__wrapped__"):
+            method = method.__wrapped__
+        parent = method.__get__(trainer)
+    if model is not None and _super_create_optimizer_takes_model():
+        return parent(model)
+    return parent()
+
+
 class UnslothTrainer(SFTTrainer):
     def create_optimizer(self, model = None):
         # The prepared model's parameters, not self.model's, are the ones to own under FSDP.
@@ -1753,7 +1787,9 @@ class UnslothTrainer(SFTTrainer):
             if getattr(self.args, "loraplus_lr_ratio", None) is not None:
                 raise ValueError(_LORAPLUS_WITH_Q_GALORE)
             embedding_lr = getattr(self.args, "embedding_learning_rate", None)
-            return self._create_q_galore_optimizer(
+            # Class-qualified: plain TRL trainers reach this through rl.py's LoRA+ routing.
+            return UnslothTrainer._create_q_galore_optimizer(
+                self,
                 q_galore_config,
                 embedding_lr,
                 model = target_model,
@@ -1765,6 +1801,15 @@ class UnslothTrainer(SFTTrainer):
             if model is not None and _super_create_optimizer_takes_model():
                 return super().create_optimizer(model)
             return super().create_optimizer()
+        # Pipeline parallel: this stage's parameters only (models/pp_env.py checked the whole model at init).
+        pipeline_stage = self.__dict__.get("_unsloth_pipeline_parallel") is not None
+        if (
+            pipeline_stage
+            and self.optimizer is None
+            and not any(p.requires_grad for p in target_model.parameters())
+        ):
+            # A frozen stage (adapters on later layers only) keeps the stock empty groups.
+            return _stock_create_optimizer(self, model)
 
         if self.optimizer is None:
             # Trainer.create_optimizer prefers a user optimizer_cls_and_kwargs over args.optim.
@@ -1789,10 +1834,13 @@ class UnslothTrainer(SFTTrainer):
                 optimizer_cls,
                 optimizer_kwargs,
                 embedding_learning_rate,
-                require_embedding_match = model is not None and embedding_learning_rate is not None,
+                require_embedding_match = (
+                    model is not None and embedding_learning_rate is not None and not pipeline_stage
+                ),
                 weight_decay = self.args.weight_decay,
                 decay_parameter_names = self.get_decay_parameter_names(target_model),
                 loraplus_lr_ratio = loraplus_lr_ratio,
+                pipeline_stage = pipeline_stage,
             )
         return self.optimizer
 
@@ -2441,6 +2489,7 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 )
                 requested_padding_free = False
             blocked = True
+        per_document_blocker = None
         if boundary_blocker is None and splits_rows_per_document(model, model_types):
             per_document_blocker = None if blocked else per_document_packing_blocker(config_arg)
             if per_document_blocker is not None:
@@ -2460,6 +2509,27 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 config_arg, "eval_packing", None
             ):
                 setattr(config_arg, "eval_packing", False)
+        if config_arg is not None and os.environ.get(
+            "UNSLOTH_BLOCK_CUDAGRAPHS_PACK_PADDED", "0"
+        ).strip().lower() in ("1", "true", "yes", "on"):
+            # The block-graph collator packs padded rows only where packing itself is allowed
+            # (hybrid models need their varlen shim; mixing or text-prepended mRoPE rows never).
+            pack_padded_ok = (
+                not blocked and boundary_blocker is None and per_document_blocker is None
+            )
+            if pack_padded_ok and packed_rows is None:
+                try:
+                    packed_rows = _packed_rows_verdict(model, model_config)
+                except Exception:
+                    packed_rows = "mixes"
+            try:
+                setattr(
+                    config_arg,
+                    "_unsloth_pack_padded_ok",
+                    pack_padded_ok and packed_rows in (None, "as_is"),
+                )
+            except Exception:
+                pass
         if blocked:
             if hasattr(config_arg, "packing"):
                 setattr(config_arg, "packing", False)
@@ -2821,8 +2891,9 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 def _train_with_reset(*train_args, **train_kwargs):
                     try:
                         _unsloth_reset_stray_compile_cache(self)
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        if type(e).__name__ == "UnsupportedBf16PlacementError":
+                            raise
                     try:
                         return _orig_train(*train_args, **train_kwargs)
                     finally:

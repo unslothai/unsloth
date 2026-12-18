@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 import httpx
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from auth.authentication import (
     authenticated_via_api_key,
@@ -39,6 +39,7 @@ from core.inference.key_exchange import (
 from core.inference.openai_realtime_speech import (
     OPENAI_SPEECH_MODEL_MAX_SPEEDS,
     is_direct_openai_speech_provider,
+    openai_speech_voices,
 )
 from core.inference.providers import (
     answers_decisions_only,
@@ -80,6 +81,7 @@ from models.providers import (
     ProviderRegistryEntry,
     ProviderSpeechModelInfo,
     ProviderTestRequest,
+    ProviderVoiceInfo,
     ProviderTestResult,
     ProviderUpdate,
     normalize_provider_extra_headers,
@@ -248,6 +250,7 @@ def _provider_response(row: dict, *, hide_headers: bool = False) -> ProviderResp
         manual_models = row.get("manual_models") or [],
         max_output_tokens = row.get("max_output_tokens"),
         auto_compact_tokens = row.get("auto_compact_tokens"),
+        first_token_timeout_minutes = row.get("first_token_timeout_minutes"),
         auto_compact_percent = row.get("auto_compact_percent"),
         auto_compact_percent_by_model = row.get("auto_compact_percent_by_model") or {},
         compaction_mode = (
@@ -503,6 +506,7 @@ async def create_provider_config(
             shared = payload.shared,
             request_usage = payload.request_usage,
             auto_compact_tokens = payload.auto_compact_tokens,
+            first_token_timeout_minutes = payload.first_token_timeout_minutes,
             compaction_mode = payload.compaction_mode,
             auto_compact_percent = payload.auto_compact_percent,
             auto_compact_percent_by_model = payload.auto_compact_percent_by_model,
@@ -608,6 +612,7 @@ async def update_provider_config(
         "manual_models",
         "max_output_tokens",
         "auto_compact_tokens",
+        "first_token_timeout_minutes",
         "auto_compact_percent",
         "auto_compact_percent_by_model",
         "compaction_mode",
@@ -663,6 +668,8 @@ async def update_provider_config(
             metadata_updates["max_output_tokens"] = payload.max_output_tokens
         if "auto_compact_tokens" in payload.model_fields_set:
             metadata_updates["auto_compact_tokens"] = payload.auto_compact_tokens
+        if "first_token_timeout_minutes" in payload.model_fields_set:
+            metadata_updates["first_token_timeout_minutes"] = payload.first_token_timeout_minutes
         if "compaction_mode" in payload.model_fields_set:
             metadata_updates["compaction_mode"] = payload.compaction_mode
         if "auto_compact_percent" in payload.model_fields_set:
@@ -690,6 +697,7 @@ async def update_provider_config(
         manual_models = existing.get("manual_models") or [],
         max_output_tokens = existing.get("max_output_tokens"),
         auto_compact_tokens = existing.get("auto_compact_tokens"),
+        first_token_timeout_minutes = existing.get("first_token_timeout_minutes"),
         auto_compact_percent = existing.get("auto_compact_percent"),
         auto_compact_percent_by_model = existing.get("auto_compact_percent_by_model") or {},
         compaction_mode = existing.get("compaction_mode"),
@@ -721,6 +729,7 @@ async def update_provider_config(
             if written is None and field not in {
                 "max_output_tokens",
                 "auto_compact_tokens",
+                "first_token_timeout_minutes",
                 "auto_compact_percent",
                 "auto_compact_percent_by_model",
                 "compaction_mode",
@@ -1695,6 +1704,38 @@ async def load_served_window(
         return {"context_length": None}
 
 
+async def chat_served_window(provider_id: str, model: str, thread_id: str, request: Request):
+    from routes.inference import _request_may_use_saved_provider_key
+
+    row = await asyncio.to_thread(providers_db.get_provider, provider_id)
+    if row is None or row["provider_type"] not in _SERVED_WINDOW_PROVIDERS:
+        return None
+    api_key, headers = "", None
+    if _request_may_use_saved_provider_key(request):
+        async with provider_config_guard(
+            row["id"], shared_by_owner = bool(row.get("shared_by_owner"))
+        ):
+            row = await asyncio.to_thread(providers_db.get_provider, provider_id)
+            if row is None or row["provider_type"] not in _SERVED_WINDOW_PROVIDERS:
+                return None
+            api_key = await asyncio.to_thread(credential_secrets.get_provider_api_key, row["id"])
+        headers = row.get("extra_headers")
+    try:
+        client = await asyncio.to_thread(
+            ExternalProviderClient,
+            provider_type = row["provider_type"],
+            base_url = row["base_url"],
+            api_key = api_key or "",
+            api_type = row.get("api_type", "chat_completions"),
+            **({"extra_headers": headers} if headers else {}),
+        )
+    except ValueError:
+        return None
+    if headers:
+        client.set_header_context(thread_id, model)
+    return await client.served_context_window(model)
+
+
 def _listed_display_name(model: dict) -> str:
     """The provider's own name (Anthropic ``display_name``, Gemini ``displayName``), else the id."""
     name = model.get("display_name")
@@ -1938,6 +1979,54 @@ async def list_openai_speech_models(
             shutdown_date = shutdown_date.isoformat() if shutdown_date else None,
         )
     return list(speech.values())
+
+
+@router.get("/{provider_id}/voices", response_model = list[ProviderVoiceInfo])
+async def list_connection_voices(
+    provider_id: str,
+    model: Optional[str] = Query(None, max_length = 1000),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    require_ui_session(via_api_key)
+    config = await asyncio.to_thread(providers_db.get_provider, provider_id)
+    if config is None:
+        raise HTTPException(status_code = 404, detail = "Connection not found.")
+    if not config["is_enabled"]:
+        raise HTTPException(status_code = 400, detail = "Connection is disabled.")
+    base_url = config["base_url"] or get_base_url(config["provider_type"]) or ""
+    if is_direct_openai_speech_provider(config["provider_type"], base_url):
+        voices = openai_speech_voices((model or "").strip())
+        return [ProviderVoiceInfo(id = voice, name = voice) for voice in voices]
+    if not base_url:
+        return []
+    try:
+        base_url = await asyncio.to_thread(validate_provider_base_url, base_url)
+    except ValueError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from None
+
+    model = (model or "").strip() or None
+    account_access.require_connection_model_allowed(config, model)
+    shared = bool(config.get("shared_by_owner"))
+    async with provider_config_guard(provider_id, shared_by_owner = shared):
+        # Keep the saved key and extra headers bound to the checked endpoint across edits.
+        api_key = await asyncio.to_thread(resolve_provider_api_key_or_400, provider_id, None)
+        if await asyncio.to_thread(providers_db.get_provider, provider_id) != config:
+            raise HTTPException(status_code = 409, detail = "Connection changed. Try again.")
+    client = await asyncio.to_thread(
+        ExternalProviderClient,
+        provider_type = config["provider_type"],
+        base_url = base_url,
+        api_key = api_key,
+        extra_headers = config.get("extra_headers"),
+        timeout = _PROVIDER_CONNECTIVITY_TIMEOUT_SECONDS,
+    )
+    try:
+        voices = await client.list_voices(model, require_clone = shared)
+    finally:
+        await client.close()
+    if await asyncio.to_thread(providers_db.get_provider, provider_id) != config:
+        raise HTTPException(status_code = 409, detail = "Connection changed. Try again.")
+    return [ProviderVoiceInfo(**voice) for voice in voices]
 
 
 router.include_router(github_copilot_auth.router)

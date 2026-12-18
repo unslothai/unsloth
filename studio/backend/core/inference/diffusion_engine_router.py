@@ -722,6 +722,26 @@ _ENGINE_SINGLETONS = (
 )
 
 
+def _engine_serves_account(engine: Any, account_id: str) -> bool:
+    if getattr(engine, "_active_generate_account", None) == account_id:
+        return True
+    lanes = getattr(engine, "_replica_backends", None)
+    if any(
+        getattr(lane, "_active_generate_account", None) == account_id
+        for lane in (lanes() if callable(lanes) else ())
+    ):
+        return True
+    for attr in ("_replica_generate_cancels", "_generate_riders", "_coalesce_waiters"):
+        tracked = getattr(engine, attr, None)
+        if tracked and account_id in list(tracked.values()):
+            return True
+    for attr in ("_card_replica_pool", "_replicas"):
+        pool = getattr(engine, attr, None)
+        if pool is not None and pool.has_waiting_account(account_id):
+            return True
+    return False
+
+
 def cancel_generation_for_account(account_id: str) -> bool:
     """Stop an in-flight image generation owned by ``account_id``; True when one was signalled.
 
@@ -733,12 +753,7 @@ def cancel_generation_for_account(account_id: str) -> bool:
         engine = getattr(module, attribute, None) if module is not None else None
         if engine is None:
             continue
-        # The native engine's card replicas render beside its primary.
-        lanes = getattr(engine, "_replica_backends", None)
-        if engine._active_generate_account != account_id and not any(
-            getattr(lane, "_active_generate_account", None) == account_id
-            for lane in (lanes() if callable(lanes) else ())
-        ):
+        if not _engine_serves_account(engine, account_id):
             continue
         # cancel_generate rechecks the owner under its lock.
         if engine.cancel_generate(expected_account = account_id):

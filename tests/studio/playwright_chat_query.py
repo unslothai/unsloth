@@ -89,6 +89,8 @@ def assert_unsent(posts):
         "/api/auth/refresh",
         "/api/settings/chat-preferences/migrate",
         "/api/chat/sidebar/rows",
+        # Read-only message counts; POST only carries the thread id list.
+        "/api/chat/messages:counts",
     }
     assert not set(posts) - allowed, f"Unexpected automatic action: {set(posts) - allowed}"
 
