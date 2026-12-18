@@ -803,14 +803,38 @@ def _is_image_value(value) -> bool:
         return _has_image_header(value)
 
     _IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tiff", ".svg")
+    _IMAGE_QUERY_KEYS = (
+        "file",
+        "filename",
+        "image",
+        "img",
+        "src",
+        "path",
+        "media",
+        "asset",
+        "photo",
+        "picture",
+        "attachment",
+        "name",
+        "key",
+        "object",
+        "blob",
+    )
     if isinstance(value, str) and len(value) < 1000:
         lower = value.strip().lower()
-        if lower.startswith(("http://", "https://")) and any(
-            lower.split("?")[0].endswith(ext) for ext in _IMAGE_EXTS
-        ):
-            return True
-        if any(lower.endswith(ext) for ext in _IMAGE_EXTS):
-            return True
+        if lower.startswith(("http://", "https://")) or "?" in lower or "#" in lower:
+            from urllib.parse import parse_qs, urlsplit
+
+            parsed = urlsplit(lower)
+            if parsed.path.endswith(_IMAGE_EXTS):
+                return True
+            query_params = parse_qs(parsed.query)
+            return any(
+                val.partition("#")[0].partition("?")[0].endswith(_IMAGE_EXTS)
+                for key in _IMAGE_QUERY_KEYS
+                for val in query_params.get(key, ())
+            )
+        return lower.endswith(_IMAGE_EXTS)
 
     return False
 
