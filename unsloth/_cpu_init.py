@@ -775,14 +775,28 @@ def _install_cpu_muon(config_cls = _SFTConfig):
         while hasattr(getattr(inner, "optimizer", None), "param_groups") and id(inner) not in seen:
             seen.add(id(inner))
             inner = inner.optimizer
-        if isinstance(inner, UnslothMuon):
+        if inner is not None and type(inner) not in (torch.optim.AdamW, torch.optim.Adam):
             try:
                 from unsloth.optimizers.bf16_stochastic_rounding import (
+                    _kind,
+                    _turned_off_in_optim_args,
+                    _unsloth_model,
                     enable_bf16_stochastic_rounding,
                 )
-                enable_bf16_stochastic_rounding(inner, seed = getattr(self.args, "seed", 3407))
+                kind = _kind(inner)
+                if (
+                    kind == "muon"
+                    or (
+                        kind in ("torchao", "bitsandbytes")
+                        and _unsloth_model(getattr(self, "model", None))
+                    )
+                ) and not _turned_off_in_optim_args(getattr(self, "args", None)):
+                    enable_bf16_stochastic_rounding(inner, seed = getattr(self.args, "seed", 3407))
             except Exception as exc:
-                print(f"Unsloth: bfloat16 stochastic rounding was not enabled for Muon ({exc}).")
+                print(
+                    f"Unsloth: bfloat16 stochastic rounding was not enabled for "
+                    f"{type(inner).__name__} ({exc})."
+                )
         return optimizer
 
     create_optimizer._unsloth_cpu_muon = True
@@ -1174,7 +1188,7 @@ class UnslothTrainer(_SFTTrainer):
             if row_ids or factor_ids:
                 previous_layouts[_MODULE_IDENTITY_SPLIT] = _group_layout(layout(module_groups))
             _install_legacy_resume(self.optimizer, previous_layouts = previous_layouts)
-        # The parent returns this optimizer and, for Muon, enables bf16 stochastic rounding on it.
+        # bf16 stochastic rounding is enabled by the parent call below, not here.
         return _parent_create_optimizer(self, *args, **kwargs)
 
     def create_scheduler(
