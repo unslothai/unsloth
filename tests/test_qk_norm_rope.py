@@ -303,7 +303,8 @@ activity = getattr(torch.profiler.ProfilerActivity, DEVICE.upper())
 with torch.profiler.profile(activities = [activity]) as prof:
     out = model(input_ids = ids, labels = ids)
     out.loss.backward()
-    accel.synchronize()
+    # a separate process: torch.accelerator when this torch has it, else the device module (as accel does)
+    (getattr(torch, "accelerator", None) or getattr(torch, DEVICE)).synchronize()
 names = [e.key for e in prof.key_averages() for _ in range(e.count)]
 fwd = sum("_qk_norm_rope_forward" in n for n in names)
 bwd = sum("_qk_norm_rope_backward" in n for n in names)

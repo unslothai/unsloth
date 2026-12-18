@@ -74,3 +74,23 @@ def test_accel_falls_back_to_the_device_module_on_older_torch(monkeypatch):
     assert ra.accel.synchronize is module.synchronize
     assert ra.accel.current_device_index is module.current_device
     assert ra.accel.get_memory_info is module.mem_get_info
+
+
+def test_no_subprocess_script_uses_accel():
+    # accel exists only in the test's own process; a script a test runs in a child (python -c) must not use it.
+    tests = Path(__file__).resolve().parents[1]
+    found = []
+    for path in sorted(tests.rglob("*.py")):
+        try:
+            tree = ast.parse(path.read_text(encoding = "utf-8"))
+        except (SyntaxError, UnicodeDecodeError):
+            continue
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and "accel." in node.value
+            ):
+                if "import" in node.value and "\n" in node.value:
+                    found.append(f"{path.relative_to(tests)}:{node.lineno}")
+    assert not found, found
