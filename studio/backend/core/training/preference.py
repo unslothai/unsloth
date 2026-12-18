@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 from typing import Any, Iterable, Optional
 
-from .grpo import _content_text, _finite
+from .grpo import _content_text, _finite, row_system_prompt
 
 METHODS = ("dpo", "orpo", "kto")
 METHOD_LABELS = {"dpo": "DPO", "orpo": "ORPO", "kto": "KTO"}
@@ -200,6 +200,7 @@ def _completion_after_prompt(value: Any, prompt_turns: list[dict]) -> list[dict]
 
 
 def _paired_row(example: dict, cols: dict, system_prompt: Optional[str]) -> dict:
+    system_prompt = row_system_prompt(example, cols.values(), system_prompt)
     if cols.get("prompt") is not None:
         raw = example[cols["prompt"]]
         prompt_turns = _prompt_messages(raw, None)
@@ -253,10 +254,11 @@ def build_preference_dataset(
     if "completion" in cols:
 
         def _kto_row(example):
+            system = row_system_prompt(example, cols.values(), system_prompt)
             if cols.get("prompt") is not None:
                 raw = example[cols["prompt"]]
                 return {
-                    "prompt": _prompt_messages(raw, system_prompt),
+                    "prompt": _prompt_messages(raw, system),
                     "completion": _completion_after_prompt(
                         example[cols["completion"]], _prompt_messages(raw, None)
                     ),
@@ -264,7 +266,7 @@ def build_preference_dataset(
                 }
             completion_prompt, completion = _split_conversation(example[cols["completion"]])
             if completion_prompt is not None:
-                prompt = _prompt_messages(completion_prompt, system_prompt)
+                prompt = _prompt_messages(completion_prompt, system)
             else:
                 raise PreferenceConfigError(
                     "No prompt column was found and the completions are plain text; set preference.prompt_column."
