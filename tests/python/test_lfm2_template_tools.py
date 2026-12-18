@@ -127,3 +127,17 @@ def test_lfm25_render_is_unchanged():
         "<|im_start|>assistant\nHello!<|im_end|>\n"
         "<|im_start|>tool\nT<|im_end|>\n"
     )
+
+
+@pytest.mark.parametrize("name", TEMPLATES)
+def test_tool_argument_escapes_backslash_and_apostrophe(name):
+    call = {"name": "get_weather", "arguments": {"city": r"O'Brien\West"}}
+    out = _tokenizer(name).apply_chat_template(
+        [
+            TOOL_FLOW[0],
+            {"role": "assistant", "tool_calls": [{"type": "function", "function": call}]},
+        ],
+        tools = TOOLS,
+        tokenize = False,
+    )
+    assert r"<|tool_call_start|>[get_weather(city='O\'Brien\\West')]<|tool_call_end|>" in out
