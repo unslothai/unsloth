@@ -1883,6 +1883,20 @@ def test_damaged_archive_is_refused(tmp_path, extension):
         parsers.parse(str(path))
 
 
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (rb"2024\u8211\endash 2026", "2024–2026"),
+        (rb"\u8364{\b 5000}", "€5000"),
+        (rb"\u8364\bin3 {x}5000", "€5000"),
+    ],
+)
+def test_rtf_unicode_fallback_preserves_following_text(tmp_path, body, expected):
+    path = tmp_path / "fallback.rtf"
+    path.write_bytes(rb"{\rtf1\ansi\uc1 " + body + b"}")
+    assert _text(path) == expected
+
+
 def test_rtf_pairs_surrogates_and_skips_tracked_deletions(tmp_path):
     path = tmp_path / "changes.rtf"
     # As macOS textutil writes an emoji; the deletion as Word writes a tracked change.
