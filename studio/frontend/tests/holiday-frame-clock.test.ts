@@ -201,12 +201,10 @@ test("the decorations' infinite CSS animations step with the clock's draws and r
     );
     assert.equal(other.playState, "running", "an app animation is left alone");
     assert.equal(other.sets + dialog.sets, 0);
-    // Stepped once per draw, never in between.
     assert.ok(
       Math.abs(lights.sets - draws) <= 1,
       `${lights.sets} steps for ${draws} draws`,
     );
-    // Its own clock keeps going: about the elapsed time on from where it was.
     const advanced = Number(lights.currentTime) - 400;
     assert.ok(
       advanced > now - start - 1000 / 30 - vsync && advanced <= now - start,
