@@ -609,6 +609,7 @@ def _new_cudagraph_state():
         "auto": _new_auto_state(),
         "kept": weakref.WeakSet(),
         "gc_kinds": weakref.WeakSet(),
+        "shared_kv_writes": 0,
     }
 
 
@@ -1367,6 +1368,50 @@ def _grad_side_inputs(args, kwargs):
             seen.add(id(value))
             stack.extend(value.values() if isinstance(value, Mapping) else value)
     return False
+
+
+_SHARED_KV_KWARG = "shared_kv_states"
+
+
+def _shared_kv_entries(shared):
+    if not isinstance(shared, Mapping) and not (
+        hasattr(shared, "items") and hasattr(shared, "update")
+    ):
+        return None
+    entries = []
+    try:
+        items = list(shared.items())
+    except Exception:
+        return None
+    for key, value in items:
+        if key == _SHARED_KV_LEAVES_KEY:
+            continue  # unsloth_zoo's reentrant-checkpoint leaves, not K/V
+        values = value if isinstance(value, (tuple, list)) else (value,)
+        if not all(v is None or isinstance(v, torch.Tensor) for v in values):
+            return None
+        entries.append((key, value))
+    return entries
+
+
+def _shared_kv_before(kwargs):
+    shared = kwargs.get(_SHARED_KV_KWARG)
+    entries = _shared_kv_entries(shared) if shared is not None else None
+    return None if entries is None else (shared, dict(entries))
+
+
+def _shared_kv_out_of_pool(before):
+    """Copy out K/V a graphed call stored in graph pool memory; under checkpointing the next generation frees it."""
+    if before is None:
+        return
+    shared, seen = before
+    wrote = False
+    for key, value in _shared_kv_entries(shared) or ():
+        if key in seen and seen[key] is value:
+            continue
+        shared[key] = _clone_outputs(value)
+        wrote = True
+    if wrote:
+        _CUDAGRAPH_STATE["shared_kv_writes"] = _CUDAGRAPH_STATE.get("shared_kv_writes", 0) + 1
 
 
 # Bumped on every module / parameter registration (PEFT add_adapter), so cached block parameter
@@ -5113,19 +5158,23 @@ def _wrap(
     def _graphs_run(self, hidden_states, args, kwargs):
         _param_grads_out_of_pool(self)
         device = hidden_states.device.index
+        shared_kv = _shared_kv_before(kwargs)
         if _pool_outputs_stay_valid(self, hidden_states):
             if hidden_states.requires_grad:
                 hidden_states = _clone_grad(
                     hidden_states, clone = _input_grad_must_leave_pool(hidden_states)
                 )
-            return _note_kept_backward(
+            out = _note_kept_backward(
                 _graphed_call(graphed(), device, self, hidden_states, *args, **kwargs)
             )
-        if hidden_states.requires_grad and torch.is_grad_enabled():
-            hidden_states = _clone_grad(hidden_states)
-        return _clone_outputs(
-            _graphed_call(graphed(), device, self, hidden_states, *args, **kwargs)
-        )
+        else:
+            if hidden_states.requires_grad and torch.is_grad_enabled():
+                hidden_states = _clone_grad(hidden_states)
+            out = _clone_outputs(
+                _graphed_call(graphed(), device, self, hidden_states, *args, **kwargs)
+            )
+        _shared_kv_out_of_pool(shared_kv)
+        return out
 
     def _inline(self, hidden_states, args, kwargs, mode):
         previous = inline_flag[0]
