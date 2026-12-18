@@ -624,6 +624,10 @@ def test_validate_dataset_handles_tokenized_and_text_columns():
         assert "warnings" in stats
         assert stats["max_length"] > 0
 
+        # A batch returned by dataset[:] has keys but no column_names.
+        batch = {"input_ids": tokenized_dataset["input_ids"]}
+        assert preprocessor.validate_dataset(batch, tokenizer = tokenizer) == stats
+
         try:
             preprocessor.validate_dataset(tokenized_dataset)
             assert False, "Should raise ValueError when input_ids present but no tokenizer given"
