@@ -117,8 +117,7 @@ class _Bot:
 
         error = BotTokenRefused(401, f"Replace the {self.name} bot token in Connected apps.")
 
-        # FastMCP flattens provider exceptions into tool results. Invalidate the affected
-        # inventory here as well as on probes. A replacement token must stay usable.
+        # FastMCP flattens provider exceptions into tool results, so evict here too.
         def invalidate():
             for row in mcp_servers_db.list_servers():
                 if row["url"] != url or row.get("use_oauth"):

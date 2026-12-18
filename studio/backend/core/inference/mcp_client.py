@@ -2748,8 +2748,7 @@ def commit_tool_refresh(server: dict, result: list[dict] | McpAccessRefused) -> 
     """Commit a background result only while its connection is still current."""
     from storage import mcp_servers_db
 
-    # Edits invalidate after committing. Keep both the read and the cache write
-    # inside the lock, without yielding to the event loop between them.
+    # Edits invalidate after committing: the read and the write share one lock hold.
     server_id = server["id"]
     with _tool_cache_lock:
         current = mcp_servers_db.get_server(server_id)
