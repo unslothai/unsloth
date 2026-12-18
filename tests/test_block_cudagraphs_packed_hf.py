@@ -384,8 +384,8 @@ def _block_mask(mask_mod, total):
     flex = pytest.importorskip("torch.nn.attention.flex_attention")
     try:
         return flex.create_block_mask(mask_mod, 1, None, total, total, device = "cpu")
-    except Exception as error:  # a build without CPU flex block masks
-        pytest.skip(f"create_block_mask on CPU: {error}")
+    except Exception as error:
+        pytest.skip(reason = f"this torch build has no CPU flex BlockMask support: {error}")
 
 
 @pytest.mark.parametrize(
