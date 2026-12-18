@@ -822,6 +822,21 @@ def _stream_need_mib_or_none(config: dict, model: Any) -> Optional[int]:
         return None
 
 
+def _stream_fit_need_mib_or_none(config: dict, model: Any) -> Optional[int]:
+    """The fit tier's price for ``video_ltx25.lend_resident_dit_for_encode``: a room this large streams without the
+    companions parked. Before the first card encode holds the input table on the host this still counts it (an upper
+    bound of what ``_encode_plan`` asks); None when the tier is off."""
+    if (os.environ.get(STREAM_FIT_ENV) or "").strip() == "0":
+        return None
+    if _stream_need_mib_or_none(config, model) is None:
+        return None
+    try:
+        parts = _stream_parts(model)
+        return None if parts is None else _stream_fit_need_mib(parts)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 STREAM_ENCODE_ENV = "UNSLOTH_LTX25_TE_STREAM"
 
 
@@ -2124,6 +2139,7 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
                 "weights_mib": _weights_mib_or_none(model),
                 # video_ltx25.lend_resident_dit_for_encode lends resident denoiser blocks up to this.
                 "stream_need_mib": _stream_need_mib_or_none(config, model),
+                "stream_fit_need_mib": _stream_fit_need_mib_or_none(config, model),
                 **_memory_stats(config.get("device") or ""),
             }
         )
