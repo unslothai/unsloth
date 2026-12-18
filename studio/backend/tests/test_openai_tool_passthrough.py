@@ -6819,6 +6819,72 @@ class TestGgufVisionToolRouting:
         assert sent == [{"role": "system", "content": system}, *history]
 
     @pytest.mark.parametrize(
+        "case",
+        ["off", "legacy", "on", "history", "custom", "override", "other", "disabled", "api"],
+    )
+    def test_qwen4_vision_date_only_prompt(self, monkeypatch, case):
+        import routes.inference as inf_mod
+        from core.inference.llama_cpp import LlamaCppBackend
+
+        date = "The current date is 2026-12-18." if case != "disabled" else ""
+        monkeypatch.setattr(inf_mod, "current_date_prompt_line", lambda **_kw: date)
+        monkeypatch.setattr(inf_mod, "_request_has_api_key", lambda _request: case == "api")
+        model = LlamaCppBackend.__new__(LlamaCppBackend)
+        model._architecture = "qwen4exp"
+        model._model_identifier = "Qwen3.5" if case == "other" else "Qwen4-35B-A3B"
+        template = "{% for m in messages %}{{ m.role }}: {{ m.content }}{% endfor %}"
+        image = {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{_RED_PNG_B64}"}}
+        text = {"type": "text", "text": "What color?"}
+        messages = [{"role": "user", "content": [text, image]}]
+        if case == "legacy":
+            messages = [{"role": "user", "content": text["text"]}]
+        if case == "history":
+            messages += [{"role": "assistant", "content": "Red"}, {"role": "user", "content": "Hi"}]
+        if case == "custom":
+            messages.insert(0, {"role": "developer", "content": "Use French."})
+
+        sent = []
+
+        def _generate(**kwargs):
+            sent.extend(kwargs["messages"])
+            yield "done"
+
+        self._run_gguf_case(
+            monkeypatch,
+            generate = _generate,
+            backend_kwargs = {
+                "is_vision": True,
+                "reasoning_always_on": False,
+                "chat_template": template,
+                "chat_template_override": template if case == "override" else None,
+                "gguf_path": None,
+                "_architecture": model._architecture,
+                "_is_qwen4_model": model._is_qwen4_model,
+                "_request_reasoning_kwargs": lambda enabled, *_: {
+                    "enable_thinking": enabled,
+                    "reasoning_effort": "high" if enabled else "off",
+                },
+            },
+            payload_kwargs = {
+                "messages": messages,
+                "enable_thinking": case == "on",
+                "image_base64": _RED_PNG_B64 if case == "legacy" else None,
+            },
+        )
+
+        if case in ("disabled", "api"):
+            assert sent[0]["role"] == "user"
+            return
+        expected = date
+        if case in ("off", "legacy"):
+            expected += (
+                "\n\nProvide only the requested answer, without a thinking process or thinking tags."
+            )
+        elif case == "custom":
+            expected += "\n\nUse French."
+        assert sent[0] == {"role": "system", "content": expected}
+
+    @pytest.mark.parametrize(
         ("seed", "expected"),
         [
             (41, [41, 42, 43]),
