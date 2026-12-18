@@ -52,20 +52,8 @@ class _ClawGroup(TyperGroup):
     def make_parser(self, ctx: click.Context):
         # Unknown short tokens pass whole, as in `unsloth run`: Click would split `-ctv q8_0`
         # into `-ct q8_0` plus our -v.
-        parser = super().make_parser(ctx)
-        match_short = getattr(parser, "_match_short_opt", None)
-        short_opts = getattr(parser, "_short_opt", None)
-        if match_short is None or short_opts is None:
-            return parser
-
-        def _match_short_opt(arg, state):
-            if len(arg) > 2 and arg[:2] not in short_opts:
-                state.largs.append(arg)
-                return
-            match_short(arg, state)
-
-        parser._match_short_opt = _match_short_opt
-        return parser
+        from unsloth_cli.commands.studio import _pass_unknown_short_opts
+        return _pass_unknown_short_opts(super().make_parser(ctx))
 
 
 claw_app = typer.Typer(
@@ -422,17 +410,6 @@ class _Studio:
         with self.request(method, path, payload, timeout) as response:
             body = json.loads(response.read().decode() or "{}")
         return body if isinstance(body, dict) else {}
-
-
-def _http_detail(exc: urllib.error.HTTPError) -> str:
-    try:
-        body = json.loads(exc.read().decode() or "{}")
-        detail = body.get("detail")
-        if detail:
-            return detail if isinstance(detail, str) else json.dumps(detail)
-    except Exception:
-        pass
-    return f"HTTP {exc.code}"
 
 
 def _local_studio(timeout: float = 3.0) -> Optional[str]:
@@ -800,7 +777,8 @@ def _follow_events(
             )
         except urllib.error.HTTPError as exc:
             if 400 <= exc.code < 500 and exc.code not in (401, 408, 429):
-                return f"The claw is no longer running: {_http_detail(exc)}"
+                from unsloth_cli.commands.start import _http_error_detail
+                return f"The claw is no longer running: {_http_error_detail(exc)}"
             response = None
         except (urllib.error.URLError, OSError):
             response = None
@@ -1066,7 +1044,9 @@ def _run_claw(
                 {"lease_id": lease_id, "model": model, "full_access": full_access},
             )
         except urllib.error.HTTPError as exc:
-            detail = _http_detail(exc)
+            from unsloth_cli.commands.start import _http_error_detail
+
+            detail = _http_error_detail(exc)
             if exc.code == 404:
                 detail = (
                     "this Unsloth Studio has no claw support; update it with "
