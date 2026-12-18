@@ -19,7 +19,6 @@ TEXT_ENCODER_PREFIX = "text_encoder"
 HOST_MARGIN_MIB = 2048
 KIND_PLAIN = "plain"
 KIND_GROUPS = "groups"
-# "0": a multi-image render keeps the static one-image seed times the batch even where this card measured its peaks.
 MEASURED_ROWS_ENV = "UNSLOTH_DIFFUSION_TE_RESIDENCY_MEASURED_ROWS"
 
 
@@ -101,8 +100,7 @@ def render_need_mib(
     cfg: Optional[bool] = None,
     workflow: Optional[str] = None,
 ) -> Optional[int]:
-    """MiB above weights after prompt encode (with margin); None if unpriced, placement stands.
-    ``cfg`` / ``workflow``: the guidance and workflow the request is priced at (the learned-peak key it reads)."""
+    """MiB above weights after prompt encode (with margin); None if unpriced, placement stands."""
     from .diffusion_memory import (
         DEFAULT_IMAGE_HEIGHT,
         DEFAULT_IMAGE_WIDTH,
@@ -217,9 +215,7 @@ def _batch_from_measured_rows(
     cfg: Optional[bool],
     workflow: Optional[str],
 ) -> int:
-    """A batch priced from this card's learned peak for the same load and request key, clamped to
-    [one-image price, seeded batch price]: the static one-image seed times the batch overprices it, so streamed
-    encoders never come back. Unrecorded: the seeded price stands."""
+    """This card's learned peak, clamped to [one-image, seeded batch]: the static seed times the batch overprices it."""
     if os.environ.get(MEASURED_ROWS_ENV, "").strip().lower() in ("0", "false", "no", "off"):
         return seeded
     try:
@@ -251,7 +247,7 @@ def _batch_from_measured_rows(
                       "diffusion.te_residency: a %d-image render priced at %d MiB from this card's measured peaks "
                       "(static estimate %d MiB)", batch, priced, seeded)  # fmt: skip
         return priced
-    except Exception:  # noqa: BLE001 - the seeded price stands
+    except Exception:  # noqa: BLE001
         return seeded
 
 
