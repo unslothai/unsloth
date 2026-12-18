@@ -5102,8 +5102,10 @@ def _is_rl_ref_adapter_multiline_header(lines, close, indent):
 
 
 def _skip_rl_ref_adapter(init):
-    """Disable the frozen "ref" adapter copy (vLLM's LoRA sync rejects its weights; the base model is the reference).
-    The header stays and its body goes under `if False:`, so an elif / else chain keeps its meaning."""
+    """Disable the frozen "ref" adapter copy (vLLM's LoRA sync rejects its weights). The reference is then
+    disable_adapter(): the base model, or for a residual init (PiSSA, OLoRA, ...) the initial model rebuilt from the
+    snapshot factors (_initial_lora_reference.py)."""
+    # The header stays and its body goes under `if False:`, so an elif / else chain keeps its meaning.
     lines = init.split("\n")
     for i, line in enumerate(lines):
         if line.lstrip().startswith("#") or not re.search(r"\.add_adapter\(\s*[\"']ref[\"']", line):
@@ -5352,7 +5354,7 @@ def patch_functions(
     init = init.replace("model = self._prepare_peft_model(model, peft_config, args)\n", "pass\n")
     init = init.replace("model = prepare_peft_model(model, peft_config, args)", "pass")
 
-    # Skip add_adapter("ref"): the BASE model is the wanted reference, and PEFT forbids multiple adapters under target_parameters (MoE). Without "ref", GRPO/RLOO falls back to disable_adapter(), which is exactly the base model logits.
+    # Skip add_adapter("ref"): PEFT forbids multiple adapters under target_parameters (MoE). Without "ref", GRPO/RLOO falls back to disable_adapter(): the base model, or for a residual init (PiSSA, OLoRA, ...) the initial model rebuilt from the snapshot factors (_initial_lora_reference.py).
     add_adapter_block_pattern = (
         r"([ \t]*)"  # Capture leading indentation
         r"if\s+is_peft_available\(\)\s+and\s+is_peft_model\(model\)\s+and\s+args\.beta\s*!=\s*0\.0\s*:"

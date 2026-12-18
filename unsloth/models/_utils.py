@@ -10439,6 +10439,7 @@ def snapshot_residual_lora_init(model, init_lora_weights):
         return
     # The scale the base rewrite used: LoftQ fits B0 @ A0 to W - Q unscaled, the others subtract s * B0 @ A0.
     unscaled = init_lora_weights == "loftq"
+    seen = False
     for module in model.modules():
         initial = {
             k: (
@@ -10450,6 +10451,11 @@ def snapshot_residual_lora_init(model, init_lora_weights):
         }
         if initial:
             module._unsloth_initial_lora = initial
+            seen = True
+    if seen:
+        # disable_adapter() then scores the initial model, not the residual base (_initial_lora_reference.py).
+        from ._initial_lora_reference import mark_snapshot
+        mark_snapshot()
     if init_lora_weights in CONVERT_ON_SAVE_LORA_WEIGHTS:
         save_lora_relative_to_original_base(model)
 
