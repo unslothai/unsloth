@@ -5985,7 +5985,11 @@ def _offload_location(temporary_location, name_or_path):
     # os.path.join drops temporary_location when the name is absolute, and ".." can leave it.
     # The drive stays as a folder (C: -> C, \\server\share -> server\share), so models from
     # different drives do not overwrite each other's mmapped files.
-    drive, name_or_path = os.path.splitdrive(str(name_or_path))
+    name_or_path = str(name_or_path)
+    # Resolve local paths so ../ckpt and ./ckpt keep distinct folders; hub ids keep org/model.
+    if os.path.isabs(name_or_path) or name_or_path.startswith(".") or os.path.exists(name_or_path):
+        name_or_path = os.path.abspath(name_or_path)
+    drive, name_or_path = os.path.splitdrive(name_or_path)
     # "?" and "." of \\?\ and \\.\ prefixes are not valid folder names on Windows.
     parts = drive.replace(":", "").replace("/", "\\").split("\\")
     drive = "\\".join(p for p in parts if p not in ("", "?", "."))

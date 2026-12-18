@@ -82,7 +82,6 @@ def test_windows_paths_stay_under_temporary_location_and_keep_the_drive():
         "D:\\models\\llama": "tmp\\D\\models\\llama",
         "C:/models/llama": "tmp\\C\\models\\llama",
         "\\\\server\\share\\llama": "tmp\\server\\share\\llama",
-        "..\\..\\evil": "tmp\\evil",
         "unsloth/Llama-3.2-1B": "tmp\\unsloth\\Llama-3.2-1B",
         "\\\\?\\C:\\models\\llama": "tmp\\C\\models\\llama",
         "\\\\.\\D:\\models\\llama": "tmp\\D\\models\\llama",
@@ -90,3 +89,20 @@ def test_windows_paths_stay_under_temporary_location_and_keep_the_drive():
     }
     for name, expected in cases.items():
         assert location("tmp", name) == expected, name
+    escaped = location("tmp", "..\\..\\evil")
+    assert escaped.startswith("tmp\\") and ".." not in escaped.split("\\"), escaped
+    assert escaped.endswith("\\evil"), escaped
+
+
+def test_relative_local_paths_keep_distinct_live_offloads(tmp_path, monkeypatch):
+    (tmp_path / "run").mkdir()
+    monkeypatch.chdir(tmp_path / "run")
+    offload = _offload_to_disk()
+    scratch = str(tmp_path / "scratch")
+    first = torch.nn.Embedding(8, 4)
+    second = torch.nn.Embedding(8, 4)
+    a = offload(first, _model("../checkpoint"), "input_embeddings", scratch)
+    b = offload(second, _model("./checkpoint"), "input_embeddings", scratch)
+    assert a._offloaded_file_location != b._offloaded_file_location
+    assert torch.equal(a, first.weight)
+    assert torch.equal(b, second.weight)
