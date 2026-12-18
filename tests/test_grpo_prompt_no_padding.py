@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL 1.0 to 1.20 `_tokenize_prompts` run through Unsloth's source edit: a processor that pads text by default
-(Gemma 4) must not hand shorter prompts back with pad tokens, which TRL then counts as prompt tokens."""
-
 import ast
 import inspect
 import os
@@ -15,10 +12,9 @@ import pytest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RL_REPLACEMENTS = os.path.join(ROOT, "unsloth", "models", "rl_replacements.py")
 
-# TRL 1.20.0 `GRPOTrainer._tokenize_prompts`, verbatim (RLOOTrainer's has the same two lines).
+# TRL 1.20.0 `GRPOTrainer._tokenize_prompts`, verbatim.
 TRL_SOURCE = 'def _tokenize_prompts(self, prompts: list):\n    """Tokenize prompts and extract images/multimodal fields for generation."""\n    if is_conversational({"prompt": prompts[0]}):\n        # Normalize string content to content blocks for VLM processors that don\'t handle plain strings.\n        if self._is_vlm:\n            prompts = [prepare_multimodal_messages(prompt) for prompt in prompts]\n\n        # Extract images from messages for VLM support\n        images = []\n        has_images = False\n        for prompt in prompts:\n            prompt_images = []\n            for message in prompt:\n                if isinstance(message["content"], list):\n                    for part in message["content"]:\n                        if part["type"] == "image":\n                            prompt_images.append(part["image"])\n                            has_images = True\n            images.append(prompt_images if prompt_images else None)\n        images = images if has_images else None\n\n        if self.environment_factories is not None:\n            # Tools differ per example across environments, so render each prompt with its own tool schema.\n            prompt_ids = []\n            multimodal_fields = {}\n            for prompt, name in zip(prompts, self._batch_environments, strict=True):\n                tokenized = self.processing_class.apply_chat_template(\n                    conversation=[prompt],\n                    tools=self._env_tools[name] or None,  # `or None`: Llama bug: tool boilerplate for tools=[]\n                    chat_template=self.chat_template,\n                    add_generation_prompt=True,\n                    tokenize=True,\n                    return_dict=True,\n                    **self.chat_template_kwargs,\n                )\n                prompt_ids.append(tokenized["input_ids"][0])\n                # For VLMs, the processor returns extra multimodal fields (pixel_values, image_grid_thw, etc.)\n                for k, v in tokenized.items():\n                    if k not in ("input_ids", "attention_mask"):\n                        multimodal_fields.setdefault(k, []).append(v)\n            # Merge the per-prompt fields so the result matches the single batched `apply_chat_template` call used\n            # when there are no environments: image fields (pixel_values, image_grid_thw, ...) are flattened over\n            # patches/images and concatenated; per-token fields (e.g. token_type_ids) stay batched per prompt.\n            multimodal_fields = {\n                k: torch.cat(v) if isinstance(v[0], torch.Tensor) else [row for prompt_v in v for row in prompt_v]\n                for k, v in multimodal_fields.items()\n            }\n            return prompt_ids, images, multimodal_fields\n\n        # Workaround for a bug in transformers 5.3.0 where some processors (e.g. Qwen2.5-VL) crash on\n        # batched unpadded input (transformers#44514).\n        # Fixed in transformers 5.4.0 (transformers#44563).\n        needs_padding_workaround = Version("5.3.0") <= Version(transformers.__version__) < Version("5.4.0")\n        tokenized = self.processing_class.apply_chat_template(\n            conversation=prompts,\n            tools=self.tools or None,  # `or None`: Llama bug: it renders tool boilerplate for tools=[]\n            chat_template=self.chat_template,\n            add_generation_prompt=True,\n            tokenize=True,\n            return_dict=True,\n            return_tensors=None,  # Pixtral defaults to tensors, which fails on prompts of different lengths (#8853)\n            **({"padding": True} if needs_padding_workaround else {}),\n            **self.chat_template_kwargs,\n        )\n        if needs_padding_workaround:\n            # Unpad input_ids: remove padding tokens using attention_mask to get per-sequence lists\n            prompt_ids = [\n                [tok for tok, m in zip(ids, mask, strict=True) if m]\n                for ids, mask in zip(tokenized["input_ids"], tokenized["attention_mask"], strict=True)\n            ]\n        else:\n            prompt_ids = tokenized["input_ids"]\n        # For VLMs, the processor returns extra multimodal fields (pixel_values, image_grid_thw, etc.)\n        multimodal_fields = {k: v for k, v in tokenized.items() if k not in ("input_ids", "attention_mask")}\n    else:\n        # Pixtral defaults to tensors, which fails on prompts of different lengths (#8853)\n        prompt_ids = self.processing_class(text=prompts, return_tensors=None)["input_ids"]\n        images = None\n        multimodal_fields = {}\n    return prompt_ids, images, multimodal_fields'
 
-# TRL 1.0 to 1.19 tokenize plain-text prompts without return_tensors.
 TRL_119_TEXT = 'self.processing_class(text=prompts)["input_ids"]'
 TRL_120_TEXT = 'self.processing_class(text=prompts, return_tensors=None)["input_ids"]'
 TRL_SOURCE_119 = TRL_SOURCE.replace(TRL_120_TEXT, TRL_119_TEXT)
@@ -32,7 +28,6 @@ TEXTS = ["Hi", "What is the sum of seventeen and twenty five, step by step?"]
 
 
 def _load_edit():
-    """grpo_trainer__tokenize_prompts and its helper from rl_replacements.py, without importing unsloth."""
     src = open(RL_REPLACEMENTS, encoding = "utf-8").read()
     keep = [
         node
@@ -49,7 +44,6 @@ def _load_edit():
 
 
 def _method(source, ns):
-    """Compile a `_tokenize_prompts` source with TRL's module globals."""
     import torch
     import transformers
     from packaging.version import Version
@@ -90,7 +84,6 @@ def test_edit_rewrites_both_tokenize_calls():
         "**_unsloth_prompt_no_padding_kwargs(self.processing_class, self.chat_template_kwargs, needs_padding_workaround),"
         in edited
     )
-    # The no-padding options replace the separate `**self.chat_template_kwargs` expansion of that call.
     assert (
         edited.count("**self.chat_template_kwargs")
         == TRL_SOURCE.count("**self.chat_template_kwargs") - 1
@@ -100,7 +93,6 @@ def test_edit_rewrites_both_tokenize_calls():
         in edited
     )
     assert ns["grpo_trainer__tokenize_prompts"]("_generate", TRL_SOURCE) == TRL_SOURCE
-    # Idempotent and a no-op on TRL main, which already passes padding=False.
     assert ns["grpo_trainer__tokenize_prompts"]("_tokenize_prompts", edited) == edited
     edited_119 = ns["grpo_trainer__tokenize_prompts"]("_tokenize_prompts", TRL_SOURCE_119)
     assert (
@@ -115,7 +107,6 @@ def test_tokenizer_gets_padding_false():
     f = ns["_unsloth_prompt_no_padding_kwargs"]
     assert f(object()) == {"padding": False}
     assert f(object(), {"enable_thinking": False}) == {"enable_thinking": False, "padding": False}
-    # A user's own padding wins; the transformers 5.3 workaround keeps padding=True as TRL had it.
     assert f(object(), {"padding": "longest"}) == {"padding": "longest"}
     assert f(object(), {"enable_thinking": False}, True) == {
         "padding": True,
@@ -169,7 +160,6 @@ def test_gemma4_prompts_come_back_unpadded(gemma4_processor, conversational, trl
     edited_src = ns["grpo_trainer__tokenize_prompts"]("_tokenize_prompts", trl_source)
     edited = _method(edited_src, ns)(_trainer(gemma4_processor, True), prompts)[0]
 
-    # Stock TRL 1.20: the processor's default padding leaves pad tokens in the shorter prompt.
     if tok.pad_token_id not in stock[0]:
         pytest.skip(reason = "this transformers' Gemma 4 processor does not pad by default")
     assert [list(x) for x in edited] == [list(x) for x in solo]
