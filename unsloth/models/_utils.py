@@ -1843,9 +1843,7 @@ def _flex_preferred_attn_impl(
     model_class,
     decoder_impl = "flex_attention",
 ):
-    """`decoder_impl` (flex_attention, or eager on a card without flex) for a _FLEX_PREFERRED_MODELS decoder;
-    SDPA-capable vision towers (no sliding window) keep SDPA. UNSLOTH_VISION_TOWER_SDPA=0 keeps every tower on the
-    decoder's implementation."""
+    """decoder_impl for the decoder, SDPA for SDPA-capable towers (UNSLOTH_VISION_TOWER_SDPA=0 turns that off)."""
     if os.environ.get("UNSLOTH_VISION_TOWER_SDPA", "1").strip() == "0":
         return decoder_impl
     if not _transformers_supports_attn_impl_mapping():
@@ -1869,10 +1867,7 @@ def _flex_preferred_attn_impl(
 
 
 def _pre_ampere_frozen_tower_keeps_eager(model, finetune_vision_layers):
-    """Below Ampere a gemma3 decoder runs eager while its SigLIP tower runs SDPA (resolve_attention_implementation).
-    That pays off when the tower trains (Gemma 3 4B vision QLoRA on a T4: 7.90 -> 6.35 s/step, peak 9.82 -> 9.44 GiB),
-    but with the vision layers frozen it is faster at a higher step peak (3.49 -> 2.54 s/step, 8.60 -> 9.72 GiB), so a
-    frozen tower goes back to eager unless UNSLOTH_VISION_TOWER_SDPA=1 asks for SDPA. Returns whether it changed."""
+    """Frozen tower without flex goes back to eager for lower peak memory (Gemma 3 4B T4: 8.60 GiB eager vs 9.72 GiB SDPA). Returns whether it changed."""
     if finetune_vision_layers or os.environ.get("UNSLOTH_VISION_TOWER_SDPA", "").strip() == "1":
         return False
     config = getattr(model, "config", None)
@@ -1891,7 +1886,7 @@ def _pre_ampere_frozen_tower_keeps_eager(model, finetune_vision_layers):
         if child_config is None or _is_same_config(child_config, text_config):
             continue
         if _config_get(child_config, "_attn_implementation", None) == "sdpa":
-            # Attention layers read config._attn_implementation per call, so this takes effect on the loaded model.
+            # Attention reads config._attn_implementation per call, so this applies to the built model.
             child_config._attn_implementation = "eager"
             changed = True
     return changed
@@ -3905,7 +3900,6 @@ def resolve_attention_implementation(
             # Flex is only a fallback for models that do not support SDPA; without it such models would land on eager.
             attn_impl = _set_attn_impl(config, "flex_attention")
         elif prefers_flex_attention:
-            # A gemma3 decoder without flex (pre-Ampere) runs eager; its SDPA-capable vision tower need not.
             attn_impl = _set_attn_impl(
                 config, _flex_preferred_attn_impl(config, model_class, "eager")
             )

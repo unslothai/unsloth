@@ -99,7 +99,6 @@ def test_text_only_gemma3_is_unchanged(a100):
 
 @pytest.fixture
 def t4(a100, monkeypatch):
-    # Turing: no flex (below Ampere) and gemma3 is SDPA-excluded, so the decoder lands on eager.
     monkeypatch.setattr(_utils, "_flex_attention_gpu_is_supported", lambda: False)
     monkeypatch.setattr(
         _utils.torch.cuda,
