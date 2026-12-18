@@ -33243,10 +33243,8 @@ def _overflow_retry_thresholds(
     """Half the refused prompt, then looser, then the trigger whose prompt budget is one token
     under the refused prompt: a dominant latest turn still gets the older turns dropped.
 
-    ``stated`` is the (prompt tokens, window) the refusal named. Half of a prompt over twice the
-    window is still over it (#24295), so the probes are first tried capped at the auto-compaction
-    trigger for that window, converted into the units ``refused_tokens`` counts in. The uncapped
-    ones follow for a latest turn too large to fit under that trigger by dropping older turns."""
+    ``stated`` (prompt tokens, window) from the refusal caps the probes first at that window's
+    trigger, since half a prompt over twice the window still overflows (#24295)."""
     from core.inference.context_window import prompt_budget
 
     low, high = 1, max(2, 2 * refused_tokens + (max_tokens or 0))
