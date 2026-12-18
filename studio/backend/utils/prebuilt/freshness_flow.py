@@ -381,12 +381,15 @@ def latest_published_release(
     if latest is None:
         if failed_at is not None:
             previous = failed_at.get(repo)
-            hold = (
-                min(previous[1] * 2, RELEASE_FAILURE_CACHE_MAX_SECONDS)
-                if previous
-                else RELEASE_FAILURE_CACHE_TTL_SECONDS
-            )
-            failed_at[repo] = (time.monotonic(), hold)
+            mono_now = time.monotonic()
+            if previous is None:
+                failed_at[repo] = (mono_now, RELEASE_FAILURE_CACHE_TTL_SECONDS)
+            # A failure inside the current hold is the same attempt seen by another waiter.
+            elif mono_now - previous[0] >= previous[1]:
+                failed_at[repo] = (
+                    mono_now,
+                    min(previous[1] * 2, RELEASE_FAILURE_CACHE_MAX_SECONDS),
+                )
         # Keep the last-good disk value rather than poison it with None.
         disk = load_disk_cache(repo, cache_dir())
         if disk:

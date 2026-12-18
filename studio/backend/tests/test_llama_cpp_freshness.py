@@ -256,6 +256,36 @@ def test_consecutive_failures_back_off_until_a_success(monkeypatch):
     assert fr._release_failed_at[repo][1] == fr._flow.RELEASE_FAILURE_CACHE_MAX_SECONDS
 
 
+def test_waiters_sharing_one_failed_fetch_count_one_failure(monkeypatch):
+    barrier = threading.Barrier(5)
+
+    def _fetch(repo, timeout = 5.0):
+        barrier.wait(5)
+        return None
+
+    monkeypatch.setattr(fr, "_fetch_latest_release_tag", _fetch)
+    monkeypatch.setattr(fr._flow, "load_disk_cache", lambda *a: None)
+    workers = [
+        threading.Thread(target = fr.latest_published_release, args = ("unslothai/llama.cpp",))
+        for _ in range(5)
+    ]
+    for w in workers:
+        w.start()
+    for w in workers:
+        w.join(5)
+    assert (
+        fr._release_failed_at["unslothai/llama.cpp"][1]
+        == fr._flow.RELEASE_FAILURE_CACHE_TTL_SECONDS
+    )
+    # A forced read failing inside the hold is not a new streak step either.
+    barrier = threading.Barrier(1)
+    fr.latest_published_release("unslothai/llama.cpp", force_refresh = True)
+    assert (
+        fr._release_failed_at["unslothai/llama.cpp"][1]
+        == fr._flow.RELEASE_FAILURE_CACHE_TTL_SECONDS
+    )
+
+
 def test_latest_published_release_force_refresh_bypasses_failure_ttl(monkeypatch):
     calls = []
 
