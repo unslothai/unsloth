@@ -12534,6 +12534,13 @@ def _spilled_moe_mtp_draft_n_max(model_names: Iterable[Optional[str]]) -> int:
 # A dense hybrid whose KV stepped to spill fewer layers keeps one drafted token (deeper lost decode at 12 GB).
 _SPILLED_DENSE_MTP_DRAFT_N_MAX = 1
 _SPILLED_MOE_NGRAM_N_MAX_DEFAULT = 8
+# ngram-mod's own draft depth (common_params_speculative_ngram_mod::n_max), also what --spec-default sets.
+_NGRAM_MOD_DEFAULT_N_MAX = 64
+# Drafterless spec types: no drafter weights, but in current llama.cpp the target reserves a vocab-wide
+# output row per slot per drafted token (server_output_limits), so they are not free on the GPU.
+_NGRAM_SPEC_TYPES = frozenset(
+    {"ngram", "ngram-mod", "ngram-simple", "ngram-map-k", "ngram-map-k4v", "ngram-cache"}
+)
 # ngram draft depth when the routed experts spill: an integer up to 64 overrides the default 8; off values disable it.
 _SPILLED_MOE_NGRAM_N_MAX_ENV = "UNSLOTH_SPILLED_MOE_NGRAM_N_MAX"
 
@@ -12549,7 +12556,7 @@ def _spilled_moe_ngram_n_max() -> Optional[int]:
     if value < 1:
         return _SPILLED_MOE_NGRAM_N_MAX_DEFAULT
     # ngram-mod's own n-max is 64, so a larger ask means no cap rather than the default.
-    return min(value, 64)
+    return min(value, _NGRAM_MOD_DEFAULT_N_MAX)
 
 
 # Its embedded MTP draft runs a 128-row ubatch: --fit charges 4x less draft compute, one more target layer fits.
@@ -13150,7 +13157,7 @@ def _build_ngram_mod_flags(
     caps: Optional[dict],
     n_match: int = 24,
     n_min: int = 48,
-    n_max: int = 64,
+    n_max: int = _NGRAM_MOD_DEFAULT_N_MAX,
     *,
     chain_with_mtp: bool = False,
 ) -> list[str]:
@@ -27927,8 +27934,12 @@ class LlamaCppBackend:
         n_parallel: int = 1,
         per_device_tensor: bool = False,
         vocab_ceiling: Optional[int] = None,
+        spec_draft_n_max: int = 0,
     ) -> int:
-        """Per-device compute-graph bytes not growing with context; output rows min(ubatch, slots) in newer llama.cpp, else ubatch; MTP verify rows go in MTP reserve."""
+        """Per-device compute-graph bytes not growing with context; output rows min(ubatch, slots) in newer llama.cpp, else ubatch; MTP verify rows go in MTP reserve.
+
+        ``spec_draft_n_max``: a drafterless spec (ngram-mod, --spec-default) raises the rows to
+        min(ubatch, slots * (n_max + 1)), the target's output limit (server_output_limits)."""
         width = self._compute_activation_width()
         n_vocab = self._vocab_size or vocab_ceiling or 0
         if width <= 0 or n_vocab <= 0:
@@ -27942,10 +27953,11 @@ class LlamaCppBackend:
         if self.is_embedding_gguf:
             outputs = (self._embedding_length or 0) * ub * 4
         elif getattr(self, "_reserves_micro_batch_outputs", False):
-            # Before llama.cpp#23861: a row for every micro-batch token, once.
+            # On older llama.cpp builds: a row for every micro-batch token, once.
             outputs = n_vocab * ub * 4
         else:
-            outputs = n_vocab * min(ub, par) * 4
+            rows = par * (1 + spec_draft_n_max) if spec_draft_n_max > 0 else par
+            outputs = n_vocab * min(ub, rows) * 4
         swa_mask = 0
         sliding_window = self._effective_sliding_window()
         if sliding_window > 0:
@@ -27958,6 +27970,23 @@ class LlamaCppBackend:
             conv_in = inner + 2 * (getattr(self, "_ssm_group_count", None) or 1) * state
             recurrent = par * (inner * state + 3 * conv_in) * 4
         return int((activations + outputs + recurrent) * self._COMPUTE_BUFFER_SAFETY + swa_mask)
+
+    def _spec_verify_output_bytes(
+        self,
+        *,
+        n_ubatch: Optional[int] = None,
+        n_parallel: int = 1,
+        spec_draft_n_max: int = 0,
+    ) -> int:
+        """Compute-buffer growth from a drafterless spec's verify rows (llama-server's third sched_reserve)."""
+        if spec_draft_n_max <= 0:
+            return 0
+        kw = {"n_ubatch": n_ubatch, "n_parallel": n_parallel}
+        return max(
+            0,
+            self._estimate_compute_buffer_bytes(**kw, spec_draft_n_max = spec_draft_n_max)
+            - self._estimate_compute_buffer_bytes(**kw),
+        )
 
     def _effective_sliding_window(self) -> int:
         """The sliding window when some layer really slides, else 0. Phi-4-mini
@@ -28281,8 +28310,47 @@ class LlamaCppBackend:
         n_parallel: int = 1,
         swa_full: bool = False,
         rows_gpu_ids: Optional[Iterable[int]] = None,
+        spec_rows_bytes: int = 0,
     ) -> int:
-        """Per-device scratch: KQ mask, dequant; without flash attention, f32 scores and mask."""
+        """Per-device scratch: KQ mask, dequant; without flash attention, f32 scores and mask.
+
+        ``spec_rows_bytes`` (_spec_verify_output_bytes) is added on top, except that on one device
+        the logits rows reuse a quantized cache's f16 K/V copy (they are live only after the last
+        attention layer), so only the excess over that copy is charged."""
+        base = self._compute_buffer_ctx_bytes_base(
+            n_ctx,
+            n_ubatch,
+            cache_type_kv,
+            layer_split = layer_split,
+            flash_attn = flash_attn,
+            n_parallel = n_parallel,
+            swa_full = swa_full,
+            rows_gpu_ids = rows_gpu_ids,
+        )
+        if spec_rows_bytes <= 0 or n_ctx <= 0:
+            return base
+        reused = 0
+        if (
+            not layer_split
+            and _kv_bytes_per_elem(cache_type_kv) < 2.0
+            and getattr(self, "_architecture", None)
+            not in ("deepseek4", "deepseek41", "inkling", *_INKLING2_ARCHS)
+        ):
+            reused = min(spec_rows_bytes, self._attention_dequant_width() * 2 * n_ctx)
+        return base + spec_rows_bytes - reused
+
+    def _compute_buffer_ctx_bytes_base(
+        self,
+        n_ctx: int,
+        n_ubatch: Optional[int] = None,
+        cache_type_kv: Optional[str] = None,
+        *,
+        layer_split: bool = False,
+        flash_attn: bool = True,
+        n_parallel: int = 1,
+        swa_full: bool = False,
+        rows_gpu_ids: Optional[Iterable[int]] = None,
+    ) -> int:
         n_embd = self._embedding_length or 0
         if n_embd <= 0 or n_ctx <= 0:
             return 0
@@ -37118,6 +37186,26 @@ class LlamaCppBackend:
                             flash_attn = planned_flash_attn,
                         )
 
+                    def _spec_rows_n_max() -> int:
+                        # Draft depth whose verify rows no drafter reserve prices: ngram-mod / --spec-default
+                        # (also Auto's stand-in once a drafter is dropped). Read at call time.
+                        if _extra_args_set_spec_type(extra_args):
+                            _named = _accumulated_spec_types(extra_args, env = _spec_env)
+                            _default = any(
+                                _flag_name(str(_a)) == "--spec-default" for _a in extra_args or ()
+                            )
+                            return (
+                                _NGRAM_MOD_DEFAULT_N_MAX
+                                if (_named & _NGRAM_SPEC_TYPES) or _default
+                                else 0
+                            )
+                        if _spec_canon in ("off", "eagle3"):
+                            return 0
+                        if _spec_canon in ("ngram", "ngram-simple", "mtp+ngram"):
+                            return _NGRAM_MOD_DEFAULT_N_MAX
+                        # An engaged drafter's verify rows sit in its own reserve.
+                        return 0 if _mtp_will_engage else _NGRAM_MOD_DEFAULT_N_MAX
+
                     def _cc_bytes(
                         ctx: int,
                         n_gpus: int = 1,
@@ -37125,15 +37213,22 @@ class LlamaCppBackend:
                         cache_type: Optional[str] = None,
                     ) -> int:
                         # Compute growth priced from the LIGHTER KV axis (the heavier scalar hides a paired quantized one); replicated per device; read at call time.
+                        _ub = _ubatch_for_slots(slots) if slots else _effective_ubatch
                         return max(1, n_gpus) * self._compute_buffer_ctx_bytes(
                             ctx,
-                            _ubatch_for_slots(slots) if slots else _effective_ubatch,
+                            _ub,
                             cache_type or _scratch_cache_type_kv,
                             layer_split = n_gpus > 1 and not _pipeline_parallel_off,
                             flash_attn = planned_flash_attn,
                             n_parallel = slots or n_parallel,
                             swa_full = swa_full,
                             rows_gpu_ids = _planned_card_ids() if n_gpus <= 1 else None,
+                            # Drafterless spec verify rows: --fit off launches price nothing else for them.
+                            spec_rows_bytes = self._spec_verify_output_bytes(
+                                n_ubatch = _ub,
+                                n_parallel = slots or n_parallel,
+                                spec_draft_n_max = _spec_rows_n_max(),
+                            ),
                         )
 
                     def _cc_split_extra(
@@ -50669,7 +50764,7 @@ class LlamaCppBackend:
             _force = "force it" if drafter_moe_spill else "force it at a smaller context"
             if caps.get("supports_ngram_mod"):
                 logger.info(
-                    "Auto: %s, so it is dropped and ngram-mod (zero-VRAM) takes its "
+                    "Auto: %s, so it is dropped and ngram-mod (no drafter model) takes its "
                     "place. Choose the drafter in the Speculative Decoding dropdown to %s.",
                     _why,
                     _force,
