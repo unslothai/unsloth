@@ -101,7 +101,7 @@ _CLAUDE_PROMPT_TOKENS = 23_000
 _CLAUDE_LEAN_TOOLS = ("Bash", "Read", "Edit", "Write")
 # The measured stock project prompt with these tools was about 4,000 tokens.
 _CLAUDE_LEAN_PROMPT_TOKENS = 4_500
-# Auto mode checks each command with a ~32,400-token request (Claude Code 2.1.348) plus up to 2,112 of answer and the growing transcript.
+# Auto mode checks a command with ~31.5k tokens plus the transcript (Claude Code 2.1.348) and denies it when that overflows; below this window it soon does, so auto mode is turned off.
 _CLAUDE_AUTO_MODE_TOKENS = 40_000
 _OPENCODE_PROMPT_TOKENS = 7_500
 _OPENCODE_V2_PROMPT_TOKENS = 5_500
@@ -9313,8 +9313,8 @@ def claude(
     )
     if not keep_auto_mode and _claude_auto_mode_overflows(env, user_settings):
         typer.echo(
-            f"Auto mode is off: its safety check does not fit in {int(env['CLAUDE_CODE_MAX_CONTEXT_TOKENS']):,} "
-            "tokens of context, so Claude Code asks before running commands.",
+            f"Auto mode is off: its safety check soon overflows {int(env['CLAUDE_CODE_MAX_CONTEXT_TOKENS']):,} "
+            "tokens of context. Your allow rules apply instead.",
             err = True,
         )
     with _session_config("claude", launch, persist = persist) as config:
