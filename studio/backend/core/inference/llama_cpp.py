@@ -11420,6 +11420,20 @@ _MOE_PROMPT_DOWN_DMA_ENV = "UNSLOTH_MOE_PROMPT_DOWN_DMA"
 _LLAMA_MOE_PROMPT_DOWN_DMA_ENV = "LLAMA_MOE_PROMPT_DOWN_DMA"
 _MOE_PROMPT_UP_DMA_ENV = "UNSLOTH_MOE_PROMPT_UP_DMA"
 _LLAMA_MOE_PROMPT_UP_DMA_ENV = "LLAMA_MOE_PROMPT_UP_DMA"
+# unslothai/llama.cpp#675 fuses the Qwen4 prompt hyper-connection post, RMS norm and q8_1 quantization into one pass
+# (MMQ prompts on Turing+ NVIDIA only, decode untouched, KLD equal to the off-vs-off control). The library keeps it
+# opt-in, so without this every Qwen4 prompt runs the unfused chain: RTX 4060 Ti 16 GB warm 8K nsys under Studio's
+# argv (r13h) holds 730 unfused chains, 254 ms of RMS norm + quantize = 4.7% of the span (RTX 4090: 2.5%).
+# Measured pp8k / pp16k +1.9% (RTX 5070) and +2.1..+7.0% (RTX 5070 Ti). Kill switch: UNSLOTH_QWEN4_HC_PROMPT_FUSE=0.
+# Both Qwen4 prompt pins below: RTX 5070 Ti 16 GB, Studio argv, pp8k / warm pp8k / pp32k +3.1% / +2.8% / +2.6% with both on,
+# greedy text, logprobs and MTP draft acceptance identical. UNSLOTH_QWEN4_PROMPT_PINS=0 turns both off.
+_QWEN4_PROMPT_PINS_ENV = "UNSLOTH_QWEN4_PROMPT_PINS"
+_QWEN4_HC_PROMPT_FUSE_ENV = "UNSLOTH_QWEN4_HC_PROMPT_FUSE"
+_CUDA_HC_PROMPT_FUSE_ENV = "GGML_CUDA_HC_PROMPT_FUSE"
+# unslothai/llama.cpp#688: stream-K MMQ fixup with the same FP32 summation order (logits byte-identical). RTX 5090
+# Qwen4 Studio argv pp8k +3.2% (UD-Q4_K_XL) / +3.6% (UD-IQ3_XXS), decode flat. Off: UNSLOTH_QWEN4_MMQ_FIXUP_FAST=0.
+_QWEN4_MMQ_FIXUP_FAST_ENV = "UNSLOTH_QWEN4_MMQ_FIXUP_FAST"
+_CUDA_MMQ_FIXUP_FAST_ENV = "GGML_CUDA_MMQ_FIXUP_FAST"
 # unslothai/llama.cpp#648: Q8_0 FA kernel for the 3-token GQA-6 D=256 MTP verify; needs >= 8192 cells.
 _QWEN38_VERIFY6_ENV = "UNSLOTH_QWEN38_VERIFY6"
 _CUDA_FA_Q8_VERIFY6_ENV = "GGML_CUDA_FA_Q8_VERIFY6"
@@ -11764,6 +11778,23 @@ def _cuda_pin_env(
         and _argv_moe_cache_auto(cmd)
     ):
         added[_LLAMA_MOE_PROMPT_UP_DMA_ENV] = "1"
+    # Prompt-only, numerics unchanged: resident and spilled Qwen4 alike, once the library reads the switch.
+    if (
+        qwen4
+        and _moe_switch(_QWEN4_PROMPT_PINS_ENV, switch_env) != "off"
+        and _moe_switch(_QWEN4_HC_PROMPT_FUSE_ENV, switch_env) != "off"
+        and _CUDA_HC_PROMPT_FUSE_ENV not in env
+        and _lib_reads_env(lib_dir, _GGML_GPU_LIB_GLOBS["cuda"], _CUDA_HC_PROMPT_FUSE_ENV)
+    ):
+        added[_CUDA_HC_PROMPT_FUSE_ENV] = "1"
+    if (
+        qwen4
+        and _moe_switch(_QWEN4_PROMPT_PINS_ENV, switch_env) != "off"
+        and _moe_switch(_QWEN4_MMQ_FIXUP_FAST_ENV, switch_env) != "off"
+        and _CUDA_MMQ_FIXUP_FAST_ENV not in env
+        and _lib_reads_env(lib_dir, _GGML_GPU_LIB_GLOBS["cuda"], _CUDA_MMQ_FIXUP_FAST_ENV)
+    ):
+        added[_CUDA_MMQ_FIXUP_FAST_ENV] = "1"
     if (
         qwen38_gqa6
         and _extra_args_requests_mtp(cmd, env)
