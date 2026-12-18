@@ -890,6 +890,7 @@ QWEN_TOKENIZER_FAMILIES = [
     "flux.3-klein-base",
     "krea-2",
     "z-image",
+    "minimax-h3-image",
 ]
 
 
@@ -922,7 +923,7 @@ def test_native_qwen_nfc_server_and_override(monkeypatch):
 
 @pytest.mark.parametrize(
     "family,external",
-    [("flux.1", False), ("flux.2-dev", False), ("minimax-h3-image", False), ("z-image", True)],
+    [("flux.1", False), ("flux.2-dev", False), ("z-image", True)],
 )
 def test_native_qwen_nfc_leaves_other_encoders_alone(family, external):
     from dataclasses import replace

@@ -3631,13 +3631,13 @@ _CFG_MINUS_ONE_FAMILIES = ("z-image", "krea-2")
 
 
 def _qwen_nfc_prompt(state: Any, text: Optional[str]) -> Optional[str]:
-    """NFC ``text`` for a Qwen text encoder read by sd.cpp's embedded Qwen2 tokenizer, which skips the NFC normalizer
-    of the checkpoint's tokenizer.json: a decomposed (NFD) paste would otherwise get other token ids. An external
-    tokenizer.json applies its own normalizer. UNSLOTH_SD_CPP_QWEN_NFC=0 sends the prompt unchanged."""
+    """sd.cpp's embedded Qwen2 tokenizer skips the NFC normalizer every Qwen tokenizer.json declares, so a decomposed
+    paste gets other token ids. An external tokenizer.json applies its own. UNSLOTH_SD_CPP_QWEN_NFC=0 disables."""
     if not text or state.files.tokenizer or os.environ.get("UNSLOTH_SD_CPP_QWEN_NFC") == "0":
         return text
     encoders = getattr(state.family, "sd_cpp_text_encoders", None) or ()
-    if not any("qwen" in repo.lower() for repo, _file, _kind in encoders):
+    # The file name too: MiniMax-H3's Qwen3-VL encoder lives in a repo not named after Qwen.
+    if not any("qwen" in f"{repo}/{file}".lower() for repo, file, _kind in encoders):
         return text
     import unicodedata
 
