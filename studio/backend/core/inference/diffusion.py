@@ -65,6 +65,7 @@ from .diffusion_hub_evidence import cached_family
 from .diffusion_init_buffers import install_single_file_fp32_buffers
 from .diffusion_pickle_guard import install_diffusers_pickle_guard, torch_pickle_unsafe
 from .diffusion_step_noise import edit_row_seeds, seeded_scheduler_step
+from .image_color import condition_srgb
 from . import hub_reachability
 from .diffusion_families import (
     SMALL_DIT_BF16_WHEN_RESIDENT,
@@ -178,11 +179,14 @@ from .diffusion_conditioning import (
     match_source_size,
 )
 from .diffusion_ideogram4 import (
+    IDEOGRAM4_COMPONENT_FOLDERS,
     ideogram4_host_plan,
     ideogram4_repo_is_fp8,
+    ideogram_cache_root_enabled,
     load_ideogram4_pipeline,
 )
 from .diffusion_ideogram4_6 import (
+    IDEOGRAM46_COMPONENT_FOLDERS,
     edit_kwargs as ideogram46_edit_kwargs,
     load_ideogram46_pipeline,
     reference_budget_error as ideogram46_reference_budget_error,
@@ -8992,11 +8996,20 @@ class DiffusionBackend:
                 if (
                     not offline
                     and kind == "pipeline"
-                    and getattr(fam, "name", None) == KREA2_FAMILY_NAME
                     and staged
                     and (Path(staged) / "text_encoder" / "config.json").is_file()
                     and Path(staged).name == planned_revisions.get(fetch_base)
-                    and os.environ.get("UNSLOTH_KREA2_STAGED_ONLINE", "1") != "0"
+                    and (
+                        (
+                            getattr(fam, "name", None) == KREA2_FAMILY_NAME
+                            and os.environ.get("UNSLOTH_KREA2_STAGED_ONLINE", "1") != "0"
+                        )
+                        or (
+                            getattr(fam, "name", None)
+                            in (IDEOGRAM4_FAMILY_NAME, IDEOGRAM46_FAMILY_NAME)
+                            and ideogram_cache_root_enabled()
+                        )
+                    )
                 ):
                     kwargs["_krea_staged_dir"] = staged
                 self.load_pipeline(**kwargs)
@@ -13311,10 +13324,15 @@ class DiffusionBackend:
 
                     if pipe is None:
                         if kind == "pipeline":
-                            if fam.name == IDEOGRAM4_FAMILY_NAME:
+                            if fam.name in (IDEOGRAM4_FAMILY_NAME, IDEOGRAM46_FAMILY_NAME):
                                 # ideogram ships the same transformers-5.x Qwen stack as krea; assemble per-component too,
-                                # from the mirror for the same reason. A hosted pre-cast fp8 encoder replaces the dense
-                                # vendor-fp8 one (whose shards the download plan then leaves out), as on krea.
+                                _ideogram_cache_ok = ideogram_cache_root_enabled()
+                                _ideogram_dir = (
+                                    _base_local_dir
+                                    if local_files_only and _ideogram_cache_ok
+                                    else None
+                                )
+                                _ideogram_staged = _krea_staged_dir if _ideogram_cache_ok else None
                                 ideogram_te = te_prequant_pipe_kwargs(
                                     fam,
                                     fetch_base,
@@ -13324,59 +13342,72 @@ class DiffusionBackend:
                                     hf_token = hf_token,
                                     logger = logger,
                                     local_files_only = local_files_only,
-                                    # assembly reads fetch_base (never the staged dir), like krea
-                                    dense_source = fetch_base if local_files_only else None,
+                                    dense_source = _ideogram_dir
+                                    or (fetch_base if local_files_only else None),
+                                    **(
+                                        {"config_source": _ideogram_dir or _ideogram_staged}
+                                        if (_ideogram_dir or _ideogram_staged)
+                                        else {}
+                                    ),
                                 ).get("text_encoder")
                                 self._raise_if_load_cancelled(_load_token)
+                                _ideogram_folders = (
+                                    IDEOGRAM4_COMPONENT_FOLDERS
+                                    if fam.name == IDEOGRAM4_FAMILY_NAME
+                                    else IDEOGRAM46_COMPONENT_FOLDERS
+                                )
+                                if (
+                                    _ideogram_dir is None
+                                    and _ideogram_staged
+                                    and local_pipeline_components_are_complete(
+                                        _ideogram_staged,
+                                        "model_index.json",
+                                        fixed_component_folders = _ideogram_folders,
+                                        excluded_components = ("text_encoder",)
+                                        if ideogram_te is not None
+                                        else (),
+                                    )
+                                ):
+                                    _ideogram_dir = _ideogram_staged
+                                _ideogram_source = _ideogram_dir or fetch_base
+                                _ideogram_local_kw = (
+                                    {"local_files_only": True}
+                                    if local_files_only and _ideogram_cache_ok
+                                    else {}
+                                )
                                 ideogram_fp8_storage = self._ideogram4_fp8_storage(
                                     fam,
-                                    fetch_base,
+                                    _ideogram_source,
                                     dtype,
                                     hf_token = hf_token,
                                     text_encoder_ready = ideogram_te is not None,
                                     lora_active = _has_active_lora(loras),
-                                )
-                                pipe = load_ideogram4_pipeline(
-                                    fetch_base,
-                                    dtype,
-                                    hf_token = hf_token,
-                                    check_cancelled = lambda: self._raise_if_load_cancelled(
-                                        _load_token
-                                    ),
-                                    text_encoder = ideogram_te,
-                                    **({"fp8_storage": True} if ideogram_fp8_storage else {}),
-                                )
-                            elif fam.name == IDEOGRAM46_FAMILY_NAME:
-                                ideogram_te = te_prequant_pipe_kwargs(
-                                    fam,
-                                    fetch_base,
-                                    te_quant_mode = text_encoder_quant,
-                                    target = target,
-                                    dtype = dtype,
-                                    hf_token = hf_token,
-                                    logger = logger,
                                     local_files_only = local_files_only,
-                                    dense_source = fetch_base if local_files_only else None,
-                                ).get("text_encoder")
-                                self._raise_if_load_cancelled(_load_token)
-                                ideogram_fp8_storage = self._ideogram4_fp8_storage(
-                                    fam,
-                                    fetch_base,
-                                    dtype,
-                                    hf_token = hf_token,
-                                    text_encoder_ready = ideogram_te is not None,
-                                    lora_active = _has_active_lora(loras),
                                 )
-                                pipe = load_ideogram46_pipeline(
-                                    fetch_base,
-                                    dtype,
-                                    hf_token = hf_token,
-                                    check_cancelled = lambda: self._raise_if_load_cancelled(
-                                        _load_token
-                                    ),
-                                    text_encoder = ideogram_te,
-                                    fp8_storage = ideogram_fp8_storage,
-                                )
+                                if fam.name == IDEOGRAM4_FAMILY_NAME:
+                                    pipe = load_ideogram4_pipeline(
+                                        _ideogram_source,
+                                        dtype,
+                                        hf_token = hf_token,
+                                        check_cancelled = lambda: self._raise_if_load_cancelled(
+                                            _load_token
+                                        ),
+                                        text_encoder = ideogram_te,
+                                        **_ideogram_local_kw,
+                                        **({"fp8_storage": True} if ideogram_fp8_storage else {}),
+                                    )
+                                else:
+                                    pipe = load_ideogram46_pipeline(
+                                        _ideogram_source,
+                                        dtype,
+                                        hf_token = hf_token,
+                                        check_cancelled = lambda: self._raise_if_load_cancelled(
+                                            _load_token
+                                        ),
+                                        text_encoder = ideogram_te,
+                                        fp8_storage = ideogram_fp8_storage,
+                                        **_ideogram_local_kw,
+                                    )
                             else:
                                 pipe_kwargs = {
                                     "local_files_only": local_files_only,
@@ -17783,10 +17814,11 @@ class DiffusionBackend:
         hf_token: Optional[str],
         text_encoder_ready: bool,
         lora_active: bool,
+        local_files_only: bool = False,
     ) -> bool:
         """Whether this Ideogram 4 assembly keeps the DiTs' fp8 Linears stored; raises the host RAM refusal.
         ``text_encoder_ready``: the hosted pre-cast encoder is already built (and counted in the host reading)."""
-        if not ideogram4_repo_is_fp8(str(source), hf_token):
+        if not ideogram4_repo_is_fp8(str(source), hf_token, local_files_only = local_files_only):
             return False
         table = family_bf16_components_gb(fam, fam.base_repo)
         if table is None:
@@ -19753,8 +19785,12 @@ class DiffusionBackend:
                         init_pil, ref_extra = images_in[0], images_in[1:]
                     else:
                         # RGB for the instruction editors; the layered VAE reads the alpha as a fourth channel.
-                        init_pil = decode_b64_image(
-                            init_image, mode = getattr(fam, "condition_image_mode", "RGB") or "RGB"
+                        init_pil = condition_srgb(
+                            decode_b64_image(
+                                init_image,
+                                mode = getattr(fam, "condition_image_mode", "RGB") or "RGB",
+                            ),
+                            in_place = True,
                         )
                 elif requested_workflow == "edit":
                     if not (
@@ -19784,13 +19820,17 @@ class DiffusionBackend:
                 elif mask_image is not None and init_image is not None:
                     workflow = "inpaint"
                     pipe = self._workflow_pipe(state, fam.inpaint_pipeline_class, workflow)
-                    init_pil = decode_b64_image(init_image, mode = "RGB")
+                    init_pil = condition_srgb(
+                        decode_b64_image(init_image, mode = "RGB"), in_place = True
+                    )
                     mask_pil = decode_b64_image(mask_image, mode = "L")
                 elif init_image is not None and upscale is not None and upscale > 1.0:
                     # Upscale (hires fix): enlarge with Lanczos, then re-run img2img at low strength to add detail.
                     workflow = "upscale"
                     pipe = self._workflow_pipe(state, fam.img2img_pipeline_class, workflow)
-                    init_pil = decode_b64_image(init_image, mode = "RGB")
+                    init_pil = condition_srgb(
+                        decode_b64_image(init_image, mode = "RGB"), in_place = True
+                    )
                     iw, ih = init_pil.size
                     # Cap factor, then longest side 2048; round to 16 (VAE downsample + patch).
                     factor = max(1.0, min(float(upscale), 4.0))
@@ -19834,7 +19874,9 @@ class DiffusionBackend:
                 elif init_image is not None:
                     workflow = "img2img"
                     pipe = self._workflow_pipe(state, fam.img2img_pipeline_class, workflow)
-                    init_pil = decode_b64_image(init_image, mode = "RGB")
+                    init_pil = condition_srgb(
+                        decode_b64_image(init_image, mode = "RGB"), in_place = True
+                    )
                 else:
                     workflow = "txt2img"
                 ref_resolution = None

@@ -211,7 +211,7 @@ function HeadingRow({
             requestAnimationFrame(() => (e.target as HTMLInputElement).blur());
           }
         }}
-        className="-mx-1.5 min-w-0 flex-1 rounded-md bg-transparent px-1.5 py-1 font-medium text-muted-foreground text-ui-14 outline-none transition-colors hover:bg-muted focus:bg-muted focus:text-foreground"
+        className="min-w-0 flex-1 rounded-full bg-transparent px-3 py-1.5 font-medium text-muted-foreground text-ui-14 outline-none transition-colors hover:bg-muted focus:bg-muted focus:text-foreground"
       />
       <button
         type="button"
@@ -272,7 +272,7 @@ export function ChatMenuOrderList({
   return (
     <div
       data-testid="chat-menu-order"
-      className="flex flex-col rounded-lg border border-border/70 p-1"
+      className="flex flex-col rounded-lg border border-border/70 p-2.5"
     >
       <button
         type="button"
