@@ -454,6 +454,37 @@ def test_auto_keeps_a_quarter_of_the_card_to_train(monkeypatch, fake, capsys):
     assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(forced)])) == 1
 
 
+@pytest.mark.parametrize("hidden, prepared", [(1024, 0), (2048, 1), (2560, 1), (None, 1)])
+def test_auto_skips_models_below_the_int8_hidden_floor(monkeypatch, fake, hidden, prepared):
+    # Qwen3-0.6B (hidden 1024): the codes cost a byte per weight and the int8 GEMMs were measured slower there, as
+    # for the 16-bit int8 LoRA base, so auto keeps the packed path; an unknown width is not refused.
+    fake.min_hidden = lambda device = None: 2048
+    _auto(monkeypatch, (7, 5), 1 << 40, total = 16 << 30)
+    base = _packed_linear(prepared = False)
+    model = nn.ModuleList([_Lora(base)])
+    model.config = types.SimpleNamespace(hidden_size = hidden)
+    assert gp.prepare_gguf_int8(model) == prepared
+    assert fake.calls == (["quantize"] if prepared else [])
+    assert type(base.mxfp4_quant_state()) is (
+        gp.GgufInt8PackedState if prepared else gp.GgufPackedState
+    )
+    assert "_unsloth_gguf_packed_home" not in base.__dict__  # blocks stay put (CPU stand-in)
+    if not prepared:
+        # UNSLOTH_GGUF_LORA_INT8=1 still forces a narrow model.
+        monkeypatch.setattr(gp, "_GGUF_LORA_INT8_AUTO", False)
+        assert gp.prepare_gguf_int8(model) == 1
+
+
+def test_auto_hidden_floor_reads_the_config_through_wrappers(monkeypatch, fake):
+    fake.min_hidden = lambda device = None: 2048
+    _auto(monkeypatch, (8, 9), 1 << 40)
+    inner = nn.ModuleList([_Lora(_packed_linear(prepared = False))])
+    inner.config = types.SimpleNamespace(text_config = types.SimpleNamespace(hidden_size = 1024))
+    wrapper = nn.Module()
+    wrapper.base_model = inner
+    assert gp.prepare_gguf_int8(wrapper) == 0
+
+
 @pytest.mark.parametrize("capability", [(12, 0), (12, 1)])
 @pytest.mark.parametrize("free_gib, prepared", [(16, 1), (7, 0)])
 def test_auto_on_consumer_blackwell_keeps_the_memory_margin(
