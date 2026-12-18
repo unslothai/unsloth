@@ -48,11 +48,9 @@ interface TileJob {
   color: string;
 }
 
-// Every tile paints in one batch: all layout reads, then all canvas writes. Painting each tile in
-// its own layout effect alternated a read with a resize, so a list of N tiles ran N layouts.
+// Tiles paint in one batch, all reads before any write: one layout effect per tile forced N layouts.
 const liveTiles = new Map<HTMLCanvasElement, TileJob>();
 const queuedTiles = new Set<HTMLCanvasElement>();
-// What each canvas last painted: a repaint with the same inputs would draw the same pixels.
 const paintedTiles = new WeakMap<HTMLCanvasElement, string>();
 let tileFlushQueued = false;
 let tileFontWait = false;

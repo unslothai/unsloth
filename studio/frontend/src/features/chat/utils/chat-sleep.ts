@@ -99,8 +99,6 @@ const WAKE_TIME = { hour: "numeric", minute: "2-digit", calendar: "gregory" } as
 const WAKE_WEEKDAY = { weekday: "short", ...WAKE_TIME } as const;
 const WAKE_DATE = { month: "short", day: "numeric", ...WAKE_TIME } as const;
 
-// Cached formatters: the sidebar formats every row's presets on each render, and building one
-// costs far more than formatting. The cache drops them when the OS time zone changes.
 export function formatWakeTime(at: number, now: number, locale?: string): string {
   const date = new Date(at);
   const today = new Date(now);

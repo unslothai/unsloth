@@ -3472,8 +3472,6 @@ async def get_gguf_variants_answer(
         configured_cache_key(),
     )
     try:
-        # One scan memo per answer, as the inventory scans have: its lookups resolve the same
-        # Studio and cache roots hundreds of times, ~4 ms of a ~9 ms local listing.
         answer = await _shared_variants_scan(
             inflight_key, in_scan_memo(_compute_with_cleanables), offline = bool(offline)
         )

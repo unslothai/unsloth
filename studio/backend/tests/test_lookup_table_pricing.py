@@ -292,7 +292,6 @@ class TestHeaderScan:
         assert glt.local_lookup_table_bytes(first) == want
 
     def test_a_non_lazy_architecture_reads_only_its_first_key(self, tmp_path, monkeypatch):
-        # A tokenizer-sized header: the scan must answer from the architecture key alone.
         path = _write(
             tmp_path / "llama.gguf",
             _header("llama", [(f"blk.{i}.w", [4096, 4096], F16) for i in range(4000)]),

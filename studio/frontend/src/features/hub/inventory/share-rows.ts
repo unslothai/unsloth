@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Whether two parsed JSON values are equal: the same keys and values, arrays in order. */
 export function jsonEqual(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) {
     return true;
@@ -45,11 +44,7 @@ export function jsonEqual(a: unknown, b: unknown): boolean {
   return true;
 }
 
-/**
- * `next`, reusing each row of `prev` it equals at the same index, and `prev` itself when no row
- * changed. A refresh that finds the inventory as it was then changes no reference that a memo,
- * an effect or a memoized row keys on, so nothing re-renders or re-reads for it.
- */
+/** `next`, reusing each equal row of `prev` and `prev` itself when none changed, so an unchanged refresh re-renders nothing. */
 export function shareRows<Rows extends readonly unknown[]>(
   prev: Rows,
   next: Rows,

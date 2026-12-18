@@ -181,9 +181,7 @@ def header_of_local(path: str) -> tuple[Optional[str], dict[str, int]]:
 def _lookup_header_of_local(
     path: str, arch_only: bool = False
 ) -> tuple[Optional[str], dict[str, int]]:
-    """``header_of_local`` for the lookup scan, which needs tensors only from a lazily read
-    architecture: any other answers from its first key, read in ~64 KiB where a full header
-    with its tokenizer runs to megabytes."""
+    """``header_of_local`` that reads the full header only for a lazily read architecture."""
     with open(path, "rb") as f:
         size = os.fstat(f.fileno()).st_size
 
