@@ -26,7 +26,12 @@ CONFIGURED = "org/model-GGUF:Q4_K_M"
 class Studio:
     """What Studio serves: nothing, a model loading, or a model ready."""
 
-    def __init__(self, model = None, load_s: float = 0.4, fails: str = "") -> None:
+    def __init__(
+        self,
+        model = None,
+        load_s: float = 0.4,
+        fails: str = "",
+    ) -> None:
         self.model = model
         self.loading = False
         self.load_s = load_s
@@ -53,7 +58,13 @@ class Studio:
         return True, ""
 
 
-async def _start(monkeypatch, tmp_path, fake, studio: Studio, model = None):
+async def _start(
+    monkeypatch,
+    tmp_path,
+    fake,
+    studio: Studio,
+    model = None,
+):
     import core.inference.llama_keepwarm as keepwarm
 
     monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "projects"))
