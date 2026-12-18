@@ -315,7 +315,6 @@ def test_a_stop_between_chunks_ends_the_decode(monkeypatch, stream, at):
     with torch.inference_mode(), uint8_video_frames(pipe), _open(pipe).hooks():
         with _h3_decode_stop(pipe, lambda: seen.append(len(calls))):
             pipe(z)
-    # checked before and after every clip: the decoder calls each clip took
     boundaries = sorted(set(seen))
     assert boundaries[0] == 0 and len(boundaries) > 3
     stop_at = boundaries[1] if at == "first" else boundaries[-1]
@@ -334,12 +333,10 @@ def test_a_stop_between_chunks_ends_the_decode(monkeypatch, stream, at):
         with torch.inference_mode(), uint8_video_frames(pipe), hooks:
             with _h3_decode_stop(pipe, check_cancel):
                 pipe(z)
-    # no decoder call after the Stop, and the stream file is gone
     assert len(calls) == stop_at
     if stream != "none":
         assert not os.path.exists(session.path)
     else:
         session.close()
     assert "_decode_clip" not in vars(vae) and "_decode" not in vars(vae)
-    # the next render through the same VAE is the full, unchanged clip
     assert torch.equal(_render(pipe, _open(pipe), z), reference)

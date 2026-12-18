@@ -1950,7 +1950,6 @@ def _scheduler_step_progress(
 
 @contextlib.contextmanager
 def _h3_decode_stop(pipe: Any, check_cancel: Any):
-    """Check between temporal chunks in both the stock loop and the uint8 sink."""
     vae = getattr(pipe, "vae", None)
     original = getattr(vae, "_decode_clip", None)
     if not callable(original):
@@ -19384,7 +19383,6 @@ class VideoBackend:
                 )
 
                 def _check_cancel(_done: int = 0) -> None:
-                    # The modular pipeline has no cooperative _interrupt.
                     if cancel.is_set():
                         raise _VideoGenerationCancelled()
 
