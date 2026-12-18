@@ -595,7 +595,6 @@ def test_stop_serial_image_waiting_stops_every_own_request_and_no_other_account(
                 await _until(lambda: tasks[0].done() and tasks[2].done())
                 assert waiting() == [ALICE_ACCT.account_id]
                 assert not tasks[1].done()
-                # Alice's own Stop in the same state only touches Alice.
                 assert [owner for owner, _ in getattr(inference, "_serial_image_stops", [])] == [
                     ALICE_ACCT.account_id
                 ]

@@ -58704,7 +58704,7 @@ def _plain_txt2img(request: DiffusionGenerateRequest, enhancement: Any, detailer
     )
 
 
-# Direct Images-page calls can wait for another account's generation slot without joining a batch.
+# Direct Images-page runs waiting for another account's slot, outside any batch.
 _serial_image_stops: list[tuple[str, Any]] = []
 
 
@@ -60303,7 +60303,7 @@ async def cancel_diffusion_generation(
     grids = _stop_batched_image_work() or grids
     if account_access.generation_is_foreign("diffusion"):
         if not account_access.generation_is_mine("diffusion"):
-            # The slot belongs to someone else. Stop only this account's waiting page requests.
+            # Stop only this account's waiting page requests.
             for owner, stopped in _serial_image_stops:
                 if owner == current_account_id():
                     stopped.set()
