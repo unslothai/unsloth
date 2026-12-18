@@ -511,8 +511,11 @@ export function ConnectorsPage() {
       // The form the user is looking at shows the error itself; a toast is for when they have moved on.
       // A detail view of a row just undone has nothing left to show the error in.
       const shown = viewRef.current.kind !== "list" && !(initialRevision && viewRef.current.kind === "detail");
-      if (mounted.current && stillThere() && shown) setConnectError(result.error);
-      else if (result.error) toast.error(t("settings.connectors.failed"), { description: result.error });
+      if (mounted.current && stillThere() && shown) {
+        // The connect form reads its failed attempt directly. Cleanup may finish
+        // after the user edits the address and clears that attempt.
+        if (viewRef.current.kind !== "connect") setConnectError(result.error);
+      } else if (result.error) toast.error(t("settings.connectors.failed"), { description: result.error });
     },
     [loadLocal, loadTools, recordProbe, reload, resetConnection, t],
   );

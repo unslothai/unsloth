@@ -387,7 +387,13 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
                     value={values.url}
                     placeholder="https://example.com/mcp"
                     spellCheck={false}
-                    onChange={(event) => set({ url: event.target.value })}
+                    onChange={(event) => {
+                      const next = event.target.value;
+                      if (signIn?.status === "failed" && completeConnectorUrl(next) !== url) {
+                        onCancelSignIn();
+                      }
+                      set({ url: next });
+                    }}
                     className="h-10 font-mono text-sm"
                   />
                   {invalidUrl && (
