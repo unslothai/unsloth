@@ -13,6 +13,26 @@ import pytest
 from core.inference import diffusion as dmod
 from core.inference import diffusion_memory as mem
 from core.inference.diffusion import DiffusionBackend, _LoadingState
+from utils.hardware import hardware as hw
+
+_DETECTED = (
+    "IS_ROCM",
+    "DEVICE",
+    "CHAT_ONLY",
+    "CHAT_ONLY_REASON",
+    "CHAT_ONLY_DETAIL",
+    "CHAT_ONLY_MISMATCH_VENDORS",
+    "_CPU_TRAINING_REASON",
+    "_MLX_BLOCKERS_MEASURED",
+)
+
+
+@pytest.fixture(autouse = True)
+def _restore_hardware_detection(monkeypatch):
+    # A detection pass under the fake ROCm torch sets IS_ROCM for every later test in the run.
+    for name in _DETECTED:
+        if hasattr(hw, name):
+            monkeypatch.setattr(hw, name, getattr(hw, name))
 
 
 def _torch(hip):
