@@ -135,7 +135,6 @@ function usePaletteNameOf(): (id: ColorThemeId) => string {
     );
 }
 
-/** The current color theme's display name. */
 export function usePaletteName(): string {
   const nameOf = usePaletteNameOf();
   return nameOf(usePalette().palette);

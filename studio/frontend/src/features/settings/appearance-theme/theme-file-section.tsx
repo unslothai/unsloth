@@ -465,7 +465,6 @@ function PasteForm({ onParsed }: { onParsed: (parsed: Parsed) => void }) {
             setText(e.target.value);
             setInvalid(false);
           }}
-          // A paste of a whole theme goes straight to the preview.
           onPaste={(e) => {
             const pasted = e.clipboardData.getData("text");
             if (text.trim() === "" && parseThemeCode(pasted).ok) {
