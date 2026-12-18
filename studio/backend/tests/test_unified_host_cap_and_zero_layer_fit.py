@@ -32,7 +32,9 @@ def _env(monkeypatch):
         monkeypatch.delenv(k, raising = False)
     monkeypatch.setattr(LlamaCppBackend, "_INTEGRATED_CUDA_IDS", {})
     # A 128 GB host: the carve-out credit reads total RAM, which must not follow the test machine.
-    monkeypatch.setattr(LlamaCppBackend, "_total_system_memory_mib", staticmethod(lambda: 128 * 1024))
+    monkeypatch.setattr(
+        LlamaCppBackend, "_total_system_memory_mib", staticmethod(lambda: 128 * 1024)
+    )
 
 
 def _plan(tmp_path, monkeypatch, box, host_mib):
@@ -311,7 +313,9 @@ def test_a_vulkan_bios_carve_out_is_not_capped_by_os_ram(tmp_path, monkeypatch):
 
 def test_integrated_cuda_above_total_ram_stays_capped_by_the_host(tmp_path, monkeypatch):
     # A Windows N1X driver reads 112 GB free on a 64 GB host: no carve-out, so no credit.
-    monkeypatch.setattr(LlamaCppBackend, "_total_system_memory_mib", staticmethod(lambda: 64 * 1024))
+    monkeypatch.setattr(
+        LlamaCppBackend, "_total_system_memory_mib", staticmethod(lambda: 64 * 1024)
+    )
     box = dict(m.SPARK, memory = [(0, 112_000, 0)], ram_gib = 64)
     _cmd, fit_target = _plan(tmp_path, monkeypatch, box, 40_000)
     assert 112_000 - fit_target <= 40_000 - 2048
