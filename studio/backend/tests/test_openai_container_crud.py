@@ -220,12 +220,21 @@ def test_external_chat_explicit_key_honors_edited_target(monkeypatch):
     class ClientReached(Exception):
         pass
 
+    # Only the saved first-token limit may apply; routing, headers and key stay on the request.
     monkeypatch.setattr(
         inf_mod.providers_db,
         "get_provider",
-        lambda _provider_id: (_ for _ in ()).throw(
-            AssertionError("explicit keys must not bind saved metadata")
-        ),
+        lambda _provider_id: {
+            "provider_type": "openai",
+            "base_url": "https://saved.example/v1",
+            "display_name": "Saved",
+            "is_enabled": True,
+            "api_type": "responses",
+            "extra_headers": {"X-Saved": "1"},
+            "reasoning_config": {"dialect": "openai"},
+            "request_usage": True,
+            "first_token_timeout_minutes": 45,
+        },
     )
     monkeypatch.setattr(
         inf_mod,
@@ -254,6 +263,7 @@ def test_external_chat_explicit_key_honors_edited_target(monkeypatch):
         "base_url": "https://new.example/v1",
         "api_key": "replacement-key",
         "api_type": "chat_completions",
+        "first_token_timeout_minutes": 45,
     }
 
 
