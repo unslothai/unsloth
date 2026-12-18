@@ -116,6 +116,31 @@ class _Rows:
     __slots__ = ("rotary_emb", "tails", "__weakref__")
 
 
+def _layout_rope(rope: Any, shapes: list, mask: Any, device: Any) -> Any:
+    # A block consumes h*w tokens but advances the frame by max(h, w). Count the last
+    # advance too, so this bounds even a layout with text after the target.
+    positive = mask.numel()
+    negative = 0
+    for _, h, w in shapes:
+        positive += max(h, w) - h * w
+        negative = max(negative, (max(h, w) + 1) // 2)
+    if positive <= 8192 and negative <= 1024:
+        return rope(shapes, mask, device = device)
+
+    # Diffusers concatenates [0, 8192) and [-1024, 0). Positive indices from
+    # 8192 silently read negative phases before 9216 finally goes out of range.
+    # Extend only this layout, keeping the module and its signed tail intact.
+    import copy
+
+    import torch
+
+    local = copy.copy(rope)
+    with torch.device("cpu"):
+        indices = torch.cat((torch.arange(positive), torch.arange(-negative, 0)))
+        local.freqs = [rope.rope_params(indices, dim, rope.theta) for dim in rope.axes_dim]
+    return local(shapes, mask, device = device)
+
+
 def _build_layout(model: Any, mod: Any, img_mask: Any, shapes: list, device: Any) -> _Layout:
     import torch
 
@@ -125,7 +150,7 @@ def _build_layout(model: Any, mod: Any, img_mask: Any, shapes: list, device: Any
     lay.total = int(lay.image_pad_mask.shape[0])
     lay.image_positions = lay.image_pad_mask.nonzero(as_tuple = True)[0]
     lay.text_positions = (~lay.image_pad_mask).nonzero(as_tuple = True)[0]
-    lay.rotary_emb = model.pos_embed(shapes, lay.image_pad_mask, device = device)
+    lay.rotary_emb = _layout_rope(model.pos_embed, shapes, lay.image_pad_mask, device)
     lay.image_ids, lay.target_token_mask = model.build_token_metadata(lay.image_pad_mask, shapes)
     lay.prefix_len = int((~lay.target_token_mask).sum())
     # Decode steps read rows [prefix_len:] only; all-image tails never need the text projection.
@@ -351,7 +376,9 @@ def _layout_for(
 
 def _row_table(model: Any, lay: _Layout, shapes: list, joint_valid: Any, device: Any) -> Any:
     table = lay.rotary_emb.clone()
-    table[joint_valid] = model.pos_embed(shapes, lay.image_pad_mask[joint_valid], device = device)
+    table[joint_valid] = _layout_rope(
+        model.pos_embed, shapes, lay.image_pad_mask[joint_valid], device
+    )
     return table
 
 
