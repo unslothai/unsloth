@@ -508,6 +508,7 @@ from .diffusion_te_prequant import (
     _is_fp8_te_name,
     cached_te_pick_scope,
     fp16_te_pick_scope,
+    reuse_hosted_encoder_files,
     supplied_component_pipe_kwargs,
     te_prequant_pipe_kwargs,
 )
@@ -8974,6 +8975,8 @@ class DiffusionBackend:
 
             def _prefetch_and_load(offline: bool) -> None:
                 kwargs["local_files_only"] = offline
+                if not offline and fetch_te_files:
+                    reuse_hosted_encoder_files(fetch_te_files, hub_cache_dir(), cancel_event)
                 hosted_token = (
                     _HOSTED_PREFETCH_FILES.set(
                         (
