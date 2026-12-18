@@ -5124,8 +5124,7 @@ def _patch_trainer_marks_models(Trainer):
 
 _patch_trainer_marks_models(transformers.trainer.Trainer)
 
-# transformers < 5.27.1: a length-less dataloader that ends mid accumulation window leaks its last batches' gradients
-# into the next epoch. Step on every window's last batch (UNSLOTH_GA_WINDOW_SYNC=0 to disable).
+# Backport for transformers < 5.27.1 (UNSLOTH_GA_WINDOW_SYNC=0 disables).
 from ._ga_window_sync import patch_trainer_short_window_sync as _patch_trainer_short_window_sync
 
 _patch_trainer_short_window_sync(transformers.trainer.Trainer)

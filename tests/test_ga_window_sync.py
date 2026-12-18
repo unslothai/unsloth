@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A dataloader without a length that runs out mid gradient accumulation window: every window gets its own optimizer
-step and no gradient leaks into the next epoch (transformers before 5.27.1 carried the leftover batches over).
-CPU only: a one-parameter model whose per-batch gradient is the batch value."""
-
 import importlib.util
 import inspect
 import pathlib
@@ -26,7 +22,6 @@ def _load():
     return module
 
 
-# The window loop as transformers 4.57 (_inner_training_loop), 5.26 (_run_epoch) and 5.27.1 (fixed) write it.
 LOOP_457 = """
 for _ in range(total_updates):
     for i, inputs in enumerate(batch_samples):
@@ -96,7 +91,7 @@ def test_iterable_dataset_short_window_does_not_leak():
         pass
 
     module = _load()
-    # Importing unsloth (as a test session does) has already patched Trainer: then there is nothing left to patch.
+    # An unsloth import may already have patched Trainer._run_epoch; then this patch is a no-op.
     already = getattr(Trainer._run_epoch, "_unsloth_ga_window_sync", False)
     original = getattr(Trainer._run_epoch, "_unsloth_original", Trainer._run_epoch)
     upstream_fixed = bool(module._ALREADY_SYNCED.search(inspect.getsource(original)))
@@ -134,7 +129,7 @@ def test_iterable_dataset_short_window_does_not_leak():
         _Trainer(
             model = _OneParam(), args = args, train_dataset = _Batches(), callbacks = [_Grads()]
         ).train()
-    # 10 batches per epoch in windows of 4, 4, 2; each micro-batch loss is divided by its window's batch count.
+    # Windows of 4, 4, 2 over 10 batches: each micro-batch loss is divided by its window's batch count.
     assert grads == [2.5, 6.5, 9.5] * 2, (transformers.__version__, grads)
 
 
