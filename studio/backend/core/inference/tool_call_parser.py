@@ -1589,11 +1589,7 @@ _STREAM_XML_PREFIX = (
     _STREAM_SCAN_FAST and os.environ.get("UNSLOTH_STUDIO_STREAM_XML_PREFIX", "1").strip() != "0"
 )
 _STREAM_XML_FUNCTION = re.compile(r"<function(?=[=\s])")
-# Python reprs like <function f at 0x...> cannot open calls. After one
-# whitespace, wait for name=" before falling back. A second whitespace
-# admits arbitrary separator runs. The longest decision spans 16 characters,
-# within both scanners' overlaps even when split one character at a time.
-# UNSLOTH_STUDIO_STREAM_FUNCTION_REPR=0 restores the plain <function(?=[=\s]) scan.
+# Reprs like <function f at 0x...> are not calls. Decisions span ≤16 chars, within scanner overlap.
 _STREAM_FUNCTION_REPR = os.environ.get("UNSLOTH_STUDIO_STREAM_FUNCTION_REPR", "1").strip() != "0"
 _STREAM_XML_FUNCTION_REPR = re.compile(r'<function(?==|\s(?:\s|name="))')
 _STREAM_XML_TOOL_CALL = re.compile(r"<tool_call(?=>|\|>)")
