@@ -24,6 +24,7 @@ def isolated_auth_db(tmp_path, monkeypatch):
     monkeypatch.setattr(storage, "_BOOTSTRAP_PW_PATH", tmp_path / ".bootstrap_password")
     monkeypatch.setattr(storage, "_bootstrap_password", None)
     monkeypatch.setattr(storage, "_api_key_pbkdf2_salt_cache", None)
+    monkeypatch.setattr(storage, "_identity_secret_cache", None)
     storage._reset_api_key_hash_cache()
     yield
     storage._reset_api_key_hash_cache()
@@ -86,6 +87,21 @@ def test_revoked_key_rejected():
         expires_at = iso_from_now(days = 1),
     )
     storage.revoke_api_key(storage.DEFAULT_ADMIN_USERNAME, int(row["id"]))
+    assert storage.validate_api_key(raw) is None
+
+
+def test_recovery_requires_the_matching_credential_even_for_the_same_name():
+    seed_user()
+    raw, row = storage.create_api_key(
+        username = storage.DEFAULT_ADMIN_USERNAME, name = "Claude Desktop"
+    )
+
+    other, _ = storage.create_api_key(
+        username = storage.DEFAULT_ADMIN_USERNAME, name = "Claude Desktop"
+    )
+    assert not storage.revoke_matching_api_key(int(row["id"]), other)
+    assert storage.validate_api_key(raw) is not None
+    assert storage.revoke_matching_api_key(int(row["id"]), raw)
     assert storage.validate_api_key(raw) is None
 
 
@@ -197,3 +213,33 @@ def test_create_api_key_route_stores_tz_aware_expiry():
     parsed = _dt.fromisoformat(row["expires_at"])
     assert parsed.tzinfo is not None
     assert storage.validate_api_key(raw) == storage.DEFAULT_ADMIN_USERNAME
+
+
+def test_desktop_key_after_password_reset(tmp_path, monkeypatch):
+    from unsloth_cli.commands import studio
+    from routes import claude_desktop as route
+
+    seed_user()
+    monkeypatch.setattr(studio, "STUDIO_HOME", tmp_path)
+    monkeypatch.setattr(route.desktop, "root", lambda: tmp_path / "Claude-3p")
+    monkeypatch.setattr(route.desktop, "pids", lambda: [])
+    raw, row = storage.create_api_key(
+        username = storage.DEFAULT_ADMIN_USERNAME, name = "Claude Desktop"
+    )
+    key_id = int(row["id"])
+    proof = storage.desktop_key_proof(key_id, raw)
+    route.desktop.connect("http://127.0.0.1:8888", raw, "model", key_id = key_id, key_proof = proof)
+    conn = storage.get_connection()
+    try:
+        studio._cli_update_password(
+            conn, storage.DEFAULT_ADMIN_USERNAME, "new-password-123", revoke_api_keys = True
+        )
+    finally:
+        conn.close()
+    assert not storage.revoke_matching_api_key(key_id, raw)
+    with monkeypatch.context() as foreign:
+        foreign.setattr(storage, "_identity_secret_cache", secrets.token_bytes(32))
+        assert not storage.revoke_matching_api_key(key_id, raw, proof)
+    assert not storage.revoke_matching_api_key(key_id, raw + "changed", proof)
+    route._disconnect(False)
+    assert not route.desktop.connected()
