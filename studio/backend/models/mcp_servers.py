@@ -59,7 +59,6 @@ class McpServerCreate(BaseModel):
 
 
 class McpServerUpdate(BaseModel):
-    # Apply changes to the latest row, even when another settings tab saved first.
     disable_tools: DisabledTools = Field(default_factory = list)
     enable_tools: DisabledTools = Field(default_factory = list)
     display_name: Optional[str] = None

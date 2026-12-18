@@ -57,7 +57,7 @@ function openPlaceholderPopup(title: string, connectorId?: string): SignInPopup 
   if (isTauri) return null;
   const left = Math.max(0, window.screenX + (window.outerWidth - POPUP_WIDTH) / 2);
   const top = Math.max(0, window.screenY + (window.outerHeight - POPUP_HEIGHT) / 2);
-  // Chromium can't close a cross-origin popup whose opener was severed, so keep a sandboxed opener; it also blocks navigating Studio.
+  // Chromium cannot close a cross-origin popup whose opener was severed, so Notion and custom apps keep a sandboxed iframe as opener.
   let frame: HTMLIFrameElement | undefined;
   const custom = connectorId === "custom";
   if (custom || connectorId === "notion") {

@@ -348,7 +348,7 @@ export function ConnectorsPage() {
     return () => window.clearInterval(timer);
   }, [loadLocal, view.kind]);
 
-  // Expiry and revocation happen without a settings mutation, so poll local auth status; never probe providers.
+  // Expiry and revocation happen without a settings mutation; poll local auth status only, never providers.
   const hasOAuth = listed.some((server) => server.use_oauth);
   useEffect(() => {
     if (!hasOAuth) return;
@@ -365,7 +365,6 @@ export function ConnectorsPage() {
         const names = next.accounts ?? {};
         setAccounts((old) => JSON.stringify(old) === JSON.stringify(names) ? old : names);
       } catch {
-        // Keep the last known status until the next successful read.
       } finally {
         pending = false;
       }
@@ -453,7 +452,6 @@ export function ConnectorsPage() {
         } else {
           recordProbe(server.id, probe);
           if (result.ok) void loadTools(server.id);
-          // Discovery returns schemas. Tool permissions live on the server row.
           if (!quiet) void reload();
         }
         if (!quiet && !result.ok) {
@@ -600,7 +598,6 @@ export function ConnectorsPage() {
     }));
     await withBusy(server.id, async () => {
       try {
-        // Bulk actions apply to every visible tool, even if another tab changed one.
         const names = edits.tools?.map((tool) => tool.name);
         const change = names
           ? edits.enabled ? { enableTools: names } : { disableTools: names }

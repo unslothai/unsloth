@@ -23,7 +23,6 @@ function notifyMutation(): void {
     try {
       listener(settledEpoch);
     } catch {
-      // Observers must not change caller promise semantics or block siblings.
     }
   }
 }
@@ -43,12 +42,10 @@ function openMutationChannel(): BroadcastChannel | null {
 
 const channel = openMutationChannel();
 
-// Only signal invalidation. Each tab reloads with its own session.
 export function broadcastMcpServerChange(): void {
   try {
     channel?.postMessage("changed");
   } catch {
-    // A closed channel must never affect the save.
   }
 }
 

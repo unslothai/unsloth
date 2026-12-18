@@ -187,7 +187,6 @@ def _current_connection(key: str) -> bytes:
 
 
 def bind_mcp_approval(slot, tool_name: str) -> Optional[bytes]:
-    """Capture the server identity before the approval is displayed."""
     if not isinstance(slot, dict) or not tool_name.startswith("mcp__"):
         return None
     key = tool_name.split("__", 2)[1]

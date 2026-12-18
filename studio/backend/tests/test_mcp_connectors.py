@@ -2239,7 +2239,6 @@ def test_mcp_approvals_follow_one_grant(studio):
     assert not tool_approvals.resolve_tool_decision(aid, "allow", session_id = "chat")
     assert tool_approvals.wait_tool_decision(slot, aid) == "deny"
     assert tool_approvals.decision_reason(slot) == tool_approvals.DECISION_CONNECTION_CHANGED
-    # A worker may also resume after the switch with an already answered approval.
     assert "cancelled" in tools_module.execute_tool(name, {}, mcp_approval = first)
 
     aid, slot, _ = pending()
