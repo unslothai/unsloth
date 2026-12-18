@@ -1487,6 +1487,32 @@ def test_strata_checks_hub_sizes_in_other_caches_too(tmp_path, monkeypatch):
     assert engine_strata._cached_build(launch, f"{build}/{first.name}", build) is None
 
 
+def test_strata_asks_the_hub_outside_the_bounded_cache_search(tmp_path, monkeypatch):
+    from core.inference import engine_strata, model_cache_search
+
+    build = "UD-Q4_K_XL"
+    cache, other = tmp_path / "active", tmp_path / "remembered"
+    cache.mkdir()
+    snapshot, first = _qwen4_snapshot(other, build)
+    searching = []
+
+    def find(repo, lookup):
+        searching.append(True)
+        try:
+            return lookup(other)
+        finally:
+            searching.pop()
+
+    def whole(found, gguf_file):
+        assert not searching
+        return True
+
+    monkeypatch.setattr(model_cache_search, "find_in_hub_caches", find)
+    monkeypatch.setattr(engine_strata, "_whole_on_the_hub", whole)
+    launch = _launch(tmp_path, served_name = engine_strata.QWEN4_REPO, hub_cache = cache)
+    assert engine_strata._other_cached_copy(launch, f"{build}/{first.name}", build) == snapshot
+
+
 def test_strata_takes_the_picture_reader_from_an_older_snapshot(tmp_path, monkeypatch):
     from core.inference import engine_strata, model_cache_search
 
