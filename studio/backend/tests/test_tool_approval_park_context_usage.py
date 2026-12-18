@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A GGUF run waiting on a tool approval keeps its llama-server slot parked.
-
-The tool loop sends a ``context_usage`` meter frame between the gated ``tool_start`` and the wait
-for the user's decision. That frame is not the answer: the slot must stay parked until a real
-answer (``status`` / ``tool_end``) arrives, or every open approval prompt holds a slot.
-"""
+"""A GGUF run waiting on a tool approval keeps its llama-server slot parked."""
 
 import pytest
 from fastapi import FastAPI
@@ -39,7 +34,6 @@ def lease_log(monkeypatch):
         log.append("unpark")
         return real_unpark(self)
 
-    # Park budget is sized from the host's executor; pin it so the test does not depend on CPU count.
     monkeypatch.setattr(llama_admission, "_max_parked", lambda capacity: 4)
     monkeypatch.setattr(LlamaAdmissionLease, "park", park)
     monkeypatch.setattr(LlamaAdmissionLease, "unpark_async", unpark_async)
@@ -117,13 +111,10 @@ def test_context_meter_before_the_wait_does_not_take_the_slot_back(monkeypatch, 
     assert "unpark" not in lease_log[park:wait], (
         "the slot was taken back before the user answered: " + repr(lease_log)
     )
-    # The answer (status / tool_end) takes the slot back.
     assert "unpark" in lease_log[wait:], lease_log
 
 
 def test_a_running_tool_gives_the_slot_back_until_its_round_ends(monkeypatch, lease_log):
-    """No approval asked: the model idles while the tool runs, so another chat may use the slot.
-    The slot comes back only when the round's last tool ends, before the model writes again."""
 
     class _Backend(FakeLlamaCppBackend):
         supports_tools = True
@@ -138,11 +129,7 @@ def test_a_running_tool_gives_the_slot_back_until_its_round_ends(monkeypatch, le
             return {}
 
         def generate_chat_completion_with_tools(self, **kwargs):
-            # Without an approval gate the slot is still tracked, or a parked turn's context
-            # could never be reclaimed for whoever waits on it.
             lease_log.append("tracks-slot" if kwargs.get("on_decode_slot") else "no-slot-tracking")
-            # Argument previews while the model still writes, then the real starts, which keep
-            # the provisional provenance of a previewed call.
             for call in ("call_1", "call_2"):
                 yield {
                     "type": "tool_start",
@@ -198,7 +185,6 @@ def test_a_running_tool_gives_the_slot_back_until_its_round_ends(monkeypatch, le
             "messages": [{"role": "user", "content": "run it"}],
             "stream": True,
             "enable_tools": True,
-            # No approvals, as the claw runs its tools.
             "confirm_tool_calls": False,
         },
         headers = {"X-Unsloth-Events": "1"},
@@ -213,5 +199,4 @@ def test_a_running_tool_gives_the_slot_back_until_its_round_ends(monkeypatch, le
     assert "unpark" not in lease_log[running:left], "taken back while a tool ran: " + repr(
         lease_log
     )
-    # Retaken once the last tool ends, before the model writes again.
     assert lease_log[left:writes] == ["one-tool-left", "unpark"], lease_log

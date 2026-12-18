@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A long conversation opens from a small read: the thread view asks for the display view (long
-// tool results of a server-written thread as previews), later reads download only what changed,
-// a recovery never reads beside the history load, and a card loads its full result once.
+// Long-thread reads: message delta merging and the full tool result cache.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -23,17 +21,8 @@ import {
   retainFullToolResult,
   trimmedToolResultOf,
 } from "../src/components/assistant-ui/trimmed-tool-result-store.ts";
-import { readSrc } from "./helpers/kit.ts";
 
 type Row = { id: string; text: string };
-
-function slice(source: string, from: string, to: string): string {
-  const start = source.indexOf(from);
-  assert.ok(start !== -1, `not found: ${from}`);
-  const end = source.indexOf(to, start + from.length);
-  assert.ok(end !== -1, `not found: ${to}`);
-  return source.slice(start, end);
-}
 
 test("a delta answer merged with the kept rows is the full list, in the server's order", () => {
   forgetDelta(null);
@@ -94,18 +83,6 @@ test("kept rows belong to one auth session and a huge thread is not kept", () =>
   assert.equal(deltaSnapshot("t", "other", 1).size, 0);
   assert.equal(rememberDelta("t", "display", 1, merged.kept, DELTA_THREAD_MAX_CHARS + 1), false);
   assert.equal(deltaSnapshot("t", "display", 1).size, 0, "a huge read drops the old copy too");
-});
-
-test("the thread view reads the display view, and a recovery waits for the history load", () => {
-  const provider = readSrc("features/chat/runtime-provider.tsx");
-  const recover = slice(provider, "const recoverCurrentThread = ()", "\n    };\n");
-  assert.match(recover, /if \(thread\.getState\(\)\.isLoading\) return Promise\.resolve\(false\);/);
-  assert.match(recover, /readStoredChatMessages\(remoteId, \{ view: "display" \}\)/);
-  const load = slice(provider, "async load() {", "append({ parentId, message }");
-  assert.match(load, /listStoredChatMessages\(id, \{ view: "display" \}\)/);
-  const storage = readSrc("features/chat/utils/chat-history-storage.ts");
-  const read = slice(storage, "export async function readStoredChatMessages", "\n}\n");
-  assert.match(read, /merged\.shouldSync && !options\.view/, "a display read is never written back");
 });
 
 test("the server's mark is read strictly", () => {

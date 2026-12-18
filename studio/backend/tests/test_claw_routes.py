@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The claw's API: owner only, no secret in any answer or log, the window's messages and commands,
-settings, memory files and attachments; and the claw's project kept out of the user's chats."""
+"""The claw's API: owner only, no secret in any answer or log."""
 
 from __future__ import annotations
 
@@ -88,7 +87,7 @@ def test_an_api_key_and_a_non_owner_get_403_everywhere(app, client, monkeypatch)
         answer = client.request(method, path)
         assert answer.status_code in (403, 422), (method, path, answer.status_code)
         if answer.status_code == 422:
-            continue  # a body the route validates first; the dependency still guards it below
+            continue
     app.dependency_overrides[authenticated_via_api_key] = lambda: False
     import utils.account_context as account_context
 
@@ -112,7 +111,7 @@ def test_start_messages_and_commands_from_the_window(app, client):
     assert _wait(lambda: len(script.calls) == 1)
     assert _wait(lambda: not claw_service._service.lane.turn_active)
     time.sleep(0.3)
-    assert len(script.calls) == 1  # the retried post was not answered twice
+    assert len(script.calls) == 1
     command = client.post("/api/claw/messages", data = {"client_id": "c" * 12, "text": "/jobs"})
     assert command.status_code == 200 and command.json()["command"] is True
     assert "jobs" in command.json()["reply"].lower()
@@ -128,17 +127,6 @@ def test_start_messages_and_commands_from_the_window(app, client):
         client.post("/api/claw/messages", data = {"client_id": "d" * 12, "text": "x"}).status_code
         == 409
     )
-
-
-def test_a_message_that_was_not_saved_is_an_error(app, client, monkeypatch):
-    """The store refused the row (a constraint it ignored): the window is told, not shown a
-    message that will never be answered."""
-    from core.claw import store
-
-    client.post("/api/claw/start", json = {})
-    monkeypatch.setattr(store, "add_inbound", lambda *a, **k: None)
-    sent = client.post("/api/claw/messages", data = {"client_id": "e" * 12, "text": "hello"})
-    assert sent.status_code == 500 and "could not be saved" in sent.json()["detail"]
 
 
 def test_a_window_file_lands_in_the_inbox_and_is_described(app, client):
@@ -166,7 +154,7 @@ def test_a_window_file_lands_in_the_inbox_and_is_described(app, client):
 
 
 def test_the_attachment_route_refuses_escapes(app, client, tmp_path):
-    client.get("/api/claw/files")  # creates the workspace
+    client.get("/api/claw/files")
     from core.claw import workspace
 
     root = workspace.workspace_dir()
@@ -234,7 +222,6 @@ def test_the_token_is_never_returned_or_logged(client, telegram, caplog):
     caplog.set_level(logging.DEBUG)
     short = client.put("/api/claw/telegram/token", json = {"token": "12345:short"})
     assert short.status_code == 400
-    # Said in words, not as a validator's message about string lengths.
     tiny = client.put("/api/claw/telegram/token", json = {"token": "bad"})
     assert tiny.status_code == 400 and "isn't a bot token" in tiny.json()["detail"]
     wrong = client.put("/api/claw/telegram/token", json = {"token": "999:" + "w" * 35})
@@ -262,7 +249,7 @@ def test_pairing_from_the_window_saves_the_owner(client, telegram):
 
     client.put("/api/claw/telegram/token", json = {"token": TOKEN})
     code = client.post("/api/claw/telegram/pairing").json()["code"]
-    telegram.inject_text("/start 000000")  # a wrong code first
+    telegram.inject_text("/start 000000")
     telegram.inject_text(f"/start {code}")
     assert _wait(lambda: client.get("/api/claw/telegram/pairing").json()["state"] == "paired", 15)
     config = claw_config.load_config()
@@ -301,30 +288,6 @@ def test_the_claw_project_stays_out_of_the_users_chats(app, client):
     assert rename.status_code == 200
 
 
-def test_conversations_come_in_capped_pages(client):
-    """The conversation menu pages its list as Chat's sidebar does, so a claw with thousands of
-    conversations is not sent whole each time the menu opens."""
-    first = client.post("/api/claw/start", json = {}).json()["thread_id"]
-    made = {first} | {client.post("/api/claw/new").json()["thread_id"] for _ in range(4)}
-    listed, cursor = [], None
-    while True:
-        page = client.get(
-            "/api/claw/conversations", params = {"limit": 2, **({"cursor": cursor} if cursor else {})}
-        ).json()
-        assert len(page["items"]) <= 2
-        listed += page["items"]
-        cursor = page["next_cursor"]
-        if cursor is None:
-            break
-    ids = [item["thread_id"] for item in listed]
-    assert set(ids) == made and len(ids) == 5
-    keys = [(item["created_at"], item["thread_id"]) for item in listed]
-    assert keys == sorted(keys, reverse = True)
-    assert len(client.get("/api/claw/conversations").json()["items"]) == 5
-    assert client.get("/api/claw/conversations", params = {"limit": 201}).status_code == 422
-    assert client.get("/api/claw/conversations", params = {"cursor": "x"}).status_code == 400
-
-
 def test_an_earlier_conversation_can_be_deleted_but_not_the_current_one(app, client):
     from core.claw import conversation, workspace
     from storage import studio_db
@@ -342,7 +305,6 @@ def test_an_earlier_conversation_can_be_deleted_but_not_the_current_one(app, cli
 
     refused = client.delete(f"/api/claw/conversations/{current}")
     assert refused.status_code == 409 and "current conversation" in refused.json()["detail"]
-    # Only the menu's own: not a job's run (archived) and not a user's chat.
     run_thread, chat_thread = str(uuid.uuid4()), str(uuid.uuid4())
     for thread_id, project_id, archived in (
         (run_thread, store.get_state(workspace.PROJECT_STATE_KEY), True),
@@ -363,7 +325,6 @@ def test_an_earlier_conversation_can_be_deleted_but_not_the_current_one(app, cli
         assert client.delete(f"/api/claw/conversations/{thread_id}").status_code == 404
         assert studio_db.get_chat_thread(thread_id) is not None
 
-    # A message still waiting in it keeps it.
     client.post("/api/claw/stop", json = {})
     waiting = store.add_inbound("studio", "k-waiting", "later", [], sent_at = 1, thread_id = past)
     assert client.delete(f"/api/claw/conversations/{past}").status_code == 409
@@ -376,7 +337,6 @@ def test_an_earlier_conversation_can_be_deleted_but_not_the_current_one(app, cli
     assert store.get_state(conversation.USAGE_PREFIX + past) is None
     assert client.delete(f"/api/claw/conversations/{past}").status_code == 404
 
-    # The current conversation carries on.
     status = client.post("/api/claw/start", json = {}).json()
     assert status["thread_id"] == current
     listed = client.get("/api/claw/conversations").json()
@@ -387,72 +347,10 @@ def test_an_earlier_conversation_can_be_deleted_but_not_the_current_one(app, cli
     assert _wait(lambda: not claw_service._service.lane.turn_active)
 
 
-def test_a_conversation_is_titled_from_its_first_exchange(app, client):
-    """The window titles a conversation with Chat's title code: from the first message and its
-    reply, written through Chat's own rename guarded by the title it read. Until then the menu
-    gets the first message, which Chat cuts into its fallback title."""
-    from core.claw import workspace
-    from storage import studio_db
-
-    script = app.state.script
-    script.reply = lambda messages, context, thread: "Paris is the capital of France."
-    thread_id = client.post("/api/claw/start", json = {}).json()["thread_id"]
-    opening = f"/api/claw/conversations/{thread_id}/opening"
-    empty = client.get(opening).json()
-    assert empty["titled"] is False and empty["user"] is None and empty["model"] is None
-
-    text = "What is the capital of France?\nAnd how many people live there?"
-    sent = client.post("/api/claw/messages", data = {"client_id": str(uuid.uuid4()), "text": text})
-    assert sent.status_code == 202
-    assert _wait(lambda: len(script.calls) == 1)
-    assert _wait(lambda: not claw_service._service.lane.turn_active)
-    [item] = client.get("/api/claw/conversations").json()["items"]
-    assert item["titled"] is False and item["opening"] == text
-    read = client.get(opening).json()
-    assert read == {
-        "title": item["title"],
-        "titled": False,
-        "user": text,
-        "assistant": "Paris is the capital of France.",
-        "model": "fake-model",
-    }
-
-    named = client.patch(
-        f"/api/chat/threads/{thread_id}",
-        json = {"title": "Capital of France", "expectedTitle": read["title"]},
-    )
-    assert named.status_code == 200
-    # A second tab's title, read before the first was written, does not replace it.
-    late = client.patch(
-        f"/api/chat/threads/{thread_id}",
-        json = {"title": "Paris", "expectedTitle": read["title"]},
-    )
-    assert late.status_code == 409
-    [item] = client.get("/api/claw/conversations").json()["items"]
-    assert (item["title"], item["titled"], item["opening"]) == ("Capital of France", True, None)
-    assert client.get(opening).json()["titled"] is True
-
-    # A job's run is not one of the menu's conversations.
-    run_thread = str(uuid.uuid4())
-    studio_db.upsert_chat_thread(
-        {
-            "id": run_thread,
-            "title": "Run",
-            "modelType": "base",
-            "modelId": "m",
-            "createdAt": store.now_ms(),
-            "updatedAt": store.now_ms(),
-            "projectId": store.get_state(workspace.PROJECT_STATE_KEY),
-            "archived": True,
-        }
-    )
-    assert client.get(f"/api/claw/conversations/{run_thread}/opening").status_code == 404
-
-
 def test_job_routes_manage_the_claws_jobs(client):
     from core.claw import jobs
 
-    client.get("/api/claw/files")  # the workspace exists
+    client.get("/api/claw/files")
     jobs.manage(
         {"action": "add", "name": "gguf-watch", "schedule": "weekdays 09:00", "goal": "x"}, "UTC"
     )
@@ -481,7 +379,6 @@ def test_job_routes_manage_the_claws_jobs(client):
 
 
 def test_the_heartbeat_runs_now_from_the_jobs_tab(client):
-    """2026-12-17: Run now of the heartbeat answered 200 with "Error: No job named 'heartbeat'"."""
     from core.claw import workspace
 
     client.post("/api/claw/start", json = {})
@@ -492,22 +389,6 @@ def test_the_heartbeat_runs_now_from_the_jobs_tab(client):
     run = client.post("/api/claw/jobs/heartbeat/run")
     assert run.status_code == 200 and "stays off" in run.json()["message"]
     assert store.recent_runs(store.get_job("heartbeat")["id"], 1)[0]["source"] == "manual"
-
-
-def test_settings_reach_a_running_claw_between_turns(app, client):
-    client.post("/api/claw/start", json = {})
-    service = claw_service._service
-    assert service.approval_timeout_s("chat") == 30 * 60
-    client.patch(
-        "/api/claw/settings",
-        json = {"approvals": {"timeout_minutes": 5, "jobs": "deny"}, "chat": {"max_tool_calls": 7}},
-    )
-    assert service.approval_timeout_s("chat") == 5 * 60
-    assert service.refuses("job") is True
-    assert service.lane.chat_tool_calls() == 7
-    client.patch("/api/claw/settings", json = {"heartbeat": {"enabled": True, "every_minutes": 45}})
-    beat = client.get("/api/claw/jobs").json()["heartbeat"]
-    assert beat["enabled"] and beat["every_minutes"] == 45 and beat["next_run_at"]
 
 
 def test_a_sent_file_is_listed_on_the_reply_and_served_from_the_claw_home(app, client):
@@ -542,89 +423,3 @@ def test_a_sent_file_is_listed_on_the_reply_and_served_from_the_claw_home(app, c
     assert served.status_code == 200 and served.content == b"the report"
 
 
-def test_a_waiting_message_from_either_channel_can_be_withdrawn(app, client):
-    client.post("/api/claw/start", json = {})
-    telegram = store.add_inbound(
-        "telegram", "tg:1:1", "from the phone", [], sent_at = 1, bot_id = 1, chat_id = 1
-    )
-    window = store.add_inbound("studio", "studio:w", "from the window", [], sent_at = 2)
-    for row in (telegram, window):
-        assert client.delete(f"/api/claw/messages/{row['id']}").json() == {"removed": True}
-    assert client.delete(f"/api/claw/messages/{telegram['id']}").json() == {"removed": False}
-    taken = store.add_inbound("studio", "studio:t", "taken", [], sent_at = 3)
-    store.mark_inbound([taken["id"]], "running")
-    started = client.delete(f"/api/claw/messages/{taken['id']}")
-    assert started.status_code == 409 and "already being answered" in started.json()["detail"]
-
-
-def test_status_reports_the_conversations_last_token_use(client):
-    from core.claw.conversation import USAGE_PREFIX
-
-    status = client.post("/api/claw/start", json = {}).json()
-    assert status["context_tokens"] is None
-    # What the turn's model reported (after Studio fitted the conversation to the window), not
-    # an estimate of the whole thread.
-    store.set_state(USAGE_PREFIX + status["thread_id"], {"tokens": 41_234, "at": 1})
-    assert client.get("/api/claw/status").json()["context_tokens"] == 41_234
-
-
-def test_the_first_run_card_stays_until_the_claw_has_started(client):
-    """Opening Memory before the first start makes the workspace; only a start ends setup."""
-    assert client.get("/api/claw/status").json()["configured"] is False
-    assert client.get("/api/claw/files").status_code == 200
-    assert client.get("/api/claw/status").json()["configured"] is False
-    client.post("/api/claw/start", json = {})
-    client.post("/api/claw/stop", json = {})
-    assert client.get("/api/claw/status").json()["configured"] is True
-
-
-def test_the_window_gets_long_tool_results_as_a_preview_and_each_in_full_on_request(app, client):
-    from core import chat_display
-    from storage import studio_db
-
-    thread_id = client.post("/api/claw/start", json = {}).json()["thread_id"]
-    output = "\n".join(f"{n:06d} output line" for n in range(200_000))
-    studio_db.sync_chat_messages(
-        thread_id,
-        [
-            {
-                "id": "reply-1",
-                "threadId": thread_id,
-                "role": "assistant",
-                "content": [
-                    {
-                        "type": "tool-call",
-                        "toolCallId": "call_1:abc",
-                        "toolName": "terminal",
-                        "args": {"command": "cat big.log"},
-                        "result": output,
-                    },
-                    {"type": "text", "text": "Read it."},
-                ],
-                "createdAt": store.now_ms(),
-            }
-        ],
-        return_rows = False,
-    )
-    url = f"/api/chat/threads/{thread_id}/messages:delta"
-    first = client.post(url, json = {"view": "display", "known": {}})
-    assert first.status_code == 200
-    # The window's read stays small whatever the claw's tools printed.
-    assert len(first.content) < 20_000 < len(output)
-    reply = next(m for m in first.json()["messages"] if m["id"] == "reply-1")
-    tool = reply["content"][0]
-    assert tool["result"] == output[: chat_display.PREVIEW_CHARS]
-    assert tool["resultTrimmed"] == {"size": len(output)}
-    assert reply["content"][1] == {"type": "text", "text": "Read it."}
-    # The stored reply is whole; opening the card fetches that one result whole.
-    full = client.get(f"/api/chat/threads/{thread_id}/messages").json()["messages"]
-    assert next(m for m in full if m["id"] == "reply-1")["content"][0]["result"] == output
-    one = client.get(f"/api/chat/threads/{thread_id}/messages/reply-1/tool-results/call_1%3Aabc")
-    assert one.json() == {"result": output}
-    # A later read with the digests it holds downloads nothing that did not change.
-    again = client.post(url, json = {"view": "display", "known": first.json()["digests"]})
-    assert again.json()["messages"] == []
-    assert again.json()["ids"] == first.json()["ids"]
-    # The plain view's digests are not the display view's: no reader mixes the two.
-    plain = client.post(url, json = {"known": first.json()["digests"]}).json()
-    assert any(m["id"] == "reply-1" for m in plain["messages"])

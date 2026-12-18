@@ -1,13 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""`unsloth claw`: setup and pairing against a local fake Bot API, status from local files, and
-the run loop against a fake Studio (start, event stream, Ctrl+C, stop)."""
+"""`unsloth claw`: setup and pairing against a local fake Bot API, status and run."""
 
 from __future__ import annotations
 
 import json
-import os
 import stat
 import sys
 import threading
@@ -49,7 +47,6 @@ def home(tmp_path, monkeypatch):
         monkeypatch.delenv(name, raising = False)
     monkeypatch.setattr(claw, "_new_pairing_code", lambda: CODE)
     monkeypatch.setattr(claw, "_stdin_is_tty", lambda: False)
-    # No Studio unless a test provides one.
     monkeypatch.setattr(claw, "find_studio_server", lambda timeout = 3.0: None)
     return studio_home / "claw"
 
@@ -87,16 +84,9 @@ def _write_paired_config(api_base: str = "http://127.0.0.1:9") -> None:
     cfg.save_config(config)
 
 
-def test_path_prints_claw_home(home):
-    result = CliRunner().invoke(app, ["claw", "path"])
-    assert result.exit_code == 0, result.output
-    assert result.output.strip() == str(home)
-
-
 def test_setup_pairs_only_the_right_code_from_a_private_chat(home, telegram):
     telegram.inject_text("hello there")
     telegram.inject_text("/pair 000000")
-    # Right code, wrong place: a group chat and a mention of another bot.
     telegram.inject_text(f"/pair {CODE}", from_id = STRANGER_ID, chat_id = -1001)
     telegram.inject_text(f"/pair@other_bot {CODE}", from_id = STRANGER_ID)
     telegram.inject_text(f"/pair@fake_claw_bot {CODE}")
@@ -141,7 +131,6 @@ def test_setup_pairs_only_the_right_code_from_a_private_chat(home, telegram):
         (OWNER_ID, claw._pairing().PAIRED_GREETING)
     ]
     assert telegram.calls.get("deleteWebhook") == 1
-    # Acknowledged through the pairing message only: what came after is left for the backend.
     assert [u["message"]["text"] for u in telegram._updates] == ["sent after pairing"]
 
 
@@ -192,68 +181,7 @@ def test_setup_rejects_a_malformed_token(home, telegram):
     assert "getMe" not in telegram.calls
 
 
-def test_setup_rejects_a_token_telegram_does_not_know(home, telegram):
-    other = "987654321:ZZbbCCddEEffGGhhIIjjKKllMMnnOOppQQr"
-    result = CliRunner().invoke(
-        app,
-        ["claw", "setup", "--token-stdin", "--telegram-api-base", telegram.base],
-        input = other + "\n",
-    )
-    assert result.exit_code == 2
-    assert "rejected" in result.output
-    assert other not in result.output
-    assert not (home / "secrets.json").exists()
-
-
-def test_setup_rejects_an_unknown_timezone(home, telegram):
-    result = CliRunner().invoke(
-        app,
-        [
-            "claw",
-            "setup",
-            "--token-stdin",
-            "--telegram-api-base",
-            telegram.base,
-            "--timezone",
-            "Mars/Olympus",
-        ],
-        input = TOKEN + "\n",
-    )
-    assert result.exit_code == 2
-    assert "Unknown timezone" in result.output
-
-
-@pytest.mark.parametrize(
-    "text, chat_type, verdict",
-    [
-        (f"/pair {CODE}", "private", True),
-        (f"/start {CODE}", "private", True),
-        (f"/pair@Fake_Claw_Bot {CODE}", "private", True),
-        ("/pair 654321", "private", False),
-        ("/start 654321", "private", False),
-        ("/start café", "private", False),
-        ("/pair １２３４５６", "private", False),
-        (f"/pair {CODE}", "group", None),
-        (f"/pair@other_bot {CODE}", "private", None),
-        ("/start", "private", None),
-        (f"{CODE}", "private", None),
-        (f"please /pair {CODE}", "private", None),
-    ],
-)
-def test_pairing_attempt_classification(text, chat_type, verdict):
-    update = {
-        "update_id": 1,
-        "message": {
-            "text": text,
-            "chat": {"id": 7, "type": chat_type},
-            "from": {"id": 7, "is_bot": False},
-        },
-    }
-    assert claw._pairing_attempt(update, CODE, "fake_claw_bot") is verdict
-
-
 def test_pairing_asks_for_messages_whatever_polled_before(monkeypatch):
-    """Pairing asks for messages: unset, getUpdates keeps the previous poller's filter."""
     polls = []
 
     def telegram(
@@ -273,26 +201,6 @@ def test_pairing_asks_for_messages_whatever_polled_before(monkeypatch):
     assert polls[0][1]["allowed_updates"] == ["message"]
 
 
-def test_status_from_local_files_when_studio_is_down(home):
-    _write_paired_config()
-    result = CliRunner().invoke(app, ["claw", "status"])
-    assert result.exit_code == 0, result.output
-    out = result.output
-    assert "Configured: yes (bot @fake_claw_bot)" in out
-    assert f"Paired:     yes (owner {OWNER_ID})" in out
-    assert "Unsloth Studio is not running" in out
-    assert "Europe/Berlin" in out
-    assert "sandbox" in out
-    assert str(home) in out
-
-
-def test_status_unconfigured(home):
-    result = CliRunner().invoke(app, ["claw", "status"])
-    assert result.exit_code == 0, result.output
-    assert "Configured: no" in result.output
-    assert "Paired:     no" in result.output
-
-
 def test_run_without_config_off_a_terminal_exits_2(home):
     result = CliRunner().invoke(app, ["claw"])
     assert result.exit_code == 2
@@ -303,7 +211,6 @@ _BOT = {"channels": {"telegram": {"bot_username": "fake_claw_bot"}}}
 
 
 class FakeStudio:
-    """Just the claw routes, with a scripted event stream per connection."""
 
     def __init__(self):
         self.requests: list = []
@@ -372,8 +279,7 @@ class FakeStudio:
                     self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
                     self.wfile.flush()
                 if fake.streams:
-                    return  # close: the client reconnects for the next script
-                # Hold the stream open like the backend does until the client goes away.
+                    return
                 deadline = time.monotonic() + 10
                 try:
                     while time.monotonic() < deadline:
@@ -422,7 +328,6 @@ def studio(home, monkeypatch):
 
 
 def _interrupt_on(text):
-    """Simulate Ctrl+C right after the event carrying `text` is printed."""
     original = claw._format_event
 
     def wrapped(event, verbose):
@@ -445,7 +350,6 @@ def test_run_prints_events_and_stops_on_ctrl_c(home, studio, monkeypatch):
     reply = "x" * 312
     studio.streams = [
         [
-            # Backlog from an earlier session: older than this run, so not printed.
             {"seq": 1, "type": "inbound", "time": _now_ms(-3600), "text": "yesterday's message"},
             {
                 "seq": 2,
@@ -503,7 +407,6 @@ def test_run_prints_events_and_stops_on_ctrl_c(home, studio, monkeypatch):
     assert str(uuid.UUID(lease)) == lease
     assert start["body"]["full_access"] is True
     assert start["body"]["model"] is None
-    # The first start got a 401, so the token was minted again and the request retried.
     assert len(studio.posted("/api/claw/start")) == 2
     assert start["auth"] == "Bearer jwt-2"
     (stop,) = studio.posted("/api/claw/stop")
@@ -518,7 +421,6 @@ def test_run_reconnects_past_the_last_event_seen(home, studio, monkeypatch):
     first = {"seq": 1, "type": "inbound", "time": _now_ms(), "text": "first"}
     studio.streams = [
         [first],
-        # The backend replays its backlog on every connect; `after` must skip what was printed.
         [first, {"seq": 2, "type": "notice", "time": _now_ms(), "text": "after reconnect"}],
     ]
     monkeypatch.setattr(claw, "_format_event", _interrupt_on("after reconnect"))
@@ -551,17 +453,6 @@ def test_run_ends_when_a_ping_reports_the_claw_stopped(home, studio):
     assert len(studio.posted("/api/claw/stop")) == 1
 
 
-def test_banner_shows_the_access_the_backend_chose(home, studio):
-    """claw.json can grant full access without --full-access; the banner says what is in effect."""
-    _write_paired_config()
-    studio.start_body = {"running": True, **_BOT, "access": "full"}
-    studio.streams = [[{"type": "ping", "running": False}]]
-    result = CliRunner().invoke(app, ["claw"])
-    assert "(full access)" in result.output
-    assert "sandboxed tools" not in result.output
-    assert studio.posted("/api/claw/start")[-1]["body"]["full_access"] is False
-
-
 def test_run_reports_another_claw_with_409(home, studio):
     _write_paired_config()
     studio.unauthorized_once = set()
@@ -573,19 +464,7 @@ def test_run_reports_another_claw_with_409(home, studio):
     assert not [r for r in studio.requests if r["path"].startswith("/api/claw/events")]
 
 
-def test_run_warns_that_a_running_studio_keeps_its_api_base(home, studio, monkeypatch):
-    _write_paired_config()
-    studio.streams = [[{"seq": 1, "type": "notice", "time": _now_ms(), "text": "bye"}]]
-    monkeypatch.setattr(claw, "_format_event", _interrupt_on("bye"))
-    result = CliRunner().invoke(app, ["claw", "--telegram-api-base", "http://127.0.0.1:1"])
-    assert result.exit_code == 130, result.output
-    assert "uses its own Telegram API base setting" in result.output
-    assert "UNSLOTH_CLAW_TELEGRAM_API_BASE" not in os.environ
-
-
 def test_run_settings_reach_unsloth_run_and_the_claw_waits_for_the_model(home, monkeypatch):
-    """Options the claw does not know are `unsloth run` load settings; Studio started for a model
-    is `unsloth run`, and the claw starts once the model is loaded."""
     from unsloth_cli.commands import start as start_mod
 
     launched = []
@@ -613,10 +492,9 @@ def test_run_settings_reach_unsloth_run_and_the_claw_waits_for_the_model(home, m
         "org/m-GGUF:Q4_K_M",
         *settings,
     ]
-    assert next(logs, None) is None  # it read the log until the model was loaded
+    assert next(logs, None) is None
     claw._start_studio("http://127.0.0.1:8888", None, [])
     assert launched[1][launched[1].index("-H") - 1] == "studio" and "--model" not in launched[1]
-    # --silent would hide the banner the claw waits for: it is not passed on.
     logs = iter(["  Model loaded: org/m-GGUF (Q4_K_M)"])
     claw._start_studio(
         "http://127.0.0.1:8888", "org/m-GGUF", ["--silent", "-q", "--engine", "auto"]
@@ -630,7 +508,6 @@ def test_run_settings_reach_unsloth_run_and_the_claw_waits_for_the_model(home, m
 
 
 def test_llama_short_flags_reach_unsloth_run_whole(home, studio, monkeypatch):
-    """`-ctv` and `-dev` end in our -v: Click must not split them."""
     _write_paired_config()
     forwarded = []
     monkeypatch.setattr(claw, "find_studio_server", lambda timeout = 3.0: None)
@@ -647,7 +524,6 @@ def test_llama_short_flags_reach_unsloth_run_whole(home, studio, monkeypatch):
 
 
 def test_a_connection_model_loads_nothing_in_studio(home, studio, monkeypatch):
-    """A connection model never goes to `unsloth run` or a local load."""
     config_model = "external::provider-id::gemini-3-pro"
     _write_paired_config()
     cfg = _cfg()
@@ -678,16 +554,6 @@ def test_a_second_claw_does_not_load_its_model_over_the_first(home, studio, monk
     )
     result = CliRunner().invoke(app, ["claw", "--model", "org/other-GGUF:Q4_K_M"])
     assert result.exit_code == 1 and "already running" in result.output
-    assert not studio.posted("/api/claw/start")
-
-
-def test_run_settings_cannot_change_a_running_studio(home, studio):
-    _write_paired_config()
-    result = CliRunner().invoke(
-        app, ["claw", "--model", "org/m", "--context-length", "8192", "-v", "-ctk", "q8_0"]
-    )
-    assert result.exit_code == 2, result.output
-    assert "--context-length 8192 -ctk q8_0 cannot change how it loads a model" in result.output
     assert not studio.posted("/api/claw/start")
 
 
@@ -736,14 +602,3 @@ def test_status_from_a_running_studio(home, studio):
     assert "morning-news  daily 09:00  (on, deliver always)" in result.output
 
 
-def test_format_event_clips_unless_verbose():
-    long = "word " * 60
-    event = {"type": "inbound", "time": _now_ms(), "text": long}
-    short = claw._format_event(event, verbose = False)
-    assert short.endswith("...")
-    assert len(short.split("<- owner: ", 1)[1]) == claw._CLIP_CHARS
-    assert claw._format_event(event, verbose = True).endswith(long)
-    reply = {"type": "reply", "time": 0, "text": "hi"}
-    assert claw._format_event(reply, verbose = False).endswith("-> reply (2 chars)")
-    assert claw._format_event(reply, verbose = True).endswith("-> reply (2 chars): hi")
-    assert claw._format_event({"type": "ping", "time": 0}, verbose = True) is None

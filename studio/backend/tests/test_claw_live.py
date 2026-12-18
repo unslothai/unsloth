@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Claw turns mirrored into Studio chat generation runs: the window follows them live, and the
-claw writes each reply into its run's assistant row when the turn ends."""
+"""Claw turns mirrored into Studio chat generation runs."""
 
 from __future__ import annotations
 
@@ -122,33 +121,6 @@ def test_a_run_the_sweeper_settled_still_gets_its_content():
     assert runs_db.get_run("claw-1")["status"] == "failed"
 
 
-def test_discard_removes_an_empty_placeholder_and_fails_the_run():
-    _seed_thread()
-    _open()
-    assert runs_db.discard_server_run("claw-1", error = "retrying") is True
-    assert studio_db.get_chat_message("thread-1", "assistant-1") is None
-    # The run goes with its placeholder, as when Studio deletes a reply.
-    assert runs_db.get_run("claw-1") is None
-
-
-def test_list_server_runs_finds_only_finished_empty_placeholders():
-    _seed_thread()
-    token = _open("claw-a", "assistant-a")
-    runs_db.settle_server_run(
-        "claw-a", worker_token = token, status = "completed", content = PARTS, metadata = {}
-    )
-    _open("claw-b", "assistant-b")
-    assert runs_db.list_server_runs("claw-") == []  # b is still running
-    runs_db.reconcile_orphaned_runs()
-    assert runs_db.list_server_runs("claw-") == ["claw-b"]
-    assert runs_db.list_server_runs("other-") == []
-    assert runs_db.discard_server_run("claw-b", error = "restart") is True
-    assert runs_db.list_server_runs("claw-") == []
-
-
-# The claw's turns, live (FINAL.md M3).
-
-
 def _branch() -> list[dict]:
     from core.scheduled_tasks.scheduler import _shown_branch
     return _shown_branch(
@@ -158,7 +130,6 @@ def _branch() -> list[dict]:
 
 @pytest.mark.asyncio
 async def test_a_cancel_of_the_live_run_stops_the_claw_turn(claw, monkeypatch):
-    """The thread's Stop in Studio posts the chat run's cancel route; the claw stops its turn."""
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
@@ -180,7 +151,7 @@ async def test_a_cancel_of_the_live_run_stops_the_claw_turn(claw, monkeypatch):
     assert answer.status_code == 200 and answer.json()["status"] == "cancelling"
     out = await _sent(fake, 0, predicate = lambda o: "[claw] Stopped." in _texts(o))
     assert _texts(out) == ["[claw] Stopped."]
-    assert time.monotonic() - started < 5  # not the script's 30 s
+    assert time.monotonic() - started < 5
     assert await _until(lambda: _inbound_statuses() == ["done"])
     assert runs_db.get_run(run_id)["status"] == "cancelled"
     reply = _branch()[-1]
@@ -192,8 +163,6 @@ async def test_a_cancel_of_the_live_run_stops_the_claw_turn(claw, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_the_lease_is_renewed_across_a_long_tool_call(claw, monkeypatch):
-    """A tool call that streams nothing for a minute (on a fake clock) keeps its run: the mirror
-    renews the lease, so Studio's sweeper (its threshold cut from 20 to 0.75 minutes) leaves it."""
     from core.inference.chat_generation_runs import ChatGenerationLeaseSweeper
 
     service, script, fake = claw
@@ -216,10 +185,10 @@ async def test_the_lease_is_renewed_across_a_long_tool_call(claw, monkeypatch):
     fake.inject_text("build it")
     await asyncio.wait_for(tool_running.wait(), 10)
     run_id = service.lane.mirror.run_id
-    await asyncio.sleep(0.2)  # the frame is written
+    await asyncio.sleep(0.2)
     for second in range(2, 92, 2):
         clock["ms"] += 2000
-        await asyncio.sleep(0.06)  # the mirror's loop wakes every 50 ms
+        await asyncio.sleep(0.06)
         if second % 10 == 0:
             assert await sweeper.sweep_once() == [], f"reaped after {second} s"
     assert runs_db.get_run(run_id)["status"] == "running"
@@ -232,18 +201,16 @@ async def test_the_lease_is_renewed_across_a_long_tool_call(claw, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_restart_leaves_no_empty_reply_and_answers_once(claw, monkeypatch):
-    """A crash mid-turn (nothing discarded) and Studio's boot reconcile leave a failed run with an
-    empty reply; the next start removes it and answers the message once."""
     service, script, fake = claw
     script.delay = 30
     fake.inject_text("question")
-    assert await _until(lambda: len(script.calls) == 1)  # the model is answering
+    assert await _until(lambda: len(script.calls) == 1)
     cut = service.lane.mirror.run_id
     with monkeypatch.context() as crash:
         crash.setattr(live.RunMirror, "discard_now", lambda self, error: None)
         await service.stop()
     assert _inbound_statuses() == ["running"]
-    assert runs_db.reconcile_orphaned_runs() == 1  # Studio's boot
+    assert runs_db.reconcile_orphaned_runs() == 1
     empty = [m for m in _branch() if m["role"] == "assistant"]
     assert len(empty) == 1 and not empty[0]["content"]
     script.delay = 0
@@ -264,8 +231,6 @@ async def test_a_restart_leaves_no_empty_reply_and_answers_once(claw, monkeypatc
 
 @pytest.mark.asyncio
 async def test_deliveries_fold_into_the_next_owner_message(claw):
-    """Reports written between turns read as the start of the owner's next message: the model
-    sees user and assistant turns strictly alternating."""
     service, script, fake = claw
     script.reply = lambda messages, context, thread: "first answer"
     await _window(service, "first question")

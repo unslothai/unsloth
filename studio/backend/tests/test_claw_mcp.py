@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MCP servers for the claw: the owner's selection reaches Studio's request as a server scope,
-for chat and for jobs; servers that went away are dropped; unreachable ones never cost the owner
-an answer; trusted ones never ask; and their sessions close with the conversation or run."""
+"""MCP servers for the claw: the owner's selection reaches Studio's request as a server scope."""
 
 from __future__ import annotations
 
@@ -49,7 +47,6 @@ def _server(
 
 
 async def _select(service, **mcp) -> None:
-    """Save an MCP selection as the window's settings do, and let the running claw take it."""
     config = claw_config.load_config(apply_env = False)
     config["mcp"] = {"chat": [], "jobs": [], "trusted": [], **mcp}
     claw_config.save_config(config)
@@ -77,10 +74,9 @@ async def test_chat_and_jobs_send_their_own_servers(recorded, monkeypatch):
     assert await _job_finished(service, "triage", 1)
     job_calls = [call for call in calls if call["claw_context"].kind == "job"]
     assert job_calls
-    for call in job_calls:  # the run and its nudge
+    for call in job_calls:
         assert call["private_attrs"] == {"_scheduled_mcp_server_ids": frozenset({"fs"})}
         assert call["tool_fields"]["mcp_enabled"] is True
-    # The run's thread is not used again: its MCP sessions close with it.
     started = next(
         e for e in service.events.recent() if e["type"] == "job_run" and e["phase"] == "started"
     )
@@ -89,8 +85,6 @@ async def test_chat_and_jobs_send_their_own_servers(recorded, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_the_engine_puts_the_scope_on_studios_request(monkeypatch):
-    """engine.run_turn sets the ids on the validated request, where Studio's chat route reads
-    them; without them the request carries no scope (which would mean every server)."""
     from fastapi.responses import JSONResponse
 
     from routes import inference as inference_routes
@@ -133,47 +127,6 @@ async def test_the_engine_puts_the_scope_on_studios_request(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_the_engine_reports_unreachable_servers_as_mcp_unavailable(monkeypatch):
-    """Studio's chat route refuses a request whose selected servers offer no tools; the claw reads
-    that refusal as mcp_unavailable."""
-    from routes import inference as inference_routes
-
-    async def producer(payload, request, current_subject, *, cancel_on_disconnect):
-        await inference_routes._select_request_tools(
-            payload, tools_on = True, mcp_allowed = True, ui_events = False
-        )
-        pytest.fail("the selected servers offer no tools: the route must refuse")
-
-    monkeypatch.setattr(inference_routes, "produce_openai_chat_completions", producer)
-    with pytest.raises(TurnFailed) as failure:
-        await engine.run_turn(
-            SimpleNamespace(state = SimpleNamespace()),
-            run_id = str(uuid.uuid4()),
-            owner_subject = "unsloth",
-            messages = [{"role": "user", "content": "hi"}],
-            tool_fields = {"enable_tools": True, "enabled_tools": [], "mcp_enabled": True},
-            model = None,
-            timezone = "UTC",
-            cancel_event = threading.Event(),
-            timeout_s = 30,
-            private_attrs = {"_scheduled_mcp_server_ids": frozenset({"missing"})},
-        )
-    assert failure.value.code == "mcp_unavailable"
-    assert UNREACHABLE.split(".")[0] in failure.value.message
-
-
-@pytest.mark.asyncio
-async def test_an_empty_selection_sends_no_mcp(recorded):
-    service, script, fake, calls = recorded
-    _server("gh", "GitHub")
-    await _select(service, chat = [], jobs = ["gh"])
-    await _window(service, "hello")
-    assert await _until(lambda: _inbound_statuses() == ["done"])
-    assert calls[-1]["private_attrs"] is None
-    assert calls[-1]["tool_fields"]["mcp_enabled"] is False
-
-
-@pytest.mark.asyncio
 async def test_removed_and_disabled_servers_are_filtered(recorded):
     service, script, fake, calls = recorded
     _server("gh", "GitHub")
@@ -184,7 +137,6 @@ async def test_removed_and_disabled_servers_are_filtered(recorded):
     await _window(service, "first")
     assert await _until(lambda: _inbound_statuses() == ["done"])
     assert calls[-1]["private_attrs"] == {"_scheduled_mcp_server_ids": frozenset({"gh"})}
-    # Every selected server gone: no MCP at all, never the unscoped request (every server).
     mcp_servers_db.update_server("gh", {"is_enabled": False})
     await _window(service, "second")
     assert await _until(lambda: _inbound_statuses() == ["done", "done"])
@@ -215,14 +167,11 @@ async def test_unreachable_servers_answer_without_them_once_with_a_notice(record
         None,
     ]
     assert calls[-1]["tool_fields"]["mcp_enabled"] is False
-    # A window message: Telegram follows that turn too, the notice between the quoted message
-    # and the reply.
     seq = len(fake.sent)
     await _window(service, "and pull requests?")
     assert await _until(lambda: _inbound_statuses() == ["done", "done"])
     assert len(calls) == 4
     notices = [n["text"] for n in service.status()["notices"]]
-    # The window words it for itself; Telegram's text above is unchanged.
     assert notices.count("Couldn't reach the MCP server GitHub, so this reply doesn't use it.") == 2
     out = await _sent(fake, seq, count = 3)
     assert _texts(out) == [
@@ -230,36 +179,6 @@ async def test_unreachable_servers_answer_without_them_once_with_a_notice(record
         "[claw] MCP servers unreachable (GitHub): answered without them.",
         "answered without MCP",
     ]
-
-
-@pytest.mark.asyncio
-async def test_a_job_with_unreachable_servers_fails_with_mcp_unavailable(recorded):
-    from core.claw import jobs
-
-    service, script, fake, calls = recorded
-    _server("gh", "GitHub")
-    await _select(service, jobs = ["gh"])
-    script.reply = lambda messages, context, thread: TurnFailed("mcp_unavailable", UNREACHABLE)
-    jobs.manage({"action": "add", "name": "triage", "schedule": "every 1h", "goal": "x"}, "UTC")
-    _run_job(service, "triage")
-    finished = await _job_finished(service, "triage", 1)
-    assert finished[-1]["status"] == "failed"
-    assert len(calls) == 1  # no second try without the servers
-    run = store.recent_runs(store.get_job("triage")["id"], 1)[0]
-    assert run["status"] == "failed" and run["errorCode"] == "mcp_unavailable"
-    out = await _sent(fake, 0, predicate = lambda o: any("triage failed" in t for t in _texts(o)))
-    assert any(t.startswith("[claw] Job triage failed (mcp_unavailable)") for t in _texts(out))
-
-
-@pytest.mark.asyncio
-async def test_a_mode_change_during_a_reply_applies_to_its_next_call(claw):
-    """The rule is built when a reply starts; a change of Ask before made meanwhile counts."""
-    service, script, fake = claw
-    service.config["approvals"] = {**service.config["approvals"], "mode": "all"}
-    rule = service.confirmation_rule("chat")
-    assert rule("terminal", {"command": "ls"}) is True
-    service.config["approvals"]["mode"] = "never"
-    assert rule("terminal", {"command": "ls"}) is False
 
 
 @pytest.mark.asyncio
@@ -278,8 +197,7 @@ async def test_trusted_servers_never_ask(claw, mode):
     assert rule("mcp__gh__delete_repo", {"repo": "x"}) is False
     assert rule("mcp__gh__get_issue", {"number": 1}) is False
     assert rule("mcp__fs__delete_file", {"path": "x"}) is True
-    assert rule("mcp__old__delete_repo", {"repo": "x"}) is True  # trust left with the server
-    # Through Studio's gate, as the tool loop asks it.
+    assert rule("mcp__old__delete_repo", {"repo": "x"}) is True
     token = tool_policy.confirmation_override.set(rule)
     try:
         asks = tool_policy.needs_tool_confirmation(

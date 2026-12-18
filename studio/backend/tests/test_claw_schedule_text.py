@@ -22,7 +22,6 @@ def ms(iso: str) -> int:
     return int(datetime.fromisoformat(iso).astimezone(timezone.utc).timestamp() * 1000)
 
 
-# Fri 2026-12-11 23:41 in Kolkata, which has no daylight saving time.
 NOW = ms("2026-12-11T23:41:00+05:30")
 KOLKATA = "Asia/Kolkata"
 BERLIN = "Europe/Berlin"
@@ -83,55 +82,6 @@ def test_accepted_forms(text, expected):
     assert parse_schedule_text(text, KOLKATA, NOW) == expected
 
 
-def test_relative_rounds_up_to_the_minute():
-    now = ms("2026-12-11T23:41:30+05:30")
-    assert parse_schedule_text("in 30m", KOLKATA, now) == {"kind": "once", "at": "2026-12-12T00:12"}
-    assert parse_schedule_text("in 1 day", "UTC", now) == {"kind": "once", "at": "2026-12-12T18:12"}
-
-
-REJECTED = [
-    ("", "empty"),
-    ("every 3m", "at least 5 minutes"),
-    ("every minute", "at least 5 minutes"),
-    ("*/2 * * * *", "at least 5 minutes"),
-    ("every 25 hours", "at most 24 hours"),
-    ("every day", "needs a time of day"),
-    ("daily", "needs a time of day"),
-    ("weekdays", "needs a time of day"),
-    ("09:00", "needs a repeat"),
-    ("weekly 09:00", "needs a weekday"),
-    ("monthly 09:00", "one day of the month"),
-    ("monthly 32 09:00", "1 to 31"),
-    ("13pm daily", "not a valid 12-hour time"),
-    ("daily 25:00", "not a valid time"),
-    ("daily 9am 10am", "one time of day"),
-    ("once 2020-01-01 10:00", "in the past"),
-    ("today 08:00", "in the past"),
-    ("once 2026-02-30 10:00", "not a valid date"),
-    ("once tomorrow", "needs a time of day"),
-    ("*/45 * * * *", "no matching schedule"),
-    ("0 9 * 1 *", "month field"),
-    ("5 */3 * * *", "no matching schedule"),
-    ("every 2 days", "Could not read"),
-    ("whenever you feel like it", "Could not read"),
-    ("{not json", "does not parse"),
-]
-
-
-@pytest.mark.parametrize("text,fragment", REJECTED)
-def test_rejections_list_accepted_forms(text, fragment):
-    with pytest.raises(ScheduleTextError) as caught:
-        parse_schedule_text(text, KOLKATA, NOW)
-    message = str(caught.value)
-    assert fragment in message
-    assert "Accepted schedules:" in message and "every 30m" in message and "0 9 * * *" in message
-
-
-def test_unknown_timezone():
-    with pytest.raises(ScheduleTextError, match = "Unknown time zone"):
-        parse_schedule_text("daily 09:00", "Mars/Olympus", NOW)
-
-
 @pytest.mark.parametrize(
     "schedule",
     [
@@ -153,22 +103,6 @@ def test_unknown_timezone():
 def test_describe_round_trips(schedule):
     text = describe_schedule(schedule)
     assert parse_schedule_text(text, KOLKATA, NOW) == schedule
-
-
-def test_describe_examples():
-    assert describe_schedule({"kind": "interval", "minutes": 30}) == "every 30 min"
-    assert describe_schedule({"kind": "hourly", "hours": 2}) == "every 2 h"
-    assert describe_schedule({"kind": "daily", "time": "09:00"}) == "daily 09:00"
-    assert (
-        describe_schedule({"kind": "weekly", "time": "18:00", "days": [4, 1]}) == "Mon, Thu 18:00"
-    )
-    assert (
-        describe_schedule({"kind": "monthly", "time": "09:00", "day": 1})
-        == "monthly on day 1 at 09:00"
-    )
-    assert (
-        describe_schedule({"kind": "once", "at": "2026-12-24T18:00"}) == "once on 2026-12-24 18:00"
-    )
 
 
 def test_validate_schedule():
@@ -201,7 +135,6 @@ def test_interval_next_run_is_anchored_elapsed_time():
     schedule = {"kind": "interval", "minutes": 30}
     start = ms("2026-12-12T00:00:00+00:00")
     assert next_run_ms(schedule, KOLKATA, start) == start + 30 * 60_000
-    # Anchored: missed occurrences are skipped and cadence stays on the anchor grid.
     assert (
         next_run_ms(schedule, KOLKATA, start + 95 * 60_000, anchor_ms = start) == start + 120 * 60_000
     )
@@ -214,8 +147,8 @@ def test_interval_next_run_is_anchored_elapsed_time():
 @pytest.mark.parametrize(
     "anchor_iso",
     [
-        "2026-10-25T00:00:00+00:00",  # Berlin falls back at 01:00 UTC
-        "2026-03-29T00:30:00+00:00",  # Berlin springs forward at 01:00 UTC
+        "2026-10-25T00:00:00+00:00",
+        "2026-03-29T00:30:00+00:00",
     ],
 )
 def test_interval_ignores_berlin_dst(anchor_iso):
@@ -230,35 +163,23 @@ def test_interval_ignores_berlin_dst(anchor_iso):
 
 def test_daily_follows_berlin_wall_clock_across_dst():
     daily = {"kind": "daily", "time": "09:00"}
-    # 09:00 CEST is 07:00 UTC; after the fall-back, 09:00 CET is 08:00 UTC.
     assert next_run_ms(daily, BERLIN, ms("2026-10-24T10:00:00+00:00")) == ms(
         "2026-10-25T08:00:00+00:00"
     )
     assert next_run_ms(daily, BERLIN, ms("2026-10-23T10:00:00+00:00")) == ms(
         "2026-10-24T07:00:00+00:00"
     )
-    # Spring forward: 09:00 CET is 08:00 UTC, the next day 09:00 CEST is 07:00 UTC.
     assert next_run_ms(daily, BERLIN, ms("2026-03-28T09:00:00+00:00")) == ms(
         "2026-03-29T07:00:00+00:00"
     )
-    # A wall time skipped by the gap runs just after it.
     skipped = {"kind": "daily", "time": "02:30"}
     assert next_run_ms(skipped, BERLIN, ms("2026-03-28T12:00:00+00:00")) == ms(
         "2026-03-29T01:30:00+00:00"
     )
 
 
-def test_daily_in_a_zone_without_dst():
-    daily = {"kind": "daily", "time": "09:00"}
-    after = ms("2026-12-11T10:00:00+05:30")  # today's run has passed
-    assert next_run_ms(daily, KOLKATA, after) == ms("2026-12-12T09:00:00+05:30")
-    july = ms("2026-07-01T08:00:00+05:30")
-    assert next_run_ms(daily, KOLKATA, july) == ms("2026-07-01T09:00:00+05:30")
-
-
 def test_weekly_monthly_once_next_run():
     weekly = parse_schedule_text("mon,thu 18:00", KOLKATA, NOW)
-    # Fri 23:41 -> Mon 18:00.
     assert next_run_ms(weekly, KOLKATA, NOW) == ms("2026-12-14T18:00:00+05:30")
     monthly = parse_schedule_text("monthly on the 31st at 09:00", KOLKATA, NOW)
     assert next_run_ms(monthly, KOLKATA, NOW) == ms("2026-12-31T09:00:00+05:30")

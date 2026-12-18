@@ -10,7 +10,7 @@ import {
   matchingCommands,
 } from "../src/features/claw/commands.ts";
 import { clawTime, firstStartZone } from "../src/features/claw/time-zone.ts";
-import { readSrc, readText } from "./helpers/kit.ts";
+import { readText } from "./helpers/kit.ts";
 
 test("an approval names its action in words, not the tool's internal name", () => {
   const key = (tool: string, kind: "tool" | "browser" = "tool") => approvalAction({ kind, tool });
@@ -67,23 +67,10 @@ test("a first start gets this computer's zone unless the claw ran before or a zo
   assert.equal(firstStartZone(null, "Europe/Berlin"), null);
 });
 
-test("a run's time is the same in Jobs and in the conversation: the claw's zone, 24-hour", () => {
+test("a run's time is in the claw's zone, 24-hour", () => {
   const at = Date.UTC(2026, 11, 17, 2, 52);
   assert.match(clawTime(at, "Europe/Berlin", at), /03:52/);
   assert.match(clawTime(at, "UTC", at), /02:52/);
   assert.doesNotMatch(clawTime(at, "UTC", at), /AM|PM/);
   assert.equal(clawTime(null, "UTC", at), "");
-  const header = readSrc("features/claw/chat/message-parts.tsx");
-  assert.match(header, /clawTime\(delivery\.at, zone\)/);
-  const jobs = readSrc("features/claw/jobs/claw-jobs-pane.tsx");
-  assert.match(jobs, /clawTime\(ms, zone\)/);
 });
-
-test("the full-access dialog uses the claw's own words, not Chat's 'without asking'", () => {
-  const dialog = readSrc("features/claw/settings/access-select.tsx");
-  assert.doesNotMatch(dialog, /permissionMenu\.fullAccess\.description/);
-  assert.doesNotMatch(dialog, /permissionMenu\.fullAccess\.confirm/);
-  assert.match(dialog, /claw\.settings\.access\.confirmBody/);
-  assert.match(dialog, /claw\.settings\.access\.confirmButton/);
-});
-

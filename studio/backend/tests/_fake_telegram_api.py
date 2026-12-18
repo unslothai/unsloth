@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A local stand-in for the Telegram Bot API, for end-to-end tests of the claw's Telegram channel.
-
-It speaks the subset of the Bot API the channel uses (getMe, getUpdates long polling, sendMessage,
-sendPhoto, sendDocument, sendAnimation, sendVideo, sendChatAction, getFile and file downloads,
-deleteWebhook, inline keyboards with answerCallbackQuery and editMessageText) at `/bot<token>/<method>` and `/file/bot<token>/<path>`.
-
-Everything stays in memory; files the bot uploads are written under `upload_dir`.
-"""
+"""A local stand-in for the Telegram Bot API, for end-to-end tests of the claw's Telegram channel."""
 
 from __future__ import annotations
 
@@ -30,8 +23,6 @@ STRANGER_ID = 5550999
 
 
 class _QuietServer(ThreadingHTTPServer):
-    """A client hanging up mid-request (the claw stopping during a long poll) is normal here:
-    no traceback, which daemon threads would otherwise print while the interpreter exits."""
 
     def handle_error(self, request, client_address) -> None:
         import sys
@@ -51,7 +42,6 @@ class FakeTelegram:
         self.upload_dir.mkdir(parents = True, exist_ok = True)
         self._lock = threading.Condition()
         self._updates: list[dict] = []
-        # Telegram's update ids only grow; a restarted fake must not fall below a stored offset.
         self._update_id = itertools.count(int(time.time()))
         self._message_id = itertools.count(int(time.time()) % 1_000_000 * 100)
         self._file_id = itertools.count(1)
@@ -59,7 +49,6 @@ class FakeTelegram:
         self.sent: list[dict] = []
         self.calls: dict[str, int] = {}
         self.fail_next: dict[str, int] = {}
-        # getUpdates answers 409, as Telegram does while another program polls the same bot.
         self.conflict = False
         self.server: Optional[ThreadingHTTPServer] = None
         self.thread: Optional[threading.Thread] = None
@@ -151,7 +140,6 @@ class FakeTelegram:
         from_id: int = OWNER_ID,
         chat_id: Optional[int] = None,
     ) -> dict:
-        """The owner (or someone else) presses an inline button under a bot message."""
         sender = self._message(from_id, None)["from"]
         chat = chat_id or from_id
         query = {
@@ -404,7 +392,7 @@ class FakeTelegram:
                             401, {"ok": False, "error_code": 401, "description": "Unauthorized"}
                         )
                     return self._send(404, {"ok": False})
-                except Exception as exc:  # surface server bugs to the test, not as a hang
+                except Exception as exc:
                     return self._send(500, {"ok": False, "description": repr(exc)})
 
         self.server = _QuietServer(("127.0.0.1", port), Handler)
@@ -440,7 +428,6 @@ _ALLOWED_TAGS = {
 
 
 def _html_error(text: str) -> Optional[str]:
-    """Approximate Telegram's HTML entity parser: unknown tags, unbalanced tags, bare '<' or '&'."""
     import re
 
     stack: list[str] = []
@@ -475,7 +462,6 @@ def _html_error(text: str) -> Optional[str]:
 
 
 def _json_param(value: Any) -> Any:
-    """A Bot API object parameter: JSON in a JSON body, a JSON string in a form."""
     if isinstance(value, str):
         try:
             return json.loads(value)

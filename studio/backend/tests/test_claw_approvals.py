@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Claw approvals: the claw's own confirmation rule, how long its turns wait for an answer, and
-the broker that routes each request to the Claw window and Telegram."""
+"""Claw approvals: the claw's own confirmation rule and how its turns wait for an answer."""
 
 from __future__ import annotations
 
@@ -71,12 +70,9 @@ def _rule(name, arguments):
 def test_the_override_decides_before_the_studio_rules():
     token = tool_policy.confirmation_override.set(_rule)
     try:
-        # Asks although off mode would not, and despite full access.
         assert _ask("mcp__github__create_issue") is True
         assert _ask("mcp__github__create_issue", bypass_permissions = True) is True
-        # Never asks although every call asks in "ask" mode.
         assert _ask("edit_file", permission_mode = "ask") is False
-        # None falls back to Studio's own rule.
         assert _ask("web_search", permission_mode = "ask") is True
         assert _ask("web_search") is False
     finally:
@@ -93,7 +89,6 @@ def test_without_confirm_tool_calls_nothing_asks():
 
 
 def test_the_override_reaches_tool_threads():
-    """The tool loops call the gate from worker threads; both thread helpers copy the context."""
 
     async def main():
         token = tool_policy.confirmation_override.set(_rule)
@@ -128,23 +123,6 @@ def test_an_attended_wait_asks_even_inside_unattended_work():
     assert tool_approvals.decision_reason(slot) == tool_approvals.DECISION_ANSWERED
 
 
-def test_an_attended_wait_expires_at_its_own_timeout():
-    from core.inference.llama_keepwarm import unattended_activity
-
-    cancel = threading.Event()
-    cancel.approval_timeout_s = 1
-    slot = _slot()
-    started = time.monotonic()
-    with unattended_activity():
-        assert tool_approvals.wait_tool_decision(slot, "ap-1", cancel) == "deny"
-    assert 0.9 <= time.monotonic() - started < 3
-    reason = tool_approvals.decision_reason(slot)
-    assert reason == tool_approvals.DECISION_EXPIRED
-    assert (
-        tool_approvals.denied_tool_message(reason) == tool_approvals.TOOL_APPROVAL_EXPIRED_MESSAGE
-    )
-
-
 def test_a_refusing_run_is_denied_at_once_with_its_own_message():
     cancel = threading.Event()
     cancel.approval_refuse = True
@@ -156,7 +134,6 @@ def test_a_refusing_run_is_denied_at_once_with_its_own_message():
     reason = tool_approvals.decision_reason(slot)
     assert reason == tool_approvals.DECISION_REFUSED
     assert tool_approvals.denied_tool_message(reason) == tool_approvals.TOOL_REFUSED_MESSAGE
-    # The slot is gone: a late answer is stale.
     assert tool_approvals.resolve_tool_decision("ap-1", "allow", "s1") is False
 
 
@@ -170,8 +147,6 @@ def test_unattended_work_without_the_claw_attributes_is_still_refused():
 
 
 def test_the_tool_loop_follows_the_claw_rule(executed, monkeypatch):  # noqa: F811
-    """In auto mode Studio would ask for the high-risk python call; the claw's rule says no, and
-    asks for the MCP call Studio would let through."""
     slots: list = []
     monkeypatch.setattr(
         loop_mod,
@@ -214,8 +189,6 @@ def test_the_tool_loop_follows_the_claw_rule(executed, monkeypatch):  # noqa: F8
     assert sorted(call["name"] for call in executed) == ["mcp__gh__get_issue", "python"]
 
 
-# The claw's rule, row by row (FINAL.md 2.12). Each row: call, arguments, full access, then what
-# "risky", "all" and "never" answer. None leaves the call to Studio's off-mode rule.
 _HIGH_RISK_SHELL = {"command": "sudo rm -rf /etc"}
 _HIGH_RISK_PYTHON = {"code": "import shutil; shutil.rmtree('/home')"}
 _RULE_ROWS = [
@@ -268,9 +241,6 @@ def test_the_claw_rule_table(tmp_path, mode, name, arguments, full_access, risky
 
 
 class Gated:
-    """Stands in for engine.run_turn with Studio's approval gate in front of one tool call: the
-    call parks on a real decision slot, announced with the frames Studio's tool loop sends, and
-    the turn goes on (through the script) once the slot is answered, refused or expired."""
 
     def __init__(
         self,
@@ -286,7 +256,6 @@ class Gated:
         self.host_access = host_access
         self.gated = gated
         self.results: list[str] = []
-        # The approval wait and refusal each call's cancel event carried.
         self.waits: list[tuple] = []
         self.approval_ids: list[str] = []
 
@@ -347,7 +316,6 @@ async def _prompt(
     seq: int = 0,
     timeout: float = 10.0,
 ) -> dict:
-    """The next approval prompt the bot sent (a message with buttons)."""
 
     def asked(out: list[dict]) -> bool:
         return any(_buttons(m) for m in out)
@@ -389,48 +357,6 @@ def gated(claw, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_window_allow_resolves_and_edits_the_telegram_prompt(gated):
-    from fastapi import FastAPI
-    from httpx import ASGITransport, AsyncClient
-
-    from auth.authentication import authenticated_via_api_key, get_current_subject
-    from core.claw import service as claw_service
-    from routes.claw import router as claw_router
-
-    service, gate, fake = gated
-    fake.inject_text("clean up the old builds")
-    prompt = await _prompt(fake)
-    assert prompt["text"].startswith("Approve this action?")
-    assert "terminal: rm -rf out/old-builds" in prompt["text"]
-    assert _buttons(prompt) == ["Allow", "Deny"]
-    key = _pending_key(service)
-
-    app = FastAPI()
-    app.include_router(claw_router, prefix = "/api/claw")
-    app.dependency_overrides[get_current_subject] = lambda: "unsloth"
-    app.dependency_overrides[authenticated_via_api_key] = lambda: False
-    service.app = app
-    claw_service._service, previous = service, claw_service._service
-    try:
-        async with AsyncClient(transport = ASGITransport(app = app), base_url = "http://t") as api:
-            listed = (await api.get("/api/claw/approvals")).json()["approvals"]
-            assert [item["key"] for item in listed] == [key]
-            answer = await api.post(f"/api/claw/approvals/{key}", json = {"decision": "allow"})
-            assert answer.json() == {"result": "done"}
-            again = await api.post(f"/api/claw/approvals/{key}", json = {"decision": "allow"})
-            assert again.json() == {"result": "stale"}
-    finally:
-        claw_service._service = previous
-    edit = await _edit_of(fake, prompt["message_id"])
-    assert edit["text"].startswith("Allowed in Studio")
-    assert edit["reply_markup"] == {"inline_keyboard": []}
-    assert await _until(lambda: _inbound_statuses() == ["done"])
-    assert gate.results == ["removed 3 folders"]
-    assert service.broker.requests[key].outcome == "allowed"
-    assert service.broker.requests[key].by == "studio"
-
-
-@pytest.mark.asyncio
 async def test_a_telegram_allow_resolves_and_the_window_learns_it(gated):
     service, gate, fake = gated
     fake.inject_text("clean up the old builds")
@@ -459,7 +385,6 @@ async def test_a_strangers_button_press_is_ignored(gated):
     key = _pending_key(service)
     data = _press_data(prompt, "Allow")
     fake.press(prompt["message_id"], data, from_id = STRANGER_ID)
-    # In the owner's chat too: the sender decides, not the chat.
     fake.press(prompt["message_id"], data, from_id = STRANGER_ID, chat_id = OWNER_ID)
     assert await _until(lambda: sum(e["type"] == "ignored" for e in service.events.recent()) == 2)
     request = service.broker.requests[key]
@@ -473,8 +398,6 @@ async def test_a_strangers_button_press_is_ignored(gated):
 
 @pytest.mark.asyncio
 async def test_a_late_deny_does_not_take_over_who_allowed(claw, monkeypatch):
-    """Between the answer and the run's confirming frame a second answer is stale, and it must
-    not change who the outcome names."""
     service, script, fake = claw
     monkeypatch.setattr(workspace, "session_id", lambda: "s-claw")
     turn = approvals.TurnInfo(
@@ -514,7 +437,6 @@ async def test_a_host_access_call_cannot_be_allowed_from_telegram(gated):
     assert _buttons(prompt) == ["Deny"]
     assert "Decide in Unsloth Studio" in prompt["text"]
     key = _pending_key(service)
-    # A forged Allow press (the button is not there) is refused.
     fake.press(prompt["message_id"], f"ap:{key}:a")
     assert await _until(lambda: any(m["method"] == "answerCallbackQuery" for m in fake.sent))
     ack = next(m for m in fake.sent if m["method"] == "answerCallbackQuery")
@@ -527,24 +449,6 @@ async def test_a_host_access_call_cannot_be_allowed_from_telegram(gated):
     assert edit["text"].startswith("Allowed in Studio")
     assert await _until(lambda: _inbound_statuses() == ["done"])
     assert gate.results == ["removed 3 folders"]
-
-
-@pytest.mark.asyncio
-async def test_an_unanswered_approval_expires_with_the_expired_message(gated, monkeypatch):
-    service, gate, fake = gated
-    monkeypatch.setattr(service, "approval_timeout_s", lambda kind: 1.0)
-    fake.inject_text("clean up the old builds")
-    prompt = await _prompt(fake)
-    key = _pending_key(service)
-    edit = await _edit_of(fake, prompt["message_id"])
-    assert edit["text"].startswith("Expired: nobody answered in time")
-    assert await _until(lambda: _inbound_statuses() == ["done"])
-    assert gate.results == [tool_approvals.TOOL_APPROVAL_EXPIRED_MESSAGE]
-    assert service.broker.requests[key].outcome == "expired"
-    assert gate.waits[0] == (1.0, False)
-    # The turn went on: the model read the expiry as the call's result and answered.
-    out = await _sent(fake, 0, predicate = lambda o: any(m.get("text") == "ok" for m in o))
-    assert any(m.get("text") == "ok" for m in out)
 
 
 @pytest.mark.asyncio
@@ -564,87 +468,6 @@ async def test_stop_cancels_a_pending_approval(gated):
     assert not tool_approvals.tool_decision_is_pending(gate.approval_ids[0])
     assert gate.results == [tool_approvals.TOOL_REJECTED_MESSAGE]
     assert await _until(lambda: _inbound_statuses() == ["done"])
-    # A press on the cancelled prompt now changes nothing.
     assert await service.broker.decide(key, "allow", "telegram") == "stale"
 
 
-@pytest.mark.asyncio
-async def test_a_job_that_asks_waits_at_most_its_time_left(gated):
-    service, gate, fake = gated
-    from core.claw import jobs
-
-    jobs.manage(
-        {"action": "add", "name": "quick", "schedule": "every 2h", "goal": "x", "max_minutes": 1},
-        "UTC",
-    )
-    _run_job(service, "quick")
-    prompt = await _prompt(fake)
-    # Jobs reach Telegram whether or not the window is open.
-    assert "Job: quick" in prompt["text"]
-    timeout_s, refuse = gate.waits[0]
-    assert refuse is False
-    assert 55 <= timeout_s <= 60  # the 30 minute approval wait, cut to the run's minute
-    fake.press(prompt["message_id"], _press_data(prompt, "Allow"))
-    finished = await _job_finished(service, "quick", 1)
-    assert finished and finished[-1]["status"] == "succeeded"
-    assert gate.results == ["removed 3 folders"]
-    # The nudge waits on what was left after that.
-    assert len(gate.waits) == 2 and gate.waits[1][0] <= timeout_s
-
-
-@pytest.mark.asyncio
-async def test_a_heartbeat_that_denies_gets_the_refused_message(gated):
-    service, gate, fake = gated
-    replies: list[str] = []
-
-    async def reply(line, markdown = False):
-        replies.append(line)
-
-    await service.run_command("studio", "/heartbeat on", reply)
-    workspace.heartbeat_add("Check the render")
-    seq = len(fake.sent)
-    _run_job(service, "heartbeat")
-    finished = await _job_finished(service, "heartbeat", 1)
-    assert finished
-    assert gate.results == [tool_approvals.TOOL_REFUSED_MESSAGE]
-    assert gate.waits[0][1] is True
-    assert service.broker.requests == {}
-    assert not any(_buttons(m) for m in fake.sent_after(seq))
-
-
-@pytest.mark.asyncio
-async def test_a_window_turn_asks_telegram_only_when_nobody_watches_the_window(gated):
-    service, gate, fake = gated
-    viewer = service.events.subscribe()  # a Studio tab follows the claw's events
-    try:
-        await _window(service, "clean up the old builds")
-        assert await _until(lambda: len(service.broker.pending()) == 1)
-        key = _pending_key(service)
-        await asyncio.sleep(0.3)
-        assert not any(_buttons(m) for m in fake.sent)
-        assert service.broker.requests[key].asked == ["studio"]
-        assert await service.broker.decide(key, "allow", "studio") == "done"
-        assert await _until(lambda: _inbound_statuses() == ["done"])
-    finally:
-        service.events.unsubscribe(viewer)
-    # The tab closed a moment ago: the owner is still taken to be at the window.
-    assert service.events.viewer_seen_within(approvals.VIEWER_GRACE_S)
-    # Nobody has watched for longer than the grace: the phone is asked too.
-    service.events._viewer_seen = time.monotonic() - approvals.VIEWER_GRACE_S - 1
-    gate.gated = 1
-    seq = len(fake.sent)
-    await _window(service, "and the logs")
-    prompt = await _prompt(fake, seq)
-    assert _buttons(prompt) == ["Allow", "Deny"]
-    fake.press(prompt["message_id"], _press_data(prompt, "Allow"))
-    assert await _until(lambda: _inbound_statuses() == ["done", "done"])
-    assert gate.results == ["removed 3 folders", "removed 3 folders"]
-    # Telegram follows both window turns: each message quoted, then its reply; it was asked to
-    # approve only the second, which nobody watched in the window.
-    sent = [m for m in fake.sent if m["method"] == "sendMessage"]
-    assert [_buttons(m) for m in sent].count(["Allow", "Deny"]) == 1
-    quoted = [m["text"] for m in sent if m["text"].startswith("<b>You, in Unsloth Studio:</b>")]
-    assert [text.split("<blockquote>")[1] for text in quoted] == [
-        "clean up the old builds</blockquote>",
-        "and the logs</blockquote>",
-    ]

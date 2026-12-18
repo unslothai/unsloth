@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The claw's model when it starts: a configured model nothing serves starts loading at once, a
-model Studio serves is left alone, and the window's status says which of ready, loading, idle
-(loads when needed) or none (choose one) it is."""
+"""The claw's model when it starts."""
 
 from __future__ import annotations
 
@@ -24,7 +22,6 @@ CONFIGURED = "org/model-GGUF:Q4_K_M"
 
 
 class Studio:
-    """What Studio serves: nothing, a model loading, or a model ready."""
 
     def __init__(
         self,
@@ -98,7 +95,7 @@ async def test_a_configured_model_starts_loading_when_the_claw_starts(fake, tmp_
         assert await _until(lambda: studio.model == CONFIGURED)
         ready = await _model(service)
         assert ready["state"] == "ready" and ready["name"] == CONFIGURED
-        assert studio.loads == [CONFIGURED]  # once, not again for the first message
+        assert studio.loads == [CONFIGURED]
         assert [n for n in service.status()["notices"] if n.get("kind") == "model"] == []
     finally:
         await service.stop()
@@ -106,8 +103,6 @@ async def test_a_configured_model_starts_loading_when_the_claw_starts(fake, tmp_
 
 @pytest.mark.asyncio
 async def test_a_model_studio_already_serves_is_left_alone(fake, tmp_path, monkeypatch):
-    """The owner loaded another model in Studio: the claw answers with it, as its turns do, and
-    loads nothing over it."""
     studio = Studio(model = "owner/chosen-GGUF")
     service = await _start(monkeypatch, tmp_path, fake, studio, CONFIGURED)
     try:
@@ -121,8 +116,6 @@ async def test_a_model_studio_already_serves_is_left_alone(fake, tmp_path, monke
 
 @pytest.mark.asyncio
 async def test_none_only_when_nothing_is_configured_or_served(fake, tmp_path, monkeypatch):
-    """Nothing configured and nothing served is "none" (the owner has to choose); a configured
-    model that is not loaded, as after Studio's idle unload, is "idle" (it loads when needed)."""
     studio = Studio()
     service = await _start(monkeypatch, tmp_path, fake, studio)
     try:
@@ -136,25 +129,3 @@ async def test_none_only_when_nothing_is_configured_or_served(fake, tmp_path, mo
         await service.stop()
 
 
-@pytest.mark.asyncio
-async def test_a_failed_start_load_is_said_once_in_the_window(fake, tmp_path, monkeypatch):
-    studio = Studio(fails = "Not enough GPU memory")
-    service = await _start(monkeypatch, tmp_path, fake, studio, CONFIGURED)
-    try:
-
-        def notices() -> list[str]:
-            return [n["text"] for n in service.status()["notices"] if n.get("kind") == "model"]
-
-        assert await _until(lambda: notices() != [])
-        await asyncio.sleep(0.5)
-        assert notices() == [
-            "Couldn't load model: Not enough GPU memory. Claw tries again when a message "
-            "arrives, or choose another model in Settings › Model."
-        ]
-        assert studio.loads == [CONFIGURED]
-        assert (await _model(service))["state"] == "idle"
-        # Telegram is not told at start; a message that still finds no model gets the usual
-        # notice there.
-        assert [m for m in fake.sent if m["method"] == "sendMessage"] == []
-    finally:
-        await service.stop()

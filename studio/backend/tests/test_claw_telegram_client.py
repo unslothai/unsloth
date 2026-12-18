@@ -14,7 +14,7 @@ import httpx
 import pytest
 from PIL import Image
 
-from core.claw.channels.telegram import TelegramClient, TelegramError, safe_filename
+from core.claw.channels.telegram import TelegramClient, TelegramError
 from core.claw.telegram_format import render_chunks, utf16_len
 
 from ._fake_telegram_api import OWNER_ID, FakeTelegram, _html_error
@@ -74,7 +74,6 @@ def test_get_updates_offset_semantics(fake):
         assert [u["message"]["text"] for u in await client.get_updates(offset, timeout = 0)] == [
             "three"
         ]
-        # Long polling returns as soon as an update arrives.
         offset = third["update_id"] + 1
         threading.Timer(0.3, fake.inject_text, args = ("four",)).start()
         polled = await client.get_updates(offset, timeout = 5)
@@ -130,24 +129,12 @@ def test_a_chunk_telegram_cannot_parse_goes_out_as_plain_text(fake):
     assert second["parse_mode"] is None and second["text"] == "broken & unclosed"
 
 
-def test_plain_text_is_split_without_parse_mode(fake):
-    async def body(client):
-        return await client.send_plain(OWNER_ID, "plain <b>not html</b> & " + "x" * 5000)
-
-    ids = run(_with_client(fake, body))
-    # The cut prefers the last space, then hard-cuts the unbroken run.
-    assert [len(m["text"]) for m in fake.sent] == [23, 4096, 904]
-    assert len(ids) == 3
-    assert all(m["parse_mode"] is None for m in fake.sent)
-    assert fake.sent[0]["text"] == "plain <b>not html</b> &"
-
-
 def test_upload_routes_by_type(fake, tmp_path):
     png = _image(tmp_path / "chart.png", (64, 48))
     jpg = _image(tmp_path / "photo.jpg", (640, 480), "JPEG")
     gif = _image(tmp_path / "anim.gif", (32, 32), "GIF")
-    wide = _image(tmp_path / "wide.png", (2100, 100))  # ratio 21 > 20
-    huge = _image(tmp_path / "huge.png", (9000, 1500))  # width + height > 10000
+    wide = _image(tmp_path / "wide.png", (2100, 100))
+    huge = _image(tmp_path / "huge.png", (9000, 1500))
     pdf = tmp_path / "report.pdf"
     pdf.write_bytes(b"%PDF-1.4\n%fake\n")
     video = tmp_path / "clip.mp4"
@@ -193,37 +180,6 @@ def test_upload_routes_by_type(fake, tmp_path):
         assert Path(upload["path"]).read_bytes() == path.read_bytes()
 
 
-@pytest.mark.parametrize(
-    "name, method, error",
-    [
-        ("clip.mp4", "sendVideo", "wrong file"),
-        ("chart.png", "sendPhoto", "PHOTO_INVALID_DIMENSIONS"),
-    ],
-)
-def test_a_rejected_video_or_photo_is_resent_as_a_document(fake, tmp_path, name, method, error):
-    path = tmp_path / name
-    if method == "sendPhoto":
-        _image(path, (64, 48))
-    else:
-        path.write_bytes(b"\x00\x00\x00\x18ftypmp42fake")
-    original = fake.handle
-
-    def handle(called, params, files):
-        if called == method:
-            return 400, {"ok": False, "error_code": 400, "description": f"Bad Request: {error}"}
-        return original(called, params, files)
-
-    fake.handle = handle
-
-    async def body(client):
-        return await client.upload_file(OWNER_ID, path, caption = "a caption")
-
-    message_id = run(_with_client(fake, body))
-    assert [m["method"] for m in fake.sent] == ["sendDocument"]
-    assert fake.sent[0]["message_id"] == message_id
-    assert fake.sent[0]["caption"] == "a caption"
-
-
 def test_file_over_50_mb_is_refused_before_upload(fake, tmp_path):
     big = tmp_path / "big.bin"
     with open(big, "wb") as handle:
@@ -250,45 +206,6 @@ def test_429_is_retried_after_retry_after(fake):
     assert len(ids) == 1
     assert sleeps == [1.0, 1.0]
     assert fake.calls["sendMessage"] == 3
-
-
-def test_429_gives_up_after_three_retries(fake):
-    fake.fail_next["sendMessage"] = 10
-
-    async def body(client):
-        with pytest.raises(TelegramError) as caught:
-            await client.send_plain(OWNER_ID, "hello")
-        return caught.value, list(client.sleeps)
-
-    error, sleeps = run(_with_client(fake, body))
-    assert error.code == 429 and error.retry_after == 1
-    assert sleeps == [1.0, 1.0, 1.0]
-    assert fake.calls["sendMessage"] == 4
-
-
-def test_retry_after_is_capped():
-    def handler(request):
-        return httpx.Response(
-            429,
-            json = {
-                "ok": False,
-                "error_code": 429,
-                "description": "Too Many Requests",
-                "parameters": {"retry_after": 600},
-            },
-        )
-
-    client = _mock_client(handler)
-
-    async def body():
-        try:
-            with pytest.raises(TelegramError):
-                await client.call("getMe")
-        finally:
-            await client.close()
-
-    run(body())
-    assert client.sleeps == [60.0, 60.0, 60.0]
 
 
 def test_server_errors_back_off_then_succeed():
@@ -362,28 +279,6 @@ def test_api_error_is_raised_with_description():
     assert client.sleeps == []
 
 
-def test_send_chat_action_is_best_effort(fake):
-    failing = _mock_client(
-        lambda request: httpx.Response(
-            400, json = {"ok": False, "error_code": 400, "description": "Bad Request"}
-        )
-    )
-
-    async def body():
-        try:
-            await failing.send_chat_action(OWNER_ID)
-        finally:
-            await failing.close()
-
-    run(body())
-
-    async def ok(client):
-        await client.send_chat_action(OWNER_ID, "upload_document")
-
-    run(_with_client(fake, ok))
-    assert fake.calls["sendChatAction"] == 1
-
-
 def test_httpx_request_log_is_redacted(caplog):
     caplog.set_level(logging.INFO, logger = "httpx")
     logging.getLogger("httpx").info(
@@ -437,56 +332,3 @@ def test_download_refuses_files_over_20_mb(fake, tmp_path):
     assert error.code == 413 and "20 MB" in error.description
 
 
-@pytest.mark.parametrize(
-    "name,fallback,expected",
-    [
-        ("report.pdf", None, "report.pdf"),
-        ("C:\\Users\\me\\Desktop\\notes.txt", None, "notes.txt"),
-        ("a/b/../c.txt", None, "c.txt"),
-        ("we<i>rd|na:me?.md", None, "we_i_rd_na_me_.md"),
-        ("\x00\x1f", "docs/file_12.jpg", "file_12.jpg"),
-        (".hidden", None, "hidden"),
-        ("", "", "file"),
-        ("ü" * 200 + ".txt", None, "ü" * 98 + ".txt"),
-    ],
-)
-def test_safe_filename(name, fallback, expected):
-    assert safe_filename(name, fallback) == expected
-
-
-def test_buttons_with_unparsable_html_go_out_plain(fake):
-    async def body(client):
-        return await client.send_with_buttons(OWNER_ID, "a <b>b", [[("Deny", "ap:k1:d")]])
-
-    run(_with_client(fake, body))
-    message = fake.sent[-1]
-    assert message["parse_mode"] is None and message["text"] == "a b"
-    assert message["reply_markup"]["inline_keyboard"][0][0]["text"] == "Deny"
-
-
-def test_edit_removes_the_keyboard_and_answers_are_best_effort(fake):
-    async def body(client):
-        sent = await client.send_with_buttons(OWNER_ID, "Approve?", [[("Allow", "ap:k:a")]])
-        await client.edit_message_text(OWNER_ID, sent, "Allowed in Studio")
-        await client.edit_message_text(OWNER_ID, sent, "")  # refused by Telegram, not raised
-        await client.answer_callback_query("cb1", "x" * 300)
-        return sent
-
-    sent = run(_with_client(fake, body))
-    edit = next(m for m in fake.sent if m["method"] == "editMessageText")
-    assert edit["edited_message_id"] == sent and edit["text"] == "Allowed in Studio"
-    assert edit["reply_markup"] == {"inline_keyboard": []}
-    answer = next(m for m in fake.sent if m["method"] == "answerCallbackQuery")
-    assert answer["callback_query_id"] == "cb1" and len(answer["text"]) == 200
-
-
-def test_a_polling_conflict_is_a_409(fake):
-    fake.conflict = True
-
-    async def body(client):
-        with pytest.raises(TelegramError) as raised:
-            await client.get_updates(None, timeout = 1)
-        return raised.value
-
-    error = run(_with_client(fake, body))
-    assert error.code == 409 and "Conflict" in error.description

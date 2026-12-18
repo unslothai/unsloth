@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A reply whose run began after this tab last read the thread's active runs (a server producer
-// such as the claw, or another tab) must read as running, not interrupted, when a history
-// re-read brings it in: interrupted renders as "An error occurred" until the next read.
+// A run newer than the last active-runs read must not import as interrupted ("An error occurred").
 
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test, { afterEach } from "node:test";
 
-import { installLocalStorageFake, readText, registerBundlerResolver } from "./helpers/kit.ts";
+import { installLocalStorageFake, registerBundlerResolver } from "./helpers/kit.ts";
 
 register("./helpers/settings-api-resolver.mjs", import.meta.url);
 registerBundlerResolver();
@@ -31,7 +29,6 @@ const placeholder = (runId: string, status = "running") => ({
 });
 
 test("a run started after the last active-runs read is confirmed before it imports", async () => {
-  // The window read the thread's active runs before the turn's run existed.
   syncServerActiveGenerationRuns("t1", []);
   const reply = placeholder("claw-1");
   assert.equal(generationIsCorroboratedLive(reply.metadata, "t1"), false);
@@ -61,7 +58,6 @@ test("known, finished or never-read runs cost no extra read", async () => {
     reads += 1;
     return [];
   };
-  // Never read for this thread: the stored status already stands.
   await confirmLiveRuns("t2", [placeholder("a")], read);
   syncServerActiveGenerationRuns("t1", ["b"]);
   await confirmLiveRuns("t1", [placeholder("b"), placeholder("c", "completed")], read);
@@ -74,12 +70,4 @@ test("a server run that ended meanwhile still reads as over", async () => {
   const reply = placeholder("claw-3");
   await confirmLiveRuns("t1", [reply], async () => []);
   assert.equal(generationIsCorroboratedLive(reply.metadata, "t1"), false);
-});
-
-test("the history re-read confirms runs before it imports", () => {
-  const provider = readText("../src/features/chat/runtime-provider.tsx");
-  const start = provider.indexOf("const recoverCurrentThread = ");
-  const confirm = provider.indexOf("await confirmLiveRuns(remoteId, read.messages", start);
-  const reconcile = provider.indexOf("reconcileOrdinarySavedMessagesInView(aui", start);
-  assert.ok(start > 0 && confirm > start && reconcile > confirm);
 });

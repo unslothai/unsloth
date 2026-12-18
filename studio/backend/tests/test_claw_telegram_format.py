@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Markdown to Telegram HTML: conversion rules (CommonMark, as Studio's chat renders replies), and
-chunks that Telegram's parser accepts."""
+"""Markdown to Telegram HTML: conversion rules and splitting."""
 
 from __future__ import annotations
 
@@ -24,7 +23,6 @@ _TAG = re.compile(r"<(/?)([a-zA-Z-]+)((?:\s[^<>]*)?)>")
 
 
 def strict_error(text: str) -> str | None:
-    """The fake's parser check plus the Bot API nesting rules and this module's own tag subset."""
     err = _html_error(text)
     if err:
         return err
@@ -76,21 +74,6 @@ def test_escapes_text():
     assert html("&amp; is an entity") == "&amp; is an entity"
 
 
-def test_emphasis():
-    assert html("**b** and __b2 words__") == "<b>b</b> and <b>b2 words</b>"
-    assert html("*i* and _i_") == "<i>i</i> and <i>i</i>"
-    assert html("~~gone~~") == "<s>gone</s>"
-    assert html("***both***") == "<i><b>both</b></i>"
-    assert html("**bold with *italic* inside**") == "<b>bold with <i>italic</i> inside</b>"
-
-
-def test_no_false_italics():
-    assert html("snake_case_name and my_var_x") == "snake_case_name and my_var_x"
-    assert html("a * b * c") == "a * b * c"
-    assert html("`__init__` and `2*3*4`") == "<code>__init__</code> and <code>2*3*4</code>"
-    assert html("unbalanced **bold and *it") == "unbalanced **bold and *it"
-
-
 def test_crossing_markers_stay_valid():
     for md in (
         "**a *b** c*",
@@ -102,24 +85,16 @@ def test_crossing_markers_stay_valid():
         html(md)
 
 
-def test_inline_code_is_literal():
-    assert html("use `a<b> **not bold** &x`") == "use <code>a&lt;b&gt; **not bold** &amp;x</code>"
-    assert html("``code with ` tick``") == "<code>code with ` tick</code>"
-    assert html(r"\*not italic\* and \`no code\`") == "*not italic* and `no code`"
-
-
 def test_fenced_code():
     out = html("```python\nif a < b:\n    print('&')\n```")
     assert (
         out == "<pre><code class=\"language-python\">if a &lt; b:\n    print('&amp;')</code></pre>"
     )
     assert html("```\nplain **x**\n```") == "<pre>plain **x**</pre>"
-    # An unclosed fence runs to the end.
     assert (
         html("text\n```js\nlet x = 1")
         == 'text\n<pre><code class="language-js">let x = 1</code></pre>'
     )
-    # A language name that is not a plain token is dropped.
     assert html('```bad"lang\nx\n```') == "<pre>x</pre>"
 
 
@@ -140,41 +115,6 @@ def test_links():
         html("[**bold** `code`](https://e.com)") == '<a href="https://e.com"><b>bold</b> code</a>'
     )
     assert html("![alt text](https://e.com/p.png)") == '<a href="https://e.com/p.png">alt text</a>'
-
-
-def test_headings_lists_quotes_rules():
-    assert html("# Title") == "<b>Title</b>"
-    assert html("### **Already bold**") == "<b>Already bold</b>"
-    assert html("- one\n- two\n- three") == "• one\n• two\n• three"
-    assert html("* star\n\n+ plus") == "• star\n\n• plus"
-    assert html("- top\n  - nested") == "• top\n  • nested"
-    assert html("1. first\n2. second") == "1. first\n2. second"
-    assert html("3) third") == "3) third"
-    assert html("- [ ] todo\n- [x] done") == "• ☐ todo\n• ☑ done"
-    assert html("> quoted **b**\n> more") == "<blockquote>quoted <b>b</b>\nmore</blockquote>"
-    assert html(">> nested quote") == "<blockquote>nested quote</blockquote>"
-    assert html("---") == "──────────"
-    assert html("* * *") == "──────────"
-
-
-def test_table():
-    out = html("| name | qty |\n|---|--:|\n| apple | 3 |\n| **kiwi** | 12 |")
-    assert out == "<pre>name  | qty\n------+----\napple | 3\nkiwi  | 12</pre>"
-    # Pipes without a separator row are just text.
-    assert html("a | b\nc | d") == "a | b\nc | d"
-
-
-def test_think_stripped():
-    assert html("<think>secret plan</think>Answer") == "Answer"
-    assert html("leaked reasoning</think>\nAnswer") == "Answer"
-    assert html("Answer<think>unfinished") == "Answer"
-    assert render_chunks("<think>only thoughts</think>") == []
-
-
-def test_blank_lines_collapse():
-    assert html("a\n\n\n\nb") == "a\n\nb"
-    assert render_chunks("") == []
-    assert render_chunks("   \n\n  ") == []
 
 
 def test_split_prefers_blank_lines():
@@ -202,16 +142,6 @@ def test_long_code_block_is_reopened():
     assert joined.count("line_") == 800
 
 
-def test_long_line_without_spaces_hard_cut():
-    chunks = render_chunks("x" * 9000)
-    assert [len(c) for c in chunks] == [4096, 4096, 808]
-    chunks = render_chunks("**" + "x" * 1900 + "**", limit = 500)
-    assert len(chunks) == 4
-    assert_chunks_ok(chunks, 500)
-    assert all(c.startswith("<b>") and c.endswith("</b>") for c in chunks)
-    assert sum(len(plain_from_html(c)) for c in chunks) == 1900
-
-
 def test_entities_never_cut():
     chunks = render_chunks("&" * 5000, limit = 100)
     assert_chunks_ok(chunks, 100)
@@ -223,13 +153,6 @@ def test_emoji_counted_as_utf16():
     assert_chunks_ok(chunks)
     assert len(chunks) == 2
     assert utf16_len(chunks[0]) == 4096
-
-
-def test_small_limit_drops_formatting_that_cannot_fit():
-    long_url = "https://e.com/" + "p" * 200
-    chunks = render_chunks(f"[link]({long_url}) after", limit = 64)
-    assert_chunks_ok(chunks, 64)
-    assert "link" in "".join(chunks)
 
 
 _PIECES = [

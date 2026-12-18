@@ -1053,8 +1053,7 @@ def test_a_backend_that_refuses_at_preparation_drops_the_cached_pass(
 
 
 def test_full_access_keeps_the_gate_armed_for_a_callers_own_rule(monkeypatch):
-    """The claw drops the sandbox with full access and still asks before risky calls: its rule
-    decides, so Bypass Permissions must not disarm the gate it runs in."""
+    """Bypass Permissions must not disarm the gate when a caller's own rule decides (the claw)."""
     import contextvars
 
     from state import tool_policy
