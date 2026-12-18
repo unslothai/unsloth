@@ -5986,7 +5986,9 @@ def _offload_location(temporary_location, name_or_path):
     # The drive stays as a folder (C: -> C, \\server\share -> server\share), so models from
     # different drives do not overwrite each other's mmapped files.
     drive, name_or_path = os.path.splitdrive(str(name_or_path))
-    drive = drive.replace(":", "").strip("\\/")
+    # "?" and "." of \\?\ and \\.\ prefixes are not valid folder names on Windows.
+    parts = drive.replace(":", "").replace("/", "\\").split("\\")
+    drive = "\\".join(p for p in parts if p not in ("", "?", "."))
     name_or_path = os.path.join(os.sep, drive, name_or_path.lstrip("\\/"))
     name_or_path = os.path.normpath(name_or_path).lstrip(os.sep)
     return os.path.join(temporary_location, name_or_path)

@@ -84,6 +84,9 @@ def test_windows_paths_stay_under_temporary_location_and_keep_the_drive():
         "\\\\server\\share\\llama": "tmp\\server\\share\\llama",
         "..\\..\\evil": "tmp\\evil",
         "unsloth/Llama-3.2-1B": "tmp\\unsloth\\Llama-3.2-1B",
+        "\\\\?\\C:\\models\\llama": "tmp\\C\\models\\llama",
+        "\\\\.\\D:\\models\\llama": "tmp\\D\\models\\llama",
+        "\\\\?\\UNC\\server\\share\\llama": "tmp\\UNC\\server\\share\\llama",
     }
     for name, expected in cases.items():
         assert location("tmp", name) == expected, name
