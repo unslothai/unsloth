@@ -171,6 +171,24 @@ def test_naming_an_op_without_a_global_lookup_is_not_a_caller(ns, kind):
     assert [(s is space, set(n)) for s, n in plan] == [(True, set(GDN[0]))]
 
 
+INSTANCE_BOUND = (
+    OPS
+    + """
+def forward(self, x):
+    return self.chunk_gated_delta_rule(self.causal_conv1d_fn(x))
+"""
+)
+
+
+def test_kernels_bound_on_the_layer_are_refused(ns):
+    # transformers < 5.16 binds the kernels in the layer's __init__: patching the namespace leaves them untouched,
+    # so the plan must refuse instead of reporting that no layer reaches an op.
+    model, space = _modeling(INSTANCE_BOUND)
+    model[0].causal_conv1d_fn = space["causal_conv1d_fn"]
+    model[0].chunk_gated_delta_rule = space["torch_chunk_gated_delta_rule"]
+    assert ns["_tree_gdn_plan"](model, GDN) is None
+
+
 def test_inline_family_is_planned(ns):
     model, space = _modeling(INLINE)
     plan = ns["_tree_gdn_plan"](model, GDN)

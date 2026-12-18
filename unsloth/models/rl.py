@@ -6622,6 +6622,13 @@ def _tree_gdn_callers(
 def _tree_gdn_plan(model, families):
     # [(globals, names)]; [] = no layer reaches a name; None = some layer reaches no complete family (refuse).
     names = tuple(dict.fromkeys(name for family in families for name in family))
+    # transformers < 5.16 binds the kernels on each layer (self.causal_conv1d_fn): no namespace patch reaches them.
+    if any(
+        name in vars(module)
+        for module in model.modules()
+        for name in _TREE_GDN_NAMES + ("chunk_gated_delta_rule",)
+    ):
+        return None
     plan = []
     for callers in _tree_gdn_callers(model, names, grouped = True):
         reached = {name for fn in callers for name in _tree_global_names(fn, names)}
