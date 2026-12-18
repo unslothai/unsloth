@@ -8111,9 +8111,14 @@ def load_minimax_h3_image_pipeline(
             )
     if transformer is None:
         _announce_dit(None)
-        root = _hub_files(repo_id, H3_IMAGE_DENSE_DIT_PATTERNS, **hub)
+        # Its own root: a staged base root can sit in another cache, and the VAE / tokenizer below still read it.
+        dit_root = (
+            root
+            if _staged_base_root is not None and dense_dit_cached(root)
+            else _hub_files(repo_id, H3_IMAGE_DENSE_DIT_PATTERNS, **hub)
+        )
         transformer, stats = load_h3_image_transformer(
-            root,
+            dit_root,
             dtype = dtype,
             scheme = scheme,
             device = device,

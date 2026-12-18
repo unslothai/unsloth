@@ -741,3 +741,40 @@ def test_direct_h3_image_load_after_unload_does_not_inherit_the_set_cancel_event
     with pytest.raises(RuntimeError, match = "stop"):
         backend.load_pipeline(repo_id = BASE, local_files_only = True)
     assert "cancel_event" in captured and captured["cancel_event"] is None
+
+
+def test_dense_dit_load_keeps_the_staged_companion_root(monkeypatch, tmp_path, tiny_assets):
+    # Staging reused another cache root: the dense DiT must not move the VAE / tokenizer reads off it.
+    _install_fake_hub(monkeypatch, tiny_assets, tmp_path / "hub_dense")
+    dit_only = tmp_path / "active_cache_snapshot"
+    shutil.copytree(tiny_assets.release_dir / "transformer", dit_only / "transformer")
+    shutil.copy2(tiny_assets.release_dir / h3i.PDD_HEADS_FILE, dit_only / h3i.PDD_HEADS_FILE)
+    real_hub_files = h3i._hub_files
+
+    def hub_files(repo_id, patterns, **kw):
+        if list(patterns) == list(h3i.H3_IMAGE_DENSE_DIT_PATTERNS):
+            return dit_only
+        return real_hub_files(repo_id, patterns, **kw)
+
+    vae_roots: list = []
+    real_vae = h3i.load_h3_image_vae
+    monkeypatch.setattr(h3i, "_hub_files", hub_files)
+    monkeypatch.setattr(h3i, "resolve_dit_scheme", lambda *a, **k: (None, "bf16"))
+
+    def record_vae(root, *a, **k):
+        vae_roots.append(Path(root))
+        return real_vae(root, *a, **k)
+
+    monkeypatch.setattr(h3i, "load_h3_image_vae", record_vae)
+    import torch
+
+    pipe = h3i.load_minimax_h3_image_pipeline(
+        BASE,
+        dtype = torch.float32,
+        device = "cpu",
+        transformer_quant = "none",
+        text_encoder = tiny_assets.text_encoder,
+        _staged_base_root = tiny_assets.release_dir,
+        _pre_staged = True,
+    )
+    assert pipe is not None and vae_roots == [Path(tiny_assets.release_dir)]
