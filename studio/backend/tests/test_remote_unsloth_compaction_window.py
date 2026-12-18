@@ -86,7 +86,9 @@ def _remote(models: list[dict], window: int = 0):
     ep_mod._served_templates.clear()
     ep_mod._ollama_last_windows.clear()
     return type(
-        "Remote", (_RemoteStudio,), {"gets": [], "chat_sizes": [], "models": models, "window": window}
+        "Remote",
+        (_RemoteStudio,),
+        {"gets": [], "chat_sizes": [], "models": models, "window": window},
     )
 
 
