@@ -803,7 +803,7 @@ def test_a_slow_release_fetch_is_not_restarted_and_its_late_answer_is_kept(monke
     assert fr._fetch_latest_release_tag("unslothai/llama.cpp", timeout = 0.05) is None
     assert fr._fetch_latest_release_assets("unslothai/llama.cpp", timeout = 0.05) is None
     release_body.set()
-    worker = freshness_flow._fetches_in_flight.get("unslothai/llama.cpp")
+    worker = freshness_flow._fetches_in_flight.get((fr._OWNER, "unslothai/llama.cpp"))
     if worker is not None:
         worker.join(5)
     assert fr._fetch_latest_release_tag("unslothai/llama.cpp", timeout = 0.05) == "b9600"
@@ -832,7 +832,7 @@ def test_reset_caches_disowns_a_fetch_still_in_flight(monkeypatch):
         lambda req, timeout = 5.0: (release_body.wait(10), _GzipResp(_ONE_RELEASE))[1],
     )
     assert fr._fetch_latest_release_tag("unslothai/llama.cpp", timeout = 0.05) is None
-    worker = freshness_flow._fetches_in_flight["unslothai/llama.cpp"]
+    worker = freshness_flow._fetches_in_flight[(fr._OWNER, "unslothai/llama.cpp")]
     waiting = []
     waiter = threading.Thread(
         target = lambda: waiting.append(
@@ -854,7 +854,7 @@ def _park(
     tag: str,
     age: float = 0.0,
 ) -> list:
-    freshness_flow._unclaimed_releases["unslothai/llama.cpp"] = (
+    freshness_flow._unclaimed_releases[(fr._OWNER, "unslothai/llama.cpp")] = (
         time.monotonic() - age,
         {"tag_name": tag, "published_at": "2026-06-12T00:00:00Z"},
     )
@@ -1030,7 +1030,7 @@ def test_an_ordinary_read_during_a_forced_refresh_joins_it_instead_of_taking_a_h
     monkeypatch,
 ):
     repo = "unslothai/llama.cpp"
-    freshness_flow._unclaimed_releases[repo] = (
+    freshness_flow._unclaimed_releases[(fr._OWNER, repo)] = (
         time.monotonic(),
         {
             "tag_name": "b9600",
@@ -1070,3 +1070,30 @@ def test_an_ordinary_read_during_a_forced_refresh_joins_it_instead_of_taking_a_h
     assert forced == [{"new.tar.gz": 2}]
     assert tags == ["b9700"]
     assert fr._assets_memo[repo][1] == {"new.tar.gz": 2}
+
+
+def test_another_engines_reset_leaves_llama_fetches_alone(monkeypatch):
+    from utils import audio_cpp_freshness
+
+    repo = "unslothai/llama.cpp"
+    entered, release = threading.Event(), threading.Event()
+
+    def slow(req, timeout = 5.0):
+        entered.set()
+        release.wait(5)
+        return _GzipResp(_ONE_RELEASE)
+
+    monkeypatch.setattr(freshness_flow, "auth_safe_open", slow)
+    tags = []
+    reader = threading.Thread(target = lambda: tags.append(fr._fetch_latest_release_tag(repo)))
+    reader.start()
+    entered.wait(5)
+    audio_cpp_freshness.reset_caches()
+    release.set()
+    reader.join(5)
+    assert tags == ["b9600"]
+    freshness_flow._unclaimed_releases[(fr._OWNER, repo)] = (time.monotonic(), _ONE_RELEASE[0])
+    audio_cpp_freshness.reset_caches()
+    assert (fr._OWNER, repo) in freshness_flow._unclaimed_releases
+    fr.reset_caches()
+    assert (fr._OWNER, repo) not in freshness_flow._unclaimed_releases

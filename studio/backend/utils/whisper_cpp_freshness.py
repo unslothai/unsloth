@@ -25,6 +25,7 @@ _INSTALL_MARKER_NAME = "UNSLOTH_WHISPER_PREBUILT_INFO.json"
 _marker_cache: dict[str, Optional[dict]] = {}
 _release_memo: dict[str, tuple[float, Optional[str]]] = {}
 _release_failed_at: dict[str, tuple[float, float]] = {}
+_OWNER = "whisper.cpp"
 # Newest-release asset sizes (name -> bytes), memoized like the tag (24h TTL).
 _assets_memo: dict[str, tuple[float, dict[str, int]]] = {}
 
@@ -59,7 +60,7 @@ def _save_disk_cache(repo: str, latest_tag: Optional[str]) -> None:
 def _fetch_latest_release_tag(repo: str, timeout: float = 5.0) -> Optional[str]:
     """Newest published release tag for `repo`, by publish time (see freshness_flow for why this is not GitHub's /releases/latest pointer)."""
     return _flow.fetch_latest_release_tag(
-        repo, timeout, log_message = "whisper freshness fetch failed"
+        repo, timeout, log_message = "whisper freshness fetch failed", owner = _OWNER
     )
 
 
@@ -78,7 +79,7 @@ def latest_published_release(repo: str, *, force_refresh: bool = False) -> Optio
 def _fetch_latest_release_assets(repo: str, timeout: float = 5.0) -> Optional[dict[str, int]]:
     """Asset name -> size (bytes) for the newest published release of `repo`, selected exactly like _fetch_latest_release_tag. None on any failure."""
     return _flow.fetch_latest_release_assets(
-        repo, timeout, log_message = "whisper freshness asset fetch failed"
+        repo, timeout, log_message = "whisper freshness asset fetch failed", owner = _OWNER
     )
 
 
@@ -199,4 +200,5 @@ def reset_caches(*, drop_disk: bool = False) -> None:
         (_marker_cache, _release_memo, _release_failed_at, _assets_memo),
         drop_disk = drop_disk,
         cache_dir = lambda: _cache_dir(),
+        owner = _OWNER,
     )

@@ -157,11 +157,15 @@ def save_disk_cache(
 
 # A caller that stops waiting leaves the download running; restarting it re-downloads the body on every status poll of a slow link.
 _fetch_lock = threading.Lock()
-_fetches_in_flight: dict[str, threading.Thread] = {}
-_unclaimed_releases: dict[str, tuple[float, dict]] = {}
+# Keyed by (owner, repo): an install resets only its own component's fetches.
+_fetches_in_flight: dict[tuple[str, str], threading.Thread] = {}
+_unclaimed_releases: dict[tuple[str, str], tuple[float, dict]] = {}
 UNCLAIMED_RELEASE_MAX_AGE_SECONDS = 2 * 60 * 60
 _skip_unclaimed: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "prebuilt_freshness_skip_unclaimed", default = False
+)
+_fetch_owner: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "prebuilt_freshness_fetch_owner", default = ""
 )
 
 
@@ -179,41 +183,43 @@ def _fetch_newest_published_release(
     repo: str, timeout: float, *, log_message: str
 ) -> Optional[dict]:
     """Newest published release object for `repo`, bounded by a wall-clock deadline. Not redundant with `timeout`: urllib applies that per address, so a host whose leading addresses blackhole pays it once for each, and /api/inference/status reads this, so that multiplication becomes the route's response time."""
+    key = (_fetch_owner.get(), repo)
     with _fetch_lock:
-        unclaimed = _unclaimed_releases.get(repo)
+        unclaimed = _unclaimed_releases.get(key)
         if unclaimed is not None and (
             time.monotonic() - unclaimed[0] >= UNCLAIMED_RELEASE_MAX_AGE_SECONDS
         ):
-            del _unclaimed_releases[repo]
+            del _unclaimed_releases[key]
             unclaimed = None
-        worker = _fetches_in_flight.get(repo)
+        worker = _fetches_in_flight.get(key)
         # Only while nothing fresher is running, so a held answer never lands after a newer one.
         if worker is None and unclaimed is not None and not _skip_unclaimed.get():
-            del _unclaimed_releases[repo]
+            del _unclaimed_releases[key]
             return unclaimed[1]
         if worker is None:
             worker = threading.Thread(
                 target = _run_release_fetch,
-                args = (repo, timeout, log_message),
+                args = (key, timeout, log_message),
                 daemon = True,
                 name = "prebuilt-freshness-fetch",
             )
             worker.start()
             # Registered after start, under the lock the worker needs to finish, so a failed start leaves nothing behind.
-            _fetches_in_flight[repo] = worker
+            _fetches_in_flight[key] = worker
     worker.join(timeout + 1)
     with _fetch_lock:
         if worker.is_alive():
             logger.debug(log_message, repo = repo, error = "release fetch still in flight")
             return None
         release = getattr(worker, "release", None)
-        unclaimed = _unclaimed_releases.get(repo)
+        unclaimed = _unclaimed_releases.get(key)
         if unclaimed is not None and unclaimed[1] is release:
-            del _unclaimed_releases[repo]
+            del _unclaimed_releases[key]
     return release
 
 
-def _run_release_fetch(repo: str, timeout: float, log_message: str) -> None:
+def _run_release_fetch(key: tuple[str, str], timeout: float, log_message: str) -> None:
+    repo = key[1]
     try:
         release = _fetch_newest_published_release_blocking(repo, timeout, log_message = log_message)
     except Exception as exc:  # noqa: BLE001
@@ -221,12 +227,12 @@ def _run_release_fetch(repo: str, timeout: float, log_message: str) -> None:
         release = None
     with _fetch_lock:
         # reset_caches() disowns a fetch started before it: its answer predates the install.
-        if _fetches_in_flight.get(repo) is not threading.current_thread():
+        if _fetches_in_flight.get(key) is not threading.current_thread():
             return
-        del _fetches_in_flight[repo]
+        del _fetches_in_flight[key]
         threading.current_thread().release = release  # type: ignore[attr-defined]
         if release is not None:
-            _unclaimed_releases[repo] = (time.monotonic(), release)
+            _unclaimed_releases[key] = (time.monotonic(), release)
 
 
 def _fetch_newest_published_release_blocking(
@@ -305,12 +311,20 @@ def shared_release_fetches():
 
 
 def _newest_published_release_in_pass(
-    repo: str, timeout: float, *, log_message: str
+    repo: str,
+    timeout: float,
+    *,
+    log_message: str,
+    owner: str = "",
 ) -> Optional[dict]:
     shared = _pass_releases.get()
     if shared is not None and repo in shared:
         return shared[repo]
-    newest = _fetch_newest_published_release(repo, timeout, log_message = log_message)
+    token = _fetch_owner.set(owner)
+    try:
+        newest = _fetch_newest_published_release(repo, timeout, log_message = log_message)
+    finally:
+        _fetch_owner.reset(token)
     if shared is not None and newest is not None:
         shared[repo] = newest
     return newest
@@ -321,9 +335,10 @@ def fetch_latest_release_tag(
     timeout: float = 5.0,
     *,
     log_message: str,
+    owner: str = "",
 ) -> Optional[str]:
     """Newest published release tag for `repo`, by publish time. None on failure."""
-    newest = _newest_published_release_in_pass(repo, timeout, log_message = log_message)
+    newest = _newest_published_release_in_pass(repo, timeout, log_message = log_message, owner = owner)
     return newest["tag_name"] if newest else None
 
 
@@ -332,9 +347,10 @@ def fetch_latest_release_assets(
     timeout: float = 5.0,
     *,
     log_message: str,
+    owner: str = "",
 ) -> Optional[dict[str, int]]:
     """Asset name -> size (bytes) for the newest published release of `repo`, selected exactly like fetch_latest_release_tag. None on any failure."""
-    newest = _newest_published_release_in_pass(repo, timeout, log_message = log_message)
+    newest = _newest_published_release_in_pass(repo, timeout, log_message = log_message, owner = owner)
     if newest is None:
         return None
     return release_asset_sizes(newest)
@@ -531,13 +547,18 @@ def format_stale_warning(info: dict, *, component: str) -> str:
 
 
 def reset_caches(
-    caches: tuple[dict, ...], *, drop_disk: bool, cache_dir: Callable[[], Path]
+    caches: tuple[dict, ...],
+    *,
+    drop_disk: bool,
+    cache_dir: Callable[[], Path],
+    owner: Optional[str] = None,
 ) -> None:
     """Drop the in-memory freshness caches; with drop_disk also the on-disk 24h release cache (see the component modules for why)."""
     # Fetches first: a reader of the bumped generation must not join a pre-install fetch.
     with _fetch_lock:
-        _fetches_in_flight.clear()
-        _unclaimed_releases.clear()
+        for registry in (_fetches_in_flight, _unclaimed_releases):
+            for key in [k for k in registry if owner is None or k[0] == owner]:
+                del registry[key]
     # Bumps generations so in-flight fills do not write pre-install answers back.
     for cache in caches:
         single_flight.invalidate(cache)
