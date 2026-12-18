@@ -1587,6 +1587,29 @@ def test_strata_load_never_waits_for_link_pruning(tmp_path, monkeypatch):
     assert pruned == ["UD-IQ3_XXS"]
 
 
+def test_strata_pruning_spares_links_a_later_load_refreshed(tmp_path, monkeypatch):
+    strata, launch, gguf_file, _, folder = _cached_build_launch(tmp_path, monkeypatch)
+    assert strata._cached_build(launch, gguf_file, "UD-IQ3_XXS") == folder
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+
+    def probe(source):
+        # A later load relinks the folder while this stale probe is still out.
+        refreshed = {}
+        for name in strata._recorded_sources(folder):
+            (fresh / name).write_bytes(b"new")
+            strata._place(fresh / name, folder / name)
+            refreshed[name] = str(fresh / name)
+        strata._write_sources(folder, refreshed)
+        return False
+
+    monkeypatch.setattr(strata, "_source_exists", probe)
+    strata.prune_cached_build_links(launch.hub_cache)
+    record = strata._recorded_sources(folder)
+    assert record and all(Path(s).parent == fresh for s in record.values())
+    assert all((folder / name).read_bytes() == b"new" for name in record)
+
+
 def test_strata_takes_the_picture_reader_from_an_older_snapshot(tmp_path, monkeypatch):
     from core.inference import engine_strata, model_cache_search
 

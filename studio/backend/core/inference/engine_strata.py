@@ -239,6 +239,8 @@ def _place(source: Path, dest: Path) -> None:
 
 
 _SOURCES = ".unsloth-sources.json"
+# Serialises link-folder edits between a load and the background pruner.
+_LINKS_LOCK = threading.Lock()
 
 
 def _recorded_sources(folder: Path) -> dict:
@@ -293,14 +295,22 @@ def prune_cached_build_links(hub_cache: Path, keep: str | None = None) -> None:
             if folder.name == keep or _is_link(folder) or not folder.is_dir():
                 continue
             sources = _recorded_sources(folder)
-            if not sources or all(Path(source).is_file() for source in sources.values()):
+            # Probed unlocked (a stalled mount blocks here); a load may relink the folder meanwhile.
+            if not sources or all(_source_exists(source) for source in sources.values()):
                 continue
-            removed = _remove_placed(folder, sources)
-            _write_sources(folder, {n: s for n, s in sources.items() if n not in removed})
-            if next(folder.iterdir(), None) is None:
-                folder.rmdir()
+            with _LINKS_LOCK:
+                current = _recorded_sources(folder)
+                stale = {n for n, s in sources.items() if current.get(n) == s}
+                removed = _remove_placed(folder, stale)
+                _write_sources(folder, {n: s for n, s in current.items() if n not in removed})
+                if next(folder.iterdir(), None) is None:
+                    folder.rmdir()
     except OSError as exc:
         logging.getLogger(__name__).debug("Strata link pruning failed: %s", exc)
+
+
+def _source_exists(source: str) -> bool:
+    return Path(source).is_file()
 
 
 def _whole_on_the_hub(snapshot: Path, gguf_file: str) -> bool:
@@ -341,31 +351,32 @@ def _cached_build(launch: Launch, gguf_file: str, build: str) -> Path | None:
     files = [path for path in (first, second, reader) if path is not None]
     folder = launch.hub_cache / STRATA_CACHE_DIR / "files" / build
     try:
-        for path in (folder.parent, folder):
-            if _is_link(path):
-                _unlink_link(path)
-                if _is_link(path):
-                    raise OSError(f"cannot remove the link at {path.name}")
-        folder.mkdir(parents = True, exist_ok = True)
         wanted = {path.name: str(path.resolve(strict = True)) for path in files}
-        recorded = _recorded_sources(folder)
-        removed = _remove_placed(folder, set(recorded) - set(wanted))
-        placed = {name: source for name, source in recorded.items() if name not in removed}
-        new = set()
-        try:
-            for name, source in wanted.items():
-                _place(Path(source), folder / name)
-                if name not in placed:
-                    new.add(name)
-                placed[name] = source
-        finally:
+        with _LINKS_LOCK:
+            for path in (folder.parent, folder):
+                if _is_link(path):
+                    _unlink_link(path)
+                    if _is_link(path):
+                        raise OSError(f"cannot remove the link at {path.name}")
+            folder.mkdir(parents = True, exist_ok = True)
+            recorded = _recorded_sources(folder)
+            removed = _remove_placed(folder, set(recorded) - set(wanted))
+            placed = {name: source for name, source in recorded.items() if name not in removed}
+            new = set()
             try:
-                _write_sources(folder, placed)
-            except OSError:
-                # Unrecorded links would never be pruned, so remove this call's own.
-                _remove_placed(folder, new)
-                raise
-        return folder
+                for name, source in wanted.items():
+                    _place(Path(source), folder / name)
+                    if name not in placed:
+                        new.add(name)
+                    placed[name] = source
+            finally:
+                try:
+                    _write_sources(folder, placed)
+                except OSError:
+                    # Unrecorded links would never be pruned, so remove this call's own.
+                    _remove_placed(folder, new)
+                    raise
+            return folder
     except OSError as exc:
         logging.getLogger(__name__).warning(
             "Unable to link the cached Strata files (%s). Strata downloads the build.",
