@@ -239,6 +239,37 @@ def test_answer_and_delivery_are_recorded_together():
     assert store.outbox_count() == 0
 
 
+def test_reports_queued_at_once_are_all_kept(monkeypatch):
+    """Two job runs finishing together, or one finishing while the lane drains, each keep their
+    report: the waiting list is read and written one caller at a time."""
+    import threading
+    import time
+
+    from core.claw import conversation
+
+    real_get = store.get_state
+
+    def slow_get(key, default = None):
+        value = real_get(key, default)
+        if key == conversation.DELIVERIES_KEY:
+            time.sleep(0.05)  # both callers read before either writes
+        return value
+
+    monkeypatch.setattr(store, "get_state", slow_get)
+    store.set_state(conversation.DELIVERIES_KEY, [{"id": "a"}])
+    callers = [
+        threading.Thread(target = conversation.Conversation.queue_deliveries, args = ([{"id": "b"}],)),
+        threading.Thread(target = conversation.Conversation.queue_deliveries, args = ([{"id": "c"}],)),
+        threading.Thread(target = conversation._drop_written, args = (["a"],)),
+    ]
+    for caller in callers:
+        caller.start()
+    for caller in callers:
+        caller.join()
+    kept = {item["id"] for item in real_get(conversation.DELIVERIES_KEY)}
+    assert kept == {"b", "c"}
+
+
 def test_repeat_check_compares_with_the_last_message_queued_for_the_owner():
     job = store.create_job("j", "J", {"kind": "interval", "minutes": 30}, "UTC", "always", None)
     finding = "New paper on a faster attention kernel. " * 200  # stored and compared whole

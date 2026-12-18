@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import time
 import uuid
 from typing import TYPE_CHECKING, Any, Optional
@@ -25,6 +26,9 @@ USAGE_PREFIX = "usage:"
 LAST_INBOUND_KEY = "last_inbound_ms"
 # Job and heartbeat reports waiting to be written into the conversation between turns.
 DELIVERIES_KEY = "pending_deliveries"
+# Job runs add to that list from worker threads while the lane drains it: one read-modify-write at
+# a time, or the last writer drops the other's report.
+_deliveries_lock = threading.Lock()
 
 
 def save_message(
@@ -148,7 +152,8 @@ class Conversation:
 
     @staticmethod
     def queue_deliveries(items: list[dict]) -> None:
-        store.set_state(DELIVERIES_KEY, [*store.get_state(DELIVERIES_KEY, []), *items])
+        with _deliveries_lock:
+            store.set_state(DELIVERIES_KEY, [*store.get_state(DELIVERIES_KEY, []), *items])
 
     async def drain_deliveries(self) -> None:
         """Write waiting reports into the current conversation, between turns only: one written
@@ -302,10 +307,11 @@ class Conversation:
 
 def _drop_written(ids: list) -> None:
     written = set(ids)
-    store.set_state(
-        DELIVERIES_KEY,
-        [item for item in store.get_state(DELIVERIES_KEY, []) if item.get("id") not in written],
-    )
+    with _deliveries_lock:
+        store.set_state(
+            DELIVERIES_KEY,
+            [item for item in store.get_state(DELIVERIES_KEY, []) if item.get("id") not in written],
+        )
 
 
 def _k(value: Optional[int]) -> str:
