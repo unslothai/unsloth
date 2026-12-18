@@ -82,8 +82,6 @@ _NOTED_16BIT_REDIRECTS = set()
 
 
 def _note_16bit_redirect(model_name, new_model_name, load_in_4bit):
-    """Say once per name when a requested -bnb-4bit repo loads from a 16-bit one (BAD_MAPPINGS) and is quantized while
-    loading: the download and the disk it needs are the 16-bit checkpoint's (Qwen3-30B-A3B: 61 GB, not 17 GB)."""
     requested = str(model_name)
     if not (
         load_in_4bit and type(new_model_name) is str and requested.lower().endswith("bnb-4bit")

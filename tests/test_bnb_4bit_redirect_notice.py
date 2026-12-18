@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A -bnb-4bit request that loads from a 16-bit repo (BAD_MAPPINGS: Qwen3-30B-A3B) says so once, since the download is
-the 16-bit checkpoint's size; a name that stays pre-quantized prints nothing. Reads the helper from source (CPU only)."""
+"""Reads the helper from source (CPU only), so the test does not import unsloth."""
 
 import ast
 import pathlib
