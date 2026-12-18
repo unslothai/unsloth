@@ -199,6 +199,8 @@ export function parseSeedConfig(
     seed_drop_columns?: string[];
     seed_preview_rows?: Record<string, unknown>[];
     seed_total_rows?: number;
+    hfSubset?: string;
+    hfSplit?: string;
     local_file_name?: string;
     unstructuredUploadUid?: string;
     unstructuredFileIds?: string[];
@@ -232,6 +234,12 @@ export function parseSeedConfig(
     ...makeDefaultSeedConfig(id),
     ...parsed,
     seed_source_type: sourceType,
+    ...(sourceType === "hf" && options?.hfSubset !== undefined
+      ? { hf_subset: options.hfSubset }
+      : {}),
+    ...(sourceType === "hf" && options?.hfSplit !== undefined
+      ? { hf_split: options.hfSplit }
+      : {}),
     ...(options?.drop !== undefined ? { drop: options.drop } : {}),
     ...(options?.seed_columns ? { seed_columns: options.seed_columns } : {}),
     ...(options?.seed_drop_columns
