@@ -187,6 +187,7 @@ def _resolve_hosted_path(
     hf_token: Optional[str],
     cache_dir: Optional[str],
     local_files_only: bool,
+    cancel_event: Optional[Any] = None,
     logger: Any,
 ) -> Optional[str]:
     from .diffusion_families import detect_family, family_prequant_filename, family_prequant_repo
@@ -218,6 +219,7 @@ def _resolve_hosted_path(
             local_files_only = local_files_only,
             scheme = "int8",
             logger = logger,
+            **({"cancel_event": cancel_event} if cancel_event is not None else {}),
         )
     if path is None or not str(path).lower().endswith("-convrot.safetensors"):
         return None
@@ -231,6 +233,7 @@ def load_h3_image_rdna_transformer(
     hf_token: Optional[str],
     cache_dir: Optional[str],
     local_files_only: bool,
+    cancel_event: Optional[Any] = None,
     logger: Any = None,
 ) -> Optional[Any]:
     """The MiniMax-H3-Image DiT from the hosted INT8-ConvRot file, its block Linears native W8A8 on ``device``, or None
@@ -254,6 +257,7 @@ def load_h3_image_rdna_transformer(
             hf_token = hf_token,
             cache_dir = cache_dir,
             local_files_only = local_files_only,
+            cancel_event = cancel_event,
             logger = logger,
         )
         if path is None:
@@ -295,6 +299,10 @@ def load_h3_image_rdna_transformer(
         )
         return model
     except Exception as exc:  # noqa: BLE001 - an unusable file keeps the caller's load
+        if (cancel_event is not None and cancel_event.is_set()) or (
+            isinstance(exc, RuntimeError) and str(exc) == "Cancelled"
+        ):
+            raise
         from .diffusion_native_hosted import raise_if_allocation_failure
 
         raise_if_allocation_failure(exc)
