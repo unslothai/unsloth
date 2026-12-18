@@ -117,8 +117,7 @@ PROFILES = {
     },
     "txt32_mmap": {"cpus": 32, "phys": 16, "disable_vision": True, "load_mode": "mmap"},
     "rows_txt16": {"cpus": 16, "phys": 16, "disable_vision": True, "qsa_rows": True},
-    # libllama with the big-ubatch pins: the compact QSA indexer with its all-fit fix, and Inkling 2 slots
-    # without the full-attention KQ mask.
+    # libllama with the big-ubatch pins (QSA all-fit fix, Inkling 2 slots without the KQ mask).
     "bigub": {"bigub_lib": True},
     "bigub_rows": {"bigub_lib": True, "qsa_rows": True},
     "bigub_off": {
@@ -258,7 +257,6 @@ def cells(full = None):
         add("cuda-linux", "qwen4_35b_a3b_q4kxl", 12, gen, 64, "rows_txt16_f11931")
     add("cuda-linux", "qwen4_35b_a3b_q4kxl", 10, 3, 64, "rows_txt16_ub_off")
     add("cuda-linux", "qwen4_35b_a3b_iq3xxs", 10, 3, 64, "rows_txt16")
-    # Resident 24 / 32 GB plans that kept ub 512 before the big-ubatch pins.
     for group in ("cuda-linux", "cuda-win", "rocm-linux"):
         for model in ("qwen4_35b_a3b_q4kxl", "qwen4_35b_a3b_iq3xxs", "inkling2_mini_q4kxl"):
             for vram in (24, 32):

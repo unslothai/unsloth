@@ -7302,18 +7302,14 @@ def _llama_lib_has_qsa_kv_rows(lib_dir: Path, env: Optional[Mapping[str, str]] =
     return _lib_dir_matches(lib_dir, _LLAMA_LIB_GLOBS, _QSA_KV_ROWS_RE)
 
 
-# unslothai/llama.cpp: Inkling 2 over a unified cache of several slots takes each cell's key per sequence (I32
-# [n_kv, n_seq]) and each query's sequence instead of the f16 [n_kv, ub] KQ mask of the full-attention layers, with
-# the same logits. That mask is 2 B per cell per ub token (1.2 GiB at 312K cells and ub 2048) and is what made a
-# bigger ubatch cost Auto context. UNSLOTH_INKLING_CAUSAL_SEQS=off keeps the mask.
+# unslothai/llama.cpp (multi-slot Inkling 2): per-cell keys, not the KQ mask; UNSLOTH_INKLING_CAUSAL_SEQS=off keeps it.
 _INKLING2_CAUSAL_SEQS_ENV = "LLAMA_INKLING_BANDED_CAUSAL_SEQS"
 _INKLING_CAUSAL_SEQS_SWITCH_ENV = "UNSLOTH_INKLING_CAUSAL_SEQS"
 
 
 def _inkling2_causal_seqs(binary: Optional[str], env: Optional[Mapping[str, str]] = None) -> bool:
     """Whether an Inkling 2 launch drops the full-attention KQ mask over several slots: a user-set
-    LLAMA_INKLING_BANDED_CAUSAL_SEQS decides (llama.cpp reads it with atoi), else on when libllama reads it
-    and the switch is not off."""
+    LLAMA_INKLING_BANDED_CAUSAL_SEQS decides (atoi-parsed), else on if libllama reads it and the switch is not off."""
     env = os.environ if env is None else env
     if _INKLING2_CAUSAL_SEQS_ENV in env:
         match = re.match(r"\s*[+-]?\d+", str(env.get(_INKLING2_CAUSAL_SEQS_ENV) or ""))
@@ -10773,8 +10769,6 @@ _INKLING_RESIDENT_N_UBATCH = 1024
 _QWEN4_RESIDENT_N_UBATCH = 2048
 # Free VRAM the raised launch must still leave, on top of the occupancy cap.
 _RESIDENT_MOE_UBATCH_MIN_FREE_MIB = 256
-# The pins free at most this much of today's ub-512 context price; a lower estimate means today's plan
-# served fewer slots (the drafter did not fit them).
 _RESIDENT_MOE_UBATCH_PINNED_TODAY_SHARE = 0.9
 # An Auto context may shrink for the resident micro-batch, keeping at least this share of itself and the floor.
 _RESIDENT_MOE_UBATCH_MIN_CTX_SHARE = 0.75
@@ -10787,18 +10781,14 @@ _CTX_OVERRIDE_ENVS = ("LLAMA_ARG_CTX_SIZE", "LLAMA_ARG_FIT_CTX", "LLAMA_ARG_KV_U
 _QSA_POOL_RESERVE_UNSHARED_ENV = "LLAMA_QSA_POOL_RESERVE_UNSHARED"
 
 
-# unslothai/llama.cpp#684 with its all-fit fix (only the fix reads LLAMA_QSA_COMPACT_ALLFIT, so that name marks it):
-# the qwen4exp indexer scores through an I32 [2, ub] pool range in token chunks, not f16 + f32 [n_pool, ub] tensors
-# per layer, with the same logits. That term grows with ub x context, so it is what made a bigger ubatch cost Auto
-# context. UNSLOTH_QWEN4_QSA_COMPACT=off keeps the dense indexer.
+# unslothai/llama.cpp#684 all-fit fix: the qwen4exp indexer scores in token chunks, not f16/f32 [n_pool, ub] tensors.
+# Only the fix reads LLAMA_QSA_COMPACT_ALLFIT, so that name marks it. UNSLOTH_QWEN4_QSA_COMPACT=off keeps dense.
 _QSA_COMPACT_INDEXER_ENV = "LLAMA_QSA_COMPACT_INDEXER"
 _QSA_COMPACT_ALLFIT_ENV = "LLAMA_QSA_COMPACT_ALLFIT"
 _QWEN4_QSA_COMPACT_ENV = "UNSLOTH_QWEN4_QSA_COMPACT"
 
 
 def _qsa_compact_indexer(binary: Optional[str], env: Optional[Mapping[str, str]] = None) -> bool:
-    """Whether a qwen4exp launch runs the compact QSA indexer: a user-set LLAMA_QSA_COMPACT_INDEXER decides
-    (llama.cpp takes only "1"), else on when libllama has the all-fit fix and the switch is not off."""
     env = os.environ if env is None else env
     if _QSA_COMPACT_INDEXER_ENV in env:
         return env.get(_QSA_COMPACT_INDEXER_ENV) == "1"
@@ -10812,9 +10802,7 @@ def _qsa_compact_indexer(binary: Optional[str], env: Optional[Mapping[str, str]]
         return False
 
 
-# The MoE expert reduction writes its weighted product over the expert outputs on CUDA (the CPU backend
-# already does): one [n_embd, n_expert_used, ub] activation less, which is most of what Qwen4's
-# 2048-token micro-batch adds over 512. UNSLOTH_MOE_REDUCE_INPLACE=off keeps them apart.
+# MoE expert reduce in place on CUDA (as on CPU) saves an activation; UNSLOTH_MOE_REDUCE_INPLACE=off keeps it.
 _CUDA_MOE_REDUCE_INPLACE_ENV = "GGML_CUDA_MOE_REDUCE_INPLACE"
 _MOE_REDUCE_INPLACE_SWITCH_ENV = "UNSLOTH_MOE_REDUCE_INPLACE"
 
@@ -10822,8 +10810,6 @@ _MOE_REDUCE_INPLACE_SWITCH_ENV = "UNSLOTH_MOE_REDUCE_INPLACE"
 def _cuda_moe_reduce_inplace(
     binary: Optional[str], env: Optional[Mapping[str, str]] = None
 ) -> bool:
-    """A user-set GGML_CUDA_MOE_REDUCE_INPLACE decides ("1" only), else on when the CUDA library reads it
-    and the switch is not off."""
     env = os.environ if env is None else env
     if _CUDA_MOE_REDUCE_INPLACE_ENV in env:
         return env.get(_CUDA_MOE_REDUCE_INPLACE_ENV) == "1"
@@ -14435,10 +14421,8 @@ class LlamaCppBackend:
         # Set from reserves_micro_batch_outputs() by the callers that know the binary.
         self._reserves_micro_batch_outputs: bool = False
         self._qsa_kv_rows_ids: frozenset = frozenset()
-        # qwen4exp runs the compact QSA indexer (_qsa_compact_indexer); set with the binary.
         self._qsa_compact: bool = False
         self._moe_reduce_inplace: bool = False
-        # Inkling 2 slots attend without the full-attention KQ mask (_inkling2_causal_seqs); set with the binary.
         self._inkling2_seqs: bool = False
         # None resolves the installed build on first use.
         self._inkling2_banded_support: Optional[_Inkling2BandedSupport] = None
@@ -27897,9 +27881,7 @@ class LlamaCppBackend:
             ratio = int(ratios or 0)
         if ratio <= 0:
             return 0
-        # The compact indexer (_qsa_compact_indexer) keeps no [n_pool, ub] pool mask or full-width scores:
-        # a score chunk of at least ub / 24 tokens (llama.cpp qsa_score_chunk_tokens) is all that grows with ub.
-        # CUDA (T4, Qwen4-35B-A3B 168K to 424K cells, ub 512 to 4096) measured ~70 B per cell, flat in ub.
+        # Compact indexer: only a score chunk, at least ub / 24 tokens (qsa_score_chunk_tokens), grows with ub.
         ub_rate = ub // 6 if getattr(self, "_qsa_compact", False) else 6 * ub
         per_slot = (
             -(-(ub_rate + 4 * key_len + 4) // ratio) + 4 + self._QSA_CTX_COMPUTE_SLACK_PER_SLOT
@@ -27915,8 +27897,7 @@ class LlamaCppBackend:
             extra += 2 * ub
         return extra
 
-    # The Qwen4 MTP head's context keeps this micro-batch when the target's grows: its prompt graph would
-    # otherwise grow ~0.15 MiB per ub token (CPU trace, compact indexer: 101 MiB at 512, 409 at 2048).
+    # Pinned so the MTP draft's prompt graph (~0.15 MiB per ub token) stays small as the target's ub grows.
     _QWEN4_PINNED_DRAFT_N_UBATCH = 512
 
     def _qwen4_pinned_draft_n_ubatch(
@@ -27925,8 +27906,6 @@ class LlamaCppBackend:
         extra_args: Optional[Iterable[str]],
         env: Optional[Mapping[str, str]] = None,
     ) -> Optional[int]:
-        """The MTP draft micro-batch a Qwen4 launch with the compact QSA indexer pins, else None
-        (no compact indexer, a build without --spec-draft-n-ubatch, or a user-set one)."""
         if getattr(self, "_architecture", None) != "qwen4exp" or not getattr(
             self, "_qsa_compact", False
         ):
@@ -27941,7 +27920,6 @@ class LlamaCppBackend:
 
     @contextlib.contextmanager
     def _big_ubatch_pins_off(self):
-        """Price as a build without the big-ubatch pins (today's plan)."""
         saved = {
             name: getattr(self, name, False)
             for name in ("_qsa_compact", "_inkling2_seqs", "_moe_reduce_inplace")
@@ -27955,13 +27933,9 @@ class LlamaCppBackend:
                 setattr(self, name, value)
 
     def _resident_ubatch_pinned(self, n_parallel: int) -> bool:
-        """Whether a big-ubatch pin lets the resident raise run without the row lists: Inkling 2's
-        slots without the full-attention KQ mask."""
         arch = getattr(self, "_architecture", None)
         if arch == "qwen4exp":
-            # Decode first: on a 5090 the Qwen4 Q4 plan at ub 1024 decoded 2.5% slower at 16K and
-            # 8.4% slower in chat (the pins alone at ub 512 decode as today), so the pins only
-            # widen the ub 512 context here.
+            # Qwen4 at ub 1024 decodes 2.5-8.4% slower (5090), so its pins only widen the ub 512 context.
             return False
         if arch in _INKLING2_ARCHS:
             return int(n_parallel) > 1 and getattr(self, "_inkling2_seqs", False)
@@ -28041,11 +28015,9 @@ class LlamaCppBackend:
     # KQ mask per cell and ub token, plus up to 94 KiB per ub token past the flat estimate (and
     # 48 KiB for mixed K/V types), whatever the slots, K/V type or context.
     _INKLING2_BANDED_POS_MASK_BYTES = 2
-    # causal_seqs: the full-attention mask becomes an I32 key per cell and slot.
     _INKLING2_CAUSAL_SEQS_KEY_BYTES = 4
     _INKLING2_BANDED_POS_BYTES_PER_UB = 160 * 1024
-    # causal_seqs: 5090 measured 61 KiB per ub token past the flat estimate at ub 1024 (Mini, 4 slots,
-    # 136K and 387K cells alike), plus margin.
+    # causal_seqs: 61 KiB per ub token past the flat estimate (5090, ub 1024), plus margin.
     _INKLING2_CAUSAL_SEQS_BYTES_PER_UB = 96 * 1024
     # Metal indexed-bias FA (#626): bytes per cell per ub token.
     _INKLING2_METAL_INDEXED_BYTES = 32
@@ -28379,8 +28351,7 @@ class LlamaCppBackend:
         n_parallel: int = 1,
     ) -> int:
         """banded_pos context scratch, any slots and K/V type: f16 KQ mask over the padded cache
-        (sliding layers too with --swa-full) plus per-ubatch remainder the flat estimate omits.
-        With causal_seqs and several slots the full-attention mask is an I32 key per cell and slot."""
+        (sliding layers too with --swa-full) plus per-ubatch remainder the flat estimate omits."""
         masks = 2 if swa_full and self._effective_sliding_window() > 0 else 1
         n_kv = _pad_kv_cells(n_ctx)
         mask_cell = (self._INKLING2_BANDED_POS_MASK_BYTES * ub + split_extra) * masks
@@ -38286,9 +38257,7 @@ class LlamaCppBackend:
                                 )
                                 and _target_placements
                             ):
-                                # With the big-ubatch pins the drafter's context shrink can keep every
-                                # slot where today's plan dropped slots for more context: context comes
-                                # first, so take the fewer slots whenever they reach further.
+                                # Pinned: context first; fewer slots win if they reach more context than the shrink.
                                 _n, _ctx_c, _budget_c, _ckpts_c = _target_placements[0]
                                 _best = max(
                                     (
@@ -38705,8 +38674,7 @@ class LlamaCppBackend:
                         + _soft_overhead
                         + _shared_pool_mmproj
                     )
-                    # Qwen4 spilling experts to host RAM keeps today's plan: the compact indexer's
-                    # context there takes VRAM from the expert cache.
+                    # Spilled experts keep today's plan: the indexer context would take VRAM from the expert cache.
                     if (
                         getattr(self, "_qsa_compact", False)
                         and sum(
@@ -42153,8 +42121,6 @@ class LlamaCppBackend:
                         _res_grows = int(_effective_ubatch or 0) > int(
                             _pre_raise[2] or _DEFAULT_LLAMA_N_UBATCH
                         )
-                        # With the big-ubatch pins the ub-scaled terms no longer grow with the context, and
-                        # the context they priced at ub 512 already holds the room for the raise.
                         _res_pinned = self._resident_ubatch_pinned(int(n_parallel or 1))
                         _res_rows = self._qsa_rows_replace_mask(
                             flash_attn = planned_flash_attn,
@@ -42185,8 +42151,7 @@ class LlamaCppBackend:
                             )
                             _res_step = 256
                             if _res_pinned:
-                                # Never below today's context: the largest one the pre-pin pricing
-                                # fits in the footprint of the pinned 512 plan.
+                                # Floor: today's context, the largest the pre-pin pricing fits in the pinned footprint.
                                 _effective_ubatch = _pre_raise[2]
                                 with self._big_ubatch_pins_off():
                                     _lo_i, _hi_i = 0, effective_ctx // _res_step + 1
@@ -42200,8 +42165,7 @@ class LlamaCppBackend:
                                         else:
                                             _hi_i = _mid
                                 _res_today_ctx = min(effective_ctx, _lo_i * _res_step)
-                                # Far below the pinned plan: today's plan had fewer slots, so
-                                # its context is not a floor for this one; keep the pinned one.
+                                # Far below: today's plan had fewer slots, so it is no floor.
                                 if (
                                     _res_today_ctx
                                     < effective_ctx * _RESIDENT_MOE_UBATCH_PINNED_TODAY_SHARE
@@ -42209,7 +42173,6 @@ class LlamaCppBackend:
                                     _res_today_ctx = effective_ctx
                                 _res_target = int(n_ubatch)
                                 _res_kept = False
-                                # The largest micro-batch whose priced cost fits at today's context.
                                 for _res_try in [_res_target] + _resident_ubatch_steps(
                                     _res_target, int(_pre_raise[1] or _DEFAULT_LLAMA_N_UBATCH)
                                 ):
@@ -42265,15 +42228,12 @@ class LlamaCppBackend:
                                     _res_kept = True
                                     break
                                 if not _res_kept:
-                                    # Nothing fits at today's context: today's plan, without the pins
-                                    # (Inkling's keys cost 1.4-2.1% prompt speed at ub 512 on a 4090).
+                                    # Nothing fits: Inkling 2 drops its keys (1.4-2.1% prompt speed at ub 512, 4090).
                                     n_ubatch = _res_target
                                     _effective_ubatch = _ubatch_for_slots(n_parallel)
                                     _res_fits = False
                                     if self._inkling2_seqs:
                                         self._inkling2_seqs = False
-                                        # Today's context: the largest the unpinned pricing fits in
-                                        # the GPU budget, never above the pinned plan's.
                                         _effective_ubatch = _pre_raise[2]
                                         _res_budget_now = _pool_budget_mib(_res_on, _pin_fraction)
                                         _lo_i = _res_today_ctx // _res_step
@@ -47948,7 +47908,6 @@ class LlamaCppBackend:
                                     )
                                 ),
                             )
-                        # Priced by _qsa_compute_bytes_per_cell when the binary was read.
                         if (
                             getattr(self, "_qsa_compact", False)
                             and _QSA_COMPACT_INDEXER_ENV not in _attempt_env
@@ -47959,8 +47918,7 @@ class LlamaCppBackend:
                                 _QSA_COMPACT_INDEXER_ENV,
                                 _QWEN4_QSA_COMPACT_ENV,
                             )
-                        # Not priced: headroom for the 2048 plan, which keeps the 512 plan's pricing.
-                        # Resident plans only (measured there; the MoE-cache path was not).
+                        # Unpriced: 2048 headroom at the 512 price; resident plans only (MoE-cache path not measured).
                         if (
                             getattr(self, "_moe_reduce_inplace", False)
                             and _CUDA_MOE_REDUCE_INPLACE_ENV not in _attempt_env

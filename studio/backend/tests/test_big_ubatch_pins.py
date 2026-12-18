@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The big-ubatch pins: Qwen4's compact QSA indexer and Inkling 2's slots without the KQ mask keep the ub-scaled
-compute terms flat in the context, so the resident micro-batch raise no longer costs Auto context."""
+"""The big-ubatch pins: the resident micro-batch raise must not cost Auto context."""
 
 from __future__ import annotations
 
@@ -66,7 +65,6 @@ def _qwen4() -> LlamaCppBackend:
         ({"UNSLOTH_QWEN4_QSA_COMPACT": "off"}, True, False),
         ({_COMPACT: "1"}, False, True),
         ({_COMPACT: "0"}, True, False),
-        # llama.cpp takes only "1".
         ({_COMPACT: "true"}, True, False),
     ],
 )
@@ -76,7 +74,6 @@ def test_compact_indexer_follows_the_marker_the_switch_and_the_user(_lib, env, m
 
 
 def test_compact_indexer_needs_the_allfit_fix_not_only_the_indexer(_lib):
-    # #684 alone reads LLAMA_QSA_COMPACT_INDEXER but changes the text through the all-fit graph.
     _lib(_COMPACT)
     assert not lc._qsa_compact_indexer("/x/llama-server", {})
 
@@ -92,7 +89,6 @@ def test_compact_indexer_drops_the_pool_mask_and_score_rates(ub):
     )
     assert dense._qsa_compute_bytes_per_cell(ub) == -(-(6 * ub + 516) // 4) + 4 + slack
     assert compact._qsa_compute_bytes_per_cell(ub) == -(-(ub // 6 + 516) // 4) + 4 + slack
-    # Flat in ub up to a score chunk: under 300 B per cell even at ub 4096 (dense: 6.3 KB).
     assert compact._qsa_compute_bytes_per_cell(ub) < 400
 
 
@@ -118,7 +114,6 @@ def test_the_pinned_draft_micro_batch(_lib):
         ({"UNSLOTH_INKLING_CAUSAL_SEQS": "off"}, True, False),
         ({_SEQS: "1"}, False, True),
         ({_SEQS: "0"}, True, False),
-        # llama.cpp reads it with atoi.
         ({_SEQS: " 2"}, False, True),
         ({_SEQS: "on"}, True, False),
     ],
@@ -147,13 +142,11 @@ def test_inkling_slots_price_keys_not_the_mask(ub):
     masked = _inkling(False)._inkling2_banded_pos_reserve_bytes(n_ctx, ub, n_parallel = 4)
     keys = _inkling(True)._inkling2_banded_pos_reserve_bytes(n_ctx, ub, n_parallel = 4)
     assert masked == 2 * ub * n_kv + flat
-    # The keys path has its own per-ub remainder, measured on a 5090 (61 KiB per token at ub 1024).
     assert keys == 16 * n_kv + LlamaCppBackend._INKLING2_CAUSAL_SEQS_BYTES_PER_UB * ub
     assert (
         LlamaCppBackend._INKLING2_CAUSAL_SEQS_BYTES_PER_UB
         < LlamaCppBackend._INKLING2_BANDED_POS_BYTES_PER_UB
     )
-    # One slot takes the existing single-sequence path: unchanged.
     assert _inkling(True)._inkling2_banded_pos_reserve_bytes(n_ctx, ub, n_parallel = 1) == _inkling(
         False
     )._inkling2_banded_pos_reserve_bytes(n_ctx, ub, n_parallel = 1)
@@ -162,7 +155,6 @@ def test_inkling_slots_price_keys_not_the_mask(ub):
 def test_pinned_flags_per_architecture():
     q = _qwen4()
     assert not q._resident_ubatch_pinned(1)
-    # Qwen4 decodes slower at ub 1024: its pins only widen the ub 512 context.
     q._qsa_compact = True
     q._moe_reduce_inplace = True
     assert not q._resident_ubatch_pinned(1)
@@ -212,7 +204,6 @@ def _ctx(cmd):
 def test_a_pinned_qwen4_keeps_512_when_the_raise_costs_context(
     tmp_path, _inkling_host, _inkling_log, _discrete_linux_host, monkeypatch
 ):
-    # No proven row-list card: before the pins the raise kept 512 here.
     _proven_cards(monkeypatch, set())
     _compact_build(monkeypatch, on = False)
     (tmp_path / "off").mkdir()
@@ -223,9 +214,6 @@ def test_a_pinned_qwen4_keeps_512_when_the_raise_costs_context(
 
     assert _ubatch_values(kept) == [], kept
     assert backend._qsa_compact
-    # The largest micro-batch that fits at today's context, never below it.
-    # Here the raise costs more than the pins free at today's context: 512 stays, with the context
-    # the pins priced (the golden launch table holds the real models' raises).
     assert _ubatch_values(cmd) == [], cmd
     assert _ctx(cmd) >= _ctx(kept), (_ctx(cmd), _ctx(kept))
     assert any("keeping --ubatch-size 512" in line for line in _inkling_log), _inkling_log
@@ -259,7 +247,6 @@ def test_a_pinned_qwen4_keeps_512(
 def test_a_spilled_qwen4_plans_as_today(
     tmp_path, _inkling_host, _inkling_log, _discrete_linux_host, monkeypatch
 ):
-    # Experts in host RAM: the compact indexer's context would take VRAM from the expert cache.
     _proven_cards(monkeypatch, set())
     _compact_build(monkeypatch, on = False)
     (tmp_path / "off").mkdir()
@@ -325,7 +312,6 @@ def test_rocm_keeps_the_dense_indexer(tmp_path, _inkling_host, _discrete_linux_h
 def test_a_previous_inkling_load_leaves_no_pin_behind(
     tmp_path, _inkling_host, _inkling_log, _discrete_linux_host, monkeypatch
 ):
-    # One backend serves every load: Inkling's causal_seqs must not reprice the next model's slots.
     _proven_cards(monkeypatch, set())
     _compact_build(monkeypatch, on = False)
     (tmp_path / "clean").mkdir()
