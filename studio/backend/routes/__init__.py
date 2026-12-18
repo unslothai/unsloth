@@ -24,6 +24,7 @@ from routes.mcp_servers import router as mcp_servers_router
 from routes.mcp_servers import public_router as mcp_servers_public_router
 from routes.skills import router as skills_router
 from routes.computer_use import router as computer_use_router
+from routes.command_allowlist import router as command_allowlist_router
 from routes.rag import router as rag_router
 from routes.research_runs import router as research_runs_router
 from routes.chat_generation_runs import router as chat_generation_runs_router
@@ -51,6 +52,7 @@ __all__ = [
     "mcp_servers_public_router",
     "skills_router",
     "computer_use_router",
+    "command_allowlist_router",
     "rag_router",
     "research_runs_router",
     "chat_generation_runs_router",
