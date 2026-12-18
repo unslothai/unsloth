@@ -18,6 +18,7 @@ on:
       - 'tests/studio/playwright_composer_icons.py'
       - 'tests/studio/playwright_composer_tool_status.py'
       - 'tests/studio/playwright_chat_query.py'
+      - 'tests/studio/playwright_editor_preview_eof.py'
       - 'tests/studio/playwright_tooltip_switch.py'
       - 'tests/studio/playwright_titlebar_blur.py'
       - 'tests/studio/playwright_chat_autoscroll.py'
@@ -38,6 +39,8 @@ on:
       - 'tests/studio/playwright_server_source_folders.py'
       - 'tests/studio/playwright_browser_agent_select.py'
       - 'tests/studio/playwright_browser_agent_read.py'
+      - 'tests/studio/playwright_browser_agent_names.py'
+      - 'tests/studio/playwright_browser_agent_enter.py'
       - 'tests/studio/playwright_tool_activity.py'
       - 'tests/studio/playwright_stream_pacing.py'
       - 'tests/studio/playwright_code_block_flicker.py'
@@ -92,6 +95,7 @@ on:
       - 'tests/studio/playwright_composer_icons.py'
       - 'tests/studio/playwright_composer_tool_status.py'
       - 'tests/studio/playwright_chat_query.py'
+      - 'tests/studio/playwright_editor_preview_eof.py'
       - 'tests/studio/playwright_tooltip_switch.py'
       - 'tests/studio/playwright_titlebar_blur.py'
       - 'tests/studio/playwright_chat_autoscroll.py'
@@ -112,6 +116,8 @@ on:
       - 'tests/studio/playwright_server_source_folders.py'
       - 'tests/studio/playwright_browser_agent_select.py'
       - 'tests/studio/playwright_browser_agent_read.py'
+      - 'tests/studio/playwright_browser_agent_names.py'
+      - 'tests/studio/playwright_browser_agent_enter.py'
       - 'tests/studio/playwright_tool_activity.py'
       - 'tests/studio/playwright_stream_pacing.py'
       - 'tests/studio/playwright_code_block_flicker.py'
@@ -194,7 +200,7 @@ jobs:
           fi
           echo "All assistant-ui packages are pinned exactly."
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: '22'
 
@@ -569,6 +575,7 @@ jobs:
             trap 'exit 143' TERM
             export VITE_TEST_CACHE_DIR="$RUNNER_TEMP/vite-frontend-render"
             run_check chat_query 4m python3 tests/studio/playwright_chat_query.py
+            run_check editor_preview_eof 4m python3 tests/studio/playwright_editor_preview_eof.py
             run_check mcp_app_bridge 10m env PW_BROWSER=chromium \
               python3 tests/studio/playwright_mcp_app_bridge_smoke.py
             # Lost responses, spent grants, old backends: saved folder must match the choice.
@@ -578,6 +585,8 @@ jobs:
             run_check server_source_folders 10m env SMOKE_OUT="$RUNNER_TEMP/server-source-folders" \
               python3 tests/studio/playwright_server_source_folders.py
             run_check browser_agent_read 5m python3 tests/studio/playwright_browser_agent_read.py
+            run_check browser_agent_names 5m python3 tests/studio/playwright_browser_agent_names.py
+            run_check browser_agent_enter 5m python3 tests/studio/playwright_browser_agent_enter.py
             run_check long_chat_renders 5m python3 tests/studio/playwright_long_chat_renders.py
             # A drag step moves one node; the other nodes of the graph must not re-render.
             run_check recipe_drag_renders 5m python3 tests/studio/playwright_recipe_drag_renders.py
@@ -822,10 +831,11 @@ jobs:
 
   # WebKit leg of the long-chat gate (tests/studio/_webkit_leg.py), in parallel with the build job so
   # its WebKit install and run stay off that job's critical path. Times opening and closing the
-  # browser pane, Settings, shortcuts, palette, composer menu, sidebar and a thread scroll at 1 and 150
-  # turns in Playwright WebKit with a macOS and a Linux user agent (Safari, the macOS app, the Linux
-  # desktop app): fails when the long chat is over 2.5x the short one and over 200 ms, or has a frame
-  # over 250 ms and over 2.5x the short chat's, beyond the known costs pinned in that file.
+  # browser pane, Settings, shortcuts, palette, composer menu and sidebar at 1 and 150 turns, and a
+  # thread scroll of the same distance at 10 and 150, in Playwright WebKit with a macOS and a Linux
+  # user agent (Safari, the macOS app, the Linux desktop app): fails when the long chat is over 2.5x
+  # the short one and over 200 ms, or has a frame over 250 ms and over 2.5x the short chat's, beyond
+  # the known costs pinned in that file.
   webkit:
     name: Long-chat gate (WebKit)
     runs-on: ubuntu-latest
@@ -840,7 +850,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: '22'
 
@@ -906,7 +916,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: '22'
 
@@ -968,7 +978,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: '22'
 
@@ -1047,7 +1057,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: '22'
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -23,7 +24,7 @@ import { resumesThought } from "@/features/model-picker";
 import { isNpuModelId } from "@/features/npu";
 import { useShortcutLabel } from "@/features/settings";
 import type { ShortcutId } from "@/features/settings";
-import { useT } from "@/i18n";
+import { type TranslationKey, useLocale, useT } from "@/i18n";
 import { StarPointedIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { isDownloadCancelled } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
@@ -33,6 +34,7 @@ import {
   BubbleChatTemporaryIcon,
   Cancel01Icon,
   Clock01Icon,
+  Moon02Icon,
   CollapseIcon,
   Download01Icon,
   Edit03Icon,
@@ -40,7 +42,6 @@ import {
   PinIcon,
   PinOffIcon,
   PlusSignIcon,
-  Refresh01Icon,
   ViewIcon,
   ViewOffSlashIcon,
 } from "@hugeicons/core-free-icons";
@@ -58,6 +59,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
+import { formatWakeTime, sleepPresets } from "../utils/chat-sleep";
 import {
   type ActiveChatMenu,
   useActiveChatMenuStore,
@@ -78,7 +80,6 @@ import {
   chatExportOptions,
   exportConversationByFormat,
   getSidebarItemThreadIds,
-  regenerateChatTitleWithToast,
 } from "./chat-row-menu";
 import {
   chatFolderSessionId,
@@ -107,6 +108,42 @@ const TaskDialog = lazy(() =>
 function Shortcut({ id }: { id: ShortcutId }) {
   const label = useShortcutLabel(id);
   return label ? <DropdownMenuShortcut>{label}</DropdownMenuShortcut> : null;
+}
+
+/** The sidebar row's Sleep submenu, for the open chat. */
+function SleepSubmenu({ sleep }: { sleep: NonNullable<ActiveChatMenu["sleep"]> }) {
+  const t = useT();
+  const locale = useLocale();
+  const now = Date.now();
+  return (
+    <DropdownMenuSub>
+      <DropdownMenuSubTrigger className="gap-2.5">
+        <HugeiconsIcon icon={Moon02Icon} strokeWidth={1.75} className={ICON} />
+        {t("shell.sleep.sleep")}
+      </DropdownMenuSubTrigger>
+      <DropdownMenuSubContent className={cn(MENU, "w-64")}>
+        {sleepPresets(new Date(now)).map((preset) => (
+          <DropdownMenuItem key={preset.id} onSelect={() => sleep.until(preset.at)}>
+            <span className="truncate tabular-nums">
+              {t(`shell.sleep.${preset.id}` as TranslationKey)}
+              <span className="text-muted-foreground">
+                {" · "}
+                {formatWakeTime(preset.at, now, locale)}
+              </span>
+            </span>
+          </DropdownMenuItem>
+        ))}
+        {sleep.generating ? (
+          <>
+            <DropdownMenuSeparator className="mx-3" />
+            <DropdownMenuItem onSelect={sleep.whenFinished}>{t("shell.sleep.whenFinished")}</DropdownMenuItem>
+          </>
+        ) : null}
+        <DropdownMenuSeparator className="mx-3" />
+        <DropdownMenuItem onSelect={sleep.custom}>{t("shell.sleep.custom")}</DropdownMenuItem>
+      </DropdownMenuSubContent>
+    </DropdownMenuSub>
+  );
 }
 
 function Item({
@@ -150,9 +187,12 @@ function TemporaryChatButton({
   temporary: boolean;
   onToggle: () => void;
 }) {
-  const label = temporary
-    ? "Turn off temporary chat"
-    : "Turn on temporary chat";
+  const t = useT();
+  const label = t(
+    temporary
+      ? "chatExtras.headerMenu.temporaryOff"
+      : "chatExtras.headerMenu.temporaryOn",
+  );
   return (
     <Tooltip>
       <TooltipTrigger asChild={true}>
@@ -232,9 +272,6 @@ function ChatMenuItems({
   const favorite = useChatFavoritesStore((state) =>
     state.chatIds.includes(menu.item.id),
   );
-  const generating = useChatRuntimeStore((s) =>
-    getSidebarItemThreadIds(menu.item).some((id) => Boolean(s.runningByThreadId[id])),
-  );
   // As the Library exports one: each thread behind the chat, a comparison's two included.
   const exportAs = async (format: ConversationExportFormat) => {
     try {
@@ -252,14 +289,6 @@ function ChatMenuItems({
       <Item icon={Edit03Icon} onSelect={menu.rename} shortcut="renameChat">
         {t("common.rename")}
       </Item>
-      <Item
-        icon={Refresh01Icon}
-        onSelect={() => void regenerateChatTitleWithToast(menu.item)}
-        disabled={generating}
-      >
-        {t("library.menu.regenerateTitle")}
-      </Item>
-      <DropdownMenuSeparator className="mx-3" />
       <Item
         icon={menu.pinned ? PinOffIcon : PinIcon}
         onSelect={menu.togglePin}
@@ -429,6 +458,7 @@ function ChatMenuItems({
       <Item icon={Clock01Icon} onSelect={onAddScheduledTask}>
         {t("chatMenu.addScheduledTask")}
       </Item>
+      {menu.sleep ? <SleepSubmenu sleep={menu.sleep} /> : null}
       {/* Only with the folder items, or it doubles the next separator. */}
       {chatFolderSessionId(menu.item) ? <DropdownMenuSeparator className="mx-3" /> : null}
       <OpenChatFolderItem item={menu.item} />

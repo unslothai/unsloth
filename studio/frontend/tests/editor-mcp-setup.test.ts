@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 
 import { readSrc } from "./helpers/kit.ts";
 
@@ -14,16 +15,16 @@ const BLENDER = readSrc("features/chat/blender-mcp-setup.tsx");
 const GUIDE = readSrc("features/chat/mcp-install-guide.ts");
 const PERMISSION = readSrc("features/chat/permission-mode-select.tsx");
 
-test("the MCP menu keeps Blender and adds the three managed editors after it", () => {
+test("the MCP menu lists Blender and the managed editors that are on, used or suggested; the rest under More", () => {
   for (const id of ["unity", "unreal", "godot", "figma", "roblox"]) {
     assert.match(CATALOG, new RegExp(`\\n  ${id}: \\{`));
   }
   assert.match(API, /export type EditorMcpId = "unity" \| "unreal" \| "godot" \| "figma" \| "roblox";/);
-  const blender = COMPOSER.indexOf('<span className="truncate">Blender</span>');
-  const editors = COMPOSER.indexOf(".filter((id) => !EDITOR_MCP[id].more)");
-  const more = COMPOSER.indexOf("<DropdownMenuSubTrigger>More</DropdownMenuSubTrigger>");
-  assert.ok(blender > 0 && editors > blender && more > editors);
-  for (const id of ["godot", "figma", "roblox"]) {
+  assert.match(COMPOSER, /<span className="truncate">Blender<\/span>/);
+  assert.match(COMPOSER, /\{mainExamples\.map\(renderExample\)\}/);
+  assert.match(COMPOSER, /<McpMoreSubContent>\s*\{moreExamples\.map\(renderExample\)\}/);
+  assert.match(COMPOSER, /return id === "blender" \? renderBlenderRow\(\) : renderEditorRow\(id as EditorMcpId\);/);
+  for (const id of ["unity", "godot", "figma", "roblox"]) {
     assert.match(CATALOG, new RegExp(`${id}: \\{[\\s\\S]*?more: true,`));
   }
   assert.match(COMPOSER, /<BlenderMcpSetup/);
@@ -78,6 +79,7 @@ test("editors that run code outside the sandbox say so before consent", () => {
   assert.match(SETUP, /t\("settings\.sandbox\.editorMcpWarning", \{ name: copy\.name \}\)/);
   // Run automatically must not promise the sandbox covers MCP tools (#19769).
   assert.doesNotMatch(PERMISSION, /keep code in the sandbox/);
-  assert.match(PERMISSION, /Never ask\. MCP runs outside the sandbox/);
+  assert.match(PERMISSION, /descriptionKey: "permissionMenu\.descriptions\.off"/);
+  assert.match(enText("permissionMenu.descriptions.off"), /Never ask\. MCP runs outside the sandbox/);
   assert.match(SETUP, /aria-describedby=\{copy\.sandboxWarning \? `\$\{editorId\}-mcp-sandbox-warning` : undefined\}/);
 });

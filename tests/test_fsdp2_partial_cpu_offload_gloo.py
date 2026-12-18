@@ -372,3 +372,65 @@ def test_auto_cpu_offload_gathers_packed_and_fp8_codes_at_their_byte(monkeypatch
         model, units, layout, set(), None, 2, param_dtype = torch.bfloat16, prefetch = (1, 1)
     )
     assert (n, total) == (0, 10)
+
+
+def test_auto_cpu_offload_plan_prices_the_marked_optimizer_the_trainer_builds(monkeypatch):
+    """optim = "adamw_torch" plus the adamw_4bit_unsloth optim_args marker builds AdamW4bit: the plan prices its
+    packed moments (fewer offloaded blocks), not float32 AdamW's. A shard below min_4bit_numel of a weight above it
+    is 4-bit, as AdamW4bit picks the bits on the full weight."""
+    native = __import__("importlib").import_module("unsloth.models.fsdp2_native")
+    perf = __import__("importlib").import_module("unsloth.models.fsdp2_perf")
+    marked = types.SimpleNamespace(optim = "adamw_torch", optim_args = "unsloth_adamw_4bit")
+    assert native._planned_optim(marked) == "adamw_4bit_unsloth"
+    assert native._planned_optim(types.SimpleNamespace(optim = "adamw_torch")) == "adamw_torch"
+    assert native._planned_optim(marked, (torch.optim.AdamW, {"lr": 1e-3})) is None
+
+    units = [torch.nn.Linear(64, 64, bias = True) for _ in range(3)]
+    model = torch.nn.Sequential(*units)
+    state = perf.optimizer_state_bytes(model, "adamw_4bit_unsloth", 2)
+    weight, bias = units[0].weight, units[0].bias
+    # 4096 elements over 2 ranks: per rank 2048 code bytes and two float32 scales per 128 (64 columns: no column
+    # scale), not float32 AdamW's 2 * 8 * 2048.
+    assert state(weight) * weight.numel() == 2 * (2048 + 2 * 16 * 4)
+    assert state(bias) * bias.numel() == 8 * 64  # below min_4bit_numel: float32 moments
+    seen = {}
+    plan = perf.plan_cpu_offload_units
+
+    def spy(unit_bytes, fixed, budget):
+        seen["units"], seen["fixed"] = unit_bytes, fixed
+        return plan(unit_bytes, fixed, budget)
+
+    monkeypatch.setattr(perf, "plan_cpu_offload_units", spy)
+    layout = perf.FSDP2Layout(reshard_after_forward = True)
+    run = lambda optim, budget: (
+        monkeypatch.setattr(perf, "_offload_budget_bytes", lambda device, params: budget),
+        perf.auto_cpu_offload_units(model, units, layout, set(), None, 2, optim = optim)[0],
+    )[1]
+    run("adamw_4bit_unsloth", 1 << 40)
+    budget = seen["fixed"] + sum(seen["units"])  # all three blocks fit with packed moments
+    assert run("adamw_4bit_unsloth", budget) == 0
+    assert run("adamw_torch", budget) >= 1  # float32 moments: the same budget offloads blocks
+
+
+def test_auto_cpu_offload_plan_prices_the_marked_optimizer_with_its_optim_args():
+    """embedding_bits / min_4bit_numel in optim_args change what AdamW4bit allocates: the plan reads them too, so
+    it never charges less than the optimizer builds."""
+    perf = __import__("importlib").import_module("unsloth.models.fsdp2_perf")
+    emb, head = torch.nn.Embedding(1000, 64), torch.nn.Linear(64, 1000, bias = False)
+    model = torch.nn.Sequential(emb, torch.nn.Linear(64, 128, bias = False), head)
+    model.get_input_embeddings = lambda: emb
+    model.get_output_embeddings = lambda: head
+    charge = lambda optim_args: sum(
+        state(p) * p.numel()
+        for state in [perf.optimizer_state_bytes(model, "adamw_4bit_unsloth", 2, optim_args)]
+        for p in model.parameters()
+    )
+    packed = charge("unsloth_adamw_4bit")
+    assert charge(None) == packed
+    body = model[1].weight
+    body_bytes = perf.optimizer_state_bytes(model, "adamw_4bit_unsloth", 2)(body) * body.numel()
+    # float32 moments for both tables, and for every weight under a 100000-element threshold
+    assert charge("unsloth_adamw_4bit,embedding_bits=32") == 8 * 2 * 64000 + body_bytes
+    assert charge("unsloth_adamw_4bit,min_4bit_numel=100000") == 8 * sum(
+        p.numel() for p in model.parameters()
+    )

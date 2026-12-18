@@ -72,6 +72,7 @@ export function useSelectedModelView({
           localSource: selectedLocalRow.source,
           isLocal: true,
           isGguf: selectedLocalRow.isGguf || selectedDiscoverRow.result.isGguf,
+          isStrataPle: selectedLocalRow.isStrataPle,
           requiresVariant: selectedLocalRow.capabilities.requiresVariant,
           modelFormat:
             selectedLocalRow.modelFormat !== "unknown"
@@ -320,6 +321,7 @@ export function useSelectedModelView({
           path: selectedLocalRow.path,
           isLocal: false,
           isGguf: selectedLocalRow.isGguf,
+          isStrataPle: selectedLocalRow.isStrataPle,
           requiresVariant: selectedLocalRow.capabilities.requiresVariant,
           modelFormat: selectedLocalRow.modelFormat,
           isDownloaded: false,
@@ -372,6 +374,7 @@ export function useSelectedModelView({
         localSource: selectedLocalRow.source,
         isLocal: true,
         isGguf: selectedLocalRow.isGguf,
+        isStrataPle: selectedLocalRow.isStrataPle,
         requiresVariant: selectedLocalRow.capabilities.requiresVariant,
         modelFormat: selectedLocalRow.modelFormat,
         baseModel: selectedLocalRow.baseModel ?? null,

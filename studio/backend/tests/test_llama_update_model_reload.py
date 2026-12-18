@@ -162,9 +162,14 @@ def test_failed_chain_still_restores_the_model(server_loop, monkeypatch):
 
 
 def test_snapshot_skips_what_cannot_be_restored(monkeypatch):
+    import core.inference.gpu_arbiter as arbiter
     import core.inference.llama_keepwarm as keepwarm
     import core.inference.model_slots as slots
 
+    # Both are process-wide and other suites in the worker can leave them set; the first snapshot
+    # must see the restorable state, so pin it rather than inherit it.
+    monkeypatch.setattr(slots, "slots", [])
+    monkeypatch.setattr(arbiter, "owner_account", lambda owner = None: None)
     monkeypatch.setattr(keepwarm, "loaded_identity", lambda: ("p", "Q4", "adv"))
     monkeypatch.setattr(
         keepwarm, "launch_to_replay", lambda b = None: {"kwargs": {}, "cpu_fallback": False}
@@ -177,8 +182,6 @@ def test_snapshot_skips_what_cannot_be_restored(monkeypatch):
     )
     snap = update._capture_reload_snapshot(backend)
     assert snap is not None and snap.identity == ("p", "Q4", "adv") and snap.extra["user_loaded"]
-
-    import core.inference.gpu_arbiter as arbiter
 
     monkeypatch.setattr(arbiter, "owner_account", lambda owner = None: "owner")
     assert update._capture_reload_snapshot(backend) is not None

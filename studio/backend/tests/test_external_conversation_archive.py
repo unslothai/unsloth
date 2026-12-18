@@ -103,6 +103,48 @@ def test_the_evicting_fit_recalls_the_document_into_the_latest_turn(archive_read
     assert truncation["boundary_anchor"]
 
 
+def test_turns_between_compactions_resend_the_prompt_the_provider_cached(
+    archive_ready, monkeypatch
+):
+    import collections
+
+    from core.inference import llama_cpp
+    from storage import studio_db
+
+    monkeypatch.setattr(llama_cpp, "_STICKY_RECALL", collections.OrderedDict())
+    chat = _chat()
+    _persist(THREAD, chat)
+    sent = []
+    for turn in range(8):
+        fitted, truncation, _ = ri._fit_external_context(chat, _payload(THREAD))
+        assert truncation["fits"]
+        sent.append((fitted, truncation["dropped_messages"]))
+        reply = {"role": "assistant", "content": f"answer {turn} " + "word " * 120}
+        ask = {"role": "user", "content": f"And what about the ward on floor {turn}?"}
+        for offset, message in enumerate((reply, ask)):
+            studio_db.upsert_chat_message(
+                {
+                    "id": f"{THREAD}-later-{turn}-{offset}",
+                    "threadId": THREAD,
+                    "role": message["role"],
+                    "content": [{"type": "text", "text": message["content"]}],
+                    "metadata": {"custom": {"contextTruncation": truncation}}
+                    if offset == 0
+                    else {},
+                    "createdAt": 100 + 2 * turn + offset,
+                }
+            )
+        chat = [*chat, reply, ask]
+
+    pairs = list(zip(sent, sent[1:]))
+    kept = [(before, after) for (before, cut), (after, later) in pairs if cut == later]
+    assert len(kept) >= 2
+    for before, after in kept:
+        assert "<recalled_conversation>" in json.dumps(before)
+        assert after[: len(before)] == before
+    assert len(kept) < len(pairs)
+
+
 def test_an_attached_document_from_an_evicted_turn_is_searchable(archive_ready):
     messages = _chat()
     _persist(THREAD, messages)
@@ -378,6 +420,36 @@ def test_tools_off_offers_nothing_when_tool_calls_are_switched_off(monkeypatch):
     names, _ = _tools_off_proxy(monkeypatch, max_tool_calls_per_message = 0)
 
     assert names == []
+
+
+@pytest.mark.parametrize("marked", [True, False])
+def test_tools_off_recall_after_earlier_studio_tool_calls(monkeypatch, marked):
+    monkeypatch.setattr(ri, "_thread_has_conversation_archive", lambda thread_id: True)
+
+    async def connected(self) -> bool:
+        return False
+
+    monkeypatch.setattr(Request, "is_disconnected", connected)
+    call = {"id": "c0", "type": "function"}
+    call["function"] = {"name": "web_search", "arguments": json.dumps({"query": "news"})}
+    _, sent = _proxy(
+        "llama_cpp",
+        [
+            {"role": "user", "content": "Search the news."},
+            {"role": "assistant", "content": "", "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": "c0", "name": "web_search", "content": "hits"},
+            {"role": "assistant", "content": "Here is the news."},
+            {"role": "user", "content": "What was my first message in this chat?"},
+        ],
+        thread_id = THREAD,
+        enable_tools = False,
+        **({"studio_tool_history": True} if marked else {}),
+    )
+    names = [tool["function"]["name"] for tool in sent.get("tools") or []]
+
+    # Unmarked history is a client's tool contract, so nothing is added to it.
+    assert names == (["search_conversation"] if marked else [])
+    assert "studio_tool_history" not in sent
 
 
 @pytest.mark.parametrize("provider", ["openai", "anthropic"])

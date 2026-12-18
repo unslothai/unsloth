@@ -64,6 +64,7 @@ export interface ProviderConfig {
   reasoning_config?: CustomReasoningConfig | null;
   extra_headers?: Record<string, string>;
   shared?: boolean;
+  request_usage?: boolean;
   shared_by_owner?: boolean;
   created_at: string;
   updated_at: string;
@@ -76,6 +77,7 @@ export interface ProviderModelInfo {
   owned_by?: string | null;
   /** Only the ChatGPT plan catalog reports this; the registry describes the rest. */
   vision?: boolean | null;
+  fast?: boolean;
   /** Only Ollama's /api/tags reports these; absent is not the same as none. */
   capabilities?: string[] | null;
 }
@@ -249,6 +251,7 @@ export async function createProviderConfig(payload: {
   reasoningConfig?: CustomReasoningConfig | null;
   extraHeaders?: Record<string, string>;
   shared?: boolean;
+  requestUsage?: boolean;
   apiKey?: string;
 }): Promise<ProviderConfig> {
   return withApiKeyEncryptionRetry(payload.apiKey ?? "", async (encryptedApiKey) => {
@@ -287,6 +290,9 @@ export async function createProviderConfig(payload: {
           ? {}
           : { extra_headers: payload.extraHeaders }),
         ...(payload.shared === undefined ? {} : { shared: payload.shared }),
+        ...(payload.requestUsage === undefined
+          ? {}
+          : { request_usage: payload.requestUsage }),
         encrypted_api_key: encryptedApiKey,
       }),
     });
@@ -325,6 +331,7 @@ export async function updateProviderConfig(
     reasoningConfig?: CustomReasoningConfig | null;
     extraHeaders?: Record<string, string>;
     shared?: boolean;
+    requestUsage?: boolean;
     apiKey?: string;
     clearApiKey?: boolean;
   },
@@ -367,6 +374,9 @@ export async function updateProviderConfig(
           ? {}
           : { extra_headers: payload.extraHeaders }),
         ...(payload.shared === undefined ? {} : { shared: payload.shared }),
+        ...(payload.requestUsage === undefined
+          ? {}
+          : { request_usage: payload.requestUsage }),
         ...(payload.apiKey === undefined ? {} : { encrypted_api_key: encryptedApiKey }),
         ...(payload.clearApiKey === undefined ? {} : { clear_api_key: payload.clearApiKey }),
       }),
@@ -499,6 +509,17 @@ export async function listProviderModelCapabilities(payload: {
   });
 }
 
+
+export interface CodexUsageWindow {
+  used_percent: number;
+  seconds: number | null;
+  reset_at: number | null;
+}
+
+export async function fetchCodexUsage(providerId: string): Promise<CodexUsageWindow[]> {
+  const response = await authFetch(`/api/providers/${providerId}/codex/usage`);
+  return (await parseJsonOrThrow<{ windows: CodexUsageWindow[] }>(response)).windows;
+}
 
 export interface CodexSubscriptionModels {
   models: ProviderModelInfo[];

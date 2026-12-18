@@ -65,6 +65,7 @@ import {
   toExternalBackendProviderType,
 } from "./external-providers";
 import { clearDeletedProviderSelection, useChatRuntimeStore } from "./stores/chat-runtime-store";
+import { learnServedWindows } from "./served-windows";
 import {
   providerSavesInFlight,
   useExternalProvidersStore,
@@ -144,14 +145,16 @@ export function resolveUiProviderTypeFromConfig(
   return configProviderType;
 }
 
+type PlanModelCapability = { vision?: boolean; studio_tools?: boolean; fast?: boolean };
+
 export function mergeLearnedModelCapabilities(
-  stored: Record<string, { vision?: boolean; studio_tools?: boolean }> | undefined,
-  registryCapabilities: Record<string, { vision?: boolean; studio_tools?: boolean }> | undefined,
+  stored: Record<string, PlanModelCapability> | undefined,
+  registryCapabilities: Record<string, PlanModelCapability> | undefined,
   supportsStudioTools: boolean | undefined,
-): Record<string, { vision?: boolean; studio_tools?: boolean }> {
+): Record<string, PlanModelCapability> {
   const fromRegistry = registryCapabilities ?? {};
   // Plan-listed slugs are learned at runtime, so the map cannot be rebuilt from the registry alone.
-  const capabilities: Record<string, { vision?: boolean; studio_tools?: boolean }> = {};
+  const capabilities: Record<string, PlanModelCapability> = {};
   for (const [modelId, capability] of Object.entries(stored ?? {})) {
     if (modelId !== PROVIDER_CAPABILITY_WILDCARD && !(modelId in fromRegistry)) {
       capabilities[modelId] = capability;
@@ -375,6 +378,8 @@ export async function syncExternalProvidersFromBackend(
           config.api_type !== "responses" && config.api_type !== "systemone"
             ? normalizeCustomReasoningConfig(config.reasoning_config)
             : undefined,
+        requestUsage:
+          config.provider_type === "custom" ? config.request_usage === true : undefined,
 
         hasApiKey: config.has_api_key,
         shared: config.shared === true,
@@ -557,6 +562,7 @@ async function listForNewModels(
   });
   learnCatalogModelCapabilities(provider.providerType, listed, provider.baseUrl);
   learnModelDisplayNames(provider.providerType, listed);
+  learnServedWindows(provider, listed);
   const listedIds = pruneProviderModelIds(provider.providerType, [
     ...new Set(listed.map((model) => model.id.trim()).filter((id) => id.length > 0)),
   ]);
@@ -569,8 +575,8 @@ async function listForNewModels(
 export function codexCapabilitiesWithPlanModels(
   entry: ProviderRegistryEntry | undefined,
   listed: CodexSubscriptionModels | null,
-  stored: Record<string, { vision?: boolean; studio_tools?: boolean }> | undefined,
-): Record<string, { vision?: boolean; studio_tools?: boolean }> | null {
+  stored: Record<string, PlanModelCapability> | undefined,
+): Record<string, PlanModelCapability> | null {
   if (!listed || listed.source !== "subscription") return null;
   // Without the registry row every model reads as unlisted and persisted capabilities go wrong.
   if (!entry) return null;
@@ -588,6 +594,9 @@ export function codexCapabilitiesWithPlanModels(
         ...capabilities[model.id],
         vision: model.vision === true,
       };
+    }
+    if (typeof model.fast === "boolean") {
+      capabilities[model.id] = { ...capabilities[model.id], fast: model.fast };
     }
   }
   return capabilities;

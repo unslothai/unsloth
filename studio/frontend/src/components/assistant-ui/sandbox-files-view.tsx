@@ -19,7 +19,7 @@ import { cn } from "@/lib/utils";
 
 import { FileContextMenu, loadSandboxFile } from "./link-context-menu";
 import { saveSandboxFile } from "./sandbox-download";
-import type { SandboxFile } from "./sandbox-files";
+import { type SandboxFile, sandboxFilePath } from "./sandbox-files";
 import { revealSandbox } from "./sandbox-reveal";
 
 function SandboxFileRow({
@@ -54,6 +54,7 @@ function SandboxFileRow({
       const shortName = file.name.slice(file.name.lastIndexOf("/") + 1);
       if (/\.html?$/i.test(file.name)) {
         openHtmlInBrowser({
+          sandbox: { sessionId, file: file.name },
           key: `sandbox:${sessionId}:${file.name}`,
           name: shortName,
           code: await blob.text(),
@@ -81,7 +82,10 @@ function SandboxFileRow({
         sandbox: { sessionId, file: file.name },
       }}
     >
-      <span className="btn-fill flex items-center rounded-full text-xs text-foreground">
+      <span
+        data-chat-sandbox-path={sandboxFilePath(sessionId, file.name)}
+        className="btn-fill flex items-center rounded-full text-xs text-foreground"
+      >
         <button
           type="button"
           onClick={() => void open()}

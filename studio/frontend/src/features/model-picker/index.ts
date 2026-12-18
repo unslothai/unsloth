@@ -27,9 +27,12 @@ export {
 export {
   NumericValueInput,
   type NumericValueInputHandle,
+  snapSliderToStep,
   snapToStep,
 } from "./components/numeric-value-input";
 export { ModelConfigPage } from "./components/model-config-page";
+export { ModelDefaultsPanel } from "./components/model-defaults-panel";
+export { fetchTemplateReasoningSupport } from "./api/templates";
 export {
   SidebarFailedLoadConfig,
   SidebarModelConfig,
@@ -41,6 +44,7 @@ export {
   fetchModelOverrides,
   modelOverrideKey,
   putModelOverride,
+  resolvePickConfig,
   syncModelOverride,
   type ApiModelOverride,
   type ApiModelOverrides,
@@ -112,7 +116,10 @@ export {
 } from "./sharing";
 export { useChatPickerInventory } from "./inventory/use-chat-picker-inventory";
 export { modelDisplayName } from "./model-config/model-identity";
-export { loraOptionLabel } from "./components/model-selector/row-meta";
+export {
+  exportVariantLabels,
+  loraOptionLabel,
+} from "./components/model-selector/row-meta";
 export { PillTabs } from "./components/model-selector/pill-tabs";
 export { usePinnedConnectedModelsStore } from "./components/model-selector/pinned-connected-models";
 export { isMediaCatalogRepo } from "./components/model-selector/model-catalog";

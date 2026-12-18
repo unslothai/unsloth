@@ -210,10 +210,13 @@ def pad_weights(
     module: Any,
     logger: Any = None,
     family: Optional[str] = None,
+    device: Any = None,
 ) -> int:
     if module is None:
         return 0
     import torch
+
+    dest = None if device is None else torch.device(device)
 
     if _must_defer(torch):
         return 0
@@ -235,16 +238,24 @@ def pad_weights(
                     not isinstance(w, torch.nn.Parameter)
                     or type(w.data) is not torch.Tensor
                     or w.dim() != 2
-                    or w.device.type not in _DEVICE_TYPES
+                    or (
+                        w.device.type not in _DEVICE_TYPES
+                        if dest is None
+                        else w.device.type != "cpu"
+                    )
                     or w.dtype not in (torch.bfloat16, torch.float16)
                     or not w.is_contiguous()
                     or w.shape[1] < MIN_IN_FEATURES
                 ):
                     skipped_other += 1
                     continue
-                idx = w.device.index or 0
+                where = w.device if dest is None else dest
+                if where.type not in _DEVICE_TYPES:
+                    skipped_other += 1
+                    continue
+                idx = where.index or 0
                 if idx not in arch_by_dev:
-                    arch = _arch(w.device)
+                    arch = _arch(where)
                     arch_by_dev[idx] = (arch, pitch(arch))
                 arch, p = arch_by_dev[idx]
                 if p <= 0:
@@ -258,8 +269,14 @@ def pad_weights(
                     continue
                 # The weight is swapped only after the full copy, so a failure here leaves it untouched.
                 try:
-                    buf = torch.empty((N, K + p), dtype = w.dtype, device = w.device)
-                    buf[:, :K].copy_(w.data)
+                    if dest is None:
+                        buf = torch.empty((N, K + p), dtype = w.dtype, device = where)
+                        buf[:, :K].copy_(w.data)
+                    else:
+                        host = torch.empty((N, K + p), dtype = w.dtype)
+                        host[:, :K].copy_(w.data)
+                        buf = host.to(where)
+                        del host
                 except torch.cuda.OutOfMemoryError as exc:  # torch.OutOfMemoryError on 2.5+
                     oom = exc
                     break

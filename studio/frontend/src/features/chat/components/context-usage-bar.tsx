@@ -1,14 +1,24 @@
 "use client";
 
+import "@/i18n/en/surfaces";
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { useT } from "@/i18n";
+import { type TranslationKey, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { type CSSProperties, type FC, type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  type FC,
+  type MouseEvent,
+  type PointerEvent,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   type ContextUsageBarInput,
   deriveContextUsageBar,
@@ -134,7 +144,8 @@ function useClickPin(enabled: boolean) {
   };
 }
 
-type RenderPanel = (usage: ReactNode) => ReactNode;
+export type RenderContextUsage = (includeTotals?: boolean) => ReactNode;
+type RenderPanel = (renderUsage: RenderContextUsage) => ReactNode;
 
 function ContextBreakdownPreview({ breakdown }: { breakdown: ContextView }) {
   const t = useT();
@@ -193,9 +204,18 @@ export const ContextUsageBar: FC<
   ...input
 }) => {
   const t = useT();
-  const [panelOpen, setPanelOpen] = useState(false);
+  const [panelPinned, setPanelPinned] = useState(false);
+  const [panelHovered, setPanelHovered] = useState(false);
+  const panelOpen = panelPinned || panelHovered;
+  const restoreTriggerFocus = useRef(false);
+  const hoverTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const hoverIntent = (open: boolean) => {
+    clearTimeout(hoverTimer.current);
+    hoverTimer.current = setTimeout(() => setPanelHovered(open), open ? 120 : 160);
+  };
+  useEffect(() => () => clearTimeout(hoverTimer.current), []);
   const pin = useClickPin(pinOnClick && !renderPanel);
-  const state = deriveContextUsageBar(input);
+  const state = deriveContextUsageBar(input, t);
   if (!state) return null;
 
   const { cached, cacheWrites, promptTokens, completionTokens } = input.estimated
@@ -218,10 +238,44 @@ export const ContextUsageBar: FC<
   const hover = hoverClassName ?? "rounded-[10px] transition-colors group-hover:bg-chat-icon-bg-hover";
 
   const detailValueClass = renderPanel ? "font-normal" : "font-mono tabular-nums";
+  const withSetting = (key: TranslationKey) => {
+    const [before, after] = t(key).split("{setting}");
+    return (
+      <>
+        {before}
+        <span className="font-medium">
+          {t("chatExtras.contextUsage.contextSetting")}
+        </span>
+        {after}
+      </>
+    );
+  };
   const button = (
     <button
       type="button"
       {...pin?.trigger}
+      {...(renderPanel
+        ? {
+            onClick: (event: MouseEvent<HTMLButtonElement>) => {
+              event.preventDefault();
+              clearTimeout(hoverTimer.current);
+              if (panelPinned) {
+                setPanelPinned(false);
+                setPanelHovered(false);
+              } else {
+                restoreTriggerFocus.current = true;
+                setPanelPinned(true);
+                setPanelHovered(true);
+              }
+            },
+            onPointerEnter: (event: PointerEvent<HTMLButtonElement>) => {
+              if (event.pointerType === "mouse") hoverIntent(true);
+            },
+            onPointerLeave: (event: PointerEvent<HTMLButtonElement>) => {
+              if (event.pointerType === "mouse") hoverIntent(false);
+            },
+          }
+        : {})}
       aria-label={state.label}
       style={
         fitContent
@@ -289,15 +343,19 @@ export const ContextUsageBar: FC<
     </div>
   );
 
-  const usage = (
+  const renderUsage = (includeTotals = true) => (
     <div className={cn(
       "grid min-w-48",
       renderPanel ? "gap-1 text-ui-13 leading-5 tabular-nums" : "gap-2 text-sm",
     )}>
-      {percent !== null ? (
+      {percent !== null && includeTotals ? (
         <div className="flex items-center justify-between gap-4">
           <span className="text-muted-foreground">
-            {input.estimated ? "Estimated context usage" : "Context usage"}
+            {t(
+              input.estimated
+                ? "chatExtras.contextUsage.estimatedUsage"
+                : "chatExtras.contextUsage.usage",
+            )}
           </span>
           <span className={cn(detailValueClass, !renderPanel && ["font-medium", severity.text])}>
             {input.estimated ? "~" : ""}
@@ -307,7 +365,9 @@ export const ContextUsageBar: FC<
       ) : null}
       {promptTokens !== undefined && (
         <div className="flex items-center justify-between gap-4">
-          <span className="text-muted-foreground">Prompt tokens</span>
+          <span className="text-muted-foreground">
+            {t("chatExtras.contextUsage.promptTokens")}
+          </span>
           <span className={detailValueClass}>
             {formatTokenCountFull(promptTokens)}
           </span>
@@ -315,7 +375,9 @@ export const ContextUsageBar: FC<
       )}
       {completionTokens !== undefined && (
         <div className="flex items-center justify-between gap-4">
-          <span className="text-muted-foreground">Completion</span>
+          <span className="text-muted-foreground">
+            {t("chatExtras.contextUsage.completion")}
+          </span>
           <span className={detailValueClass}>
             {formatTokenCountFull(completionTokens)}
           </span>
@@ -323,7 +385,9 @@ export const ContextUsageBar: FC<
       )}
       {(input.compactionCount ?? 0) > 0 && (
         <div className="flex items-center justify-between gap-4">
-          <span className="text-muted-foreground">Compactions</span>
+          <span className="text-muted-foreground">
+            {t("chatExtras.contextUsage.compactions")}
+          </span>
           <span className={detailValueClass}>
             {input.compactionCount}
           </span>
@@ -334,7 +398,9 @@ export const ContextUsageBar: FC<
           className="flex items-center justify-between gap-4"
           data-slot="compaction-trigger-row"
         >
-          <span className="text-muted-foreground">Auto-compacts at</span>
+          <span className="text-muted-foreground">
+            {t("chatExtras.contextUsage.autoCompactsAt")}
+          </span>
           <span className={detailValueClass}>
             {formatTokenCountFull(input.compactAt)}
           </span>
@@ -342,7 +408,9 @@ export const ContextUsageBar: FC<
       )}
       {cached !== undefined && cached > 0 && (
         <div className="flex items-center justify-between gap-4">
-          <span className="text-muted-foreground">Cache hits</span>
+          <span className="text-muted-foreground">
+            {t("chatExtras.contextUsage.cacheHits")}
+          </span>
           <span className={detailValueClass}>
             {formatTokenCountFull(cached)}
           </span>
@@ -350,70 +418,43 @@ export const ContextUsageBar: FC<
       )}
       {cacheWrites !== undefined && cacheWrites > 0 && (
         <div className="flex items-center justify-between gap-4">
-          <span className="text-muted-foreground">Cache writes</span>
+          <span className="text-muted-foreground">
+            {t("chatExtras.contextUsage.cacheWrites")}
+          </span>
           <span className={detailValueClass}>
             {formatTokenCountFull(cacheWrites)}
           </span>
         </div>
       )}
-      <div
-        className={cn(
-          "flex items-center justify-between gap-4",
-          (percent !== null || state.hasUsageDetails) && [
-            "mt-0.5 border-t border-border/40",
-            renderPanel ? "pt-3" : "pt-2.5",
-          ],
-        )}
-      >
-        <span className="text-muted-foreground">{state.totalRowName}</span>
-        <span className={detailValueClass}>{state.totalRowValue}</span>
-      </div>
+      {includeTotals && (
+        <div
+          className={cn(
+            "flex items-center justify-between gap-4",
+            (percent !== null || state.hasUsageDetails) &&
+              "mt-0.5 border-t border-border/40 pt-2.5",
+          )}
+        >
+          <span className="text-muted-foreground">{state.totalRowName}</span>
+          <span className={detailValueClass}>{state.totalRowValue}</span>
+        </div>
+      )}
       {input.estimated ? (
         <div className="mt-1 max-w-64 text-ui-11 leading-snug text-muted-foreground/90">
-          Estimated from the chat&apos;s text, without attachments. A
-          loaded model replaces it with an exact count.
+          {t("chatExtras.contextUsage.estimatedNote")}
         </div>
       ) : null}
       {advice !== "none" ? (
         <div className="mt-1 max-w-64 text-ui-11 leading-snug text-muted-foreground/90">
-          {advice === "mlx-past-limit" ? (
-            <>
-              Past the context limit. The chat keeps going rather than
-              stopping here, but the model can no longer hold the whole
-              conversation: answers get slower and less accurate, and a
-              long enough chat can still run out of memory. Increase{" "}
-              <span className="font-medium">Context</span> in the
-              chat Settings panel to fit it all.
-            </>
-          ) : advice === "mlx-near-limit" ? (
-            <>
-              Close to the context limit. Past it the chat keeps going, but
-              answers get slower and less accurate. Increase{" "}
-              <span className="font-medium">Context</span> in the
-              chat Settings panel to fit the whole conversation.
-            </>
-          ) : advice === "mlx-refuses-past-limit" ? (
-            <>
-              Close to the context limit. This model quantizes its cache
-              instead of capping it, so{" "}
-              <span className="font-medium">Context</span> is applied
-              to each request rather than to the cache: past it the request
-              is refused instead of the chat slowing down. Increase it in
-              the chat Settings panel, or shorten the conversation.
-            </>
-          ) : advice === "unenforced-limit" ? (
-            <>
-              This model builds its own cache, so{" "}
-              <span className="font-medium">Context</span> is the
-              window it was sized for, not a limit on it: the cache keeps
-              growing and lowering the setting will not save memory.
-            </>
-          ) : (
-            <>
-              Close to the context limit. Generation will stop at 100%.
-              Increase <span className="font-medium">Context</span> in
-              the chat Settings panel to keep going.
-            </>
+          {withSetting(
+            advice === "mlx-past-limit"
+              ? "chatExtras.contextUsage.advice.mlxPastLimit"
+              : advice === "mlx-near-limit"
+                ? "chatExtras.contextUsage.advice.mlxNearLimit"
+                : advice === "mlx-refuses-past-limit"
+                  ? "chatExtras.contextUsage.advice.mlxRefusesPastLimit"
+                  : advice === "unenforced-limit"
+                    ? "chatExtras.contextUsage.advice.unenforcedLimit"
+                    : "chatExtras.contextUsage.advice.stopsAtLimit",
           )}
         </div>
       ) : null}
@@ -422,22 +463,22 @@ export const ContextUsageBar: FC<
   const control = (
     <Tooltip
       {...pin?.root}
-      open={panelOpen ? false : pin?.root.open}
+      open={renderPanel ? false : pin?.root.open}
       onOpenChange={(open) => {
         pin?.root.onOpenChange(open);
-        if (open && !panelOpen) onOpen?.();
+        if (open && !renderPanel) onOpen?.();
         if (!open) onClose?.();
       }}
     >
       {trigger}
-      {!panelOpen && (
+      {!renderPanel && (
         <TooltipContent
           side="bottom"
           sideOffset={8}
           variant="none"
           className="dropdown-surface grid gap-2 rounded-lg bg-popover px-4 py-3 font-sans text-popover-foreground shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] [&_span>svg]:hidden!"
         >
-          {usage}
+          {renderUsage()}
           {breakdown && <ContextBreakdownPreview breakdown={breakdown} />}
         </TooltipContent>
       )}
@@ -449,8 +490,10 @@ export const ContextUsageBar: FC<
     <Popover
       open={panelOpen}
       onOpenChange={(open) => {
-        if (open) onClose?.();
-        setPanelOpen(open);
+        if (open) return;
+        clearTimeout(hoverTimer.current);
+        setPanelPinned(false);
+        setPanelHovered(false);
       }}
     >
       {control}
@@ -459,9 +502,18 @@ export const ContextUsageBar: FC<
         align="end"
         sideOffset={8}
         aria-label={t("context.title")}
-        className="dropdown-surface w-80 gap-3 border border-border/60 px-5"
+        className="dropdown-surface w-80 gap-3 rounded-lg px-4"
+        onPointerEnter={() => clearTimeout(hoverTimer.current)}
+        onPointerLeave={() => hoverIntent(false)}
+        onOpenAutoFocus={(event) => {
+          if (!panelPinned) event.preventDefault();
+        }}
+        onCloseAutoFocus={(event) => {
+          if (!restoreTriggerFocus.current) event.preventDefault();
+          restoreTriggerFocus.current = false;
+        }}
       >
-        {renderPanel(usage)}
+        {renderPanel(renderUsage)}
       </PopoverContent>
     </Popover>
   );

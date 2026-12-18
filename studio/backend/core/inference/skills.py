@@ -19,8 +19,9 @@ import threading
 import unicodedata
 import zipfile
 from collections import OrderedDict
+from contextvars import ContextVar, Token
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Optional
+from typing import Iterable, Optional
 
 import yaml
 
@@ -36,6 +37,7 @@ MAX_SKILL_PAGE_CHARS = 8_000
 MIN_SKILL_PAGE_CHARS = 64
 MAX_SKILL_CATALOG_BYTES = 1_536
 LARGE_SKILL_CATALOG_BYTES = 4_096
+SKILL_CATALOG_NAMES_PREFIX = "- Also enabled (read_skill for details): "
 MAX_SKILL_RESOURCE_PATH_BYTES = 400
 MAX_SKILL_PATH_COMPONENTS = 256
 MAX_SKILLS_PER_ROOT = 1_000
@@ -459,13 +461,15 @@ def _parse_skill_markdown(raw: bytes, parent_name: Optional[str] = None) -> dict
         not isinstance(license_value, str) or len(license_value) > 1024
     ):
         raise SkillError("Skill license must be a string of at most 1024 characters.")
-    # Claude Code extension, outside the Agent Skills spec: main ignored it, so an
-    # unreadable value falls back to the default rather than invalidating the skill.
-    user_invocable = frontmatter.get("user-invocable")
-    if isinstance(user_invocable, str):
-        user_invocable = {"true": True, "false": False}.get(user_invocable.strip().lower())
-    elif not isinstance(user_invocable, bool):
-        user_invocable = None
+    # Claude Code extensions, outside the Agent Skills spec: an unreadable value falls
+    # back to the default rather than invalidating the skill.
+    flags = {}
+    for key in ("user-invocable", "disable-model-invocation"):
+        value = frontmatter.get(key)
+        if isinstance(value, str):
+            value = {"true": True, "false": False}.get(value.strip().lower())
+        if isinstance(value, bool):
+            flags[key.replace("-", "_")] = value
 
     parsed = {
         "name": name,
@@ -474,7 +478,7 @@ def _parse_skill_markdown(raw: bytes, parent_name: Optional[str] = None) -> dict
         **({"compatibility": compatibility} if compatibility is not None else {}),
         **({"metadata": metadata} if metadata is not None else {}),
         **({"allowed_tools": allowed_tools} if allowed_tools is not None else {}),
-        **({"user_invocable": user_invocable} if user_invocable is not None else {}),
+        **flags,
     }
     try:
         json.dumps(parsed, ensure_ascii = False).encode("utf-8")
@@ -1148,23 +1152,67 @@ def import_skill_archive(data: bytes, *, home: Optional[Path] = None) -> dict:
 def format_skill_catalog(
     skills: Optional[list[dict]] = None, *, budget: int = MAX_SKILL_CATALOG_BYTES
 ) -> str:
-    candidates = enabled_skills() if skills is None else skills
-    lines: list[str] = []
-    size = 0
-    dropped = 0
-    for skill in candidates:
-        line = f"- {skill['name']}: {' '.join(skill['description'].split())}"
-        encoded = line.encode("utf-8")
-        separator = 1 if lines else 0
-        if size + separator + len(encoded) > budget:
-            dropped += 1
-            continue
-        lines.append(line)
-        size += separator + len(encoded)
-    if dropped:
-        # read_skill accepts any enabled name, so the model must know the list is cut.
-        lines.append(f"- {dropped} more enabled skills not listed; mention one as @skill-name.")
-    return "\n".join(lines)
+    candidates = [
+        skill
+        for skill in (enabled_skills() if skills is None else skills)
+        if skill.get("disable_model_invocation") is not True
+    ]
+    names = [skill["name"] for skill in candidates]
+    entries = [
+        f"- {skill['name']}: {' '.join(skill['description'].split())}" for skill in candidates
+    ]
+
+    marker = "- {} more enabled skills not listed; mention one as @skill-name."
+
+    def fit_names(limit: int) -> list[int]:
+        fitted: list[int] = []
+        size = len(SKILL_CATALOG_NAMES_PREFIX.encode("utf-8")) - 2
+        for index, name in enumerate(names):
+            cost = 2 + len(name.encode("utf-8"))
+            if size + cost <= limit:
+                fitted.append(index)
+                size += cost
+        return fitted
+
+    # A skill the model can't name can't be read, so every name that fits is placed
+    # before any description.
+    named = fit_names(budget)
+    if len(named) < len(names):
+        # Reserve the count marker at each width it could print; the fit is not monotonic.
+        widths = range(1, len(str(len(names))) + 1)
+        options = [
+            fit_names(budget - 1 - len(marker.format("9" * width).encode("utf-8")))
+            for width in widths
+        ]
+        named = max(
+            (fit for w, fit in zip(widths, options) if len(str(len(names) - len(fit))) <= w),
+            key = len,
+        )
+    dropped = len(names) - len(named)
+
+    def render(described: set[int]) -> str:
+        lines = [entries[i] for i in named if i in described]
+        rest = [names[i] for i in named if i not in described]
+        if rest:
+            lines.append(SKILL_CATALOG_NAMES_PREFIX + ", ".join(rest))
+        if dropped:
+            # read_skill accepts any enabled name, so the model must know the list is cut.
+            lines.append(marker.format(dropped))
+        return "\n".join(lines)
+
+    def fits(described: set[int]) -> bool:
+        return len(render(described).encode("utf-8")) <= budget
+
+    described = set(named)
+    if not fits(described):
+        described = set()
+        # A description costs its length over the name's names-line entry; cheapest first.
+        for index in sorted(
+            named, key = lambda i: len(entries[i].encode("utf-8")) - len(names[i].encode("utf-8"))
+        ):
+            if fits(described | {index}):
+                described.add(index)
+    return render(described)
 
 
 def _normalize_resource_path(resource: str) -> PurePosixPath:
@@ -1288,6 +1336,26 @@ def _list_skill_files(
         return []
 
 
+_SKILL_SCOPE: ContextVar[Optional[frozenset[str]]] = ContextVar("skill_scope", default = None)
+
+
+def set_skill_scope(names: Optional[Iterable[str]]) -> Token:
+    return _SKILL_SCOPE.set(None if names is None else frozenset(names))
+
+
+def reset_skill_scope(token: Token) -> None:
+    try:
+        _SKILL_SCOPE.reset(token)
+    except ValueError:
+        # A stream body can end in another context than the one that set the scope.
+        _SKILL_SCOPE.set(None)
+
+
+def skill_in_scope(name: str) -> bool:
+    scope = _SKILL_SCOPE.get()
+    return scope is None or name in scope
+
+
 def _read_enabled_skill_text(
     name: str,
     resource: str,
@@ -1298,6 +1366,8 @@ def _read_enabled_skill_text(
         record, skill_dir, identity = _selected_skill(name, home = home)
         if not record["enabled"]:
             raise SkillError(f"Skill '{record['name']}' is disabled.")
+        if not skill_in_scope(record["name"]):
+            raise SkillError(f"Skill '{record['name']}' is not one of this task's skills.")
         path = _normalize_resource_path(resource)
         try:
             if _is_linked_path(skill_dir):

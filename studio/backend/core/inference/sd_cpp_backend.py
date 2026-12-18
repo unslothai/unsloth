@@ -64,7 +64,9 @@ from core.inference.diffusion_families import (
     family_pipeline_class,
     LoadIdentity,
     detect_family_for_pick,
+    format_load_lora_specs,
     load_identity,
+    load_lora_signature,
     family_sd_cpp_supported,
     mirror_repo,
     legacy_source_repo,
@@ -72,6 +74,7 @@ from core.inference.diffusion_families import (
     prefer_ungated_mirror,
     canonical_base,
     named_variant_base,
+    normalize_load_lora_specs,
     resolve_base_repo,
     resolve_local_gguf_child,
     sd_cpp_text_encoder_cached_alternatives,
@@ -119,6 +122,10 @@ from core.inference.sd_cpp_server import SdCppLatentFormatError, SdCppServer
 from loggers import get_logger
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 from utils.account_context import account_thread, current_account_id
+from utils.card_names import (
+    normalized_card_name as _normalized_card_name,
+    without_driver_tag as _without_driver_tag,
+)
 from utils.subprocess_compat import (
     windows_hidden_subprocess_kwargs,
     windows_loader_error_boxes_suppressed,
@@ -330,31 +337,12 @@ def _apple_performance_cores() -> Optional[int]:
     return total or _sysctl("hw.perflevel0.physicalcpu") or _sysctl("hw.physicalcpu")
 
 
-def _linux_physical_cores(sysfs: str = "/sys/devices/system/cpu") -> Optional[int]:
-    """Physical cores among the CPUs this process may run on: distinct ``thread_siblings_list`` sets over the affinity
-    mask, so a host without SMT counts every core and a taskset / container cpuset counts only its own. None when the
-    mask or the topology is unreadable."""
-    try:
-        allowed = os.sched_getaffinity(0)
-    except (AttributeError, OSError):
-        return None
-    cores: set[str] = set()
-    for cpu in allowed:
-        try:
-            with open(f"{sysfs}/cpu{cpu}/topology/thread_siblings_list", encoding = "utf-8") as f:
-                siblings = f.read().strip()
-        except OSError:
-            return None
-        if not siblings:
-            return None
-        cores.add(siblings)
-    return len(cores) or None
+from utils.cpu_threads import _linux_physical_cores  # noqa: E402  (tests patch it here)
 
 
-# 0 keeps one sd.cpp thread per physical core on an SMT host (the default runs one per logical CPU there).
+# 0 keeps one sd.cpp thread per physical core on a small SMT host (the default runs one per logical CPU there).
 SD_CPP_CPU_SMT_ENV = "UNSLOTH_DIFFUSION_CPU_SMT"
-# Many-core servers keep one thread per core: ggml's per-op barrier across many threads outweighs SMT gains.
-SD_CPP_CPU_SMT_MAX_CORES = 16
+SD_CPP_CPU_SMT_MAX_CORES = 4
 
 
 def _linux_hybrid_cpu(sysfs: str = "/sys/devices") -> bool:
@@ -428,9 +416,8 @@ def _smt_threads(physical: int, allowed: Optional[int], hybrid: bool, smt: bool)
 
 
 def _default_threads(smt: bool = True) -> int:
-    """``UNSLOTH_CPU_THREADS``, else macOS P-cores, else logical CPUs on a small non-hybrid SMT host, else physical
-    cores, else ``os.cpu_count() // 2``; capped by the cgroup quota. SMT measured 1.06-1.26x faster, pixel-identical,
-    on 2-4 core VMs; hybrid hosts keep the core count (ggml's even split would wait on E cores)."""
+    """Hybrid hosts keep one thread per core: ggml's even split would wait on E cores. SMT only pays up to
+    ``SD_CPP_CPU_SMT_MAX_CORES`` physical cores (measured 1.06-1.26x there, slower on 16 cores)."""
     try:
         configured = int(os.environ.get("UNSLOTH_CPU_THREADS") or 0)
     except ValueError:
@@ -1009,24 +996,6 @@ def sd_cpp_vulkan_device_is_uma(
 _GGML_DEVICE_PREFIXES: tuple[str, ...] = ("CUDA", "ROCM", "VULKAN", "SYCL", "METAL", "OPENCL")
 
 
-_TRADEMARK_RE = re.compile(r"\((?:tm|r)\)|[\u2122\u00ae]", re.IGNORECASE)
-
-
-def _normalized_card_name(text: str) -> str:
-    """Letters and digits only, lowercased, trademark marks dropped (HIP's `AMD Radeon(TM) Graphics` is RADV's
-    `AMD Radeon Graphics`): `AMD Radeon RX 7900 XTX (RADV NAVI31)` then contains `AMD Radeon RX 7900 XTX`."""
-    text = _TRADEMARK_RE.sub(" ", text)
-    return "".join(character for character in text.lower() if character.isalnum())
-
-
-_DRIVER_TAG_RE = re.compile(r"\s*\([^()]*\)\s*$")
-
-
-def _without_driver_tag(text: str) -> str:
-    """The ICD's trailing driver tag removed, so the rest can be compared for EQUALITY: containment cannot, `RX 7600` is inside `RX 7600 XT`."""
-    return _DRIVER_TAG_RE.sub("", text).strip()
-
-
 # ROCR filters agents, then HIP (CUDA_VISIBLE_DEVICES) indexes the rest; GPU_DEVICE_ORDINAL is declined.
 _ROCR_MASK_VAR = "ROCR_VISIBLE_DEVICES"
 _HIP_MASK_VARS = ("HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES")
@@ -1437,7 +1406,7 @@ def _cuda_cpu_rung_applies() -> bool:
         return False
 
 
-# The sonames the upstream ROCm archive imports and does not ship.
+# Not shipped by the upstream ROCm archive: the host supplies them, on 7.x and 10.x alike.
 _ROCM_RUNTIME_SONAMES: tuple[str, ...] = (
     "libamdhip64.so.7",
     "libhipblas.so.3",
@@ -1515,21 +1484,21 @@ def accelerator_fallback_reason(accelerator: Optional[str]) -> str:
     if os.name == "nt":
         # The loader cannot be asked ahead of time on Windows; a missing DLL is exit 0xC0000135 with no output.
         return (
-            "the ROCm build needs the AMD HIP SDK 7.x runtime DLLs (amdhip64_7.dll, hipblas.dll, rocblas.dll) on "
+            "the ROCm build needs the AMD HIP SDK 7.x or 10.x runtime DLLs (amdhip64_7.dll, hipblas.dll, rocblas.dll) on "
             "PATH or under HIP_PATH; without them Windows stops it before it prints anything (exit 0xC0000135), or "
             "the card's gfx target is missing from the prebuilt"
         )
     missing = rocm_runtime_missing_sonames()
     if missing is None:
         return (
-            "the ROCm build listed no GPU (whether the host ROCm 7 runtime loads could not be checked here, so "
+            "the ROCm build listed no GPU (whether the host ROCm 7.x or 10.x runtime loads could not be checked here, so "
             "either it is missing or the card's gfx target is not in the prebuilt)"
         )
     if missing:
         return (
-            "the ROCm build needs the host ROCm 7 runtime and the loader cannot find "
+            "the ROCm build needs the host ROCm 7.x or 10.x runtime and the loader cannot find "
             + ", ".join(missing)
-            + " (install ROCm 7.x userspace or add /opt/rocm/lib to the loader path)"
+            + " (install ROCm 7.x or 10.x userspace or add /opt/rocm/lib to the loader path)"
         )
     return (
         "the ROCm build listed no GPU (the ROCm runtime loads, so the card's gfx target may be missing from the "
@@ -2360,7 +2329,7 @@ def preferred_accelerator(accelerator: Optional[str], card: Optional[str] = None
             _windows_rocm_skip_logged = True
             logger.info(
                 "sd_cpp.windows_rocm_skipped: using the Vulkan stable-diffusion.cpp build; the ROCm "
-                "build needs the AMD HIP SDK 7.x runtime (%s), found on neither PATH nor HIP_PATH. "
+                "build needs the AMD HIP SDK 7.x or 10.x runtime (%s), found on neither PATH nor HIP_PATH. "
                 "Install it from %s to use the ROCm build (UNSLOTH_SD_CPP_WINDOWS_ROCM=1 to use it anyway)",
                 ", ".join(windows_hip_runtime_missing_dlls() or _WINDOWS_ROCM_HOST_DLLS),
                 _hip_sdk_url(),
@@ -3129,6 +3098,7 @@ class _SdState:
     mode: str = "server"
     # Token kept so LoRA adapters selected at generate time can be fetched from the Hub.
     hf_token: Optional[str] = None
+    load_lora_specs: tuple[tuple[str, float], ...] = ()
     resolved: Optional[dict] = None
     # GGUF basename this load committed, since some variants pick their text encoder by filename.
     gguf_filename: Optional[str] = None
@@ -3660,6 +3630,19 @@ _EMBEDDED_GUIDANCE_FAMILIES = ("flux.1", "flux.1-kontext", "flux.2-dev")
 _CFG_MINUS_ONE_FAMILIES = ("z-image", "krea-2")
 
 
+def _qwen_nfc_prompt(state: Any, text: Optional[str]) -> Optional[str]:
+    """sd.cpp's embedded tokenizer skips the NFC step; external tokenizer.json files apply their own."""
+    if not text or state.files.tokenizer or os.environ.get("UNSLOTH_SD_CPP_QWEN_NFC") == "0":
+        return text
+    encoders = getattr(state.family, "sd_cpp_text_encoders", None) or ()
+    # The file name too: MiniMax-H3's Qwen3-VL encoder lives in a repo not named after Qwen.
+    if not any("qwen" in f"{repo}/{file}".lower() for repo, file, _kind in encoders):
+        return text
+    import unicodedata
+
+    return unicodedata.normalize("NFC", text)
+
+
 def _map_guidance(
     fam: DiffusionFamily, guidance: Optional[float]
 ) -> tuple[Optional[float], Optional[float]]:
@@ -4079,7 +4062,7 @@ class SdCppDiffusionBackend:
         transformer_cache_threshold: Optional[float] = None,
         # Accepted for interface parity; native is GGUF-only (router forces diffusers otherwise).
         model_kind: Optional[str] = None,
-        # Diffusers bakes LoRA at load; native applies it per generation, so this selection is ignored.
+        # Native applies LoRA per generation; kept as load_lora_specs so omitted loras on generate keeps them.
         loras: Optional[list[tuple[str, float]]] = None,
         gpu_ids: Optional[list[int]] = None,
         # The ordinal the ROUTE already ranked, so the preflight and the load agree on one card
@@ -4199,6 +4182,7 @@ class SdCppDiffusionBackend:
                 off_torch = off_torch,
                 _load_token = token,
                 _cancel_event = cancel_event,
+                loras = normalize_load_lora_specs(loras),
                 on_load_ready = on_load_ready,
                 **({"_gpu_ordinals": gpu_ordinals} if gpu_ordinals else {}),
             ),
@@ -4229,6 +4213,7 @@ class SdCppDiffusionBackend:
         off_torch: Any = None,
         _load_token: int,
         _cancel_event: Optional[threading.Event] = None,
+        loras: Optional[tuple[tuple[str, float], ...]] = None,
         on_load_ready: Optional[Callable[[DiffusionFamily], None]] = None,
     ) -> None:
         # This load's own event: a later load replaces self._cancel_event rather than clearing it.
@@ -4694,6 +4679,7 @@ class SdCppDiffusionBackend:
                     server = server,
                     mode = mode,
                     hf_token = hf_token,
+                    load_lora_specs = normalize_load_lora_specs(loras),
                     resolved = build_resolved_record(
                         {"family_override": _family_override_resolved(family_override, fam)}
                     ),
@@ -4778,7 +4764,10 @@ class SdCppDiffusionBackend:
         except Exception as exc:  # noqa: BLE001 -- surfaced via load_progress
             if self._load_token != _load_token:
                 return
-            logger.error("sd_cpp.load_failed: %s", exc)
+            try:
+                logger.error("sd_cpp.load_failed: %s", exc)
+            except Exception:  # noqa: BLE001 - an unencodable console must not lose the error the client polls for
+                pass
             if self._state is not None:
                 # Displaced pipeline: give its account back GPU residency, drop its records.
                 from .gpu_arbiter import DIFFUSION, restore_media_need, restore_owner_account
@@ -5349,6 +5338,7 @@ class SdCppDiffusionBackend:
         controlnet: Optional[tuple[str, str, str, float, float, float]] = None,
         # load_identity() of the caller's status() read; refuse rather than run a different load (#9448)
         expected_load: Optional[LoadIdentity] = None,
+        expected_load_loras: Optional[tuple] = None,
         # Interface parity only: the activation guard is diffusers-only.
         allow_oversized: bool = False,
         hires: Any = None,
@@ -5430,6 +5420,10 @@ class SdCppDiffusionBackend:
                 loaded_id = load_identity(state.repo_id, state.base_repo, state.family.name)
                 if expected_load is not None and expected_load != loaded_id:
                     raise DiffusionModelReplacedError(expected_load, loaded_id)
+                if expected_load_loras is not None and tuple(
+                    expected_load_loras
+                ) != load_lora_signature(format_load_lora_specs(state.load_lora_specs)):
+                    raise DiffusionModelReplacedError(expected_load or loaded_id, loaded_id)
                 require_pinned_checkpoint(loaded_id, getattr(state, "gguf_filename", None))
                 self._active_generate_cancel = cancel
                 self._active_generate_account = current_account_id()
@@ -5545,12 +5539,14 @@ class SdCppDiffusionBackend:
                         hf_token = state.hf_token,
                         cancel_event = cancel,
                     )
+                text = _qwen_nfc_prompt(state, prompt)
+                negative = _qwen_nfc_prompt(state, negative_prompt)
                 try:
                     if state.mode == "server" and state.server is not None:
                         images, seeds = self._generate_server(
                             state,
-                            prompt = prompt,
-                            negative_prompt = negative_prompt,
+                            prompt = text,
+                            negative_prompt = negative,
                             width = width,
                             height = height,
                             steps = steps,
@@ -5567,8 +5563,8 @@ class SdCppDiffusionBackend:
                     else:
                         images, seeds = self._generate_oneshot(
                             state,
-                            prompt = prompt,
-                            negative_prompt = negative_prompt,
+                            prompt = text,
+                            negative_prompt = negative,
                             width = width,
                             height = height,
                             steps = steps,
@@ -6415,8 +6411,9 @@ class SdCppDiffusionBackend:
                 None,
             )
         if gen is None or gen.total_steps <= 0:
+            pool = getattr(self, "_replicas", None)
             return {
-                "active": False,
+                "active": bool(pool is not None and pool.has_waiting()),
                 "step": 0,
                 "total_steps": 0,
                 "fraction": 0.0,
@@ -6467,11 +6464,16 @@ class SdCppDiffusionBackend:
         pool = getattr(self, "_replicas", None)
         return pool.lane_backends() if pool is not None else []
 
+    def stop_waiting_work(self, account: Optional[str] = None) -> bool:
+        pool = getattr(self, "_replicas", None)
+        return bool(pool is not None and pool.cancel_waiting(account))
+
     def cancel_generate(self, expected_account: Optional[str] = None) -> bool:
         """Native runner polls this event and kills the sd-cli process tree, so stop lands within
-        one poll. Card replicas' renders for the same account stop too."""
+        one poll."""
+        waiting = self.stop_waiting_work(expected_account)
         replicas = [b.cancel_generate(expected_account) for b in self._replica_backends()]
-        return self._cancel_own_generate(expected_account) or any(replicas)
+        return self._cancel_own_generate(expected_account) or any(replicas) or waiting
 
     def _cancel_own_generate(self, expected_account: Optional[str] = None) -> bool:
         with self._lock:
@@ -6503,11 +6505,12 @@ class SdCppDiffusionBackend:
                 from .gpu_arbiter import DIFFUSION, GpuBusyForAnotherAccountError
                 from hub.services.models.account_access import require_resident_control
 
+                pool = getattr(self, "_replicas", None)
                 if any(
                     b._active_generate_cancel is not None
                     and b._active_generate_account != expected_account
                     for b in (self, *self._replica_backends())
-                ):
+                ) or (pool is not None and pool.has_foreign_waiting(expected_account)):
                     raise GpuBusyForAnotherAccountError(DIFFUSION, 1)
                 require_resident_control(
                     DIFFUSION, self._state.repo_id if self._state is not None else None
@@ -6710,6 +6713,7 @@ class SdCppDiffusionBackend:
             "engine": "sd_cpp",
             "supports_lora": lora_reason is None,
             "lora_unavailable_reason": lora_reason,
+            "load_lora_specs": format_load_lora_specs(state.load_lora_specs),
             "supports_controlnet": False,
             "supports_negative_prompt": state.family.name not in _EMBEDDED_GUIDANCE_FAMILIES,
             "negative_prompt_min_guidance": _negative_prompt_guidance_threshold(state.family),
@@ -6801,12 +6805,16 @@ def _progress(
 
 
 _sd_cpp_backend: Optional[SdCppDiffusionBackend] = None
+_sd_cpp_backend_lock = threading.RLock()
 
 
 def get_sd_cpp_backend() -> SdCppDiffusionBackend:
     global _sd_cpp_backend
     if _sd_cpp_backend is None:
-        _sd_cpp_backend = SdCppDiffusionBackend()
+        # Polls build it from worker threads; two cold callers must not each construct one.
+        with _sd_cpp_backend_lock:
+            if _sd_cpp_backend is None:
+                _sd_cpp_backend = SdCppDiffusionBackend()
     return _sd_cpp_backend
 
 
@@ -6815,6 +6823,9 @@ def generation_in_flight() -> bool:
     backend = _sd_cpp_backend
     if backend is None:
         return False
-    return backend._gen is not None or any(
-        getattr(b, "_gen", None) is not None for b in backend._replica_backends()
+    pool = getattr(backend, "_replicas", None)
+    return (
+        backend._gen is not None
+        or any(getattr(b, "_gen", None) is not None for b in backend._replica_backends())
+        or bool(pool is not None and pool.has_waiting())
     )

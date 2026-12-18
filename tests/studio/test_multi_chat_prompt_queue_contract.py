@@ -220,7 +220,7 @@ def test_composer_only_queues_behind_the_current_chat():
     assert "reservation.cancelled = true" in THREAD
     assert "temporaryOnly && !reservation.temporary" in THREAD
     assert "onAborted?.()" in THREAD
-    assert 'toast.info("Saved list was not queued"' in THREAD
+    assert 'toast.info(translate("chatComposer.toast.listNotQueued")' in THREAD
     assert ".finally(() =>" in THREAD
     assert "anyPromptQueueRunning" not in submit
     assert "promptQueueAtCapacity" not in submit
@@ -322,7 +322,7 @@ def test_a_send_parked_on_the_settings_gate_queues_if_a_run_started_meanwhile():
             "follow-up to a thread that does not exist yet",
         ),
         (
-            "Only text prompts can be queued",
+            'translate("chatComposer.toast.queueTextOnly")',
             "a parked send carrying an attachment falls through to a direct "
             "send while a run is live, which is the collision this branch "
             "exists to avoid",
@@ -644,7 +644,7 @@ def test_queued_settings_are_thread_scoped_without_cross_chat_fallback():
         "        if (handle2 && model2?.id) {",
     )
     assert (
-        side_one.index("const status1 = await ensureModelLoaded(model1)")
+        side_one.index("const status1 = await ensureModelLoaded(model1")
         < side_one.index("releaseCompareModelLifecycle();")
         < side_one.index("handle1.startRun()")
     )
@@ -657,7 +657,7 @@ def test_queued_settings_are_thread_scoped_without_cross_chat_fallback():
         side_two.index("acquireCompareModelLifecycle();")
         < side_two.index("await confirmStopRunningChatsIfNeeded(")
         < side_two.index("compareStopDecision = currentStopDecision")
-        < side_two.index("const status2 = await ensureModelLoaded(model2)")
+        < side_two.index("const status2 = await ensureModelLoaded(model2")
         < side_two.index("releaseCompareModelLifecycle();")
         < side_two.index("handle2.startRun()")
     )
@@ -704,7 +704,7 @@ def test_queued_settings_are_thread_scoped_without_cross_chat_fallback():
     assert "temporary: promptQueueRunIsTemporary(run)" in THREAD
     assert "dispatched: Boolean(getActivePromptQueueItem(run)?.dispatched)" in THREAD
     assert "queueEntry?.dispatched" in THREAD
-    assert 'aria-label="Stop queued message"' in THREAD
+    assert 'aria-label={t("chatComposer.stopQueuedMessage")}' in THREAD
     assert "entry.temporary" in QUEUE_BOUNDARY
     assert "localPromptQueueModelBoundary.advance()" in QUEUE_BOUNDARY
     assert "entry.local" in QUEUE_BOUNDARY
@@ -1111,8 +1111,10 @@ def test_the_history_adapters_publish_stands_down_with_the_autosaves():
         "\n  const dictation = useMemo(() => new StudioDictationAdapter(), []);",
     )
 
+    # Match the call, not its argument list: it may carry options such as draftMaterialized.
+    publish = re.search(r"store\.setActiveThreadId\(\s*remoteId\s*[,)]", append)
     assert (
-        "store.setActiveThreadId(remoteId);" in append
+        publish is not None
     ), "this test is about the history adapter's publication; if it moved, follow it"
     assert (
         "!backgroundedRef?.current &&" in append
@@ -1121,6 +1123,10 @@ def test_the_history_adapters_publish_stands_down_with_the_autosaves():
         "...and the same stand-down while a New Chat switch this provider started is still "
         "resolving; see the autosave test for why mainThreadId cannot be trusted in that gap"
     )
+    assert (
+        append.index("!backgroundedRef?.current &&") < publish.start()
+        and append.index("!switchInFlight") < publish.start()
+    ), "the guards have to come before the write they guard"
 
     # Read at publish time through a ref, as in the autosave.
     assert "const backgroundedRef = useRef(backgrounded);" in RUNTIME_PROVIDER

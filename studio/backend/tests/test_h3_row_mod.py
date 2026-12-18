@@ -24,6 +24,11 @@ from core.inference import diffusion_minimax_h3_image as h3i  # noqa: E402
 from core.inference import video_minimax_h3_rowmod as R  # noqa: E402
 
 
+@pytest.fixture(autouse = True)
+def _no_probe_store(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_PROBE_CACHE", "0")
+
+
 def _model(dtype = torch.float32):
     import _minimax_h3_image_tiny as tiny
 

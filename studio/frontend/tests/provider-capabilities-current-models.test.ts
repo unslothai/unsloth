@@ -137,7 +137,29 @@ test("Opus 5.5 cannot turn thinking off, Sonnet 5.5 can", () => {
   assert.equal(sonnet.supportsReasoningOff, true);
 });
 
-test("fast mode is offered on Opus 5 / 4.8 and nowhere else", () => {
+test("Codex fast mode applies to subscription models only", () => {
+  assert.equal(providerSupportsFastMode("openai_codex", "gpt-6-astra"), true);
+  assert.equal(providerSupportsFastMode("openai_codex", "gpt-5.4-mini"), false);
+  assert.equal(providerSupportsFastMode("openai_codex", null), false);
+  assert.equal(providerSupportsFastMode("openai", "gpt-6-astra"), false);
+});
+
+test("Codex fast mode follows the plan catalog when it says", async () => {
+  const { setProviderModelCapabilities } = await import("../src/features/chat/external-providers.ts");
+  setProviderModelCapabilities("openai_codex", {
+    "gpt-6-astra": { fast: false },
+    "gpt-5.4-mini": { fast: true },
+  });
+  try {
+    assert.equal(providerSupportsFastMode("openai_codex", "gpt-6-astra"), false);
+    assert.equal(providerSupportsFastMode("openai_codex", "gpt-5.4-mini"), true);
+    assert.equal(providerSupportsFastMode("openai_codex", "gpt-5.5"), true);
+  } finally {
+    setProviderModelCapabilities("openai_codex", undefined);
+  }
+});
+
+test("Anthropic fast mode is offered on Opus 5 / 4.8 only", () => {
   for (const model of ["claude-opus-5", "claude-opus-4-8-2026-02-01"]) {
     assert.equal(providerSupportsFastMode("anthropic", model), true, model);
   }
@@ -602,6 +624,17 @@ test("preserve thinking is available only for explicit llama.cpp and vLLM connec
   }
 });
 
+test("MiniMax M4 exposes five effort levels and its documented output limit", () => {
+  const caps = getExternalReasoningCapabilities("minimax", "MiniMax-M4");
+  assert.equal(caps.supportsReasoning, true);
+  assert.equal(caps.reasoningStyle, "reasoning_effort");
+  assert.equal(caps.supportsReasoningOff, false);
+  assert.deepEqual(caps.reasoningEffortLevels, ["low", "medium", "high", "xhigh", "max"]);
+  assert.equal(resolveExternalReasoningEffort({ caps, providerType: "minimax", current: "medium" }), "max");
+  assert.equal(getExternalMaxOutputTokens("minimax", "MiniMax-M4"), 262144);
+  assert.equal(getExternalMaxOutputTokens("minimax", "MiniMax-M4", 4096), 4096);
+});
+
 test("Kimi K3 always thinks at a low/high/max effort and leaves k2.x as they were (#8735)", () => {
   const k3 = getExternalReasoningCapabilities("kimi", "kimi-k3");
   assert.equal(k3.supportsReasoning, true);
@@ -653,7 +686,7 @@ test("a fresh load starts at the model's own effort default when it is offered",
   assert.equal(reasoningEffortOnLoad("low", qwen4, "high", true), "high");
   // A reload of the same model keeps the user's level.
   assert.equal(reasoningEffortOnLoad("low", qwen4, "high", false), "low");
-  assert.equal(reasoningEffortOnLoad("medium", qwen4, "high", false), "low");
+  assert.equal(reasoningEffortOnLoad("medium", qwen4, "high", false), "high");
   // A default the model does not offer is ignored.
   assert.equal(reasoningEffortOnLoad("medium", ["low", "medium", "xhigh"], "high", true), "medium");
 });

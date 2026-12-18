@@ -60,9 +60,12 @@ def _lib():
     global _CUDA
     if _CUDA is None:
         _CUDA = False
-        if sys.platform.startswith("linux") and torch.version.hip is None:
+        # The driver API is the same on Windows (nvcuda.dll, WDDM included): no shareable handle is requested, so
+        # win32HandleMetaData stays NULL. cuDeviceGetAttribute still gates each device in available().
+        name = {"linux": "libcuda.so.1", "win32": "nvcuda.dll"}.get(sys.platform)
+        if name is not None and torch.version.hip is None:
             try:
-                lib = ctypes.CDLL("libcuda.so.1")
+                lib = ctypes.CDLL(name)
                 u64, size = ctypes.c_ulonglong, ctypes.c_size_t
                 for name, args in (
                     ("cuDeviceGet", [ctypes.POINTER(ctypes.c_int), ctypes.c_int]),
@@ -132,7 +135,7 @@ def _prop(index):
 
 
 def available(device):
-    """VMM decode buffers on this CUDA device (Linux NVIDIA, driver support, not turned off)."""
+    """VMM decode buffers on this CUDA device (Linux or Windows NVIDIA, driver support, not turned off)."""
     if os.environ.get("UNSLOTH_DECODE_GRAPHS_VMM", "1") == "0":
         return False
     if getattr(device, "type", None) != "cuda" or not _lib():

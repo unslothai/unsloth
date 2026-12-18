@@ -2063,9 +2063,33 @@ def _turing_host(monkeypatch, reason):
     monkeypatch.setattr(
         dmod,
         "fp16_card_native_scheme",
-        lambda _t, requested, family = None: "int8" if requested == "int8" else None,
+        _matching_stub(
+            dmod.fp16_card_native_scheme,
+            lambda _t, requested, family = None: "int8" if requested == "int8" else None,
+        ),
     )
-    monkeypatch.setattr(dmod, "turing_auto_int8_reason", lambda _t, _family: reason)
+    monkeypatch.setattr(
+        dmod,
+        "turing_auto_int8_reason",
+        _matching_stub(dmod.turing_auto_int8_reason, lambda *args, **kwargs: reason),
+    )
+
+
+def _matching_stub(real, answer):
+    """A stand-in that accepts exactly the calls `real` accepts: the call site gaining an argument the
+    real function takes (#22412 passed base=) keeps working, and one the real function would refuse
+    fails here as a TypeError instead of slipping past the stub."""
+    import inspect
+
+    signature = inspect.signature(real)
+
+    def stub(*args, **kwargs):
+        bound = signature.bind(*args, **kwargs)
+        bound.apply_defaults()
+        return answer(*args, **kwargs)
+
+    stub.__signature__ = signature
+    return stub
 
 
 @pytest.mark.parametrize("request_", [None, "auto"])

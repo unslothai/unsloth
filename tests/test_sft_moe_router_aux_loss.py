@@ -8,6 +8,7 @@ from __future__ import annotations
 import ast
 import importlib.util
 import inspect
+import os
 import tempfile
 import textwrap
 from pathlib import Path
@@ -19,6 +20,18 @@ import torch.nn.functional as F
 
 SOURCE_PATH = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "rl_replacements.py"
 COEF = 0.9  # gpt-oss's router_aux_loss_coef
+
+
+# Unsloth's generated trainers set ACCELERATE_MIXED_PRECISION (fp16 on a device without bf16);
+# restore it so later Trainers in the same xdist worker do not inherit fp16.
+@pytest.fixture(autouse = True)
+def _restore_accelerate_mixed_precision():
+    saved = os.environ.get("ACCELERATE_MIXED_PRECISION")
+    yield
+    if saved is None:
+        os.environ.pop("ACCELERATE_MIXED_PRECISION", None)
+    else:
+        os.environ["ACCELERATE_MIXED_PRECISION"] = saved
 
 
 def _generated_compute_loss_source():

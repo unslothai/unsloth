@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 
 import { deriveContextUsageBar } from "../src/features/chat/lib/context-usage-bar-state.ts";
 import { hasKnownContextWindow } from "../src/features/chat/lib/context-window-known.ts";
@@ -52,7 +53,7 @@ test("residency not yet read still names the window", () => {
 });
 
 test("an uncounted chat names the window and claims no usage", () => {
-  const state = deriveContextUsageBar({ used: null, total: 32768 });
+  const state = deriveContextUsageBar({ used: null, total: 32768 }, enText);
   assert.ok(state);
   assert.equal(state.face, "— / 32.8k");
   assert.equal(state.totalRowName, "Context window");
@@ -63,7 +64,7 @@ test("an uncounted chat names the window and claims no usage", () => {
 });
 
 test("a counted zero is not the same as an uncounted chat", () => {
-  const state = deriveContextUsageBar({ used: 0, total: 32768 });
+  const state = deriveContextUsageBar({ used: 0, total: 32768 }, enText);
   assert.ok(state);
   assert.equal(state.face, "0 / 32.8k");
   assert.equal(state.percent, 0);
@@ -76,7 +77,7 @@ test("a counted chat states the ratio", () => {
     total: 32768,
     promptTokens: 4096,
     completionTokens: 0,
-  });
+  }, enText);
   assert.ok(state);
   assert.equal(state.face, "4.1k / 32.8k");
   assert.equal(state.percent, 12.5);
@@ -85,15 +86,15 @@ test("a counted chat states the ratio", () => {
 });
 
 test("usage past the window clamps to 100 percent", () => {
-  assert.equal(deriveContextUsageBar({ used: 40000, total: 32768 })?.percent, 100);
+  assert.equal(deriveContextUsageBar({ used: 40000, total: 32768 }, enText)?.percent, 100);
 });
 
 // llama.cpp stops at the window, MLX runs past it, so advice uses the unclamped ratio.
 test("the limit advice follows the backend and the unclamped ratio", () => {
   const at = { used: 40000, total: 32768 };
-  assert.equal(deriveContextUsageBar(at)?.advice, "stops-at-limit");
+  assert.equal(deriveContextUsageBar(at, enText)?.advice, "stops-at-limit");
   assert.equal(
-    deriveContextUsageBar({ ...at, isMlx: true, contextEnforced: true })?.advice,
+    deriveContextUsageBar({ ...at, isMlx: true, contextEnforced: true }, enText)?.advice,
     "mlx-past-limit",
   );
   assert.equal(
@@ -102,15 +103,15 @@ test("the limit advice follows the backend and the unclamped ratio", () => {
       total: 32768,
       isMlx: true,
       contextEnforced: true,
-    })?.advice,
+    }, enText)?.advice,
     "mlx-near-limit",
   );
-  assert.equal(deriveContextUsageBar({ used: 4096, total: 32768 })?.advice, "none");
-  assert.equal(deriveContextUsageBar({ used: 40000, total: null })?.advice, "none");
+  assert.equal(deriveContextUsageBar({ used: 4096, total: 32768 }, enText)?.advice, "none");
+  assert.equal(deriveContextUsageBar({ used: 40000, total: null }, enText)?.advice, "none");
 });
 
 test("an unknown window shows a bare token count and no ratio", () => {
-  const state = deriveContextUsageBar({ used: 4096, total: null });
+  const state = deriveContextUsageBar({ used: 4096, total: null }, enText);
   assert.ok(state);
   assert.equal(state.face, "4.1k tokens");
   assert.equal(state.percent, null);
@@ -118,13 +119,13 @@ test("an unknown window shows a bare token count and no ratio", () => {
 });
 
 test("no window and no count renders nothing", () => {
-  assert.equal(deriveContextUsageBar({ used: null, total: null }), null);
-  assert.equal(deriveContextUsageBar({ used: 0, total: null }), null);
+  assert.equal(deriveContextUsageBar({ used: null, total: null }, enText), null);
+  assert.equal(deriveContextUsageBar({ used: 0, total: null }, enText), null);
 });
 
 test("an uncounted chat reports no per-turn rows", () => {
   assert.equal(
-    deriveContextUsageBar({ used: null, total: 32768 })?.hasUsageDetails,
+    deriveContextUsageBar({ used: null, total: 32768 }, enText)?.hasUsageDetails,
     false,
   );
 });

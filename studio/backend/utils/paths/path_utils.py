@@ -173,9 +173,45 @@ def host_normalize_path(path: str) -> str:
     return path
 
 
+def _raise_oserror(error: OSError) -> None:
+    raise error
+
+
+def is_unfinished_hf_local_dir(path: str) -> bool:
+    """Whether a bare owner/name only names a folder an `hf download --local-dir owner/name` left
+    without a single finished file (a cancelled download): then the id means the Hub repo."""
+    if (
+        not path
+        or path.count("/") != 1
+        or path.startswith(("/", ".", "~"))
+        or ":" in path
+        or "\\" in path
+        or os.path.isabs(path)
+    ):
+        return False
+    try:
+        if not os.path.isdir(os.path.join(path, ".cache", "huggingface")):
+            return False
+        root = Path(path)
+        # An unreadable subfolder may hold a finished file: keep the folder local then.
+        for current, dirs, files in os.walk(root, onerror = _raise_oserror):
+            # os.walk does not follow a linked subfolder, so it may hold the finished model.
+            if files or any(os.path.islink(os.path.join(current, d)) for d in dirs):
+                return False
+            if Path(current) == root:
+                # hf keeps its .incomplete parts and metadata here, never the model itself.
+                dirs[:] = [d for d in dirs if d != ".cache"]
+    except OSError:
+        return False
+    return True
+
+
 def is_local_path(path: str) -> bool:
     """Whether path is a local filesystem path rather than a HuggingFace model identifier: local for /home/user/model, ./model or ~/model, not local for unsloth/llama-3.1-8b or microsoft/phi-2."""
     if not path:
+        return False
+
+    if is_unfinished_hf_local_dir(path):
         return False
 
     # Exists on disk → local (covers relative paths like "outputs/foo").

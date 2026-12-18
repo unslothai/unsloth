@@ -266,7 +266,7 @@ const METAL_INVENTORY = {
   ],
 };
 
-test("a GGUF-only 16 GiB Mac with 6 GiB free rates a 2.2 GB quant by the Metal budget, not half of RAM", () => {
+test("a GGUF-only 16 GiB Mac with 6 GiB free rates a 2.2 GB quant by the Metal budget, not as a CPU load", () => {
   const hubFit = (
     gpu: ReturnType<typeof hooks.useInferenceGpuInfo>,
     bytes = 2_200_000_000,
@@ -281,7 +281,7 @@ test("a GGUF-only 16 GiB Mac with 6 GiB free rates a 2.2 GB quant by the Metal b
 
   const before = ggufOnlyMac(undefined);
   assert.equal(before.inference.available, false);
-  assert.equal(hubFit(before.inference), "oom");
+  assert.equal(hubFit(before.inference), "ram");
 
   const after = ggufOnlyMac(METAL_INVENTORY);
   assert.equal(after.training.available, false);
