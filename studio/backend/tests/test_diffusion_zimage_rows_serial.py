@@ -139,7 +139,7 @@ def _torch_stub(monkeypatch, *, hip, cuda, device):
     pipe = _Pipe()
     pipe.transformer = SimpleNamespace(parameters = lambda: iter([param]))
     # a stub transformer has no Z-Image CFG split to report: only the device gate decides here
-    monkeypatch.setattr(D, "_zimage_rows_spread", lambda pipe: False, raising = False)
+    monkeypatch.setattr(D, "_zimage_rows_spread", lambda pipe, guided = True: False, raising = False)
     return pipe
 
 
