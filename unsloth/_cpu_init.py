@@ -784,7 +784,6 @@ def _install_cpu_muon(config_cls = _SFTConfig):
                     enable_bf16_stochastic_rounding,
                 )
                 kind = _kind(inner)
-                # As on GPU, 8-bit AdamW is rounded only for a model Unsloth loaded.
                 if (
                     kind == "muon"
                     or (
@@ -1189,7 +1188,7 @@ class UnslothTrainer(_SFTTrainer):
             if row_ids or factor_ids:
                 previous_layouts[_MODULE_IDENTITY_SPLIT] = _group_layout(layout(module_groups))
             _install_legacy_resume(self.optimizer, previous_layouts = previous_layouts)
-        # The parent returns this optimizer and enables bf16 stochastic rounding on it (Muon, 8-bit AdamW).
+        # The parent enables bf16 stochastic rounding on the returned optimizer (Muon, 8-bit AdamW).
         return _parent_create_optimizer(self, *args, **kwargs)
 
     def create_scheduler(

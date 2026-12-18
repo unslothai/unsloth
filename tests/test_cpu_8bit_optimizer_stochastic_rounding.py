@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""CPU bfloat16 full finetuning with UNSLOTH_CPU_8BIT_OPTIMIZER=1 and a torchao / bitsandbytes 8-bit AdamW rounds
-the bfloat16 weights stochastically, as the GPU Trainer does: round to nearest loses every update below half a
-bfloat16 ULP, so at lr 1e-5 almost no weight moves. UNSLOTH_BF16_STOCHASTIC_ROUNDING=0 and
-optim_args = "bf16_stochastic_round=false" keep it off."""
+"""On CPU, 8-bit AdamW must round bf16 weights stochastically: round-to-nearest drops updates below half a bf16 ULP."""
 
 from __future__ import annotations
 
@@ -124,6 +121,5 @@ def test_cpu_8bit_optimizer_rounds_bf16_stochastically(tmp_path, optim, package,
     if optim == "adamw_torch_8bit":
         named_off = _run(model_dir, tmp_path, optim, "1", "bf16_stochastic_round=false")
         assert not named_off["sr"], named_off
-    # Only a model Unsloth loaded, as on GPU: a plain transformers model keeps the stock optimizer.
     stock = _run(model_dir, tmp_path, optim, "1", plain = "1")
     assert stock["optimizer"] == on["optimizer"] and not stock["sr"], stock
