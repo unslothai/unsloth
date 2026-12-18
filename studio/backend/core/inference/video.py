@@ -1891,6 +1891,16 @@ class _VideoGenerationCancelled(Exception):
     generate() maps it to the VIDEO_CANCELLED_MSG sentinel the routes 409 on."""
 
 
+def _stop_before_decode_enabled() -> bool:
+    """``UNSLOTH_VIDEO_STOP_BEFORE_DECODE=0`` lets a stopped render run its VAE / audio decoders again."""
+    return os.environ.get("UNSLOTH_VIDEO_STOP_BEFORE_DECODE", "1").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
 @contextlib.contextmanager
 def _scheduler_step_progress(
     pipe: Any,
@@ -19285,6 +19295,10 @@ class VideoBackend:
 
                 def _on_decode() -> None:
                     """Mark decode boundary; retry under contention; flip when GPU reaches it."""
+                    if cancel.is_set() and _stop_before_decode_enabled():
+                        # Diffusers only skips the remaining steps after an interrupt, then still decodes the clip
+                        # (Wan, LTX-2 / LTX-2.5 stage 2) that the check after pipe() discards.
+                        raise _VideoGenerationCancelled()
                     if float_seeds is not None:
                         # Before the VAE decode's compile adds its own names.
                         float_seeds.keep()

@@ -17,7 +17,8 @@ def decode_phase(
     on_decode: Any,
     attrs: "tuple[str, ...]" = DECODE_ATTRS,
 ):
-    """Calls on_decode once at decoder entry; it must not raise; host position may trail queued kernels"""
+    """Calls on_decode once at decoder entry; an exception it raises skips the decode; host position may trail
+    queued kernels"""
     fired = {"done": False}
     restore: list = []
 
