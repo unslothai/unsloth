@@ -337,7 +337,6 @@ test("a copied theme code round-trips its colors and glass, and leaves layout an
   assert.equal(result.theme.glass.material, snapshot.glass.material);
   assert.equal(result.theme.hasLayout, false);
   assert.equal(result.theme.background, null);
-  // A theme file's JSON pasted as is works too; anything else is refused.
   assert.ok(parseThemeCode(file({ palette: "matcha" })).ok);
   assert.deepEqual(parseThemeCode("codex-theme-v1:{}"), { ok: false, error: "invalid" });
   assert.deepEqual(parseThemeCode(`${THEME_CODE_PREFIX}{"kind":"other"}`), { ok: false, error: "invalid" });

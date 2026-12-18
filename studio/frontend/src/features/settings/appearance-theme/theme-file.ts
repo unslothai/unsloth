@@ -192,7 +192,6 @@ export function captureTheme(
   return file;
 }
 
-/** One-line form of a theme for the clipboard: colors, fonts and glass, layout if asked; never assets. */
 export const THEME_CODE_PREFIX = "unsloth-theme-v1:";
 
 export function encodeThemeCode(
@@ -205,7 +204,6 @@ export function encodeThemeCode(
   )}`;
 }
 
-/** Also takes a theme file's JSON pasted as is. */
 export function parseThemeCode(text: string): ThemeParseResult {
   const trimmed = text.trim();
   const body = trimmed.startsWith(THEME_CODE_PREFIX)

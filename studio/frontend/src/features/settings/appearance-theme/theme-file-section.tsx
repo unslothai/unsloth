@@ -211,7 +211,6 @@ function ExportForm({
           <HugeiconsIcon icon={Download01Icon} strokeWidth={1.75} />
           {t(`${K}.exportAction`)}
         </Button>
-        {/* One line on the clipboard cannot carry fonts or an image; those need the file. */}
         <Button
           type="button"
           variant="dark"
@@ -399,7 +398,7 @@ function ImportForm({
           type="button"
           variant="dark"
           data-initial-focus=""
-          // Stepping over from the paste form drops focus on the dialog itself, which draws its ring.
+          // Else focus falls to the dialog, which draws its ring.
           autoFocus={true}
           disabled={busy}
           onClick={() => void apply()}
@@ -542,7 +541,6 @@ function IconAction({
   );
 }
 
-/** Import, copy or download the current look, so it is easy to keep before trying another. */
 export function ThemeCodeActions({ themeName }: { themeName: string }) {
   const t = useT();
   const [parsed, setParsed] = useState<Parsed | null>(null);
