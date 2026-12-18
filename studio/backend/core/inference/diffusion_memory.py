@@ -9011,7 +9011,11 @@ def _setup_oom_retry_modules(pipe: Any) -> list:
     ]
 
 
-def _off_host_nbytes(tensor: Any, depth: int = 0) -> int:
+def _leaf_nbytes(
+    tensor: Any,
+    counts: Callable[[Any], bool],
+    depth: int = 0,
+) -> int:
     # torchao wrappers can report the card while their inner tensors already sit on the host (see ``_placed_on``)
     flatten = getattr(type(tensor), "__tensor_flatten__", None)
     if flatten is not None and depth < 4:
@@ -9019,15 +9023,18 @@ def _off_host_nbytes(tensor: Any, depth: int = 0) -> int:
             names, _ctx = tensor.__tensor_flatten__()
             inner = [getattr(tensor, name, None) for name in names]
             if inner and all(t is not None for t in inner):
-                return sum(_off_host_nbytes(t, depth + 1) for t in inner)
+                return sum(_leaf_nbytes(t, counts, depth + 1) for t in inner)
         except Exception:  # noqa: BLE001
             pass
-    if getattr(tensor, "device", None) is None or tensor.device.type == "cpu":
-        return 0
+    try:
+        if not counts(tensor):
+            return 0
+    except Exception:  # noqa: BLE001
+        pass
     return sum(_storage_nbytes(tensor))
 
 
-def _off_host_mib(modules: list) -> int:
+def _modules_mib(modules: list, counts: Callable[[Any], bool]) -> int:
     seen: set[int] = set()
     nbytes = 0
     for _name, module in modules:
@@ -9035,8 +9042,18 @@ def _off_host_mib(modules: list) -> int:
             if id(tensor) in seen:
                 continue
             seen.add(id(tensor))
-            nbytes += _off_host_nbytes(tensor)
+            nbytes += _leaf_nbytes(tensor, counts)
     return -(-nbytes // (1024 * 1024))
+
+
+def _off_host_mib(modules: list) -> int:
+    """MiB of the modules' weights and buffers not on the CPU (what returning them to the host allocates anew)."""
+    return _modules_mib(modules, lambda t: t.device.type != "cpu")
+
+
+def _unpinned_mib(modules: list) -> int:
+    # the whole-module pin pass skips tensors a partial group offload setup already pinned
+    return _modules_mib(modules, lambda t: not (t.device.type == "cpu" and t.is_pinned()))
 
 
 def _rocm_setup_oom_host_refusal(pipe: Any, modules: Optional[list] = None) -> Optional[str]:
@@ -9072,9 +9089,12 @@ def _rocm_whole_fallback_refusal(pipe: Any) -> Optional[str]:
     switch = (os.environ.get(WHOLE_MODULE_OFFLOAD_ENV) or "auto").strip().lower()
     if switch in ("1", "on", "true", "yes", "always"):
         return None
-    sizes = _loaded_component_mib(pipe) or {}
-    dit = sum(m for m, role in sizes.values() if role == "dit")
-    te = sum(m for m, role in sizes.values() if role == "text_encoder")
+    try:
+        modules = _setup_oom_retry_modules(pipe)
+        dit = _unpinned_mib([m for m in modules if not m[0].startswith("text_encoder")])
+        te = _unpinned_mib([m for m in modules if m[0].startswith("text_encoder")])
+    except Exception:  # noqa: BLE001
+        return None
     if dit <= 0:
         return None
     pageable = _rocm_whole_upload_pageable(dit, te)

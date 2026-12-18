@@ -228,3 +228,25 @@ def test_real_rocm_weights_on_the_card_are_counted_and_refused(monkeypatch):
     assert "Refusing the load" in dm._rocm_setup_oom_host_refusal(pipe)
     monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: 14 * GIB)
     assert dm._rocm_setup_oom_host_refusal(pipe) is None
+
+
+class _HostTensor:
+    device = torch.device("cpu")
+
+    def __init__(self, mib, pinned):
+        self._n, self._pinned = mib * 1024 * 1024, pinned
+
+    def is_pinned(self):
+        return self._pinned
+
+    def numel(self):
+        return self._n
+
+    def element_size(self):
+        return 1
+
+
+def test_the_fallback_budget_skips_weights_a_partial_setup_already_pinned():
+    assert dm._unpinned_mib([("transformer", _Holder(_HostTensor(64, pinned = True)))]) == 0
+    assert dm._unpinned_mib([("transformer", _Holder(_HostTensor(64, pinned = False)))]) == 64
+    assert dm._unpinned_mib([("transformer", _card_module(32))]) == 32
