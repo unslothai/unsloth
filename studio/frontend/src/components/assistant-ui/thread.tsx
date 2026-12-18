@@ -9697,6 +9697,9 @@ async function exportMessageMarkdown(content: string): Promise<void> {
     }
   }
 }
+const ASSISTANT_ACTION_BAR =
+  "aui-assistant-action-bar-root col-start-3 row-start-2 flex min-w-0 flex-wrap items-center gap-1 text-chat-icon-fg [&_button:not([data-slot=message-timing-trigger])]:size-8 [&_button]:!rounded-full [&_button:hover]:bg-chat-icon-bg-hover [&_button:hover]:text-chat-icon-fg-hover";
+
 const AssistantActionBar: FC = () => {
   const t = useT();
   const aui = useAui();
@@ -9708,7 +9711,6 @@ const AssistantActionBar: FC = () => {
   const researchActive = useThreadResearchActive();
   const activeProjectId = useChatRuntimeStore((s) => s.activeProjectId);
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const ttsEnabled = useVoiceSettingsStore((s) => s.ttsEnabled);
   // On by default; off moves Edit response into the More menu.
   const inlineEdit = useChatPreferencesStore((s) => s.showInlineEditResponse);
   // hideWhenRunning is thread-level; keep the bar while speaking, it holds the only Stop control.
@@ -9731,7 +9733,7 @@ const AssistantActionBar: FC = () => {
         // Autohide drops each bar's ~8 tooltip subscriptions; "not-last" keeps the newest reply's bar
         // tabbable, useActionBarFocusReveal remounts others on focus, "never" while speaking.
         autohide={speaking ? "never" : "not-last"}
-        className="aui-assistant-action-bar-root col-start-3 row-start-2 flex min-w-0 flex-wrap items-center gap-1 text-chat-icon-fg [&_button:not([data-slot=message-timing-trigger])]:size-8 [&_button]:!rounded-full [&_button:hover]:bg-chat-icon-bg-hover [&_button:hover]:text-chat-icon-fg-hover"
+        className={ASSISTANT_ACTION_BAR}
       >
         <CopyButton />
         {inlineEdit && <EditAssistantMessageButton />}
@@ -9742,27 +9744,7 @@ const AssistantActionBar: FC = () => {
             </ActionBarPrimitive.Reload>
           )
         )}
-        {ttsEnabled && (
-          <MessagePrimitive.If speaking={false}>
-            <ActionBarPrimitive.Speak asChild={true}>
-              <TooltipIconButton tooltip={t("messageActions.readAloud")} aria-label={t("messageActions.readAloud")}>
-                <HugeiconsIcon icon={ReadAloudIcon} strokeWidth={1.75} className="size-icon" />
-              </TooltipIconButton>
-            </ActionBarPrimitive.Speak>
-          </MessagePrimitive.If>
-        )}
-        {/* Not gated on ttsEnabled: disabling it mid-read must not remove the only stop control. */}
-        <MessagePrimitive.If speaking={true}>
-          <ActionBarPrimitive.StopSpeaking asChild={true}>
-            <TooltipIconButton
-              tooltip={t("messageActions.stopReading")}
-              aria-label={t("messageActions.stopReading")}
-              className="text-destructive"
-            >
-              <HugeiconsIcon icon={VolumeMute02Icon} strokeWidth={1.75} className="size-icon" />
-            </TooltipIconButton>
-          </ActionBarPrimitive.StopSpeaking>
-        </MessagePrimitive.If>
+        <SpeechButtons />
         <ForkCountBadge />
         <ForkMessageButton />
         <DeleteMessageButton />
@@ -9869,16 +9851,26 @@ const AssistantActionBar: FC = () => {
 
 /** The claw writes its conversation, so a claw reply offers copy and read aloud only. */
 const ClawAssistantActionBar: FC = () => {
-  const t = useT();
-  const ttsEnabled = useVoiceSettingsStore((s) => s.ttsEnabled);
   const speaking = useAuiState(({ message }) => message.speech != null);
   return (
     <ActionBarPrimitive.Root
       hideWhenRunning={!speaking}
       autohide={speaking ? "never" : "not-last"}
-      className="aui-assistant-action-bar-root col-start-3 row-start-2 flex min-w-0 flex-wrap items-center gap-1 text-chat-icon-fg [&_button:not([data-slot=message-timing-trigger])]:size-8 [&_button]:!rounded-full [&_button:hover]:bg-chat-icon-bg-hover [&_button:hover]:text-chat-icon-fg-hover"
+      className={ASSISTANT_ACTION_BAR}
     >
       <CopyButton />
+      <SpeechButtons />
+      <MessageTiming side="top" className="h-8 px-2" />
+    </ActionBarPrimitive.Root>
+  );
+};
+
+/** Read aloud, and the Stop that ends it. */
+const SpeechButtons: FC = () => {
+  const t = useT();
+  const ttsEnabled = useVoiceSettingsStore((s) => s.ttsEnabled);
+  return (
+    <>
       {ttsEnabled && (
         <MessagePrimitive.If speaking={false}>
           <ActionBarPrimitive.Speak asChild={true}>
@@ -9888,6 +9880,7 @@ const ClawAssistantActionBar: FC = () => {
           </ActionBarPrimitive.Speak>
         </MessagePrimitive.If>
       )}
+      {/* Not gated on ttsEnabled: disabling it mid-read must not remove the only stop control. */}
       <MessagePrimitive.If speaking={true}>
         <ActionBarPrimitive.StopSpeaking asChild={true}>
           <TooltipIconButton
@@ -9899,8 +9892,7 @@ const ClawAssistantActionBar: FC = () => {
           </TooltipIconButton>
         </ActionBarPrimitive.StopSpeaking>
       </MessagePrimitive.If>
-      <MessageTiming side="top" className="h-8 px-2" />
-    </ActionBarPrimitive.Root>
+    </>
   );
 };
 
