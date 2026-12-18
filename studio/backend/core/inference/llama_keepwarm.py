@@ -195,6 +195,14 @@ class InferenceActivityReservation:
                 _note_start()
                 self._state = "started"
 
+    def start_admitted(self) -> None:
+        """Start work whose request already passed the unload gate; waiting on it again could deadlock a swap."""
+        with self._state_lock:
+            if self._state != "pending":
+                return
+            _note_start()
+            self._state = "started"
+
     def finish(self, scope = None) -> None:
         """Balance a reservation; idempotent. Already-untracked scopes skip the started count."""
         with self._state_lock:
@@ -416,6 +424,22 @@ def untrack_current_media_request(scope) -> None:
 
     scope[_MEDIA_UNTRACKED_SCOPE_KEY] = True
     media_keepwarm.end_request(owner, counted = False)
+
+
+_COUNT_TRANSFERRED_SCOPE_KEY = "_unsloth_keepwarm_count_transferred"
+
+
+def transfer_request_count(scope) -> None:
+    """Drop a tracked request's count once a background reservation carries it; idempotent."""
+    if (
+        not isinstance(scope, dict)
+        or not scope.get(_TRACKED_SCOPE_KEY)
+        or scope.get(_UNTRACKED_SCOPE_KEY)
+        or scope.get(_COUNT_TRANSFERRED_SCOPE_KEY)
+    ):
+        return
+    scope[_COUNT_TRANSFERRED_SCOPE_KEY] = True
+    _note_untracked_end(_is_preview_path(scope.get("path") or ""))
 
 
 def untrack_current_request(scope) -> None:
@@ -846,7 +870,7 @@ class LlamaKeepWarmMiddleware:
             # Balance note_admitted_inference in the finally so no exit path leaks it; before the early returns.
             if scope.get(_ADMITTED_SCOPE_KEY):
                 _note_admitted_end()
-            if scope.get(_UNTRACKED_SCOPE_KEY):
+            if scope.get(_UNTRACKED_SCOPE_KEY) or scope.get(_COUNT_TRANSFERRED_SCOPE_KEY):
                 return
             # Runs before FastAPI auth: balance 401/403 but do not stamp activity.
             if code in (401, 403):

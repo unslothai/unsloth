@@ -774,6 +774,14 @@ function visibleRect(element: HTMLElement): DOMRect | null {
     const left = Math.max(rect.left, area.left);
     rect = new DOMRect(left, rect.top, Math.min(rect.right, area.right) - left, rect.height);
   }
+  // A native page above the app would intercept drags on the sidebar's resize handle.
+  if (!layered && !floats(element)) {
+    const handle = outsideThread('[data-slot="sidebar-resize-handle"]')[0]?.getBoundingClientRect();
+    if (handle && handle.left <= rect.left && intersects(handle, rect)) {
+      const left = Math.ceil(handle.right);
+      rect = new DOMRect(left, rect.top, rect.right - left, rect.height);
+    }
+  }
   if (rect.width < 2 || rect.height < 2) return null;
   let bottom = rect.bottom;
   // `data-native-inset`: panel UI below the page, e.g. the annotate bar.

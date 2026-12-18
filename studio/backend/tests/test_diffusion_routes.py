@@ -689,6 +689,103 @@ def test_generate_pipeline_error_returns_sanitized_500(client, monkeypatch):
         assert leak not in detail
 
 
+_DETAIL = "a lower reference detail (reference_resolution in the API)"
+_SIZES = [512, 1024, 2048]
+_TWO_IMAGES = {"init_image": "a", "reference_images": ["b"], "workflow": "reference"}
+
+
+@pytest.mark.parametrize(
+    "body, sizes, remedies",
+    [
+        (_TWO_IMAGES, _SIZES, f"fewer input images, {_DETAIL}, or a smaller size."),
+        (
+            {**_TWO_IMAGES, "workflow": "edit", "batch_size": 2},
+            _SIZES,
+            f"fewer input images, {_DETAIL}, a smaller size, or a smaller batch.",
+        ),
+        (
+            {**_TWO_IMAGES, "seeds": [1, 2]},
+            _SIZES,
+            f"fewer input images, {_DETAIL}, a smaller size, or a smaller batch.",
+        ),
+        ({"init_image": "a"}, _SIZES, f"{_DETAIL} or a smaller size."),
+        # Already at the lowest, or an engine / family without the control: only what applies.
+        (
+            {**_TWO_IMAGES, "reference_resolution": 512},
+            _SIZES,
+            "fewer input images or a smaller size.",
+        ),
+        (_TWO_IMAGES, [], "fewer input images or a smaller size."),
+        # A seed list sets the image count, not batch_size.
+        (
+            {**_TWO_IMAGES, "seeds": [7], "batch_size": 2},
+            _SIZES,
+            f"fewer input images, {_DETAIL}, or a smaller size.",
+        ),
+        # One image with nothing of its own left to lower.
+        ({"init_image": "a", "reference_resolution": 512}, _SIZES, "a smaller size."),
+        (
+            {"init_image": "a", "reference_resolution": 512, "batch_size": 2},
+            _SIZES,
+            "a smaller size or a smaller batch.",
+        ),
+        ({"init_image": "a"}, [], "a smaller size."),
+        # A family without 1024 defaults to its lowest: nothing lower to offer.
+        ({"init_image": "a"}, [512, 768], "a smaller size."),
+        ({"init_image": "a", "mask_image": "m"}, _SIZES, "a smaller size."),
+        ({"init_image": "a", "upscale": 2.0}, _SIZES, "a smaller size."),
+        # 1.0 is no upscale: the image is a reference.
+        ({"init_image": "a", "upscale": 1.0}, _SIZES, f"{_DETAIL} or a smaller size."),
+        # No input images: the general text.
+        ({}, _SIZES, "a smaller size, fewer steps, or a smaller batch."),
+    ],
+)
+@pytest.mark.parametrize("loras", [{}, {"loras": []}])
+def test_generate_oom_names_what_lowers_the_input_images_memory(
+    client, monkeypatch, body, sizes, remedies, loras
+):
+    backend = diffusion_module.get_diffusion_backend()
+    backend.loaded = True
+    status = {**backend.status(), "conditioning": {"reference_resolutions": sizes}}
+    monkeypatch.setattr(backend, "status", lambda: status)
+
+    def _oom(**kwargs):
+        raise RuntimeError("CUDA out of memory. Tried to allocate 218.00 MiB")
+
+    monkeypatch.setattr(backend, "generate", _oom)
+    resp = client.post(
+        "/api/inference/images/generate",
+        json = {"prompt": "p", "steps": 4, "guidance": 1.0, "width": 512, "height": 512}
+        | body
+        | loras,
+    )
+    assert resp.status_code == 500
+    assert resp.json()["detail"].startswith(
+        f"Image generation failed. The device ran out of memory. Try {remedies}"
+    )
+
+
+def test_generate_non_oom_failure_with_input_images_skips_the_status_read(client, monkeypatch):
+    backend = diffusion_module.get_diffusion_backend()
+    backend.loaded = True
+    status = backend.status()
+    reads = []
+    monkeypatch.setattr(backend, "status", lambda: reads.append(1) or status)
+
+    def _boom(**kwargs):
+        raise RuntimeError("pipeline exploded")
+
+    monkeypatch.setattr(backend, "generate", _boom)
+    body = {"prompt": "p", "steps": 4, "guidance": 1.0, "width": 512, "height": 512, "loras": []}
+    counts = []
+    for extra in ({}, _TWO_IMAGES):
+        reads.clear()
+        resp = client.post("/api/inference/images/generate", json = body | extra)
+        assert resp.json()["detail"] == "Image generation failed."
+        counts.append(len(reads))
+    assert counts[1] == counts[0]
+
+
 def test_generate_native_job_failure_names_an_oom_from_its_log_tail(client, monkeypatch):
     backend = diffusion_module.get_diffusion_backend()
     backend.loaded = True
@@ -3888,3 +3985,100 @@ def test_generate_progress_counts_a_watcher_only_when_the_poll_asks_for_the_prev
     assert "image" not in DP._last_watch
     assert client.get("/api/inference/images/generate-progress?preview=1").status_code == 200
     assert set(DP._last_watch) == {"image"}
+
+
+@pytest.mark.parametrize("scheme", ["fp8", "int8"])
+@pytest.mark.parametrize("cache_only", [False, True])
+def test_image_load_can_guard_the_encoder_or_the_entire_load(
+    client, monkeypatch, scheme, cache_only
+):
+    from core.inference import diffusion_te_prequant as tpq
+
+    backend = diffusion_module.get_diffusion_backend()
+    checked = []
+    monkeypatch.setattr(tpq, "require_cached_te_pick", lambda *args: checked.append(args[-1]))
+    body = dict(
+        model_path = "unsloth/Qwen-Image-2.1-GGUF",
+        gguf_filename = "qwen-image-2.1-Q4_K_M.gguf",
+        text_encoder_quant = scheme,
+        require_cached_text_encoder = scheme,
+        memory_mode = "balanced",
+    )
+    if cache_only:
+        body["local_files_only"] = True
+    response = _post_load(client, **body)
+    assert response.status_code == 200, response.text
+    assert checked == [scheme]
+    assert backend.last_load_kwargs["require_cached_text_encoder"] == scheme
+    assert backend.last_load_kwargs["memory_mode"] == "balanced"
+    assert backend.last_load_kwargs["local_files_only"] is cache_only
+    assert backend.last_precision_kwargs["local_files_only"] is cache_only
+
+
+def test_cache_only_image_load_keeps_manual_selection_and_disables_network_preflight(
+    client, monkeypatch
+):
+    from core.inference import (
+        diffusion_compat,
+        diffusion_device,
+        diffusion_hub_evidence,
+        media_keepwarm,
+    )
+
+    backend = diffusion_module.get_diffusion_backend()
+    probes, manual = [], []
+    monkeypatch.setattr(diffusion_device, "resolve_diffusion_device_target", _cuda_target)
+    monkeypatch.setattr(
+        diffusion_hub_evidence, "prefetch_for_pick", lambda *a: probes.append(a[-1])
+    )
+    monkeypatch.setattr(
+        diffusion_compat, "assert_pick_is_not_speech", lambda *a: probes.append(a[-1])
+    )
+    monkeypatch.setattr(
+        backend, "preflight_base_access", lambda *a, **kw: probes.append(kw["allow_network"])
+    )
+    monkeypatch.setattr(
+        media_keepwarm, "note_load_origin", lambda *a, **kw: manual.append(kw["user_action"])
+    )
+    response = _post_load(
+        client,
+        model_path = "unsloth/Qwen-Image-2.1-GGUF",
+        gguf_filename = "qwen-image-2.1-Q4_K_M.gguf",
+        local_files_only = True,
+    )
+    assert response.status_code == 200, response.text
+    assert probes == [False, False, False]
+    assert backend.last_precision_kwargs["local_files_only"] is True
+    assert backend.last_load_kwargs["local_files_only"] is True
+    assert callable(backend.last_load_kwargs["on_load_ready"])
+    assert manual == [True]
+
+
+def test_a_stale_encoder_choice_cannot_evict_chat(client, monkeypatch):
+    from core.inference import diffusion_te_prequant as tpq
+
+    monkeypatch.setattr(gpu_arbiter, "_owner", gpu_arbiter.CHAT)
+    monkeypatch.setattr(tpq, "_local_te_path", lambda *a: None)
+    response = _post_load(
+        client,
+        model_path = "unsloth/Qwen-Image-2.1-GGUF",
+        gguf_filename = "qwen-image-2.1-Q4_K_M.gguf",
+        require_cached_text_encoder = "fp8",
+    )
+    assert response.status_code == 409
+    assert "Review the download options" in response.json()["detail"]
+    assert gpu_arbiter.current_owner() == gpu_arbiter.CHAT
+
+
+@pytest.mark.parametrize("cache_only", [True, False])
+def test_only_a_cache_only_pipeline_replays_the_planned_bf16_encoder(client, cache_only):
+    backend = diffusion_module.get_diffusion_backend()
+    response = _post_load(
+        client,
+        model_path = "unsloth/Qwen-Image-2.1",
+        local_files_only = cache_only,
+        planned_te_bf16_auto = True,
+    )
+    assert response.status_code == 200, response.text
+    assert backend.last_load_kwargs.get("planned_te_bf16_auto", False) is cache_only
+    assert backend.last_load_kwargs["local_files_only"] is cache_only

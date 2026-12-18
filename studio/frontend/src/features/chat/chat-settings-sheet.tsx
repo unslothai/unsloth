@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 // eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
 import { useIsCharacterChat } from "@/features/characters/chat/use-thread-scene";
 // eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
@@ -174,6 +175,8 @@ export function ParamSlider({
   valueSize,
   disabled,
   inline,
+  labelClassName,
+  sliderClassName,
   commitWhileDragging = false,
 }: {
   label: string;
@@ -188,6 +191,8 @@ export function ParamSlider({
   valueSize?: number;
   disabled?: boolean;
   inline?: boolean;
+  labelClassName?: string;
+  sliderClassName?: string;
   commitWhileDragging?: boolean;
 }) {
   const commit = (v: number) => onChange(snapSliderToStep(v, step, min, max));
@@ -203,7 +208,12 @@ export function ParamSlider({
   if (inline) {
     return (
       <div className="flex items-center gap-3">
-        <div className="flex min-w-[calc(104px*var(--ui-space-scale,1))] shrink-0 items-center gap-1.5">
+        <div
+          className={cn(
+            "flex min-w-[calc(104px*var(--ui-space-scale,1))] shrink-0 items-center gap-1.5",
+            labelClassName,
+          )}
+        >
           <span className="text-ui-13 font-medium leading-[1.25] tracking-nav text-nav-fg">
             {label}
           </span>
@@ -214,7 +224,7 @@ export function ParamSlider({
           max={max}
           step={step}
           {...sliderProps}
-          className="min-w-0 flex-1"
+          className={cn("min-w-0 flex-1", sliderClassName)}
           disabled={disabled}
         />
         <NumericValueInput
@@ -753,7 +763,6 @@ export function ChatSettingsPanel({
     setSeedDraft(null);
   }, [currentCheckpoint, showSeed]);
   const systemPromptBoxRef = useRef<HTMLTextAreaElement>(null);
-  const [systemPromptOverflows, setSystemPromptOverflows] = useState(false);
   const promptObserverRef = useRef<ResizeObserver | null>(null);
   const measurePromptRef = useRef<() => void>(() => {});
   // Callback ref: the textarea remounts when the section reopens.
@@ -765,6 +774,8 @@ export function ChatSettingsPanel({
     // A drag resizes via a custom property without re-rendering.
     const observer = new ResizeObserver(() => measurePromptRef.current());
     observer.observe(node);
+    // The height is inline, so watch the frame: opening a panel changes the wrap width.
+    if (node.parentElement) observer.observe(node.parentElement);
     promptObserverRef.current = observer;
     measurePromptRef.current();
   }, []);
@@ -923,7 +934,7 @@ export function ChatSettingsPanel({
     ) &&
     activeExternalProvider.providerType === "openai";
   const showFastModeControl =
-    activeExternalProvider != null &&
+    activeExternalProvider?.providerType === "anthropic" &&
     providerSupportsFastMode(
       activeExternalProvider.providerType,
       externalSelection?.modelId,
@@ -1170,12 +1181,14 @@ export function ChatSettingsPanel({
   useEffect(() => {
     measurePromptRef.current = () => {
       const el = systemPromptBoxRef.current;
-      setSystemPromptOverflows(
-        currentSystemPrompt.length > 0 &&
-          el != null &&
-          el.clientHeight > 0 &&
-          el.scrollHeight > el.clientHeight + 1,
-      );
+      if (!el || el.clientWidth === 0) {
+        return;
+      }
+      // Not `field-sizing: content`: WebKit (Desktop, Safari) lacks it.
+      el.style.height = "auto";
+      const full = el.scrollHeight;
+      const cap = Number.parseFloat(getComputedStyle(el).maxHeight);
+      el.style.height = `${Number.isFinite(cap) ? Math.min(full, cap) : full}px`;
     };
     measurePromptRef.current();
   }, [currentSystemPrompt, open]);
@@ -1550,33 +1563,26 @@ export function ChatSettingsPanel({
             </Tooltip>
           }
         >
+          {characterChat ? (
+            // Deep Research still reads this prompt, so show a note rather than hiding it.
+            <p className="text-ui-12 leading-snug text-nav-fg-muted" data-testid="character-chat-system-prompt-note">
+              {t("runSettings.systemPrompt.characterChat")}
+            </p>
+          ) : (
           <div
-            className={cn(
-              "panel-text-surface h-20 w-full overflow-hidden corner-squircle",
-              systemPromptOverflows && "cursor-pointer",
-            )}
+            className="panel-text-surface w-full overflow-hidden !rounded-lg"
           >
             <textarea
               ref={attachPromptBox}
               value={currentSystemPrompt}
               onChange={(e) => set("systemPrompt")(e.target.value)}
-              onMouseDown={(e) => {
-                if (
-                  systemPromptOverflows &&
-                  document.activeElement !== e.currentTarget
-                ) {
-                  e.preventDefault();
-                  openSystemPromptEditor();
-                }
-              }}
+              rows={2}
               placeholder={t("runSettings.systemPrompt.placeholder")}
               aria-label={t("runSettings.systemPrompt.label")}
-              className={cn(
-                "block size-full resize-none bg-transparent px-3.5 py-2.5 text-left text-ui-13 font-medium leading-relaxed text-nav-fg outline-none placeholder:text-muted-foreground",
-                systemPromptOverflows && "cursor-pointer",
-              )}
+              className={"system-prompt-box block min-h-[calc(3.25em+1.25rem)] max-h-[calc(9.75em+1.25rem)] w-full resize-none overflow-y-auto bg-transparent px-3.5 py-2.5 text-left text-ui-13 font-medium leading-relaxed text-nav-fg outline-none placeholder:text-muted-foreground"}
             />
           </div>
+          )}
         </CollapsibleSection>
 
         <CollapsibleSection label={t("runSettings.sections.sampling")} stateKey="Sampling" defaultOpen={true}>

@@ -15,8 +15,13 @@ import routes.browser as browser_mod
 
 
 class _Client:
-    def __init__(self, disconnected = False):
+    def __init__(
+        self,
+        disconnected = False,
+        headers = None,
+    ):
         self.disconnected = disconnected
+        self.headers = headers or {}
 
     async def is_disconnected(self):
         return self.disconnected
@@ -33,6 +38,7 @@ def test_page_fetches_hold_a_slot_until_their_worker_ends(monkeypatch):
         request,
         cancel_event,
         subject = None,
+        user_agent = None,
     ):
         release.wait(10)
         finished.set()

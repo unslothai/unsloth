@@ -23,6 +23,8 @@ import { zoneLabel } from "../../scheduled-tasks/schedule";
 import { sleepSlotTime, sleepTimeSlots } from "../utils/chat-sleep";
 
 const MORNING_MINUTES = 9 * 60;
+const FOOTER_BUTTON =
+  "h-auto px-[calc(18px*var(--ui-space-scale,1))] py-[calc(9px*var(--ui-space-scale,1))] text-ui-15";
 
 export function SleepUntilDialog({
   open,
@@ -38,7 +40,7 @@ export function SleepUntilDialog({
       <DialogContent
         showCloseButton={false}
         aria-describedby={undefined}
-        className="sm:max-w-[calc(26rem*var(--ui-space-scale,1))]"
+        className="px-9 pt-9 pb-8 sm:max-w-[calc(28rem*var(--ui-space-scale,1))]"
       >
         <SleepUntilForm onOpenChange={onOpenChange} onConfirm={onConfirm} />
       </DialogContent>
@@ -89,21 +91,21 @@ function SleepUntilForm({
   }
 
   return (
-    <form onSubmit={submit} className="grid gap-4">
-      <DialogHeader>
-        <DialogTitle aria-live="polite">
-          {until === null
-            ? t("shell.sleep.dialogTitle")
-            : t("shell.sleep.dialogTitleAt", {
-                date: dayFormat.format(until),
-                time: timeFormat.format(until),
-              })}
-        </DialogTitle>
+    <form onSubmit={submit} className="grid gap-5">
+      <DialogHeader className="gap-1">
+        <DialogTitle>{t("shell.sleep.dialogTitle")}</DialogTitle>
         {until === null ? (
-          <p role="alert" className="text-sm text-muted-foreground">
+          <p role="alert" className="text-ui-15 text-muted-foreground">
             {t("shell.sleep.dialogNoTimeLeft")}
           </p>
-        ) : null}
+        ) : (
+          <p aria-live="polite" className="text-ui-15 text-muted-foreground">
+            {t("shell.sleep.dialogWhen", {
+              date: dayFormat.format(until),
+              time: timeFormat.format(until),
+            })}
+          </p>
+        )}
       </DialogHeader>
       <Calendar
         mode="single"
@@ -114,8 +116,6 @@ function SleepUntilForm({
         startMonth={now}
         disabled={{ before: now }}
         showOutsideDays={false}
-        // Six rows every month, so paging months never resizes the dialog.
-        fixedWeeks
         className="w-full bg-transparent p-0 [--cell-size:--spacing(10)] [&_td]:w-(--cell-size) [&_th]:w-(--cell-size) [&_td]:flex-none [&_th]:flex-none [&_tr]:justify-between"
       />
       <div className="flex items-center justify-between gap-3 border-t border-border/70 pt-4">
@@ -144,11 +144,16 @@ function SleepUntilForm({
           </SelectContent>
         </Select>
       </div>
-      <DialogFooter>
-        <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+      <DialogFooter className="gap-2">
+        <Button
+          type="button"
+          variant="ghost"
+          className={FOOTER_BUTTON}
+          onClick={() => onOpenChange(false)}
+        >
           {t("shell.sleep.cancel")}
         </Button>
-        <Button type="submit" variant="dark" disabled={until === null}>
+        <Button type="submit" variant="dark" className={FOOTER_BUTTON} disabled={until === null}>
           {t("shell.sleep.confirm")}
         </Button>
       </DialogFooter>

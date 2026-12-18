@@ -7,9 +7,13 @@ from __future__ import annotations
 
 import ast
 import re
+import sys
 from pathlib import Path
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _en_catalog import en_string  # noqa: E402
 
 _HERE = Path(__file__).resolve().parent
 _ROOT = _HERE.parents[1]
@@ -110,13 +114,12 @@ def test_the_dialog_still_says_what_it_asks_consent_for():
     assert title and 't("permissionMenu.fullAccess.title")' in title.group(
         1
     ), "the consent title no longer names Full access"
-    catalog = _read(_PERMISSION_SELECT.parents[2] / "i18n" / "locales" / "en.ts")
     assert (
-        'title: "Turn on Full access?"' in catalog
+        en_string("permissionMenu.fullAccess.title") == "Turn on Full access?"
     ), "the consent title no longer names Full access"
     assert (
         't("permissionMenu.fullAccess.description")' in dialog
-        and "outside the sandbox, including:" in catalog
+        and "outside the sandbox, including:" in en_string("permissionMenu.fullAccess.description")
     ), "the consent dialog no longer warns that the sandbox is turned off"
 
 

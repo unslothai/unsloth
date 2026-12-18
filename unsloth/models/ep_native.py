@@ -959,6 +959,22 @@ def _ep_params(model):
     return [(n, p) for n, p in model.named_parameters() if getattr(p, _EP, None) is not None]
 
 
+def _sync_replica_adapters(model, rep_mesh):
+    """ep < world: sync each expert's trainable or LoRA params from its first replica (DDP skips expert params)."""
+    import torch.distributed as dist
+
+    group = rep_mesh.get_group()
+    src = dist.get_global_rank(group, 0)
+    with torch.no_grad():
+        for name, p in _ep_params(model):
+            if not p.is_floating_point() or not (p.requires_grad or "lora_" in name):
+                continue
+            work = p.data if p.data.is_contiguous() else p.data.contiguous()
+            dist.broadcast(work, src = src, group = group)
+            if work is not p.data:
+                p.data.copy_(work)
+
+
 def _split_mesh(mesh):
     """(ep mesh, replica mesh or None) of a 1-D ep mesh or a 2-D (ep_rep, ep) mesh."""
     if mesh.ndim == 1:
@@ -1226,6 +1242,8 @@ def _apply_expert_parallel(model, mesh, preflight):
         if plain is not None:
             block.forward = plain(block)
         _guard_bypass(block, shard)
+    if rep_mesh is not None:
+        _sync_replica_adapters(model, rep_mesh)
     for _, p in _ep_params(model):
         if p.is_floating_point():
             # / world = DDP's average. Frozen too (register_hook needs requires_grad), for a later set_adapter.
@@ -2127,13 +2145,57 @@ def _load_rank_weights(
     payload = None,
 ):
     """`payload`: rank state already checked on every rank; None reads and checks it for this rank only."""
+    collective = payload is not None
     if payload is None:
         payload = _read_rank_state(model, directory)
         _check_rank_weights(model, directory, payload)
+    _float32_lora_for(model, payload["weights"], collective = collective)
     params = dict(model.named_parameters())
     with torch.no_grad():
         for name, value in payload["weights"].items():
             params[name].copy_(value.to(params[name].device))
+
+
+def _float32_lora_for(
+    model,
+    weights,
+    collective = True,
+):
+    """CPU lora_dtype = bfloat16 runs train (and save) float32 adapters when the optimizer cannot round to bf16;
+    loading those into the freshly built bf16 adapters would round the updates away. As the CPU Trainer resume
+    does for a 1-GPU checkpoint (_cpu_init), upcast the adapters first (in place, same Parameter objects).
+    `weights`: the saved tensors by parameter name (this rank's state, or the resharded 1-GPU adapter);
+    `collective`: every rank calls this together (votes on the upcast)."""
+    if any(p.device.type != "cpu" for p in model.parameters()):
+        return  # the marker is only set by the CPU backend (and the vote below runs on CPU tensors)
+    marked = any(
+        vars(c).get("_unsloth_cpu_lora_dtype", None) is torch.bfloat16
+        for c in (model, getattr(model, "base_model", None))
+        if c is not None and hasattr(c, "__dict__")
+    )
+    # Only tensors loaded into trainable adapters decide: the cast leaves frozen (inactive) adapters as they are.
+    trainable = {n for n, p in model.named_parameters() if p.requires_grad}
+    upcast = marked and any(
+        ".lora_" in name
+        and name in trainable
+        and torch.is_tensor(value)
+        and value.dtype == torch.float32
+        for name, value in weights.items()
+    )
+    import torch.distributed as dist
+
+    # Collective on every rank whatever its marker (the CPU trainer clears it on a rank with no bf16 adapter, such
+    # as one holding no experts of an expert-only LoRA): a rank loading no float32 tensor still upcasts its
+    # replicated adapters with the others, or data parallel sees mismatched dtypes.
+    if collective and dist.is_available() and dist.is_initialized():
+        flag = torch.tensor([int(upcast)])
+        dist.all_reduce(flag, op = dist.ReduceOp.MAX)
+        upcast = bool(flag.item())
+    if not upcast:
+        return
+    from unsloth_zoo.cpu.loader import _cast_lora_adapters
+
+    _cast_lora_adapters(model, torch.float32)
 
 
 def _load_rank_optimizer(
@@ -2158,8 +2220,8 @@ def _load_rank_optimizer(
         # The CPU optimizer step's own loader keeps its host slots' codes compact: leave the state to it.
         cpu_step = getattr(inner.__dict__.get("_unsloth_cpu_optimizer_step"), "engine", None)
         if cpu_step is None:
-            from .portable_resume import _adam_backend_switch
-
+            from .portable_resume import _adam_backend_switch, _prepare_packed_adam
+            saved = _prepare_packed_adam(trainer, inner, saved)
             # This rank's params are plain tensors: the TP rank loader converts the moments.
             if _adam_backend_switch(inner, saved):
                 return _tpn()._load_optimizer_local_state(optimizer, dict(saved, dtensor = []))
@@ -2397,7 +2459,9 @@ def ep_trainer_setup(trainer):
 
     def ep_load_from_checkpoint(resume_from_checkpoint, model_ = None):
         if mode_of(resume_from_checkpoint) == "portable":
-            portable_resume.portable_load_weights(model, resume_from_checkpoint)
+            portable_resume.portable_load_weights(
+                model, resume_from_checkpoint, lambda saved: _float32_lora_for(model, saved)
+            )
         else:
             payload = rank_payload(resume_from_checkpoint, weights = True)
             _load_rank_weights(model, resume_from_checkpoint, payload)
@@ -2409,7 +2473,7 @@ def ep_trainer_setup(trainer):
         if checkpoint is None:
             return None
         if mode_of(checkpoint) == "portable":
-            _tpn()._load_portable_optimizer(model, trainer.optimizer, checkpoint)
+            _tpn()._load_portable_optimizer(model, trainer.optimizer, checkpoint, trainer = trainer)
         else:
             _load_rank_optimizer(
                 model,
@@ -2445,7 +2509,9 @@ def ep_trainer_setup(trainer):
         # its slices of the adapter when the best checkpoint was written on another layout (before a resume).
         best = trainer.state.best_model_checkpoint
         if mode_of(best) == "portable":
-            portable_resume.portable_load_weights(model, best)
+            portable_resume.portable_load_weights(
+                model, best, lambda saved: _float32_lora_for(model, saved)
+            )
         else:
             _load_rank_weights(model, best, rank_payload(best, weights = True))
 

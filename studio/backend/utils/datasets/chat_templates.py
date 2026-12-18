@@ -4,7 +4,7 @@
 import json
 import warnings as python_warnings
 
-from .cells import cell_text, content_text, only_text_parts
+from .cells import cell_text, content_text, only_text_parts, system_cells
 from .format_detection import detect_dataset_format, detect_multimodal_dataset, detect_custom_format_heuristic
 from .iterable import is_streaming_dataset
 from .model_mappings import MODEL_TO_TEMPLATE_MAPPER
@@ -805,9 +805,7 @@ def apply_chat_template_to_dataset(
             instructions = examples["instruction"]
             n = len(instructions)
             inputs = examples["input"] if "input" in examples else [""] * n
-            systems = examples.get("system")
-            if systems is None:
-                systems = [None] * n
+            systems = system_cells(examples, n)
             for instruction, input_, output, system in zip(
                 instructions, inputs, examples["output"], systems
             ):
@@ -897,7 +895,7 @@ def apply_chat_template_to_dataset(
 
         def _format_chatml(examples):
             convos = examples[chat_column]
-            systems = examples.get("system") or [None] * len(convos)
+            systems = system_cells(examples, len(convos))
             row_tools = examples.get("tools") or [None] * len(convos)
             texts = []
             row_errors = []

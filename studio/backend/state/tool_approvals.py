@@ -5,6 +5,7 @@
 
 import os
 import secrets
+import sqlite3
 import threading
 from typing import Optional
 
@@ -58,6 +59,11 @@ TOOL_UNATTENDED_MESSAGE = (
 
 # On the slot, not the return value: tests patch wait_tool_decision with fakes returning bare
 # "allow"/"deny".
+DECISION_CONNECTION_CHANGED = "connection_changed"
+CONNECTION_CHANGED_MESSAGE = (
+    "This tool call was cancelled because the connected account or server changed. "
+    "Review the connection before requesting a new approval."
+)
 DECISION_ANSWERED = "answered"
 DECISION_CANCELLED = "cancelled"
 DECISION_EXPIRED = "expired"
@@ -72,6 +78,8 @@ def decision_reason(slot) -> Optional[str]:
 
 
 def denied_tool_message(reason) -> str:
+    if reason == DECISION_CONNECTION_CHANGED:
+        return CONNECTION_CHANGED_MESSAGE
     if reason == DECISION_EXPIRED:
         return TOOL_APPROVAL_EXPIRED_MESSAGE
     if reason == DECISION_UNATTENDED:
@@ -130,7 +138,12 @@ def new_approval_id() -> str:
     return secrets.token_urlsafe(16)
 
 
-def begin_tool_decision(session_id, approval_id) -> dict:
+def begin_tool_decision(
+    session_id,
+    approval_id,
+    *,
+    google_preview = None,
+) -> dict:
     """Register a pending decision slot and return it. Call this *before* yielding the ``tool_start`` event so the waiter always exists by the time the user's confirmation can arrive."""
     from utils.account_context import current_account_id
 
@@ -142,9 +155,51 @@ def begin_tool_decision(session_id, approval_id) -> dict:
         # Filled in by wait_tool_decision; read back with decision_reason().
         "reason": None,
     }
+    if google_preview is not None:
+        slot["google_preview"] = google_preview
     with _lock:
         _pending[approval_id] = slot
     return slot
+
+
+def google_approval_preview(approval_id, session_id):
+    from utils.account_context import current_account_id
+    with _lock:
+        slot = _pending.get(approval_id)
+        if (
+            slot
+            and slot["account_id"] == current_account_id()
+            and slot["session"] == session_id
+            and not slot["event"].is_set()
+            and slot["reason"] is None
+        ):
+            return slot.get("google_preview")
+    return None
+
+
+def _current_connection(key: str) -> bytes:
+    from storage import mcp_servers_db
+    try:
+        row = mcp_servers_db.get_server_for_tool(key)
+    except sqlite3.Error:
+        return b""
+    return mcp_servers_db.approval_identity(row) if row else b""
+
+
+def bind_mcp_approval(slot, tool_name: str) -> Optional[bytes]:
+    if not isinstance(slot, dict) or not tool_name.startswith("mcp__"):
+        return None
+    key = tool_name.split("__", 2)[1]
+    identity = _current_connection(key)
+    slot["mcp_connection"] = (key, identity)
+    return identity
+
+
+def _connection_changed(slot) -> bool:
+    if not isinstance(slot, dict) or "mcp_connection" not in slot:
+        return False
+    key, identity = slot["mcp_connection"]
+    return not identity or _current_connection(key) != identity
 
 
 def note_host_access(approval_id, tool_name, arguments) -> None:
@@ -202,7 +257,7 @@ def wait_tool_decision(
             return verdict
         # Under the resolver's lock: an Allow committed first wins, else the resolver sees the reason and refuses.
         with _lock:
-            if slot["event"].is_set():
+            if reason != DECISION_CONNECTION_CHANGED and slot["event"].is_set():
                 verdict, reason = slot["decision"] or "deny", DECISION_ANSWERED
             slot["reason"] = reason
         return verdict
@@ -215,6 +270,8 @@ def wait_tool_decision(
         total = 0.0
         last_renew: Optional[float] = None
         while not slot["event"].wait(timeout = 0.5):
+            if _connection_changed(slot):
+                return _settle("deny", DECISION_CONNECTION_CHANGED)
             if cancel_event is not None and cancel_event.is_set():
                 return _settle("deny", DECISION_CANCELLED)
             waited += 0.5
@@ -242,6 +299,10 @@ def wait_tool_decision(
                         pass
             elif waited >= _PARK_TIMEOUT_S:
                 return _settle("deny", DECISION_EXPIRED)
+        if slot.get("reason") == DECISION_CONNECTION_CHANGED or (
+            slot["decision"] == "allow" and _connection_changed(slot)
+        ):
+            return _settle("deny", DECISION_CONNECTION_CHANGED)
         return _settle(slot["decision"] or "deny", DECISION_ANSWERED)
     finally:
         with _lock:
@@ -286,6 +347,7 @@ def resolve_tool_decision(
     session_id = None,
     *,
     full_access = False,
+    google_approval = False,
 ) -> bool:
     """Record the user's "allow"/"deny" decision and unblock the loop. Returns ``True`` if a pending call matched, ``False`` otherwise (a stale or duplicate confirmation, or a session-scope mismatch). The first decision wins: once a slot's event is set, a later confirmation for the same id is rejected without mutating the recorded decision, so an Allow can never be flipped to Deny in the window before the waiter reads ``slot["decision"]`` and pops the slot."""
     if not approval_id:
@@ -300,9 +362,16 @@ def resolve_tool_decision(
 
         if (
             slot.get("account_id") != current_account_id()
+            # A remembered general approval must never answer a Google prompt.
+            or ("google_preview" in slot) != google_approval
             or slot["event"].is_set()
             or slot.get("reason") is not None
         ):
+            return False
+        if decision == "allow" and _connection_changed(slot):
+            slot["decision"] = "deny"
+            slot["reason"] = DECISION_CONNECTION_CHANGED
+            slot["event"].set()
             return False
         if full_access:
             permissions = slot.get("permission_upgrade")

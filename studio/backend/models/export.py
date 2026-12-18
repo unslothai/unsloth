@@ -287,6 +287,12 @@ class ExportCommonOptions(BaseModel):
     )
 
 
+# compressed_method that exports a QAT run's checkpoint in its trained scheme.
+QAT_EXPORT_METHOD = "qat"
+# REAP merges the adapter into the base, which leaves no LoRA for the QAT export to re-apply QAT to.
+_QAT_REAP_REFUSAL = "The trained QAT scheme export cannot be combined with REAP expert pruning."
+
+
 class ExportMergedModelRequest(ExportCommonOptions):
     """Request for exporting a merged PEFT model."""
 
@@ -305,7 +311,9 @@ class ExportMergedModelRequest(ExportCommonOptions):
         description = "Optional quantized-export alias. Either a compressed-tensors scheme "
         "(e.g. 'fp8', 'fp8_static', 'w8a8', 'w4a16', 'mxfp4', 'mxfp8', 'nvfp4' - NVIDIA only) "
         "from unsloth.save COMPRESSED_EXPORT_SCHEMES, or a portable torchao alias "
-        "('torchao_fp8', 'torchao_int8') from TORCHAO_EXPORT_SCHEMES that needs no NVIDIA GPU. "
+        "('torchao_fp8', 'torchao_int8') from TORCHAO_EXPORT_SCHEMES that needs no NVIDIA GPU, "
+        "or 'qat': a LoRA checkpoint of a Studio QAT run, quantized with torchao in the scheme it "
+        "trained with (written to '<save_directory>-torchao'). "
         "When set, it overrides format_type. Lets the export UI expose the full set of formats "
         "beyond the quick buttons.",
     )
@@ -317,6 +325,13 @@ class ExportMergedModelRequest(ExportCommonOptions):
     reap: Optional[ReapOptions] = Field(
         None, description = "Prune MoE experts with REAP before exporting (off when omitted)."
     )
+
+    @field_validator("reap")
+    @classmethod
+    def _qat_without_reap(cls, reap, info):
+        if reap is not None and info.data.get("compressed_method") == QAT_EXPORT_METHOD:
+            raise ValueError(_QAT_REAP_REFUSAL)
+        return reap
 
 
 class ExportBaseModelRequest(ExportCommonOptions):
@@ -468,6 +483,16 @@ class ExportRunRequest(BaseModel):
         None,
         description = "Returned unchanged in the run's status, so a page that reloads can label the run.",
     )
+
+    @field_validator("gguf")
+    @classmethod
+    def _qat_without_reap(cls, gguf, info):
+        merged = info.data.get("merged") or []
+        if getattr(gguf, "reap", None) is not None and any(
+            b.compressed_method == QAT_EXPORT_METHOD for b in merged
+        ):
+            raise ValueError(_QAT_REAP_REFUSAL)
+        return gguf
 
 
 class LlmCompressorExportProbeResponse(BaseModel):

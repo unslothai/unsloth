@@ -93,6 +93,82 @@ def test_enabled_intent_blocks_only_selected_launch_path(
     assert pending["block_reason"] == (expected_block or "admin_password_change_required")
 
 
+def test_only_a_failed_launch_tunnel_whose_connector_is_gone_can_be_retried(monkeypatch):
+    _shared_setup_1(monkeypatch)
+    tunnel = {
+        "state": "error",
+        "url": None,
+        "error": cloudflare_tunnel.RATE_LIMITED_ERROR,
+        "managed_by": "launch",
+        "stop_pending": False,
+    }
+    monkeypatch.setattr(cloudflare_tunnel, "get_studio_tunnel_status", lambda: dict(tunnel))
+    monkeypatch.setattr(cloudflare_tunnel, "get_studio_tunnel_control_token", lambda: (1, 0))
+
+    def _status(**over):
+        return remote_access.remote_access_status(
+            _state(**{"intent": "enabled", "launch_managed": True, **over})
+        )
+
+    failed = _status()
+    assert failed["managed_by"] == "launch" and failed["error"] == tunnel["error"]
+    assert failed["block_reason"] is None
+    assert failed["can_start"] is True and failed["can_stop"] is False
+
+    for change in (
+        {"state": "starting", "error": None},
+        {"state": "online", "error": None, "url": "https://live.trycloudflare.com"},
+        {"stop_pending": True, "error": "cloudflared could not be stopped"},
+    ):
+        saved = dict(tunnel)
+        tunnel.update(change)
+        held = _status()
+        assert held["block_reason"] == "launch_managed", change
+        assert held["can_start"] is False and held["can_stop"] is False, change
+        tunnel.clear()
+        tunnel.update(saved)
+
+    for over, block in (
+        ({"intent": "disabled"}, "explicitly_disabled"),
+        ({"is_colab": True}, "colab"),
+    ):
+        assert _status(**over)["block_reason"] == block
+        assert _status(**over)["can_start"] is False
+    monkeypatch.setattr(remote_access, "_admin_password_ready", lambda: False)
+    pending = _status()
+    assert pending["block_reason"] == "admin_password_change_required"
+    assert pending["can_start"] is False
+
+
+def test_a_launch_retry_in_flight_reports_the_launch_as_owner(monkeypatch):
+    _shared_setup_1(monkeypatch)
+    hold = threading.Event()
+    retry = threading.Thread(target = hold.wait, daemon = True)
+    retry.start()
+    monkeypatch.setattr(remote_access, "_start_worker", retry)
+    monkeypatch.setattr(remote_access, "_start_worker_admission", (1, 0))
+    monkeypatch.setattr(
+        cloudflare_tunnel,
+        "get_studio_tunnel_status",
+        lambda: {
+            "state": "error",
+            "url": None,
+            "error": cloudflare_tunnel.RATE_LIMITED_ERROR,
+            "managed_by": "launch",
+            "stop_pending": False,
+        },
+    )
+    monkeypatch.setattr(cloudflare_tunnel, "get_studio_tunnel_control_token", lambda: (1, 0))
+    try:
+        status = remote_access.remote_access_status(_state(intent = "enabled", launch_managed = True))
+        assert (status["state"], status["managed_by"]) == ("starting", "launch")
+        assert status["block_reason"] == "launch_managed"
+        assert status["can_start"] is False and status["can_stop"] is False
+    finally:
+        hold.set()
+        retry.join(1)
+
+
 def test_failed_stop_remains_retryable(monkeypatch):
     _shared_setup_1(monkeypatch)
     monkeypatch.setattr(
@@ -298,6 +374,7 @@ def test_management_rejects_api_keys():
         "stop_remote_access_route",
         "update_remote_access_auto_start",
         "update_remote_access_allow",
+        "restart_remote_access_route",
     } <= gated.keys()
     assert all(
         gated.values()
@@ -515,3 +592,221 @@ def test_streaming_is_not_advertised_while_a_quick_tunnel_carries_the_traffic(mo
         lambda: _status("https://live.trycloudflare.com"),
     )
     assert remote_access.remote_access_status(_state())["streaming_supported"] is False
+
+
+@pytest.fixture
+def tunnel_globals(monkeypatch):
+    for name in (
+        "_active_tunnel",
+        "_tunnel_state",
+        "_tunnel_url",
+        "_tunnel_owner",
+        "_tunnel_error",
+        "_shutdown_requested",
+        "_tunnel_generation",
+        "_accepting_starts",
+    ):
+        monkeypatch.setattr(cloudflare_tunnel, name, getattr(cloudflare_tunnel, name))
+    monkeypatch.setattr(cloudflare_tunnel, "_detached_tunnels", [])
+    monkeypatch.setattr(cloudflare_tunnel, "_HANDOFF_CLOSE_GRACE", 0.05)
+
+
+class _Connector:
+    def __init__(self, url):
+        self.url = url
+        self.stopped = threading.Event()
+
+    def is_running(self):
+        return not self.stopped.is_set()
+
+    def stop(self):
+        self.stopped.set()
+        return True
+
+
+def _online(connector):
+    cloudflare_tunnel._active_tunnel = connector
+    cloudflare_tunnel._tunnel_state = "online"
+    cloudflare_tunnel._tunnel_url = connector.url
+    cloudflare_tunnel._tunnel_owner = "settings"
+    cloudflare_tunnel._tunnel_error = None
+    cloudflare_tunnel._shutdown_requested = False
+    cloudflare_tunnel._accepting_starts = True
+
+
+def _admission():
+    return (cloudflare_tunnel._tunnel_lifecycle, cloudflare_tunnel._tunnel_generation)
+
+
+def test_a_rate_limited_launch_tunnel_is_retried_by_hand_and_stays_launch_managed(
+    tunnel_globals, monkeypatch
+):
+    _shared_setup_1(monkeypatch)
+    monkeypatch.setattr(remote_access, "_start_worker_admission", None)
+    attempts = []
+
+    class _Cloudflared:
+        def __init__(
+            self,
+            port,
+            binary,
+            protocol = None,
+            origin_host = "localhost",
+        ):
+            attempts.append((port, origin_host))
+            self.origin_host = origin_host
+            self.url = None
+
+        def start(self):
+            if len(attempts) > 1:
+                self.url = "https://retried.trycloudflare.com"
+
+        def wait_for_ready(self, timeout):
+            return self.url
+
+        def output_tail(self):
+            return "" if self.url else "failed with status 429 Too Many Requests"
+
+        def stop(self):
+            return True
+
+    monkeypatch.setattr(cloudflare_tunnel, "CloudflareTunnel", _Cloudflared)
+    monkeypatch.setattr(cloudflare_tunnel, "ensure_cloudflared", lambda: "/bin/cloudflared")
+    monkeypatch.setattr(cloudflare_tunnel, "verify_public_url", lambda _url: True)
+    monkeypatch.setattr(cloudflare_tunnel, "_wait_before_retry", lambda _d: pytest.fail("retried"))
+    cloudflare_tunnel.open_studio_tunnel_lifecycle()
+    state = _state(intent = "enabled", launch_managed = True)
+    try:
+        launched = cloudflare_tunnel.start_studio_tunnel(
+            8888, managed_by = "launch", origin_host = "127.0.0.1"
+        )
+        assert launched is None and len(attempts) == 1
+        monkeypatch.setattr(remote_access, "get_remote_access_auto_start", lambda: True)
+        assert remote_access.maybe_auto_start_remote_access(state) is False
+        failed = remote_access.remote_access_status(state)
+        assert (failed["state"], failed["managed_by"]) == ("error", "launch")
+        assert failed["error"] == cloudflare_tunnel.RATE_LIMITED_ERROR
+        assert failed["can_start"] is True
+
+        remote_access.start_remote_access(state)
+        remote_access._start_worker.join(5)
+        assert attempts == [(8888, "127.0.0.1")] * 2
+        status = remote_access.remote_access_status(state)
+        assert (status["state"], status["managed_by"]) == ("online", "launch")
+        assert status["url"] == "https://retried.trycloudflare.com"
+        assert status["block_reason"] == "launch_managed"
+        assert status["can_start"] is False and status["can_stop"] is False
+        with pytest.raises(RuntimeError, match = "launch_managed"):
+            remote_access.stop_remote_access(state)
+        with pytest.raises(RuntimeError, match = "launch_managed"):
+            remote_access.restart_remote_access(state)
+    finally:
+        cloudflare_tunnel.stop_studio_tunnel()
+
+
+def test_handoff_publishes_the_new_url_and_closes_the_old_connector_after_the_grace(
+    tunnel_globals, monkeypatch
+):
+    old, new = _Connector("http://old"), _Connector("http://new")
+    _online(old)
+
+    def start(*_a, **_k):
+        assert not old.stopped.is_set() and cloudflare_tunnel._active_tunnel is None
+        _online(new)
+        return new.url
+
+    monkeypatch.setattr(cloudflare_tunnel, "start_studio_tunnel", start)
+    url = cloudflare_tunnel.handoff_studio_tunnel(9, admission = _admission(), origin_host = "h")
+    assert url == "http://new" and not old.stopped.is_set()
+    monkeypatch.setattr(cloudflare_tunnel, "start_studio_tunnel", lambda *_a, **_k: pytest.fail())
+    assert (
+        cloudflare_tunnel.handoff_studio_tunnel(9, admission = _admission(), origin_host = "h") is None
+    )
+    assert old.stopped.wait(2)
+    assert cloudflare_tunnel._active_tunnel is new and not new.stopped.is_set()
+
+
+@pytest.mark.parametrize("touched", [False, True])
+def test_a_failed_replacement_puts_the_serving_connector_back(tunnel_globals, monkeypatch, touched):
+    old = _Connector("http://old")
+    _online(old)
+
+    def start(*_a, **_k):
+        if touched:
+            cloudflare_tunnel._tunnel_state = "error"
+            cloudflare_tunnel._tunnel_url = None
+            cloudflare_tunnel._tunnel_error = "cloudflared did not produce a URL"
+
+    monkeypatch.setattr(cloudflare_tunnel, "start_studio_tunnel", start)
+    assert (
+        cloudflare_tunnel.handoff_studio_tunnel(9, admission = _admission(), origin_host = "h") is None
+    )
+    status = cloudflare_tunnel.get_studio_tunnel_status()
+    assert cloudflare_tunnel._active_tunnel is old and status["state"] == "online"
+    assert status["url"] == "http://old" and not old.stopped.is_set()
+
+
+def test_a_connector_that_died_during_a_failed_handoff_is_not_put_back(tunnel_globals, monkeypatch):
+    old = _Connector("http://old")
+    _online(old)
+    monkeypatch.setattr(
+        cloudflare_tunnel, "start_studio_tunnel", lambda *_a, **_k: old.stopped.set()
+    )
+
+    assert (
+        cloudflare_tunnel.handoff_studio_tunnel(9, admission = _admission(), origin_host = "h") is None
+    )
+    assert cloudflare_tunnel._active_tunnel is None
+    assert cloudflare_tunnel.get_studio_tunnel_status()["state"] == "error"
+
+
+def test_a_stale_restart_leaves_the_newer_tunnel_alone(tunnel_globals, monkeypatch):
+    live = _Connector("http://new")
+    _online(live)
+    monkeypatch.setattr(cloudflare_tunnel, "start_studio_tunnel", lambda *_a, **_k: pytest.fail())
+    stale = (cloudflare_tunnel._tunnel_lifecycle, cloudflare_tunnel._tunnel_generation - 1)
+
+    assert cloudflare_tunnel.handoff_studio_tunnel(9, admission = stale, origin_host = "h") is None
+    assert cloudflare_tunnel._active_tunnel is live and not live.stopped.is_set()
+
+
+@pytest.mark.parametrize("state", ["online", "stopping"])
+def test_stop_also_stops_a_connector_a_restart_set_aside(tunnel_globals, state):
+    aside = _Connector("http://old")
+    cloudflare_tunnel._active_tunnel = None
+    cloudflare_tunnel._tunnel_state = state
+    cloudflare_tunnel._detached_tunnels.append(aside)
+
+    cloudflare_tunnel.stop_studio_tunnel()
+    assert aside.stopped.wait(2)
+    assert cloudflare_tunnel._detached_tunnels == []
+
+
+def test_restart_only_hands_off_an_online_unblocked_tunnel(monkeypatch):
+    status = {"state": "online", "can_stop": True, "block_reason": None, "error": None, "url": "u"}
+    handoffs = []
+    monkeypatch.setattr(remote_access, "remote_access_status", lambda _s: dict(status))
+    monkeypatch.setattr(cloudflare_tunnel, "capture_studio_tunnel_start_admission", lambda: (1, 1))
+    monkeypatch.setattr(remote_access, "_settings_tunnel_origin", lambda _s: (8888, "127.0.0.1"))
+    monkeypatch.setattr(
+        cloudflare_tunnel,
+        "handoff_studio_tunnel",
+        lambda port, **kw: handoffs.append((port, kw)) or "https://new",
+    )
+
+    assert remote_access.restart_remote_access(_state())["state"] == "online"
+    assert handoffs == [(8888, {"admission": (1, 1), "origin_host": "127.0.0.1"})]
+
+    for change, error in (
+        ({"block_reason": "admin_password_change_required"}, "admin_password_change_required"),
+        ({"state": "error", "can_stop": False}, "not_online"),
+    ):
+        status.update(change)
+        with pytest.raises(RuntimeError, match = error):
+            remote_access.restart_remote_access(_state())
+        status.update(state = "online", can_stop = True, block_reason = None)
+    assert len(handoffs) == 1
+
+    monkeypatch.setattr(cloudflare_tunnel, "handoff_studio_tunnel", lambda *_a, **_k: None)
+    with pytest.raises(RuntimeError, match = "restart_failed"):
+        remote_access.restart_remote_access(_state())

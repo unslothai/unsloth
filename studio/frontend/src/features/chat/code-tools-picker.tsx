@@ -45,11 +45,20 @@ export function CodeToolsPill({
   disabled,
   onToggle,
   side = "bottom",
+  /**
+   * Whether the pill runs Unsloth's local tools on this connection. On a
+   * provider with its own sandbox the pill runs the provider's hosted
+   * `code_execution` instead, which the picker deliberately cannot select:
+   * picking a local tool there must not turn the pill (and hosted execution)
+   * on as a side effect. Defaults to true for the local composer surfaces.
+   */
+  pickerEnablesPill = true,
 }: {
   active: boolean;
   disabled: boolean;
   onToggle: () => void;
   side?: "top" | "bottom";
+  pickerEnablesPill?: boolean;
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
@@ -122,7 +131,7 @@ export function CodeToolsPill({
               onSelect={(event) => {
                 event.preventDefault();
                 toggleTool(name);
-                if (!active) onToggle();
+                if (!active && pickerEnablesPill) onToggle();
               }}
               aria-label={t(
                 on ? "chatComposer.toolDisable" : "chatComposer.toolEnable",

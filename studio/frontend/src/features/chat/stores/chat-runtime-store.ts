@@ -50,6 +50,7 @@ import {
 import { toast } from "@/lib/toast";
 import { DRAFT_N_MAX_SPEC_TYPES } from "@/lib/speculative-modes";
 import { create } from "zustand";
+import { useCreateImageStore } from "./create-image-store";
 import { getChatSettings } from "../api/chat-settings-api";
 import {
   type CpuFallbackReason,
@@ -72,6 +73,7 @@ import {
   RECOMMENDED_SAMPLING_KEYS,
   type PresetOwnedParams,
   getPresetOwnedParams,
+  isSamePresetConfig,
   isRecommendedSamplingKey,
   getPresetSource,
 } from "../presets/preset-policy";
@@ -94,6 +96,7 @@ import {
   externalServedWindowPending,
   getExternalMaxOutputTokens,
   kimiSearchExcludesThinking,
+  providerHostsCodeExecution,
   resolveExternalReasoningEffort,
 } from "../provider-capabilities";
 import {
@@ -139,6 +142,8 @@ import { DEFAULT_AUTO_COMPACT_ENABLED } from "../utils/auto-compaction";
 import { DEFAULT_KEEP_RUNNING_WHEN_TAB_CLOSED } from "../utils/keep-running-when-tab-closed";
 import { preserveThinkingDefaultFromLoad } from "../lib/resolve-preserve-thinking-default";
 import {
+  MAX_CHAT_MCP_SERVERS,
+  boundedMcpServerIds,
   THREAD_SAMPLING_EDIT_MARKERS,
   THREAD_SCOPED_PARAM_KEYS,
   THREAD_SCOPED_SETTING_KEYS,
@@ -193,7 +198,6 @@ export {
 export const CHAT_REASONING_ENABLED_KEY = "unsloth_chat_reasoning_enabled";
 export const CHAT_TOOLS_ENABLED_KEY = "unsloth_chat_tools_enabled";
 export const CHAT_CODE_TOOLS_ENABLED_KEY = "unsloth_chat_code_tools_enabled";
-export const CHAT_IMAGE_TOOLS_ENABLED_KEY = "unsloth_chat_image_tools_enabled";
 export const CHAT_DEEP_RESEARCH_ENABLED_KEY =
   "unsloth_chat_deep_research_enabled";
 export const CHAT_DEEP_RESEARCH_WEBSITE_POLICY_KEY =
@@ -549,6 +553,9 @@ const SETTINGS_DEBOUNCE_MS = 400;
 let pendingPatch: SettingsPatch = {};
 let pendingTimer: ReturnType<typeof setTimeout> | null = null;
 let inflightFlush: Promise<void> = Promise.resolve();
+// Flushes run serially. A newer edit may arrive while the current request
+// is pending, so prune its potential retry along with the debounced patch.
+let retryCandidate: SettingsPatch | null = null;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -560,7 +567,15 @@ const ATOMIC_SETTING_KEYS = new Set<string>(["ragSource"]);
 // Merged one level deeper so two edits to different fields in one debounce both survive.
 const NESTED_MAP_SETTING_KEYS = new Set<string>(["inferenceParamsByModel"]);
 
+// Track automatic MCP cap writes separately from explicit slider choices,
+// including copies made for retries. No metadata goes into the request.
+const automaticMcpCaps = new WeakSet<SettingsPatch>();
+
 function mergePatch(into: SettingsPatch, more: SettingsPatch): void {
+  if (more.maxToolCallsPerMessage !== undefined) {
+    if (automaticMcpCaps.has(more)) automaticMcpCaps.add(into);
+    else automaticMcpCaps.delete(into);
+  }
   // The server forgets before it merges, so an older queued edit to a forgotten key goes too.
   const forget = more.forgetInferenceParamsByModel;
   if (forget) {
@@ -615,23 +630,66 @@ const CROSS_WINDOW_SETTINGS = [
     "researchModelTimeoutSeconds",
     (raw: string) => (isSupportedResearchModelTimeout(Number(raw)) ? Number(raw) : DEFAULT_RESEARCH_MODEL_TIMEOUT_SECONDS),
   ],
+  [CHAT_TOOLS_ENABLED_KEY, "toolsEnabled", (raw: string) => raw === "true"],
+  [CHAT_CODE_TOOLS_ENABLED_KEY, "codeToolsEnabled", (raw: string) => raw === "true"],
+  [CHAT_WEB_FETCH_TOOLS_ENABLED_KEY, "webFetchToolsEnabled", (raw: string) => raw === "true"],
+  [CHAT_DEEP_RESEARCH_ENABLED_KEY, "deepResearchEnabled", (raw: string) => raw === "true"],
+  [CHAT_MCP_ENABLED_KEY, "mcpEnabledForChat", (raw: string) => raw === "true"],
 ] as const;
+
+const CROSS_WINDOW_PARAMS_EDIT = "inferenceParams";
 
 // Edits only: a settings load also rewrites the value keys, with whatever the server had when it answered.
 export const CROSS_WINDOW_EDIT_KEY = "unsloth_chat_cross_window_setting_edit";
+
+// Storage notifications can arrive after this tab has already edited the same
+// key. Read the last published counter synchronously, and use the nonce to
+// break ties when two writers read it concurrently.
+type EditOrder = { revision: number; nonce: number };
+const lastEditByKey = new Map<string, EditOrder>();
+let editClock = 0;
+
+function acceptEdit(key: string, order: EditOrder | undefined): boolean {
+  if (!order) return true; // Older Studio tabs sent only a nonce.
+  editClock = Math.max(editClock, order.revision);
+  const last = lastEditByKey.get(key);
+  if (last && (last.revision > order.revision ||
+      (last.revision === order.revision && last.nonce >= order.nonce))) return false;
+  lastEditByKey.set(key, order);
+  return true;
+}
+
+function observeEditClock(): void {
+  try {
+    const previous = JSON.parse(readStorageValue(CROSS_WINDOW_EDIT_KEY) ?? "null");
+    if (Number.isSafeInteger(previous?.revision)) editClock = Math.max(editClock, previous.revision);
+  } catch {
+    // A malformed previous edit must not block a new one.
+  }
+}
+
+function nextEditOrder(keys: string[]): EditOrder {
+  observeEditClock();
+  const order = { revision: ++editClock, nonce: Math.random() };
+  for (const key of keys) acceptEdit(key, order);
+  return order;
+}
 
 async function flushSettingsPatch(keepalive = false): Promise<void> {
   if (Object.keys(pendingPatch).length === 0) return;
   const patch = pendingPatch;
   pendingPatch = {};
+  retryCandidate = { ...patch };
+  if (automaticMcpCaps.has(patch)) automaticMcpCaps.add(retryCandidate);
   try {
     await savePersistedChatSettingsPatch(patch, { keepalive });
   } catch (error) {
     // extra="forbid" refuses the whole body on one bad field; drop the fields the server named.
     const { patch: retryable, progressed } = retryablePatchAfterFailure(
-      patch,
+      retryCandidate,
       error,
     );
+    if (automaticMcpCaps.has(retryCandidate)) automaticMcpCaps.add(retryable);
     const retryPatch: SettingsPatch = {};
     mergePatch(retryPatch, retryable);
     mergePatch(retryPatch, pendingPatch);
@@ -640,6 +698,8 @@ async function flushSettingsPatch(keepalive = false): Promise<void> {
     if (progressed && !keepalive && Object.keys(pendingPatch).length > 0) {
       scheduleSettingsFlush();
     }
+  } finally {
+    retryCandidate = null;
   }
 }
 
@@ -811,10 +871,6 @@ const MIRRORED_SETTINGS = {
     storageKey: CHAT_CODE_TOOLS_ENABLED_KEY,
     ...BOOLEAN_SETTING,
   },
-  imageToolsEnabled: {
-    storageKey: CHAT_IMAGE_TOOLS_ENABLED_KEY,
-    ...BOOLEAN_SETTING,
-  },
   webFetchToolsEnabled: {
     storageKey: CHAT_WEB_FETCH_TOOLS_ENABLED_KEY,
     ...BOOLEAN_SETTING,
@@ -923,6 +979,7 @@ function mirrorSettingToBackend(key: string, raw: string): void {
 
 function drainPreHydrationPatch(): void {
   if (!preHydrationPatch) return;
+  if (!useChatRuntimeStore.getState().rememberParamsPerModel) delete preHydrationPatch.inferenceParamsByModel;
   mergePatch(pendingPatch, preHydrationPatch);
   preHydrationPatch = null;
 }
@@ -931,30 +988,46 @@ function flushPreHydrationSettings(): void {
   if (!preHydrationPatch) return;
   const patch = preHydrationPatch;
   preHydrationPatch = null;
+  if (!useChatRuntimeStore.getState().rememberParamsPerModel) delete patch.inferenceParamsByModel;
   saveSettingsPatch(patch);
 }
 
-function persistGlobalSetting(key: string, raw: string): void {
-  const changed = readStorageValue(key) !== raw;
+function persistGlobalSetting(
+  key: string, raw: string, pillChanged = false, publish = true, checkpoint?: string,
+): void {
+  const changed = pillChanged || readStorageValue(key) !== raw;
   if (!mirroredSettingsHydrated || changed) {
     mirrorSettingToBackend(key, raw);
   }
   writeStorageValue(key, raw);
-  if (changed && CROSS_WINDOW_SETTINGS.some(([crossKey]) => crossKey === key)) {
-    writeStorageValue(CROSS_WINDOW_EDIT_KEY, JSON.stringify({ key, raw, nonce: Math.random() }));
+  if (publish && changed && CROSS_WINDOW_SETTINGS.some(([crossKey]) => crossKey === key)) {
+    // A mode change owns its conflicting pills even if their cached strings
+    // are already false and no separate storage notification is emitted.
+    const pill = MODEL_PILL_BY_STORAGE_KEY.get(key);
+    const affected = pill && changedPills(pill, raw === "true");
+    const keys = affected
+      ? MODEL_PILL_KEYS.filter((field) => field in affected).map((field) => MIRRORED_SETTINGS[field].storageKey)
+      : [key];
+    writeStorageValue(CROSS_WINDOW_EDIT_KEY, JSON.stringify({ key, raw, checkpoint, ...nextEditOrder(keys) }));
   }
 }
 
 function persistSetting(key: string, raw: string): void {
   if (MODEL_PILL_STORAGE_KEYS.has(key) && !savingSideEffect) rememberModelPill(key, raw === "true");
   const mirrored = MIRRORED_SETTING_BY_STORAGE_KEY.get(key);
-  const writeGlobal = () => persistGlobalSetting(key, raw);
+  // Model memory can restore a different choice from the cached installation default.
+  const pill = MODEL_PILL_BY_STORAGE_KEY.get(key);
+  const pillChanged = pill !== undefined && useChatRuntimeStore.getState()[pill] !== (raw === "true");
+  // A held edit can run after the side-effect guard has been reset.
+  const publish = !savingSideEffect;
+  const checkpoint = pill ? useChatRuntimeStore.getState().params.checkpoint : undefined;
+  const writeGlobal = () => persistGlobalSetting(key, raw, pillChanged, publish, checkpoint);
   if (
     mirrored &&
     captureThreadScopedEdit(
       mirrored.field,
       writeGlobal,
-      isClampedPillKey(mirrored.field) ? raw === "true" : undefined,
+      pill !== undefined ? raw === "true" : undefined,
     )
   ) {
     return;
@@ -1005,9 +1078,37 @@ function readThreadScopedSettings(
   return sanitizeThreadScopedSettings(source);
 }
 
+function appSelectionOwnsPill(state: ChatRuntimeStore, key: string): boolean {
+  return state.mcpChatServerIds !== undefined &&
+    (key === "mcpEnabledForChat" || (key === "deepResearchEnabled" && state.mcpEnabledForChat));
+}
+
+function clearDraftChatSettings(state: ChatRuntimeStore): Partial<ChatRuntimeStore> {
+  const cleared: Partial<ChatRuntimeStore> = {
+    codexFastMode: false,
+    mcpChatServerIds: undefined,
+    mcpChatEpoch: state.mcpChatEpoch + 1,
+  };
+  if (threadScopedSettingsThreadId === null && state.mcpChatServerIds) {
+    const checkpoint = state.params.checkpoint;
+    const remembered = loadModelPills()[checkpoint];
+    cleared.mcpEnabledForChat = remembered?.mcpEnabledForChat ?? installationPill(checkpoint, "mcpEnabledForChat");
+    cleared.deepResearchEnabled = !cleared.mcpEnabledForChat && state.permissionMode !== "full" &&
+      !isPillClampedOff(state, "deepResearchEnabled") &&
+      (remembered?.deepResearchEnabled ?? installationPill(checkpoint, "deepResearchEnabled"));
+  }
+  return cleared;
+}
+
 /** The defaults new chats fall back to: an NPU model's forced-off pills are not the installation's. */
 function readInstallationDefaults(state: ChatRuntimeStore): ThreadScopedSettings {
   const settings = readThreadScopedSettings(state);
+  settings.codexFastMode = false;
+  if (state.mcpChatServerIds) {
+    settings.mcpEnabledForChat = loadOptionalBool(CHAT_MCP_ENABLED_KEY) ?? false;
+    settings.deepResearchEnabled = loadBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
+    delete settings.mcpChatServerIds;
+  }
   if (npuPillDefault(state.params.checkpoint, "toolsEnabled") === undefined) return settings;
   const out: Record<string, unknown> = { ...settings };
   for (const key of ["toolsEnabled", "codeToolsEnabled"] as const) {
@@ -1233,7 +1334,6 @@ function reasoningEffortOnRecord(): ReasoningEffort | undefined {
 const CLAMPED_PILL_KEYS = [
   "toolsEnabled",
   "codeToolsEnabled",
-  "imageToolsEnabled",
   "webFetchToolsEnabled",
   "deepResearchEnabled",
 ] as const;
@@ -1367,9 +1467,6 @@ function isPillClampedOff(
   > = {
     toolsEnabled: state.supportsTools || state.supportsBuiltinWebSearch,
     codeToolsEnabled: state.supportsTools || state.supportsBuiltinCodeExecution,
-    // Capability, not readiness: the image model coming and going must not drop a chat's Images pref.
-    imageToolsEnabled:
-      state.supportsBuiltinImageGeneration || state.supportsTools,
     webFetchToolsEnabled: state.supportsBuiltinWebFetch,
   };
   return !capable[key];
@@ -1384,7 +1481,7 @@ type LocalMediaToolState = Pick<
 >;
 
 /**
- * The Images pill runs on the image or video model loaded in Unsloth: the chat
+ * Create image runs on the image or video model loaded in Unsloth: the chat
  * model calls Unsloth tools and one of them is resident. A hosted image model
  * keeps its own image_generation, so it wins.
  */
@@ -1396,23 +1493,11 @@ export function localImageTool(s: LocalMediaToolState): boolean {
   );
 }
 
-/** Whether the Images pill and + menu item show for this model. */
-export function imageToolAvailable(s: LocalMediaToolState): boolean {
-  return s.supportsBuiltinImageGeneration || localImageTool(s);
-}
-
-/** The local pill takes composer room only while it is on, like RAG; the hosted pill counts as before. */
-export function localImagePillCount(
-  s: LocalMediaToolState & Pick<ChatRuntimeStore, "imageToolsEnabled">,
-): number {
-  return localImageTool(s) && s.imageToolsEnabled ? 1 : 0;
-}
-
 /** The local media tools a turn sends in enabled_tools; never the hosted "image_generation". */
 export function localMediaToolsForTurn(
-  s: LocalMediaToolState & Pick<ChatRuntimeStore, "imageToolsEnabled">,
+  s: LocalMediaToolState & { createImageEnabled: boolean },
 ): string[] {
-  if (!s.imageToolsEnabled || !localImageTool(s)) return [];
+  if (!s.createImageEnabled || !localImageTool(s)) return [];
   return [
     ...(s.localImageModelReady ? ["generate_image"] : []),
     ...(s.localVideoModelReady ? ["generate_video"] : []),
@@ -1512,6 +1597,11 @@ function withoutActiveThreadParams(
   state: ChatRuntimeStore,
   params: InferenceParams,
 ): InferenceParams {
+  // A served-window clamp, like a chat override, is display-only. Keep
+  // the received limit when another slider or a switch captures this model.
+  if (receivedTokenLimit?.checkpoint === params.checkpoint && isExternalModelId(params.checkpoint)) {
+    params = { ...params, maxTokens: receivedTokenLimit.value };
+  }
   if (threadScopedSettingsThreadId === null && pendingPairingThreadId === null) {
     return params;
   }
@@ -2269,7 +2359,12 @@ function heldThreadScopedChanges(
   for (const edit of held) {
     edited[edit.field] =
       edit.value !== undefined &&
-      (edit.field === "reasoningEffort" || isThreadSamplingEditMarker(edit.field) ||
+      (edit.field === "reasoningEffort" ||
+        edit.field === "codexFastMode" ||
+        edit.field === "mcpChatServerIds" ||
+        edit.field === "mcpEnabledForChat" ||
+        edit.field === "deepResearchEnabled" ||
+        isThreadSamplingEditMarker(edit.field) ||
         (isClampedPillKey(edit.field) &&
           (live.modelLoading || isPillClampedOff(live, edit.field))))
         ? edit.value
@@ -2451,8 +2546,10 @@ export function resolveToolsEnabledOnLoad(
   return {
     deepResearchEnabled:
       !live.incognito &&
+      live.permissionMode !== "full" &&
+      !hasPinnedResearchConflict() &&
       (pillOverride("deepResearchEnabled") ??
-        (live.permissionMode === "full" ? undefined : remembered?.deepResearchEnabled) ??
+        remembered?.deepResearchEnabled ??
         pillPreference("deepResearchEnabled")),
     toolsEnabled: preference("toolsEnabled"),
     codeToolsEnabled: preference("codeToolsEnabled"),
@@ -2613,7 +2710,20 @@ export function codeToolsOn(
     (!state.codeToolsDeclinedUnderFullAccess &&
       state.permissionMode === "full" &&
       state.supportsTools &&
-      !isExternalModelId(state.params.checkpoint))
+      !connectionOwnsCodeSandbox(state.params.checkpoint))
+  );
+}
+
+/** Full access must not switch on a provider-hosted, billed sandbox; other connections get the local tools. */
+function connectionOwnsCodeSandbox(checkpoint: string): boolean {
+  const parsed = parseExternalModelId(checkpoint);
+  if (!parsed) return false;
+  const provider = useExternalProvidersStore
+    .getState()
+    .providers.find((candidate) => candidate.id === parsed.providerId);
+  return (
+    !provider ||
+    providerHostsCodeExecution(provider.providerType, provider.baseUrl, provider.apiType)
   );
 }
 
@@ -2978,6 +3088,8 @@ type ChatRuntimeStore = {
   customPresets: Preset[];
   activePreset: string;
   activePresetSource: ChatPresetSource;
+  // A preset received from a tab whose catalog may differ. Never persist as model memory.
+  receivedPreset: PersistedInferenceParams | null;
   /** Under `modified`, the recommended keys held over a model's recommendation: the ones the user
    *  moved on Default, every key on a custom preset. Empty for any other source. */
   presetEditedKeys: RecommendedSamplingKey[];
@@ -3024,6 +3136,9 @@ type ChatRuntimeStore = {
   modelRequiresTrustRemoteCode: boolean;
   supportsReasoning: boolean;
   reasoningAlwaysOn: boolean;
+  codexFastMode: boolean;
+  setCodexFastMode: (enabled: boolean) => void;
+  resetDraftChatSettings: () => void;
   reasoningEnabled: boolean;
   lastOpenRouterChosenModel: string | null;
   reasoningStyle: ReasoningStyle;
@@ -3041,16 +3156,15 @@ type ChatRuntimeStore = {
   supportsBuiltinWebFetch: boolean;
   /** mirrors the backend Settings switch "Keep multiple models loaded". */
   keepModelsLoaded: boolean;
-  /** A text-to-image model is loaded in Unsloth, so the Images pill can offer generate_image. Not persisted. */
+  /** A text-to-image model is loaded in Unsloth, so Create image can offer generate_image. Not persisted. */
   localImageModelReady: boolean;
-  /** A video model is loaded in Unsloth, so the Images pill can offer generate_video. Not persisted. */
+  /** A video model is loaded in Unsloth, so Create image can offer generate_video. Not persisted. */
   localVideoModelReady: boolean;
   toolsEnabled: boolean;
   /** persisted Code preference; codeToolsOn() gives the effective value. */
   codeToolsEnabled: boolean;
   /** session-only Code opt-out under Full access; cleared on level changes. */
   codeToolsDeclinedUnderFullAccess: boolean;
-  imageToolsEnabled: boolean;
   deepResearchEnabled: boolean;
   researchWebsitePolicy: ResearchWebsitePolicy;
   researchModelTimeoutSeconds: number;
@@ -3061,6 +3175,10 @@ type ChatRuntimeStore = {
   // backend reads per call: web_search returns images for inline model output.
   searchImages: boolean;
   mcpEnabledForChat: boolean;
+  mcpChatServerIds?: string[];
+  mcpChatEpoch: number;
+  selectMcpServers: (ids: string[]) => void;
+  includeMcpServer: (id: string) => boolean;
   ragEnabled: boolean;
   /** The files panel's X: hides the panel while retrieval stays on; turning RAG on or picking a source shows it again. */
   ragPanelHidden: boolean;
@@ -3270,6 +3388,8 @@ type ChatRuntimeStore = {
       trackQueuedSettings?: boolean;
       minPChoiceEdited?: boolean;
       fromModelDefaults?: boolean;
+      /** Think can differ between tabs. Apply its sampling here, including to a pinned chat. */
+      fromThinkingMode?: boolean;
       maxTokensCap?: number;
       migrateOwnedGlobalQwenDefaults?: boolean;
       /** A preset pick or save: not an edit of the loaded model, so its remembered params are dropped
@@ -3316,7 +3436,7 @@ type ChatRuntimeStore = {
       maxTokensCap?: number;
     },
   ) => void;
-  setActiveThreadId: (threadId: string | null) => void;
+  setActiveThreadId: (threadId: string | null, options?: { draftMaterialized?: boolean }) => void;
   applyThreadScopedSettings: (
     threadId: string | null,
     settings: ThreadScopedSettings | null,
@@ -3354,7 +3474,6 @@ type ChatRuntimeStore = {
   setKeepModelsLoaded: (keep: boolean) => void;
   setLocalMediaModelsReady: (ready: { image: boolean; video: boolean }) => void;
   setCodeToolsEnabled: (enabled: boolean) => void;
-  setImageToolsEnabled: (enabled: boolean) => void;
   /** `remember: false` for automatic switch-offs, not the user's pick for the model. */
   setDeepResearchEnabled: (enabled: boolean, options?: { remember?: boolean }) => void;
   setResearchWebsitePolicy: (policy: ResearchWebsitePolicy) => void;
@@ -3487,7 +3606,6 @@ type ScalarSettingKey =
   | "reasoningEnabled"
   | "toolsEnabled"
   | "codeToolsEnabled"
-  | "imageToolsEnabled"
   | "webFetchToolsEnabled"
   | "deepResearchEnabled"
   | "researchWebsitePolicy"
@@ -3540,7 +3658,6 @@ const SCALAR_SETTING_KEYS = [
   "reasoningEnabled",
   "toolsEnabled",
   "codeToolsEnabled",
-  "imageToolsEnabled",
   "webFetchToolsEnabled",
   "deepResearchEnabled",
   "researchWebsitePolicy",
@@ -3723,7 +3840,13 @@ function persistReplayedParams(
   if (!replayed) {
     return;
   }
-  const changed = getChangedInferenceParams(nextParams, state.params);
+  // A context change can move the displayed cap without changing the saved choice.
+  const changed = getChangedInferenceParams(
+    hasReceivedLimit(state, nextParams.checkpoint)
+      ? { ...nextParams, maxTokens: state.params.maxTokens }
+      : nextParams,
+    state.params,
+  );
   if (state.settingsHydrated && hasKeys(changed)) {
     saveSettingsPatch({ inferenceParams: changed });
     noteThreadScopedDefaults(changed);
@@ -3865,7 +3988,7 @@ function presetPickForgetsKeys(params: InferenceParams): (keyof PresetOwnedParam
 }
 
 /** Every preset-owned value the installation keeps, minus the sampling an open chat captures. */
-function persistPresetDefaults(params: InferenceParams): void {
+function persistPresetDefaults(params: InferenceParams): PersistedInferenceParams {
   const chatOwnsSampling = threadCapturesSampling();
   const owned = getPresetOwnedParams(params) as Record<string, unknown>;
   const defaults = Object.fromEntries(
@@ -3876,6 +3999,7 @@ function persistPresetDefaults(params: InferenceParams): void {
   if (hasKeys(defaults)) {
     saveSettingsPatch({ inferenceParams: defaults });
   }
+  return defaults;
 }
 
 /** An edited custom preset keeps every recommended key, as the preset did. */
@@ -3916,7 +4040,8 @@ function notePresetOnLoad(
   fromModelDefaults = false,
 ): void {
   if (!modelId || !(switched || fromModelDefaults)) return;
-  if (state.activePresetSource === "custom") {
+  if (state.activePresetSource === "custom" ||
+      (state.activePresetSource === "modified" && state.receivedPreset)) {
     modelsShowingPresetPick.add(modelId);
   } else if (switched || state.activePresetSource === "builtin-default") {
     // A same-model poll under edited values replaces nothing, so it keeps the mark.
@@ -3934,9 +4059,12 @@ function withSelectedPreset(
   params: InferenceParams,
   remembered: PersistedInferenceParams | undefined,
 ): InferenceParams {
-  if (!(state.rememberParamsPerModel && state.activePresetSource === "custom")) {
-    return params;
+  if (!state.rememberParamsPerModel) return params;
+  if (state.activePresetSource === "modified" && state.receivedPreset) {
+    // The destination's own remembered edits replay over these shared values.
+    return { ...params, ...state.receivedPreset };
   }
+  if (state.activePresetSource !== "custom") return params;
   const preset = state.customPresets.find((p) => p.name === state.activePreset);
   if (!preset) return params;
   const owned = getPresetOwnedParams(preset.params);
@@ -3999,24 +4127,99 @@ function rememberOutgoingModel(
 
 function persistParamEdit(
   changedParams: PersistedInferenceParams,
+  state: ChatRuntimeStore,
   paramsByModel: Record<string, PersistedInferenceParams> | null,
   modelId: string | undefined,
+  derived: boolean,
+  preset?: { values: InferenceParams; pinsSampling: boolean },
 ): void {
-  if (!hasKeys(changedParams)) {
-    return;
-  }
+  if (!hasKeys(changedParams) && !preset) return;
   // Only what moved: the server merges per key, so sending the rest would overwrite another
   // tab's copy of every other key.
   const rememberedChanges = recordMaxTokensAsMax(
     pickRememberedChanges(changedParams),
     modelId ? rememberedWindow(modelId) : null,
   );
-  saveSettingsPatch({
-    inferenceParams: changedParams,
-    ...(paramsByModel && modelId && hasKeys(rememberedChanges)
-      ? { inferenceParamsByModel: { [modelId]: rememberedChanges } }
-      : {}),
-  });
+  if (hasKeys(changedParams)) {
+    const patch: SettingsPatch = {
+      inferenceParams: changedParams,
+      ...((paramsByModel || !state.settingsHydrated) && modelId && hasKeys(rememberedChanges)
+        ? { inferenceParamsByModel: { [modelId]: rememberedChanges } }
+        : {}),
+    };
+    if (state.settingsHydrated) saveSettingsPatch(patch);
+    else {
+      // Announce the user edit now, but defer the backend write until the
+      // initial read establishes whether this installation keeps model rows.
+      preHydrationPatch ??= {};
+      mergePatch(preHydrationPatch, patch);
+    }
+  }
+  // An unchanged preset value still clears the corresponding model override.
+  const defaults = preset ? persistPresetDefaults(preset.values) : undefined;
+  // A load, status refresh or Think toggle can derive values specific to this tab.
+  if (derived && !defaults) return;
+  // Presets only share the keys that the current chat doesn't own. A
+  // return to Default releases every hold, including sliders restored earlier.
+  const shared = defaults ?? changedParams;
+  const sharedKeys = RECOMMENDED_SAMPLING_KEYS.filter(
+    (key) => key in shared || (key === "minP" && "minPMode" in shared),
+  );
+  const releaseAll = preset
+    ? !preset.pinsSampling
+    : state.activePresetSource === "builtin-default" && sharedKeys.length > 0;
+  const samplingHolds = releaseAll
+    ? keptKeysMap(RECOMMENDED_SAMPLING_KEYS, false)
+    : Object.fromEntries(sharedKeys.map((key) => [
+        key,
+        preset?.pinsSampling === true || state.activePresetSource === "custom" ||
+          state.presetEditedKeys.includes(key),
+      ]));
+  // An uncapped external server also treats the top of its range as Max.
+  // Presets store a literal token limit, even when it equals the sender's window.
+  const limit = modelId && changedParams.maxTokens !== undefined &&
+      externalAtMax(modelId, changedParams.maxTokens)
+    ? REMEMBERED_MAX_TOKENS_MAX
+    : rememberedChanges.maxTokens;
+  broadcastParamEdit(
+    modelId,
+    { ...changedParams, ...defaults },
+    samplingHolds,
+    defaults ? defaults.maxTokens : limit,
+    defaults,
+  );
+}
+
+function broadcastParamEdit(
+  checkpoint: string | undefined,
+  values: PersistedInferenceParams,
+  samplingHolds: Partial<Record<RecommendedSamplingKey, boolean>>,
+  rememberedMaxTokens?: number,
+  defaults?: PersistedInferenceParams,
+): void {
+  // Load preparation can stage a new context before the checkpoint switches.
+  // Never publish that load-only value as an edit to the current model.
+  const shared = { ...values };
+  delete shared.maxSeqLength;
+  if (!hasKeys(shared) && !hasKeys(samplingHolds)) return;
+  writeStorageValue(
+    CROSS_WINDOW_EDIT_KEY,
+    JSON.stringify({
+      key: CROSS_WINDOW_PARAMS_EDIT,
+      raw: JSON.stringify(shared),
+      forgetKeys: defaults && Object.keys(defaults),
+      samplingHolds,
+      // A receiver may have a different context window, or no load at all.
+      rememberedMaxTokens,
+      checkpoint,
+      ...nextEditOrder([
+        ...Object.keys(shared).flatMap((key) => [key, `model:${checkpoint}:${key}`]),
+        ...Object.keys(samplingHolds).flatMap((key) => [`hold:${key}`, `hold:${checkpoint}:${key}`]),
+        ...(hasKeys(samplingHolds) ? ["activePresetSource"] : []),
+        ...(defaults ? ["activePreset"] : []),
+      ]),
+    }),
+  );
 }
 
 function getHydratedCustomPresets(
@@ -4074,10 +4277,11 @@ function getHydratedPresetState(
   // An edit made before hydration adds to the saved keys rather than replacing them.
   nextState.presetEditedKeys = sourceEditedLocally
     ? heldPresetEditedKeys(activePreset, state.activePresetSource, [
-        ...savedKeys,
+        ...savedKeys.filter((key) => !releasedBeforeHydration.has(key)),
         ...state.presetEditedKeys,
       ])
     : savedKeys;
+  releasedBeforeHydration.clear();
   // A model resident before hydration loaded under the placeholder source, so restoring a custom
   // preset here is its load under that preset.
   notePresetOnLoad(
@@ -4088,13 +4292,21 @@ function getHydratedPresetState(
   return nextState;
 }
 
+// Received edits have already been merged as canonical per-model patches.
+const receivedParamVersions = new Map<
+  PersistedInferenceParamKey,
+  { version: number; checkpoint: string }
+>();
+const releasedBeforeHydration = new Set<RecommendedSamplingKey>();
+
 function pickLocallyEditedParams(
   params: InferenceParams,
   versions: SettingsHydrationVersions,
 ): PersistedInferenceParams {
   const edited: PersistedInferenceParams = {};
   for (const key of REMEMBERED_INFERENCE_PARAM_KEYS) {
-    if (inferenceParamMutationVersions()[key] !== versions.inferenceParams[key]) {
+    const version = inferenceParamMutationVersions()[key];
+    if (version !== versions.inferenceParams[key] && version !== receivedParamVersions.get(key)?.version) {
       setInferenceParam(edited as InferenceParams, key, params[key]);
     }
   }
@@ -4102,6 +4314,25 @@ function pickLocallyEditedParams(
 }
 
 let loadedContext: { checkpoint: string; cap: number } | null = null;
+// The live slider can be clamped before the receiving tab learns the new
+// context. Keep the sender's choice only for this load, even without memory.
+let receivedTokenLimit: { checkpoint: string; value: number } | null = null;
+
+function hasReceivedLimit(state: ChatRuntimeStore, checkpoint: string): boolean {
+  return receivedTokenLimit?.checkpoint === checkpoint || state.receivedPreset?.maxTokens !== undefined;
+}
+
+function liveReceivedLimit(state: ChatRuntimeStore, cap: number | undefined): number | undefined {
+  const checkpoint = state.params.checkpoint;
+  if (cap === undefined || !hasReceivedLimit(state, checkpoint)) return undefined;
+  // Preset picks remove their keys from model memory. A later model-specific
+  // edit, when present, still outranks the preset's literal limit.
+  const received = receivedTokenLimit?.checkpoint === checkpoint ? receivedTokenLimit.value : undefined;
+  const limit = state.rememberParamsPerModel
+    ? state.paramsByModel[checkpoint]?.maxTokens ?? state.receivedPreset?.maxTokens ?? received
+    : received;
+  return limit === undefined ? undefined : Math.min(limit, cap);
+}
 
 function noteLoadedContext(checkpoint: string, cap: number | undefined): void {
   if (cap !== undefined) {
@@ -4127,7 +4358,7 @@ function capParamsToLoadedContext(
   const residentContextCap = isExternalModelId(params.checkpoint)
     ? null
     : state.loadedContextLength;
-  const cap = loadedContextFor(params.checkpoint) ?? residentContextCap;
+  const cap = loadedContextFor(params.checkpoint) ?? residentContextCap ?? externalDisplayCap(params.checkpoint);
   // A migrated row can carry the Max marker; on screen it is this load's window.
   if (params.maxTokens === REMEMBERED_MAX_TOKENS_MAX) {
     return { ...params, maxTokens: cap ?? state.params.maxTokens };
@@ -4224,7 +4455,9 @@ function getHydratedSettingsState(
   for (const key of PERSISTED_INFERENCE_PARAM_KEYS) {
     const value = settings.inferenceParams?.[key];
     if (value !== undefined && isHeldThreadScopedField(key)) {
-      hydratedDefaultsByHeldField.set(key, value);
+      if ((receivedParamVersions.get(key)?.version ?? 0) <= versions.inferenceParams[key]) {
+        hydratedDefaultsByHeldField.set(key, value);
+      }
       continue;
     }
     if (
@@ -4359,13 +4592,14 @@ function getHydratedSettingsState(
       }
       continue;
     }
+    if (appSelectionOwnsPill(state, key)) continue;
     if (
       value !== undefined &&
       scalarSettingMutationVersions[key] === versions.scalarSettings[key]
     ) {
       if (
         key === "deepResearchEnabled" &&
-        isPillClampedOff(state, "deepResearchEnabled")
+        (state.permissionMode === "full" || isPillClampedOff(state, "deepResearchEnabled"))
       ) {
         nextState.deepResearchEnabled = false;
         continue;
@@ -4386,9 +4620,14 @@ function getHydratedSettingsState(
     const replayed = { ...params };
     for (const key of REMEMBERED_INFERENCE_PARAM_KEYS) {
       const value = remembered[key];
+      const version = inferenceParamMutationVersions()[key];
+      const received = receivedParamVersions.get(key);
+      // A newer installation default must not prevent a different model
+      // from restoring its own remembered value after a mid-request switch.
       if (
         value !== undefined &&
-        inferenceParamMutationVersions()[key] === versions.inferenceParams[key]
+        (version === versions.inferenceParams[key] ||
+          (received?.version === version && received.checkpoint !== checkpoint))
       ) {
         setInferenceParam(replayed, key, value);
       }
@@ -4426,6 +4665,9 @@ function readCapBeforeMcp(): number | null {
 }
 
 let capBeforeMcp: number | null = readCapBeforeMcp();
+// Only the originating tab writes the restore value and server cap. Keep the
+// received transition until hydration if the tab is still loading settings.
+let receivedMcpTransition: boolean | undefined;
 
 function saveCapBeforeMcp(value: number | null): void {
   capBeforeMcp = value;
@@ -4445,8 +4687,11 @@ function reconcileMcpToolCallCap(
   state: ChatRuntimeStore,
   previous: ChatRuntimeStore,
 ): void {
+  if (state.mcpEnabledForChat !== receivedMcpTransition) receivedMcpTransition = undefined;
   // Before hydration the cap is the built-in default, not the user's: neither save nor restore it.
   if (!state.settingsHydrated) return;
+  const received = receivedMcpTransition !== undefined;
+  receivedMcpTransition = undefined;
   const current = state.maxToolCallsPerMessage;
   let next: number;
   if (state.mcpEnabledForChat) {
@@ -4459,15 +4704,20 @@ function reconcileMcpToolCallCap(
     ) {
       return;
     }
-    saveCapBeforeMcp(current);
+    if (received) capBeforeMcp = readCapBeforeMcp() ?? current;
+    else saveCapBeforeMcp(current);
     next = UNLIMITED_TOOL_CALLS;
   } else {
     if (capBeforeMcp === null) return;
     next = capBeforeMcp;
-    saveCapBeforeMcp(null);
+    if (received) capBeforeMcp = null;
+    else saveCapBeforeMcp(null);
     if (current < UNLIMITED_TOOL_CALLS) return;
   }
-  setScalarSettingVersion("maxToolCallsPerMessage", next, current);
+  if (!received && next !== current) {
+    setScalarSettingVersion("maxToolCallsPerMessage", next, current);
+    automaticMcpCaps.add(pendingPatch);
+  }
   useChatRuntimeStore.setState({ maxToolCallsPerMessage: next });
 }
 
@@ -5022,6 +5272,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   customPresets: [],
   activePreset: "Default",
   activePresetSource: getPresetSource("Default"),
+  receivedPreset: null,
   presetEditedKeys: [],
   models: [],
   loras: [],
@@ -5079,7 +5330,6 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   localVideoModelReady: false,
   codeToolsEnabled: loadBool(CHAT_CODE_TOOLS_ENABLED_KEY, pillDefault("codeToolsEnabled")),
   codeToolsDeclinedUnderFullAccess: false,
-  imageToolsEnabled: loadBool(CHAT_IMAGE_TOOLS_ENABLED_KEY, false),
   deepResearchEnabled: !INITIAL_FULL_ACCESS && loadBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false),
   researchWebsitePolicy: loadResearchWebsitePolicy(),
   researchModelTimeoutSeconds: loadResearchModelTimeoutSeconds(),
@@ -5090,6 +5340,16 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     false,
   ),
   searchImages: loadBool(CHAT_SEARCH_IMAGES_KEY, false),
+  codexFastMode: false,
+  setCodexFastMode: (codexFastMode) => {
+    captureThreadScopedEdit("codexFastMode", null, codexFastMode);
+    set((state) => ({ codexFastMode, queuedSettingsEpoch: state.queuedSettingsEpoch + 1 }));
+  },
+  resetDraftChatSettings: () => {
+    // Flush first: the pending write reads the live value this clears.
+    flushThreadScopedSettingsWrite();
+    set(clearDraftChatSettings);
+  },
   mcpEnabledForChat: loadBool(CHAT_MCP_ENABLED_KEY, false),
   // mirrors permissionMode so both controls agree on load.
   confirmToolCalls:
@@ -5231,6 +5491,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   loadedChatTemplateOverride: null,
   activeThreadId: null,
   activeThreadEpoch: 0,
+  mcpChatEpoch: 0,
   queuedSettingsEpoch: 0,
   activeProjectId: null,
   incognito: false,
@@ -5457,6 +5718,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       const incomingParams = fromModelDefaults
         ? { ...params, minPMode: withoutActiveThreadParams(state, params).minPMode }
         : params;
+      if (checkpointChanged && options?.trackQueuedSettings !== false) receivedTokenLimit = null;
+      const deferred = checkpointChanged && options?.trackQueuedSettings !== false
+        ? takeDeferredPreset(state, params.checkpoint)
+        : undefined;
       const loadBase =
         checkpointChanged && fromModelDefaults && options?.trackQueuedSettings !== false
           ? withSelectedPreset(
@@ -5465,13 +5730,17 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
               (outgoing ?? state.paramsByModel)[params.checkpoint],
             )
           : incomingParams;
+      const limit = fromModelDefaults && !checkpointChanged
+        ? liveReceivedLimit(state, options?.maxTokensCap)
+        : undefined;
       const nextParams = getReplayedParams(
         state.rememberParamsPerModel,
         outgoing ?? state.paramsByModel,
-        loadBase,
+        deferred ? { ...loadBase, ...deferred.values }
+          : limit !== undefined ? { ...loadBase, maxTokens: limit } : loadBase,
         params.checkpoint,
         replayed,
-        options?.maxTokensCap,
+        options?.maxTokensCap ?? (replayed ? externalDisplayCap(params.checkpoint) ?? undefined : undefined),
       );
       // The chat's pinned sampling goes on top of the replay; live store only.
       const effective = replayed
@@ -5490,20 +5759,29 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           effective,
           options?.trackQueuedSettings !== false,
         );
-      const persistingGlobally =
-        options?.persist !== false && state.settingsHydrated;
+      const persistingGlobally = options?.persist !== false &&
+        (state.settingsHydrated || (!fromModelDefaults && !options?.fromPreset));
       // Chat-owned sampling edits reach neither defaults nor model memory, even pre-hydration.
       const sharedParams =
         options?.persist !== false
           ? withoutCapturedThreadEdits(changedParams, fromModelDefaults)
           : changedParams;
+      if (fromModelDefaults && hasReceivedLimit(state, nextParams.checkpoint)) {
+        delete sharedParams.maxTokens;
+      }
       if (options?.pinsSampling === true && options?.persist !== false) {
         for (const key of RECOMMENDED_SAMPLING_KEYS) captureThreadScopedEdit(key);
       }
       // An edit belongs to the model the params now describe, so a call moving checkpoint and
       // sliders at once files them under the destination.
       const fromPreset = options?.fromPreset === true;
-      if (fromPreset) presetForgottenKeys = presetPickForgetsKeys(state.params);
+      if (fromPreset || (!fromModelDefaults && sharedParams.maxTokens !== undefined)) {
+        receivedTokenLimit = null;
+      }
+      if (fromPreset) {
+        deferredPreset = null;
+        presetForgottenKeys = presetPickForgetsKeys(state.params);
+      }
       const paramsByModel = fromPreset
         ? forgetModelParams(state, outgoing, nextParams.checkpoint)
         : getParamsByModelAfterEdit(
@@ -5516,13 +5794,12 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       if (persistingGlobally) {
         persistParamEdit(
           sharedParams,
+          state,
           checkpointChanged || fromPreset ? null : paramsByModel,
           nextParams.checkpoint,
+          fromModelDefaults || options?.fromThinkingMode === true,
+          fromPreset ? { values: nextParams, pinsSampling: options?.pinsSampling === true } : undefined,
         );
-        // The row is forgotten and an unmoved value sends nothing, so the defaults need the whole preset.
-        if (fromPreset) {
-          persistPresetDefaults(nextParams);
-        }
         // Level with what was just written, or a chat opened later this session falls back to the
         // sampling from before this model loaded.
         noteThreadScopedDefaults(sharedParams);
@@ -5534,6 +5811,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       }
       return {
         params: effective,
+        ...(state.receivedPreset && !fromModelDefaults && !checkpointChanged &&
+          !isSamePresetConfig(state.params, effective) ? { receivedPreset: null } : {}),
+        ...deferred?.policy,
         ...(paramsByModel ? { paramsByModel } : {}),
         ...(queuedSettingsChanged
           ? { queuedSettingsEpoch: state.queuedSettingsEpoch + 1 }
@@ -5613,7 +5893,12 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         activePresetSource,
         presetEditedKeys: presetEditedKeysPatch(activePresetSource, heldKey),
       });
-      return { activePresetSource, presetEditedKeys };
+      // The settings panel also calls this for Fast Mode. setParams can
+      // distinguish that change from a real edit to the preset's values.
+      return {
+        activePresetSource, presetEditedKeys,
+        receivedPreset: activePresetSource === "modified" ? state.receivedPreset : null,
+      };
     });
     if (returnedToBuiltInDefault) {
       // Defer a microtask so the final slider edit lands before the migration inspects it.
@@ -5638,8 +5923,20 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       if (getPresetSource(state.activePreset) === "custom") return state;
       const released = state.presetEditedKeys.filter((key) => keys.includes(key));
       if (released.length === 0) return state;
-      saveSettingsPatch({ presetEditedKeys: keptKeysMap(released, false) });
+      if (released.includes("maxTokens")) receivedTokenLimit = null;
+      const releasedHolds = keptKeysMap(released, false);
+      saveSettingsPatch({ presetEditedKeys: releasedHolds });
+      // The sampling footer restores the numbers first. Release holds even
+      // for sliders already at their recommendation, which sent no edit.
+      const values: PersistedInferenceParams = {};
+      for (const key of released) {
+        if (threadCapturesSampling() && isThreadScopedParamKey(key)) continue;
+        setInferenceParam(values as InferenceParams, key, state.params[key]);
+        if (key === "minP") values.minPMode = state.params.minPMode;
+      }
+      broadcastParamEdit(state.params.checkpoint, values, releasedHolds);
       return {
+        receivedPreset: null,
         presetEditedKeys: state.presetEditedKeys.filter(
           (key) => !keys.includes(key),
         ),
@@ -5806,18 +6103,29 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       // A compare pane's load reaches the store only here.
       const previousWindow = rememberedWindow(modelId);
       noteLoadedContext(modelId, options?.maxTokensCap);
+      const outgoingLimit = receivedTokenLimit?.checkpoint === state.params.checkpoint
+        ? receivedTokenLimit.value
+        : undefined;
+      if (checkpointChanged && options?.trackQueuedSettings !== false) receivedTokenLimit = null;
+      const deferred = checkpointChanged && options?.trackQueuedSettings !== false
+        ? takeDeferredPreset(state, modelId)
+        : undefined;
+      const loadBase = checkpointChanged && options?.trackQueuedSettings !== false
+        ? withSelectedPreset(state, state.params, (outgoing ?? state.paramsByModel)[modelId])
+        : state.params;
       let baseParams = getReplayedParams(
         state.rememberParamsPerModel,
         outgoing ?? state.paramsByModel,
-        checkpointChanged && options?.trackQueuedSettings !== false
-          ? withSelectedPreset(state, state.params, (outgoing ?? state.paramsByModel)[modelId])
-          : state.params,
+        deferred ? { ...loadBase, ...deferred.values } : loadBase,
         modelId,
         checkpointChanged,
-        options?.maxTokensCap,
+        options?.maxTokensCap ?? (checkpointChanged ? externalDisplayCap(modelId) ?? undefined : undefined),
       );
+      const limit = !checkpointChanged ? liveReceivedLimit(state, options?.maxTokensCap) : undefined;
       // The same model reloaded at a new context replays nothing, so Max has to follow the window here.
-      if (
+      if (limit !== undefined) {
+        baseParams = { ...baseParams, maxTokens: limit };
+      } else if (
         !checkpointChanged &&
         options?.maxTokensCap !== undefined &&
         ((previousWindow !== null && state.params.maxTokens >= previousWindow) ||
@@ -5846,6 +6154,12 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
             provider.maxOutputTokens,
           ) &&
           externalAtMax(state.params.checkpoint, state.params.maxTokens) &&
+          // A received literal cap is not the outgoing model's Max.
+          (deferred?.values.maxTokens ??
+            (state.rememberParamsPerModel && state.activePresetSource === "modified"
+              ? state.receivedPreset?.maxTokens
+              : undefined)) === undefined &&
+          (outgoingLimit === undefined || outgoingLimit === REMEMBERED_MAX_TOKENS_MAX) &&
           !(state.rememberParamsPerModel && state.paramsByModel[modelId]?.maxTokens !== undefined)
         ) {
           nextMaxTokens = getExternalMaxOutputTokens(
@@ -5879,6 +6193,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       const nextGgufVariant = ggufVariant ?? null;
       const nextDeepResearchEnabled = isExternalModelId(modelId)
         ? !clampsDeepResearch &&
+          state.permissionMode !== "full" &&
+          !hasPinnedResearchConflict() &&
           !state.incognito &&
           pillPreference("deepResearchEnabled")
         : state.deepResearchEnabled;
@@ -5907,6 +6223,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         : nextParams;
       return {
         params: restoredParams,
+        ...deferred?.policy,
         failedModelLoad: null,
         loadingModelPick:
           checkpointChanged && state.loadingModelPick
@@ -5940,8 +6257,11 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     }
   },
   // Re-apply the incoming thread's usage: background runs never wrote the visible value.
-  setActiveThreadId: (activeThreadId) =>
+  setActiveThreadId: (activeThreadId, options) =>
     set((state) => {
+      if (activeThreadId !== state.activeThreadId && threadSettingsWriteThreadId !== null) {
+        flushThreadScopedSettingsWrite();
+      }
       if (activeThreadId) chatFullAccessDecidedSinceOpen.delete(activeThreadId);
       const own = activeThreadId
         ? (state.contextUsageByThreadId[activeThreadId] ?? null)
@@ -5949,6 +6269,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       return {
         ...chatFullAccessPermissionPatch(state, state.chatFullAccessGrants, activeThreadId),
         activeThreadId,
+        ...(activeThreadId !== state.activeThreadId && !options?.draftMaterialized
+          ? clearDraftChatSettings(state)
+          : {}),
         chatFullAccessPendingRunId: null,
         activeThreadEpoch: state.activeThreadEpoch + 1,
         contextUsage:
@@ -5963,6 +6286,15 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       flushThreadScopedSettingsWrite();
       // Edits made while this chat's snapshot was in flight are kept and stored on the chat.
       const heldFields = new Set<string>();
+      if (threadId !== null && threadScopedSettingsThreadId === null &&
+          threadId === state.activeThreadId && state.codexFastMode && !settings?.codexFastMode) {
+        heldFields.add("codexFastMode");
+      }
+      if (threadId !== null && threadScopedSettingsThreadId === null &&
+          threadId === state.activeThreadId && state.mcpChatServerIds && !settings?.mcpChatServerIds) {
+        heldFields.add("mcpChatServerIds");
+        heldFields.add("mcpEnabledForChat");
+      }
       const heldMarkers: ThreadScopedSettings = {};
       let heldEffort: ReasoningEffort | undefined;
       const heldPills: Partial<Record<ClampedPillKey, boolean>> = {};
@@ -6013,7 +6345,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
             captured[field] = hydratedDefaultsByHeldField.get(field);
           } else if (beforeWindow && field in beforeWindow) {
             captured[field] = beforeWindow[field];
-          } else {
+          } else if (field !== "mcpEnabledForChat" || !state.mcpChatServerIds) {
             delete captured[field];
           }
           hydratedDefaultsByHeldField.delete(field);
@@ -6054,7 +6386,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
               checkpoint,
               true,
               loadedContextFor(checkpoint) ??
-                (isExternalModelId(checkpoint) ? undefined : state.loadedContextLength ?? undefined),
+                (isExternalModelId(checkpoint) ? externalDisplayCap(checkpoint) ?? undefined : state.loadedContextLength ?? undefined),
             )
           : null;
       for (const key of THREAD_SCOPED_SETTING_KEYS) {
@@ -6081,6 +6413,11 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           } else {
             applied[key] = readThreadScopedValue(state, key);
           }
+          continue;
+        }
+        if (key === "mcpChatServerIds") {
+          nextState.mcpChatServerIds = stored?.mcpChatServerIds;
+          if (stored?.mcpChatServerIds) applied[key] = stored.mcpChatServerIds;
           continue;
         }
         // Full access was accepted via a dialog, so a switch must not drop it.
@@ -6130,6 +6467,20 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         } else {
           target[key] = value;
         }
+      }
+      // Full Access and explicitly pinned tools take priority over inherited Research.
+      if (
+        (nextState.deepResearchEnabled ?? state.deepResearchEnabled) &&
+        (state.permissionMode === "full" ||
+          MODEL_PILL_KEYS.some(
+            (key) =>
+              key !== "deepResearchEnabled" &&
+              applied[key] === true &&
+              (heldFields.has(key) || stored?.[key] === true),
+          ))
+      ) {
+        nextState.deepResearchEnabled = false;
+        applied.deepResearchEnabled = false;
       }
       if (hasKeys(paramsPatch)) {
         nextState.params = { ...state.params, ...paramsPatch };
@@ -6230,10 +6581,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       supportsBuiltinWebFetch: false,
       toolsEnabled: pillPreference("toolsEnabled"),
       codeToolsEnabled: pillPreference("codeToolsEnabled"),
-      imageToolsEnabled: pillPreference("imageToolsEnabled"),
       webFetchToolsEnabled: pillPreference("webFetchToolsEnabled"),
       deepResearchEnabled:
-        !state.incognito && pillPreference("deepResearchEnabled"),
+        state.permissionMode !== "full" && !state.incognito &&
+        !hasPinnedResearchConflict() && pillPreference("deepResearchEnabled"),
       kvCacheDtype: null,
       mlxKvQuant: null,
       loadedMlxKvQuantRequested: null,
@@ -6355,6 +6706,17 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   setRememberedParamsForModel: (modelId, patch) =>
     set((state) => {
       if (!modelId || !hasKeys(patch)) return state;
+      // A connected-model save is private to the model row. Fence every
+      // notification already published without making this a global edit.
+      observeEditClock();
+      for (const key of Object.keys(patch)) {
+        const barrier = { revision: editClock, nonce: 1 };
+        acceptEdit(`model:${modelId}:${key}`, barrier);
+        acceptEdit(`hold:${modelId}:${key}`, barrier);
+      }
+      if (patch.maxTokens !== undefined && receivedTokenLimit?.checkpoint === modelId) {
+        receivedTokenLimit = null;
+      }
       const merged = { ...state.paramsByModel[modelId], ...patch };
       const next = { ...state.paramsByModel, [modelId]: merged };
       // Only the moved keys: the server merges per key, so a full snapshot clobbers other tabs.
@@ -6373,7 +6735,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       // Apply via the switch restore: the open chat's systemPrompt outranks the model's.
       const live = state.params.checkpoint === modelId;
       const liveParams = live
-        ? restoreThreadScopedParams({ ...state.params, ...patch })
+        ? restoreThreadScopedParams(
+            capParamsToLoadedContext(state, { ...state.params, ...patch }),
+          )
         : null;
       const liveChanged =
         liveParams !== null &&
@@ -6539,12 +6903,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         noteConstraintSuppressedThreadField("toolsEnabled");
       }
       if (toolsEnabled) saveBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
-      return {
-        ...(toolsEnabled
-          ? { toolsEnabled, deepResearchEnabled: false }
-          : { toolsEnabled }),
-        queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
-      };
+      return pillChange(state, "toolsEnabled", toolsEnabled);
     }),
   setKeepModelsLoaded: (keepModelsLoaded) => set({ keepModelsLoaded }),
   setLocalMediaModelsReady: ({ image, video }) =>
@@ -6557,25 +6916,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     set((state) => {
       saveBool(CHAT_CODE_TOOLS_ENABLED_KEY, codeToolsEnabled);
       if (codeToolsEnabled) saveBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
-      return {
-        ...(codeToolsEnabled
-          ? { codeToolsEnabled, deepResearchEnabled: false }
-          : { codeToolsEnabled }),
-        codeToolsDeclinedUnderFullAccess:
-          !codeToolsEnabled && state.permissionMode === "full",
-        queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
-      };
-    }),
-  setImageToolsEnabled: (imageToolsEnabled) =>
-    set((state) => {
-      saveBool(CHAT_IMAGE_TOOLS_ENABLED_KEY, imageToolsEnabled);
-      if (imageToolsEnabled) saveBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
-      return {
-        ...(imageToolsEnabled
-          ? { imageToolsEnabled, deepResearchEnabled: false }
-          : { imageToolsEnabled }),
-        queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
-      };
+      return pillChange(state, "codeToolsEnabled", codeToolsEnabled);
     }),
   setDeepResearchEnabled: (deepResearchEnabled, options) =>
     set((state) => {
@@ -6589,39 +6930,13 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         CHAT_DEEP_RESEARCH_ENABLED_KEY,
         deepResearchEnabled,
       );
-      const permissionMode =
-        threadScopedOverride("permissionMode") ?? loadPermissionMode();
       if (deepResearchEnabled) {
-        rememberFullAccess(false);
         saveBool(CHAT_TOOLS_ENABLED_KEY, false);
-        saveBool(CHAT_IMAGE_TOOLS_ENABLED_KEY, false);
         saveBool(CHAT_CODE_TOOLS_ENABLED_KEY, false);
         saveBool(CHAT_MCP_ENABLED_KEY, false);
         saveBool(CHAT_WEB_FETCH_TOOLS_ENABLED_KEY, false);
       }
-      return deepResearchEnabled
-        ? {
-            deepResearchEnabled,
-            toolsEnabled: false,
-            codeToolsEnabled: false,
-            codeToolsDeclinedUnderFullAccess: false,
-            imageToolsEnabled: false,
-            mcpEnabledForChat: false,
-            webFetchToolsEnabled: false,
-            bypassPermissions: false,
-            permissionMode,
-            chatFullAccessPreviousMode: null,
-            chatPermissionChoiceVersion: state.chatPermissionChoiceVersion + 1,
-            chatFullAccessPendingRunId: null,
-            chatFullAccessGrants: revokeChatFullAccessAndForget(state),
-            confirmToolCalls:
-              permissionMode === "ask" || permissionMode === "auto",
-            queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
-          }
-        : {
-            deepResearchEnabled,
-            queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
-          };
+      return pillChange(state, "deepResearchEnabled", deepResearchEnabled);
     }),
   setResearchWebsitePolicy: (researchWebsitePolicy) =>
     set((state) => {
@@ -6674,6 +6989,34 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       saveBool(CHAT_SEARCH_IMAGES_KEY, searchImages);
       return { searchImages };
     }),
+  includeMcpServer: (id) => {
+    const state = get();
+    if (state.mcpEnabledForChat && !state.mcpChatServerIds) return true;
+    const ids = state.mcpEnabledForChat ? state.mcpChatServerIds ?? [] : [];
+    if (ids.includes(id)) return true;
+    if (ids.length >= MAX_CHAT_MCP_SERVERS) {
+      toast.warning(`Uncheck an app first. A chat can select up to ${MAX_CHAT_MCP_SERVERS} apps.`);
+      return false;
+    }
+    state.selectMcpServers([...ids, id]);
+    return true;
+  },
+  selectMcpServers: (requested) => {
+    const ids = boundedMcpServerIds(requested);
+    if (requested.length > ids.length && ids.length === MAX_CHAT_MCP_SERVERS) {
+      toast.warning(`Only the first ${MAX_CHAT_MCP_SERVERS} apps are selected. Uncheck an app to add another.`);
+    }
+    const enabled = ids.length > 0;
+    if (enabled && !get().mcpEnabledForChat) saveCapPickedWithMcp(false);
+    captureThreadScopedEdit("mcpChatServerIds", null, ids);
+    captureThreadScopedEdit("mcpEnabledForChat", null, enabled);
+    if (enabled) captureThreadScopedEdit("deepResearchEnabled", null, false);
+    set((state) => ({
+      ...changedPills("mcpEnabledForChat", enabled),
+      queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
+      mcpChatServerIds: ids,
+    }));
+  },
   setMcpEnabledForChat: (mcpEnabledForChat) =>
     set((state) => {
       saveBool(CHAT_MCP_ENABLED_KEY, mcpEnabledForChat);
@@ -6681,12 +7024,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       if (mcpEnabledForChat && !state.mcpEnabledForChat) {
         saveCapPickedWithMcp(false);
       }
-      return {
-        ...(mcpEnabledForChat
-          ? { mcpEnabledForChat, deepResearchEnabled: false }
-          : { mcpEnabledForChat }),
-        queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
-      };
+      return pillChange(state, "mcpEnabledForChat", mcpEnabledForChat);
     }),
   setConfirmToolCalls: (confirmToolCalls) =>
     set((state) => {
@@ -6922,10 +7260,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   setWebFetchToolsEnabled: (webFetchToolsEnabled) =>
     set((state) => {
       saveBool(CHAT_WEB_FETCH_TOOLS_ENABLED_KEY, webFetchToolsEnabled);
-      return {
-        webFetchToolsEnabled,
-        queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
-      };
+      return pillChange(state, "webFetchToolsEnabled", webFetchToolsEnabled);
     }),
   setRagEnabled: (ragEnabled) =>
     set((state) => {
@@ -7284,6 +7619,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       // A value the user picks, Max included, is theirs: turning MCP off must not replace it.
       saveCapBeforeMcp(null);
       saveCapPickedWithMcp(state.mcpEnabledForChat);
+      automaticMcpCaps.delete(pendingPatch);
       setScalarSettingVersion(
         "maxToolCallsPerMessage",
         maxToolCallsPerMessage,
@@ -7402,29 +7738,437 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     }),
 }));
 
+function changedPills(field: ModelPillKey, enabled: boolean): ModelPills {
+  if (field === "deepResearchEnabled" && enabled) {
+    return {
+      deepResearchEnabled: true,
+      toolsEnabled: false,
+      codeToolsEnabled: false,
+      mcpEnabledForChat: false,
+      webFetchToolsEnabled: false,
+    };
+  }
+  return {
+    [field]: enabled,
+    ...(enabled && field !== "webFetchToolsEnabled" ? { deepResearchEnabled: false } : {}),
+  };
+}
+
+// Both local and received edits must change the whole mode together. Only the
+// originating setter writes the individual preferences back to Studio.
+function pillChange(
+  state: ChatRuntimeStore,
+  field: ModelPillKey,
+  enabled: boolean,
+): Partial<ChatRuntimeStore> {
+  const queuedSettingsEpoch = state.queuedSettingsEpoch + 1;
+  const deepResearchEnabled = field === "deepResearchEnabled" && enabled;
+  if (deepResearchEnabled) {
+    rememberFullAccess(false);
+    useCreateImageStore.getState().setEnabled(false);
+    const permissionMode = threadScopedOverride("permissionMode") ?? loadPermissionMode();
+    return {
+      ...changedPills(field, enabled),
+      mcpChatEpoch: state.mcpChatEpoch + 1,
+      codeToolsDeclinedUnderFullAccess: false,
+      bypassPermissions: false,
+      permissionMode,
+      chatFullAccessPreviousMode: null,
+      chatPermissionChoiceVersion: state.chatPermissionChoiceVersion + 1,
+      chatFullAccessPendingRunId: null,
+      chatFullAccessGrants: revokeChatFullAccessAndForget(state),
+      confirmToolCalls:
+        permissionMode === "ask" || permissionMode === "auto",
+      queuedSettingsEpoch,
+    };
+  }
+  return {
+    ...changedPills(field, enabled),
+    ...(field === "mcpEnabledForChat" || field === "deepResearchEnabled"
+      ? { mcpChatEpoch: state.mcpChatEpoch + 1 }
+      : {}),
+    ...(field === "codeToolsEnabled"
+      ? { codeToolsDeclinedUnderFullAccess: !enabled && state.permissionMode === "full" }
+      : {}),
+    queuedSettingsEpoch,
+  };
+}
+
+function queuedSettingsPatches(): SettingsPatch[] {
+  return [pendingPatch, preHydrationPatch, retryCandidate].filter(
+    (patch): patch is SettingsPatch => patch !== null,
+  );
+}
+
+// Preserve unrelated edits in the same debounce. Copy nested maps because
+// a queued model row can also be the store's live memory entry.
+function discardSupersededParams(
+  checkpoint: string,
+  received: PersistedInferenceParams,
+  replacePreset: boolean,
+  samplingHolds: Record<string, unknown> | undefined,
+  order: EditOrder | undefined,
+): void {
+  const keys = new Set(Object.keys(received));
+  const globalKeys = [...keys].filter((key) => acceptEdit(key, order));
+  // Only the saved policy is global. The live slider and its hold travel together per model.
+  const holds = Object.keys(samplingHolds ?? {}).filter((key) => acceptEdit(`hold:${key}`, order));
+  const replaceSource = holds.length && acceptEdit("activePresetSource", order);
+  for (const patch of queuedSettingsPatches()) {
+    if (patch.inferenceParams && globalKeys.length) {
+      const remaining = { ...patch.inferenceParams };
+      for (const key of globalKeys) delete remaining[key as PersistedInferenceParamKey];
+      if (hasKeys(remaining)) patch.inferenceParams = remaining;
+      else delete patch.inferenceParams;
+    }
+    if (checkpoint && patch.inferenceParamsByModel?.[checkpoint] && keys.size) {
+      const remaining = withoutRememberedModelKeys(patch.inferenceParamsByModel, checkpoint, keys);
+      if (hasKeys(remaining)) patch.inferenceParamsByModel = remaining;
+      else delete patch.inferenceParamsByModel;
+    }
+    if (checkpoint && patch.forgetInferenceParamsByModel?.[checkpoint] && keys.size) {
+      const remaining = { ...patch.forgetInferenceParamsByModel };
+      remaining[checkpoint] = remaining[checkpoint].filter((key) => !keys.has(key));
+      if (!remaining[checkpoint].length) delete remaining[checkpoint];
+      if (hasKeys(remaining)) patch.forgetInferenceParamsByModel = remaining;
+      else delete patch.forgetInferenceParamsByModel;
+    }
+    if (patch.presetEditedKeys && holds.length) {
+      const remaining = { ...patch.presetEditedKeys };
+      for (const key of holds) delete remaining[key as RecommendedSamplingKey];
+      if (hasKeys(remaining)) patch.presetEditedKeys = remaining;
+      else delete patch.presetEditedKeys;
+    }
+    if (replacePreset) delete patch.activePreset;
+    if (replaceSource) delete patch.activePresetSource;
+  }
+}
+
 const clearChatFullAccessOnAuthChange = () => useChatRuntimeStore.getState().clearChatFullAccessGrants();
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener(AUTH_SESSION_CLEARED_EVENT, clearChatFullAccessOnAuthChange);
   window.addEventListener(AUTH_SESSION_STORED_EVENT, clearChatFullAccessOnAuthChange);
   window.addEventListener("storage", (event) => {
     if (event.key !== CROSS_WINDOW_EDIT_KEY || !event.newValue) return;
-    let edit: { key?: unknown; raw?: unknown };
+    let edit: {
+      key?: unknown;
+      raw?: unknown;
+      revision?: unknown;
+      nonce?: unknown;
+      checkpoint?: unknown;
+      rememberedMaxTokens?: unknown;
+      forgetKeys?: unknown;
+      samplingHolds?: unknown;
+    };
     try {
       edit = JSON.parse(event.newValue);
     } catch {
       return;
     }
+    if (!edit || typeof edit !== "object") return;
+    const order = typeof edit.revision === "number" && Number.isSafeInteger(edit.revision) &&
+      typeof edit.nonce === "number" ? { revision: edit.revision, nonce: edit.nonce } : undefined;
+    if (edit.key === CROSS_WINDOW_PARAMS_EDIT && typeof edit.raw === "string") {
+      adoptParamsFromAnotherWindow(edit.raw, edit, order);
+      return;
+    }
     const match = CROSS_WINDOW_SETTINGS.find(([key]) => key === edit.key);
-    if (!match || typeof edit.raw !== "string") return;
+    if (!match || typeof edit.raw !== "string" || !acceptEdit(match[0], order)) return;
     const [, field, parse] = match;
-    // Counts as an edit here too, so an older settings GET still in flight cannot write it back.
-    scalarSettingMutationVersions[field] += 1;
-    useChatRuntimeStore.setState((state) => ({
-      // The record's own value: by now another window's settings load may have recached the old one.
-      [field]: parse(edit.raw as string),
-      queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
-    }));
+    const state = useChatRuntimeStore.getState();
+    const value = parse(edit.raw);
+    const protectedPills: ModelPillKey[] = [];
+    for (const patch of queuedSettingsPatches()) delete patch[field];
+    if (isClampedPillKey(field) || field === "mcpEnabledForChat") {
+      // Navigation restores these defaults even when the visible chat pins a
+      // different choice. Only apply the mode's live effects after the guards.
+      const defaults = changedPills(field, value === true);
+      for (const key of MODEL_PILL_KEYS) {
+        if (defaults[key] === undefined) continue;
+        if (key !== field && !acceptEdit(MIRRORED_SETTINGS[key].storageKey, order)) {
+          delete defaults[key];
+          protectedPills.push(key);
+          continue;
+        }
+        scalarSettingMutationVersions[key] += 1;
+        for (const patch of queuedSettingsPatches()) {
+          delete patch[key];
+          if (key === "mcpEnabledForChat" && automaticMcpCaps.delete(patch)) {
+            delete patch.maxToolCallsPerMessage;
+          }
+        }
+        if (isHeldThreadScopedField(key)) hydratedDefaultsByHeldField.set(key, defaults[key]);
+      }
+      if (globalThreadScopedDefaults) {
+        globalThreadScopedDefaults = { ...globalThreadScopedDefaults, ...defaults };
+      }
+      if (appSelectionOwnsPill(state, field) || openChatHolds(field)) return;
+      // Different models share installation defaults, but a remembered
+      // choice wins on New chat, including a tool this mode would disable.
+      const current = state.params.checkpoint;
+      if (typeof edit.checkpoint === "string" && edit.checkpoint !== current &&
+          MODEL_PILL_KEYS.some((key) => {
+            if (defaults[key] === undefined) return false;
+            const saved = rememberedModelPill(key, current);
+            return saved !== undefined && saved !== defaults[key];
+          })) return;
+    }
+    if (isClampedPillKey(field) && isPillClampedOff(state, field)) return;
+    if (value === true) {
+      // A side effect of the incoming edit must not erase a pinned chat choice.
+      if (field === "deepResearchEnabled") {
+        if (hasPinnedResearchConflict()) return;
+      } else if (field !== "webFetchToolsEnabled" && state.deepResearchEnabled &&
+                 openChatHolds("deepResearchEnabled")) return;
+    }
+    if (isClampedPillKey(field) || field === "mcpEnabledForChat") {
+      const patch = pillChange(state, field, value === true);
+      for (const key of protectedPills) delete patch[key];
+      if (field === "toolsEnabled" && isKimiCheckpoint(state.params.checkpoint)) {
+        // Kimi Search and Think are mutually exclusive. A chat's saved Think
+        // choice takes precedence over Search inherited from another tab.
+        if (openChatHolds("reasoningEnabled")) {
+          if (value && state.reasoningEnabled) return;
+        } else {
+          noteConstraintSuppressedThreadField("reasoningEnabled");
+          patch.reasoningEnabled = !value;
+        }
+      }
+      if (patch.mcpEnabledForChat !== undefined && patch.mcpEnabledForChat !== state.mcpEnabledForChat) {
+        receivedMcpTransition = patch.mcpEnabledForChat;
+      }
+      useChatRuntimeStore.setState(patch);
+    } else {
+      scalarSettingMutationVersions[field] += 1;
+      useChatRuntimeStore.setState({
+        [field]: value,
+        queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
+      });
+    }
   });
+}
+
+function openChatHolds(key: ThreadScopedSettingKey): boolean {
+  return isHeldThreadScopedField(key) || threadScopedOverride(key) !== undefined;
+}
+
+function hasPinnedResearchConflict(): boolean {
+  if (appSelectionOwnsPill(useChatRuntimeStore.getState(), "deepResearchEnabled")) return true;
+  return MODEL_PILL_KEYS.some(
+    (key) =>
+      key !== "deepResearchEnabled" &&
+      firstSetThreadScopedValue(heldThreadScopedParamValue(key), threadScopedOverride(key)) === true,
+  );
+}
+
+function applyReceivedSamplingPolicy(
+  state: ChatRuntimeStore,
+  patch: Partial<ChatRuntimeStore>,
+  adopted: PersistedInferenceParams,
+  holds: Record<string, unknown> | undefined,
+  preset: PersistedInferenceParams | null,
+): void {
+  const changesConfig = (state.activePresetSource === "custom" || !!state.receivedPreset) &&
+    !isSamePresetConfig(state.params, { ...state.params, ...adopted });
+  if (preset) {
+    patch.receivedPreset = RECOMMENDED_SAMPLING_KEYS.some((key) => holds?.[key] === true)
+      ? preset : null;
+  } else if (state.receivedPreset && (changesConfig || hasKeys(holds ?? {}))) {
+    // As with a local pick, a subsequent hand edit leaves the selected preset.
+    patch.receivedPreset = null;
+  }
+  const changesCustomPreset = state.activePresetSource === "custom" && changesConfig;
+  if (holds || changesCustomPreset) {
+    // The policy also covers keys whose value did not move. The chat's own
+    // values stay in its snapshot and are restored on top of these defaults.
+    const held = new Set(
+      state.activePresetSource === "custom" ? RECOMMENDED_SAMPLING_KEYS : state.presetEditedKeys,
+    );
+    // A selected custom preset already holds every key, even before a slider moves.
+    let moved = changesCustomPreset;
+    for (const key of RECOMMENDED_SAMPLING_KEYS) {
+      const hold = holds?.[key];
+      if (typeof hold !== "boolean") continue;
+      if (!state.settingsHydrated) {
+        if (hold) releasedBeforeHydration.delete(key);
+        else releasedBeforeHydration.add(key);
+      }
+      if (hold !== held.has(key) || preset || !state.settingsHydrated) moved = true;
+      if (hold) held.add(key);
+      else held.delete(key);
+    }
+    if (moved) {
+      // A newly saved preset may be missing from the receiving catalog.
+      activePresetMutationVersion += 1;
+      activePresetSourceMutationVersion += 1;
+      patch.activePreset = "Default";
+      patch.activePresetSource = held.size ? "modified" : "builtin-default";
+      patch.presetEditedKeys = [...held];
+      presetForgottenKeys = [];
+    }
+  }
+}
+
+// A preset clears model overrides. Keep its shared defaults outside model
+// memory until that model is selected, without changing the current sliders.
+// Selection is global. A newer pick in any tab supersedes the pending one.
+let deferredPreset: {
+  checkpoint: string;
+  values: PersistedInferenceParams;
+  holds: Record<string, unknown>;
+} | null = null;
+
+function noteReceivedParams(
+  state: ChatRuntimeStore,
+  checkpoint: string,
+  received: PersistedInferenceParams,
+): void {
+  // Protect the installation default even when this chat owns the slider.
+  for (const key of Object.keys(received) as PersistedInferenceParamKey[]) {
+    const version = ++inferenceParamMutationVersions()[key];
+    if (!state.settingsHydrated) receivedParamVersions.set(key, { version, checkpoint });
+  }
+  noteThreadScopedDefaults(received);
+}
+
+function takeDeferredPreset(state: ChatRuntimeStore, modelId: string) {
+  const preset = deferredPreset;
+  if (preset?.checkpoint !== modelId) return;
+  deferredPreset = null;
+  if (!state.rememberParamsPerModel) return;
+  modelsShowingPresetPick.add(modelId);
+  if (typeof preset.values.maxTokens === "number" && preset.holds.maxTokens === true) {
+    receivedTokenLimit = { checkpoint: modelId, value: preset.values.maxTokens };
+  }
+  const policy: Partial<ChatRuntimeStore> = {};
+  applyReceivedSamplingPolicy(state, policy, preset.values, preset.holds, preset.values);
+  noteReceivedParams(state, modelId, preset.values);
+  return { values: preset.values, policy };
+}
+
+function adoptParamsFromAnotherWindow(
+  raw: string,
+  { checkpoint, rememberedMaxTokens, forgetKeys, samplingHolds }: {
+    checkpoint?: unknown;
+    rememberedMaxTokens?: unknown;
+    forgetKeys?: unknown;
+    samplingHolds?: unknown;
+  },
+  order: EditOrder | undefined,
+): void {
+  let changed: Record<string, unknown>;
+  try {
+    changed = JSON.parse(raw);
+    if (!changed || typeof changed !== "object" || Array.isArray(changed)) return;
+  } catch {
+    return;
+  }
+  const state = useChatRuntimeStore.getState();
+  if (typeof checkpoint !== "string") return;
+  // A superseded pick can still clear that model's older overrides. Its
+  // values and holds must never displace a newer global preset selection.
+  const stalePreset = Array.isArray(forgetKeys) && !acceptEdit("activePreset", order);
+  const live = !stalePreset && checkpoint === state.params.checkpoint;
+  const received: PersistedInferenceParams = {};
+  const adopted: PersistedInferenceParams = {};
+  for (const key of REMEMBERED_INFERENCE_PARAM_KEYS) {
+    if (!(key in changed) || !acceptEdit(`model:${checkpoint}:${key}`, order)) continue;
+    (received as Record<string, unknown>)[key] = changed[key];
+    if (!live) continue;
+    if (isThreadScopedParamKey(key) && openChatHolds(key)) continue;
+    (adopted as Record<string, unknown>)[key] = changed[key];
+  }
+  const holds = !stalePreset && isPlainObject(samplingHolds)
+    ? Object.fromEntries(RECOMMENDED_SAMPLING_KEYS
+        .filter((key) => typeof samplingHolds[key] === "boolean" && acceptEdit(`hold:${checkpoint}:${key}`, order))
+        .map((key) => [key, samplingHolds[key]]))
+    : undefined;
+  if (!hasKeys(received) && !hasKeys(holds ?? {})) return;
+  if (live) noteReceivedParams(state, checkpoint, received);
+  const windowSize = rememberedWindow(checkpoint);
+  const displayCap = windowSize ?? externalDisplayCap(checkpoint);
+  const maxIntent = !Array.isArray(forgetKeys) && rememberedMaxTokens === REMEMBERED_MAX_TOKENS_MAX;
+  if (live && holds?.maxTokens === false) receivedTokenLimit = null;
+  else if (live && typeof received.maxTokens === "number") {
+    receivedTokenLimit = {
+      checkpoint,
+      value: maxIntent ? REMEMBERED_MAX_TOKENS_MAX : received.maxTokens,
+    };
+  }
+  if (displayCap !== null && typeof adopted.maxTokens === "number") {
+    adopted.maxTokens = maxIntent ? displayCap : Math.min(adopted.maxTokens, displayCap);
+  }
+  // A later defaults replay reads per-model memory before the live sliders.
+  // Merge only the received keys, without going through a persisting setter.
+  const modelId = checkpoint;
+  const remembered: PersistedInferenceParams = modelId && state.rememberParamsPerModel
+    ? pickRememberedChanges(received)
+    : {};
+  if (typeof remembered.maxTokens === "number") {
+    if (maxIntent) remembered.maxTokens = REMEMBERED_MAX_TOKENS_MAX;
+    else if (rememberedMaxTokens === undefined) {
+      // Older senders only broadcast the slider value.
+      remembered.maxTokens = recordMaxTokensAsMax(remembered, windowSize).maxTokens;
+    }
+  }
+  const patch: Partial<ChatRuntimeStore> = {};
+  const presetKeys = Array.isArray(forgetKeys)
+    ? Object.keys(getPresetOwnedParams(state.params)).filter((key) => key in received && forgetKeys.includes(key))
+    : null;
+  discardSupersededParams(checkpoint, received, !!presetKeys && !stalePreset, holds, order);
+  const preset = !stalePreset && presetKeys?.length
+    ? Object.fromEntries(Object.entries(received).filter(([key]) => presetKeys.includes(key)))
+    : null;
+  if (preset) deferredPreset = null;
+  if (live) {
+    applyReceivedSamplingPolicy(state, patch, adopted, holds, preset);
+  } else if (!stalePreset && modelId && state.rememberParamsPerModel) {
+    const prior = deferredPreset?.checkpoint === modelId ? deferredPreset : null;
+    if (preset || prior) {
+      // Only preset defaults need a separate copy. Later slider edits are
+      // already in model memory, which replays over these values on load.
+      const values: PersistedInferenceParams = { ...prior?.values, ...preset };
+      if (!preset) {
+        // An intervening edit also supersedes the preset on future switches.
+        for (const key of PERSISTED_INFERENCE_PARAM_KEYS) {
+          if (key in received || holds?.[key] === false) delete values[key];
+        }
+      }
+      deferredPreset = { checkpoint: modelId, values, holds: { ...prior?.holds, ...holds } };
+    }
+  }
+  if (modelId && state.rememberParamsPerModel && presetKeys) {
+    const keys = new Set(presetKeys);
+    if (!stalePreset && presetKeys.length) modelsShowingPresetPick.add(modelId);
+    if (!state.settingsHydrated) {
+      const pending = modelSamplingForgetsBeforeHydration.get(modelId) ?? new Set<string>();
+      const edits = modelParamEditsBeforeHydration.get(modelId);
+      for (const key of keys) {
+        pending.add(key);
+        if (edits) delete edits[key as keyof PersistedInferenceParams];
+      }
+      modelSamplingForgetsBeforeHydration.set(modelId, pending);
+    }
+    patch.paramsByModel = withoutRememberedModelKeys(state.paramsByModel, modelId, keys);
+  } else if (modelId && hasKeys(remembered)) {
+    keepEditedSamplingFromForget(state, modelId, remembered);
+    if (!state.settingsHydrated) {
+      modelParamEditsBeforeHydration.set(modelId, {
+        ...modelParamEditsBeforeHydration.get(modelId),
+        ...remembered,
+      });
+    }
+    const next = {
+      ...state.paramsByModel,
+      [modelId]: { ...state.paramsByModel[modelId], ...remembered },
+    };
+    patch.paramsByModel = trackParamsByModel(state, next, modelId) ?? next;
+  }
+  if (hasKeys(adopted)) {
+    patch.params = { ...state.params, ...adopted };
+    patch.queuedSettingsEpoch = state.queuedSettingsEpoch + 1;
+  }
+  if (hasKeys(patch)) useChatRuntimeStore.setState(patch);
 }
 
 function applyRememberedModelPills(state: ChatRuntimeStore): void {
@@ -7442,6 +8186,7 @@ function applyRememberedModelPills(state: ChatRuntimeStore): void {
   const patch: Partial<Record<ModelPillKey, boolean>> = {};
   for (const key of MODEL_PILL_KEYS) {
     if (isClampedPillKey(key) && isPillClampedOff(state, key)) continue;
+    if (appSelectionOwnsPill(state, key)) continue;
     if (key === "deepResearchEnabled" && state.permissionMode === "full") continue;
     const value =
       remembered?.[key] ??
@@ -7505,6 +8250,22 @@ function reconcileModelPills(state: ChatRuntimeStore, prev: ChatRuntimeStore): v
   }
 }
 
+// Match the settings panel's ceiling before it can interpret a received cap
+// as an oversized user edit. A pending listing has no reliable ceiling yet.
+function externalDisplayCap(checkpoint: string): number | null {
+  const selection = parseExternalModelId(checkpoint);
+  if (!selection) return null;
+  const provider = useExternalProvidersStore.getState().providers.find(
+    (candidate) => candidate.id === selection.providerId,
+  );
+  if (!provider || externalServedWindowPending(
+    provider.providerType, selection.modelId, provider.maxOutputTokens, provider,
+  )) return null;
+  return getExternalMaxOutputTokens(
+    provider.providerType, selection.modelId, provider.maxOutputTokens, provider,
+  );
+}
+
 function externalAtMax(checkpoint: string, maxTokens: number): boolean {
   const selection = parseExternalModelId(checkpoint);
   const provider = selection
@@ -7553,6 +8314,18 @@ export function followServedWindow(changes: readonly ServedWindowChange[]): void
       window,
     );
   const current = state.params.maxTokens;
+  // A fixed choice clamped to the old window is indistinguishable from
+  // Max on the slider. Reproject the original value without persisting it.
+  const received = liveReceivedLimit(state, capAt(change.next));
+  if (received !== undefined) {
+    if (received !== current) {
+      useChatRuntimeStore.setState({
+        params: { ...state.params, maxTokens: received },
+        queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
+      });
+    }
+    return;
+  }
   // First read: only the old top was Max; anything above it was chosen.
   const atMax =
     (change.previous === null ? current === capAt(null) : current >= capAt(change.previous)) &&
@@ -7601,6 +8374,7 @@ function maxOnSelectedServedWindow(state: ChatRuntimeStore, prev: ChatRuntimeSto
       served,
     );
   const maxTokens = capAt(window);
+  if (liveReceivedLimit(state, maxTokens) !== undefined) return;
   if (state.params.maxTokens === capAt(null) && maxTokens !== state.params.maxTokens) {
     state.setParams({ ...state.params, maxTokens }, { persist: false });
   }

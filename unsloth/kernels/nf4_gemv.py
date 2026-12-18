@@ -838,6 +838,31 @@ _is_compiling = torch.compiler.is_compiling
 _current_device = torch.cuda.current_device
 
 
+def _out_writable(out, X, M, out_features):
+    if (
+        out.dtype != X.dtype
+        or out.device != X.device
+        or out.stride(-1) != 1
+        or out.shape[-1] != out_features
+    ):
+        return False
+    return M <= 1 or (
+        out.dim() >= 2
+        and out.shape[0] >= M
+        and out.stride(0) >= out_features
+        and all(d == 1 for d in out.shape[1:-1])
+    )
+
+
+def _copy_rows(out, result):
+    # A taller out keeps its spare rows (see gemv_nf4's direct store).
+    dst = out if out.numel() == result.numel() else out[: result.shape[0]]
+    if dst.numel() != result.numel():
+        raise ValueError("Unsloth: gemv_nf4 out has the wrong shape")
+    dst.copy_(result.view(dst.shape))
+    return out
+
+
 def gemv_nf4(
     X,
     W_u8,
@@ -860,6 +885,9 @@ def gemv_nf4(
     if not X.is_contiguous():
         X = X.contiguous()
     blocksize2 = int(blocksize2) if code2 is not None else 0
+    M = X.numel() // in_features
+    if out is not None and not isinstance(M, torch.SymInt) and out.numel() < M * out_features:
+        raise ValueError("Unsloth: gemv_nf4 out has the wrong size")
     if _is_compiling():
         result = _gemv_nf4_op(
             X,
@@ -875,11 +903,16 @@ def gemv_nf4(
             in_features,
         )
         if out is not None:
-            out.copy_(result)
-            return out
+            return _copy_rows(out, result)
         return result
     if out is None:
-        out = torch.empty((1, 1, out_features), dtype = X.dtype, device = X.device)
+        out = torch.empty((max(M, 1), 1, out_features), dtype = X.dtype, device = X.device)
+    elif not _out_writable(out, X, M, out_features):
+        # The kernel stores contiguous rows at out + r * stride(0): stage anything else.
+        result = gemv_nf4(
+            X, W_u8, absmax, code2, absmax2, offset, code, blocksize, blocksize2, shape, dtype
+        )
+        return _copy_rows(out, result)
     args = (
         _KERNELS,
         X,

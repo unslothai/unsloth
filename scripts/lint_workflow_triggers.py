@@ -4,7 +4,7 @@
 
 """Refuse dangerous GitHub Actions trigger patterns at PR time.
 
-Bans patterns behind the TanStack GHSA-g7cv-rxg3-hmpx compromise:
+Bans patterns behind the TanStack compromise:
 
 1.  `pull_request_target` -- runs a fork's workflow against the base
     repo's secrets/permissions; use `pull_request` instead.
@@ -1140,8 +1140,8 @@ def main() -> int:
         for t in BANNED_TRIGGERS:
             if t in triggers:
                 findings.append(
-                    f"{path.name}: BANNED trigger '{t}' (GHSA-g7cv-rxg3-hmpx "
-                    "pattern: fork PRs run in base-repo context). Switch to "
+                    f"{path.name}: BANNED trigger '{t}' (TanStack "
+                    "compromise pattern: fork PRs run in base-repo context). Switch to "
                     "'pull_request' and use a deploy-on-merge workflow for "
                     "any privileged step."
                 )

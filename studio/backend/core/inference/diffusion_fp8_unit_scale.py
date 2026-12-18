@@ -54,6 +54,8 @@ _STATE: dict = {
 }
 # device index -> True (row-wise kernel runs), False (only tensorwise runs), None (neither / unknown); per process.
 _ROWWISE: dict = {}
+# Set only in the scheme probe child: skips the fused GEMM self-check (sm_12x cold start); serving still runs it.
+_PROBE_CHILD = False
 
 
 def _mode() -> str:
@@ -441,7 +443,7 @@ def _triton_cards(
     = (card, dtype, fast) a trace sends to it: self-checked dtypes only, since no check can run inside a trace. Cards
     used later rejoin on the next install."""
     none = (frozenset(), frozenset(), frozenset(), None)
-    if not in_use:
+    if not in_use or _PROBE_CHILD:
         return none
     try:
         from core._torchao_stub import torch_is_rocm

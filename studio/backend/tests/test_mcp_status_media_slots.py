@@ -3,6 +3,8 @@
 
 """studio_status image and video slots carry what an agent needs to call the generate tools right: workflows, the defaults an omitted value resolves to, the size multiple, the image cap, the prompt tip and the video controls."""
 
+import pytest
+
 from studio_mcp.outputs import ImageSlot, VideoSlot
 from studio_mcp.tools.status import BUILDERS, _media, _placed
 
@@ -16,7 +18,12 @@ IMAGE_STATUS = {
     "workflows": ["txt2img", "img2img", "edit", "reference"],
     # The status route types these as floats.
     "generation_defaults": {"steps": 8.0, "guidance": 4.0},
-    "conditioning": {"dimension_multiple": 32, "max_condition_images": 10, "other": "x"},
+    "conditioning": {
+        "dimension_multiple": 32,
+        "max_condition_images": 10,
+        "reference_resolutions": [512, 1024, 2048],
+        "other": "x",
+    },
     "prompt_hint": "Refer to inputs as Image 1, Image 2.",
 }
 LTX_STATUS = {
@@ -46,6 +53,7 @@ def test_image_slot_reads_workflows_defaults_and_conditioning_limits():
     assert type(slot.generation_defaults["steps"]) is int
     assert slot.dimension_multiple == 32
     assert slot.max_condition_images == 10
+    assert slot.reference_resolutions == [512, 1024, 2048]
     assert slot.prompt_hint == "Refer to inputs as Image 1, Image 2."
 
 
@@ -53,7 +61,11 @@ def test_image_slot_drops_malformed_fields():
     payload = {
         **IMAGE_STATUS,
         "generation_defaults": {"steps": None, "guidance": 1.0},
-        "conditioning": {"dimension_multiple": True, "max_condition_images": "10"},
+        "conditioning": {
+            "dimension_multiple": True,
+            "max_condition_images": "10",
+            "reference_resolutions": ["512", True, 1024],
+        },
         "workflows": ["txt2img", 3],
         "prompt_hint": "",
     }
@@ -61,8 +73,15 @@ def test_image_slot_drops_malformed_fields():
     assert slot.generation_defaults is None
     assert slot.dimension_multiple is None
     assert slot.max_condition_images is None
+    assert slot.reference_resolutions == [1024]
     assert slot.workflows == ["txt2img"]
     assert slot.prompt_hint is None
+
+
+@pytest.mark.parametrize("value", [512, "512", {"512": True}, None])
+def test_image_slot_reads_a_non_list_of_reference_resolutions_as_none_offered(value):
+    payload = {**IMAGE_STATUS, "conditioning": {"reference_resolutions": value}}
+    assert _media(ImageSlot, payload).reference_resolutions == []
 
 
 def test_video_slot_reads_controls_and_size_presets():

@@ -70,7 +70,7 @@ test("every chat row offers the pin without opening a menu", () => {
   assert.equal(
     (
       APP_SIDEBAR.match(
-        /icon=\{isPinned \? PinOffIcon : PinIcon\} strokeWidth=\{1\.75\} className="size-icon"/g,
+        /icon=\{isPinned \? (?:PinOffIcon|PinSolidIcon) : PinIcon\} strokeWidth=\{1\.75\} className="size-icon"/g,
       ) ?? []
     ).length,
     3,

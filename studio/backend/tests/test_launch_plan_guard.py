@@ -60,7 +60,7 @@ def plan(tmp_path_factory):
     assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
     with open(out) as f:
         data = json.load(f)
-    data["facts"] = {m: H.model_facts(data["models_dir"], m) for m in H.MODELS}
+    data["facts"] = {m: H.model_facts(data["models_dir"], m) for m in H.load_manifest()["models"]}
     return data
 
 
@@ -174,14 +174,16 @@ def test_rollback_drafter_micro_batch_above_keep_tail(plan, request):
 
 
 def test_rocm_expert_copy_kept_when_it_fits(plan):
-    """Skip the ROCm expert copy (MATERIALIZE=0, #22718) only when experts cannot fit. Windows only: Linux HIP never copies."""
+    """Skip the ROCm expert copy (MATERIALIZE=0, #22718) only when experts cannot fit beside the
+    lookup table every token reads (#23388). Windows only: Linux HIP never copies."""
     bad = []
     for cid, row, cell, argv, env in _launches(plan):
         if cell["group"] != "rocm-win" or env.get("LLAMA_MOE_CACHE_MATERIALIZE") != "0":
             continue
         experts = plan["facts"][cell["model"]]["expert_bytes"]
+        table = plan["facts"][cell["model"]].get("table_bytes", 0)
         avail = H._ram_avail_gb(cell["ram_gb"]) * GIB
-        if experts + max(2 * GIB, experts // 16) + 4 * GIB <= avail:
+        if experts + max(2 * GIB, experts // 16) + table + 4 * GIB <= avail:
             bad.append(
                 f"{cid}: experts {experts / GIB:.1f} GiB, {avail / GIB:.1f} GiB available, copy skipped"
             )

@@ -54,12 +54,14 @@ export function audioApiKey(
     scope: KeylessApiAccessScope;
     exposure: KeylessApiAccessExposure | null;
   },
+  example?: AudioApiExample,
 ): string {
   if (apiKey) return apiKey;
-  // Keyless access admits the audio routes only at its "everything else" scope.
+  // The inference scope admits only built-in voice speech; the other audio routes need "everything else".
   const keyless =
     !server.tunnel &&
-    server.scope === "full" &&
+    (server.scope === "full" ||
+      (server.scope === "inference" && example === "speak")) &&
     keylessBaseEligible(server.base, server.scope, server.exposure);
   return keyless ? KEYLESS_KEY_PLACEHOLDER : KEY_PLACEHOLDER;
 }

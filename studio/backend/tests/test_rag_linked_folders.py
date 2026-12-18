@@ -3454,6 +3454,95 @@ def test_periodic_sync_does_not_retry_an_unchanged_failed_file(
     assert attempts.count("good.txt") == 1
 
 
+@requires_sqlite_vec
+@pytest.mark.parametrize("provider", ["tesseract", "vision"])
+def test_periodic_sync_waits_for_ocr_before_retrying_unchanged_scan(
+    rag_home, stub_embeddings, monkeypatch, provider
+):
+    import pymupdf
+
+    from core.rag import captioner, config
+    from .test_pdf_local_ocr import scanned_pdf
+
+    source, folder = _folder(rag_home)
+    scanned_pdf(source / "scan.pdf")
+    (source / "notes.txt").write_text("Searchable text in the same folder", encoding = "utf-8")
+    tessdata = None
+    attempts = []
+
+    def get_tessdata(*args, **kwargs):
+        if tessdata is None:
+            raise RuntimeError("No tessdata specified and Tesseract is not installed")
+        return str(tessdata)
+
+    def recognize(page, **kwargs):
+        attempts.append(page.number + 1)
+        get_tessdata()
+        page.insert_text((72, 130), "Scanned invoice zebra-42")
+        return page.get_textpage()
+
+    monkeypatch.setattr(pymupdf, "get_tessdata", get_tessdata)
+    monkeypatch.setattr(pymupdf.Page, "get_textpage_ocr", recognize)
+    monkeypatch.setattr(captioner, "vision_endpoint", lambda: None)
+    monkeypatch.setattr(config, "OCR_SCANNED", True)
+    monkeypatch.setattr(config, "OCR_MAX_PAGES", 1)
+    monkeypatch.setattr(config, "CAPTION_IMAGES", False)
+
+    def periodic():
+        folder_sync._enqueue_periodic()
+        job_id = _row(
+            "SELECT id FROM linked_folder_sync_jobs WHERE folder_id=? AND status='pending'",
+            (folder["id"],),
+        )["id"]
+        folder_sync.reconcile_folder(job_id)
+        return folder_sync.get_job(job_id)
+
+    first = _run(folder["id"])
+    assert first["status"] == "failed"
+    assert first["added"] == 1
+    assert attempts == [1]
+
+    with monkeypatch.context() as clock:
+        clock.setattr(folder_sync, "_FAILED_RETRY_S", 0)
+        expired = periodic()
+    assert expired["status"] == "failed"
+    assert expired["failed"] == 1
+    assert attempts == [1]
+
+    if provider == "tesseract":
+        tessdata = rag_home / "tessdata"
+        tessdata.mkdir()
+    else:
+        monkeypatch.setattr(captioner, "vision_endpoint", lambda: ("http://unused", "local"))
+        monkeypatch.setattr(captioner, "_ocr_one", lambda *args: "Scanned invoice zebra-42")
+    assert periodic()["status"] == "completed"
+    assert attempts == ([1, 1] if provider == "tesseract" else [1])
+    with _connection() as conn:
+        assert store.search_lexical(conn, folder["scope"], "zebra", 5)
+
+
+def test_recent_scan_failure_keeps_its_retry_window_when_ocr_comes_and_goes():
+    import json
+
+    from core.rag import pdf_ocr
+
+    error = str(pdf_ocr.unreadable_pages_error([2]))
+    entry = {"sig": [1, 2, 3, 4], "at": time.time(), "error": error}
+    folder = {"failed_files": json.dumps({"scan.pdf": entry})}
+
+    unavailable = folder_sync._load_failed(folder, lambda: False)
+    assert unavailable == {"scan.pdf": entry}
+    folder["failed_files"] = json.dumps(unavailable)
+    assert folder_sync._load_failed(folder, lambda: True) == {"scan.pdf": entry}
+
+    expired = {**entry, "at": time.time() - folder_sync._FAILED_RETRY_S - 1}
+    folder["failed_files"] = json.dumps({"scan.pdf": expired})
+    waiting = folder_sync._load_failed(folder, lambda: False)
+    assert waiting == {"scan.pdf": {**expired, "waiting_for_ocr": True}}
+    folder["failed_files"] = json.dumps(waiting)
+    assert folder_sync._load_failed(folder, lambda: True) == {}
+
+
 def test_an_unlink_cancel_only_reaches_its_own_account():
     from utils.account_context import AccountContext, run_as
 
