@@ -436,6 +436,7 @@ from .diffusion_compile_config import family_filters_reductions
 from . import diffusion_cond_cache as cond_cache
 from . import diffusion_prompt_cache as prompt_cache
 from . import diffusion_embeddings
+from . import diffusion_failed_load_cleanup as failed_load_cleanup
 from . import diffusion_gc_settle
 from . import diffusion_te_release as te_release
 from . import diffusion_te_residency as te_residency
@@ -8502,6 +8503,9 @@ class DiffusionBackend:
         # An image load: a CUTLASS race no earlier load stored runs after the first image (diffusion_int8_cutlass_defer)
         defer_token = int8_defer.arm()
         load_failed = False
+        # ROCm: a failed load before this one may still be releasing its memory; plan against what it frees.
+        failed_load_cleanup.wait_idle(logger)
+        release_token = failed_load_cleanup.request()
         try:
             # Resolve the base repo and estimate sizes here (both network) so begin_load returns instantly.
             fam = detect_family_for_pick(
@@ -9098,6 +9102,11 @@ class DiffusionBackend:
                     kwargs["repo_id"],
                     exc,
                 )
+                if failed_load_cleanup.deferred():
+                    # the offline attempt left its memory for this handler; the online retry plans without it
+                    failed_load_cleanup.begin()
+                    _clear_exception_frames(exc)
+                    failed_load_cleanup.release(clear_gpu_cache, logger)
                 _prefetch_and_load(False)
             with self._load_cancel_lock:
                 # Only clear the marker if this load is still current (a superseder has its own token).
@@ -9105,43 +9114,56 @@ class DiffusionBackend:
                     self._loading = None
         except Exception as exc:  # noqa: BLE001 - surfaced to the client via load_progress
             load_failed = True
-            # A cancelled/superseded load raised below; don't log/stamp it onto the current load.
-            if self._load_token != token:
-                return
-            # exc_info: clients only get str(exc), so the traceback is only available here. Guarded: a console
-            # that cannot encode the record (cp1252 on Windows) must not lose the error the client polls for.
+            # ROCm: the error first, then the memory (diffusion_failed_load_cleanup); the next load waits for it.
+            release_after = failed_load_cleanup.deferred()
+            if release_after:
+                failed_load_cleanup.begin()
             try:
-                logger.error("diffusion.load_failed: %s", exc, exc_info = True)
-            except Exception:  # noqa: BLE001
-                pass
-            if self._state is not None:
-                from .gpu_arbiter import DIFFUSION, restore_media_need, restore_owner_account
-                from hub.services.models.account_access import restore_resident_metadata
+                # A cancelled/superseded load raised below; don't log/stamp it onto the current load.
+                if self._load_token != token:
+                    return
+                # exc_info: clients only get str(exc), so the traceback is only available here. Guarded: a console
+                # that cannot encode the record (cp1252 on Windows) must not lose the error the client polls for.
+                try:
+                    logger.error("diffusion.load_failed: %s", exc, exc_info = True)
+                except Exception:  # noqa: BLE001
+                    pass
+                if self._state is not None:
+                    from .gpu_arbiter import DIFFUSION, restore_media_need, restore_owner_account
+                    from hub.services.models.account_access import restore_resident_metadata
 
-                restore_owner_account(DIFFUSION)
-                restore_media_need(DIFFUSION)
-                restore_resident_metadata(DIFFUSION)
-            try:
-                clear_gpu_cache()
-            except Exception:  # noqa: BLE001
-                pass
-            # Surfaced verbatim: rewrite gated 403s and redact native paths. Guarded so _loading.error is always set.
-            from utils.native_path_leases import redact_native_paths
+                    restore_owner_account(DIFFUSION)
+                    restore_media_need(DIFFUSION)
+                    restore_resident_metadata(DIFFUSION)
+                if not release_after:
+                    try:
+                        clear_gpu_cache()
+                    except Exception:  # noqa: BLE001
+                        pass
+                # Surfaced verbatim: rewrite gated 403s and redact native paths. Guarded so _loading.error is always set.
+                from utils.native_path_leases import redact_native_paths
 
-            try:
-                text = (
-                    modelscope_missing(exc)
-                    or hub_access_message(exc, had_token = _hf_token_in_play(kwargs.get("hf_token")))
-                    or dynamo_partial_init_message(exc)
-                    or str(exc)
-                )
-            except Exception:  # noqa: BLE001
-                text = str(exc)
-            with self._load_cancel_lock:
-                if self._load_token == token and self._loading is not None:
-                    self._loading.error = redact_native_paths(text)
-                    self._loading.error_code = unified_memory_refusal_code(exc)
+                try:
+                    text = (
+                        modelscope_missing(exc)
+                        or hub_access_message(
+                            exc, had_token = _hf_token_in_play(kwargs.get("hf_token"))
+                        )
+                        or dynamo_partial_init_message(exc)
+                        or str(exc)
+                    )
+                except Exception:  # noqa: BLE001
+                    text = str(exc)
+                with self._load_cancel_lock:
+                    if self._load_token == token and self._loading is not None:
+                        self._loading.error = redact_native_paths(text)
+                        self._loading.error_code = unified_memory_refusal_code(exc)
+            finally:
+                if release_after:
+                    _clear_exception_frames(exc)
+                    failed_load_cleanup.release(clear_gpu_cache, logger)
         finally:
+            failed_load_cleanup.reset(release_token)
             int8_defer.disarm(defer_token)
             # Nothing else knows when the prefetch returned, so this is the drain's only owner.
             with self._load_cancel_lock:
@@ -13285,6 +13307,7 @@ class DiffusionBackend:
                 load_audit = None
                 compile_ctx = None
                 state_committed = False
+                load_raised = False
                 load_bg_compile = None
                 state = None
                 pending_cache_write = None
@@ -16189,6 +16212,7 @@ class DiffusionBackend:
                     except Exception:  # noqa: BLE001 - a prebuild, never a failed load
                         pass
                 except BaseException as exc:
+                    load_raised = True
                     _clear_exception_frames(exc)
                     raise
                 finally:
@@ -16241,7 +16265,9 @@ class DiffusionBackend:
                             _uninstall_fused_dit_patches()
                         state = pipe = transformer = None
                         pipe_kwargs.clear()
-                        clear_gpu_cache()
+                        # ROCm: _run_load releases the memory after it reports the error (diffusion_failed_load_cleanup)
+                        if not (load_raised and failed_load_cleanup.deferred()):
+                            clear_gpu_cache()
 
         logger.info(
             # Estimates too: a verdict alone can't be checked from logs; a None term explains a skipped tier.
