@@ -9431,9 +9431,10 @@ def _load_optimizer_local_state(optimizer, saved):
     from .portable_resume import _is_bnb
 
     host = callable(on_host) and not _is_bnb(inner)  # bitsandbytes state: loaded as before
-    # A bitsandbytes Adam checkpoint resumed by torch Adam / AdamW (Studio steps sharded full finetunes with torch
-    # AdamW): its moments become exp_avg / exp_avg_sq, 8-bit codes dequantized on this rank's shard.
-    to_torch_adam = isinstance(inner, (torch.optim.Adam, torch.optim.AdamW))
+    from .portable_resume import _is_adamw_bf16
+
+    is_bf16_adam = _is_adamw_bf16(inner)
+    to_torch_adam = isinstance(inner, (torch.optim.Adam, torch.optim.AdamW)) or is_bf16_adam
     saved_eps = {i: g.get("eps", 1e-8) for g in param_groups for i in g["params"]}
     state, converted_any = {}, False
     for index, entry in saved["state"].items():
@@ -9477,8 +9478,18 @@ def _load_optimizer_local_state(optimizer, saved):
             out[key] = value
         state[index] = out
         converted_any = converted_any or bool(origin)
-    # AdamW4bit groups (dense DTensor moments convert nothing) lack torch Adam's own keys (amsgrad, fused, ...).
-    if converted_any or (to_torch_adam and any("amsgrad" not in g for g in param_groups)):
+    # AdamW4bit / cross-backend groups lack the live optimizer's own keys (amsgrad/fused for AdamW, seed for AdamWBF16).
+    if converted_any or (
+        to_torch_adam
+        and (
+            any(
+                set(g) - {"params"} != set(live) - {"params"}
+                for g, live in zip(param_groups, inner.param_groups)
+            )
+            if is_bf16_adam
+            else any("amsgrad" not in g for g in param_groups)
+        )
+    ):
         from .fsdp2_bnb_optim import _align_param_group_keys
 
         # bitsandbytes' group keys (optim_bits, ...) out, torch AdamW's (foreach, fused, ...) in.
@@ -9812,9 +9823,9 @@ def _tp_load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
             saved = _tp_unpack_adam_shards(inner, saved)
         groups = saved.get("param_groups", ())
         # embedding_bits = 32 also drops the Trainer's empty groups, even when no embedding trains (LoRA).
-        from .portable_resume import _is_bnb_adam, _torchao_low_bit
+        from .portable_resume import _is_adamw_bf16, _is_bnb_adam, _torchao_low_bit
 
-        torch_adam = type(inner) in (torch.optim.Adam, torch.optim.AdamW)
+        torch_adam = type(inner) in (torch.optim.Adam, torch.optim.AdamW) or _is_adamw_bf16(inner)
         dense_reader = torch_adam or _torchao_low_bit(inner) or _is_bnb_adam(inner)
         if dense_reader and (
             any(g.get("optim_bits") == 32 for g in groups) or len(groups) != len(inner.param_groups)
