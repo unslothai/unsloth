@@ -118,12 +118,6 @@ def _service(request: Request):
     return get_service(request.app)
 
 
-def _redact(text: str) -> str:
-    from core.claw import config as claw_config
-    from core.claw.channels.telegram import redact_token
-    return redact_token(str(text), claw_config.load_token())
-
-
 # Lifecycle and status
 
 
@@ -484,7 +478,9 @@ async def claw_patch_settings(request: Request, subject: str = Depends(owner)):
         raise HTTPException(status_code = 422, detail = "The body must be JSON.") from None
     if not isinstance(patch, dict):
         raise HTTPException(status_code = 422, detail = "The body must be an object.")
-    if (patch.get("access") == "full") and not _full_access_permitted():
+    from auth.policy import full_access_permitted
+
+    if patch.get("access") == "full" and not full_access_permitted():
         raise HTTPException(status_code = 403, detail = "Full access is not allowed on this Studio.")
     try:
         on_disk = await asyncio.to_thread(claw_config.load_config, apply_env = False)
@@ -496,11 +492,6 @@ async def claw_patch_settings(request: Request, subject: str = Depends(owner)):
     await asyncio.to_thread(claw_config.save_config, updated)
     await _service(request).apply_settings(patch)
     return settings.view(updated)
-
-
-def _full_access_permitted() -> bool:
-    from auth.policy import full_access_permitted
-    return bool(full_access_permitted())
 
 
 def _validation_text(exc) -> str:

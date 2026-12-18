@@ -4236,15 +4236,12 @@ def list_chat_project_root_paths() -> list[str]:
         conn.close()
 
 
-def list_chat_projects(include_archived: bool = False, include_system: bool = False) -> list[dict]:
+def list_chat_projects(include_archived: bool = False) -> list[dict]:
     """Projects with `lastActivityAt`: their own last edit or newest unarchived chat, whichever is
-    later. Studio's own projects (the claw's) only with include_system."""
+    later. Studio's own projects (the claw's) are left out."""
     conn = get_connection()
     try:
-        clauses = [] if include_archived else ["p.archived = 0"]
-        if not include_system:
-            clauses.append("p.system IS NULL")
-        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        where = "WHERE p.system IS NULL" + ("" if include_archived else " AND p.archived = 0")
         rows = conn.execute(
             f"""
             SELECT p.*,

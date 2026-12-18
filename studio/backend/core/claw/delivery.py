@@ -67,7 +67,6 @@ class Delivery:
         *,
         origins: Optional[Iterable[str]] = None,
         durable: bool = False,
-        markdown: bool = False,
         kind: str = "info",
         action: Optional[str] = None,
         window_text: Optional[str] = None,
@@ -83,7 +82,7 @@ class Delivery:
         for channel in self.claw.channels:
             if not channel.pushes:
                 await channel.notice(
-                    text if window_text is None else window_text, markdown, kind, action
+                    text if window_text is None else window_text, kind = kind, action = action
                 )
         targets = self.targets(origins)
         queued = [
@@ -102,7 +101,7 @@ class Delivery:
                 self.wake(row["channel"])
         for channel in targets:
             if channel not in queued:
-                await channel.notice(text, markdown)
+                await channel.notice(text)
 
     async def sender_loop(self, channel: Channel) -> None:
         """Send this channel's queued messages oldest first. While the owner cannot be reached the

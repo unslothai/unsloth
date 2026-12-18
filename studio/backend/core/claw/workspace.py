@@ -200,7 +200,7 @@ def heartbeat_add(task: str) -> str:
     return f"Added heartbeat task: {task}"
 
 
-def heartbeat_done(task: str, now: Optional[datetime] = None) -> str:
+def heartbeat_done(task: str) -> str:
     """Move the Active item best matching `task` to Done."""
     import difflib
 
@@ -229,7 +229,7 @@ def heartbeat_done(task: str, now: Optional[datetime] = None) -> str:
         if match and match.group(1) == " " and match.group(2) == chosen:
             del lines[index]
             break
-    stamp = (now or datetime.now()).strftime("%Y-%m-%d %H:%M")
+    stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
     _write(
         HEARTBEAT_FILE,
         _insert_in_section("\n".join(lines) + "\n", "Done", f"- [x] {chosen} (done {stamp})"),
