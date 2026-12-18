@@ -793,6 +793,15 @@ def test_ods_reads_typed_values_without_text(tmp_path):
         (1234567, '#,##0.0,"K"', "1,234.6K"),
         (123456789, "0.00,,", "123.46"),
         (1234.5, "General", "1234.5"),
+        # Formula results as Excel 16 saves and shows them: 17 significant digits stored, 15 shown.
+        ("0.30000000000000004", "General", "0.3"),
+        ("110.00000000000001", "General", "110"),
+        ("0.99499999999999988", "0.00", "1.00"),
+        ("0.90499999999999992", "#,##0.00", "0.91"),
+        ("1.2449999999999999", "$#,##0.00", "$1.25"),
+        ("0.66666666666666663", "0.0000000000000000", "0.6666666666666670"),
+        # A double whose 15-digit rounding would overflow keeps its stored value.
+        (1.7976931348623157e308, "General", "1.7976931348623157e+308"),
         (5, "[>100]0;0.0", "5"),
         pytest.param(1234.5, "0" * 5000, "1234.5", id = "oversized-format-left-as-stored"),
     ],
