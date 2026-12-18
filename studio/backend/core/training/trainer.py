@@ -6196,7 +6196,7 @@ class UnslothTrainer:
             self.trainer.add_callback(self._create_progress_callback())
             _drop_hf_stdout_callbacks(self.trainer)
 
-            # Unsloth's GRPOConfig raises the batch to num_generations when batch * grad_accum is not a multiple of it.
+            # Unsloth may raise the batch size, so count steps from the trainer's effective args.
             run_args = self.trainer.args
             total_steps = total_grpo_steps(
                 len(train_dataset),

@@ -796,7 +796,6 @@ def _grpo_trainer_harness(monkeypatch, tmp_path):
         def __init__(self, **kwargs):
             recorded["config"] = kwargs
             self.__dict__.update(kwargs)
-            # Unsloth's GRPOConfig raises the batch to num_generations when batch * grad_accum is not a multiple.
             if (
                 self.per_device_train_batch_size * self.gradient_accumulation_steps
             ) % self.num_generations:
@@ -950,7 +949,6 @@ def test_train_grpo_counts_steps_with_the_batch_unsloth_runs(monkeypatch, tmp_pa
         resume_from_checkpoint = None,
     )
     assert recorded["config"]["per_device_train_batch_size"] == 2
-    # 2 * 3 completions is not a multiple of 4, so the run takes 4 * 3 = 12 a step: 3 of the 6 prompts.
     assert [p["total_steps"] for p in host.progress if "total_steps" in p] == [2]
     assert not any(p.get("error") for p in host.progress)
 
