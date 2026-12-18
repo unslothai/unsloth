@@ -289,6 +289,56 @@ def test_vectors_superseded_mid_encode_are_not_written_over_the_new_index(models
         assert c.execute("SELECT COUNT(*) FROM chunks_vec").fetchone()[0] == 3
 
 
+def test_an_upload_pinned_before_a_switch_leaves_the_new_index_alone(models, tmp_path):
+    kb, thread = store.kb_scope("K13"), store.thread_scope("T13")
+    _ingest(tmp_path, kb, "a.txt", "alpha bravo")
+    models["model"] = NEW
+    (tmp_path / "b.txt").write_text("kilo lima mike", encoding = "utf-8")
+    fresh = ingestion.start_ingestion(
+        kb, None, None, "b.txt", str(tmp_path / "b.txt"), background = False
+    )[0]
+    late = _ingest(tmp_path, thread, "c.txt", "golf hotel")  # pinned to OLD before the switch
+
+    def top_hit(scope, query):
+        with _connect() as c:
+            return retrieval.retrieve_dense(c, scope, query, k = 5, model_name = NEW)[0].chunk_id
+
+    with _connect() as c:
+        # The selected model's write resized the table; the late write did not.
+        assert rag_db.vec_table_dim(c) == WIDTHS[NEW]
+        assert store.get_document(c, late)["status"] == "completed"
+        assert [cid for cid, _ in store.search_lexical(c, thread, "golf", 5)] == [f"{late}:0"]
+    assert top_hit(kb, "kilo lima mike") == f"{fresh}:0"
+    assert _row(late)[0] == rag_db.VECTORS_DROPPED + embeddings.embedding_identity(OLD)
+    assert reembed.stale_counts() == {"documents": 2, "archived": 0}
+    assert _run_job()["done"] == 2
+    assert top_hit(thread, "golf hotel") == f"{late}:0"
+
+
+def test_web_ranking_pinned_before_a_switch_keeps_the_new_index(models, tmp_path):
+    from core.rag import web_rank
+
+    kb = store.kb_scope("K14")
+    _ingest(tmp_path, kb, "a.txt", "alpha bravo")
+    models["model"] = NEW
+    (tmp_path / "b.txt").write_text("kilo lima mike", encoding = "utf-8")
+    fresh = ingestion.start_ingestion(
+        kb, None, None, "b.txt", str(tmp_path / "b.txt"), background = False
+    )[0]
+    text, _ = web_rank.retrieve_web_chunks(
+        [{"title": "page", "text": "golf hotel india"}],
+        "golf",
+        top_n = 3,
+        min_score = 0.0,
+        model_name = OLD,
+    )
+    assert "golf hotel india" in text  # keyword ranking still answers
+    with _connect() as c:
+        assert rag_db.vec_table_dim(c) == WIDTHS[NEW]
+        hits = retrieval.retrieve_dense(c, kb, "kilo lima mike", k = 5, model_name = NEW)
+    assert hits[0].chunk_id == f"{fresh}:0"
+
+
 def test_documents_a_width_change_stripped_stay_stale_after_switching_back(models, tmp_path):
     ids = [_ingest(tmp_path, store.kb_scope("K9"), f"{n}.txt", f"text {n}") for n in "ab"]
     models.update(model = NEW, fail = lambda t: t == ["text a"] and reembed.cancel() and False)

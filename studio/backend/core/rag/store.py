@@ -19,9 +19,12 @@ import uuid
 from collections import OrderedDict
 from datetime import datetime, timezone
 
+from loggers import get_logger
 from storage import rag_db
 
 from . import config, vec_cache
+
+logger = get_logger(__name__)
 
 
 def kb_scope(kb_id: str) -> str:
@@ -510,15 +513,33 @@ def add_chunks(
     chunks,
     vectors,
     regions = None,
-) -> None:
+    *,
+    model_name: str | None = None,
+) -> bool:
     """Incrementally index one document's chunks into chunks + FTS5 + vec0.
     ``vectors`` parallels ``chunks``; optional ``regions`` (also parallel) holds
-    per-chunk PDF highlight rects, stored as JSON."""
+    per-chunk PDF highlight rects, stored as JSON.
+
+    ``model_name`` names the embedder that made ``vectors``. When it is no longer the selected
+    model and its width differs from the shared table's, only the text rows are written and the
+    document is marked ``VECTORS_DROPPED`` for Re-embed: resizing would drop every vector the
+    selected model wrote. Returns whether the vectors were written."""
     if len(vectors) != len(chunks):
         # zip() below would silently drop the unpaired chunks from all three indexes.
         raise ValueError(
             f"{len(chunks)} chunks but {len(vectors)} vectors for document {document_id}"
         )
+    if len(vectors) and _resizes_for_unselected_model(conn, len(vectors[0]), model_name):
+        logger.warning(
+            "Not writing %s vectors for document %s: the selected embedding model changed "
+            "while it was indexing. Re-embed documents to restore its dense search.",
+            model_name,
+            document_id,
+        )
+        add_lexical_chunks(conn, scope, document_id, chunks, regions)
+        rag_db.mark_vectors_dropped(conn, document_id)
+        conn.commit()
+        return False
     if len(vectors):
         rag_db.ensure_vec(conn, len(vectors[0]), document_id)
     epoch_before = vec_cache.read_epoch(conn, scope) if vec_cache.enabled() else None
@@ -564,12 +585,40 @@ def add_chunks(
             vectors[: len(vec_rowids)],
             chunk_rowids = chunk_rowids,
         )
+    return True
 
 
-def add_lexical_chunks(conn: sqlite3.Connection, scope: str, document_id: str, chunks) -> None:
+def _resizes_for_unselected_model(
+    conn: sqlite3.Connection, dim: int, model_name: str | None
+) -> bool:
+    """Whether ``dim``-wide vectors from ``model_name`` would resize ``chunks_vec`` though another
+    model is selected: a job that pinned its model before a Settings switch."""
+    if model_name is None:
+        return False
+    existing = rag_db.vec_table_dim(conn)
+    if existing is None or existing == int(dim):
+        return False
+    try:
+        # Uncached: the switch may have been saved moments ago, or by another process.
+        selected = config.effective_embedding_model(fresh = True)
+    except Exception:  # noqa: BLE001 - an unreadable store falls back like every other reader
+        selected = config.effective_embedding_model()
+    return selected != model_name
+
+
+def add_lexical_chunks(
+    conn: sqlite3.Connection,
+    scope: str,
+    document_id: str,
+    chunks,
+    regions = None,
+) -> None:
     """chunks + FTS5 rows only, no vec0 row: keyword search finds them, dense search never does. Uncommitted."""
-    for chunk in chunks:
-        _insert_chunk(conn, scope, document_id, chunk, None)
+    for i, chunk in enumerate(chunks):
+        chunk_regions = regions[i] if regions and i < len(regions) else None
+        _insert_chunk(
+            conn, scope, document_id, chunk, json.dumps(chunk_regions) if chunk_regions else None
+        )
 
 
 def _connection_moved(model_name: str, identity: str) -> bool:
