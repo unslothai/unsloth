@@ -4535,7 +4535,7 @@ def _apply_block_cuda_graphs(config: dict) -> None:
 
 
 def _apply_grpo_kl_cap(config: dict) -> None:
-    """Unset kl_cap leaves a user-set UNSLOTH_GRPO_KL_CAP or Unsloth's default (clamp) alone."""
+    """GRPO only; unset leaves a user-set UNSLOTH_GRPO_KL_CAP or Unsloth's default (clamp) alone."""
     if config.get("rl_method") != "grpo":
         return
     kl_cap = (config.get("grpo") or {}).get("kl_cap")
