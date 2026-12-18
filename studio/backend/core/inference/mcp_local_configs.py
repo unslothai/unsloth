@@ -76,7 +76,7 @@ def _codex_servers(config: dict, warnings: list[str]) -> dict:
             headers["Authorization"] = "Bearer ${" + str(table["bearer_token_env_var"]) + "}"
         if headers:
             if ("scopes" in table or "oauth_resource" in table) and any(
-                key.lower() in CREDENTIAL_HEADERS for key in headers
+                key.strip().lower() in CREDENTIAL_HEADERS for key in headers
             ):
                 warnings.append(f"Codex · {name} mixes token and OAuth settings.")
                 continue

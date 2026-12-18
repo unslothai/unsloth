@@ -509,3 +509,31 @@ def test_invalid_oauth_resource_is_reported_per_entry(resource):
     )
     assert [entry.display_name for entry in entries] == ["good"]
     assert errors == ["bad: invalid OAuth resource."]
+
+
+def test_codex_oauth_rejects_mixed_credentials_after_header_normalization():
+    from core.inference import mcp_local_configs
+
+    config = """
+    [mcp_servers.first]
+    url = "https://first.example/mcp"
+    scopes = ["ledger.read"]
+    http_headers = { " Authorization " = "Bearer example" }
+
+    [mcp_servers.second]
+    url = "https://second.example/mcp"
+    oauth_resource = "https://ledger.example"
+    env_http_headers = { "X-API-Key " = "LEDGER_TOKEN" }
+
+    [mcp_servers.good]
+    url = "https://good.example/mcp"
+    scopes = ["ledger.read"]
+    http_headers = { "X-Team" = "north" }
+    """
+    warnings = []
+    entries = list(
+        mcp_local_configs.discover({"LEDGER_TOKEN": "example"}, warnings, {"codex": config})
+    )
+    assert [info["name"] for info, _ in entries] == ["good"]
+    assert entries[0][1].headers == {"X-Team": "north"}
+    assert len(warnings) == 2 and all("mixes token and OAuth" in message for message in warnings)
