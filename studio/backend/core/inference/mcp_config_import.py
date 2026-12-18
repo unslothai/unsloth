@@ -5,15 +5,51 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
-from typing import Optional
+from typing import Mapping, Optional
 
 from core.inference.mcp_client import join_stdio_command
 
 _SCALAR = (str, int, float, bool)
 _UNSUPPORTED_STDIO_FIELDS = ("cwd", "envFile")
 _UNSUPPORTED_TIMEOUT_FIELDS = ("timeout", "timeoutMs", "timeoutSeconds")
-_HTTP_REMOTE_TYPES = ("http", "streamableHttp")
+_HTTP_REMOTE_TYPES = ("http", "streamableHttp", "streamable-http")
+_ENV_REFERENCE = re.compile(r"\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
+
+
+_EDITOR_VARIABLES = frozenset(
+    {"workspaceFolder", "workspaceFolderBasename", "userHome", "pathSeparator"}
+)
+
+
+class _Unresolved(ValueError):
+    pass
+
+
+def _expand(value: object, env: Mapping[str, str]) -> object:
+    """Fill environment references from ``env``; anything else in ${...} cannot be imported."""
+    if isinstance(value, str):
+
+        def fill(match: re.Match) -> str:
+            name, default = match.group(1), match.group(2)
+            if name in _EDITOR_VARIABLES and not match.group(0).startswith("${env:"):
+                raise _Unresolved("only environment variable references can be imported.")
+            if name in env:
+                return env[name]
+            if default is None:
+                raise _Unresolved(f"${{{name}}} is not set where Unsloth Studio runs.")
+            return default
+
+        value = _ENV_REFERENCE.sub(fill, value)
+        if "${" in value:
+            raise _Unresolved("only environment variable references can be imported.")
+        return value
+    if isinstance(value, list):
+        return [_expand(item, env) for item in value]
+    if isinstance(value, dict):
+        return {key: _expand(item, env) for key, item in value.items()}
+    return value
 
 
 @dataclass
@@ -24,6 +60,11 @@ class ParsedMcpEntry:
     is_stdio: bool
     is_enabled: bool = True
     use_oauth: bool = False
+    client_id: Optional[str] = None
+    requires_secret: bool = False
+    scopes: Optional[list[str]] = None
+    allowed_tools: Optional[list[str]] = None
+    disabled_tools: Optional[list[str]] = None
 
 
 def _coerce_str_dict(value: dict) -> dict[str, str]:
@@ -53,18 +94,35 @@ def _enabled_from_spec(label: str, spec: dict) -> tuple[Optional[bool], Optional
     return not disabled, None
 
 
-def _parse_entry(name: str, spec: object) -> tuple[Optional[ParsedMcpEntry], Optional[str]]:
+def _parse_entry(
+    name: str,
+    spec: object,
+    env: Optional[Mapping[str, str]] = None,
+) -> tuple[Optional[ParsedMcpEntry], Optional[str]]:
     label = str(name).strip()
     if not label:
         return None, "Server entry has an empty name."
     if not isinstance(spec, dict):
         return None, f"{label}: entry must be an object."
     if _has_variable_reference(spec):
-        return None, f"{label}: VS Code variable references are not supported by import."
+        if env is None:
+            return None, f"{label}: VS Code variable references are not supported by import."
+        try:
+            spec = _expand(spec, env)
+        except _Unresolved as exc:
+            return None, f"{label}: {exc}"
 
     is_enabled, error = _enabled_from_spec(label, spec)
     if error:
         return None, error
+
+    filters = {}
+    for key in ("enabled_tools", "disabled_tools"):
+        names = spec.get(key)
+        if names is not None:
+            if not isinstance(names, list) or not all(isinstance(n, str) and n for n in names):
+                return None, f"{label}: invalid tool filter."
+            filters["allowed_tools" if key == "enabled_tools" else key] = names
 
     has_command = bool(spec.get("command"))
     has_url = bool(spec.get("url"))
@@ -100,7 +158,7 @@ def _parse_entry(name: str, spec: object) -> tuple[Optional[ParsedMcpEntry], Opt
             return None, f"{label}: null environment values are not supported by import."
         url = join_stdio_command([command, *(str(a) for a in args)])
         headers = _coerce_str_dict(env) if env else None
-        return ParsedMcpEntry(label, url, headers, True, is_enabled = is_enabled), None
+        return ParsedMcpEntry(label, url, headers, True, is_enabled = is_enabled, **filters), None
 
     url = spec["url"]
     if not isinstance(url, str):
@@ -115,13 +173,29 @@ def _parse_entry(name: str, spec: object) -> tuple[Optional[ParsedMcpEntry], Opt
     if unsupported_timeout:
         return None, f"{label}: import cannot preserve {', '.join(unsupported_timeout)}."
     url_infers_sse = url.rstrip("/").endswith("/sse")
-    if entry_type == "sse" and not url_infers_sse:
-        return None, f"{label}: explicit SSE transport cannot be preserved for this URL."
     if entry_type in _HTTP_REMOTE_TYPES and url_infers_sse:
         return None, f"{label}: explicit HTTP transport cannot be preserved for this URL."
     oauth_raw = spec.get("oauth")
     if oauth_raw is not None and not isinstance(oauth_raw, dict):
         return None, f"{label}: 'oauth' must be an object."
+    auth = spec.get("auth")
+    registration = oauth_raw or (auth if isinstance(auth, dict) else {})
+    client = next(
+        (
+            registration.get(k)
+            for k in ("clientId", "client_id", "CLIENT_ID")
+            if registration.get(k)
+        ),
+        None,
+    )
+    if client and not isinstance(client, str):
+        return None, f"{label}: invalid OAuth client ID."
+    scopes = registration.get("scopes")
+    if scopes is not None and (
+        not isinstance(scopes, list)
+        or not all(isinstance(scope, str) and scope for scope in scopes)
+    ):
+        return None, f"{label}: invalid OAuth scopes."
     headers_raw = spec.get("headers")
     if headers_raw is not None and not isinstance(headers_raw, dict):
         return None, f"{label}: 'headers' must be an object."
@@ -134,12 +208,21 @@ def _parse_entry(name: str, spec: object) -> tuple[Optional[ParsedMcpEntry], Opt
         headers,
         False,
         is_enabled = is_enabled,
-        use_oauth = oauth_raw is not None,
+        use_oauth = oauth_raw is not None or bool(client),
+        client_id = client,
+        scopes = scopes,
+        requires_secret = any(
+            registration.get(k) for k in ("clientSecret", "client_secret", "CLIENT_SECRET")
+        ),
+        **filters,
     ), None
 
 
-def parse_mcp_config(config: object) -> tuple[list[ParsedMcpEntry], list[str]]:
-    """Accepts the mcpServers key or the servers VS Code alias; bad entries are reported, not raised."""
+def parse_mcp_config(
+    config: object, env: Optional[Mapping[str, str]] = None
+) -> tuple[list[ParsedMcpEntry], list[str]]:
+    """Accepts the mcpServers key or the servers VS Code alias; bad entries are reported, not raised.
+    ``env`` fills ${NAME} references and is passed only for a caller allowed to read this machine's environment."""
     if not isinstance(config, dict):
         return [], ["Config must be a JSON object."]
     servers_key = "mcpServers" if "mcpServers" in config else "servers"
@@ -152,7 +235,7 @@ def parse_mcp_config(config: object) -> tuple[list[ParsedMcpEntry], list[str]]:
     entries: list[ParsedMcpEntry] = []
     errors: list[str] = []
     for name, spec in servers.items():
-        entry, error = _parse_entry(name, spec)
+        entry, error = _parse_entry(name, spec, env)
         if error:
             errors.append(error)
         elif entry:

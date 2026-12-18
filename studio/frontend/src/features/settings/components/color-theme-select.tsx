@@ -12,21 +12,25 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
-  MATERIAL_LABELS,
   MATERIALS,
+  MATERIAL_LABELS,
   nativeMaterialAvailable,
   useMaterialStore,
 } from "@/features/chat-background";
+import { pickHolidayTheme, useCalendarHolidayPhase } from "@/features/holiday";
 import { useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
+import { GiftIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   COLOR_THEMES,
-  FLAVOR_THEME_IDS,
   type ColorThemeId,
+  FLAVOR_THEME_IDS,
+  HOLIDAY_THEME_IDS,
   UNSLOTH_THEME_IDS,
+  isHolidayThemeId,
 } from "../lib/color-themes";
 import { usePalette, useTheme } from "../stores/theme-store";
 
@@ -51,6 +55,17 @@ function ThemeChip({
       }
     >
       Aa
+    </span>
+  );
+}
+
+function HolidayChip() {
+  return (
+    <span
+      aria-hidden="true"
+      className="holiday-gift-chip flex size-6 shrink-0 items-center justify-center rounded-full border border-border bg-background"
+    >
+      <HugeiconsIcon icon={GiftIcon} strokeWidth={1.75} className="size-3.5" />
     </span>
   );
 }
@@ -111,26 +126,46 @@ function GlassThemeSub() {
   );
 }
 
-export function ColorThemeSelect() {
+function usePaletteNameOf(): (id: ColorThemeId) => string {
   const t = useT();
-  const { resolved } = useTheme();
-  const { palette, setPalette } = usePalette();
-
-  const nameOf = (id: ColorThemeId) =>
+  return (id) =>
     COLOR_THEMES[id].name ??
     t(
       `settings.appearance.palette.${id as (typeof UNSLOTH_THEME_IDS)[number]}`,
     );
+}
 
+export function usePaletteName(): string {
+  const nameOf = usePaletteNameOf();
+  return nameOf(usePalette().palette);
+}
+
+export function ColorThemeSelect() {
+  const t = useT();
+  const { resolved } = useTheme();
+  const { palette, setPalette } = usePalette();
+  const nameOf = usePaletteNameOf();
+
+  const holidayPhase = useCalendarHolidayPhase();
   const renderItem = (id: ColorThemeId) => (
     <DropdownMenuItem
       key={id}
-      onSelect={() => setPalette(id)}
+      onSelect={() =>
+        isHolidayThemeId(id) ? pickHolidayTheme(id) : setPalette(id)
+      }
       data-palette-value={id}
       aria-checked={palette === id}
       role="menuitemradio"
     >
-      <ThemeChip colors={COLOR_THEMES[id][resolved]} />
+      {isHolidayThemeId(id) ? (
+        <span
+          aria-hidden="true"
+          data-swatch={id}
+          className="holiday-preview relative block size-6 shrink-0 overflow-hidden rounded-full"
+        />
+      ) : (
+        <ThemeChip colors={COLOR_THEMES[id][resolved]} />
+      )}
       <span className="min-w-0 flex-1 truncate">{nameOf(id)}</span>
       {palette === id ? (
         <HugeiconsIcon icon={Tick02Icon} className="size-4 text-foreground" />
@@ -174,6 +209,21 @@ export function ColorThemeSelect() {
             </div>
           </DropdownMenuSubContent>
         </DropdownMenuSub>
+        {holidayPhase && (
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger className="gap-2.5">
+              <HolidayChip />
+              <span className="flex-1 whitespace-nowrap">
+                {t("settings.appearance.palette.christmas")}
+              </span>
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent className="flex max-h-[min(--spacing(112),var(--radix-dropdown-menu-content-available-height))] w-64 flex-col">
+              <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
+                {HOLIDAY_THEME_IDS.map(renderItem)}
+              </div>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );

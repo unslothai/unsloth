@@ -832,14 +832,40 @@ def archive_turns(
         return _archive_turns(thread_id, evicted, live, branch, cancel_check)
 
 
+def _message_key(message: dict) -> str:
+    return json.dumps(message, sort_keys = True, default = str)
+
+
 def _evicted_groups(
     evicted: list[dict],
     branch: Optional[list[dict]],
     superseded: Optional[list] = None,
 ):
+    from core.inference.checkpoint import _RESTATED_RESULT
     from core.inference.context_window import group_turns
-    positions = {id(message): index for index, message in enumerate(branch or ())}
+
+    branch = list(branch or ())
+    positions = {id(message): index for index, message in enumerate(branch)}
+
+    equal: Optional[dict[str, list[int]]] = None
+
+    def last_equal(message: dict, before: int) -> Optional[int]:
+        nonlocal equal
+        if equal is None:
+            equal = {}
+            for position, other in enumerate(branch):
+                equal.setdefault(_message_key(other), []).append(position)
+        found = equal.get(_message_key(message), [])
+        at = bisect.bisect_left(found, before)
+        return found[at - 1] if at else None
+
     for group in group_turns(evicted):
+        # A recap's elided exchange: the reset that wrote it already archived the original turn.
+        if any(
+            message.get("role") == "tool" and message.get("content") == _RESTATED_RESULT
+            for message in group
+        ):
+            continue
         # Adjacent only once tool exchanges are dropped; archive the branch's answer.
         if (
             len(group) == 2
@@ -847,6 +873,15 @@ def _evicted_groups(
             and group[1].get("role") == "assistant"
         ):
             start, end = (positions.get(id(message)) for message in group)
+            if start is None or end is None or end == start + 1:
+                # A compaction recap restates a tool turn's request and answer in copies.
+                end = last_equal(group[1], len(branch) if start is None else start)
+                start = None if end is None else last_equal(group[0], end)
+                if start is not None and any(
+                    message.get("role") not in ("assistant", "tool")
+                    for message in branch[start + 1 : end]
+                ):
+                    start = None
             if start is not None and end is not None and end > start + 1:
                 turn = group_turns(branch[start + 1 : end + 1])[-1]
                 if superseded is not None:

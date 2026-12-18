@@ -29,6 +29,13 @@ const { resolveQwenThinkingParams } = await import(
 const { loadedContextFields } = await import(
   "../src/features/model-picker/model-config/per-model-config.ts"
 );
+const { reasoningCapsFromLoad } = await import(
+  "../src/features/chat/lib/apply-inference-status-to-store.ts"
+);
+const { useCompareReasoningStore, withComparePaneReasoning } = await import(
+  "../src/features/chat/stores/compare-reasoning-store.ts"
+);
+const { withComparePaneQwenSampling } = await import("../src/features/chat/utils/qwen-params.ts");
 
 const QWEN = "unsloth/Qwen3-0.6B-GGUF";
 const GEMMA = "unsloth/gemma-3-270m-it-GGUF";
@@ -58,6 +65,9 @@ const commitPaneLoad = new Function(
   "loadedContextForParams",
   "resolveQwenThinkingParams",
   "recommendedValuesForPick",
+  "withComparePaneReasoning",
+  "reasoningCapsFromLoad",
+  "pane",
   `let upgradeUnloadedActive; ${composer.slice(start, end)}`,
 );
 
@@ -88,11 +98,11 @@ function pickerLoad(model: string): void {
   store.setCheckpoint(model, "Q4_K_M");
 }
 
-function compareLoad(model: string, gguf = true): void {
+function compareLoad(model: string, gguf = true, variant = "Q4_K_M", loaded: object = response(model, gguf)): void {
   commitPaneLoad(
     useChatRuntimeStore,
-    response(model, gguf),
-    { id: model, ggufVariant: gguf ? "Q4_K_M" : null },
+    loaded,
+    { id: model, ggufVariant: gguf ? variant : null },
     gguf,
     gguf ? 0 : REQUESTED_CONTEXT,
     loadedContextFields,
@@ -101,6 +111,9 @@ function compareLoad(model: string, gguf = true): void {
     loadedContextForParams,
     resolveQwenThinkingParams,
     recommendedValuesForPick,
+    withComparePaneReasoning,
+    reasoningCapsFromLoad,
+    "model1",
   );
 }
 
@@ -141,6 +154,7 @@ test("a compare pane model runs with its own recommended sampling", async () => 
 
   compareLoad(GEMMA);
   assert.deepEqual(sampling(), { temperature: 1, topP: 0.95, topK: 64 });
+  assert.equal(useChatRuntimeStore.getState().activeGgufVariant, "Q4_K_M");
 
   compareLoad(QWEN);
   assert.deepEqual(sampling(), { temperature: 0.6, topP: 0.95, topK: 20 });
@@ -209,6 +223,26 @@ test("a compare pane Qwen model gets the sampling for the active thinking mode",
   useChatRuntimeStore.setState({ paramsByModel: {} });
   compareLoad(QWEN35);
   assert.deepEqual(sampling(), { temperature: 0.7, topP: 0.8, topK: 20 });
+
+  compareLoad(GEMMA);
+  useChatRuntimeStore.setState({ paramsByModel: {} });
+  useCompareReasoningStore.getState().setChoice("model1", { enabled: true });
+  compareLoad(QWEN35);
+  assert.deepEqual(sampling(), { temperature: 0.6, topP: 0.95, topK: 20 });
+  useCompareReasoningStore.setState({ byPane: {} });
+});
+
+test("a compare pane keeps the requested quant and samples for the loaded Qwen4 quant", () => {
+  const model = "unsloth/Qwen4-35B-A3B-GGUF";
+  useChatRuntimeStore.setState({ reasoningEnabled: true });
+  for (const [requested, loaded] of [["UD-Q4_K_XL", "UD-IQ1_S"], ["UD-IQ1_S", undefined]] as const) {
+    compareLoad(model, true, requested, {
+      ...response(model), supports_reasoning: true, gguf_variant: loaded,
+      inference: { temperature: 1, min_p: 0.01, presence_penalty: 1.5 },
+    });
+    const { activeGgufVariant, params } = useChatRuntimeStore.getState();
+    assert.deepEqual([activeGgufVariant, params.minP, params.presencePenalty], [requested, 0.01, 1.5]);
+  }
 });
 
 test("an NPU load keeps its sized window when Lemonade reports no model limit", () => {
@@ -224,4 +258,53 @@ test("an NPU load keeps its sized window when Lemonade reports no model limit", 
   const fallback = loadedContextFields({ is_npu: true, context_length: 8192, npu_context_fit: 0 });
   assert.equal(fallback.loadedNpuContextFit, 0);
   assert.equal(fallback.loadedContextLength, 8192);
+});
+
+test("a compare pane's request runs Qwen's sampling for its own thinking mode", () => {
+  const model = "unsloth/Qwen3.5-27B-GGUF";
+  const base = {
+    params: { checkpoint: model, temperature: 1, topP: 1, topK: 1 },
+    supportsReasoning: true,
+    reasoningAlwaysOn: false,
+    activePresetSource: "builtin-default",
+    presetEditedKeys: [],
+  } as never as Parameters<typeof withComparePaneQwenSampling>[0];
+  const sampled = (enabled: boolean, pane: unknown, over = {}) => {
+    const { temperature, topP, topK } = withComparePaneQwenSampling(
+      { ...base, reasoningEnabled: enabled, ...over },
+      pane,
+    ).params;
+    return { temperature, topP, topK };
+  };
+  const on = resolveQwenThinkingParams(model.toLowerCase(), true);
+  const off = resolveQwenThinkingParams(model.toLowerCase(), false);
+  assert.notDeepEqual(on, off);
+  assert.deepEqual(sampled(true, "model1"), { temperature: on?.temperature, topP: on?.topP, topK: on?.topK });
+  assert.deepEqual(sampled(false, "lora"), { temperature: off?.temperature, topP: off?.topP, topK: off?.topK });
+  assert.deepEqual(sampled(true, undefined), { temperature: 1, topP: 1, topK: 1 });
+  assert.deepEqual(sampled(true, "model1", { activePresetSource: "custom" }), { temperature: 1, topP: 1, topK: 1 });
+  assert.deepEqual(
+    sampled(true, "model1", {
+      supportsReasoning: false,
+      params: { checkpoint: "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF", temperature: 0.7, topP: 0.8, topK: 20 },
+    }),
+    { temperature: 0.7, topP: 0.8, topK: 20 },
+  );
+  const q4 = (on: boolean) => withComparePaneQwenSampling({ ...base, params: { checkpoint: "unsloth/Qwen4-35B-A3B-GGUF" }, activeGgufVariant: "UD-IQ1_S", reasoningEnabled: on } as typeof base, "model1").params;
+  for (const on of [true, false]) assert.deepEqual([q4(on).minP, q4(on).presencePenalty], [0.01, 1.5]);
+});
+
+test("a pane set to Off loads Qwen with non-thinking sampling after an always-thinking model", () => {
+  compareLoad(GEMMA);
+  useChatRuntimeStore.setState({
+    paramsByModel: {},
+    supportsReasoning: true,
+    reasoningAlwaysOn: false,
+    supportsReasoningOff: false,
+    reasoningStyle: "reasoning_effort",
+  });
+  useCompareReasoningStore.getState().setChoice("model1", { enabled: false });
+  compareLoad(QWEN35);
+  assert.deepEqual(sampling(), { temperature: 0.7, topP: 0.8, topK: 20 });
+  useCompareReasoningStore.setState({ byPane: {} });
 });

@@ -5,6 +5,7 @@ import { readGenerationProgress } from "./lib/generation-progress";
 import { NewChatNonceContext } from "./query-draft";
 import { useAppShellReadySignal } from "@/components/app-readiness";
 import { authFetch, getAuthSessionEpoch } from "@/features/auth";
+import { translate } from "@/i18n";
 import { isMcpToolOnly, mcpImageMappingsEnabled, projectMcpServers } from "./api/mcp-image";
 import { listMcpServers } from "./api/mcp-servers-api";
 import {
@@ -52,9 +53,10 @@ import {
   ThreadAutosaveHandle,
   createOpenAIStreamAdapter,
   hasUncountableChatAudio,
-  findLatestUserVideoBase64,
+  hasUncountableChatVideo,
   messagesContainImage,
   resolveProjectId,
+  mcpServerScope,
 } from "./api/chat-adapter";
 import {
   CHAT_HISTORY_UPDATED_EVENT,
@@ -65,8 +67,16 @@ import {
 } from "./api/chat-api";
 import { forgetThreadReads } from "./api/thread-read-cache";
 import { compactionDividerCount } from "@/components/assistant-ui/message-derived";
-import { selectCodeToolNames } from "./api/code-tool-placement";
-import { getResearchThreadState } from "./api/research-api";
+import {
+  selectCodeToolNames,
+  selectedToolsRunInStudio as selectToolsRunInStudio,
+} from "./api/code-tool-placement";
+import {
+  cancelResearchRun,
+  createResearchRun,
+  getResearchThreadState,
+  isPermanentResearchError,
+} from "./api/research-api";
 import {
   cancelChatGenerationRun,
   type ChatGenerationRun,
@@ -91,6 +101,8 @@ import {
   type ChatAttachmentOriginal,
   persistAttachmentOriginals,
   reuseStagedUpload,
+  type SavedAttachmentOriginals,
+  savedAttachmentOriginals,
   withAttachmentOriginal,
 } from "./attachment-originals";
 import { AudioAttachmentAdapter } from "./audio-attachment-adapter";
@@ -120,6 +132,7 @@ import {
   convertedImageType,
   getChatImageSizeError,
   normalizeChatImage,
+  readChatImageDataURL,
 } from "./image-normalize";
 import { chatModelLoaded } from "./lib/chat-model-loaded";
 import {
@@ -150,7 +163,10 @@ import {
   releaseHeldThreadScopedEdits,
   useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
+import { useCreateImageStore } from "./stores/create-image-store";
 import {
+  ensureResearchRunFollowed,
+  watchResearchRun,
   ingestResearchUpdate,
   useResearchRunStore,
 } from "./stores/research-run-store";
@@ -159,7 +175,11 @@ import { useGlobalSystemPromptStore } from "./stores/global-system-prompt-store"
 import { ToolPaneScopeContext, toolPaneScope } from "./tool-output-scope";
 import { ChatProjectScopeContext } from "./chat-project-scope";
 import { readThreadCreationClaim } from "./utils/chat-thread-creation-claim";
-import { claimUntitledForkTitle } from "./utils/untitled-fork-title";
+import {
+  claimUntitledForkTitle,
+  claimUntitledRunTitle,
+  noteRunStartTitle,
+} from "./utils/untitled-fork-title";
 import type { MessageRecord, ModelType, ThreadRecord } from "./types";
 import type { OpenAIChatChunk } from "./types/api";
 import {
@@ -268,8 +288,8 @@ import {
   answeringCheckpoint,
   buildTitleRequest,
   fallbackTitleFromUserText,
+  requestTitle,
   titleCheckpoint,
-  titleFromStream,
 } from "./utils/chat-title";
 import { syncExportedRepositoryToBackend } from "./utils/delete-thread-message";
 import { getImageInputUnavailableReason } from "./utils/image-input-support";
@@ -436,7 +456,8 @@ async function mcpToolOnlyEnabled(): Promise<boolean | null> {
       listMcpServers(),
       projectId ? getChatProject(projectId) : null,
     ]);
-    return mcpImageMappingsEnabled(projectMcpServers(servers, project?.mcpServerIds));
+    const selected = mcpServerScope(state.activeThreadId, state.mcpChatServerIds).mcp_server_ids;
+    return mcpImageMappingsEnabled(projectMcpServers(projectMcpServers(servers, selected), project?.mcpServerIds));
   } catch {
     return null;
   }
@@ -444,7 +465,10 @@ async function mcpToolOnlyEnabled(): Promise<boolean | null> {
 
 class VisionImageAdapter implements AttachmentAdapter {
   accept = CHAT_IMAGE_ACCEPT;
-  private readonly converted = new Map<string, Promise<File | null>>();
+  private readonly prepared = new Map<
+    string,
+    Promise<{ file: File; image: string } | null>
+  >();
   private readonly toolOnlyIds = new Set<string>();
 
   async *add({
@@ -533,49 +557,50 @@ class VisionImageAdapter implements AttachmentAdapter {
       status: { type: "requires-action", reason: "composer-send" },
     } satisfies PendingAttachment & { mcpToolOnly?: boolean };
     if (mcpToolOnly) this.toolOnlyIds.add(attachment.id);
-    if (convertedImageType(picked) === null) {
-      yield attachment;
-      return;
-    }
+    // The composer clears the draft before awaiting send(), so read the photo now.
+    const prepared = normalizeChatImage(picked).then(async (file) => {
+      if (mcpToolOnly && file.size > 10 * 1024 * 1024) {
+        throw new Error("The converted image is over the 10 MB limit for MCP tools.");
+      }
+      return { file, image: await readChatImageDataURL(file) };
+    });
+    // A draft switch can close the generator at the first yield, before the await below.
+    this.prepared.set(attachment.id, prepared.catch(() => null));
     yield {
       ...attachment,
       status: { type: "running", reason: "uploading", progress: 0 },
     };
-    const conversion = normalizeChatImage(picked);
-    this.converted.set(
-      attachment.id,
-      conversion.catch(() => null),
-    );
-    let file: File;
     try {
-      file = await conversion;
+      const { file } = await prepared;
+      // Removed or sent while reading: yielding again would restore the chip.
+      if (!this.prepared.has(attachment.id)) return;
+      yield { ...attachment, name: file.name, contentType: file.type, file };
     } catch (error) {
-      if (!this.converted.has(attachment.id)) {
-        return;
-      }
-      toast.error(error instanceof Error ? error.message : String(error));
+      if (!this.prepared.delete(attachment.id)) return;
       this.toolOnlyIds.delete(attachment.id);
+      toast.error(error instanceof Error ? error.message : String(error));
       throw error;
     }
-    if (mcpToolOnly && file.size > 10 * 1024 * 1024) {
-      const reason =
-        "The converted image is over the 10 MB limit for MCP tools.";
-      this.toolOnlyIds.delete(attachment.id);
-      toast.error(reason);
-      throw new Error(reason);
-    }
-    // Removed while converting: yielding again would put it back.
-    if (!this.converted.has(attachment.id)) {
-      return;
-    }
-    yield { ...attachment, name: file.name, contentType: file.type, file };
   }
 
   async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
-    const conversion = this.converted.get(attachment.id);
-    this.converted.delete(attachment.id);
+    const prepared = this.prepared.get(attachment.id);
+    this.prepared.delete(attachment.id);
     this.toolOnlyIds.delete(attachment.id);
-    const file = conversion ? await conversion : attachment.file;
+    const result = await prepared;
+    if (!result) {
+      // The composer already cleared the draft; throwing here would lose the text too.
+      toast.error(`Could not read ${attachment.name}. The message was sent without it.`);
+      return {
+        id: attachment.id,
+        type: "image",
+        name: attachment.name,
+        contentType: attachment.contentType,
+        content: [],
+        status: { type: "complete" },
+      };
+    }
+    const { file, image } = result;
     const current = await mcpToolOnlyEnabled();
     if (current !== isMcpToolOnly(attachment)) {
       const reason =
@@ -591,33 +616,16 @@ class VisionImageAdapter implements AttachmentAdapter {
       id: attachment.id,
       type: "image",
       ...toolOnly,
-      name: file?.name ?? attachment.name,
-      contentType: file?.type ?? attachment.contentType,
-      content: file
-        ? [
-            {
-              type: "image",
-              image: await this.fileToBase64DataURL(file),
-              ...toolOnly,
-            },
-          ]
-        : [],
+      name: file.name,
+      contentType: file.type,
+      content: [{ type: "image", image, ...toolOnly }],
       status: { type: "complete" },
     };
   }
 
   async remove(attachment: { id: string }): Promise<void> {
-    this.converted.delete(attachment.id);
+    this.prepared.delete(attachment.id);
     this.toolOnlyIds.delete(attachment.id);
-  }
-
-  private async fileToBase64DataURL(file: File): Promise<string> {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result as string);
-      reader.onerror = () => reject(new Error("Failed to read image file"));
-      reader.readAsDataURL(file);
-    });
   }
 }
 
@@ -1248,6 +1256,55 @@ export function pythonToolRunsInStudio(
   }).local.includes("python");
 }
 
+export function selectedToolsRunInStudio(
+  state: Parameters<typeof codeToolsOn>[0] &
+    Pick<
+      ReturnType<typeof useChatRuntimeStore.getState>,
+      "toolsEnabled" | "deepResearchEnabled" | "mcpEnabledForChat"
+    > & { enabledMcpServers: number },
+): boolean {
+  const external = parseExternalModelId(state.params.checkpoint);
+  const provider = external
+    ? (loadConnectionsEnabled() ? loadExternalProviders() : []).find(
+        (p) => p.id === external.providerId,
+      )
+    : undefined;
+  return selectToolsRunInStudio({
+    toolsEnabled: state.toolsEnabled,
+    mcpEnabledForChat: state.mcpEnabledForChat,
+    enabledMcpServers: state.enabledMcpServers,
+    codeToolsEnabled: codeToolsOn(state),
+    deepResearchEnabled: state.deepResearchEnabled,
+    external: Boolean(external),
+    supportsStudioTools: Boolean(
+      external &&
+        provider &&
+        providerModelSupportsStudioTools(
+          provider.providerType,
+          external.modelId,
+        ) === true,
+    ),
+    hostedCodeExecutionForThisTurn: Boolean(
+      external &&
+        provider &&
+        providerSupportsBuiltinCodeExecution(
+          provider.providerType,
+          external.modelId,
+          provider.baseUrl,
+          provider.apiType,
+        ),
+    ),
+    providerHostsCodeExecution: Boolean(
+      provider &&
+        providerHostsCodeExecution(
+          provider.providerType,
+          provider.baseUrl,
+          provider.apiType,
+        ),
+    ),
+  });
+}
+
 function pythonToolOpensAttachments(): boolean {
   return pythonToolRunsInStudio() && !useChatRuntimeStore.getState().incognito;
 }
@@ -1385,8 +1442,8 @@ async function generateTitleWithModel(payload: {
       parts.join("\n"),
     );
     if (!request) return null;
-    return await titleFromStream(
-      streamChatCompletions(request, new AbortController().signal),
+    return await requestTitle(request, (attempt) =>
+      streamChatCompletions(attempt, new AbortController().signal),
     );
   } catch {
     return null;
@@ -1394,6 +1451,7 @@ async function generateTitleWithModel(payload: {
 }
 
 const inflightTitleByKey = new Set<string>();
+const titleByRemoteId = new Map<string, Promise<string>>();
 
 function cloneContent(
   content: ThreadMessage["content"],
@@ -1431,6 +1489,8 @@ function toThreadMessage(m: MessageRecord): ThreadMessage {
           ...(m.metadata?.createdAtEstimated === true ? { createdAtEstimated: true } : {}),
           ...(m.metadata?.scheduledTask ? { scheduledTask: m.metadata.scheduledTask } : {}),
           ...(typeof m.metadata?.revision === "number" ? { revision: m.metadata.revision } : {}),
+          // A character chat's hidden opening and turn markers must stay hidden after a reload.
+          ...(m.metadata?.roleplay ? { roleplay: m.metadata.roleplay } : {}),
         },
       },
     };
@@ -1532,6 +1592,8 @@ function scheduleGenerationRecovery(
     let cursor = Number(metadata.generationSeq ?? 0);
     if (!Number.isSafeInteger(cursor) || cursor < 0) cursor = 0;
     const stored = generationRawContent(storedMessage.content);
+    const restartEmptyReplay = stored.raw.length === 0 && stored.carried.length === 0;
+    if (restartEmptyReplay) cursor = 0;
     const carried = stored.carried;
     // Keyed exactly as the live stream (toolConfirmationScopeId) so cards are the same.
     const toolRecovery = createGenerationToolRecovery(carried, runId, cursor, {
@@ -1583,7 +1645,9 @@ function scheduleGenerationRecovery(
       (metadata.incomplete as { reason?: unknown } | undefined)?.reason ===
       "quote_cut";
     let currentMetadata = { ...metadata };
+    let stopped = false;
     const serverCancel = () => {
+      stopped = true;
       void cancelChatGenerationRun(runId).catch(() => {});
     };
     const runtime = useChatRuntimeStore.getState();
@@ -1671,6 +1735,7 @@ function scheduleGenerationRecovery(
     };
 
     const schedule = createRecoveryPublishSchedule(RUN_CHECKPOINT_INTERVAL_MS);
+    let pendingHandoff = false;
     const publish = async (run: ChatGenerationRun) => {
       const status = run.status;
       const runModel = useChatRuntimeStore
@@ -1713,6 +1778,10 @@ function scheduleGenerationRecovery(
         });
       }
       const settled = nextMetadata.generationSettled === true;
+      // A completed snapshot can precede the hidden tool replay; keep it unsettled until research binds it.
+      pendingHandoff = settled && (status === "completed" || status === "failed") &&
+        !!run.requestPayload.research_handoff && !run.cancelRequested && !stopped;
+      if (pendingHandoff) nextMetadata.generationSettled = false;
       await commit(
         nextMetadata,
         generationNeedsRecovery(nextMetadata),
@@ -1725,6 +1794,8 @@ function scheduleGenerationRecovery(
         generationIsSettled(run.status, cursor, run.lastEventSeq),
       );
 
+    let researchQuestion: string | null = null;
+    let lastRun: ChatGenerationRun | undefined;
     try {
       let lastPublishedStatus = "";
       let identityValidated = false;
@@ -1736,6 +1807,7 @@ function scheduleGenerationRecovery(
         })) {
           if (!identityValidated) {
             if (
+              update.run.id !== runId ||
               update.run.threadId !== threadId ||
               update.run.assistantMessageId !== storedMessage.id
             ) {
@@ -1779,10 +1851,12 @@ function scheduleGenerationRecovery(
             schedule.attach(update.run.lastEventSeq);
             identityValidated = true;
           }
+          lastRun = update.run;
           let advanced = false;
           let recoveredProviderCompaction: ReturnType<
             typeof toolRecovery.apply
           >;
+          const handedOff = researchQuestion !== null;
           if (update.event?.type === "chunk") {
             recoveredProviderCompaction = toolRecovery.apply(
               update.event.payload,
@@ -1790,12 +1864,14 @@ function scheduleGenerationRecovery(
               update.event.seq,
               update.run.requestPayload.session_id,
             );
+            researchQuestion = toolRecovery.researchQuestion();
           }
           if (update.event && update.event.seq > cursor) {
             advanced = true;
             cursor = update.event.seq;
-            if (update.event.type === "chunk") {
+            if (update.event.type === "chunk" && !handedOff) {
               const chunk = update.event.payload as {
+                _admissionStatus?: { state?: unknown; reason?: unknown };
                 _generationProgress?: unknown;
                 _reasoningDurationMs?: unknown;
                 usage?: {
@@ -1816,6 +1892,24 @@ function scheduleGenerationRecovery(
                 (chunk as { _toolEvent?: { type?: unknown } })._toolEvent?.type === "tool_end"
               ) {
                 useChatRuntimeStore.getState().clearLiveGenerationForThread(threadId);
+              }
+              if ("_admissionStatus" in chunk) {
+                if (caughtUp(update.run)) {
+                  const admissionStatus = chunk._admissionStatus ?? {};
+                  const store = useChatRuntimeStore.getState();
+                  if (admissionStatus.state === "waiting") {
+                    store.setToolStatus(
+                      threadId,
+                      admissionStatus.reason === "context_capacity"
+                        ? translate("settings.chat.admissionContextCapacity")
+                        : translate("settings.chat.admissionServingSlot"),
+                      serverCancel,
+                    );
+                  } else {
+                    store.setToolStatus(threadId, null, serverCancel);
+                  }
+                }
+                continue;
               }
               // Live figures only once caught up: a replayed backlog would flash every old sample.
               if ("_generationProgress" in chunk) {
@@ -1922,6 +2016,7 @@ function scheduleGenerationRecovery(
               }
             }
           }
+          if (update.event && !advanced && update.run.requestPayload.research_handoff) continue;
           const shouldPublish =
             caughtUp(update.run) &&
             ((update.event?.type === "chunk" && advanced) ||
@@ -1943,6 +2038,95 @@ function scheduleGenerationRecovery(
       } catch (error) {
         if (!(error instanceof ChatGenerationStalledError)) throw error;
         followStalled = true;
+      }
+      if (
+        researchQuestion !== null &&
+        !followStalled && !stopped &&
+        // The successful tool marker precedes the model's acknowledgement, which can fail.
+        (lastRun?.status === "completed" || lastRun?.status === "failed") &&
+        !lastRun.cancelRequested &&
+        lastRun.id === runId && lastRun.threadId === threadId &&
+        lastRun.assistantMessageId === storedMessage.id &&
+        cursor >= lastRun.lastEventSeq
+      ) {
+        try {
+          const state = await getResearchThreadState(threadId);
+          const matches = (active: typeof state.activeRun) =>
+            active?.assistantMessageId === storedMessage.id &&
+            active.userMessageId === lastRun?.userMessageId ? active : null;
+          let researchRun = matches(state.activeRun);
+          if (!researchRun && !state.hasRun && !state.activeRun && !stopped) {
+            const saved = lastRun.requestPayload.research_handoff;
+            if (!saved?.inferenceRequest) {
+              throw new Error("The original research settings are unavailable. Please resend the question.");
+            }
+            try {
+              researchRun = await createResearchRun({
+                ...saved,
+                recoveredGenerationId: runId,
+                threadId,
+                userMessageId: lastRun.userMessageId,
+                assistantMessageId: storedMessage.id,
+                ...(researchQuestion ? { question: researchQuestion } : {}),
+              });
+            } catch (error) {
+              researchRun = matches((await getResearchThreadState(threadId)).activeRun);
+              if (!researchRun) throw error;
+            }
+          }
+          if (researchRun && !stopped) {
+            const { id, retryCount = 0 } = researchRun;
+            ensureResearchRunFollowed(id, researchRun);
+            const cancel = () => {
+              void cancelResearchRun(id, retryCount).catch(() => {});
+            };
+            runtime.registerThreadServerCancel(threadId, cancel);
+            runtime.setThreadRunning(threadId, true, { owner: cancel });
+            void (async () => {
+              try {
+                for await (const update of watchResearchRun(id)) {
+                  if ((update.retryCount ?? 0) !== retryCount) break;
+                }
+              } catch {
+                // The store reports connection errors to the research panel.
+              } finally {
+                runtime.clearThreadServerCancel(threadId, cancel);
+                runtime.setThreadRunning(threadId, false, { owner: cancel });
+              }
+            })();
+            await commit(
+              {
+                ...currentMetadata,
+                generationSettled: true,
+                incomplete: undefined,
+                researchRunId: researchRun.id,
+                researchRun,
+                serverManaged: true,
+                serverRevision: researchRun.lastEventSeq,
+              },
+              false,
+              false,
+            );
+          }
+        } catch (error) {
+          if (!stopped) {
+            toast.error("Deep research could not start", {
+              description: error instanceof Error ? error.message : String(error),
+            });
+          }
+          if (
+            pendingHandoff &&
+            !stopped &&
+            !isPermanentResearchError(error) &&
+            lastRun.requestPayload.research_handoff?.inferenceRequest
+          ) {
+            await commit(currentMetadata, false, false);
+            return;
+          }
+        }
+      }
+      if (pendingHandoff && currentMetadata.generationSettled !== true && !followStalled) {
+        await commit({ ...currentMetadata, generationSettled: true }, false);
       }
       if (followStalled || generationNeedsRecovery(currentMetadata)) {
         // Fence the run server-side, or create_run 409s Continue and the next message.
@@ -1977,6 +2161,7 @@ function scheduleGenerationRecovery(
       if (seededApprovals) await seededApprovals.catch(() => {});
       toolRecovery.disarmAll();
       const store = useChatRuntimeStore.getState();
+      store.setToolStatus(threadId, null, serverCancel);
       store.setThreadRunning(threadId, false, { owner: serverCancel });
       store.clearThreadServerCancel(threadId, serverCancel);
     }
@@ -2092,7 +2277,7 @@ export async function persistTemporaryThread({
   threadId: string;
   modelType: ModelType;
   messages: readonly ExportedMessageRepositoryItem[];
-}): Promise<void> {
+}): Promise<SavedAttachmentOriginals> {
   unmarkThreadIncognito(threadId);
   try {
     const times = messages
@@ -2134,6 +2319,7 @@ export async function persistTemporaryThread({
     }));
     await syncStoredChatMessages(threadId, records, { pruneMissing: false });
     temporaryThreadCreation.delete(threadId);
+    return savedAttachmentOriginals(records);
   } catch (error) {
     markThreadIncognito(threadId);
     throw error;
@@ -2244,106 +2430,116 @@ function createStudioDbAdapter(
     },
 
     async generateTitle(remoteId: string, messages: readonly ThreadMessage[]) {
-      const autoTitle = useChatRuntimeStore.getState().autoTitle;
-      // A bounded persistence wait can expire; the title is cosmetic so fall back to default.
-      const thread = await ensureStoredChatThread(remoteId).catch(
-        () => undefined,
-      );
-      const defaultTitle = "New Chat";
-
-      function streamTitle(title: string) {
-        return createAssistantStream((c) => {
-          c.appendText(title);
-          c.close();
-        });
-      }
-
-      async function persistTitle(title: string): Promise<void> {
-        await ensureStoredChatThread(remoteId, thread);
-        await updateStoredChatThread(remoteId, { title });
-        if (!pairId) return;
-        const paired = (await listStoredChatThreads({ pairId })).find(
-          (t) => t.id !== remoteId,
-        );
-        if (paired) {
-          await ensureStoredChatThread(paired.id, paired);
-          await updateStoredChatThread(paired.id, { title });
-        }
-      }
-
-      if (!thread) {
-        return streamTitle(defaultTitle);
-      }
-
-      if (thread.title && thread.title !== "New Chat") {
-        return streamTitle(thread.title);
-      }
-
-      const firstUserIndex = messages.findIndex((m) => m.role === "user");
-      const firstUser =
-        firstUserIndex === -1 ? undefined : messages[firstUserIndex];
-      const firstAssistant =
-        firstUserIndex === -1
-          ? undefined
-          : messages.find(
-              (m, i) => m.role === "assistant" && i > firstUserIndex,
-            );
-      const userText = titleTextOf(firstUser) || defaultTitle;
-      const assistantText = extractTextParts(firstAssistant);
-      const answeredWith = answeringCheckpoint(
-        firstAssistant?.metadata?.custom,
-      );
-
-      if (!autoTitle) {
-        const title = fallbackTitleFromUserText(userText);
-        await persistTitle(title);
-        return streamTitle(title);
-      }
-
-      const key = pairId ? `pair:${pairId}` : `thread:${remoteId}`;
-      if (inflightTitleByKey.has(key)) {
-        return streamTitle(thread.title || defaultTitle);
-      }
-
-      if (pairId) {
-        const paired = (await listStoredChatThreads({ pairId })).find(
-          (t) => t.id !== remoteId,
-        );
-
-        if (paired) {
-          const running = useChatRuntimeStore.getState().runningByThreadId;
-          if (running[paired.id]) {
-            setTimeout(() => {
-              void createStudioDbAdapter(
-                modelType,
-                pairId,
-                projectId,
-              ).generateTitle(remoteId, messages);
-            }, 600);
-            return streamTitle(thread.title || defaultTitle);
-          }
-        }
-      }
-
-      inflightTitleByKey.add(key);
-      try {
-        const title =
-          (await generateTitleWithModel({
-            checkpoint: titleCheckpoint(
-              answeredWith,
-              useChatRuntimeStore.getState().params.checkpoint,
-            ),
-            userText,
-            assistantText,
-          })) || fallbackTitleFromUserText(userText);
-
-        await persistTitle(title);
-        return streamTitle(title);
-      } finally {
-        inflightTitleByKey.delete(key);
-      }
+      const pending =
+        titleByRemoteId.get(remoteId) ?? resolveTitle(remoteId, messages);
+      titleByRemoteId.set(remoteId, pending);
+      const title = await pending.finally(() => {
+        if (titleByRemoteId.get(remoteId) === pending)
+          titleByRemoteId.delete(remoteId);
+      });
+      return createAssistantStream((c) => {
+        c.appendText(title);
+        c.close();
+      });
     },
   };
+
+  async function resolveTitle(
+    remoteId: string,
+    messages: readonly ThreadMessage[],
+  ): Promise<string> {
+    const autoTitle = useChatRuntimeStore.getState().autoTitle;
+    // A bounded persistence wait can expire; the title is cosmetic so fall back to default.
+    const thread = await ensureStoredChatThread(remoteId).catch(
+      () => undefined,
+    );
+    const defaultTitle = "New Chat";
+
+    async function persistTitle(title: string): Promise<void> {
+      await ensureStoredChatThread(remoteId, thread);
+      await updateStoredChatThread(remoteId, { title });
+      if (!pairId) return;
+      const paired = (await listStoredChatThreads({ pairId })).find(
+        (t) => t.id !== remoteId,
+      );
+      if (paired) {
+        await ensureStoredChatThread(paired.id, paired);
+        await updateStoredChatThread(paired.id, { title });
+      }
+    }
+
+    if (!thread) {
+      return defaultTitle;
+    }
+
+    if (thread.title && thread.title !== "New Chat") {
+      return thread.title;
+    }
+
+    const firstUserIndex = messages.findIndex((m) => m.role === "user");
+    const firstUser =
+      firstUserIndex === -1 ? undefined : messages[firstUserIndex];
+    const firstAssistant =
+      firstUserIndex === -1
+        ? undefined
+        : messages.find(
+            (m, i) => m.role === "assistant" && i > firstUserIndex,
+          );
+    const userText = titleTextOf(firstUser) || defaultTitle;
+    const assistantText = extractTextParts(firstAssistant);
+    const answeredWith = answeringCheckpoint(
+      firstAssistant?.metadata?.custom,
+    );
+
+    if (!autoTitle) {
+      const title = fallbackTitleFromUserText(userText);
+      await persistTitle(title);
+      return title;
+    }
+
+    const key = pairId ? `pair:${pairId}` : `thread:${remoteId}`;
+    if (inflightTitleByKey.has(key)) {
+      return thread.title || defaultTitle;
+    }
+
+    if (pairId) {
+      const paired = (await listStoredChatThreads({ pairId })).find(
+        (t) => t.id !== remoteId,
+      );
+
+      if (paired) {
+        const running = useChatRuntimeStore.getState().runningByThreadId;
+        if (running[paired.id]) {
+          setTimeout(() => {
+            void createStudioDbAdapter(
+              modelType,
+              pairId,
+              projectId,
+            ).generateTitle(remoteId, messages);
+          }, 600);
+          return thread.title || defaultTitle;
+        }
+      }
+    }
+
+    inflightTitleByKey.add(key);
+    try {
+      const title =
+        (await generateTitleWithModel({
+          checkpoint: titleCheckpoint(
+            answeredWith,
+            useChatRuntimeStore.getState().params.checkpoint,
+          ),
+          userText,
+          assistantText,
+        })) || fallbackTitleFromUserText(userText);
+
+      await persistTitle(title);
+      return title;
+    } finally {
+      inflightTitleByKey.delete(key);
+    }
+  }
 }
 
 type StudioRuntimeAdapters = NonNullable<LocalRuntimeOptions["adapters"]>;
@@ -3125,7 +3321,9 @@ function useStudioRuntimeAdapters(
                 visibleThreadId === remoteId) &&
               store.activeThreadId !== remoteId
             ) {
-              store.setActiveThreadId(remoteId);
+              store.setActiveThreadId(remoteId, {
+                draftMaterialized: store.activeThreadId === null,
+              });
             }
           }
           const existingMessage = await getStoredChatMessage(
@@ -3373,6 +3571,7 @@ function ThreadAutoSwitch({
   const aui = useAui();
   const isLoading = useAuiState(({ threads }) => threads.isLoading);
   const mainThreadId = useAuiState(({ threads }) => threads.mainThreadId);
+  const chatActive = useChatActive();
 
   useEffect(() => {
     // Paused too: the stop names every temporary queue on the page.
@@ -3449,6 +3648,19 @@ function ThreadAutoSwitch({
     threadId,
   ]);
 
+  // Leaving Chat clears activeThreadId but keeps this view mounted, so coming back to the same thread
+  // changes none of the deps above. Only fills that hole, never overwrites a live id.
+  useEffect(() => {
+    if (!chatActive || !syncActiveThreadId || isLoading || mainThreadId !== threadId) {
+      return;
+    }
+    const store = useChatRuntimeStore.getState();
+    if (store.activeThreadId != null || isChatThreadDeleted(threadId)) {
+      return;
+    }
+    store.setActiveThreadId(threadId);
+  }, [chatActive, isLoading, mainThreadId, syncActiveThreadId, threadId]);
+
   return null;
 }
 
@@ -3500,6 +3712,8 @@ function ThreadNewChatSwitch({
     );
     if (!returningToOwnChat) {
       switchState.nonceThread = null;
+      // Both drafts have no thread id, so setActiveThreadId cannot see this switch.
+      useChatRuntimeStore.getState().resetDraftChatSettings();
     }
     const shouldClearAttachments = switchState.hasSwitched;
     const clearAfterSwitch =
@@ -3937,7 +4151,6 @@ function ActiveBranchRegistrar({
   return null;
 }
 
-// The header meter sits outside AssistantRuntimeProvider, so the count is published upward.
 // Same set the thread renders notices for, so the meter never disagrees with the transcript.
 function CompactionCountRegistrar({
   onCountChange,
@@ -3976,8 +4189,9 @@ function ThreadContextUsageRecount({
   const globalSystemPromptKey = useGlobalSystemPromptStore((s) =>
     JSON.stringify([s.systemPrompt, s.systemVariables]),
   );
+  const createImageEnabled = useCreateImageStore((s) => s.enabled);
   const promptSettings = useChatRuntimeStore((state) =>
-    currentContextUsageSettingsKey(state, browserTools, globalSystemPromptKey),
+    currentContextUsageSettingsKey(state, browserTools, globalSystemPromptKey, createImageEnabled),
   );
   const threadSettingsPending = useChatRuntimeStore((s) => s.threadScopedSettingsPending);
   const threadLoading = useAuiState(({ thread }) => thread.isLoading);
@@ -4096,7 +4310,7 @@ function ThreadContextUsageRecount({
         (!store.loadedIsGguf && !store.loadedIsMlx) ||
         messagesContainImage(messages) ||
         hasUncountableChatAudio(messages) ||
-        findLatestUserVideoBase64(messages) ||
+        hasUncountableChatVideo(messages) ||
         (!store.loadedIsGguf && messages.some((message) => message.metadata?.custom?.contextTruncation))
       ) return;
     } catch {
@@ -4151,7 +4365,7 @@ function ThreadContextUsageRecount({
       localWindow != null &&
       !messagesContainImage(messages) &&
       !hasUncountableChatAudio(messages) &&
-      !findLatestUserVideoBase64(messages)
+      !hasUncountableChatVideo(messages)
     ) {
       return;
     }
@@ -4241,7 +4455,7 @@ function ThreadContextUsageRecount({
       localWindow != null &&
       !messagesContainImage(messages) &&
       !hasUncountableChatAudio(messages) &&
-      !findLatestUserVideoBase64(messages);
+      !hasUncountableChatVideo(messages);
     if (recount && (runActive || queuedPromptPending)) {
       store.setThreadContextUsage(activeThreadId, null);
       return;
@@ -4516,7 +4730,7 @@ function ThreadBackendAutosave({
     };
   }, []);
 
-  const nameUntitledFork = useCallback(
+  const nameUntitledThread = useCallback(
     async (threadId: string) => {
       const runtime = aui.threads().__internal_getAssistantRuntime?.();
       if (!runtime) return;
@@ -4526,10 +4740,13 @@ function ThreadBackendAutosave({
       } catch {
         return;
       }
-      const { status, remoteId, title } = item.getState();
-      if (status !== "regular" || !remoteId || title !== "New Chat") return;
+      const state = item.getState();
+      const startedUntitled = claimUntitledRunTitle(threadId, state);
+      const { status, remoteId, title } = state;
+      if (status !== "regular" || !remoteId) return;
+      if (!startedUntitled && title !== "New Chat") return;
       const record = await getStoredChatThread(remoteId).catch(() => undefined);
-      if (!claimUntitledForkTitle(record)) return;
+      if (!startedUntitled && !claimUntitledForkTitle(record)) return;
       await item.generateTitle().catch(() => undefined);
     },
     [aui],
@@ -4538,15 +4755,15 @@ function ThreadBackendAutosave({
   useAuiEvent("thread.runEnd", ({ threadId }) => {
     checkpoints().stop(threadId);
     queueSave(threadId);
-    void nameUntitledFork(threadId);
+    void nameUntitledThread(threadId);
   });
 
   useAuiEvent("thread.runStart", ({ threadId }) => {
     checkpoints().start(threadId);
     const runtime = aui.threads().__internal_getAssistantRuntime?.();
-    const { remoteId } =
-      runtime?.threads.getItemById(threadId).getState() ?? {};
-    if (!remoteId) {
+    const state = runtime?.threads.getItemById(threadId).getState();
+    noteRunStartTitle(threadId, state ?? {});
+    if (!state?.remoteId) {
       saveFirstThreadSnapshot(threadId);
       return;
     }

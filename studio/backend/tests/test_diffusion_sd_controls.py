@@ -565,10 +565,32 @@ def test_request_model_ranges():
         {"cfg_rescale": -0.1},
         {"variation_strength": 1.1},
         {"variation_seed": -1},
-        {"variation_seed": 2**32},
+        {"variation_seed": 2**53},
     ):
         with pytest.raises(ValidationError):
             DiffusionGenerateRequest(prompt = "x", **bad)
+
+
+@pytest.mark.parametrize(
+    "jobs", [{"batch_size": 4}, {"prompts": ["a"] * 4}, {"seeds": [1, 2, 3, 4]}]
+)
+def test_variation_batch_recipes_round_trip(jobs):
+    from pydantic import ValidationError
+
+    from models.inference import DiffusionGenerateRequest
+
+    def request(seed, **batch):
+        return DiffusionGenerateRequest(
+            prompt = "x", variation_seed = seed, variation_strength = 0.25, **batch
+        )
+
+    for start in (2**32 - 1, 2**53 - 4):
+        req = request(start, **jobs)
+        count = len(req.prompts or req.seeds or []) or req.batch_size
+        values = variation_seeds(req.variation_seed, count)
+        assert [request(value).variation_seed for value in values] == list(range(start, start + 4))
+    with pytest.raises(ValidationError, match = "variation_seed"):
+        request(2**53 - 3, **jobs)
 
 
 def test_route_refuses_controls_the_engine_cannot_run():

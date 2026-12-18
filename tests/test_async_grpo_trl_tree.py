@@ -37,6 +37,25 @@ import torch
 trl = pytest.importorskip("trl")
 transformers = pytest.importorskip("transformers")
 
+
+def _empty_sampling_mask(n):
+    """No candidate sets for `n` tokens: TRL >= 1.20 lays them end to end with a per-token count."""
+    import numpy
+
+    try:
+        fields = importlib.import_module(
+            "trl.trainer.async_grpo_trainer"
+        ).RolloutSample.__dataclass_fields__
+    except Exception:
+        fields = {}
+    if "sampling_mask_counts" in fields:
+        return {
+            "sampling_mask": numpy.zeros(0, dtype = "int64"),
+            "sampling_mask_counts": numpy.zeros(n, dtype = "int64"),
+        }
+    return {"sampling_mask": [[] for _ in range(n)]}
+
+
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir))
 RL_SOURCE_PATH = os.path.join(REPO_ROOT, "unsloth", "models", "rl.py")
 TINY = "trl-internal-testing/tiny-Qwen3ForCausalLM"
@@ -66,13 +85,19 @@ NAMES = (
     "_check_async_grpo_adapter_servable",
     "_async_grpo_tensor_save",
     "_async_grpo_tensor_sync_scope",
+    "_tree_global_names",
     "_tree_gdn_callers",
     "_tree_gdn_plan",
+    "record_tree_namespace_patch",
+    "_tree_repatch_hook",
+    "_keep_tree_patched",
+    "_stock_patch_tree",
     "_patch_tree_gdn_namespace",
     "_unsloth_patch_tree_gdn",
     "_patch_tree_recurrent_namespace",
     "_unsloth_patch_tree_recurrent",
     "_async_grpo_masked_compute_loss",
+    "_async_grpo_trl_normalizes_by_window",
     "_import_trl_async_grpo_module",
     "patch_trl_async_grpo",
 )
@@ -153,6 +178,7 @@ def _load():
     src = open(RL_SOURCE_PATH, encoding = "utf-8").read()
     ns = {
         "os": os,
+        "sys": sys,
         "copy": __import__("copy"),
         "inspect": __import__("inspect"),
         "textwrap": __import__("textwrap"),
@@ -219,6 +245,7 @@ def patched(monkeypatch):
         "save_lora_adapter",
         "patch_tree_gdn",
         "patch_tree_recurrent",
+        "patch_tree_ops",
     ):
         if hasattr(module, name):
             monkeypatch.setattr(module, name, getattr(module, name))
@@ -342,7 +369,7 @@ def _tree_samples():
                     "old_log_probs": torch.zeros(n),
                     "advantage": 1.0,
                     "group_id": group,
-                    "sampling_mask": [[] for _ in range(n)],
+                    **_empty_sampling_mask(n),
                     "sampler_ids": __import__("numpy").zeros((n, 0), dtype = "int64"),
                     "sampler_log_probs": __import__("numpy").zeros((n, 0), dtype = "float32"),
                 }

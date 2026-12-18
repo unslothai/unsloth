@@ -19,12 +19,22 @@ export function snapToStep(
   const lo = min ?? Number.NEGATIVE_INFINITY;
   const hi = max ?? Number.POSITIVE_INFINITY;
   const clamped = Math.min(Math.max(value, lo), hi);
+  // An endpoint is a valid value even off the step grid (a served window of 50,000).
+  if (clamped === hi) return hi;
   const stepStr = String(step);
   const decimals = stepStr.includes(".") ? stepStr.split(".")[1].length : 0;
   const base = Number.isFinite(lo) ? lo : 0;
   const snapped = base + Math.round((clamped - base) / step) * step;
   const reclamped = Math.min(Math.max(snapped, lo), hi);
   return Number(reclamped.toFixed(decimals));
+}
+
+// Radix snaps to min + k*step, so an off-grid max is otherwise unreachable by drag or End.
+// The tolerance keeps max - step itself: 1.4 - 0.05 evaluates just under 1.35.
+export function snapSliderToStep(value: number, step: number, min: number, max: number): number {
+  return value > min && value > max - step + step * 1e-9
+    ? max
+    : snapToStep(value, step, min, max);
 }
 
 function sanitizeNumeric(raw: string, allowNegative: boolean): string {
@@ -47,6 +57,8 @@ export const NumericValueInput = forwardRef<
     step: number;
     onChange: (v: number) => void;
     displayValue?: string;
+    // Formats the value itself for display; unlike displayValue it is no placeholder, so isEdit ignores it.
+    formatValue?: (v: number) => string;
     derived?: boolean;
     className?: string;
     ariaLabel?: string;
@@ -65,6 +77,7 @@ export const NumericValueInput = forwardRef<
     step,
     onChange,
     displayValue,
+    formatValue,
     derived = false,
     className,
     ariaLabel,
@@ -125,7 +138,8 @@ export const NumericValueInput = forwardRef<
           if (focused) {
             setFocused(false);
           }
-          return final;
+          // Same gate as the blur bridge: an unchanged number is no pin.
+          return final != null && isEdit(final) ? final : null;
         }
         const blurCommitted = lastBlurCommittedRef.current;
         if (blurCommitted != null) {
@@ -144,7 +158,7 @@ export const NumericValueInput = forwardRef<
     [derived, displayValue, draft, focused, max, min, onChange, step, value],
   );
 
-  const displayed = focused ? draft : (displayValue ?? String(value));
+  const displayed = focused ? draft : (displayValue ?? formatValue?.(value) ?? String(value));
 
   return (
     <input

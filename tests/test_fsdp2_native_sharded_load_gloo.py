@@ -97,6 +97,9 @@ def _save(
                 moe_latent_size = 8,
                 num_experts_per_tok = 2,
                 use_mamba_kernels = False,
+                # Layer 0 is an MoE block, whose cache slot on transformers >= 5.23 is a DummyLayer without
+                # get_seq_length, which a forward that builds a cache reads: training needs none.
+                use_cache = False,
             )
         ).bfloat16()
     elif arch in MOE:

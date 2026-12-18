@@ -17,6 +17,15 @@ logger = get_logger(__name__)
 
 KREA2_FAMILY_NAME = "krea-2"
 
+# load_krea2_pipeline opens these folders even if the manifest omits their entries.
+KREA2_COMPONENT_FOLDERS = {
+    "tokenizer": ("tokenizer", "transformers", "AutoTokenizer"),
+    "scheduler": ("scheduler", "diffusers", "FlowMatchEulerDiscreteScheduler"),
+    "text_encoder": ("text_encoder", "transformers", "Qwen3VLModel"),
+    "vae": ("vae", "diffusers", "AutoencoderKLQwenImage"),
+    "transformer": ("transformer", "diffusers", "Krea2Transformer2DModel"),
+}
+
 
 def _live_cache_dir() -> str:
     """Live hub root, since the import-time constant goes stale after a cache-folder change."""

@@ -1964,6 +1964,48 @@ def test_a_job_cancelled_during_the_batch_model_probe_never_starts(
     assert calls["stop"] == []
 
 
+@pytest.mark.parametrize("failure", ["exception", "error"])
+def test_head_cancelled_during_failing_batch_start_never_falls_back_to_solo_start(
+    batch_queue, monkeypatch, failure
+):
+    client, calls, _live, gpu, _backend = batch_queue
+    jobs = []
+
+    async def fail_after_cancel(requests, current_subject, via_api_key):
+        calls["batch"].append(requests)
+        cancelled_job = await client.fine_tuning.jobs.cancel(jobs[0].id)
+        assert cancelled_job.status == "cancelled"
+        if failure == "exception":
+            raise RuntimeError("multi-lora batch unavailable")
+        return [
+            TrainingJobResponse(
+                job_id = "",
+                status = "error",
+                message = "Batch start failed",
+                error = "Batch unavailable",
+            )
+            for _ in requests
+        ]
+
+    monkeypatch.setattr(training_routes, "start_training_batch", fail_after_cancel)
+
+    async def flow():
+        uploaded = await client.files.create(file = ("chats.jsonl", CHATS), purpose = "fine-tune")
+        jobs.extend([await _create(client, uploaded.id, suffix = s) for s in "ab"])
+        gpu["busy"] = False
+        await openai_fine_tuning._drain_once()
+        after_first_drain = [await client.fine_tuning.jobs.retrieve(j.id) for j in jobs]
+        await openai_fine_tuning._drain_once()
+        after_second_drain = [await client.fine_tuning.jobs.retrieve(j.id) for j in jobs]
+        return after_first_drain, after_second_drain
+
+    after_first, after_second = _run(flow())
+    assert [j.status for j in after_first] == ["cancelled", "queued"]
+    assert [j.status for j in after_second] == ["cancelled", "validating_files"]
+    assert [r.project_name for r in calls["start"]] == ["b"]
+    assert calls["stop"] == []
+
+
 @pytest.mark.parametrize("persisted", [False, True])
 def test_a_cancelled_queued_job_is_still_listed_after_a_newer_job_starts(
     queue, monkeypatch, tmp_path, persisted

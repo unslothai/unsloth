@@ -418,7 +418,7 @@ def test_a_small_smt_host_runs_one_thread_per_logical_cpu(monkeypatch):
     _host(monkeypatch, cpus = 8, physical = 4)
     assert bk._default_threads() == 8
     _host(monkeypatch, cpus = 32, physical = 16)
-    assert bk._default_threads() == 32
+    assert bk._default_threads() == 16
     _host(monkeypatch, cpus = 64, physical = 32)
     assert bk._default_threads() == 32
     # A cpuset holding 3 whole cores plus one lone sibling: the 7 CPUs it may use
@@ -477,9 +477,10 @@ def test_parse_windows_cores_counts_cores_and_efficiency_classes():
 def test_windows_runs_the_logical_cpus_on_a_small_non_hybrid_smt_host(monkeypatch):
     _host(monkeypatch, cpus = 4, platform = "win32", windows = (2, False))
     assert bk._default_threads() == 4
+    _host(monkeypatch, cpus = 8, platform = "win32", windows = (4, False))
+    assert bk._default_threads() == 8
     _host(monkeypatch, cpus = 16, platform = "win32", windows = (8, False))
-    assert bk._default_threads() == 16
-    # hybrid (P + E cores), no SMT, or many cores: one per core
+    assert bk._default_threads() == 8
     _host(monkeypatch, cpus = 20, platform = "win32", windows = (14, True))
     assert bk._default_threads() == 14
     _host(monkeypatch, cpus = 8, platform = "win32", windows = (8, False))
@@ -586,3 +587,44 @@ def test_cpu_renders_keep_an_explicit_torch_thread_pool(monkeypatch, name):
     assert calls == []
     monkeypatch.setenv(name, " ")
     assert dd.apply_cpu_render_threads("cpu") == torch.get_num_threads() + 3
+
+
+# (platform, logical CPUs, physical cores, hybrid, affinity, cgroup quota, macOS fast cores) -> sd.cpp threads
+_TOPOLOGY_CASES = {
+    "amd_16c32t_linux": (("linux", 32, 16, False, None, None, None), 16),
+    "amd_16c32t_windows": (("win32", 32, 16, False, None, None, None), 16),
+    "8c16t_linux": (("linux", 16, 8, False, None, None, None), 8),
+    "8c16t_windows": (("win32", 16, 8, False, None, None, None), 8),
+    "5c10t_linux": (("linux", 10, 5, False, None, None, None), 5),
+    "4c8t_linux": (("linux", 8, 4, False, None, None, None), 8),
+    "4c8t_windows": (("win32", 8, 4, False, None, None, None), 8),
+    "2c4t_linux": (("linux", 4, 2, False, None, None, None), 4),
+    "1c2t_linux": (("linux", 2, 1, False, None, None, None), 2),
+    "intel_8p16e_linux": (("linux", 32, 24, True, None, None, None), 24),
+    "intel_8p16e_windows": (("win32", 32, 24, True, None, None, None), 24),
+    "apple_m3_max": (("darwin", 16, None, False, None, None, 12), 12),
+    "apple_m4": (("darwin", 10, None, False, None, None, 4), 4),
+    "quota4_of_64": (("linux", 64, 32, False, None, 4, None), 4),
+    "taskset_4c8t_of_64": (("linux", 64, 4, False, 8, None, None), 8),
+    "taskset_8c16t_of_64": (("linux", 64, 8, False, 16, None, None), 8),
+    "quota31_of_256": (("linux", 256, 128, False, None, 31, None), 31),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_TOPOLOGY_CASES))
+def test_default_threads_per_topology(monkeypatch, case):
+    (platform, cpus, physical, hybrid, allowed, limit, fast), expected = _TOPOLOGY_CASES[case]
+    _host(
+        monkeypatch,
+        cpus = cpus,
+        platform = platform,
+        physical = physical if platform == "linux" else None,
+        allowed = allowed,
+        hybrid = hybrid,
+        limit = limit,
+        windows = (physical, hybrid) if platform == "win32" else None,
+    )
+    monkeypatch.setattr(bk, "_apple_performance_cores", lambda: fast)
+    assert bk._default_threads() == expected
+    monkeypatch.setenv("UNSLOTH_CPU_THREADS", "7")
+    assert bk._default_threads() == 7

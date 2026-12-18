@@ -10,8 +10,10 @@ and a broken torch import retried once per detection epoch.
 
 import asyncio
 import builtins
+import collections
 import subprocess
 import sys
+import threading
 import types
 
 import pytest
@@ -134,16 +136,18 @@ def test_cpu_percent_is_sampled_at_most_once_per_window(monkeypatch):
     import main
 
     clock = [100.0]
-    readings = iter([12.5, 40.0])
+    cpu_times = collections.namedtuple("scputimes", "user system idle")
+    samples = iter([cpu_times(11.0, 1.5, 187.5), cpu_times(41.0, 11.5, 247.5)])
     calls = []
 
-    def cpu_percent(interval = None):
-        calls.append(interval)
-        return next(readings)
+    def fake_cpu_times():
+        calls.append(None)
+        return next(samples)
 
-    monkeypatch.setattr(psutil, "cpu_percent", cpu_percent)
+    monkeypatch.setattr(psutil, "cpu_times", fake_cpu_times)
     monkeypatch.setattr(main, "time", types.SimpleNamespace(monotonic = lambda: clock[0]))
     monkeypatch.setattr(main, "_cpu_percent_reading", (99.5, None))
+    monkeypatch.setattr(main, "_cpu_times_sample", (0.0, 100.0))
 
     assert main._cpu_usage_percent() == 12.5
     clock[0] += 0.4
@@ -151,6 +155,69 @@ def test_cpu_percent_is_sampled_at_most_once_per_window(monkeypatch):
     clock[0] += 1.0
     assert main._cpu_usage_percent() == 40.0
     assert calls == [None, None]
+
+
+def test_cpu_percent_is_the_same_from_any_worker_thread(monkeypatch):
+    psutil = pytest.importorskip("psutil")
+
+    import main
+
+    clock = [100.0]
+    cpu_times = collections.namedtuple("scputimes", "user nice system idle iowait")
+    ticks = [0]
+
+    def fake_cpu_times():
+        ticks[0] += 1
+        return cpu_times(60.0 * ticks[0], 0.0, 15.0 * ticks[0], 20.0 * ticks[0], 5.0 * ticks[0])
+
+    monkeypatch.setattr(psutil, "cpu_times", fake_cpu_times)
+    monkeypatch.setattr(main, "time", types.SimpleNamespace(monotonic = lambda: clock[0]))
+    monkeypatch.setattr(main, "_cpu_percent_reading", (0.0, None))
+    monkeypatch.setattr(main, "_cpu_times_sample", (0.0, 0.0))
+
+    readings = []
+
+    def sample():
+        readings.append(main._cpu_usage_percent())
+
+    for _ in range(4):
+        worker = threading.Thread(target = sample)
+        worker.start()
+        worker.join()
+        clock[0] += 5.0
+
+    assert readings == [75.0, 75.0, 75.0, 75.0]
+
+
+def test_cpu_percent_keeps_the_last_reading_when_the_counters_did_not_advance(monkeypatch):
+    psutil = pytest.importorskip("psutil")
+
+    import main
+
+    cpu_times = collections.namedtuple("scputimes", "user system idle")
+    monkeypatch.setattr(psutil, "cpu_times", lambda: cpu_times(30.0, 10.0, 60.0))
+    monkeypatch.setattr(main, "time", types.SimpleNamespace(monotonic = lambda: 200.0))
+    monkeypatch.setattr(main, "_cpu_percent_reading", (100.0, 33.0))
+    monkeypatch.setattr(main, "_cpu_times_sample", (40.0, 100.0))
+
+    assert main._cpu_usage_percent() == 33.0
+
+
+def test_swap_usage_is_in_gib_and_absent_when_unreadable(monkeypatch):
+    psutil = pytest.importorskip("psutil")
+
+    import main
+
+    sswap = collections.namedtuple("sswap", "total used free percent sin sout")
+    used = 3 * 1024**3 + 512 * 1024**2
+    monkeypatch.setattr(psutil, "swap_memory", lambda: sswap(8 * 1024**3, used, 0, 0, 0, 0))
+    assert main._swap_usage_gb() == {"swap_total_gb": 8.0, "swap_used_gb": 3.5}
+
+    def unreadable():
+        raise OSError("no swap counters")
+
+    monkeypatch.setattr(psutil, "swap_memory", unreadable)
+    assert main._swap_usage_gb() == {}
 
 
 def test_cpu_percent_is_primed_at_import():

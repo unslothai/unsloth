@@ -401,48 +401,84 @@ def _triton_available() -> bool:
         return False
 
 
-def _probe(device: Any, C: int, heads: int, table_dtype: Any, has_w: bool) -> bool:
-    """One small launch vs a float64 oracle: the fused result is no further from it than the stock chain (+ slack)."""
+def _probe(
+    device: Any,
+    C: int,
+    heads: int,
+    table_dtype: Any,
+    has_w: bool,
+    shared: bool = True,
+) -> bool:
+    """One small launch vs a float64 oracle: the fused result is no further off than the stock chain (+ slack)."""
     import torch
 
     g = torch.Generator(device = "cpu").manual_seed(7)
     D = C // heads
     S = 64
-    q = (torch.randn(1, S, C, generator = g) * 2 + 0.3).to(torch.bfloat16).to(device)
-    k = (torch.randn(1, S, C, generator = g) * 2 - 0.2).to(torch.bfloat16).to(device)
-    w = (1 + 0.2 * torch.randn(C, generator = g)).to(torch.bfloat16).to(device) if has_w else None
-    ang = (torch.rand(1, S, heads, D // 2, generator = g, dtype = torch.float64) * 2 - 1) * 60
-    cos = ang.cos().to(table_dtype).to(device).swapaxes(1, 2)
-    sin = ang.sin().to(table_dtype).to(device).swapaxes(1, 2)
-    fq, fk = _launch(q, k, w, w, cos, sin, None, None, heads, 1e-6)
-    rq, rk = reference_qk_norm_rope(q, k, w, w, cos, sin, None, None, heads, 1e-6)
+    Sk = S if shared else 40
 
-    def oracle(x):
+    def table(n):
+        ang = (torch.rand(1, n, heads, D // 2, generator = g, dtype = torch.float64) * 2 - 1) * 60
+        return ang.cos().to(table_dtype).to(device).swapaxes(1, 2), ang.sin().to(table_dtype).to(
+            device
+        ).swapaxes(1, 2)
+
+    q = (torch.randn(1, S, C, generator = g) * 2 + 0.3).to(torch.bfloat16).to(device)
+    k = (torch.randn(1, Sk, C, generator = g) * 2 - 0.2).to(torch.bfloat16).to(device)
+    w = (1 + 0.2 * torch.randn(C, generator = g)).to(torch.bfloat16).to(device) if has_w else None
+    cos, sin = table(S)
+    k_cos, k_sin = (None, None) if shared else table(Sk)
+    fq, fk = _launch(q, k, w, w, cos, sin, k_cos, k_sin, heads, 1e-6)
+    rq, rk = reference_qk_norm_rope(q, k, w, w, cos, sin, k_cos, k_sin, heads, 1e-6)
+
+    def oracle(x, c, s):
         xd = x.double()
         n = xd * torch.rsqrt(xd.pow(2).mean(-1, keepdim = True) + 1e-6)
         if w is not None:
             n = n * w.double()
-        n = n.view(1, S, heads, D)
-        c = cos.double().transpose(1, 2)
-        s = sin.double().transpose(1, 2)
+        n = n.view(1, x.shape[1], heads, D)
+        c = c.double().transpose(1, 2)
+        s = s.double().transpose(1, 2)
         a, b = n[..., : D // 2], n[..., D // 2 :]
         return torch.cat([a * c - b * s, b * c + a * s], -1)
 
     ok = True
-    for f, r, x in ((fq, rq, q), (fk, rk, k)):
-        o = oracle(x)
+    tables = ((cos, sin), (cos, sin) if shared else (k_cos, k_sin))
+    for f, r, x, (c, s) in ((fq, rq, q, tables[0]), (fk, rk, k, tables[1])):
+        o = oracle(x, c, s)
         err_f = (f.double() - o).abs().max().item()
         err_r = (r.double() - o).abs().max().item()
         ok &= bool(torch.isfinite(f).all().item()) and err_f <= err_r * 1.5 + 1e-3
     return ok
 
 
-def verdict(q: Any, heads: int, table: Any, has_w: bool) -> Optional[bool]:
-    """Probe cached per (device, C, heads, table dtype, weight); None while capturing a CUDA graph before it ran."""
+# Bump when the probe changes in a way the source digest does not see.
+_PERSIST_VERSION = 1
+
+
+def _store() -> Any:
+    from .diffusion_probe_cache import CardStore
+    return CardStore(
+        "ltx25_qk_rope", ("video_ltx25_qk_rope.py",), extra = lambda: {"version": _PERSIST_VERSION}
+    )
+
+
+# Probe verdicts per card across processes (card, driver, torch, Triton, env and this file in the key).
+_STORE = _store()
+
+
+def verdict(
+    q: Any,
+    heads: int,
+    table: Any,
+    has_w: bool,
+    shared: bool = True,
+) -> Optional[bool]:
+    """Cached per (device, C, heads, table dtype, weight, self / cross build); None while capturing a CUDA graph."""
     import torch
 
     index = q.device.index if q.device.index is not None else torch.cuda.current_device()
-    key = (index, int(q.shape[-1]), int(heads), table.dtype, bool(has_w))
+    key = (index, int(q.shape[-1]), int(heads), table.dtype, bool(has_w), bool(shared))
     found = _VERDICTS.get(key)
     if found is not None:
         return found
@@ -451,15 +487,30 @@ def verdict(q: Any, heads: int, table: Any, has_w: bool) -> Optional[bool]:
             return None
     with _LOCK:
         if key not in _VERDICTS:
-            try:
-                with torch.cuda.device(q.device):
-                    passed = _probe(
-                        q.device, int(q.shape[-1]), int(heads), table.dtype, bool(has_w)
-                    )
-            except torch.OutOfMemoryError:
-                raise
-            except Exception:  # noqa: BLE001 -- a JIT / launch failure keeps the stock math
-                passed = False
+            slot = f"{int(q.shape[-1])}:{int(heads)}:{str(table.dtype).replace('torch.', '')}:{int(bool(has_w))}"
+            if not shared:
+                slot += ":cross"
+            passed = _STORE.get(index, slot)
+            if not isinstance(passed, bool):
+                try:
+                    with torch.cuda.device(q.device):
+                        passed = bool(
+                            _probe(
+                                q.device,
+                                int(q.shape[-1]),
+                                int(heads),
+                                table.dtype,
+                                bool(has_w),
+                                bool(shared),
+                            )
+                        )
+                    _STORE.put(
+                        index, slot, passed
+                    )  # a finished probe only; an error below is never stored
+                except torch.OutOfMemoryError:
+                    raise
+                except Exception:  # noqa: BLE001 -- a JIT / launch failure keeps the stock math
+                    passed = False
             if not passed:
                 STATS["probe_failed"] += 1
             _VERDICTS[key] = passed
@@ -475,7 +526,7 @@ def qk_norm_rope_impl(q, k, wq, wk, q_cos, q_sin, k_cos, k_sin, heads, eps) -> t
         q.is_cuda
         and not rocm_refused(torch)
         and _triton_available()
-        and verdict(q, heads, q_cos, wq is not None)
+        and verdict(q, heads, q_cos, wq is not None, k_cos is None)
     ):
         try:
             # Triton launches on the current device; under a layer split q may live on another card.
@@ -531,8 +582,16 @@ def _norm_eps(norm: Any, dtype: Any) -> float:
 
 
 def _plain_rms_norm(norm: Any) -> bool:
+    """torch's own RMSNorm forward: a hooked norm or a patched instance / class forward keeps the module calls."""
     import torch
-    return type(norm) is torch.nn.RMSNorm and len(norm.normalized_shape) == 1
+
+    if type(norm) is not torch.nn.RMSNorm or len(norm.normalized_shape) != 1:
+        return False
+    if getattr(norm, "_forward_hooks", None) or getattr(norm, "_forward_pre_hooks", None):
+        return False
+    return "forward" not in vars(norm) and (
+        getattr(type(norm).forward, "__module__", "") == "torch.nn.modules.normalization"
+    )
 
 
 def norm_rope_unflatten(

@@ -151,7 +151,7 @@ jobs:
 
       # Node 24 ships npm 11, which meets setup.sh's floor (Node ^20.19 or >=22.12, with npm >= 11),
       # so this job takes the system-Node path; Node 22 ships npm 10 and takes the bundled path.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: '24'
 
@@ -347,7 +347,7 @@ jobs:
       # the harness's Node marker snapshot and its "nothing from nodejs.org" assertion
       # measure a managed Node rather than pass vacuously over a system one. The Linux
       # job keeps a qualifying system Node (Node 24, npm 11), the developer path.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: '20.18.0'
 
@@ -399,7 +399,7 @@ jobs:
           persist-credentials: false
 
       # Node 22 has npm 10, below setup.ps1's npm 11 floor, so it takes the bundled Node path.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: '22'
 

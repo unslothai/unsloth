@@ -209,6 +209,22 @@ def test_the_egress_probe_does_not_probe_itself(tmp_path, system_cmd, monkeypatc
     assert asked == []
 
 
+def test_the_capability_probe_plan_builds_a_request(tmp_path, system_cmd, monkeypatch):
+    _accepts_egress_rules(monkeypatch, False)
+    plan = _cmd_plan(_workdir(tmp_path), "dir")
+    probe_plan = SimpleNamespace(
+        argv = plan.argv,
+        execution_kind = plan.execution_kind,
+        timeout_seconds = 20,
+        workdir = plan.workdir,
+        env = plan.env,
+        egress_proxy = False,
+        egress_rules_probe = False,
+    )
+    request = mxc_policy.build_launch_request(probe_plan)
+    assert request["approvedGrants"] == []
+
+
 def test_a_download_launch_denies_what_the_egress_proxy_refuses(tmp_path, system_cmd, monkeypatch):
     import ipaddress
 
@@ -224,10 +240,8 @@ def test_a_download_launch_denies_what_the_egress_proxy_refuses(tmp_path, system
     env = dict(entry.split("=", 1) for entry in config["process"]["env"])
     assert env["PATH"] == plan.env["PATH"]
     rc_dir = env["CURL_HOME"]
-    assert any(
-        os.path.commonpath([rc_dir, root]) == root for root in config["filesystem"]["readonlyPaths"]
-    )
-    assert os.path.commonpath([rc_dir, plan.workdir]) != plan.workdir
+    assert any(Path(rc_dir).is_relative_to(root) for root in config["filesystem"]["readonlyPaths"])
+    assert not Path(rc_dir).is_relative_to(plan.workdir)
     assert Path(rc_dir, ".curlrc").read_text(encoding = "utf-8") == (
         'proto = "=http,https"\nproto-redir = "=http,https"\n'
     )

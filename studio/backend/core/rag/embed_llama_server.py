@@ -35,6 +35,7 @@ from utils.process_lifetime import (
     child_popen_kwargs,
     forget_pid,
     is_process_shutting_down,
+    spawn_on_lifetime_thread,
 )
 
 from . import config
@@ -315,7 +316,9 @@ class LlamaServerBackend:
             # Same pick as a hub listing gets, and its name tiebreak resolves a directory of split shards to shard 1.
             remaining = list(files)
             while remaining:
-                picked = LlamaServerBackend._pick_gguf(remaining, key = lambda f: f.name)
+                picked = LlamaServerBackend._pick_gguf(
+                    remaining, key = lambda f: f.name, repo_id = str(p)
+                )
                 if picked is None:
                     break
                 # llama-server opens split siblings implicitly, so an incomplete family is unusable.
@@ -327,11 +330,16 @@ class LlamaServerBackend:
         return None
 
     @classmethod
-    def _pick_complete_gguf(cls, names):
+    def _pick_complete_gguf(
+        cls,
+        names,
+        *,
+        repo_id: str | None = None,
+    ):
         """Skips a torn GGUF family, so the loop tries the next repo instead of one it cannot finish."""
         remaining = list(names)
         while remaining:
-            picked = cls._pick_gguf(remaining)
+            picked = cls._pick_gguf(remaining, repo_id = repo_id)
             if picked is None:
                 return None, []
             family = cls._split_family(names, picked)
@@ -377,6 +385,7 @@ class LlamaServerBackend:
         *,
         key = None,
         require_variant = False,
+        repo_id: str | None = None,
     ):
         """Refuses a variant fallback: on a hub listing it means unpublished, in cache it may be stale."""
         from utils.models.model_config import _is_mtp_drafter
@@ -392,7 +401,7 @@ class LlamaServerBackend:
         ]
         if not usable:
             return None
-        variant = config.EMBED_GGUF_VARIANT.lower()
+        variant = config.embed_gguf_variant(repo_id).lower()
         match = [n for n in usable if variant in name_of(n).lower()]
         if not match:
             if require_variant:
@@ -442,6 +451,7 @@ class LlamaServerBackend:
                 files,
                 key = lambda p: p.relative_to(snapshot).as_posix(),
                 require_variant = require_variant,
+                repo_id = repo_id,
             )
             # exists() guards only the window since the scan; is_file() dropped evicted blobs.
             if pick is None or not pick.exists():
@@ -617,7 +627,7 @@ class LlamaServerBackend:
                         self._LIST_DEADLINE_S,
                         name = "embed-gguf-listing",
                     )
-                    filename, family = self._pick_complete_gguf(names)
+                    filename, family = self._pick_complete_gguf(names, repo_id = candidate)
                 except Exception as e:  # noqa: BLE001 - missing/gated/stalled -> next candidate
                     errors.append(f"{candidate!r}: {e}")
                     continue
@@ -634,7 +644,7 @@ class LlamaServerBackend:
                             "using cached GGUF embedder %s: the %s variant could not be "
                             "resolved (%s)",
                             cached,
-                            config.EMBED_GGUF_VARIANT,
+                            config.embed_gguf_variant(desired),
                             "; ".join(errors),
                         )
                         return self._adopt_model_path(cached, desired)
@@ -897,16 +907,18 @@ class LlamaServerBackend:
         # No graceful-shutdown step covers this backend, so gate every spawn on the shutdown latch.
         if is_process_shutting_down():
             raise RuntimeError("Unsloth is shutting down; not starting the embed server")
-        proc = subprocess.Popen(
-            cmd,
-            stdout = subprocess.PIPE,
-            stderr = subprocess.STDOUT,
-            text = True,
-            encoding = "utf-8",
-            errors = "replace",
-            env = env,
-            **windows_hidden_subprocess_kwargs(),
-            **child_popen_kwargs(),
+        proc = spawn_on_lifetime_thread(
+            lambda: subprocess.Popen(
+                cmd,
+                stdout = subprocess.PIPE,
+                stderr = subprocess.STDOUT,
+                text = True,
+                encoding = "utf-8",
+                errors = "replace",
+                env = env,
+                **windows_hidden_subprocess_kwargs(),
+                **child_popen_kwargs(),
+            )
         )
         self._process = proc
         self._on_gpu = use_gpu

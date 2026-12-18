@@ -430,6 +430,12 @@ class TestOptimizerBytes(unittest.TestCase):
         self.assertEqual(compute_optimizer_bytes(1_000_000, "adamw_4bit_unsloth"), 2_100_000)
         self.assertEqual(compute_optimizer_bytes(7, "adamw_4bit_unsloth"), 14)
 
+    def test_adamw_torch_4bit_is_priced_like_the_unsloth_4bit_layout(self):
+        self.assertEqual(
+            compute_optimizer_bytes(1_000_000, "adamw_torch_4bit"),
+            compute_optimizer_bytes(1_000_000, "adamw_4bit_unsloth"),
+        )
+
     def test_unknown_defaults_to_4(self):
         self.assertEqual(compute_optimizer_bytes(1_000_000, "some_new_opt"), 4_000_000)
 

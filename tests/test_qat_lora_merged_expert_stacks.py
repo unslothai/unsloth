@@ -10,6 +10,14 @@ import importlib.util
 import pytest
 import torch
 
+
+@pytest.fixture(autouse = True)
+def _roomy_host(monkeypatch):
+    # The runner's own free RAM must not decide placement here; see tests/_roomy_host.py.
+    from tests._roomy_host import pin_roomy_host
+    pin_roomy_host(monkeypatch)
+
+
 pytestmark = pytest.mark.skipif(
     importlib.util.find_spec("torchao") is None or importlib.util.find_spec("peft") is None,
     reason = "require torchao and peft",
@@ -680,6 +688,19 @@ def test_unloading_without_merging_restores_the_rounded_base():
     sd = {k: v for k, v in plain.state_dict().items() if k.endswith(STACKS)}
     for k, v in sd.items():
         assert torch.equal(v, experts._parameters[k.rsplit(".", 1)[1]].detach())
+
+
+def test_merge_and_unload_releases_the_master_and_lets_a_new_adapter_merge():
+    from unsloth.models._qat_lora_merged_experts import _MASTER, _PLAN, MERGED_WEIGHT_HOOK
+
+    model, wrappers, downloaded, experts = _merged_model()
+    qm = _q_of_merge(experts, wrappers, downloaded)
+    model.merge_and_unload()
+    for name in wrappers:
+        torch.testing.assert_close(experts._parameters[name].detach(), qm[name], atol = 1e-6, rtol = 0)
+        assert _MASTER + name not in experts._buffers and _MASTER + name not in experts.__dict__
+    assert not experts.__dict__.get(_PLAN)
+    assert MERGED_WEIGHT_HOOK not in experts.__dict__
 
 
 def test_the_export_cache_is_bounded_across_the_model_and_released():

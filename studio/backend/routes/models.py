@@ -24,6 +24,7 @@ from core.inference.memory_contract import (
     build_memory_estimate,
     project_kv_cache_estimate,
 )
+from core.inference.diffusion_prequant import cached_prequant_stands_in
 from core.inference.model_ids import display_model_name
 from hub.schemas.inventory import LocalArtifactKind
 from hub.services.models import account_access
@@ -262,6 +263,7 @@ try:
         _is_big_endian_gguf_path,
         _is_imatrix_path,
         _is_mtp_drafter,
+        has_nested_export,
         is_audio_input_type,
         decision_layout,
         is_decision_model,
@@ -296,6 +298,7 @@ except ImportError:
         _is_big_endian_gguf_path,
         _is_imatrix_path,
         _is_mtp_drafter,
+        has_nested_export,
         is_audio_input_type,
         decision_layout,
         is_decision_model,
@@ -1826,6 +1829,7 @@ async def get_model_config(
 
             selected_snapshot = prefer_local_cache and inspection_target != model_name
             bnb_4bit = False
+            config_read = False
             # Raw config.json of the target the worker loads: declarative fields only, never a repo's auto_map.
             try:
                 from utils.transformers_version import _load_config_json
@@ -1833,6 +1837,7 @@ async def get_model_config(
 
                 _cfg = _load_config_json(inspection_target, hf_token = hf_token)
                 if isinstance(_cfg, dict):
+                    config_read = True
                     quant = _cfg.get("quantization_config")
                     bnb_4bit = (
                         isinstance(quant, dict)
@@ -1859,8 +1864,19 @@ async def get_model_config(
                 is_decision, layout = True, "llm"
                 config_dict = load_llm_decision_defaults()
 
-            from utils.models.training_defaults import model_training_recommendations
+            from utils.models.training_defaults import (
+                model_training_recommendations,
+                non_text_fallback_defaults,
+            )
 
+            if config_dict == load_model_defaults("default"):
+                config_dict = non_text_fallback_defaults(
+                    config_dict,
+                    is_vision = is_vision,
+                    is_audio = audio_type is not None,
+                    is_embedding = is_embedding,
+                    modality_known = config_read,
+                )
             config_dict = model_training_recommendations(
                 config_dict,
                 is_vision = is_vision,
@@ -3057,6 +3073,11 @@ async def delete_finetuned_model(
         if target_path.is_symlink() or target_path.is_file():
             target_path.unlink()
         else:
+            if source == "exported" and has_nested_export(target_path):
+                raise HTTPException(
+                    status_code = 409,
+                    detail = "This folder holds another exported model; delete that one first",
+                )
             shutil.rmtree(target_path)
 
         if target_path.exists() or target_path.is_symlink():
@@ -3613,6 +3634,22 @@ async def get_kv_cache_estimate(
                 except Exception as e:
                     logger.debug(f"inherited context unavailable: {e}")
                     n_ctx = be._context_length
+            if not _context_is_pinned and n_ctx:
+                # Auto launches a mean/CLS pooled model at the batch ceiling, not the header (#22358).
+                try:
+                    from core.inference.llama_cpp import _pooled_auto_ctx_cap
+                    n_ctx = (
+                        _pooled_auto_ctx_cap(
+                            getattr(be, "_pooling_type", None),
+                            n_ctx,
+                            n_batch if isinstance(n_batch, int) else None,
+                            n_ubatch if isinstance(n_ubatch, int) else None,
+                            None,
+                        )
+                        or n_ctx
+                    )
+                except Exception as e:
+                    logger.debug(f"pooled Auto context ceiling unavailable for '{repo_id}': {e}")
             if not n_ctx or n_ctx < 1:
                 return null
 
@@ -3738,14 +3775,14 @@ async def get_kv_cache_estimate(
                     # Import here: these names are local to _resolve_mtp_drafter.
                     from core.inference.llama_cpp import (
                         _companion_snapshot_sibling,
-                        _is_dflash_drafter_path,
+                        _pick_dflash_sidecar,
                         _pick_dspark,
                         _snapshot_dir_of,
                     )
 
+                    # Same pick as the launch (root, or MTP/ for Qwen4, Q8_0 first), so estimate and load agree.
                     def _pick_dflash(candidates: list[str]) -> Optional[str]:
-                        hits = sorted(f for f in candidates if _is_dflash_drafter_path(f))
-                        return hits[0] if hits else None
+                        return _pick_dflash_sidecar(candidates, Path(path).name, [repo_id, path])
 
                     _caps = be.probe_server_capabilities() or {}
                     if _snapshot_dir_of(path) is not None:
@@ -4114,6 +4151,7 @@ async def get_gguf_variants(
                 variants = [
                     GgufVariantDetail(
                         filename = v.filename,
+                        is_strata_ple = getattr(v, "is_strata_ple", False),
                         quant = v.quant,
                         cache_path = getattr(v, "cache_path", None),
                         context_length = context_lengths.get(
@@ -4849,7 +4887,11 @@ def cached_model_rows(cache_scans = None) -> list[dict]:
                 # belong to the BASE pick, and a pipeline pick of the repo itself is refused.
                 artifact_checkpoint = _repo_hosts_artifacts(repo_id) and not cross_root_folders
                 is_partial = _cached_repo_partial(repo_id, Path(repo_info.repo_path), selected) or (
-                    not artifact_checkpoint and _repo_pipeline_missing_denoiser(repo_info, selected)
+                    not artifact_checkpoint
+                    and _repo_pipeline_missing_denoiser(repo_info, selected)
+                    # A cached Fast FP8/INT8 checkpoint supplies the denoiser, but only for a load by repo id:
+                    # a pinned snapshot path is validated as a local pipeline and refused.
+                    and not (model_load_id is None and cached_prequant_stands_in(repo_id))
                 )
                 # Prefer the most COMPLETE snapshot, then largest: a partial copy in one cache root must not shadow a complete copy in another.
                 if existing is None or (not is_partial, total_size) > (
@@ -4941,7 +4983,11 @@ async def delete_cached_model(
     )
 
 
-def _resolve_cached_model_path(repo_id: str, variant: Optional[str]) -> Path:
+def _resolve_cached_model_path(
+    repo_id: str,
+    variant: Optional[str],
+    cache_root: Optional[Path] = None,
+) -> Path:
     """Absolute path of a cached repo (newest snapshot dir) or, with *variant*, that quant's main GGUF file
     (first split of a sharded quant). Paths come from the HF cache scan only, so callers cannot probe
     arbitrary paths."""
@@ -4953,8 +4999,11 @@ def _resolve_cached_model_path(repo_id: str, variant: Optional[str]) -> Path:
         for repo_info in hf_cache.repos:
             if repo_info.repo_type != "model":
                 continue
-            if repo_info.repo_id.lower() == repo_id.lower():
-                matching_repos.append(repo_info)
+            if repo_info.repo_id.lower() != repo_id.lower():
+                continue
+            if cache_root is not None and _cache_root_of(repo_info.repo_path) != cache_root:
+                continue
+            matching_repos.append(repo_info)
     if not matching_repos:
         raise HTTPException(status_code = 404, detail = "Model not found in cache")
 
@@ -4962,7 +5011,9 @@ def _resolve_cached_model_path(repo_id: str, variant: Optional[str]) -> Path:
         from hub.utils.gguf_sources import cached_gguf_sources
 
         source = cached_gguf_sources(repo_id).get(variant.strip().lower())
-        if source is not None:
+        if source is not None and (
+            cache_root is None or _cache_root_of(source.cache_path) == cache_root
+        ):
             path = source.snapshot / source.variant.filename
             if path.is_file():
                 return path
@@ -5038,22 +5089,39 @@ def _resolve_cached_model_path(repo_id: str, variant: Optional[str]) -> Path:
     raise HTTPException(status_code = 404, detail = "Cached model path not found")
 
 
-def _resolve_cached_path_for_row(repo_id: str, variant: Optional[str]) -> Path:
+def _cache_root_of(repo_path) -> Path:
+    return Path(repo_path).parent.resolve(strict = False)
+
+
+def _resolve_cached_path_for_row(
+    repo_id: str,
+    variant: Optional[str],
+    cache_path: Optional[str] = None,
+) -> Path:
     """``_resolve_cached_model_path`` for a picker row id. An audio.cpp umbrella folder row resolves
     to its own variant's file, or without a variant to its folder, never the repo's snapshot root."""
     from core.inference.audio_cpp_models import cached_folder_target, folder_snapshot_dir
+    from hub.utils.hf_cache_state import scoped_delete_root
 
     folder = cached_folder_target(repo_id, variant)
+    if folder is None and not _is_valid_repo_id(repo_id):
+        raise HTTPException(status_code = 400, detail = "Invalid repo_id format")
+    if folder is None and variant is None:
+        from hub.services.models.cache_inventory import artifact_mirror_delete_id
+        repo_id = artifact_mirror_delete_id(repo_id, cache_path) or repo_id
+    cache_root = None
+    if cache_path:
+        cache_root = scoped_delete_root("model", folder[0] if folder else repo_id, cache_path)
+        if cache_root is None:
+            raise HTTPException(status_code = 400, detail = "Invalid cache_path")
     if folder is None:
-        if not _is_valid_repo_id(repo_id):
-            raise HTTPException(status_code = 400, detail = "Invalid repo_id format")
-        return _resolve_cached_model_path(repo_id, variant)
+        return _resolve_cached_model_path(repo_id, variant, cache_root)
     umbrella, keys = folder
     if not keys:
         raise HTTPException(status_code = 404, detail = "Model not found in cache")
     if variant:
-        return _resolve_cached_model_path(umbrella, keys[0])
-    path = folder_snapshot_dir(repo_id)
+        return _resolve_cached_model_path(umbrella, keys[0], cache_root)
+    path = folder_snapshot_dir(repo_id, cache_root)
     if path is None:
         raise HTTPException(status_code = 404, detail = "Cached model path not found")
     return path
@@ -5081,6 +5149,7 @@ async def get_cached_model_path(
 async def reveal_cached_model(
     repo_id: str = Body(...),
     variant: Optional[str] = Body(None),
+    cache_path: Optional[str] = Body(None),
     current_subject: str = Depends(get_current_subject),
 ):
     """Reveal a cached repo (or one GGUF variant's file) in the OS file manager."""
@@ -5090,7 +5159,12 @@ async def reveal_cached_model(
     from utils.paths.path_utils import reveal_in_file_manager
 
     variant = (variant or "").strip() or None
-    path = await asyncio.to_thread(_resolve_cached_path_for_row, repo_id, variant)
+    path = await asyncio.to_thread(
+        _resolve_cached_path_for_row,
+        repo_id,
+        variant,
+        resolve_host_path_reference(cache_path) or cache_path,
+    )
     try:
         await asyncio.to_thread(reveal_in_file_manager, path)
     except Exception as e:
@@ -5134,6 +5208,7 @@ async def list_checkpoints(
                 is_quantized = metadata.get("is_quantized", False),
                 adapter_features = metadata.get("adapter_features"),
                 gguf_base = metadata.get("gguf_base"),
+                qat_scheme = metadata.get("qat_scheme"),
             )
             for model_name, checkpoints, metadata in raw_models
         ]

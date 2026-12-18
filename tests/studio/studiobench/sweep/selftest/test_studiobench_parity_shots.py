@@ -477,6 +477,9 @@ NOT_GATED: dict[str, str] = {
     "it would run this workflow on nearly every PR and defeat the filter",
     "studio/backend/utils/account_context.py": "request identity ContextVar imported across the "
     "backend; studiobench runs as the sole owner session, where it resolves to the legacy root",
+    "studio/backend/core/inference/model_catalog_snapshot.py": "generated table of bundled "
+    "catalog context windows; only cached_catalog_chat_context reads it, for scheduled task "
+    "memory sizing, which studiobench never runs, and its custom provider has no catalog entry",
 }
 
 

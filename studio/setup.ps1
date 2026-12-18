@@ -3199,9 +3199,11 @@ function Write-StudioStdoutMirror {
 function step {
     param(
         [Parameter(Mandatory = $true)][string]$Label,
-        [Parameter(Mandatory = $true)][string]$Value,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Value,
         [string]$Color = "Green"
     )
+    # A PATH tool Windows blocks (Smart App Control) prints no version: report it, never abort setup.
+    if ([string]::IsNullOrWhiteSpace($Value)) { $Value = "found, but it did not run"; $Color = "Yellow" }
     $padded = if ($Label.Length -ge 15) { $Label.Substring(0, 15) } else { $Label.PadRight(15) }
     if ($script:StudioStdoutRedirected) {
         Write-StudioStdoutMirror ("  {0}{1}" -f $padded, $Value)
@@ -7381,7 +7383,7 @@ function Find-InstalledUv {
 
 # The floor a found uv has to clear: install.ps1's UvMinVersion, so reuse accepts exactly what
 # the Windows installer accepts. Below 0.13.4 uv's bundled roots still trust the compromised
-# emSign CAs (GHSA-hq85-5cpj-mr62).
+# emSign CAs.
 $SetupUvMinVersion = "0.13.4"
 
 function Test-SetupUvVersionAtLeast {
@@ -8188,14 +8190,21 @@ if ($StageRoot) {
     }
 }
 # C:\tc is predictable and creatable by any account, so never publish it for the apostrophe case.
-if (-not $TorchCacheDir -and -not $TorchCacheUnparseable) {
+if (-not $TorchCacheDir -and -not $TorchCacheUnparseable -and -not $NoTorchMode) {
     $TorchCacheDir = "C:\tc"
 }
-if (-not $TorchCacheDir) {
+if (-not $TorchCacheDir -and -not $NoTorchMode) {
     substep "TORCHINDUCTOR_CACHE_DIR left unset: $candidate holds a character the C++ builders cannot paste into a command line, and the shared fallback is not account-private"
 }
-if ($TorchCacheDir) {
-    if (-not (Test-Path -LiteralPath $TorchCacheDir)) { [System.IO.Directory]::CreateDirectory($TorchCacheDir) | Out-Null }
+if ($TorchCacheDir -and -not $NoTorchMode -and -not (Test-Path -LiteralPath $TorchCacheDir)) {
+    # Managed accounts may be denied the drive root: a missing cache dir must not fail setup.
+    try { [System.IO.Directory]::CreateDirectory($TorchCacheDir) | Out-Null }
+    catch {
+        substep "TORCHINDUCTOR_CACHE_DIR left unset: could not create $TorchCacheDir ($($_.Exception.Message))"
+        $TorchCacheDir = $null
+    }
+}
+if ($TorchCacheDir -and -not $NoTorchMode) {
     $env:TORCHINDUCTOR_CACHE_DIR = $TorchCacheDir
     if (-not $StageRoot) {
         $_persistedTorchCache = [Environment]::GetEnvironmentVariable('TORCHINDUCTOR_CACHE_DIR', 'User')
@@ -10635,14 +10644,18 @@ if ($LocalLlamaCppLinked) {
         }
     }
 
-    # -- Step E: Build the DiffusionGemma visual server (optional, best-effort) --
-    if ($BuildOk) {
-        $null = cmake --build $BuildDir --config Release --target llama-diffusion-gemma-visual-server -j $NumCpu 2>&1 | Out-String
-    }
-
-    # -- Step F: llama-bench (best-effort) --
+    # -- Step E: llama-bench (best-effort) --
     if ($BuildOk) {
         $null = cmake --build $BuildDir --config Release --target llama-bench -j $NumCpu 2>&1 | Out-String
+    }
+
+    # -- Step F: Build the DiffusionGemma visual server (optional, best-effort) --
+    # An example target: examples are configured in only here, after every other build.
+    if ($BuildOk) {
+        $null = cmake -S $LlamaCppDir -B $BuildDir -DLLAMA_BUILD_EXAMPLES=ON 2>&1 | Out-String
+        if ($LASTEXITCODE -eq 0) {
+            $null = cmake --build $BuildDir --config Release --target llama-diffusion-gemma-visual-server -j $NumCpu 2>&1 | Out-String
+        }
     }
 
     # Swap temp build dir into final location (only if we built in a temp dir)

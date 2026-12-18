@@ -47,8 +47,8 @@ export function resolve(specifier, context, next) {
   if (specifier === "@/lib/toast") return { url: TOAST_STUB, shortCircuit: true };
   if (CHAT_SPECIFIERS.has(specifier)) return { url: CHAT_STUB, shortCircuit: true };
   if (specifier === "@/i18n") return { url: I18N_STUB, shortCircuit: true };
-  if (specifier.startsWith("@/lib/")) {
-    return next(new URL(`../../src/lib/${specifier.slice(6)}.ts`, import.meta.url).href, context);
+  if (specifier.startsWith("@/lib/") || specifier.startsWith("@/components/")) {
+    return next(new URL(`../../src/${specifier.slice(2)}.ts`, import.meta.url).href, context);
   }
   if (specifier.startsWith("./") && context.parentURL?.includes("/src/features/browser/") && !/\.\w+$/.test(specifier)) {
     return next(`${specifier}.ts`, context);

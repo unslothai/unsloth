@@ -662,6 +662,31 @@ def _race_check() -> None:
         raise RaceYield()
 
 
+# A deferred unit's price check (``defer.unit_stop``): fn(seconds, short_win) -> False = do not start that much
+# sustained timing now; the race gives way as a render would make it (``RaceYield``) and keeps the points it finished.
+_RACE_PRICE = threading.local()
+
+
+class race_price:
+    def __init__(self, fn: Optional[Callable[[float, float], bool]]) -> None:
+        self.fn = fn
+        self.prev: Optional[Callable[[float, float], bool]] = None
+
+    def __enter__(self) -> "race_price":
+        self.prev = getattr(_RACE_PRICE, "fn", None)
+        _RACE_PRICE.fn = self.fn
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        _RACE_PRICE.fn = self.prev
+
+
+def _price_check(seconds: float, win: float) -> None:
+    fn = getattr(_RACE_PRICE, "fn", None)
+    if fn is not None and not fn(seconds, win):
+        raise RaceYield()
+
+
 SUSTAINED_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_SUSTAINED"
 # seconds per candidate to let a power-capped card's clock settle on that kernel, then the same again timed
 _SUSTAIN_S = 0.25
@@ -1114,6 +1139,13 @@ def race(
         elif sustained_for(m) and quick_decides(m, timing, top, base_name, index):
             info = {"sustained": False, "quick": True}
         elif sustained_for(m):
+            if quick_on() and m < _HUGE_M:
+                # ~2 s of back-to-back timing for a win under ``_QUICK_WIN`` (twice that with the paired pass): a
+                # deferred unit prices it first
+                base_us = timing.get(base_name) or 0.0
+                win = 1.0 - min(timing[t] for t in top) / base_us if base_us > 0 else 0.0
+                passes = 2 if paired_for(m, index) else 1
+                _price_check(2.0 * _SUSTAIN_S * len(fns) * passes, win)
             sustained = time_sustained_us(fns)
             decides, drift = sustained_decides(m, timing, sustained, base_name)
             info = {
@@ -1237,6 +1269,52 @@ _NATIVE_DEFERRED: dict = {}
 _NATIVE_INLINE: set = set()
 # back-to-back renders before a never-idle client's queued shapes race one per render end
 _NATIVE_TRICKLE_AFTER = 3
+# "0": a host-offloaded weight is not staged for the idle race; its shape races inline, as before
+NATIVE_DEFER_STAGE_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER_STAGE"
+_NATIVE_STAGE_HEADROOM_BYTES = 256 << 20
+
+
+def native_defer_stage_enabled() -> bool:
+    raw = (os.environ.get(NATIVE_DEFER_STAGE_ENV) or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
+def _native_stageable(weight_q: Any) -> bool:
+    import torch
+    return (
+        native_defer_stage_enabled()
+        and isinstance(weight_q, torch.Tensor)
+        and weight_q.device.type == "cpu"
+        and weight_q.dtype == torch.int8
+        and weight_q.ndim == 2
+    )
+
+
+def _native_stage_fits(card: int, weight_q: Any) -> bool:
+    import torch
+
+    need = int(weight_q.numel()) * int(weight_q.element_size()) + _NATIVE_STAGE_HEADROOM_BYTES
+    try:
+        from utils.hardware import trusted_mem_get_info
+        free, _total = trusted_mem_get_info(torch.device("cuda", card))
+    except Exception:  # noqa: BLE001
+        try:
+            free, _total = torch.cuda.mem_get_info(card)
+        except Exception:  # noqa: BLE001
+            return False
+    return int(free) >= need
+
+
+def _native_stage_weight(card: int, weight_q: Any) -> Any:
+    """A temporary ``cuda:<card>`` copy of a host-offloaded weight for one idle race; None = race it inline."""
+    import torch
+
+    if not (_native_stageable(weight_q) and _native_stage_fits(card, weight_q)):
+        return None
+    try:
+        return weight_q.detach().to(device = torch.device("cuda", card))
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def native_prepare_or_defer(weight_q: Any, x_dtype: Any, has_bias: bool) -> None:
@@ -1323,25 +1401,39 @@ def _native_defer_unit(key: tuple, ref: Any, x_dtype: Any) -> Any:
     if weight_q is None:
         _NATIVE_DEFERRED.pop(key, None)  # unloaded: the next load that needs it queues it again
         return 0
-    if not weight_q.is_cuda:
-        _NATIVE_INLINE.add(key)  # group offload parked it on the host between renders
-        _NATIVE_DEFERRED.pop(key, None)
-        return 0
     import torch
 
     from . import diffusion_int8_cutlass_defer as defer
 
     card = key[0] if key[0] is not None else 0
+    needs_stage = not weight_q.is_cuda
+    if needs_stage and not _native_stageable(weight_q):
+        _NATIVE_INLINE.add(key)  # group offload parked it on the host between renders
+        _NATIVE_DEFERRED.pop(key, None)
+        return 0
     # idle-only (``defer.race_idle``): a render arriving stops the race at its next timing check
     stop = defer.unit_stop()
     with hold_device_off_capture(card) as safe:
         if not safe:
             return False
+        if needs_stage and stop is not None and stop.fired:
+            return False
+        staged = None
+        target = weight_q
+        if needs_stage:
+            staged = _native_stage_weight(card, weight_q)
+            if staged is None:
+                _NATIVE_INLINE.add(key)
+                _NATIVE_DEFERRED.pop(key, None)
+                return 0
+            target = staged
         races = _NATIVE_RACES.get(key)
         try:
             with torch.cuda.device(card), race_stop(stop):  # this thread's current card is 0
-                native_prepare(weight_q, x_dtype, False)
+                native_prepare(target, x_dtype, False)
         finally:
+            staged = None
+            target = None
             if stop is not None and stop.fired:
                 # nothing was stored: the shape stays queued for a later idle spell, on the stock path meanwhile
                 _NATIVE_PLAN.pop(key, None)

@@ -567,8 +567,20 @@ _HUB_UPLOAD_IGNORE = ["export_metadata.json", "unsloth_gguf_lora.json", "._*"]
 # or base upload (GGUF files carry one each) (upload_folder never removes remote files on its own; one it uploads in the
 # same commit is kept).
 _REAP_REPORT = "reap_report.json"
+# Root weights an earlier export left: a stale model.safetensors shadows a new shard index.
+_FULL_WEIGHT_DELETE_PATTERNS = [
+    _REAP_REPORT,
+    "model.safetensors",
+    "model-?????-of-?????.safetensors",
+    "model.safetensors.index.json",
+    "pytorch_model.bin",
+    "pytorch_model-?????-of-?????.bin",
+    "pytorch_model.bin.index.json",
+]
 
 _STAGING_PREFIX = "unsloth-hub-upload-"
+# compressed_method of a QAT run's export in its trained scheme (models.export.QAT_EXPORT_METHOD).
+QAT_EXPORT_METHOD = "qat"
 _WEIGHT_SHARD = re.compile(r"model.*-\d{5}-of-\d{5}")
 
 
@@ -750,6 +762,20 @@ def _open_hub_repo(hf_api, repo_id, private):
     return repo_id
 
 
+def _should_publish_model_card(hf_api, repo_id):
+    try:
+        return not hf_api.file_exists(repo_id, "README.md", repo_type = "model")
+    except Exception as exception:
+        logger.warning(f"Could not check the model card for {repo_id}: {exception}")
+        return False
+
+
+def _hub_upload_ignore_patterns(hf_api, repo_id, folder):
+    if (Path(folder) / "README.md").is_file() and not _should_publish_model_card(hf_api, repo_id):
+        return [*_HUB_UPLOAD_IGNORE, "README.md"]
+    return _HUB_UPLOAD_IGNORE
+
+
 def _hub_push_token(hf_token: HfTokenArg) -> HfTokenArg:
     if hf_token is None:
         from huggingface_hub import get_token
@@ -853,8 +879,8 @@ def _push_mlx_merged(
             repo_id = repo_id,
             repo_type = "model",
             allow_patterns = _escaped_patterns(written),
-            ignore_patterns = _HUB_UPLOAD_IGNORE,
-            delete_patterns = [_REAP_REPORT],
+            ignore_patterns = _hub_upload_ignore_patterns(hf_api, repo_id, upload_dir),
+            delete_patterns = _FULL_WEIGHT_DELETE_PATTERNS,
         )
     return repo_id
 
@@ -960,7 +986,13 @@ def _cached_hub_adapter_commit(checkpoint_path: str) -> Optional[str]:
 _TRAINING_PRECISION_KEYS = ("unsloth_training_method", "unsloth_load_in_4bit")
 
 
-def _training_precision(checkpoint_path, revision: Optional[str] = None) -> dict:
+def _adapter_config(
+    checkpoint_path,
+    revision: Optional[str] = None,
+    fetch: bool = False,
+    hf_token = None,
+) -> dict:
+    """fetch downloads a Hub adapter's config the cache lacks (hf_token: None ambient, False anonymous)."""
     if not checkpoint_path:
         return {}
     config_path = os.path.join(checkpoint_path, "adapter_config.json")
@@ -972,6 +1004,8 @@ def _training_precision(checkpoint_path, revision: Optional[str] = None) -> dict
             )
         except Exception:
             return {}
+        if not isinstance(config_path, str) and fetch:
+            config_path = _download_adapter_config(checkpoint_path, revision, hf_token)
         if not isinstance(config_path, str):
             return {}
     try:
@@ -979,9 +1013,47 @@ def _training_precision(checkpoint_path, revision: Optional[str] = None) -> dict
             config = json.load(f)
     except (OSError, ValueError):
         return {}
-    if not isinstance(config, dict):
-        return {}
+    return config if isinstance(config, dict) else {}
+
+
+def _training_precision(checkpoint_path, revision: Optional[str] = None) -> dict:
+    config = _adapter_config(checkpoint_path, revision)
     return {key: config[key] for key in _TRAINING_PRECISION_KEYS if key in config}
+
+
+# Inits Unsloth rebuilds from the base on load (its RESIDUAL_INIT_LORA_WEIGHTS; LoftQ is separate).
+_RESIDUAL_LORA_INITS = ("pissa", "olora", "corda", "lora_ga")
+
+
+def _download_adapter_config(checkpoint_path, revision, token) -> Optional[str]:
+    from utils.transformers_version import _is_canonical_repo_id
+    from utils.utils import hf_env_offline
+
+    if (
+        os.path.exists(checkpoint_path)
+        or not _is_canonical_repo_id(checkpoint_path)
+        or hf_env_offline()
+    ):
+        return None
+    try:
+        from huggingface_hub import hf_hub_download
+        return hf_hub_download(
+            checkpoint_path, "adapter_config.json", revision = revision, token = token
+        )
+    except Exception as exc:
+        logger.debug("No adapter_config.json for %s: %s", checkpoint_path, exc)
+        return None
+
+
+def adapter_rewrites_base(
+    checkpoint_path,
+    revision: Optional[str] = None,
+    fetch: bool = False,
+    hf_token = None,
+) -> bool:
+    """Residual inits (PiSSA, ...) re-run on the base at load; Unsloth refuses that on 4-bit, so use a 16-bit base."""
+    init = _adapter_config(checkpoint_path, revision, fetch, hf_token).get("init_lora_weights")
+    return isinstance(init, str) and init.lower().split("_niter_")[0] in _RESIDUAL_LORA_INITS
 
 
 def _stamp_training_precision(adapter_dir: str, fields: dict) -> None:
@@ -999,6 +1071,160 @@ def _gguf_training_base(checkpoint_path: str) -> Optional[str]:
     except ImportError:
         return None
     return gguf_training_base(checkpoint_path)
+
+
+_SPLIT_GGUF_FIRST_SHARD = re.compile(r"^(?P<stem>.*)-0*1-of-(?P<count>\d+)\.gguf$", re.IGNORECASE)
+
+
+def _refetch_gguf_training_base(checkpoint_path: str, token) -> Tuple[Optional[str], Optional[str]]:
+    """(base GGUF, refusal) for a GGUF run whose base is no longer on disk: the Hugging Face cache it was trained from
+    moved or was cleared. Downloads the trained-on repo file at its recorded revision into the current cache (every
+    shard of a split GGUF); (None, None) when the folder is no Hub GGUF run, so the ordinary load decides."""
+    try:
+        from utils.models.gguf_training import gguf_training_base, gguf_training_origin
+    except ImportError:
+        return None, None
+    origin = gguf_training_origin(checkpoint_path)
+    if origin is None:
+        return None, None
+    repo, filename, revision = origin["repo"], origin["filename"], origin.get("revision")
+    where = f"{filename} from {repo}" + (f" (revision {revision[:12]})" if revision else "")
+    if _hf_offline():
+        return None, (
+            f"This adapter was trained on the GGUF {where}, which is no longer in the Hugging Face "
+            "cache, and Hugging Face is unreachable. Download it again (or point Studio back at the "
+            "cache it was trained from) and retry."
+        )
+    names = _split_gguf_names(filename)
+    from huggingface_hub import hf_hub_download
+
+    logger.info("Base GGUF %s is not in the Hugging Face cache; downloading it again", where)
+    size = _trained_on_size(checkpoint_path)
+    try:
+        paths = [hf_hub_download(repo, name, revision = revision, token = token) for name in names]
+        base = gguf_training_base(checkpoint_path)
+        if base is None and size is not None and not _gguf_size_matches(paths[0], size):
+            # A cached copy at that revision that is not the trained-on file (truncated, replaced): fetch it afresh.
+            paths = [
+                hf_hub_download(repo, name, revision = revision, token = token, force_download = True)
+                for name in names
+            ]
+            base = gguf_training_base(checkpoint_path)
+    except Exception as exc:
+        return (
+            None,
+            f"This adapter was trained on the GGUF {where}, which is no longer in the Hugging Face cache, and downloading it again failed: {exc}",
+        )
+    if base is None and size is not None and not _gguf_size_matches(paths[0], size):
+        return None, (
+            f"This adapter was trained on the GGUF {where}, and the copy downloaded again does not match "
+            "the file it was trained on."
+        )
+    if base is None or _missing_split_shards(base):
+        # The recorded folder may still hold only the first shard; the fresh download has the whole set.
+        base = paths[0]
+    return base, None
+
+
+def _split_gguf_names(filename: str) -> List[str]:
+    """Every shard of a split GGUF named by its first shard, else just ``filename``."""
+    split = _SPLIT_GGUF_FIRST_SHARD.match(filename)
+    if not split:
+        return [filename]
+    count, width = int(split.group("count")), len(split.group("count"))
+    return [
+        f"{split.group('stem')}-{i:0{width}d}-of-{split.group('count')}.gguf"
+        for i in range(1, count + 1)
+    ]
+
+
+def _missing_split_shards(gguf_base: str) -> bool:
+    """A split GGUF base whose later shards are not beside its first (an interrupted re-download)."""
+    from utils.models.model_config import colocated_split_shards
+    return not colocated_split_shards(Path(gguf_base))[1]
+
+
+def _trained_on_size(checkpoint_path: str) -> Optional[int]:
+    """Size of the base stamped in a GGUF run's LoRA GGUF (the run folder or a checkpoint-N's parent), else None."""
+    try:
+        from utils.models.gguf_lora import lora_stamp_identity
+        from utils.models.gguf_training import read_gguf_lora_record
+    except ImportError:
+        return None
+    folder = Path(checkpoint_path).expanduser()
+    for candidate in (folder, folder.parent):
+        record = read_gguf_lora_record(candidate)
+        if record:
+            return lora_stamp_identity(candidate, record)[0]
+    return None
+
+
+def _gguf_size_matches(path: str, size: int) -> bool:
+    from utils.models.gguf_lora import _size_matches
+    return _size_matches(Path(path), size)
+
+
+# Trainer state and GGUF exports the adapter reload never reads (checkpoint-N folders carry optimizer.pt).
+_STAGE_SKIP = frozenset(
+    {
+        "adapter_config.json",
+        "optimizer.pt",
+        "scheduler.pt",
+        "training_args.bin",
+        "trainer_state.json",
+    }
+)
+
+
+@contextlib.contextmanager
+def _adapter_on_gguf_base(checkpoint_path: str, gguf_base: str):
+    """The adapter folder to load with its base folder at ``gguf_base``'s folder. The loader reads the base from
+    adapter_config.json, and the folder training recorded there goes stale once the Hugging Face cache moves; a
+    temporary copy of the folder (links to its files) carries the current one."""
+    folder = Path(checkpoint_path).expanduser()
+    try:
+        config = json.loads((folder / "adapter_config.json").read_text(encoding = "utf-8-sig"))
+    except (OSError, ValueError):
+        config = None
+    recorded = config.get("base_model_name_or_path") if isinstance(config, dict) else None
+    try:
+        current = isinstance(recorded, str) and os.path.samefile(
+            os.path.join(recorded, os.path.basename(gguf_base)), gguf_base
+        )
+    except (OSError, ValueError):
+        current = False
+    if not isinstance(config, dict) or current:
+        yield checkpoint_path
+        return
+    logger.info(
+        "Adapter base folder %s no longer holds %s; loading against %s",
+        recorded,
+        os.path.basename(gguf_base),
+        os.path.dirname(os.path.abspath(gguf_base)),
+    )
+    config["base_model_name_or_path"] = os.path.dirname(os.path.abspath(gguf_base))
+    if "unsloth_gguf_file" in config:
+        config["unsloth_gguf_file"] = os.path.abspath(gguf_base)
+    with tempfile.TemporaryDirectory(prefix = "unsloth_gguf_adapter_") as staged:
+        for entry in folder.iterdir():
+            if (
+                entry.name in _STAGE_SKIP
+                or entry.name.startswith("rng_state")
+                or entry.suffix.lower() == ".gguf"
+                or not entry.is_file()
+            ):
+                continue
+            target = os.path.join(staged, entry.name)
+            try:
+                os.symlink(entry.resolve(), target)
+            except OSError:  # Windows without symlink rights
+                try:
+                    os.link(entry.resolve(), target)
+                except OSError:
+                    shutil.copy2(entry, target)
+        with open(os.path.join(staged, "adapter_config.json"), "w", encoding = "utf-8") as f:
+            json.dump(config, f, indent = 2)
+        yield staged
 
 
 class ExportBackend:
@@ -1093,16 +1319,17 @@ class ExportBackend:
         from unsloth import FastLanguageModel
 
         logger.info(f"Loading LoRA trained on GGUF {gguf_base}")
-        model, tokenizer = FastLanguageModel.from_pretrained(
-            model_name = checkpoint_path,
-            gguf_file = os.path.basename(gguf_base),
-            gguf_packed = True,
-            max_seq_length = max_seq_length,
-            load_in_4bit = False,
-            token = token,
-            local_files_only = True,
-            **(placement or {}),
-        )
+        with _adapter_on_gguf_base(checkpoint_path, gguf_base) as adapter_folder:
+            model, tokenizer = FastLanguageModel.from_pretrained(
+                model_name = adapter_folder,
+                gguf_file = os.path.basename(gguf_base),
+                gguf_packed = True,
+                max_seq_length = max_seq_length,
+                load_in_4bit = False,
+                token = token,
+                local_files_only = True,
+                **(placement or {}),
+            )
         self._audio_type = None
         self.is_vision = False
         self.diffusion_lm_profile = None
@@ -1155,6 +1382,7 @@ class ExportBackend:
             self._gpu_cache_dirty = True
             self.diffusion_lm_profile = None
             self._gguf_base = None
+            self._qat_export_applied = False
 
             # Before the base / audio / vision probes: a decision run never reaches the chat loaders.
             from core.export.decision import decision_kind
@@ -1182,6 +1410,11 @@ class ExportBackend:
             checkpoint_path_obj = Path(checkpoint_path)
 
             gguf_base = _gguf_training_base(checkpoint_path)
+            if not _IS_MLX and (gguf_base is None or _missing_split_shards(gguf_base)):
+                fetched, refusal = _refetch_gguf_training_base(checkpoint_path, token)
+                if refusal:
+                    return False, refusal
+                gguf_base = fetched or gguf_base
             if gguf_base is not None and not _IS_MLX:
                 placement = (
                     _multi_gpu_device_map_kwargs()
@@ -1462,6 +1695,9 @@ class ExportBackend:
                 else None
             )
             if not self.is_peft and not _IS_MLX:
+                # The 16-bit reload rounds fp32 A_log / dt_bias; restore the checkpoint's fp32 copies.
+                from core.export.fp32_decay import restore_fp32_decay_parameters
+                restore_fp32_decay_parameters(model, checkpoint_path)
                 self._attach_full_checkpoint_mtp_head(checkpoint_path)
 
             if self._audio_type:
@@ -1695,6 +1931,125 @@ class ExportBackend:
         except Exception as e:
             logger.warning(f"Could not write export metadata: {e}")
 
+    def _export_qat_torchao(
+        self,
+        save_directory: str,
+        *,
+        push_to_hub: bool,
+        repo_id: Optional[str],
+        hf_token: HfTokenArg,
+        private: bool,
+        qat_scheme: Optional[str],
+        qat_distill = None,
+    ) -> Tuple[bool, str, Optional[str]]:
+        """Quantize a QAT-LoRA checkpoint in the scheme it trained with, as Core does after training:
+        QAT is applied again the way get_peft_model applies it, then save_pretrained_torchao merges
+        in 16-bit and quantizes the merge with the QAT config into '<save_directory>-torchao'."""
+        if not qat_scheme:
+            return False, "No trained QAT scheme was found for this checkpoint.", None
+        if getattr(self, "_qat_export_applied", False):
+            return False, "This model was already exported with QAT. Load it again first.", None
+        if _IS_MLX:
+            return False, "QAT (torchao) export is not supported on macOS/MLX.", None
+        if _torchao_runtime_unavailable():
+            return False, "QAT export needs torchao, which could not be loaded.", None
+        _old_torchao = _torchao_too_old()
+        if _old_torchao:
+            return (
+                False,
+                f"QAT export needs torchao 0.15 or newer, but torchao {_old_torchao} is installed.",
+                None,
+            )
+        if not self.is_peft:
+            return False, "QAT export in the trained scheme is available for LoRA runs only.", None
+        if any(
+            type(m).__name__ in ("Linear4bit", "Linear8bitLt") for m in self.current_model.modules()
+        ):
+            return (
+                False,
+                "QAT export needs the checkpoint loaded on its 16-bit base, not in 4-bit.",
+                None,
+            )
+        if not save_directory and not push_to_hub:
+            return False, "Choose a folder to save the QAT export to.", None
+        refusal = push_to_hub and _root_adapter_refusal(hf_token, repo_id)
+        if refusal:
+            return False, refusal, None
+        if push_to_hub:
+            hf_token = _hub_push_token(hf_token)
+            if not repo_id or not hf_token:
+                return False, "Repository ID and Hugging Face token required for Hub upload", None
+        output_path: Optional[str] = None
+        try:
+            from unsloth.models._qat_distill import set_qat_distill
+            from unsloth.models._utils import _prepare_model_for_qat
+
+            saved_locally = bool(save_directory)
+            with contextlib.ExitStack() as stack:
+                if saved_locally:
+                    save_directory = str(resolve_export_write_dir(save_directory))
+                    final_dir = f"{save_directory}-torchao"
+                    if push_to_hub and not _dir_is_fresh(final_dir):
+                        return (
+                            False,
+                            f"{final_dir} already holds files; choose an empty folder to upload a "
+                            "QAT export from.",
+                            None,
+                        )
+                    ensure_dir(Path(save_directory).parent)
+                else:
+                    staged = stack.enter_context(
+                        tempfile.TemporaryDirectory(prefix = _STAGING_PREFIX)
+                    )
+                    save_directory = os.path.join(staged, "model")
+                    final_dir = f"{save_directory}-torchao"
+                # Same steps and order as get_peft_model(qat_scheme = ...) in unsloth/models/llama.py.
+                logger.info(f"Applying QAT scheme '{qat_scheme}' for the export")
+                # Re-applying QAT rounds the frozen base in place: no other export may use this load.
+                self._qat_export_applied = True
+                set_qat_distill(self.current_model, qat_distill)
+                self.current_model = _prepare_model_for_qat(
+                    self.current_model, qat_scheme, lora_default = "auto"
+                )
+                # Same credential handling as the merged export: an explicit token or the no-ambient sentinel.
+                token_kw = (
+                    {"token": hf_token}
+                    if (hf_token or is_anonymous(hf_token))
+                    and _supports_kwarg(self.current_model.save_pretrained_torchao, "token")
+                    else {}
+                )
+                self.current_model.save_pretrained_torchao(
+                    save_directory, self.current_tokenizer, **token_kw
+                )
+                if not Path(final_dir).is_dir():
+                    raise RuntimeError("QAT export did not produce its output folder")
+                self._write_export_metadata(final_dir)
+                if saved_locally:
+                    output_path = str(Path(final_dir).resolve())
+                    self._local_export_path = output_path
+                if push_to_hub:
+                    hf_api = HfApi(token = hf_token)
+                    repo_url = hf_api.create_repo(repo_id, private = private, exist_ok = True)
+                    repo_id = getattr(repo_url, "repo_id", repo_id)
+                    if private:
+                        _ensure_hub_repo_private(hf_api, repo_id)
+                    hf_api.upload_folder(
+                        folder_path = final_dir,
+                        repo_id = repo_id,
+                        repo_type = "model",
+                        ignore_patterns = _HUB_UPLOAD_IGNORE,
+                        delete_patterns = _FULL_WEIGHT_DELETE_PATTERNS,
+                    )
+                    logger.info(f"Model pushed successfully to {repo_id}")
+            logger.info(f"QAT export ({qat_scheme}) saved to {final_dir}")
+            return True, f"Model exported in its trained QAT scheme ({qat_scheme})", output_path
+        except Exception as e:
+            logger.error(f"Error exporting in the trained QAT scheme: {e}")
+            import traceback
+
+            logger.error(traceback.format_exc())
+            return False, f"Export failed: {str(e)}", None
+
     def export_merged_model(
         self,
         save_directory: str,
@@ -1705,6 +2060,8 @@ class ExportBackend:
         private: bool = False,
         compressed_method: Optional[str] = None,
         install_missing_dependencies: bool = False,
+        qat_scheme: Optional[str] = None,
+        qat_distill = None,
     ) -> Tuple[bool, str, Optional[str]]:
         """Export a merged model; compressed_method (fp8, w8a8, nvfp4 and others) overrides format_type, resolved via unsloth.save COMPRESSED_EXPORT_SCHEMES"""
         if self.decision is not None:
@@ -1716,6 +2073,16 @@ class ExportBackend:
         refusal = self._diffusion_refusal("merged")
         if refusal:
             return False, refusal, None
+        if compressed_method == QAT_EXPORT_METHOD:
+            return self._export_qat_torchao(
+                save_directory,
+                push_to_hub = push_to_hub,
+                repo_id = repo_id,
+                hf_token = hf_token,
+                private = private,
+                qat_scheme = qat_scheme,
+                qat_distill = qat_distill,
+            )
 
         # save_pretrained_merged is a no-op merge for non-PEFT base models, so one path covers both.
 
@@ -2055,7 +2422,7 @@ class ExportBackend:
                                     repo_type = "model",
                                     allow_patterns = _escaped_patterns(written),
                                     ignore_patterns = _HUB_UPLOAD_IGNORE,
-                                    delete_patterns = [_REAP_REPORT],
+                                    delete_patterns = _FULL_WEIGHT_DELETE_PATTERNS,
                                 )
                                 uploaded = True
                     if uploaded:
@@ -2211,17 +2578,17 @@ class ExportBackend:
                             _ensure_hub_repo_private(hf_api, repo_id)
                         username = repo_id.split("/")[0]
 
-                        content = MODEL_CARD.format(
-                            username = username,
-                            base_model = base_model,
-                            model_type = self.current_model.config.model_type,
-                            method = "",
-                            extra = "unsloth",
-                        )
-                        card = ModelCard(content)
-                        card.push_to_hub(
-                            repo_id, token = hf_token, commit_message = "Unsloth Model Card"
-                        )
+                        if _should_publish_model_card(hf_api, repo_id):
+                            content = MODEL_CARD.format(
+                                username = username,
+                                base_model = base_model,
+                                model_type = self.current_model.config.model_type,
+                                method = "",
+                                extra = "unsloth",
+                            )
+                            ModelCard(content).push_to_hub(
+                                repo_id, token = hf_token, commit_message = "Unsloth Model Card"
+                            )
 
                         if save_directory:
                             hf_api.upload_folder(
@@ -2230,7 +2597,7 @@ class ExportBackend:
                                 repo_type = "model",
                                 allow_patterns = _escaped_patterns(written),
                                 ignore_patterns = _HUB_UPLOAD_IGNORE,
-                                delete_patterns = [_REAP_REPORT],
+                                delete_patterns = _FULL_WEIGHT_DELETE_PATTERNS,
                             )
                             logger.info(f"Model pushed successfully to {repo_id}")
                         else:
@@ -2568,16 +2935,19 @@ class ExportBackend:
                         )
                     # Last (advertises the files), best-effort: RepoCard hardcodes huggingface.co.
                     try:
-                        ModelCard(
-                            GGUF_MODEL_CARD.format(
-                                name = repo_id.split("/")[-1],
-                                repo_id = repo_id,
-                                vlm_tag = "\n- vision-language-model" if exported_is_vlm else "",
-                                files = "\n".join(
-                                    f"- `{os.path.basename(f)}`" for f in exported_ggufs
-                                ),
+                        if not hf_api.file_exists(repo_id, "README.md", repo_type = "model"):
+                            ModelCard(
+                                GGUF_MODEL_CARD.format(
+                                    name = repo_id.split("/")[-1],
+                                    repo_id = repo_id,
+                                    vlm_tag = "\n- vision-language-model" if exported_is_vlm else "",
+                                    files = "\n".join(
+                                        f"- `{os.path.basename(f)}`" for f in exported_ggufs
+                                    ),
+                                )
+                            ).push_to_hub(
+                                repo_id, token = hf_token, commit_message = "Unsloth Model Card"
                             )
-                        ).push_to_hub(repo_id, token = hf_token, commit_message = "Unsloth Model Card")
                     except Exception as exception:
                         logger.warning(f"Could not publish the model card: {exception}")
                 else:
@@ -3227,7 +3597,9 @@ class ExportBackend:
                             folder_path = upload_dir,
                             repo_id = repo_id,
                             repo_type = "model",
-                            ignore_patterns = _HUB_UPLOAD_IGNORE,
+                            ignore_patterns = _hub_upload_ignore_patterns(
+                                hf_api, repo_id, upload_dir
+                            ),
                         )
                 elif _IS_MLX:
                     with tempfile.TemporaryDirectory() as tmp_dir:

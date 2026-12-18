@@ -391,6 +391,7 @@ class InBackwardOptimizer(torch.optim.Optimizer):
         self._pending_ids = set()
         self._pending_bytes = 0
         self._queued = set()
+        self._dropped_ids = set()
         groups = list(optimizer.param_groups)
         state = optimizer.state
         # Optimizer.__init__ re-adds the same group dicts through the forwarding properties below.
@@ -557,6 +558,7 @@ class InBackwardOptimizer(torch.optim.Optimizer):
         self._pending_ids = set()
         self._pending_bytes = 0
         self._queued = set()
+        self._dropped_ids = set()
 
     def _abort(self):
         """An exception ended this step (an OOM in a batch's update, a step hook raising): the weights stepped so
@@ -812,12 +814,19 @@ class InBackwardOptimizer(torch.optim.Optimizer):
             return
         if self._measuring:
             self._account(params)
+            self._dropped_ids.clear()
             self._free_grads(params)
             return
         for p in params:
             if id(p) in self._done:
                 raise self._second_gradient(p)
-        self._clip(self._account(params))
+        info = self._account(params)
+        if self._dropped_ids:
+            params = [p for p in params if id(p) not in self._dropped_ids]
+            self._dropped_ids.clear()
+            if not params:
+                return
+        self._clip(info)
         self._step_only(params)
 
     def _account(self, params):
@@ -850,20 +859,62 @@ class InBackwardOptimizer(torch.optim.Optimizer):
                     q  # this rank's share: the next step's P is reduced the same way
                 )
             # The previous step's squares of these tensors (a tensor new this step counts as unchanged).
-            previous = (
+            prev_vec = (
                 torch.stack(
                     [self._prev_sq.get(id(p), q).to(sq.device) for p, q in zip(group, parts)]
-                ).sum()
+                )
                 if estimate
                 else None
             )
+            previous = prev_vec.sum() if prev_vec is not None else None
             if self._fsdp:
-                both = torch.cat(
-                    [sq, previous.reshape(1) if previous is not None else sq.new_zeros(1)]
-                )
-                both = self._all_reduce(both)
-                sq, previous = both[:-1], (both[-1] if previous is not None else None)
-                norms = sq.sqrt()
+                # This batch steps before _finish_unused_vote (end of backward), so vote here.
+                fsdp2 = sys.modules.get("unsloth.models.fsdp2_native")
+                take = getattr(fsdp2, "_take_unused_pending", None)
+                flags, local_unused = take(group) if callable(take) else (None, False)
+                if flags is not None:
+                    n = len(group)
+                    flag_t = torch.tensor(flags, dtype = sq.dtype, device = sq.device)
+                    if prev_vec is not None:
+                        both = torch.cat([sq, prev_vec, flag_t])
+                    else:
+                        both = torch.cat([sq, sq.new_zeros(1), flag_t])
+                    both = self._all_reduce(both)
+                    fsdp2.FSDP2_UNUSED_VOTES[0] += 1
+                    sq = both[:n]
+                    if prev_vec is not None:
+                        prev_reduced = both[n : 2 * n]
+                        used_flags = both[2 * n :]
+                    else:
+                        prev_reduced = None
+                        used_flags = both[n + 1 :]
+                    dropped = (
+                        {i for i, v in enumerate(used_flags.tolist()) if v == 0.0}
+                        if local_unused
+                        else set()
+                    )
+                    if dropped:
+                        for i in dropped:
+                            group[i].grad = None
+                            self._cur_sq.pop(id(group[i]), None)
+                            self._dropped_ids.add(id(group[i]))
+                        fsdp2.FSDP2_UNUSED_SKIPPED[0] += len(dropped)
+                        keep = [i for i in range(n) if i not in dropped]
+                        if not keep:
+                            continue
+                        grads = [grads[i] for i in keep]
+                        sq = sq[keep]
+                        previous = prev_reduced[keep].sum() if prev_reduced is not None else None
+                    else:
+                        previous = prev_reduced.sum() if prev_reduced is not None else None
+                    norms = sq.sqrt()
+                else:
+                    both = torch.cat(
+                        [sq, previous.reshape(1) if previous is not None else sq.new_zeros(1)]
+                    )
+                    both = self._all_reduce(both)
+                    sq, previous = both[:-1], (both[-1] if previous is not None else None)
+                    norms = sq.sqrt()
             square = sq.sum()
             self._norm_sq[key] = square if key not in self._norm_sq else self._norm_sq[key] + square
             if previous is not None:
@@ -901,14 +952,20 @@ class InBackwardOptimizer(torch.optim.Optimizer):
             elif final or self._prev_total is None:
                 total = seen
             elif self.clip == "lagged":
-                total = torch.maximum(seen, self._prev_total.to(norms.device))
+                # A non-finite previous norm (float32 squares overflowed) is no reference.
+                prev_total = self._prev_total.to(norms.device)
+                total = torch.where(
+                    torch.isfinite(prev_total), torch.maximum(seen, prev_total), seen
+                )
             else:
                 # (exact without a measuring pass, as when the step cannot be repeated, estimates the same way)
                 prev_seen = sum(
                     (v.to(norms.device) for v in self._prev_seen.values()), torch.zeros_like(seen)
                 )
                 ratio = self._prev_total.to(norms.device) / prev_seen.clamp_min(1e-30)
-                total = torch.where(prev_seen > 0, torch.maximum(seen, seen * ratio), seen)
+                # As cpu_offload_step's estimate: a non-finite ratio (inf / inf) falls back to seen.
+                usable = (prev_seen > 0) & torch.isfinite(ratio)
+                total = torch.where(usable, torch.maximum(seen, seen * ratio), seen)
             coef = torch.clamp(max_norm / (total.sqrt() + 1e-6), max = 1.0)
             per_tensor = False
             try:
@@ -1014,7 +1071,13 @@ class InBackwardOptimizer(torch.optim.Optimizer):
                 left.append(p)
         if not left:
             return
-        self._clip(self._account(left), final = True)
+        info = self._account(left)
+        if self._dropped_ids:
+            left = [p for p in left if id(p) not in self._dropped_ids]
+            self._dropped_ids.clear()
+            if not left:
+                return
+        self._clip(info, final = True)
         # In batches of at most batch_bytes: a multi-tensor step's temporaries span its whole batch, and the
         # planner budgets them for one batch.
         batch, size = [], 0
@@ -1083,6 +1146,9 @@ def _bitsandbytes_embedding_ids(model):
 
 def _optimizer_label(optim_name, optimizer_cls):
     """optim name + class name, lowercased; a class from bitsandbytes gets a "bnb" marker (priced as its state)."""
+    torchao = _state_size().torchao_layout_name(optimizer_cls)
+    if torchao is not None:
+        return torchao
     cls_name = getattr(optimizer_cls, "__name__", "") if optimizer_cls is not None else ""
     label = ((optim_name or "") + " " + cls_name).lower()
     if str(getattr(optimizer_cls, "__module__", "") or "").startswith("bitsandbytes"):
@@ -1112,7 +1178,13 @@ def _state_bytes(
         return sum(p.numel() * 8 for p in params if p.numel() < 1e5)
     # Unsloth Muon / 4-bit AdamW and torchao low-bit AdamW: their own state layouts (optimizers/state_size.py).
     total_state_bytes = state_size.total_state_bytes
-    for known in ("muon", "adamw_4bit_unsloth", "adamw_torch_8bit", "adamw_torch_4bit"):
+    for known in (
+        "muon",
+        "adamw_4bit_unsloth",
+        "adamw_torch_8bit",
+        "adamw_torch_4bit",
+        "adamw_torch_fp8",
+    ):
         if known in label or (known == "muon" and "unslothmuon" in label):
             return total_state_bytes(known, params, model, args, world, options)
     if "adamw4bit" in label:  # AdamW4bit / AdamW4bitFromTrainer passed as optimizer_cls
@@ -1129,6 +1201,10 @@ def _state_bytes(
         return total
     if "bnb" in label or "32bit" in label:
         return sum(p.numel() * 8 for p in params)
+    # AdamWBF16 keeps float32 exp_avg / exp_avg_sq for bfloat16 weights (8 bytes per weight, not 4).
+    moment_dtype = getattr(optimizer_cls, "_unsloth_moment_dtype", None)
+    if isinstance(moment_dtype, torch.dtype):
+        return sum(p.numel() * moment_dtype.itemsize * 2 for p in params)
     if "adam" in label:
         # torch Adam / AdamW keep exp_avg and exp_avg_sq in the parameter's dtype.
         return sum(p.numel() * p.element_size() * 2 for p in params)
@@ -1270,12 +1346,15 @@ def plan_auto_fit(
         or "paged" in label
         or "fused" in label
         or "4bit" in label
+        or "fp8" in label  # torchao low-bit Adam steps weight by weight
         or "muon" in label
+        # AdamWBF16: a one-pass update kernel per weight batch, never a moment-sized temporary.
+        or isinstance(getattr(optimizer_cls, "_unsloth_moment_dtype", None), torch.dtype)
         or _sr_on(params)
     )
     step_temp = 0 if per_weight else states // 2
     if "muon" in label:
-        step_temp = _state_size().muon_workspace_bytes(params, model, priced_args, options)
+        step_temp = _state_size().muon_workspace_bytes(params, model, priced_args, options, world)
     # In backward: the batch of ready gradients being stepped (at most the largest weight's size) and the
     # gradient that arrived while it waited. A multi-tensor update without a one-pass kernel (torch foreach
     # AdamW on float32 weights, or with stochastic rounding off) also holds a moment-sized temporary over that
@@ -1390,9 +1469,14 @@ def _cpu_step_owned(model, params):
     return [p for p, _ in keep(owned)]
 
 
-def _cpu_step_host_bytes(model, owned = None):
+def _cpu_step_host_bytes(
+    model,
+    owned = None,
+    ga_offload = False,
+):
     """Host RAM the CPU step pins per owned weight: bfloat16 master and gradient, and moments that are float32 only
-    when they fit (cpu_offload_step._moment_dtype), so they never push the step out of RAM."""
+    when they fit (cpu_offload_step._moment_dtype), so they never push the step out of RAM. ga_offload: plus the
+    pinned bfloat16 staging ring the micro-batch gradients pass through."""
     owned = owned if owned is not None else _cpu_step_owned(model, _trainable(model))
     numel = sum(p.numel() for p in owned)
     try:
@@ -1402,7 +1486,15 @@ def _cpu_step_host_bytes(model, owned = None):
         moments = sum(p.numel() * moment_bytes(_slot_dtype(p.shape, dtype)) for p in owned)
     except Exception:
         moments = 4 * numel
-    return int(numel * 4 + moments)
+    ring = 0
+    if ga_offload and owned:
+        try:
+            from .cpu_offload_step import _ring_numel, ga_accumulator_dtype
+            sliced = ga_accumulator_dtype(numel) == torch.bfloat16
+            ring = 2 * _ring_numel([p.numel() for p in owned], sliced = sliced)
+        except Exception:
+            ring = 0
+    return int(numel * 4 + moments + ring)
 
 
 def _cpu_step_tier(
@@ -1448,7 +1540,10 @@ def _cpu_step_tier(
 
     available = _host_available()
     try:
-        if available is not None and _cpu_step_host_bytes(model, owned) + (4 << 30) > available:
+        if (
+            available is not None
+            and _cpu_step_host_bytes(model, owned, ga_offload = offload) + (4 << 30) > available
+        ):
             return None
     except Exception:
         pass
@@ -1699,6 +1794,15 @@ def _distributed(trainer, model):
     ):
         if _env_size(name) > 1:
             return None, f"{what} ({name})"
+    # SFTConfig(context_parallel_size = N) alone (no UNSLOTH_CP_SIZE): accelerate's parallelism_config keeps
+    # cp_size = 1 under FSDP2 (context_parallel.py owns the cp axis), so read the config and the CP manager.
+    manager = trainer.__dict__.get("_context_parallel_manager")
+    for size in (getattr(manager, "size", 1), getattr(args, "context_parallel_size", 1)):
+        try:
+            if int(size or 1) > 1:
+                return None, "context parallelism"
+        except (TypeError, ValueError):
+            pass
     accelerator = getattr(trainer, "accelerator", None)
     if accelerator is not None and accelerator.__dict__.get("_unsloth_pp_stage") is not None:
         return None, "pipeline parallelism"
@@ -2049,7 +2153,7 @@ _BUFFER_COPY_BYTES = 256 << 20
 
 
 def _snapshot_buffers(model):
-    """(module, name, buffer, version, copy) for every buffer: a forward can update buffers in place (BatchNorm's
+    """Snapshot buffers and their RoPE cache metadata: a forward can update buffers in place (BatchNorm's
     running statistics) or rebind them. Inference tensors are skipped: they cannot be updated in place. Copies are kept up to _BUFFER_COPY_BYTES in total (LLM buffers are a few
     MB: rotary frequencies, masks)."""
     out, budget = [], _BUFFER_COPY_BYTES
@@ -2068,14 +2172,25 @@ def _snapshot_buffers(model):
             if version is not None and nbytes <= budget:
                 copy = buffer.detach().clone()
                 budget -= nbytes
-            out.append((module, name, buffer, version, copy))
+            cache = {}
+            if name == "inv_freq" or name.endswith("_inv_freq"):
+                # RoPE growth/reset changes inv_freq and the attrs that gate its rebuild.
+                prefix = name[: -len("inv_freq")]
+                for attr in {
+                    "max_seq_len_cached",
+                    "attention_scaling",
+                    f"{prefix}max_seq_len_cached",
+                    f"{prefix}attention_scaling",
+                }:
+                    cache[attr] = (hasattr(module, attr), getattr(module, attr, None))
+            out.append((module, name, buffer, version, copy, cache))
     return out
 
 
 def _restore_buffers(saved):
     """Put every buffer back as it was. False when one changed in place without a copy to restore it from."""
     complete = True
-    for module, name, buffer, version, copy in saved:
+    for module, name, buffer, version, copy, cache in saved:
         if module._buffers.get(name) is not buffer:
             module._buffers[name] = buffer
         if copy is not None:
@@ -2084,6 +2199,11 @@ def _restore_buffers(saved):
                 buffer.copy_(copy)
         elif version is not None and buffer._version != version:
             complete = False
+        for attr, (existed, value) in cache.items():
+            if existed:
+                setattr(module, attr, value)
+            elif hasattr(module, attr):
+                delattr(module, attr)
     return complete
 
 

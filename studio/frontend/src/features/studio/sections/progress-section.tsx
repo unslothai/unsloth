@@ -32,6 +32,8 @@ import {
   useTrainingConfigStore,
   useTrainingRuntimeStore,
 } from "@/features/training";
+import { formatTemperature } from "@/components/monitor-details";
+import { useTemperatureUnit } from "@/lib/temperature-unit";
 import { useGpuUtilization } from "@/hooks";
 import type { RunParallelInfo } from "@/features/training/types/parallel";
 import type { GpuUtilization } from "@/hooks/use-gpu-utilization";
@@ -56,6 +58,7 @@ import { type ReactElement, type ReactNode, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ChartSettingsSheet } from "./charts/chart-settings-sheet";
 import {
+  etaStepsPerSecond,
   formatDuration,
   formatNumber,
   phaseColors,
@@ -144,6 +147,15 @@ export function ProgressSection({
       )
       : Math.round(data.progressPercent);
 
+  const isDrafter = data.phase === "training_drafter";
+  // Older status APIs retain the last training counters while saving the drafter.
+  const drafter = data.message.endsWith(": saving") ? null : data.drafterProgress;
+  const drafterCompleted = drafter?.completed_prompts ?? drafter?.step;
+  const drafterTotal = drafter?.total_prompts ?? drafter?.total_steps;
+  const drafterPercent = drafterCompleted != null && drafterTotal != null && drafterTotal > 0
+    ? Math.min(100, Math.floor((drafterCompleted / drafterTotal) * 100))
+    : null;
+
   const elapsed = data.elapsedSeconds;
   const sessionStartStep = data.sessionStartStep ?? 0;
   const derivedEta =
@@ -159,11 +171,9 @@ export function ProgressSection({
         : null;
   const eta = data.etaSeconds ?? derivedEta;
 
-  const stepsPerSecond = sessionStepsPerSecond(
-    data.currentStep,
-    sessionStartStep,
-    elapsed,
-  );
+  const stepsPerSecond =
+    etaStepsPerSecond(data.currentStep, data.totalSteps, data.etaSeconds) ??
+    sessionStepsPerSecond(data.currentStep, sessionStartStep, elapsed);
   const showHalfwayHint =
     data.phase === "training" && pct >= 50 && pct < 100;
   const showCompletedHint = data.phase === "completed" && !data.isDecision;
@@ -332,7 +342,7 @@ export function ProgressSection({
         <div className="flex flex-col gap-4">
           <div className="flex flex-wrap items-center gap-2">
             <span
-              className={`rounded-full px-2.5 py-1 text-ui-10 font-semibold ${phaseColors[data.phase]}`}
+              className={`rounded-full border border-transparent px-2.5 py-1 text-ui-10 font-semibold ${phaseColors[data.phase]}`}
             >
               {t(phaseLabelKeys[data.phase])}
             </span>
@@ -342,27 +352,47 @@ export function ProgressSection({
               </span>
             )}
             {data.parallel && <RunParallelChip parallel={data.parallel} />}
-            <span className="text-ui-10 tabular-nums text-muted-foreground">
-              {t("studio.progress.epoch", {
-                value: formatNumber(data.currentEpoch, 2),
-              })}
-            </span>
-            <span className="rounded-full border border-border/60 px-2.5 py-1 text-ui-10 font-medium tabular-nums text-muted-foreground">
-              {t("studio.progress.percentComplete", { percent: pct })}
-            </span>
+            {!isDrafter && (
+              <>
+                <span className="text-ui-10 tabular-nums text-muted-foreground">
+                  {t("studio.progress.epoch", {
+                    value: formatNumber(data.currentEpoch, 2),
+                  })}
+                </span>
+                <span className="rounded-full border border-border/60 px-2.5 py-1 text-ui-10 font-medium tabular-nums text-muted-foreground">
+                  {t("studio.progress.percentComplete", { percent: pct })}
+                </span>
+              </>
+            )}
           </div>
 
           <div className="flex flex-col gap-2">
             <div className="flex justify-between text-xs text-muted-foreground">
-              <span>
-                {t("studio.progress.stepProgress", {
-                  current: data.currentStep,
-                  total: data.totalSteps || "--",
-                })}
-              </span>
-              <span>{pct}%</span>
+              {isDrafter ? (
+                <>
+                  <span />
+                  <span aria-hidden="true" className="font-medium tabular-nums text-foreground">
+                    {drafterPercent !== null ? `${drafterPercent}%` : "\u00a0"}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span>
+                    {t("studio.progress.stepProgress", {
+                      current: data.currentStep,
+                      total: data.totalSteps || "--",
+                    })}
+                  </span>
+                  <span>{pct}%</span>
+                </>
+              )}
             </div>
-            <Progress value={pct} className="h-2 bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)]" />
+            <Progress
+              aria-label={isDrafter ? data.message : t("studio.progress.title")}
+              value={isDrafter ? drafterPercent : pct}
+              indeterminate={isDrafter && drafterPercent === null}
+              className="h-2 bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)]"
+            />
           </div>
 
           {(!isHistorical || hasFinishedOutput) && (
@@ -402,23 +432,27 @@ export function ProgressSection({
           <div
             className={cn(
               "grid gap-x-4 gap-y-3 pt-1 sm:grid-cols-2",
-              data.projectName ? "xl:grid-cols-6" : "xl:grid-cols-5",
+              !isDrafter && (data.projectName ? "xl:grid-cols-6" : "xl:grid-cols-5"),
             )}
           >
-            <MetricStat
-              label={t("studio.progress.loss")}
-              valueClassName="text-2xl font-bold tracking-tight"
-            >
-              {stoppedLoss != null ? stoppedLoss.toFixed(4) : "--"}
-            </MetricStat>
-            <MetricStat label={t("studio.progress.lr")}>{stoppedLr != null ? stoppedLr.toExponential(2) : "--"}</MetricStat>
-            <MetricStat label={t("studio.progress.gradNorm")}>
-              {formatNumber(stoppedGradNorm, 3)}
-            </MetricStat>
-            {data.projectName && (
-              <MetricStat label={t("studio.progress.project")} valueClassName="truncate">
-                {data.projectName}
-              </MetricStat>
+            {!isDrafter && (
+              <>
+                <MetricStat
+                  label={t("studio.progress.loss")}
+                  valueClassName="text-2xl font-bold tracking-tight"
+                >
+                  {stoppedLoss != null ? stoppedLoss.toFixed(4) : "--"}
+                </MetricStat>
+                <MetricStat label={t("studio.progress.lr")}>{stoppedLr != null ? stoppedLr.toExponential(2) : "--"}</MetricStat>
+                <MetricStat label={t("studio.progress.gradNorm")}>
+                  {formatNumber(stoppedGradNorm, 3)}
+                </MetricStat>
+                {data.projectName && (
+                  <MetricStat label={t("studio.progress.project")} valueClassName="truncate">
+                    {data.projectName}
+                  </MetricStat>
+                )}
+              </>
             )}
             <MetricStat label={t("studio.progress.model")} valueClassName="truncate">
               {data.modelName || "--"}
@@ -430,18 +464,22 @@ export function ProgressSection({
 
           <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
             <span>{t("studio.progress.elapsed", { value: formatDuration(elapsed) })}</span>
-            {!isHistorical && (
-              <span>{t("studio.progress.eta", { value: formatDuration(eta) })}</span>
-            )}
-            <span>
-              {stepsPerSecond == null
-                ? t("studio.progress.noStepsPerSecond")
-                : t("studio.progress.stepsPerSecond", {
-                  value: stepsPerSecond.toFixed(2),
-                })}
-            </span>
-            {data.currentNumTokens != null && (
-              <span>{t("studio.progress.tokens", { value: data.currentNumTokens })}</span>
+            {!isDrafter && (
+              <>
+                {!isHistorical && (
+                  <span>{t("studio.progress.eta", { value: formatDuration(eta) })}</span>
+                )}
+                <span>
+                  {stepsPerSecond == null
+                    ? t("studio.progress.noStepsPerSecond")
+                    : t("studio.progress.stepsPerSecond", {
+                      value: stepsPerSecond.toFixed(2),
+                    })}
+                </span>
+                {data.currentNumTokens != null && (
+                  <span>{t("studio.progress.tokens", { value: data.currentNumTokens })}</span>
+                )}
+              </>
             )}
           </div>
         </div>
@@ -465,6 +503,7 @@ function LiveGpuPanel({
   parallel: RunParallelInfo | null;
 }): ReactElement {
   const t = useT();
+  const temperatureUnit = useTemperatureUnit();
   // null: follow the run's first GPU until the user picks one.
   const [selectedGpu, setSelectedGpu] = useState<number | null>(null);
   const gpuData = useGpuUtilization(isTrainingRunning);
@@ -531,7 +570,9 @@ function LiveGpuPanel({
           label={t("studio.progress.temperature")}
           icon={<HugeiconsIcon icon={TemperatureIcon} className="size-3.5" />}
           value={
-            currentGpu.temperature_c != null ? `${currentGpu.temperature_c}°C` : "--"
+            currentGpu.temperature_c != null
+              ? formatTemperature(currentGpu.temperature_c, temperatureUnit)
+              : "--"
           }
           pct={currentGpu.temperature_c ?? 0}
           max={100}

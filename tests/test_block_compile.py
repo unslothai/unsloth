@@ -1854,6 +1854,77 @@ def test_gemma4_global_layer_mask_gets_a_causal_verdict(monkeypatch):
     assert plain_causal._unsloth_block_long_band is False
 
 
+def test_global_interval_mask_passes_current_bounds_into_one_graph(monkeypatch):
+    mod = _load()
+
+    class Gemma4TextAttention:
+        head_dim, is_sliding, is_causal = 512, False, True
+
+    layer = types.SimpleNamespace(self_attn = Gemma4TextAttention())
+    hidden = torch.zeros(2, 12, 8)
+    rebuilt = torch.ones(2, 1, 12, 12, dtype = torch.bool).tril()
+    setattr(rebuilt, mod._PLAIN_CAUSAL_ATTR, False)
+    setattr(rebuilt, mod._MATERIALISED_ATTR, True)
+    mask = torch.ones(2, 1, 12, 12, dtype = torch.bool).tril()
+    setattr(mask, mod._PLAIN_CAUSAL_ATTR, False)
+    kwargs = {"attention_mask": mask}
+    kernel = types.SimpleNamespace(
+        _PATCHED = [True],
+        _enabled = lambda: True,
+        _SELF_CHECK = {("cpu", hidden.dtype): True},
+        _is_capturing = lambda device: False,
+        intervals_from_mask = lambda mask, batch, length, _rows: (
+            torch.zeros(batch, length, dtype = torch.int32),
+            mask[:, 0].sum(-1, dtype = torch.int32) - 1,
+        ),
+        _dense_intervals = lambda batch, length, causal, device: (
+            torch.zeros(batch, length, dtype = torch.int32),
+            torch.arange(length, dtype = torch.int32).expand(batch, length).contiguous(),
+        ),
+    )
+    monkeypatch.setitem(sys.modules, mod._LH_MODULE, kernel)
+    # A rebuilt (unpadded) mask takes causal bounds only once a real mask of the layer had intervals.
+    assert (
+        mod._global_interval_mask(layer, hidden, {"attention_mask": rebuilt})["attention_mask"]
+        is rebuilt
+    )
+    from torch._dynamo.testing import CompileCounter
+
+    counter = CompileCounter()
+    read_bounds = torch.compile(
+        lambda view: view._unsloth_block_intervals[1] + 1, backend = counter, fullgraph = True
+    )
+    for valid in (10, 7):
+        mask[1, :, :, valid:] = False
+        prepared = mod._global_interval_mask(layer, hidden, kwargs)["attention_mask"]
+        assert prepared.data_ptr() == mask.data_ptr()
+        assert not hasattr(mask, "_unsloth_block_intervals")
+        torch.testing.assert_close(read_bounds(prepared), mask[:, 0].sum(-1, dtype = torch.int32))
+    assert counter.frame_count == 1
+    prepared = mod._global_interval_mask(layer, hidden, {"attention_mask": rebuilt})[
+        "attention_mask"
+    ]
+    torch.testing.assert_close(
+        read_bounds(prepared), torch.arange(1, 13).expand(2, 12).to(torch.int32)
+    )
+    assert counter.frame_count == 1
+    packed = {**kwargs, "packed_seq_lengths": torch.tensor([6, 6])}
+    assert mod._global_interval_mask(layer, hidden, packed) is packed
+    # The router is not installed, or the layer does not run SDPA: no scan, the caller's kwargs as is.
+    monkeypatch.setattr(kernel, "_PATCHED", [False])
+    assert mod._global_interval_mask(layer, hidden, kwargs) is kwargs
+    monkeypatch.setattr(kernel, "_PATCHED", [True])
+    layer.self_attn.config = types.SimpleNamespace(_attn_implementation = "eager")
+    assert mod._global_interval_mask(layer, hidden, kwargs) is kwargs
+    del layer.self_attn.config
+    monkeypatch.setattr(kernel, "intervals_from_mask", lambda *args, **kwargs: None)
+    assert mod._global_interval_mask(layer, hidden, kwargs) is kwargs
+    assert (
+        mod._global_interval_mask(layer, hidden, {"attention_mask": rebuilt})["attention_mask"]
+        is rebuilt
+    )
+
+
 def _sliding_layer(window = 64, head_dim = 256):
     class Gemma4TextAttention(torch.nn.Module):
         is_sliding, sliding_window, is_causal, training = True, window, True, True
@@ -2991,6 +3062,63 @@ def test_causal_depthwise_conv_matches_conv1d():
     torch.testing.assert_close(M._causal_depthwise_conv(x, w), want, rtol = 1e-5, atol = 1e-5)
 
 
+def test_causal_depthwise_conv_dilation_matches_conv1d():
+    M = _load("_gdn_op")
+    torch.manual_seed(0)
+    x, w = torch.randn(2, 6, 37), torch.randn(6, 4)
+    for dilation in (1, 2, 3):
+        pad = 3 * dilation
+        want = torch.nn.functional.conv1d(x, w[:, None], groups = 6, padding = pad, dilation = dilation)[
+            ..., :37
+        ]
+        torch.testing.assert_close(
+            M._causal_depthwise_conv(x, w, dilation), want, rtol = 1e-5, atol = 1e-5
+        )
+
+
+def test_causal_conv_adapter_keeps_dilation():
+    """Qwen4's PLE short conv calls the routed causal_conv1d_fn with dilation = ngram_size."""
+    M = _load()
+    G = _load("_gdn_op")
+
+    def reference(
+        hidden_states,
+        weight,
+        bias = None,
+        activation = None,
+        dilation = 1,
+        **kwargs,
+    ):
+        seq_len = hidden_states.shape[-1]
+        out = torch.nn.functional.conv1d(
+            hidden_states,
+            weight[:, None],
+            bias,
+            groups = hidden_states.shape[1],
+            padding = (weight.shape[-1] - 1) * dilation,
+            dilation = dilation,
+        )[..., :seq_len]
+        return torch.nn.functional.silu(out) if activation else out
+
+    fn = M._causal_conv1d_adapter(reference, G._causal_depthwise_conv)
+    torch.manual_seed(0)
+    x, w = torch.randn(2, 8, 29), torch.randn(8, 4)
+    M._IN_BLOCK[0] = M._FULL
+    try:
+        for dilation in (1, 3):
+            want = reference(x, w, None, activation = "silu", dilation = dilation)
+            got = torch.compile(
+                lambda: fn(x, w, None, activation = "silu", dilation = dilation),
+                backend = "eager",
+                fullgraph = True,
+            )()
+            torch.testing.assert_close(got, want, rtol = 1e-5, atol = 1e-5)
+            torch._dynamo.reset()
+    finally:
+        M._IN_BLOCK[0] = M._OFF
+        torch._dynamo.reset()
+
+
 @pytest.mark.parametrize("call", ["positional", "x_keyword"])
 def test_causal_conv_adapter_takes_both_call_conventions(call):
     """transformers < 5.15 GatedDeltaNet calls self.causal_conv1d_fn(x = ..., weight = ..., ...): the adapter
@@ -3237,6 +3365,65 @@ def test_checkpointed_bnb4bit_experts_leave_the_block_for_keep_base(monkeypatch)
     forced = layer(True, True)
     M._experts_outside(forced)
     assert not outside(forced)
+
+
+def test_small_bnb4bit_experts_stay_compiled_when_keep_base_saves_little(monkeypatch):
+    """Small NF4 expert stacks stay compiled: keep-base's saved dequant is smaller than what eager experts lose."""
+    M = _load()
+
+    class Params4bit(torch.nn.Parameter):
+        pass
+
+    class ToyExperts(torch.nn.Module):
+        def __init__(self, experts, hidden, inter):
+            super().__init__()
+            self.gate_up_proj = Params4bit(torch.zeros(2, 4, 4), requires_grad = False)
+            self.gate_up_proj._original_shape = (experts, 2 * inter, hidden)
+            self.down_proj = Params4bit(torch.zeros(2, 4, 4), requires_grad = False)
+            self.down_proj._original_shape = (experts, hidden, inter)
+
+        def forward(self, x):
+            return x * 2
+
+    def layer(*dims):
+        out = torch.nn.Module()
+        out.gradient_checkpointing = True
+        out.mlp = torch.nn.Module()
+        out.mlp.experts = ToyExperts(*dims)
+        return out
+
+    def outside(module):
+        return bool(getattr(module.mlp.experts, "_unsloth_block_outside", False))
+
+    monkeypatch.setattr(M, "_lora_would_fold", lambda experts: False)
+    for name in ("unsloth_zoo", "unsloth_zoo.temporary_patches"):
+        monkeypatch.setitem(sys.modules, name, sys.modules.get(name) or types.ModuleType(name))
+    new_zoo = types.ModuleType("unsloth_zoo.gradient_checkpointing")
+    new_zoo._torch_checkpoint_routing_frame = lambda create: None
+    keep_base = types.ModuleType("unsloth_zoo.temporary_patches.moe_gc_keep_base")
+    keep_base.keep_base_enabled = lambda: True
+    monkeypatch.setitem(sys.modules, new_zoo.__name__, new_zoo)
+    monkeypatch.setitem(sys.modules, keep_base.__name__, keep_base)
+    for key in (
+        "UNSLOTH_BLOCK_MOE",
+        "UNSLOTH_MOE_SELECTIVE_DEQUANT",
+        "UNSLOTH_MOE_DEQUANT_CHUNK_EXPERTS",
+    ):
+        monkeypatch.delenv(key, raising = False)
+    small = layer(16, 512, 256)
+    mid = layer(32, 1024, 512)
+    big = layer(128, 2048, 768)
+    M._experts_outside(small)
+    M._experts_outside(mid)
+    M._experts_outside(big)
+    assert not outside(small)
+    assert not outside(mid)
+    assert outside(big)
+    assert M._dequant_stack_bytes(small.mlp.experts) == 2 * 16 * 3 * 512 * 256
+    monkeypatch.setattr(M, "_KEEP_BASE_OUTSIDE_MIN_MB", 0.0)
+    always = layer(16, 512, 256)
+    M._experts_outside(always)
+    assert outside(always)
 
 
 def test_keep_base_experts_wait_for_the_keep_layers_plan(monkeypatch):

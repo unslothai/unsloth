@@ -245,3 +245,14 @@ def test_lm_head_without_an_output_getter_still_gets_embedding_learning_rate():
 
     assert lrs["lm_head.weight"] == EMBEDDING_LR, lrs
     assert lrs["model.proj.weight"] == LR, lrs
+
+
+def test_other_embedding_modules_keep_the_base_learning_rate():
+    torch = pytest.importorskip("torch")
+    model = _model(torch.nn, tied = False)
+    model.model.position_embedding = torch.nn.Embedding(6, 4)
+    lrs = _lr_by_name(torch, model)
+
+    assert lrs["model.embed_tokens.weight"] == EMBEDDING_LR, lrs
+    assert lrs["lm_head.weight"] == EMBEDDING_LR, lrs
+    assert lrs["model.position_embedding.weight"] == LR, lrs

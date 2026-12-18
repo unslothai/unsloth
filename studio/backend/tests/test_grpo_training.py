@@ -1,0 +1,1405 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""GRPO training in Studio: the request model, the built-in reward library, the prompt-only dataset
+mapping, the route's refusals, the worker / trainer wiring and the RL metrics in the progress stream."""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+import importlib.util
+import sys
+import time
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+from pydantic import ValidationError
+
+_BACKEND = Path(__file__).resolve().parent.parent
+if str(_BACKEND) not in sys.path:
+    sys.path.insert(0, str(_BACKEND))
+
+from core.training.training import _optimizer_overrides  # noqa: E402
+from models.training import TrainingStartRequest  # noqa: E402
+
+_TRAINER = _BACKEND / "core" / "training" / "trainer.py"
+_WORKER = _BACKEND / "core" / "training" / "worker.py"
+
+GSM8K_REWARDS = [
+    {"type": "numeric_match", "weight": 2.0},
+    {"type": "xml_format", "weight": 0.5},
+]
+
+
+def _grpo(**kw):
+    settings = {"rewards": GSM8K_REWARDS}
+    settings.update(kw)
+    return settings
+
+
+def _request(**kw):
+    kw.setdefault("training_type", "GRPO")
+    kw.setdefault("format_type", "auto")
+    kw.setdefault("batch_size", 2)
+    kw.setdefault("gradient_accumulation_steps", 4)
+    if kw["training_type"] == "GRPO" or kw.get("rl_method"):
+        kw.setdefault("grpo", _grpo())
+        kw.setdefault("eval_steps", 0)
+    return TrainingStartRequest(model_name = "unsloth/test", **kw)
+
+
+def _grpo_module():
+    from core.training import grpo
+    return grpo
+
+
+# ---------------------------------------------------------------- request model
+
+
+def test_grpo_training_type_is_a_lora_run_with_an_rl_objective():
+    request = _request()
+    assert request.training_type == "LoRA/QLoRA"
+    assert request.rl_method == "grpo"
+    assert request.packing is False
+    assert request.train_on_completions is False
+    assert float(request.learning_rate) == 5e-6
+    assert [r.type for r in request.grpo.rewards] == ["numeric_match", "xml_format"]
+
+
+def test_explicit_learning_rate_is_kept():
+    assert float(_request(learning_rate = "1e-5").learning_rate) == 1e-5
+
+
+def test_supervised_requests_are_unchanged():
+    request = _request(training_type = "LoRA/QLoRA")
+    assert request.rl_method is None and request.grpo is None
+    assert request.learning_rate == "2e-4"
+
+
+def test_rl_method_needs_settings_and_settings_need_rl_method():
+    with pytest.raises(ValidationError, match = "needs the grpo settings"):
+        TrainingStartRequest(model_name = "m", format_type = "auto", training_type = "GRPO")
+    with pytest.raises(ValidationError, match = "need rl_method"):
+        TrainingStartRequest(
+            model_name = "m", format_type = "auto", training_type = "LoRA/QLoRA", grpo = _grpo()
+        )
+
+
+@pytest.mark.parametrize("training_type", ["Full Finetuning", "Continued Pretraining"])
+def test_grpo_trains_an_adapter_only(training_type):
+    with pytest.raises(ValidationError, match = "GRPO trains a LoRA adapter"):
+        TrainingStartRequest(
+            model_name = "m",
+            format_type = "auto",
+            training_type = training_type,
+            rl_method = "grpo",
+            grpo = _grpo(),
+        )
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"rewards": []},
+        {"rewards": [{"type": "python", "code": "def f(): ..."}]},
+        {"rewards": [{"type": "exact_match", "code": "import os"}]},
+        {"rewards": [{"type": "exact_match"}], "reward_code": "x"},
+        {"rewards": [{"type": "exact_match", "weight": True}]},
+        {"rewards": [{"type": "exact_match", "weight": float("nan")}]},
+        {"rewards": [{"type": "xml_format", "think_tag": "<think>"}]},
+        {"rewards": [{"type": "exact_match"}], "num_generations": 1},
+        {"rewards": [{"type": "exact_match"}], "num_generations": True},
+        {"rewards": [{"type": "exact_match"}], "temperature": 0},
+        {"rewards": [{"type": "exact_match"}], "loss_type": "ppo"},
+        {"rewards": [{"type": "exact_match"}] * 9},
+    ],
+)
+def test_invalid_grpo_settings_are_rejected(settings):
+    with pytest.raises(ValidationError):
+        TrainingStartRequest(
+            model_name = "m", format_type = "auto", training_type = "GRPO", grpo = settings
+        )
+
+
+def test_unset_optional_settings_keep_core_defaults():
+    settings = _request().grpo
+    assert settings.beta is None
+    assert settings.loss_type is None
+    assert settings.importance_sampling_correction is None
+    assert settings.use_vllm is False
+    assert settings.num_generations == 4
+
+
+# ---------------------------------------------------------------- reward library
+
+
+def _score(
+    spec,
+    completions,
+    answers = None,
+):
+    funcs, weights = _grpo_module().build_reward_functions([spec])
+    kwargs = {} if answers is None else {"answer": answers}
+    return funcs[0](prompts = [None] * len(completions), completions = completions, **kwargs)
+
+
+def _chat(text):
+    return [{"role": "assistant", "content": text}]
+
+
+def test_numeric_match_preserves_math_minus():
+    for mode in ("auto", "last_number"):
+        spec = {"type": "numeric_match", "extract": mode}
+        assert _score(
+            spec,
+            [_chat("−3"), "3", "-3", "−3", "1e−3", "−1/2", r"\frac{1}{−2}", "−.5"],
+            ["-3", "−3", "−3", "3", "0.001", "-0.5", "-0.5", "0.5"],
+        ) == [1, 0, 1, 0, 1, 1, 1, 0]
+    assert _score({"type": "exact_match"}, ["−3"], ["-3"]) == [0]
+
+
+def test_numeric_match_compares_whole_fractions():
+    spec = {"type": "numeric_match"}
+    answers = ["1/2", "1/2", "1/2", "1/2", "2", "0", "0", "1/2", "0.5", "-0.5", "1/2"]
+    completions = [
+        "3/2",
+        "2",
+        "0.5",
+        "2 / 4",
+        "1/2",
+        "1/0",
+        "0/0",
+        _chat(r"<think>work</think><answer>\frac{2}{4}</answer>"),
+        r"\boxed{\dfrac{1}{2}}",
+        r"$-\tfrac{1}{2}$",
+        "#### 5/10.",
+    ]
+    assert _score(spec, completions, answers) == [0, 0, 1, 1, 0, 0, 0, 1, 1, 1, 1]
+    assert _score(spec, [r"\frac{1}{0}", "2/4", "-1/2"], ["0", r"\boxed{\frac{1}{2}}", "1/-2"]) == [
+        0,
+        1,
+        1,
+    ]
+    assert _score(
+        {**spec, "extract": "last_number"}, ["3/2", "1 / 2", "total 1 then 2"], ["2", ".5", "2"]
+    ) == [0, 1, 1]
+    assert _score({**spec, "tolerance": 0.001}, ["1/3", "1/3"], ["0.333", "0.33"]) == [1, 0]
+    # A fraction ending a sentence is still one number; an earlier one is not the answer.
+    assert _score(
+        spec,
+        [
+            "So the answer is 3/2",
+            r"<answer>x = \frac{1}{2}</answer>",
+            "On 12/25 she had 3 apples",
+            "1/2.5",
+            "1,000/4",
+            "Use 1/2 cup.",
+        ],
+        ["2", "0.5", "3", "2.5", "4", "0.5"],
+    ) == [0, 1, 1, 1, 1, 1]
+    assert _score({**spec, "extract": "last_line"}, ["work\nAnswer: 3/4"], ["0.75"]) == [1]
+
+
+def test_numeric_match_reads_gsm8k_answers_and_tolerates_formatting():
+    completions = [
+        _chat("<think>2+2</think><answer>1,234</answer>"),
+        _chat("So the total is $72."),
+        _chat("about 3.1416"),
+        _chat("no number here"),
+        _chat("#### 5"),
+    ]
+    answers = ["Work... #### 1234", "72", "3.14159", "9", "6"]
+    assert _score({"type": "numeric_match"}, completions, answers) == [1.0, 1.0, 0.0, 0.0, 0.0]
+    assert _score({"type": "numeric_match", "tolerance": 0.001}, completions, answers)[2] == 1.0
+
+
+def test_numeric_match_reads_a_minus_sign_before_a_currency_sign_or_as_u2212():
+    spec = {"type": "numeric_match"}
+    completions = ["The balance is -$5.", "-$1,250.50", "\u22125", "-\u20ac3", "$3-$5", "-$5"]
+    answers = ["-5", "-1250.5", "-5", "-3", "5", "5"]
+    assert _score(spec, completions, answers) == [1.0, 1.0, 1.0, 1.0, 1.0, 0.0]
+
+
+def test_numeric_match_keeps_a_spaced_minus_before_a_currency_sign_positive():
+    spec = {"type": "numeric_match"}
+    completions = ["Answer:\n- $5", "$8 - $5", "$3 -$5", "10 -$5", "-$5", "\u2212$5"]
+    answers = ["5", "5", "5", "5", "5", "5"]
+    assert _score(spec, completions, answers) == [1.0, 1.0, 1.0, 1.0, 0.0, 0.0]
+
+
+def test_exact_match_normalizes_case_space_and_markers():
+    completions = ["<answer> Paris </answer>", "\\boxed{x^2}", "paris", "PARIS"]
+    answers = ["paris", "x^2", "Paris.", "Paris"]
+    assert _score({"type": "exact_match"}, completions, answers) == [1.0, 1.0, 1.0, 1.0]
+    strict = _score({"type": "exact_match", "case_sensitive": True}, completions, answers)
+    assert strict == [0.0, 1.0, 0.0, 0.0]
+    assert _score({"type": "exact_match", "extract": "full"}, ["<answer>a</answer>"], ["a"]) == [
+        0.0
+    ]
+
+
+def test_answer_rewards_score_zero_without_an_answer():
+    assert _score({"type": "exact_match"}, ["a"], None) == [0.0]
+    assert _score({"type": "numeric_match"}, ["1"], [None]) == [0.0]
+
+
+def test_regex_match_search_and_full_match():
+    spec = {"type": "regex_match", "pattern": r"<answer>\d+</answer>"}
+    assert _score(spec, ["x <answer>12</answer> y", "<answer>a</answer>"]) == [1.0, 0.0]
+    full = {**spec, "full_match": True}
+    assert _score(full, ["x <answer>12</answer>", " <answer>12</answer>\n"]) == [0.0, 1.0]
+
+
+def test_a_pathological_pattern_gives_up_instead_of_hanging():
+    grpo = _grpo_module()
+    if not grpo._HAS_TIMEOUT:
+        pytest.skip("the regex module is not installed")
+    start = time.monotonic()
+    scores = _score({"type": "regex_match", "pattern": r"^(a+)+$"}, ["a" * 40 + "!"])
+    assert scores == [0.0]
+    assert time.monotonic() - start < 10
+
+
+def test_length_penalty():
+    spec = {"type": "length_penalty", "target_chars": 10}
+    assert _score(spec, ["x" * 5, "x" * 10, "x" * 15, "x" * 100]) == [0.0, 0.0, -0.5, -1.0]
+
+
+def test_xml_format_duplicate_tags_do_not_earn_full_credit():
+    spec = {"type": "xml_format"}
+    think = "<think>a</think>"
+    answer = "<answer>b</answer>"
+    assert _score(
+        spec,
+        [
+            _chat(think + answer + answer),
+            think + think + answer,
+            "a</think>" + answer + "</answer>",
+            "<think>" + think + answer,
+            "prefix" + think + answer,
+            "a < b</think>" + answer,
+        ],
+    ) == [0.25, 0.25, 0.25, 0.375, 0.5, 1.0]
+    assert _score({**spec, "answer_tag": None}, [think + think, "a</think>"]) == [0.0, 1.0]
+    custom = {**spec, "think_tag": "work", "answer_tag": "final"}
+    assert _score(
+        custom, ["<work>a</work><final>b</final>", "a</work><final>b</final></final>"]
+    ) == [1.0, 0.25]
+
+
+def test_xml_format_strict_opened_and_partial():
+    spec = {"type": "xml_format"}
+    scores = _score(
+        spec,
+        [
+            "<think>a</think>\n<answer>b</answer>",
+            "reasoning already opened in the prompt</think><answer>b</answer>",
+            "<think>a</think> no answer",
+            "plain",
+        ],
+    )
+    assert scores[:2] == [1.0, 1.0]
+    assert 0.0 < scores[2] < 1.0
+    assert scores[3] == 0.0
+    think_only = {"type": "xml_format", "answer_tag": None}
+    assert _score(think_only, ["<think>a</think> final"]) == [0.5]
+    assert _score(think_only, ["<think>a</think>"]) == [1.0]
+
+
+def test_reward_names_are_unique_and_weights_kept():
+    grpo = _grpo_module()
+    funcs, weights = grpo.build_reward_functions(
+        [
+            {"type": "exact_match", "weight": 1},
+            {"type": "exact_match", "weight": -0.5},
+            {"type": "xml_format"},
+        ]
+    )
+    assert [f.__name__ for f in funcs] == ["exact_match", "exact_match_2", "xml_format"]
+    assert weights == [1.0, -0.5, 1.0]
+
+
+@pytest.mark.parametrize(
+    "rewards, message",
+    [
+        ([], "at least one reward"),
+        ([{"type": "regex_match"}], "needs a pattern"),
+        ([{"type": "regex_match", "pattern": "("}], "Invalid regex_match pattern"),
+        ([{"type": "exact_match", "weight": 0}], "weight 0"),
+        ([{"type": "eval"}], "Unknown GRPO reward type"),
+    ],
+)
+def test_validate_rewards(rewards, message):
+    grpo = _grpo_module()
+    with pytest.raises(grpo.GRPOConfigError, match = message):
+        grpo.validate_rewards(rewards)
+
+
+# ---------------------------------------------------------------- prompt-only dataset
+
+
+def _dataset(rows):
+    datasets = pytest.importorskip("datasets")
+    return datasets.Dataset.from_list(rows)
+
+
+def test_question_answer_columns_become_chat_prompts():
+    grpo = _grpo_module()
+    ds = _dataset([{"question": "1+1?", "answer": "#### 2", "extra": 1}])
+    mapped, prompt, answer = grpo.build_prompt_dataset(
+        ds, system_prompt = "Think first.", rewards = GSM8K_REWARDS
+    )
+    assert (prompt, answer) == ("question", "answer")
+    assert sorted(mapped.column_names) == ["answer", "prompt"]
+    assert mapped[0]["prompt"] == [
+        {"role": "system", "content": "Think first."},
+        {"role": "user", "content": "1+1?"},
+    ]
+    assert mapped[0]["answer"] == "#### 2"
+
+
+def test_explicit_columns_and_numeric_answers():
+    grpo = _grpo_module()
+    ds = _dataset([{"q": "2*3", "gold": 6}])
+    mapped, _, _ = grpo.build_prompt_dataset(ds, "q", "gold", rewards = GSM8K_REWARDS)
+    assert mapped[0]["prompt"] == [{"role": "user", "content": "2*3"}]
+    assert mapped[0]["answer"] == "6"
+
+
+def test_messages_drop_the_final_assistant_turn_which_becomes_the_answer():
+    grpo = _grpo_module()
+    ds = _dataset(
+        [
+            {
+                "messages": [
+                    {"role": "user", "content": "Capital of France?"},
+                    {"role": "assistant", "content": "Paris"},
+                ]
+            }
+        ]
+    )
+    mapped, prompt, answer = grpo.build_prompt_dataset(ds, rewards = [{"type": "exact_match"}])
+    assert prompt == "messages" and answer == "messages"
+    assert mapped[0]["prompt"] == [{"role": "user", "content": "Capital of France?"}]
+    assert mapped[0]["answer"] == "Paris"
+
+
+def test_an_earlier_assistant_turn_is_history_not_the_answer():
+    grpo = _grpo_module()
+    ds = _dataset(
+        [
+            {
+                "messages": [
+                    {"role": "user", "content": "1+1?"},
+                    {"role": "assistant", "content": "2"},
+                    {"role": "user", "content": "3+3?"},
+                ]
+            }
+        ]
+    )
+    with pytest.raises(grpo.GRPOConfigError, match = "answer column"):
+        grpo.build_prompt_dataset(ds, rewards = [{"type": "numeric_match"}])
+    mapped, _, answer = grpo.build_prompt_dataset(ds, rewards = [{"type": "xml_format"}])
+    assert answer is None and "answer" not in mapped.column_names
+    assert [m["content"] for m in mapped[0]["prompt"]] == ["1+1?", "2", "3+3?"]
+
+
+def test_capitalized_roles_are_read_like_lowercase_ones():
+    grpo = _grpo_module()
+    ds = _dataset(
+        [
+            {
+                "messages": [
+                    {"role": "System", "content": "Be brief."},
+                    {"role": "User", "content": "Capital of France?"},
+                    {"role": "Assistant", "content": "Paris"},
+                ]
+            }
+        ]
+    )
+    mapped, _, _ = grpo.build_prompt_dataset(
+        ds, system_prompt = "Think first.", rewards = [{"type": "exact_match"}]
+    )
+    assert mapped[0]["prompt"] == [
+        {"role": "system", "content": "Be brief."},
+        {"role": "user", "content": "Capital of France?"},
+    ]
+    assert mapped[0]["answer"] == "Paris"
+
+
+def test_missing_columns_fail_clearly():
+    grpo = _grpo_module()
+    ds = _dataset([{"text": "hello"}])
+    with pytest.raises(grpo.GRPOConfigError, match = "prompt column"):
+        grpo.build_prompt_dataset(ds, rewards = [{"type": "xml_format"}])
+    ds = _dataset([{"prompt": "hello"}])
+    with pytest.raises(grpo.GRPOConfigError, match = "answer column"):
+        grpo.build_prompt_dataset(ds, rewards = [{"type": "exact_match"}])
+    with pytest.raises(grpo.GRPOConfigError, match = "'nope' is not in the dataset"):
+        grpo.build_prompt_dataset(ds, "nope", rewards = [{"type": "xml_format"}])
+    # Format-only rewards need no answer column.
+    mapped, _, answer = grpo.build_prompt_dataset(ds, rewards = [{"type": "xml_format"}])
+    assert answer is None and mapped.column_names == ["prompt"]
+
+
+# ---------------------------------------------------------------- trainer arguments and metrics
+
+
+def test_config_kwargs_leave_core_defaults_unset():
+    grpo = _grpo_module()
+    kwargs = grpo.grpo_config_kwargs(_request().grpo.model_dump(), 1024)
+    assert kwargs["num_generations"] == 4
+    assert kwargs["max_completion_length"] == 256
+    assert kwargs["max_prompt_length"] == 1024 - 256
+    assert kwargs["use_vllm"] is False
+    for key in ("beta", "loss_type", "vllm_importance_sampling_correction"):
+        assert key not in kwargs
+    explicit = grpo.grpo_config_kwargs(
+        _grpo(
+            beta = 0.04, loss_type = "bnpo", importance_sampling_correction = False, max_prompt_length = 100
+        ),
+        1024,
+    )
+    assert explicit["beta"] == 0.04 and explicit["loss_type"] == "bnpo"
+    assert explicit["vllm_importance_sampling_correction"] is False
+    assert explicit["max_prompt_length"] == 100
+
+
+def test_total_steps_count_every_generation():
+    grpo = _grpo_module()
+    assert grpo.total_grpo_steps(100, 4, 2, 4, 1, 0) == 50
+    assert grpo.total_grpo_steps(100, 4, 2, 4, 2, 0) == 100
+    assert grpo.total_grpo_steps(100, 4, 2, 4, 1, 7) == 7
+
+
+def test_total_steps_drop_the_partial_last_prompt_batch_like_trl():
+    grpo = _grpo_module()
+    assert grpo.total_grpo_steps(11, 4, 2, 4, 1, 0) == 5
+    assert grpo.total_grpo_steps(11, 4, 2, 4, 2, 0) == 10
+    assert grpo.total_grpo_steps(7473, 4, 2, 4, 1, 0) == 3736
+    assert grpo.total_grpo_steps(1, 4, 2, 4, 1, 0) == 1
+
+
+def test_rl_metrics_from_logs():
+    grpo = _grpo_module()
+    assert grpo.rl_metrics_from_logs({"loss": 1.0, "learning_rate": 1e-5}) is None
+    assert grpo.rl_metrics_from_logs(None) is None
+    metrics = grpo.rl_metrics_from_logs(
+        {
+            "loss": 0.01,
+            "reward": 1.5,
+            "reward_std": 0.4,
+            "kl": float("nan"),
+            "completions/mean_length": 120.0,
+            "rewards/numeric_match/mean": 0.75,
+            "rewards/numeric_match/std": 0.4,
+            "rewards/xml_format/mean": 0.5,
+        }
+    )
+    assert metrics == {
+        "reward": 1.5,
+        "reward_std": 0.4,
+        "completion_length": 120.0,
+        "rewards": {"numeric_match": 0.75, "xml_format": 0.5},
+    }
+
+
+# ---------------------------------------------------------------- route
+
+
+def _load_route():
+    spec = importlib.util.spec_from_file_location(
+        "training_route_module_grpo", _BACKEND / "routes" / "training.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+async def _inline_to_thread(func, /, *args, **kwargs):
+    return func(*args, **kwargs)
+
+
+_real_find_spec = importlib.util.find_spec
+
+
+def _start(
+    request,
+    *,
+    device = "cuda",
+    mlx = False,
+    vllm = True,
+):
+    route = _load_route()
+    captured: dict = {}
+
+    class DummyBackend:
+        current_job_id = None
+
+        def is_training_active(self):
+            return False
+
+        def start_training(self, **kwargs):
+            captured.update(kwargs)
+            return True
+
+    def find_spec(name, *args, **kwargs):
+        if name == "vllm":
+            return SimpleNamespace(name = "vllm") if vllm else None
+        return _real_find_spec(name, *args, **kwargs)
+
+    from utils.hardware import hardware as hw
+
+    with (
+        patch.object(route, "get_training_backend", return_value = DummyBackend()),
+        patch.object(route.asyncio, "to_thread", new = _inline_to_thread),
+        patch.object(route, "_remote_untrainable_model_format", return_value = None),
+        patch.object(route, "load_model_defaults", return_value = {}),
+        patch.object(route, "_validate_training_platform", return_value = None),
+        patch.object(hw, "DEVICE", SimpleNamespace(value = device)),
+        patch("core.training.training.should_use_mlx_training_backend", return_value = mlx),
+        patch("importlib.util.find_spec", side_effect = find_spec),
+        patch(
+            "core.inference.get_inference_backend",
+            return_value = SimpleNamespace(active_model_name = None),
+        ),
+        patch(
+            "core.export.get_export_backend",
+            return_value = SimpleNamespace(current_checkpoint = None),
+        ),
+    ):
+        asyncio.run(route.start_training(request, current_subject = "test-user"))
+    return captured
+
+
+def _refusal(request, **kw):
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as info:
+        _start(request, **kw)
+    assert info.value.status_code == 400
+    return str(info.value.detail)
+
+
+def test_route_forwards_grpo_to_the_worker_config():
+    from core.training.training import _build_training_worker_config
+
+    captured = _start(_request(load_in_4bit = False))
+    assert captured["rl_method"] == "grpo"
+    assert captured["training_type"] == "LoRA/QLoRA"
+    assert captured["grpo"]["rewards"][0]["type"] == "numeric_match"
+    assert captured["grpo"]["num_generations"] == 4
+    config = _build_training_worker_config({**captured, "model_name": "unsloth/test"})
+    assert config["rl_method"] == "grpo"
+    assert config["grpo"] == captured["grpo"]
+    assert config["packing"] is False
+
+
+def test_supervised_runs_carry_no_rl_settings():
+    from core.training.training import _build_training_worker_config
+
+    captured = _start(_request(training_type = "LoRA/QLoRA"))
+    assert captured["rl_method"] is None and captured["grpo"] is None
+    config = _build_training_worker_config({**captured, "model_name": "unsloth/test"})
+    assert config["rl_method"] is None and config["grpo"] is None
+
+
+@pytest.mark.parametrize(
+    "kwargs, start_kw, expected",
+    [
+        ({}, {"mlx": True}, "Apple Silicon"),
+        ({}, {"device": "cpu"}, "needs a GPU"),
+        ({"is_embedding": True}, {}, "embedding and decision"),
+        ({"is_dataset_image": True}, {}, "text prompts only"),
+        ({"early_stopping_patience": 3}, {}, "early_stopping_patience"),
+        ({"offload_layers": 4}, {}, "offload_layers to 0"),
+        ({"parallel_mode": "ddp"}, {}, "one training process"),
+        (
+            {"batch_size": 3, "gradient_accumulation_steps": 1},
+            {},
+            "multiple of grpo.num_generations",
+        ),
+        ({"max_seq_length": 256}, {}, "leaves no room for the prompt"),
+        ({"grpo": _grpo(max_prompt_length = 2000)}, {}, "exceeds max_seq_length"),
+        (
+            {"grpo": {"rewards": [{"type": "regex_match", "pattern": "(unclosed"}]}},
+            {},
+            "Invalid regex_match",
+        ),
+        ({"grpo": {"rewards": [{"type": "regex_match"}]}}, {}, "needs a pattern"),
+        ({"grpo": _grpo(use_vllm = True)}, {"vllm": False}, "not installed"),
+        ({"grpo": _grpo(use_vllm = True), "use_dora": True}, {}, "DoRA, LoftQ and PiSSA"),
+        (
+            {"grpo": _grpo(use_vllm = True), "use_pissa": True, "load_in_4bit": False},
+            {},
+            "DoRA, LoftQ and PiSSA",
+        ),
+        ({"use_pissa": True, "load_in_4bit": True}, {}, "needs a 16-bit model"),
+        ({"grpo": _grpo(vllm_gpu_memory_utilization = 0.5)}, {}, "only with use_vllm on"),
+        ({"grpo": _grpo(importance_sampling_correction = False)}, {}, "only with use_vllm on"),
+    ],
+)
+def test_route_refuses_unsupported_grpo_runs_with_a_400(kwargs, start_kw, expected):
+    detail = _refusal(_request(**kwargs), **start_kw)
+    assert expected in detail
+
+
+def test_use_vllm_is_accepted_when_vllm_is_installed():
+    captured = _start(_request(grpo = _grpo(use_vllm = True, vllm_gpu_memory_utilization = 0.4)))
+    assert captured["grpo"]["use_vllm"] is True
+    assert captured["grpo"]["vllm_gpu_memory_utilization"] == 0.4
+
+
+def test_loraplus_and_pissa_reach_a_grpo_run():
+    # LoRA+ rides on Unsloth's patched GRPOConfig; PiSSA trains with HF generate on a 16-bit base.
+    captured = _start(_request(load_in_4bit = False, use_pissa = True, loraplus_lr_ratio = 16))
+    assert captured["rl_method"] == "grpo"
+    assert captured["use_pissa"] is True
+    assert captured["loraplus_lr_ratio"] == 16
+
+
+def test_grpo_resumes_with_its_stored_settings():
+    route = _load_route()
+    assert "rl_method" in route._RESUME_CHECKPOINT_STRUCTURE_FIELDS
+    assert "grpo" in route._RESUME_CHECKPOINT_STRUCTURE_FIELDS
+
+
+def test_openai_batcher_never_batches_grpo():
+    from routes import openai_fine_tuning
+
+    request = _request(local_datasets = ["/tmp/x.jsonl"], lora_dropout = 0)
+    supervised = _request(
+        training_type = "LoRA/QLoRA", local_datasets = ["/tmp/x.jsonl"], lora_dropout = 0
+    )
+    with patch("core.training.training.should_use_mlx_training_backend", return_value = False):
+        assert openai_fine_tuning._batchable(request) is False
+        # The supervised twin differs only in the objective (packing / learning rate follow it).
+        assert supervised.rl_method is None
+
+
+# ---------------------------------------------------------------- worker / trainer wiring
+
+
+def _tree(path):
+    return ast.parse(path.read_text(encoding = "utf-8"))
+
+
+def _function(tree, name):
+    return next(
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name
+    )
+
+
+def test_worker_sends_grpo_runs_to_the_grpo_trainer():
+    source = ast.unparse(_function(_tree(_WORKER), "run_training_process"))
+    assert "is_grpo = config.get('rl_method') == 'grpo'" in source
+    calls = [
+        node
+        for node in ast.walk(_function(_tree(_WORKER), "run_training_process"))
+        if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "_train_worker"
+    ]
+    assert len(calls) == 1
+    grpo_kw = next(k for k in calls[0].keywords if k.arg == "grpo")
+    assert ast.unparse(grpo_kw.value) == "grpo_settings"
+    assert "grpo=grpo_settings" in source.replace(" ", "")  # the dataset loader gets the mapping
+    assert "_grpo_model_error(trainer)" in source
+    assert "'fast_inference': True" in source
+
+
+def test_train_worker_hands_grpo_runs_to_train_grpo():
+    module = ast.Module(body = _trainer_methods("_train_worker"), type_ignores = [])
+    namespace = {"Dataset": object}
+    exec(compile(ast.fix_missing_locations(module), str(_TRAINER), "exec"), namespace)
+    calls = []
+    host = SimpleNamespace(_train_grpo = lambda dataset, **kw: calls.append((dataset, kw)) or "grpo")
+    assert namespace["_train_worker"](host, "ds", grpo = {"rewards": []}, max_steps = 2) == "grpo"
+    assert calls == [("ds", {"grpo": {"rewards": []}, "max_steps": 2})]
+
+
+def test_grpo_model_error_refuses_non_text_models():
+    namespace = {"Optional": object}
+    body = [
+        n
+        for n in _tree(_WORKER).body
+        if isinstance(n, ast.FunctionDef) and n.name == "_grpo_model_error"
+    ]
+    exec(compile(ast.Module(body = body, type_ignores = []), str(_WORKER), "exec"), namespace)
+    check = namespace["_grpo_model_error"]
+    assert check(SimpleNamespace(is_vlm = False, is_audio_vlm = False, _audio_type = None)) is None
+    assert "vision" in check(SimpleNamespace(is_vlm = True))
+    assert "audio" in check(SimpleNamespace(_audio_type = "snac"))
+    assert "diffusion" in check(SimpleNamespace(diffusion_lm_profile = "llada"))
+
+
+def test_worker_forwards_rl_metrics_in_progress_events():
+    namespace = {
+        "time": time,
+        "TrainingProgress": object,
+        "_process_memory_peaks": lambda: None,
+        "Any": object,
+        "Callable": object,
+    }
+
+    def _send_status(queue, message):
+        queue.append({"type": "status", "message": message})
+
+    namespace["_send_status"] = _send_status
+    body = [
+        n
+        for n in _tree(_WORKER).body
+        if isinstance(n, ast.FunctionDef) and n.name == "_create_trainer_progress_callback"
+    ]
+    exec(compile(ast.Module(body = body, type_ignores = []), str(_WORKER), "exec"), namespace)
+
+    class Queue(list):
+        put = list.append
+
+    queue = Queue()
+    on_progress = namespace["_create_trainer_progress_callback"](queue)
+    from core.training.training import TrainingProgress
+
+    progress = TrainingProgress(step = 3, total_steps = 10, loss = 0.0)
+    progress.rl_metrics = {"reward": 1.25, "rewards": {"numeric_match": 0.5}}
+    on_progress(progress)
+    events = [e for e in queue if e["type"] == "progress"]
+    assert events and events[-1]["rl_metrics"] == {
+        "reward": 1.25,
+        "rewards": {"numeric_match": 0.5},
+    }
+    # A new reward at the same loss is a new measurement, not a repeat.
+    progress.rl_metrics = {"reward": 2.0}
+    on_progress(progress)
+    assert [e["rl_metrics"] for e in queue if e["type"] == "progress"][-1] == {"reward": 2.0}
+
+
+def test_parent_keeps_an_rl_metric_history():
+    from core.training.training import TrainingBackend
+
+    backend = TrainingBackend()
+    for step, reward in ((1, 0.5), (2, 1.0), (2, 1.0)):
+        backend._handle_event(
+            {
+                "type": "progress",
+                "step": step,
+                "loss": 0.01,
+                "total_steps": 5,
+                "rl_metrics": {"reward": reward, "kl": 0.0},
+            }
+        )
+    backend._handle_event({"type": "progress", "step": 3, "loss": 0.02, "total_steps": 5})
+    assert backend.rl_metric_history == [
+        {"step": 1, "reward": 0.5, "kl": 0.0},
+        {"step": 2, "reward": 1.0, "kl": 0.0},
+    ]
+    assert backend._progress.rl_metrics == {"reward": 1.0, "kl": 0.0}
+
+
+def _trainer_methods(*names):
+    tree = _tree(_TRAINER)
+    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "UnslothTrainer")
+    return [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in names]
+
+
+def test_progress_callback_reports_rl_metrics():
+    source = "\n".join(ast.unparse(n) for n in _trainer_methods("_create_progress_callback"))
+    assert "rl_metrics = merged_rl_metrics(logs)" in source
+    assert "rl_metrics=rl_metrics" in source
+
+
+class _WordTokenizer:
+    """One token per whitespace-separated word of the rendered prompt."""
+
+    chat_template = "{{ messages }}"
+
+    def apply_chat_template(
+        self,
+        messages,
+        tokenize = False,
+        add_generation_prompt = False,
+    ):
+        return " ".join(m["content"] for m in messages) + (
+            " <assistant>" if add_generation_prompt else ""
+        )
+
+    def __call__(
+        self,
+        text,
+        add_special_tokens = True,
+    ):
+        return {"input_ids": text.split()}
+
+
+def _grpo_trainer_harness(monkeypatch, tmp_path):
+    """Runs UnslothTrainer._train_grpo with TRL and Unsloth replaced by recorders."""
+    grpo = _grpo_module()
+    datasets = pytest.importorskip("datasets")
+    recorded: dict = {}
+
+    class FakeConfig:
+        def __init__(self, **kwargs):
+            recorded["config"] = kwargs
+            self.__dict__.update(kwargs)
+            if (
+                self.per_device_train_batch_size * self.gradient_accumulation_steps
+            ) % self.num_generations:
+                self.per_device_train_batch_size = self.num_generations
+
+    class FakeTrainer:
+        def __init__(self, **kwargs):
+            recorded["trainer"] = kwargs
+            self.args = kwargs["args"]
+            self.callbacks = []
+
+        def add_callback(self, callback):
+            self.callbacks.append(callback)
+
+        def train(self, resume_from_checkpoint = None):
+            recorded["resume"] = resume_from_checkpoint
+            funcs = recorded["trainer"]["reward_funcs"]
+            recorded["scores"] = [
+                f(
+                    prompts = [None],
+                    completions = [_chat("<think>a</think><answer>4</answer>")],
+                    answer = ["#### 4"],
+                )
+                for f in funcs
+            ]
+
+    trl = ModuleType("trl")
+    trl.GRPOConfig, trl.GRPOTrainer = FakeConfig, FakeTrainer
+    muon = ModuleType("unsloth.optimizers.muon")
+    muon.build_training_args = lambda cls, **kw: cls(**kw)
+    monkeypatch.setitem(sys.modules, "trl", trl)
+    monkeypatch.setitem(sys.modules, "unsloth.optimizers.muon", muon)
+
+    finalized = []
+
+    class Host:
+        model_name = "unsloth/test"
+        model = object()
+        should_stop = False
+
+        def __init__(self):
+            self.tokenizer = _WordTokenizer()
+            self.progress = []
+
+        def _update_progress(self, **kw):
+            self.progress.append(kw)
+
+        def _record_warning(self, message):
+            self.progress.append({"warning": message})
+
+        def _create_progress_callback(self):
+            return "progress-callback"
+
+        def _apply_muon_ddp_optim_args(self, config_args):
+            pass
+
+        def _finalize_training(
+            self,
+            output_dir,
+            label = "",
+        ):
+            finalized.append((output_dir, label))
+
+    namespace = {
+        "Dataset": object,
+        "time": time,
+        "logger": SimpleNamespace(info = lambda *a, **k: None, error = lambda *a, **k: None),
+        "get_training_chat_template": lambda tok, name, fmt: tok,
+        "build_reward_functions": grpo.build_reward_functions,
+        "grpo_config_kwargs": grpo.grpo_config_kwargs,
+        "total_grpo_steps": grpo.total_grpo_steps,
+        "drop_overlong_prompts": grpo.drop_overlong_prompts,
+        "evaluation_enabled": __import__(
+            "core.training.eval_dataset", fromlist = ["x"]
+        ).evaluation_enabled,
+        "GRPOConfigError": grpo.GRPOConfigError,
+        "is_bfloat16_supported": lambda: True,
+        "_build_report_targets": lambda args: "none",
+        "_hf_stdout_progress_disabled": lambda: True,
+        "resolve_tensorboard_dir": lambda d: d,
+        "apply_save_strategy": lambda args, steps, limit: args.update(save_strategy = "no"),
+        "_optimizer_overrides": _optimizer_overrides,
+        "checked_resume_checkpoint": lambda path: path,
+        "_drop_hf_stdout_callbacks": lambda trainer: None,
+        "_parallel_launch": SimpleNamespace(is_main_rank = lambda: True),
+        "os": __import__("os"),
+    }
+    methods = _trainer_methods("_train_grpo")
+    module = ast.Module(
+        body = [ast.ClassDef(name = "Base", bases = [], keywords = [], body = methods, decorator_list = [])],
+        type_ignores = [],
+    )
+    exec(compile(ast.fix_missing_locations(module), str(_TRAINER), "exec"), namespace)
+    host_cls = type("GRPOHost", (Host, namespace["Base"]), {})
+    dataset = datasets.Dataset.from_list(
+        [{"prompt": [{"role": "user", "content": f"q{i}"}], "answer": "#### 4"} for i in range(6)]
+    )
+    return host_cls(), dataset, recorded, finalized
+
+
+def test_train_grpo_builds_unsloth_grpo_with_the_built_in_rewards(monkeypatch, tmp_path):
+    host, dataset, recorded, finalized = _grpo_trainer_harness(monkeypatch, tmp_path)
+    settings = _request(grpo = _grpo(beta = 0.02, temperature = 0.7)).grpo.model_dump()
+    host._train_grpo(
+        {"dataset": dataset},
+        grpo = settings,
+        output_dir = str(tmp_path),
+        num_epochs = 1,
+        learning_rate = 5e-6,
+        batch_size = 4,
+        gradient_accumulation_steps = 2,
+        max_steps = 3,
+        max_seq_length = 1024,
+        resume_from_checkpoint = None,
+        optim = "adamw_8bit",
+        lr_scheduler_type = "cosine",
+        warmup_steps = 2,
+    )
+    config = recorded["config"]
+    assert config["num_generations"] == 4
+    assert config["max_completion_length"] == 256
+    assert config["max_prompt_length"] == 768
+    assert config["beta"] == 0.02 and config["temperature"] == 0.7
+    assert config["reward_weights"] == [2.0, 0.5]
+    assert config["max_steps"] == 3 and "num_train_epochs" not in config
+    assert config["learning_rate"] == 5e-6 and config["lr_scheduler_type"] == "cosine"
+    assert config["warmup_steps"] == 2
+    assert config["remove_unused_columns"] is False
+    assert "loss_type" not in config and "vllm_importance_sampling_correction" not in config
+    assert "loraplus_lr_ratio" not in config
+    trainer_kwargs = recorded["trainer"]
+    assert trainer_kwargs["train_dataset"] is dataset
+    assert [f.__name__ for f in trainer_kwargs["reward_funcs"]] == ["numeric_match", "xml_format"]
+    assert recorded["scores"] == [[1.0], [1.0]]
+    assert finalized == [(str(tmp_path), "GRPO")]
+    assert any(p.get("total_steps") == 3 for p in host.progress)
+    assert not any(p.get("error") for p in host.progress)
+
+
+def test_train_grpo_counts_steps_with_the_batch_unsloth_runs(monkeypatch, tmp_path):
+    host, dataset, recorded, _ = _grpo_trainer_harness(monkeypatch, tmp_path)
+    host._train_grpo(
+        {"dataset": dataset},
+        grpo = _request().grpo.model_dump(),
+        output_dir = str(tmp_path),
+        num_epochs = 1,
+        batch_size = 2,
+        gradient_accumulation_steps = 3,
+        max_steps = 0,
+        max_seq_length = 1024,
+        resume_from_checkpoint = None,
+    )
+    assert recorded["config"]["per_device_train_batch_size"] == 2
+    assert [p["total_steps"] for p in host.progress if "total_steps" in p] == [2]
+    assert not any(p.get("error") for p in host.progress)
+
+
+def test_train_grpo_puts_loraplus_on_the_grpo_config(monkeypatch, tmp_path):
+    host, dataset, recorded, _ = _grpo_trainer_harness(monkeypatch, tmp_path)
+    host._train_grpo(
+        {"dataset": dataset},
+        grpo = _request().grpo.model_dump(),
+        output_dir = str(tmp_path),
+        num_epochs = 1,
+        learning_rate = 5e-6,
+        batch_size = 4,
+        gradient_accumulation_steps = 2,
+        max_steps = 2,
+        max_seq_length = 1024,
+        resume_from_checkpoint = None,
+        loraplus_lr_ratio = 16,
+    )
+    assert recorded["config"]["loraplus_lr_ratio"] == 16.0
+
+
+def test_train_grpo_takes_only_the_optimizer_settings_that_were_set(monkeypatch, tmp_path):
+    common = dict(grpo = _request().grpo.model_dump(), max_steps = 2, max_seq_length = 1024)
+    host, dataset, recorded, _ = _grpo_trainer_harness(monkeypatch, tmp_path)
+    host._train_grpo(
+        {"dataset": dataset},
+        output_dir = str(tmp_path),
+        max_grad_norm = 0.1,
+        adam_beta1 = 0.85,
+        adam_beta2 = 0.99,
+        **common,
+    )
+    config = recorded["config"]
+    assert (config["max_grad_norm"], config["adam_beta1"], config["adam_beta2"]) == (
+        0.1,
+        0.85,
+        0.99,
+    )
+
+    host, dataset, recorded, _ = _grpo_trainer_harness(monkeypatch, tmp_path)
+    host._train_grpo({"dataset": dataset}, output_dir = str(tmp_path), **common)
+    assert not {"max_grad_norm", "adam_beta1", "adam_beta2"} & set(recorded["config"])
+
+
+def test_train_grpo_reports_a_missing_chat_template(monkeypatch, tmp_path):
+    host, dataset, recorded, finalized = _grpo_trainer_harness(monkeypatch, tmp_path)
+    host.tokenizer = SimpleNamespace(chat_template = None)
+    host._train_grpo(dataset, grpo = _grpo(), output_dir = str(tmp_path), max_seq_length = 1024)
+    assert any("chat template" in (p.get("error") or "") for p in host.progress)
+    assert "trainer" not in recorded and not finalized
+
+
+def test_dataset_loader_routes_grpo_before_sft_formatting():
+    source = "\n".join(ast.unparse(n) for n in _trainer_methods("load_and_format_dataset"))
+    grpo_at = source.index("return self._prepare_grpo_dataset(")
+    assert grpo_at < source.index("if raw_text_mode:")
+    assert grpo_at < source.index("format_and_template_dataset(")
+
+
+def test_text_model_load_takes_the_fast_inference_kwargs():
+    source = "\n".join(ast.unparse(n) for n in _trainer_methods("load_model"))
+    assert "**self._fast_inference_kwargs" in source
+
+
+def test_train_grpo_logs_in_to_wandb_with_the_studio_token(monkeypatch, tmp_path):
+    host, dataset, recorded, _ = _grpo_trainer_harness(monkeypatch, tmp_path)
+    inits = []
+    monkeypatch.setitem(sys.modules, "wandb", SimpleNamespace(init = lambda **kw: inits.append(kw)))
+    monkeypatch.delenv("WANDB_API_KEY", raising = False)
+    host._train_grpo(
+        {"dataset": dataset},
+        grpo = _request().grpo.model_dump(),
+        output_dir = str(tmp_path),
+        batch_size = 4,
+        gradient_accumulation_steps = 2,
+        max_steps = 1,
+        enable_wandb = True,
+        wandb_token = "wb-test-token",
+        wandb_project = "grpo-proj",
+    )
+    import os
+
+    assert os.environ["WANDB_API_KEY"] == "wb-test-token"
+    assert inits == [{"project": "grpo-proj"}]
+    assert "config" in recorded
+
+
+def test_train_grpo_drops_prompts_over_the_prompt_budget(monkeypatch, tmp_path):
+    # TRL 0.28+ ignores max_prompt_length, so an overlong prompt must never reach generation.
+    host, _, recorded, _ = _grpo_trainer_harness(monkeypatch, tmp_path)
+    datasets = pytest.importorskip("datasets")
+    rows = [{"prompt": [{"role": "user", "content": "short q"}], "answer": "1"}] * 3
+    rows.append({"prompt": [{"role": "user", "content": " ".join(["w"] * 50)}], "answer": "1"})
+    host._train_grpo(
+        {"dataset": datasets.Dataset.from_list(rows)},
+        grpo = _request(grpo = _grpo(max_prompt_length = 16)).grpo.model_dump(),
+        output_dir = str(tmp_path),
+        batch_size = 4,
+        gradient_accumulation_steps = 1,
+        max_steps = 1,
+        max_seq_length = 512,
+    )
+    assert recorded["config"]["max_prompt_length"] == 16
+    assert len(recorded["trainer"]["train_dataset"]) == 3
+    assert any("Dropped 1 prompts" in str(p.get("status_message")) for p in host.progress)
+
+
+def test_every_prompt_over_budget_is_a_clear_error():
+    grpo = _grpo_module()
+    datasets = pytest.importorskip("datasets")
+    ds = datasets.Dataset.from_list([{"prompt": [{"role": "user", "content": "a b c d e"}]}])
+    with pytest.raises(grpo.GRPOConfigError, match = "max_prompt_length"):
+        grpo.drop_overlong_prompts(ds, _WordTokenizer(), 2)
+
+
+# ---------------------------------------------------------------- held-out reward evaluation
+
+
+def test_route_admits_grpo_evaluation():
+    captured = _start(_request(eval_steps = 0.1, eval_split = "test"))
+    assert captured["eval_steps"] == 0.1 and captured["eval_split"] == "test"
+    assert captured["rl_method"] == "grpo"
+
+
+def test_eval_rl_metrics_from_logs():
+    grpo = _grpo_module()
+    train_logs = {"loss": 0.0, "reward": 0.5, "rewards/exact_match/mean": 0.5}
+    eval_logs = {
+        "eval_loss": 0.01,
+        "eval_reward": 0.75,
+        "eval_reward_std": 0.1,
+        "eval_completions/mean_length": 42.0,
+        "eval_rewards/exact_match/mean": 0.75,
+        "eval_runtime": 3.0,
+    }
+    assert grpo.eval_rl_metrics_from_logs(train_logs) is None
+    assert grpo.eval_rl_metrics_from_logs({"eval_loss": 1.0}) is None
+    assert grpo.eval_rl_metrics_from_logs(eval_logs) == {
+        "eval_reward": 0.75,
+        "eval_reward_std": 0.1,
+        "eval_completion_length": 42.0,
+        "eval_rewards": {"exact_match": 0.75},
+    }
+    assert grpo.rl_metrics_from_logs(eval_logs) is None
+    assert grpo.merged_rl_metrics(train_logs) == {"reward": 0.5, "rewards": {"exact_match": 0.5}}
+    assert grpo.merged_rl_metrics(eval_logs)["eval_reward"] == 0.75
+    assert grpo.merged_rl_metrics({"loss": 1.0}) is None
+
+
+def _eval_rows(n, words = 1):
+    return [
+        {"prompt": [{"role": "user", "content": " ".join([f"e{i}"] * words)}], "answer": "#### 4"}
+        for i in range(n)
+    ]
+
+
+def test_train_grpo_evaluates_on_the_eval_prompts(monkeypatch, tmp_path):
+    host, dataset, recorded, _ = _grpo_trainer_harness(monkeypatch, tmp_path)
+    datasets = pytest.importorskip("datasets")
+    eval_rows = _eval_rows(3) + _eval_rows(1, words = 50)
+    host._train_grpo(
+        {"dataset": dataset},
+        grpo = _request(grpo = _grpo(max_prompt_length = 16)).grpo.model_dump(),
+        output_dir = str(tmp_path),
+        batch_size = 4,
+        gradient_accumulation_steps = 1,
+        max_steps = 2,
+        max_seq_length = 512,
+        eval_dataset = datasets.Dataset.from_list(eval_rows),
+        eval_steps = 0.5,
+    )
+    config = recorded["config"]
+    assert config["eval_strategy"] == "steps" and config["eval_steps"] == 0.5
+    # One training generation round of completions (batch_size * grad accum), whole groups of num_generations.
+    assert config["per_device_eval_batch_size"] == 4 and config["num_generations"] == 4
+    assert len(recorded["trainer"]["eval_dataset"]) == 3
+
+
+@pytest.mark.parametrize("eval_steps, has_eval", [(0, True), (0.1, False), (None, True)])
+def test_train_grpo_without_evaluation_sets_no_eval(monkeypatch, tmp_path, eval_steps, has_eval):
+    host, dataset, recorded, _ = _grpo_trainer_harness(monkeypatch, tmp_path)
+    datasets = pytest.importorskip("datasets")
+    host._train_grpo(
+        {"dataset": dataset},
+        grpo = _request().grpo.model_dump(),
+        output_dir = str(tmp_path),
+        batch_size = 4,
+        gradient_accumulation_steps = 2,
+        max_steps = 1,
+        eval_dataset = datasets.Dataset.from_list(_eval_rows(2)) if has_eval else None,
+        eval_steps = eval_steps,
+    )
+    assert "eval_strategy" not in recorded["config"]
+    assert "per_device_eval_batch_size" not in recorded["config"]
+    assert recorded["trainer"]["eval_dataset"] is None
+
+
+def test_train_grpo_with_only_overlong_eval_prompts_trains_without_evaluation(
+    monkeypatch, tmp_path
+):
+    host, dataset, recorded, finalized = _grpo_trainer_harness(monkeypatch, tmp_path)
+    datasets = pytest.importorskip("datasets")
+    host._train_grpo(
+        {"dataset": dataset},
+        grpo = _request(grpo = _grpo(max_prompt_length = 16)).grpo.model_dump(),
+        output_dir = str(tmp_path),
+        batch_size = 4,
+        gradient_accumulation_steps = 1,
+        max_steps = 1,
+        max_seq_length = 512,
+        eval_dataset = datasets.Dataset.from_list(_eval_rows(2, words = 50)),
+        eval_steps = 0.1,
+    )
+    assert recorded["trainer"]["eval_dataset"] is None
+    assert any("no evaluation" in str(p.get("warning")) for p in host.progress)
+    assert finalized
+
+
+def _prepare_harness():
+    grpo = _grpo_module()
+    from core.training.eval_dataset import split_dataset_for_evaluation
+
+    class Host:
+        should_stop = False
+
+        def __init__(self):
+            self.progress = []
+
+        def _update_progress(self, **kw):
+            self.progress.append(kw)
+
+        def _record_warning(self, message):
+            self.progress.append({"warning": message})
+
+        def _resolve_eval_split_from_dataset(self, dataset):
+            return split_dataset_for_evaluation(dataset)
+
+    namespace = {
+        "Optional": __import__("typing").Optional,
+        "logger": SimpleNamespace(info = lambda *a, **k: None),
+        "_raise_if_empty_train_split": lambda dataset, label: None,
+        "detect_streaming_dataset": lambda dataset: False,
+        "build_prompt_dataset": grpo.build_prompt_dataset,
+        "GRPOConfigError": grpo.GRPOConfigError,
+        "GRPO_EVAL_MAX_PROMPTS": grpo.GRPO_EVAL_MAX_PROMPTS,
+    }
+    module = ast.Module(
+        body = [
+            ast.ClassDef(
+                name = "Base",
+                bases = [],
+                keywords = [],
+                body = _trainer_methods("_prepare_grpo_dataset"),
+                decorator_list = [],
+            )
+        ],
+        type_ignores = [],
+    )
+    exec(compile(ast.fix_missing_locations(module), str(_TRAINER), "exec"), namespace)
+    return type("PrepHost", (Host, namespace["Base"]), {})()
+
+
+def _qa_rows(n, prefix = "q"):
+    return [{"question": f"{prefix}{i}", "answer": "#### 4"} for i in range(n)]
+
+
+def test_prepare_grpo_dataset_keeps_alpaca_instructions():
+    dataset = pytest.importorskip("datasets").Dataset.from_list
+    train = dataset(
+        [
+            {"instruction": "Double", "input": "7", "output": "14"},
+            {"instruction": "Triple", "input": "7", "output": "21"},
+        ]
+    )
+    held = dataset(
+        [
+            {"instruction": "What is 2 + 3?", "input": "", "output": "5"},
+            {"instruction": "Square", "input": "7", "output": "49"},
+        ]
+    )
+    host = _prepare_harness()
+    info, evaluation = host._prepare_grpo_dataset(
+        train, _grpo(system_prompt = "Math"), eval_dataset = held
+    )
+    assert "prompt column 'instruction + input'" in host.progress[-1]["status_message"]
+    prompts = info["dataset"]["prompt"]
+    assert [p[-1]["content"] for p in prompts] == ["Double\n\n7", "Triple\n\n7"]
+    assert prompts[0][0] == {"role": "system", "content": "Math"}
+    assert list(info["dataset"]["answer"]) == ["14", "21"]
+    assert [p[-1]["content"] for p in evaluation["prompt"]] == ["What is 2 + 3?", "Square\n\n7"]
+    for column in ("input", "instruction"):
+        explicit, _, _ = _grpo_module().build_prompt_dataset(train, prompt_column = column)
+        assert explicit[0]["prompt"][-1]["content"] == train[0][column]
+
+
+def test_prepare_grpo_dataset_maps_the_eval_split_like_train():
+    datasets = pytest.importorskip("datasets")
+    host = _prepare_harness()
+    info, eval_mapped = host._prepare_grpo_dataset(
+        datasets.Dataset.from_list(_qa_rows(10)),
+        _grpo(),
+        eval_dataset = datasets.Dataset.from_list(_qa_rows(300, prefix = "e")),
+    )
+    assert len(info["dataset"]) == 10
+    # Capped: every eval prompt is sampled num_generations times.
+    assert len(eval_mapped) == _grpo_module().GRPO_EVAL_MAX_PROMPTS
+    assert eval_mapped[0]["prompt"][-1]["content"].startswith("e0")
+    assert set(eval_mapped.column_names) == set(info["dataset"].column_names)
+
+
+def test_prepare_grpo_dataset_eval_conversations_keep_the_last_assistant_answer():
+    datasets = pytest.importorskip("datasets")
+    host = _prepare_harness()
+
+    def rows(n):
+        return [
+            {
+                "messages": [
+                    {"role": "user", "content": f"q{i}"},
+                    {"role": "assistant", "content": f"a{i}"},
+                ]
+            }
+            for i in range(n)
+        ]
+
+    info, eval_mapped = host._prepare_grpo_dataset(
+        datasets.Dataset.from_list(rows(10)),
+        {"rewards": [{"type": "exact_match"}]},
+        eval_dataset = datasets.Dataset.from_list(rows(4)),
+    )
+    assert info["dataset"][0]["answer"] == "a0"
+    assert [row["answer"] for row in eval_mapped] == ["a0", "a1", "a2", "a3"]
+
+
+def test_prepare_grpo_dataset_holds_out_train_prompts_when_asked():
+    datasets = pytest.importorskip("datasets")
+    host = _prepare_harness()
+    info, eval_mapped = host._prepare_grpo_dataset(
+        datasets.Dataset.from_list(_qa_rows(400)), _grpo(), split_for_eval = True
+    )
+    assert eval_mapped is not None and 0 < len(eval_mapped) <= _grpo_module().GRPO_EVAL_MAX_PROMPTS
+    assert len(info["dataset"]) + len(eval_mapped) == 400
+    held_out = {row["prompt"][-1]["content"] for row in eval_mapped}
+    assert not held_out & {row["prompt"][-1]["content"] for row in info["dataset"]}
+
+
+def test_prepare_grpo_dataset_without_evaluation_returns_no_eval():
+    datasets = pytest.importorskip("datasets")
+    host = _prepare_harness()
+    info, eval_mapped = host._prepare_grpo_dataset(
+        datasets.Dataset.from_list(_qa_rows(400)), _grpo()
+    )
+    assert eval_mapped is None and len(info["dataset"]) == 400
+
+
+def test_prepare_grpo_dataset_warns_on_an_unusable_eval_split():
+    datasets = pytest.importorskip("datasets")
+    host = _prepare_harness()
+    info, eval_mapped = host._prepare_grpo_dataset(
+        datasets.Dataset.from_list(_qa_rows(10)),
+        _grpo(),
+        eval_dataset = datasets.Dataset.from_list([{"other": "x"}] * 4),
+    )
+    assert eval_mapped is None and len(info["dataset"]) == 10
+    assert any("no evaluation" in str(p.get("warning")) for p in host.progress)
+
+
+def test_eval_record_merges_into_the_trained_steps_rl_history(monkeypatch):
+    import core.training.training as tr
+    from storage import studio_db
+
+    monkeypatch.setattr(tr, "account_is_retired", lambda: False)
+    monkeypatch.setattr(studio_db, "insert_metrics_with_progress", lambda *a, **k: None)
+    backend = tr.TrainingBackend()
+    monkeypatch.setattr(backend, "_start_stop_watchdog", lambda *a, **k: None)
+    backend.current_job_id = "job-eval"
+    backend._db_run_created = True
+    backend._db_total_steps_set = True
+    backend._db_config = {"model_name": "m", "hf_dataset": "d"}
+    base = {"type": "progress", "epoch": 0.1, "learning_rate": 5e-6, "total_steps": 4}
+    backend._handle_event({**base, "step": 2, "loss": 0.0, "rl_metrics": {"reward": 0.25}})
+    backend._handle_event(
+        {**base, "step": 2, "eval_loss": 0.01, "rl_metrics": {"eval_reward": 0.5}}
+    )
+    backend._handle_event({**base, "step": 3, "loss": 0.0, "rl_metrics": {"reward": 0.75}})
+    assert backend.rl_metric_history == [
+        {"step": 2, "reward": 0.25, "eval_reward": 0.5},
+        {"step": 3, "reward": 0.75},
+    ]
+
+
+def test_grpo_eval_batch_matches_a_training_generation_round(monkeypatch, tmp_path):
+    host, dataset, recorded, _ = _grpo_trainer_harness(monkeypatch, tmp_path)
+    datasets = pytest.importorskip("datasets")
+    host._train_grpo(
+        {"dataset": dataset},
+        grpo = _request().grpo.model_dump(),
+        output_dir = str(tmp_path),
+        batch_size = 4,
+        gradient_accumulation_steps = 2,
+        max_steps = 1,
+        eval_dataset = datasets.Dataset.from_list(_eval_rows(4)),
+        eval_steps = 1,
+    )
+    assert recorded["config"]["per_device_eval_batch_size"] == 8

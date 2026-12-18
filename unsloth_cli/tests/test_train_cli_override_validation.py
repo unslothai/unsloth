@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 import typer
+import yaml
 from typer.testing import CliRunner
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -46,6 +47,69 @@ def test_an_invalid_flag_value_exits_2_like_the_same_value_in_a_config(flag, val
     assert result.exception is None or isinstance(result.exception, SystemExit)
     assert result.output.startswith("Error: ")
     assert flag in result.output
+
+
+@pytest.mark.parametrize(
+    ("flag", "value"),
+    [
+        ("--learning-rate", "-1"),
+        ("--learning-rate", "0"),
+        ("--learning-rate", "1"),
+        ("--weight-decay", "-0.1"),
+        ("--batch-size", "0"),
+        ("--gradient-accumulation-steps", "0"),
+        ("--max-seq-length", "0"),
+        ("--max-steps", "-2"),
+        ("--warmup-steps", "-1"),
+        ("--random-seed", "-1"),
+        ("--lora-r", "0"),
+        ("--lora-alpha", "0"),
+        ("--lora-dropout", "1.5"),
+        ("--max-seq-length", "2000001"),
+        ("--num-epochs", "1001"),
+        ("--batch-size", "4097"),
+        ("--gradient-accumulation-steps", "4097"),
+        ("--warmup-steps", "1000001"),
+        ("--max-steps", "1000001"),
+        ("--save-steps", "1000001"),
+        ("--weight-decay", "11"),
+        ("--weight-decay", "inf"),
+        ("--random-seed", "4294967296"),
+        ("--lora-r", "16385"),
+        ("--lora-alpha", "32769"),
+    ],
+)
+def test_an_out_of_range_number_exits_2_like_the_studio_api(flag, value):
+    result = _dry_run(flag, value)
+
+    assert result.exit_code == 2
+    assert result.output.startswith("Error: ")
+    assert flag in result.output
+
+
+def test_an_out_of_range_number_in_a_config_exits_2(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text("training:\n  learning_rate: -1\nlora:\n  lora_r: 0\n", encoding = "utf-8")
+
+    result = _dry_run("--config", str(path))
+
+    assert result.exit_code == 2
+    assert "learning_rate" in result.output
+    assert "lora_r" in result.output
+
+
+def test_max_steps_minus_one_still_trains_by_epochs():
+    result = _dry_run("--max-steps", "-1")
+
+    assert result.exit_code == 0, result.output
+
+
+def test_zero_is_still_accepted_where_it_means_off():
+    result = _dry_run(
+        "--warmup-steps", "0", "--max-steps", "0", "--weight-decay", "0", "--lora-dropout", "0"
+    )
+
+    assert result.exit_code == 0, result.output
 
 
 def test_every_invalid_flag_is_reported_at_once():
@@ -90,6 +154,48 @@ def test_valid_flags_still_override_the_config(tmp_path):
     assert "format_type: chatml" in result.output
     assert "gradient_checkpointing: none" in result.output
     assert "num_epochs: 5" in result.output
+
+
+def _dry_run_data(path, *args):
+    result = CliRunner().invoke(_train_app(), ["--config", str(path), "--dry-run", *args])
+    assert result.exit_code == 0, result.output
+    return yaml.safe_load(result.output)["data"]
+
+
+def test_local_dataset_flag_replaces_the_example_hub_dataset():
+    path = _REPO_ROOT / "studio/backend/assets/configs/lora_text.yaml"
+
+    data = _dry_run_data(path, "--local-dataset", "my.jsonl")
+
+    assert data["local_dataset"] == ["my.jsonl"]
+    assert data["dataset"] is None
+
+
+def test_dataset_flag_replaces_configured_local_files(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text("data:\n  local_dataset: [my.jsonl]\n", encoding = "utf-8")
+
+    data = _dry_run_data(path, "--dataset", "yahma/alpaca-cleaned")
+
+    assert data["dataset"] == "yahma/alpaca-cleaned"
+    assert data["local_dataset"] is None
+
+
+@pytest.mark.parametrize(
+    ("args", "dataset", "local"),
+    [
+        ([], "original", "old.jsonl"),
+        (["--dataset", "new", "--local-dataset", "new.jsonl"], "new", "new.jsonl"),
+    ],
+)
+def test_both_dataset_sources_survive_when_supplied_together(tmp_path, args, dataset, local):
+    path = tmp_path / "config.yaml"
+    path.write_text("data:\n  dataset: original\n  local_dataset: [old.jsonl]\n", encoding = "utf-8")
+
+    data = _dry_run_data(path, *args)
+
+    assert data["dataset"] == dataset
+    assert data["local_dataset"] == [local]
 
 
 @pytest.mark.parametrize(
