@@ -2888,7 +2888,7 @@ export const it = {
         exportNamePlaceholder: "Il mio tema",
         exportIncludeLayout: "Includi il layout della barra laterale",
         exportIncludeAssets: "Includi font importati e immagine di sfondo",
-        exportAction: "Scarica",
+        exportAction: "Esporta",
         exported: "Tema salvato come {name}",
         exportFailed: "Impossibile esportare il tema.",
         exportBackgroundOmitted: "L'immagine di sfondo era troppo grande per essere inclusa, quindi il file è stato salvato senza.",

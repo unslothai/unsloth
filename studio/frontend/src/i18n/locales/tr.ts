@@ -3246,7 +3246,7 @@ export const tr = {
         exportNamePlaceholder: "Temam",
         exportIncludeLayout: "Kenar çubuğu düzenini ekle",
         exportIncludeAssets: "İçe aktarılan yazı tiplerini ve arka plan görselini ekle",
-        exportAction: "İndir",
+        exportAction: "Dışa aktar",
         exported: "Tema {name} olarak kaydedildi",
         exportFailed: "Tema dışa aktarılamadı.",
         exportBackgroundOmitted: "Arka plan görseli eklemek için çok büyüktü, bu yüzden dosya onsuz kaydedildi.",

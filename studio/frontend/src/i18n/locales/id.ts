@@ -3252,7 +3252,7 @@ export const id = {
         exportNamePlaceholder: "Tema saya",
         exportIncludeLayout: "Sertakan tata letak bilah sisi",
         exportIncludeAssets: "Sertakan font yang diimpor dan gambar latar",
-        exportAction: "Unduh",
+        exportAction: "Ekspor",
         exported: "Tema disimpan sebagai {name}",
         exportFailed: "Tema tidak dapat diekspor.",
         exportBackgroundOmitted: "Gambar latar belakang terlalu besar untuk disertakan, jadi file disimpan tanpa gambar tersebut.",

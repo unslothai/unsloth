@@ -3073,7 +3073,7 @@ export const ru = {
         exportNamePlaceholder: "Моя тема",
         exportIncludeLayout: "Включить расположение боковой панели",
         exportIncludeAssets: "Включить импортированные шрифты и фоновое изображение",
-        exportAction: "Скачать",
+        exportAction: "Экспорт",
         exported: "Тема сохранена как {name}",
         exportFailed: "Не удалось экспортировать тему.",
         exportBackgroundOmitted: "Фоновое изображение было слишком большим, чтобы его включить, поэтому файл сохранён без него.",

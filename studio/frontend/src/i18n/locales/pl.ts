@@ -3286,7 +3286,7 @@ export const pl = {
         exportNamePlaceholder: "Mój motyw",
         exportIncludeLayout: "Uwzględnij układ paska bocznego",
         exportIncludeAssets: "Uwzględnij zaimportowane czcionki i obraz tła",
-        exportAction: "Pobierz",
+        exportAction: "Eksportuj",
         exported: "Motyw zapisano jako {name}",
         exportFailed: "Nie udało się wyeksportować motywu.",
         exportBackgroundOmitted: "Obraz tła był zbyt duży, aby go dołączyć, dlatego plik zapisano bez niego.",

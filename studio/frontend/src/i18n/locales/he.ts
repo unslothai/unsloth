@@ -3110,7 +3110,7 @@ export const he = {
         exportNamePlaceholder: "ערכת הנושא שלי",
         exportIncludeLayout: "כלול את פריסת סרגל הצד",
         exportIncludeAssets: "כלול גופנים מיובאים ותמונת רקע",
-        exportAction: "הורדה",
+        exportAction: "ייצוא",
         exported: "ערכת הנושא נשמרה בשם {name}",
         exportFailed: "לא ניתן לייצא את ערכת הנושא.",
         exportBackgroundOmitted: "תמונת הרקע גדולה מדי כדי לכלול אותה, ולכן הקובץ נשמר בלעדיה.",

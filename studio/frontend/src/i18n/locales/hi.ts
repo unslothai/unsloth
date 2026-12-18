@@ -3067,7 +3067,7 @@ export const hi = {
         exportNamePlaceholder: "मेरी थीम",
         exportIncludeLayout: "साइडबार लेआउट शामिल करें",
         exportIncludeAssets: "आयातित फ़ॉन्ट और पृष्ठभूमि छवि शामिल करें",
-        exportAction: "डाउनलोड करें",
+        exportAction: "निर्यात करें",
         exported: "थीम {name} के रूप में सहेजी गई",
         exportFailed: "थीम निर्यात नहीं हो सकी।",
         exportBackgroundOmitted: "पृष्ठभूमि छवि शामिल करने के लिए बहुत बड़ी थी, इसलिए फ़ाइल उसके बिना सहेजी गई।",

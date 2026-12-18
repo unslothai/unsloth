@@ -3095,7 +3095,7 @@ export const fr = {
         exportNamePlaceholder: "Mon thème",
         exportIncludeLayout: "Inclure la disposition de la barre latérale",
         exportIncludeAssets: "Inclure les polices importées et l'image de fond",
-        exportAction: "Télécharger",
+        exportAction: "Exporter",
         exported: "Thème enregistré sous le nom {name}",
         exportFailed: "Impossible d'exporter le thème.",
         exportBackgroundOmitted: "L'image de fond était trop volumineuse pour être incluse, le fichier a donc été enregistré sans elle.",

@@ -3238,7 +3238,7 @@ export const fa = {
         exportNamePlaceholder: "پوسته‌ی من",
         exportIncludeLayout: "شامل چیدمان نوار کناری",
         exportIncludeAssets: "شامل فونت‌های وارد‌شده و تصویر پس‌زمینه",
-        exportAction: "دانلود",
+        exportAction: "صادر کردن",
         exported: "پوسته به‌عنوان {name} ذخیره شد",
         exportFailed: "پوسته صادر نشد.",
         exportBackgroundOmitted: "تصویر پس‌زمینه برای گنجاندن خیلی بزرگ بود، بنابراین فایل بدون آن ذخیره شد.",

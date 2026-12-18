@@ -3079,7 +3079,7 @@ export const ptBR = {
         exportNamePlaceholder: "Meu tema",
         exportIncludeLayout: "Incluir layout da barra lateral",
         exportIncludeAssets: "Incluir fontes importadas e imagem de fundo",
-        exportAction: "Baixar",
+        exportAction: "Exportar",
         exported: "Tema salvo como {name}",
         exportFailed: "Não foi possível exportar o tema.",
         exportBackgroundOmitted: "A imagem de fundo era grande demais para ser incluída, então o arquivo foi salvo sem ela.",

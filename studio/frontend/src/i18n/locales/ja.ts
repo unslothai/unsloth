@@ -3030,7 +3030,7 @@ export const ja = {
         exportNamePlaceholder: "マイテーマ",
         exportIncludeLayout: "サイドバーのレイアウトを含める",
         exportIncludeAssets: "インポートしたフォントと背景画像を含める",
-        exportAction: "ダウンロード",
+        exportAction: "エクスポート",
         exported: "テーマを{name}として保存しました",
         exportFailed: "テーマをエクスポートできませんでした。",
         exportBackgroundOmitted: "背景画像が大きすぎたため含めることができず、背景画像なしでファイルを保存しました。",

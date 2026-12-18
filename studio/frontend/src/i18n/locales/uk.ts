@@ -3276,7 +3276,7 @@ export const uk = {
         exportNamePlaceholder: "Моя тема",
         exportIncludeLayout: "Включити розташування бічної панелі",
         exportIncludeAssets: "Включити імпортовані шрифти та фонове зображення",
-        exportAction: "Завантажити",
+        exportAction: "Експорт",
         exported: "Тему збережено як {name}",
         exportFailed: "Не вдалося експортувати тему.",
         exportBackgroundOmitted: "Фонове зображення було завелике, щоб його додати, тож файл збережено без нього.",

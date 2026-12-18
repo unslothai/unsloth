@@ -3023,7 +3023,7 @@ export const zhCN = {
         exportNamePlaceholder: "我的主题",
         exportIncludeLayout: "包含侧边栏布局",
         exportIncludeAssets: "包含已导入的字体和背景图片",
-        exportAction: "下载",
+        exportAction: "导出",
         exported: "主题已保存为 {name}",
         exportFailed: "无法导出主题。",
         exportBackgroundOmitted: "背景图片太大，无法包含，因此文件已在不含背景图片的情况下保存。",

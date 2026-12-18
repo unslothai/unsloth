@@ -3290,7 +3290,7 @@ export const es419 = {
         exportNamePlaceholder: "Mi tema",
         exportIncludeLayout: "Incluir diseño de la barra lateral",
         exportIncludeAssets: "Incluir fuentes importadas e imagen de fondo",
-        exportAction: "Descargar",
+        exportAction: "Exportar",
         exported: "Tema guardado como {name}",
         exportFailed: "No se pudo exportar el tema.",
         exportBackgroundOmitted: "La imagen de fondo era muy grande para incluirla, así que el archivo se guardó sin ella.",

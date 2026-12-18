@@ -3096,7 +3096,7 @@ export const de = {
         exportNamePlaceholder: "Mein Design",
         exportIncludeLayout: "Seitenleisten-Layout einschließen",
         exportIncludeAssets: "Importierte Schriften und Hintergrundbild einschließen",
-        exportAction: "Herunterladen",
+        exportAction: "Exportieren",
         exported: "Design als {name} gespeichert",
         exportFailed: "Das Design konnte nicht exportiert werden.",
         exportBackgroundOmitted: "Das Hintergrundbild war zu groß, um es aufzunehmen, daher wurde die Datei ohne Hintergrundbild gespeichert.",

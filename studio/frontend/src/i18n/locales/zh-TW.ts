@@ -3120,7 +3120,7 @@ export const zhTW = {
         exportNamePlaceholder: "我的主題",
         exportIncludeLayout: "包含側邊欄版面配置",
         exportIncludeAssets: "包含已匯入的字型和背景圖片",
-        exportAction: "下載",
+        exportAction: "匯出",
         exported: "主題已儲存為 {name}",
         exportFailed: "無法匯出主題。",
         exportBackgroundOmitted: "背景圖片太大，無法包含，因此檔案已在不含背景圖片的情況下儲存。",

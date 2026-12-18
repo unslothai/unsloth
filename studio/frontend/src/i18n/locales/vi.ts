@@ -3255,7 +3255,7 @@ export const vi = {
         exportNamePlaceholder: "Chủ đề của tôi",
         exportIncludeLayout: "Bao gồm bố cục thanh bên",
         exportIncludeAssets: "Bao gồm phông chữ đã nhập và ảnh nền",
-        exportAction: "Tải xuống",
+        exportAction: "Xuất",
         exported: "Đã lưu chủ đề thành {name}",
         exportFailed: "Không thể xuất chủ đề.",
         exportBackgroundOmitted: "Ảnh nền quá lớn nên không thể đưa vào, vì vậy tệp đã được lưu mà không có ảnh nền.",

@@ -3268,7 +3268,7 @@ export const cs = {
         exportNamePlaceholder: "Můj motiv",
         exportIncludeLayout: "Zahrnout rozvržení postranního panelu",
         exportIncludeAssets: "Zahrnout importovaná písma a obrázek na pozadí",
-        exportAction: "Stáhnout",
+        exportAction: "Exportovat",
         exported: "Motiv uložen jako {name}",
         exportFailed: "Motiv se nepodařilo exportovat.",
         exportBackgroundOmitted: "Obrázek pozadí byl pro zahrnutí příliš velký, soubor byl proto uložen bez něj.",

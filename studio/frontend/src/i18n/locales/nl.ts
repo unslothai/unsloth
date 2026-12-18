@@ -3288,7 +3288,7 @@ export const nl = {
         exportNamePlaceholder: "Mijn thema",
         exportIncludeLayout: "Indeling van de zijbalk opnemen",
         exportIncludeAssets: "Geïmporteerde lettertypen en achtergrondafbeelding opnemen",
-        exportAction: "Downloaden",
+        exportAction: "Exporteren",
         exported: "Thema opgeslagen als {name}",
         exportFailed: "Het thema kon niet worden geëxporteerd.",
         exportBackgroundOmitted: "De achtergrondafbeelding was te groot om mee te nemen, dus het bestand is zonder opgeslagen.",

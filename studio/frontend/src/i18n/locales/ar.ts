@@ -3062,7 +3062,7 @@ export const ar = {
         exportNamePlaceholder: "سمتي",
         exportIncludeLayout: "تضمين تخطيط الشريط الجانبي",
         exportIncludeAssets: "تضمين الخطوط المستوردة وصورة الخلفية",
-        exportAction: "تنزيل",
+        exportAction: "تصدير",
         exported: "تم حفظ السمة باسم {name}",
         exportFailed: "تعذّر تصدير السمة.",
         exportBackgroundOmitted: "كانت صورة الخلفية كبيرة جدًا لتضمينها، فحُفظ الملف بدونها.",

@@ -3042,7 +3042,7 @@ export const ko = {
         exportNamePlaceholder: "내 테마",
         exportIncludeLayout: "사이드바 레이아웃 포함",
         exportIncludeAssets: "가져온 글꼴 및 배경 이미지 포함",
-        exportAction: "다운로드",
+        exportAction: "내보내기",
         exported: "테마 저장됨: {name}",
         exportFailed: "테마를 내보내지 못했습니다.",
         exportBackgroundOmitted: "배경 이미지가 너무 커서 포함하지 못했으므로, 이미지 없이 파일을 저장했습니다.",

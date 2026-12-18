@@ -3143,7 +3143,7 @@ export const th = {
         exportNamePlaceholder: "ธีมของฉัน",
         exportIncludeLayout: "รวมการจัดวางแถบด้านข้าง",
         exportIncludeAssets: "รวมฟอนต์ที่นำเข้าและรูปพื้นหลัง",
-        exportAction: "ดาวน์โหลด",
+        exportAction: "ส่งออก",
         exported: "บันทึกธีมเป็น {name} แล้ว",
         exportFailed: "ไม่สามารถส่งออกธีมได้",
         exportBackgroundOmitted: "รูปพื้นหลังมีขนาดใหญ่เกินไปจึงไม่ได้รวมไว้ ไฟล์จึงถูกบันทึกโดยไม่มีรูปพื้นหลัง",

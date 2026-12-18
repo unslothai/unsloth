@@ -9790,7 +9790,12 @@ html.webkit-cpu-paint .holiday-glint { display: none; }
 	--tex-crumb: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='48'%3E%3Cfilter id='n' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' seed='5' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.3 0 0 0 0 0.15 0 0 0 0 0.04 0 0 0 1.6 -0.6'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
 }
 :root[data-palette="evergreen"] {
-	--deco-fill: var(--tex-pine) 0 50% / 80px 100% repeat-x, #103823;
+	/* Satin ribbon: soft gloss, a faint woven sheen, evergreen with a short warm gold tip. */
+	--deco-fill:
+		linear-gradient(to bottom, rgb(255 255 255 / 0.24), rgb(255 255 255 / 0) 48%, rgb(0 0 0 / 0.18)),
+		linear-gradient(to right, rgb(212 178 90 / 0), rgb(212 178 90 / 0.85)) right / 18px 100% no-repeat,
+		repeating-linear-gradient(-45deg, rgb(255 255 255 / 0.07) 0 5px, rgb(255 255 255 / 0) 5px 10px),
+		linear-gradient(to right, #0b3320, #145a35 50%, #22804b);
 	--deco-knob:
 		radial-gradient(circle at 34% 28%, rgb(255 255 255 / 0.9) 0 5%, rgb(255 255 255 / 0.35) 11%, rgb(255 255 255 / 0) 24%),
 		radial-gradient(ellipse 60% 35% at 55% 82%, rgb(255 140 150 / 0.4), rgb(255 140 150 / 0) 70%),

@@ -3189,7 +3189,7 @@ export const sv = {
         exportNamePlaceholder: "Mitt tema",
         exportIncludeLayout: "Inkludera layout för sidofältet",
         exportIncludeAssets: "Inkludera importerade typsnitt och bakgrundsbild",
-        exportAction: "Hämta",
+        exportAction: "Exportera",
         exported: "Temat sparades som {name}",
         exportFailed: "Temat kunde inte exporteras.",
         exportBackgroundOmitted: "Bakgrundsbilden var för stor för att inkluderas, så filen sparades utan den.",
