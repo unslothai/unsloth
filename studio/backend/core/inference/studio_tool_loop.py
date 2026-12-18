@@ -124,6 +124,7 @@ from state.tool_approvals import (
     decision_reason,
     denied_tool_message,
     new_approval_id,
+    bind_mcp_approval,
     note_host_access,
     sandbox_paths_for_card,
     wait_tool_decision,
@@ -2184,6 +2185,7 @@ async def _stream_with_studio_tools(
             if needs_confirmation:
                 note_host_access(approval_id, name, arguments)
 
+            connection = bind_mcp_approval(decision_slot, decision.tool_name)
             start_event = decision.tool_start_event()
             start_event["approval_id"] = approval_id
             start_event["awaiting_confirmation"] = needs_confirmation
@@ -2271,6 +2273,7 @@ async def _stream_with_studio_tools(
             def _invoke(
                 output_callback: Any,
                 call = decision,
+                approved_connection = connection,
                 approved = host_access_approved,
                 strict = strict_isolation,
                 share = image_share,
@@ -2328,6 +2331,8 @@ async def _stream_with_studio_tools(
                 if accepts_output_callback(execute_tool):
                     kwargs["output_callback"] = output_callback
                 kwargs.update(search_images_kwargs(execute_tool, call.tool_name))
+                if approved_connection is not None:
+                    kwargs["mcp_approval"] = approved_connection
                 if share is not None:
                     kwargs["mcp_image"] = share["image"]
                 if analyses is not None and accepts_kwarg(execute_tool, "python_analyses"):

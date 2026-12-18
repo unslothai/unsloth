@@ -43,6 +43,15 @@ function openMutationChannel(): BroadcastChannel | null {
 
 const channel = openMutationChannel();
 
+// Only signal invalidation. Each tab reloads with its own session.
+export function broadcastMcpServerChange(): void {
+  try {
+    channel?.postMessage("changed");
+  } catch {
+    // A closed channel must never affect the save.
+  }
+}
+
 export function trackMcpServerMutation<T>(mutation: Promise<T>): Promise<T> {
   // The settlement promise always fulfills, so background waiters never add unhandled rejections.
   mcpServerMutationEpoch += 1;
@@ -55,14 +64,7 @@ export function trackMcpServerMutation<T>(mutation: Promise<T>): Promise<T> {
   void settlement.then(() => {
     pendingMcpServerMutations.delete(settlement);
     notifyMutation();
-    if (succeeded) {
-      // Only signal invalidation. Each tab reloads with its own session.
-      try {
-        channel?.postMessage("changed");
-      } catch {
-        // A closed channel must never affect the save.
-      }
-    }
+    if (succeeded) broadcastMcpServerChange();
   });
   return mutation;
 }

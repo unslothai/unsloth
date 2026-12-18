@@ -26,6 +26,7 @@ import {
   type McpServerConfig,
   type McpServerToolInfo,
   refreshMcpServerTools,
+  broadcastMcpServerChange,
   subscribeToMcpServerMutationSettlements,
   testMcpServer,
   updateMcpServer,
@@ -222,15 +223,46 @@ export function ConnectorsPage() {
     const onVisible = () => {
       if (document.visibilityState === "visible") void reload();
     };
+    window.addEventListener("focus", onVisible);
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       unsubscribe();
+      window.removeEventListener("focus", onVisible);
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [loadCatalog, loadLocal, reload]);
 
   const listed = useMemo(() => servers.filter(isRemoteServer), [servers]);
   const entryFor = (server: McpServerConfig) => connectorForServer(server, catalog);
+
+  // Expiry and revocation during a tool call happen without a settings mutation.
+  // Read only local auth status. Never probe providers on a timer.
+  const hasOAuth = listed.some((server) => server.use_oauth);
+  useEffect(() => {
+    if (!hasOAuth) return;
+    let stopped = false;
+    let pending = false;
+    const timer = window.setInterval(async () => {
+      if (pending || document.visibilityState !== "visible") return;
+      pending = true;
+      const start = revision.current;
+      try {
+        const next = await listConnectorAuth();
+        if (stopped || start !== revision.current) return;
+        setAuthState((old) => JSON.stringify(old) === JSON.stringify(next.states) ? old : next.states);
+        const names = next.accounts ?? {};
+        setAccounts((old) => JSON.stringify(old) === JSON.stringify(names) ? old : names);
+      } catch {
+        // Keep the last known status until the next successful read.
+      } finally {
+        pending = false;
+      }
+    }, 2000);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
+  }, [hasOAuth]);
 
   const recordProbe = useCallback((serverId: string, probe: ConnectorProbe | null) => {
     if (!mounted.current) return;
@@ -281,6 +313,19 @@ export function ConnectorsPage() {
     }
   }, [beginListing, clearListing, recordProbe]);
 
+  const previousAccounts = useRef(accounts);
+  useEffect(() => {
+    const previous = previousAccounts.current;
+    previousAccounts.current = accounts;
+    for (const id of Object.keys(previous)) {
+      if (previous[id] === accounts[id]) continue;
+      resetConnection(id);
+      if (accounts[id] && viewRef.current.kind === "detail" && viewRef.current.serverId === id) {
+        void loadTools(id);
+      }
+    }
+  }, [accounts, loadTools, resetConnection]);
+
   const check = useCallback(
     async (server: McpServerConfig, { quiet = false } = {}) => {
       const currentRequest = beginCheck(server.id);
@@ -326,6 +371,7 @@ export function ConnectorsPage() {
       signInViews.current.delete(result.key);
       const stillThere = () => Boolean(origin && sameConnectorView(origin, viewRef.current));
       if (result.ok && serverId) {
+        broadcastMcpServerChange();
         loadLocal();
         resetConnection(serverId);
         recordProbe(serverId, newProbe(true, result.toolCount ?? 0));
@@ -574,13 +620,13 @@ export function ConnectorsPage() {
           (permission) => !edits.slackPermissions?.includes(permission),
         );
         if (editing.use_oauth && !narrowing) {
-          beginSignIn(editing.id, detail, { connectorId: entry?.id, edits: {
+          beginSignIn(editing.id, detail, { connectorId: entry?.id ?? "custom", edits: {
             display_name: edits.displayName, url: edits.url,
             oauth_client_id: edits.oauthClientId, oauth_client_secret: edits.oauthClientSecret,
             slack_permissions: edits.slackPermissions,
           } });
         } else {
-          beginSignIn(editing.id, detail, { create: async () => (await save()).id });
+          beginSignIn(editing.id, detail, { connectorId: entry?.id ?? "custom", create: async () => (await save()).id });
         }
         return;
       }
@@ -614,7 +660,7 @@ export function ConnectorsPage() {
     if (auth === "oauth") {
       const key = `new:${entry?.id ?? "custom"}`;
       beginSignIn(key, origin, {
-        connectorId: entry?.id,
+        connectorId: entry?.id ?? "custom",
         create: async () => {
           const created = await createMcpServer(payload);
           newServers.current.set(created.id, created.updated_at);
@@ -777,7 +823,7 @@ export function ConnectorsPage() {
             setView(view.fromGoogle ? { kind: "google" } : { kind: "list" });
           }}
           onEnabledChange={(enabled) => void saveServer(server, { isEnabled: enabled })}
-          onSignIn={(fresh) => beginSignIn(server.id, view, { fresh, connectorId: entry?.id })}
+          onSignIn={(fresh) => beginSignIn(server.id, view, { fresh, connectorId: entry?.id ?? "custom" })}
           onSignOut={() => void signOut(server)}
           onCheck={() => server.use_oauth && !authState[server.id] ? void reload() : void check(server)}
           onEdit={() => navigate({ kind: "connect", entryId: entry?.id ?? null, editId: server.id })}
@@ -881,7 +927,7 @@ export function ConnectorsPage() {
                   onSignIn={() => {
                     openServer(server);
                     beginSignIn(server.id, { kind: "detail", serverId: server.id }, {
-                      connectorId: entryFor(server)?.id,
+                      connectorId: entryFor(server)?.id ?? "custom",
                       fresh: authState[server.id] === "expired",
                     });
                   }}
