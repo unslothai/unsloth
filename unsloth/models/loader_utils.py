@@ -736,6 +736,20 @@ def no_placement_tensor_names(model):
     return {name for name, _ in tensors if any(name.startswith(o + ".") for o in owners)}
 
 
+def _meta_skeleton(model_class, config):
+    """`model_class` built for its tensor names only. On the meta device first: accelerate's
+    init_empty_weights creates each parameter on the host before moving it to meta, and
+    Qwen4-35B-A3B's n-gram table alone is a 41 GB host allocation, refused on a 32 GB host.
+    A model whose __init__ needs real values falls back to init_empty_weights."""
+    try:
+        with torch.device("meta"):
+            return model_class._from_config(config)
+    except Exception:
+        from accelerate import init_empty_weights
+        with init_empty_weights():
+            return model_class._from_config(config)
+
+
 def exclude_no_placement_params(device_map, model_class, config):
     """Keep `_no_placement_params` off the device map (on CPU): transformers' handling sent all of
     Qwen4Exp to CPU on one GPU. `UNSLOTH_PLACE_NO_PLACEMENT_PARAMS=1` restores it."""
@@ -754,9 +768,7 @@ def exclude_no_placement_params(device_map, model_class, config):
             return device_map
         base = {"": index}
     try:
-        from accelerate import init_empty_weights
-        with init_empty_weights():
-            meta = model_class._from_config(config)
+        meta = _meta_skeleton(model_class, config)
     except Exception as error:
         print(
             f"Unsloth: could not build {model_class.__name__} on meta to place {names} ({error})."
