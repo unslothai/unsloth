@@ -10,7 +10,6 @@ talk to the Bot API directly, so they work before Studio is running.
 import json
 import os
 import re
-import secrets
 import signal
 import subprocess
 import sys

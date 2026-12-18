@@ -143,18 +143,6 @@ def _text_of(content: Any) -> str:
     ).strip()
 
 
-def _tools_note(content: Any) -> str:
-    counts: dict[str, int] = {}
-    for part in content if isinstance(content, list) else []:
-        if isinstance(part, dict) and part.get("type") == "tool-call":
-            name = str(part.get("toolName") or "tool")
-            counts[name] = counts.get(name, 0) + 1
-    if not counts:
-        return ""
-    listed = ", ".join(f"{name} x{count}" if count > 1 else name for name, count in counts.items())
-    return f"[tools used: {listed}]"
-
-
 _TOOL_NOTE = re.compile(r"^\s*\[tools? used:[^\]\n]*\]\s*\n?", re.IGNORECASE)
 
 
