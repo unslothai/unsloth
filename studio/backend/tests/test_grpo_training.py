@@ -1332,6 +1332,44 @@ def test_prepare_grpo_dataset_eval_conversations_keep_the_last_assistant_answer(
     assert [row["answer"] for row in eval_mapped] == ["a0", "a1", "a2", "a3"]
 
 
+def test_prepare_grpo_dataset_preserves_mixed_chat_fields():
+    standard = {
+        "messages": [{"role": "user", "content": "A"}, {"role": "assistant", "content": "1"}]
+    }
+    alternate = {
+        "messages": [
+            {"from": "human", "value": "B"},
+            {"from": "gpt", "value": "2"},
+            {"from": "human", "value": "Double that"},
+            {"from": "gpt", "value": "4"},
+        ]
+    }
+    info, evaluation = _prepare_harness()._prepare_grpo_dataset(
+        _dataset([standard, alternate]),
+        {"rewards": [{"type": "numeric_match"}]},
+        eval_dataset = _dataset([alternate, standard]),
+    )
+    expected = {
+        "prompt": [
+            {"role": "user", "content": "B"},
+            {"role": "assistant", "content": "2"},
+            {"role": "user", "content": "Double that"},
+        ],
+        "answer": "4",
+    }
+    assert info["dataset"][1] == evaluation[0] == expected
+    assert (
+        info["dataset"][0]
+        == evaluation[1]
+        == {
+            "prompt": [{"role": "user", "content": "A"}],
+            "answer": "1",
+        }
+    )
+    empty = [{"role": "user", "content": "", "value": "ignored"}]
+    assert _grpo_module().prompt_messages(empty, None)[0]["content"] == ""
+
+
 def test_prepare_grpo_dataset_holds_out_train_prompts_when_asked():
     datasets = pytest.importorskip("datasets")
     host = _prepare_harness()
