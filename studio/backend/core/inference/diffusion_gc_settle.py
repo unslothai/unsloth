@@ -22,6 +22,10 @@ _logger: list = [None]
 FLUSH_DELAY_S = 0.25
 _WORK: list = [0, 0.0]
 _LIGHT_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+# Paths whose requests are subscriptions rather than foreground work: a stream that
+# stays open for a client's lifetime must not hold the work count (and with it the
+# settle and every idle check) hostage. Registered by the app, not hardcoded here.
+_WORK_EXEMPT_PATHS: list = []
 # Called with True when a non-GET request starts, False when one ends (diffusion_batch_idle_race preempts on it).
 _WORK_LISTENERS: list = []
 
@@ -121,6 +125,13 @@ def add_work_listener(listener: Callable[[bool], None]) -> None:
             _WORK_LISTENERS.append(listener)
 
 
+def register_work_exempt_path(path: str) -> None:
+    """Exempt one exact request path from foreground-work accounting (see _WORK_EXEMPT_PATHS)."""
+    with _LOCK:
+        if path not in _WORK_EXEMPT_PATHS:
+            _WORK_EXEMPT_PATHS.append(path)
+
+
 def work_in_flight() -> int:
     """Non-GET requests in flight now."""
     with _LOCK:
@@ -200,7 +211,17 @@ class HeapSettleMiddleware:
         if scope.get("type") != "http":
             await self.app(scope, receive, send)
             return
-        work = str(scope.get("method") or "GET").upper() not in _LIGHT_METHODS
+        # Under `--root-path /x`, uvicorn keeps the prefix in `path` (the same quirk
+        # main.py's body-limit middleware strips for); match exemptions on the route
+        # path the router sees, or a prefixed watch stream silently counts as work.
+        path = str(scope.get("path") or "")
+        root_path = str(scope.get("root_path") or "")
+        if root_path and path.startswith(root_path):
+            path = path[len(root_path) :] or "/"
+        work = (
+            str(scope.get("method") or "GET").upper() not in _LIGHT_METHODS
+            and path not in _WORK_EXEMPT_PATHS
+        )
         if work:
             _work_begin()
         try:
