@@ -27,6 +27,7 @@ from .test_claw_service import (  # noqa: F401
     _window,
     claw,
     fake,
+    model_ready,
 )
 
 
@@ -270,11 +271,7 @@ async def bare(tmp_path, monkeypatch):
     monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "projects"))
     script = Script()
     monkeypatch.setattr(engine, "run_turn", script)
-
-    async def ready(self):
-        return {"ready": True, "loading": False, "model": "m", "context": 8192, "vision": False}
-
-    monkeypatch.setattr(ModelKeeper, "model_state", ready)
+    monkeypatch.setattr(ModelKeeper, "model_state", model_ready)
     service = claw_service.ClawService(None)
     yield service, script
     await service.stop()

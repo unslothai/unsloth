@@ -17,7 +17,7 @@ from core.claw import engine
 from core.claw import service as claw_service
 from core.claw.models import ModelKeeper
 
-from .test_claw_service import Script
+from .test_claw_service import Script, model_ready
 
 
 @pytest_asyncio.fixture()
@@ -25,11 +25,7 @@ async def service(tmp_path, monkeypatch):
     monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "projects"))
     monkeypatch.setattr(claw_service, "_service", None)
     monkeypatch.setattr(engine, "run_turn", Script())
-
-    async def ready(self):
-        return {"ready": True, "loading": False, "model": "m", "context": 8192, "vision": False}
-
-    monkeypatch.setattr(ModelKeeper, "model_state", ready)
+    monkeypatch.setattr(ModelKeeper, "model_state", model_ready)
     service = claw_service.get_service(None)
     yield service
     await service.stop()

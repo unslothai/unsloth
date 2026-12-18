@@ -18,8 +18,7 @@ from core.claw import engine, store
 from core.claw import service as claw_service
 from core.claw.models import ModelKeeper
 
-from ._fake_telegram_api import FakeTelegram
-from .test_claw_service import TOKEN, Script
+from .test_claw_service import TOKEN, Script, fake, model_ready  # noqa: F401
 
 
 @pytest.fixture()
@@ -34,11 +33,7 @@ def app(tmp_path, monkeypatch):
     monkeypatch.setattr(claw_service, "_service", None)
     script = Script()
     monkeypatch.setattr(engine, "run_turn", script)
-
-    async def ready(self):
-        return {"ready": True, "loading": False, "model": "m", "context": 8192, "vision": False}
-
-    monkeypatch.setattr(ModelKeeper, "model_state", ready)
+    monkeypatch.setattr(ModelKeeper, "model_state", model_ready)
     app = FastAPI()
     app.include_router(claw_router, prefix = "/api/claw")
     app.include_router(chat_router, prefix = "/api/chat")
@@ -228,14 +223,11 @@ def test_settings_validate_and_full_access_needs_permission(client, monkeypatch)
 
 
 @pytest.fixture()
-def telegram(tmp_path):
-    server = FakeTelegram(token = TOKEN, upload_dir = tmp_path / "uploads")
-    server.base = server.start()
+def telegram(fake):
     config = claw_config.load_config(apply_env = False)
-    config["telegram"]["api_base"] = server.base
+    config["telegram"]["api_base"] = fake.base
     claw_config.save_config(config)
-    yield server
-    server.stop()
+    return fake
 
 
 def test_the_token_is_never_returned_or_logged(client, telegram, caplog):
@@ -422,7 +414,7 @@ def test_a_conversation_is_titled_from_its_first_exchange(app, client):
         "titled": False,
         "user": text,
         "assistant": "Paris is the capital of France.",
-        "model": "m",
+        "model": "fake-model",
     }
 
     named = client.patch(

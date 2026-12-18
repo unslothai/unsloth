@@ -18,16 +18,7 @@ from core.claw.channels.telegram import TelegramClient, TelegramError, safe_file
 from core.claw.telegram_format import render_chunks, utf16_len
 
 from ._fake_telegram_api import OWNER_ID, FakeTelegram, _html_error
-
-TOKEN = "123456789:AAH-test-token-that-must-never-leak-0123"
-
-
-@pytest.fixture
-def fake(tmp_path):
-    server = FakeTelegram(token = TOKEN, upload_dir = tmp_path / "uploads")
-    server.base_url = server.start()
-    yield server
-    server.stop()
+from .test_claw_service import TOKEN, fake  # noqa: F401
 
 
 def run(coro):
@@ -35,7 +26,7 @@ def run(coro):
 
 
 async def _with_client(fake: FakeTelegram, body, **kwargs):
-    client = TelegramClient(TOKEN, fake.base_url, **kwargs)
+    client = TelegramClient(TOKEN, fake.base, **kwargs)
     sleeps: list[float] = []
 
     async def no_sleep(seconds: float) -> None:
@@ -202,48 +193,35 @@ def test_upload_routes_by_type(fake, tmp_path):
         assert Path(upload["path"]).read_bytes() == path.read_bytes()
 
 
-def test_rejected_video_is_resent_as_document(fake, tmp_path):
-    clip = tmp_path / "clip.mp4"
-    clip.write_bytes(b"\x00\x00\x00\x18ftypmp42fake")
+@pytest.mark.parametrize(
+    "name, method, error",
+    [
+        ("clip.mp4", "sendVideo", "wrong file"),
+        ("chart.png", "sendPhoto", "PHOTO_INVALID_DIMENSIONS"),
+    ],
+)
+def test_a_rejected_video_or_photo_is_resent_as_a_document(fake, tmp_path, name, method, error):
+    path = tmp_path / name
+    if method == "sendPhoto":
+        _image(path, (64, 48))
+    else:
+        path.write_bytes(b"\x00\x00\x00\x18ftypmp42fake")
     original = fake.handle
 
-    def handle(method, params, files):
-        if method == "sendVideo":
-            return 400, {"ok": False, "error_code": 400, "description": "Bad Request: wrong file"}
-        return original(method, params, files)
+    def handle(called, params, files):
+        if called == method:
+            return 400, {"ok": False, "error_code": 400, "description": f"Bad Request: {error}"}
+        return original(called, params, files)
 
     fake.handle = handle
 
     async def body(client):
-        return await client.upload_file(OWNER_ID, clip)
+        return await client.upload_file(OWNER_ID, path, caption = "a caption")
 
     message_id = run(_with_client(fake, body))
     assert [m["method"] for m in fake.sent] == ["sendDocument"]
     assert fake.sent[0]["message_id"] == message_id
-
-
-def test_rejected_photo_is_resent_as_document(fake, tmp_path):
-    png = _image(tmp_path / "chart.png", (64, 48))
-    original = fake.handle
-
-    def handle(method, params, files):
-        if method == "sendPhoto":
-            return 400, {
-                "ok": False,
-                "error_code": 400,
-                "description": "Bad Request: PHOTO_INVALID_DIMENSIONS",
-            }
-        return original(method, params, files)
-
-    fake.handle = handle
-
-    async def body(client):
-        return await client.upload_file(OWNER_ID, png, caption = "a chart")
-
-    message_id = run(_with_client(fake, body))
-    assert [m["method"] for m in fake.sent] == ["sendDocument"]
-    assert fake.sent[0]["message_id"] == message_id
-    assert fake.sent[0]["caption"] == "a chart"
+    assert fake.sent[0]["caption"] == "a caption"
 
 
 def test_file_over_50_mb_is_refused_before_upload(fake, tmp_path):

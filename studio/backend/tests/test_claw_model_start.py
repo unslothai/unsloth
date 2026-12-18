@@ -8,7 +8,6 @@ model Studio serves is left alone, and the window's status says which of ready, 
 from __future__ import annotations
 
 import asyncio
-import time
 import uuid
 
 import pytest
@@ -19,7 +18,7 @@ from core.claw import service as claw_service
 from core.claw.models import ModelKeeper
 
 from ._fake_telegram_api import OWNER_ID
-from .test_claw_service import TOKEN, Script, fake  # noqa: F401
+from .test_claw_service import TOKEN, Script, _until, fake  # noqa: F401
 
 CONFIGURED = "org/model-GGUF:Q4_K_M"
 
@@ -72,15 +71,6 @@ async def _start(monkeypatch, tmp_path, fake, studio: Studio, model = None):
     service = claw_service.ClawService(None)
     await service.start(lease_id = str(uuid.uuid4()), owner_subject = "unsloth")
     return service
-
-
-async def _until(predicate, timeout: float = 10.0) -> bool:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if await predicate() if asyncio.iscoroutinefunction(predicate) else predicate():
-            return True
-        await asyncio.sleep(0.05)
-    return False
 
 
 async def _model(service) -> dict:

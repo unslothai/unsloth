@@ -551,12 +551,10 @@ def test_a_compacted_reply_keeps_the_epoch_studio_started():
     assert _sticky_compaction_details(thread, wire, context_policy = "checkpoint")[:2] == (4, True)
 
 
-def test_looks_like_error_and_repeat():
+def test_looks_like_error():
     assert jobs.looks_like_error("503 Loading model")
     assert jobs.looks_like_error("Error: connection refused")
     assert not jobs.looks_like_error("The render finished: 240 frames.")
-    assert jobs.is_repeat("Render at 201/240 frames.", "render at 201/240 frames")
-    assert not jobs.is_repeat("Render finished.", "Render at 201/240 frames.")
 
 
 def test_strip_tool_notes():

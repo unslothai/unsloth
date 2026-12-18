@@ -127,6 +127,17 @@ def fake(tmp_path):
     server.stop()
 
 
+async def model_ready(keeper) -> dict:
+    """ModelKeeper.model_state for a Studio that serves a model."""
+    return {
+        "ready": True,
+        "loading": False,
+        "model": "fake-model",
+        "context": 32768,
+        "vision": False,
+    }
+
+
 @pytest_asyncio.fixture()
 async def claw(fake, tmp_path, monkeypatch):
     monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "projects"))
@@ -139,17 +150,7 @@ async def claw(fake, tmp_path, monkeypatch):
     claw_config.save_token(TOKEN)
     script = Script()
     monkeypatch.setattr(engine, "run_turn", script)
-
-    async def ready(self):
-        return {
-            "ready": True,
-            "loading": False,
-            "model": "fake-model",
-            "context": 32768,
-            "vision": False,
-        }
-
-    monkeypatch.setattr(ModelKeeper, "model_state", ready)
+    monkeypatch.setattr(ModelKeeper, "model_state", model_ready)
     service = claw_service.ClawService(None)
     lease = str(uuid.uuid4())
     queue = service.events.subscribe(lease)
