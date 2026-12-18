@@ -107,7 +107,8 @@ def _json_object_refused_for_schema(
 
 
 # launch-time windows are absent from catalogues; custom covers unregistered self-hosted servers.
-_SERVED_WINDOW_PROVIDERS = frozenset({"vllm", "llama_cpp", "custom", "ollama"})
+# A remote Unsloth Studio lists a GGUF's native window until it loads it, then the one it runs (#24295).
+_SERVED_WINDOW_PROVIDERS = frozenset({"vllm", "llama_cpp", "custom", "ollama", "unsloth_studio"})
 # Hosted providers whose model listing carries each model's window; needs the saved key.
 _CATALOG_WINDOW_PROVIDERS = frozenset({"anthropic", "openrouter", "gemini"})
 # refresh within one or two turns to detect server restarts.
@@ -151,6 +152,17 @@ def _reported_window(entry: dict[str, Any]) -> Optional[int]:
     return _positive_int(meta.get("n_ctx") if isinstance(meta, dict) else None) or _positive_int(
         entry.get("max_model_len")
     )
+
+
+def remote_unsloth_running_window(entries: list[dict[str, Any]], model: str) -> Optional[int]:
+    """The window a remote Studio runs *model* with: its loaded row's context_length. An unloaded row
+    carries only native_context_length / max_context_length, a ceiling a load may never use."""
+    wanted = model.strip().lower()
+    for entry in entries:
+        entry_id = entry.get("id")
+        if entry.get("loaded") is True and isinstance(entry_id, str) and entry_id.lower() == wanted:
+            return _positive_int(entry.get("context_length"))
+    return None
 
 
 def reported_listing_window(entry: dict[str, Any], entries: list[dict[str, Any]]) -> Optional[int]:
@@ -8269,6 +8281,8 @@ class ExternalProviderClient:
         if self.provider_type == "ollama":
             return await self._read_ollama_loaded_window(model)
         _, entries = await self._models_payload(_SERVED_WINDOW_TIMEOUT_S)
+        if self.provider_type == "unsloth_studio":
+            return remote_unsloth_running_window(entries, model)
         by_id = {e["id"]: e for e in entries if isinstance(e.get("id"), str)}
         matched = by_id.get(model) or next(
             (e for e in entries if isinstance(e.get("aliases"), list) and model in e["aliases"]),
@@ -9325,7 +9339,26 @@ def _error_sse_line(
     }
     if retry_after:
         error["retry_after"] = retry_after
+    error.update(_stated_overflow_fields(message))
     return f"data: {json.dumps({'error': error})}"
+
+
+def _stated_overflow_fields(message: str) -> dict[str, int]:
+    """llama-server's n_prompt_tokens / n_ctx, which an overflow retry sizes itself from."""
+    import json
+
+    try:
+        payload = json.loads(message)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    source = payload.get("error") if isinstance(payload.get("error"), dict) else payload
+    return {
+        key: source[key]
+        for key in ("n_prompt_tokens", "n_ctx")
+        if type(source.get(key)) is int and source[key] > 0
+    }
 
 
 def _build_usage_chunk(
