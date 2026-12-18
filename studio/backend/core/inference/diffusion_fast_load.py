@@ -420,6 +420,13 @@ def te_precast_files(
                 continue
             if getattr(source, "kind", None) != "repo":
                 continue
+            if getattr(source, "cached_snapshot_path", None):
+                from .diffusion_te_prequant import _cached_pick_path
+
+                pinned = _cached_pick_path(source)
+                if pinned is not None:
+                    out.append(pinned)
+                continue
             names = [n for n in te_candidate_filenames(source) if te_candidate_is_readable(n)]
             hit = next(
                 (m for m in (te_prequant_mirror_path(source.location, n) for n in names) if m),
@@ -476,6 +483,7 @@ def start_load_prefetch(
     base_local_dir: Optional[str] = None,
     prequant_scheme: Optional[str] = None,
     prequant_path_override: Optional[str] = None,
+    native_resident_act: Optional[bool] = None,
     prequant_base_repo: Optional[str] = None,
     text_encoders_replaced: Iterable[str] = (),
     cache_dir: Optional[str] = None,
@@ -487,6 +495,8 @@ def start_load_prefetch(
         return None
     try:
         paths: list[str] = []
+        snapshot = _snapshot_dir(base, base_local_dir, cache_dir)
+        native = None
         seeded = False
         if prequant_scheme:
             from .diffusion_denoiser_prequant import denoiser_prequant_source
@@ -509,12 +519,24 @@ def start_load_prefetch(
                 if location and os.path.isfile(str(location)):
                     paths.append(str(location))
                     seeded = True
+        elif (
+            native_resident_act is not None
+            and sys.platform.startswith("linux")
+            and _switch_on("UNSLOTH_DIFFUSION_NATIVE_CACHE_PREFETCH")
+        ):
+            from .diffusion_native_cache import resident_prefetch_path
+            native = resident_prefetch_path(
+                fam, snapshot, prequant_base_repo or base, native_resident_act
+            )
+            seeded = native is not None
         paths += pipeline_component_files(
-            _snapshot_dir(base, base_local_dir, cache_dir),
+            snapshot,
             skip_denoiser = seeded,
             skip_components = text_encoders_replaced,
             variant = variant,
         )
+        if native:
+            paths.append(native)
         return start_prefetch(paths, logger = logger)
     except Exception as exc:  # noqa: BLE001 - a prefetch is only a hint
         if logger is not None:

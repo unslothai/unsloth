@@ -514,6 +514,8 @@ class MultiLoRA_W(torch.autograd.Function):
         A_dtype, B_dtype = A.dtype, B.dtype
         A, B = A.to(dtype), B.to(dtype)
         Y = matmul_lora(X, W, W_quant, None, None, None)
+        if Y.dtype != dtype:
+            Y = Y.to(dtype)
         if not Y.is_contiguous():
             Y = Y.contiguous()
         H = _shrink(X, A, batch)
@@ -597,13 +599,50 @@ def multi_lora_linear(X, W, W_quant, bias, A, B, scales, batch: Optional[MultiLo
     if _use_triton(X):
         Y = MultiLoRA_W.apply(X, W, W_quant, A, B, scales, batch.sorted_idx, batch.seg_start)
     else:
-        Wd = fast_dequantize(W, W_quant, dtype = X.dtype) if W_quant is not None else W.to(X.dtype)
-        Y = F.linear(X, Wd)
+        Wd = fast_dequantize(W, W_quant, dtype = X.dtype) if W_quant is not None else W
+        # Inference tensors (the dequant, or a base built under inference mode) can't be saved for dX.
+        # Compiled, neither occurs (the dequant skips inference mode, MultiLoraLinear copied an inference-mode
+        # base weight) and Dynamo can't trace is_inference().
+        if (
+            not torch.compiler.is_compiling()
+            and Wd.is_inference()
+            and torch.is_grad_enabled()
+            and not torch.is_inference_mode_enabled()
+        ):
+            Wd = Wd.clone()
+        Y = F.linear(X, Wd.to(X.dtype))
         # Autocast: base matmul is low precision but the delta promotes to X.dtype.
         Y = Y + multi_lora_delta(X, A, B, scales, batch).to(Y.dtype)
     if bias is not None:
         Y = Y + bias.to(Y.dtype)
     return Y
+
+
+_FP8_WEIGHT_DTYPES = tuple(
+    dtype
+    for dtype in (getattr(torch, "float8_e4m3fn", None), getattr(torch, "float8_e5m2", None))
+    if dtype is not None
+)
+
+
+def _base_weight_and_quant(base_layer: nn.Module):
+    """(W, W_quant) of a frozen base. An fp8 weight (FP8Linear and friends) keeps
+    its scales beside it in weight_scale_inv / weight_scale, plus the module's block_size."""
+    W = base_layer.weight
+    W_quant = _base_quant_state(base_layer, W)
+    if W_quant is not None or W.dtype not in _FP8_WEIGHT_DTYPES:
+        return W, W_quant
+    W_quant = getattr(base_layer, "weight_scale_inv", None)
+    if W_quant is None:
+        W_quant = getattr(base_layer, "weight_scale", None)
+    block_size = getattr(base_layer, "block_size", None)
+    # The dequant reads the block size off the tensors (a one-column grid would read as per-row scales, a
+    # 64 x 64 grid as 128 x 128); W.t() in backward keeps no attributes, so W_quant carries it too.
+    if block_size is not None or getattr(base_layer, "quant_method", None) == "fp8":
+        W.block_size = list(block_size or (128, 128))
+        if W_quant is not None:
+            W_quant.block_size = W.block_size
+    return W, W_quant
 
 
 def _refuse_int8_base(name: str, base: nn.Module) -> None:
@@ -640,6 +679,14 @@ class MultiLoraLinear(nn.Module):
         self.base_layer = base
         for p in base.parameters():
             p.requires_grad_(False)
+        # Only a registered weight: packed bases expose `weight` as a read-only property.
+        W = base._parameters.get("weight")
+        if type(W) is nn.Parameter and W.is_inference():
+            # Built under inference_mode: an ordinary copy, so compiled training can save it for dX.
+            with torch.inference_mode(False):
+                copy = nn.Parameter(W.clone(), requires_grad = False)
+            copy.__dict__.update(W.__dict__)
+            base.weight = copy
         ranks = [int(r)] * num_adapters if isinstance(r, int) else [int(x) for x in r]
         alphas = (
             [float(lora_alpha)] * num_adapters
@@ -684,12 +731,12 @@ class MultiLoraLinear(nn.Module):
         return A, B
 
     def forward(self, x):
-        W = self.base_layer.weight
+        W, W_quant = _base_weight_and_quant(self.base_layer)
         A, B = self.stacked()
         return multi_lora_linear(
             x,
             W,
-            _base_quant_state(self.base_layer, W),
+            W_quant,
             getattr(self.base_layer, "bias", None),
             A,
             B,

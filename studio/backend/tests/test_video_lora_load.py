@@ -410,7 +410,8 @@ def test_a_cache_only_load_resolves_hub_adapters_without_the_network(monkeypatch
         [("someone/wan-lora", 1.0)], family = "wan2.2-ti2v-5b", hf_token = None, local_files_only = True
     )
     assert out == (("wan-lora", str(snapshot / "my_lora.safetensors"), 1.0, None),)
-    assert snapshots == [("someone/wan-lora", True)]
+    # Both cache roots may be listed, always offline.
+    assert snapshots and set(snapshots) == {("someone/wan-lora", True)}
     assert downloads == [("someone/wan-lora", "my_lora.safetensors", True)]
 
 

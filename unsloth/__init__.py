@@ -447,6 +447,12 @@ if _IS_MLX:
     _ebook_spec.loader.exec_module(_ebook)
     load_ebook_dataset = _ebook.load_ebook_dataset
     del _ebook, _ebook_spec, _ebook_path
+    _pretok_path = _Path(__file__).resolve().parent / "dataprep" / "pretokenized.py"
+    _pretok_spec = importlib.util.spec_from_file_location("unsloth._mlx_pretokenized", _pretok_path)
+    _pretok = importlib.util.module_from_spec(_pretok_spec)
+    _pretok_spec.loader.exec_module(_pretok)
+    load_pretokenized_dataset = _pretok.load_pretokenized_dataset
+    del _pretok, _pretok_spec, _pretok_path
     del _raw_text, _raw_text_spec, _raw_text_path, _Path
 
     def _mlx_from_pretrained(*args, **kwargs):
@@ -838,6 +844,8 @@ if _IS_MLX:
     def _normalize_mlx_training_value(key, value):
         if key == "eval_steps" and value is None:
             return 0
+        if key == "max_steps" and value is None:
+            return -1
         if key == "lora_plus_ratio" and value is None:
             return 0.0
         if key == "num_train_epochs" and value is not None and not isinstance(value, bool):
@@ -1095,6 +1103,9 @@ if _IS_MLX:
                 and _positive_mlx_context_length(kwargs.get("max_seq_length", None)) is not None
             ):
                 max_length_value = kwargs["max_seq_length"]
+            if "max_steps" in kwargs and kwargs["max_steps"] is None:
+                kwargs["max_steps"] = -1
+                kwargs.setdefault("num_train_epochs", 3)
             if "num_train_epochs" in kwargs and "max_steps" not in kwargs:
                 kwargs["max_steps"] = -1
 
@@ -2407,6 +2418,24 @@ else:
         from .import_fixes import fix_transformers_deepseek_v41_native as _fix_dsv41
         _fix_dsv41()
         del _fix_dsv41
+    except Exception:
+        pass
+    try:
+        from .import_fixes import patch_trainer_max_steps_none as _patch_max_steps_none
+        _patch_max_steps_none()
+        del _patch_max_steps_none
+    except Exception:
+        pass
+    try:
+        from .import_fixes import patch_align_special_tokens_baked_eos as _patch_baked_eos
+        _patch_baked_eos()
+        del _patch_baked_eos
+    except Exception:
+        pass
+    try:
+        from .import_fixes import patch_trainer_torchao_block_size as _patch_torchao_block_size
+        _patch_torchao_block_size()
+        del _patch_torchao_block_size
     except Exception:
         pass
     try:

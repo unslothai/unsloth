@@ -232,7 +232,6 @@ _HOSTILE = [
 
 @pytest.mark.parametrize("label,filename,forbidden", _HOSTILE, ids = [c[0] for c in _HOSTILE])
 def test_no_control_or_format_character_reaches_the_prompt(rag_conn, label, filename, forbidden):
-    """Zero-width/bidi characters defeat quoting and can rewrite the prompt (CVE-2021-42574)."""
     _doc(rag_conn, "project_p1", "d1", filename)
     out = _nudge({"project_id": "p1"})
     assert forbidden not in out, f"{label}: {forbidden!r} survived into {out!r}"

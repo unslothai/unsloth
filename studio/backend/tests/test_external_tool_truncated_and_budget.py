@@ -472,3 +472,39 @@ def test_an_intent_that_asks_the_user_for_a_go_ahead_is_not_nudged(executed):
     _run(transport, nudge_tool_calls = True)
     assert len(transport.requests) == 1
     assert executed == []
+
+
+def test_an_intent_that_asks_for_a_go_ahead_without_a_question_mark_is_not_nudged(executed):
+    transport = FakeTransport(
+        [
+            [
+                _sse(
+                    {
+                        "content": "I'll update every stack. Let me know if you'd like me to go ahead."
+                    }
+                ),
+                _sse(finish = "stop"),
+                _DONE,
+            ],
+            [_sse({"content": "Updating now."}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    _run(transport, nudge_tool_calls = True)
+    assert len(transport.requests) == 1
+    assert executed == []
+
+
+def test_an_intent_that_waits_for_the_user_is_not_nudged(executed):
+    transport = FakeTransport(
+        [
+            [
+                _sse({"content": "I'll update every stack. Let me know and I'll apply them."}),
+                _sse(finish = "stop"),
+                _DONE,
+            ],
+            [_sse({"content": "Updating now."}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    _run(transport, nudge_tool_calls = True)
+    assert len(transport.requests) == 1
+    assert executed == []

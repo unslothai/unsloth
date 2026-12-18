@@ -487,7 +487,10 @@ def _int8_auto_memory_reason(
     if size is None:
         return "the checkpoint size is unknown"
     try:
-        free, _ = torch.cuda.mem_get_info(device)
+        from ._utils import capped_cuda_free_bytes
+
+        # Card-wide free ignores set_per_process_memory_fraction; the allocator OOMs at the cap.
+        free = capped_cuda_free_bytes(device)
     except Exception:
         return "free GPU memory is unknown"
     if size > _AUTO_16BIT_FREE_FRACTION * free:
@@ -1253,6 +1256,10 @@ def _dense_weight(module):
 def _dequantize_onthefly_(module):
     """Turn an on-the-fly FP4 layer into a plain nn.Linear holding the weight it decodes to (PEFT merge_and_unload,
     PiSSA / OLoRA / LoftQ inits). compressed-tensors' decompressor skips modules without a quantization scheme."""
+    if "_unsloth_fp8_lora" in module.__dict__:
+        # The int8 base decodes packed codes and may offload weight_packed to host RAM; restore and detach first.
+        from unsloth.kernels.fp8_lora import detach_fp8_lora_base
+        detach_fp8_lora_base(module)
     with torch.inference_mode(False), torch.no_grad():
         W = _dense_weight(module)
     for name in ("forward", "dequantize_"):

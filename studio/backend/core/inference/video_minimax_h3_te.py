@@ -479,6 +479,7 @@ def load_h3_quantized_text_encoder(
     cache_dir: Optional[str] = None,
     local_base: Optional[str] = None,
     local_files_only: bool = False,
+    cancel_event: Optional[Any] = None,
     logger: Any = None,
 ) -> Optional[Any]:
     """Loads with local_files_only so a reload after eviction never re-downloads; stays on CPU since enable_auto_cpu_offload owns placement; None on any problem."""
@@ -501,6 +502,7 @@ def load_h3_quantized_text_encoder(
             filename,
             hf_token,
             cache_dir = cache_dir,
+            cancel_event = cancel_event,
             # Pinned to cache_dir alone, a moved cache folder would re-pull 27 GB.
             reuse_other_cache_root = True,
             local_files_only = local_files_only,
@@ -636,6 +638,10 @@ def load_h3_quantized_text_encoder(
             )
         return encoder
     except Exception as exc:  # noqa: BLE001 -- fall back to the released bfloat16 encoder
+        if (cancel_event is not None and cancel_event.is_set()) or (
+            isinstance(exc, RuntimeError) and str(exc) == "Cancelled"
+        ):
+            raise
         if logger is not None:
             logger.warning(
                 "video.h3_te_quant: hosted %s conditioner unusable (%s); "

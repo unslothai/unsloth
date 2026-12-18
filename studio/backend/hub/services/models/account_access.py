@@ -17,9 +17,10 @@ from collections import deque
 from concurrent.futures import Future
 from datetime import datetime, timezone
 from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from functools import wraps
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Iterable, Optional
 
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse
@@ -138,14 +139,45 @@ def media_generation(modality: str):
 
 
 _generation_holders: dict[str, list[str]] = {}
+# Requests sharing a slot holder's call (a coalesced image batch renders every member under the leader's slot):
+# (account, stopped) per member, counted as holders until stopped, so the leader cannot unload or evict under them.
+_generation_riders: dict[str, list[tuple[str, Callable[[], bool]]]] = {}
+_slot_riders: ContextVar[tuple] = ContextVar("media_slot_riders", default = ())
+
+
+@contextmanager
+def slot_riders(riders: Iterable[tuple[Optional[str], Callable[[], bool]]]):
+    """Bind the members of the call about to take a generation slot; ``media_generation_slot`` registers them."""
+    token = _slot_riders.set(tuple(riders))
+    try:
+        yield
+    finally:
+        _slot_riders.reset(token)
+
+
+def _holders_locked(modality: str) -> list[str]:
+    """Call with ``_generation_lock`` held: the slot holders and the live riders of their calls."""
+    holders = _generation_holders.get(modality)
+    if not holders:
+        return []
+    riders = [account for account, stopped in _generation_riders.get(modality, ()) if not stopped()]
+    return holders + riders
 
 
 @contextmanager
 def media_generation_slot(modality: str):
     """Entered only with the slot held, so a queued request is not the running one."""
     account_id = current_account_id()
+    riders = []
+    if os.environ.get("UNSLOTH_IMAGE_BATCH_RIDER_GUARD", "1") != "0":
+        riders = [
+            (account, stopped)
+            for account, stopped in _slot_riders.get()
+            if account is not None and account != account_id
+        ]
     with _generation_lock:
         _generation_holders.setdefault(modality, []).append(account_id)
+        _generation_riders.setdefault(modality, []).extend(riders)
     try:
         yield
     finally:
@@ -155,6 +187,18 @@ def media_generation_slot(modality: str):
                 holders.remove(account_id)
             if not holders:
                 _generation_holders.pop(modality, None)
+            tracked = _generation_riders.get(modality) or []
+            for rider in riders:
+                if rider in tracked:
+                    tracked.remove(rider)
+            if not tracked:
+                _generation_riders.pop(modality, None)
+
+
+def foreign_slot_holders(modality: str, account_id: Optional[str]) -> bool:
+    """Another account holds ``modality``'s slot or rides the call holding it."""
+    with _generation_lock:
+        return any(holder != account_id for holder in _holders_locked(modality))
 
 
 def tracked_generation_account() -> Optional[str]:
@@ -172,13 +216,14 @@ def generation_is_mine(modality: str) -> bool:
         return bool(_generation_accounts.get(modality, {}).get(account_id))
 
 
-def generation_is_foreign(modality: str) -> bool:
+def generation_is_foreign(modality: str, riders: bool = False) -> bool:
     # account_scope, not login mode: a deactivated account's job keeps running and stays foreign.
+    # ``riders``: eviction guards only; Stop and progress still key on the slot holder (a leader keeps its own view).
     if account_scope() is None:
         return False
     account_id = current_account_id()
     with _generation_lock:
-        holders = _generation_holders.get(modality)
+        holders = _holders_locked(modality) if riders else _generation_holders.get(modality)
         if holders:
             return any(holder != account_id for holder in holders)
         return any(
@@ -192,12 +237,11 @@ def foreign_media_generations(account_id: str) -> int:
     total = 0
     with _generation_lock:
         for modality, counts in _generation_accounts.items():
-            holders = _generation_holders.get(modality)
-            if holders:
+            if _generation_holders.get(modality):
                 continue
             total += sum(count for account, count in counts.items() if account != account_id)
-        for holders in _generation_holders.values():
-            total += sum(1 for holder in holders if holder != account_id)
+        for modality in _generation_holders:
+            total += sum(1 for holder in _holders_locked(modality) if holder != account_id)
     # sys.modules, not an import: no job is in flight before (or while) its module loads.
     video = sys.modules.get("core.inference.video")
     total += sum(1 for holder in _video_holders(video) if holder != account_id)

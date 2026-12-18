@@ -11,6 +11,8 @@ from urllib.parse import quote
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, field_validator
 
+from utils.first_token_timeout import MAX_MINUTES as FIRST_TOKEN_MAX_MINUTES
+
 ProviderApiType = Literal["chat_completions", "responses", "systemone"]
 ProviderCompactionMode = Literal["summary", "rolling", "checkpoint"]
 
@@ -235,7 +237,20 @@ class ExtraHeadersMixin(BaseModel):
         return normalize_provider_extra_headers(value)
 
 
-class ProviderCreate(ExtraHeadersMixin, AutoCompactPercentMixin):
+class FirstTokenTimeoutMixin(BaseModel):
+    first_token_timeout_minutes: Optional[int] = Field(
+        None,
+        strict = True,
+        ge = 0,
+        le = FIRST_TOKEN_MAX_MINUTES,
+        description = (
+            "How long this connection may wait for its first token, in minutes (0 = Unlimited); "
+            "null uses Settings → Chat → First-token waiting limit"
+        ),
+    )
+
+
+class ProviderCreate(ExtraHeadersMixin, AutoCompactPercentMixin, FirstTokenTimeoutMixin):
     """Request to create a saved provider configuration."""
 
     api_type: ProviderApiType = "chat_completions"
@@ -301,7 +316,7 @@ class ProviderCreate(ExtraHeadersMixin, AutoCompactPercentMixin):
     )
 
 
-class ProviderUpdate(ExtraHeadersMixin, AutoCompactPercentMixin):
+class ProviderUpdate(ExtraHeadersMixin, AutoCompactPercentMixin, FirstTokenTimeoutMixin):
     """Request to update a saved provider configuration."""
 
     api_type: Optional[ProviderApiType] = None
@@ -411,6 +426,10 @@ class ProviderResponse(BaseModel):
         None,
         description = "Configured auto-compact trigger for this connection, in tokens",
     )
+    first_token_timeout_minutes: Optional[int] = Field(
+        None,
+        description = "Configured first-token waiting limit for this connection, in minutes",
+    )
     auto_compact_percent: Optional[int] = Field(
         None,
         description = "Configured auto-compact share of the model's window, in percent",
@@ -464,6 +483,11 @@ class ProviderSpeechModelInfo(BaseModel):
     id: str
     max_speed: float
     shutdown_date: Optional[str] = None
+
+
+class ProviderVoiceInfo(BaseModel):
+    id: str = Field(..., description = "What to send as `voice` in /audio/speech")
+    name: str = Field(..., description = "How the connection names the voice")
 
 
 class ProviderModelCapabilityInfo(BaseModel):

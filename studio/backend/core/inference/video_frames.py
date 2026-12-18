@@ -16,6 +16,16 @@ _FINITE_SLICE_ELEMS = 16 << 20
 NONFINITE_CHECK_ENV = "UNSLOTH_VIDEO_NONFINITE_CHECK"
 
 
+def default_video_track(container: Any, switch: str) -> int:
+    videos = container.streams.video
+    if len(videos) > 1 and os.environ.get(switch, "1") != "0":
+        for index, stream in enumerate(videos):
+            flags = getattr(stream, "disposition", 0) or 0
+            if getattr(flags, "value", flags) & 1:  # AV_DISPOSITION_DEFAULT
+                return index
+    return 0
+
+
 def device_uint8(frames: Any, prepare: Any = None) -> Optional[Any]:
     """(F, C, H, W) float frames in [0, 1] -> CPU uint8 (F, H, W, C); None when the fast path does not apply.
     ``prepare(piece, start)`` maps each raw slice first, keeping float temporaries slice-sized."""
@@ -207,7 +217,7 @@ def _frame_wise_prepare(proc: Any, postprocess: Any, frames: Any, kwargs: dict) 
 
 
 @contextlib.contextmanager
-def uint8_video_frames(pipe: Any) -> Iterator[None]:
+def uint8_video_frames(pipe: Any, *, row_cancelled: Any = None) -> Iterator[None]:
     """While active, ``pipe.video_processor``'s np / pil ``postprocess_video`` returns CPU uint8 (B, F, H, W, C), and
     refuses a float clip holding NaN / inf (any output type) with ``NonFiniteFramesError``."""
     proc = getattr(pipe, "video_processor", None)
@@ -236,8 +246,15 @@ def uint8_video_frames(pipe: Any) -> Iterator[None]:
         ):
             return original(video, output_type, **kwargs)
         rows = video.shape[0]
+        # Rows stopped mid-denoise were not decoded (video_batch.per_row_decode): zero rows the export discards.
+        from .video_batch import _cancelled_rows
+
+        cancelled = _cancelled_rows(row_cancelled, rows)
+        has_cancelled = any(cancelled)
         joined = None
         for batch in range(rows):
+            if cancelled[batch]:
+                continue
             # "pt" stops right after the denormalize the np / pil paths apply, on the same view they use.
             frames = video[batch].permute(1, 0, 2, 3)
             prepare = _frame_wise_prepare(proc, postprocess, frames, kwargs)
@@ -252,7 +269,8 @@ def uint8_video_frames(pipe: Any) -> Iterator[None]:
                 return clip.unsqueeze(0)
             # Copy rows as they land (device_uint8 synced): torch.stack kept every pinned clip alive at once.
             if joined is None:
-                joined = torch.empty((rows, *clip.shape), dtype = clip.dtype, device = "cpu")
+                alloc = torch.zeros if has_cancelled else torch.empty
+                joined = alloc((rows, *clip.shape), dtype = clip.dtype, device = "cpu")
             if joined.shape[1:] != clip.shape:
                 raise RuntimeError("Video clips in one batch must have the same shape")
             joined[batch].copy_(clip)
