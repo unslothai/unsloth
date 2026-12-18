@@ -117,7 +117,6 @@ PROFILES = {
     },
     "txt32_mmap": {"cpus": 32, "phys": 16, "disable_vision": True, "load_mode": "mmap"},
     "rows_txt16": {"cpus": 16, "phys": 16, "disable_vision": True, "qsa_rows": True},
-    # libllama with the big-ubatch pins (QSA all-fit fix, Inkling 2 slots without the KQ mask).
     "bigub": {"bigub_lib": True},
     "bigub_rows": {"bigub_lib": True, "qsa_rows": True},
     "bigub_off": {
@@ -568,7 +567,6 @@ def run_group(group, group_cells, models_dir, workdir, jobs):
     from core.inference import llama_cpp as L
 
     if os.environ.get("LAUNCH_PLAN_LOG_LEVEL") == "INFO":
-        # Studio logs through structlog; mirror its info lines into studio.log.
         _std = logging.getLogger("studio")
         L.logger.info = lambda msg, *a, **k: _std.info(str(msg) % a if a else str(msg))
     from core.inference import cpu_quota as CQ
@@ -891,7 +889,6 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._lib_reads_env = lambda d, g, name, *a, **k: name in _bigub_names or _bigub_reads(
             d, g, name, *a, **k
         )
-        # The r15 prebuilt carries Inkling 2's multi-slot reserve and its banded-position fix.
         L._llama_lib_has_multi_seq_dense = lambda *a, **k: True
         L._llama_lib_has_banded_pos = lambda *a, **k: True
     if prof.get("kvr_lib"):

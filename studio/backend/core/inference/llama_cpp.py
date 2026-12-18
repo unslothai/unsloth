@@ -7302,14 +7302,12 @@ def _llama_lib_has_qsa_kv_rows(lib_dir: Path, env: Optional[Mapping[str, str]] =
     return _lib_dir_matches(lib_dir, _LLAMA_LIB_GLOBS, _QSA_KV_ROWS_RE)
 
 
-# unslothai/llama.cpp (multi-slot Inkling 2): per-cell keys, not the KQ mask; UNSLOTH_INKLING_CAUSAL_SEQS=off keeps it.
+# unslothai/llama.cpp (multi-slot Inkling 2): per-cell keys, not the KQ mask.
 _INKLING2_CAUSAL_SEQS_ENV = "LLAMA_INKLING_BANDED_CAUSAL_SEQS"
 _INKLING_CAUSAL_SEQS_SWITCH_ENV = "UNSLOTH_INKLING_CAUSAL_SEQS"
 
 
 def _inkling2_causal_seqs(binary: Optional[str], env: Optional[Mapping[str, str]] = None) -> bool:
-    """Whether an Inkling 2 launch drops the full-attention KQ mask over several slots: a user-set
-    LLAMA_INKLING_BANDED_CAUSAL_SEQS decides (atoi-parsed), else on if libllama reads it and the switch is not off."""
     env = os.environ if env is None else env
     if _INKLING2_CAUSAL_SEQS_ENV in env:
         match = re.match(r"\s*[+-]?\d+", str(env.get(_INKLING2_CAUSAL_SEQS_ENV) or ""))
@@ -10781,8 +10779,7 @@ _CTX_OVERRIDE_ENVS = ("LLAMA_ARG_CTX_SIZE", "LLAMA_ARG_FIT_CTX", "LLAMA_ARG_KV_U
 _QSA_POOL_RESERVE_UNSHARED_ENV = "LLAMA_QSA_POOL_RESERVE_UNSHARED"
 
 
-# unslothai/llama.cpp#684 all-fit fix: the qwen4exp indexer scores in token chunks, not f16/f32 [n_pool, ub] tensors.
-# Only the fix reads LLAMA_QSA_COMPACT_ALLFIT, so that name marks it. UNSLOTH_QWEN4_QSA_COMPACT=off keeps dense.
+# unslothai/llama.cpp#684 all-fit fix (chunked indexer scoring); only it reads LLAMA_QSA_COMPACT_ALLFIT.
 _QSA_COMPACT_INDEXER_ENV = "LLAMA_QSA_COMPACT_INDEXER"
 _QSA_COMPACT_ALLFIT_ENV = "LLAMA_QSA_COMPACT_ALLFIT"
 _QWEN4_QSA_COMPACT_ENV = "UNSLOTH_QWEN4_QSA_COMPACT"
@@ -10802,7 +10799,6 @@ def _qsa_compact_indexer(binary: Optional[str], env: Optional[Mapping[str, str]]
         return False
 
 
-# MoE expert reduce in place on CUDA (as on CPU) saves an activation; UNSLOTH_MOE_REDUCE_INPLACE=off keeps it.
 _CUDA_MOE_REDUCE_INPLACE_ENV = "GGML_CUDA_MOE_REDUCE_INPLACE"
 _MOE_REDUCE_INPLACE_SWITCH_ENV = "UNSLOTH_MOE_REDUCE_INPLACE"
 
@@ -27881,7 +27877,6 @@ class LlamaCppBackend:
             ratio = int(ratios or 0)
         if ratio <= 0:
             return 0
-        # Compact indexer: only a score chunk, at least ub / 24 tokens (qsa_score_chunk_tokens), grows with ub.
         ub_rate = ub // 6 if getattr(self, "_qsa_compact", False) else 6 * ub
         per_slot = (
             -(-(ub_rate + 4 * key_len + 4) // ratio) + 4 + self._QSA_CTX_COMPUTE_SLACK_PER_SLOT
@@ -27897,7 +27892,6 @@ class LlamaCppBackend:
             extra += 2 * ub
         return extra
 
-    # Pinned so the MTP draft's prompt graph (~0.15 MiB per ub token) stays small as the target's ub grows.
     _QWEN4_PINNED_DRAFT_N_UBATCH = 512
 
     def _qwen4_pinned_draft_n_ubatch(
@@ -28017,7 +28011,6 @@ class LlamaCppBackend:
     _INKLING2_BANDED_POS_MASK_BYTES = 2
     _INKLING2_CAUSAL_SEQS_KEY_BYTES = 4
     _INKLING2_BANDED_POS_BYTES_PER_UB = 160 * 1024
-    # causal_seqs: 61 KiB per ub token past the flat estimate (5090, ub 1024), plus margin.
     _INKLING2_CAUSAL_SEQS_BYTES_PER_UB = 96 * 1024
     # Metal indexed-bias FA (#626): bytes per cell per ub token.
     _INKLING2_METAL_INDEXED_BYTES = 32
@@ -38257,7 +38250,6 @@ class LlamaCppBackend:
                                 )
                                 and _target_placements
                             ):
-                                # Pinned: context first; fewer slots win if they reach more context than the shrink.
                                 _n, _ctx_c, _budget_c, _ckpts_c = _target_placements[0]
                                 _best = max(
                                     (
@@ -42151,7 +42143,6 @@ class LlamaCppBackend:
                             )
                             _res_step = 256
                             if _res_pinned:
-                                # Floor: today's context, the largest the pre-pin pricing fits in the pinned footprint.
                                 _effective_ubatch = _pre_raise[2]
                                 with self._big_ubatch_pins_off():
                                     _lo_i, _hi_i = 0, effective_ctx // _res_step + 1
@@ -42165,7 +42156,6 @@ class LlamaCppBackend:
                                         else:
                                             _hi_i = _mid
                                 _res_today_ctx = min(effective_ctx, _lo_i * _res_step)
-                                # Far below: today's plan had fewer slots, so it is no floor.
                                 if (
                                     _res_today_ctx
                                     < effective_ctx * _RESIDENT_MOE_UBATCH_PINNED_TODAY_SHARE
@@ -42228,7 +42218,6 @@ class LlamaCppBackend:
                                     _res_kept = True
                                     break
                                 if not _res_kept:
-                                    # Nothing fits: Inkling 2 drops its keys (1.4-2.1% prompt speed at ub 512, 4090).
                                     n_ubatch = _res_target
                                     _effective_ubatch = _ubatch_for_slots(n_parallel)
                                     _res_fits = False
@@ -45204,7 +45193,6 @@ class LlamaCppBackend:
                     and self._mtp_draft_gpu_backend(binary) == "cuda"
                 ):
                     spec_flags.extend(["--spec-draft-n-ubatch", "128"])
-                # Priced in mtp_overhead_fn: the MTP head keeps ub 512 under a raised target micro-batch.
                 _q4_draft_ub = (
                     self._qwen4_pinned_draft_n_ubatch(server_caps, extra_args, os.environ)
                     if self._speculative_type == "draft-mtp" and "--model-draft" not in spec_flags
@@ -47930,7 +47918,6 @@ class LlamaCppBackend:
                                 _CUDA_MOE_REDUCE_INPLACE_ENV,
                                 _MOE_REDUCE_INPLACE_SWITCH_ENV,
                             )
-                        # Priced by _inkling2_banded_pos_reserve_bytes; llama.cpp engages it for several slots only.
                         if (
                             getattr(self, "_architecture", None) in _INKLING2_ARCHS
                             and getattr(self, "_inkling2_seqs", False)
