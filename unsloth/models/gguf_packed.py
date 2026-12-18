@@ -1131,7 +1131,7 @@ def _gguf_int8_auto_class_ok(device, model = None):
 
 def _gguf_int8_auto_hidden_ok(device, model = None):
     """Auto converts only models at least kernels.min_hidden(device) wide, as the 16-bit int8 LoRA base does: narrower
-    ones (Qwen3-0.6B, hidden 1024) measured slower than the packed 16-bit path and add the codes' byte per weight.
+    ones (Qwen3-0.6B, hidden 1024) gained no step time over the packed 16-bit path and add the codes' byte per weight.
     An unknown width is not refused."""
     try:
         from .float8_training import _model_hidden_size
