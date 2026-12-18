@@ -1899,6 +1899,7 @@ def _scheduler_step_progress(
     *,
     check_h3_boundaries: bool = False,
 ):
+    """Wraps scheduler.step (restored on any exit): on_step cancels before it, on_step_done after; H3 also checks at set_timesteps and after each step."""
     scheduler = pipe.scheduler
     original = scheduler.step
     count = {"n": 0}
