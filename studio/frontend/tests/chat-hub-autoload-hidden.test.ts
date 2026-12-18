@@ -4,107 +4,71 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  chatRouteKey,
   inHubAutoLoadChat,
-  rekeyedHubAutoLoadChat,
-  shownHubAutoLoadChat,
-} from "../src/features/chat/utils/held-hub-auto-load.ts";
+} from "../src/features/chat/utils/hub-auto-load-chat.ts";
 
-const drafts = { implicitKey: "single:implicit:n1", projectNonce: "p1" };
-const savedA = shownHubAutoLoadChat({ mode: "single", threadId: "a" }, drafts);
-const savedB = shownHubAutoLoadChat({ mode: "single", threadId: "b" }, drafts);
-const bareDraft = shownHubAutoLoadChat({ mode: "single" }, drafts);
-
-function shown(
-  chat: ReturnType<typeof shownHubAutoLoadChat>,
-  runtimeThreadId: string | null,
-  extra: { active?: boolean; contextKey?: string } = {},
-) {
-  return {
-    ...chat,
-    runtimeThreadId,
-    active: extra.active ?? true,
-    contextKey: extra.contextKey ?? "",
-  };
-}
-
-const pickInA = { ...savedA, contextKey: "single|a||" };
-const pickInDraft = { ...bareDraft, contextKey: "single|__LOCALID_tmp||" };
-
-test("names saved chats by thread and drafts by their route", () => {
-  assert.deepEqual(savedA, { chatId: "thread:a", threadId: "a" });
-  assert.deepEqual(bareDraft, { chatId: "single:implicit:n1", threadId: null });
-  assert.deepEqual(
-    shownHubAutoLoadChat({ mode: "single", newThreadNonce: "x" }, drafts),
-    { chatId: "new:x", threadId: null },
-  );
-  assert.deepEqual(
-    shownHubAutoLoadChat({ mode: "project", projectId: "proj" }, drafts),
-    { chatId: "project:proj:p1", threadId: null },
-  );
-  assert.deepEqual(shownHubAutoLoadChat({ mode: "compare" }, drafts), {
-    chatId: null,
-    threadId: null,
-  });
+test("names the chat by its route, the thread winning over the project it is in", () => {
+  assert.equal(chatRouteKey({ thread: "a" }), "thread:a");
+  assert.equal(chatRouteKey({ thread: "a", project: "p" }), "thread:a");
+  assert.equal(chatRouteKey({ new: "n1" }), "new:n1");
+  assert.equal(chatRouteKey({ project: "p" }), "project:p");
+  assert.equal(chatRouteKey({ compare: "c" }), "compare:c");
+  assert.equal(chatRouteKey({}), "chat");
 });
 
-test("a hidden Chat holds the load", () => {
+test("loads when the user is back in the saved chat that picked it", () => {
+  const pick = { route: "thread:a", threadId: "a" };
+  assert.equal(inHubAutoLoadChat(pick, "thread:a"), true);
+});
+
+test("a project chat reopened without its project still matches", () => {
+  const pick = {
+    route: chatRouteKey({ thread: "a", project: "p" }),
+    threadId: "a",
+  };
+  assert.equal(inHubAutoLoadChat(pick, chatRouteKey({ thread: "a" })), true);
+});
+
+test("never loads in another chat", () => {
   assert.equal(
-    inHubAutoLoadChat(pickInA, shown(savedA, "a", { active: false })),
+    inHubAutoLoadChat({ route: "thread:a", threadId: "a" }, "thread:b"),
+    false,
+  );
+  // A blank chat's pick, then a saved chat opened instead.
+  assert.equal(
+    inHubAutoLoadChat({ route: "chat", threadId: null }, "thread:b"),
+    false,
+  );
+  assert.equal(
+    inHubAutoLoadChat({ route: "chat", threadId: "tmp" }, "thread:b"),
+    false,
+  );
+  assert.equal(
+    inHubAutoLoadChat({ route: "new:n1", threadId: null }, "new:n2"),
     false,
   );
 });
 
-test("loads once both the route and the runtime are back on the saved chat", () => {
-  assert.equal(inHubAutoLoadChat(pickInA, shown(savedA, "a")), true);
-  // The runtime restores the open thread a render after Chat is shown again.
-  assert.equal(inHubAutoLoadChat(pickInA, shown(savedA, null)), false);
-});
-
-test("never loads in another chat while the runtime still holds the picking one", () => {
-  // Kept while a reply runs, or a download finishing just after chat B opened.
-  assert.equal(inHubAutoLoadChat(pickInA, shown(savedB, "a")), false);
-});
-
-test("a project chat matches by thread whatever its context key", () => {
+test("a blank chat's pick loads when that blank chat is shown again", () => {
   assert.equal(
-    inHubAutoLoadChat(
-      { ...savedA, contextKey: "project|a||proj" },
-      shown(savedA, "a", { contextKey: "single|a||" }),
-    ),
+    inHubAutoLoadChat({ route: "chat", threadId: "tmp" }, "chat"),
     true,
   );
 });
 
-test("a pick on a blank chat loads when that draft is shown again", () => {
-  // The draft's runtime thread is discarded on leaving; the route key stays.
-  assert.equal(inHubAutoLoadChat(pickInDraft, shown(bareDraft, null)), true);
-});
-
-test("a pick on a blank chat never loads in a saved chat", () => {
-  assert.equal(inHubAutoLoadChat(pickInDraft, shown(savedB, null)), false);
-  assert.equal(inHubAutoLoadChat(pickInDraft, shown(savedB, "b")), false);
-});
-
-test("a pick follows its draft once the draft is saved", () => {
-  const saved = new Map([[bareDraft.chatId as string, savedA]]);
-  const rekeyed = {
-    ...rekeyedHubAutoLoadChat(pickInDraft, saved),
-    contextKey: pickInDraft.contextKey,
-  };
-  assert.equal(inHubAutoLoadChat(rekeyed, shown(savedA, "a")), true);
-  assert.equal(inHubAutoLoadChat(rekeyed, shown(bareDraft, null)), false);
-  assert.deepEqual(rekeyedHubAutoLoadChat(pickInA, saved), pickInA);
-});
-
-test("a view that names no chat falls back to the context key", () => {
-  const pick = { chatId: null, threadId: null, contextKey: "compare|||" };
-  const compare = shownHubAutoLoadChat({ mode: "compare" }, drafts);
+test("a draft's pick follows the draft to the thread its first save routes it to", () => {
+  // The draft's thread is saved under the id it had when the quant was picked.
   assert.equal(
-    inHubAutoLoadChat(pick, shown(compare, null, { contextKey: "compare|||" })),
+    inHubAutoLoadChat({ route: "chat", threadId: "x" }, "thread:x"),
     true,
   );
   assert.equal(
-    inHubAutoLoadChat(pick, shown(compare, null, { contextKey: "other" })),
-    false,
+    inHubAutoLoadChat({ route: "new:n1", threadId: "x" }, "thread:x"),
+    true,
+  );
+  assert.equal(
+    inHubAutoLoadChat({ route: "project:p", threadId: "x" }, "thread:x"),
+    true,
   );
 });
