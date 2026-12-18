@@ -189,13 +189,12 @@ def h3_process_held_host_bytes() -> int:
     return (fields["RssAnon"] + fields["RssShmem"]) * 1024
 
 
-# Kill switch: "0" stops crediting clean mapped page cache in the cgroup headroom.
+# "0" restores the uncredited cgroup headroom.
 H3_HOST_GUARD_CREDIT_MAPPED_ENV = "UNSLOTH_H3_HOST_GUARD_CREDIT_MAPPED"
 
 
 def h3_host_capacity_bytes() -> int:
-    """Usable host RAM plus memory this process and render hold, capped at the cgroup limit. Clean mapped pages count
-    as reclaimable (the floor excludes the mmap'd checkpoint), else MGLRU list moves flip the reading."""
+    """Clean mapped pages count as reclaimable, else MGLRU list moves flip the reading."""
     import psutil
     from utils import host_memory
 

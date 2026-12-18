@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 video's host-RAM preflight inside a capped cgroup: clean mapped page cache (the mmap'd checkpoint) is
-reclaimable whether MGLRU has it on the active or the inactive list, so the capacity must not flip with the lists."""
-
 import sys
 import types
 from pathlib import Path
@@ -22,8 +19,6 @@ CREDIT_ENV = getattr(vmh3, "H3_HOST_GUARD_CREDIT_MAPPED_ENV", "UNSLOTH_H3_HOST_G
 
 
 def _container(tmp_path, monkeypatch, *, mapped_active: bool):
-    """A 45 GiB container (a "48 GB" Vast box) at a render: 22 GiB anon + 10 GiB shmem held by Studio, 10 GiB of
-    checkpoint page cache, 8 GiB of it mapped, 1 GiB kernel. Only the LRU list of the mapped pages differs."""
     root = tmp_path / "cgroup"
     root.mkdir()
     (root / "memory.max").write_text(str(45 * GIB))
@@ -48,7 +43,6 @@ def _container(tmp_path, monkeypatch, *, mapped_active: bool):
 
 
 def _shortfall():
-    # The default Auto load (hosted int8 conditioner streamed, int8 denoiser in one host copy): the 40 GB floor.
     from core.inference.video_minimax_h3_te import H3_TE_QUANT_RESIDENT_GB
     return vmh3.h3_host_ram_shortfall(
         24.0,
@@ -85,6 +79,6 @@ def test_a_container_that_really_is_short_is_still_refused(tmp_path, monkeypatch
     monkeypatch.delenv(CREDIT_ENV, raising = False)
     monkeypatch.delenv(vmh3.H3_HOST_GUARD_HELD_ENV, raising = False)
     _container(tmp_path, monkeypatch, mapped_active = False)
-    (tmp_path / "cgroup" / "memory.max").write_text(str(int(29.8 * GIB)))  # the 32 GB Vast box
+    (tmp_path / "cgroup" / "memory.max").write_text(str(int(29.8 * GIB)))
     assert vmh3.h3_host_capacity_bytes() <= int(29.8 * GIB)
     assert _shortfall() is not None
