@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-# tao forces Wayland CSD only for windows created undecorated; a later set_decorations(false) leaves KWin's frame.
-# Windows creates the main window undecorated to avoid changing its frame after native state restoration.
+# Created undecorated, not set_decorations(false) later: tao forces Wayland CSD only at creation (KWin keeps
+# its frame otherwise), and on Windows a frame change after the saved size is restored grows it per launch (#24247).
 
 import json
 from pathlib import Path

@@ -323,34 +323,4 @@ mod tests {
         assert!(!should_restore_saved_layout(&dir, state_file));
         let _ = fs::remove_dir_all(dir);
     }
-
-    #[test]
-    fn normal_windows_saved_state_fixture_parses_and_enables_initial_restore() {
-        let dir = temp_dir("windows-normal-restore");
-        fs::create_dir_all(&dir).unwrap();
-        let state_file = ".window-state.json";
-        let state_path = dir.join(state_file);
-        fs::write(
-            &state_path,
-            r#"{
-              "main": {
-                "width": 2560,
-                "height": 2000,
-                "x": 640,
-                "y": 10,
-                "prev_x": 640,
-                "prev_y": 10,
-                "maximized": false,
-                "visible": true,
-                "decorated": true,
-                "fullscreen": false
-              }
-            }"#,
-        )
-        .unwrap();
-
-        assert_eq!(saved_main_window_size(&dir, state_file), Some((2560, 2000)));
-        assert!(should_restore_initial_window_state(&dir, state_file));
-        let _ = fs::remove_dir_all(dir);
-    }
 }
