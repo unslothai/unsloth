@@ -3631,8 +3631,7 @@ _CFG_MINUS_ONE_FAMILIES = ("z-image", "krea-2")
 
 
 def _qwen_nfc_prompt(state: Any, text: Optional[str]) -> Optional[str]:
-    """sd.cpp's embedded Qwen2 tokenizer skips the NFC normalizer every Qwen tokenizer.json declares, so a decomposed
-    paste gets other token ids. An external tokenizer.json applies its own. UNSLOTH_SD_CPP_QWEN_NFC=0 disables."""
+    """sd.cpp's embedded tokenizer skips the NFC step; external tokenizer.json files apply their own."""
     if not text or state.files.tokenizer or os.environ.get("UNSLOTH_SD_CPP_QWEN_NFC") == "0":
         return text
     encoders = getattr(state.family, "sd_cpp_text_encoders", None) or ()

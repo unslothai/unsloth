@@ -881,7 +881,7 @@ def test_generate_qwen_passes_sampling_args():
     assert "--flow-shift" in (kw.get("extra_args") or [])
 
 
-# Edit-only families need an input image to generate: their prompt helper is checked directly below.
+# Edit-only families need an input image to generate: see test_native_qwen_nfc_edit_families.
 QWEN_TOKENIZER_FAMILIES = [
     "qwen-image",
     "qwen-image-2.1",
