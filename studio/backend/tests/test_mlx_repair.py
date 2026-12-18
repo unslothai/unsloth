@@ -9,7 +9,6 @@ core.training.worker's runtime backend self-heal.
 
 from __future__ import annotations
 
-import platform
 import sys
 import threading
 from pathlib import Path
@@ -133,8 +132,9 @@ def test_zoo_mlx_pin_is_read_for_this_python_and_macos(monkeypatch):
         ("3.12", "23.6.0", "==0.32.5"),
         ("3.10", "25.5.0", "==0.32.5"),
     ):
-        monkeypatch.setattr(platform, "release", lambda: release)
-        monkeypatch.setattr(platform, "python_version_tuple", lambda: (*python.split("."), "0"))
+        # packaging >= 26.3 caches the host environment on first use.
+        monkeypatch.setitem(mr._APPLE_SILICON_MARKERS, "platform_release", release)
+        monkeypatch.setitem(mr._APPLE_SILICON_MARKERS, "python_version", python)
         assert mr._zoo_declared_specifier("mlx") == expected
     # An older zoo pins mlx only in its [mlx] extra.
     monkeypatch.setattr(

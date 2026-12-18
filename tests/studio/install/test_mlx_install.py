@@ -446,7 +446,6 @@ def test_mlx_pins_follow_the_zoo_pin_for_this_python_and_macos(
     monkeypatch, python_version, release, expected
 ):
     import importlib.metadata
-    import platform
 
     # unsloth-zoo's METADATA lines: the base pins, then the [mlx] extra's.
     monkeypatch.setattr(
@@ -459,9 +458,11 @@ def test_mlx_pins_follow_the_zoo_pin_for_this_python_and_macos(
             'mlx==0.32.5; (python_version < "3.11" or sys_platform == "darwin" and "23." in platform_release) and extra == "mlx"',
         ],
     )
-    monkeypatch.setattr(platform, "release", lambda: release)
-    monkeypatch.setattr(platform, "python_version_tuple", lambda: tuple(python_version.split(".")))
-    monkeypatch.setattr(platform, "python_version", lambda: python_version)
+    # packaging >= 26.3 caches the host environment on first use.
+    monkeypatch.setitem(stack._APPLE_SILICON_MARKERS, "platform_release", release)
+    monkeypatch.setitem(
+        stack._APPLE_SILICON_MARKERS, "python_version", python_version.rsplit(".", 1)[0]
+    )
     assert stack._mlx_pins_for_installed_zoo() == (f"mlx=={expected}", f"mlx-metal=={expected}")
 
 
