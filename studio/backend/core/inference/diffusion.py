@@ -5901,9 +5901,7 @@ class _KeyPipe:
 
 
 def _zimage_rows_spread(pipe: Any) -> bool:
-    """A Z-Image load whose batched rows can use a second card (a split placement or an armed CFG-parallel router):
-    it keeps its batched call. The Z-Image CFG split alone is not a second card: it arms on every one-card load (it
-    runs guided steps as two calls at the guidance-off batch). Unreadable: True, today's batched call."""
+    """Split placement or armed CFG-parallel router (the Z-Image CFG split arms on every one-card load, so not it)."""
     if pipe is None:
         return False
     try:
@@ -5914,8 +5912,7 @@ def _zimage_rows_spread(pipe: Any) -> bool:
 
 
 def _zimage_rows_nvidia(pipe: Any) -> bool:
-    """Z-Image rows go one per call only on an NVIDIA CUDA card (measured: RTX 4090 Linux, RTX 5090 Windows). ROCm
-    (gfx1151), MPS and CPU loads keep the batched call: no measurement there. Unreadable: False, the batched call."""
+    """Only measured on NVIDIA CUDA; ROCm, MPS and CPU keep the batched call."""
     try:
         import torch
 
@@ -21653,9 +21650,7 @@ class DiffusionBackend:
         """Multi-image FLUX.3 renders one image per call where ``request_batching`` is serial: batched rows there are
         no faster per image, compile a new batch size in the first such request, and differ from single renders.
         A batch race (idle or explicit: batch_rows > 1) keeps its rows, as it measures them.
-        Z-Image too, on a one-card load: its compiled loads capture CUDA graphs at batch 1 only, so a 4-row call ran
-        unreplayed (RTX 4090 rb4 13% below N4 at +3.6 GiB peak; RTX 5090 Windows 42% below N1). Two-card Z-Image
-        loads keep the batched call, which their CFG / row split spreads over both cards."""
+        Z-Image too, on one NVIDIA card: its CUDA graphs are captured at batch 1 only."""
         family = getattr(state, "family", None)
         zimage = getattr(family, "name", None) == "z-image"
         if not (zimage or is_flux3_family(family)) or batch_idle_race.racing():
