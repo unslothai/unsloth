@@ -148,3 +148,20 @@ def test_failed_upload_drops_the_staging_dir(monkeypatch, tmp_path):
         )
     assert made, "expected a mkdtemp staging dir"
     assert not os.path.exists(made[0]), "staging dir was left behind"
+
+
+def test_failed_local_merge_preserves_existing_destination(monkeypatch, tmp_path):
+    module = _inkling2(monkeypatch)
+    source = tmp_path / "base"
+    source.mkdir()
+    (source / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {"w": "model-00001-of-00002.safetensors"}})
+    )
+    destination = tmp_path / "local"
+    destination.mkdir()
+    sentinel = destination / "existing.txt"
+    sentinel.write_text("keep")
+
+    with pytest.raises(FileNotFoundError):
+        module.save_inkling2_merged_16bit(_model(source), None, str(destination), push_to_hub = False)
+    assert sentinel.read_text() == "keep"
