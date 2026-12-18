@@ -261,7 +261,6 @@ export function CommandPaletteSpotlight({
   const handleToggleMcp = runAndClose(async () => {
     const state = useChatRuntimeStore.getState();
     const next = !state.mcpEnabledForChat;
-    // Load the chat API only when the user requests it.
     const { setMcpEnabledForChat } = await import("@/features/chat/mcp-chat-selection");
     const current = useChatRuntimeStore.getState();
     if (current.mcpChatEpoch !== state.mcpChatEpoch ||

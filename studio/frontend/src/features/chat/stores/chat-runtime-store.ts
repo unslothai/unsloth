@@ -4594,7 +4594,6 @@ function getHydratedSettingsState(
       }
       continue;
     }
-    // Cache the installation default as usual, but keep the draft's newer app selection live.
     if (appSelectionOwnsPill(state, key)) continue;
     if (
       value !== undefined &&
@@ -7016,8 +7015,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     captureThreadScopedEdit("mcpEnabledForChat", null, enabled);
     if (enabled) captureThreadScopedEdit("deepResearchEnabled", null, false);
     set((state) => ({
-      // Independent app additions can finish in either order. Only explicit
-      // mode switches below invalidate other pending additions.
+      // No epoch bump: pending app additions can finish in any order; mode switches invalidate them.
       ...changedPills("mcpEnabledForChat", enabled),
       queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
       mcpChatServerIds: ids,

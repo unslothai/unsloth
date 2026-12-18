@@ -2797,7 +2797,7 @@ export function mcpServerScope(
   mcpPillOn = true,
 ): { mcp_server_ids?: string[] } {
   const assistant = assistantMcpServerIds(threadId);
-  // Create image can turn on MCP for one turn. Keep unrelated apps off in that case.
+  // Create-image may enable MCP for one turn; keep unrelated apps off.
   const scoped = mcpPillOn ? selected : [];
   const requested = scoped && imageServer ? [...scoped, imageServer] : scoped;
   const ids = assistant && requested ? requested.filter((id) => assistant.includes(id)) : requested ?? assistant;

@@ -460,7 +460,6 @@ def run(page, launch_log: Path, fixture: Path, token: str) -> None:
     page.unroute("**/api/mcp/servers/", hold_first_list)
     # Turning it on moves the row up out of More; look it up again wherever it sits now.
     expect(mcp_preset(page)).to_be_enabled(timeout = 10_000)
-    # The check mark belongs to this chat. Toggling it must leave the saved server enabled.
     expect(mcp_preset(page).locator("svg")).to_have_count(1)
     mcp_preset(page).click()
     expect(mcp_preset(page).locator("svg")).to_have_count(0)

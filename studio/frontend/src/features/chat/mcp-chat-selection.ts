@@ -27,8 +27,7 @@ export async function setMcpEnabledForChat(enabled: boolean): Promise<boolean> {
     state.setMcpEnabledForChat(enabled);
     return true;
   }
-  // The last unchecked app left an explicit empty scope. Both the palette and
-  // the composer must restore only apps available to this chat.
+  // An empty scope means the last app was unchecked: restore only apps this chat can use.
   try {
     const threadId = state.activeThreadId;
     const [rows, project] = await listChatMcpServers(threadId, state.activeProjectId);
@@ -36,8 +35,7 @@ export async function setMcpEnabledForChat(enabled: boolean): Promise<boolean> {
     if (current.mcpChatEpoch !== state.mcpChatEpoch ||
         current.activeProjectId !== state.activeProjectId ||
         current.mcpChatServerIds !== state.mcpChatServerIds) return false;
-    // Project allowlists may exceed the request limit. Filter first, then let
-    // selectMcpServers bound only the enabled apps that survived both restrictions.
+    // Filter first so selectMcpServers' cap counts only apps that pass both allowlists.
     const projectIds = project?.mcpServerIds;
     const assistantIds = mcpServerScope(current.activeThreadId).mcp_server_ids;
     const allowed = rows.filter((s) =>
