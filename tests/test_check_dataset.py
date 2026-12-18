@@ -442,12 +442,14 @@ class _RecordingTokenizer:
         self.eos_token = inner.eos_token
         self.name_or_path = inner.name_or_path
         self.add_special_tokens_calls = []
+        self.rendered = []
 
     def __call__(
         self,
         texts,
         add_special_tokens = True,
     ):
+        self.rendered.extend(texts)
         self.add_special_tokens_calls.append(add_special_tokens)
         return self.inner(texts, add_special_tokens = add_special_tokens)
 
@@ -508,3 +510,22 @@ def test_processor_falls_back_to_inner_chat_template():
     assert report["template"] != "none"
     assert len(report["lengths"]) == 1
     assert recording.add_special_tokens_calls == [False]
+
+
+def test_list_chat_template_uses_tool_template_for_tools_rows():
+    templates = {"default": "DEFAULT " + TEMPLATE, "tool_use": "TOOLS " + TEMPLATE}
+    tok = _bos_recording_tokenizer(
+        [{"name": name, "template": template} for name, template in templates.items()]
+    )
+    row = _chat("hi", "hello")
+    tools = [{"type": "function", "function": {"name": "weather", "parameters": {}}}]
+    training = _tokenizer(templates)
+    expected = [
+        training.apply_chat_template(row["messages"], tools = value, tokenize = False)
+        for value in (None, tools)
+    ]
+    report = check_dataset(
+        [row, dict(row, tools = tools)], tok, max_seq_length = 32, response_part = "TOOLS"
+    )
+    assert report["malformed"] == 0
+    assert tok.rendered == expected

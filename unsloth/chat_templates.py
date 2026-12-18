@@ -125,10 +125,12 @@ def _is_blank(content):
     )
 
 
-def _chat_template_text(chat_template):
+def _chat_template_text(chat_template, tools = None):
     if isinstance(chat_template, str):
         return chat_template
     if isinstance(chat_template, dict):
+        if tools and isinstance(chat_template.get("tool_use"), str):
+            return chat_template["tool_use"]
         default = chat_template.get("default")
         if isinstance(default, str):
             return default
@@ -142,9 +144,10 @@ def _chat_template_text(chat_template):
                     templates.append((entry.get("name"), template))
             elif isinstance(entry, str):
                 templates.append((None, entry))
-        for name, template in templates:
-            if name == "default":
-                return template
+        for preferred in (("tool_use", "default") if tools else ("default",)):
+            for name, template in templates:
+                if name == preferred:
+                    return template
         return "\n".join(template for _, template in templates)
     return ""
 
@@ -191,20 +194,17 @@ def _render_dataset_row(row, tokenizer):
     tools = row.get("tools")
     try:
         # get_chat_template(mapping = ...) templates read ShareGPT keys themselves.
-        chat_template = _chat_template_text(
-            getattr(tokenizer, "chat_template", None)
-            or getattr(getattr(tokenizer, "tokenizer", None), "chat_template", None)
+        tools = json.loads(tools) if isinstance(tools, str) else tools
+        raw_chat_template = getattr(tokenizer, "chat_template", None) or getattr(
+            getattr(tokenizer, "tokenizer", None), "chat_template", None
         )
+        chat_template = _chat_template_text(raw_chat_template, tools)
         if sharegpt and "'role' not in messages[0]" not in chat_template:
             roles = {"human": "user", "gpt": "assistant"}
             value = [
                 dict(m, role = roles.get(m["from"], m["from"]), content = m["value"]) for m in value
             ]
-        tools = json.loads(tools) if isinstance(tools, str) else tools
         template_kwargs = {}
-        raw_chat_template = getattr(tokenizer, "chat_template", None) or getattr(
-            getattr(tokenizer, "tokenizer", None), "chat_template", None
-        )
         if isinstance(raw_chat_template, (list, tuple)):
             template_kwargs["chat_template"] = chat_template
         text = tokenizer.apply_chat_template(
