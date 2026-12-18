@@ -17,6 +17,7 @@ import {
   completeConnectorUrl,
   discordInstallUrl,
   parseSlackCredentials,
+  connectorClientReady,
   connectorEdits,
   connectorForServer,
   connectorStatus,
@@ -103,6 +104,12 @@ test("the + menu lists remote connectors in order with a short description, or t
   assert.deepEqual(menuConnectors(servers, catalog, "blender"), []);
 });
 
+test("an auth outage has a retry action", () => {
+  const unknown = connectorStatus(t, server(), {});
+  assert.equal(unknown.label, "Unknown");
+  assert.equal(unknown.action, "check");
+});
+
 test("status walks off, sign-in, failure and connected", () => {
   assert.equal(connectorStatus(t, server({ is_enabled: false }), {}).label, "Off");
   assert.equal(connectorStatus(t, server(), { signingIn: true }).label, "Signing in");
@@ -130,6 +137,14 @@ test("status walks off, sign-in, failure and connected", () => {
   assert.deepEqual([ok.tone, ok.detail], ["ok", "2 of 3 on"]);
   const off = server({ is_enabled: false });
   assert.equal(connectorStatus(t, off, { probe: { ok: true, toolCount: 2, error: null, checkedAt: 1 } }).label, "Connected");
+});
+
+test("webhook delivery shows limited capabilities", () => {
+  const limited = connectorStatus(t, server({ use_oauth: false }), {
+    probe: { telegramWebhook: true, ok: true, toolCount: 1, checkedAt: 1, error: null },
+  });
+  assert.equal(limited.tone, "warn");
+  assert.match(limited.detail ?? "", /webhook/);
 });
 
 test("only http(s) sign-in pages are opened", () => {
@@ -390,4 +405,20 @@ test("every app page's header tile has the same 10px corners, Google Workspace i
   for (const file of ["features/connectors/google-workspace.tsx", "features/connectors/connector-connect.tsx", "features/connectors/connector-detail.tsx"]) {
     assert.match(readSrc(file), /flex size-12 shrink-0 items-center justify-center rounded-\[10px\] border/, file);
   }
+});
+
+test("a failed OAuth registration only requires an ID in OAuth mode", () => {
+  const values = { auth: "oauth", clientId: "", clientSecret: "" } as const;
+  assert.equal(connectorClientReady(values, true, null, null), false);
+  for (const auth of ["token", "none"] as const) {
+    assert.equal(connectorClientReady({ ...values, auth }, true, null, null), true);
+  }
+  const client = { ...values, clientId: "public" };
+  assert.equal(connectorClientReady(client, true, null, null), true);
+  assert.equal(connectorClientReady(client, true, entry({ id: "dropbox", needs_client: true }), null), true);
+  const confidential = entry({ id: "hubspot", needs_client: true });
+  assert.equal(connectorClientReady(client, true, confidential, null), false);
+  const saved = server({ oauth_client_id: "public", has_oauth_client_secret: true });
+  assert.equal(connectorClientReady(client, true, confidential, saved), true);
+  assert.equal(connectorClientReady({ ...client, clientId: "new" }, true, confidential, saved), false);
 });

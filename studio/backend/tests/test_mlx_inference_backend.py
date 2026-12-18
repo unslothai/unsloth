@@ -4812,7 +4812,7 @@ def test_mlx_batch_releases_an_over_budget_cache_while_another_row_decodes(monke
         _bank_row_cache = lambda key, *_: history.insert("key", *banked[key]),
     )
     session._settled = {}
-    stream = SimpleNamespace(settle = lambda: [], drain = lambda cancelled: [])
+    stream = SimpleNamespace(settle = lambda: [], drain = lambda cancelled: [], stop_sequence = None)
 
     def feed(row, event):
         if event.finish_reason is not None:
@@ -5483,6 +5483,9 @@ def test_mlx_generate_audio_input_deltas_and_reject(monkeypatch):
     assert calls["kwargs"]["audio"] == [audio] and calls["kwargs"]["temperature"] == 0.7
     assert calls["audios"] == 1 and backend.last_generation_stats is not None
     assert "prefill_step_size" not in calls["kwargs"] and "logits_processors" not in calls["kwargs"]
+    assert "".join(backend.generate_audio_input_response(**args, stop = ["x", "el"])) == "H"
+    stopped = backend.last_generation_stats
+    assert (stopped["finish_reason"], stopped["stop_sequence"]) == ("stop", "el")
     backend._prefill_step = 8192
     list(backend.generate_audio_input_response(**args))
     assert calls["kwargs"]["prefill_step_size"] == 8192
@@ -7319,7 +7322,7 @@ def test_a_vision_reply_cuts_at_its_own_stop_sequence(monkeypatch):
     """The row carries the request's stop sequences, matched on the sampled text."""
     row = _vlm_row(_vlm_backend(monkeypatch, markers = None), stop = ["HALT"])
     assert row.feed(text = "some text HALT and more") == ["some text "]
-    assert row.stopped
+    assert row.stopped and row.stop_sequence == "HALT"
 
 
 def test_the_audio_refusal_puts_the_native_template_back(monkeypatch):
@@ -8018,6 +8021,14 @@ def test_stop_sequences_cut_the_reply_and_never_show_a_partial_match():
     assert _mlx_stop_cut("a\ufffd", ["a"]) == (0, True)
     assert _mlx_stop_cut("a\ufffd\ufffd", ["\ufffd"]) == (1, False)
     assert _mlx_stop_cut("a\ufffdb", ["\ufffd"]) == (1, True)
+
+
+def test_a_stop_names_the_first_listed_sequence_at_its_cut():
+    from core.inference.mlx_inference import _mlx_stop_match
+
+    assert _mlx_stop_match("early late", 0, ["late", "early"]) == "early"
+    assert _mlx_stop_match("say abc", 4, ["ab", "abc"]) == "ab"
+    assert _mlx_stop_match("say END\ufffd", 4, ["END\ufffd", "END"]) == "END"
 
 
 def _fake_rng_state(monkeypatch, words):
@@ -10234,6 +10245,7 @@ def test_a_vision_row_cut_by_its_stop_sequence_leaves_the_batch(monkeypatch, sto
 
     assert (handles[stopping], None) in reported, "the stopped row is reported finished"
     assert session._settled[handles[stopping]]["finish_reason"] == "stop"
+    assert session._settled[handles[stopping]]["stop_sequence"] == "HALT"
     timings = session._settled[handles[stopping]]["timings"]
     assert (timings["draft_n"], timings["draft_n_accepted"]) == (8, 3)
     assert handles[stopping] not in session._rows, "and it has left the batch"

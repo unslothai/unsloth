@@ -1254,3 +1254,149 @@ def test_a_speaker_cannot_overwrite_the_run_fields(chat_home):
     )
     metadata = studio_db.get_chat_message("thread-1", "assistant-1")["metadata"]
     assert metadata["generationRunId"] == "run-1"
+
+
+def test_research_handoff_is_bound_to_armed_generation():
+    from fastapi import HTTPException
+
+    request = _model(deep_research_armed = True)
+    request.researchSettings = {"inferenceRequest": {"model": "local"}}
+    assert _sanitize_request(request)["research_handoff"] == request.researchSettings
+    request.researchSettings = {"inferenceRequest": {"api_key": "must not be saved"}}
+    with pytest.raises(HTTPException, match = "Invalid research"):
+        _sanitize_request(request)
+
+
+@pytest.mark.parametrize("armed", [True, False])
+def test_stop_after_completion_only_fences_a_pending_research_handoff(chat_home, armed):
+    from storage import research_runs_db
+
+    request = _request()
+    if armed:
+        request["research_handoff"] = {"inferenceRequest": {"model": "local"}}
+    _create(request = request)
+    token = runs_db.get_worker_token("run-1")
+    assert runs_db.mark_running("run-1", token)
+    event = {
+        "type": "tool_end",
+        "tool_name": "deep_research",
+        "result": "Deep Research has started",
+    }
+    runs_db.finish_run(
+        "run-1",
+        worker_token = token,
+        status = "completed",
+        pending_events = [("chunk", {"_toolEvent": event})] if armed else [],
+    )
+    stopped = runs_db.request_cancel("run-1", "alice")
+    assert stopped["status"] == "completed"
+    assert stopped["cancelRequested"] is armed
+    if armed:
+        with pytest.raises(research_runs_db.ResearchConflictError):
+            research_runs_db.create_run(
+                run_id = "late-follower",
+                owner_subject = "alice",
+                thread_id = "thread-1",
+                user_message_id = "user-1",
+                assistant_message_id = "assistant-1",
+                recovered_generation_id = "run-1",
+                config = {},
+            )
+        with pytest.raises(research_runs_db.ResearchConflictError):
+            research_runs_db.create_run(
+                run_id = "late-live",
+                owner_subject = "alice",
+                thread_id = "thread-1",
+                user_message_id = "user-1",
+                assistant_message_id = "assistant-1",
+                config = {},
+            )
+        assert not research_runs_db.has_thread_claim("thread-1")
+
+
+def test_research_handoff_accepts_json_prompt_text_but_still_checks_config():
+    from fastapi import HTTPException
+
+    request = _model(deep_research_armed = True)
+    example = '{"token":"placeholder"}'
+    request.researchSettings = {"instructions": example, "inferenceRequest": {"model": "local"}}
+    assert _sanitize_request(request)["research_handoff"]["instructions"] == example
+    for invalid in [{"instructions": {"token": "placeholder"}}, {"inferenceRequest": example}]:
+        request.researchSettings = invalid
+        with pytest.raises(HTTPException, match = "Invalid research"):
+            _sanitize_request(request)
+
+
+@pytest.mark.parametrize(("matching", "retried"), [(True, False), (False, False), (True, True)])
+def test_stop_during_replay_cancels_only_the_matching_research_turn(chat_home, matching, retried):
+    from types import SimpleNamespace
+    from routes.chat_generation_runs import cancel_chat_generation_run
+    from storage import research_runs_db
+
+    _create(request = _request(research_handoff = {"inferenceRequest": {"model": "local"}}))
+    token = runs_db.get_worker_token("run-1")
+    assert runs_db.mark_running("run-1", token)
+    event = {
+        "type": "tool_end",
+        "tool_name": "deep_research",
+        "result": "Deep Research has started",
+    }
+    runs_db.finish_run(
+        "run-1",
+        worker_token = token,
+        status = "completed",
+        pending_events = [("chunk", {"_toolEvent": event})],
+    )
+    research_runs_db.create_run(
+        run_id = "early-follower",
+        owner_subject = "alice",
+        thread_id = "thread-1",
+        user_message_id = "user-1",
+        assistant_message_id = "assistant-1" if matching else "other",
+        recovered_generation_id = "run-1" if matching else None,
+        config = {},
+    )
+    if retried:
+        research_runs_db.request_cancel("early-follower", expected_attempt = 0)
+        research_runs_db.claim_next("worker")
+        research_runs_db.finish("early-follower", "worker", "cancelled")
+        assert research_runs_db.retry("early-follower") == "planning"
+    cancelled = []
+    supervisor = SimpleNamespace(cancel = cancelled.append)
+    request = SimpleNamespace(
+        app = SimpleNamespace(state = SimpleNamespace(research_supervisor = supervisor))
+    )
+    cancel_chat_generation_run("run-1", request, "alice")
+    should_cancel = matching and not retried
+    assert research_runs_db.get_run("early-follower")["cancelRequested"] is should_cancel
+    assert cancelled == (["early-follower"] if should_cancel else [])
+
+
+@pytest.mark.parametrize("running", [True, False])
+def test_stop_cancels_live_research_before_the_acknowledgement_finishes(chat_home, running):
+    from types import SimpleNamespace
+    from routes.chat_generation_runs import cancel_chat_generation_run
+    from storage import research_runs_db
+
+    _create(request = _request(research_handoff = {"inferenceRequest": {"model": "local"}}))
+    if running:
+        token = runs_db.get_worker_token("run-1")
+        assert runs_db.mark_running("run-1", token)
+        event = {
+            "type": "tool_end",
+            "tool_name": "deep_research",
+            "result": "Deep Research has started",
+        }
+        runs_db.append_events("run-1", token, [("chunk", {"_toolEvent": event})])
+    research_runs_db.create_run(
+        run_id = "live",
+        owner_subject = "alice",
+        thread_id = "thread-1",
+        user_message_id = "user-1",
+        assistant_message_id = "assistant-1",
+        config = {},
+    )
+    request = SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace()))
+    stopped = cancel_chat_generation_run("run-1", request, "alice")
+    assert stopped["status"] == ("cancelling" if running else "cancelled")
+    assert research_runs_db.get_run("live")["cancelRequested"] is True

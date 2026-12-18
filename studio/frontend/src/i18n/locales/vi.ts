@@ -4129,7 +4129,7 @@ export const vi = {
         "background tab close closed leave keep running continue stop cancel deep research web search resume reconnect device phone chạy nền thẻ đóng tiếp tục dừng hủy nghiên cứu chuyên sâu tìm kiếm kết nối lại thiết bị điện thoại",
       firstTokenLabel: "Giới hạn chờ token đầu tiên",
       firstTokenDescription:
-        "Thời gian tối đa các mô hình GGUF cục bộ được chờ mà không có tiến triển xử lý lời nhắc trước khi có token đầu tiên. Áp dụng cho các lần chờ mới của mọi tài khoản. Không giới hạn sẽ tiếp tục chờ cho đến khi bạn dừng.",
+        "Thời gian tối đa một mô hình GGUF cục bộ hoặc một kết nối được chờ mà không có tiến triển xử lý lời nhắc trước khi có token đầu tiên. Kết nối luôn được phép chờ ít nhất 5 phút. Áp dụng cho các lần chờ mới của mọi tài khoản. Không giới hạn sẽ tiếp tục chờ cho đến khi bạn dừng.",
       firstTokenDefault: "20 phút (mặc định)",
       firstTokenCustom: "Tùy chỉnh",
       firstTokenUnlimited: "Không giới hạn",
@@ -4520,6 +4520,10 @@ export const vi = {
       requestUsage: {
         label: "Báo cáo mức dùng token",
         description: "Yêu cầu endpoint trả về số token chính xác để thanh ngữ cảnh hiển thị mức dùng thực tế. Hãy tắt nếu endpoint từ chối yêu cầu.",
+      },
+      firstTokenWait: {
+        useSettings: "Giới hạn trong Cài đặt",
+        description: "Thời gian kết nối này được chờ token đầu tiên. Giới hạn trong Cài đặt dùng giới hạn chờ chung của ứng dụng trong Cài đặt.",
       },
       title: "API",
       description: "Truy cập Unsloth qua API tương thích OpenAI và Anthropic.",

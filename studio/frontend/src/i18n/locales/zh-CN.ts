@@ -3824,7 +3824,7 @@ export const zhCN = {
       keepRunningWhenTabClosedKeywords:
         "后台 标签页 关闭 离开 继续运行 停止 取消 网页搜索 设备 手机 background tab close keep running continue stop cancel deep research web search resume",
       firstTokenLabel: "首个 token 等待上限",
-      firstTokenDescription: "本地 GGUF 模型在提示词处理没有进展时，最多可等待首个 token 多久。适用于所有账户的新等待。选择“无限制”会一直等待，直到你手动停止。",
+      firstTokenDescription: "本地 GGUF 模型或连接在提示词处理没有进展时，最多可等待首个 token 多久。连接始终至少可以等待 5 分钟。适用于所有账户的新等待。选择“无限制”会一直等待，直到你手动停止。",
       firstTokenDefault: "20 分钟（默认）",
       firstTokenCustom: "自定义",
       firstTokenUnlimited: "无限制",
@@ -4258,6 +4258,10 @@ export const zhCN = {
       requestUsage: {
         label: "报告 token 用量",
         description: "向端点请求精确的 token 数，让上下文栏显示真实用量。如果端点拒绝请求，请关闭此项。",
+      },
+      firstTokenWait: {
+        useSettings: "跟随设置",
+        description: "此连接等待首个 token 的最长时间。“跟随设置”使用设置中适用于整个应用的等待上限。",
       },
       title: "API",
       description: "通过兼容 OpenAI 的 API 以编程方式访问 Unsloth。",

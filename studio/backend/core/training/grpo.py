@@ -103,6 +103,9 @@ def _last_line(text: str) -> Optional[str]:
 
 
 _NUMBER = _re.compile(r"-?\d[\d,]*(?:\.\d+)?(?:[eE][-+]?\d+)?|-?\.\d+")
+# A minus written right before the currency sign ("-$5"), unless it joins two numbers ("$3-$5", "$3 -$5").
+# A spaced "- $5" is a list bullet or a subtraction ("$8 - $5"), so it stays positive.
+_MINUS_BEFORE_CURRENCY = _re.compile(r"(?<![\w.,])-[$\u20ac\u00a3\u00a5]\s*$")
 
 
 def _last_number_text(text: str) -> Optional[str]:
@@ -186,6 +189,10 @@ def parse_number(value: Any) -> Optional[float]:
         number = float(last.group().replace(",", ""))
     except ValueError:
         return None
+    if not last.group().startswith("-"):
+        sign = _MINUS_BEFORE_CURRENCY.search(text[: last.start()])
+        if sign and not text[: sign.start()].rstrip()[-1:].isdigit():
+            number = -number
     return number if math.isfinite(number) else None
 
 
@@ -623,11 +630,12 @@ def total_grpo_steps(
     epochs: float,
     max_steps: int,
 ) -> int:
-    """Each prompt is sampled num_generations times; one optimizer step takes batch_size * grad_accum completions."""
+    """TRL's sampler drops a last batch smaller than one step, so the epoch length rounds down."""
     if max_steps and max_steps > 0:
         return int(max_steps)
     per_step = max(1, int(batch_size) * int(grad_accum))
-    per_epoch = math.ceil(max(0, int(num_prompts)) * max(1, int(num_generations)) / per_step)
+    prompts_per_step = max(1, per_step // max(1, int(num_generations)))
+    per_epoch = max(1, max(0, int(num_prompts)) // prompts_per_step)
     return max(1, math.ceil(per_epoch * float(epochs or 1)))
 
 

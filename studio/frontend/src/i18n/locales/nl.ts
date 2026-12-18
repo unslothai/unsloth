@@ -4171,7 +4171,7 @@ export const nl = {
         "achtergrond tabblad sluiten gesloten verlaten blijven draaien doorgaan stoppen annuleren diepgaand onderzoek zoeken op het web hervatten opnieuw verbinden apparaat telefoon background tab close keep running deep research web search resume",
       firstTokenLabel: "Wachtlimiet voor eerste token",
       firstTokenDescription:
-        "Hoe lang lokale GGUF-modellen zonder voortgang in promptverwerking mogen wachten vóór het eerste token. Geldt voor nieuwe wachttijden voor alle accounts. Onbeperkt blijft wachten totdat je stopt.",
+        "Hoe lang een lokaal GGUF-model of een verbinding zonder voortgang in promptverwerking mag wachten vóór het eerste token. Verbindingen krijgen altijd minstens 5 minuten. Geldt voor nieuwe wachttijden voor alle accounts. Onbeperkt blijft wachten totdat je stopt.",
       firstTokenDefault: "20 min (standaard)",
       firstTokenCustom: "Aangepast",
       firstTokenUnlimited: "Onbeperkt",
@@ -4564,6 +4564,10 @@ export const nl = {
       requestUsage: {
         label: "Tokengebruik rapporteren",
         description: "Vraagt het endpoint om exacte tokenaantallen, zodat de contextbalk het echte gebruik toont. Zet dit uit als het endpoint verzoeken weigert.",
+      },
+      firstTokenWait: {
+        useSettings: "Limiet uit instellingen",
+        description: "Hoe lang deze verbinding op het eerste token mag wachten. De limiet uit instellingen gebruikt de app-brede wachtlimiet uit Instellingen.",
       },
       title: "API",
       description:

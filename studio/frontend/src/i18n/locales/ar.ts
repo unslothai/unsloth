@@ -3884,7 +3884,7 @@ export const ar = {
       keepRunningWhenTabClosedKeywords:
         "خلفية علامة تبويب إغلاق مغلقة مغادرة مواصلة التشغيل استمرار إيقاف إلغاء بحث الويب جهاز هاتف background tab close keep running continue stop cancel deep research web search resume",
       firstTokenLabel: "حد انتظار أول رمز",
-      firstTokenDescription: "المدة التي يمكن لنماذج GGUF المحلية انتظارها دون تقدم في معالجة الطلب قبل أول رمز. يسري على فترات الانتظار الجديدة لجميع الحسابات. مع «غير محدود» يستمر الانتظار حتى توقفه بنفسك.",
+      firstTokenDescription: "المدة التي يمكن لنموذج GGUF محلي أو لاتصال انتظارها دون تقدم في معالجة الطلب قبل أول رمز. تحصل الاتصالات دائمًا على 5 دقائق على الأقل. يسري على فترات الانتظار الجديدة لجميع الحسابات. مع «غير محدود» يستمر الانتظار حتى توقفه بنفسك.",
       firstTokenDefault: "20 دقيقة (افتراضي)",
       firstTokenCustom: "مخصص",
       firstTokenUnlimited: "غير محدود",
@@ -4332,6 +4332,10 @@ export const ar = {
       requestUsage: {
         label: "الإبلاغ عن استخدام الرموز",
         description: "يطلب من نقطة النهاية أعداد الرموز الدقيقة ليعرض شريط السياق الاستخدام الفعلي. أوقفه إذا رفضت نقطة النهاية الطلبات.",
+      },
+      firstTokenWait: {
+        useSettings: "حد الإعدادات",
+        description: "المدة التي يمكن لهذا الاتصال انتظارها حتى أول رمز. حد الإعدادات يستخدم حد الانتظار العام للتطبيق من الإعدادات.",
       },
       title: "API",
       description: "الوصول إلى Unsloth عبر واجهة API المتوافقة مع OpenAI.",

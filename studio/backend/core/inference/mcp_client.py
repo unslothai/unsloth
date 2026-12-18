@@ -357,6 +357,10 @@ class McpAccessRefused(Exception):
         super().__init__(f"The server refused {_REFUSED[status]}. {fix}")
 
 
+class BotTokenRefused(McpAccessRefused, ValueError):
+    """Native provider validation error with a definitive token refusal."""
+
+
 _PROBING = contextvars.ContextVar("mcp_probing", default = False)
 
 # The SDK reports a 401/403 as "Server returned an error response", so each call keeps the status itself.
@@ -405,6 +409,14 @@ async def note_probe_answer(response) -> None:
     if response.is_redirect and location:
         seen["endpoints"].add(_endpoint(urljoin(str(response.request.url), location)))
         return
+    # Diagnostics only: the header is spoofable, so never base trust on it.
+    seen["studio_mcp"] = (
+        response.status_code == 404
+        and response.request.url.path == "/mcp/"
+        and _is_loopback_url(str(response.request.url))
+        and "unsloth-studio"
+        in {s.strip().lower() for s in response.headers.get("server", "").split(",")}
+    )
     seen["status"] = response.status_code
     seen["html"] = "html" in response.headers.get("content-type", "").lower()
 
@@ -706,16 +718,16 @@ def registration_refused(error: BaseException) -> bool:
     return status is not None and status != 429 and status < 500
 
 
-def _http_answer(chain: list[BaseException]) -> tuple[Optional[int], bool]:
+def _http_answer(chain: list[BaseException]) -> tuple[Optional[int], bool, bool]:
     for item in chain:
         answer = getattr(item, "mcp_probe_answer", None)
         if isinstance(answer, dict) and answer.get("status") is not None:
-            return answer["status"], bool(answer.get("html"))
+            return answer["status"], bool(answer.get("html")), bool(answer.get("studio_mcp"))
     for item in chain:
         status = getattr(getattr(item, "response", None), "status_code", None)
         if isinstance(status, int):
-            return status, False
-    return None, False
+            return status, False, False
+    return None, False, False
 
 
 def connection_error_detail(
@@ -736,9 +748,9 @@ def connection_error_detail(
     if is_stdio(url):
         return safe_curated_detail(error, fallback)
     parts = urlsplit(url)
-    host = parts.netloc or url
+    host = parts.netloc.rpartition("@")[2] or url
     lowered = " ".join(str(item) for item in chain).lower()
-    status, html = _http_answer(chain)
+    status, html, studio_mcp = _http_answer(chain)
     if registration_refused(error):
         return (
             f"{host} does not let apps register for sign-in automatically. Create an OAuth app "
@@ -769,6 +781,11 @@ def connection_error_detail(
         )
     if server_unreachable(error):
         return f"Nothing answered at {host}. Check the address and that the server is running."
+    if studio_mcp and _is_loopback_url(url):
+        return (
+            f"Unsloth Studio at {host} returned HTTP 404. Agent connections may be off. "
+            "Its owner can turn on Settings → Agents → Allow agent connections."
+        )
     if status in (404, 405, 410):
         return f"{host} has no MCP server at this address (HTTP {status}). {NOT_AN_MCP_ENDPOINT}"
     if status is not None and status >= 500:
@@ -1054,8 +1071,24 @@ def disabled_tool_names(row: Optional[dict]) -> frozenset[str]:
     return frozenset(name for name in parsed if isinstance(name, str))
 
 
+def allowed_tool_names(row: dict) -> Optional[frozenset[str]]:
+    raw = row.get("allowed_tools_json")
+    if raw is None:
+        return None
+    try:
+        names = json.loads(raw)
+        if isinstance(names, list) and all(isinstance(n, str) for n in names):
+            return frozenset(names)
+    except (TypeError, ValueError):
+        pass
+    return frozenset()
+
+
 def tool_enabled(row: Optional[dict], name: str) -> bool:
     if not row or name in disabled_tool_names(row):
+        return False
+    allowed = allowed_tool_names(row)
+    if allowed is not None and name not in allowed:
         return False
     if row.get("connector_id"):
         from core.inference.mcp_connectors import connector_for_row, slack_scopes, slack_tools
@@ -1622,6 +1655,8 @@ def oauth_client_kwargs(row: dict) -> dict:
         kwargs["oauth_callback_host"] = row["oauth_callback_host"]
     if row.get("use_oauth"):
         kwargs.update(oauth_storage_kwargs(row))
+        if row.get("oauth_scopes_json"):
+            kwargs["oauth_scopes"] = json.loads(row["oauth_scopes_json"])
     if row.get("use_oauth") and row.get("oauth_flow") == OAUTH_FLOW_WEB:
         kwargs["oauth_flow"] = OAUTH_FLOW_WEB
         if row.get("id"):
@@ -2571,11 +2606,14 @@ async def list_tools_async(
         from core.inference.mcp_connectors import DISCORD_URL, NATIVE_URLS
 
         discord_app = account = None
+        webhook = False
         if url in NATIVE_URLS:
             from core.inference.mcp_providers import provider_api
 
             validate_mcp_address(url)
-            verified = await provider_api(url, headers, use_oauth, oauth).verify()
+            api = provider_api(url, headers, use_oauth, oauth)
+            verified = await api.verify()
+            webhook = getattr(api, "webhook", False)
             if url == DISCORD_URL:
                 discord_app = verified
             elif isinstance(verified, str):
@@ -2599,7 +2637,10 @@ async def list_tools_async(
                 allowed = await _granted_tools(url, oauth)
                 if allowed is not None:
                     raw_tools = [tool for tool in raw_tools if tool.name in allowed]
+            if webhook:
+                raw_tools = [t for t in raw_tools if t.name not in ("list_chats", "read_messages")]
             tools = McpToolList(t.model_dump(exclude_none = True) for t in raw_tools)
+            tools.telegram_webhook = webhook
             tools.discord_app = discord_app
             tools.account = account
             tools.use_oauth = use_oauth
@@ -2666,7 +2707,7 @@ async def list_tools_async(
 
 # Probe only on cache miss, off the chat send's critical path. Complete probes cached forever.
 _tool_cache: dict[str | tuple[str, str], list[dict]] = {}
-_tool_cache_lock = threading.Lock()
+_tool_cache_lock = threading.RLock()
 _tool_cached_at: dict[str | tuple[str, str], float] = {}
 TOOL_REFRESH_SECONDS = 600.0
 
@@ -2708,6 +2749,8 @@ TOOL_CACHE_INVALIDATING_FIELDS = frozenset(
         "oauth_callback_host",
         "oauth_flow",
         "oauth_session",
+        "oauth_scopes_json",
+        "pending_setup",
         "slack_permissions",
         "connector_id",
         "is_enabled",
@@ -2734,6 +2777,25 @@ def cache_tools(server_id: str, tools: list[dict]) -> None:
         record_probe_failure(server_id, tools.use_oauth)
 
 
+def commit_tool_refresh(server: dict, result: list[dict] | McpAccessRefused) -> None:
+    """Commit a background result only while its connection is still current."""
+    from storage import mcp_servers_db
+
+    # Edits invalidate after committing: the read and the write share one lock hold.
+    server_id = server["id"]
+    with _tool_cache_lock:
+        current = mcp_servers_db.get_server(server_id)
+        if current is None or any(
+            current.get(k) != server.get(k) for k in TOOL_CACHE_INVALIDATING_FIELDS
+        ):
+            return
+        if isinstance(result, McpAccessRefused):
+            record_probe_failure(server_id, bool(server.get("use_oauth")), result)
+        elif get_cached_tools(server_id) is not None and getattr(result, "complete", True):
+            # A sign-out or eviction while discovery ran must win.
+            cache_tools(server_id, result)
+
+
 def record_probe_failure(
     server_id: str,
     use_oauth: bool = False,
@@ -2742,6 +2804,9 @@ def record_probe_failure(
     cooloff = OAUTH_FAILED_PROBE_COOLOFF_SECONDS if use_oauth else FAILED_PROBE_COOLOFF_SECONDS
     _probe_cooloff_until[_account_key(server_id)] = time.monotonic() + cooloff
     if isinstance(error, McpAccessRefused):
+        with _tool_cache_lock:
+            _tool_cache.pop(_account_key(server_id), None)
+            _tool_cached_at.pop(_account_key(server_id), None)
         _probe_refusals[_account_key(server_id)] = str(error)
     else:
         _probe_refusals.pop(_account_key(server_id), None)
@@ -2781,18 +2846,19 @@ def _invalidate_oauth_catalog(server_id: Optional[str], session: Optional[str]) 
 
 def invalidate_tool_cache(server_id: Optional[str] = None) -> None:
     """Evict one server's cached tools, or every entry when server_id is None."""
-    if server_id is None:
-        account_id = current_account_id()
-        for cache in (_tool_cache, _tool_cached_at, _probe_cooloff_until, _probe_refusals):
-            for key in list(cache):
-                owner = key[0] if isinstance(key, tuple) else OWNER_ACCOUNT_ID
-                if owner == account_id:
-                    cache.pop(key, None)
-    else:
-        _tool_cache.pop(_account_key(server_id), None)
-        _tool_cached_at.pop(_account_key(server_id), None)
-        _probe_cooloff_until.pop(_account_key(server_id), None)
-        _probe_refusals.pop(_account_key(server_id), None)
+    with _tool_cache_lock:
+        if server_id is None:
+            account_id = current_account_id()
+            for cache in (_tool_cache, _tool_cached_at, _probe_cooloff_until, _probe_refusals):
+                for key in list(cache):
+                    owner = key[0] if isinstance(key, tuple) else OWNER_ACCOUNT_ID
+                    if owner == account_id:
+                        cache.pop(key, None)
+        else:
+            _tool_cache.pop(_account_key(server_id), None)
+            _tool_cached_at.pop(_account_key(server_id), None)
+            _probe_cooloff_until.pop(_account_key(server_id), None)
+            _probe_refusals.pop(_account_key(server_id), None)
 
 
 UI_RESOURCE_SCHEME = "ui://"
@@ -3108,9 +3174,9 @@ def _same_json_value(decoded: Any, value: Any) -> bool:
 
 
 def _mirrors_structured_result(text: str, structured: Any, wrapped: Any) -> bool:
-    if text == wrapped:
+    if text == wrapped or text == structured:
         return True
-    if wrapped is _MIRRORED and not text.lstrip().startswith("{"):
+    if isinstance(structured, dict) and wrapped is _MIRRORED and not text.lstrip().startswith("{"):
         return False
     try:
         decoded = json.loads(text)
@@ -3182,11 +3248,9 @@ def _flatten_result(result: Any, ui_resource_uri: Optional[str] = None) -> str:
             unshown.append(note)
             if data:
                 payloads.add(data)
-    if (
-        structured is not None
-        and isinstance(wrapped, list)
-        and _mirrors_split_list(blocks, wrapped)
-    ):
+    # Servers can return a bare array (GitHub) or a FastMCP result wrapper.
+    rows = structured if isinstance(structured, list) else wrapped
+    if structured is not None and isinstance(rows, list) and _mirrors_split_list(blocks, rows):
         structured = None
     payloads.update(data for data, _ in lifted)
     # The filesystem server mirrors binary blocks in structured_content.
@@ -3563,7 +3627,12 @@ def call_tool_sync(
         logger.exception("MCP call_tool failed for %s: %s", name, exc)
         return f"Error: MCP tool '{name}' failed: {exc}"
 
-    return _flatten_result(result, ui_resource_uri)
+    body = _flatten_result(result, ui_resource_uri)
+    if getattr(result, "is_error", False) or body.startswith("Error:"):
+        return body
+    from core.inference.mcp_connectors import describe_search_page
+
+    return describe_search_page(url, name, getattr(result, "structured_content", None), body)
 
 
 UNREACHABLE_SERVER = "the MCP server is not reachable (nothing answered the connection)"

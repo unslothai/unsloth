@@ -4046,7 +4046,7 @@ export const sv = {
       keepRunningWhenTabClosedKeywords:
         "bakgrund flik stäng stängd lämna fortsätt köra stoppa avbryt webbsökning enhet telefon background tab close keep running continue stop cancel deep research web search resume",
       firstTokenLabel: "Väntegräns för första token",
-      firstTokenDescription: "Hur länge lokala GGUF-modeller får vänta på första token utan framsteg i promptbearbetningen. Gäller nya väntetider för alla konton. Med Obegränsad fortsätter väntan tills du stoppar.",
+      firstTokenDescription: "Hur länge en lokal GGUF-modell eller en anslutning får vänta på första token utan framsteg i promptbearbetningen. Anslutningar får alltid minst 5 minuter. Gäller nya väntetider för alla konton. Med Obegränsad fortsätter väntan tills du stoppar.",
       firstTokenDefault: "20 min (standard)",
       firstTokenCustom: "Anpassad",
       firstTokenUnlimited: "Obegränsad",
@@ -4511,6 +4511,10 @@ export const sv = {
       requestUsage: {
         label: "Rapportera tokenanvändning",
         description: "Ber slutpunkten om exakta tokenantal så att kontextfältet visar verklig användning. Stäng av om slutpunkten avvisar förfrågningar.",
+      },
+      firstTokenWait: {
+        useSettings: "Gräns från inställningar",
+        description: "Hur länge den här anslutningen får vänta på sin första token. Gränsen från inställningar använder appens gemensamma väntegräns från Inställningar.",
       },
       title: "API",
       description: "Anslut till Unsloth via det OpenAI-kompatibla API:et.",

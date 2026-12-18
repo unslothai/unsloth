@@ -3861,7 +3861,7 @@ export const ko = {
       keepRunningWhenTabClosedKeywords:
         "백그라운드 탭 닫기 닫힘 나가기 계속 실행 중지 취소 웹 검색 기기 휴대폰 background tab close keep running continue stop cancel deep research web search resume",
       firstTokenLabel: "첫 토큰 대기 한도",
-      firstTokenDescription: "로컬 GGUF 모델이 프롬프트 처리 진행 없이 첫 토큰을 기다릴 수 있는 시간입니다. 모든 계정의 새 대기에 적용됩니다. 무제한은 중지할 때까지 계속 기다립니다.",
+      firstTokenDescription: "로컬 GGUF 모델 또는 연결이 프롬프트 처리 진행 없이 첫 토큰을 기다릴 수 있는 시간입니다. 연결에는 항상 최소 5분이 주어집니다. 모든 계정의 새 대기에 적용됩니다. 무제한은 중지할 때까지 계속 기다립니다.",
       firstTokenDefault: "20분 (기본값)",
       firstTokenCustom: "사용자 지정",
       firstTokenUnlimited: "무제한",
@@ -4303,6 +4303,10 @@ export const ko = {
       requestUsage: {
         label: "토큰 사용량 보고",
         description: "엔드포인트에 정확한 토큰 수를 요청해 컨텍스트 바에 실제 사용량을 표시합니다. 엔드포인트가 요청을 거부하면 끄세요.",
+      },
+      firstTokenWait: {
+        useSettings: "설정 한도",
+        description: "이 연결이 첫 토큰을 기다릴 수 있는 시간입니다. 설정 한도는 설정에서 지정한 앱 전체 대기 한도를 사용합니다.",
       },
       title: "API",
       description: "OpenAI 호환 API를 통해 Unsloth에 접근합니다.",

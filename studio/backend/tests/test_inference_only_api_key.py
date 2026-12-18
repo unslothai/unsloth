@@ -241,3 +241,38 @@ def test_internal_and_revoked_keys_keep_their_access():
 def _key_id_of(username):
     _raw, row = storage.create_api_key(username = username, name = "mine")
     return row["id"]
+
+
+@pytest.mark.usefixtures("owner_auth")
+@pytest.mark.parametrize(
+    "extra, status",
+    [
+        ({"voice": "af_heart"}, 200),
+        ({"provider_id": "conn-1", "model": "kokoro"}, 403),
+        ({"voice": "voice1"}, 403),
+        ({"voice": {"id": "voice1"}}, 403),
+        ({"reference": {"input_id": "input1"}}, 403),
+    ],
+)
+def test_an_inference_key_speaks_only_with_built_in_voices(monkeypatch, extra, status):
+    from core.inference import audio_voices
+    from routes import inference
+
+    calls = []
+
+    async def _generate(text, payload, request, subject, **kwargs):
+        calls.append(text)
+        return b"RIFF", 24000, "kokoro", "kokoro"
+
+    monkeypatch.setattr(inference, "_generate_tts_wav", _generate)
+    monkeypatch.setattr(inference, "_persist_tts_clip", lambda *args: None)
+    monkeypatch.setattr(audio_voices, "get", lambda voice_id: voice_id == "voice1")
+    app = FastAPI()
+    app.include_router(inference.router, prefix = "/v1")
+    response = TestClient(app).post(
+        "/v1/audio/speech",
+        json = {"input": "hi", "response_format": "wav", **extra},
+        headers = _key("inference"),
+    )
+    assert response.status_code == status, response.text
+    assert len(calls) == (status == 200)
