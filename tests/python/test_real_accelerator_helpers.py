@@ -4,6 +4,7 @@
 """The helpers in tests/_shared/real_accelerator.py agree with each other and with Unsloth."""
 
 import ast
+import textwrap
 from pathlib import Path
 
 import real_accelerator as ra
@@ -76,6 +77,22 @@ def test_accel_falls_back_to_the_device_module_on_older_torch(monkeypatch):
     assert ra.accel.get_memory_info is module.mem_get_info
 
 
+def _defines_accel(script):
+    """The script binds accel itself (accel = ..., import ... as accel, def accel)."""
+    try:
+        tree = ast.parse(textwrap.dedent(script))
+    except SyntaxError:
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id == "accel" and isinstance(node.ctx, ast.Store):
+            return True
+        if isinstance(node, ast.alias) and (node.asname or node.name) == "accel":
+            return True
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name == "accel":
+            return True
+    return False
+
+
 def test_no_subprocess_script_uses_accel():
     # accel exists only in the test's own process; a script a test runs in a child (python -c) must not use it.
     tests = Path(__file__).resolve().parents[1]
@@ -91,6 +108,6 @@ def test_no_subprocess_script_uses_accel():
                 and isinstance(node.value, str)
                 and "accel." in node.value
             ):
-                if "import" in node.value and "\n" in node.value:
+                if "import" in node.value and "\n" in node.value and not _defines_accel(node.value):
                     found.append(f"{path.relative_to(tests)}:{node.lineno}")
     assert not found, found
