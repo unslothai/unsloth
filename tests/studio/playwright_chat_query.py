@@ -89,6 +89,9 @@ def assert_unsent(posts):
         "/api/auth/refresh",
         "/api/settings/chat-preferences/migrate",
         "/api/chat/sidebar/rows",
+        # Read-only per-thread message count (POST only to carry the id list):
+        # chat-page checks whether an unrouted new chat already has saved messages.
+        "/api/chat/messages:counts",
     }
     assert not set(posts) - allowed, f"Unexpected automatic action: {set(posts) - allowed}"
 
