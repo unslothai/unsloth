@@ -410,6 +410,12 @@ def fit_page(tool_name, arguments, result, fallback, fit):
         key = "threads"
     else:
         key = "files"
+    if tool_name == "list_files" and "folder_totals" in data:
+        # Optional metadata must never crowd the last entry out of a tight context.
+        del data["folder_totals"]
+        compact = json.dumps(data, ensure_ascii = False, separators = (",", ":"))
+        if fit(compact) == compact:
+            return compact
     rows = data.get(key)
     if not isinstance(rows, str if key == "text" else list):
         return fallback
@@ -460,7 +466,19 @@ def _dropbox_tools(api, read):
             result = await api.request(
                 "/files/list_folder", body = {"path": path.rstrip("/"), "limit": 50}
             )
-        return page(result, result["entries"], page_offset)
+        entries = result["entries"]
+        listing = page(result, entries, page_offset)
+        # Resuming a split listing re-fetches the whole Dropbox page. Only give
+        # folder totals when this one response contains the entire directory.
+        if page_offset and not cursor and result.get("has_more") is False:
+            tags = [row.get(".tag") for row in entries]
+            if all(tag in ("file", "folder") for tag in tags):
+                listing["folder_totals"] = {
+                    "items": len(tags),
+                    "files": tags.count("file"),
+                    "folders": tags.count("folder"),
+                }
+        return listing
 
     @read
     async def search_files(

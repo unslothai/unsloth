@@ -1587,6 +1587,44 @@ def _chat(server_id, name, /, **args):
     return tools_module.execute_tool(f"mcp__{server_id}__{name}", args, timeout = 15)
 
 
+def test_dropbox_resumed_totals_require_a_whole_folder():
+    from core.inference.mcp_providers import _dropbox_tools, fit_page
+
+    class Dropbox:
+        has_more = False
+        entries = [{".tag": "file"}] * 11 + [{".tag": "folder"}] * 2
+
+        async def request(self, endpoint, body):
+            return {"entries": self.entries, "has_more": self.has_more, "cursor": "next"}
+
+    api = Dropbox()
+    tools = {}
+
+    def register(fn):
+        tools[fn.__name__] = fn
+        return fn
+
+    _dropbox_tools(api, register)
+
+    def listing(**args):
+        return asyncio.run(tools["list_files"](**args))
+
+    assert "folder_totals" not in listing()
+    last = listing(page_offset = 12)
+    assert last["folder_totals"] == {"items": 13, "files": 11, "folders": 2}
+    assert last["files"] == [{".tag": "folder"}]
+    small = fit_page(
+        "list_files", {"page_offset": 12}, json.dumps(last), "cut", lambda text: text[:60]
+    )
+    assert json.loads(small) == {"files": last["files"], "cursor": None}
+    assert "folder_totals" not in listing(cursor = "previous", page_offset = 12)
+    api.has_more = True
+    assert "folder_totals" not in listing(page_offset = 12)
+    api.has_more = False
+    api.entries = [{".tag": "file"}, {".tag": "deleted"}]
+    assert "folder_totals" not in listing(page_offset = 1)
+
+
 def test_dropbox_pages_fit_chat_without_skipping_data(provider_api, monkeypatch):
     from .fixtures.mcp_provider_api import http
 
