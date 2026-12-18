@@ -144,3 +144,20 @@ def test_cuda_still_reads_the_card(monkeypatch):
     )
     assert video._h3_resident_free_bytes("cuda", 1) == 7
     assert seen == [("cuda", 1)]
+
+
+def test_live_weights_are_credited_before_the_working_set_cap(monkeypatch):
+    import core.inference.video as video
+
+    _fake_mac(monkeypatch, ram_gib = 83, working_set_gib = 96)
+    assert video._h3_resident_free_bytes("mps", None, credit_bytes = 24 * GIB) == 96 * GIB
+    assert video._h3_resident_free_bytes("mps", None) == 80 * GIB
+
+
+def test_cuda_credit_adds_to_the_card(monkeypatch):
+    import core.inference.video as video
+
+    monkeypatch.setattr(video, "_h3_card_free_bytes", lambda device, ordinal: 7)
+    assert video._h3_resident_free_bytes("cuda", 0, credit_bytes = 5) == 12
+    monkeypatch.setattr(video, "_h3_card_free_bytes", lambda device, ordinal: None)
+    assert video._h3_resident_free_bytes("cuda", 0, credit_bytes = 5) is None
