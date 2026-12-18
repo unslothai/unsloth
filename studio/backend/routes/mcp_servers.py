@@ -651,7 +651,6 @@ async def list_research_search_tools(
 
 
 def _replace_pending(name: str, url: str, connector_id: str | None) -> None:
-    """Retry only an untouched, uncommitted setup. Never replace a connected account."""
     for row in mcp_servers_db.list_servers():
         if (
             row.get("pending_setup")

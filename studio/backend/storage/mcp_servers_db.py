@@ -230,7 +230,6 @@ MANAGED_MCP_IDS = frozenset({"blender", "unity", "unreal", "godot", "figma", "ro
 
 
 def approval_identity(row: dict) -> bytes:
-    """Bind an approval to a destination and grant. Access-token refresh keeps the grant."""
     fields = (
         "id",
         "url",
