@@ -5042,6 +5042,11 @@ class UnslothTrainer:
                         **eval_args,
                     },
                 )
+                if config.pop("label_smoothing_factor", None):
+                    # The smoother pops labels, which the forward needs for the depth decoder loss.
+                    logger.warning(
+                        "CSM: label smoothing does not apply to its two-part loss; ignored\n"
+                    )
                 trainer_kwargs = {
                     "model": self.model,
                     "train_dataset": dataset,
@@ -5155,6 +5160,8 @@ class UnslothTrainer:
                         decoder_start_token_id = getattr(
                             self.model.config, "decoder_start_token_id", None
                         ),
+                        decoder_inputs_from_labels = bool(config.get("label_smoothing_factor")),
+                        pad_token_id = getattr(self.model.config, "pad_token_id", None),
                     ),
                     "processing_class": self.tokenizer.feature_extractor,
                     "args": build_training_args(Seq2SeqTrainingArguments, **config),

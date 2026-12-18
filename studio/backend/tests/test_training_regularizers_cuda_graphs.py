@@ -345,3 +345,88 @@ def test_worker_applies_block_cuda_graphs_before_unsloth_loads():
         "    _apply_gguf_int8_base(config)\n    _apply_training_env_toggles(config)\n"
     )
     assert source.index("    _apply_block_cuda_graphs(config)\n", start) - start < 200
+
+
+class _FakeWhisperProcessor:
+    """Pads like WhisperProcessor: features stacked, label ids padded with an attention mask."""
+
+    class _Features:
+        def pad(
+            self,
+            features,
+            return_tensors = "pt",
+        ):
+            import torch
+            return {"input_features": torch.tensor([f["input_features"] for f in features])}
+
+    class _Tokenizer:
+        pad_token_id = 99
+
+        def pad(
+            self,
+            features,
+            return_tensors = "pt",
+        ):
+            import torch
+
+            width = max(len(f["input_ids"]) for f in features)
+            ids = [
+                f["input_ids"] + [self.pad_token_id] * (width - len(f["input_ids"]))
+                for f in features
+            ]
+            mask = [
+                [1] * len(f["input_ids"]) + [0] * (width - len(f["input_ids"])) for f in features
+            ]
+            from transformers import BatchEncoding
+
+            return BatchEncoding(
+                {"input_ids": torch.tensor(ids), "attention_mask": torch.tensor(mask)}
+            )
+
+    feature_extractor = _Features()
+    tokenizer = _Tokenizer()
+
+
+def _whisper_batch(**kw):
+    from utils.datasets.data_collators import DataCollatorSpeechSeq2SeqWithPadding
+
+    collator = DataCollatorSpeechSeq2SeqWithPadding(
+        processor = _FakeWhisperProcessor(), decoder_start_token_id = 50, **kw
+    )
+    features = [
+        {"input_features": [[0.0, 1.0]], "labels": [50, 5, 6, 7]},
+        {"input_features": [[1.0, 0.0]], "labels": [50, 8]},
+    ]
+    return collator(features)
+
+
+def test_whisper_collator_builds_decoder_inputs_for_label_smoothing():
+    # The label smoother pops labels before the forward; Whisper then needs decoder inputs from the batch.
+    shift = pytest.importorskip("transformers.models.whisper.modeling_whisper").shift_tokens_right
+    plain = _whisper_batch()
+    assert "decoder_input_ids" not in plain
+    batch = _whisper_batch(decoder_inputs_from_labels = True, pad_token_id = 7)
+    assert batch["labels"].tolist() == plain["labels"].tolist() == [[5, 6, 7], [8, -100, -100]]
+    # Byte equal to what Whisper's forward builds from labels with the model's pad / start ids.
+    assert batch["decoder_input_ids"].tolist() == shift(batch["labels"], 7, 50).tolist()
+    assert batch["decoder_input_ids"].tolist() == [[50, 5, 6], [50, 8, 7]]
+    assert _whisper_batch(decoder_inputs_from_labels = True)["decoder_input_ids"].tolist()[1] == [
+        50,
+        8,
+        99,
+    ]
+
+
+def test_whisper_trainer_wires_decoder_inputs_and_csm_drops_label_smoothing():
+    source = (_BACKEND / "core/training/trainer.py").read_text(encoding = "utf-8")
+    whisper = source[
+        source.index(
+            'elif self._audio_type == "whisper":\n                from transformers import Seq2SeqTrainer'
+        ) :
+    ]
+    whisper = whisper[: whisper.index("Seq2SeqTrainer(**trainer_kwargs)")]
+    assert 'decoder_inputs_from_labels = bool(config.get("label_smoothing_factor"))' in whisper
+    assert 'pad_token_id = getattr(self.model.config, "pad_token_id", None)' in whisper
+    csm = source[source.index('if self._audio_type == "csm":') :]
+    csm = csm[: csm.index('"args": build_training_args(TrainingArguments, **config)')]
+    assert 'config.pop("label_smoothing_factor", None)' in csm
