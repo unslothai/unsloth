@@ -5,7 +5,7 @@
  * sends in flight, and command replies. One stream per tab, opened by ClawEventsMount. */
 
 import { create } from "zustand";
-import { authFetch } from "@/features/auth";
+import { AUTH_SESSION_CLEARED_EVENT, authFetch, getAuthSessionEpoch } from "@/features/auth";
 import { readSseJsonEvents } from "@/lib/sse-json-events";
 import { expectThreadOpen } from "@/lib/thread-open-prefetch";
 import { CLAW_API, getClawStatus } from "./api";
@@ -92,7 +92,7 @@ function dropSettledApprovalLater(key: string): void {
   }, SETTLED_APPROVAL_MS);
 }
 
-export const useClawStore = create<ClawStore>()((set, get) => ({
+const INITIAL = {
   status: null,
   pendingSends: [],
   commandCards: [],
@@ -106,6 +106,10 @@ export const useClawStore = create<ClawStore>()((set, get) => ({
   memoryFile: null,
   settingsSection: null,
   chatThreadId: null,
+} satisfies Partial<ClawStore>;
+
+export const useClawStore = create<ClawStore>()((set, get) => ({
+  ...INITIAL,
   setStatus: (status) =>
     set((state) => ({
       status,
@@ -158,13 +162,21 @@ export const useClawStore = create<ClawStore>()((set, get) => ({
   clearUnseen: () => set({ unseen: 0 }),
 }));
 
+// The owner's claw state: a sign-out drops it, or the next account in this tab would see it.
+if (typeof window !== "undefined") {
+  window.addEventListener(AUTH_SESSION_CLEARED_EVENT, () => useClawStore.setState(INITIAL));
+}
+
 export async function refreshClawStatus(): Promise<ClawStatus | null> {
+  const epoch = getAuthSessionEpoch();
   try {
     const status = await getClawStatus();
+    // Answered after a sign-out: not this session's to show.
+    if (getAuthSessionEpoch() !== epoch) return null;
     useClawStore.getState().setStatus(status);
     return status;
   } catch {
-    useClawStore.setState({ unavailable: true });
+    if (getAuthSessionEpoch() === epoch) useClawStore.setState({ unavailable: true });
     return null;
   }
 }
@@ -185,9 +197,10 @@ const BACKOFF_MS = [1000, 2000, 4000, 8000, 15000];
  * and refetch the status on each (re)connect, so nothing missed while away stays stale. */
 export async function followClawEvents(signal: AbortSignal): Promise<void> {
   const store = useClawStore;
+  const epoch = getAuthSessionEpoch();
   let attempt = 0;
   let first = true;
-  while (!signal.aborted) {
+  while (!signal.aborted && getAuthSessionEpoch() === epoch) {
     store.setState({ connection: attempt === 0 ? "connecting" : "lost" });
     const status = await refreshClawStatus();
     if (signal.aborted) return;
@@ -211,6 +224,7 @@ export async function followClawEvents(signal: AbortSignal): Promise<void> {
       attempt = 0;
       // A stream silent for SILENCE_MS ends, and is opened again.
       for await (const event of readSseJsonEvents<ClawEvent>(response.body, SILENCE_MS)) {
+        if (getAuthSessionEpoch() !== epoch) return;
         try {
           store.getState().apply(event);
         } catch (error) {
