@@ -599,12 +599,11 @@ def _installed_state(model: Any) -> Optional[_State]:
 
 
 def has_installed_cache(model: Any) -> bool:
-    """True when ``install`` armed at least one GGUF linear on ``model``."""
     return _installed_state(model) is not None
 
 
 def needs_extra_bytes(model: Any, extra_bytes: int) -> tuple[bool, str]:
-    """Whether freeing ``extra_bytes`` before denoise unlocks a GGUF dense-cache fill or restores its reserve."""
+    """Whether freeing ``extra_bytes`` before denoise unlocks a GGUF dense-cache fill or eases a reserve breach."""
     state = _installed_state(model)
     extra = int(extra_bytes or 0)
     if state is None or extra <= 0:

@@ -415,7 +415,7 @@ class TextEncoderReleaser:
             if self._should_release is not None:
                 try:
                     wanted, why = self._should_release(self.releasable_bytes)
-                except Exception:  # noqa: BLE001 - optional predicate: keep resident on error
+                except Exception:  # noqa: BLE001 - optional predicate
                     return 0
                 if not wanted:
                     return 0

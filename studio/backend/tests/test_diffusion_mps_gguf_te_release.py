@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Apple Silicon unified-memory text-encoder release for GGUF dense cache headroom. Runs on CPU."""
-
 from __future__ import annotations
 
 import types
@@ -191,7 +189,6 @@ def test_mps_gguf_load_fitting_budget_releases_te_at_denoise_entry_to_unlock_den
     ref_transformer = _GgufTransformer(n_layers = 3)
     pipe = _Pipe(encoder, transformer)
 
-    # Load-time plan fits safe_device_budget_mib (just as FLUX.2-klein-9B Q4_K_M fits 64 GB M5 Max).
     plan = _mps_fitting_plan()
     assert te_release.release_wanted(plan)[0] is False
 
@@ -200,8 +197,6 @@ def test_mps_gguf_load_fitting_budget_releases_te_at_denoise_entry_to_unlock_den
     te_bytes = _live_module_bytes(encoder)
     assert te_bytes > 2 << 20
     reserve = 10 * dense
-    # With TE resident: free = reserve + priced - te_bytes // 2 (< reserve + priced -> dense cache OFF).
-    # With TE released: free = reserve + priced + te_bytes // 2 (>= reserve + priced -> dense cache ON).
     pool_ceiling = reserve + priced + te_bytes - te_bytes // 2
 
     def live_free() -> int:
@@ -234,7 +229,6 @@ def test_mps_gguf_load_fitting_budget_releases_te_at_denoise_entry_to_unlock_den
     ids_p1 = torch.arange(8)
     ids_p2 = torch.arange(8, 16)
 
-    # Render 1: encode prompt 1, release TE at denoise entry, fill GGUF dense cache on step 1, hit on steps 2-4.
     with torch.no_grad():
         enc1 = pipe.text_encoder(ids_p1)
         assert torch.equal(enc1, ref_encoder(ids_p1))
@@ -245,7 +239,7 @@ def test_mps_gguf_load_fitting_budget_releases_te_at_denoise_entry_to_unlock_den
 
     assert dc.STATUS["state"] == "on", dc.STATUS
     assert dc.kept_bytes(pipe.transformer) > 0
-    # 3 layers dequantized once on step 1; steps 2..4 hit the kept BF16 weights (unpatched main does 12).
+    # 3 layers dequantized once on step 1; steps 2..4 hit the kept BF16 weights.
     assert dequant_calls["n"] == 3
     assert (
         releaser is not None
@@ -259,7 +253,6 @@ def test_mps_gguf_load_fitting_budget_releases_te_at_denoise_entry_to_unlock_den
             want_step = [orig_forward(layer, x) for layer in ref_transformer.layers]
             assert all(torch.equal(a, b) for a, b in zip(got_step, want_step))
 
-    # Render 2 (same prompt, prompt_cache hit so text_encoder is not called): zero reloads, zero dequants.
     dequant_calls["n"] = 0
     with torch.no_grad(), denoise_phase(pipe, releaser.release):
         for _step, x in zip(pipe.progress_bar(4), xs):
@@ -267,15 +260,14 @@ def test_mps_gguf_load_fitting_budget_releases_te_at_denoise_entry_to_unlock_den
     assert releaser.releases == 1 and releaser.reloads == 0
     assert dequant_calls["n"] == 0
 
-    # Render 3 (new prompt): pre-hook reloads exact TE from source, then denoise entry releases it again
-    # because kept dense cache + reloaded TE dip below the reserve.
-    assert live_free() >= reserve  # while TE is released, reserve holds
+    assert live_free() >= reserve
     dequant_calls["n"] = 0
     with torch.no_grad():
         enc2 = pipe.text_encoder(ids_p2)
         assert releaser.reloads == 1 and not releaser.released
         assert torch.equal(enc2, ref_encoder(ids_p2))
-        assert live_free() < reserve  # co-resident TE + kept dense cache breaches reserve
+        assert live_free() < reserve
+        # Kept dense cache + reloaded TE dip below the reserve, so denoise releases the TE again.
         with denoise_phase(pipe, releaser.release):
             for _step, x in zip(pipe.progress_bar(4), xs):
                 pipe.transformer(x)
@@ -286,7 +278,6 @@ def test_mps_gguf_load_fitting_budget_releases_te_at_denoise_entry_to_unlock_den
 
 
 def test_mps_gguf_load_keeps_te_resident_when_dense_cache_already_fits(clean_env, monkeypatch):
-    # Models FLUX.3-klein-4B Q4_K_M on 64 GB M5 Max: dense cache fits alongside the resident TE.
     torch.manual_seed(1)
     pipe = _Pipe(_Encoder(), _GgufTransformer(n_layers = 2))
     plan = _mps_fitting_plan()
@@ -316,7 +307,6 @@ def test_mps_gguf_load_keeps_te_resident_when_dense_cache_already_fits(clean_env
 def test_mps_gguf_load_keeps_te_resident_when_release_still_cannot_fit_dense_cache(
     clean_env, monkeypatch
 ):
-    # Models FLUX.1-dev Q4_K_M on 64 GB M5 Max: even releasing TE leaves available < priced + reserve.
     torch.manual_seed(2)
     pipe = _Pipe(_Encoder(), _GgufTransformer(n_layers = 2))
     plan = _mps_fitting_plan()
@@ -350,11 +340,9 @@ def test_mps_gguf_te_release_respects_kill_switches_non_gguf_and_invalidate(clea
     torch.manual_seed(3)
     plan = _mps_fitting_plan()
 
-    # 1. Non-GGUF transformer on unified memory whose plan fits: no releaser installed.
     dense_pipe = _Pipe(_Encoder(), torch.nn.Linear(16, 16))
     assert te_release.maybe_install(dense_pipe, plan) is None
 
-    # 2. Discrete VRAM plan that fits: no releaser installed even if forced GGUF cache is present.
     cuda_plan = _mps_fitting_plan(memory_kind = "discrete_vram")
     cuda_pipe = _Pipe(_Encoder(), _GgufTransformer(n_layers = 1))
     monkeypatch.setenv(dc.ENV, "1")
@@ -362,21 +350,18 @@ def test_mps_gguf_te_release_respects_kill_switches_non_gguf_and_invalidate(clea
     assert te_release.maybe_install(cuda_pipe, cuda_plan) is None
     monkeypatch.delenv(dc.ENV, raising = False)
 
-    # 3. UNSLOTH_DIFFUSION_RELEASE_TEXT_ENCODER=0 disables conditional GGUF TE release.
     p_kill_te = _Pipe(_Encoder(), _GgufTransformer(n_layers = 1))
     dc.install(p_kill_te.transformer, device = "mps", free = lambda: 1 << 40, reserve = 0)
     monkeypatch.setenv(te_release.RELEASE_ENV, "0")
     assert te_release.maybe_install(p_kill_te, plan) is None
     monkeypatch.delenv(te_release.RELEASE_ENV, raising = False)
 
-    # 4. UNSLOTH_DIFFUSION_GGUF_DENSE_CACHE=0 leaves no dense cache, so fitting plan installs no releaser.
     monkeypatch.setenv(dc.ENV, "0")
     p_kill_dc = _Pipe(_Encoder(), _GgufTransformer(n_layers = 1))
     assert dc.install(p_kill_dc.transformer, device = "mps", free = lambda: 1 << 40, reserve = 0) == 0
     assert te_release.maybe_install(p_kill_dc, plan) is None
     monkeypatch.delenv(dc.ENV, raising = False)
 
-    # 5. After dc.invalidate(), a reloaded TE still releases so the invalidated cache refills.
     p_inv = _Pipe(_Encoder(), _GgufTransformer(n_layers = 2))
     dense = dc.dense_bytes(list(p_inv.transformer.layers))
     priced = int(dense * 1.4)
@@ -398,7 +383,7 @@ def test_mps_gguf_te_release_respects_kill_switches_non_gguf_and_invalidate(clea
     assert rel.released and dc.kept_bytes(p_inv.transformer) > 0
     assert dc.invalidate(p_inv.transformer) == 2 and dc.kept_bytes(p_inv.transformer) == 0
     with torch.no_grad():
-        p_inv.text_encoder(torch.arange(4))  # reloads TE
+        p_inv.text_encoder(torch.arange(4))
         assert not rel.released
         with denoise_phase(p_inv, rel.release):
             for _ in p_inv.progress_bar(1):
