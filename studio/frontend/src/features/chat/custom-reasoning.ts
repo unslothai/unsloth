@@ -41,13 +41,19 @@ export function customReasoningRequestFields(
   enabled: boolean,
   effort: string,
 ): {
-  reasoning_effort?: "none" | "low" | "medium" | "high";
+  reasoning_effort?: "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
   thinking?: { type: "enabled" | "disabled" };
 } {
   const config = normalizeCustomReasoningConfig(value);
   if (!config?.enabled) return {};
   if (config.style === "reasoning_effort" || config.style === "reasoning") {
-    const level = effort === "low" || effort === "high" ? effort : "medium";
+    // Forward the clamped level as-is (#21510): a server advertising wider
+    // levels must receive them, not a silent medium.
+    const level =
+      effort === "minimal" || effort === "low" || effort === "medium" ||
+      effort === "high" || effort === "xhigh" || effort === "max"
+        ? effort
+        : "medium";
     return { reasoning_effort: !enabled || effort === "none" ? "none" : level };
   }
   return { thinking: { type: enabled ? "enabled" : "disabled" } };

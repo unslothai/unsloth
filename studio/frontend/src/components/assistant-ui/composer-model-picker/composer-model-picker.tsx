@@ -5865,6 +5865,7 @@ export function ComposerModelPicker({
           baseUrl={provider?.baseUrl ?? null}
           isReasoningProvider={provider?.isReasoningModel === true}
           reasoningConfig={reasoningConfig}
+          providerId={provider?.id ?? null}
         />
       );
     }
@@ -5884,6 +5885,7 @@ export function ComposerModelPicker({
         baseUrl={provider?.baseUrl ?? null}
         isReasoningProvider={provider?.isReasoningModel === true}
         reasoningConfig={reasoningConfig}
+        providerId={provider?.id ?? null}
         connectionMaxOutputTokens={provider?.maxOutputTokens ?? null}
       />
     );

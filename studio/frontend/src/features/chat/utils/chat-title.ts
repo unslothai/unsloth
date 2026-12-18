@@ -360,6 +360,7 @@ function titleReasoningCaps(connection: ResolvedExternalConnection) {
   const { provider, modelId } = connection;
   return getExternalReasoningCapabilities(provider.providerType, modelId, {
     isReasoningProvider: provider.isReasoningModel === true,
+    providerId: provider.id,
     baseUrl: provider.baseUrl ?? null,
     apiType: provider.apiType,
     reasoningConfig: provider.reasoningConfig,

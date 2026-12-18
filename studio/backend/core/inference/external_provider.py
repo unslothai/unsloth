@@ -1765,7 +1765,7 @@ def custom_reasoning_fields(
     if (
         not off
         and reasoning_effort is not None
-        and reasoning_effort not in {"low", "medium", "high"}
+        and reasoning_effort not in {"minimal", "low", "medium", "high", "xhigh", "max"}
     ):
         return {}
     effort = "none" if off else (reasoning_effort or "medium")

@@ -61,6 +61,7 @@ export function ConnectedModelSettingsDialog({
   baseUrl,
   isReasoningProvider,
   reasoningConfig,
+  providerId,
   connectionMaxOutputTokens,
 }: {
   open: boolean;
@@ -74,6 +75,8 @@ export function ConnectedModelSettingsDialog({
   baseUrl?: string | null;
   isReasoningProvider?: boolean;
   reasoningConfig?: CustomReasoningConfig;
+  /** Saved connection id: scopes a Custom connection's live reasoning catalog. */
+  providerId?: string | null;
   /** The connection's own output cap, which lowers the model's documented one. */
   connectionMaxOutputTokens?: number | null;
 }) {
@@ -101,6 +104,7 @@ export function ConnectedModelSettingsDialog({
   const reasoning = getExternalReasoningCapabilities(providerType, modelId, {
     isReasoningProvider,
     reasoningConfig,
+    providerId: providerId ?? parseExternalModelId(checkpointId)?.providerId ?? null,
     baseUrl,
     apiType,
   });
