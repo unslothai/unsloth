@@ -211,7 +211,7 @@ function HeadingRow({
             requestAnimationFrame(() => (e.target as HTMLInputElement).blur());
           }
         }}
-        className="-mx-3 min-w-0 flex-1 rounded-full bg-transparent px-3 py-1.5 font-medium text-muted-foreground text-ui-14 outline-none transition-colors hover:bg-muted focus:bg-muted focus:text-foreground"
+        className="min-w-0 flex-1 rounded-full bg-transparent px-3 py-1.5 font-medium text-muted-foreground text-ui-14 outline-none transition-colors hover:bg-muted focus:bg-muted focus:text-foreground"
       />
       <button
         type="button"
