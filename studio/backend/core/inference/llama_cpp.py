@@ -37493,6 +37493,19 @@ class LlamaCppBackend:
                             flash_attn = planned_flash_attn,
                         )
 
+                    def _wide_rows_n_max(named: Iterable[str], spec_default: bool) -> int:
+                        if (
+                            str(os.environ.get(_NGRAM_WIDE_ROWS_ENV) or "").strip().lower()
+                            in _MOE_SWITCH_OFF
+                        ):
+                            return _NGRAM_MOD_DEFAULT_N_MAX
+                        # A user depth above 64 reserves more rows than the 64 priced so far (#24403 priced 64);
+                        # never below 64, so shorter user depths keep today's plan.
+                        return max(
+                            _NGRAM_MOD_DEFAULT_N_MAX,
+                            _extra_args_ngram_rows_n_max(extra_args, named, spec_default),
+                        )
+
                     def _spec_rows_n_max() -> int:
                         # Draft depth whose verify rows no drafter reserve prices: ngram-mod / --spec-default
                         # (also Auto's stand-in once a drafter is dropped). Read at call time.
@@ -37503,23 +37516,16 @@ class LlamaCppBackend:
                             )
                             if not ((_named & _NGRAM_SPEC_TYPES) or _default):
                                 return 0
-                            if (
-                                str(os.environ.get(_NGRAM_WIDE_ROWS_ENV) or "").strip().lower()
-                                in _MOE_SWITCH_OFF
-                            ):
-                                return _NGRAM_MOD_DEFAULT_N_MAX
-                            # A user depth above 64 reserves more rows than the 64 priced so far (#24403 priced 64);
-                            # never below 64, so shorter user depths keep today's plan.
-                            return max(
-                                _NGRAM_MOD_DEFAULT_N_MAX,
-                                _extra_args_ngram_rows_n_max(extra_args, _named, _default),
-                            )
+                            return _wide_rows_n_max(_named, _default)
                         if _spec_canon in ("off", "eagle3"):
                             return 0
-                        if _spec_canon in ("ngram", "ngram-simple", "mtp+ngram"):
-                            return _NGRAM_MOD_DEFAULT_N_MAX
+                        # Studio's own ngram flags precede the extras, so a depth in the extras wins (last-wins).
+                        if _spec_canon == "ngram-simple":
+                            return _wide_rows_n_max({"ngram-simple"}, False)
+                        if _spec_canon in ("ngram", "mtp+ngram"):
+                            return _wide_rows_n_max({"ngram-mod"}, True)
                         # An engaged drafter's verify rows sit in its own reserve.
-                        return 0 if _mtp_will_engage else _NGRAM_MOD_DEFAULT_N_MAX
+                        return 0 if _mtp_will_engage else _wide_rows_n_max({"ngram-mod"}, True)
 
                     def _cc_bytes(
                         ctx: int,

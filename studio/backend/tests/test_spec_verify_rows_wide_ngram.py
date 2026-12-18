@@ -220,3 +220,17 @@ def test_wide_user_depth_shrinks_the_plan_and_the_switch_restores_it(tmp_path, m
     assert (c128, k128) != (c64, k64)
     if k128 == k64:
         assert c128 < c64
+
+
+def test_depth_alone_in_extras_prices_studios_own_ngram_launch(tmp_path):
+    # No --spec-type: Studio emits --spec-default itself and the extras' depth follows it, so llama.cpp drafts 128.
+    free = small.FREE_3070[0]
+    cmd0, c0, k0 = _plan(tmp_path / "none", free, ())
+    _, c64, k64 = _plan(tmp_path / "n64", free, ("--spec-ngram-mod-n-max", "64"))
+    cmd128, c128, k128 = _plan(tmp_path / "n128", free, ("--spec-ngram-mod-n-max", "128"))
+    assert "--spec-default" in cmd0 and "--spec-default" in cmd128
+    assert cmd128.index("--spec-ngram-mod-n-max") > cmd128.index("--spec-default")
+    assert (c64, k64) == (c0, k0)
+    assert (c128, k128) != (c0, k0)
+    if k128 == k0:
+        assert c128 < c0
