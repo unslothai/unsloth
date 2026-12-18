@@ -317,7 +317,6 @@ export function ConnectorsPage() {
     loadCatalog();
     const unsubscribe = subscribeToMcpServerMutationSettlements((epoch) => {
       void reload(epoch);
-      // One connection can satisfy several cards from different apps.
       if (viewRef.current.kind === "list") loadLocal();
     });
     const onVisible = () => {
@@ -338,7 +337,6 @@ export function ConnectorsPage() {
   const listed = useMemo(() => servers.filter(isRemoteServer), [servers]);
   const entryFor = (server: McpServerConfig) => connectorForServer(server, catalog);
 
-  // Local config edits don't change focus, so poll while the list is open.
   useEffect(() => {
     if (view.kind !== "list") return;
     loadLocal();
@@ -348,7 +346,6 @@ export function ConnectorsPage() {
     return () => window.clearInterval(timer);
   }, [loadLocal, view.kind]);
 
-  // Expiry and revocation happen without a settings mutation; poll local auth status only, never providers.
   const hasOAuth = listed.some((server) => server.use_oauth);
   useEffect(() => {
     if (!hasOAuth) return;
@@ -508,10 +505,8 @@ export function ConnectorsPage() {
         }
         return;
       }
-      // Inline errors need a visible form; otherwise (including a just-undone detail view) toast it.
       const shown = viewRef.current.kind !== "list" && !(initialRevision && viewRef.current.kind === "detail");
       if (mounted.current && stillThere() && shown) {
-        // The connect form reads its failed attempt directly; cleanup can finish after edits.
         if (viewRef.current.kind !== "connect") setConnectError(result.error);
       } else if (result.error) toast.error(t("settings.connectors.failed"), { description: result.error });
     },
@@ -631,7 +626,6 @@ export function ConnectorsPage() {
     });
   }
 
-  // A rescan can give the same source and name a different server or authentication method.
   const localKey = (item: LocalServer) => `local:${item.source}:${item.name}:${item.revision}`;
 
   async function addLocal(item: LocalServer, clientId?: string, secret?: string) {
@@ -740,7 +734,6 @@ export function ConnectorsPage() {
       if (signInChanged) {
         const detail: View = { kind: "detail", serverId: editing.id };
         setView(detail);
-        // Narrowing Slack permissions takes effect immediately, even if consent is cancelled.
         const narrowing = edits.slackPermissions && editing.slack_permissions?.some(
           (permission) => !edits.slackPermissions?.includes(permission),
         );

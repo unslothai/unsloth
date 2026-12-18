@@ -101,7 +101,6 @@ def _configs(source: str, warnings: list[str], text: str):
     try:
         if path.suffix == ".toml":
             if sys.version_info >= (3, 11):
-                # Vermin cannot infer this version guard.
                 import tomllib  # novermin
             else:
                 import tomli as tomllib
@@ -126,7 +125,6 @@ def _configs(source: str, warnings: list[str], text: str):
                     settings.get("mcpServers"), dict
                 ):
                     continue
-                # Never expose the project's absolute path.
                 key = hashlib.sha256(project.encode(errors = "replace")).hexdigest()[:16]
                 label = project.replace(chr(92), "/").rstrip("/").split("/")[-1]
                 yield (
@@ -155,7 +153,6 @@ def parse_local(servers: dict, env):
     for name, spec in servers.items():
         if isinstance(spec, dict):
             spec = dict(spec)
-            # Keep only whether a secret is set, so an unset one stays editable.
             for field in ("oauth", "auth"):
                 registration = spec.get(field)
                 if isinstance(registration, dict):

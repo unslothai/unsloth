@@ -225,7 +225,6 @@ def _normalize_headers(headers: dict[str, str] | None) -> dict[str, str] | None:
 
 
 def _credential(url: str, headers: dict | None, use_oauth: bool) -> str | list[tuple[str, str]]:
-    # Bulk import groups OAuth entries by URL. Interactive web sign-ins use named accounts.
     if use_oauth:
         return "oauth"
     # HTTP header names are case-insensitive; env names and all values stay exact.
@@ -266,7 +265,6 @@ _MASKED_TOKEN_CONNECTORS = ("discord", "github", "telegram")
 def _masked_token(row: dict) -> bool:
     if row.get("connector_id") in _MASKED_TOKEN_CONNECTORS:
         return True
-    # Older imports lack a connector ID; match the same token endpoints.
     return bool(
         not row.get("use_oauth")
         and _auth_header(parse_server_headers(row))
@@ -924,7 +922,6 @@ async def update_mcp_server(
 
 
 async def _apply_server_update(old, payload, via_api_key, no_credential):
-    # Callers hold mcp_server_snapshot_guard across validation and invalidation.
     server_id = old["id"]
     changes = _validated_edits(old, payload, via_api_key, no_credential)
     changed = {
@@ -1175,7 +1172,6 @@ def _matches_import_url(saved: str, url: str, provider) -> bool:
 
 
 def _already_saved(seen, name, url, credential, *, local: bool, provider):
-    # A web grant belongs to the individual server, even for a shared OAuth endpoint.
     named_grant = local and credential == "oauth"
     return any(
         _matches_import_url(seen_url, url, provider)
@@ -1272,7 +1268,6 @@ def list_local_mcp_servers(
     return _local_scan()["servers"]
 
 
-# Cache only the public result; never keep config text or credentials.
 _last_local_scan = None
 
 
@@ -1938,7 +1933,6 @@ async def start_oauth_sign_in(
         server = {**original, **staged}
 
     async def commit(candidate, tools, session):
-        # Sign in with the candidate, but retire the original grant.
         await _on_signed_in(original, tools, session, staged)
 
     async def retire_previous(candidate):
