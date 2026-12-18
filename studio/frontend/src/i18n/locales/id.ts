@@ -2201,6 +2201,14 @@ export const id = {
           label: "Dikte",
           description: "Mulai atau hentikan dikte ke kolom pesan",
         },
+        readLastReplyAloud: {
+          label: "Bacakan balasan terakhir",
+          description: "Bacakan balasan terbaru, atau hentikan pembacaan",
+        },
+        toggleAutoReadAloud: {
+          label: "Bacakan otomatis",
+          description: "Aktifkan atau nonaktifkan pembacaan setiap balasan",
+        },
         attachFiles: {
           label: "Lampirkan foto dan file",
           description: "Tambahkan lampiran ke kolom pesan",
@@ -3252,7 +3260,7 @@ export const id = {
         exportNamePlaceholder: "Tema saya",
         exportIncludeLayout: "Sertakan tata letak bilah sisi",
         exportIncludeAssets: "Sertakan font yang diimpor dan gambar latar",
-        exportAction: "Unduh",
+        exportAction: "Ekspor",
         exported: "Tema disimpan sebagai {name}",
         exportFailed: "Tema tidak dapat diekspor.",
         exportBackgroundOmitted: "Gambar latar belakang terlalu besar untuk disertakan, jadi file disimpan tanpa gambar tersebut.",
@@ -4509,7 +4517,7 @@ export const id = {
       description: "Kelola penyedia dan koneksi eksternal.",
     },
     remoteLan: {
-      toolsPaused: "Alat Studio dan aplikasi terhubung dijeda untuk tautan akses jarak jauh ini.",
+      toolsPaused: "Alat Unsloth dan aplikasi terhubung dijeda untuk tautan akses jarak jauh ini.",
       imagePaused: "Buat gambar juga dijeda.",
       allowToolCalls: "Izinkan pemanggilan alat",
       title: "Jarak jauh & LAN",
@@ -8270,6 +8278,9 @@ export const id = {
   },
   messageActions: {
     label: "Tindakan pesan",
+    autoReadOn: "Balasan akan dibacakan",
+    autoReadOff: "Balasan tidak akan dibacakan",
+    nothingToRead: "Belum ada balasan untuk dibacakan",
     copy: "Salin",
     edit: "Edit",
     editResponse: "Edit respons",

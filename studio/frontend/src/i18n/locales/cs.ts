@@ -2204,6 +2204,14 @@ export const cs = {
           label: "Diktování",
           description: "Spustit nebo zastavit diktování do pole zprávy",
         },
+        readLastReplyAloud: {
+          label: "Přečíst poslední odpověď nahlas",
+          description: "Přečte nejnovější odpověď nahlas, nebo čtení zastaví",
+        },
+        toggleAutoReadAloud: {
+          label: "Automatické předčítání",
+          description: "Zapne nebo vypne předčítání každé odpovědi",
+        },
         attachFiles: {
           label: "Připojit fotky a soubory",
           description: "Přidat přílohu do pole zprávy",
@@ -3268,7 +3276,7 @@ export const cs = {
         exportNamePlaceholder: "Můj motiv",
         exportIncludeLayout: "Zahrnout rozvržení postranního panelu",
         exportIncludeAssets: "Zahrnout importovaná písma a obrázek na pozadí",
-        exportAction: "Stáhnout",
+        exportAction: "Exportovat",
         exported: "Motiv uložen jako {name}",
         exportFailed: "Motiv se nepodařilo exportovat.",
         exportBackgroundOmitted: "Obrázek pozadí byl pro zahrnutí příliš velký, soubor byl proto uložen bez něj.",
@@ -4527,7 +4535,7 @@ export const cs = {
       description: "Spravujte poskytovatele a externí připojení.",
     },
     remoteLan: {
-      toolsPaused: "Nástroje Studia a propojené aplikace jsou pro tento odkaz pro vzdálený přístup pozastavené.",
+      toolsPaused: "Nástroje Unslothu a propojené aplikace jsou pro tento odkaz pro vzdálený přístup pozastavené.",
       imagePaused: "Vytvořit obrázek je také pozastaveno.",
       allowToolCalls: "Povolit volání nástrojů",
       title: "Vzdálený přístup a LAN",
@@ -8285,6 +8293,9 @@ export const cs = {
   },
   messageActions: {
     label: "Akce se zprávou",
+    autoReadOn: "Odpovědi se budou předčítat",
+    autoReadOff: "Odpovědi se nebudou předčítat",
+    nothingToRead: "Zatím není žádná odpověď k přečtení",
     copy: "Kopírovat",
     edit: "Upravit",
     editResponse: "Upravit odpověď",

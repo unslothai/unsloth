@@ -2219,6 +2219,14 @@ export const nl = {
           label: "Dicteren",
           description: "Dicteren in het invoerveld starten of stoppen",
         },
+        readLastReplyAloud: {
+          label: "Laatste antwoord voorlezen",
+          description: "Het nieuwste antwoord voorlezen of het voorlezen stoppen",
+        },
+        toggleAutoReadAloud: {
+          label: "Automatisch voorlezen",
+          description: "Het voorlezen van elk antwoord in- of uitschakelen",
+        },
         attachFiles: {
           label: "Foto's en bestanden bijvoegen",
           description: "Een bijlage aan het invoerveld toevoegen",
@@ -3288,7 +3296,7 @@ export const nl = {
         exportNamePlaceholder: "Mijn thema",
         exportIncludeLayout: "Indeling van de zijbalk opnemen",
         exportIncludeAssets: "Geïmporteerde lettertypen en achtergrondafbeelding opnemen",
-        exportAction: "Downloaden",
+        exportAction: "Exporteren",
         exported: "Thema opgeslagen als {name}",
         exportFailed: "Het thema kon niet worden geëxporteerd.",
         exportBackgroundOmitted: "De achtergrondafbeelding was te groot om mee te nemen, dus het bestand is zonder opgeslagen.",
@@ -4553,7 +4561,7 @@ export const nl = {
       description: "Beheer providers en externe verbindingen.",
     },
     remoteLan: {
-      toolsPaused: "Studio-tools en gekoppelde apps zijn gepauzeerd voor deze link voor externe toegang.",
+      toolsPaused: "Unsloth-tools en gekoppelde apps zijn gepauzeerd voor deze link voor externe toegang.",
       imagePaused: "Afbeelding maken is ook gepauzeerd.",
       allowToolCalls: "Toolaanroepen toestaan",
       title: "Extern en LAN",
@@ -8335,6 +8343,9 @@ export const nl = {
   },
   messageActions: {
     label: "Berichtacties",
+    autoReadOn: "Antwoorden worden voorgelezen",
+    autoReadOff: "Antwoorden worden niet voorgelezen",
+    nothingToRead: "Nog geen antwoord om voor te lezen",
     copy: "Kopiëren",
     edit: "Bewerken",
     editResponse: "Antwoord bewerken",

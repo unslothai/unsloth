@@ -214,10 +214,12 @@ export function useHolidayRowVisible(phase: HolidayPhase | null): boolean {
   return phase !== null && hidden !== seasonId();
 }
 
+/** Greetings, like the decorations, only follow an opted-in holiday palette. */
 export function useHolidayGreetings(): HolidayPhase | null {
   const phase = useHolidayPhase();
+  const { palette } = usePalette();
   const on = useHolidayStore((s) => s.greetings);
-  return on ? phase : null;
+  return on && isHolidayThemeId(palette) ? phase : null;
 }
 
 export function emberChoice(
@@ -228,7 +230,7 @@ export function emberChoice(
   return pick ?? (palette === "fireside" && !snow);
 }
 
-export function useHolidayDecor(anyPalette = false): {
+export function useHolidayDecor(): {
   phase: HolidayPhase | null;
   dressed: boolean;
   snow: boolean;
@@ -242,7 +244,7 @@ export function useHolidayDecor(anyPalette = false): {
   const embersPick = useHolidayStore((s) => s.embers);
   const frost = useHolidayStore((s) => s.frost);
   const lights = useHolidayStore((s) => s.lights);
-  const dressed = phase !== null && (anyPalette || isHolidayThemeId(palette));
+  const dressed = phase !== null && isHolidayThemeId(palette);
   return {
     phase,
     dressed,

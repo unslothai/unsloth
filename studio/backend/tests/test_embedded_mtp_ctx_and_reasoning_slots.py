@@ -599,3 +599,171 @@ def test_the_drafter_slot_reach_prices_compute_scratch_at_its_kv_type(tmp_path):
     stepped = [p for p in pairs if p[0] in ("q8_0", "q4_0")]
     assert stepped, sorted({str(p) for p in pairs})
     assert all(set(cc) == {kv} for kv, cc in stepped), stepped
+
+
+@pytest.mark.parametrize(
+    "cands, near, kept",
+    [
+        ([(1, 143104, 159232, 159232)], [(2, 139264, 159232, 159232)], [2, 1]),
+        (
+            [(1, 262144, 262144, 262144)],
+            [(3, 256000, 262144, 262144), (2, 261120, 262144, 262144)],
+            [3, 2, 1],
+        ),
+        ([(1, 217088, 217088, 331264)], [(2, 193792, 217088, 331264)], [1]),
+        ([], [(2, 251648, 262144, 262144)], []),
+        ([(2, 262144, 262144, 262144), (1, 262144, 262144, 262144)], [(2, 1, 1, 1)], [2, 1]),
+    ],
+)
+def test_near_slot_rows_join_within_the_share_of_one_slot(cands, near, kept):
+    assert [row[0] for row in lc._mtp_slot_near_admit(cands, near)] == kept
+
+
+def test_the_near_slot_rule_has_a_switch_and_a_share():
+    assert lc._MTP_SLOT_NEAR_ENV == "UNSLOTH_MTP_SLOT_NEAR"
+    assert lc._MTP_SLOT_NEAR_CTX_SHARE == 0.05
+    assert lc._MTP_SLOT_NEAR_CTX_SHARE < lc._MTP_SLOT_CTX_TRIM
+
+
+def test_the_slot_pick_share_defaults_to_the_strict_pick():
+    cands = [(2, 7936), (1, 8192)]
+    assert lc._mtp_slot_pick(cands, 8192) == 1
+    assert lc._mtp_slot_pick(cands, 8192, 0.0) == 1
+    assert lc._mtp_slot_pick(cands, 8192, lc._MTP_SLOT_NEAR_CTX_SHARE) == 2
+    assert lc._mtp_slot_pick([(2, 7680), (1, 8192)], 8192, lc._MTP_SLOT_NEAR_CTX_SHARE) == 1
+
+
+def _ctx_trimming_slot_backend(
+    tmp_path,
+    gb_per_slot,
+    *,
+    qwen38 = True,
+):
+    gb = GIB
+    backend, gguf = placement._per_slot_mtp_backend(tmp_path, gb_per_slot = gb_per_slot)
+    backend._estimate_mtp_overhead_bytes = lambda n_ctx, *a, _np = None, n_parallel = None, **k: int(
+        gb_per_slot * gb * int(_np or n_parallel or 1) * n_ctx / 8192
+    )
+    backend._is_qwen38_gqa6_model = lambda _path = None: qwen38
+
+    def fit(
+        requested,
+        budget_mib,
+        base,
+        *a,
+        mtp_engaged = False,
+        mtp_overhead_fn = None,
+        **k,
+    ):
+        ctx = requested
+        while (
+            mtp_engaged
+            and mtp_overhead_fn is not None
+            and ctx > 256
+            and base + gb + mtp_overhead_fn(ctx) > budget_mib * 1024**2
+        ):
+            ctx -= 256
+        return ctx
+
+    backend._fit_context_to_vram = fit
+    return backend, gguf
+
+
+def _slots_ctx(result):
+    return placement._launched(result, "--parallel"), placement._launched(result, "-c")
+
+
+@pytest.mark.parametrize(
+    "switch, gb_per_slot, want",
+    [
+        (None, 2.9, ("2", "7936")),
+        ("on", 2.9, ("2", "7936")),
+        ("0", 2.9, ("1", "8192")),
+        ("off", 2.9, ("1", "8192")),
+        (None, 3.0, ("1", "8192")),
+        (None, 2.0, ("2", "8192")),
+        ("0", 2.0, ("2", "8192")),
+    ],
+)
+def test_qwen38_keeps_a_near_slot_for_a_small_context_cost(
+    tmp_path, monkeypatch, switch, gb_per_slot, want
+):
+    if switch is None:
+        monkeypatch.delenv("UNSLOTH_MTP_SLOT_NEAR", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_MTP_SLOT_NEAR", switch)
+    backend, gguf = _ctx_trimming_slot_backend(tmp_path, gb_per_slot)
+    result = placement._launch_default_slots(backend, gguf)
+    assert placement._launched(result, "--spec-type") == "draft-mtp"
+    assert _slots_ctx(result) == want
+
+
+@pytest.mark.parametrize("switch", [None, "on", "0"])
+def test_the_near_slot_rule_leaves_other_models_alone(tmp_path, monkeypatch, switch):
+    if switch is None:
+        monkeypatch.delenv("UNSLOTH_MTP_SLOT_NEAR", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_MTP_SLOT_NEAR", switch)
+    backend, gguf = _ctx_trimming_slot_backend(tmp_path, 2.9, qwen38 = False)
+    result = placement._launch_default_slots(backend, gguf)
+    assert placement._launched(result, "--spec-type") == "draft-mtp"
+    assert _slots_ctx(result) == ("1", "8192")
+
+
+def test_the_near_slot_rule_leaves_a_user_context_alone(tmp_path, monkeypatch):
+    monkeypatch.delenv("UNSLOTH_MTP_SLOT_NEAR", raising = False)
+    backend, gguf = _ctx_trimming_slot_backend(tmp_path, 2.9)
+    on = placement._launch_auto_8k(
+        backend, gguf, n_ctx = 8192, n_parallel = 4, n_parallel_from_default = True
+    )
+    monkeypatch.setenv("UNSLOTH_MTP_SLOT_NEAR", "0")
+    backend, gguf = _ctx_trimming_slot_backend(tmp_path, 2.9)
+    off = placement._launch_auto_8k(
+        backend, gguf, n_ctx = 8192, n_parallel = 4, n_parallel_from_default = True
+    )
+    assert _slots_ctx(on) == _slots_ctx(off)
+
+
+_NEAR_PINS = ("GGML_CUDA_FA_Q8_VERIFY6", "LLAMA_KV_ROWS_DISABLE")
+
+
+@pytest.mark.parametrize(
+    "switch, kv, slots, pins",
+    [
+        (None, "q8_0", "2", {"GGML_CUDA_FA_Q8_VERIFY6": "1", "LLAMA_KV_ROWS_DISABLE": "1"}),
+        (None, None, "2", {}),
+        ("0", "q8_0", "1", {"GGML_CUDA_FA_Q8_VERIFY6": "1"}),
+        ("0", None, "1", {}),
+    ],
+)
+def test_qwen38_near_slot_launch_env(tmp_path, monkeypatch, switch, kv, slots, pins):
+    for name in _NEAR_PINS:
+        monkeypatch.delenv(name, raising = False)
+    if switch is None:
+        monkeypatch.delenv("UNSLOTH_MTP_SLOT_NEAR", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_MTP_SLOT_NEAR", switch)
+    backend, gguf = _ctx_trimming_slot_backend(tmp_path, 2.9)
+    result = placement._launch_default_slots(backend, gguf, cache_type_kv = kv)
+    assert placement._launched(result, "--parallel") == slots
+    assert placement._launched(result, "--cache-type-k") == kv
+    assert {k: v for k, v in result["env"].items() if k in _NEAR_PINS} == pins
+
+
+def test_other_models_get_no_near_slot_launch_env(tmp_path, monkeypatch):
+    for name in _NEAR_PINS:
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setenv("UNSLOTH_MTP_SLOT_NEAR", "on")
+    backend, gguf = _ctx_trimming_slot_backend(tmp_path, 2.9, qwen38 = False)
+    result = placement._launch_default_slots(backend, gguf, cache_type_kv = "q8_0")
+    assert placement._launched(result, "--parallel") == "1"
+    assert not any(k in result["env"] for k in _NEAR_PINS)
+
+
+@pytest.mark.parametrize("gpu", ["rocm", "vulkan", "metal"])
+def test_the_near_slot_rule_is_cuda_only(tmp_path, monkeypatch, gpu):
+    monkeypatch.delenv("UNSLOTH_MTP_SLOT_NEAR", raising = False)
+    backend, gguf = _ctx_trimming_slot_backend(tmp_path, 2.9)
+    backend._mtp_draft_gpu_backend = lambda _binary = None: gpu
+    result = placement._launch_default_slots(backend, gguf)
+    assert _slots_ctx(result) == ("1", "8192")

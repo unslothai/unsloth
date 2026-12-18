@@ -2069,6 +2069,14 @@ export const ptBR = {
           label: "Ditado",
           description: "Iniciar ou parar o ditado no compositor",
         },
+        readLastReplyAloud: {
+          label: "Ler a última resposta em voz alta",
+          description: "Lê em voz alta a resposta mais recente ou para a leitura",
+        },
+        toggleAutoReadAloud: {
+          label: "Leitura automática em voz alta",
+          description: "Ativa ou desativa a leitura em voz alta de cada resposta",
+        },
         attachFiles: {
           label: "Anexar fotos e arquivos",
           description: "Adicionar um anexo ao compositor",
@@ -3079,7 +3087,7 @@ export const ptBR = {
         exportNamePlaceholder: "Meu tema",
         exportIncludeLayout: "Incluir layout da barra lateral",
         exportIncludeAssets: "Incluir fontes importadas e imagem de fundo",
-        exportAction: "Baixar",
+        exportAction: "Exportar",
         exported: "Tema salvo como {name}",
         exportFailed: "Não foi possível exportar o tema.",
         exportBackgroundOmitted: "A imagem de fundo era grande demais para ser incluída, então o arquivo foi salvo sem ela.",
@@ -4252,7 +4260,7 @@ export const ptBR = {
       description: "Gerencie provedores e conexões externas.",
     },
     remoteLan: {
-      toolsPaused: "As ferramentas do Studio e os apps conectados estão pausados para este link de acesso remoto.",
+      toolsPaused: "As ferramentas do Unsloth e os apps conectados estão pausados para este link de acesso remoto.",
       imagePaused: "Criar imagem também está pausado.",
       allowToolCalls: "Permitir chamadas de ferramentas",
       title: "Remoto e LAN",
@@ -7898,6 +7906,9 @@ export const ptBR = {
   },
   messageActions: {
     label: "Ações da mensagem",
+    autoReadOn: "As respostas serão lidas em voz alta",
+    autoReadOff: "As respostas não serão lidas em voz alta",
+    nothingToRead: "Ainda não há resposta para ler",
     copy: "Copiar",
     edit: "Editar",
     editResponse: "Editar resposta",

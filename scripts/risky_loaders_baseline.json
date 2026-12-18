@@ -955,6 +955,14 @@
       "reason": "Standalone fallback (module loaded by path without its package, as tests do): loads Unsloth's own sibling unsloth/kernels/inkling2_residual.py, path built from __file__; no model metadata or caller input selects the path."
     },
     {
+      "file": "unsloth/models/inkling2_flex.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "1a2a56f8d43ed79e",
+      "count": 1,
+      "reason": "Standalone fallback (module loaded by path without its package, as tests do): loads Unsloth's own sibling unsloth/kernels/inkling2_rel_bias_grad.py, path built from __file__ and a literal file name; no model metadata or caller input selects the path."
+    },
+    {
       "file": "unsloth/models/loader.py",
       "rule": "dynamic-import",
       "sink": "import_module",
