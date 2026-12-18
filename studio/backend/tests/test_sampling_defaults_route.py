@@ -119,3 +119,28 @@ def test_a_kept_model_resolves_against_its_own_slot(monkeypatch):
     )
     # Reading defaults is not a use of the kept model: it must not refresh its eviction order.
     assert [call.get("touch", True) for call in calls] == [False]
+
+
+def test_recommended_reads_the_family_defaults_for_an_unloaded_model(monkeypatch):
+    model = "unsloth/Inkling-2-GGUF"
+    monkeypatch.setenv("UNSLOTH_SAMPLING_TEMPERATURE", "0.25")
+    got = asyncio.run(
+        inference_routes.get_sampling_defaults(
+            model = model, recommended = True, current_subject = "owner"
+        )
+    )
+    family = inference_config.load_inference_config(model)
+    assert got["temperature"] == family["temperature"]
+    assert got["top_p"] == family["top_p"]
+    assert got == inference_config._recommended_sampling(model)
+
+
+def test_recommended_applies_the_low_bit_quant_overrides():
+    model = "unsloth/Qwen4-35B-A3B-GGUF"
+    got = asyncio.run(
+        inference_routes.get_sampling_defaults(
+            model = model, recommended = True, variant = "UD-IQ1_S", current_subject = "owner"
+        )
+    )
+    assert got == inference_config._recommended_sampling(model, "UD-IQ1_S")
+    assert got != inference_config._recommended_sampling(model)

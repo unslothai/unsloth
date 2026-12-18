@@ -1084,8 +1084,8 @@ def _gguf_training_preflight(
         refused.append("image or audio datasets")
     if request.is_embedding or request.is_decision:
         refused.append("embedding or decision training")
-    if request.use_dora or request.use_loftq:
-        refused.append("DoRA or LoftQ")
+    if request.use_dora or request.use_loftq or request.use_pissa:
+        refused.append("DoRA, LoftQ or PiSSA")
     if request.drafter is not None and request.drafter.enabled:
         refused.append("drafter training")
     if refused:
@@ -1476,6 +1476,16 @@ def _validate_training_platform(request: TrainingStartRequest) -> None:
             status_code = 400,
             detail = "LoftQ is not supported for MLX training yet.",
         )
+    if request.use_pissa:
+        raise HTTPException(
+            status_code = 400,
+            detail = "PiSSA is not supported for MLX training yet.",
+        )
+    if request.loraplus_lr_ratio is not None:
+        raise HTTPException(
+            status_code = 400,
+            detail = "LoRA+ (loraplus_lr_ratio) is not supported for MLX training yet.",
+        )
 
 
 def _validate_low_precision_platform(request: TrainingStartRequest, training_kwargs: dict) -> None:
@@ -1524,6 +1534,59 @@ def _core_lora_precision_refusal(choice: str) -> Optional[str]:
     if entry.get("supported", True):
         return None
     return (entry.get("reason") or "refused by Unsloth").rstrip(".")
+
+
+def _validate_regularizers(request: TrainingStartRequest) -> None:
+    """Label smoothing and NEFTune reach the supervised (SFT / CPT) trainers only; refuse them elsewhere."""
+    active = [
+        name
+        for name, value in (
+            ("label_smoothing_factor", request.label_smoothing_factor),
+            ("neftune_noise_alpha", request.neftune_noise_alpha),
+        )
+        if value
+    ]
+    if not active:
+        return
+    from core.training.training import should_use_mlx_training_backend
+
+    if should_use_mlx_training_backend():
+        where = "MLX training"
+    elif request.is_embedding:
+        where = "embedding model training"
+    elif request.is_decision:
+        where = "decision model training"
+    elif request.rl_method is not None:
+        where = f"{str(request.rl_method).upper()} training"
+    else:
+        return
+    raise HTTPException(
+        status_code = 400,
+        detail = f"{' and '.join(active)} applies to supervised text, vision and audio training; "
+        f"{where} does not use it. Leave it unset.",
+    )
+
+
+def _validate_lora_init_and_loraplus(request: TrainingStartRequest, training_kwargs: dict) -> None:
+    if request.use_pissa:
+        if request.is_embedding:
+            raise HTTPException(
+                status_code = 400,
+                detail = "PiSSA is not available for embedding model training. Choose LoRA, rsLoRA or DoRA.",
+            )
+        if training_kwargs.get("load_in_4bit"):
+            raise HTTPException(
+                status_code = 400,
+                detail = "PiSSA rewrites the base weights into a residual, so it needs a 16-bit model and "
+                "cannot train on a 4-bit (QLoRA) load. Set load_in_4bit to false (LoRA 16-bit), or "
+                "choose another LoRA variant.",
+            )
+    if request.loraplus_lr_ratio is not None and (request.is_embedding or request.is_decision):
+        raise HTTPException(
+            status_code = 400,
+            detail = "LoRA+ (loraplus_lr_ratio) applies to text, vision and audio LoRA training; "
+            "embedding and decision models train without it. Leave loraplus_lr_ratio unset.",
+        )
 
 
 def _validate_gguf_int8_base(request: TrainingStartRequest, training_kwargs: dict) -> None:
@@ -1615,10 +1678,10 @@ def _validate_decision_request(request: TrainingStartRequest, via_api_key: bool 
                 status_code = 400,
                 detail = "Clef repos hold one checkpoint, so model_subfolder must be left out.",
             )
-        if request.use_dora or request.use_loftq:
+        if request.use_dora or request.use_loftq or request.use_pissa:
             raise HTTPException(
                 status_code = 400,
-                detail = "Decision models train with plain LoRA, so DoRA and LoftQ are not "
+                detail = "Decision models train with plain LoRA, so DoRA, LoftQ and PiSSA are not "
                 "available for them.",
             )
         if llm:
@@ -1658,10 +1721,10 @@ def _validate_decision_request(request: TrainingStartRequest, via_api_key: bool 
             status_code = 400,
             detail = f"Invalid checkpoint subfolder {subfolder!r} for {request.model_name}.",
         )
-    if request.use_dora or request.use_loftq:
+    if request.use_dora or request.use_loftq or request.use_pissa:
         raise HTTPException(
             status_code = 400,
-            detail = "Decision models train with plain LoRA, so DoRA and LoftQ are not "
+            detail = "Decision models train with plain LoRA, so DoRA, LoftQ and PiSSA are not "
             "available for them.",
         )
     request.load_in_4bit = False
@@ -1711,6 +1774,8 @@ _RESUME_CHECKPOINT_STRUCTURE_FIELDS = (
     "use_rslora",
     "use_loftq",
     "use_dora",
+    "use_pissa",
+    "loraplus_lr_ratio",
     "finetune_vision_layers",
     "finetune_language_layers",
     "finetune_attention_modules",
@@ -1718,6 +1783,11 @@ _RESUME_CHECKPOINT_STRUCTURE_FIELDS = (
     "optim",
     "lr_scheduler_type",
     "embedding_learning_rate",
+    # A GRPO checkpoint resumes as GRPO, with the rewards and generation settings it was saved with.
+    "rl_method",
+    "grpo",
+    # A DPO / ORPO / KTO checkpoint resumes with the method, columns and loss it was saved with.
+    "preference",
 )
 
 
@@ -1780,6 +1850,14 @@ def _prepare_resume_resource_provenance(
             continue
         value = stored[field]
         setattr(request, field, list(value) if isinstance(value, list) else value)
+    if "rl_method" not in stored:
+        # Runs from before GRPO were supervised: their checkpoints resume as such.
+        request.rl_method = None
+        request.grpo = None
+        request.preference = None
+    elif "preference" not in stored:
+        # Runs from before preference training carry no preference settings.
+        request.preference = None
     request.lora_base_precision = stored.get("lora_base_precision") or "default"
     request.qat_scheme = stored.get("qat_scheme") or None
     request.qat_distill = stored.get("qat_distill")
@@ -2335,6 +2413,8 @@ def _background_video_generation_active() -> bool:
 
 async def _prepare_training_request(request: TrainingStartRequest, via_api_key: bool) -> None:
     await asyncio.to_thread(_validate_decision_request, request, via_api_key)
+    _validate_grpo_request(request)
+    _validate_preference_request(request)
     if request.drafter is not None and request.drafter.enabled:
         from core.training.training import should_use_mlx_training_backend
         if should_use_mlx_training_backend():
@@ -2355,6 +2435,226 @@ async def _prepare_training_request(request: TrainingStartRequest, via_api_key: 
             request.tensorboard_dir = str(tensorboard_root() / (directory or ""))
         validate_job_paths(request.model_dump())
     await asyncio.to_thread(_refuse_dspark_for_other_targets, request, via_api_key)
+
+
+def _grpo_refusal(detail: str) -> HTTPException:
+    return HTTPException(status_code = 400, detail = detail)
+
+
+def _validate_grpo_request(request: TrainingStartRequest) -> None:
+    """GRPO phase 1: text LoRA on one GPU process with built-in rewards; everything else is a clear 400."""
+    if request.rl_method != "grpo":
+        return
+    from core.training import grpo as _grpo
+    from core.training.training import should_use_mlx_training_backend
+    from utils.hardware import hardware as _hw
+
+    settings = request.grpo
+    if should_use_mlx_training_backend():
+        raise _grpo_refusal("GRPO training is not available on Apple Silicon (MLX) yet.")
+    if getattr(_hw.DEVICE, "value", None) == "cpu":
+        raise _grpo_refusal("GRPO training needs a GPU; this Studio trains on the CPU.")
+    if request.is_embedding or request.is_decision:
+        raise _grpo_refusal(
+            "GRPO trains text generation models; embedding and decision models are not supported."
+        )
+    if request.is_dataset_image or request.is_dataset_audio:
+        raise _grpo_refusal(
+            "GRPO in Studio trains on text prompts only; image and audio datasets are not supported yet."
+        )
+    if request.dataset_streaming:
+        raise _grpo_refusal("GRPO needs the whole prompt dataset; turn off dataset_streaming.")
+    # Evaluation (eval_steps > 0 with eval_split / local_eval_datasets, else a held-out slice of the prompts)
+    # scores the rewards on held-out prompts; it stays off unless eval_steps is set.
+    if request.early_stopping_patience:
+        raise _grpo_refusal(
+            "Early stopping watches the eval loss, which does not track GRPO's rewards; set "
+            "early_stopping_patience to 0."
+        )
+    if request.drafter is not None and request.drafter.enabled:
+        raise _grpo_refusal(
+            "Drafter training follows supervised fine-tuning; it is not available with GRPO."
+        )
+    if request.offload_layers:
+        raise _grpo_refusal(
+            "Layer offloading is not planned for GRPO generation yet; set offload_layers to 0."
+        )
+    if request.lora_base_precision != "default" or request.qat_scheme is not None:
+        raise _grpo_refusal(
+            "GRPO trains on a 16-bit or 4-bit (QLoRA) base; lora_base_precision and qat_scheme are not available with it."
+        )
+    if request.parallel_mode not in _grpo.SINGLE_PROCESS_MODES or request.parallel_spec:
+        raise _grpo_refusal(
+            "GRPO runs in one training process: use parallel_mode 'auto' or 'single' (multi-GPU GRPO layouts are not "
+            "planned by Studio yet)."
+        )
+    group = request.batch_size * request.gradient_accumulation_steps
+    if group % settings.num_generations:
+        raise _grpo_refusal(
+            f"batch_size x gradient_accumulation_steps ({request.batch_size} x {request.gradient_accumulation_steps} = "
+            f"{group}) must be a multiple of grpo.num_generations ({settings.num_generations}), so every step holds "
+            "whole groups of completions."
+        )
+    if settings.max_completion_length >= request.max_seq_length:
+        raise _grpo_refusal(
+            f"grpo.max_completion_length ({settings.max_completion_length}) leaves no room for the prompt in "
+            f"max_seq_length ({request.max_seq_length})."
+        )
+    if (
+        settings.max_prompt_length is not None
+        and settings.max_prompt_length + settings.max_completion_length > request.max_seq_length
+    ):
+        raise _grpo_refusal(
+            f"grpo.max_prompt_length + grpo.max_completion_length ({settings.max_prompt_length} + "
+            f"{settings.max_completion_length}) exceeds max_seq_length ({request.max_seq_length})."
+        )
+    try:
+        _grpo.validate_rewards([r.model_dump() for r in settings.rewards])
+    except _grpo.GRPOConfigError as exc:
+        raise _grpo_refusal(str(exc)) from None
+    if settings.use_vllm:
+        if request.use_dora or request.use_loftq or request.use_pissa:
+            # PiSSA trains on a residual base that vLLM's copy of the weights does not have.
+            raise _grpo_refusal(
+                "vLLM generation serves plain LoRA adapters on the original base weights; "
+                "DoRA, LoftQ and PiSSA need use_vllm off."
+            )
+        import importlib.util
+
+        if importlib.util.find_spec("vllm") is None:
+            raise _grpo_refusal(
+                "use_vllm needs vLLM, which is not installed in Studio's environment. Turn use_vllm off to "
+                "generate with Hugging Face generate."
+            )
+        if request.gpu_ids and len(request.gpu_ids) > 1:
+            raise _grpo_refusal("GRPO with vLLM runs on one GPU; pick a single gpu_ids entry.")
+    elif settings.vllm_gpu_memory_utilization is not None:
+        raise _grpo_refusal("grpo.vllm_gpu_memory_utilization applies only with use_vllm on.")
+    if settings.importance_sampling_correction is not None and not settings.use_vllm:
+        raise _grpo_refusal(
+            "grpo.importance_sampling_correction corrects for vLLM sampling and applies only with use_vllm on."
+        )
+
+
+def _validate_grpo_admitted(request: TrainingStartRequest, training_kwargs: dict) -> None:
+    """Checks that need the resolved model and the multi-GPU plan."""
+    if request.rl_method != "grpo":
+        return
+    # Again here: a resume restores the source run's settings after the first check.
+    _validate_grpo_request(request)
+    if training_kwargs.get("gguf_file"):
+        raise _grpo_refusal(
+            "GRPO cannot train on a GGUF base yet; pick the Hugging Face (safetensors) model."
+        )
+    plan = training_kwargs.get("parallel") or {}
+    if plan.get("launcher") == "multi_process" or (plan.get("world_size") or 1) > 1:
+        raise _grpo_refusal(
+            f"Studio planned {plan.get('mode')} across {plan.get('world_size')} processes, and GRPO runs in one "
+            "process; set parallel_mode to 'single'."
+        )
+
+
+def _validate_preference_request(request: TrainingStartRequest) -> None:
+    """DPO / ORPO / KTO: text LoRA in one GPU process, no eval yet; everything else is a clear 400."""
+    from models.training import PREFERENCE_METHODS
+
+    if request.rl_method not in PREFERENCE_METHODS:
+        return
+    from core.training import grpo as _grpo
+    from core.training.training import should_use_mlx_training_backend
+    from utils.hardware import hardware as _hw
+
+    label = request.rl_method.upper()
+    settings = request.preference
+    if should_use_mlx_training_backend():
+        raise _grpo_refusal(f"{label} training is not available on Apple Silicon (MLX) yet.")
+    if getattr(_hw.DEVICE, "value", None) == "cpu":
+        raise _grpo_refusal(f"{label} training needs a GPU; this Studio trains on the CPU.")
+    if request.is_embedding or request.is_decision:
+        raise _grpo_refusal(
+            f"{label} trains text generation models; embedding and decision models are not supported."
+        )
+    if request.is_dataset_image or request.is_dataset_audio:
+        raise _grpo_refusal(
+            f"{label} in Studio trains on text pairs only; image and audio datasets (and vision models) are "
+            "not supported yet."
+        )
+    if request.dataset_streaming:
+        raise _grpo_refusal(
+            f"{label} needs the whole preference dataset; turn off dataset_streaming."
+        )
+    if request.local_eval_datasets or request.eval_split or evaluation_enabled(request.eval_steps):
+        raise _grpo_refusal(
+            f"{label} runs in Studio do not evaluate yet: set eval_steps to 0 and leave out eval_split and "
+            "local_eval_datasets."
+        )
+    if request.early_stopping_patience:
+        raise _grpo_refusal(
+            f"Early stopping watches the eval loss, which {label} runs in Studio do not have yet; set "
+            "early_stopping_patience to 0."
+        )
+    if request.drafter is not None and request.drafter.enabled:
+        raise _grpo_refusal(
+            f"Drafter training follows supervised fine-tuning; it is not available with {label}."
+        )
+    if request.offload_layers:
+        raise _grpo_refusal(
+            f"Layer offloading is not planned for {label} yet; set offload_layers to 0."
+        )
+    if request.lora_base_precision != "default" or request.qat_scheme is not None:
+        raise _grpo_refusal(
+            f"{label} trains on a 16-bit or 4-bit (QLoRA) base; lora_base_precision and qat_scheme are not "
+            "available with it."
+        )
+    if request.parallel_mode not in _grpo.SINGLE_PROCESS_MODES or request.parallel_spec:
+        raise _grpo_refusal(
+            f"{label} runs in one training process: use parallel_mode 'auto' or 'single' (multi-GPU "
+            "preference layouts are not planned by Studio yet)."
+        )
+    if request.rl_method in ("dpo", "kto") and (request.use_pissa or request.use_loftq):
+        raise _grpo_refusal(
+            f"{label} scores its reference with the adapter turned off, and PiSSA / LoftQ rewrite the base "
+            "weights into a residual, so that reference would not be the original model. Choose LoRA, "
+            "rsLoRA or DoRA (ORPO has no reference model and allows them)."
+        )
+    if (
+        request.rl_method == "kto"
+        and request.batch_size < 2
+        and (settings is None or settings.loss_type in (None, "kto"))
+    ):
+        raise _grpo_refusal(
+            "KTO estimates its KL term from mismatched pairs inside a batch, so batch_size must be at least 2."
+        )
+    if (
+        settings is not None
+        and settings.max_prompt_length is not None
+        and settings.max_prompt_length >= request.max_seq_length
+    ):
+        raise _grpo_refusal(
+            f"preference.max_prompt_length ({settings.max_prompt_length}) leaves no room for the response in "
+            f"max_seq_length ({request.max_seq_length})."
+        )
+
+
+def _validate_preference_admitted(request: TrainingStartRequest, training_kwargs: dict) -> None:
+    """Checks that need the resolved model and the multi-GPU plan."""
+    from models.training import PREFERENCE_METHODS
+
+    if request.rl_method not in PREFERENCE_METHODS:
+        return
+    # Again here: a resume restores the source run's settings after the first check.
+    _validate_preference_request(request)
+    label = request.rl_method.upper()
+    if training_kwargs.get("gguf_file"):
+        raise _grpo_refusal(
+            f"{label} cannot train on a GGUF base yet; pick the Hugging Face (safetensors) model."
+        )
+    plan = training_kwargs.get("parallel") or {}
+    if plan.get("launcher") == "multi_process" or (plan.get("world_size") or 1) > 1:
+        raise _grpo_refusal(
+            f"Studio planned {plan.get('mode')} across {plan.get('world_size')} processes, and {label} runs in "
+            "one process; set parallel_mode to 'single'."
+        )
 
 
 def _refuse_dspark_for_other_targets(request: TrainingStartRequest, via_api_key: bool) -> None:
@@ -2697,6 +2997,8 @@ async def _admit_training_request(
         "save_total_limit": request.save_total_limit,
         "weight_decay": request.weight_decay,
         "max_grad_norm": request.max_grad_norm,
+        "adam_beta1": request.adam_beta1,
+        "adam_beta2": request.adam_beta2,
         "max_grad_value": request.max_grad_value,
         "max_grad_leaf_norm": request.max_grad_leaf_norm,
         "cast_norm_output_to_input_dtype": request.cast_norm_output_to_input_dtype,
@@ -2726,9 +3028,14 @@ async def _admit_training_request(
         "async_checkpoint": request.async_checkpoint,
         "nvtx_ranges": request.nvtx_ranges,
         "fp8_experts_keep_sm80": request.fp8_experts_keep_sm80,
+        "block_cuda_graphs": request.block_cuda_graphs,
+        "label_smoothing_factor": request.label_smoothing_factor,
+        "neftune_noise_alpha": request.neftune_noise_alpha,
         "use_rslora": request.use_rslora,
         "use_loftq": request.use_loftq,
         "use_dora": request.use_dora,
+        "use_pissa": request.use_pissa,
+        "loraplus_lr_ratio": request.loraplus_lr_ratio,
         "train_on_completions": request.train_on_completions,
         "finetune_vision_layers": request.finetune_vision_layers,
         "finetune_language_layers": request.finetune_language_layers,
@@ -2738,6 +3045,9 @@ async def _admit_training_request(
         "is_dataset_audio": request.is_dataset_audio,
         "is_embedding": request.is_embedding,
         "is_decision": request.is_decision,
+        "rl_method": request.rl_method,
+        "grpo": request.grpo.model_dump() if request.grpo is not None else None,
+        "preference": request.preference.model_dump() if request.preference is not None else None,
         "model_subfolder": request.model_subfolder,
         "decision_layout": request.decision_layout,
         "decision_head": request.decision_head,
@@ -2822,6 +3132,10 @@ async def _admit_training_request(
         await _plan_parallel_training(request, training_kwargs, hf_token)
     _validate_low_precision_platform(request, training_kwargs)
     _validate_gguf_int8_base(request, training_kwargs)
+    _validate_lora_init_and_loraplus(request, training_kwargs)
+    _validate_regularizers(request)
+    _validate_grpo_admitted(request, training_kwargs)
+    _validate_preference_admitted(request, training_kwargs)
     refusal = _async_checkpoint_refusal(training_kwargs) if request.async_checkpoint else None
     if refusal is not None:
         raise HTTPException(status_code = 400, detail = refusal)
@@ -3599,6 +3913,7 @@ def _build_training_status(
             "grad_norm_steps": list(getattr(backend, "grad_norm_step_history", [])),
             "eval_loss": list(backend.eval_loss_history),
             "eval_steps": list(backend.eval_step_history),
+            "rl": list(getattr(backend, "rl_metric_history", [])),
         }
 
     return TrainingStatus(
@@ -3775,6 +4090,7 @@ async def stream_training_progress(
             progress: Optional[Any] = None,
             grad_norm_override: Optional[float] = None,
             eval_loss_override: Optional[float] = None,
+            rl_metrics_override: Optional[dict] = None,
         ) -> TrainingProgress:
             total = max(total_steps, 0)
             if step < 0 or total == 0:
@@ -3808,6 +4124,9 @@ async def stream_training_progress(
                 num_tokens = num_tokens,
                 eval_loss = eval_loss,
                 memory_peaks = getattr(progress, "memory_peaks", None) if progress else None,
+                rl_metrics = rl_metrics_override
+                if rl_metrics_override is not None
+                else (getattr(progress, "rl_metrics", None) if progress else None),
             )
 
         def format_sse(
@@ -3840,6 +4159,10 @@ async def stream_training_progress(
                     getattr(backend, "grad_norm_history", []),
                 )
             }
+            rl_by_step = {
+                record.get("step"): {k: v for k, v in record.items() if k != "step"}
+                for record in getattr(backend, "rl_metric_history", [])
+            }
             for i, step_val in enumerate(backend.step_history):
                 if not is_current_job():
                     return
@@ -3861,6 +4184,7 @@ async def stream_training_progress(
                         epoch_replay,
                         progress = tp_replay,
                         grad_norm_override = grad_norm_by_step.get(step_val),
+                        rl_metrics_override = rl_by_step.get(step_val),
                     )
                     if not is_current_job():
                         return

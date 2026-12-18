@@ -3367,6 +3367,65 @@ def test_checkpointed_bnb4bit_experts_leave_the_block_for_keep_base(monkeypatch)
     assert not outside(forced)
 
 
+def test_small_bnb4bit_experts_stay_compiled_when_keep_base_saves_little(monkeypatch):
+    """Small NF4 expert stacks stay compiled: keep-base's saved dequant is smaller than what eager experts lose."""
+    M = _load()
+
+    class Params4bit(torch.nn.Parameter):
+        pass
+
+    class ToyExperts(torch.nn.Module):
+        def __init__(self, experts, hidden, inter):
+            super().__init__()
+            self.gate_up_proj = Params4bit(torch.zeros(2, 4, 4), requires_grad = False)
+            self.gate_up_proj._original_shape = (experts, 2 * inter, hidden)
+            self.down_proj = Params4bit(torch.zeros(2, 4, 4), requires_grad = False)
+            self.down_proj._original_shape = (experts, hidden, inter)
+
+        def forward(self, x):
+            return x * 2
+
+    def layer(*dims):
+        out = torch.nn.Module()
+        out.gradient_checkpointing = True
+        out.mlp = torch.nn.Module()
+        out.mlp.experts = ToyExperts(*dims)
+        return out
+
+    def outside(module):
+        return bool(getattr(module.mlp.experts, "_unsloth_block_outside", False))
+
+    monkeypatch.setattr(M, "_lora_would_fold", lambda experts: False)
+    for name in ("unsloth_zoo", "unsloth_zoo.temporary_patches"):
+        monkeypatch.setitem(sys.modules, name, sys.modules.get(name) or types.ModuleType(name))
+    new_zoo = types.ModuleType("unsloth_zoo.gradient_checkpointing")
+    new_zoo._torch_checkpoint_routing_frame = lambda create: None
+    keep_base = types.ModuleType("unsloth_zoo.temporary_patches.moe_gc_keep_base")
+    keep_base.keep_base_enabled = lambda: True
+    monkeypatch.setitem(sys.modules, new_zoo.__name__, new_zoo)
+    monkeypatch.setitem(sys.modules, keep_base.__name__, keep_base)
+    for key in (
+        "UNSLOTH_BLOCK_MOE",
+        "UNSLOTH_MOE_SELECTIVE_DEQUANT",
+        "UNSLOTH_MOE_DEQUANT_CHUNK_EXPERTS",
+    ):
+        monkeypatch.delenv(key, raising = False)
+    small = layer(16, 512, 256)
+    mid = layer(32, 1024, 512)
+    big = layer(128, 2048, 768)
+    M._experts_outside(small)
+    M._experts_outside(mid)
+    M._experts_outside(big)
+    assert not outside(small)
+    assert not outside(mid)
+    assert outside(big)
+    assert M._dequant_stack_bytes(small.mlp.experts) == 2 * 16 * 3 * 512 * 256
+    monkeypatch.setattr(M, "_KEEP_BASE_OUTSIDE_MIN_MB", 0.0)
+    always = layer(16, 512, 256)
+    M._experts_outside(always)
+    assert outside(always)
+
+
 def test_keep_base_experts_wait_for_the_keep_layers_plan(monkeypatch):
     M = _load()
 

@@ -44,6 +44,12 @@ import {
   useUserProfileStore,
 } from "../stores/user-profile-store";
 import type { AvatarShape } from "../stores/user-profile-store";
+import { markPersonalizationHydrated } from "../personalization-hydrated";
+import { useHolidayStore } from "@/features/holiday/holiday-store";
+import {
+  isColorThemeId,
+  isHolidayThemeId,
+} from "@/features/settings/lib/color-themes";
 
 const PUSH_DEBOUNCE_MS = 800;
 
@@ -205,7 +211,13 @@ function payload(
   return {
     version: PERSONALIZATION_VERSION,
     profile: normalizeProfile(profile),
-    appearance: { theme, palette, language, customization },
+    appearance: {
+      theme,
+      palette,
+      restorePalette: useHolidayStore.getState().restorePalette,
+      language,
+      customization,
+    },
   };
 }
 
@@ -291,6 +303,12 @@ function changedPayload(
       LINKED_CUSTOMIZATION_KEYS,
     );
   }
+  // A holiday palette is useless without its restore target, so they travel together.
+  if (changed.appearance) {
+    changed.appearance = withWholeGroups(changed.appearance, data.appearance, [
+      ["palette", "restorePalette"],
+    ]);
+  }
   return { ...changed, version: data.version };
 }
 
@@ -353,6 +371,7 @@ export function usePersonalizationSync(enabled: boolean): void {
     (s) => s.greetingImageDataUrl,
   );
   const { theme } = useTheme();
+  const restorePalette = useHolidayStore((s) => s.restorePalette);
   const { palette } = usePalette();
   const customization = useAppearanceCustomStore((s) => s.customization);
   const language = useLocalePreference();
@@ -403,6 +422,7 @@ export function usePersonalizationSync(enabled: boolean): void {
     savedRevisionRef.current =
       useAppearanceCustomStore.getState().replacedRevision;
     queuedSaveRef.current = null;
+    markPersonalizationHydrated(false);
     if (!enabled) {
       return;
     }
@@ -499,6 +519,21 @@ export function usePersonalizationSync(enabled: boolean): void {
             : latestLanguageRef.current;
           useUserProfileStore.setState(nextProfile);
           if (nextTheme !== latestThemeRef.current) setTheme(nextTheme);
+          // Adopt this account's restore target, never a previous account's.
+          if (!keepLocalPalette) {
+            const remoteRestore = remote.appearance.restorePalette;
+            const localRestore = useHolidayStore.getState().restorePalette;
+            const restorePalette =
+              isColorThemeId(remoteRestore) && !isHolidayThemeId(remoteRestore)
+                ? remoteRestore
+                : null;
+            if (restorePalette !== localRestore) {
+              useHolidayStore.setState({ restorePalette });
+            }
+            if (isHolidayThemeId(nextPalette)) {
+              useHolidayStore.setState({ removedSeason: null });
+            }
+          }
           if (nextPalette !== latestPaletteRef.current) setPalette(nextPalette);
           if (
             !keepLocalCustomization &&
@@ -524,23 +559,27 @@ export function usePersonalizationSync(enabled: boolean): void {
               if (authGenerationRef.current === generation) {
                 lastSavedRef.current = "";
                 setHydratedGeneration(generation);
+                markPersonalizationHydrated(true);
               }
               return;
             }
           }
           // lastSaved records the server's actual values so the push re-uploads preserved local values.
+          const remoteBaseline = payload(
+            {
+              ...nextProfile,
+              ...remoteCustomGreeting,
+              showGreetingSloth: remoteGreeting,
+            },
+            nextTheme,
+            remotePalette,
+            storedRemoteCustomization,
+            nextLanguage,
+          );
+          remoteBaseline.appearance.restorePalette =
+            remote.appearance.restorePalette ?? null;
           lastSavedRef.current = serialized({
-            ...payload(
-              {
-                ...nextProfile,
-                ...remoteCustomGreeting,
-                showGreetingSloth: remoteGreeting,
-              },
-              nextTheme,
-              remotePalette,
-              storedRemoteCustomization,
-              nextLanguage,
-            ),
+            ...remoteBaseline,
             // Keep the server's version so a legacy record is re-saved even with a customized layout.
             version: remote.version,
           });
@@ -592,6 +631,7 @@ export function usePersonalizationSync(enabled: boolean): void {
         }
         if (!cancelled && authGenerationRef.current === generation) {
           setHydratedGeneration(generation);
+          markPersonalizationHydrated(true);
         }
       } catch {
         if (!cancelled && authGenerationRef.current === generation) {
@@ -659,6 +699,7 @@ export function usePersonalizationSync(enabled: boolean): void {
     greetingImageDataUrl,
     theme,
     palette,
+    restorePalette,
     customization,
     language,
     drainSaveQueue,

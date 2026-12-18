@@ -41,6 +41,7 @@ from .llama import (
     resolve_logit_scaling,
     resolve_logit_transforms,
     fake_quantize_lm_head_inputs,
+    output_head_ce_not_fusable,
     output_head_weight,
     lm_head_needs_forward,
     output_head_not_fusable,
@@ -412,7 +413,7 @@ def MistralForCausalLM_fast_forward(
         if (
             not RETURN_LOGITS
             and (labels is not None or shift_labels is not None)
-            and not output_head_not_fusable(self.lm_head)
+            and not output_head_ce_not_fusable(self.lm_head)
         ):
             n_items = kwargs.get("num_items_in_batch", None)
             if n_items is None:

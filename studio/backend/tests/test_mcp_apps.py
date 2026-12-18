@@ -457,6 +457,19 @@ def test_a_widget_call_waits_for_the_same_answer_the_model_s_would(
     assert calls == [(tool_name, "s=p:t=t-1")]
 
 
+@pytest.mark.parametrize("value", [[{"name": "main", "protected": False}], [], 0, False, "ok"])
+def test_widget_preserves_non_object_structured_content(routes, monkeypatch, value):
+    routes.warm([_APP])
+    monkeypatch.setattr(
+        routes,
+        "call_tool_structured_sync",
+        lambda **kw: _structured_result(_result(structured = value)),
+    )
+    response = _call(routes, tool_name = "get_stats", permission_mode = "ask", approved = True)
+    encoded = json.loads(response.model_dump_json())["structured_content"]
+    assert type(encoded) is type(value) and encoded == value
+
+
 def test_a_widget_call_rides_the_conversation_stdio_session(routes, monkeypatch):
     from core.inference import tools as tools_mod
 
@@ -541,3 +554,10 @@ def test_a_one_shot_widget_request_refuses_a_server_edited_meanwhile(monkeypatch
         mcp_client.read_resource_sync(
             "https://x/mcp", None, UI, timeout = 5, config_check = lambda: False
         )
+
+
+def test_disabled_dual_visibility_tool_is_unavailable_to_widgets(routes, monkeypatch):
+    routes.warm([_DASH])
+    mcp_servers_db.update_server("s1", {"disabled_tools_json": '["dashboard"]'})
+    monkeypatch.setattr(routes, "call_tool_structured_sync", lambda **k: pytest.fail("dispatched"))
+    assert _status(_call, routes, tool_name = "dashboard", approved = True) == 403

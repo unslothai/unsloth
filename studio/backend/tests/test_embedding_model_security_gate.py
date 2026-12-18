@@ -721,7 +721,6 @@ def _custom_module_repo(tmp_path):
 
 
 def test_st_gate_refuses_repo_hosted_module_class_on_local_path(tmp_path):
-    # sentence-transformers < 6 trusted repo code for any local path (CVE-2026-68770)
     st = pytest.importorskip("sentence_transformers")
     import core.rag.embeddings as embeddings
 

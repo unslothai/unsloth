@@ -12,3 +12,4 @@
 from .synthetic import *
 from .raw_text import *
 from .ebooks import *
+from .pretokenized import *

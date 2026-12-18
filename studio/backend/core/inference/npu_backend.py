@@ -81,7 +81,7 @@ _VALIDATED_MARKER = "npu_validated.json"
 _EXCLUDED_LABELS = frozenset({"embeddings", "transcription", "single-turn", "decision"})
 # FastFlowLM 1.0.13 *-oga-hipep models run on the GPU through a separate HIP runtime, not the NPU.
 _GPU_FAMILY_SUFFIX = "-oga-hipep"
-# Engine limits below checkpoint metadata, from the FastFlowLM v1.0.12 model cards (docs/docs/models)
+# Engine limits below checkpoint metadata, from the FastFlowLM v1.0.12 / v1.0.16 model cards (docs/docs/models)
 # and qwen3_core_backend.hpp; the 27B pair fails above 8192 (ROCm/FastFlowLM#1001). Recheck on pin bumps.
 _FLM_CONTEXT_LIMITS = {
     "qwen3.8-mtp:27b": 8192,
@@ -102,6 +102,7 @@ _FLM_CONTEXT_LIMITS = {
             "lfm2.5-it:1.2b",
             "lfm2.5-tk:1.2b",
             "lfm3:1.7b",
+            "lfm3-dspark:1.7b",
         ),
         32768,
     ),

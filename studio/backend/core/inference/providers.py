@@ -8,6 +8,7 @@ import os
 import re
 import threading
 import time
+from contextvars import ContextVar
 from typing import Any
 from urllib.parse import quote, urlsplit, urlunsplit
 
@@ -127,8 +128,13 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "display_name": "DeepSeek",
         "api_key_url": "https://platform.deepseek.com/api_keys",
         "base_url": "https://api.deepseek.com/v1",
+        # https://api-docs.deepseek.com/guides/vision: deepseek-flash reads images, deepseek-v4-pro is text-only.
+        "model_capabilities": {
+            "deepseek-flash": {"vision": True},
+            "deepseek-v4-pro": {"vision": False},
+        },
         "supports_streaming": True,
-        "supports_vision": False,
+        "supports_vision": True,
         "supports_tool_calling": True,
         "studio_tools": True,
         "auth_header": "Authorization",
@@ -952,6 +958,46 @@ def _resolves_to_metadata(hostname: str, port: int | None, scheme: str) -> bool:
 def _managed_account_caller() -> bool:
     from utils.account_context import is_owner_context
     return not is_owner_context()
+
+
+def _inference_key_caller() -> bool:
+    from utils.account_context import current_account
+    from core.inference.load_policy import LoadPolicy, current_load_policy
+    return current_account().via_api_key and current_load_policy() is LoadPolicy.NEVER
+
+
+INFERENCE_KEY_PUBLIC_ONLY_TEXT = (
+    "An inference-only API key may only use public-network provider base URLs. Save the "
+    "provider in Studio and pass its provider_id, or use a full-access key."
+)
+
+
+# Per request context: only that request's egress is pinned.
+_PUBLIC_ONLY_EGRESS: ContextVar[bool] = ContextVar("unsloth_public_only_egress", default = False)
+
+
+def public_only_egress() -> bool:
+    return _PUBLIC_ONLY_EGRESS.get()
+
+
+def pin_public_egress() -> None:
+    _PUBLIC_ONLY_EGRESS.set(True)
+
+
+def refuse_private_url_for_inference_key(base_url: str) -> bool:
+    """For request-chosen URLs only; True means pin the dial too, since a name can rebind after this check."""
+    if not _inference_key_caller():
+        return False
+    try:
+        parts = urlsplit(base_url)
+        hostname = (parts.hostname or "").rstrip(".")
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("Provider base URL is malformed.") from exc
+    if _public_registry_hostname(hostname) or _managed_private_urls_allowed():
+        return False
+    _reject_non_public(hostname, port, parts.scheme.lower(), INFERENCE_KEY_PUBLIC_ONLY_TEXT)
+    return True
 
 
 def _managed_private_urls_allowed() -> bool:

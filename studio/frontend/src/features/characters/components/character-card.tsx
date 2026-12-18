@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useSeen } from "@/hooks/use-seen";
 import { useT } from "@/i18n";
+import { CARD_SHADOW } from "@/features/library/surface";
 import { cn } from "@/lib/utils";
 import { MoreHorizontalIcon, StarIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -39,7 +41,8 @@ export function CharacterCard({
   const holder = useRef<HTMLDivElement>(null);
   // A large library would otherwise fetch every picture at once.
   const seen = useSeen(holder);
-  const square = useCharacterPreferences((s) => s.cardShape === "square");
+  const square = useCharacterPreferences((s) => s.cardShape === "square") || Boolean(character.assistant);
+  const flat = Boolean(character.assistant) && !character.hasAvatar;
   const chats =
     character.chatCount === 0
       ? null
@@ -50,7 +53,8 @@ export function CharacterCard({
     <div
       ref={holder}
       className={cn(
-        "group/char relative isolate overflow-hidden rounded-[22px] bg-muted shadow-[0_1px_0_rgb(0_0_0/0.04)] ring-1 ring-black/[0.04] dark:ring-white/[0.06]",
+        "group/char relative isolate overflow-hidden rounded-[22px] bg-muted ring-1 ring-black/[0.04] dark:ring-white/[0.06]",
+        flat ? CARD_SHADOW : "shadow-[0_1px_0_rgb(0_0_0/0.04)]",
         // The portrait covers the button, so its keyboard focus shows on the card.
         "has-[[data-card-open]:focus-visible]:ring-2 has-[[data-card-open]:focus-visible]:ring-ring",
         selected && "ring-2 ring-primary dark:ring-primary",
@@ -68,19 +72,40 @@ export function CharacterCard({
         <Portrait
           subject={seen ? character : { ...character, hasAvatar: false }}
           variant="card"
+          liftEmoji={true}
           className={cn(
-            "w-full transition-[filter] duration-150 group-hover/char:brightness-[1.08]",
+            "w-full transition-[filter,background-color] duration-150",
+            flat
+              ? "group-hover/char:bg-neutral-100 dark:group-hover/char:bg-accent/60"
+              : "group-hover/char:brightness-[1.08]",
             square ? "aspect-square" : "aspect-[2/3]",
           )}
         />
-        <span className="pointer-events-none absolute inset-x-0 bottom-0 h-2/5 bg-gradient-to-t from-black/75 via-black/30 to-transparent" />
+        {flat ? null : (
+          <span className="pointer-events-none absolute inset-x-0 bottom-0 h-2/5 bg-gradient-to-t from-black/75 via-black/30 to-transparent" />
+        )}
       </button>
 
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col gap-0.5 px-4 pb-4 text-white">
-        {chats ? <span className="text-ui-12 text-white/75">{chats}</span> : null}
-        <span className="line-clamp-2 font-heading text-ui-16 font-semibold leading-tight [text-shadow:0_1px_2px_rgb(0_0_0/0.35)]">
+      <div
+        className={cn(
+          "pointer-events-none absolute inset-x-0 bottom-0 flex flex-col gap-0.5 px-4 pb-4",
+          flat ? "text-foreground" : "text-white",
+        )}
+      >
+        {chats ? <span className={cn("text-ui-12", flat ? "text-muted-foreground" : "text-white/75")}>{chats}</span> : null}
+        <span
+          className={cn(
+            "line-clamp-2 font-heading text-ui-16 font-semibold leading-tight",
+            !flat && "[text-shadow:0_1px_2px_rgb(0_0_0/0.35)]",
+          )}
+        >
           {character.name}
         </span>
+        {character.assistant && character.creatorNotes.trim() ? (
+          <span className={cn("line-clamp-2 text-ui-12 leading-snug", flat ? "text-muted-foreground" : "text-white/80")}>
+            {character.creatorNotes}
+          </span>
+        ) : null}
       </div>
       <Checkbox
         checked={selected}

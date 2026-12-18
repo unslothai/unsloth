@@ -312,6 +312,61 @@ def test_prompts_the_caches_hold_skip_the_worker(rig):
     assert torch.equal(out[0], out2[0]) and torch.equal(out[1], out2[1])
 
 
+def test_repeat_four_short_prompts_fit_as_compact_rows(rig, monkeypatch):
+    r = rig()
+    store = prompt_cache.cache_for(r.pipe)
+    store.budget = 1024
+    prompts = ["a", "bb", "ccc", "dddd"]
+    first = r.batched(prompts)
+    before = r.counts()
+    assert len(r.client._cache) == 2 and r.client._hold == 0
+    again = r.batched(prompts)
+    assert r.counts() == before
+    assert 0 < store.bytes <= store.budget
+    assert torch.equal(first[0], again[0]) and torch.equal(first[1], again[1])
+    assert not r.client.cached(["a"], MAX_LEN - 1)
+    assert not r.client.cached(["a"], MAX_LEN, compact = False)
+    with monkeypatch.context() as m:
+        m.setattr(prompt_cache, "_idle_race_render", lambda: True)
+        assert not r.client.cached(["a"], MAX_LEN)
+    with prompt_cache.fresh_encodes():
+        assert not r.client.cached(["a"], MAX_LEN)
+    again[0].zero_()
+    assert torch.equal(r.encode("a")[0], first[0][:1])
+    assert r.client.cached(["ccc"], MAX_LEN)
+    store.clear()
+    assert not r.client.cached(["ccc"], MAX_LEN)
+
+
+def test_compact_overflow_respects_budget_and_lru(rig, monkeypatch):
+    r = rig()
+    store = prompt_cache.cache_for(r.pipe)
+    store.budget = 400
+    r.batched(["a", "bb", "ccc", "dddd"])
+    assert not r.client.cached(["a"], MAX_LEN)
+    assert r.client.cached(["bb"], MAX_LEN)
+    assert store.bytes <= 400
+    assert r.client.cached(["ccc"], MAX_LEN) and r.client.cached(["dddd"], MAX_LEN)
+    before = len(r.requests)
+    r.batched(["a", "bb", "ccc", "dddd"])
+    assert [msg["prompts"] for msg in r.requests[before:]] == [["a"]]
+    assert r.client._hold == 0 and len(r.client._cache) == 2 and store.bytes <= 400
+
+
+def test_promoting_a_cfg_positive_keeps_the_probed_negative(rig):
+    r = rig()
+    store = prompt_cache.cache_for(r.pipe)
+    # Rows: a 224, bb 352, ccc 480 bytes. a + bb fit; bb + ccc do not.
+    store.budget = 700
+    first = r.batched(["a", "bb", "ccc", "dddd"])
+    assert r.client.cached(["a"], MAX_LEN) and r.client.cached(["bb"], MAX_LEN)
+    before = r.counts()
+    out = r.encode("a", cfg = True, negative = "bb")
+    assert r.counts() == before
+    assert torch.equal(out[0], first[0][:1]) and torch.equal(out[2], first[0][1:2])
+    assert r.client._hold == 0 and len(r.client._cache) == 2 and store.bytes <= 700
+
+
 def test_duplicate_prompts_encode_once(rig):
     r = rig(with_prompt_cache = False)
     out = r.batched([PROMPTS[0], PROMPTS[1], PROMPTS[0]])

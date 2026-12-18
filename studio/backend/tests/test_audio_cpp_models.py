@@ -685,6 +685,54 @@ def test_qwen3_tts_package_kind_comes_from_its_name(hub):
     assert list(custom.workflows) == ["speak"] and list(design.workflows) == ["speak"]
 
 
+def test_qwen3_tts_sends_text_conditioning_only_for_timbre_only_cloning(hub, monkeypatch):
+    spec = {
+        "family": "qwen3_tts",
+        "tasks": ["tts", "clone", "design"],
+        "options": {
+            "request": [
+                {"name": "temperature", "type": "float", "default": 0.9},
+                {"name": "x_vector_only_mode", "type": "bool", "default": False},
+                {
+                    "name": "text_conditioning_mode",
+                    "type": "enum",
+                    "values": ["prefill", "incremental"],
+                    "default": "prefill",
+                },
+            ]
+        },
+    }
+    monkeypatch.setattr(acm, "runtime_spec", lambda family: spec)
+    snap = _snapshot(hub)
+    folders = (
+        "Qwen3-TTS-12Hz-1.7B-CustomVoice-GGUF",
+        "Qwen3-TTS-12Hz-1.7B-VoiceDesign-GGUF",
+        "Qwen3-TTS-12Hz-0.6B-Base-GGUF",
+    )
+    for folder in folders:
+        _put(snap, f"{folder}/{folder.lower()}-q8_0.gguf", _gguf_bytes(family = "qwen3_tts"))
+    cloning = {"text_conditioning_mode", "x_vector_only_mode"}
+    for folder in folders[:2]:
+        model = acm.resolve(f"{AUDIO_CPP_REPO}/{folder}", network = False)
+        assert not cloning & {o["name"] for o in acm.workflow_options(model, "speak")}, folder
+        sent = acm.filled_options(model, "speak", {"text_conditioning_mode": "incremental"})
+        assert sent["temperature"] == 0.9 and not cloning & set(sent), folder
+
+    base = acm.resolve(f"{AUDIO_CPP_REPO}/{folders[2]}", network = False)
+    assert cloning <= {o["name"] for o in acm.workflow_options(base, "clone")}
+    icl = acm.filled_options(base, "clone", {})
+    assert icl["x_vector_only_mode"] is False and "text_conditioning_mode" not in icl
+    chosen = {"text_conditioning_mode": "incremental"}
+    assert "text_conditioning_mode" not in acm.filled_options(base, "clone", chosen)
+    assert acm.ignored_options(base, "clone", chosen) == ["text_conditioning_mode"]
+    timbre = {"x_vector_only_mode": True}
+    assert acm.filled_options(base, "clone", timbre)["text_conditioning_mode"] == "prefill"
+    assert acm.filled_options(base, "clone", {**timbre, **chosen})["text_conditioning_mode"] == (
+        "incremental"
+    )
+    assert acm.ignored_options(base, "clone", {**timbre, **chosen}) == []
+
+
 _CLONE_TABLE = {
     "chatterbox": ("clon", False, "unused"),
     "f5_tts": ("tts", False, "required"),

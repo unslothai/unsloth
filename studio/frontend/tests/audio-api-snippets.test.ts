@@ -336,6 +336,33 @@ test("the key is the revealed one, else the placeholder this server admits", () 
     "sk-unsloth-YOUR_KEY",
   );
   assert.equal(
+    S.audioApiKey(null, { ...local, scope: "inference" }, "speak"),
+    "not-needed",
+  );
+  assert.equal(
+    S.audioApiKey(
+      null,
+      {
+        base: "http://192.168.1.20:8888",
+        tunnel: false,
+        exposure: null,
+        scope: "inference",
+      },
+      "speak",
+    ),
+    "not-needed",
+  );
+  for (const example of ["clone", "transcribe", "separate"] as const) {
+    assert.equal(
+      S.audioApiKey(null, { ...local, scope: "inference" }, example),
+      "sk-unsloth-YOUR_KEY",
+    );
+  }
+  assert.equal(
+    S.audioApiKey(null, { ...local, tunnel: true, scope: "inference" }, "speak"),
+    "sk-unsloth-YOUR_KEY",
+  );
+  assert.equal(
     S.audioApiKey(null, { ...local, scope: "off" }),
     "sk-unsloth-YOUR_KEY",
   );
