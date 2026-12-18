@@ -51,7 +51,6 @@ def windows_hidden_subprocess_kwargs() -> dict[str, object]:
     return kwargs
 
 
-# SetProcessInformation(ProcessPowerThrottling): ControlMask bits the caller takes charge of, StateMask 0 = never throttled.
 _PROCESS_POWER_THROTTLING = 4  # PROCESS_INFORMATION_CLASS.ProcessPowerThrottling
 _POWER_THROTTLING_EXECUTION_SPEED = 0x1
 _POWER_THROTTLING_IGNORE_TIMER_RESOLUTION = (

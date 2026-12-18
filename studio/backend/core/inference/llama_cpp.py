@@ -7994,22 +7994,14 @@ def _dspark_default_draft_n_max(architecture: Optional[str]) -> int:
     return 2 if architecture in _INKLING2_ARCHS else 3
 
 
-# Windows resident CUDA decode (RTX 5090, Windows 11, driver 616.56, published b01aa90 with Studio's own Auto argv; 5 rounds,
-# A/A band 1-2%, greedy text identical). llama.cpp's opt-in clock keep-alive (GGML_CUDA_KEEPALIVE=1, ggml-cuda/keepalive.cu)
-# keeps a 1-thread sleep kernel queued on a low-priority stream while graphs run, so the GPU does not down-clock in the host
-# gaps between decode submissions: Inkling +3.2-4.4%, Qwen4 +1.5-2.3%, gemma-4-26B +1.2-1.9% decode. It stops 0.2 s after the
-# last graph, so an idle server costs nothing. Discrete CUDA, one GPU, model fully on the GPU only (on several GPUs it was
-# suspected of slowing decode and is unmeasured). A GGML_CUDA_KEEPALIVE in the environment always wins;
-# UNSLOTH_WIN_CUDA_KEEPALIVE=0 turns Studio's default off.
+# Pinned llama.cpp keep-alive (unslothai/llama.cpp#610): a sleep kernel on a low-priority stream stops Windows down-clocking
+# the GPU between decode submissions; it stops 0.2 s after the last graph. One discrete GPU, full offload only: llama.cpp
+# already turns it on for 2+ GPUs. A user GGML_CUDA_KEEPALIVE wins; UNSLOTH_WIN_CUDA_KEEPALIVE=0 turns ours off.
 _WIN_CUDA_KEEPALIVE_ENV = "UNSLOTH_WIN_CUDA_KEEPALIVE"
 _GGML_CUDA_KEEPALIVE_ENV = "GGML_CUDA_KEEPALIVE"
 _WIN_CUDA_KEEPALIVE_DEFAULT = True
-# llama-server is spawned windowless, so Windows may power-throttle it (EcoQoS). ggml opts out only the threads of its
-# multi-threaded CPU graphs; until the first long prompt runs one, the thread that submits the CUDA graphs stays throttled.
-# Opting the whole child out at spawn (SetProcessInformation ProcessPowerThrottling, as Strata does for its server)
-# gave +7-14% decode before the first long prompt on the same 5090 (also after an 8 s idle), and no change once a 16K prompt
-# had run (the state ggml reaches by itself). It missed the 2-of-3 cell gate, so it stays opt-in for now:
-# UNSLOTH_WIN_NO_POWER_THROTTLE=1 turns it on.
+# Windowless llama-server may be power-throttled (EcoQoS) until ggml opts its own CPU threads out on a long prompt.
+# Opt-in (UNSLOTH_WIN_NO_POWER_THROTTLE=1): it only helped before the first long prompt.
 _WIN_NO_POWER_THROTTLE_ENV = "UNSLOTH_WIN_NO_POWER_THROTTLE"
 _WIN_NO_POWER_THROTTLE_DEFAULT = False
 _SWITCH_OFF = ("0", "off", "false", "no")
