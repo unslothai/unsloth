@@ -188,7 +188,7 @@ export function isLegacyFallbackChatGenerationAdmissionError(
 async function json<T>(response: Response): Promise<T> {
   const body = await response.json().catch(() => null);
   if (!response.ok) {
-    // Older run schemas forbid the new top-level envelope. Other 422s still need attention.
+    // Older run schemas reject the researchSettings envelope; only that 422 falls back.
     const issue = Array.isArray(body?.detail) && body.detail.length === 1 ? body.detail[0] : null;
     throw new ChatGenerationApiError(
       formatApiErrorBody(body) ??
@@ -547,8 +547,6 @@ export async function* followChatGenerationRun(
     }
     if (!run || signal.aborted) return;
     let currentRun = run;
-    // A hidden research call can straddle the saved cursor. Replay its start
-    // and end together. The recovery consumer skips already rendered deltas.
     let cursor = replayFrom !== undefined && run.requestPayload?.research_handoff
       ? 0
       : replayFrom ?? run.lastEventSeq;

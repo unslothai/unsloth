@@ -70,7 +70,6 @@ export async function createResearchRun(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
   });
-  // A recovering tab can claim this turn while the live tab is suspended.
   if (response.status === 409 && input.assistantMessageId && !input.recoveredGenerationId) {
     const state = await getResearchThreadState(input.threadId).catch(() => null);
     const run = state?.activeRun;

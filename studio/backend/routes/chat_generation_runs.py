@@ -352,7 +352,6 @@ def _sanitize_request(
         if (
             not request.deep_research_armed
             or set(settings) - allowed
-            # Like message content, prompt text can contain JSON examples.
             or not isinstance(settings.get("instructions"), (str, type(None)))
             or _contains_sensitive_key({k: v for k, v in settings.items() if k != "instructions"})
         ):
@@ -536,7 +535,6 @@ def cancel_chat_generation_run(
         or policy.installation_has_managed_accounts()
     ):
         cancel_account_run(request, run_id, supervisor_name = "chat_generation_supervisor")
-    # The live tab can bind research before the chat acknowledgement finishes.
     if run["cancelRequested"] and run["requestPayload"].get("research_handoff"):
         from routes.research_runs import cancel_bound_research
         cancel_bound_research(request, run)

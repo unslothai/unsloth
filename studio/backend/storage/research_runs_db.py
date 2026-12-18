@@ -184,10 +184,7 @@ def _bind_assistant_locked(
             (thread_id, user_message_id, assistant_message_id),
         ).fetchone()
     ):
-        # A suspended live tab can arrive after Stop, without a recovered generation ID.
         raise ResearchConflictError("The research handoff was stopped")
-    # A live adapter can beat recovery to the bind. Settle the verified handoff
-    # here in either case, before research takes exclusive ownership of the row.
     stored = _loads(message["metadata_json"], {}) if message else {}
     stored_id = stored.get("generationRunId") if isinstance(stored, dict) else None
     generation = None
@@ -230,8 +227,6 @@ def _bind_assistant_locked(
     )
     # Bind only to an empty placeholder or this run's message, or an existing answer is overwritten.
     parts = _loads(message["content_json"], [])
-    # Only the validated generation above proves that sources belong to the same turn.
-    # An unverified tool card alone must never replace a sourced answer.
     has_research_handoff = verified or any(
         isinstance(part, dict)
         and part.get("type") == "tool-call"
@@ -261,7 +256,6 @@ def _bind_assistant_locked(
         raise ResearchConflictError("Assistant message does not match this research run")
     merged_metadata = dict(existing_metadata) if isinstance(existing_metadata, dict) else {}
     if verified:
-        # A failed acknowledgement does not make the research reply incomplete.
         merged_metadata.pop("incomplete", None)
     merged_metadata.update(metadata)
     conn.execute(
@@ -404,8 +398,7 @@ def rebind_cancelled(
         if run is None:
             conn.commit()
             return None
-        # A late follower cannot undo Stop. Only a genuinely newer generation
-        # can reuse this claim. Check under the same lock as the rebind.
+        # A late follower cannot undo Stop; only a newer generation can rebind, checked under the same lock.
         if assistant_message_id and run["assistant_message_id"] == assistant_message_id:
             conn.commit()
             return None
@@ -834,7 +827,7 @@ def approve(run_id: str, revision: int, plan_hash: str) -> str:
 
 
 def _question_retries_locked(conn: sqlite3.Connection, run_id: str) -> int:
-    # Counted per question, not per run row: a raw retry_count would give a fresh question leftover retries from the stopped one, or none once spent.
+    # Count retries since the last rebind; a raw retry_count would carry them into the next question.
     return conn.execute(
         "SELECT COUNT(*) FROM research_events WHERE run_id=? AND event_type='run.retried' "
         "AND seq > COALESCE((SELECT MAX(seq) FROM research_events "
@@ -863,7 +856,6 @@ def request_cancel(
         if expected_attempt is not None and int(row["retry_count"] or 0) != expected_attempt:
             conn.commit()
             return None
-        # A generation Stop belongs to the initial handoff, even if it arrives after Retry.
         if original_attempt_only and _question_retries_locked(conn, run_id):
             conn.commit()
             return None

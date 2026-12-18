@@ -967,8 +967,7 @@ def request_cancel(run_id: str, owner_subject: str | None = None) -> dict[str, A
             conn.commit()
             return None
         status = row["status"]
-        # A terminal chat can still owe a research run. Its bind transaction
-        # checks cancel_requested under the same write lock, even from a second tab.
+        # A terminal run may still owe a research bind; that bind checks cancel_requested under its lock.
         if (
             status in {"completed", "failed"}
             and not row["cancel_requested"]

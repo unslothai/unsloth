@@ -7903,7 +7903,6 @@ export function createOpenAIStreamAdapter(
                         userMessageId: generationUserMessage!.id,
                         assistantMessageId: unstable_assistantMessageId!,
                         requestPayload,
-                        // Bind the policy to this generation before the server can run the tool.
                         ...(deepResearchArmed
                           ? { researchSettings: await deepResearchRunSettings(
                               runtime, resolvedThreadId!, readThreadRecord,

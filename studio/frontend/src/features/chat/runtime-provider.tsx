@@ -1786,8 +1786,7 @@ function scheduleGenerationRecovery(
         });
       }
       const settled = nextMetadata.generationSettled === true;
-      // A completed snapshot can precede replay of the hidden tool events. Keep the
-      // stored row replayable until research binds it or we know there is no handoff.
+      // A completed snapshot can precede the hidden tool replay; keep it unsettled until research binds it.
       pendingHandoff = settled && (status === "completed" || status === "failed") &&
         !!run.requestPayload.research_handoff && !run.cancelRequested && !stopped;
       if (pendingHandoff) nextMetadata.generationSettled = false;
@@ -1865,7 +1864,6 @@ function scheduleGenerationRecovery(
           let recoveredProviderCompaction: ReturnType<
             typeof toolRecovery.apply
           >;
-          // Suppress acknowledgement text, but a later tool in this batch can still need approval.
           const handedOff = researchQuestion !== null;
           if (update.event?.type === "chunk") {
             recoveredProviderCompaction = toolRecovery.apply(
@@ -2026,7 +2024,6 @@ function scheduleGenerationRecovery(
               }
             }
           }
-          // A handoff replay reads earlier tool events without changing the saved reply.
           if (update.event && !advanced && update.run.requestPayload.research_handoff) continue;
           const shouldPublish =
             caughtUp(update.run) &&
@@ -2081,18 +2078,13 @@ function scheduleGenerationRecovery(
                 ...(researchQuestion ? { question: researchQuestion } : {}),
               });
             } catch (error) {
-              // Another follower may have claimed this exact handoff first.
               researchRun = matches((await getResearchThreadState(threadId)).activeRun);
               if (!researchRun) throw error;
             }
           }
-          // serverCancel targets the original handoff. A late lookup can return a newer retry.
           if (researchRun && !stopped) {
-            // The user may have switched threads, leaving no mounted message to follow the run.
             const { id, retryCount = 0 } = researchRun;
             ensureResearchRunFollowed(id, researchRun);
-            // Archive and background Stop consult this registry after generation cleanup.
-            // Observe the existing follower without opening a second attendance stream.
             const cancel = () => {
               void cancelResearchRun(id, retryCount).catch(() => {});
             };
@@ -2136,7 +2128,6 @@ function scheduleGenerationRecovery(
             !isPermanentResearchError(error) &&
             lastRun.requestPayload.research_handoff?.inferenceRequest
           ) {
-            // End the local spinner without settling storage or cancelling the completed run.
             await commit(currentMetadata, false, false);
             return;
           }
