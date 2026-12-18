@@ -753,6 +753,72 @@ def _resize_vocab(model, new_size):
         )
 
 
+def _replay_added_rows(model, gguf_load = False):
+    """Rebuild the added rows from the tokenizer's recipe; PEFT saves only the trained ones on a GGUF base."""
+    # gguf_load: _remember_gguf_load runs after from_pretrained returns, so callers pass the flag.
+    if not gguf_load and "_unsloth_added_rows" not in getattr(model, "__dict__", {}):
+        return False
+    from ._utils import ADDED_ROWS_KEY, saved_tokenizer
+
+    tokenizer = saved_tokenizer(model)
+    history = (getattr(tokenizer, "init_kwargs", None) or {}).get(ADDED_ROWS_KEY)
+    if not isinstance(history, list) or not history:
+        return False
+    try:
+        from unsloth_zoo.tokenizer_utils import _initialize_added_rows, _round_up_vocab
+
+        first = history[0]
+        base = first[0] if isinstance(first, list) and first else None
+        if type(base) is not int:
+            return False
+        rows = model.get_input_embeddings().weight.shape[0]
+        output = model.get_output_embeddings()
+        out_rows = _output_vocab_rows(output) if output is not None else base
+    except Exception:
+        return False
+    if rows not in (base, len(tokenizer)) or out_rows not in (base, rows):
+        return False
+    size, previous = base, None
+    for entry in history:
+        if not isinstance(entry, list) or len(entry) != 6:
+            return False
+        old_rows, start, end, multiple, pieces, alpha = entry
+        if not all(type(i) is int for i in (old_rows, start, end)) or old_rows != size:
+            return False
+        if (
+            not 0 < start <= size
+            or not start < end <= len(tokenizer)
+            or previous not in (None, start)
+        ):
+            return False
+        if multiple is not None and (type(multiple) is not int or multiple <= 1):
+            return False
+        if type(alpha) not in (int, float) or not 0 <= alpha <= 1:
+            return False
+        if pieces is not None and (
+            not isinstance(pieces, list)
+            or len(pieces) != end - start
+            or any(
+                not isinstance(p, list) or any(type(i) is not int or not 0 <= i < start for i in p)
+                for p in pieces
+            )
+        ):
+            return False
+        previous = end
+        if end > size:
+            size = _round_up_vocab(end, multiple)
+    if previous != len(tokenizer):
+        return False
+    if rows != base or out_rows != base:
+        _resize_vocab(model, base)
+    for _, start, end, multiple, pieces, alpha in history:
+        _initialize_added_rows(model, start, end, multiple, pieces, alpha)
+    print(
+        f"Unsloth: rebuilt the {previous - base} token rows add_new_tokens added before training."
+    )
+    return True
+
+
 def _grow_vocab_for_adapter(model, adapter_name, **hub_kwargs):
     """An adapter trained after adding tokens saves more embedding rows than its base, which PeftModel refuses to load (#1215)."""
     rows = _adapter_vocab_rows(adapter_name, **hub_kwargs)
@@ -2760,6 +2826,7 @@ class FastLanguageModel(FastLlamaModel):
             if _grouped_config is not None:
                 peft_load_kwargs["config"] = _grouped_config
             if not fast_inference:
+                _replay_added_rows(model, gguf_load = bool(kwargs.get("gguf_file")))
                 _grow_vocab_for_adapter(
                     model,
                     old_model_name,
@@ -4529,6 +4596,7 @@ class FastModel(FastBaseModel):
             if _grouped_config is not None:
                 peft_load_kwargs["config"] = _grouped_config
             if not fast_inference:
+                _replay_added_rows(model, gguf_load = bool(kwargs.get("gguf_file")))
                 _grow_vocab_for_adapter(
                     model,
                     old_model_name,

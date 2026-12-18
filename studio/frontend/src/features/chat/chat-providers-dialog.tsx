@@ -118,6 +118,7 @@ import {
   customProviderDefaultBaseUrl,
   connectionCheckNeedsModel,
   isCloudPresetProviderType,
+  FIRST_TOKEN_TIMEOUT_MAX_MINUTES,
   PROVIDER_MAX_OUTPUT_TOKENS_MIN,
   connectionApiFields,
   getExternalProviderApiKey,
@@ -434,6 +435,7 @@ export function resolveCodexPickerModels(
   return { catalog, selected };
 }
 
+type FirstTokenMode = "settings" | "custom" | "unlimited";
 
 export function ChatProvidersSettings({
   providers,
@@ -460,6 +462,9 @@ export function ChatProvidersSettings({
   const [baseUrlDraft, setBaseUrlDraft] = useState("");
   const [apiType, setApiType] = useState<ConnectionApiType>("chat_completions");
   const [maxOutputTokensDraft, setMaxOutputTokensDraft] = useState("");
+  const [firstTokenModeDraft, setFirstTokenModeDraft] =
+    useState<FirstTokenMode>("settings");
+  const [firstTokenMinutesDraft, setFirstTokenMinutesDraft] = useState("");
   // A pre-percent token limit, kept until a percent replaces it.
   const [legacyAutoCompactTokens, setLegacyAutoCompactTokens] = useState<
     number | null
@@ -541,6 +546,9 @@ export function ChatProvidersSettings({
     providerType !== "openai_codex" &&
     providerType !== "github_copilot" &&
     !decisionsOnly;
+  // A Remote Unsloth peer runs tool chats under its own waiting limit, so it keeps the app-wide one.
+  const supportsFirstTokenWait =
+    supportsAutoCompactTokens && providerType !== REMOTE_UNSLOTH_PROVIDER_TYPE;
   const autoCompactModels = useMemo(
     () => [...new Set([...selectedModelIds, ...parseManualModelIds(manualModelIds)])],
     [selectedModelIds, manualModelIds],
@@ -863,6 +871,8 @@ export function ChatProvidersSettings({
     if (seededProviderTypeRef.current === providerType) return;
     seededProviderTypeRef.current = providerType;
     setMaxOutputTokensDraft("");
+    setFirstTokenModeDraft("settings");
+    setFirstTokenMinutesDraft("");
     setLegacyAutoCompactTokens(null);
     setAutoCompactPercentDraft("");
     setAutoCompactByModelDraft({});
@@ -976,6 +986,8 @@ export function ChatProvidersSettings({
     setShowApiKey(false);
     setBaseUrlDraft("");
     setMaxOutputTokensDraft("");
+    setFirstTokenModeDraft("settings");
+    setFirstTokenMinutesDraft("");
     setLegacyAutoCompactTokens(null);
     setAutoCompactPercentDraft("");
     setAutoCompactByModelDraft({});
@@ -1080,6 +1092,16 @@ export function ChatProvidersSettings({
     return apiType === "systemone"
       ? (baseUrl?.replace(/\/systemone$/, "") ?? null)
       : baseUrl;
+  }
+
+  function parseFirstTokenMinutes(): number | null {
+    if (firstTokenModeDraft !== "custom") return firstTokenModeDraft === "unlimited" ? 0 : null;
+    const trimmed = firstTokenMinutesDraft.trim();
+    const value = Number(trimmed);
+    if (!/^\d+$/.test(trimmed) || value < 1 || value > FIRST_TOKEN_TIMEOUT_MAX_MINUTES) {
+      throw new Error(t("settings.chat.firstTokenRange"));
+    }
+    return value;
   }
 
   function parseMaxOutputTokens(input: string): number | null {
@@ -1499,6 +1521,9 @@ export function ChatProvidersSettings({
       const maxOutputTokens = supportsMaxOutputTokens
         ? parseMaxOutputTokens(maxOutputTokensDraft)
         : undefined;
+      const firstTokenTimeoutMinutes = supportsFirstTokenWait
+        ? (parseFirstTokenMinutes() ?? undefined)
+        : undefined;
       const autoCompactPercent = supportsAutoCompactTokens
         ? parseAutoCompactPercent(autoCompactPercentDraft)
         : null;
@@ -1517,6 +1542,7 @@ export function ChatProvidersSettings({
           ? []
           : pruneProviderModelIds(providerType, availableModels),
         maxOutputTokens,
+        firstTokenTimeoutMinutes,
         autoCompactPercent: autoCompactPercent ?? undefined,
         ...(Object.keys(autoCompactPercentByModel).length > 0
           ? { autoCompactPercentByModel }
@@ -1555,6 +1581,7 @@ export function ChatProvidersSettings({
           ? []
           : pruneProviderModelIds(providerType, availableModels),
         maxOutputTokens: created.max_output_tokens ?? undefined,
+        firstTokenTimeoutMinutes: created.first_token_timeout_minutes ?? undefined,
         autoCompactTokens: created.auto_compact_tokens ?? undefined,
         autoCompactPercent: normalizeAutoCompactPercent(created.auto_compact_percent),
         autoCompactPercentByModel: normalizeAutoCompactPercentByModel(
@@ -1709,6 +1736,10 @@ export function ChatProvidersSettings({
       const maxOutputTokens = supportsMaxOutputTokens
         ? parseMaxOutputTokens(maxOutputTokensDraft)
         : undefined;
+      // null clears the column back to the Settings limit.
+      const firstTokenTimeoutMinutes = supportsFirstTokenWait
+        ? parseFirstTokenMinutes()
+        : undefined;
       const autoCompactPercent = supportsAutoCompactTokens
         ? parseAutoCompactPercent(autoCompactPercentDraft)
         : undefined;
@@ -1730,6 +1761,7 @@ export function ChatProvidersSettings({
         availableModels: keepSavedModels ? undefined : availableModelsToSave,
         manualModels: keepSavedModels ? undefined : manualModelsToSave,
         maxOutputTokens,
+        firstTokenTimeoutMinutes,
         autoCompactPercent,
         autoCompactPercentByModel,
         ...(autoCompactPercent != null ? { autoCompactTokens: null } : {}),
@@ -1777,6 +1809,7 @@ export function ChatProvidersSettings({
           : availableModelsToSave,
         manualModels: updated.manual_models ?? manualModelsToSave,
         maxOutputTokens: updated.max_output_tokens ?? undefined,
+        firstTokenTimeoutMinutes: updated.first_token_timeout_minutes ?? undefined,
         autoCompactTokens: updated.auto_compact_tokens ?? undefined,
         autoCompactPercent: normalizeAutoCompactPercent(updated.auto_compact_percent),
         autoCompactPercentByModel: normalizeAutoCompactPercentByModel(
@@ -1944,6 +1977,7 @@ export function ChatProvidersSettings({
     // Folded settings that are in use must not hide behind the fold.
     setAdvancedOpen(
       provider.maxOutputTokens != null ||
+        provider.firstTokenTimeoutMinutes != null ||
         Object.keys(provider.extraHeaders ?? {}).length > 0 ||
         provider.reasoningConfig?.enabled === true ||
         provider.isReasoningModel === true ||
@@ -1973,6 +2007,11 @@ export function ChatProvidersSettings({
           ).toString(),
     );
     setLegacyAutoCompactTokens(provider.autoCompactTokens ?? null);
+    const firstTokenMinutes = provider.firstTokenTimeoutMinutes;
+    setFirstTokenModeDraft(
+      firstTokenMinutes == null ? "settings" : firstTokenMinutes === 0 ? "unlimited" : "custom",
+    );
+    setFirstTokenMinutesDraft(firstTokenMinutes ? String(firstTokenMinutes) : "");
     setAutoCompactPercentDraft(
       provider.autoCompactPercent == null
         ? ""
@@ -2303,6 +2342,68 @@ export function ChatProvidersSettings({
                 >
                   Requests may fail if the provider rejects this value.
                 </p>
+              </div>
+            </div>
+          ) : null}
+          {supportsFirstTokenWait ? (
+            <div className="grid grid-cols-[minmax(140px,1fr)_minmax(0,calc(320px*var(--ui-space-scale,1)))] items-start gap-4 py-3 @max-[520px]:grid-cols-1">
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <Label
+                  htmlFor="provider-first-token-wait"
+                  className="text-sm font-medium"
+                >
+                  {t("settings.chat.firstTokenLabel")}
+                </Label>
+                <p
+                  id="provider-first-token-wait-help"
+                  className="text-xs leading-snug text-muted-foreground"
+                >
+                  {t("settings.apiKeys.firstTokenWait.description")}
+                </p>
+              </div>
+              <div className="mt-[var(--ui-title-cap-inset)] flex min-w-0 flex-wrap items-center gap-2 @max-[520px]:mt-0">
+                <Select
+                  value={firstTokenModeDraft}
+                  onValueChange={(value) =>
+                    setFirstTokenModeDraft(value as FirstTokenMode)
+                  }
+                >
+                  <SelectTrigger
+                    id="provider-first-token-wait"
+                    aria-describedby="provider-first-token-wait-help"
+                    className="h-9 min-w-0 flex-1 text-sm"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="settings">
+                      {t("settings.apiKeys.firstTokenWait.useSettings")}
+                    </SelectItem>
+                    <SelectItem value="custom">
+                      {t("settings.chat.firstTokenCustom")}
+                    </SelectItem>
+                    <SelectItem value="unlimited">
+                      {t("settings.chat.firstTokenUnlimited")}
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+                {firstTokenModeDraft === "custom" ? (
+                  <>
+                    <Input
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="off"
+                      value={firstTokenMinutesDraft}
+                      onChange={(event) => setFirstTokenMinutesDraft(event.target.value)}
+                      aria-label={t("settings.chat.firstTokenMinutes")}
+                      placeholder="60"
+                      className="h-9 w-24 text-sm"
+                    />
+                    <p className="basis-full text-xs text-muted-foreground">
+                      {t("settings.chat.firstTokenRange")}
+                    </p>
+                  </>
+                ) : null}
               </div>
             </div>
           ) : null}

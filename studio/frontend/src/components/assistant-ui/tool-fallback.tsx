@@ -70,6 +70,7 @@ import {
   useState,
 } from "react";
 import {
+  approvalOutcomeOf,
   isToolCallCancelled,
   isToolCallRunning,
   plainBrowserResult,
@@ -209,6 +210,7 @@ function ToolFallbackTrigger({
   toolName,
   mcpServer,
   mcpTool,
+  unapprovedName,
   status,
   icon: ToolIcon,
   singleLine = false,
@@ -224,6 +226,7 @@ function ToolFallbackTrigger({
   toolName: unknown;
   mcpServer?: string;
   mcpTool?: string;
+  unapprovedName?: string;
   status?: ToolCallMessagePartStatus;
   icon?: ElementType;
   /** Keep the label to one line when open, for a label that repeats an argument the content shows in full. */
@@ -232,18 +235,21 @@ function ToolFallbackTrigger({
   const wrapWhenOpen = !singleLine;
   const statusType = status?.type ?? "complete";
   const isRunning = isToolCallRunning(status);
-  const isCancelled = isToolCallCancelled(status);
-
-  const label = toolFallbackLabel(status);
+  const approvalOutcome = useAuiState(({ part }) => approvalOutcomeOf(part));
+  const isCancelled =
+    isToolCallCancelled(status) || approvalOutcome === "cancelled";
+  const label = toolFallbackLabel(status, approvalOutcome);
   const name = toolArgText(toolName);
   const StatusIcon =
     statusType === "complete"
       ? completeToolIcon(name)
       : statusIconMap[statusType];
   const displayName =
-    name === COMPUTER_USE_TOOL
-      ? `Computer use${detail ? ` · ${detail}` : ""}`
-      : (formatMcpToolName(name, mcpServer, mcpTool) ?? name);
+    approvalOutcome && unapprovedName
+      ? unapprovedName
+      : name === COMPUTER_USE_TOOL
+        ? `Computer use${detail ? ` · ${detail}` : ""}`
+        : (formatMcpToolName(name, mcpServer, mcpTool) ?? name);
 
   return (
     <CollapsibleTrigger

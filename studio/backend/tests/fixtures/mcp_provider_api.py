@@ -64,6 +64,9 @@ class ProviderAPI:
             token, _, method = path.removeprefix("/bot").partition("/")
             if token != TELEGRAM_TOKEN:
                 return http.Response(401, json = {"ok": False, "description": "Unauthorized"})
+            if method == "getWebhookInfo":
+                url = "https://example.invalid/webhook" if self.telegram_webhook else ""
+                return http.Response(200, json = {"ok": True, "result": {"url": url}})
             if self.telegram_webhook and method == "getUpdates":
                 return http.Response(409, json = {"ok": False, "description": "Conflict"})
             if method == "sendMessage":

@@ -27,6 +27,18 @@ MODEL_ID = "trl-internal-testing/tiny-Qwen2ForCausalLM-2.5"
 METHODS = ("_compute_rollout_logps", "_build_buffered_batch")
 
 
+# Unsloth's generated trainers set ACCELERATE_MIXED_PRECISION (fp16 on a device without bf16);
+# restore it so later Trainers in the same xdist worker do not inherit fp16.
+@pytest.fixture(autouse = True)
+def _restore_accelerate_mixed_precision():
+    saved = os.environ.get("ACCELERATE_MIXED_PRECISION")
+    yield
+    if saved is None:
+        os.environ.pop("ACCELERATE_MIXED_PRECISION", None)
+    else:
+        os.environ["ACCELERATE_MIXED_PRECISION"] = saved
+
+
 def _stock_trl_module():
     """TRL's own SDFT module, loaded afresh: Unsloth's patch rebinds SDFTTrainer in the imported one."""
     spec = importlib.util.spec_from_file_location(

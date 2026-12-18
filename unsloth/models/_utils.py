@@ -1838,6 +1838,60 @@ def _flex_attn_impl_for(config, other_attn_implementation):
     return None
 
 
+def _flex_preferred_attn_impl(
+    config,
+    model_class,
+    decoder_impl = "flex_attention",
+):
+    """decoder_impl for the decoder, SDPA for SDPA-capable towers (UNSLOTH_VISION_TOWER_SDPA=0 turns that off)."""
+    if os.environ.get("UNSLOTH_VISION_TOWER_SDPA", "1").strip() == "0":
+        return decoder_impl
+    if not _transformers_supports_attn_impl_mapping():
+        return decoder_impl
+    text_config = _text_sub_config(config)
+    if text_config is None:
+        return decoder_impl
+    impl = {"": decoder_impl}
+    for field_name, child_class in _sub_config_model_classes(config, model_class):
+        child_config = _config_get(config, field_name, None)
+        if child_config is None:
+            continue
+        # Named explicitly: Transformers leaves a sub-config the mapping omits at its current value.
+        if _is_same_config(child_config, text_config):
+            impl[field_name] = decoder_impl
+        elif getattr(child_class, "_supports_sdpa", False) and not _is_sdpa_excluded(
+            _config_get(child_config, "model_type", "")
+        ):
+            impl[field_name] = "sdpa"
+    return impl if "sdpa" in impl.values() else decoder_impl
+
+
+def _pre_ampere_frozen_tower_keeps_eager(model, finetune_vision_layers):
+    """Frozen tower without flex goes back to eager for lower peak memory (Gemma 3 4B T4: 8.60 GiB eager vs 9.72 GiB SDPA). Returns whether it changed."""
+    if finetune_vision_layers or os.environ.get("UNSLOTH_VISION_TOWER_SDPA", "").strip() == "1":
+        return False
+    config = getattr(model, "config", None)
+    if (
+        config is None
+        or not _config_prefers_flex_attention(config)
+        or _flex_attention_gpu_is_supported()
+    ):
+        return False
+    text_config = _text_sub_config(config)
+    if text_config is None or _config_get(text_config, "_attn_implementation", None) != "eager":
+        return False
+    changed = False
+    for field_name in getattr(config, "sub_configs", None) or ("vision_config",):
+        child_config = _config_get(config, field_name, None)
+        if child_config is None or _is_same_config(child_config, text_config):
+            continue
+        if _config_get(child_config, "_attn_implementation", None) == "sdpa":
+            # Attention reads config._attn_implementation per call, so this applies to the built model.
+            child_config._attn_implementation = "eager"
+            changed = True
+    return changed
+
+
 def _sibling_model_class_for_config(model_class, child_config):
     """Sibling PreTrainedModel for a tower the Auto classes do not register (Apertus 1.5 vision tokenizer)."""
     import sys
@@ -3809,7 +3863,7 @@ def resolve_attention_implementation(
             attn_impl = _set_attn_impl(config, "eager")
         elif prefers_flex_attention and supports_flex_attention:
             # _FLEX_PREFERRED_MODELS (the gemma3 family) prefer flex_attention over flash; a caller can still override with requested_attn_implementation="sdpa".
-            attn_impl = _set_attn_impl(config, "flex_attention")
+            attn_impl = _set_attn_impl(config, _flex_preferred_attn_impl(config, model_class))
         elif (
             not flash_attention_disabled
             and HAS_FLASH_ATTENTION
@@ -3845,6 +3899,10 @@ def resolve_attention_implementation(
         elif supports_flex_attention:
             # Flex is only a fallback for models that do not support SDPA; without it such models would land on eager.
             attn_impl = _set_attn_impl(config, "flex_attention")
+        elif prefers_flex_attention:
+            attn_impl = _set_attn_impl(
+                config, _flex_preferred_attn_impl(config, model_class, "eager")
+            )
         else:
             attn_impl = _set_attn_impl(config, "eager")
 
@@ -6319,13 +6377,27 @@ transformers.utils.quantization_config.BitsAndBytesConfig.__init__ = _BitsAndByt
 import pickle
 
 
+def _offload_location(temporary_location, name_or_path):
+    name_or_path = str(name_or_path)
+    # Resolve local paths: os.path.join drops temporary_location for absolute names and ".." can escape it.
+    if os.path.isabs(name_or_path) or name_or_path.startswith(".") or os.path.exists(name_or_path):
+        name_or_path = os.path.abspath(name_or_path)
+    drive, name_or_path = os.path.splitdrive(name_or_path)
+    # Keep the drive as a folder; drop "?" and "." of \\?\ prefixes (invalid folder names).
+    parts = drive.replace(":", "").replace("/", "\\").split("\\")
+    drive = "\\".join(p for p in parts if p not in ("", "?", "."))
+    name_or_path = os.path.join(os.sep, drive, name_or_path.lstrip("\\/"))
+    name_or_path = os.path.normpath(name_or_path).lstrip(os.sep)
+    return os.path.join(temporary_location, name_or_path)
+
+
 def offload_to_disk(
     W,
     model,
     name,
     temporary_location: str = "_unsloth_temporary_saved_buffers",
 ):
-    file_location = os.path.join(temporary_location, model.config._name_or_path)
+    file_location = _offload_location(temporary_location, model.config._name_or_path)
     if not os.path.exists(file_location):
         os.makedirs(file_location)
 
@@ -17674,6 +17746,42 @@ def _peft_targets(target_modules, name):
     if isinstance(target_modules, str):
         return target_modules != "all-linear" and re.fullmatch(target_modules, name) is not None
     return any(name == t or name.endswith("." + t) for t in target_modules or ())
+
+
+ADDED_ROWS_KEY = "unsloth_gguf_added_rows"
+
+
+def saved_tokenizer(model):
+    module = model
+    for _ in range(8):
+        if module is None:
+            return None
+        tokenizer = getattr(module, "__dict__", {}).get("_saved_temp_tokenizer")
+        if tokenizer is not None:
+            inner = getattr(tokenizer, "tokenizer", None)
+            return inner if hasattr(inner, "init_kwargs") else tokenizer
+        module = getattr(module, "__dict__", {}).get("_modules", {}).get("model")
+    return None
+
+
+def track_added_rows(model):
+    if isinstance(model, torch.nn.Module) and "_unsloth_added_rows" not in model.__dict__:
+        model._unsloth_added_rows = []
+
+
+def record_added_rows(peft_model, trainable_token_indices):
+    get_base = getattr(peft_model, "get_base_model", None)
+    base = get_base() if callable(get_base) else peft_model
+    history = getattr(base, "__dict__", {}).get("_unsloth_added_rows")
+    if history is None:
+        return
+    init_kwargs = getattr(saved_tokenizer(base), "init_kwargs", None)
+    if not isinstance(init_kwargs, dict):
+        return
+    if history and trainable_token_indices:
+        init_kwargs[ADDED_ROWS_KEY] = [list(entry) for entry in history]
+    else:
+        init_kwargs.pop(ADDED_ROWS_KEY, None)
 
 
 def _cover_untied_new_token_rows(

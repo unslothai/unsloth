@@ -262,7 +262,14 @@ test("documents and images can be dropped together", () => {
   }
 });
 
-test("a mixed or unsupported drop is rejected", () => {
+test("a document can still attach alongside unsupported files", () => {
+  const dropped = classifyDropPaths(["/docs/a.pdf", "/docs/b.dmg"]);
+  assert.equal(dropped.kind, "attach");
+  assert.deepEqual(dropped.docs, ["/docs/a.pdf"]);
+  assert.deepEqual(dropped.skipped, ["b.dmg"]);
+});
+
+test("model batches and entirely unsupported drops are rejected", () => {
   assert.equal(
     classifyDropPaths(["/docs/a.pdf", "/models/q.gguf"]).kind,
     "unsupported",
@@ -272,9 +279,10 @@ test("a mixed or unsupported drop is rejected", () => {
     "unsupported",
   );
   assert.equal(
-    classifyDropPaths(["/docs/a.pdf", "/docs/b.dmg"]).kind,
+    classifyDropPaths(["/models/q.gguf", "/docs/b.dmg"]).kind,
     "unsupported",
   );
+  assert.equal(classifyDropPaths(["a.dmg", "b.unknown"]).kind, "unsupported");
   assert.equal(classifyDropPaths(["/docs/notes.dmg"]).kind, "unsupported");
 });
 
@@ -516,7 +524,6 @@ test("image failures cannot consume queued OpenDocuments", () => {
 });
 
 test("document, image and audio drop extensions stay disjoint", () => {
-  // classifyDropPaths sums the filters, so an overlap double-counts.
   const exts = [
     RAG_UPLOAD_ACCEPT,
     CHAT_IMAGE_DROP_ACCEPT,
@@ -598,6 +605,10 @@ test("a video routes to chat video attachments", () => {
 test("more than one video is not a drop target", () => {
   assert.equal(
     classifyDropPaths(["/clips/a.mp4", "/clips/b.mov"]).kind,
+    "unsupported",
+  );
+  assert.equal(
+    classifyDropPaths(["a.mp4", "b.mov", "notes.pdf", "c.dmg"]).kind,
     "unsupported",
   );
 });
