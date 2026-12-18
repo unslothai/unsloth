@@ -751,8 +751,9 @@ def _hoist_references(schema: dict) -> None:
 
 def _resolve_pointer(schema: dict, ref: str):
     node = schema
-    for part in ref[2:].split("/"):
-        part = urllib.parse.unquote(part).replace("~1", "/").replace("~0", "~")
+    # RFC 6901 section 6: percent-decode the fragment before splitting it into tokens.
+    for part in urllib.parse.unquote(ref[2:]).split("/"):
+        part = part.replace("~1", "/").replace("~0", "~")
         if isinstance(node, dict) and part in node:
             node = node[part]
         elif isinstance(node, list) and part.isdigit() and int(part) < len(node):
@@ -764,7 +765,10 @@ def _resolve_pointer(schema: dict, ref: str):
 
 def _shape_node(node: dict, legacy: bool) -> None:
     items = node.get("items")
+    # Before 2020-12 prefixItems is unknown, so items: false still forbids every element.
     tuple_items = items if isinstance(items, list) else node.get("prefixItems")
+    if legacy and items is False:
+        tuple_items = None
     if isinstance(tuple_items, list) and isinstance(node.get("maxItems"), int):
         tuple_items = tuple_items[: node["maxItems"]]
     minimum = node.get("minItems", 0)
