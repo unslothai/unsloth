@@ -1779,9 +1779,17 @@ def _graphs_unsafe_moe(layer, note = True):
 
 
 def _graphs_unsafe_int8(layer, note = True):
-    """bitsandbytes 8-bit layers run eagerly behind a graph break (unsloth_zoo disables dynamo for
-    them) and reassign weight.data every call, so the next graphed region reads tensors outside the
-    CUDA graph pool and cudagraph trees raise "storage data ptrs are not allocated in pool"."""
+    """bitsandbytes LLM.int8 layers (load_in_8bit = "bnb") run eagerly behind a graph break (unsloth_zoo
+    disables dynamo for them) and reassign weight.data every call. That once broke capture ("storage
+    data ptrs are not allocated in pool", #22204); on torch 2.14 it captures and matches eager bitwise,
+    but each break splits a block into many small graphs and the step gets slower (RTX 4090,
+    Llama-3.2-1B LoRA: 1114 graphs recorded, 0.372 vs 0.357 s/step), so these blocks stay plain.
+
+    Only bitsandbytes is matched. Unsloth's own int8 / fp8 LoRA bases (load_in_8bit = "int8", the
+    GeForce automatic int8 base, float8_training = "fp8_lora", load_in_fp8) keep a plain Linear with
+    the quantized state in `_unsloth_fp8_lora`; their kernels are capture-aware, so auto mode times
+    them like 16-bit LoRA (RTX 4090, LR 0 losses bitwise equal: int8 takes graphs at 1.32x, fp8 LoRA
+    at 1.43x; T4 int8 is GPU-bound and stays off)."""
     int8 = layer.__dict__.get("_unsloth_block_graphs_int8")
     if int8 is None:
         # _parameters, not .weight: a packed GGUF linear's weight property dequantizes the projection.
@@ -1794,7 +1802,8 @@ def _graphs_unsafe_int8(layer, note = True):
     if int8 and note:
         _rank0_note(
             "int8",
-            "Unsloth: block CUDA graphs skip 8-bit (bitsandbytes) layers; they run compiled without graphs.",
+            "Unsloth: block CUDA graphs skip bitsandbytes 8-bit layers (no faster with graphs); they run "
+            "compiled without graphs. load_in_8bit = 'int8' (Unsloth's int8 base) can take graphs.",
         )
     return int8
 
