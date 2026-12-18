@@ -73,20 +73,16 @@ if triton is not None:
         pid = tl.program_id(0)
         g = pid.to(tl.int64) * BLOCK_G + tl.arange(0, BLOCK_G).to(tl.int64)
         gmask = g < n_groups
-        j = tl.arange(0, 8).to(tl.int64)
-        even = g[:, None] * 16 + 2 * j[None, :]
+        j16 = tl.arange(0, 16).to(tl.int64)
         mask = gmask[:, None]
-        x0 = tl.load(x_ptr + even, mask = mask, other = 0.0).to(tl.float32)
-        x1 = tl.load(x_ptr + even + 1, mask = mask, other = 0.0).to(tl.float32)
-        amax = tl.maximum(tl.max(tl.abs(x0), axis = 1), tl.max(tl.abs(x1), axis = 1))
+        x = tl.load(x_ptr + g[:, None] * 16 + j16[None, :], mask = mask, other = 0.0).to(tl.float32)
+        amax = tl.max(tl.abs(x), axis = 1)
         block_scale = amax * inv_e2m1_max
         if HAS_PTS:
             pts = tl.load(pts_ptr + g // groups_per_scale, mask = gmask, other = 1.0)
             block_scale = tl.math.div_rn(block_scale, pts)
         # tl.max / tl.maximum drop NaN; torchao's NaN block scale (0x7F) must still dequantize to NaN.
-        nan = (block_scale != block_scale) | (
-            tl.max(((x0 != x0) | (x1 != x1)).to(tl.int32), axis = 1) > 0
-        )
+        nan = (block_scale != block_scale) | (tl.max((x != x).to(tl.int32), axis = 1) > 0)
         block_scale = tl.minimum(tl.maximum(block_scale, 0.015625), 448.0)
         bits = _e4m3_round(block_scale)
         scale = bits.to(tl.float32, bitcast = True)
@@ -94,9 +90,10 @@ if triton is not None:
             recip = tl.math.div_rn(tl.math.div_rn(tl.full(pts.shape, 1.0, tl.float32), pts), scale)
         else:
             recip = tl.math.div_rn(tl.full(scale.shape, 1.0, tl.float32), scale)
-        c0 = _e2m1_codes(x0 * recip[:, None])
-        c1 = _e2m1_codes(x1 * recip[:, None])
+        codes = _e2m1_codes(x * recip[:, None])
+        c0, c1 = tl.split(tl.reshape(codes, (BLOCK_G, 8, 2)))
         packed = (c0 | (c1 << 4)).to(tl.uint8)
+        j = tl.arange(0, 8).to(tl.int64)
         tl.store(q_ptr + g[:, None] * 8 + j[None, :], packed, mask = mask)
         code = (((bits >> 23) - 120) << 3) | ((bits >> 20) & 7)  # E4M3 exponent bias 7 = 127 - 120
         code = tl.where(nan, 127, code)
@@ -140,9 +137,12 @@ if triton is not None:
         v0 = _e2m1_value(packed & 15)
         v1 = _e2m1_value(packed >> 4)
         out_ty = out_ptr.dtype.element_ty
-        base = g[:, None] * 16 + 2 * j[None, :]
-        tl.store(out_ptr + base, (v0 * scale[:, None]).to(out_ty), mask = mask)
-        tl.store(out_ptr + base + 1, (v1 * scale[:, None]).to(out_ty), mask = mask)
+        out = tl.reshape(
+            tl.join((v0 * scale[:, None]).to(out_ty), (v1 * scale[:, None]).to(out_ty)),
+            (BLOCK_G, 16),
+        )
+        j16 = tl.arange(0, 16).to(tl.int64)
+        tl.store(out_ptr + g[:, None] * 16 + j16[None, :], out, mask = mask)
 
     @triton.jit(
         do_not_specialize = [
@@ -151,7 +151,6 @@ if triton is not None:
             "rows_per_stack",
             "stride_e",
             "stride_n",
-            "stride_k",
             "pts_stride",
         ]
     )
@@ -169,30 +168,33 @@ if triton is not None:
         inv_e2m1_max,
         HAS_PTS: tl.constexpr,  # a per-tensor scale is applied on top of the block scales
         BLOCK_G: tl.constexpr,  # 16-value groups per program
+        CONTIGUOUS: tl.constexpr,  # contiguous input uses linear 128-bit loads; strided falls back to stride math
     ):
         # Quantize as _kernel does, then dequantize as _dequant_kernel does, in registers: no packed codes in memory.
         pid = tl.program_id(0)
         g = pid.to(tl.int64) * BLOCK_G + tl.arange(0, BLOCK_G).to(tl.int64)
         gmask = g < n_groups
-        row = g // groups_per_row
-        kb = g - row * groups_per_row
-        e = row // rows_per_stack
-        n = row - e * rows_per_stack
-        j = tl.arange(0, 8).to(tl.int64)
+        j16 = tl.arange(0, 16).to(tl.int64)
         mask = gmask[:, None]
-        src = (e * stride_e + n * stride_n + kb * 16 * stride_k)[:, None] + (2 * j * stride_k)[
-            None, :
-        ]
-        x0 = tl.load(x_ptr + src, mask = mask, other = 0.0).to(tl.float32)
-        x1 = tl.load(x_ptr + src + stride_k, mask = mask, other = 0.0).to(tl.float32)
-        amax = tl.maximum(tl.max(tl.abs(x0), axis = 1), tl.max(tl.abs(x1), axis = 1))
+        if CONTIGUOUS:
+            src = g[:, None] * 16 + j16[None, :]
+            if HAS_PTS:
+                e = (g // groups_per_row) // rows_per_stack
+        else:
+            row = g // groups_per_row
+            kb = g - row * groups_per_row
+            e = row // rows_per_stack
+            n = row - e * rows_per_stack
+            src = (e * stride_e + n * stride_n + kb * 16 * stride_k)[:, None] + (j16 * stride_k)[
+                None, :
+            ]
+        x = tl.load(x_ptr + src, mask = mask, other = 0.0).to(tl.float32)
+        amax = tl.max(tl.abs(x), axis = 1)
         block_scale = amax * inv_e2m1_max
         if HAS_PTS:
             pts = tl.load(pts_ptr + e * pts_stride, mask = gmask, other = 1.0)
             block_scale = tl.math.div_rn(block_scale, pts)
-        nan = (block_scale != block_scale) | (
-            tl.max(((x0 != x0) | (x1 != x1)).to(tl.int32), axis = 1) > 0
-        )
+        nan = (block_scale != block_scale) | (tl.max((x != x).to(tl.int32), axis = 1) > 0)
         block_scale = tl.minimum(tl.maximum(block_scale, 0.015625), 448.0)
         bits = _e4m3_round(block_scale)
         scale = bits.to(tl.float32, bitcast = True)
@@ -200,16 +202,14 @@ if triton is not None:
             recip = tl.math.div_rn(tl.math.div_rn(tl.full(pts.shape, 1.0, tl.float32), pts), scale)
         else:
             recip = tl.math.div_rn(tl.full(scale.shape, 1.0, tl.float32), scale)
-        v0 = _e2m1_value(_e2m1_codes(x0 * recip[:, None]))
-        v1 = _e2m1_value(_e2m1_codes(x1 * recip[:, None]))
+        v = _e2m1_value(_e2m1_codes(x * recip[:, None]))
         # torchao's dequantize: E4M3 scale 0x7F is NaN; value * (per_tensor * scale) in float32, one cast.
         scale = tl.where(nan, float("nan"), scale)
         if HAS_PTS:
             scale = pts * scale
         out_ty = out_ptr.dtype.element_ty
-        dst = g[:, None] * 16 + 2 * j[None, :]
-        tl.store(out_ptr + dst, (v0 * scale[:, None]).to(out_ty), mask = mask)
-        tl.store(out_ptr + dst + 1, (v1 * scale[:, None]).to(out_ty), mask = mask)
+        dst = g[:, None] * 16 + j16[None, :]
+        tl.store(out_ptr + dst, (v * scale[:, None]).to(out_ty), mask = mask)
 
 
 def _build_kernel():
@@ -497,6 +497,7 @@ def _fake_quantize_launch(w, pts, pts_stride):
             _INV_E2M1_MAX,
             HAS_PTS = pts is not None,
             BLOCK_G = _BLOCK_GROUPS,
+            CONTIGUOUS = w.is_contiguous(),
             enable_fp_fusion = True,
         )
     return out
