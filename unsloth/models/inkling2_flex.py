@@ -25,12 +25,9 @@ training forwards, ``auto`` (default) uses flex on Ampere and newer and keeps ea
 measured 1.7x slower (see ``_auto_min_length``). Decode steps (one query against a cache) and every other call keep the
 eager path.
 
-The backward is split in two. Flex computes the query / key / value gradients with ``rel_logits`` as a constant, and
-``unsloth/kernels/inkling2_rel_bias_grad.py`` computes ``d rel_logits`` in a banded pass over the ``rel_extent`` keys
-behind each query. With ``rel_logits`` as a captured buffer that needs a gradient, flex's backward scatters into it with
-atomics from every tile, also the tiles beyond the band (see ``_split_backward_wanted``). UNSLOTH_INKLING2_FLEX_SPLIT_BWD:
-``auto`` (default) splits full-attention layers from 4096 tokens, ``1`` every layer (also less memory on sliding layers,
-slightly slower there), ``0`` keeps flex's own buffer gradient.
+The backward is split: flex gives q / k / v gradients with ``rel_logits`` constant, and ``inkling2_rel_bias_grad.py``
+gives ``d rel_logits``. UNSLOTH_INKLING2_FLEX_SPLIT_BWD: ``auto`` (default) splits full-attention layers from 4096 tokens,
+``1`` every layer (slightly slower on sliding layers), ``0`` keeps flex's own gradient.
 """
 
 import contextvars
@@ -297,11 +294,6 @@ def _saved_tensor_hooks_active():
         return True
 
 
-# ---------------------------------------------------------------------------------------------------------------------
-# Split backward: flex for q / k / v, a banded kernel for the relative bias
-
-
-# Tests flip this to run the split backward on CPU, through the plain PyTorch band.
 _SPLIT_ON_CPU = False
 
 
@@ -353,14 +345,8 @@ def _split_backward_wanted(
     rel_logits,
     full_attention = False,
 ):
-    """Split the backward when the relative bias needs a gradient (it does whenever anything below it trains).
-
-    L4, bf16, Inkling 2 Small attention (48 heads, 8 KV heads, head_dim 128, rel_extent 1024), forward + backward of
-    the attention, split / flex's own gradient (checkpointed: the backward recomputes flex either way):
-    - full-attention layers: 2K 1.06 / 1.00, 4K 0.99 / 0.95, 8K 0.90 / 0.91, 16K 0.83 / 0.87, 32K 0.78 / 0.85;
-    - sliding layers (window = rel_extent, every key is in the band): 1.01-1.09 slower at 2K-32K.
-    The backward's peak memory is lower on both (32K: 4.9 GiB less). So ``auto`` splits full-attention layers from
-    4096 tokens. Not under a dynamo trace (that trace keeps flex's own gradient)."""
+    """Measured on L4 (bf16): split is 0.78-0.99x flex's time on full-attention layers at 4K-32K (1.00-1.06x at 2K),
+    1.01-1.09x on sliding layers, less peak memory on both. So ``auto`` splits full-attention layers from 4096 tokens."""
     mode = _split_mode()
     if mode == "0" or not rel_logits.requires_grad:
         return False
@@ -384,8 +370,7 @@ def _split_backward_wanted(
 
 
 def _band_visibility(block_mask, batch_size, length, extent, device):
-    """Which banded pairs the BlockMask lets through, [B, L, R] bool. Cached on the mask_mod (one per mask kind and
-    forward, shared by that kind's layers). None when the mask_mod does not evaluate on broadcast indices."""
+    """[B, L, R] bool of the banded pairs the BlockMask allows, cached on its mask_mod; None when that raises."""
     mask_mod = block_mask.mask_mod
     key = (batch_size, length, extent, str(device))
     cache = getattr(mask_mod, "__dict__", {}).get("_unsloth_band")
@@ -406,7 +391,6 @@ def _band_visibility(block_mask, batch_size, length, extent, device):
 
 
 def _flex_raw(query, key, value, block_mask, rel_logits, scaling, rel_extent):
-    """Flex output and log-sum-exp before the sink merge."""
     lse_kwargs = _lse_kwargs()
     flex = _flex_function(query.device)
     output = flex(
@@ -430,10 +414,7 @@ def _merge_sink(out, lse, sinks, dtype):
 
 
 class _SplitBackwardFlex(torch.autograd.Function):
-    """``_flex_core`` whose backward runs flex with ``rel_logits`` constant (q / k / v gradients) and the banded kernel
-    for ``d rel_logits``. ``keep_graph``: the forward keeps flex's graph for the backward (no saved-tensor hooks).
-    Otherwise (non-reentrant checkpointing) it keeps only the inputs and recomputes flex in the backward, as
-    ``_RecomputedFlex`` does."""
+    """``keep_graph``: keep flex's graph from the forward; off under saved-tensor hooks (recomputed in backward)."""
 
     @staticmethod
     def forward(
@@ -531,8 +512,7 @@ def inkling2_flex_attention(
     """Eager Inkling 2 attention (relative bias, per-token sink) through flex_attention.
 
     query [B, H, L, D], key / value [B, H_kv, L, D], rel_logits [B, L, H, rel_extent] (``rel_states @ proj``),
-    sinks [B, L, H] (``sink_proj(hidden_states)``). ``full_attention``: the layer has no sliding window (keys reach
-    beyond the bias band). Returns [B, L, H, D] like eager_attention_forward."""
+    sinks [B, L, H]; ``full_attention``: no sliding window (keys reach past the bias band). Returns [B, L, H, D]."""
     needs_grad = torch.is_grad_enabled() and any(
         t.requires_grad for t in (query, key, value, rel_logits, sinks)
     )

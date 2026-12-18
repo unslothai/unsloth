@@ -644,10 +644,6 @@ def test_loop_message_input_is_checkpointed_under_flex(fx, monkeypatch):
         torch.testing.assert_close(grads[n], stock_grads[n], rtol = 0, atol = 0, equal_nan = True, msg = n)
 
 
-# ---------------------------------------------------------------------------------------------------------------------
-# Split backward: flex for q / k / v with the relative bias constant, a banded pass for d rel_logits
-
-
 def _bias_inputs(
     window,
     B = 2,
@@ -662,7 +658,7 @@ def _bias_inputs(
     q, k, v = make(B, H, L, D), make(B, KV, L, D), make(B, KV, L, D)
     rel, sink = make(B, L, H, E), make(B, L, H)
     keep = torch.ones(B, L, dtype = torch.bool)
-    keep[1, :7] = False  # left padding: rows 0..6 of batch 1 see nothing
+    keep[1, :7] = False
 
     def mask_mod(b, h, qi, ki):
         ok = (ki <= qi) & keep[b, ki]
@@ -684,9 +680,9 @@ def test_split_backward_matches_eager_formula(fx, monkeypatch, window, checkpoin
         )
 
     fx.reset_stats()
-    if checkpointed:  # saved-tensor hooks: the backward recomputes flex
+    if checkpointed:
         out = torch.utils.checkpoint.checkpoint(attention, q, k, v, rel, sink, use_reentrant = False)
-    else:  # the forward keeps flex's graph
+    else:
         out = attention(q, k, v, rel, sink)
     assert fx.stats()["split_backward"] >= 1 and fx.stats()["recomputed"] == 0, fx.stats()
     ref = _reference(q, k, v, rel, sink, D**-0.5, window, E, keep)
@@ -743,7 +739,7 @@ class _Spec:
             False,
             True,
             True,
-        ),  # auto: full-attention layer from 4096 tokens
+        ),
         ("auto", "cuda", True, 32768, 128, True, False, True, True),
         (
             None,
@@ -755,7 +751,7 @@ class _Spec:
             False,
             True,
             False,
-        ),  # auto: short sequences keep flex's gradient
+        ),
         (
             None,
             "cuda",
@@ -766,9 +762,9 @@ class _Spec:
             False,
             True,
             False,
-        ),  # auto: sliding layers keep flex's gradient
-        ("1", "cuda", False, 2048, 128, True, False, True, True),  # forced: every layer
-        ("0", "cuda", True, 32768, 128, True, False, True, False),  # opt-out
+        ),
+        ("1", "cuda", False, 2048, 128, True, False, True, True),
+        ("0", "cuda", True, 32768, 128, True, False, True, False),
         (
             None,
             "cuda",
@@ -779,7 +775,7 @@ class _Spec:
             False,
             True,
             False,
-        ),  # nothing to split: no bias gradient
+        ),
         (
             "1",
             "cuda",
@@ -790,7 +786,7 @@ class _Spec:
             False,
             True,
             False,
-        ),  # Triton tiles need a power-of-two head_dim
+        ),
         (
             "1",
             "cuda",
@@ -801,9 +797,9 @@ class _Spec:
             True,
             True,
             False,
-        ),  # ROCm keeps flex's own gradient (not measured)
-        ("1", "cuda", True, 4096, 128, True, False, False, False),  # no Triton
-        ("1", "cpu", True, 4096, 128, True, False, True, False),  # CPU only in tests
+        ),
+        ("1", "cuda", True, 4096, 128, True, False, False, False),
+        ("1", "cpu", True, 4096, 128, True, False, True, False),
     ],
 )
 def test_split_backward_dispatch(
@@ -827,8 +823,8 @@ def test_split_backward_dispatch(
     [
         (torch.bfloat16, 128, True),
         (torch.float16, 64, True),
-        (torch.float32, 128, False),  # TF32 tl.dot: d rel_logits far less exact than flex's own
-        (torch.bfloat16, 256, False),  # tiles overflow shared memory on L4 / consumer cards
+        (torch.float32, 128, False),
+        (torch.bfloat16, 256, False),
     ],
 )
 def test_split_backward_dtype_and_head_dim(fx, monkeypatch, dtype, head_dim, expected):
@@ -896,7 +892,7 @@ def test_rel_bias_grad_triton_kernel_matches_reference(fx, monkeypatch):
     k, v = torch.randn(B, KV, L, D), torch.randn(B, KV, L, D)
     rel = torch.randn(B, L, H, E)
     lse = torch.randn(B, H, L) + 5
-    lse[1, :, :3] = float("-inf")  # rows that see nothing
+    lse[1, :, :3] = float("-inf")
     dlse = torch.randn(B, H, L)
     keep = torch.ones(B, L, dtype = torch.bool)
     keep[1, :7] = False

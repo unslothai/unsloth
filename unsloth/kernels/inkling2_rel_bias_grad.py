@@ -1,19 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Gradient of Inkling 2's relative position bias, computed apart from the attention backward.
-
-Inkling 2 attention adds ``rel[b, q, h, q - kv]`` to the score of every pair with ``0 <= q - kv < R`` (see
-``unsloth/models/inkling2_flex.py``). Given flex's log-sum-exp ``lse``, its output ``O`` and the gradients ``dO`` and
-``dlse`` of the flex output and log-sum-exp, the score gradient of a visible pair is
-
-    dS[q, kv] = P[q, kv] * (dO[q] . v[kv] - delta[q]),   P = exp(s - lse),   delta = rowsum(dO * O) - dlse
-
-and ``d rel[b, q, h, d] = dS[q, q - d]``. Only the ``R`` keys behind each query carry a bias, so this is a banded pass
-over ``L x R`` pairs. FlexAttention can produce the same gradient itself (``rel`` as a captured ``score_mod`` buffer),
-but its backward then scatters into the buffer with atomics from every tile, including the zeros of tiles beyond the
-band, which made the whole attention backward about 1.4x slower. Here every ``(q, d)`` entry is written by exactly one
-program, so there are no atomics.
-"""
+"""d rel_logits of the relative bias as a banded pass: dS = P * (dO . v - delta) per visible pair, P = exp(s - lse),
+delta = rowsum(dO * O) - dlse, d rel[q, d] = dS[q, q - d]. Flex's buffer gradient scatters with atomics from every tile
+(about 1.4x slower attention backward); here each (q, d) has exactly one writer, so no atomics."""
 
 import contextlib
 
@@ -153,8 +142,7 @@ def _kernel():
 
 
 def band_visibility(mask_mod, batch_size, length, extent, device):
-    """[B, L, R] bool: ``mask_mod(b, 0, q, q - d)`` and ``q - d >= 0``. The BlockMask's mask_mod is evaluated on
-    broadcast index tensors (transformers' mask functions are elementwise); raises when it does not broadcast."""
+    """[B, L, R] bool: ``mask_mod(b, 0, q, q - d)`` and ``q - d >= 0``; mask_mod gets broadcast index tensors."""
     q = torch.arange(length, device = device)[:, None]
     kv = q - torch.arange(extent, device = device)[None, :]
     inside = kv >= 0
@@ -189,8 +177,7 @@ def rel_bias_grad(
     block_m = 64,
     block_n = 64,
 ):
-    """Triton path. q / o / do [B, H, L, D]; k / v [B, H_kv, L, D]; rel [B, L, H, R]; lse / dlse [B, H, L];
-    visible [B, L, R] bool or None (every banded pair visible). Returns d rel like rel."""
+    """Triton path. q / o / do [B, H, L, D]; k / v [B, H_kv, L, D]; rel [B, L, H, R]; lse / dlse [B, H, L]."""
     import triton
 
     kernel = _kernel()
@@ -241,7 +228,6 @@ def rel_bias_grad(
 
 
 def rel_bias_grad_reference(q, k, v, rel, lse, o, do, dlse, visible, scale):
-    """Same result in plain PyTorch (CPU, tests): one query row block at a time against its key band."""
     B, H, L, D = q.shape
     R = rel.shape[-1]
     G = H // k.shape[1]
@@ -251,10 +237,10 @@ def rel_bias_grad_reference(q, k, v, rel, lse, o, do, dlse, visible, scale):
     d = torch.arange(R, device = q.device)
     for start in range(0, L, 128):
         rows = torch.arange(start, min(start + 128, L), device = q.device)
-        kv = rows[:, None] - d[None, :]  # [C, R]
+        kv = rows[:, None] - d[None, :]
         band = kv >= 0
         kvc = kv.clamp(min = 0)
-        kk = k[:, :, kvc].repeat_interleave(G, 1).to(acc)  # [B, H, C, R, D]
+        kk = k[:, :, kvc].repeat_interleave(G, 1).to(acc)
         vv = v[:, :, kvc].repeat_interleave(G, 1).to(acc)
         qq = q[:, :, rows].to(acc)
         s = (qq[:, :, :, None, :] * kk).sum(-1) * scale + rel[:, rows].permute(0, 2, 1, 3).to(acc)
