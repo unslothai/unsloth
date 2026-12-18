@@ -129,8 +129,7 @@ def extract_answer(text: Any, mode: str = "auto") -> str:
     elif mode == "last_number":
         found = _last_number_text(text)
     else:  # auto: the most explicit marker in the final response wins
-        # A chat template can supply the opening tag. Draft answers in the
-        # reasoning, even boxed ones, must not override the final response.
+        # The prompt may open <think>; drafts in the reasoning never override the final response.
         text = text.rpartition("</think>")[2]
         if "<think>" in text:
             return ""
