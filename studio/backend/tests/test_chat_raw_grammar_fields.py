@@ -220,10 +220,16 @@ def test_transformers_backend_refuses_the_constraint(monkeypatch, field, value):
     assert backend.calls == []
 
 
+def _require_mlx_grammar_engine():
+    from core.inference import grammar_constraint
+    if not grammar_constraint.LLGUIDANCE_AVAILABLE:
+        pytest.skip("MLX constrained decoding needs llguidance.mlx, which did not import here")
+
+
 def _mlx_call(monkeypatch, **fields):
     from .test_sf_client_tools_passthrough import _ScriptedBackend, _call, _fixed
 
-    pytest.importorskip("llguidance")
+    _require_mlx_grammar_engine()
     backend = _ScriptedBackend(_fixed(fields.pop("_reply", "yes")))
     backend.models["sf-model"]["is_mlx"] = True
     _call(_payload(**fields), monkeypatch, backend)
@@ -271,6 +277,7 @@ def test_a_generation_refusal_names_the_field_sent(monkeypatch):
 def test_a_guided_continuation_keeps_a_leading_think_in_its_document(monkeypatch):
     from .test_sf_client_tools_passthrough import _ScriptedBackend, _call, _fixed, _json_body
 
+    _require_mlx_grammar_engine()
     backend = _ScriptedBackend(_fixed('<think>a</think>"}'))
     backend.models["sf-model"]["is_mlx"] = True
     turn = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": '{"v":"'}]
