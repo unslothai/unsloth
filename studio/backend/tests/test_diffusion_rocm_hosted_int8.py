@@ -359,9 +359,9 @@ def test_auto_route_takes_only_the_gfx1151_measured_rows(eligible, monkeypatch):
     assert D._rocm_hosted_int8_route_reason(_fam(), GPU_BF16, "auto", **args) is not None
     # Qwen-Image 2.1 has an rdna_auto_w8a8 row and a hosted ConvRot file: AUTO seeds it on gfx1151 unless switched off.
     assert D._rocm_hosted_int8_route_reason(_fam(QWEN21), GPU_BF16, None, **args) is not None
-    monkeypatch.setenv(RH.ROCM_IMAGE_HOSTED_INT8_AUTO_ENV, "0")
+    monkeypatch.setenv("UNSLOTH_ROCM_IMAGE_HOSTED_INT8_AUTO", "0")
     assert D._rocm_hosted_int8_route_reason(_fam(QWEN21), GPU_BF16, None, **args) is None
-    monkeypatch.delenv(RH.ROCM_IMAGE_HOSTED_INT8_AUTO_ENV, raising = False)
+    monkeypatch.delenv("UNSLOTH_ROCM_IMAGE_HOSTED_INT8_AUTO", raising = False)
     for off in (dict(speed_mode = "off"), dict(speed_mode = "eager"), dict(memory_mode = "low_vram")):
         assert D._rocm_hosted_int8_route_reason(_fam(), GPU_BF16, None, **{**args, **off}) is None
 

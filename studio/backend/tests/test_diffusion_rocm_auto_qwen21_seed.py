@@ -33,7 +33,7 @@ def _setup_rocm(monkeypatch, *, arch: str = "gfx1151"):
     monkeypatch.setattr(D, "compile_eligible", lambda *a, **k: True)
     for env in (
         RH.ROCM_IMAGE_HOSTED_INT8_ENV,
-        RH.ROCM_IMAGE_HOSTED_INT8_AUTO_ENV,
+        "UNSLOTH_ROCM_IMAGE_HOSTED_INT8_AUTO",
         "UNSLOTH_NATIVE_INT8_ACT",
         "UNSLOTH_NATIVE_INT8_ROT",
         "UNSLOTH_DIFFUSION_INT8_CONVROT",
@@ -67,7 +67,7 @@ def test_rocm_auto_route_admits_qwen21_and_turbo_on_gfx1151_with_kill_switch(mon
     )
 
     # Dedicated AUTO kill switch disables Qwen-Image-2.1 AUTO seeding while keeping FLUX.3 AUTO intact.
-    monkeypatch.setenv(RH.ROCM_IMAGE_HOSTED_INT8_AUTO_ENV, "0")
+    monkeypatch.setenv("UNSLOTH_ROCM_IMAGE_HOSTED_INT8_AUTO", "0")
     assert (
         D._rocm_hosted_int8_route_reason(
             detect_family(QWEN21[0], override = QWEN21[1]), GPU_BF16, None, **args
