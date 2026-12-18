@@ -1332,8 +1332,7 @@ def _trained_layout_moments(
 
 
 def _swap_left_pairs(model, moments, moved, pairs, full_shape):
-    """Pairs _from_vanilla left as saved: one CPU process trains the stock (vanilla) factors without Zoo's class
-    flags, so an expert parallel checkpoint's swapped moments map back by the same (self-inverse) swap."""
+    """Swap back the expert LoRA factor moments _from_vanilla left as saved (the swap is self-inverse)."""
     left = [
         (a, b)
         for a, b in pairs
@@ -1359,7 +1358,7 @@ def _swap_left_pairs(model, moments, moved, pairs, full_shape):
             continue
         try:
             new_a, new_b = swap_expert_lora_factors(moments[a], moments[b], num_experts)
-        except Exception:  # noqa: BLE001 - not a swapped pair
+        except Exception:  # noqa: BLE001
             continue
         if tuple(new_a.shape) == full_shape(a) and tuple(new_b.shape) == full_shape(b):
             moved[a], moved[b] = new_a, new_b

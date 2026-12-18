@@ -1367,9 +1367,7 @@ def _install_cpu_parallel_resume_guard():
             and getattr(self, "optimizer", None) is not None
             and not self.__dict__.get("_unsloth_portable_resume")
         ):
-            # CPU twin of the GPU Trainer's install_portable_resume (models/_utils.py): name-keyed TP / EP
-            # optimizer.pt and AdamW4bit codes into torch AdamW. An expert parallel optimizer.pt read positionally
-            # would hand rank 0's (or differently oriented) expert moments to the 1-process optimizer.
+            # EP optimizer.pt is keyed by name; read positionally, rank 0's expert moments go to the wrong parameters.
             try:
                 installed = _import_without_triton(
                     "models.portable_resume", stub_models = True

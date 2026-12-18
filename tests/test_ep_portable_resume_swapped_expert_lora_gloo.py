@@ -260,7 +260,7 @@ _ZOO = {"PROBE_ZOO_LLAMA4": "1"}
             {},
             _EP2,
             _ONE,
-        ),  # expert parallel to one CPU process: name-keyed optimizer.pt, not positional
+        ),
         ("qwen3_moe", {}, _ONE, _EP2),  # control: factors never swapped
     ],
     ids = ["llama4-1to2", "llama4-zoo-1to2", "llama4-2to2", "llama4-2to1", "qwen3_moe-1to2"],
