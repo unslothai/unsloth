@@ -67,7 +67,6 @@ const RenderHtmlToolUIImpl: ToolCallMessagePartComponent = ({
     (isLiveGeneratingArtifact && (hasCode || isRunning || codeIsStreaming)) ||
     (hasCode && messageCreatedThisSession);
 
-  // While approval is pending the card streams, which never opens it.
   const notRun = held && !isLiveGeneratingArtifact;
   const notRunLabel =
     approvalOutcome || isToolCallCancelled(status)

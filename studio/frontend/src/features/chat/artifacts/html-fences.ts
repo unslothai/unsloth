@@ -24,8 +24,7 @@ export type ToolCallPartLike = {
   provenance?: unknown;
 };
 
-// A canvas that needed approval shows only once the call has a result, not on denial or Stop.
-// Not the result text: a low-context run shortens the "Rendered HTML canvas" receipt.
+// Test result presence, not its text: a low-context run shortens the "Rendered HTML canvas" receipt.
 export function isHeldRenderHtmlToolPart(part: unknown): boolean {
   const toolPart = part as ToolCallPartLike;
   if (approvalOutcomeOf(toolPart) !== null) return true;

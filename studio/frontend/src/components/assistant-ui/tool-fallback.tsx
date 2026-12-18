@@ -226,7 +226,6 @@ function ToolFallbackTrigger({
   toolName: unknown;
   mcpServer?: string;
   mcpTool?: string;
-  /** Neutral wording when the usual title describes work that never ran. */
   unapprovedName?: string;
   status?: ToolCallMessagePartStatus;
   icon?: ElementType;

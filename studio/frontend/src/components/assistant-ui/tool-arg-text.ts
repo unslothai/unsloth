@@ -45,7 +45,6 @@ const APPROVAL_OUTCOME_LABELS = {
 
 export type ApprovalOutcome = keyof typeof APPROVAL_OUTCOME_LABELS;
 
-/** Set when the call was gated and never ran; null for anything else, unknown values included. */
 export function approvalOutcomeOf(part: unknown): ApprovalOutcome | null {
   const outcome = (part as { provenance?: { approval_outcome?: unknown } } | null)
     ?.provenance?.approval_outcome;
