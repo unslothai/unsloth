@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""`offload_to_disk` must write under `temporary_location` whatever `config._name_or_path` is.
-`os.path.join(temporary_location, "/abs/dir")` is "/abs/dir", so a model loaded from a local path
-used to get input_embeddings.pt written into its own checkpoint folder (read-only on Kaggle and
-shared servers). Sliced with `ast`: importing `_utils` needs a GPU.
-"""
+"""Slices offload_to_disk out of _utils with ast: importing _utils needs a GPU."""
 
 import ast
 import os
