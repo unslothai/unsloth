@@ -8,23 +8,17 @@ import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
 
-class FakeFileList extends Array<File> {}
-
 class FakeDataTransfer {
-  private readonly list = new FakeFileList();
-  readonly items = { add: (file: File) => this.list.push(file) };
-  get files() {
-    return this.list;
-  }
+  readonly files: File[] = [];
+  readonly items = { add: (file: File) => this.files.push(file) };
 }
 
 class FakeInput extends EventTarget {
   type = "file";
-  accept = "";
   multiple = false;
   disabled = false;
   webkitdirectory = false;
-  files: FakeFileList | null = null;
+  files: File[] | null = null;
   nativeClicks = 0;
   click() {
     this.nativeClicks += 1;
@@ -34,230 +28,109 @@ class FakeInput extends EventTarget {
   }
 }
 
-class FakeDocument extends EventTarget {}
-
 Object.assign(globalThis, { DataTransfer: FakeDataTransfer });
 
-const { acceptToExtensions, installNativeFilePicker, mimeForName } =
-  await import("../src/lib/elevated-file-picker.ts");
-
-function fakeWindow() {
-  return {
-    HTMLInputElement: FakeInput,
-    document: new FakeDocument(),
-  } as unknown as Window & typeof globalThis;
-}
-
-function backend(picked: unknown, bytes: Record<string, string> = {}) {
-  const calls = {
-    pick: [] as unknown[],
-    read: [] as string[],
-    release: [] as string[][],
-    errors: [] as string[],
-  };
-  return {
-    calls,
-    pick: async (request: unknown) => {
-      calls.pick.push(request);
-      return picked as never;
-    },
-    read: async (token: string) => {
-      calls.read.push(token);
-      if (!(token in bytes)) throw new Error(`gone ${token}`);
-      return new TextEncoder().encode(bytes[token]).buffer as ArrayBuffer;
-    },
-    release: async (tokens: string[]) => {
-      calls.release.push(tokens);
-    },
-    reportError: (message: string) => {
-      calls.errors.push(message);
-    },
-  };
-}
+const { installNativeFilePicker } = await import(
+  "../src/lib/elevated-file-picker.ts"
+);
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-test("accept lists become dialog extensions", () => {
-  assert.deepEqual(acceptToExtensions(""), []);
-  assert.deepEqual(acceptToExtensions("*"), []);
-  assert.deepEqual(acceptToExtensions(".png, .JPG ,image/png"), ["png", "jpg"]);
-  assert.deepEqual(acceptToExtensions(".json,*/*"), []);
-  const images = acceptToExtensions("image/*");
-  for (const ext of ["png", "jpg", "jpeg", "webp", "gif", "heic"])
-    assert.ok(images.includes(ext), ext);
-  assert.ok(!images.includes("mp4"));
-  assert.deepEqual(acceptToExtensions("application/x-unknown"), []);
+function setup(picked: unknown, bytes: Record<string, string> = {}) {
+  const win = {
+    HTMLInputElement: FakeInput,
+    document: new EventTarget(),
+  } as unknown as Window & typeof globalThis;
+  const calls = { pick: [] as unknown[], errors: [] as string[] };
+  const uninstall = installNativeFilePicker(win, {
+    pick: async (request) => {
+      calls.pick.push(request);
+      return picked as never;
+    },
+    read: async (token) => {
+      if (!(token in bytes)) throw new Error(`gone ${token}`);
+      return new TextEncoder().encode(bytes[token]).buffer as ArrayBuffer;
+    },
+    reportError: (message) => calls.errors.push(message),
+  });
+  const input = new FakeInput();
+  const events: string[] = [];
+  for (const name of ["input", "change", "cancel"]) {
+    input.addEventListener(name, () => events.push(name));
+  }
+  return { win, calls, uninstall, input, events };
+}
+
+const file = (token: string, name: string, extra = {}) => ({
+  token,
+  name,
+  mimeType: "image/png",
+  lastModifiedMs: 1000,
+  relativePath: null,
+  ...extra,
 });
 
-test("File.type follows Chromium's common names", () => {
-  assert.equal(mimeForName("Photo.PNG"), "image/png");
-  assert.equal(mimeForName("clip.mov"), "video/quicktime");
-  assert.equal(mimeForName("a.tar.gz"), "");
-  assert.equal(mimeForName("README"), "");
-});
-
-test("a file input click opens the native picker and delivers files as change", async () => {
-  const win = fakeWindow();
-  const fake = backend(
-    [
-      {
-        token: "t1",
-        name: "a.png",
-        size: 3,
-        lastModifiedMs: 1000,
-        relativePath: null,
-      },
-      {
-        token: "t2",
-        name: "b.txt",
-        size: 2,
-        lastModifiedMs: 2000,
-        relativePath: null,
-      },
-    ],
+test("a file input click delivers the native pick as input + change", async () => {
+  const { calls, uninstall, input, events } = setup(
+    [file("t1", "a.png"), file("t2", "b.png", { relativePath: "shots/b.png" })],
     { t1: "png", t2: "hi" },
   );
-  const uninstall = installNativeFilePicker(win, fake);
-  const input = new FakeInput();
-  input.accept = "image/*,.txt";
   input.multiple = true;
-  const seen: string[] = [];
-  input.addEventListener("input", () => seen.push("input"));
-  input.addEventListener("change", () => seen.push("change"));
   input.click();
   await settle();
   assert.equal(input.nativeClicks, 0);
-  assert.deepEqual(seen, ["input", "change"]);
-  const request = fake.calls.pick[0] as {
-    extensions: string[];
-    multiple: boolean;
-    directory: boolean;
-  };
-  assert.equal(request.multiple, true);
-  assert.equal(request.directory, false);
-  assert.ok(
-    request.extensions.includes("png") && request.extensions.includes("txt"),
-  );
-  assert.deepEqual(fake.calls.read, ["t1", "t2"]);
+  assert.deepEqual(calls.pick, [{ multiple: true, directory: false }]);
+  assert.deepEqual(events, ["input", "change"]);
   const files = input.files ?? [];
   assert.deepEqual(
-    [...files].map((file) => [file.name, file.type, file.lastModified]),
+    files.map((f) => [f.name, f.type, f.lastModified]),
     [
       ["a.png", "image/png", 1000],
-      ["b.txt", "text/plain", 2000],
+      ["b.png", "image/png", 1000],
     ],
   );
   assert.equal(await files[1].text(), "hi");
+  assert.equal(
+    (files[1] as File & { webkitRelativePath: string }).webkitRelativePath,
+    "shots/b.png",
+  );
   uninstall();
   input.click();
   assert.equal(input.nativeClicks, 1);
 });
 
-test("cancelling fires cancel and leaves files untouched", async () => {
-  const win = fakeWindow();
-  installNativeFilePicker(win, backend(null));
-  const input = new FakeInput();
-  let cancelled = 0;
-  let changed = 0;
-  input.addEventListener("cancel", () => cancelled++);
-  input.addEventListener("change", () => changed++);
-  input.showPicker();
+test("cancelling or a read failure fires cancel and leaves files untouched", async () => {
+  const cancelled = setup(null);
+  cancelled.input.showPicker();
   await settle();
-  assert.equal(cancelled, 1);
-  assert.equal(changed, 0);
-  assert.equal(input.files, null);
+  assert.deepEqual(cancelled.events, ["cancel"]);
+
+  const failed = setup([file("t1", "a.png"), file("t2", "b.png")], { t1: "a" });
+  failed.input.click();
+  await settle();
+  assert.deepEqual(failed.events, ["cancel"]);
+  assert.deepEqual(failed.calls.errors, ["gone t2"]);
+  assert.equal(failed.input.files, null);
 });
 
-test("a read failure releases the unread tokens and reports it", async () => {
-  const win = fakeWindow();
-  const fake = backend(
-    [
-      {
-        token: "t1",
-        name: "a.png",
-        size: 1,
-        lastModifiedMs: 0,
-        relativePath: null,
-      },
-      {
-        token: "t2",
-        name: "b.png",
-        size: 1,
-        lastModifiedMs: 0,
-        relativePath: null,
-      },
-      {
-        token: "t3",
-        name: "c.png",
-        size: 1,
-        lastModifiedMs: 0,
-        relativePath: null,
-      },
-    ],
-    { t1: "a" },
-  );
-  installNativeFilePicker(win, fake);
-  const input = new FakeInput();
-  let cancelled = 0;
-  input.addEventListener("cancel", () => cancelled++);
-  input.click();
-  await settle();
-  assert.deepEqual(fake.calls.release, [["t2", "t3"]]);
-  assert.deepEqual(fake.calls.errors, ["gone t2"]);
-  assert.equal(cancelled, 1);
-  assert.equal(input.files, null);
-});
-
-test("folder picks keep webkitRelativePath", async () => {
-  const win = fakeWindow();
-  installNativeFilePicker(
-    win,
-    backend(
-      [
-        {
-          token: "t1",
-          name: "x.png",
-          size: 1,
-          lastModifiedMs: 0,
-          relativePath: "shots/b/x.png",
-        },
-      ],
-      { t1: "x" },
-    ),
-  );
-  const input = new FakeInput();
-  input.webkitdirectory = true;
-  input.click();
-  await settle();
-  assert.equal(
-    (input.files?.[0] as File & { webkitRelativePath: string })
-      .webkitRelativePath,
-    "shots/b/x.png",
-  );
-});
-
-test("real clicks on a file input are taken over; other inputs and disabled ones are not", async () => {
-  const win = fakeWindow();
-  const fake = backend(null);
-  installNativeFilePicker(win, fake);
-  const input = new FakeInput();
+test("real clicks on a file input are taken over; other and disabled inputs are not", async () => {
+  const { win, calls, input } = setup(null);
   const event = new Event("click", { cancelable: true });
   Object.defineProperty(event, "target", { value: input });
   win.document.dispatchEvent(event);
-  assert.equal(event.defaultPrevented, true);
   await settle();
-  assert.equal(fake.calls.pick.length, 1);
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(calls.pick.length, 1);
 
   const text = new FakeInput();
   text.type = "text";
   text.click();
   assert.equal(text.nativeClicks, 1);
-
   const disabled = new FakeInput();
   disabled.disabled = true;
   disabled.click();
   await settle();
-  assert.equal(fake.calls.pick.length, 1);
+  assert.equal(calls.pick.length, 1);
 });
 
 test("only an elevated Windows desktop app installs it, outside the startup bundle", () => {
@@ -267,7 +140,8 @@ test("only an elevated Windows desktop app installs it, outside the startup bund
     /if \(uaLower\.includes\("windows"\)\) \{[^}]*if \(isTauri\) \{[^}]*import\("\.\/lib\/elevated-file-picker"\)/s,
   );
   assert.doesNotMatch(main, /^import .*elevated-file-picker/m);
-  const lib = readSrc("lib/elevated-file-picker.ts");
-  assert.match(lib, /invoke<boolean>\("desktop_file_picker_elevated"\)/);
-  assert.match(lib, /if \(!elevated\) return;/);
+  assert.match(
+    readSrc("lib/elevated-file-picker.ts"),
+    /if \(!elevated\) \{\s*return;/,
+  );
 });

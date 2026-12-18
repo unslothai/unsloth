@@ -636,7 +636,7 @@ pub struct NativeAttachmentFile {
     base64: String,
 }
 
-fn attachment_mime_type(path: &Path) -> Option<&'static str> {
+pub(crate) fn attachment_mime_type(path: &Path) -> Option<&'static str> {
     if is_text_attachment_name(path) {
         return Some("text/plain");
     }

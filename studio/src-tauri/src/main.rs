@@ -2724,7 +2724,6 @@ fn main() {
             elevated_file_picker::desktop_file_picker_elevated,
             elevated_file_picker::pick_elevated_files,
             elevated_file_picker::read_elevated_file,
-            elevated_file_picker::release_elevated_files,
             native_intents::drain_native_intents,
             native_intents::register_native_model_path,
             native_intents::register_native_attachment_path,
