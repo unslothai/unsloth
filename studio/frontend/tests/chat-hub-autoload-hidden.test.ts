@@ -4,71 +4,75 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  chatRouteKey,
-  inHubAutoLoadChat,
+  followDraftSave,
+  hubAutoLoadChatKey,
 } from "../src/features/chat/utils/hub-auto-load-chat.ts";
 
-test("names the chat by its route, the thread winning over the project it is in", () => {
-  assert.equal(chatRouteKey({ thread: "a" }), "thread:a");
-  assert.equal(chatRouteKey({ thread: "a", project: "p" }), "thread:a");
-  assert.equal(chatRouteKey({ new: "n1" }), "new:n1");
-  assert.equal(chatRouteKey({ project: "p" }), "project:p");
-  assert.equal(chatRouteKey({ compare: "c" }), "compare:c");
-  assert.equal(chatRouteKey({}), "chat");
+const drafts = { implicitKey: "single:implicit:d1", projectNonce: "n1" };
+const key = (search: Parameters<typeof hubAutoLoadChatKey>[0], d = drafts) =>
+  hubAutoLoadChatKey(search, d);
+
+test("names saved chats by thread, whatever project they are opened from", () => {
+  assert.equal(key({ thread: "a" }), "thread:a");
+  assert.equal(key({ thread: "a", project: "p" }), "thread:a");
 });
 
-test("loads when the user is back in the saved chat that picked it", () => {
-  const pick = { route: "thread:a", threadId: "a" };
-  assert.equal(inHubAutoLoadChat(pick, "thread:a"), true);
-});
-
-test("a project chat reopened without its project still matches", () => {
-  const pick = {
-    route: chatRouteKey({ thread: "a", project: "p" }),
-    threadId: "a",
-  };
-  assert.equal(inHubAutoLoadChat(pick, chatRouteKey({ thread: "a" })), true);
-});
-
-test("never loads in another chat", () => {
-  assert.equal(
-    inHubAutoLoadChat({ route: "thread:a", threadId: "a" }, "thread:b"),
-    false,
+test("gives every draft its own key", () => {
+  assert.equal(key({}), "single:implicit:d1");
+  assert.equal(key({ new: "x" }), "new:x");
+  assert.equal(key({ project: "p" }), "project:p:n1");
+  // The next draft in the same project or on bare /chat gets a fresh nonce.
+  assert.notEqual(
+    key({ project: "p" }, { ...drafts, projectNonce: "n2" }),
+    key({ project: "p" }),
   );
-  // A blank chat's pick, then a saved chat opened instead.
-  assert.equal(
-    inHubAutoLoadChat({ route: "chat", threadId: null }, "thread:b"),
-    false,
-  );
-  assert.equal(
-    inHubAutoLoadChat({ route: "chat", threadId: "tmp" }, "thread:b"),
-    false,
-  );
-  assert.equal(
-    inHubAutoLoadChat({ route: "new:n1", threadId: null }, "new:n2"),
-    false,
+  assert.notEqual(
+    key({}, { ...drafts, implicitKey: "single:implicit:d2" }),
+    key({}),
   );
 });
 
-test("a blank chat's pick loads when that blank chat is shown again", () => {
+test("a pick follows its draft to the thread its first save routes it to", () => {
+  for (const draft of [key({}), key({ new: "x" }), key({ project: "p" })]) {
+    const saved = followDraftSave(
+      draft,
+      { key: draft, threadId: "t" },
+      "thread:t",
+    );
+    assert.equal(saved, "thread:t");
+    // The draft's key is retired: a later draft no longer matches the pick.
+    assert.notEqual(saved, draft);
+  }
+});
+
+test("a draft thread created only at the first send is followed too", () => {
+  // The pick was made before the draft had a thread; the save is still seen when the route changes.
+  const draft = key({ project: "p" });
   assert.equal(
-    inHubAutoLoadChat({ route: "chat", threadId: "tmp" }, "chat"),
-    true,
+    followDraftSave(draft, { key: draft, threadId: "t" }, "thread:t"),
+    "thread:t",
   );
 });
 
-test("a draft's pick follows the draft to the thread its first save routes it to", () => {
-  // The draft's thread is saved under the id it had when the quant was picked.
+test("opening another chat from a draft does not move the pick", () => {
+  const draft = key({});
   assert.equal(
-    inHubAutoLoadChat({ route: "chat", threadId: "x" }, "thread:x"),
-    true,
+    followDraftSave(draft, { key: draft, threadId: "t" }, "thread:b"),
+    draft,
   );
   assert.equal(
-    inHubAutoLoadChat({ route: "new:n1", threadId: "x" }, "thread:x"),
-    true,
+    followDraftSave(draft, { key: draft, threadId: null }, "thread:b"),
+    draft,
+  );
+});
+
+test("only the pick made in that draft moves", () => {
+  assert.equal(
+    followDraftSave("thread:a", { key: key({}), threadId: "t" }, "thread:t"),
+    "thread:a",
   );
   assert.equal(
-    inHubAutoLoadChat({ route: "project:p", threadId: "x" }, "thread:x"),
-    true,
+    followDraftSave(null, { key: key({}), threadId: "t" }, "thread:t"),
+    null,
   );
 });

@@ -364,7 +364,7 @@ import {
 } from "./utils/chat-history-storage";
 import { isCoalescedHistoryEvent } from "./utils/chat-history-revision";
 import { persistChatModelSelection } from "./utils/chat-model-selection-persistence";
-import { chatRouteKey, inHubAutoLoadChat } from "./utils/hub-auto-load-chat";
+import { followDraftSave, hubAutoLoadChatKey } from "./utils/hub-auto-load-chat";
 import { attachmentsSample } from "./utils/pasted-text";
 import {
   type DocumentAnnotations,
@@ -3017,9 +3017,6 @@ async function engramSwitchNeedsDownload(selection: SelectedModelInput): Promise
 type PendingHubAutoLoad = {
   selection: SelectedModelInput;
   contextKey: string;
-  // The chat it was picked in, by route and by the thread the pick is stored on (see hub-auto-load-chat.ts).
-  route: string;
-  threadId: string | null;
   originCheckpoint: string;
   originGgufVariant: string | null;
 };
@@ -4060,6 +4057,17 @@ export function ChatPage({
       unsubscribe();
     };
   }, [active, incognito, navigate, unroutedThreadId, view, nativeAttachmentTargetKey]);
+  // The chat a Hub auto-load was picked in (see hub-auto-load-chat.ts); a draft's key follows its first save.
+  const hubChatKey = hubAutoLoadChatKey(search, {
+    implicitKey: implicitDropTarget.current,
+    projectNonce: projectNewThreadNonce,
+  });
+  const hubPickChatRef = useRef<string | null>(null);
+  const shownDraftRef = useRef<{ key: string; threadId: string | null } | null>(null);
+  useEffect(() => {
+    hubPickChatRef.current = followDraftSave(hubPickChatRef.current, shownDraftRef.current, hubChatKey);
+    shownDraftRef.current = { key: hubChatKey, threadId: unroutedThreadId };
+  }, [hubChatKey, unroutedThreadId]);
   // Remembered per saved chat, so a revisit after another project cannot adopt that project's files.
   if (projectChatShownId) {
     nativeAttachmentScopesByThread.current.set(
@@ -4115,15 +4123,6 @@ export function ChatPage({
   }, [shownChatKey]);
 
   const hasActiveModel = Boolean(inferenceCheckpoint);
-  // The saved chat on screen: a model pick is stored on it.
-  const shownThreadId =
-    view.mode === "single"
-      ? (view.threadId ??
-        newChatShownId ??
-        (view.newThreadNonce ? newChatThreadId : activeThreadId) ??
-        null)
-      : (projectChatShownId ?? null);
-  const chatRoute = chatRouteKey(search);
   const chatContextKey = `${view.mode}|${activeThreadId ?? ""}|${search.new ?? ""}|${search.project ?? ""}`;
   const [pendingHubAutoLoad, setPendingHubAutoLoad] =
     useState<PendingHubAutoLoad | null>(null);
@@ -4210,8 +4209,6 @@ export function ChatPage({
             : {
                 selection,
                 contextKey: chatContextKey,
-                route: chatRoute,
-                threadId: shownThreadId,
                 originCheckpoint: store.params.checkpoint,
                 originGgufVariant: store.activeGgufVariant,
               },
@@ -4230,15 +4227,7 @@ export function ChatPage({
         previousConfig,
       });
     },
-    [
-      selectModel,
-      loadingModel,
-      rememberedConfigFor,
-      chatContextKey,
-      readModelLoadEpochs,
-      chatRoute,
-      shownThreadId,
-    ],
+    [selectModel, loadingModel, rememberedConfigFor, chatContextKey, readModelLoadEpochs],
   );
   const runHubAutoLoad = useCallback(
     (pending: PendingHubAutoLoad) => {
@@ -4255,14 +4244,15 @@ export function ChatPage({
     },
     [stageOrLoad],
   );
-  // Finished while Chat was hidden (it stays mounted): decided once Chat is shown again.
+  // Finished while Chat was hidden (it stays mounted): decided once Chat is shown again. Only the chat that
+  // picked it loads it; coming back to another chat drops it, as switching chats does on screen.
   const heldHubAutoLoadRef = useRef<PendingHubAutoLoad | null>(null);
   useEffect(() => {
     const held = heldHubAutoLoadRef.current;
     if (!active || !held) return;
     heldHubAutoLoadRef.current = null;
-    if (inHubAutoLoadChat(held, chatRoute)) runHubAutoLoad(held);
-  }, [active, chatRoute, runHubAutoLoad]);
+    if (hubPickChatRef.current === hubChatKey) runHubAutoLoad(held);
+  }, [active, hubChatKey, runHubAutoLoad]);
   useRepoDownload({
     kind: DOWNLOAD_KIND.MODEL,
     repoId: pendingHubAutoLoad?.selection.id ?? "__hub_autoload_idle__",
@@ -4280,7 +4270,7 @@ export function ChatPage({
         heldHubAutoLoadRef.current = pending;
         return;
       }
-      if (inHubAutoLoadChat(pending, chatRoute)) runHubAutoLoad(pending);
+      if (hubPickChatRef.current === hubChatKey) runHubAutoLoad(pending);
     },
     onError: (variant) => {
       if (
@@ -4483,8 +4473,11 @@ export function ChatPage({
         return;
       }
       setPendingHubAutoLoad(null);
-      // Opening a chat adopts and is not a pick.
-      if (!meta?.adoptOnly) heldHubAutoLoadRef.current = null;
+      // Opening a chat adopts and is not a pick. Recorded before any await, so a save meanwhile moves it.
+      if (!meta?.adoptOnly) {
+        heldHubAutoLoadRef.current = null;
+        hubPickChatRef.current = hubChatKey;
+      }
       const isExternalSelection =
         meta?.source === "external" || isExternalModelId(value);
       const isActiveModelLoad = modelOperationInProgress || loadingModel;
@@ -4775,6 +4768,7 @@ export function ChatPage({
       restoreConfigForExternalReplacement,
 
       isModelSelectionIntentCurrent,
+      hubChatKey,
     ],
   );
 
@@ -4783,6 +4777,13 @@ export function ChatPage({
       const store = useChatRuntimeStore.getState();
       const currentCheckpoint = store.params.checkpoint;
       const currentVariant = store.activeGgufVariant;
+      const shownThreadId =
+        view.mode === "single"
+          ? (view.threadId ??
+            newChatShownId ??
+            (view.newThreadNonce ? newChatThreadId : activeThreadId) ??
+            undefined)
+          : (projectChatShownId ?? undefined);
       if (value && shownThreadId) {
         const variant =
           meta.ggufVariant !== undefined
@@ -4798,7 +4799,14 @@ export function ChatPage({
       }
       handleCheckpointChange(value, meta);
     },
-    [handleCheckpointChange, shownThreadId],
+    [
+      activeThreadId,
+      handleCheckpointChange,
+      newChatShownId,
+      newChatThreadId,
+      projectChatShownId,
+      view,
+    ],
   );
 
   useEffect(() => {
