@@ -154,6 +154,12 @@ PLAIN_HELPERS = {
     # unsloth_zoo #3731: generate.py reads a model's kept-entered scopes under this attribute name (zoo's value);
     # no stub model carries one, so every generation enters its scopes as before.
     "_RESIDENT_SCOPES": "_unsloth_resident_scopes",
+    # unsloth_zoo #3845: generate.py reads and trims the QSA prefill verdict tables under their lock and
+    # checks the fast-index switch. zoo's empty defaults: no QSA geometry has been verified here.
+    "_QSA_LOCK": threading.RLock(),
+    "_QSA_VERDICTS": {},
+    "_QSA_FUSED_VERDICTS": {},
+    "_QSA_FAST_INDEX": [0],
 }
 
 
@@ -211,6 +217,14 @@ NEUTRAL_PLAIN_HELPERS = {
     "_sized_wired_limit": _no_replay,
     # unsloth_zoo #3766: generate.py and repack.py rebuild a function from a rewritten AST.
     "_function_from_ast": lambda original, *_args, **_kwargs: original,
+    # unsloth_zoo #3842: generate.py's cache-only prefill step looks up loaded mlx-vlm modules and the
+    # live layer-tap request. None (no module resolved, no taps recorded) keeps mlx-vlm's own step.
+    "_loaded_module": _no_replay,
+    "_live_tap_request": _no_replay,
+    # unsloth_zoo #3839: speculative.py's sharded greedy draw needs Fast Verify held and a Metal kernel;
+    # None sends it back to the plain argmax.
+    "_fast_verify_held": lambda *_args, **_kwargs: False,
+    "_normalized_tree_argmax": _no_replay,
 }
 
 # Private context managers zoo imports (unsloth_zoo #3040 `with _defer_gdn_replay(store)`; generate.py's
