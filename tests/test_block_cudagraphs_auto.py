@@ -475,14 +475,12 @@ def _keep_planner(monkeypatch, pending):
 
 
 def test_auto_waits_for_the_keep_plan_under_nonreentrant_checkpointing(monkeypatch):
-    """Non-reentrant checkpointing (DDP, MoE router aux loss) checkpoints every layer until the keep planner
-    unchecks the layers it keeps: auto mode must not turn graphs off for the run in that first forward."""
     layers, calls, _, timed = _harness(monkeypatch)
     plan = _keep_planner(monkeypatch, pending = True)
     assert set(_nonreentrant_step(layers, calls)) == {"plain"}
     auto = bc._CUDAGRAPH_STATE["auto"]
     assert auto["phase"] == "probe" and auto["why"] is None
-    plan["pending"] = False  # the plan keeps every layer: no checkpoint from here on
+    plan["pending"] = False
     for _ in range(bc._AUTO_WARMUP_PASSES + 2):
         _step(layers, calls)
     assert auto["decision"] == "on"
@@ -503,7 +501,7 @@ def test_auto_nonreentrant_after_the_plan_keeps_graphs_off(monkeypatch):
 
 def test_auto_nonreentrant_wait_for_the_plan_is_capped(monkeypatch):
     layers, calls, _, timed = _harness(monkeypatch)
-    _keep_planner(monkeypatch, pending = True)  # a plan that never lands
+    _keep_planner(monkeypatch, pending = True)
     for _ in range(6):
         assert set(_nonreentrant_step(layers, calls)) == {"plain"}
     auto = bc._CUDAGRAPH_STATE["auto"]

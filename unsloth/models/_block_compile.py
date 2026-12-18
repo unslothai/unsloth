@@ -2696,14 +2696,11 @@ def _auto_distributed_reason(layer):
 
 
 _NONREENTRANT_WHY = "non-reentrant checkpointing"
-# Forward passes auto mode waits for the checkpoint keep planner (checkpoint_skip_layers = "auto").
 _KEEP_PLAN_WAIT_PASSES = 4
 
 
 def _keep_plan_pending(auto, layer, outside):
-    """Non-reentrant checkpointing (DDP, MoE with the router aux loss) checkpoints every layer in the first
-    training forward, before the keep planner unchecks the layers it keeps. Wait for that plan instead of
-    turning graphs off for the run; capped so a plan that never lands cannot keep auto probing."""
+    """Non-reentrant checkpointing checkpoints every layer until the keep planner runs; wait for it."""
     pending = getattr(sys.modules.get("unsloth.models._utils"), "checkpoint_skip_pending", None)
     if pending is None or not pending():
         return False
@@ -2793,7 +2790,9 @@ def _auto_observe(layer, hidden_states, args, kwargs):
         # A device_map split: timing and free memory are only read on one device.
         why = "blocks on several devices"
     if why == _NONREENTRANT_WHY and _keep_plan_pending(auto, layer, outside):
-        return "plain"  # this call stays plain (the run path refuses it too); kept layers may graph later
+        return (
+            "plain"  # no auto-off: the run path refuses this call too; kept layers may graph later
+        )
     if why is not None:
         _auto_off(auto, why)
         return "plain"
