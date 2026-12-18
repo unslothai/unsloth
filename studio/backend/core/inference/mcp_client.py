@@ -1071,8 +1071,24 @@ def disabled_tool_names(row: Optional[dict]) -> frozenset[str]:
     return frozenset(name for name in parsed if isinstance(name, str))
 
 
+def allowed_tool_names(row: dict) -> Optional[frozenset[str]]:
+    raw = row.get("allowed_tools_json")
+    if raw is None:
+        return None
+    try:
+        names = json.loads(raw)
+        if isinstance(names, list) and all(isinstance(n, str) for n in names):
+            return frozenset(names)
+    except (TypeError, ValueError):
+        pass
+    return frozenset()
+
+
 def tool_enabled(row: Optional[dict], name: str) -> bool:
     if not row or name in disabled_tool_names(row):
+        return False
+    allowed = allowed_tool_names(row)
+    if allowed is not None and name not in allowed:
         return False
     if row.get("connector_id"):
         from core.inference.mcp_connectors import connector_for_row, slack_scopes, slack_tools
@@ -1639,6 +1655,8 @@ def oauth_client_kwargs(row: dict) -> dict:
         kwargs["oauth_callback_host"] = row["oauth_callback_host"]
     if row.get("use_oauth"):
         kwargs.update(oauth_storage_kwargs(row))
+        if row.get("oauth_scopes_json"):
+            kwargs["oauth_scopes"] = json.loads(row["oauth_scopes_json"])
     if row.get("use_oauth") and row.get("oauth_flow") == OAUTH_FLOW_WEB:
         kwargs["oauth_flow"] = OAUTH_FLOW_WEB
         if row.get("id"):
@@ -2731,6 +2749,7 @@ TOOL_CACHE_INVALIDATING_FIELDS = frozenset(
         "oauth_callback_host",
         "oauth_flow",
         "oauth_session",
+        "oauth_scopes_json",
         "pending_setup",
         "slack_permissions",
         "connector_id",

@@ -12,6 +12,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Spinner } from "@/components/ui/spinner";
@@ -80,7 +81,7 @@ import {
 import { ConnectorRow } from "./connector-row";
 import { useConnectorsDeepLink } from ".";
 import { GoogleWorkspace } from "./google-workspace";
-import { type SignInResult, useConnectorSignIn } from "./use-connector-sign-in";
+import { connectorCallbackUrl, type SignInResult, useConnectorSignIn } from "./use-connector-sign-in";
 
 const PROBE_TTL_MS = 10 * 60 * 1000;
 const probeCache = new Map<string, ConnectorProbe>();
@@ -138,6 +139,85 @@ function useConnectorRequests() {
   return { pending, begin, clear };
 }
 
+function LocalConnection({ item, adding, needsClient, onConnect }: {
+  item: LocalServer;
+  adding: boolean;
+  needsClient: boolean;
+  onConnect: (clientId?: string, secret?: string) => void;
+}) {
+  const t = useT();
+  const [confirming, setConfirming] = useState(false);
+  const [id, setId] = useState(item.client_id ?? "");
+  const [secret, setSecret] = useState("");
+  return (
+    <form
+      data-connector-local={item.name}
+      className="flex min-w-0 flex-wrap items-center gap-3 px-4 py-2.5"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (item.replacement) {
+          setConfirming(true);
+          return;
+        }
+        if (item.auth === "oauth") onConnect(id.trim() || undefined, secret || undefined);
+        else onConnect();
+        setSecret("");
+      }}
+    >
+      <ConnectorLogo connectorId={item.connector_id} name={item.name} />
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="truncate text-sm font-medium">
+          {item.name}{item.provider_name && item.provider_name !== item.name && " · " + item.provider_name}
+        </span>
+        <span className="truncate text-xs text-muted-foreground">{item.app} · {item.target}</span>
+        {!item.replacement && (item.project || item.disabled) && (
+          <span className="text-xs">
+            {item.project ? "Project " + item.project : "Disabled in " + item.app} · Off in chat until enabled
+          </span>
+        )}
+      </div>
+      <Button type="submit" size="sm" variant="outline" className="h-8 px-3 text-xs" disabled={adding}>
+        {adding && <Spinner className="size-3.5" />}
+        {item.replacement ? "Replace token" : t("settings.connectors.connect")}
+      </Button>
+      {item.replacement && (
+        <AlertDialog open={confirming} onOpenChange={setConfirming}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Replace the token for {item.name}?</AlertDialogTitle>
+              <AlertDialogDescription>
+                Use the token from {item.app} for {item.target}. This may change the account used
+                by chats. Existing tool permissions will stay the same.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+              <AlertDialogAction onClick={() => onConnect()}>Replace token</AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
+      {item.auth === "oauth" && (
+        <details className="w-full text-xs" open={needsClient || undefined}>
+          <summary className="cursor-pointer">OAuth client settings</summary>
+          <p className="my-2">
+            {needsClient && "Create an OAuth app or use an existing client. "}
+            Register this callback with the provider before connecting.
+            <code className="block select-all break-all" data-connector-callback>{connectorCallbackUrl()}</code>
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Input aria-label="Client ID" placeholder="Client ID" autoComplete="off" required={needsClient}
+              value={id} onChange={(event) => setId(event.target.value)} />
+            <Input aria-label="Client secret" type="password" autoComplete="new-password"
+              placeholder={t("settings.connectors.secret")} required={item.needs_secret}
+              value={secret} onChange={(event) => setSecret(event.target.value)} />
+          </div>
+        </details>
+      )}
+    </form>
+  );
+}
+
 export function ConnectorsPage() {
   const t = useT();
   const [catalog, setCatalog] = useState<ConnectorEntry[]>([]);
@@ -149,6 +229,7 @@ export function ConnectorsPage() {
   const [loaded, setLoaded] = useState(false);
   const [authState, setAuthState] = useState<Record<string, ConnectorAuthState>>({});
   const [accounts, setAccounts] = useState<Record<string, string>>({});
+  const [localWarnings, setLocalWarnings] = useState<string[]>([]);
   const [local, setLocal] = useState<LocalServer[]>([]);
   const [probes, setProbes] = useState<Record<string, ConnectorProbe>>(freshProbes);
   const { pending: checking, begin: beginCheck, clear: clearCheck } = useConnectorRequests();
@@ -207,10 +288,26 @@ export function ConnectorsPage() {
       .finally(() => mounted.current && setCatalogLoading(false));
   }, []);
 
+  const scanRevision = useRef(0);
+  const scanning = useRef(false);
   const loadLocal = useCallback(() => {
+    const scan = ++scanRevision.current;
+    scanning.current = true;
     listLocalServers()
-      .then((rows) => mounted.current && setLocal(rows.filter((row) => row.kind === "remote")))
-      .catch(() => undefined);
+      .then(({ servers, warnings }) => {
+        if (!mounted.current || scanRevision.current !== scan) return;
+        const remote = servers.filter((row) => row.kind === "remote");
+        setLocal((old) => JSON.stringify(old) === JSON.stringify(remote) ? old : remote);
+        setLocalWarnings((old) => JSON.stringify(old) === JSON.stringify(warnings) ? old : warnings);
+      })
+      .catch((error) => {
+        if (!mounted.current || scanRevision.current !== scan) return;
+        setLocal([]);
+        setLocalWarnings([errorText(error)]);
+      })
+      .finally(() => {
+        if (scanRevision.current === scan) scanning.current = false;
+      });
   }, []);
 
   useEffect(() => {
@@ -218,10 +315,15 @@ export function ConnectorsPage() {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- loads the list on mount
     void reload();
     loadCatalog();
-    loadLocal();
-    const unsubscribe = subscribeToMcpServerMutationSettlements((epoch) => void reload(epoch));
+    const unsubscribe = subscribeToMcpServerMutationSettlements((epoch) => {
+      void reload(epoch);
+      if (viewRef.current.kind === "list") loadLocal();
+    });
     const onVisible = () => {
-      if (document.visibilityState === "visible") void reload();
+      if (document.visibilityState === "visible") {
+        void reload();
+        loadLocal();
+      }
     };
     window.addEventListener("focus", onVisible);
     document.addEventListener("visibilitychange", onVisible);
@@ -235,7 +337,15 @@ export function ConnectorsPage() {
   const listed = useMemo(() => servers.filter(isRemoteServer), [servers]);
   const entryFor = (server: McpServerConfig) => connectorForServer(server, catalog);
 
-  // Expiry and revocation happen without a settings mutation; poll local auth status only, never providers.
+  useEffect(() => {
+    if (view.kind !== "list") return;
+    loadLocal();
+    const timer = window.setInterval(() => {
+      if (!scanning.current && document.visibilityState === "visible") loadLocal();
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [loadLocal, view.kind]);
+
   const hasOAuth = listed.some((server) => server.use_oauth);
   useEffect(() => {
     if (!hasOAuth) return;
@@ -391,12 +501,16 @@ export function ConnectorsPage() {
       // After the delete: the list hides servers Studio already has.
       loadLocal();
       if (mounted.current) await reload();
-      if (result.cancelled) return;
-      // The form the user is looking at shows the error itself; a toast is for when they have moved on.
-      // A detail view of a row just undone has nothing left to show the error in.
+      if (result.cancelled) {
+        if (mounted.current && result.key.startsWith("local:")) {
+          toast.info("Sign-in cancelled. You can close the provider window.");
+        }
+        return;
+      }
       const shown = viewRef.current.kind !== "list" && !(initialRevision && viewRef.current.kind === "detail");
-      if (mounted.current && stillThere() && shown) setConnectError(result.error);
-      else if (result.error) toast.error(t("settings.connectors.failed"), { description: result.error });
+      if (mounted.current && stillThere() && shown) {
+        if (viewRef.current.kind !== "connect") setConnectError(result.error);
+      } else if (result.error) toast.error(t("settings.connectors.failed"), { description: result.error });
     },
     [loadLocal, loadTools, recordProbe, reload, resetConnection, t],
   );
@@ -514,17 +628,26 @@ export function ConnectorsPage() {
     });
   }
 
-  const localKey = (item: LocalServer) => `local:${item.source}:${item.name}`;
+  const localKey = (item: LocalServer) => `local:${item.source}:${item.name}:${item.revision}`;
 
-  async function addLocal(item: LocalServer) {
+  async function addLocal(item: LocalServer, clientId?: string, secret?: string) {
     const bring = async () => {
-      const created = await importLocalServer(item);
-      addServer(created);
+      const created = await importLocalServer(item, clientId, secret).catch((error) => {
+        loadLocal();
+        throw error;
+      });
+      if (item.replacement) {
+        resetConnection(created.id);
+        applyServer(created);
+      } else {
+        addServer(created);
+      }
       setLocal((current) => current.filter((row) => localKey(row) !== localKey(item)));
       return created;
     };
     if (item.auth === "oauth") {
       beginSignIn(localKey(item), { kind: "list" }, {
+        connectorId: item.connector_id ?? "custom",
         create: async () => {
           const created = await bring();
           newServers.current.set(created.id, created.updated_at);
@@ -613,7 +736,6 @@ export function ConnectorsPage() {
       if (signInChanged) {
         const detail: View = { kind: "detail", serverId: editing.id };
         setView(detail);
-        // Narrowing Slack permissions takes effect immediately, even if consent is cancelled.
         const narrowing = edits.slackPermissions && editing.slack_permissions?.some(
           (permission) => !edits.slackPermissions?.includes(permission),
         );
@@ -849,7 +971,7 @@ export function ConnectorsPage() {
   );
   const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
   const found = local.filter((item) => {
-    const text = `${item.name} ${item.app} ${item.target}`.toLowerCase();
+    const text = [item.name, item.app, item.target, item.project, item.provider_name].join(" ").toLowerCase();
     return terms.every((term) => text.includes(term));
   });
   const checkable = matches.filter((server) => canAutoCheck(server, authState));
@@ -939,6 +1061,12 @@ export function ConnectorsPage() {
           </div>
         </section>
       )}
+      {localWarnings.length > 0 && (
+        <div role="alert" className="text-sm text-muted-foreground">
+          {localWarnings.slice(0, 5).map((warning, index) => <p key={index}>{warning}</p>)}
+          <Button type="button" size="sm" variant="outline" onClick={loadLocal}>{t("desktopStartup.retry")}</Button>
+        </div>
+      )}
       {found.length > 0 && (
         <section className="flex flex-col gap-2" data-settings-label={t("settings.connectors.found")}>
           <h2 className="text-base font-semibold font-heading">{t("settings.connectors.found")}</h2>
@@ -947,24 +1075,13 @@ export function ConnectorsPage() {
               const state = signIn.states[localKey(item)];
               const adding = busyIds.has(localKey(item)) || Boolean(state && state.status !== "failed");
               return (
-                <div
-                  key={localKey(item)}
-                  data-connector-local={item.name}
-                  className="flex min-w-0 items-center gap-3 px-4 py-2.5"
-                >
-                  <ConnectorLogo name={item.name} />
-                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="truncate text-sm font-medium" title={item.name}>{item.name}</span>
-                    <span className="truncate text-xs text-muted-foreground">{item.app} · {item.target}</span>
-                  </div>
-                  <Button
-                    type="button" size="sm" variant="outline" className="h-8 px-3 text-xs"
-                    disabled={adding} onClick={() => void addLocal(item)}
-                  >
-                    {adding && <Spinner className="size-3.5" />}
-                    {t("settings.connectors.connect")}
-                  </Button>
-                </div>
+                <LocalConnection
+                  key={item.replacement ?? item.revision}
+                  item={item}
+                  adding={adding}
+                  needsClient={item.auth === "oauth" && Boolean(item.needs_client || state?.needsClient)}
+                  onConnect={(id, secret) => void addLocal(item, id, secret)}
+                />
               );
             })}
           </div>

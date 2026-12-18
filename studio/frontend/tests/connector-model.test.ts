@@ -17,6 +17,7 @@ import {
   completeConnectorUrl,
   discordInstallUrl,
   parseSlackCredentials,
+  connectorClientReady,
   connectorEdits,
   connectorForServer,
   connectorStatus,
@@ -404,4 +405,20 @@ test("every app page's header tile has the same 10px corners, Google Workspace i
   for (const file of ["features/connectors/google-workspace.tsx", "features/connectors/connector-connect.tsx", "features/connectors/connector-detail.tsx"]) {
     assert.match(readSrc(file), /flex size-12 shrink-0 items-center justify-center rounded-\[10px\] border/, file);
   }
+});
+
+test("a failed OAuth registration only requires an ID in OAuth mode", () => {
+  const values = { auth: "oauth", clientId: "", clientSecret: "" } as const;
+  assert.equal(connectorClientReady(values, true, null, null), false);
+  for (const auth of ["token", "none"] as const) {
+    assert.equal(connectorClientReady({ ...values, auth }, true, null, null), true);
+  }
+  const client = { ...values, clientId: "public" };
+  assert.equal(connectorClientReady(client, true, null, null), true);
+  assert.equal(connectorClientReady(client, true, entry({ id: "dropbox", needs_client: true }), null), true);
+  const confidential = entry({ id: "hubspot", needs_client: true });
+  assert.equal(connectorClientReady(client, true, confidential, null), false);
+  const saved = server({ oauth_client_id: "public", has_oauth_client_secret: true });
+  assert.equal(connectorClientReady(client, true, confidential, saved), true);
+  assert.equal(connectorClientReady({ ...client, clientId: "new" }, true, confidential, saved), false);
 });

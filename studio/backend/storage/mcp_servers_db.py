@@ -47,6 +47,8 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         "oauth_flow",
         "oauth_session",
         "disabled_tools_json",
+        "allowed_tools_json",
+        "oauth_scopes_json",
         "pending_setup",
         "slack_permissions",
     ):
@@ -57,7 +59,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         "UPDATE mcp_servers SET oauth_callback_host = 'localhost'"
         " WHERE use_oauth = 1 AND oauth_callback_host IS NULL"
     )
-    # A process restart loses in-memory consent flows. Never prune an edited or committed row.
+    # Restarts lose in-memory consent flows; prune only untouched pending rows.
     conn.execute(
         "DELETE FROM mcp_servers WHERE pending_setup IS NOT NULL AND oauth_session IS NULL"
         " AND created_at = updated_at AND datetime(created_at) < datetime('now', '-1 hour')"
@@ -109,7 +111,9 @@ def create_server(
     oauth_flow: Optional[str] = None,
     slack_permissions: Optional[str] = None,
     disabled_tools_json: Optional[str] = None,
+    allowed_tools_json: Optional[str] = None,
     pending_setup: Optional[str] = None,
+    oauth_scopes_json: Optional[str] = None,
 ) -> None:
     from core.inference.mcp_client import DEFAULT_OAUTH_CALLBACK_HOST, validate_mcp_address
 
@@ -126,8 +130,8 @@ def create_server(
                  is_enabled, use_oauth, created_at, updated_at, builtin_id, builtin_config_json,
                  image_input_mappings_json, oauth_client_id, oauth_client_secret,
                  oauth_callback_host, connector_id, oauth_flow, slack_permissions,
-                 disabled_tools_json, pending_setup)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 disabled_tools_json, allowed_tools_json, pending_setup, oauth_scopes_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 id,
@@ -148,7 +152,9 @@ def create_server(
                 oauth_flow,
                 slack_permissions,
                 disabled_tools_json,
+                allowed_tools_json,
                 pending_setup,
+                oauth_scopes_json,
             ),
         )
         conn.commit()
@@ -242,6 +248,7 @@ def approval_identity(row: dict) -> bytes:
         "oauth_client_secret",
         "oauth_callback_host",
         "slack_permissions",
+        "oauth_scopes_json",
     )
     return hashlib.sha256(json.dumps([row.get(field) for field in fields]).encode()).digest()
 

@@ -319,6 +319,20 @@ export function tokenHeaders(
   return { [header]: value.startsWith(prefix) ? value : `${prefix}${value}` };
 }
 
+export function connectorClientReady(
+  values: { auth: ConnectorAuth; clientId: string; clientSecret: string },
+  needsClient: boolean,
+  entry: ConnectorEntry | null,
+  editing: McpServerConfig | null,
+): boolean {
+  if (values.auth !== "oauth") return true;
+  const id = values.clientId.trim();
+  if (!id) return !needsClient && !values.clientSecret;
+  const needsSecret = needsClient && entry?.id !== "dropbox" && (entry?.needs_client || entry?.slack_scopes);
+  return !needsSecret || Boolean(values.clientSecret ||
+    (editing?.has_oauth_client_secret && id === editing.oauth_client_id));
+}
+
 export function connectorEdits(
   server: McpServerConfig,
   input: {

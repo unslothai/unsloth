@@ -231,11 +231,34 @@ class McpLocalServer(BaseModel):
     kind: Literal["remote", "command"]
     target: str
     auth: Literal["oauth", "token"]
+    revision: Optional[str] = None
+    replacement: Optional[str] = None
+    provider_name: Optional[str] = None
+    disabled: bool = False
+    project: Optional[str] = None
+    connector_id: Optional[str] = None
+    client_id: Optional[str] = None
+    needs_client: bool = False
+    needs_secret: bool = False
+
+
+class McpLocalScan(BaseModel):
+    servers: list[McpLocalServer]
+    warnings: list[str]
 
 
 class McpLocalImportRequest(BaseModel):
+    revision: Optional[StrictStr] = None
+    revisions: Optional[dict[StrictStr, StrictStr]] = Field(None, max_length = 100)
+    client_id: Optional[StrictStr] = None
+    client_secret: Optional[StrictStr] = Field(None, repr = False)
     source: StrictStr
     names: list[StrictStr] = Field(min_length = 1, max_length = 100)
+
+
+class McpLocalTokenUpdate(McpLocalImportRequest):
+    revision: StrictStr
+    replacement: StrictStr
 
 
 class McpUiResourceResponse(BaseModel):

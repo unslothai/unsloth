@@ -602,6 +602,7 @@ def test_servers_from_other_apps_are_listed_without_secrets_and_imported(
         "app": "Cursor",
         "name": "files",
         "kind": "command",
+        "revision": listed["cursor", "files"]["revision"],
         "target": "npx",
         "auth": "oauth",
     }
@@ -609,8 +610,22 @@ def test_servers_from_other_apps_are_listed_without_secrets_and_imported(
         secret in json.dumps(found) for secret in ("s3cret", "f1gma", "in-url", "private")
     )
 
+    probes = []
+
+    async def probe(url, *_):
+        probes.append(url)
+        return routes.McpServerProbeResult(ok = True)
+
+    monkeypatch.setattr(routes, "_test_server", probe)
+
     def bring(source, *names):
-        request = routes.McpLocalImportRequest(source = source, names = list(names))
+        request = routes.McpLocalImportRequest(
+            source = source,
+            names = list(names),
+            revisions = {
+                name: listed[source, name]["revision"] for name in names if (source, name) in listed
+            },
+        )
         return asyncio.run(routes.import_local_mcp_servers(request, current_subject = "u"))
 
     result = bring("cursor", "tracker", "search")
@@ -627,6 +642,8 @@ def test_servers_from_other_apps_are_listed_without_secrets_and_imported(
         for item in routes.list_local_mcp_servers(current_subject = "u")
     }
     assert left == {("cursor", "files")}
+    assert bring("cursor", "files").created
+    assert probes == ["https://search.example/mcp", "https://mcp.figma.example/mcp"]
     assert bring("cursor", "tracker").skipped == ["tracker"]
     with pytest.raises(HTTPException) as missing:
         bring("cursor", "nope")
@@ -2161,6 +2178,196 @@ def test_oauth_edit_is_committed_only_on_success(provider_api):
     assert _states()[server] == "signed_in"
 
 
+def test_local_discovery_scope_isolation_and_changed_entry(studio, tmp_path, monkeypatch):
+    from core.inference import mcp_local_configs
+
+    monkeypatch.setattr(mcp_local_configs.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setattr(routes, "stdio_mcp_enabled", lambda: True)
+    (tmp_path / ".codex").mkdir()
+    (tmp_path / ".codex/config.toml").write_text(
+        '[mcp_servers.bad]\nurl="https://bad.invalid"\nenv_http_headers=["X-Test"]\n'
+        '[mcp_servers.good]\nurl="https://example.invalid"\n'
+        'enabled_tools=["read","write"]\ndisabled_tools=["write"]\n'
+    )
+    path = tmp_path / ".claude.json"
+
+    def change(url):
+        app = {"url": url, "headers": {"X-Team": "North"}, "oauth": {"clientId": "my-client"}}
+        path.write_text(json.dumps({"projects": {"/private/one": {"mcpServers": {"app": app}}}}))
+
+    change("https://one.invalid")
+    scan = routes.scan_local_servers(current_subject = "u")
+    assert len(scan["warnings"]) == 1 and len(scan["servers"]) == 2
+    assert "/private" not in json.dumps(scan)
+    local = next(row for row in scan["servers"] if row["name"] == "app")
+    assert local["auth"] == "oauth" and local["client_id"] == "my-client"
+    assert local["project"].startswith("one")
+
+    def bring(item):
+        payload = routes.McpLocalImportRequest(
+            names = [item["name"]],
+            source = item["source"],
+            revision = item["revision"],
+        )
+        return asyncio.run(routes.import_local_mcp_servers(payload, current_subject = "u"))
+
+    change("https://two.invalid")
+    with pytest.raises(HTTPException) as stale:
+        bring(local)
+    assert stale.value.status_code == 409 and not mcp_servers_db.list_servers()
+    good = next(row for row in scan["servers"] if row["name"] == "good")
+    row = mcp_servers_db.get_server(bring(good).created[0].id)
+    assert mcp_client.tool_enabled(row, "read")
+    assert not mcp_client.tool_enabled(row, "write")
+    assert not mcp_client.tool_enabled(row, "new_tool")
+    mcp_client.cache_tools(row["id"], [{"name": t} for t in ("new_tool", "read", "write")])
+    assert tools_module._catalog_tools(row) == [{"name": "read"}]
+
+
+def test_claude_projects_can_share_a_name_and_oauth_endpoint(studio, tmp_path, monkeypatch):
+    from core.inference import mcp_local_configs
+
+    monkeypatch.setattr(mcp_local_configs.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setattr(routes, "stdio_mcp_enabled", lambda: True)
+    shared = {"mcpServers": {"tracker": {"url": "https://tracker.invalid/mcp"}}}
+    (tmp_path / ".claude.json").write_text(
+        json.dumps(
+            {
+                **shared,
+                "projects": {"/work/team": shared, "/personal/team": shared},
+            }
+        )
+    )
+
+    def scan():
+        return routes.scan_local_servers(current_subject = "u")["servers"]
+
+    cards = scan()
+    assert len(cards) == 3 and len({c["source"] for c in cards}) == 3
+    for card in cards:
+        payload = routes.McpLocalImportRequest(
+            source = card["source"], names = ["tracker"], revisions = {"tracker": card["revision"]}
+        )
+        row = asyncio.run(routes.import_local_mcp_servers(payload, current_subject = "u")).created[0]
+        assert row.is_enabled == (card["project"] is None)
+        assert card["source"] not in {c["source"] for c in scan()}
+    assert len({r["display_name"] for r in mcp_servers_db.list_servers()}) == 3
+    assert not scan()
+
+
+def test_local_profiles_auth_and_mid_probe_change(studio, tmp_path, monkeypatch):
+    from core.inference import mcp_local_configs
+
+    monkeypatch.setattr(mcp_local_configs.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "profile"))
+    monkeypatch.setattr(routes, "stdio_mcp_enabled", lambda: True)
+    monkeypatch.setenv("WORK_TOKEN", "first-token")
+    monkeypatch.delenv("UNAVAILABLE_SECRET", raising = False)
+    for folder in ("profile", "claude", ".cursor"):
+        (tmp_path / folder).mkdir()
+    (tmp_path / "profile/config.toml").write_text(
+        '[mcp_servers.active]\nurl="https://one.invalid/mcp"\nbearer_token_env_var="WORK_TOKEN"\n'
+        '[mcp_servers.broken]\nurl="https://two.invalid"\nenabled="false"\n'
+    )
+    (tmp_path / ".cursor/mcp.json").write_text(
+        '\ufeff{ // comments\n"mcpServers":{"bad":{"url":"typo"},"good":{"url":"https://one.invalid"},},}'
+    )
+    (tmp_path / "claude/.claude.json").write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "team": {"url": "https://MCP.SLACK.COM:443/mcp/"},
+                    "other": {"url": "https://mcp.slack.com/mcp?team=custom"},
+                    "registered": {
+                        "url": "https://client.invalid",
+                        "oauth": {"clientId": "demo", "clientSecret": "${env:UNAVAILABLE_SECRET}"},
+                    },
+                }
+            }
+        )
+    )
+    scan = routes.scan_local_servers(current_subject = "u")
+    cards = {card["name"]: card for card in scan["servers"]}
+    assert len(scan["warnings"]) == 2 and "first-token" not in json.dumps(scan)
+    assert set(cards) == {"active", "team", "other", "registered", "good"}
+    assert cards["team"]["connector_id"] == "slack"
+    assert cards["other"]["connector_id"] is None
+    assert cards["registered"]["client_id"] == "demo" and cards["registered"]["needs_secret"]
+
+    def connect(card):
+        payload = routes.McpLocalImportRequest(
+            source = card["source"], names = [card["name"]], revision = card["revision"]
+        )
+        return asyncio.run(routes.import_local_mcp_servers(payload, current_subject = "u"))
+
+    async def rotating(*args):
+        monkeypatch.setenv("WORK_TOKEN", "different-token")
+        return routes.McpServerProbeResult(ok = True)
+
+    monkeypatch.setattr(routes, "_test_server", rotating)
+    with pytest.raises(HTTPException) as changed:
+        connect(cards["active"])
+    assert changed.value.status_code == 409 and not mcp_servers_db.list_servers()
+    saved = connect(cards["team"]).created[0]
+    assert saved.connector_id == "slack" and saved.url == "https://mcp.slack.com/mcp"
+
+
+def test_local_batch_requires_current_revisions_before_any_probe(studio, tmp_path, monkeypatch):
+    from core.inference import mcp_local_configs
+
+    monkeypatch.setattr(mcp_local_configs.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(routes, "stdio_mcp_enabled", lambda: True)
+    monkeypatch.setenv("WORK_TOKEN", "first")
+    path = tmp_path / ".cursor/mcp.json"
+    path.parent.mkdir()
+    servers = {
+        name: {
+            "url": f"https://{name}.example/mcp",
+            "headers": {"Authorization": "${WORK_TOKEN}"},
+        }
+        for name in ("left", "right")
+    }
+    path.write_text(json.dumps({"mcpServers": servers}))
+
+    def scan():
+        return {
+            card["name"]: card["revision"]
+            for card in routes.scan_local_servers(current_subject = "u")["servers"]
+            if card["source"] == "cursor"
+        }
+
+    def bring(**fields):
+        request = routes.McpLocalImportRequest(source = "cursor", names = ["left", "right"], **fields)
+        return asyncio.run(routes.import_local_mcp_servers(request, current_subject = "u"))
+
+    probes = []
+
+    async def probe(url, *_):
+        probes.append(url)
+        return routes.McpServerProbeResult(ok = len(probes) == 1, error = "token rejected")
+
+    monkeypatch.setattr(routes, "_test_server", probe)
+    original = scan()
+    assert original == scan()
+    monkeypatch.setenv("WORK_TOKEN", "other")
+    current = scan()
+    assert original != current
+    for revisions in (None, {"left": current["left"]}, original):
+        with pytest.raises(HTTPException) as stale:
+            bring(revisions = revisions)
+        assert stale.value.status_code == 409
+    assert not probes
+    assert bring(revisions = current).errors == ["token rejected"]
+    assert len(probes) == 2 and not mcp_servers_db.list_servers()
+    path.write_text(path.read_text().replace("left.example", "next.example"))
+    updated = scan()
+    assert updated["left"] != current["left"] and updated["right"] == current["right"]
+
+
 def test_mcp_approvals_follow_one_grant(studio):
     server = _create("https://acme.example/mcp")
     name = f"mcp__{server}__whoami"
@@ -2188,3 +2395,125 @@ def test_mcp_approvals_follow_one_grant(studio):
     mcp_servers_db.delete_server(server)
     assert tool_approvals.wait_tool_decision(slot, aid, timeout = 2) == "deny"
     assert not tool_approvals.tool_decision_is_pending(aid)
+
+
+def test_local_token_update_pins_both_sides_and_preserves_tool_policy(
+    studio, tmp_path, monkeypatch
+):
+    from core.inference import mcp_local_configs
+
+    monkeypatch.setattr(mcp_local_configs.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(routes, "stdio_mcp_enabled", lambda: True)
+    source = tmp_path / ".cursor/mcp.json"
+    source.parent.mkdir()
+    url = "https://team.example/mcp"
+
+    def write(token, **headers):
+        spec = {"url": url, "headers": {"Authorization": token, **headers}}
+        source.write_text(json.dumps({"mcpServers": {"Team": spec}}))
+
+    def scan():
+        return [
+            s for s in routes.list_local_mcp_servers(current_subject = "u") if s["name"] == "Team"
+        ]
+
+    def request():
+        (card,) = scan()
+        assert "new-token" not in json.dumps(card)
+        return routes.McpLocalTokenUpdate(
+            source = card["source"],
+            names = ["Team"],
+            revision = card["revision"],
+            replacement = card["replacement"],
+        )
+
+    def update(payload, **kwargs):
+        return asyncio.run(routes.replace_local_token(payload, current_subject = "u", **kwargs))
+
+    mcp_servers_db.create_server(
+        id = "team",
+        display_name = "Team",
+        url = url,
+        is_enabled = False,
+        headers_json = json.dumps({"authorization": "first-token"}),
+        disabled_tools_json = '["write"]',
+    )
+    write("first-token")
+    assert not scan()
+    write("new-token", Workspace = "different")
+    assert not scan()
+    write("new-token")
+    selected = request()
+    with pytest.raises(HTTPException) as denied:
+        update(selected, via_api_key = True)
+    assert denied.value.status_code == 403
+    write("different")
+    with pytest.raises(HTTPException) as changed:
+        update(selected)
+    assert changed.value.status_code == 409
+    write("new-token")
+
+    async def probe(*args):
+        if edit_during_probe:
+            mcp_servers_db.update_server("team", {"disabled_tools_json": '["write", "delete"]'})
+        return routes.McpServerProbeResult(ok = valid)
+
+    monkeypatch.setattr(routes, "_test_server", probe)
+    valid = False
+    edit_during_probe = False
+    with pytest.raises(HTTPException) as invalid:
+        update(selected)
+    assert invalid.value.status_code == 400
+    valid = edit_during_probe = True
+    with pytest.raises(HTTPException) as stale:
+        update(selected)
+    assert stale.value.status_code == 409
+    assert "first-token" in mcp_servers_db.get_server("team")["headers_json"]
+    edit_during_probe = False
+    assert update(request()).id == "team"
+    (row,) = mcp_servers_db.list_servers()
+    assert "new-token" in row["headers_json"] and not row["is_enabled"]
+    assert json.loads(row["disabled_tools_json"]) == ["write", "delete"]
+    assert not scan()
+
+
+def test_local_provider_matches_previously_saved_endpoint(studio, tmp_path, monkeypatch):
+    from core.inference import mcp_local_configs
+
+    monkeypatch.setattr(mcp_local_configs.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(routes, "stdio_mcp_enabled", lambda: True)
+    url = "https://api.githubcopilot.com/mcp"
+    headers = {"Authorization": "Bearer work"}
+    path = tmp_path / ".cursor/mcp.json"
+    path.parent.mkdir()
+    entries = {
+        "work": {"url": url, "headers": headers},
+        "personal": {"url": url, "headers": {"Authorization": "Bearer personal"}},
+        "custom": {"url": url + "?team=one", "headers": headers},
+    }
+    path.write_text(json.dumps({"mcpServers": entries}))
+
+    def scan():
+        return {
+            card["name"]: card["revision"]
+            for card in routes.list_local_mcp_servers(current_subject = "u")
+            if card["source"] == "cursor"
+        }
+
+    revision = scan()["work"]
+    _add(display_name = "work", url = url, headers = headers)
+    assert set(scan()) == {"personal", "custom"}
+
+    async def probe(*args):
+        return routes.McpServerProbeResult(ok = True)
+
+    monkeypatch.setattr(routes, "_test_server", probe)
+    payload = routes.McpLocalImportRequest(source = "cursor", names = ["work"], revision = revision)
+    result = asyncio.run(routes.import_local_mcp_servers(payload, current_subject = "u"))
+    assert result.skipped == ["work"] and not result.created
+    assert len(mcp_servers_db.list_servers()) == 1
+
+    entries["work"]["headers"] = {"Authorization": "Bearer rotated"}
+    path.write_text(json.dumps({"mcpServers": entries}))
+    cards = routes.list_local_mcp_servers(current_subject = "u")
+    assert next(item for item in cards if item["name"] == "work")["replacement"]
