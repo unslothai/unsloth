@@ -405,8 +405,7 @@ async def note_probe_answer(response) -> None:
     if response.is_redirect and location:
         seen["endpoints"].add(_endpoint(urljoin(str(response.request.url), location)))
         return
-    # A disabled Studio deliberately answers 404. Only use its identity for
-    # diagnostics, never to decide whether a server is trusted.
+    # Diagnostics only: the header is spoofable, so never base trust on it.
     seen["studio_mcp"] = (
         response.status_code == 404
         and response.request.url.path == "/mcp/"
@@ -745,7 +744,7 @@ def connection_error_detail(
     if is_stdio(url):
         return safe_curated_detail(error, fallback)
     parts = urlsplit(url)
-    host = parts.netloc or url
+    host = parts.netloc.rpartition("@")[2] or url
     lowered = " ".join(str(item) for item in chain).lower()
     status, html, studio_mcp = _http_answer(chain)
     if registration_refused(error):
@@ -778,10 +777,10 @@ def connection_error_detail(
         )
     if server_unreachable(error):
         return f"Nothing answered at {host}. Check the address and that the server is running."
-    if studio_mcp and status == 404 and _is_loopback_url(url) and parts.path.rstrip("/") == "/mcp":
+    if studio_mcp and _is_loopback_url(url):
         return (
             f"Unsloth Studio at {host} returned HTTP 404. Agent connections may be off. "
-            "Check Settings → Agents → Allow agent connections in that Studio."
+            "Its owner can turn on Settings → Agents → Allow agent connections."
         )
     if status in (404, 405, 410):
         return f"{host} has no MCP server at this address (HTTP {status}). {NOT_AN_MCP_ENDPOINT}"

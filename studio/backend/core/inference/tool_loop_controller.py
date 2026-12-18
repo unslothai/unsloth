@@ -254,9 +254,7 @@ class ToolCallDecision:
         }
 
     def tool_denied_event(self, reason: str | None) -> dict[str, Any]:
-        """Close the card without treating untrusted tool output as a decision."""
         from state.tool_approvals import DECISION_ANSWERED, denied_tool_message
-
         outcome = "denied" if reason in (None, DECISION_ANSWERED) else reason
         return {
             "type": "tool_end",

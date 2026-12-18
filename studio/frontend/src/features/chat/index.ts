@@ -38,7 +38,10 @@ export {
   loadedChatPage,
   prefetchChatPage,
 } from "./load-chat-page";
-export { isRenderableRenderHtmlToolPart } from "./artifacts/html-fences";
+export {
+  isHeldRenderHtmlToolPart,
+  isRenderableRenderHtmlToolPart,
+} from "./artifacts/html-fences";
 export {
   browseFolders,
   ChatThreadDeletedError,

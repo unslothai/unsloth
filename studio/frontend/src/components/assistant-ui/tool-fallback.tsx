@@ -70,6 +70,7 @@ import {
   useState,
 } from "react";
 import {
+  approvalOutcomeOf,
   isToolCallCancelled,
   isToolCallRunning,
   plainBrowserResult,
@@ -235,12 +236,9 @@ function ToolFallbackTrigger({
   const wrapWhenOpen = !singleLine;
   const statusType = status?.type ?? "complete";
   const isRunning = isToolCallRunning(status);
-  const isCancelled = isToolCallCancelled(status);
-
-  const approvalOutcome = useAuiState(({ part }) => {
-    const provenance = (part as { provenance?: { approval_outcome?: unknown } })?.provenance;
-    return provenance?.approval_outcome;
-  });
+  const approvalOutcome = useAuiState(({ part }) => approvalOutcomeOf(part));
+  const isCancelled =
+    isToolCallCancelled(status) || approvalOutcome === "cancelled";
   const label = toolFallbackLabel(status, approvalOutcome);
   const name = toolArgText(toolName);
   const StatusIcon =

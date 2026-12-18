@@ -298,6 +298,8 @@ def test_a_failed_connection_is_explained_in_plain_words(error, expected):
     "url, server, status, hint",
     [
         ("http://127.0.0.1:8888/mcp/?key=secret", "unsloth-studio", 404, True),
+        ("http://user:secret@127.0.0.1:8888/mcp/", "unsloth-studio", 404, True),
+        ("http://user:secret@localhost:8888/mcp/", "another-server", 404, False),
         ("http://[::1]:9000/mcp/", "uvicorn, unsloth-studio", 404, True),
         ("http://localhost:8888/mcp/", "another-server", 404, False),
         ("http://localhost:8888/wrong/", "unsloth-studio", 404, False),

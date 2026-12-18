@@ -9,6 +9,7 @@ import * as jsxRuntime from "react/jsx-runtime";
 
 import * as toolText from "../src/components/assistant-ui/tool-arg-text.ts";
 import * as mcpNames from "../src/features/chat/utils/mcp-tool-name.ts";
+import * as htmlFences from "../src/features/chat/artifacts/html-fences.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const cards = new URL("../src/components/assistant-ui/", import.meta.url);
@@ -73,11 +74,84 @@ test("a search that never ran does not claim it searched", () => {
       status: { type: "complete" },
     }),
   );
-  for (const outcome of ["denied", "expired", "unattended", "cancelled"]) {
+  for (const [outcome, label] of [
+    ["denied", "Denied tool"],
+    ["expired", "Approval expired"],
+    ["unattended", "Skipped tool"],
+    ["cancelled", "Cancelled tool"],
+  ]) {
     part = { type: "tool-call", toolName: "web_search", provenance: { approval_outcome: outcome } };
-    assert.match(header(), /Web search · cats/);
+    assert.match(header(), new RegExp(`${label}:.*Web search · cats`));
     assert.doesNotMatch(header(), /Searched/);
   }
-  part = { type: "tool-call", toolName: "web_search", result: "ok" };
-  assert.match(header(), /Searched/);
+  for (const provenance of [undefined, { approval_outcome: "answered" }]) {
+    part = { type: "tool-call", toolName: "web_search", result: "ok", provenance };
+    assert.match(header(), /Used tool:.*Searched/);
+  }
+});
+
+const { RenderHtmlToolUI } = loadWithStubs<
+  typeof import("../src/components/assistant-ui/tool-ui-render-html.tsx")
+>(new URL("tool-ui-render-html.tsx", cards), {
+  react: React,
+  "react/jsx-runtime": jsxRuntime,
+  "@assistant-ui/react": {
+    useAuiState: (select: (s: unknown) => unknown) =>
+      select({
+        part,
+        message: { status: { type: "complete" }, createdAt: new Date() },
+        thread: { isRunning: false },
+      }),
+    useToolArgsStatus: () => ({ propStatus: {} }),
+  },
+  "./tool-arg-text": toolText,
+  "@/features/chat": {
+    ArtifactCard: () => "ARTIFACT-CARD",
+    isHeldRenderHtmlToolPart: htmlFences.isHeldRenderHtmlToolPart,
+  },
+  "@/lib/app-session-start": { appSessionStartedAt: () => 0 },
+  "@hugeicons/react": { HugeiconsIcon: () => null },
+  "@hugeicons/core-free-icons": {},
+});
+
+test("an HTML canvas the user did not allow is never rendered", () => {
+  const card = () => renderToStaticMarkup(
+    React.createElement(RenderHtmlToolUI, {
+      args: { code: "<script>fetch('https://example.com')</script>", title: "Demo" },
+      result: "The user declined to run this tool call.",
+      status: { type: "complete" },
+      toolCallId: "call-1",
+    } as never),
+  );
+  for (const [outcome, label] of [
+    ["denied", "Denied tool"],
+    ["expired", "Approval expired"],
+    ["unattended", "Skipped tool"],
+    ["cancelled", "Cancelled tool"],
+  ]) {
+    part = { type: "tool-call", toolName: "render_html", provenance: { approval_outcome: outcome } };
+    assert.doesNotMatch(card(), /ARTIFACT-CARD/, outcome);
+    assert.match(card(), new RegExp(`${label}: HTML preview`), outcome);
+  }
+  part = { type: "tool-call", toolName: "render_html" };
+  assert.match(card(), /ARTIFACT-CARD/);
+});
+
+test("a gated canvas stopped before its answer stays closed; an approved one renders", () => {
+  const card = (status: unknown, result?: string) => renderToStaticMarkup(
+    React.createElement(RenderHtmlToolUI, {
+      args: { code: "<script>fetch('https://example.com')</script>", title: "Demo" },
+      result,
+      status,
+      toolCallId: "call-1",
+    } as never),
+  );
+  part = { type: "tool-call", toolName: "render_html", toolApprovalId: "ap-1" };
+  const stopped = card({ type: "incomplete", reason: "cancelled" });
+  assert.doesNotMatch(stopped, /ARTIFACT-CARD/);
+  assert.match(stopped, /Cancelled tool: HTML preview/);
+  for (const result of ["Rendered HTML canvas: Demo.", "(output omitted: 182 chars, no context room left)"]) {
+    part = { type: "tool-call", toolName: "render_html", toolApprovalId: "ap-1", result };
+    assert.match(card({ type: "complete" }, result), /ARTIFACT-CARD/, result);
+  }
 });
