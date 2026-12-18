@@ -2191,9 +2191,7 @@ def test_local_batch_requires_current_revisions_before_any_probe(studio, tmp_pat
         }
 
     def bring(**fields):
-        request = routes.McpLocalImportRequest(
-            source = "cursor", names = ["left", "right"], **fields
-        )
+        request = routes.McpLocalImportRequest(source = "cursor", names = ["left", "right"], **fields)
         return asyncio.run(routes.import_local_mcp_servers(request, current_subject = "u"))
 
     probes = []
