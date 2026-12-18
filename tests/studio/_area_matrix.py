@@ -625,7 +625,7 @@ SHORTCUT_NOT_AREAS = {
         "steerMessage",
         "stopGeneration",
         "startDictation",
-        # Read aloud needs a finished reply and a TTS engine (#24329); the auto toggle only shows a toast.
+        # Read aloud needs a finished reply and a TTS engine (#24329).
         "readLastReplyAloud",
         "toggleAutoReadAloud",
         "cycleReasoningEffort",
