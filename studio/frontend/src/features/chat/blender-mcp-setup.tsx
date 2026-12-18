@@ -107,8 +107,12 @@ export function BlenderMcpSetup({ servers, disabled, onBusyChange, onClose }: {
       } else {
         const updated = await updateBlenderMcp({ ...settings, is_enabled: action === "enable", consent });
         if (!mounted.current) return;
-        if (updated.is_enabled) useChatRuntimeStore.getState().setMcpEnabledForChat(true);
         setConfig(updated);
+        if (updated.is_enabled && updated.server_id &&
+            !useChatRuntimeStore.getState().includeMcpServer(updated.server_id)) {
+          setMessage("Settings saved. Uncheck another app to use this one in this chat.");
+          return;
+        }
         setMessage(updated.is_enabled
           ? updated.hosted
             ? "Blender MCP connected. This chat can edit the open scene."

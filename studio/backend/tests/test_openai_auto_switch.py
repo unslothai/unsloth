@@ -14062,6 +14062,28 @@ def test_speech_switch_preserves_staged_assets_and_identity(monkeypatch, audio_t
     assert recorder.calls[0].hf_token == token
 
 
+@pytest.mark.parametrize("audio_type", ["snac", "bicodec", "dac", "higgs_tts2"])
+def test_an_inference_only_key_is_refused_before_the_codec_download(monkeypatch, audio_type):
+    from core.inference import load_policy
+    from starlette.requests import Request
+
+    _, recorder = _speech_case(monkeypatch, audio_type, audio_type != "higgs_tts2")
+    seen = []
+    monkeypatch.setattr(
+        inference_route, "_preflight_speech_codec_for_switch", lambda *a: seen.append(a)
+    )
+    monkeypatch.setattr(load_policy, "current_load_policy", lambda: load_policy.LoadPolicy.NEVER)
+    request = Request({"type": "http", "path": "/v1/audio/speech", "headers": []})
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(
+            inference_route._maybe_auto_switch_model(
+                "org/B-GGUF", request, "tester", require_speech = True
+            )
+        )
+    assert error.value.status_code == 403
+    assert seen == [] and recorder.calls == []
+
+
 @pytest.mark.parametrize("condition", ["complete", "missing", "unsafe"])
 @pytest.mark.parametrize("token", [None, "caller-token"])
 def test_higgs_companion_preflight_before_eviction(tmp_path, monkeypatch, condition, token):
@@ -15388,3 +15410,22 @@ def test_saved_settings_fill_an_engram_table_only_for_llama_cpp(monkeypatch, sav
     )
     filled = asyncio.run(inference_route._with_saved_settings(request))
     assert filled.engram_precision == engram
+
+
+def test_a_new_cache_revision_still_reads_the_quants_saved_context(monkeypatch):
+    store = _mock_override_store(monkeypatch)
+    old = "/hf/hub/models--unsloth--Qwen4-8B-GGUF/snapshots/aaa111:Q4_K_M"
+    store[settings.MODEL_OVERRIDES_SETTING_KEY] = {old: {"max_seq_length": 32768}}
+    settings._invalidate(settings.MODEL_OVERRIDES_SETTING_KEY)
+    new = "/hf/hub/models--unsloth--Qwen4-8B-GGUF/snapshots/bbb222"
+    assert settings.resolve_override_for_load(new, "unsloth/Qwen4-8B-GGUF", "Q4_K_M") == (
+        old,
+        {"max_seq_length": 32768},
+    )
+    assert settings.resolve_override_for_load(new, "unsloth/Qwen4-8B-GGUF", "Q8_0") == (None, {})
+    store[settings.MODEL_OVERRIDES_SETTING_KEY][old.replace("aaa111", "ccc333")] = {
+        "max_seq_length": 8192
+    }
+    settings._invalidate(settings.MODEL_OVERRIDES_SETTING_KEY)
+    # Two old revisions disagree: guessing would apply the wrong one.
+    assert settings.resolve_override_for_load(new, "unsloth/Qwen4-8B-GGUF", "Q4_K_M") == (None, {})

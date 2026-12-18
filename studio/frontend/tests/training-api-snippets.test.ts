@@ -412,7 +412,7 @@ test("the Train header leads its page links with the API button, which opens the
   assert.match(tabs, /"api-keys-training-api": "training"/);
   assert.match(tabs, /<TrainingApiExamples[^>]*showHeading=\{false\}/);
   // Training is always one of the example chips, not only while the Train page's button has it open.
-  assert.match(tabs, /id: "training",\s*label: "Training"/);
+  assert.match(tabs, /id: "training",\s*label: "Train"/);
   assert.doesNotMatch(tabs, /current === "training"/);
   assert.match(tabs, /useApiExampleKinds\(\)/);
   const monitor = readSrc("features/api-monitor/api-monitor-page.tsx");

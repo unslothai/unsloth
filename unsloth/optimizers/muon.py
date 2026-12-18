@@ -809,6 +809,70 @@ def _fused_apply_ok(device, targets):
     )
 
 
+_STACK_APPLY_ENV = "UNSLOTH_MUON_STACK_APPLY"
+_STACK_APPLY_MAX_BYTES = 64 << 20
+_STACK_APPLY_CALLS = {"cast": 0, "unbind": 0}
+_STACK_CAST_SKIP_DEVICES = (
+    "cpu",
+)  # CPU foreach loops per tensor anyway: a cast would only add a copy
+
+
+def _stack_apply_on():
+    return os.environ.get(_STACK_APPLY_ENV, "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _stack_views(X, chunk, m, n):
+    """Per-entry views of a (count, m, n) stack, in chunk order: whole 2-D entries in one unbind."""
+    if X.size(0) == len(chunk) and _stack_apply_on() and all(g.ndim == 2 for _, g, *_ in chunk):
+        _STACK_APPLY_CALLS["unbind"] += 1
+        return X.unbind(0)
+    views, offset = [], 0
+    for _, g, *_ in chunk:
+        k = g.numel() // (m * n)
+        view = X[offset : offset + k]
+        views.append(
+            view[0] if g.ndim == 2 else view if view.shape == g.shape else view.view(g.shape)
+        )
+        offset += k
+    return views
+
+
+def _stack_cast_ok(chunk, O, device, sr_steps):
+    if (
+        device.type in _STACK_CAST_SKIP_DEVICES
+        or len(chunk) < 2
+        or not _stack_apply_on()
+        or sr_steps
+    ):
+        return False
+    dtype = chunk[0][0].dtype
+    # Widening casts only: a narrowing (or bfloat16 to float16) cast rounds the update before the add.
+    if (
+        O.dtype == dtype
+        or not O.is_floating_point()
+        or torch.promote_types(O.dtype, dtype) != dtype
+    ):
+        return False
+    if O.numel() * dtype.itemsize > _STACK_APPLY_MAX_BYTES:
+        return False
+    if not all(
+        type(p) in (torch.Tensor, torch.nn.Parameter) and p.dtype == dtype for p, *_ in chunk
+    ):
+        return False
+    if _fused_apply_ok(device, [p for p, *_ in chunk]):
+        return False
+    _STACK_APPLY_CALLS["cast"] += 1
+    return True
+
+
+def _stack_cast(O, dtype):
+    try:
+        return O.to(dtype, memory_format = torch.contiguous_format)
+    except torch.cuda.OutOfMemoryError:
+        # Optional copy: on OOM no weight has changed yet, so add the uncast stack.
+        return O
+
+
 def _apply_kernel():
     try:
         if __package__:
@@ -2822,11 +2886,7 @@ class UnslothMuon(torch.optim.Optimizer):
         chunk, count, m, n, device, dtype, stack_dtype, _ = c
         coefficients, ns_steps, eps, momentum, nesterov, fp16_acc = ns
         X = torch.empty((count, m, n), dtype = stack_dtype, device = device)
-        views, offset = [], 0
-        for _, g, *_ in chunk:
-            k = g.numel() // (m * n)
-            views.append(X[offset : offset + k].view(g.shape))
-            offset += k
+        views = _stack_views(X, chunk, m, n)
         chunk_grads = [g for _, g, *_ in chunk]
         chunk_bufs = [buf for _, _, buf, *_ in chunk]
         if isinstance(chunk_bufs[0], _Q8Momentum):
@@ -2855,12 +2915,11 @@ class UnslothMuon(torch.optim.Optimizer):
     def _ns_apply(self, c, O, apply):
         chunk, _, m, n, device, _, _, alpha = c
         lr, weight_decay, decay, sr, sr_steps = apply
-        targets, outs, offset = [], [], 0
-        for p, g, _, owner, start_at in chunk:
-            k = g.numel() // (m * n)
-            out = O[offset : offset + k]
-            out = out[0] if g.ndim == 2 else out
-            offset += k
+        targets, outs = [], []
+        if _stack_cast_ok(chunk, O, device, sr_steps):
+            # One cast keeps the foreach add into float32 weights one multi-tensor kernel; widening casts are exact.
+            O = _stack_cast(O, chunk[0][0].dtype)
+        for (p, g, _, owner, start_at), out in zip(chunk, _stack_views(O, chunk, m, n)):
             if id(owner) in sr_steps:
                 sr.update_(
                     self, owner, p.detach(), out, start_at, decay, alpha, sr_steps[id(owner)]

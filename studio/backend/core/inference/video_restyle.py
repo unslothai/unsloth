@@ -102,11 +102,21 @@ def fit_frame(
     image: Any,
     width: int = WIDTH,
     height: int = HEIGHT,
+    *,
+    upload: bool = False,
+    background: Any = None,
 ) -> Any:
     """Scale to cover ``width`` x ``height`` and centre-crop, so the clip is never stretched."""
     from PIL import Image
 
-    image = image.convert("RGB")
+    if upload and os.environ.get("UNSLOTH_RESTYLE_NORMALIZE_FRAMES", "1") != "0":
+        from .image_orientation import exif_upright
+        from .mcp_images import flattened_rgb
+
+        image.load()  # PNG can carry EXIF after the pixel data.
+        image = flattened_rgb(exif_upright(image), background)
+    else:
+        image = image.convert("RGB")
     if image.size == (width, height):
         return image
     # Resample only the centred source box: scaling the whole frame first can allocate far past the output.
@@ -197,17 +207,32 @@ def frames_from_images(items: list[tuple[str, bytes]], limit: int = MAX_FRAMES) 
     """A folder of frames, in file-name order like sd-cli's ``--control-video``."""
     from PIL import Image
 
+    from .mcp_images import flatten_background
+
     named = sorted(
         ((name, data) for name, data in items if name.lower().endswith(IMAGE_SUFFIXES)),
         key = lambda item: item[0],
     )
-    out = []
+    out, background, blank = [], None, []
+    normalize = os.environ.get("UNSLOTH_RESTYLE_NORMALIZE_FRAMES", "1") != "0"
     for name, data in named[:limit]:
         try:
             with Image.open(io.BytesIO(data)) as image:
-                out.append(fit_frame(image))
+                # One backdrop per clip: a per-frame pick flips white/black as the subject's tone drifts.
+                if background is None and normalize:
+                    picked = flatten_background(image)
+                    if (
+                        picked is False
+                    ):  # A fade-in's empty frame must not pick for the visible ones.
+                        blank.append(len(out))
+                    else:
+                        background = picked
+                out.append(fit_frame(image, upload = True, background = background))
         except Exception as exc:  # noqa: BLE001
             raise RestyleError(f"Could not read frame {Path(name).name}: {exc}") from exc
+    if background is not None:
+        for i in blank:
+            out[i] = Image.new("RGB", out[i].size, background)
     return out
 
 

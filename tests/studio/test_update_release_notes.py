@@ -933,7 +933,7 @@ def test_hook_discards_notes_for_a_different_version():
 def test_collapsed_panel_previews_the_top_bullets():
     """Collapsed popups show the headline changes without an extra click."""
     preview = PREVIEW.read_text(encoding = "utf-8")
-    assert "RELEASE_NOTES_PREVIEW_ITEMS = 4" in preview
+    assert "RELEASE_NOTES_PREVIEW_ITEMS = 6" in preview
     assert "collectBullets" in preview and "flush" in preview
     assert "NESTED_INDENT_TOLERANCE" in preview
     # Tag stripping repeats: one pass turns `<<b>b>` back into a live tag.
@@ -1342,7 +1342,7 @@ def test_only_the_notes_region_scrolls(banner):
     assert "UPDATE_NOTES_EXPANDED_SCROLL_CLASS" in panel
     _assert_classes(
         _class_const(layout, "UPDATE_NOTES_EXPANDED_SCROLL_CLASS"),
-        "max-h-64",
+        "max-h-80",
         "min-h-0",
         "flex-1",
         "overflow-y-auto",

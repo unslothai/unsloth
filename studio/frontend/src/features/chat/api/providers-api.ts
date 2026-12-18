@@ -58,6 +58,7 @@ export interface ProviderConfig {
   manual_models?: string[];
   max_output_tokens?: number | null;
   auto_compact_tokens?: number | null;
+  first_token_timeout_minutes?: number | null;
   auto_compact_percent?: number | null;
   auto_compact_percent_by_model?: Record<string, number>;
   compaction_mode?: ProviderCompactionMode | null;
@@ -245,6 +246,7 @@ export async function createProviderConfig(payload: {
   manualModels?: string[];
   maxOutputTokens?: number | null;
   autoCompactTokens?: number | null;
+  firstTokenTimeoutMinutes?: number | null;
   autoCompactPercent?: number | null;
   autoCompactPercentByModel?: Record<string, number>;
   compactionMode?: ProviderCompactionMode | null;
@@ -274,6 +276,9 @@ export async function createProviderConfig(payload: {
         ...(payload.autoCompactTokens === undefined
           ? {}
           : { auto_compact_tokens: payload.autoCompactTokens }),
+        ...(payload.firstTokenTimeoutMinutes === undefined
+          ? {}
+          : { first_token_timeout_minutes: payload.firstTokenTimeoutMinutes }),
         ...(payload.autoCompactPercent === undefined
           ? {}
           : { auto_compact_percent: payload.autoCompactPercent }),
@@ -325,6 +330,7 @@ export async function updateProviderConfig(
     manualModels?: string[];
     maxOutputTokens?: number | null;
     autoCompactTokens?: number | null;
+    firstTokenTimeoutMinutes?: number | null;
     autoCompactPercent?: number | null;
     autoCompactPercentByModel?: Record<string, number>;
     compactionMode?: ProviderCompactionMode | null;
@@ -358,6 +364,9 @@ export async function updateProviderConfig(
         ...(payload.autoCompactTokens === undefined
           ? {}
           : { auto_compact_tokens: payload.autoCompactTokens }),
+        ...(payload.firstTokenTimeoutMinutes === undefined
+          ? {}
+          : { first_token_timeout_minutes: payload.firstTokenTimeoutMinutes }),
         ...(payload.autoCompactPercent === undefined
           ? {}
           : { auto_compact_percent: payload.autoCompactPercent }),

@@ -100,9 +100,12 @@ from core.inference.mcp_client import (
     TOOL_CACHE_INVALIDATING_FIELDS,
     _drop_forged_ui_sentinels,
     cache_tools,
+    commit_tool_refresh,
     call_tool_sync,
     get_cached_resources,
     get_cached_tools,
+    McpAccessRefused,
+    probe_refusal,
     in_failure_cooloff,
     invalidate_tool_cache,
     is_studio_decisions,
@@ -121,6 +124,7 @@ from core.inference.mcp_client import (
     tool_ui_resource_uri,
     tool_visible_to,
     tools_stale,
+    allowed_tool_names,
     disabled_tool_names,
     tool_enabled,
     sign_in_required,
@@ -15062,9 +15066,16 @@ def _listed_tools(server: dict) -> list[dict] | None:
 def _catalog_tools(server: dict) -> list[dict] | None:
     tools = _listed_tools(server)
     disabled = disabled_tool_names(server)
-    if tools is None or not disabled:
+    allowed = allowed_tool_names(server)
+    if tools is None or (not disabled and allowed is None):
         return tools
-    return [tool for tool in tools if not (isinstance(tool, dict) and tool.get("name") in disabled)]
+    return [
+        tool
+        for tool in tools
+        if isinstance(tool, dict)
+        and tool.get("name") not in disabled
+        and (allowed is None or tool.get("name") in allowed)
+    ]
 
 
 def _cached_mcp_catalog() -> list[dict]:
@@ -15355,7 +15366,7 @@ def _mcp_listed_resources(server: dict) -> list[dict]:
     """Readable resources; none when the server ships its own tool by that name."""
     tools = get_cached_tools(server["id"])
     resources = get_cached_resources(server["id"])
-    if tools is None or not resources or MCP_RESOURCE_TOOL in disabled_tool_names(server):
+    if tools is None or not resources or not tool_enabled(server, MCP_RESOURCE_TOOL):
         return []
     if any(
         isinstance(tool, dict)
@@ -15560,7 +15571,8 @@ def _enabled_mcp_servers(servers: list[dict]) -> list[dict]:
     enabled = [
         server
         for server in servers
-        if (server.get("is_enabled") or _mcp_run_selects(server))
+        if not server.get("pending_setup")
+        and (server.get("is_enabled") or _mcp_run_selects(server))
         and (selected is None or server["id"] in selected)
         and not (keyless and is_studio_tools(server["url"]))
     ]
@@ -15663,17 +15675,10 @@ async def _refresh_mcp_tools(server: dict) -> None:
             server.get("display_name") or server["id"],
             exc,
         )
-        return
-    fresh = await asyncio.to_thread(mcp_servers_db.get_server, server["id"])
-    if (
-        fresh is None
-        or any(fresh.get(k) != server.get(k) for k in TOOL_CACHE_INVALIDATING_FIELDS)
-        # Signed out or edited while this ran: that eviction wins.
-        or get_cached_tools(server["id"]) is None
-        or not getattr(payload, "complete", True)
-    ):
-        return
-    cache_tools(server["id"], payload)
+        if not isinstance(exc, McpAccessRefused):
+            return
+        payload = exc
+    await asyncio.to_thread(commit_tool_refresh, server, payload)
 
 
 async def get_enabled_mcp_tools(
@@ -15963,6 +15968,7 @@ def execute_tool(
     tool_execution_mode: str = "auto",
     host_access_approved: bool = False,
     mcp_image = None,
+    mcp_approval: bytes | None = None,
     started_read: "StartedUrlRead | None" = None,
     python_analyses: "PythonCallAnalyses | None" = None,
     background_tasks: bool = False,
@@ -16130,6 +16136,10 @@ def execute_tool(
         server = mcp_servers_db.get_server_for_tool(server_id)
         if not server:
             return f"Error: MCP server for tool '{tool_name}' not found"
+        # Allowed calls can queue, so recheck the connection at dispatch.
+        if mcp_approval is not None and mcp_servers_db.approval_identity(server) != mcp_approval:
+            from state.tool_approvals import CONNECTION_CHANGED_MESSAGE
+            return f"Error: {CONNECTION_CHANGED_MESSAGE}"
         server_id = server["id"]
         display = server.get("display_name") or server_id
         allow_disabled = _mcp_run_selects(server)
@@ -16144,6 +16154,8 @@ def execute_tool(
             return f"Error: stdio MCP server '{display}' is disabled on this host"
         if not tool_enabled(server, tool_name):
             return f"Error: the '{tool_name}' tool of MCP server '{display}' is turned off"
+        if in_failure_cooloff(server_id) and (refusal := probe_refusal(server_id)):
+            return f"Error: {refusal}"
         if runtime := hosted_runtime(server):
             result = runtime.call(
                 tool_name,
@@ -16214,6 +16226,7 @@ def execute_tool(
                 and bool(row.get("use_oauth")) == use_oauth
                 and tool_enabled(row, tool_name)
                 and (not use_oauth or oauth_client_kwargs(row) == oauth_client_kwargs(server))
+                and (mcp_approval is None or mcp_servers_db.approval_identity(row) == mcp_approval)
                 and _image_still_approved(row)
                 and not mcp_project_excludes(server_id, session_id)
             )

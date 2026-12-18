@@ -192,7 +192,8 @@ def _write_video(
     with av.open(str(path), "w") as out:
         stream = out.add_stream("libx264", rate = 24)
         stream.width, stream.height, stream.pix_fmt = w, h, "yuv420p"
-        if rotation:
+        remux = rotation and not hasattr(stream, "set_display_rotation")
+        if rotation and not remux:
             stream.set_display_rotation(rotation)
         audio = (
             out.add_stream("aac", rate = audio_rate, layout = audio_layout) if audio_layout else None
@@ -223,6 +224,31 @@ def _write_video(
                     out.mux(packet)
             for packet in audio.encode():
                 out.mux(packet)
+    if remux:
+        import shutil
+        import subprocess
+
+        ffmpeg = shutil.which("ffmpeg")
+        if ffmpeg is None:
+            pytest.skip("Tagging the display rotation on this PyAV needs ffmpeg")
+        rotated = path.with_name("tagged-" + path.name)
+        subprocess.run(
+            [
+                ffmpeg,
+                "-loglevel",
+                "error",
+                "-y",
+                "-display_rotation",
+                str(rotation),
+                "-i",
+                str(path),
+                "-c",
+                "copy",
+                str(rotated),
+            ],
+            check = True,
+        )
+        return rotated.read_bytes()
     return path.read_bytes()
 
 
@@ -359,6 +385,32 @@ def test_reference_video_canvas_example_and_no_upscale():
 
 
 # ---- audio ---------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("embedded", [True, False])
+def test_h3_surround_reference_preserves_dialogue(tmp_path, monkeypatch, embedded):
+    # The fixture places a different tone on every speaker, including 380 Hz on FC.
+    blob = _write_video(tmp_path / "ref.mp4", 96, 64, 48, audio_layout = "5.1")
+
+    def decode():
+        if embedded:
+            _, samples, rate = VM.decode_h3_reference_video(blob)
+        else:
+            samples, rate = VM.decode_h3_reference_audio(blob)
+        return VM.conform_h3_reference_audio(samples, rate)
+
+    monkeypatch.delenv("UNSLOTH_H3_SURROUND_DOWNMIX", raising = False)
+    stereo, rate = decode()
+    assert stereo.shape == (2 * rate, 2)
+    amplitudes = 2 * np.abs(np.fft.rfft(stereo[:rate], axis = 0)) / rate
+    assert np.all(amplitudes[380] > 0.06)
+    assert amplitudes[200, 0] > 0.09 and amplitudes[290, 1] > 0.09
+    assert amplitudes[560, 0] > 0.06 and amplitudes[650, 1] > 0.06
+    assert amplitudes[560, 1] < 0.01 and amplitudes[650, 0] < 0.01
+
+    monkeypatch.setenv("UNSLOTH_H3_SURROUND_DOWNMIX", "0")
+    fronts, _ = decode()
+    assert np.all(2 * np.abs(np.fft.rfft(fronts[:rate], axis = 0)[380]) / rate < 0.01)
 
 
 @pytest.mark.parametrize(
