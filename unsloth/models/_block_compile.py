@@ -800,10 +800,12 @@ _PACKED_FLASH_DEVICE = {}
 
 def _packed_rows_graphable_here():
     """False when no packed row can take a static layout on this CUDA device: the static packed graphs run aten's
-    flash varlen only (NVIDIA sm80+), so padding packed rows to a bucket elsewhere (T4, V100) only adds pad tokens."""
+    flash varlen only (NVIDIA sm80+), so padding packed rows to a bucket elsewhere (T4, V100, ROCm) only adds pad tokens."""
     try:
-        if not torch.cuda.is_available() or torch.version.hip is not None:
+        if not torch.cuda.is_available():
             return True
+        if torch.version.hip is not None:
+            return False
         index = torch.cuda.current_device()
         if index not in _PACKED_FLASH_DEVICE:
             _PACKED_FLASH_DEVICE[index] = (
