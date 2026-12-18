@@ -98,9 +98,7 @@ def _pinned_host_ram(monkeypatch):
     monkeypatch.setattr(LlamaCppBackend, "_cgroup_memory_limit_mib", staticmethod(lambda: None))
 
 
-# A GPU sharing system RAM (iGPU, APU, integrated CUDA) is also capped by the host's AVAILABLE RAM
-# (#24261), so the integrated-GPU placements here read it too. Pin it with the total above: a 16 GB
-# runner (about 14 GB available) would otherwise shrink a 60 GB iGPU row and move the picked GPUs.
+# iGPU budgets are capped by available host RAM (#24261); pin it so runner RAM can't shift picks.
 _PINNED_HOST_AVAILABLE_MIB = 240 * 1024
 
 

@@ -43,8 +43,6 @@ def _host(tmp_path, monkeypatch):
     ):
         monkeypatch.delenv(k, raising = False)
     monkeypatch.setattr(lc, "_metal_capable_host", lambda: False)
-    # An integrated GPU's budget is capped by available host RAM (#24261): pin a large host so a
-    # 16 GB runner reads the same margin as a workstation.
     monkeypatch.setattr(
         B,
         "_available_system_memory_mib",
