@@ -660,3 +660,24 @@ def test_pi_branch_switch_keeps_late_tool_result_on_image_turn(monkeypatch, tmp_
     (call_row,) = [m for m in rows if any(p.get("type") == "tool-call" for p in m["content"])]
     assert call_row["content"][0] == {"type": "image", "image": "data:image/png;base64,AAA="}
     assert call_row["content"][1]["result"] == "file"
+
+
+def test_jan_failed_tool_call_keeps_its_error(monkeypatch, tmp_path):
+    home = _home(monkeypatch, tmp_path, "UNSLOTH_JAN_HOME")
+    thread = home / "threads" / "t1"
+    _json(thread / "thread.json", {"id": "t1", "title": "Read"})
+    call = {"type": "tool_call", "tool_call_id": "c1", "tool_name": "read_file", "input": {}}
+    _write(
+        thread / "messages.jsonl",
+        [
+            {"id": "m1", "role": "user", "content": [_txt({"value": "Read b.py"})]},
+            {
+                "id": "m2",
+                "role": "assistant",
+                "content": [call],
+                "metadata": {"toolErrors": {"c1": "Error: File not found: b.py"}},
+            },
+        ],
+    )
+    run_import(jan.SOURCE)
+    assert _texts(_chat(jan.SOURCE, "t1")[1]) == ["Read b.py", "Error: File not found: b.py"]
