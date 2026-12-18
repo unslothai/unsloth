@@ -467,6 +467,17 @@ def resolve_columns(
     return prompt, answer
 
 
+# The per-row system columns SFT reads (utils/datasets/cells.py).
+_SYSTEM_COLUMNS = ("system", "system_prompt", "system_instruction")
+
+
+def row_system_prompt(example: dict, used: Iterable, default: Optional[str]) -> Optional[str]:
+    """The row's own system column, unless it is already used as data; else the run's system prompt."""
+    names = (name for name in _SYSTEM_COLUMNS if name in example and name not in used)
+    value = next((example[name] for name in names), None)
+    return value.strip() if isinstance(value, str) and value.strip() else default
+
+
 def prompt_messages(value: Any, system_prompt: Optional[str]) -> list[dict]:
     """One row's prompt as chat messages, ending on a user turn, so TRL renders it with the chat template."""
     if isinstance(value, (list, tuple)) and value and all(isinstance(m, dict) for m in value):
@@ -550,7 +561,8 @@ def build_prompt_dataset(
             instruction = _content_text(example["instruction"]).strip()
             context = _content_text(prompt).strip()
             prompt = f"{instruction}\n\n{context}".strip()
-        out = {"prompt": prompt_messages(prompt, system_prompt)}
+        system = row_system_prompt(example, (prompt_col, answer_col), system_prompt)
+        out = {"prompt": prompt_messages(prompt, system)}
         if answer_col is not None:
             value = example[answer_col]
             out["answer"] = (

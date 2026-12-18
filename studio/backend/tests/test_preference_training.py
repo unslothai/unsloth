@@ -261,6 +261,16 @@ def test_capitalized_roles_are_read_like_lowercase_ones():
     assert mapped[0]["rejected"] == [{"role": "assistant", "content": "go away"}]
 
 
+@pytest.mark.parametrize("method, rows", [("dpo", 1), ("kto", 2)])
+def test_a_system_column_is_the_rows_system_turn(method, rows):
+    pref = _pref()
+    pair = {"question": "Hi?", "chosen": "Salut", "rejected": "Yo"}
+    ds = _dataset([{"system": "Answer in French.", **pair}, {"system": "", **pair}])
+    mapped, _ = pref.build_preference_dataset(ds, method, {"system_prompt": "Be brief."})
+    systems = [row["prompt"][0]["content"] for row in mapped]
+    assert systems == ["Answer in French."] * rows + ["Be brief."] * rows
+
+
 def test_kto_completion_and_label_columns():
     pref = _pref()
     ds = _dataset(

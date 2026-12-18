@@ -407,6 +407,20 @@ def test_an_earlier_assistant_turn_is_history_not_the_answer():
     assert [m["content"] for m in mapped[0]["prompt"]] == ["1+1?", "2", "3+3?"]
 
 
+def test_a_system_column_is_the_rows_system_turn():
+    grpo = _grpo_module()
+    ds = _dataset(
+        [
+            {"system": "Answer in French.", "question": "Hi?", "answer": "Salut"},
+            {"system": None, "question": "Hi?", "answer": "Salut"},
+        ]
+    )
+    mapped, _, _ = grpo.build_prompt_dataset(
+        ds, system_prompt = "Be brief.", rewards = [{"type": "exact_match"}]
+    )
+    assert [row["prompt"][0]["content"] for row in mapped] == ["Answer in French.", "Be brief."]
+
+
 def test_capitalized_roles_are_read_like_lowercase_ones():
     grpo = _grpo_module()
     ds = _dataset(
