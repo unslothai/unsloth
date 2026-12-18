@@ -67,7 +67,7 @@ def test_small_batches_take_one_call(monkeypatch):
 
 @pytest.mark.skipif(
     not has_real_unsloth_accelerator(),
-    reason = "runs the compiled kernel past 2**31 score elements on CUDA",
+    reason = "runs the compiled kernel past 2**31 score elements on an accelerator",
 )
 def test_compiled_kernel_past_int32_matches_eager():
     if accel.get_memory_info()[0] < 40 * 2**30:

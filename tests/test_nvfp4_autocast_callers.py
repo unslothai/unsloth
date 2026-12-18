@@ -14,7 +14,7 @@ DEVICE = unsloth_device_type()
 
 pytestmark = [
     pytest.mark.gpu,
-    pytest.mark.skipif(not has_real_unsloth_accelerator(), reason = "needs CUDA, ROCm or XPU"),
+    pytest.mark.skipif(not has_real_unsloth_accelerator(), reason = "needs a supported accelerator"),
     pytest.mark.skipif(torch.version.hip is not None, reason = "the fused path is CUDA only"),
     pytest.mark.skipif(not has_native_bf16(), reason = "needs bf16"),
 ]

@@ -20,7 +20,9 @@ from real_accelerator import (
 import unsloth.models._decode_graphs as G
 from unsloth.kernels import utils as kernel_utils
 
-cuda = pytest.mark.skipif(not has_real_unsloth_accelerator(), reason = "CUDA only")
+cuda = pytest.mark.skipif(
+    not has_real_unsloth_accelerator(), reason = "needs a supported accelerator"
+)
 DEVICE = unsloth_device_type()
 
 MODELS = (
@@ -272,11 +274,11 @@ def test_kept_graphs_replay_updated_adapters_after_optimizer_steps(stale, keep, 
     from unsloth.models import _decode_vmm as V
 
     monkeypatch.setenv("UNSLOTH_DECODE_GRAPHS_KEEP_FOR_TRAINING", keep)
-    if keep == "auto" and not V.available(torch.device("cuda", torch.cuda.current_device())):
+    if keep == "auto" and not V.available(torch.device(DEVICE, accel.current_device_index())):
         pytest.skip("CUDA virtual memory management")
     sleeps = V.SLEEPS
     model, tok = _load(MODELS[1], False, lora = True)
-    ids = tok(PROMPTS[:2], return_tensors = "pt", padding = True).input_ids.to("cuda")
+    ids = tok(PROMPTS[:2], return_tensors = "pt", padding = True).input_ids.to(DEVICE)
     causal = _causal(model)
     params = [p for n, p in model.named_parameters() if p.requires_grad]
     opt = torch.optim.AdamW(params, lr = 1e-2, fused = True)

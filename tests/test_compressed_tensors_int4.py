@@ -22,7 +22,13 @@ import types
 import pytest
 import torch
 from llama_patch_isolation import restore_llama_patches  # noqa: F401
-from real_accelerator import accel, has_real_cuda, has_real_unsloth_accelerator, unsloth_device_type
+from real_accelerator import (
+    accel,
+    has_native_bf16,
+    has_real_cuda,
+    has_real_unsloth_accelerator,
+    unsloth_device_type,
+)
 
 import unsloth  # noqa: F401
 from unsloth.models.compressed_tensors_bnb import _transformers_supports_weight_converters
@@ -41,7 +47,9 @@ DEVICE = unsloth_device_type()
 
 HAS_CONVERTERS = _transformers_supports_weight_converters()
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-needs_gpu = pytest.mark.skipif(not has_real_unsloth_accelerator(), reason = "needs a CUDA device")
+needs_gpu = pytest.mark.skipif(
+    not has_real_unsloth_accelerator(), reason = "needs a supported accelerator"
+)
 needs_ct = pytest.mark.skipif(not HAS_CT, reason = "needs compressed-tensors")
 
 
@@ -320,7 +328,7 @@ def test_weight_property_traces_without_a_graph_break():
     from torch._dynamo.utils import counters
 
     lin, _, _ = _repacked_linear()
-    x = torch.randn(4, 8, device = "cuda", requires_grad = True)
+    x = torch.randn(4, 8, device = DEVICE, requires_grad = True)
 
     def body(t):
         w = lin.weight
@@ -866,7 +874,7 @@ def test_packed_route_dora_matches_the_dequantized_checkpoint(tmp_path, monkeypa
                 p.normal_(std = 0.02)
             adapters[name].copy_(p)
     assert n_magnitude == 14, n_magnitude
-    ids = torch.randint(0, 256, (2, 16), device = "cuda:0")
+    ids = torch.randint(0, 256, (2, 16), device = DEVICE)
     packed.train()
     dense.train()
     loss_p = packed(input_ids = ids, labels = ids).loss
@@ -1037,18 +1045,18 @@ def _random_words(
     sym,
     seed = 0,
 ):
-    g = torch.Generator(device = "cuda").manual_seed(seed)
+    g = torch.Generator(device = DEVICE).manual_seed(seed)
     words = torch.randint(
-        -(2**31), 2**31 - 1, (N, K // 8), device = "cuda", dtype = torch.int32, generator = g
+        -(2**31), 2**31 - 1, (N, K // 8), device = DEVICE, dtype = torch.int32, generator = g
     )
-    scale = (torch.rand(N, K // group, device = "cuda", generator = g) * 0.01 + 1e-3).to(torch.bfloat16)
+    scale = (torch.rand(N, K // group, device = DEVICE, generator = g) * 0.01 + 1e-3).to(torch.bfloat16)
     zp = None
     if not sym:
         zp = torch.randint(
             -(2**31),
             2**31 - 1,
             ((N + 7) // 8, K // group),
-            device = "cuda",
+            device = DEVICE,
             dtype = torch.int32,
             generator = g,
         )
@@ -1056,28 +1064,28 @@ def _random_words(
 
 
 def _peak_mib(fn):
-    torch.cuda.synchronize()
-    torch.cuda.empty_cache()
-    before = torch.cuda.memory_allocated()
-    torch.cuda.reset_peak_memory_stats()
+    accel.synchronize()
+    accel.empty_cache()
+    before = accel.memory_allocated()
+    accel.reset_peak_memory_stats()
     out = fn()
-    torch.cuda.synchronize()
-    return out, (torch.cuda.max_memory_allocated() - before) / 2**20
+    accel.synchronize()
+    return out, (accel.max_memory_allocated() - before) / 2**20
 
 
 def _marlin_words(ip, words, N, K):
     TN, TK, _, bits = ip._LAYOUTS["marlin"]
     codes = (
-        (words.unsqueeze(-1) >> torch.arange(0, 32, 4, device = "cuda", dtype = torch.int32)) & 15
+        (words.unsqueeze(-1) >> torch.arange(0, 32, 4, device = DEVICE, dtype = torch.int32)) & 15
     ).reshape(-1)
-    e = torch.arange(N * K, device = "cuda", dtype = torch.int64)
+    e = torch.arange(N * K, device = DEVICE, dtype = torch.int64)
     tile, local = e // 1024, e % 1024
     tn, tk = tile % (N // TN), tile // (N // TN)
     dest = torch.zeros_like(local)
     for b, d in enumerate(bits):
         dest |= ((local >> b) & 1) << d
     v = codes[(tn * TN + dest // TK) * K + tk * TK + dest % TK].view(-1, 8).to(torch.int32)
-    out = torch.zeros(v.shape[0], dtype = torch.int32, device = "cuda")
+    out = torch.zeros(v.shape[0], dtype = torch.int32, device = DEVICE)
     for i in range(8):
         out |= v[:, i] << (4 * i)
     return out.view(N, K // 8)
@@ -1154,7 +1162,7 @@ def test_tinygemm_repack_swaps_nibbles_in_bytes():
     N, K = 2048, 4096
     words, _, _ = _random_words(N, K, 128, True)
     # Old int32-widening swap as the reference.
-    b = words.unsqueeze(-1) >> torch.arange(0, 32, 8, device = "cuda", dtype = torch.int32)
+    b = words.unsqueeze(-1) >> torch.arange(0, 32, 8, device = DEVICE, dtype = torch.int32)
     pairs = (((b & 15) << 4) | ((b >> 4) & 15)).to(torch.uint8).reshape(N, K // 2)
     want = torch._convert_weight_to_int4pack(pairs, 8).reshape(N, K // 8)
     del b, pairs
@@ -1198,7 +1206,7 @@ def test_decode_gemv_traces_inside_torch_compile(out_f, symmetric):
     from unsloth.kernels.int4_packed import int4_matmul
     from unsloth.models.compressed_tensors_int4 import Int4PackedLinear
 
-    dtype = torch.bfloat16 if torch.cuda.get_device_capability() >= (8, 0) else torch.float16
+    dtype = torch.bfloat16 if has_native_bf16() else torch.float16
     torch.manual_seed(0)
     packed, _, gs = _packed_layer(out_f, 1024, 4, 128, symmetric, False, dtype)
     lin = Int4PackedLinear.__new__(Int4PackedLinear)
@@ -1225,14 +1233,14 @@ def test_decode_gemv_traces_inside_torch_compile(out_f, symmetric):
     try:
         with torch.no_grad():
             for shape in ((1, 1, 1024), (1, 1024)):
-                g = torch.Generator(device = "cuda").manual_seed(len(shape))
-                x = torch.randn(*shape, device = "cuda", dtype = dtype, generator = g)
+                g = torch.Generator(device = DEVICE).manual_seed(len(shape))
+                x = torch.randn(*shape, device = DEVICE, dtype = dtype, generator = g)
                 ye = step(x)
                 ref = x.float().reshape(-1, 1024) @ lin.dequantize_weight(torch.float32).t()
                 assert (ye.float().reshape(-1, out_f) - ref).abs().max() < 0.05
                 yc = compiled(x)
                 torch.testing.assert_close(yc, ye, rtol = 0, atol = 1e-2, msg = lambda m: f"{out_f}: {m}")
-                out = torch.empty((*shape[:-1], out_f), device = "cuda", dtype = dtype)
+                out = torch.empty((*shape[:-1], out_f), device = DEVICE, dtype = dtype)
                 yo = compiled_out(x, out)
                 torch.testing.assert_close(
                     out, ye, rtol = 0, atol = 1e-2, msg = lambda m: f"{out_f} out=: {m}"

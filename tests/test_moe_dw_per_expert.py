@@ -21,7 +21,7 @@ import torch  # noqa: E402
 def _gg():
     pytest.importorskip("triton", reason = "the grouped GEMM is a Triton kernel")
     if not has_real_unsloth_accelerator():
-        pytest.skip("grouped GEMM needs a CUDA device")
+        pytest.skip("needs a supported accelerator")
     try:
         from unsloth.kernels.moe.grouped_gemm import interface as gg
     except Exception as exc:  # pragma: no cover - depends on the installed stack

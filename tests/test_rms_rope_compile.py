@@ -18,7 +18,7 @@ from real_accelerator import (
 DEVICE = unsloth_device_type()
 
 if not has_real_unsloth_accelerator():
-    pytest.skip("needs a CUDA device", allow_module_level = True)
+    pytest.skip("needs a supported accelerator", allow_module_level = True)
 
 pytest.importorskip("triton")
 
