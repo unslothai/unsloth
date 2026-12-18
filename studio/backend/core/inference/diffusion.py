@@ -21042,7 +21042,15 @@ class DiffusionBackend:
                     ):
                         # img2img / inpaint / controlnet pipes share the denoiser: predict from this call's scheduler
                         bind_adaln_pipe(pipe)
+                        te_stop = nullcontext()
+                        if (
+                            getattr(pipe, "_unsloth_h3_te_loader", None) is not None
+                            and not batch_idle_race.racing()
+                        ):
+                            from .diffusion_minimax_h3_image import deferred_te_stop_scope
+                            te_stop = deferred_te_stop_scope(cancel)
                         with (
+                            te_stop,
                             _packed_inpaint_mask_only(pipe, chunk_kwargs),
                             batch_trace.denoiser_calls(pipe, _chunk_rows(chunk_kwargs)),
                         ):

@@ -18,6 +18,7 @@ uniform knot grid at load, so 20B parameters are left to quantize."""
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import copy
 import functools
 import gc
@@ -2308,6 +2309,26 @@ def replan_for_encoder(
     return new
 
 
+_TE_STOP: contextvars.ContextVar[Any] = contextvars.ContextVar("h3_image_te_stop", default = None)
+
+
+@contextlib.contextmanager
+def deferred_te_stop_scope(cancel: Any):
+    """Binds this render's Stop for the deferred encoder; reset on exit, as a later render can reuse the thread."""
+    token = _TE_STOP.set(None if _env_off("UNSLOTH_H3_IMAGE_TE_STOP") else cancel)
+    try:
+        yield
+    finally:
+        _TE_STOP.reset(token)
+
+
+def _check_te_stop() -> None:
+    cancel = _TE_STOP.get()
+    if cancel is not None and cancel.is_set():
+        from .diffusion_families import DIFFUSION_CANCELLED_MSG
+        raise RuntimeError(DIFFUSION_CANCELLED_MSG)
+
+
 class ModuleListStreamer:
     """Pageable streamer: tensors keep identity unless tied, unwrappable or non-strided (clears keeps_parameters)."""
 
@@ -2360,6 +2381,10 @@ class ModuleListStreamer:
         import torch
 
         from .diffusion_offload_prefetch import _to_device
+
+        # A mapped encode runs long before the first step callback: honour Stop per layer.
+        if getattr(self, "_unsloth_role", None) == "text_encoder":
+            _check_te_stop()
         for owner, kind, name, tensor, host in self._host[id(module)]:
             if host is None:
                 moved = tensor.to(self.device, non_blocking = True)
@@ -3671,7 +3696,9 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         stats["canvas"] = (canvas_w, canvas_h)
         stats["fit"] = self._fit_render(canvas_w, canvas_h, len(vae_refs))
         hits = self._prompt_cache_hits()
+        _check_te_stop()
         embeds, text_tags = self.encode_prompt(prompt, vision_refs)
+        _check_te_stop()
         stats["encode_s"] = time.perf_counter() - t0
         stats["encode_cached"] = self._prompt_cache_hits() > hits
         patch = tuple(self.transformer.config.patch_size)
