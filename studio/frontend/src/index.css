@@ -5882,7 +5882,7 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	padding-right: calc(4px * var(--ui-space-scale, 1) - 2px);
 }
 .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar {
-	width: 21px;
+	width: 19px;
 }
 .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-track {
 	/* Clear the settings button, including the viewport’s negative bottom margin. */
@@ -5892,9 +5892,9 @@ html.force-reduced-motion .sidebar-section-drop-line {
 .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-thumb {
 	border-style: solid;
 	border-color: transparent;
-	border-width: 0 12px 0 1px;
+	border-width: 0 10px 0 1px;
 	/* Each side's border comes off that side's horizontal radius, leaving a 4px pill. */
-	border-radius: 5px 16px 16px 5px / 4px;
+	border-radius: 5px 14px 14px 5px / 4px;
 	background: rgb(99 99 99 / calc(0.15 * var(--contrast-wash-gain, 1))) padding-box;
 }
 .dark .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-thumb {
