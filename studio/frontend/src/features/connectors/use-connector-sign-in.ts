@@ -41,6 +41,12 @@ export function connectorCallbackUrl(): string {
   return new URL(apiUrl(CONNECTOR_CALLBACK_PATH), window.location.href).href;
 }
 
+interface SignInAttempt {
+  target?: string;
+  deadline?: number;
+  notion: boolean;
+}
+
 interface SignInPopup {
   window: Window;
   frame?: HTMLIFrameElement;
@@ -138,7 +144,7 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
     }
   }, []);
 
-  const attempts = useRef(new Map<string, { target?: string; deadline?: number }>());
+  const attempts = useRef(new Map<string, SignInAttempt>());
 
   const settle = useCallback(
     (serverId: string, flow: SignInFlow) => {
@@ -271,9 +277,9 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
   const start = useCallback(
     async (serverId: string, options: { connectorId?: string; fresh?: boolean; edits?: Record<string, unknown>; create?: () => Promise<string> } = {}) => {
       if (attempts.current.has(serverId)) return;
-      const attempt: { target?: string; deadline?: number } = {};
+      const attempt: SignInAttempt = { notion: options.connectorId === "notion" };
       attempts.current.set(serverId, attempt);
-      const popup = openPlaceholderPopup(tRef.current("settings.connectors.signingIn"), options.connectorId === "notion");
+      const popup = openPlaceholderPopup(tRef.current("settings.connectors.signingIn"), attempt.notion);
       if (popup) popups.current.set(serverId, popup);
       update(serverId, { flowId: null, status: "starting", authorizationUrl: null, error: null, popupBlocked: false });
       let flow: SignInFlow;
@@ -342,7 +348,11 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
         return;
       }
       closePopup(serverId);
-      const popup = openPlaceholderPopup(tRef.current("settings.connectors.signingIn"), !!previous?.frame);
+      // A blocked first attempt has no popup or frame to recover this from.
+      const popup = openPlaceholderPopup(
+        tRef.current("settings.connectors.signingIn"),
+        attempts.current.get(serverId)?.notion ?? false,
+      );
       if (popup) {
         navigatePopup(popup, url);
         popups.current.set(serverId, popup);

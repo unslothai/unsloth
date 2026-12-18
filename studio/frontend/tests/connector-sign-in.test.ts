@@ -301,5 +301,13 @@ test("Notion cancellation closes the login and removes its sandbox", async (cont
   assert.equal(closed, true);
   assert.equal(removed, 1);
   assert.deepEqual(cancelled, ["flow"]);
+
+  frame.contentWindow.open = () => null;
+  await harness.render(signIn).start("s2", { connectorId: "notion" });
+  assert.equal(removed, 2);
+  frame.contentWindow.open = window.open;
+  harness.render(signIn).reopen("s2");
+  await harness.render(signIn).cancel("s2");
+  assert.equal(removed, 3);
   harness.unmount();
 });
