@@ -11,7 +11,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-# torch 2.16 dropped the public torch.jit.trace; the tracer itself (and torch.jit.is_tracing) remain.
+# torch 2.16 dropped the public torch.jit.trace.
 _jit_trace = getattr(torch.jit, "trace", None) or torch.jit._trace.trace
 
 import core.inference.diffusion_fp8_dequant as fd  # noqa: E402

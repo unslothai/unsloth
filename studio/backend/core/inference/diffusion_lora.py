@@ -1087,13 +1087,11 @@ _DIFFUSERS_LORA_BLOCKED_QUANT = ("mxfp8",)
 _DIFFUSERS_LORA_UNSUPPORTED_FAMILIES: tuple[str, ...] = ("hunyuanimage-2.1",)
 
 
-# In-tree pipelines whose LoRA loader mixin exists only in some diffusers builds: supported iff the resolved class has it.
+# LoRA support follows the resolved pipeline class: the vendored copy lacks load_lora_weights without diffusers' mixin.
 _DIFFUSERS_LORA_IN_TREE_LOADER_FAMILIES: tuple[str, ...] = ("ideogram-4.6",)
 
 
 def _in_tree_pipeline_has_lora_loader(family: str) -> bool:
-    """Ideogram 4.6 runs a vendored pipeline on diffusers releases without ``Ideogram46LoraLoaderMixin``, which then has
-    no ``load_lora_weights``; an adapter would fail mid-generate. Unresolvable reads as no loader."""
     try:
         from .diffusion_ideogram4_6 import pipeline_class
         return callable(getattr(pipeline_class(), "load_lora_weights", None))

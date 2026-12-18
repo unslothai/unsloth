@@ -17,7 +17,7 @@ import torch
 import torch._dynamo
 import torch.nn.functional as F
 
-# torch 2.16 dropped the public torch.jit.trace; the tracer itself (and torch.jit.is_tracing) remain.
+# torch 2.16 dropped the public torch.jit.trace.
 _jit_trace = getattr(torch.jit, "trace", None) or torch.jit._trace.trace
 
 from core.inference import diffusion_int8_attention as I
