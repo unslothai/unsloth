@@ -106,10 +106,12 @@ import { sandboxPathsFrom } from "../utils/sandbox-paths";
 import { computerUseToolsForTurn } from "@/features/computer-use/tools";
 import { shownBrowserChat } from "@/features/browser/panel-availability";
 import { projectHasSources } from "@/features/rag/api/rag-api";
+import { refreshSandboxFileTabs } from "@/components/assistant-ui/sandbox-file-refresh";
 import {
   IMAGE_SENTINEL_TOOLS,
   SANDBOX_FILE_TOOLS,
   SANDBOX_RUN_TOOLS,
+  editedFilePath,
   editedSandboxReceiptPath,
   extractCreatedFiles,
   isSandboxFileList,
@@ -8880,6 +8882,18 @@ export function createOpenAIStreamAdapter(
                                 : rawResult,
                             ui: mcpUi,
                           };
+                    }
+                    // Keep open browser tabs current: this result created, overwrote, or edited these files.
+                    const part = toolCallParts[idx];
+                    if (SANDBOX_FILE_TOOLS.has(part.toolName ?? "")) {
+                      const fileSessionId = sandboxSessionId || "_default";
+
+                      for (const file of createdFiles) refreshSandboxFileTabs(fileSessionId, file.name);
+
+                      const receipt = editedSandboxReceiptPath(part.toolName, rawResult);
+                      const editedArgs = (part as PositionedToolCallPart).args;
+                      const edited = receipt ? editedFilePath(receipt, editedArgs) : null;
+                      if (edited) refreshSandboxFileTabs(fileSessionId, edited);
                     }
                     const nextArgs =
                       toolEvent.arguments &&

@@ -4,7 +4,6 @@
 "use client";
 
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
-import { authFetch } from "@/features/auth";
 import { Slot } from "radix-ui";
 import {
   type ComponentProps,
@@ -18,7 +17,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { sandboxFilePath } from "./sandbox-files";
 
 const WebLinkMenuContent = lazy(() =>
   import("./link-menu-content").then((module) => ({ default: module.WebLinkMenuContent })),
@@ -110,20 +108,6 @@ export type ContextFile = {
   open?: () => void;
   sandbox?: { sessionId: string; file: string };
 };
-
-export function loadSandboxFile(sessionId: string, file: string): Promise<Blob> {
-  return authFetch(sandboxFilePath(sessionId, file)).then((response) => {
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    return response.blob();
-  });
-}
-
-export function loadBackendFile(path: string): Promise<Blob> {
-  return authFetch(path).then((response) => {
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    return response.blob();
-  });
-}
 
 export function FileContextMenu({
   file,

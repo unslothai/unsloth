@@ -20,7 +20,7 @@ test("a card opens its page in a browser tab keyed by the artifact, so reopening
   const index = read("../src/features/browser/index.ts");
   assert.match(index, /const htmlOpenKey = \(key: string\) => `file:html:\$\{key\}`;/);
   // openFile prefixes "file:" to the key it is given.
-  assert.match(index, /key: `html:\$\{key\}` \}\);/);
+  assert.match(index, /key: `html:\$\{key\}`,\n\s+refetch,\n\s+\}\);/);
   const card = read("../src/features/chat/artifacts/artifact-card.tsx");
   assert.match(card, /key: artifact\.id,/);
 });

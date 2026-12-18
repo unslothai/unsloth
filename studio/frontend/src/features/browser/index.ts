@@ -85,6 +85,7 @@ export function openHtmlInBrowser({
   code,
   view = "preview",
   diff,
+  refetch,
 }: {
   key: string;
   name: string;
@@ -92,11 +93,20 @@ export function openHtmlInBrowser({
   view?: FileViewMode;
   sandbox?: SandboxHtmlTarget;
   diff?: string;
+  /** Re-reads the file from the chat folder; the tab's Reload uses it. */
+  refetch?: () => Promise<Blob>;
 }): void {
   const store = useBrowserStore.getState();
   const blob = new Blob([code], { type: "text/html" });
   if (sandbox) sandboxHtmlOrigins.set(blob, sandbox);
-  store.openFile({ blob, name, contentType: "text/html", diff, key: `html:${key}` });
+  store.openFile({
+    blob,
+    name,
+    contentType: "text/html",
+    diff,
+    key: `html:${key}`,
+    refetch,
+  });
   const tabId = useBrowserStore.getState().activeTabId;
   if (tabId) store.setFileView(tabId, { mode: view });
 }

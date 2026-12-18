@@ -18,6 +18,29 @@ export function editedSandboxReceiptPath(toolName: unknown, text: unknown): stri
 }
 
 /**
+ * The sandbox-relative path an edit receipt names, or null when it is not a safe relative path.
+ *
+ * Lives here, not in chat-files.ts, on purpose: this module has no runtime imports, so the chat
+ * adapter can use it on the startup path without dragging chat-files' markdown parser into the
+ * first-screen bundle (which fails the startup budget). Keep this module free of runtime imports;
+ * a type-only import is fine, but anything with a real dependency is not.
+ */
+export function editedFilePath(receipt: string, args: unknown): string | null {
+  const canonical = receipt.startsWith("./");
+  const path = canonical ? receipt.slice(2) : (args as { path?: unknown } | null)?.path;
+  if (typeof path !== "string") return null;
+  const raw = canonical ? path : path.trim();
+  if (raw.startsWith("/") || /[\\\r\n]/.test(raw) || (!canonical && /^[A-Za-z]:/.test(raw))) {
+    return null;
+  }
+  const parts = raw.split("/").filter((part) => part !== "" && part !== ".");
+  if (!parts.length || parts.includes("..") || (!canonical && parts.at(-1) !== receipt)) {
+    return null;
+  }
+  return parts.join("/");
+}
+
+/**
  * The chat tools that render on the image or video model loaded in Unsloth. They
  * write their output into the sandbox and answer with the file envelope. Keep in step
  * with MEDIA_CHAT_TOOLS in studio/backend/core/inference/media_chat_tools.py.

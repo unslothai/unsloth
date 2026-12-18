@@ -22,7 +22,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { ListScrollbar } from "@/components/assistant-ui/composer-model-picker/list-scrollbar";
-import { loadSandboxFile } from "@/components/assistant-ui/link-context-menu";
+import { loadSandboxFile } from "@/components/assistant-ui/sandbox-file-load";
 import { useSandboxImage } from "@/components/assistant-ui/use-sandbox-image";
 import { Button } from "@/components/ui/button";
 import {
@@ -256,20 +256,27 @@ export async function openChatFile(file: ChatFile): Promise<boolean> {
     return false;
   }
   const diff = file.edits?.length ? file.edits.join("\n") : undefined;
+  // The Files menu opens the same sandbox keys as file cards and links; without a refetch the
+  // tab's Reload would fall back to the snapshot this open read, stale as soon as the agent edits.
+  const sandboxTarget = file.sandbox;
+  const refetch = sandboxTarget
+    ? () => loadSandboxFile(sandboxTarget.sessionId, sandboxTarget.name)
+    : undefined;
   if (html) {
     openHtmlInBrowser({
-      sandbox: file.sandbox && { sessionId: file.sandbox.sessionId, file: file.sandbox.name },
+      sandbox: sandboxTarget && { sessionId: sandboxTarget.sessionId, file: sandboxTarget.name },
       key,
       name: file.name,
       code: await blob.text(),
       diff,
+      refetch,
       view: diff ? "changes" : "preview",
     });
     return true;
   }
   const contentType =
     blob.type && blob.type !== "application/octet-stream" ? blob.type : undefined;
-  openFileInBrowser({ blob, name: file.name, contentType, key, diff });
+  openFileInBrowser({ blob, name: file.name, contentType, key, diff, refetch });
   const tabId = useBrowserStore.getState().activeTabId;
   if (diff && tabId) useBrowserStore.getState().setFileView(tabId, { mode: "changes" });
   return true;
