@@ -7,6 +7,7 @@
 import ast
 import inspect
 import os
+import re
 import types
 
 import pytest
@@ -42,7 +43,7 @@ def _load_edit():
     assert (
         len(keep) == 2
     ), "grpo_trainer__tokenize_prompts / _unsloth_prompt_no_padding_kwargs missing"
-    ns = {"inspect": inspect}
+    ns = {"inspect": inspect, "re": re}
     exec(compile(ast.Module(body = keep, type_ignores = []), RL_REPLACEMENTS, "exec"), ns)
     return ns
 
@@ -85,7 +86,15 @@ def _trainer(processing_class, is_vlm):
 def test_edit_rewrites_both_tokenize_calls():
     ns = _load_edit()
     edited = ns["grpo_trainer__tokenize_prompts"]("_tokenize_prompts", TRL_SOURCE)
-    assert "_unsloth_prompt_no_padding_kwargs(self.processing_class)" in edited
+    assert (
+        "**_unsloth_prompt_no_padding_kwargs(self.processing_class, self.chat_template_kwargs, needs_padding_workaround),"
+        in edited
+    )
+    # The no-padding options replace the separate `**self.chat_template_kwargs` expansion of that call.
+    assert (
+        edited.count("**self.chat_template_kwargs")
+        == TRL_SOURCE.count("**self.chat_template_kwargs") - 1
+    )
     assert (
         'self.processing_class(text=prompts, return_tensors=None, padding=False)["input_ids"]'
         in edited
@@ -103,7 +112,15 @@ def test_edit_rewrites_both_tokenize_calls():
 
 def test_tokenizer_gets_padding_false():
     ns = _load_edit()
-    assert ns["_unsloth_prompt_no_padding_kwargs"](object()) == {"padding": False}
+    f = ns["_unsloth_prompt_no_padding_kwargs"]
+    assert f(object()) == {"padding": False}
+    assert f(object(), {"enable_thinking": False}) == {"enable_thinking": False, "padding": False}
+    # A user's own padding wins; the transformers 5.3 workaround keeps padding=True as TRL had it.
+    assert f(object(), {"padding": "longest"}) == {"padding": "longest"}
+    assert f(object(), {"enable_thinking": False}, True) == {
+        "padding": True,
+        "enable_thinking": False,
+    }
 
 
 @pytest.fixture(scope = "module")
@@ -157,3 +174,16 @@ def test_gemma4_prompts_come_back_unpadded(gemma4_processor, conversational, trl
         pytest.skip(reason = "this transformers' Gemma 4 processor does not pad by default")
     assert [list(x) for x in edited] == [list(x) for x in solo]
     assert all(tok.pad_token_id not in x for x in edited)
+
+
+def test_gemma4_user_processor_kwargs_are_merged(gemma4_processor):
+    """chat_template_kwargs carrying its own processor_kwargs must not be passed twice (TypeError)."""
+    ns = _load_edit()
+    user = {"processor_kwargs": {"images_kwargs": {}}}
+    trainer = _trainer(gemma4_processor, True)
+    trainer.chat_template_kwargs = user
+    edited_src = ns["grpo_trainer__tokenize_prompts"]("_tokenize_prompts", TRL_SOURCE)
+    edited = _method(edited_src, ns)(trainer, CONVERSATIONS)[0]
+    assert user == {"processor_kwargs": {"images_kwargs": {}}}
+    assert all(gemma4_processor.tokenizer.pad_token_id not in x for x in edited)
+    assert len(edited[0]) < len(edited[1])

@@ -3565,15 +3565,28 @@ def grpo_trainer__generate_single_turn(function_name, function):
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__generate_single_turn)
 
 
-def _unsloth_prompt_no_padding_kwargs(processing_class):
-    """apply_chat_template kwargs that keep a processor from padding a batch of prompts.
+def _unsloth_prompt_no_padding_kwargs(
+    processing_class,
+    chat_template_kwargs = None,
+    needs_padding_workaround = False,
+):
+    """chat_template_kwargs plus the options that keep a processor from padding a batch of prompts.
 
     Some processors pad text by default (Gemma 4: text_kwargs padding=True), so TRL 1.1 to 1.20's _tokenize_prompts
     gets shorter prompts back with pad tokens, which then count as prompt tokens (prompt_mask 1) for generation and the
     policy / reference log-probs. transformers 5 takes processor kwargs in `processor_kwargs` (a bare `padding` is
-    still honoured but warns on every call); tokenizers and older processors take `padding`."""
+    still honoured but warns on every call); tokenizers and older processors take `padding`. Returned as one mapping so
+    a user's own `processor_kwargs` is merged, not passed twice; a user's own `padding` wins."""
     import inspect as _inspect
 
+    kwargs = dict(chat_template_kwargs or {})
+    if needs_padding_workaround:
+        return {"padding": True, **kwargs}
+    processor_kwargs = kwargs.get("processor_kwargs")
+    if "padding" in kwargs or (
+        isinstance(processor_kwargs, dict) and "padding" in processor_kwargs
+    ):
+        return kwargs
     try:
         from transformers import ProcessorMixin as _ProcessorMixin
     except Exception:
@@ -3584,10 +3597,12 @@ def _unsloth_prompt_no_padding_kwargs(processing_class):
                 "processor_kwargs"
                 in _inspect.signature(type(processing_class).apply_chat_template).parameters
             ):
-                return {"processor_kwargs": {"padding": False}}
+                kwargs["processor_kwargs"] = {**(processor_kwargs or {}), "padding": False}
+                return kwargs
         except (TypeError, ValueError):
             pass
-    return {"padding": False}
+    kwargs["padding"] = False
+    return kwargs
 
 
 def grpo_trainer__tokenize_prompts(function_name, function):
@@ -3596,9 +3611,10 @@ def grpo_trainer__tokenize_prompts(function_name, function):
     newer ones already pass padding=False)."""
     if function_name != "_tokenize_prompts":
         return function
-    function = function.replace(
-        '**({"padding": True} if needs_padding_workaround else {}),',
-        '**({"padding": True} if needs_padding_workaround else _unsloth_prompt_no_padding_kwargs(self.processing_class)),',
+    function = re.sub(
+        r'\*\*\(\{"padding": True\} if needs_padding_workaround else \{\}\),\s*\*\*self\.chat_template_kwargs,',
+        r"**_unsloth_prompt_no_padding_kwargs(self.processing_class, self.chat_template_kwargs, needs_padding_workaround),",
+        function,
     )
     function = function.replace(
         'self.processing_class(text=prompts, return_tensors=None)["input_ids"]',
