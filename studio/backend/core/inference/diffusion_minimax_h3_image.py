@@ -7539,7 +7539,7 @@ def stage_minimax_h3_image_downloads(
 
     try:
         base_listing = _repo_listing(repo_id)
-    except Exception as exc:  # noqa: BLE001 - unlistable offline/transient: inline loader handles cache/error
+    except Exception as exc:  # noqa: BLE001
         if _is_download_cancelled(exc, active_cancel):
             raise
         return None
@@ -7549,7 +7549,7 @@ def stage_minimax_h3_image_downloads(
             return
         try:
             cb(arg)
-        except Exception:  # noqa: BLE001 - progress bookkeeping only
+        except Exception:  # noqa: BLE001
             pass
 
     staged_base_paths: dict[str, str] = {}
@@ -7604,7 +7604,6 @@ def stage_minimax_h3_image_downloads(
         _rdna_reason(dev, dtype, probe = False) if scheme == "int8" and hosted_reachable else None
     )
     table = adaln_table_enabled()
-    # Runs before eviction: a resident model may be generating on the card, so only reuse earlier measurements.
     link_probe = not resident_present
     h2d, block_tops = (
         link_measurements(dev, scheme, probe = link_probe) if dev.type == "cuda" else (None, None)
@@ -7625,7 +7624,7 @@ def stage_minimax_h3_image_downloads(
     try:
         plan = plan_placement(te_gb = te_gb_for(te_scheme), **plan_args)
     except RuntimeError:
-        # Leave the placement refusal to load_minimax_h3_image_pipeline after teardown frees exact budgets.
+        # Defer placement refusal to the loader: it runs after teardown frees the exact budgets.
         return None
     if rdna_reason is not None and plan.placement not in (PLACE_RESIDENT, PLACE_DIT_RESIDENT):
         rdna_reason = None
@@ -7717,7 +7716,7 @@ def stage_minimax_h3_image_downloads(
                 reuse_other_cache_root = True,
                 local_files_only = local_files_only,
             )
-        except Exception as exc:  # noqa: BLE001 - loader falls back to dense DiT / bf16 encoder
+        except Exception as exc:  # noqa: BLE001
             if _is_download_cancelled(exc, ev, active_cancel):
                 raise
             logger.warning(
@@ -7749,7 +7748,6 @@ def stage_minimax_h3_image_downloads(
     t_stage = time.perf_counter()
     workers = 1
     if overlap:
-        # Multi-GB transfers queue first so they start together; tiny JSON/tokenizer files drain last.
         large_base = [
             functools.partial(_fetch_base, name)
             for name in matched_base
@@ -8111,7 +8109,6 @@ def load_minimax_h3_image_pipeline(
             )
     if transformer is None:
         _announce_dit(None)
-        # Its own root: a staged base root can sit in another cache, and the VAE / tokenizer below still read it.
         dit_root = (
             root
             if _staged_base_root is not None and dense_dit_cached(root)

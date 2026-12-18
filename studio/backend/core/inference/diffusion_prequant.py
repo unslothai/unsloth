@@ -2769,7 +2769,7 @@ def _download_checkpoint_name(
                 if not propagate_missing:
                     return elsewhere
                 raise
-            except Exception as exc:  # noqa: BLE001 - revalidation is a bonus, never a new failure
+            except Exception as exc:  # noqa: BLE001
                 if (cancel_event is not None and cancel_event.is_set()) or (
                     isinstance(exc, RuntimeError) and str(exc) == "Cancelled"
                 ):

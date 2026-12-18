@@ -487,7 +487,6 @@ def test_h3_image_short_host_ram_defers_conditioner_download_outside_lock(
         h3i.VRAM_BUDGET_ENV,
     ):
         monkeypatch.delenv(env, raising = False)
-    # 28 GB host RAM < 19.1 GB host DiT + 27.2 GB INT8 conditioner + 4 GB margin, so plan.te_kept_on_host is False.
     monkeypatch.setenv(h3i.VRAM_BUDGET_ENV, "12")
     monkeypatch.setenv(h3i.HOST_BUDGET_ENV, "28")
     monkeypatch.setattr(diffusion_download_pool, "download_workers", lambda n: min(3, n))
@@ -625,7 +624,6 @@ def test_h3_image_kill_switches_serialize_outside_lock_and_direct_loader_overlap
 def test_h3_image_staging_plan_never_probes_the_card_beside_a_resident_model(
     monkeypatch, resident_present
 ):
-    # Staging runs before eviction: a GPU timing probe there would cache the resident model's contention.
     monkeypatch.delenv(H3_PRELOCK_ENV, raising = False)
     seen: dict = {}
 
@@ -744,7 +742,6 @@ def test_direct_h3_image_load_after_unload_does_not_inherit_the_set_cancel_event
 
 
 def test_dense_dit_load_keeps_the_staged_companion_root(monkeypatch, tmp_path, tiny_assets):
-    # Staging reused another cache root: the dense DiT must not move the VAE / tokenizer reads off it.
     _install_fake_hub(monkeypatch, tiny_assets, tmp_path / "hub_dense")
     dit_only = tmp_path / "active_cache_snapshot"
     shutil.copytree(tiny_assets.release_dir / "transformer", dit_only / "transformer")

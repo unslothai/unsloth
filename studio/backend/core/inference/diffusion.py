@@ -12118,7 +12118,7 @@ class DiffusionBackend:
         else:
             _nvfp4_install_outcome = None
 
-        # Only the worker's own event: self._cancel_event stays set after an unload, so a later direct load would cancel.
+        # Not self._cancel_event: it stays set after an unload and would cancel a later direct load.
         _h3_cancel_event = _H3_IMAGE_LOAD_CANCEL.get()
         _h3_baked_loras: Optional[tuple] = None
         _h3_staged_root: Optional[Path] = None
@@ -16160,7 +16160,6 @@ class DiffusionBackend:
         cancel_event: Optional[threading.Event],
         loras: Any = None,
     ) -> tuple[Optional[tuple], Optional[Path], bool]:
-        """Resolves LoRA adapters and stages H3-Image Hub files outside ``self._lock``; a cancelled load never evicts the resident model."""
         from . import diffusion_minimax_h3_image as h3i
 
         self._raise_if_load_cancelled(load_token)
@@ -16219,7 +16218,7 @@ class DiffusionBackend:
                 on_dit_source = self._h3_image_dit_source_hook(load_token),
                 on_te_source = self._h3_image_te_source_hook(load_token),
             )
-        except Exception as exc:  # noqa: BLE001 - staging is an optimisation: the locked loader fetches as before
+        except Exception as exc:  # noqa: BLE001
             if (cancel_event is not None and cancel_event.is_set()) or (
                 isinstance(exc, RuntimeError) and str(exc) == "Cancelled"
             ):
