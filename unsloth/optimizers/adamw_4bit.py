@@ -1478,7 +1478,11 @@ class AdamW4bit(torch.optim.Optimizer):
             if key in slot_of and isinstance(st, dict) and _is_packed_dcp_entry(st):
                 st = self._import_packed(slot_of[key][0], st, saved_eps[key], self._table)
             if key in id_set and isinstance(st, dict) and "exp_avg" in st and "exp_avg_sq" in st:
-                dense[key] = (st["exp_avg"], st["exp_avg_sq"])
+                if "exp_avg_absmax" in st or "exp_avg_sq_absmax" in st:
+                    # UNSLOTH_CPU_OPTIMIZER_STEP's 8-bit moments (codes + per-block absmax): decode on the host.
+                    dense[key] = (st, saved_eps[key])
+                else:
+                    dense[key] = (st["exp_avg"], st["exp_avg_sq"])
                 light["state"][key] = {k: v for k, v in st.items() if k == "step"}
             elif (
                 key in id_set
@@ -1529,6 +1533,10 @@ class AdamW4bit(torch.optim.Optimizer):
                     eps = moments[1]
                     if "m_codes" in raw:
                         moments = _dequantize_4bit(raw, _local(p).numel(), self._table, eps)
+                    elif "exp_avg_absmax" in raw or "exp_avg_sq_absmax" in raw:
+                        from .cpu_offload_step import float_moments
+                        raw = float_moments(raw)
+                        moments = (raw["exp_avg"], raw["exp_avg_sq"])
                     else:
                         code1, code2 = raw["qmap1"].float(), raw["qmap2"].float()
                         moments = (_dequantize_8bit(raw["state1"], raw["absmax1"], code1),
