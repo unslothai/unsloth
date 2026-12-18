@@ -14,11 +14,8 @@ let wokeEarly = false;
 
 type Frame = (now: number) => void;
 
-// The decorations' infinite CSS animations (lights, glints, the fireplace's breathing, ornaments) are
-// stepped from this clock while a canvas holds it, so they change in the frames the canvases already
-// draw. Left to the compositor they ran at the display rate, and every frame in between was another
-// composite of the whole union of the moving parts: on software compositing (no GPU, CI) that doubled
-// the frames, each spanning the sidebar to the composer.
+// Infinite decoration CSS animations step with this clock while a canvas holds it, so they change only in frames
+// already drawn; at the display rate, software compositing redrew their whole union in every frame between.
 const LOCK_PREFIXES = ["holiday-", "deco-", "fireside-"];
 const RESCAN_TICKS = 15;
 const locked = new Map<Animation, number>();
@@ -48,8 +45,7 @@ function stepLocked(now: number): void {
     }
   }
   for (const [a, offset] of locked) {
-    // A style change (reduced motion, a palette switch, an unmount) cancels it: forget it, and never
-    // set a time on it, which would bring its effect back.
+    // Cancelled by a style change (reduced motion, palette switch, unmount): setting a time would revive it.
     if (a.playState !== "paused") {
       locked.delete(a);
       continue;
