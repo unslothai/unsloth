@@ -107,3 +107,13 @@ def test_llama31_instruct_keeps_its_template():
     assert (
         MAPPERS.MODEL_TO_OLLAMA_TEMPLATE_MAPPER["meta-llama/Llama-3.1-8B-Instruct"] == "llama-3.1"
     )
+
+
+def test_hermes3_keeps_system_prompt_and_text_beside_tools():
+    body = MAPPERS.OLLAMA_TEMPLATES["hermes-3"]
+    # The system prompt is its own turn, rendered whether or not tools are present.
+    assert "</tool_call><|im_end|>\n{{ end }}\n{{- if .System }}<|im_start|>system\n" in body
+    assert "else if .System" not in body
+    # Assistant text and tool calls are rendered together, not one instead of the other.
+    assert "{{ .Content }}\n{{- if .ToolCalls }}" in body
+    assert "else if .ToolCalls" not in body
