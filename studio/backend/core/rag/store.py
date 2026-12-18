@@ -515,14 +515,13 @@ def add_chunks(
     regions = None,
     *,
     model_name: str | None = None,
-) -> bool:
+) -> None:
     """Incrementally index one document's chunks into chunks + FTS5 + vec0.
     ``vectors`` parallels ``chunks``; optional ``regions`` (also parallel) holds
     per-chunk PDF highlight rects, stored as JSON.
 
-    ``model_name`` names the embedder that made ``vectors``. When ``vectors_refused`` holds, only
-    the text rows are written and the document is marked ``VECTORS_DROPPED`` for Re-embed.
-    Returns whether the vectors were written."""
+    ``model_name`` names the embedder that made ``vectors``. When ``_vectors_refused`` holds, only
+    the text rows are written and the document is marked ``VECTORS_DROPPED`` for Re-embed."""
     if len(vectors) != len(chunks):
         # zip() below would silently drop the unpaired chunks from all three indexes.
         raise ValueError(
@@ -531,8 +530,8 @@ def add_chunks(
     if not conn.in_transaction:
         # The width check and the write must share one lock, or another writer resizes in between.
         conn.execute("BEGIN IMMEDIATE")
-    if len(vectors) and vectors_refused(
-        conn, len(vectors[0]), model_name, vector_identity(conn, document_id)
+    if len(vectors) and _vectors_refused(
+        conn, len(vectors[0]), model_name, _vector_identity(conn, document_id)
     ):
         logger.warning(
             "Not writing %s vectors for document %s: the embedding model changed while it was "
@@ -543,7 +542,7 @@ def add_chunks(
         add_lexical_chunks(conn, scope, document_id, chunks, regions)
         rag_db.mark_vectors_dropped(conn, document_id)
         conn.commit()
-        return False
+        return
     if len(vectors):
         rag_db.ensure_vec(conn, len(vectors[0]), document_id)
     epoch_before = vec_cache.read_epoch(conn, scope) if vec_cache.enabled() else None
@@ -589,10 +588,9 @@ def add_chunks(
             vectors[: len(vec_rowids)],
             chunk_rowids = chunk_rowids,
         )
-    return True
 
 
-def vector_identity(conn: sqlite3.Connection, document_id: str) -> str | None:
+def _vector_identity(conn: sqlite3.Connection, document_id: str) -> str | None:
     """The identity ``document_id``'s vectors were encoded under, without another writer's drop mark."""
     row = conn.execute(
         "SELECT embedding_model FROM documents WHERE id=?", (document_id,)
@@ -601,7 +599,7 @@ def vector_identity(conn: sqlite3.Connection, document_id: str) -> str | None:
     return identity.removeprefix(rag_db.VECTORS_DROPPED) if identity else None
 
 
-def vectors_refused(
+def _vectors_refused(
     conn: sqlite3.Connection, dim: int, model_name: str | None, identity: str | None
 ) -> bool:
     """Whether ``dim``-wide vectors that ``model_name`` encoded as ``identity`` must not be written: they
@@ -899,38 +897,6 @@ def copy_document_index(
     ]
     _remember_vec_rowids(conn, target_id, rowids)
     return len(rows)
-
-
-def adopt_replaced_index(conn: sqlite3.Connection, source_id: str, target_id: str) -> int | None:
-    """Give ``target_id`` the index of ``source_id``, the copy it is about to replace, when only the source
-    can serve dense search: the target's vectors are missing (``VECTORS_DROPPED``, as after a write from a
-    switched-away model was refused) while the source, the same content, still has every vector in the
-    current table, for example because Re-embed rewrote it while the target indexed. Returns the chunks
-    adopted, else None. Uncommitted; call under the write lock that deletes the source."""
-    target, source = get_document(conn, target_id), get_document(conn, source_id)
-    if (
-        target is None
-        or source is None
-        or not (target.get("embedding_model") or "").startswith(rag_db.VECTORS_DROPPED)
-        or (source.get("embedding_model") or "").startswith(rag_db.VECTORS_DROPPED)
-        or source.get("status") != "completed"
-        or not source.get("num_chunks")
-        or source.get("sha256") != target.get("sha256")
-    ):
-        return None
-    conn.execute("SAVEPOINT adopt_replaced_index")
-    rag_db._delete_documents_chunks(conn, [target_id])
-    if copy_document_index(conn, source, target_id, target["scope"]) != source["num_chunks"]:
-        # The source lost vectors after all; the target keeps its text-only rows.
-        conn.execute("ROLLBACK TO adopt_replaced_index")
-        conn.execute("RELEASE adopt_replaced_index")
-        return None
-    conn.execute("RELEASE adopt_replaced_index")
-    conn.execute(
-        "UPDATE documents SET embedding_model=?, num_chunks=? WHERE id=?",
-        (source["embedding_model"], source["num_chunks"], target_id),
-    )
-    return source["num_chunks"]
 
 
 def copy_documents(

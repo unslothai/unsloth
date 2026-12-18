@@ -339,52 +339,11 @@ def test_web_ranking_pinned_before_a_switch_keeps_the_new_index(models, tmp_path
     assert hits[0].chunk_id == f"{fresh}:0"
 
 
-def test_a_re_upload_keeps_a_copy_re_embedded_before_it_replaces_it(models, tmp_path, monkeypatch):
-    kb = store.kb_scope("K15")
-    monkeypatch.setattr(config, "CHUNK_TOKENS", 3)
-    original = _ingest(tmp_path, kb, "a.txt", "alpha bravo charlie\n\ndelta echo foxtrot")
-    models["model"] = NEW
-    (tmp_path / "b.txt").write_text("kilo lima mike", encoding = "utf-8")
-    ingestion.start_ingestion(kb, None, None, "b.txt", str(tmp_path / "b.txt"), background = False)
-    monkeypatch.setattr(config, "CHUNK_TOKENS", 512)  # the re-upload chunks differently
-    real_replace, events = ingestion._replace_old_document, []
-
-    def re_embed_first(conn, replaces, keep_path, document_id):
-        # Re-embed rewrites the original after the re-upload's text-only write, before its replacement.
-        with _connect() as c:
-            stale, chunks = _row(original)
-            vectors = embeddings.encode([t for _, t in chunks], model_name = NEW)
-            assert store.replace_document_vectors(
-                c,
-                original,
-                stale,
-                [i for i, _ in chunks],
-                vectors,
-                embeddings.embedding_identity(NEW),
-                NEW,
-            )
-        return real_replace(conn, replaces, keep_path, document_id)
-
-    monkeypatch.setattr(ingestion, "_replace_old_document", re_embed_first)
-    monkeypatch.setattr(ingestion, "_emit", lambda job_id, event: events.append(event))
-    again = _ingest(tmp_path, kb, "a.txt", "alpha bravo charlie\n\ndelta echo foxtrot")
-    with _connect() as c:
-        assert store.get_document(c, original) is None
-        doc = store.get_document(c, again)
-        hits = retrieval.retrieve_dense(c, kb, "delta echo foxtrot", k = 5, model_name = NEW)
-    assert doc["embedding_model"] == embeddings.embedding_identity(NEW)
-    assert hits[0].chunk_id == f"{again}:1"
-    assert (
-        [e["num_chunks"] for e in events if e and e.get("type") == "complete"]
-        == [doc["num_chunks"]]
-        == [2]
-    )
-
-
 def _resize_attempt(old_model, identity = None):
-    """Selected model writes first; then ``old_model`` tries to write at another width."""
+    """The selected model writes first; then ``old_model`` writes at another width. Returns the table
+    width and whether the second document was left for Re-embed."""
     with _connect() as c:
-        for doc, width in (("d1", WIDTHS[NEW]), ("d2", WIDTHS[OLD])):
+        for doc, model, width in (("d1", NEW, WIDTHS[NEW]), ("d2", old_model, WIDTHS[OLD])):
             store.create_document(
                 c,
                 scope = "kb_x",
@@ -394,9 +353,11 @@ def _resize_attempt(old_model, identity = None):
                 embedding_model = identity if doc == "d2" else None,
             )
             chunk = chunking.Chunk(f"text {doc}", 2, None, 0, 0, 0, 6)
-            model = NEW if doc == "d1" else old_model
-            wrote = store.add_chunks(c, "kb_x", doc, [chunk], [[0.5] * width], model_name = model)
-        return wrote, rag_db.vec_table_dim(c)
+            store.add_chunks(c, "kb_x", doc, [chunk], [[0.5] * width], model_name = model)
+        dropped = (store.get_document(c, "d2")["embedding_model"] or "").startswith(
+            rag_db.VECTORS_DROPPED
+        )
+        return rag_db.vec_table_dim(c), dropped
 
 
 def test_an_unreadable_setting_never_resizes_the_table(models, monkeypatch):
@@ -406,7 +367,7 @@ def test_an_unreadable_setting_never_resizes_the_table(models, monkeypatch):
         return OLD
 
     monkeypatch.setattr(config, "effective_embedding_model", stale_cache)
-    assert _resize_attempt(OLD) == (False, WIDTHS[NEW])
+    assert _resize_attempt(OLD) == (WIDTHS[NEW], True)
 
 
 def test_a_connection_moved_to_another_server_never_resizes_the_table(models, monkeypatch):
@@ -418,7 +379,7 @@ def test_a_connection_moved_to_another_server_never_resizes_the_table(models, mo
         embed_connection, "connection_identity", lambda name: "connection:new-server"
     )
     # The same saved name, encoded against the server it pointed at before the edit.
-    assert _resize_attempt(NEW, identity = "connection:old-server") == (False, WIDTHS[NEW])
+    assert _resize_attempt(NEW, identity = "connection:old-server") == (WIDTHS[NEW], True)
 
 
 def test_a_resize_cannot_slip_between_the_width_check_and_the_write(models, monkeypatch):

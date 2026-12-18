@@ -1576,9 +1576,9 @@ def test_a_turn_is_re_embedded_when_the_embedder_changes(conn, monkeypatch):
     assert conversation_archive.archive_turns(thread_id, [dict(m) for m in turn]) == 0
 
 
-def _pin_model_a(monkeypatch):
-    """Passes encode with model-a, pinned before the switch; Settings now selects model-b."""
-    from core.rag import config, embeddings
+def test_a_pass_pinned_before_a_switch_leaves_the_new_index_alone(conn, monkeypatch):
+    """A pass that encoded with the old model must not resize the table the new model filled."""
+    from core.rag import config, embeddings, store
 
     real = embeddings.encode_with_identity
     monkeypatch.setattr(
@@ -1587,137 +1587,41 @@ def _pin_model_a(monkeypatch):
         lambda texts, **kwargs: (real(texts, **kwargs)[0], "st:model-a"),
     )
     monkeypatch.setattr(embeddings, "embedding_identity", lambda *_a, **_k: "st:model-a")
+    # Passes pinned model-a before the switch; Settings now selects model-b.
     monkeypatch.setattr(
         config, "effective_embedding_model", lambda fresh = False: "model-b" if fresh else "model-a"
     )
-
-
-def _re_embed_for_model_b(conn, scope):
-    """What Re-embed does under model-b, 48 wide, before the next pinned pass finishes."""
-    from core.rag import store
+    first = _turn("set ZQXVARA123 to 1", "ok")
+    second = _turn("set ZQXVARA123 to 2", "ok")
+    for group in (first, second):
+        _archive(group)
+    scope = store.conversation_archive_scope(THREAD)
+    # Re-embed rewrites both copies for model-b, 48 wide.
     for (doc,) in conn.execute("SELECT id FROM documents WHERE scope=?", (scope,)).fetchall():
-        stale = store.get_document(conn, doc)["embedding_model"]
         ids = [
             r["id"]
             for r in conn.execute(
                 "SELECT id FROM chunks WHERE document_id=? ORDER BY chunk_index", (doc,)
             )
         ]
+        stale = store.get_document(conn, doc)["embedding_model"]
         vectors = [[1.0] + [0.0] * 47 for _ in ids]
         assert store.replace_document_vectors(
             conn, doc, stale, ids, vectors, "st:model-b", "model-b"
         )
 
-
-def _archived(conn, scope):
-    return conn.execute(
-        "SELECT id, archive_ordinal, archive_messages, embedding_model FROM documents "
-        "WHERE scope=? ORDER BY archive_ordinal",
+    conversation_archive.archive_turns(THREAD, first)
+    rows = conn.execute(
+        "SELECT id, archive_ordinal, embedding_model FROM documents WHERE scope=? "
+        "ORDER BY archive_ordinal",
         (scope,),
     ).fetchall()
-
-
-def test_a_pass_pinned_before_a_switch_keeps_the_re_embedded_copy(conn, monkeypatch):
-    """A pass that started under the old model must not swap a re-embedded copy for a text-only one."""
-    from core.rag import store
-
-    _pin_model_a(monkeypatch)
-    turn = _turn("what is the deploy code", "the deploy code is 5150")
-    _archive(turn)
-    scope = store.conversation_archive_scope(THREAD)
-    _re_embed_for_model_b(conn, scope)
-    (before,) = _archived(conn, scope)
-
-    assert conversation_archive.archive_turns(THREAD, [dict(m) for m in turn]) == 0
-    assert [tuple(r) for r in _archived(conn, scope)] == [tuple(before)]
-    assert before["embedding_model"] == "st:model-b"
     assert rag_db.vec_table_dim(conn) == 48
-    assert len(store.vec_rowids_by_document(conn, scope)[before["id"]]) > 0
-
-
-def test_a_pass_pinned_before_a_switch_still_archives_a_repeat(conn, monkeypatch):
-    """Keeping a re-embedded copy must not drop the repeat's other evicted occurrence."""
-    from core.rag import store
-
-    _pin_model_a(monkeypatch)
-    repeat = _turn("set ZQXVARA123 to 1", "ok")
-    middle = _turn("set ZQXVARA123 to 2", "ok")
-    tail = _turn("and now something else about ZQXVARA123", "fine")
-    _save_thread(THREAD, repeat + middle + list(repeat) + tail)
-    conversation_archive.archive_turns(THREAD, repeat + middle, live = list(repeat) + tail)
-    scope = store.conversation_archive_scope(THREAD)
-    _re_embed_for_model_b(conn, scope)
-
-    conversation_archive.archive_turns(THREAD, list(repeat), live = tail)
-    rows = _archived(conn, scope)
-    assert [r["archive_ordinal"] for r in rows] == [0, 1, 2]
-    assert [r["embedding_model"] for r in rows] == [
-        "st:model-b",
-        "st:model-b",
-        rag_db.VECTORS_DROPPED + "st:model-a",
+    assert [(r["archive_ordinal"], r["embedding_model"]) for r in rows] == [
+        (0, rag_db.VECTORS_DROPPED + "st:model-a"),  # rewritten text-only, left for Re-embed
+        (1, "st:model-b"),
     ]
-
-
-def test_a_pinned_pass_archives_a_repeat_without_a_live_prompt(conn, monkeypatch):
-    from core.rag import store
-
-    _pin_model_a(monkeypatch)
-    repeat = _turn("set ZQXVARA123 to 1", "ok")
-    middle = _turn("set ZQXVARA123 to 2", "ok")
-    _save_thread(THREAD, repeat + middle + list(repeat))
-    conversation_archive.archive_turns(THREAD, repeat + middle)
-    scope = store.conversation_archive_scope(THREAD)
-    _re_embed_for_model_b(conn, scope)
-
-    conversation_archive.archive_turns(THREAD, list(repeat))
-    assert [r["archive_ordinal"] for r in _archived(conn, scope)] == [0, 1, 2]
-
-
-def test_a_pinned_pass_after_a_rewind_retires_the_surplus_copy(conn, monkeypatch):
-    from core.rag import store
-
-    _pin_model_a(monkeypatch)
-    first = _turn("set ZQXVARA123 to 1", "ok")
-    second = _turn("set ZQXVARA123 to 2", "ok")
-    for group in (first, second, _turn("set ZQXVARA123 to 1", "ok")):
-        _archive(group)
-    scope = store.conversation_archive_scope(THREAD)
-    _re_embed_for_model_b(conn, scope)
-
-    _save_thread(THREAD, first + second)
-    conversation_archive.archive_turns(THREAD, first)
-    assert [r["archive_ordinal"] for r in _archived(conn, scope)] == [0, 1]
-
-
-def test_a_pinned_pass_over_a_longer_span_widens_the_kept_copy(conn, monkeypatch):
-    from core.rag import store
-
-    _pin_model_a(monkeypatch)
-    short = [
-        _assistant_call("terminal", '{"command":"ls"}', id = "c2"),
-        {"role": "tool", "tool_call_id": "c2", "content": "main.py readme.md"},
-        {"role": "assistant", "content": "The repo has two files."},
-    ]
-    long = [
-        {
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [
-                {"id": "c1", "function": {"name": "search_conversation", "arguments": '{"q":"x"}'}},
-                {"id": "c2", "function": {"name": "terminal", "arguments": '{"command":"ls"}'}},
-            ],
-        },
-        {"role": "tool", "tool_call_id": "c1", "content": "earlier turns about the repo"},
-        {"role": "tool", "tool_call_id": "c2", "content": "main.py readme.md"},
-        {"role": "assistant", "content": "The repo has two files."},
-    ]
-    _archive(short)
-    scope = store.conversation_archive_scope(THREAD)
-    _re_embed_for_model_b(conn, scope)
-
-    _archive(long)
-    rows = _archived(conn, scope)
-    assert [(r["archive_messages"], r["embedding_model"]) for r in rows] == [(4, "st:model-b")]
+    assert store.vec_rowids_by_document(conn, scope).get(rows[1]["id"])
 
 
 def test_a_first_compaction_embeds_its_turns_in_one_pass(conn, monkeypatch):

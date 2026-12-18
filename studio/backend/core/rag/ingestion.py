@@ -442,27 +442,20 @@ def _ocr_scanned_pages(
 
 def _replace_old_document(
     conn, replaces: tuple[str, str | None] | None, keep_path: str, document_id: str
-) -> int | None:
-    """Drops the replaced document once its replacement completed, re-checked in the same transaction.
-    Returns the chunk count when the replacement took over the old copy's index (adopt_replaced_index)."""
+) -> None:
+    """Drops the replaced document once its replacement completed, re-checked in the same transaction."""
     if replaces is None:
-        return None
+        return
     old_id, old_path = replaces
-    adopted = None
     try:
         conn.execute("BEGIN IMMEDIATE")
         if store.get_document(conn, document_id) is None:
             conn.rollback()
-            return None
-        adopted = store.adopt_replaced_index(conn, old_id, document_id)
+            return
         store.delete_document(conn, old_id)
         _remove_upload(old_path, keep_path = keep_path)
     except Exception:  # noqa: BLE001 - the new document is already live
-        if conn.in_transaction:
-            conn.rollback()
         logger.warning("failed to remove replaced document %s", old_id, exc_info = True)
-        return None
-    return adopted
 
 
 def _retire_orphan_after_failure(
@@ -543,10 +536,10 @@ def _finish_document(
     if _abort_if_document_deleted(conn, job_id, document_id):
         return
     store.set_document_status(conn, document_id, "completed", num_chunks = len(chunks))
-    adopted = _replace_old_document(conn, replaces, stored_path, document_id)
+    _replace_old_document(conn, replaces, stored_path, document_id)
 
     _set_job(conn, job_id, status = "completed", stage = "done", progress = 1.0)
-    _emit(job_id, {"type": "complete", "num_chunks": len(chunks) if adopted is None else adopted})
+    _emit(job_id, {"type": "complete", "num_chunks": len(chunks)})
 
 
 def media_chunks(items: list, count) -> list[chunking.Chunk]:

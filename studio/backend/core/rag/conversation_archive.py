@@ -1138,24 +1138,6 @@ def _archive_groups(
                 # Widen here too, after the commit above, since widen carries its own: both occurrences can arrive in one compaction.
                 _widen_span(conn, scope, digest, span)
                 continue
-            # Vectors this pass would write are refused (its model was switched away), so they would
-            # be text-only: keep the copies, which may hold the selected model's vectors.
-            kept = bool(
-                stale is not None
-                and len(group_vectors)
-                and store.vectors_refused(conn, len(group_vectors[0]), model, identity)
-            )
-            if kept and len(copies) >= budget:
-                # Converge them as an archived turn would.
-                _retire_surplus(conn, scope, digest, seats)
-                _restamp(conn, scope, digest, seats)
-                if _write_lock:
-                    conn.commit()
-                _widen_span(conn, scope, digest, span)
-                continue
-            if kept:
-                # A seat is still unfilled: write this occurrence as a new copy beside the kept ones.
-                stale = None
             ordinal = None
             archived_at = None
             archived_rowid = None
@@ -1203,8 +1185,6 @@ def _archive_groups(
                 _restamp(conn, scope, digest, seats, skip_null = True)
             conn.commit()
             written += 1
-            if kept:
-                _widen_span(conn, scope, digest, span)
             # Top up copies to budget (re-embed replaces, never adds). Only when the budget counts evicted occurrences; else it would copy a turn still in the prompt.
             while (
                 stale is not None

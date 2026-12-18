@@ -1519,7 +1519,6 @@ def _install_mapping(
         )
         for old in old_rows:
             if old["document_id"] != document_id:
-                store.adopt_replaced_index(conn, old["document_id"], document_id)
                 store.delete_document(conn, old["document_id"], commit = False)
                 replaced.append(old["stored_path"])
         conn.commit()
