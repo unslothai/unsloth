@@ -21,7 +21,6 @@ test("gives every draft its own key", () => {
   assert.equal(key({}), "single:implicit:d1");
   assert.equal(key({ new: "x" }), "new:x");
   assert.equal(key({ project: "p" }), "project:p:n1");
-  // The next draft in the same project or on bare /chat gets a fresh nonce.
   assert.notEqual(
     key({ project: "p" }, { ...drafts, projectNonce: "n2" }),
     key({ project: "p" }),
@@ -40,13 +39,11 @@ test("a pick follows its draft to the thread its first save routes it to", () =>
       "thread:t",
     );
     assert.equal(saved, "thread:t");
-    // The draft's key is retired: a later draft no longer matches the pick.
     assert.notEqual(saved, draft);
   }
 });
 
 test("a draft thread created only at the first send is followed too", () => {
-  // The pick was made before the draft had a thread; the save is still seen when the route changes.
   const draft = key({ project: "p" });
   assert.equal(
     followDraftSave(draft, { key: draft, threadId: "t" }, "thread:t"),

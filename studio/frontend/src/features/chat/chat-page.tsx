@@ -4057,7 +4057,6 @@ export function ChatPage({
       unsubscribe();
     };
   }, [active, incognito, navigate, unroutedThreadId, view, nativeAttachmentTargetKey]);
-  // The chat a Hub auto-load was picked in (see hub-auto-load-chat.ts); a draft's key follows its first save.
   const hubChatKey = hubAutoLoadChatKey(search, {
     implicitKey: implicitDropTarget.current,
     projectNonce: projectNewThreadNonce,
@@ -4232,7 +4231,6 @@ export function ChatPage({
   const runHubAutoLoad = useCallback(
     (pending: PendingHubAutoLoad) => {
       const store = useChatRuntimeStore.getState();
-      // Something replaced the model since the pick.
       if (
         normalizeModelRef(pending.originCheckpoint) !==
           normalizeModelRef(store.params.checkpoint) ||
@@ -4244,8 +4242,7 @@ export function ChatPage({
     },
     [stageOrLoad],
   );
-  // Finished while Chat was hidden (it stays mounted): decided once Chat is shown again. Only the chat that
-  // picked it loads it; coming back to another chat drops it, as switching chats does on screen.
+  // Finished while Chat was hidden: decided on the next show, and loaded only in the chat that picked it.
   const heldHubAutoLoadRef = useRef<PendingHubAutoLoad | null>(null);
   useEffect(() => {
     const held = heldHubAutoLoadRef.current;

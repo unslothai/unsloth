@@ -3,8 +3,7 @@
 
 import type { ChatSearch } from "../chat-search";
 
-/** Names the chat on screen for a Hub auto-load. It comes from the route, which holds while Chat is hidden, not
- *  the runtime's open thread, which is cleared then. A draft has its own key, never shared with a later draft. */
+/** From the route, which holds while Chat is hidden; the runtime's open thread is cleared then. */
 export function hubAutoLoadChatKey(
   search: ChatSearch,
   drafts: { implicitKey: string | null; projectNonce: string },
@@ -24,8 +23,7 @@ export function hubAutoLoadChatKey(
   return drafts.implicitKey ?? "chat";
 }
 
-/** A draft's first save routes it to `?thread=<its thread>`. A pick made in the draft moves with it, and the
- *  draft's key is retired. */
+/** A draft's first save routes it to `?thread=<id>`; a pick made in the draft moves with it. */
 export function followDraftSave(
   pickKey: string | null,
   previous: { key: string; threadId: string | null } | null,
