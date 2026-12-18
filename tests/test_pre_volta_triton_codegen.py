@@ -7,9 +7,10 @@ targets with Triton's own ptxas: no old GPU needed."""
 
 import pytest
 import torch
+from real_accelerator import has_real_nvidia
 
-if not torch.cuda.is_available() or torch.version.hip is not None:
-    pytest.skip("needs an NVIDIA CUDA device", allow_module_level = True)
+if not has_real_nvidia():
+    pytest.skip("PTX codegen needs an NVIDIA GPU", allow_module_level = True)
 
 triton = pytest.importorskip("triton")
 from triton.backends.compiler import GPUTarget

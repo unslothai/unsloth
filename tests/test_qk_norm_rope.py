@@ -6,9 +6,18 @@ fast_rms_layernorm + fast_rope_embedding path and an fp64 reference."""
 
 import pytest
 import torch
+from real_accelerator import (
+    accel,
+    has_real_nvidia,
+    has_real_unsloth_accelerator,
+    has_real_xpu,
+    unsloth_device_type,
+)  # tests/_shared, on sys.path via tests/conftest.py
 
-if not torch.cuda.is_available():
-    pytest.skip("needs a CUDA device", allow_module_level = True)
+if not has_real_unsloth_accelerator():
+    pytest.skip("needs a supported accelerator", allow_module_level = True)
+
+DEVICE = unsloth_device_type()
 
 pytest.importorskip("triton")
 
@@ -37,8 +46,8 @@ class _Norm(torch.nn.Module):
         trainable = False,
     ):
         super().__init__()
-        g = torch.Generator(device = "cuda").manual_seed(seed)
-        w = torch.randn(dim, device = "cuda", generator = g) * 0.3 + 1
+        g = torch.Generator(device = DEVICE).manual_seed(seed)
+        w = torch.randn(dim, device = DEVICE, generator = g) * 0.3 + 1
         self.weight = torch.nn.Parameter(w.to(dtype), requires_grad = trainable)
         self.variance_epsilon = EPS
 
@@ -53,23 +62,23 @@ def _case(
     packed,
     trainable = False,
 ):
-    g = torch.Generator(device = "cuda").manual_seed(0)
-    q_lin = (torch.randn(bsz, seq, n_heads * head_dim, device = "cuda", generator = g) * 2 + 0.3).to(
+    g = torch.Generator(device = DEVICE).manual_seed(0)
+    q_lin = (torch.randn(bsz, seq, n_heads * head_dim, device = DEVICE, generator = g) * 2 + 0.3).to(
         dtype
     )
-    k_lin = (torch.randn(bsz, seq, n_kv * head_dim, device = "cuda", generator = g) * 0.5).to(dtype)
-    inv = 1.0 / (1e6 ** (torch.arange(0, head_dim, 2, device = "cuda").float() / head_dim))
-    emb = torch.outer(torch.arange(seq + 16, device = "cuda").float(), inv)
+    k_lin = (torch.randn(bsz, seq, n_kv * head_dim, device = DEVICE, generator = g) * 0.5).to(dtype)
+    inv = 1.0 / (1e6 ** (torch.arange(0, head_dim, 2, device = DEVICE).float() / head_dim))
+    emb = torch.outer(torch.arange(seq + 16, device = DEVICE).float(), inv)
     emb = torch.cat((emb, emb), -1)
     cos, sin = emb.cos().to(dtype), emb.sin().to(dtype)
     if packed:
         lens = [seq // 3, seq // 3, seq - 2 * (seq // 3)]
-        pos = torch.cat([torch.arange(n) for n in lens]).repeat(bsz, 1).cuda()
+        pos = torch.cat([torch.arange(n) for n in lens]).repeat(bsz, 1).to(DEVICE)
     else:
         pos = None
     grads = (
-        torch.randn(bsz, n_heads, seq, head_dim, device = "cuda", generator = g).to(dtype),
-        torch.randn(bsz, n_kv, seq, head_dim, device = "cuda", generator = g).to(dtype),
+        torch.randn(bsz, n_heads, seq, head_dim, device = DEVICE, generator = g).to(dtype),
+        torch.randn(bsz, n_kv, seq, head_dim, device = DEVICE, generator = g).to(dtype),
     )
     norms = _Norm(head_dim, dtype, 1, trainable), _Norm(head_dim, dtype, 2, trainable)
     return q_lin, k_lin, cos, sin, pos, grads, norms
@@ -91,7 +100,7 @@ def _ref64(q_lin, k_lin, cos, sin, pos, grads, norms, head_dim):
     a = q_lin.double().requires_grad_(True)
     b = k_lin.double().requires_grad_(True)
     if pos is None:
-        pos = torch.arange(seq, device = "cuda").repeat(bsz, 1)
+        pos = torch.arange(seq, device = DEVICE).repeat(bsz, 1)
     c, s = cos[pos].double()[:, None], sin[pos].double()[:, None]
 
     def f(x, w):
@@ -159,11 +168,14 @@ def test_trainable_norm_weights_fall_back_to_unfused():
     assert norms[0].weight.grad is not None and norms[1].weight.grad is not None
 
 
+@pytest.mark.skipif(
+    has_real_xpu(), reason = "known XPU issue: the fused kernel hangs with broadcast position ids"
+)
 def test_broadcast_position_ids():
     bsz, seq = 3, 50
     case = _case(bsz, seq, 8, 2, 128, CDTYPE, False)
     q_lin, k_lin, cos, sin, _, grads, norms = case
-    one_row = torch.arange(seq, device = "cuda")[None]
+    one_row = torch.arange(seq, device = DEVICE)[None]
     full = one_row.expand(bsz, seq)
     a = _run(fast_qk_norm_rope, q_lin, k_lin, cos, sin, one_row, grads, norms, 128)
     b = _run(fast_qk_norm_rope, q_lin, k_lin, cos, sin, full, grads, norms, 128)
@@ -172,13 +184,14 @@ def test_broadcast_position_ids():
         assert torch.equal(x, y) and torch.equal(x, z)
 
 
+@pytest.mark.skipif(has_real_xpu(), reason = "not yet validated on XPU")
 def test_broadcast_position_ids_on_unfused_fallback():
     # Trainable norm weights take the fallback. [1, seq] int32 ids at the front of a buffer of
     # ones: an unbroadcast read past them rotates batch rows >= 1 by position 1.
     bsz, seq = 2, 37
     q_lin, k_lin, cos, sin, _, grads, norms = _case(bsz, seq, 8, 2, 128, torch.float32, False, True)
-    buf = torch.ones(bsz * seq + 64, dtype = torch.int32, device = "cuda")
-    buf[:seq] = torch.arange(seq, dtype = torch.int32, device = "cuda") + 3
+    buf = torch.ones(bsz * seq + 64, dtype = torch.int32, device = DEVICE)
+    buf[:seq] = torch.arange(seq, dtype = torch.int32, device = DEVICE) + 3
     one_row = buf[:seq].view(1, seq)
     full = one_row.expand(bsz, seq).contiguous()
     broadcast = _run(fast_qk_norm_rope, q_lin, k_lin, cos, sin, one_row, grads, norms, 128)
@@ -187,6 +200,7 @@ def test_broadcast_position_ids_on_unfused_fallback():
         assert torch.equal(got, expected)
 
 
+@pytest.mark.skipif(has_real_xpu(), reason = "known XPU issue: the compiled RMSNorm graph-breaks")
 @pytest.mark.skipif(not TRACEABLE, reason = "needs torch.library.triton_op")
 @pytest.mark.parametrize("dtype", [BF16, torch.float16, torch.float32])
 @pytest.mark.parametrize("packed", [False, True])
@@ -234,12 +248,12 @@ def test_trainable_norm_fallback_reuses_grad_buffer():
     for fn in (flag_off, fast_qk_norm_rope, flag_off):
         for n in case[-1]:
             n.weight.grad = None
-        torch.cuda.synchronize()
-        torch.cuda.reset_peak_memory_stats()
-        start = torch.cuda.memory_allocated()
+        accel.synchronize()
+        accel.reset_peak_memory_stats()
+        start = accel.memory_allocated()
         outs.append(_run(fn, *case, 128) + tuple(n.weight.grad.clone() for n in case[-1]))
-        torch.cuda.synchronize()
-        peaks.append(torch.cuda.max_memory_allocated() - start)
+        accel.synchronize()
+        peaks.append(accel.max_memory_allocated() - start)
     assert peaks[0] == peaks[2]
     assert peaks[1] <= peaks[0], peaks
     for x, y in zip(outs[0], outs[1]):
@@ -283,11 +297,13 @@ model, tok = FastLanguageModel.from_pretrained(
 )
 model = FastLanguageModel.get_peft_model(model, r = 8, target_modules = ["q_proj", "k_proj", "v_proj", "o_proj"])
 model.train()
-ids = torch.randint(0, 1000, (2, 200), device = "cuda")
-with torch.profiler.profile(activities = [torch.profiler.ProfilerActivity.CUDA]) as prof:
+DEVICE = sys.argv[1]
+ids = torch.randint(0, 1000, (2, 200), device = DEVICE)
+activity = getattr(torch.profiler.ProfilerActivity, DEVICE.upper())
+with torch.profiler.profile(activities = [activity]) as prof:
     out = model(input_ids = ids, labels = ids)
     out.loss.backward()
-    torch.cuda.synchronize()
+    accel.synchronize()
 names = [e.key for e in prof.key_averages() for _ in range(e.count)]
 fwd = sum("_qk_norm_rope_forward" in n for n in names)
 bwd = sum("_qk_norm_rope_backward" in n for n in names)
@@ -296,7 +312,19 @@ print("ROUTE", int(QK.QK_NORM_ROPE_ENABLED), fwd, bwd, rope, torch.isfinite(out.
 """
 
 
-@pytest.mark.parametrize("value", [None, "0"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        # Fused QK-norm RoPE is on by default only on NVIDIA; test_default_gate covers the rest.
+        pytest.param(
+            None,
+            marks = pytest.mark.skipif(
+                not has_real_nvidia(), reason = "fused QK-norm RoPE is on by default only on NVIDIA"
+            ),
+        ),
+        "0",
+    ],
+)
 def test_qwen3_training_routes_by_default(value):
     # A real Qwen3 LoRA training step: the fused kernels run by default, and =0 keeps the unfused
     # fast_rms_layernorm + RoPE kernels.
@@ -306,11 +334,17 @@ def test_qwen3_training_routes_by_default(value):
 
     if torch.version.hip:
         pytest.skip("ROCm: unfused by default, covered by test_default_gate")
+    if not hasattr(torch.profiler.ProfilerActivity, DEVICE.upper()):
+        pytest.skip("the torch profiler cannot trace kernels on this accelerator")
     env = {k: v for k, v in os.environ.items() if k != "UNSLOTH_FUSED_QKNORM_ROPE"}
     if value is not None:
         env["UNSLOTH_FUSED_QKNORM_ROPE"] = value
     r = subprocess.run(
-        [sys.executable, "-c", _ROUTE_SCRIPT], env = env, capture_output = True, text = True, timeout = 900
+        [sys.executable, "-c", _ROUTE_SCRIPT, DEVICE],
+        env = env,
+        capture_output = True,
+        text = True,
+        timeout = 900,
     )
     line = [l for l in r.stdout.splitlines() if l.startswith("ROUTE ")]
     assert line, r.stdout[-3000:] + r.stderr[-3000:]

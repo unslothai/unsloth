@@ -7,6 +7,11 @@ import sys
 from pathlib import Path
 
 import pytest
+from real_accelerator import (
+    accel,
+    has_real_cuda,
+    unsloth_device_type,
+)  # tests/_shared, on sys.path via tests/conftest.py
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -25,8 +30,11 @@ try:
 except Exception as exc:  # pragma: no cover - depends on the installed stack
     pytest.skip(reason = f"grouped_gemm is unimportable here: {exc}", allow_module_level = True)
 
+DEVICE = unsloth_device_type()
+
+# The grouped GEMM asserts CUDA tensors, so it stays on CUDA.
 requires_cuda = pytest.mark.skipif(
-    not torch.cuda.is_available(), reason = "grouped GEMM needs a real CUDA device"
+    not has_real_cuda(), reason = "the grouped GEMM asserts torch.cuda tensors (CUDA / ROCm)"
 )
 
 E, TOPK, T, H, I = 4, 2, 64, 256, 128
@@ -73,7 +81,7 @@ def test_kernels_are_opaque_ops_for_the_compiler():
 @requires_cuda
 def test_compiled_matches_eager_forward_and_backward():
     torch.manual_seed(0)
-    dev = "cuda"
+    dev = DEVICE
     w1 = (torch.randn(E, 2 * I, H, device = dev) * 0.05).bfloat16().requires_grad_(True)
     w2 = (torch.randn(E, H, I, device = dev) * 0.05).bfloat16().requires_grad_(True)
     compiled = torch.compile(_moe_mlp, fullgraph = True)
@@ -98,20 +106,20 @@ def test_compiled_matches_eager_forward_and_backward():
 def test_weight_past_2_pow_31_elements_reads_the_right_expert():
     n_experts, N, K, tokens = 129, 4096, 4096, 256  # 129 * 4096 * 4096 > 2^31
     need = n_experts * N * K * 2 + (1 << 30)
-    if torch.cuda.mem_get_info()[0] < need:
+    if accel.get_memory_info()[0] < need:
         pytest.skip(reason = f"needs {need / 2**30:.1f} GiB free for a > 2^31 element bf16 weight")
     torch.manual_seed(0)
-    W = torch.empty(n_experts, N, K, device = "cuda", dtype = torch.bfloat16)
+    W = torch.empty(n_experts, N, K, device = DEVICE, dtype = torch.bfloat16)
     W[:-1].zero_()
     W[-1].normal_(0, 0.02)
     # Every token goes to the last expert, whose weights start past element 2^31.
-    m_sizes = torch.zeros(n_experts, device = "cuda", dtype = torch.int32)
+    m_sizes = torch.zeros(n_experts, device = DEVICE, dtype = torch.int32)
     m_sizes[-1] = tokens
-    X = torch.randn(tokens, K, device = "cuda", dtype = torch.bfloat16)
+    X = torch.randn(tokens, K, device = DEVICE, dtype = torch.bfloat16)
     y = gg.grouped_gemm_forward(
         X, W, 1, m_sizes, BLOCK_SIZE_M = 64, BLOCK_SIZE_N = 128, BLOCK_SIZE_K = 64
     )
     ref = X.float() @ W[-1].float().T
     assert (y.float() - ref).abs().max().item() < 0.05 * ref.abs().max().item()
     del W
-    torch.cuda.empty_cache()
+    accel.empty_cache()

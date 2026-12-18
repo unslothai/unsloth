@@ -5,10 +5,20 @@
 
 import pytest
 import torch
+from real_accelerator import (
+    accel,
+    device_graph,
+    device_module,
+    has_real_cuda,
+    has_real_nvidia,
+    has_real_unsloth_accelerator,
+    has_real_xpu,
+    unsloth_device_type,
+)  # tests/_shared, on sys.path via tests/conftest.py
 
 pytest.importorskip("bitsandbytes")
-if not torch.cuda.is_available():
-    pytest.skip("needs a CUDA/HIP device", allow_module_level = True)
+if not has_real_unsloth_accelerator():
+    pytest.skip("needs a supported accelerator", allow_module_level = True)
 
 import unsloth  # noqa: F401  (sets UNSLOTH_IS_PRESENT before transformers)
 import bitsandbytes as bnb
@@ -23,13 +33,20 @@ from unsloth.kernels.fast_lora import (
 )
 
 _NF4_KERNELS_AVAILABLE = U._USE_NF4_KERNELS
-DEVICE = "cuda"
+DEVICE = unsloth_device_type()
 # Inductor cannot emit bf16 Triton kernels on pre-Ampere GPUs, so use Unsloth's dtype.
 CDTYPE = (
     torch.bfloat16
-    if torch.version.hip or torch.cuda.get_device_capability()[0] >= 8
+    if not has_real_nvidia() or torch.cuda.get_device_capability()[0] >= 8
     else torch.float16
 )
+
+
+def _graph():
+    graph = device_graph()
+    if graph is None:
+        pytest.skip("no graph capture on this accelerator")
+    return graph
 
 
 @pytest.fixture(params = ["nf4_kernels", "ctypes_fallback"])
@@ -184,6 +201,8 @@ def test_explicit_out(path):
     assert torch.equal(_bits(out), _bits(F.dequantize_4bit(q, s)))
 
 
+# The XPU dequant path in fast_dequantize only implements the NF4 codebook.
+@pytest.mark.skipif(has_real_xpu(), reason = "known XPU issue: the dequant decodes FP4 as NF4")
 def test_fp4_state_uses_its_own_codebook(path):
     W = torch.randn(256, 128, dtype = torch.bfloat16, device = DEVICE)
     q, s = F.quantize_4bit(W, quant_type = "fp4", compress_statistics = True)
@@ -215,6 +234,10 @@ def test_float_packed_storage(path, storage):
     assert ((got - want).abs().max() / want.abs().max()).item() < 1e-2
 
 
+# The per-stream weight scratch is kept only on CUDA / ROCm; other devices allocate their own.
+@pytest.mark.skipif(
+    not has_real_cuda(), reason = "the per-stream dequant scratch is kept on CUDA / ROCm only"
+)
 def test_side_streams_never_share_the_scratch(path):
     """Two streams dequantizing with use_global_buffer must each read back their own weight; only
     the default stream owns a scratch, so a stream per step cannot pin a weight-sized buffer."""
@@ -225,13 +248,13 @@ def test_side_streams_never_share_the_scratch(path):
     X = torch.randn(64, 4096, dtype = torch.bfloat16, device = DEVICE)
     refs = [X @ F.dequantize_4bit(q, s).t() for q, s in ((q1, s1), (q2, s2))]
     outs = [None, None]
-    torch.cuda.synchronize()
+    accel.synchronize()
     for _ in range(10):
         for i, (q, s) in enumerate(((q1, s1), (q2, s2))):
-            with torch.cuda.stream(torch.cuda.Stream()):
+            with torch.Stream(DEVICE):
                 W = U.fast_dequantize(q, s, use_global_buffer = True)
                 outs[i] = X @ W.t()
-    torch.cuda.synchronize()
+    accel.synchronize()
     for got, ref in zip(outs, refs):
         assert torch.equal(got, ref)
     assert not U._SCRATCH
@@ -257,22 +280,22 @@ def test_gemv_side_stream_and_cuda_graph(path):
     q, s = _quantize((4096, 4096), torch.bfloat16)
     X = torch.randn(1, 1, 4096, dtype = torch.bfloat16, device = DEVICE)
     expected = U.fast_gemv(X, q, s)
-    side = torch.cuda.Stream()
-    side.wait_stream(torch.cuda.current_stream())
-    with torch.cuda.stream(side):
+    side = torch.Stream(DEVICE)
+    side.wait_stream(accel.current_stream())
+    with side:
         x = X.clone() * 1
         results = [U.fast_gemv(x, q, s) for _ in range(10)]
         for _ in range(2):
             U.fast_gemv(x, q, s)
-    torch.cuda.current_stream().wait_stream(side)
-    torch.cuda.synchronize()
+    accel.current_stream().wait_stream(side)
+    accel.synchronize()
     assert all(torch.equal(r, expected) for r in results)
-    graph = torch.cuda.CUDAGraph()
-    with torch.cuda.graph(graph):
+    graph = _graph()
+    with device_module().graph(graph):
         static_out = U.fast_gemv(x, q, s)
     x.copy_(X * 2)
     graph.replay()
-    torch.cuda.synchronize()
+    accel.synchronize()
     assert torch.equal(static_out, U.fast_gemv(X * 2, q, s))
 
 
@@ -341,18 +364,18 @@ def test_matmul_lora_cuda_graph_capture_and_replay(path):
     B = torch.randn(1024, 8, dtype = torch.bfloat16, device = DEVICE) * 0.02
     static_x = torch.randn(4, 512, dtype = torch.bfloat16, device = DEVICE)
 
-    side = torch.cuda.Stream()
-    side.wait_stream(torch.cuda.current_stream())
-    with torch.cuda.stream(side):
+    side = torch.Stream(DEVICE)
+    side.wait_stream(accel.current_stream())
+    with side:
         for _ in range(3):
             U.matmul_lora(static_x, q1, s1, A, B, 2.0)
             U.matmul_lora(static_x, q2, s2, A, B, 2.0)
-    torch.cuda.current_stream().wait_stream(side)
+    accel.current_stream().wait_stream(side)
 
-    g1, g2 = torch.cuda.CUDAGraph(), torch.cuda.CUDAGraph()
-    with torch.cuda.graph(g1):
+    g1, g2 = _graph(), _graph()
+    with device_module().graph(g1):
         static_y1 = U.matmul_lora(static_x, q1, s1, A, B, 2.0)
-    with torch.cuda.graph(g2):
+    with device_module().graph(g2):
         static_y2 = U.matmul_lora(static_x, q2, s2, A, B, 2.0)
 
     for seed in range(3):
@@ -362,7 +385,7 @@ def test_matmul_lora_cuda_graph_capture_and_replay(path):
         big_q, big_s = _quantize((4096, 2048), torch.bfloat16, seed = 10 + seed)
         U.fast_dequantize(big_q, big_s, use_global_buffer = True)
         g2.replay()
-        torch.cuda.synchronize()
+        accel.synchronize()
         assert torch.equal(static_y1, U.matmul_lora(static_x, q1, s1, A, B, 2.0))
         assert torch.equal(static_y2, U.matmul_lora(static_x, q2, s2, A, B, 2.0))
 
@@ -492,6 +515,9 @@ def test_fast_linear_forward_compiles_fullgraph(nf4_kernels, bsz):
 
 
 # No eager warmup: the GEMM gate's first call must not run its lazy setup while tracing.
+@pytest.mark.skipif(
+    not has_real_cuda(), reason = "the bnb gemm_4bit route is keyed on CUDA compute capability"
+)
 @pytest.mark.parametrize("bsz", [8, 16])
 def test_fast_linear_forward_cold_compile_fullgraph(nf4_kernels, monkeypatch, bsz):
     monkeypatch.setattr(U, "_BNB_GEMM_4BIT", None)
@@ -553,8 +579,10 @@ def test_fast_linear_forward_lora_under_a_different_autocast_dtype(
     nf4_kernels, monkeypatch, bnb_gemm
 ):
     # fp16 activations under bf16 autocast: every base path must hand the LoRA update X.dtype.
-    if not torch.cuda.is_bf16_supported():
+    if not device_module().is_bf16_supported():
         pytest.skip("needs bf16")
+    if bnb_gemm and not has_real_cuda():
+        pytest.skip("the bnb gemm_4bit route is keyed on CUDA compute capability")
     monkeypatch.setattr(U, "_TRITON_GEMV_EAGER", False)
     monkeypatch.setattr(U, "_BNB_GEMM_4BIT", bnb_gemm)
     calls = []
@@ -576,7 +604,7 @@ def test_fast_linear_forward_lora_under_a_different_autocast_dtype(
     X = torch.randn(4, 1, 256, dtype = torch.float16, device = DEVICE)
     with torch.no_grad():
         expected = U.fast_linear_forward(proj, X)
-        with torch.autocast("cuda", dtype = torch.bfloat16):
+        with torch.autocast(DEVICE, dtype = torch.bfloat16):
             got = U.fast_linear_forward(proj, X)
     assert len(calls) == (2 if bnb_gemm else 0)
     assert got.dtype == torch.float16
@@ -596,6 +624,7 @@ def test_fast_linear_forward_lora_cast_with_inference_tensors(nf4_kernels):
     torch.testing.assert_close(first, again, rtol = 0, atol = 0)
 
 
+@pytest.mark.skipif(not has_real_cuda(), reason = "_fast_gemv_ctypes is CUDA / ROCm only")
 def test_eager_gemv_gate_off_takes_bitsandbytes(monkeypatch):
     """Where the Triton GEMV is not the eager choice (HIP before Triton 3.6, or
     UNSLOTH_TRITON_GEMV_EAGER=0), eager decode takes bitsandbytes' GEMV, on the live stream.
@@ -610,9 +639,9 @@ def test_eager_gemv_gate_off_takes_bitsandbytes(monkeypatch):
     monkeypatch.setattr(U, "_TRITON_GEMV_EAGER", False)
     q, s = _quantize((512, 256), torch.bfloat16)
     X = torch.randn(1, 1, 256, dtype = torch.bfloat16, device = DEVICE)
-    stream = torch.cuda.Stream()
-    stream.wait_stream(torch.cuda.current_stream())
-    with torch.cuda.stream(stream):
+    stream = torch.Stream(DEVICE)
+    stream.wait_stream(accel.current_stream())
+    with stream:
         out = U.fast_gemv(X, q, s)
     stream.synchronize()
     assert torch.equal(out, U._fast_gemv_ctypes(X, q, s))
@@ -638,15 +667,16 @@ import sys, torch
 sys.path.insert(0, sys.argv[1])
 from unsloth.kernels import fast_lora
 import test_bnb_integration_compile as t
+DEVICE = t.DEVICE
 
 model, block = t._lora_block(dtype = getattr(torch, sys.argv[3]))
 fn = lambda x: getattr(fast_lora, sys.argv[2])(block, x)
-X = torch.randn(2, 16, 256, dtype = getattr(torch, sys.argv[3]), device = "cuda")
+X = torch.randn(2, 16, 256, dtype = getattr(torch, sys.argv[3]), device = DEVICE)
 compiled = torch.compile(fn)
 eager = t._fwd_bwd(model, fn, X)
 bad = 0
 for _ in range(10):
-    poison = [torch.full((n,), float("nan"), device = "cuda") for n in (2048, 4096, 8192, 16384, 65536, 131072)]
+    poison = [torch.full((n,), float("nan"), device = DEVICE) for n in (2048, 4096, 8192, 16384, 65536, 131072)]
     del poison
     # The previous step's outputs stay alive until this one returns, as in a training loop.
     out = t._fwd_bwd(model, compiled, X)
@@ -691,7 +721,7 @@ def test_decode_forward_ad_keeps_the_tangent(nf4_kernels, monkeypatch, rows, sup
     monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
     monkeypatch.setattr(U, "_BNB_GEMM_4BIT_DEVICE", {})
     monkeypatch.setattr(U, "_BNB_GEMM_4BIT_DTYPES", U._BNB_GEMM_4BIT_DTYPES)
-    monkeypatch.setitem(U._GEMV_ROWS_CAP, torch.cuda.current_device(), 4)
+    monkeypatch.setitem(U._GEMV_ROWS_CAP, accel.current_device_index(), 4)
     monkeypatch.setattr(U, "_TRITON_GEMV_EAGER", True)
     x = torch.randn(rows, 1, 256, dtype = torch.float16, device = DEVICE)
     tangent = torch.randn_like(x)

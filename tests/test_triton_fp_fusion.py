@@ -306,6 +306,7 @@ def _needs_gpu():
     except Exception:
         import torch
         real = torch.cuda.is_available()
+    # The fma.rn check reads PTX, and dequantize_nf4 uses torch.cuda.current_device().
     if not real:
         pytest.skip("needs a CUDA / ROCm GPU")
     pytest.importorskip("triton")

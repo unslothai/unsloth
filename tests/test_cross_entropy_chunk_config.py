@@ -5,9 +5,24 @@
 
 import pytest
 import torch
+from real_accelerator import (
+    has_real_nvidia,
+    has_real_rocm,
+    has_real_unsloth_accelerator,
+    unsloth_device_type,
+)  # tests/_shared, on sys.path via tests/conftest.py
 
-if not torch.cuda.is_available() or torch.version.hip is not None:
-    pytest.skip("needs an NVIDIA CUDA device", allow_module_level = True)
+if not has_real_unsloth_accelerator():
+    pytest.skip("needs a supported accelerator", allow_module_level = True)
+if has_real_rocm():
+    pytest.skip("ROCm takes no per-arch chunk config", allow_module_level = True)
+
+DEVICE = unsloth_device_type()
+
+# The per-arch chunk table applies to NVIDIA GPUs; these mock the torch.cuda capability.
+mocks_cuda_capability = pytest.mark.skipif(
+    not has_real_nvidia(), reason = "the per-arch chunk table applies to NVIDIA GPUs only"
+)
 
 from unsloth.kernels import cross_entropy_loss as ce_mod
 from unsloth.kernels.utils import MAX_FUSED_SIZE
@@ -26,31 +41,37 @@ def _route(
         ce_mod._chunked_forward_config_at.cache_clear()
 
 
+@mocks_cuda_capability
 @pytest.mark.parametrize("vocab", [65537, 128256, 151936, 256000, 262144])
 def test_t4_uses_16k_blocks_with_8_warps(vocab, monkeypatch):
     assert _route((7, 5), monkeypatch, vocab) == (16384, 8)
 
 
+@mocks_cuda_capability
 @pytest.mark.parametrize("vocab", [65537, 128256, 151936, 152064, 163840])
 def test_a100_uses_16k_blocks_with_8_warps_up_to_163840(vocab, monkeypatch):
     assert _route((8, 0), monkeypatch, vocab) == (16384, 8)
 
 
+@mocks_cuda_capability
 @pytest.mark.parametrize("vocab", [163841, 256000, 262144])
 def test_a100_keeps_the_previous_config_for_larger_vocabs(vocab, monkeypatch):
     assert _route((8, 0), monkeypatch, vocab) == (MAX_FUSED_SIZE, 32)
 
 
+@mocks_cuda_capability
 @pytest.mark.parametrize("vocab", [65537, 128256, 151936, 256000, 262144])
 def test_b200_uses_8k_blocks_with_4_warps(vocab, monkeypatch):
     assert _route((10, 0), monkeypatch, vocab) == (8192, 4)
 
 
+@mocks_cuda_capability
 @pytest.mark.parametrize("vocab", [65537, 128256, 151936, 256000, 262144])
 def test_sm120_uses_8k_blocks_with_4_warps(vocab, monkeypatch):
     assert _route((12, 0), monkeypatch, vocab) == (8192, 4)
 
 
+@mocks_cuda_capability
 @pytest.mark.parametrize(
     "capability",
     [(6, 1), (7, 0), (7, 2), (8, 6), (8, 7), (8, 9), (9, 0), (10, 3), (12, 1)],
@@ -60,6 +81,7 @@ def test_other_archs_keep_the_previous_config(capability, vocab, monkeypatch):
     assert _route(capability, monkeypatch, vocab) == (MAX_FUSED_SIZE, 32)
 
 
+@mocks_cuda_capability
 def test_device_without_index_uses_the_current_device(monkeypatch):
     seen = []
 
@@ -103,11 +125,11 @@ def _launch(
 
     monkeypatch.setattr(ce_mod, "_chunked_cross_entropy_forward", Spy())
     monkeypatch.setattr(ce_mod, "_chunked_forward_config", lambda device, vocab_size: config)
-    generator = torch.Generator(device = "cuda").manual_seed(vocab)
-    logits = (torch.randn(rows, vocab, device = "cuda", generator = generator) * 3).to(torch.bfloat16)
-    labels = torch.randint(0, vocab, (rows,), device = "cuda", generator = generator)
+    generator = torch.Generator(device = DEVICE).manual_seed(vocab)
+    logits = (torch.randn(rows, vocab, device = DEVICE, generator = generator) * 3).to(torch.bfloat16)
+    labels = torch.randint(0, vocab, (rows,), device = DEVICE, generator = generator)
     labels[::5] = -100
-    labels[1:4] = torch.tensor([0, vocab - 1, 16383], device = "cuda")
+    labels[1:4] = torch.tensor([0, vocab - 1, 16383], device = DEVICE)
     logits.requires_grad_(True)
     loss = ce_mod.fast_cross_entropy_loss(
         logits.view(1, rows, vocab),

@@ -7,10 +7,22 @@ import types
 import pytest
 import torch
 
-from real_accelerator import has_real_cuda  # noqa: E402
+from real_accelerator import (  # noqa: E402
+    accel,
+    has_real_cuda,
+    has_real_unsloth_accelerator,
+    unsloth_device_type,
+)  # tests/_shared, on sys.path via tests/conftest.py
 from torch_version_tag import drop_rocm_tag  # noqa: E402
 
-pytestmark = pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
+pytestmark = pytest.mark.skipif(
+    not has_real_unsloth_accelerator(), reason = "needs a supported accelerator"
+)
+DEVICE = unsloth_device_type()
+# These simulate other cards by mocking the torch.cuda capability or gcnArchName.
+mocks_cuda_capability = pytest.mark.skipif(
+    not has_real_cuda(), reason = "simulates other cards through torch.cuda"
+)
 
 BLOCK = [128, 128]
 
@@ -33,8 +45,8 @@ def _make(
     n = 256,
 ):
     torch.manual_seed(0)
-    weight = (torch.randn(m, n, device = "cuda") * 0.4).to(dtype)
-    scale = torch.rand(m // BLOCK[0], n // BLOCK[1], device = "cuda", dtype = torch.float32) + 0.5
+    weight = (torch.randn(m, n, device = DEVICE) * 0.4).to(dtype)
+    scale = torch.rand(m // BLOCK[0], n // BLOCK[1], device = DEVICE, dtype = torch.float32) + 0.5
     return weight, scale
 
 
@@ -75,6 +87,7 @@ def _route(
     return "triton" if calls else "torch"
 
 
+@mocks_cuda_capability
 @pytest.mark.parametrize(
     "capability, expected",
     [
@@ -100,6 +113,7 @@ def test_float8_e5m2_is_never_diverted(monkeypatch, capability):
     assert _route(monkeypatch, capability, weight, scale) == "triton"
 
 
+@mocks_cuda_capability
 @pytest.mark.parametrize(
     "gcn_arch, capability, triton_version, expected",
     [
@@ -146,6 +160,7 @@ def test_rocm_routes_on_gfx_arch_not_capability(
     assert route == expected
 
 
+@mocks_cuda_capability
 def test_rocm_unknown_arch_takes_the_torch_path(monkeypatch):
     # A missing or unreadable gcnArchName must fall back, not compile a kernel that may not exist.
     from unsloth.kernels import fp8
@@ -161,6 +176,7 @@ def test_rocm_unknown_arch_takes_the_torch_path(monkeypatch):
     )
 
 
+@mocks_cuda_capability
 @pytest.mark.parametrize(
     "shape, block",
     [
@@ -177,9 +193,9 @@ def test_fallback_matches_the_triton_kernel_bit_for_bit(monkeypatch, shape, bloc
         pytest.skip("needs a GPU that can run the triton fp8e4nv path to compare against")
     m, n = shape
     torch.manual_seed(0)
-    weight = (torch.randn(m, n, device = "cuda") * 0.4).to(torch.float8_e4m3fn)
+    weight = (torch.randn(m, n, device = DEVICE) * 0.4).to(torch.float8_e4m3fn)
     scale = (
-        torch.rand(-(-m // block[0]), -(-n // block[1]), device = "cuda", dtype = torch.float32) + 0.5
+        torch.rand(-(-m // block[0]), -(-n // block[1]), device = DEVICE, dtype = torch.float32) + 0.5
     )
 
     from unsloth.kernels import fp8
@@ -203,29 +219,31 @@ def test_fallback_matches_the_triton_kernel_bit_for_bit(monkeypatch, shape, bloc
     assert torch.equal(via_triton, via_torch)
 
 
+@mocks_cuda_capability
 def test_fallback_does_not_materialize_a_full_size_scale(monkeypatch):
     # Whole-weight expansion needed two m*n float32 temporaries; chunking avoids the OOM.
     from unsloth.kernels import fp8
 
     m, n = 4096, 8192
-    weight = (torch.randn(m, n, device = "cuda") * 0.3).to(torch.float8_e4m3fn)
-    scale = torch.rand(m // 128, n // 128, device = "cuda", dtype = torch.float32) + 0.5
+    weight = (torch.randn(m, n, device = DEVICE) * 0.3).to(torch.float8_e4m3fn)
+    scale = torch.rand(m // 128, n // 128, device = DEVICE, dtype = torch.float32) + 0.5
 
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (8, 0))
     monkeypatch.setattr(fp8, "_DEQUANT_CHUNK_ELEMS", 1 << 20)
-    torch.cuda.synchronize()
-    torch.cuda.empty_cache()
-    torch.cuda.reset_peak_memory_stats()
-    before = torch.cuda.memory_allocated()
+    accel.synchronize()
+    accel.empty_cache()
+    accel.reset_peak_memory_stats()
+    before = accel.memory_allocated()
     out = fp8._blockwise_weight_dequant_any_shape(weight, scale, BLOCK, torch.bfloat16)
-    torch.cuda.synchronize()
-    peak = torch.cuda.max_memory_allocated() - before
+    accel.synchronize()
+    peak = accel.max_memory_allocated() - before
 
     assert out.shape == (m, n)
     # Unchunked is 10+ bytes/element; chunking stays near the 2-byte output.
     assert peak < 5 * m * n, f"fallback peaked at {peak / m / n:.1f} bytes/element"
 
 
+@mocks_cuda_capability
 @pytest.mark.parametrize("weight_dtype", [torch.float8_e4m3fn, torch.float8_e5m2])
 def test_pre_sm89_forward_never_reaches_the_fp8_only_kernels(monkeypatch, weight_dtype):
     # Pre-sm89 forward must avoid act_quant, w8a8 gemm; act_quant emits e4m3fn even for e5m2.
@@ -250,14 +268,14 @@ def test_pre_sm89_forward_never_reaches_the_fp8_only_kernels(monkeypatch, weight
 
     torch.manual_seed(0)
     bs, m, k = 128, 512, 1024
-    weight = (torch.randn(m, k, device = "cuda") * 0.3).to(weight_dtype)
-    scale = torch.rand(m // bs, k // bs, device = "cuda", dtype = torch.float32) + 0.5
+    weight = (torch.randn(m, k, device = DEVICE) * 0.3).to(weight_dtype)
+    scale = torch.rand(m // bs, k // bs, device = DEVICE, dtype = torch.float32) + 0.5
     scale.block_size = [bs, bs]
-    X = (torch.randn(32, k, device = "cuda", dtype = torch.bfloat16) * 0.5).requires_grad_(True)
+    X = (torch.randn(32, k, device = DEVICE, dtype = torch.bfloat16) * 0.5).requires_grad_(True)
 
     out = fp8.FP8BlockQuantLinear.apply(X, weight, scale)
     out.float().pow(2).mean().backward()
-    torch.cuda.synchronize()
+    accel.synchronize()
 
     assert called == [], f"pre-sm89 forward reached fp8-only kernels: {called}"
     assert out.shape == (32, m) and torch.isfinite(out.float()).all()
@@ -282,6 +300,7 @@ def test_grouped_fp8_eval_is_guarded_in_source():
     assert "training" in guard, "grouped forward no longer distinguishes training from eval"
 
 
+@mocks_cuda_capability
 def test_grouped_fp8_eval_uses_the_fallback_on_pre_sm89(monkeypatch):
     from unsloth.kernels import fp8
 
@@ -300,23 +319,24 @@ def test_grouped_fp8_eval_uses_the_fallback_on_pre_sm89(monkeypatch):
 
     n_groups, out_per, hidden, bs = 2, 256, 256, 128
     layer = type("Stub", (), {})()
-    layer.weight = (torch.randn(n_groups * out_per, hidden, device = "cuda") * 0.3).to(
+    layer.weight = (torch.randn(n_groups * out_per, hidden, device = DEVICE) * 0.3).to(
         torch.float8_e4m3fn
     )
     layer.weight_scale_inv = (
-        torch.rand(n_groups * out_per // bs, hidden // bs, device = "cuda", dtype = torch.float32) + 0.5
+        torch.rand(n_groups * out_per // bs, hidden // bs, device = DEVICE, dtype = torch.float32) + 0.5
     )
     layer.n_groups, layer.block_size, layer.has_bias = n_groups, [bs, bs], False
     layer.bias, layer.training = None, False
 
     out = fp8.FP8GroupedLinear.forward(
-        layer, torch.randn(4, n_groups, hidden, device = "cuda", dtype = torch.bfloat16)
+        layer, torch.randn(4, n_groups, hidden, device = DEVICE, dtype = torch.bfloat16)
     )
 
     assert calls, "grouped eval bypassed the guarded dequant on a pre-sm89 device"
     assert torch.isfinite(out.float()).all()
 
 
+@mocks_cuda_capability
 @pytest.mark.parametrize("gcn_arch", ["gfx1151", "gfx90a:sramecc+:xnack-"])
 def test_rocm_forward_without_fp8e4nv_skips_act_quant(monkeypatch, gcn_arch):
     # The block forward quantizes the activation to e4m3fn in triton (act_quant) before the fp8 gemm;
@@ -335,7 +355,7 @@ def test_rocm_forward_without_fp8e4nv_skips_act_quant(monkeypatch, gcn_arch):
     monkeypatch.setattr(fp8.triton, "__version__", "3.4.0")
 
     weight, scale = _make()
-    X = torch.randn(4, 256, device = "cuda", dtype = torch.bfloat16)
+    X = torch.randn(4, 256, device = DEVICE, dtype = torch.bfloat16)
     out = fp8.FP8BlockQuantLinear.apply(X, weight, scale)
     W = (weight.float() * scale.repeat_interleave(BLOCK[0], 0).repeat_interleave(BLOCK[1], 1)).to(
         torch.bfloat16
@@ -349,12 +369,12 @@ def test_real_device_forward_matches_the_dequant_reference():
 
     torch.manual_seed(0)
     bs, m, k = 128, 256, 512
-    weight = (torch.randn(m, k, device = "cuda") * 0.3).to(torch.float8_e4m3fn)
-    scale = torch.rand(m // bs, k // bs, device = "cuda", dtype = torch.float32) + 0.5
+    weight = (torch.randn(m, k, device = DEVICE) * 0.3).to(torch.float8_e4m3fn)
+    scale = torch.rand(m // bs, k // bs, device = DEVICE, dtype = torch.float32) + 0.5
     scale.block_size = [bs, bs]
-    X = torch.randn(16, k, device = "cuda", dtype = torch.bfloat16) * 0.5
+    X = torch.randn(16, k, device = DEVICE, dtype = torch.bfloat16) * 0.5
     out = fp8.FP8BlockQuantLinear.apply(X, weight, scale)
-    torch.cuda.synchronize()
+    accel.synchronize()
     full_scale = scale.repeat_interleave(bs, 0).repeat_interleave(bs, 1)
     ref = X.float() @ (weight.float() * full_scale).t()
     rel = (out.float() - ref).norm() / ref.norm()
@@ -362,6 +382,7 @@ def test_real_device_forward_matches_the_dequant_reference():
     assert torch.isfinite(out.float()).all() and rel < 0.08, f"relative error {rel:.4f}"
 
 
+@mocks_cuda_capability
 def test_grouped_fp8_eval_without_the_kernels_package_takes_the_dequant_path(monkeypatch):
     """Without the `kernels` package, grouped fp8 eval uses the dequant path."""
     from unsloth.kernels import fp8
@@ -376,15 +397,15 @@ def test_grouped_fp8_eval_without_the_kernels_package_takes_the_dequant_path(mon
 
     n_groups, out_per, hidden, bs = 2, 256, 256, 128
     layer = type("Stub", (), {})()
-    layer.weight = (torch.randn(n_groups * out_per, hidden, device = "cuda") * 0.3).to(
+    layer.weight = (torch.randn(n_groups * out_per, hidden, device = DEVICE) * 0.3).to(
         torch.float8_e4m3fn
     )
     layer.weight_scale_inv = (
-        torch.rand(n_groups * out_per // bs, hidden // bs, device = "cuda", dtype = torch.float32) + 0.5
+        torch.rand(n_groups * out_per // bs, hidden // bs, device = DEVICE, dtype = torch.float32) + 0.5
     )
     layer.n_groups, layer.block_size, layer.has_bias = n_groups, [bs, bs], False
     layer.bias, layer.training = None, False
-    x = torch.randn(4, n_groups, hidden, device = "cuda", dtype = torch.bfloat16)
+    x = torch.randn(4, n_groups, hidden, device = DEVICE, dtype = torch.bfloat16)
     out = fp8.FP8GroupedLinear.forward(layer, x)
     w = fp8._blockwise_weight_dequant_any_shape(
         layer.weight, layer.weight_scale_inv, [bs, bs], torch.bfloat16

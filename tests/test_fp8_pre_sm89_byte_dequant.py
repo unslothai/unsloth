@@ -10,11 +10,21 @@ import types
 import pytest
 import torch
 
+from real_accelerator import (
+    accel,
+    has_real_cuda,
+    has_real_unsloth_accelerator,
+    unsloth_device_type,
+)  # tests/_shared, on sys.path via tests/conftest.py
 from unsloth.kernels import fp8
 from torch_version_tag import drop_rocm_tag  # noqa: E402
 
-CUDA = torch.cuda.is_available()
+CUDA = has_real_cuda()
+DEVICE = unsloth_device_type()
 needs_cuda = pytest.mark.skipif(not CUDA, reason = "needs CUDA")
+needs_gpu = pytest.mark.skipif(
+    not has_real_unsloth_accelerator(), reason = "needs a supported accelerator"
+)
 
 
 @pytest.fixture
@@ -83,43 +93,43 @@ SHAPES = [
 ]
 
 
-@needs_cuda
+@needs_gpu
 @pytest.mark.parametrize("shape", SHAPES)
 @pytest.mark.parametrize("block", [[128, 128], [64, 128], [128, 64]])
 @pytest.mark.parametrize("out_dtype", [torch.float16, torch.bfloat16, torch.float32])
 def test_bytes_kernel_matches_torch_fallback(pre_sm89, shape, block, out_dtype):
     m, n = shape
-    w = _weight(m, n, "cuda")
-    s = _scale(m, n, block, torch.float32, "cuda")
+    w = _weight(m, n, DEVICE)
+    s = _scale(m, n, block, torch.float32, DEVICE)
     ref = fp8._torch_blockwise_dequant(w, s, block, out_dtype)
     out = fp8._blockwise_weight_dequant_any_shape(w, s, block, out_dtype)
     _same_bits(out, ref)
 
 
-@needs_cuda
+@needs_gpu
 @pytest.mark.parametrize("scale_dtype", [torch.float32, torch.bfloat16, torch.float16, "e8m0"])
 def test_scale_dtypes(pre_sm89, scale_dtype):
     m, n, block = 384, 256, [128, 128]
-    w = _weight(m, n, "cuda")
+    w = _weight(m, n, DEVICE)
     if scale_dtype == "e8m0":
         if not hasattr(torch, "float8_e8m0fnu"):
             pytest.skip("no float8_e8m0fnu in this torch")
-        s = (2.0 ** torch.randint(-12, 2, (3, 2))).to("cuda").to(torch.float8_e8m0fnu)
+        s = (2.0 ** torch.randint(-12, 2, (3, 2))).to(DEVICE).to(torch.float8_e8m0fnu)
         ref_scale = s.to(torch.float32)
     else:
-        s = _scale(m, n, block, scale_dtype, "cuda")
+        s = _scale(m, n, block, scale_dtype, DEVICE)
         ref_scale = s
     ref = fp8._torch_blockwise_dequant(w, ref_scale, block, torch.bfloat16)
     _same_bits(fp8._blockwise_weight_dequant_any_shape(w, s, block, torch.bfloat16), ref)
 
 
-@needs_cuda
+@needs_gpu
 @pytest.mark.parametrize("shape", [(256, 384), (130, 200), (384, 384)])
 def test_transposed_and_strided(pre_sm89, shape):
     m, n = shape
     block = [128, 128]
-    w = _weight(m, n, "cuda")
-    s = _scale(m, n, block, torch.float32, "cuda")
+    w = _weight(m, n, DEVICE)
+    s = _scale(m, n, block, torch.float32, DEVICE)
     ref = fp8._torch_blockwise_dequant(w, s, block, torch.float16)
     # weight_dequant on a transposed view (fast_lora backward's W.t()).
     _same_bits(fp8.weight_dequant(w.t(), s, torch.float16), ref.t())
@@ -129,27 +139,27 @@ def test_transposed_and_strided(pre_sm89, shape):
         fp8._blockwise_weight_dequant_any_shape(wt, st, block, torch.float16),
         fp8._torch_blockwise_dequant(wt, st, block, torch.float16),
     )
-    wide = _weight(m, n + 128, "cuda")[:, :n]
+    wide = _weight(m, n + 128, DEVICE)[:, :n]
     _same_bits(
         fp8._blockwise_weight_dequant_any_shape(wide, s, block, torch.bfloat16),
         fp8._torch_blockwise_dequant(wide, s, block, torch.bfloat16),
     )
 
 
-@needs_cuda
+@needs_gpu
 @pytest.mark.parametrize("shape", [(14336, 4096), (4096, 14336)])
 def test_real_shapes_and_peak_memory(pre_sm89, shape):
     m, n = shape
-    w = (torch.randn(m, n, device = "cuda") * 0.3).to(torch.float8_e4m3fn)
-    s = _scale(m, n, [128, 128], torch.float32, "cuda")
+    w = (torch.randn(m, n, device = DEVICE) * 0.3).to(torch.float8_e4m3fn)
+    s = _scale(m, n, [128, 128], torch.float32, DEVICE)
     ref = fp8._torch_blockwise_dequant(w, s, [128, 128], torch.bfloat16)
     del_ref_bytes = ref.numel() * ref.element_size()
-    torch.cuda.synchronize()
-    torch.cuda.reset_peak_memory_stats()
-    before = torch.cuda.memory_allocated()
+    accel.synchronize()
+    accel.reset_peak_memory_stats()
+    before = accel.memory_allocated()
     out = fp8._blockwise_weight_dequant_any_shape(w, s, [128, 128], torch.bfloat16)
-    torch.cuda.synchronize()
-    peak = torch.cuda.max_memory_allocated() - before
+    accel.synchronize()
+    peak = accel.max_memory_allocated() - before
     _same_bits(out, ref)
     # Only the output is allocated (the chunked fallback adds float32 scratch on top).
     assert peak <= del_ref_bytes + (1 << 20), peak
@@ -356,13 +366,14 @@ def test_real_rocm_device_takes_bytes_kernel_bit_exact(pre_sm89, monkeypatch, sh
     _same_bits(out, fp8._torch_blockwise_dequant(w, s, [128, 128], out_dtype))
 
 
+# pre_sm89 mocks the torch.cuda capability; off CUDA the real FP8 GEMM runs instead of the dequant.
 @needs_cuda
 def test_fp8_block_linear_forward_backward_unchanged(pre_sm89):
     torch.manual_seed(0)
     m, k = 384, 256
-    weight = (torch.randn(m, k, device = "cuda") * 0.3).to(torch.float8_e4m3fn)
-    scale = torch.rand(3, 2, device = "cuda") + 0.5
-    X = (torch.randn(8, k, device = "cuda", dtype = torch.float16)).requires_grad_(True)
+    weight = (torch.randn(m, k, device = DEVICE) * 0.3).to(torch.float8_e4m3fn)
+    scale = torch.rand(3, 2, device = DEVICE) + 0.5
+    X = (torch.randn(8, k, device = DEVICE, dtype = torch.float16)).requires_grad_(True)
     out = fp8.FP8BlockQuantLinear.apply(X, weight, scale)
     out.float().pow(2).sum().backward()
     W = fp8._torch_blockwise_dequant(weight, scale, [128, 128], torch.float16)
@@ -383,11 +394,11 @@ def _compile_dtype():
     return torch.bfloat16 if native else torch.float16
 
 
-@needs_cuda
+@needs_gpu
 def test_under_torch_compile(pre_sm89):
     dtype = _compile_dtype()
-    w = _weight(256, 384, "cuda")
-    s = _scale(256, 384, [128, 128], torch.float32, "cuda")
+    w = _weight(256, 384, DEVICE)
+    s = _scale(256, 384, [128, 128], torch.float32, DEVICE)
     f = torch.compile(lambda w, s: fp8._e4m3fn_bytes_dequant(w, s, 128, 128, dtype), fullgraph = True)
     _same_bits(f(w, s), fp8._torch_blockwise_dequant(w, s, [128, 128], dtype))
 
@@ -404,23 +415,24 @@ def test_cpu_keeps_torch_path(monkeypatch):
     _same_bits(out, fp8._torch_blockwise_dequant(w, s, [128, 128], torch.bfloat16))
 
 
-@needs_cuda
+@needs_gpu
 def test_past_int32_offsets(pre_sm89):
     # 2**31 + 128 * 512 elements: int32 offsets would wrap; spot-check the last rows against the torch loop.
     m, n = (2**31) // 4096 + 128, 4096
-    if torch.cuda.mem_get_info()[0] < 8 * 1024**3:
+    if accel.get_memory_info()[0] < 8 * 1024**3:
         pytest.skip("needs 8 GB free GPU memory")
     w = (
-        torch.empty(m, n, dtype = torch.uint8, device = "cuda")
+        torch.empty(m, n, dtype = torch.uint8, device = DEVICE)
         .random_(0, 126)
         .view(torch.float8_e4m3fn)
     )
-    s = _scale(m, n, [128, 128], torch.float32, "cuda")
+    s = _scale(m, n, [128, 128], torch.float32, DEVICE)
     out = fp8._blockwise_weight_dequant_any_shape(w, s, [128, 128], torch.float16)
     tail = slice(m - 256, m)
     _same_bits(out[tail], fp8._torch_blockwise_dequant(w[tail], s[-2:], [128, 128], torch.float16))
 
 
+# The byte decoder is only taken for CUDA weights; other devices use the torch loop.
 @needs_cuda
 @pytest.mark.skipif(not CUDA or torch.version.hip is not None, reason = "NVIDIA routing")
 @pytest.mark.parametrize(

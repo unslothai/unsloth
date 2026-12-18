@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+from real_accelerator import has_real_rocm, has_real_unsloth_accelerator, unsloth_device_type
+
 _ROOT = Path(__file__).resolve().parents[1]
 _INIT = _ROOT / "unsloth" / "__init__.py"
 _GPU_INIT = _ROOT / "unsloth" / "_gpu_init.py"
@@ -204,12 +206,13 @@ def test_cpu_backend_exports_to_sharegpt():
 
 
 def test_gpu_host_never_loads_the_cpu_backend():
-    torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available():
-        pytest.skip("needs a GPU")
+    pytest.importorskip("torch")
+    if not has_real_unsloth_accelerator():
+        pytest.skip("needs a supported accelerator")
     probe, out = _import_unsloth({})
     assert probe is not None, out.stderr[-3000:]
-    assert probe["device_type"] in ("cuda", "hip")
+    # Unsloth names ROCm "hip"; every other accelerator by its torch device type.
+    assert probe["device_type"] == ("hip" if has_real_rocm() else unsloth_device_type())
     assert _loaded(probe["modules"], _CPU_ONLY) == []
 
 
