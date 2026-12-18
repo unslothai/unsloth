@@ -1170,11 +1170,19 @@ def _import_name(name, project):
     return f"{name} · {project}" if project else name
 
 
-def _already_saved(seen, name, url, credential, *, local: bool):
+def _matches_import_url(saved: str, url: str, provider) -> bool:
+    # Older local imports kept the source spelling. Only catalog providers
+    # supply a canonical endpoint. Custom paths and bulk imports stay exact.
+    return saved == url or (
+        provider is not None and mcp_local_configs.same_endpoint(saved, provider.url)
+    )
+
+
+def _already_saved(seen, name, url, credential, *, local: bool, provider):
     # A web grant belongs to the individual server, even for a shared OAuth endpoint.
     named_grant = local and credential == "oauth"
     return any(
-        seen_url == url
+        _matches_import_url(seen_url, url, provider)
         and (
             seen_name == name or seen_cred is None or (not named_grant and seen_cred == credential)
         )
@@ -1215,7 +1223,7 @@ def _import_config(
             url = provider.url
         credential = _credential(url, headers, use_oauth)
         name = _import_name(entry.display_name, project)
-        if _already_saved(seen, name, url, credential, local = web_sign_in):
+        if _already_saved(seen, name, url, credential, local = web_sign_in, provider = provider):
             skipped.append(entry.display_name)
             continue
         connector_id = provider.id if provider else None
@@ -1273,11 +1281,15 @@ def list_local_mcp_servers(
 _last_local_scan = None
 
 
-def _token_target(rows, name, url, entry):
+def _token_target(rows, name, url, entry, provider):
     """Offer only an unambiguous change to credentials, never a new endpoint or grant."""
     if entry.is_stdio or mcp_local_configs.uses_oauth(entry):
         return None
-    matches = [r for r in rows if r["display_name"] == name and r["url"] == url]
+    matches = [
+        r
+        for r in rows
+        if r["display_name"] == name and _matches_import_url(r["url"], url, provider)
+    ]
     if len(matches) != 1:
         return None
     row = matches[0]
@@ -1301,7 +1313,7 @@ def _token_target(rows, name, url, entry):
     ):
         return None
     if any(
-        r["url"] == url
+        _matches_import_url(r["url"], url, provider)
         and not r.get("use_oauth")
         and _credential(url, parse_server_headers(r), False) == after
         for r in rows
@@ -1336,9 +1348,9 @@ def _local_scan():
         url = provider.url if provider else entry.url
         credential = _credential(url, entry.headers, mcp_local_configs.uses_oauth(entry))
         name = _import_name(entry.display_name, info.get("project"))
-        if not _already_saved(seen, name, url, credential, local = True):
+        if not _already_saved(seen, name, url, credential, local = True, provider = provider):
             servers.append(info)
-        elif target := _token_target(rows, name, url, entry):
+        elif target := _token_target(rows, name, url, entry, provider):
             info["replacement"] = mcp_local_configs.replacement_revision(info["revision"], target)
             servers.append(info)
     result = {"servers": servers, "warnings": warnings}
@@ -1397,7 +1409,7 @@ def _resolve_token_update(payload: McpLocalTokenUpdate):
     provider = mcp_local_configs.connector(entry)
     url = _validate_url(provider.url if provider else entry.url)
     name = _import_name(entry.display_name, config.get("project"))
-    target = _token_target(mcp_servers_db.list_servers(), name, url, entry)
+    target = _token_target(mcp_servers_db.list_servers(), name, url, entry, provider)
     if (
         not target
         or mcp_local_configs.replacement_revision(payload.revision, target) != payload.replacement

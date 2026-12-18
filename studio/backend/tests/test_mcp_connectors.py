@@ -2326,3 +2326,45 @@ def test_local_token_update_pins_both_sides_and_preserves_tool_policy(
     assert "new-token" in row["headers_json"] and not row["is_enabled"]
     assert json.loads(row["disabled_tools_json"]) == ["write", "delete"]
     assert not scan()
+
+
+def test_local_provider_matches_previously_saved_endpoint(studio, tmp_path, monkeypatch):
+    from core.inference import mcp_local_configs
+
+    monkeypatch.setattr(mcp_local_configs.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(routes, "stdio_mcp_enabled", lambda: True)
+    url = "https://api.githubcopilot.com/mcp"
+    headers = {"Authorization": "Bearer work"}
+    path = tmp_path / ".cursor/mcp.json"
+    path.parent.mkdir()
+    entries = {
+        "work": {"url": url, "headers": headers},
+        "personal": {"url": url, "headers": {"Authorization": "Bearer personal"}},
+        "custom": {"url": url + "?team=one", "headers": headers},
+    }
+    path.write_text(json.dumps({"mcpServers": entries}))
+
+    def scan():
+        return {
+            card["name"]: card["revision"]
+            for card in routes.list_local_mcp_servers(current_subject = "u")
+            if card["source"] == "cursor"
+        }
+
+    revision = scan()["work"]
+    _add(display_name = "work", url = url, headers = headers)
+    assert set(scan()) == {"personal", "custom"}
+
+    async def probe(*args):
+        return routes.McpServerProbeResult(ok = True)
+
+    monkeypatch.setattr(routes, "_test_server", probe)
+    payload = routes.McpLocalImportRequest(source = "cursor", names = ["work"], revision = revision)
+    result = asyncio.run(routes.import_local_mcp_servers(payload, current_subject = "u"))
+    assert result.skipped == ["work"] and not result.created
+    assert len(mcp_servers_db.list_servers()) == 1
+
+    entries["work"]["headers"] = {"Authorization": "Bearer rotated"}
+    path.write_text(json.dumps({"mcpServers": entries}))
+    cards = routes.list_local_mcp_servers(current_subject = "u")
+    assert next(item for item in cards if item["name"] == "work")["replacement"]
