@@ -1037,7 +1037,6 @@ class TrainingStartRequest(BaseModel):
             "them, 'off' keeps compiled blocks without graphs"
         ),
     )
-    # Unset (or 0) keeps the trainer default: no smoothing, no embedding noise.
     label_smoothing_factor: Optional[float] = Field(
         None,
         ge = 0,

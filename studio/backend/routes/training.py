@@ -1537,7 +1537,6 @@ def _core_lora_precision_refusal(choice: str) -> Optional[str]:
 
 
 def _validate_regularizers(request: TrainingStartRequest) -> None:
-    """Label smoothing and NEFTune reach the supervised (SFT / CPT) trainers only; refuse them elsewhere."""
     active = [
         name
         for name, value in (

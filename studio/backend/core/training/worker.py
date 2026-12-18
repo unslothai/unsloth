@@ -4523,7 +4523,7 @@ _TRAINING_ENV_TOGGLES = (
 )
 
 
-# Core reads UNSLOTH_BLOCK_CUDAGRAPHS per run; "auto" leaves the user's environment / Unsloth's auto mode.
+# "auto" sets nothing, so a user-set UNSLOTH_BLOCK_CUDAGRAPHS or Unsloth's auto mode applies.
 _BLOCK_CUDA_GRAPHS_ENV = {"on": "1", "off": "0"}
 
 

@@ -5708,7 +5708,6 @@ class UnslothTrainer:
                     fields = getattr(DiffusionConfig, "__dataclass_fields__", {})
                     diffusion_args = {k: v for k, v in config_args.items() if k in fields}
                     if diffusion_args.pop("label_smoothing_factor", None):
-                        # The denoising objective is not a next-token cross entropy.
                         logger.warning(
                             "Text-diffusion model: label smoothing does not apply; ignored\n"
                         )

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""label_smoothing_factor, neftune_noise_alpha and block_cuda_graphs reach Unsloth from the start request."""
-
 from __future__ import annotations
 
 import contextlib
@@ -130,9 +128,6 @@ def _sft_config_args(trainer, tmp_path, monkeypatch, **extra):
     return captured
 
 
-# --- label smoothing / NEFTune ------------------------------------------------------------------
-
-
 def test_regularizers_reach_the_sft_config(trainer, tmp_path, monkeypatch):
     args = _sft_config_args(trainer, tmp_path, monkeypatch, **REGULARIZERS)
     assert {k: args.get(k) for k in REGULARIZERS} == REGULARIZERS
@@ -248,7 +243,6 @@ def test_route_admits_regularizers_on_supervised_runs():
     assert _route_refusal(**REGULARIZERS) is None
     assert _route_refusal(training_type = "Continued Pretraining", **REGULARIZERS) is None
     assert _route_refusal(is_dataset_image = True, label_smoothing_factor = 0.1) is None
-    # Unset never refuses, even where the regularizers do not apply.
     assert _route_refusal(mlx = True) is None
     assert _route_refusal(is_embedding = True, neftune_noise_alpha = 0) is None
 
@@ -293,7 +287,6 @@ def test_openai_batcher_skips_runs_with_the_new_settings():
         patch("core.training.training.should_use_mlx_training_backend", return_value = False),
         patch("core.training.multi_lora_trainer.embedding_targets", return_value = False),
     ):
-        # The plain twin batches, so each refusal below comes from the new settings.
         assert openai_fine_tuning._batchable(_req(**base)) is True
         assert openai_fine_tuning._batchable(_req(**base, block_cuda_graphs = "auto")) is True
         for kw in (
@@ -307,15 +300,12 @@ def test_openai_batcher_skips_runs_with_the_new_settings():
     assert 'request.block_cuda_graphs == "auto"' in source
 
 
-# --- block CUDA graphs --------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     "choice, preset, expected",
     [
         ("auto", None, None),
         (None, None, None),
-        ("auto", "1", "1"),  # auto leaves the user's own environment alone
+        ("auto", "1", "1"),
         ("on", None, "1"),
         ("off", None, "0"),
         ("off", "1", "0"),
@@ -334,7 +324,6 @@ def test_block_cuda_graphs_env(monkeypatch, choice, preset, expected):
 
 
 def test_block_cuda_graphs_env_values_match_unsloth():
-    # Unsloth's _cudagraph_mode: "1" on, unset / "auto" decided per run, anything else off.
     from core.training import worker
     assert worker._BLOCK_CUDA_GRAPHS_ENV == {"on": "1", "off": "0"}
 
@@ -348,8 +337,6 @@ def test_worker_applies_block_cuda_graphs_before_unsloth_loads():
 
 
 class _FakeWhisperProcessor:
-    """Pads like WhisperProcessor: features stacked, label ids padded with an attention mask."""
-
     class _Features:
         def pad(
             self,
@@ -401,13 +388,11 @@ def _whisper_batch(**kw):
 
 
 def test_whisper_collator_builds_decoder_inputs_for_label_smoothing():
-    # The label smoother pops labels before the forward; Whisper then needs decoder inputs from the batch.
     shift = pytest.importorskip("transformers.models.whisper.modeling_whisper").shift_tokens_right
     plain = _whisper_batch()
     assert "decoder_input_ids" not in plain
     batch = _whisper_batch(decoder_inputs_from_labels = True, pad_token_id = 7)
     assert batch["labels"].tolist() == plain["labels"].tolist() == [[5, 6, 7], [8, -100, -100]]
-    # Byte equal to what Whisper's forward builds from labels with the model's pad / start ids.
     assert batch["decoder_input_ids"].tolist() == shift(batch["labels"], 7, 50).tolist()
     assert batch["decoder_input_ids"].tolist() == [[50, 5, 6], [50, 8, 7]]
     assert _whisper_batch(decoder_inputs_from_labels = True)["decoder_input_ids"].tolist()[1] == [
