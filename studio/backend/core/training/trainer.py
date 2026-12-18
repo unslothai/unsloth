@@ -6053,7 +6053,8 @@ class UnslothTrainer:
             )
             eval_mapped = eval_mapped.select(range(GRPO_EVAL_MAX_PROMPTS))
         n = len(mapped)
-        detail = f"prompt column '{prompt_col}'" + (
+        prompt_label = " + ".join(prompt_col) if isinstance(prompt_col, tuple) else prompt_col
+        detail = f"prompt column '{prompt_label}'" + (
             f", answer column '{answer_col}'" if answer_col else ", no answer column"
         )
         if eval_mapped is not None:

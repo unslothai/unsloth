@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { onHolidayFrame } from "./frame-clock.ts";
+
 export type SnowOptions = {
   color: string;
   still: boolean;
@@ -317,7 +319,7 @@ function loop(
   let w = 0;
   let h = 0;
   let px = 1;
-  let raf = 0;
+  let stop: (() => void) | null = null;
   let last = 0;
   const start = performance.now() - Math.random() * 60_000;
   const frameMs = 1000 / FPS;
@@ -329,18 +331,18 @@ function loop(
     }
   };
   const tick = (now: number) => {
-    raf = 0;
     if (document.hidden || opts.still) {
+      stop?.();
+      stop = null;
       return;
     }
     if (now - last >= frameMs - 1) {
       paint(now);
     }
-    raf = requestAnimationFrame(tick);
   };
   const run = () => {
-    if (!(raf || document.hidden || opts.still)) {
-      raf = requestAnimationFrame(tick);
+    if (!(stop || document.hidden || opts.still)) {
+      stop = onHolidayFrame(tick);
     }
   };
   const resize = () => {
@@ -366,8 +368,8 @@ function loop(
       run();
     },
     destroy() {
-      cancelAnimationFrame(raf);
-      raf = 0;
+      stop?.();
+      stop = null;
       ro.disconnect();
       document.removeEventListener("visibilitychange", run);
       dispose();

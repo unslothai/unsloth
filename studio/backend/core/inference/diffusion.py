@@ -8158,6 +8158,12 @@ class DiffusionBackend:
             logger.info("diffusion.replicas: %s", note)
         if plan is None and key is None:
             return None, ordinals
+        try:
+            from dataclasses import asdict
+            from utils.account_context import current_account
+            load_account = asdict(current_account())
+        except Exception:  # noqa: BLE001
+            load_account = None
         record = card_replicas.LoadReplicas(
             token = -1,
             child_kwargs = card_replicas.child_load_kwargs(begin_args),
@@ -8165,6 +8171,7 @@ class DiffusionBackend:
             measure_key = key,
             note = note,
             measure_cards = measure_cards,
+            load_account = load_account,
         )
         # Automatic placement stays as it is; a replica takes its card back only when one starts.
         return record, ordinals
@@ -8198,6 +8205,7 @@ class DiffusionBackend:
                     restore_card = functools.partial(
                         self._restore_card_after_replica, state = state, primary = record.plan.primary
                     ),
+                    load_account = getattr(record, "load_account", None),
                 )
                 self._card_replica_pool = pool
         if stale is not None:
@@ -10887,6 +10895,19 @@ class DiffusionBackend:
                 declared_sizes,
                 hf_token,
             )
+            if revision and os.environ.get("UNSLOTH_DIFFUSION_CHECK_PINNED_REF", "1") != "0":
+                reusable.update(
+                    name
+                    for name in missing
+                    if self._hub_file_is_cached(
+                        repo,
+                        name,
+                        revision,
+                        declared_sizes.get(name),
+                        roots = (live,),
+                        pinned_only = True,
+                    )
+                )
             if checkpoint:
                 missing_checkpoints.add(repo)
             if hosted_denoiser:
@@ -11060,12 +11081,20 @@ class DiffusionBackend:
                 found.add(name)
             return found
 
-        live = _hits(roots[0])
-        if live == wanted:
+        for root in roots:
+            hits = _hits(root)
+            if not hits:
+                continue
+            if hits != wanted:
+                return set()
+            # A repo-id load reads refs/main, which a by-SHA download leaves behind; one ref per root.
+            if os.environ.get("UNSLOTH_DIFFUSION_CHECK_PINNED_REF", "1") != "0":
+                if not DiffusionBackend._hub_file_is_cached(
+                    repo_id, files[0], revision, roots = (root,)
+                ):
+                    return set()
             return wanted
-        if live:
-            return set()
-        return wanted if _hits(roots[1]) == wanted else set()
+        return set()
 
     @staticmethod
     def _reusable_from_older_snapshot(
@@ -11145,8 +11174,10 @@ class DiffusionBackend:
         revision: Optional[str] = None,
         expected_size: Optional[int] = None,
         roots: Optional[tuple[Optional[str], ...]] = None,
+        *,
+        pinned_only: bool = False,
     ) -> bool:
-        """Network-free; a pinned miss proves nothing; a hit must match the declared size, be a real file, and be the path the unpinned main ref resolves to."""
+        """Require a usable main ref to skip staging. Only the transfer estimate can count an unpublished pin."""
         try:
             from huggingface_hub import try_to_load_from_cache
 
@@ -11165,6 +11196,10 @@ class DiffusionBackend:
                 except OSError:
                     return False
 
+            if pinned_only:
+                return bool(revision) and any(
+                    sound(value) for root in search if (value := hit(root, revision))
+                )
             unpinned = [(root, value) for root in search if (value := hit(root, None))]
             if revision is None:
                 return any(sound(value) for _root, value in unpinned)
@@ -13410,6 +13445,13 @@ class DiffusionBackend:
                                     _base_local_dir or fetch_base,
                                     prequant_scheme = pipeline_seed_scheme,
                                     prequant_path_override = transformer_prequant_path,
+                                    native_resident_act = (
+                                        native_resident_act
+                                        if native_resident_act is not None
+                                        and not _pipeline_prequant_skipped
+                                        and plan_keeps_transformer_resident(plan)
+                                        else None
+                                    ),
                                     prequant_base_repo = base,
                                     text_encoders_replaced = tuple(_te_replaced or ())
                                     + tuple(_image_cast_cached(_cast_cands, _fp16_variant))
@@ -13988,11 +14030,18 @@ class DiffusionBackend:
                                     finally:
                                         self._stop_load_prefetch()
                                     if _cast_missed:
-                                        from .diffusion_cast_cache import defer_writes
+                                        from .diffusion_cast_cache import defer_writes, render_turn
 
                                         # Names only: the write reads the live tensors once the load is published.
                                         pending_cast_write = defer_writes(
-                                            pipe, _cast_missed, logger = logger
+                                            pipe,
+                                            _cast_missed,
+                                            logger = logger,
+                                            device_turn = render_turn(
+                                                self._generate_lock,
+                                                wait = self._te_restore_busy,
+                                                give_up = lambda: self._teardown_waiters > 0,
+                                            ),
                                         )
                                     if fam.single_file_is_pipeline:
                                         # Staged copy omits v_pred/ztsnr; read header from Hub.
@@ -21892,7 +21941,9 @@ class DiffusionBackend:
         ]
         for event in events:
             event.set()
-        return bool(events)
+        replica_pool = getattr(self, "_card_replica_pool", None)
+        replica_hit = bool(replica_pool is not None and replica_pool.cancel_waiting(account))
+        return bool(events or replica_hit)
 
     def stop_waiting_work(self, account: Optional[str] = None) -> bool:
         with self._generation_cancel_lock:
@@ -21908,9 +21959,11 @@ class DiffusionBackend:
         """Live per-step progress for an in-flight generation (lock-free read)."""
         gen = self._gen
         if gen is None or gen.total_steps <= 0:
+            pool = getattr(self, "_card_replica_pool", None)
             return {
-                # A render on a card replica has no step feed here but still runs.
-                "active": bool(getattr(self, "_replica_generate_cancels", None)),
+                # A render on a card replica (or waiting in its line) has no step feed here but still runs.
+                "active": bool(getattr(self, "_replica_generate_cancels", None))
+                or bool(pool is not None and pool.has_waiting()),
                 "step": 0,
                 "total_steps": 0,
                 "fraction": 0.0,
@@ -22014,9 +22067,20 @@ class DiffusionBackend:
                     from hub.services.models.account_access import require_resident_control
 
                     # Authorize before changing either cancellation event.
+                    replica_pool = getattr(self, "_card_replica_pool", None)
                     if (
-                        self._active_generate_cancel is not None
-                        and self._active_generate_account != expected_account
+                        (
+                            self._active_generate_cancel is not None
+                            and self._active_generate_account != expected_account
+                        )
+                        or any(
+                            account not in (None, expected_account)
+                            for account in getattr(self, "_replica_generate_cancels", {}).values()
+                        )
+                        or (
+                            replica_pool is not None
+                            and replica_pool.has_foreign_waiting(expected_account)
+                        )
                     ):
                         raise GpuBusyForAnotherAccountError(DIFFUSION, 1)
                     require_resident_control(DIFFUSION, getattr(self._state, "repo_id", None))
@@ -23119,4 +23183,11 @@ def get_diffusion_backend() -> DiffusionBackend:
 def generation_in_flight() -> bool:
     """Read the active-generation marker without constructing or locking the backend."""
     backend = _diffusion_backend
-    return backend is not None and backend._gen is not None
+    if backend is None:
+        return False
+    pool = getattr(backend, "_card_replica_pool", None)
+    return (
+        backend._gen is not None
+        or bool(getattr(backend, "_replica_generate_cancels", None))
+        or bool(pool is not None and pool.has_waiting())
+    )

@@ -7536,10 +7536,12 @@ from core.inference.tool_call_parser import (
     _STREAM_NAMED_CALL,
     _STREAM_NONCALL_MARKERS,
     _STREAM_PLAIN_ARGS,
+    _STREAM_XML_PREFIX,
+    _STREAM_XML_TOOL_CALL,
     _stream_args_until,
+    _stream_function_pos,
     _stream_plain_args_until,
 )
-from core.inference.tool_call_parser import _STREAM_FUNCTION_MARKER as _DISPLAY_FUNCTION_MARKER
 
 _TOOL_XML_RE = _re.compile(
     # Closed <function=...> arm first so a literal </function> in a value does not leak.
@@ -7983,7 +7985,13 @@ class _StreamingDisplayStrip:
         gemma_from = self._gemma_from
         for sentinel in _DISPLAY_NON_PARAM:
             if sentinel == "<function":
-                if _DISPLAY_FUNCTION_MARKER.search(text, start) is not None:
+                if _stream_function_pos(text, start) >= 0:
+                    return True
+            elif sentinel == "<tool_call" and _STREAM_XML_PREFIX:
+                if _STREAM_XML_TOOL_CALL.search(text, start) is not None:
+                    return True
+            elif sentinel == "</tool_call" and _STREAM_XML_PREFIX:
+                if text.find("</tool_call>", start) >= 0:
                     return True
             elif sentinel == "<｜" and _STREAM_NONCALL_MARKERS:
                 if text.find(_DEEPSEEK_TOOL_PREFIX, start) >= 0:

@@ -10870,6 +10870,54 @@ def _two_cache_roots(monkeypatch, tmp_path):
     return live, other
 
 
+@pytest.mark.parametrize("case", ["stale", "published", "partial", "disabled"])
+def test_flux3_plan_checks_main_before_skipping_pinned_weights(monkeypatch, tmp_path, case):
+    from huggingface_hub import try_to_load_from_cache
+
+    switch = "UNSLOTH_DIFFUSION_CHECK_PINNED_REF"
+    monkeypatch.delenv(switch, raising = False)
+    if case == "disabled":
+        monkeypatch.setenv(switch, "0")
+    live, _ = _two_cache_roots(monkeypatch, tmp_path)
+    repo = "unsloth/flux-3-image-klein-FP8"
+    index = "modular_model_index.json"
+    dit = "flux-3-image-klein-INT8-ConvRot.safetensors"
+    te = "flux-3-image-klein-text_encoder-INT8-ConvRot.safetensors"
+    stale, pinned = "a" * 40, "b" * 40
+    sizes = {index: 2, "vae/config.json": 2, te: 128, dit: 256}
+    _fake_hf_api_with_shas(
+        monkeypatch, {repo: ([_FakeSibling(n, size) for n, size in sizes.items()], pinned)}
+    )
+    monkeypatch.setattr("core.inference.diffusion_compat._hub_revision", lambda *a, **k: None)
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "_te_prequant_plan_files",
+        staticmethod(lambda *a, **k: {"text_encoder": (repo, [(te, sizes[te])])}),
+    )
+    monkeypatch.setattr(
+        DiffusionBackend, "_pipeline_planned_denoiser_scheme", lambda *a, **k: "int8"
+    )
+    monkeypatch.setattr(
+        DiffusionBackend, "_dit_prequant_plan_source", lambda *a, **k: (repo, dit, sizes[dit])
+    )
+    for name, size in sizes.items():
+        if case != "partial" or name != dit:
+            _seed_cache_file(live, repo, name, pinned, size = size)
+    if case != "published":
+        _seed_cache_file(live, repo, index, stale, size = 2)
+
+    plan = DiffusionBackend().download_plan(repo, model_kind = "pipeline", memory_verdict = False)
+    assert not plan["plan_failed"]
+    assert plan["total_bytes"] == (sizes[dit] if case == "partial" else 0)
+    if case in ("published", "disabled"):
+        assert plan["entries"] == []
+    else:
+        (entry,) = plan["entries"]
+        assert entry["repo_id"] == repo and entry["hosted_denoiser"] and entry["checkpoint"]
+        assert set(entry["files"]) == set(sizes)
+        assert try_to_load_from_cache(repo, dit, cache_dir = live) is None
+
+
 def test_files_already_cached_needs_a_revision_to_drop_anything(monkeypatch, tmp_path):
     """No commit, no verdict: try_to_load_from_cache would otherwise resolve the cache's OWN
     refs/main, stale on a republished repo, and the loader would pull the new blob outside the
@@ -13974,6 +14022,43 @@ def test_auto_on_rdna_runs_compiled_w8a8_for_a_measured_family(fake_runtime, tmp
     assert status["transformer_quant"] == "int8"
     assert status["speed_mode"] == "default"
     backend.unload()
+
+
+@pytest.mark.parametrize(
+    "repo, request_quant",
+    [("Qwen/Qwen-Image-2.1-Turbo", "auto"), ("unsloth/Krea-2-Turbo", "int8")],
+)
+def test_rdna_prefetch_receives_resident_build_policy(
+    fake_runtime, tmp_path, monkeypatch, repo, request_quant
+):
+    from core.inference import diffusion as dmod
+    from core.inference import diffusion_native_cache as nc
+    from core.inference import diffusion_rocm_compile as rc
+    from core.inference import rocm_bf16
+
+    diffusers = sys.modules["diffusers"]
+    diffusers.QwenImage21Pipeline = diffusers.Krea2Pipeline = _FakePipeline
+    diffusers.QwenImage21Transformer2DModel = diffusers.Krea2Transformer2DModel = _FakeTransformer
+    backend = DiffusionBackend()
+    _stub_rdna_w8a8_host(backend, monkeypatch)
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda *a: True)
+    monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda *a: "gfx1151")
+    monkeypatch.setattr(rc, "rocm_block_compile_known", lambda *a: True)
+    monkeypatch.setattr(rc, "rocm_block_compile_works", lambda *a: True)
+    monkeypatch.delenv(nc.RESIDENT_CACHE_ENV, raising = False)
+    monkeypatch.setattr(dmod, "load_krea2_pipeline", lambda *a, **kw: _FakePipe())
+    seen = []
+    monkeypatch.setattr(
+        dmod, "start_load_prefetch", lambda *a, **kw: seen.append(kw.get("native_resident_act"))
+    )
+    backend.load_pipeline(
+        repo,
+        model_kind = "pipeline",
+        _base_local_dir = str(tmp_path),
+        transformer_quant = request_quant,
+    )
+    backend.unload()
+    assert seen == [True]
 
 
 def test_auto_on_rdna_kill_switch_keeps_bf16(fake_runtime, tmp_path, monkeypatch):

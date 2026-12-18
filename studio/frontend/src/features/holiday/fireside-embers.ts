@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { onHolidayFrame } from "./frame-clock.ts";
+
 export type Embers = { destroy: () => void };
 
 type Ember = {
@@ -158,11 +160,9 @@ export function createEmbers(
   let nextCrack = rand(1.5, 4);
   let seeded = false;
   let last = performance.now();
-  let raf = 0;
   let lastDraw = 0;
 
   const frame = (now: number) => {
-    raf = requestAnimationFrame(frame);
     if (now - lastDraw < 1000 / FPS - 1) {
       return;
     }
@@ -278,11 +278,11 @@ export function createEmbers(
       return e.y > -10;
     });
   };
-  raf = requestAnimationFrame(frame);
+  const stop = onHolidayFrame(frame);
 
   return {
     destroy: () => {
-      cancelAnimationFrame(raf);
+      stop();
       observer.disconnect();
       canvas.remove();
     },
