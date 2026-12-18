@@ -3565,6 +3565,53 @@ def grpo_trainer__generate_single_turn(function_name, function):
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__generate_single_turn)
 
 
+def _unsloth_prompt_no_padding_kwargs(processing_class):
+    """apply_chat_template kwargs that keep a processor from padding a batch of prompts.
+
+    Some processors pad text by default (Gemma 4: text_kwargs padding=True), so TRL 1.19 / 1.20's _tokenize_prompts
+    gets shorter prompts back with pad tokens, which then count as prompt tokens (prompt_mask 1) for generation and the
+    policy / reference log-probs. transformers 5 takes processor kwargs in `processor_kwargs` (a bare `padding` is
+    still honoured but warns on every call); tokenizers and older processors take `padding`."""
+    import inspect as _inspect
+
+    try:
+        from transformers import ProcessorMixin as _ProcessorMixin
+    except Exception:
+        _ProcessorMixin = ()
+    if isinstance(processing_class, _ProcessorMixin):
+        try:
+            if (
+                "processor_kwargs"
+                in _inspect.signature(type(processing_class).apply_chat_template).parameters
+            ):
+                return {"processor_kwargs": {"padding": False}}
+        except (TypeError, ValueError):
+            pass
+    return {"padding": False}
+
+
+def grpo_trainer__tokenize_prompts(function_name, function):
+    """TRL 1.19 / 1.20 `_tokenize_prompts`: tokenize each prompt unpadded, as TRL main does. A no-op on TRL versions
+    without these lines (older ones pad and keep the attention mask; newer ones already pass padding=False)."""
+    if function_name != "_tokenize_prompts":
+        return function
+    function = function.replace(
+        '**({"padding": True} if needs_padding_workaround else {}),',
+        '**({"padding": True} if needs_padding_workaround else _unsloth_prompt_no_padding_kwargs(self.processing_class)),',
+    )
+    function = function.replace(
+        'self.processing_class(text=prompts, return_tensors=None)["input_ids"]',
+        'self.processing_class(text=prompts, return_tensors=None, padding=False)["input_ids"]',
+    )
+    return function
+
+
+RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__tokenize_prompts)
+RL_FUNCTIONS["rloo_trainer"].append(grpo_trainer__tokenize_prompts)
+RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_prompt_no_padding_kwargs))
+RL_PRE_ITEMS["rloo_trainer"].append(inspect.getsource(_unsloth_prompt_no_padding_kwargs))
+
+
 def _unsloth_grpo_completion_limit(trainer):
     """Name and value of the length limit used for clipping and the corresponding warning."""
     args = getattr(trainer, "args", None)
