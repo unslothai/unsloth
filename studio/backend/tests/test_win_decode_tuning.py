@@ -14,7 +14,7 @@ import pytest
 from core.inference import llama_cpp as L
 from utils import subprocess_compat as SC
 
-WIN = dict(platform = "win32", backend = "cuda", full_offload = True, n_gpus = 1)
+WIN = dict(platform="win32", backend="cuda", full_offload=True, n_gpus=1)
 
 
 def keepalive(env, **over):
@@ -41,16 +41,16 @@ def test_keepalive_non_off_values_keep_default(value):
 @pytest.mark.parametrize(
     "over",
     [
-        dict(platform = "linux"),
-        dict(platform = "darwin"),
-        dict(backend = "vulkan"),
-        dict(backend = "rocm"),
-        dict(backend = "sycl"),
-        dict(backend = "unified"),
-        dict(backend = "metal"),
-        dict(full_offload = False),
-        dict(n_gpus = 0),
-        dict(n_gpus = 2),
+        dict(platform="linux"),
+        dict(platform="darwin"),
+        dict(backend="vulkan"),
+        dict(backend="rocm"),
+        dict(backend="sycl"),
+        dict(backend="unified"),
+        dict(backend="metal"),
+        dict(full_offload=False),
+        dict(n_gpus=0),
+        dict(n_gpus=2),
     ],
 )
 def test_keepalive_gates(over):
@@ -85,27 +85,27 @@ def test_keepalive_wired_inside_windows_full_offload_block():
 
 @pytest.mark.parametrize("platform", ["linux", "darwin", "cygwin"])
 def test_no_power_throttle_only_windows(platform):
-    assert L._win_no_power_throttle_wanted({}, platform = platform) is False
+    assert L._win_no_power_throttle_wanted({}, platform=platform) is False
 
 
 def test_no_power_throttle_default_and_switch(monkeypatch):
     assert L._WIN_NO_POWER_THROTTLE_DEFAULT is False
-    assert L._win_no_power_throttle_wanted({}, platform = "win32") is False
+    assert L._win_no_power_throttle_wanted({}, platform="win32") is False
     assert (
-        L._win_no_power_throttle_wanted({L._WIN_NO_POWER_THROTTLE_ENV: "1"}, platform = "win32")
+        L._win_no_power_throttle_wanted({L._WIN_NO_POWER_THROTTLE_ENV: "1"}, platform="win32")
         is True
     )
     monkeypatch.setattr(L, "_WIN_NO_POWER_THROTTLE_DEFAULT", True)
-    assert L._win_no_power_throttle_wanted({}, platform = "win32") is True
+    assert L._win_no_power_throttle_wanted({}, platform="win32") is True
     for v in ("0", "off", "false", "no"):
         assert (
-            L._win_no_power_throttle_wanted({L._WIN_NO_POWER_THROTTLE_ENV: v}, platform = "win32")
+            L._win_no_power_throttle_wanted({L._WIN_NO_POWER_THROTTLE_ENV: v}, platform="win32")
             is False
         )
     monkeypatch.setattr(L, "_WIN_NO_POWER_THROTTLE_DEFAULT", False)
-    assert L._win_no_power_throttle_wanted({}, platform = "win32") is False
+    assert L._win_no_power_throttle_wanted({}, platform="win32") is False
     assert (
-        L._win_no_power_throttle_wanted({L._WIN_NO_POWER_THROTTLE_ENV: "1"}, platform = "win32")
+        L._win_no_power_throttle_wanted({L._WIN_NO_POWER_THROTTLE_ENV: "1"}, platform="win32")
         is True
     )
 
@@ -114,7 +114,7 @@ def test_no_power_throttle_child_calls_helper_on_windows(monkeypatch):
     calls = []
     monkeypatch.setattr(L.sys, "platform", "win32")
     monkeypatch.setattr(L, "_windows_disable_power_throttling", lambda p: calls.append(p) or 0x5)
-    proc = types.SimpleNamespace(pid = 42)
+    proc = types.SimpleNamespace(pid=42)
     assert L._win_no_power_throttle_child(proc, {L._WIN_NO_POWER_THROTTLE_ENV: "1"}) == 0x5
     assert L._win_no_power_throttle_child(proc, {}) == 0
     assert calls == [proc]
@@ -131,7 +131,7 @@ def test_no_power_throttle_child_never_raises(monkeypatch):
     monkeypatch.setattr(L, "_windows_disable_power_throttling", boom)
     assert (
         L._win_no_power_throttle_child(
-            types.SimpleNamespace(pid = 1), {L._WIN_NO_POWER_THROTTLE_ENV: "1"}
+            types.SimpleNamespace(pid=1), {L._WIN_NO_POWER_THROTTLE_ENV: "1"}
         )
         == 0
     )
@@ -142,7 +142,7 @@ def test_no_power_throttle_child_off_windows_is_noop(monkeypatch):
     monkeypatch.setattr(
         L, "_windows_disable_power_throttling", lambda p: pytest.fail("called off Windows")
     )
-    assert L._win_no_power_throttle_child(types.SimpleNamespace(pid = 1), {}) == 0
+    assert L._win_no_power_throttle_child(types.SimpleNamespace(pid=1), {}) == 0
 
 
 def test_both_llama_server_spawns_opt_out():
@@ -159,7 +159,7 @@ def test_both_llama_server_spawns_opt_out():
 
 def test_helper_off_windows_returns_zero(monkeypatch):
     monkeypatch.setattr(SC.sys, "platform", "linux")
-    assert SC.windows_disable_power_throttling(types.SimpleNamespace(_handle = 1)) == 0
+    assert SC.windows_disable_power_throttling(types.SimpleNamespace(_handle=1)) == 0
 
 
 class _FakeKernel32:
@@ -184,8 +184,8 @@ class _FakeKernel32:
 def test_helper_masks_on_windows(monkeypatch, accept, want):
     k32 = _FakeKernel32(accept)
     monkeypatch.setattr(SC.sys, "platform", "win32")
-    monkeypatch.setattr(ctypes, "WinDLL", lambda name, use_last_error = False: k32, raising = False)
-    assert SC.windows_disable_power_throttling(types.SimpleNamespace(_handle = 1234)) == want
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name, use_last_error=False: k32, raising=False)
+    assert SC.windows_disable_power_throttling(types.SimpleNamespace(_handle=1234)) == want
     from ctypes import wintypes
 
     # ProcessPowerThrottling, version 1, both bits, state 0; 12 bytes on Windows (ULONG is 8 bytes on LP64 hosts)
@@ -197,3 +197,15 @@ def test_helper_masks_on_windows(monkeypatch, accept, want):
 def test_helper_without_handle(monkeypatch):
     monkeypatch.setattr(SC.sys, "platform", "win32")
     assert SC.windows_disable_power_throttling(object()) == 0
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="real SetProcessInformation call")
+def test_helper_real_child_on_windows():
+    import subprocess
+
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        assert SC.windows_disable_power_throttling(child) in (0x5, 0x1)
+    finally:
+        child.kill()
+        child.wait()
