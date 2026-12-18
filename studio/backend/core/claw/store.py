@@ -272,6 +272,20 @@ def mark_inbound(ids: list[str], status: str) -> None:
         )
 
 
+def claim_inbound(ids: list[str]) -> list[str]:
+    """Take waiting messages for a turn: only those still queued, so a withdrawal that came first
+    wins. The ids taken, in the given order."""
+    with connect() as conn:
+        return [
+            i
+            for i in ids
+            if conn.execute(
+                "UPDATE claw_inbound SET status = 'running' WHERE id = ? AND status = 'queued'",
+                (i,),
+            ).rowcount
+        ]
+
+
 def requeue_running() -> int:
     """At start-up nothing runs yet: a message a turn had taken but not answered is answered now."""
     with connect() as conn:

@@ -95,9 +95,12 @@ class ChatLane:
             if item.get("threadId") != sent_in:
                 break
             batch.append(item)
+        claimed = await asyncio.to_thread(store.claim_inbound, [item["id"] for item in batch])
+        batch = [item for item in batch if item["id"] in claimed]
+        if not batch:
+            return  # withdrawn meanwhile
         ids = [item["id"] for item in batch]
         origins = sorted({item.get("channel") or "telegram" for item in batch})
-        await asyncio.to_thread(store.mark_inbound, ids, "running")
         self.stop_requested = False
         self.turn_active = True
         self.turn_started = time.monotonic()

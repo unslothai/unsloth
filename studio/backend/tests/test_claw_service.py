@@ -1977,3 +1977,16 @@ async def test_a_message_read_while_the_database_is_busy_is_read_again(claw, mon
     fake.inject_text("are you there?")
     out = await _sent(fake, 0, timeout = 15)
     assert _texts(out) == ["ok"] and not failures
+
+
+@pytest.mark.asyncio
+async def test_a_message_withdrawn_after_the_lane_read_it_is_not_answered(claw):
+    """The lane read the queue, then the owner withdrew the message: the withdrawal wins."""
+    service, script, fake = claw
+    row = store.add_inbound("studio", "studio:late", "never mind", [], sent_at = store.now_ms())
+    queued = store.queued_inbound(service.telegram_binding())
+    assert [item["id"] for item in queued] == [row["id"]]
+    assert store.remove_queued(row["id"]) == "removed"
+    await service.lane.chat_turn(queued)
+    assert script.calls == []
+    assert store.inbound_by_key("studio:late")["status"] == "removed"
