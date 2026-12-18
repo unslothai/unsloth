@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
+"""Hermes-3 exports a ChatML Modelfile and Tulu-3 is not given the Llama-3.1 one."""
+
 import ast
 import importlib.util
 import os
