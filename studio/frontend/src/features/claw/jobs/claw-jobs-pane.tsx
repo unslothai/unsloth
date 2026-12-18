@@ -108,7 +108,8 @@ export function ClawJobsPane(): ReactElement {
     load();
     const timer = window.setInterval(load, 15_000);
     const off = onClawEffect((effect) => {
-      if (effect.kind === "jobsChanged" || effect.kind === "settingsChanged") load();
+      // A turn may have changed the heartbeat checklist with the heartbeat tool.
+      if (effect.kind === "jobsChanged" || effect.kind === "settingsChanged" || effect.kind === "turnFinished") load();
     });
     return () => {
       window.clearInterval(timer);

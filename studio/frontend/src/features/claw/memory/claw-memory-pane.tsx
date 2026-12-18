@@ -4,14 +4,15 @@
 import "@/i18n/en/surfaces";
 import { Alert02Icon, CheckmarkCircle02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactElement, useCallback, useEffect, useState } from "react";
+import { type ReactElement, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { type TranslationKey, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { createWakeDedupe } from "@/lib/wake-dedupe";
 import { ClawApiError, getClawFile, listClawFiles, saveClawFile } from "../api";
-import { useClawStore } from "../store";
+import { onClawEffect, useClawStore } from "../store";
 import type { ClawMemoryFile } from "../types";
 
 const DESCRIPTION_KEYS: Record<string, string> = {
@@ -48,7 +49,7 @@ export function ClawMemoryPane(): ReactElement {
   // The server's reason when the shown file could not be read.
   const [loadFailed, setLoadFailed] = useState<string | null>(null);
   const loadList = useCallback(() => {
-    listClawFiles().then((result) => setFiles(result.files), () => setFiles([]));
+    listClawFiles().then((result) => setFiles(result.files), () => setFiles((current) => current ?? []));
   }, []);
   // Bumped to read the shown file again (after a conflict).
   const [reads, setReads] = useState(0);
@@ -73,11 +74,57 @@ export function ClawMemoryPane(): ReactElement {
       live = false;
     };
   }, [selected, reads]);
+  // The pane as last rendered: a check decides on what is on screen when its answer arrives.
+  const shown = useRef({ selected, opened, draft, state });
+  useLayoutEffect(() => {
+    shown.current = { selected, opened, draft, state };
+  });
+  // Lists the files again and reads the shown one, as a tool, a job or an editor outside Studio
+  // may have written it: shown at once, or under unsaved edits the conflict banner.
+  const sync = useCallback(() => {
+    loadList();
+    const { selected: asked, opened: was } = shown.current;
+    if (was?.name !== asked) return;
+    getClawFile(asked).then(
+      (file) => {
+        const now = shown.current;
+        // Another file picked, or the shown one saved or read again since: this answer is stale.
+        if (now.selected !== asked || now.opened !== was || now.state === "loading" || now.state === "saving") return;
+        if (file.etag === was.etag) return;
+        if (now.draft !== was.text) {
+          setState("conflict");
+          return;
+        }
+        setOpened(file);
+        setDraft(file.text);
+        setError(null);
+        setLoadFailed(null);
+        setState("idle");
+      },
+      () => {},
+    );
+  }, [loadList]);
   useEffect(() => {
     // Opened from a link to a given file: that link is used up.
     useClawStore.setState({ memoryFile: null });
     loadList();
-  }, [loadList]);
+    // Checked again when a turn or a job ends, and on coming back to the window, as Studio
+    // re-reads the loaded models.
+    const off = onClawEffect((effect) => {
+      if (effect.kind === "turnFinished" || effect.kind === "jobsChanged") sync();
+    });
+    const isFreshWake = createWakeDedupe();
+    const onWake = () => {
+      if (!document.hidden && isFreshWake()) sync();
+    };
+    window.addEventListener("focus", onWake);
+    document.addEventListener("visibilitychange", onWake);
+    return () => {
+      off();
+      window.removeEventListener("focus", onWake);
+      document.removeEventListener("visibilitychange", onWake);
+    };
+  }, [loadList, sync]);
   const open = (name: string) => {
     setState("loading");
     setError(null);
