@@ -1012,7 +1012,9 @@ def other_revision_override_key(load_id: str, variant: Optional[str]) -> Optiona
     matches = [
         key
         for key, value in get_model_overrides().items()
-        if isinstance(key, str) and isinstance(value, dict) and _cached_repo_override_identity(key) == identity
+        if isinstance(key, str)
+        and isinstance(value, dict)
+        and _cached_repo_override_identity(key) == identity
     ]
     return matches[0] if len(matches) == 1 else None
 

@@ -15401,7 +15401,9 @@ def test_a_new_cache_revision_still_reads_the_quants_saved_context(monkeypatch):
         {"max_seq_length": 32768},
     )
     assert settings.resolve_override_for_load(new, "unsloth/Qwen4-8B-GGUF", "Q8_0") == (None, {})
-    store[settings.MODEL_OVERRIDES_SETTING_KEY][old.replace("aaa111", "ccc333")] = {"max_seq_length": 8192}
+    store[settings.MODEL_OVERRIDES_SETTING_KEY][old.replace("aaa111", "ccc333")] = {
+        "max_seq_length": 8192
+    }
     settings._invalidate(settings.MODEL_OVERRIDES_SETTING_KEY)
     # Two old revisions disagree: guessing would apply the wrong one.
     assert settings.resolve_override_for_load(new, "unsloth/Qwen4-8B-GGUF", "Q4_K_M") == (None, {})
