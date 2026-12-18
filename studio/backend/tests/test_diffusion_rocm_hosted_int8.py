@@ -353,14 +353,46 @@ def test_planner_keeps_auto_off_the_hosted_file_off_gfx1151(planner_host, monkey
     assert _seed(planner, raw = None) is None
 
 
-def test_auto_route_takes_only_the_gfx1151_measured_rows(eligible):
+def test_auto_route_takes_only_the_gfx1151_measured_rows(eligible, monkeypatch):
     args = dict(kind = "pipeline", speed_mode = None, memory_mode = None, cpu_offload = False)
     assert D._rocm_hosted_int8_route_reason(_fam(), GPU_BF16, None, **args) is not None
     assert D._rocm_hosted_int8_route_reason(_fam(), GPU_BF16, "auto", **args) is not None
-    # Qwen-Image 2.1 has an arch-free AUTO row and a hosted file: AUTO keeps its own build
+    # Qwen-Image 2.1 has an rdna_auto_w8a8 row and a hosted ConvRot file: AUTO seeds it on gfx1151 unless switched off.
+    assert D._rocm_hosted_int8_route_reason(_fam(QWEN21), GPU_BF16, None, **args) is not None
+    monkeypatch.setenv("UNSLOTH_ROCM_IMAGE_HOSTED_INT8_AUTO", "0")
     assert D._rocm_hosted_int8_route_reason(_fam(QWEN21), GPU_BF16, None, **args) is None
+    monkeypatch.delenv("UNSLOTH_ROCM_IMAGE_HOSTED_INT8_AUTO", raising = False)
     for off in (dict(speed_mode = "off"), dict(speed_mode = "eager"), dict(memory_mode = "low_vram")):
         assert D._rocm_hosted_int8_route_reason(_fam(), GPU_BF16, None, **{**args, **off}) is None
+
+
+def test_auto_route_reads_the_zimage_hosted_file_on_gfx1151(eligible, monkeypatch):
+    args = dict(kind = "pipeline", speed_mode = None, memory_mode = None, cpu_offload = False)
+    assert D._rocm_hosted_int8_route_reason(_fam(ZIMAGE), GPU_BF16, None, **args) is not None
+    for off in (dict(speed_mode = "eager"), dict(memory_mode = "low_vram")):
+        assert (
+            D._rocm_hosted_int8_route_reason(_fam(ZIMAGE), GPU_BF16, None, **{**args, **off})
+            is None
+        )
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_RDNA_AUTO_ZIMAGE_W8A8", "0")
+    assert D._rocm_hosted_int8_route_reason(_fam(ZIMAGE), GPU_BF16, None, **args) is None
+    assert D._rocm_hosted_int8_route_reason(_fam(ZIMAGE), GPU_BF16, "int8", **args) is not None
+    assert D._rocm_hosted_int8_route_reason(_fam(), GPU_BF16, None, **args) is not None
+
+
+@pytest.mark.parametrize(
+    "pair, planned",
+    [(ZIMAGE, False), (("Tongyi-MAI/Z-Image", "z-image"), False), (FLUX3, False), (QWEN21, True)],
+)
+def test_auto_starts_the_quantise_probe_early_only_for_quantise_at_load_rows(
+    rocm, monkeypatch, pair, planned
+):
+    from core.inference import rocm_bf16 as rb
+
+    monkeypatch.setattr(rb, "is_rocm_torch", lambda _torch: True)
+    monkeypatch.setattr(D, "dense_transformer_supported", lambda target: False)
+    kwargs = dict(transformer_quant = None, memory_mode = None, cpu_offload = False, speed_mode = None)
+    assert D._rdna_w8a8_quantise_planned(_fam(pair), kwargs, lambda: GPU_BF16) is planned
 
 
 def test_planner_kill_switch(planner_host, monkeypatch):

@@ -800,6 +800,19 @@ def assert_video_precision_available(
             )
         if shortfall is not None:
             raise RuntimeError(shortfall)
+    if getattr(fam, "name", None) == "minimax-h3" and model_kind in ("pipeline", "single_file"):
+        # The generate-time host-RAM floor never reads the resolution: a host below it would load, then refuse
+        # every render. Refuse before the eviction and the pull instead, on the devices that check runs on.
+        with diffusion_device_scope(gpu_ordinal):
+            target = (
+                resolve_diffusion_device_target()
+                if gpu_ordinal is None
+                else resolve_diffusion_device_target(ordinal = gpu_ordinal)
+            )
+        shortfall = _h3_preload_host_shortfall(target)
+        if shortfall is not None:
+            logger.error("video.h3_host_ram: refusing load: %s", shortfall)
+            raise RuntimeError(shortfall)
     if getattr(fam, "name", None) == "ltx-2.5" and model_kind == "pipeline":
         # Refuse before eviction / pull / worker start: a host short of RAM is OOM-killed mid-load.
         with diffusion_device_scope(gpu_ordinal):
@@ -1455,6 +1468,25 @@ def h3_fp16_host_shortfall(
         f"VAEs {sizes[2] * scale:.1f}) that must sit in system RAM, which has {host_mib / 953.674:.0f} GB. "
         "Load the MiniMax-H3 GGUF build instead, or use a bfloat16 GPU (NVIDIA Ampere or newer)."
     )
+
+
+def _h3_preload_host_shortfall(target: Any) -> Optional[str]:
+    """``h3_diffusers_preload_host_shortfall`` where the generate-time host check runs (an accelerator whose torch
+    module has ``mem_get_info``), else None; never raises."""
+    try:
+        import torch
+
+        device = getattr(target, "device", None)
+        if not device or device == "cpu":
+            return None
+        device_module = getattr(torch, torch.device(device).type, None)
+        if device_module is None or not hasattr(device_module, "mem_get_info"):
+            return None
+        from .video_minimax_h3 import h3_diffusers_preload_host_shortfall
+
+        return h3_diffusers_preload_host_shortfall()
+    except Exception:  # noqa: BLE001 -- a probe must never refuse a load it cannot size
+        return None
 
 
 def video_transformer_quant_request(
@@ -2643,10 +2675,14 @@ def _plan_total(plan: dict[str, "_PlannedFetch"]) -> Optional[int]:
 
 
 def _reuse_video_snapshot_files(
-    plan: dict[str, _PlannedFetch], base: str, cancel: threading.Event
+    plan: dict[str, _PlannedFetch],
+    logical_repo: str,
+    cancel: threading.Event,
+    *,
+    checkpoint: bool = False,
 ) -> None:
     """Reuse unchanged files before the first fetch advances main; no-symlink caches have no shared blobs to find."""
-    entry = plan.get(_FETCH_BASE)
+    entry = plan.get(_FETCH_CHECKPOINT if checkpoint else _FETCH_BASE)
     if (
         not entry
         or not entry.revision
@@ -2662,7 +2698,7 @@ def _reuse_video_snapshot_files(
         from hub.utils.snapshot_reuse import cached_ref_commit, reuse_unchanged_snapshot_files
 
         root = Path(hub_cache_dir())
-        if root != Path(constants.HF_HUB_CACHE) or entry.repo != _video_listing_repo(base):
+        if root != Path(constants.HF_HUB_CACHE) or entry.repo != _video_listing_repo(logical_repo):
             return
         previous = cached_ref_commit("model", entry.repo, root)
         if not previous or previous == entry.revision or are_symlinks_supported(root):
@@ -2670,7 +2706,9 @@ def _reuse_video_snapshot_files(
         protected = frozenset(
             incomplete_blob_hashes("model", entry.repo, active_only = True, root = root)
         )
-        for role in plan.values():
+        # The checkpoint is fetched first. Its base may still narrow after the LTX header probe.
+        roles = (entry,) if checkpoint else plan.values()
+        for role in roles:
             if role.repo != entry.repo or role.revision not in (None, entry.revision):
                 continue
             for name, digest, size in role.files:
@@ -2683,6 +2721,7 @@ def _reuse_video_snapshot_files(
                     [ExpectedFile(name, size, digest)],
                     hub_cache = root,
                     protected_blob_hashes = protected,
+                    cancel = cancel.is_set,
                 )
     except Exception as exc:  # noqa: BLE001 -- the original Hub pull remains authoritative
         logger.debug("Video snapshot reuse skipped: %s", exc)
@@ -4138,6 +4177,59 @@ def _h3_card_free_bytes(
             return None
         return min(free for free, _total in readings)
     return _h3_card_memory_bytes(device, ordinal, allow_context = allow_context)[0]
+
+
+# 0 keeps every Auto H3 native render on an Apple Silicon Mac offloaded (--offload-to-cpu), as before.
+H3_NATIVE_METAL_RESIDENT_ENV = "UNSLOTH_H3_NATIVE_METAL_RESIDENT"
+
+
+def _h3_metal_unified_free_bytes(credit_bytes: int = 0) -> Optional[int]:
+    """What a resident sd.cpp render can hold on an Apple Silicon Mac running Metal: the host RAM available now (the
+    one unified pool, less sd.cpp's own host overhead), capped at Metal's recommended working set for one process.
+    None off Metal (paravirtual GPU, Intel Mac, another OS), with the kill switch, or when either reading fails."""
+    import sys
+
+    if sys.platform != "darwin":
+        return None
+    if os.environ.get(H3_NATIVE_METAL_RESIDENT_ENV, "").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return None
+    try:
+        from . import sd_cpp_args as _sd_args
+
+        if not _sd_args._runs_on_apple_metal():
+            return None
+        from utils import host_memory
+        from utils.hardware.hardware import _metal_recommended_working_set_bytes
+
+        from .video_minimax_h3 import H3_NATIVE_HOST_OVERHEAD_BYTES
+
+        ram_mib = host_memory.usable_host_ram_mib()
+        working_set = int(_metal_recommended_working_set_bytes(allow_import = False) or 0)
+    except Exception:  # noqa: BLE001 -- an unreadable Mac decides nothing
+        return None
+    if ram_mib is None or working_set <= 0:
+        return None
+    # credit_bytes (a live resident server's weights) is added before the cap: the working set bounds the total.
+    room = (int(ram_mib) << 20) - H3_NATIVE_HOST_OVERHEAD_BYTES + int(credit_bytes)
+    return max(0, min(room, working_set))
+
+
+def _h3_resident_free_bytes(
+    device: Optional[str],
+    ordinal: Optional[int],
+    credit_bytes: int = 0,
+) -> Optional[int]:
+    """Free memory the Auto resident-vs-offloaded H3 native decision compares against, plus credit_bytes: the card's
+    free VRAM, or on Apple Metal (``_h3_card_memory_bytes`` answers CUDA only) the unified-memory room."""
+    if device == "mps":
+        return _h3_metal_unified_free_bytes(credit_bytes)
+    free = _h3_card_free_bytes(device, ordinal)
+    return None if free is None else free + int(credit_bytes)
 
 
 def _h3_split_card_free_bytes(device: Optional[str], split: Any) -> Optional[dict[str, int]]:
@@ -8853,6 +8945,10 @@ class VideoBackend:
                 checkpoint_revision = (
                     checkpoint_plan.revision if checkpoint_plan is not None else None
                 )
+                if not local_files_only and checkpoint_revision:
+                    _reuse_video_snapshot_files(
+                        planned_files, kwargs["repo_id"], cancel_event, checkpoint = True
+                    )
                 checkpoint_local = Path(
                     hf_hub_download_with_xet_fallback(
                         checkpoint_repo,
@@ -8876,6 +8972,7 @@ class VideoBackend:
                         cancel_event = cancel_event,
                         reuse_other_cache_root = True,
                         local_files_only = local_files_only,
+                        gguf_header_delta = True,
                     )
             # LTX-2.3 supplies VAEs/vocoder/connectors; base pull shrinks, recompute estimate.
             ltx23 = False
@@ -8934,7 +9031,7 @@ class VideoBackend:
                                     **self._loading.incomplete_baseline,
                                 }
                                 self._loading.fetch_plan = planned_files
-            if kind == "pipeline" and not local_files_only and planned_files:
+            if not local_files_only and planned_files:
                 _reuse_video_snapshot_files(planned_files, base, cancel_event)
             # Only a pre-cast checkpoint actually on disk earns the dense skip below.
             te_failed: dict = {}
@@ -9830,7 +9927,7 @@ class VideoBackend:
                 _flags, could_be_resident = h3_native_render_flags(
                     native_offload,
                     memory_mode = requested_mode,
-                    free_bytes = _h3_card_free_bytes(native_device, native_ordinal),
+                    free_bytes = _h3_resident_free_bytes(native_device, native_ordinal),
                     need_bytes = resident_need,
                 )
                 if fit.refusal and not could_be_resident and not outgoing_in_process:
@@ -15808,6 +15905,15 @@ class VideoBackend:
                 whole_set_sizes, free_before_placement
             )
             if whole_set_resident:
+                from .video_minimax_h3_vae import place_rocm_decoder_pitch
+
+                place_rocm_decoder_pitch(
+                    getattr(pipe, "vae", None),
+                    device,
+                    speed_mode = h3_vae_speed,
+                    workflow = workflow,
+                    logger = logger,
+                )
                 # If it fits, skip enable_auto_cpu_offload (host RAM); pipe.to is safe at load, not mid-block.
                 _h3_place_whole_set(pipe, device, logger)
                 offload_policy = "none"
@@ -19758,7 +19864,7 @@ class VideoBackend:
         if first_frame or last_frame:
             from .video_minimax_h3 import take_decoded_image
 
-            limits = dict(max_side = 4096, max_pixels = None)
+            limits = dict(max_side = 4096, max_pixels = None, srgb = True)
             first = (
                 take_decoded_image(decoded_images, first_frame, **limits) if first_frame else None
             )
@@ -19927,6 +20033,7 @@ class VideoBackend:
                     item,
                     max_side = H3_REF_IMAGE_SOURCE_MAX_SIDE,
                     max_pixels = H3_REF_IMAGE_SOURCE_MAX_PIXELS,
+                    srgb = True,
                 ),
                 width = width,
                 height = height,
@@ -20236,10 +20343,11 @@ class VideoBackend:
                     and live[2] == tuple(resident_flags)
                     and "--offload-to-cpu" not in live[2]
                 ):
-                    card_free = _h3_card_free_bytes(state.device, state.gpu_ordinal)
-                    free = None if card_free is None else card_free + file_bytes
+                    free = _h3_resident_free_bytes(
+                        state.device, state.gpu_ordinal, credit_bytes = file_bytes
+                    )
                 else:
-                    free = _h3_card_free_bytes(state.device, state.gpu_ordinal)
+                    free = _h3_resident_free_bytes(state.device, state.gpu_ordinal)
             render_flags, render_resident = h3_native_render_flags(
                 runtime.offload_flags,
                 memory_mode = state.memory_mode,

@@ -192,7 +192,8 @@ def _write_video(
     with av.open(str(path), "w") as out:
         stream = out.add_stream("libx264", rate = 24)
         stream.width, stream.height, stream.pix_fmt = w, h, "yuv420p"
-        if rotation:
+        remux = rotation and not hasattr(stream, "set_display_rotation")
+        if rotation and not remux:
             stream.set_display_rotation(rotation)
         audio = (
             out.add_stream("aac", rate = audio_rate, layout = audio_layout) if audio_layout else None
@@ -223,6 +224,31 @@ def _write_video(
                     out.mux(packet)
             for packet in audio.encode():
                 out.mux(packet)
+    if remux:
+        import shutil
+        import subprocess
+
+        ffmpeg = shutil.which("ffmpeg")
+        if ffmpeg is None:
+            pytest.skip("Tagging the display rotation on this PyAV needs ffmpeg")
+        rotated = path.with_name("tagged-" + path.name)
+        subprocess.run(
+            [
+                ffmpeg,
+                "-loglevel",
+                "error",
+                "-y",
+                "-display_rotation",
+                str(rotation),
+                "-i",
+                str(path),
+                "-c",
+                "copy",
+                str(rotated),
+            ],
+            check = True,
+        )
+        return rotated.read_bytes()
     return path.read_bytes()
 
 
@@ -272,6 +298,38 @@ def test_rotation_quarter_turns(rotation, turns):
     pixels = np.arange(2 * 3 * 3, dtype = np.uint8).reshape(2, 3, 3)
     out = VM.rotate_h3_video_frame(Image.fromarray(pixels), rotation)
     assert np.array_equal(np.asarray(out), np.rot90(pixels, k = turns, axes = (0, 1)))
+
+
+@pytest.mark.parametrize(
+    "width,full_range,expected", [(158, False, (214, 104, 20)), (160, True, (202, 105, 31))]
+)
+def test_h3_reference_video_bt709(width, full_range, expected, monkeypatch):
+    import io
+
+    monkeypatch.delenv("UNSLOTH_H3_REF_VIDEO_BT709", raising = False)
+    buf = io.BytesIO()
+    with av.open(buf, "w", format = "mp4") as out:
+        stream = out.add_stream("libx264", rate = 24, options = {"crf": "0"})
+        stream.width, stream.height, stream.pix_fmt = width, 96, "yuv420p"
+        stream.codec_context.colorspace = 1
+        stream.codec_context.color_range = 2 if full_range else 1
+        frame = av.VideoFrame(width, 96, "yuv420p")
+        frame.colorspace = 1
+        frame.color_range = stream.codec_context.color_range
+        # Expected RGB is the BT.709 inverse of these fixed codes, not a snapshot of Studio's output.
+        for plane, code in zip(frame.planes, (120, 80, 180)):
+            plane.update(bytes([code]) * plane.buffer_size)
+        for index in range(48):
+            frame.pts = index
+            for packet in stream.encode(frame):
+                out.mux(packet)
+        for packet in stream.encode():
+            out.mux(packet)
+
+    frames, _, _ = VM.decode_h3_reference_video(buf.getvalue(), decode_audio = False)
+    assert len(frames) == 48
+    for image in frames:
+        np.testing.assert_allclose(image.getpixel((64, 48)), expected, atol = 2)
 
 
 @pytest.mark.parametrize(

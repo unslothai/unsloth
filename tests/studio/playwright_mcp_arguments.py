@@ -224,7 +224,7 @@ def check_connector_sign_in(page, token: str) -> None:
         api(f"/api/mcp/servers/{server_id}", token = token, method = "DELETE")
 
 
-def run(page, launch_log: Path, fixture: Path) -> None:
+def run(page, launch_log: Path, fixture: Path, token: str) -> None:
     step("open /chat with the seeded session")
     page.goto(BASE + "/hub", wait_until = "domcontentloaded")
     page.goto(BASE + "/chat", wait_until = "domcontentloaded")
@@ -460,11 +460,14 @@ def run(page, launch_log: Path, fixture: Path) -> None:
     page.unroute("**/api/mcp/servers/", hold_first_list)
     # Turning it on moves the row up out of More; look it up again wherever it sits now.
     expect(mcp_preset(page)).to_be_enabled(timeout = 10_000)
+    expect(mcp_preset(page).locator("svg")).to_have_count(1)
     mcp_preset(page).click()
-    # A "nothing more may happen" window: the second click must add one PUT and no POST.
-    page.wait_for_timeout(500)
-    assert writes.count("POST") == 1
-    assert writes.count("PUT") == 1
+    expect(mcp_preset(page).locator("svg")).to_have_count(0)
+    servers = api("/api/mcp/servers/", token = token, method = "GET")
+    assert [row["is_enabled"] for row in servers if row["display_name"] == "Unsloth Docs"] == [True]
+
+    page.keyboard.press("Escape")
+    expect(preset).to_be_hidden()
     failed_list = []
 
     def fail_next_list(route):
@@ -475,12 +478,17 @@ def run(page, launch_log: Path, fixture: Path) -> None:
             route.continue_()
 
     page.route("**/api/mcp/servers/", fail_next_list)
-    mcp_preset(page).click()
-    deadline = time.monotonic() + 10
-    while (not failed_list or writes.count("PUT") != 2) and time.monotonic() < deadline:
-        page.wait_for_timeout(50)
-    assert failed_list and writes.count("PUT") == 2
+    with page.expect_response(lambda r: r.url.endswith("/api/mcp/servers/") and r.status == 503):
+        composer.click()
+    expect(mcp_preset(page)).to_be_disabled()
+    page.keyboard.press("Escape")
+    expect(preset).to_be_hidden()
+    composer.click()
     expect(mcp_preset(page)).to_be_enabled()
+    expect(mcp_preset(page).locator("svg")).to_have_count(0)
+    mcp_preset(page).click()
+    expect(mcp_preset(page).locator("svg")).to_have_count(1)
+    assert writes == ["POST"]
     page.get_by_role("menu").first.screenshot(
         path = str(ART / f"fixed-composer-recovers-after-refresh-error-{BROWSER}.png")
     )
@@ -558,7 +566,7 @@ def main() -> int:
         page = context.new_page()
         page.set_default_timeout(15_000)
         try:
-            run(page, launch_log, fixture)
+            run(page, launch_log, fixture, session["access_token"])
             check_connector_sign_in(page, session["access_token"])
         finally:
             page.screenshot(path = str(ART / f"fixed-final-{BROWSER}.png"), full_page = True)

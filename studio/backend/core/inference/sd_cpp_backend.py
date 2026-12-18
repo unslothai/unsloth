@@ -64,7 +64,9 @@ from core.inference.diffusion_families import (
     family_pipeline_class,
     LoadIdentity,
     detect_family_for_pick,
+    format_load_lora_specs,
     load_identity,
+    load_lora_signature,
     family_sd_cpp_supported,
     mirror_repo,
     legacy_source_repo,
@@ -72,6 +74,7 @@ from core.inference.diffusion_families import (
     prefer_ungated_mirror,
     canonical_base,
     named_variant_base,
+    normalize_load_lora_specs,
     resolve_base_repo,
     resolve_local_gguf_child,
     sd_cpp_text_encoder_cached_alternatives,
@@ -3095,6 +3098,7 @@ class _SdState:
     mode: str = "server"
     # Token kept so LoRA adapters selected at generate time can be fetched from the Hub.
     hf_token: Optional[str] = None
+    load_lora_specs: tuple[tuple[str, float], ...] = ()
     resolved: Optional[dict] = None
     # GGUF basename this load committed, since some variants pick their text encoder by filename.
     gguf_filename: Optional[str] = None
@@ -3626,6 +3630,19 @@ _EMBEDDED_GUIDANCE_FAMILIES = ("flux.1", "flux.1-kontext", "flux.2-dev")
 _CFG_MINUS_ONE_FAMILIES = ("z-image", "krea-2")
 
 
+def _qwen_nfc_prompt(state: Any, text: Optional[str]) -> Optional[str]:
+    """sd.cpp's embedded tokenizer skips the NFC step; external tokenizer.json files apply their own."""
+    if not text or state.files.tokenizer or os.environ.get("UNSLOTH_SD_CPP_QWEN_NFC") == "0":
+        return text
+    encoders = getattr(state.family, "sd_cpp_text_encoders", None) or ()
+    # The file name too: MiniMax-H3's Qwen3-VL encoder lives in a repo not named after Qwen.
+    if not any("qwen" in f"{repo}/{file}".lower() for repo, file, _kind in encoders):
+        return text
+    import unicodedata
+
+    return unicodedata.normalize("NFC", text)
+
+
 def _map_guidance(
     fam: DiffusionFamily, guidance: Optional[float]
 ) -> tuple[Optional[float], Optional[float]]:
@@ -4045,7 +4062,7 @@ class SdCppDiffusionBackend:
         transformer_cache_threshold: Optional[float] = None,
         # Accepted for interface parity; native is GGUF-only (router forces diffusers otherwise).
         model_kind: Optional[str] = None,
-        # Diffusers bakes LoRA at load; native applies it per generation, so this selection is ignored.
+        # Native applies LoRA per generation; kept as load_lora_specs so omitted loras on generate keeps them.
         loras: Optional[list[tuple[str, float]]] = None,
         gpu_ids: Optional[list[int]] = None,
         # The ordinal the ROUTE already ranked, so the preflight and the load agree on one card
@@ -4165,6 +4182,7 @@ class SdCppDiffusionBackend:
                 off_torch = off_torch,
                 _load_token = token,
                 _cancel_event = cancel_event,
+                loras = normalize_load_lora_specs(loras),
                 on_load_ready = on_load_ready,
                 **({"_gpu_ordinals": gpu_ordinals} if gpu_ordinals else {}),
             ),
@@ -4195,6 +4213,7 @@ class SdCppDiffusionBackend:
         off_torch: Any = None,
         _load_token: int,
         _cancel_event: Optional[threading.Event] = None,
+        loras: Optional[tuple[tuple[str, float], ...]] = None,
         on_load_ready: Optional[Callable[[DiffusionFamily], None]] = None,
     ) -> None:
         # This load's own event: a later load replaces self._cancel_event rather than clearing it.
@@ -4660,6 +4679,7 @@ class SdCppDiffusionBackend:
                     server = server,
                     mode = mode,
                     hf_token = hf_token,
+                    load_lora_specs = normalize_load_lora_specs(loras),
                     resolved = build_resolved_record(
                         {"family_override": _family_override_resolved(family_override, fam)}
                     ),
@@ -5318,6 +5338,7 @@ class SdCppDiffusionBackend:
         controlnet: Optional[tuple[str, str, str, float, float, float]] = None,
         # load_identity() of the caller's status() read; refuse rather than run a different load (#9448)
         expected_load: Optional[LoadIdentity] = None,
+        expected_load_loras: Optional[tuple] = None,
         # Interface parity only: the activation guard is diffusers-only.
         allow_oversized: bool = False,
         hires: Any = None,
@@ -5399,6 +5420,10 @@ class SdCppDiffusionBackend:
                 loaded_id = load_identity(state.repo_id, state.base_repo, state.family.name)
                 if expected_load is not None and expected_load != loaded_id:
                     raise DiffusionModelReplacedError(expected_load, loaded_id)
+                if expected_load_loras is not None and tuple(
+                    expected_load_loras
+                ) != load_lora_signature(format_load_lora_specs(state.load_lora_specs)):
+                    raise DiffusionModelReplacedError(expected_load or loaded_id, loaded_id)
                 require_pinned_checkpoint(loaded_id, getattr(state, "gguf_filename", None))
                 self._active_generate_cancel = cancel
                 self._active_generate_account = current_account_id()
@@ -5514,12 +5539,14 @@ class SdCppDiffusionBackend:
                         hf_token = state.hf_token,
                         cancel_event = cancel,
                     )
+                text = _qwen_nfc_prompt(state, prompt)
+                negative = _qwen_nfc_prompt(state, negative_prompt)
                 try:
                     if state.mode == "server" and state.server is not None:
                         images, seeds = self._generate_server(
                             state,
-                            prompt = prompt,
-                            negative_prompt = negative_prompt,
+                            prompt = text,
+                            negative_prompt = negative,
                             width = width,
                             height = height,
                             steps = steps,
@@ -5536,8 +5563,8 @@ class SdCppDiffusionBackend:
                     else:
                         images, seeds = self._generate_oneshot(
                             state,
-                            prompt = prompt,
-                            negative_prompt = negative_prompt,
+                            prompt = text,
+                            negative_prompt = negative,
                             width = width,
                             height = height,
                             steps = steps,
@@ -6384,8 +6411,9 @@ class SdCppDiffusionBackend:
                 None,
             )
         if gen is None or gen.total_steps <= 0:
+            pool = getattr(self, "_replicas", None)
             return {
-                "active": False,
+                "active": bool(pool is not None and pool.has_waiting()),
                 "step": 0,
                 "total_steps": 0,
                 "fraction": 0.0,
@@ -6436,11 +6464,16 @@ class SdCppDiffusionBackend:
         pool = getattr(self, "_replicas", None)
         return pool.lane_backends() if pool is not None else []
 
+    def stop_waiting_work(self, account: Optional[str] = None) -> bool:
+        pool = getattr(self, "_replicas", None)
+        return bool(pool is not None and pool.cancel_waiting(account))
+
     def cancel_generate(self, expected_account: Optional[str] = None) -> bool:
         """Native runner polls this event and kills the sd-cli process tree, so stop lands within
-        one poll. Card replicas' renders for the same account stop too."""
+        one poll."""
+        waiting = self.stop_waiting_work(expected_account)
         replicas = [b.cancel_generate(expected_account) for b in self._replica_backends()]
-        return self._cancel_own_generate(expected_account) or any(replicas)
+        return self._cancel_own_generate(expected_account) or any(replicas) or waiting
 
     def _cancel_own_generate(self, expected_account: Optional[str] = None) -> bool:
         with self._lock:
@@ -6472,11 +6505,12 @@ class SdCppDiffusionBackend:
                 from .gpu_arbiter import DIFFUSION, GpuBusyForAnotherAccountError
                 from hub.services.models.account_access import require_resident_control
 
+                pool = getattr(self, "_replicas", None)
                 if any(
                     b._active_generate_cancel is not None
                     and b._active_generate_account != expected_account
                     for b in (self, *self._replica_backends())
-                ):
+                ) or (pool is not None and pool.has_foreign_waiting(expected_account)):
                     raise GpuBusyForAnotherAccountError(DIFFUSION, 1)
                 require_resident_control(
                     DIFFUSION, self._state.repo_id if self._state is not None else None
@@ -6679,6 +6713,7 @@ class SdCppDiffusionBackend:
             "engine": "sd_cpp",
             "supports_lora": lora_reason is None,
             "lora_unavailable_reason": lora_reason,
+            "load_lora_specs": format_load_lora_specs(state.load_lora_specs),
             "supports_controlnet": False,
             "supports_negative_prompt": state.family.name not in _EMBEDDED_GUIDANCE_FAMILIES,
             "negative_prompt_min_guidance": _negative_prompt_guidance_threshold(state.family),
@@ -6788,6 +6823,9 @@ def generation_in_flight() -> bool:
     backend = _sd_cpp_backend
     if backend is None:
         return False
-    return backend._gen is not None or any(
-        getattr(b, "_gen", None) is not None for b in backend._replica_backends()
+    pool = getattr(backend, "_replicas", None)
+    return (
+        backend._gen is not None
+        or any(getattr(b, "_gen", None) is not None for b in backend._replica_backends())
+        or bool(pool is not None and pool.has_waiting())
     )

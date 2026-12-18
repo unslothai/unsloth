@@ -113,6 +113,7 @@ import {
   isScopedLiveVariant,
 } from "./gguf-live-variant-states";
 import {
+  ActiveGgufDownloadStrip,
   GgufDownloadStatusCard,
   GgufDownloadingFallbackCard,
 } from "./gguf-status-cards";
@@ -755,6 +756,8 @@ export function GgufDownloadCard({
     repoId: string;
     quant: string | null;
     userPicked?: boolean;
+    /** Picked by a download found running, not by the user. */
+    adopted?: boolean;
     preferredFile?: string | null;
 
     preferredFileIntent?: number;
@@ -764,16 +767,17 @@ export function GgufDownloadCard({
         ggufFilenamesMatch(variant.filename, preferredFile),
       )?.quant ?? null)
     : null;
-  const selectedQuantOverride =
+  const overrideFromState =
     selectedQuantState.repoId === repoId &&
     ggufSelectionOverrideMatchesIntent(
       preferredFile,
       preferredFileIntent,
       selectedQuantState.preferredFile,
       selectedQuantState.preferredFileIntent,
-    )
-      ? selectedQuantState.quant
-      : preferredQuant;
+    );
+  const selectedQuantOverride = overrideFromState
+    ? selectedQuantState.quant
+    : preferredQuant;
   const [open, setOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
   const [updateTarget, setUpdateTarget] = useState<string | null>(null);
@@ -828,8 +832,13 @@ export function GgufDownloadCard({
         : v,
     );
   }, [completedVariantKeys, liveVariantStates, rawSortedVariants]);
+  // An adopted download yields to quants already on disk; its progress shows below.
+  const adoptedOverOnDevice =
+    overrideFromState &&
+    selectedQuantState.adopted === true &&
+    sortedVariants?.some((v) => v.downloaded && !v.partial) === true;
   const selectedQuant =
-    (selectedQuantOverride
+    (selectedQuantOverride && !adoptedOverOnDevice
       ? sortedVariants?.find((v) =>
           ggufVariantsMatch(v.quant, selectedQuantOverride),
         )?.quant
@@ -900,7 +909,7 @@ export function GgufDownloadCard({
           setSelectedQuantState((prev) =>
             prev.repoId === repoId && prev.userPicked
               ? prev
-              : { repoId, quant: active.variant },
+              : { repoId, quant: active.variant, adopted: true },
           );
         }
       },
@@ -1450,6 +1459,9 @@ export function GgufDownloadCard({
         )}
       </DownloadCard>
       {assets.dialog}
+      {!downloadingThisVariant && !hubPlan && (
+        <ActiveGgufDownloadStrip repoId={repoId} />
+      )}
       {selected?.downloaded && showMemoryBar ? (
         <ModelMemoryBarFor
           repoId={repoId}

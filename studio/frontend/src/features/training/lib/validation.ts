@@ -14,6 +14,7 @@ import {
 import { isLocalTrainingModelSelection } from "./model-selection";
 import { isUntrainableModelFormat } from "./model-support";
 import { grpoValidationError } from "./grpo-config";
+import { preferenceValidationError } from "./preference-config";
 import {
   isGrpoSupported,
   isTrainingLoraVariantSupportedOnDevice,
@@ -268,6 +269,24 @@ export function validateTrainingConfig(
     );
     if (grpoError) {
       return { ok: false, errorKey: grpoError };
+    }
+  }
+  if (config.trainingMethod === "preference") {
+    if (
+      !isGrpoSupported(config.modelType, deviceType, config) ||
+      config.isDatasetImage === true ||
+      config.isDatasetAudio ||
+      config.datasetStreaming
+    ) {
+      return { ok: false, errorKey: "studio.training.validation.preferenceTextOnly" };
+    }
+    const preferenceError = preferenceValidationError(
+      config.preference,
+      config.batchSize,
+      config.contextLength,
+    );
+    if (preferenceError) {
+      return { ok: false, errorKey: preferenceError };
     }
   }
   if (

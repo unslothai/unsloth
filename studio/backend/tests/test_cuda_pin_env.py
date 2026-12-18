@@ -1034,3 +1034,89 @@ def test_keepalive_wired_into_spawn_env(tmp_path, monkeypatch, platform, gpu_ids
     monkeypatch.setattr(lc.sys, "platform", platform)
     launched = _launch(backend, gguf, speculative_type = "off", n_ctx = 0, n_parallel = 1, **kw)
     assert launched["env"].get("GGML_CUDA_KEEPALIVE") == expected
+
+
+KV_ROWS_OFF = {"LLAMA_KV_ROWS_DISABLE": "1"}
+QWEN38_NEAR = {**VERIFY6, **KV_ROWS_OFF}
+
+
+def _near_cmd(slots = "2", kv = "q8_0"):
+    cmd = list(QWEN38_MTP2_CMD)
+    cmd[cmd.index("--parallel") + 1] = slots
+    cmd += ["--kv-unified"]
+    if kv is None:
+        i = cmd.index("--cache-type-k")
+        del cmd[i : i + 4]
+    else:
+        cmd[cmd.index("--cache-type-k") + 1] = kv
+        cmd[cmd.index("--cache-type-v") + 1] = kv
+    return cmd
+
+
+def _near_pin(
+    cmd,
+    env = None,
+    *,
+    slots = 2,
+    qwen38_gqa6 = True,
+    switch = None,
+    backend = "cuda",
+):
+    return lc._cuda_pin_env(
+        cmd,
+        {} if env is None else env,
+        gpu_backend = backend,
+        single_gpu = True,
+        gemma4 = False,
+        qwen4 = False,
+        qwen38_gqa6 = qwen38_gqa6,
+        qwen38_slot_near_slots = slots,
+        gpu_total_mib = 24564,
+        switch_env = {**NO_COMPACT, **({} if switch is None else switch)},
+    )
+
+
+@pytest.mark.parametrize("slots", ["2", "3"])
+def test_qwen38_near_slot_q8_plan_gets_dense_mask_and_verify6(slots):
+    assert _near_pin(_near_cmd(slots), slots = int(slots)) == QWEN38_NEAR
+
+
+def test_qwen38_near_slot_f16_plan_gets_no_pins():
+    assert _near_pin(_near_cmd(kv = None)) is None
+    assert _near_pin(_near_cmd(kv = "f16")) is None
+
+
+def test_qwen38_near_slot_pins_need_the_rule_to_have_decided():
+    assert _near_pin(_near_cmd(), slots = None) is None
+    assert _near_pin(_near_cmd("4"), slots = 2) is None
+    assert _near_pin(_near_cmd("1"), slots = 1) == VERIFY6
+
+
+def test_qwen38_near_slot_pins_skip_other_models_and_backends():
+    assert _near_pin(_near_cmd(), qwen38_gqa6 = False) is None
+    assert _near_pin(_near_cmd(), backend = "rocm") is None
+
+
+@pytest.mark.parametrize(
+    "switch",
+    [
+        {"UNSLOTH_MTP_SLOT_NEAR": "0"},
+        {"UNSLOTH_MTP_SLOT_NEAR": "off"},
+        {"UNSLOTH_QWEN38_VERIFY6": "0"},
+    ],
+)
+def test_qwen38_near_slot_pin_kill_switches(switch):
+    assert _near_pin(_near_cmd(), switch = switch) is None
+
+
+@pytest.mark.parametrize(
+    "inherited",
+    [VERIFY6, {"GGML_CUDA_FA_Q8_VERIFY6": "0"}, KV_ROWS_OFF, {"LLAMA_KV_ROWS_DISABLE": "0"}],
+)
+def test_qwen38_near_slot_pin_leaves_user_values_alone(inherited):
+    assert _near_pin(_near_cmd(), inherited) is None
+
+
+def test_qwen38_near_slot_pin_names_exist_in_the_shipped_libraries():
+    assert lc._KV_ROWS_DISABLE_ENV == "LLAMA_KV_ROWS_DISABLE"
+    assert lc._CUDA_FA_Q8_VERIFY6_ENV == "GGML_CUDA_FA_Q8_VERIFY6"

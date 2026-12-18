@@ -85,6 +85,8 @@ PROFILES = {
     },
     "lmr": {"lm_reserve_lib": True},
     "lmr_off": {"lm_reserve_lib": True, "env": {"UNSLOTH_QWEN4_24G_LM_RESERVE": "0"}},
+    # libllama with "layer-major reserve auto v2": it sizes the reserve, so the 24 GB 448 stands down.
+    "lmr_auto": {"lm_reserve_lib": True, "lm_reserve_auto_lib": True},
     # An 8 GB card behind a PCIe 3 x8 link on a 64-core host (the RTX 5060 Vast box).
     "x8c64": {"width": 8, "cpus": 128, "phys": 64},
     # A 6 GB card behind a PCIe 3 x8 link on a 24-core host with 128 GB of RAM (the RTX 2060 Vast box).
@@ -133,6 +135,7 @@ PROFILES = {
     "igpu": {"igpu": True},
     # Inkling-2-Mini with both DSpark sidecars: the 7900 XTX W1 launch, its kill switch and near misses.
     "w1_off": {"env": {"UNSLOTH_INKLING_HIP_W1": "0"}},
+    "mainline_off": {"env": {"UNSLOTH_INKLING_DSPARK_MAINLINE": "0"}},
     "np3": {"n_parallel": 3},
     "no_mainline": {"hide": ("dspark-Inkling-2-Mini-Q8_0.gguf",)},
     "no_old": {"hide": ("dspark-Inkling-2-Mini-Q8_0_Old.gguf",)},
@@ -257,6 +260,7 @@ def cells(full = None):
         for ram in (16, 32):
             add(group, "qwen4_35b_a3b_q4kxl", 24, 4, ram, "lmr")
     add("cuda-linux", "qwen4_35b_a3b_q4kxl", 24, 4, 32, "lmr_off")
+    add("cuda-linux", "qwen4_35b_a3b_q4kxl", 24, 4, 32, "lmr_auto")
     add("cuda-linux", "qwen4_35b_a3b_iq3xxs", 24, 4, 32, "lmr")
     for vram in (12, 16):
         add("cuda-linux", "qwen4_35b_a3b_q4kxl", vram, 4, 32, "lmr")
@@ -267,6 +271,8 @@ def cells(full = None):
         add("rocm-linux", ink_ds, 24, 4, 32, profile)
     for group in ("rocm-win", "vulkan-linux", "cuda-linux", "cuda-win"):
         add(group, ink_ds, 24, 4, 32)
+    for group in ("rocm-linux", "cuda-linux"):
+        add(group, ink_ds, 24, 4, 32, "mainline_off")
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
     if pat:
         import re
@@ -876,6 +882,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._lib_reads_env = lambda d, g, name, *a, **k: name in _lm_names or _lm_reads(
             d, g, name, *a, **k
         )
+    if prof.get("lm_reserve_auto_lib"):
+        L._llama_lib_sizes_lm_reserve = lambda *a, **k: True
     req_kw = dict(model_path = model_path, max_seq_length = prof.get("ctx", 0))
     if "kv" in prof:
         req_kw["cache_type_kv"] = prof["kv"]

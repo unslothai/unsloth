@@ -175,6 +175,7 @@ __all__ = [
 ]
 
 _TP_FLAG = "_unsloth_tp"
+_ACCELERATOR_TYPES = ("cuda", "xpu")
 COLWISE = "colwise"
 ROWWISE = "rowwise"
 HEAD_NORM = "replicated_with_grad_allreduce"
@@ -3980,7 +3981,7 @@ def _host_load_embedding(model, mesh, device):
     fraction = TPConfig.host_input_embedding
     if forced is False or (forced is None and (not fraction or fraction <= 0)):
         return None
-    if device.type != "cuda" or mesh.device_type != "cuda":
+    if device.type not in _ACCELERATOR_TYPES or mesh.device_type != device.type:
         return None
     if dist.is_initialized() and mesh.size() != dist.get_world_size():
         return None
@@ -4003,7 +4004,7 @@ def _host_load_embedding(model, mesh, device):
     if owners != 1:
         return None
     if forced is None:
-        total = torch.cuda.get_device_properties(device).total_memory
+        total = getattr(torch, device.type).get_device_properties(device).total_memory
         if weight.numel() * weight.element_size() < fraction * total:
             return None
     return embed
@@ -4157,9 +4158,11 @@ def _host_input_embedding(model, tp_mesh, fraction):
     if dist.is_initialized() and tp_mesh.size() != dist.get_world_size():
         return None
     pick = _host_embedding_candidate(model, forced, fraction)
-    if tp_mesh.device_type == "cuda" and tp_mesh.size() > 1:
+    if tp_mesh.device_type in _ACCELERATOR_TYPES and tp_mesh.size() > 1:
+        backend = getattr(torch, tp_mesh.device_type)
         flag = torch.tensor(
-            [int(pick is not None)], device = torch.device("cuda", torch.cuda.current_device())
+            [int(pick is not None)],
+            device = torch.device(tp_mesh.device_type, backend.current_device()),
         )
         dist.all_reduce(flag, op = dist.ReduceOp.MIN, group = tp_mesh.get_group())
         if not flag.item():
@@ -4187,7 +4190,8 @@ def _host_embedding_candidate(model, forced, fraction):
         weight.requires_grad
         or type(weight) is not nn.Parameter
         or not weight.is_floating_point()
-        or weight.device.type not in (("cuda", "cpu") if forced or host_loaded else ("cuda",))
+        or weight.device.type
+        not in ((*_ACCELERATOR_TYPES, "cpu") if forced or host_loaded else _ACCELERATOR_TYPES)
         or getattr(weight, "_unsloth_tp_full_shape", None) is not None
     ):
         return None
@@ -4200,9 +4204,9 @@ def _host_embedding_candidate(model, forced, fraction):
         return None
     if forced is None:
         device = _host_table_home(model) if host_loaded else weight.device
-        if device is None or device.type != "cuda":
+        if device is None or device.type not in _ACCELERATOR_TYPES:
             return None
-        total = torch.cuda.get_device_properties(device).total_memory
+        total = getattr(torch, device.type).get_device_properties(device).total_memory
         if weight.numel() * weight.element_size() < fraction * total:
             return None
     return embed
@@ -4320,13 +4324,17 @@ def _global_rank0(group):
 def _sync_rng(group, dist_rank0):
     import torch.distributed as dist
 
+    from ..parallel_env import _local_accelerator
+
+    accelerator = _local_accelerator(torch)
+    backend = getattr(torch, accelerator) if accelerator is not None else None
     states = [torch.get_rng_state()]
-    if torch.cuda.is_available() and torch.cuda.is_initialized():
-        states.append(torch.cuda.get_rng_state())
+    if backend is not None and backend.is_initialized():
+        states.append(backend.get_rng_state())
     dist.broadcast_object_list(states, src = dist_rank0, group = group)
     torch.set_rng_state(states[0])
-    if len(states) > 1 and torch.cuda.is_available():
-        torch.cuda.set_rng_state(states[1].cpu())
+    if len(states) > 1 and backend is not None:
+        backend.set_rng_state(states[1].cpu())
 
 
 def _sync_trainable(model, group, src):
@@ -6368,8 +6376,8 @@ def _full_layout(full, tensor, param, layout):
 
 
 def _local_free_bytes(device):
-    if device.type == "cuda":
-        return torch.cuda.mem_get_info(device)[0]
+    if device.type in _ACCELERATOR_TYPES:
+        return getattr(torch, device.type).mem_get_info(device)[0]
     try:
         import psutil
         free = psutil.virtual_memory().available
@@ -6406,13 +6414,13 @@ def _coalesce_agreed(sharded):
     meshes = {id(t.device_mesh): t.device_mesh for t in sharded}
     groups = [m.get_group(d) for m in meshes.values() for d in range(m.ndim)]
     groups = [g for g in groups if dist.get_rank(g) >= 0]
-    vote = [float(ok), float(limit), -float(limit)]
+    vote = [int(ok), int(limit), -int(limit)]
     for group in groups:
         backend = str(dist.get_backend(group))
         comm = (
             device if any(b in backend for b in ("nccl", "xccl", "hccl")) else torch.device("cpu")
         )
-        t = torch.tensor(vote, dtype = torch.float64, device = comm)
+        t = torch.tensor(vote, dtype = torch.int64, device = comm)
         dist.all_reduce(t, op = dist.ReduceOp.MIN, group = group)
         vote = t.tolist()
     return vote[0] == 1 and vote[1] == -vote[2]
@@ -7185,7 +7193,9 @@ def _fill_from_checkpoint(
                 raise ValueError(f"Unsloth: sharded loading cannot rebuild the buffer '{key}'.")
         module._buffers[bname] = value.to(device = device, dtype = buf.dtype)
     if isinstance(getattr(model, "hf_device_map", None), dict):
-        model.hf_device_map = {"": device.index if device.type == "cuda" else device.type}
+        model.hf_device_map = {
+            "": device.index if device.type in _ACCELERATOR_TYPES else device.type
+        }
     return reader, sharded_numel, full_numel
 
 
@@ -7995,17 +8005,24 @@ def _ep_lists_load_4x(original, cls, name, args, kwargs, mesh, state):
 
 
 def _load_device(device_map, mesh):
-    if mesh.device_type != "cuda":
-        return torch.device(mesh.device_type)
+    device_type = mesh.device_type
+    if device_type not in _ACCELERATOR_TYPES:
+        return torch.device(device_type)
+    device = None
     if isinstance(device_map, dict) and len(device_map) == 1:
         (value,) = device_map.values()
-        if isinstance(value, int) or (isinstance(value, str) and value.startswith("cuda")):
-            return torch.device(value if isinstance(value, str) else f"cuda:{value}")
-    if isinstance(device_map, (int, torch.device)) or (
-        isinstance(device_map, str) and device_map.startswith("cuda")
+        if isinstance(value, int) or (isinstance(value, str) and value.startswith(device_type)):
+            device = torch.device(value if isinstance(value, str) else f"{device_type}:{value}")
+    elif isinstance(device_map, (int, torch.device)) or (
+        isinstance(device_map, str) and device_map.startswith(device_type)
     ):
-        return torch.device(f"cuda:{device_map}" if isinstance(device_map, int) else device_map)
-    return torch.device("cuda", torch.cuda.current_device())
+        device = torch.device(
+            f"{device_type}:{device_map}" if isinstance(device_map, int) else device_map
+        )
+    # A bare "cuda" / "xpu" would leave hf_device_map {"": None}, which the Trainer cannot place.
+    if device is None or (device.type == device_type and device.index is None):
+        return torch.device(device_type, getattr(torch, device_type).current_device())
+    return device
 
 
 def _text_config_quantized(config):
@@ -8059,14 +8076,14 @@ def _whole_load_exceeds_device(
     exceed 90% of the free memory of some rank's GPU (a whole load there would not fit)."""
     import os
 
-    if device.type != "cuda":
+    if device.type not in _ACCELERATOR_TYPES:
         return False
     if nbytes is None:
         try:
             nbytes = sum(os.path.getsize(p) for p in set(_checkpoint_index(name, kwargs).values()))
         except Exception:
             nbytes = 0
-    free = torch.cuda.mem_get_info(device)[0]
+    free = getattr(torch, device.type).mem_get_info(device)[0]
     flag = torch.tensor([int(nbytes > 0.9 * free)], device = device)
     import torch.distributed as dist
 
@@ -8343,7 +8360,9 @@ def _world_mesh():
         raise RuntimeError(
             "Unsloth: sharded loading needs an initialized process group (torchrun) or a mesh."
         )
-    device_type = "cuda" if torch.cuda.is_available() else "cpu"
+    from ..parallel_env import _local_accelerator
+
+    device_type = _local_accelerator(torch) or "cpu"
     return init_device_mesh(device_type, (dist.get_world_size(),), mesh_dim_names = ("tp",))
 
 
@@ -9104,8 +9123,8 @@ def _dp_average(params, mesh):
         return
     group, n = mesh.get_group(), mesh.size()
     device = (
-        torch.device("cuda", torch.cuda.current_device())
-        if mesh.device_type == "cuda"
+        torch.device(mesh.device_type, getattr(torch, mesh.device_type).current_device())
+        if mesh.device_type in _ACCELERATOR_TYPES
         else torch.device(mesh.device_type)
     )
     has = torch.tensor([p.grad is not None for p in params], dtype = torch.int32, device = device)
@@ -9509,6 +9528,55 @@ def _release_inference_replica(*models):
             release_replica(model)
 
 
+def _pp_merge_group_lists(states, active, groups):
+    """Per-group lists take entry gi from the first stage with params in group gi (frozen stages keep base lr)."""
+    import copy
+
+    merged = copy.deepcopy(states[0])
+    for key, value in merged.items():
+        if key == "_schedulers" and isinstance(value, list):
+            nested = [state.get(key) for state in states]
+            if all(isinstance(x, list) and len(x) == len(value) for x in nested):
+                merged[key] = [
+                    _pp_merge_group_lists([x[i] for x in nested], active, groups)
+                    if all(isinstance(x[i], dict) for x in nested)
+                    else value[i]
+                    for i in range(len(value))
+                ]
+            continue
+        if not isinstance(value, list) or len(value) != groups:
+            continue
+        lists = [state.get(key) for state in states]
+        if not all(isinstance(x, list) and len(x) == groups for x in lists):
+            continue
+        merged[key] = [
+            copy.deepcopy(
+                next((lists[r][gi] for r in range(len(states)) if active[r][gi]), value[gi])
+            )
+            for gi in range(groups)
+        ]
+    return merged
+
+
+def _pp_whole_scheduler_state(optimizer, scheduler):
+    """Collective: the 1-GPU scheduler.pt state, or None when a stage failed or the group counts differ."""
+    from .portable_resume import _all_gather_object
+
+    try:
+        mine = (scheduler.state_dict(), [bool(group["params"]) for group in optimizer.param_groups])
+    except Exception:
+        mine = (None, None)
+    every = _all_gather_object(mine)
+    if any(state is None or active is None for state, active in every):
+        return None
+    groups = {len(active) for _, active in every}
+    if len(groups) != 1:
+        return None
+    return _pp_merge_group_lists(
+        [state for state, _ in every], [active for _, active in every], groups.pop()
+    )
+
+
 def _tp_save_optimizer_and_scheduler(self, output_dir):
     import os
 
@@ -9544,16 +9612,28 @@ def _tp_save_optimizer_and_scheduler(self, output_dir):
         else (None, None)
     )
 
+    whole_scheduler = (
+        _pp_whole_scheduler_state(optimizer, scheduler)
+        if scheduler is not None and optimizer is not None and payload["layout"].get("pp", 1) > 1
+        else None
+    )
+
     def write():
         os.makedirs(os.path.dirname(path), exist_ok = True)
-        # Stages can have different param groups; the shared scheduler.pt describes rank zero's only.
+        # Stages can have different param groups: each rank keeps its own scheduler for a same-layout resume.
         if scheduler is not None and payload["layout"].get("pp", 1) > 1:
             payload["pp_scheduler"] = scheduler.state_dict()
         _atomic_torch_save(payload, path)
         write_portable_optimizer(output_dir, portable, why)
         if self.args.should_save and scheduler is not None:
             from transformers.trainer import SCHEDULER_NAME
-            state = payload["pp_scheduler"] if "pp_scheduler" in payload else scheduler.state_dict()
+            state = (
+                whole_scheduler
+                if whole_scheduler is not None
+                else payload["pp_scheduler"]
+                if "pp_scheduler" in payload
+                else scheduler.state_dict()
+            )
             _atomic_torch_save(state, os.path.join(output_dir, SCHEDULER_NAME))
         _write_rank_inventory(output_dir, _CKPT_DIR)
 

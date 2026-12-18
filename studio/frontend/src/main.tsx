@@ -47,6 +47,7 @@ import { initializeLocale } from "./i18n";
 import { isTauri } from "./lib/api-base";
 import { markAppSessionStart } from "./lib/app-session-start";
 import { watchClosingDialogFocus } from "./lib/closing-dialog-focus";
+import { watchDesktopEditHistory } from "./lib/desktop-edit-history";
 import { watchDesktopFullscreen } from "./lib/desktop-fullscreen";
 import { setHubSessionRefresh } from "./lib/hf-endpoint";
 import { watchInputModality } from "./lib/input-modality";
@@ -95,6 +96,18 @@ if (isTauri) {
 const uaLower = navigator.userAgent.toLowerCase();
 if (uaLower.includes("linux") && !uaLower.includes("android")) {
   document.documentElement.classList.add("render-linux");
+}
+
+if (isTauri && document.documentElement.classList.contains("render-linux")) {
+  watchDesktopEditHistory(
+    window,
+    document,
+    (chord) =>
+      shortcutOwningBinding(
+        useKeyboardShortcutsStore.getState().overrides,
+        chord,
+      ) !== null,
+  );
 }
 
 // WebKitGTK's CPU painter re-blurs CSS shadows on every repaint; index.css flattens the large ones.

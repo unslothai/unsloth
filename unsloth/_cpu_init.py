@@ -93,6 +93,13 @@ del (
 # import once it ran, and install_cpu_training_defaults keeps their implicit reference the in-memory policy.
 install_cpu_training_defaults()
 
+# As on the GPU route: accelerate's autocast forward wrapper stays inside train / evaluate / predict.
+try:
+    from ._accelerate_amp_scope import install_accelerate_amp_scope
+    install_accelerate_amp_scope()
+except Exception:
+    pass
+
 # TRL's fused LM head runs `model.base_model`, the whole causal LM for Llama4ForCausalLM: run its decoder instead.
 from .import_fixes import fix_trl_fused_lm_head_backbone
 
@@ -1209,10 +1216,51 @@ _install_cpu_trainer_module()
 del _install_cpu_trainer_module
 
 
+def _cpu_cp_config(args, kwargs):
+    if "args" in kwargs:
+        return kwargs["args"]
+    # The config is not always second: DPOTrainer(model, ref_model, args), GRPOTrainer(model, reward_funcs, args).
+    for item in args[1:]:
+        if hasattr(item, "context_parallel_size"):
+            return item
+    return args[1] if len(args) > 1 else None
+
+
+def _cpu_config_cp_size(args, kwargs):
+    size = getattr(_cpu_cp_config(args, kwargs), "context_parallel_size", None)
+    if "context_parallel_size" in kwargs:
+        size = kwargs["context_parallel_size"]
+    if isinstance(size, int) and not isinstance(size, bool) and size > 1:
+        return size
+    return None
+
+
+def _cpu_cp_sft_trainer(trainer_cls) -> bool:
+    """SFTTrainer and subclasses, but not TRL trainers built on it: GKDTrainer's teacher would stay unsharded."""
+    return (
+        isinstance(_SFTTrainer, type)
+        and issubclass(trainer_cls, _SFTTrainer)
+        and not any(
+            klass is not _SFTTrainer and (klass.__module__ or "").split(".")[0] == "trl"
+            for klass in trainer_cls.__mro__
+            if issubclass(klass, _SFTTrainer)
+        )
+    )
+
+
+def _refuse_cpu_cp(trainer_cls, size):
+    raise NotImplementedError(
+        f"Unsloth: context_parallel_size = {size} was requested for {trainer_cls.__name__}, but on the CPU backend "
+        "context parallelism is supported with SFTTrainer / UnslothTrainer only; every rank would otherwise train "
+        "on the whole sequence as plain data parallel. Use SFTTrainer, run DPO / GRPO context parallelism on GPUs, "
+        "or set context_parallel_size = 1."
+    )
+
+
 def _cpu_cp_requested(args, kwargs) -> bool:
     from .parallel_env import env_cp_size
 
-    config = kwargs["args"] if "args" in kwargs else (args[1] if len(args) > 1 else None)
+    config = _cpu_cp_config(args, kwargs)
     size = getattr(config, "context_parallel_size", None)
     if "context_parallel_size" in kwargs:
         # The keyword wins over the config, and None opts out like 1 (context_parallel.patch_sft_trainer).
@@ -1514,6 +1562,51 @@ def _install_cpu_context_parallel():
             setattr(self, key, value)
 
     _SFTConfig.__init__ = config_with_cp_fields
+
+    # GPU scripts pass CP fields to DPOConfig / GRPOConfig, even at size 1.
+    import trl
+
+    for name in ("DPOConfig", "GRPOConfig"):
+        try:
+            rl_config = getattr(trl, name, None)
+        except Exception:  # trl's lazy import of one config can fail on an optional dependency
+            rl_config = None
+        if not isinstance(rl_config, type) or "context_parallel_size" in getattr(
+            rl_config, "__dataclass_fields__", {}
+        ):
+            continue
+        rl_init = rl_config.__init__
+
+        def rl_config_with_cp_fields(
+            self,
+            *args,
+            _init = rl_init,
+            **kwargs,
+        ):
+            cp = {key: kwargs.pop(key, default) for key, default in zip(cp_keys, cp_defaults)}
+            _init(self, *args, **kwargs)
+            for key, value in cp.items():
+                setattr(self, key, value)
+
+        functools.update_wrapper(rl_config_with_cp_fields, rl_init)
+        rl_config.__init__ = rl_config_with_cp_fields
+
+    try:
+        from transformers import Trainer as _Trainer
+    except ImportError:
+        _Trainer = None
+    if isinstance(_Trainer, type):
+        trainer_init = _Trainer.__init__
+
+        @functools.wraps(trainer_init)
+        def refuse_non_sft_cp(self, *args, **kwargs):
+            if not _cpu_cp_sft_trainer(type(self)):
+                size = _cpu_config_cp_size(args, kwargs)
+                if size is not None:
+                    _refuse_cpu_cp(type(self), size)
+            return trainer_init(self, *args, **kwargs)
+
+        _Trainer.__init__ = refuse_non_sft_cp
     state = {}
 
     @functools.wraps(original_init)
@@ -1536,6 +1629,11 @@ def _install_cpu_context_parallel():
     @functools.wraps(original_init)
     def __init__(self, *args, **kwargs):
         requested = _cpu_cp_requested(args, kwargs)
+        if not _cpu_cp_sft_trainer(type(self)):
+            size = _cpu_config_cp_size(args, kwargs)
+            if size is not None:
+                _refuse_cpu_cp(type(self), size)
+            requested = False
         if requested and "init" not in state:
             current = trainer_cls.__init__
             trainer_cls.__init__ = (
