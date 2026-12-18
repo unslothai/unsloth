@@ -55,6 +55,7 @@ export function OwnerAvatar({
   size = "md",
   className,
   remote = true,
+  imageUrl,
 }: {
   owner: string;
   /** Repo name after `owner/`; for eligible owners renders the upstream provider's logo. */
@@ -63,6 +64,8 @@ export function OwnerAvatar({
   className?: string;
   /** False skips the HF profile fetch; virtualized rows pass false to avoid request storms. */
   remote?: boolean;
+  /** Use a pre-fetched avatar URL instead of loading one (avoids duplicate fetches). */
+  imageUrl?: string | null;
 }) {
   const providerLogo = resolveOwnerProviderLogo(owner, repoName);
   if (providerLogo) {
@@ -75,7 +78,7 @@ export function OwnerAvatar({
     );
   }
 
-  if (isUnslothOwner(owner) && !remote) {
+  if (isUnslothOwner(owner) && !remote && !imageUrl) {
     return (
       <ProviderLogoTile
         provider={UNSLOTH_OWNER_LOGO}
@@ -90,6 +93,7 @@ export function OwnerAvatar({
       size={size}
       className={className}
       remote={remote}
+      imageUrl={imageUrl}
     />
   );
 }
@@ -181,16 +185,18 @@ function DefaultAvatar({
   size,
   className,
   remote = true,
+  imageUrl,
 }: {
   owner: string;
   size: AvatarSize;
   className?: string;
   remote?: boolean;
+  imageUrl?: string | null;
 }) {
   const owned = owner.trim() || "?";
   const initial = owned[0]?.toUpperCase() ?? "?";
   const color = ownerPaletteColor(owned);
-  const remoteUrl = useHfOwnerAvatar(owned, remote);
+  const remoteUrl = imageUrl ?? useHfOwnerAvatar(owned, remote && !imageUrl);
   const [failedImage, setFailedImage] = useState<FailedAvatarImage | null>(
     null,
   );
