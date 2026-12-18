@@ -162,7 +162,7 @@ function LocalConnection({ item, adding, needsClient, onConnect }: {
           setConfirming(true);
           return;
         }
-        if (showClient) onConnect(id.trim() || undefined, secret || undefined);
+        if (item.auth === "oauth") onConnect(id.trim() || undefined, secret || undefined);
         else onConnect();
         setSecret("");
       }}
