@@ -2118,6 +2118,14 @@ export const zhTW = {
           label: "聽寫",
           description: "開始或停止在輸入框中聽寫",
         },
+        readLastReplyAloud: {
+          label: "朗讀最新回覆",
+          description: "朗讀最新的回覆，或停止朗讀",
+        },
+        toggleAutoReadAloud: {
+          label: "自動朗讀",
+          description: "開啟或關閉每則回覆的朗讀",
+        },
         attachFiles: {
           label: "附加照片與檔案",
           description: "在輸入框中新增附件",
@@ -3126,7 +3134,7 @@ export const zhTW = {
         exportNamePlaceholder: "我的主題",
         exportIncludeLayout: "包含側邊欄版面配置",
         exportIncludeAssets: "包含已匯入的字型和背景圖片",
-        exportAction: "下載",
+        exportAction: "匯出",
         exported: "主題已儲存為 {name}",
         exportFailed: "無法匯出主題。",
         exportBackgroundOmitted: "背景圖片太大，無法包含，因此檔案已在不含背景圖片的情況下儲存。",
@@ -4312,7 +4320,7 @@ export const zhTW = {
       description: "管理供應商與外部連線。",
     },
     remoteLan: {
-      toolsPaused: "此遠端存取連結已暫停使用 Studio 工具和已連結的應用程式。",
+      toolsPaused: "此遠端存取連結已暫停使用 Unsloth 工具和已連結的應用程式。",
       imagePaused: "建立圖片也已暫停。",
       allowToolCalls: "允許呼叫工具",
       title: "遠端與區域網路",
@@ -7882,6 +7890,9 @@ export const zhTW = {
   },
   messageActions: {
     label: "訊息動作",
+    autoReadOn: "將朗讀回覆",
+    autoReadOff: "不再朗讀回覆",
+    nothingToRead: "還沒有可朗讀的回覆",
     copy: "複製",
     edit: "編輯",
     editResponse: "編輯回應",

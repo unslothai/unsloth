@@ -132,6 +132,14 @@ test("status walks off, sign-in, failure and connected", () => {
   assert.equal(connectorStatus(t, off, { probe: { ok: true, toolCount: 2, error: null, checkedAt: 1 } }).label, "Connected");
 });
 
+test("webhook delivery shows limited capabilities", () => {
+  const limited = connectorStatus(t, server({ use_oauth: false }), {
+    probe: { telegramWebhook: true, ok: true, toolCount: 1, checkedAt: 1, error: null },
+  });
+  assert.equal(limited.tone, "warn");
+  assert.match(limited.detail ?? "", /webhook/);
+});
+
 test("only http(s) sign-in pages are opened", () => {
   assert.equal(isSafeAuthorizationUrl("https://www.notion.so/install-integration?x=1"), true);
   assert.equal(isSafeAuthorizationUrl("javascript:alert(1)"), false);
@@ -339,7 +347,7 @@ test("with apps added, the MCP submenu lists the recent ones under their own Con
 
 test("the MCP submenu always heads its servers apart from Connected apps, and both Manage rows carry an icon", () => {
   const src = readSrc("features/chat/mcp-composer-button.tsx");
-  assert.match(src, /<>\s*<DropdownMenuLabel>MCP Servers<\/DropdownMenuLabel>/);
+  assert.match(src, /<>\s*<DropdownMenuItem onSelect=\{\(\) => setMcpEnabledForChat\(!mcpEnabledForChat\)\}>[\s\S]{0,220}?<\/DropdownMenuItem>\s*<DropdownMenuSeparator \/>\s*<DropdownMenuLabel>MCP Servers<\/DropdownMenuLabel>/);
   assert.match(src, /data-mcp-connectors="">\s*<HugeiconsIcon icon=\{ConnectorPlugIcon\} strokeWidth=\{2\} \/>/);
   assert.match(src, /<HugeiconsIcon icon=\{McpServerIcon\} strokeWidth=\{2\} \/>\s*\{t\("shell\.commandPalette\.manageMcpServers"\)\}/);
 });

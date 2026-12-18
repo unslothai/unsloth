@@ -3,7 +3,7 @@
 
 from typing import Annotated, Literal, Optional
 
-from pydantic import AfterValidator, BaseModel, Field, StrictStr
+from pydantic import AfterValidator, BaseModel, Field, JsonValue, StrictStr
 
 from core.inference.mcp_client import OAUTH_CALLBACK_HOSTS
 
@@ -184,6 +184,8 @@ class DiscordApp(BaseModel):
 
 
 class McpServerProbeResult(BaseModel):
+    telegram_webhook: bool = False
+    access_refused: bool = False
     discord_app: Optional[DiscordApp] = None
     sign_in_required: bool = False
     ok: bool
@@ -254,7 +256,7 @@ class McpUiToolCallRequest(BaseModel):
 
 class McpUiToolCallResult(BaseModel):
     content: list[dict] = Field(default_factory = list)
-    structured_content: Optional[dict] = None
+    structured_content: JsonValue = None
     is_error: bool = False
     meta: Optional[dict] = None
 

@@ -286,6 +286,23 @@ test("Refresh or Edit in a compare pane loads that pane's own model", () => {
   assert.match(chatPageSource, /cancelPaneModelLoad=\{cancelLoading\}/);
 });
 
+test("Refresh or Edit selects a connected pane's model instead of loading it", () => {
+  const preparer = generalCompareSource.slice(
+    generalCompareSource.indexOf("registerComparePaneRunPreparer(pairId,"),
+  );
+  const guard = preparer.indexOf("if (isExternalModelId(sel.id)) {");
+  assert.ok(guard !== -1, "the pane preparer checks for a connected model");
+  assert.ok(guard < preparer.indexOf("loadComparePaneModel("), "before the local load helper");
+  assert.match(
+    preparer.slice(guard),
+    /^if \(isExternalModelId\(sel\.id\)\) \{\s*if \(store\(\)\.params\.checkpoint !== sel\.id\) store\(\)\.setCheckpoint\(sel\.id, null\);\s*return;/,
+  );
+  assert.ok(
+    checkpointMatchesPick("external::p::model-a", null, { id: "external::p::Model-A" }),
+    "the local match folds case, so a connected pane cannot rely on it",
+  );
+});
+
 test("a standalone GGUF pane matches the quant the backend derives", () => {
   const file = "/models/Qwen3-0.6B-Q4_K_M.gguf";
   assert.ok(checkpointMatchesPick(file, "Q4_K_M", { id: file }));

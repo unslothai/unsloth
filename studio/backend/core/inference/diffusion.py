@@ -65,6 +65,7 @@ from .diffusion_hub_evidence import cached_family
 from .diffusion_init_buffers import install_single_file_fp32_buffers
 from .diffusion_pickle_guard import install_diffusers_pickle_guard, torch_pickle_unsafe
 from .diffusion_step_noise import edit_row_seeds, seeded_scheduler_step
+from .image_color import condition_srgb
 from . import hub_reachability
 from .diffusion_families import (
     SMALL_DIT_BF16_WHEN_RESIDENT,
@@ -178,11 +179,14 @@ from .diffusion_conditioning import (
     match_source_size,
 )
 from .diffusion_ideogram4 import (
+    IDEOGRAM4_COMPONENT_FOLDERS,
     ideogram4_host_plan,
     ideogram4_repo_is_fp8,
+    ideogram_cache_root_enabled,
     load_ideogram4_pipeline,
 )
 from .diffusion_ideogram4_6 import (
+    IDEOGRAM46_COMPONENT_FOLDERS,
     edit_kwargs as ideogram46_edit_kwargs,
     load_ideogram46_pipeline,
     reference_budget_error as ideogram46_reference_budget_error,
@@ -504,6 +508,7 @@ from .diffusion_te_prequant import (
     _is_fp8_te_name,
     cached_te_pick_scope,
     fp16_te_pick_scope,
+    reuse_hosted_encoder_files,
     supplied_component_pipe_kwargs,
     te_prequant_pipe_kwargs,
 )
@@ -1033,6 +1038,9 @@ HOSTED_FETCH_OVERLAP_ENV = "UNSLOTH_DIFFUSION_HOSTED_FETCH_OVERLAP"
 _HOSTED_PREFETCH_FILES: contextvars.ContextVar[
     Optional[tuple[Optional[tuple[str, str, int]], tuple[tuple[str, str, int], ...]]]
 ] = contextvars.ContextVar("_HOSTED_PREFETCH_FILES", default = None)
+_H3_IMAGE_LOAD_CANCEL: contextvars.ContextVar[Optional[threading.Event]] = contextvars.ContextVar(
+    "_H3_IMAGE_LOAD_CANCEL", default = None
+)
 
 
 def _hosted_fetch_overlap_enabled() -> bool:
@@ -2403,6 +2411,7 @@ class _LoadingState:
     h3_image_dit_source: Optional[Callable[[Optional[str]], None]] = None
     # ... and re-plans the encoder files when the loader defers the encoder or falls back to bf16.
     h3_image_te_source: Optional[Callable[[str], None]] = None
+    h3_image_listings: Optional[dict[str, dict[str, tuple[int, Optional[str]]]]] = None
 
 
 def _account_owned_load(method):
@@ -8484,7 +8493,11 @@ class DiffusionBackend:
                     )
                 )
                 self._claim_h3_image_progress(kwargs, base, fam, token)
-                self.load_pipeline(**kwargs)
+                cancel_tok = _H3_IMAGE_LOAD_CANCEL.set(cancel_event)
+                try:
+                    self.load_pipeline(**kwargs)
+                finally:
+                    _H3_IMAGE_LOAD_CANCEL.reset(cancel_tok)
                 with self._load_cancel_lock:
                     if self._load_token == token:
                         self._loading = None
@@ -8962,6 +8975,8 @@ class DiffusionBackend:
 
             def _prefetch_and_load(offline: bool) -> None:
                 kwargs["local_files_only"] = offline
+                if not offline and fetch_te_files:
+                    reuse_hosted_encoder_files(fetch_te_files, hub_cache_dir(), cancel_event)
                 hosted_token = (
                     _HOSTED_PREFETCH_FILES.set(
                         (
@@ -8992,11 +9007,20 @@ class DiffusionBackend:
                 if (
                     not offline
                     and kind == "pipeline"
-                    and getattr(fam, "name", None) == KREA2_FAMILY_NAME
                     and staged
                     and (Path(staged) / "text_encoder" / "config.json").is_file()
                     and Path(staged).name == planned_revisions.get(fetch_base)
-                    and os.environ.get("UNSLOTH_KREA2_STAGED_ONLINE", "1") != "0"
+                    and (
+                        (
+                            getattr(fam, "name", None) == KREA2_FAMILY_NAME
+                            and os.environ.get("UNSLOTH_KREA2_STAGED_ONLINE", "1") != "0"
+                        )
+                        or (
+                            getattr(fam, "name", None)
+                            in (IDEOGRAM4_FAMILY_NAME, IDEOGRAM46_FAMILY_NAME)
+                            and ideogram_cache_root_enabled()
+                        )
+                    )
                 ):
                     kwargs["_krea_staged_dir"] = staged
                 self.load_pipeline(**kwargs)
@@ -9443,6 +9467,7 @@ class DiffusionBackend:
             if self._load_token == token and self._loading is not None:
                 self._loading.h3_image_dit_source = on_dit_source
                 self._loading.h3_image_te_source = on_te_source
+                self._loading.h3_image_listings = listings
 
     def _h3_image_planned_dit_scheme(
         self,
@@ -12109,6 +12134,26 @@ class DiffusionBackend:
         else:
             _nvfp4_install_outcome = None
 
+        # Not self._cancel_event: it stays set after an unload and would cancel a later direct load.
+        _h3_cancel_event = _H3_IMAGE_LOAD_CANCEL.get()
+        _h3_baked_loras: Optional[tuple] = None
+        _h3_staged_root: Optional[Path] = None
+        _h3_pre_staged = False
+        if getattr(fam, "name", None) == MINIMAX_H3_IMAGE_FAMILY_NAME:
+            _h3_baked_loras, _h3_staged_root, _h3_pre_staged = self._stage_h3_image_outside_lock(
+                fetch_base = _base_local_dir or fetch_base,
+                fam = fam,
+                target = target,
+                hf_token = hf_token,
+                local_files_only = local_files_only,
+                transformer_quant = transformer_quant,
+                text_encoder_quant_requested = text_encoder_quant_requested,
+                te_bf16_auto = bool(_te_bf16_auto),
+                load_token = _load_token,
+                cancel_event = _h3_cancel_event,
+                loras = loras,
+            )
+
         with self._lock:
             self._raise_if_load_cancelled(_load_token)
             with self._generation_cancel_lock:
@@ -12167,6 +12212,10 @@ class DiffusionBackend:
                         loras = loras,
                         int8_policy = int8_policy,
                         attention_backend = attention_backend,
+                        cancel_event = _h3_cancel_event,
+                        resolved_loras = _h3_baked_loras,
+                        staged_base_root = _h3_staged_root,
+                        pre_staged = _h3_pre_staged,
                     )
 
                 single_file_path = (
@@ -13311,10 +13360,15 @@ class DiffusionBackend:
 
                     if pipe is None:
                         if kind == "pipeline":
-                            if fam.name == IDEOGRAM4_FAMILY_NAME:
+                            if fam.name in (IDEOGRAM4_FAMILY_NAME, IDEOGRAM46_FAMILY_NAME):
                                 # ideogram ships the same transformers-5.x Qwen stack as krea; assemble per-component too,
-                                # from the mirror for the same reason. A hosted pre-cast fp8 encoder replaces the dense
-                                # vendor-fp8 one (whose shards the download plan then leaves out), as on krea.
+                                _ideogram_cache_ok = ideogram_cache_root_enabled()
+                                _ideogram_dir = (
+                                    _base_local_dir
+                                    if local_files_only and _ideogram_cache_ok
+                                    else None
+                                )
+                                _ideogram_staged = _krea_staged_dir if _ideogram_cache_ok else None
                                 ideogram_te = te_prequant_pipe_kwargs(
                                     fam,
                                     fetch_base,
@@ -13324,59 +13378,72 @@ class DiffusionBackend:
                                     hf_token = hf_token,
                                     logger = logger,
                                     local_files_only = local_files_only,
-                                    # assembly reads fetch_base (never the staged dir), like krea
-                                    dense_source = fetch_base if local_files_only else None,
+                                    dense_source = _ideogram_dir
+                                    or (fetch_base if local_files_only else None),
+                                    **(
+                                        {"config_source": _ideogram_dir or _ideogram_staged}
+                                        if (_ideogram_dir or _ideogram_staged)
+                                        else {}
+                                    ),
                                 ).get("text_encoder")
                                 self._raise_if_load_cancelled(_load_token)
+                                _ideogram_folders = (
+                                    IDEOGRAM4_COMPONENT_FOLDERS
+                                    if fam.name == IDEOGRAM4_FAMILY_NAME
+                                    else IDEOGRAM46_COMPONENT_FOLDERS
+                                )
+                                if (
+                                    _ideogram_dir is None
+                                    and _ideogram_staged
+                                    and local_pipeline_components_are_complete(
+                                        _ideogram_staged,
+                                        "model_index.json",
+                                        fixed_component_folders = _ideogram_folders,
+                                        excluded_components = ("text_encoder",)
+                                        if ideogram_te is not None
+                                        else (),
+                                    )
+                                ):
+                                    _ideogram_dir = _ideogram_staged
+                                _ideogram_source = _ideogram_dir or fetch_base
+                                _ideogram_local_kw = (
+                                    {"local_files_only": True}
+                                    if local_files_only and _ideogram_cache_ok
+                                    else {}
+                                )
                                 ideogram_fp8_storage = self._ideogram4_fp8_storage(
                                     fam,
-                                    fetch_base,
+                                    _ideogram_source,
                                     dtype,
                                     hf_token = hf_token,
                                     text_encoder_ready = ideogram_te is not None,
                                     lora_active = _has_active_lora(loras),
-                                )
-                                pipe = load_ideogram4_pipeline(
-                                    fetch_base,
-                                    dtype,
-                                    hf_token = hf_token,
-                                    check_cancelled = lambda: self._raise_if_load_cancelled(
-                                        _load_token
-                                    ),
-                                    text_encoder = ideogram_te,
-                                    **({"fp8_storage": True} if ideogram_fp8_storage else {}),
-                                )
-                            elif fam.name == IDEOGRAM46_FAMILY_NAME:
-                                ideogram_te = te_prequant_pipe_kwargs(
-                                    fam,
-                                    fetch_base,
-                                    te_quant_mode = text_encoder_quant,
-                                    target = target,
-                                    dtype = dtype,
-                                    hf_token = hf_token,
-                                    logger = logger,
                                     local_files_only = local_files_only,
-                                    dense_source = fetch_base if local_files_only else None,
-                                ).get("text_encoder")
-                                self._raise_if_load_cancelled(_load_token)
-                                ideogram_fp8_storage = self._ideogram4_fp8_storage(
-                                    fam,
-                                    fetch_base,
-                                    dtype,
-                                    hf_token = hf_token,
-                                    text_encoder_ready = ideogram_te is not None,
-                                    lora_active = _has_active_lora(loras),
                                 )
-                                pipe = load_ideogram46_pipeline(
-                                    fetch_base,
-                                    dtype,
-                                    hf_token = hf_token,
-                                    check_cancelled = lambda: self._raise_if_load_cancelled(
-                                        _load_token
-                                    ),
-                                    text_encoder = ideogram_te,
-                                    fp8_storage = ideogram_fp8_storage,
-                                )
+                                if fam.name == IDEOGRAM4_FAMILY_NAME:
+                                    pipe = load_ideogram4_pipeline(
+                                        _ideogram_source,
+                                        dtype,
+                                        hf_token = hf_token,
+                                        check_cancelled = lambda: self._raise_if_load_cancelled(
+                                            _load_token
+                                        ),
+                                        text_encoder = ideogram_te,
+                                        **_ideogram_local_kw,
+                                        **({"fp8_storage": True} if ideogram_fp8_storage else {}),
+                                    )
+                                else:
+                                    pipe = load_ideogram46_pipeline(
+                                        _ideogram_source,
+                                        dtype,
+                                        hf_token = hf_token,
+                                        check_cancelled = lambda: self._raise_if_load_cancelled(
+                                            _load_token
+                                        ),
+                                        text_encoder = ideogram_te,
+                                        fp8_storage = ideogram_fp8_storage,
+                                        **_ideogram_local_kw,
+                                    )
                             else:
                                 pipe_kwargs = {
                                     "local_files_only": local_files_only,
@@ -16112,6 +16179,92 @@ class DiffusionBackend:
 
         return hook
 
+    def _stage_h3_image_outside_lock(
+        self,
+        *,
+        fetch_base: str,
+        fam: Any,
+        target: Any,
+        hf_token: Optional[str],
+        local_files_only: bool,
+        transformer_quant: Optional[str],
+        text_encoder_quant_requested: Optional[str],
+        te_bf16_auto: bool,
+        load_token: Optional[int],
+        cancel_event: Optional[threading.Event],
+        loras: Any = None,
+    ) -> tuple[Optional[tuple], Optional[Path], bool]:
+        from . import diffusion_minimax_h3_image as h3i
+
+        self._raise_if_load_cancelled(load_token)
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("Cancelled")
+        real_loader = (
+            "_load_h3_image_locked" not in self.__dict__
+            and getattr(type(self), "_load_h3_image_locked", None)
+            is DiffusionBackend._ORIG_LOAD_H3_IMAGE_LOCKED
+            and h3i.load_minimax_h3_image_pipeline is h3i._ORIG_LOAD_MINIMAX_H3_IMAGE_PIPELINE
+        )
+        if not real_loader or not h3i._h3_image_prelock_stage_enabled():
+            return None, None, False
+        baked: tuple = ()
+        if _has_active_lora(loras):
+            baked = self._resolve_lora_set(
+                [(i, w) for (i, w) in loras if w != 0],
+                family = getattr(fam, "name", None),
+                hf_token = hf_token,
+                cancel = cancel_event,
+            )
+        h3_te_bf16_auto = bool(te_bf16_auto) and te_quant_is_auto(text_encoder_quant_requested)
+        te_scheme = h3i.h3_image_te_scheme(
+            "none" if h3_te_bf16_auto else text_encoder_quant_requested
+        )
+        with self._load_cancel_lock:
+            listings = (
+                dict(self._loading.h3_image_listings)
+                if self._loading is not None
+                and self._load_token == load_token
+                and self._loading.h3_image_listings
+                else None
+            )
+            resident_state = self._state
+        reclaimable_gb = (
+            pipeline_host_mib(getattr(resident_state, "pipe", None)) * 2**20 / 1e9
+            if resident_state is not None
+            else 0.0
+        )
+        try:
+            staged_root = h3i.stage_minimax_h3_image_downloads(
+                fetch_base,
+                dtype = target.dtype,
+                device = target.device,
+                transformer_quant = transformer_quant,
+                text_encoder_quant = te_scheme,
+                hf_token = hf_token,
+                cache_dir = hub_cache_dir(),
+                local_files_only = local_files_only,
+                cancel_event = cancel_event,
+                check_cancelled = lambda: self._raise_if_load_cancelled(load_token),
+                has_loras = bool(baked),
+                resident_present = resident_state is not None,
+                reclaimable_host_gb = reclaimable_gb,
+                listings = listings,
+                on_dit_source = self._h3_image_dit_source_hook(load_token),
+                on_te_source = self._h3_image_te_source_hook(load_token),
+            )
+        except Exception as exc:  # noqa: BLE001
+            if (cancel_event is not None and cancel_event.is_set()) or (
+                isinstance(exc, RuntimeError) and str(exc) == "Cancelled"
+            ):
+                raise
+            self._raise_if_load_cancelled(load_token)
+            logger.warning(
+                "diffusion.minimax_h3_image: pre-lock staging failed (%r); fetching inside the load",
+                exc,
+            )
+            staged_root = None
+        return baked, staged_root, True
+
     def _load_h3_image_locked(
         self,
         *,
@@ -16131,6 +16284,10 @@ class DiffusionBackend:
         int8_policy: Any = None,
         attention_backend: Optional[str] = None,
         te_bf16_auto: bool = False,
+        cancel_event: Optional[threading.Event] = None,
+        resolved_loras: Optional[tuple] = None,
+        staged_base_root: Optional[Path] = None,
+        pre_staged: bool = False,
     ) -> dict[str, Any]:
         """MiniMax-H3-Image load under the transition slot and state lock (the previous model is already evicted).
         LoRAs named in the load are merged into the DiT weights before quantization (``diffusion_minimax_h3_image``)."""
@@ -16146,12 +16303,13 @@ class DiffusionBackend:
         try:
             # Unset = Studio's hosted int8 encoder (the bf16 one is about 51.5 GB, read layers only); only an explicit dense ask keeps bf16.
             te_scheme = h3_image_te_scheme(text_encoder_quant)
-            baked: tuple = ()
-            if _has_active_lora(loras):
+            baked: tuple = () if resolved_loras is None else resolved_loras
+            if resolved_loras is None and _has_active_lora(loras):
                 baked = self._resolve_lora_set(
                     [(i, w) for (i, w) in loras if w != 0],
                     family = getattr(fam, "name", None),
                     hf_token = hf_token,
+                    cancel = cancel_event,
                 )
             pipe = load_minimax_h3_image_pipeline(
                 fetch_base,
@@ -16163,11 +16321,14 @@ class DiffusionBackend:
                 hf_token = hf_token,
                 cache_dir = hub_cache_dir(),
                 local_files_only = local_files_only,
+                cancel_event = cancel_event,
                 check_cancelled = lambda: self._raise_if_load_cancelled(load_token),
                 int8_policy = int8_policy,
                 attention_backend = attention_backend,
                 on_dit_source = self._h3_image_dit_source_hook(load_token),
                 on_te_source = self._h3_image_te_source_hook(load_token),
+                _staged_base_root = staged_base_root,
+                _pre_staged = pre_staged,
             )
             if baked:
                 pipe._unsloth_loras = baked
@@ -16273,6 +16434,8 @@ class DiffusionBackend:
             if not published:
                 _cancel_int8_defer_of_this_load()
             raise
+
+    _ORIG_LOAD_H3_IMAGE_LOCKED = _load_h3_image_locked
 
     @staticmethod
     def _gguf_route_artifact(
@@ -17783,10 +17946,11 @@ class DiffusionBackend:
         hf_token: Optional[str],
         text_encoder_ready: bool,
         lora_active: bool,
+        local_files_only: bool = False,
     ) -> bool:
         """Whether this Ideogram 4 assembly keeps the DiTs' fp8 Linears stored; raises the host RAM refusal.
         ``text_encoder_ready``: the hosted pre-cast encoder is already built (and counted in the host reading)."""
-        if not ideogram4_repo_is_fp8(str(source), hf_token):
+        if not ideogram4_repo_is_fp8(str(source), hf_token, local_files_only = local_files_only):
             return False
         table = family_bf16_components_gb(fam, fam.base_repo)
         if table is None:
@@ -19753,8 +19917,12 @@ class DiffusionBackend:
                         init_pil, ref_extra = images_in[0], images_in[1:]
                     else:
                         # RGB for the instruction editors; the layered VAE reads the alpha as a fourth channel.
-                        init_pil = decode_b64_image(
-                            init_image, mode = getattr(fam, "condition_image_mode", "RGB") or "RGB"
+                        init_pil = condition_srgb(
+                            decode_b64_image(
+                                init_image,
+                                mode = getattr(fam, "condition_image_mode", "RGB") or "RGB",
+                            ),
+                            in_place = True,
                         )
                 elif requested_workflow == "edit":
                     if not (
@@ -19784,13 +19952,17 @@ class DiffusionBackend:
                 elif mask_image is not None and init_image is not None:
                     workflow = "inpaint"
                     pipe = self._workflow_pipe(state, fam.inpaint_pipeline_class, workflow)
-                    init_pil = decode_b64_image(init_image, mode = "RGB")
+                    init_pil = condition_srgb(
+                        decode_b64_image(init_image, mode = "RGB"), in_place = True
+                    )
                     mask_pil = decode_b64_image(mask_image, mode = "L")
                 elif init_image is not None and upscale is not None and upscale > 1.0:
                     # Upscale (hires fix): enlarge with Lanczos, then re-run img2img at low strength to add detail.
                     workflow = "upscale"
                     pipe = self._workflow_pipe(state, fam.img2img_pipeline_class, workflow)
-                    init_pil = decode_b64_image(init_image, mode = "RGB")
+                    init_pil = condition_srgb(
+                        decode_b64_image(init_image, mode = "RGB"), in_place = True
+                    )
                     iw, ih = init_pil.size
                     # Cap factor, then longest side 2048; round to 16 (VAE downsample + patch).
                     factor = max(1.0, min(float(upscale), 4.0))
@@ -19834,7 +20006,9 @@ class DiffusionBackend:
                 elif init_image is not None:
                     workflow = "img2img"
                     pipe = self._workflow_pipe(state, fam.img2img_pipeline_class, workflow)
-                    init_pil = decode_b64_image(init_image, mode = "RGB")
+                    init_pil = condition_srgb(
+                        decode_b64_image(init_image, mode = "RGB"), in_place = True
+                    )
                 else:
                     workflow = "txt2img"
                 ref_resolution = None

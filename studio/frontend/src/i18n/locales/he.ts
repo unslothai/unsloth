@@ -2114,6 +2114,14 @@ export const he = {
           label: "הכתבה",
           description: "התחל או הפסק הכתבה בתיבת ההודעה",
         },
+        readLastReplyAloud: {
+          label: "הקראת התשובה האחרונה",
+          description: "הקראת התשובה האחרונה בקול, או עצירת ההקראה",
+        },
+        toggleAutoReadAloud: {
+          label: "הקראה אוטומטית",
+          description: "הפעלה או כיבוי של הקראת כל תשובה בקול",
+        },
         attachFiles: {
           label: "צרף תמונות וקבצים",
           description: "הוסף קובץ מצורף לתיבת ההודעה",
@@ -3116,7 +3124,7 @@ export const he = {
         exportNamePlaceholder: "ערכת הנושא שלי",
         exportIncludeLayout: "כלול את פריסת סרגל הצד",
         exportIncludeAssets: "כלול גופנים מיובאים ותמונת רקע",
-        exportAction: "הורדה",
+        exportAction: "ייצוא",
         exported: "ערכת הנושא נשמרה בשם {name}",
         exportFailed: "לא ניתן לייצא את ערכת הנושא.",
         exportBackgroundOmitted: "תמונת הרקע גדולה מדי כדי לכלול אותה, ולכן הקובץ נשמר בלעדיה.",
@@ -4312,7 +4320,7 @@ export const he = {
       description: "נהל ספקים וחיבורים חיצוניים.",
     },
     remoteLan: {
-      toolsPaused: "הכלים של Studio והאפליקציות המחוברות מושהים בקישור הזה לגישה מרחוק.",
+      toolsPaused: "הכלים של Unsloth והאפליקציות המחוברות מושהים בקישור הזה לגישה מרחוק.",
       imagePaused: "גם יצירת תמונה מושהית.",
       allowToolCalls: "לאפשר קריאות לכלים",
       title: "שליטה מרחוק ורשת מקומית",
@@ -7940,6 +7948,9 @@ export const he = {
   },
   messageActions: {
     label: "פעולות בהודעה",
+    autoReadOn: "התשובות יוקראו בקול",
+    autoReadOff: "התשובות לא יוקראו בקול",
+    nothingToRead: "עדיין אין תשובה להקראה",
     copy: "העתקה",
     edit: "עריכה",
     editResponse: "ערוך תשובה",

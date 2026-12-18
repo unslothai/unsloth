@@ -266,21 +266,10 @@ def prepare_ltx25_first_frame(
     """Scale the long edge to ``LTX25_FIRST_FRAME_LONG_EDGE`` before CRF; with a target canvas, centre-crop first if the codec would lose an edge or the cover exceeds ``LTX25_COVER_MAX_BYTES``."""
     from PIL import Image
 
-    # The preview applies an embedded profile; the encoder reads raw RGB: convert before resizing.
-    profile = image.info.get("icc_profile")
-    if profile and image.mode == "RGB" and os.environ.get("UNSLOTH_LTX25_START_ICC", "1") != "0":
-        import io
-        try:
-            from PIL import ImageCms
-        except ImportError:
-            pass  # Pillow without LittleCMS
-        else:
-            try:
-                image = ImageCms.profileToProfile(
-                    image, io.BytesIO(profile), ImageCms.createProfile("sRGB")
-                )
-            except (ImageCms.PyCMSError, OSError, TypeError, ValueError):
-                pass  # malformed or non-RGB profile: keep the pixels, as for an untagged image
+    from .image_color import condition_srgb
+
+    if image.mode == "RGB":
+        image = condition_srgb(image, switch = "UNSLOTH_LTX25_START_ICC")
     size = _ltx25_fit_size(*image.size)
     if width and height:
         cover = ltx25_cover_bytes(size, width, height)

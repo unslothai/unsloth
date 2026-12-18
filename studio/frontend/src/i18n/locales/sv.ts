@@ -2150,6 +2150,14 @@ export const sv = {
           label: "Diktering",
           description: "Starta eller stoppa diktering i skrivfältet",
         },
+        readLastReplyAloud: {
+          label: "Läs upp senaste svaret",
+          description: "Läs upp det senaste svaret eller stoppa uppläsningen",
+        },
+        toggleAutoReadAloud: {
+          label: "Automatisk uppläsning",
+          description: "Slå på eller av uppläsning av varje svar",
+        },
         attachFiles: {
           label: "Bifoga foton och filer",
           description: "Lägg till en bilaga i skrivfältet",
@@ -3195,7 +3203,7 @@ export const sv = {
         exportNamePlaceholder: "Mitt tema",
         exportIncludeLayout: "Inkludera layout för sidofältet",
         exportIncludeAssets: "Inkludera importerade typsnitt och bakgrundsbild",
-        exportAction: "Hämta",
+        exportAction: "Exportera",
         exported: "Temat sparades som {name}",
         exportFailed: "Temat kunde inte exporteras.",
         exportBackgroundOmitted: "Bakgrundsbilden var för stor för att inkluderas, så filen sparades utan den.",
@@ -4418,7 +4426,7 @@ export const sv = {
       description: "Hantera leverantörer och externa anslutningar.",
     },
     remoteLan: {
-      toolsPaused: "Verktyg och anslutna appar i Studio är pausade för den här fjärråtkomstlänken.",
+      toolsPaused: "Verktyg och anslutna appar i Unsloth är pausade för den här fjärråtkomstlänken.",
       imagePaused: "Skapa bild är också pausat.",
       allowToolCalls: "Tillåt verktygsanrop",
       title: "Fjärråtkomst och LAN",
@@ -8112,6 +8120,9 @@ export const sv = {
   },
   messageActions: {
     label: "Meddelandeåtgärder",
+    autoReadOn: "Svaren läses upp",
+    autoReadOff: "Svaren läses inte upp",
+    nothingToRead: "Inget svar att läsa upp än",
     copy: "Kopiera",
     edit: "Redigera",
     editResponse: "Redigera svar",

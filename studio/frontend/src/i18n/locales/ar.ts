@@ -2071,6 +2071,14 @@ export const ar = {
           label: "الإملاء",
           description: "بدء الإملاء في مربع الكتابة أو إيقافه",
         },
+        readLastReplyAloud: {
+          label: "قراءة آخر رد بصوت عالٍ",
+          description: "قراءة أحدث رد بصوت عالٍ، أو إيقاف القراءة",
+        },
+        toggleAutoReadAloud: {
+          label: "القراءة التلقائية بصوت عالٍ",
+          description: "تشغيل أو إيقاف قراءة كل رد بصوت عالٍ",
+        },
         attachFiles: {
           label: "إرفاق صور وملفات",
           description: "إضافة مرفق إلى مربع الكتابة",
@@ -3068,7 +3076,7 @@ export const ar = {
         exportNamePlaceholder: "سمتي",
         exportIncludeLayout: "تضمين تخطيط الشريط الجانبي",
         exportIncludeAssets: "تضمين الخطوط المستوردة وصورة الخلفية",
-        exportAction: "تنزيل",
+        exportAction: "تصدير",
         exported: "تم حفظ السمة باسم {name}",
         exportFailed: "تعذّر تصدير السمة.",
         exportBackgroundOmitted: "كانت صورة الخلفية كبيرة جدًا لتضمينها، فحُفظ الملف بدونها.",
@@ -4239,7 +4247,7 @@ export const ar = {
       description: "إدارة المزوّدين والاتصالات الخارجية.",
     },
     remoteLan: {
-      toolsPaused: "أدوات Studio والتطبيقات المتصلة متوقفة مؤقتًا عبر هذا الرابط البعيد.",
+      toolsPaused: "أدوات Unsloth والتطبيقات المتصلة متوقفة مؤقتًا عبر هذا الرابط البعيد.",
       imagePaused: "إنشاء صورة متوقف مؤقتًا أيضًا.",
       allowToolCalls: "السماح باستدعاء الأدوات",
       title: "الوصول عن بُعد والشبكة المحلية",
@@ -7854,6 +7862,9 @@ export const ar = {
   },
   messageActions: {
     label: "إجراءات الرسالة",
+    autoReadOn: "ستُقرأ الردود بصوت عالٍ",
+    autoReadOff: "لن تُقرأ الردود بصوت عالٍ",
+    nothingToRead: "لا يوجد رد لقراءته بعد",
     copy: "نسخ",
     edit: "تعديل",
     editResponse: "تعديل الرد",

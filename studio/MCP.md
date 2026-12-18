@@ -166,7 +166,8 @@ variables. Each Studio user still authorizes their own account.
 
 Dropbox supports UTF-8 text (including CSV), text-based
 PDF, DOCX and XLSX previews up to 8 MiB per file. XLSX previews read stored cell
-values without running formulas or macros. Results are paged by character offset.
+values without running formulas or macros. A formula without a cached value appears
+with its expression and a warning. Results are paged by character offset.
 Large documents may be truncated.
 
 #### Discord
@@ -197,7 +198,8 @@ Try “What did people send my Telegram bot today?” or “Reply to Ada on Tele
 on it.” The tools list chats, read recent messages and send a message as the bot. Telegram
 keeps a bot's incoming messages for 24 hours and has no older history. In a group the bot
 sees only commands and replies to it unless you turn privacy mode off in BotFather or make
-it an admin. A bot that delivers to a webhook cannot be read here. Turn **Send Message**
+it an admin. A bot that delivers to a webhook offers only **Send Message**. After
+removing a webhook, use **Check connection** to restore the read tools. Turn **Send Message**
 off under the connector's tools for a read-only setup. Your personal chats are never
 reachable: this is a bot, not your account.
 

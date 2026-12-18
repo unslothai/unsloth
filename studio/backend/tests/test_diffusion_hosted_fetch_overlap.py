@@ -463,3 +463,63 @@ def test_reused_encoder_snapshot_is_not_refetched_and_online_hosted_vae_reuses_p
     )
     assert out == {"vae": ("built", str(staged_vae))}
     assert hub_calls == [(HOSTED_REPO, VAE_FILE, None)]
+
+
+@pytest.mark.parametrize("case", ["unchanged", "changed", "disabled", "no_digest"])
+def test_online_layered_load_reuses_only_verified_encoder_bytes(monkeypatch, tmp_path, case):
+    import hashlib
+
+    import huggingface_hub as hf
+    import torch
+    from huggingface_hub import constants, file_download
+
+    base = "Qwen/Qwen-Image-Layered"
+    repo = "unsloth/Qwen-Image-FP8"
+    name = "Qwen-Image-text_encoder-FP8.safetensors"
+    root = tmp_path / "hub"
+    folder = root / "models--unsloth--Qwen-Image-FP8"
+    old = folder / "snapshots" / ("a" * 40) / name
+    current = folder / "snapshots" / ("b" * 40) / name
+    old.parent.mkdir(parents = True)
+    old.write_bytes(b"previous" if case == "changed" else b"selected")
+    (folder / "refs").mkdir()
+    (folder / "refs" / "main").write_text("a" * 40)
+    digest = hashlib.sha256(b"selected").hexdigest()
+    sibling = SimpleNamespace(
+        rfilename = name,
+        size = 8,
+        lfs = None if case == "no_digest" else {"sha256": digest},
+    )
+
+    def listing(self, repo_id, **kwargs):
+        assert repo_id == repo
+        return SimpleNamespace(sha = "b" * 40, siblings = [sibling])
+
+    plan_te = DiffusionBackend._te_prequant_plan_files
+    _stub_run_load(monkeypatch, base = base, base_files = ())
+    monkeypatch.setattr(DiffusionBackend, "_te_prequant_plan_files", staticmethod(plan_te))
+    target = SimpleNamespace(device = "cuda", backend = "rocm", dtype = torch.bfloat16)
+    monkeypatch.setattr(dmod, "resolve_diffusion_device_target", lambda **kw: target)
+    monkeypatch.setattr(dmod, "hub_cache_dir", lambda: str(root))
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(root))
+    monkeypatch.setattr(hf.HfApi, "model_info", listing)
+    monkeypatch.setattr(file_download, "are_symlinks_supported", lambda root: False)
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_REUSE_TE_SNAPSHOT", "0" if case == "disabled" else "1")
+    seen = []
+
+    def fetch(repo_id, filename, *args, **kwargs):
+        seen.append((repo_id, filename, current.is_file()))
+        return str(old)
+
+    monkeypatch.setattr(hf_xet_fallback, "hf_hub_download_with_xet_fallback", fetch)
+    backend = DiffusionBackend()
+    monkeypatch.setattr(backend, "load_pipeline", lambda **kw: None)
+    backend._load_token = 7
+    backend._loading = _LoadingState(repo_id = base, base_repo = None)
+    backend._run_load(
+        repo_id = base, model_kind = "pipeline", _load_token = 7, _cancel_event = threading.Event()
+    )
+    assert seen == [(repo, name, case == "unchanged")]
+    if case == "unchanged":
+        assert current.read_bytes() == b"selected"
+    assert (folder / "refs" / "main").read_text() == "a" * 40
