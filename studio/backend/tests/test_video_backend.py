@@ -6002,7 +6002,6 @@ def test_h3_modular_generation_ticks_and_cancels_through_the_scheduler(fake_runt
 
     backend = VideoBackend()
     pipe = _load_h3_modular(backend)
-    # The cancel lands during the first update. Unwind before the next forward.
     pipe.scheduler.on_step = lambda n: backend.cancel_generate() if n == 1 else None
     with pytest.raises(RuntimeError, match = VIDEO_CANCELLED_MSG):
         backend.generate(prompt = "a fox", steps = 4)
@@ -6024,7 +6023,6 @@ def test_h3_modular_stop_before_more_work(fake_runtime, monkeypatch, enabled, wh
     if where == "encode":
         pipe.after_encode = stop
     elif where == "wait":
-        # Two pending markers exceed the allowed lead. Stop at the first real wait.
         _patch_events(monkeypatch, run_ahead = False)
         caught_up = video_module._CompletedStepTicker.caught_up
 

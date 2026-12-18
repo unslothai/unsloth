@@ -1899,10 +1899,6 @@ def _scheduler_step_progress(
     *,
     check_h3_boundaries: bool = False,
 ):
-    """Wraps scheduler.step, always restored even on error: on_step cancels before it, on_step_done after.
-
-    With check_h3_boundaries, on_step also runs as the video schedule is set and after each update, so an
-    accepted Stop lands before MiniMax-H3 starts its next forward or the decode, not after them."""
     scheduler = pipe.scheduler
     original = scheduler.step
     count = {"n": 0}
