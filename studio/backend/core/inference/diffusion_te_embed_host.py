@@ -56,7 +56,6 @@ def is_host_embedding(module: Any) -> bool:
 
 
 def plain_host_table(tensor: Any) -> bool:
-    """Whether ``tensor`` is a contiguous, unpinned CPU tensor (any platform; file-backed or not)."""
     try:
         return (
             tensor.device.type == "cpu"
@@ -71,8 +70,7 @@ def plain_host_table(tensor: Any) -> bool:
 def keep_on_host(model: Any, mapped_only: bool = True) -> int:
     """Pin ``model``'s input embedding to its file mapping; returns the table's bytes, 0 when not applicable.
 
-    ``mapped_only=False`` also keeps a plain host table that is not a Linux file view (any table off Linux): for a
-    caller that only needs the table off the card and makes no host copy of the encoder either way.
+    ``mapped_only=False`` also keeps a plain host table (any table off Linux), for callers making no host copy.
 
     The ids go to wherever the table is at call time and the rows to the encode device the caller last named with
     ``set_device``. That device is never inferred from another parameter: a layer-streamed encode leaves every decoder
