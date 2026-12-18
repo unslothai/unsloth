@@ -10773,12 +10773,12 @@ _INKLING_RESIDENT_N_UBATCH = 1024
 _QWEN4_RESIDENT_N_UBATCH = 2048
 # Free VRAM the raised launch must still leave, on top of the occupancy cap.
 _RESIDENT_MOE_UBATCH_MIN_FREE_MIB = 256
+# The pins free at most this much of today's ub-512 context price; a lower estimate means today's plan
+# served fewer slots (the drafter did not fit them).
+_RESIDENT_MOE_UBATCH_PINNED_TODAY_SHARE = 0.9
 # An Auto context may shrink for the resident micro-batch, keeping at least this share of itself and the floor.
 _RESIDENT_MOE_UBATCH_MIN_CTX_SHARE = 0.75
 _RESIDENT_MOE_UBATCH_CTX_FLOOR = 262144
-# With the big-ubatch pins (compact QSA indexer, Inkling 2 slots without the KQ mask) the raise costs only
-# activations, which the pins already freed from the ub-512 context: at most this share is given back.
-_RESIDENT_MOE_UBATCH_PINNED_CTX_SHARE = 0.9
 # Pass-through flags and env twins that size the context: the user chose it, so the shrink leaves it alone.
 _CTX_OVERRIDE_FLAGS = frozenset({"-c", "--ctx-size", "-fitc", "--fit-ctx", "--kv-unified-per-slot"})
 _CTX_OVERRIDE_ENVS = ("LLAMA_ARG_CTX_SIZE", "LLAMA_ARG_FIT_CTX", "LLAMA_ARG_KV_UNIFIED_PER_SLOT")
@@ -27939,6 +27939,21 @@ class LlamaCppBackend:
             return None
         return self._QWEN4_PINNED_DRAFT_N_UBATCH
 
+    @contextlib.contextmanager
+    def _big_ubatch_pins_off(self):
+        """Price as a build without the big-ubatch pins (today's plan)."""
+        saved = {
+            name: getattr(self, name, False)
+            for name in ("_qsa_compact", "_inkling2_seqs", "_moe_reduce_inplace")
+        }
+        try:
+            for name in saved:
+                setattr(self, name, False)
+            yield
+        finally:
+            for name, value in saved.items():
+                setattr(self, name, value)
+
     def _resident_ubatch_pinned(self, n_parallel: int) -> bool:
         """Whether big-ubatch pins keep this model's ub-scaled context term flat: Qwen4's compact QSA
         indexer with the in-place MoE reduction (without it the 2048 plan has less headroom than the 512
@@ -42117,17 +42132,100 @@ class LlamaCppBackend:
                             )
                             and (_res_pinned or effective_ctx > _RESIDENT_MOE_UBATCH_CTX_FLOOR)
                         ):
-                            _res_lo = (
-                                int(effective_ctx * _RESIDENT_MOE_UBATCH_PINNED_CTX_SHARE)
-                                if _res_pinned
-                                else max(
-                                    _RESIDENT_MOE_UBATCH_CTX_FLOOR,
-                                    int(effective_ctx * _RESIDENT_MOE_UBATCH_MIN_CTX_SHARE),
-                                )
+                            _res_lo = max(
+                                _RESIDENT_MOE_UBATCH_CTX_FLOOR,
+                                int(effective_ctx * _RESIDENT_MOE_UBATCH_MIN_CTX_SHARE),
                             )
                             _res_step = 256
-                            _lo_i, _hi_i = -(-_res_lo // _res_step), effective_ctx // _res_step
-                            if _res_fit_at(_lo_i * _res_step)[0]:
+                            if _res_pinned:
+                                # Never below today's context: the largest one the pre-pin pricing
+                                # fits in the footprint of the pinned 512 plan.
+                                _effective_ubatch = _pre_raise[2]
+                                with self._big_ubatch_pins_off():
+                                    _lo_i, _hi_i = 0, effective_ctx // _res_step + 1
+                                    while _hi_i - _lo_i > 1:
+                                        _mid = (_lo_i + _hi_i) // 2
+                                        if (
+                                            _res_footprint_mib(0, _mid * _res_step)
+                                            <= _res_before_mib
+                                        ):
+                                            _lo_i = _mid
+                                        else:
+                                            _hi_i = _mid
+                                _res_today_ctx = min(effective_ctx, _lo_i * _res_step)
+                                # Far below the pinned plan: today's plan had fewer slots, so
+                                # its context is not a floor for this one; keep the pinned one.
+                                if (
+                                    _res_today_ctx
+                                    < effective_ctx * _RESIDENT_MOE_UBATCH_PINNED_TODAY_SHARE
+                                ):
+                                    _res_today_ctx = effective_ctx
+                                _res_target = int(n_ubatch)
+                                _res_kept = False
+                                # The largest micro-batch whose priced cost fits at today's context.
+                                for _res_try in [_res_target] + _resident_ubatch_steps(
+                                    _res_target, int(_pre_raise[1] or _DEFAULT_LLAMA_N_UBATCH)
+                                ):
+                                    n_ubatch = _res_try
+                                    _effective_ubatch = _ubatch_for_slots(n_parallel)
+                                    _compute_buffer_pipeline = self._estimate_compute_buffer_bytes(
+                                        n_ubatch = _effective_ubatch,
+                                        n_parallel = n_parallel,
+                                        per_device_tensor = False,
+                                    ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
+                                    _compute_buffer_tensor = self._estimate_compute_buffer_bytes(
+                                        n_ubatch = _effective_ubatch,
+                                        n_parallel = n_parallel,
+                                        per_device_tensor = True,
+                                    ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
+                                    if not _res_fit_at(_res_today_ctx)[0]:
+                                        continue
+                                    _lo_i = -(-_res_today_ctx // _res_step)
+                                    _hi_i = effective_ctx // _res_step
+                                    if _lo_i * _res_step > effective_ctx:
+                                        _lo_i = _hi_i
+                                    while _hi_i - _lo_i > 1:
+                                        _mid = (_lo_i + _hi_i) // 2
+                                        if _res_fit_at(_mid * _res_step)[0]:
+                                            _lo_i = _mid
+                                        else:
+                                            _hi_i = _mid
+                                    _res_ctx = max(_res_today_ctx, _lo_i * _res_step)
+                                    if not _res_fit_at(_res_ctx)[0]:
+                                        _res_ctx = _res_today_ctx
+                                    logger.info(
+                                        "%s on GPU: --ubatch-size %s fits at context %d (pinned "
+                                        "plan %d, today's %d) for faster prompt processing; "
+                                        "%s=off keeps --ubatch-size %s.",
+                                        _res_label,
+                                        _effective_ubatch,
+                                        _res_ctx,
+                                        effective_ctx,
+                                        _res_today_ctx,
+                                        _res_env,
+                                        _res_from,
+                                    )
+                                    effective_ctx = _res_ctx
+                                    _effective_ubatch = _pre_raise[2]
+                                    _res_before_mib = _res_footprint_mib(0, effective_ctx)
+                                    _effective_ubatch = _ubatch_for_slots(n_parallel)
+                                    (
+                                        _res_fits,
+                                        _res_need_mib,
+                                        _res_cost_mib,
+                                        _res_budget_mib,
+                                    ) = _res_fit_at(effective_ctx)
+                                    _res_kept = True
+                                    break
+                                if not _res_kept:
+                                    # Nothing fits at today's context: the pinned 512 plan stays.
+                                    n_ubatch = _res_target
+                                    _effective_ubatch = _ubatch_for_slots(n_parallel)
+                                    _res_fits = False
+                                _res_lo = None
+                            if _res_lo is not None:
+                                _lo_i, _hi_i = -(-_res_lo // _res_step), effective_ctx // _res_step
+                            if _res_lo is not None and _res_fit_at(_lo_i * _res_step)[0]:
                                 while _hi_i - _lo_i > 1:
                                     _mid = (_lo_i + _hi_i) // 2
                                     if _res_fit_at(_mid * _res_step)[0]:

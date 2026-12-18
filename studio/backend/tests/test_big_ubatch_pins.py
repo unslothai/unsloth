@@ -210,24 +210,40 @@ def _ctx(cmd):
     return int(cmd[cmd.index("-c") + 1])
 
 
-def test_a_pinned_qwen4_raises_without_the_row_lists(
+def test_a_pinned_qwen4_keeps_512_when_the_raise_costs_context(
     tmp_path, _inkling_host, _inkling_log, _discrete_linux_host, monkeypatch
 ):
     # No proven row-list card: before the pins the raise kept 512 here.
     _proven_cards(monkeypatch, set())
     _compact_build(monkeypatch, on = False)
     (tmp_path / "off").mkdir()
-    _backend, kept = _auto_qwen4(tmp_path / "off")
+    _backend, kept = _auto_qwen4(tmp_path / "off", raise_cost_mib = 32)
     _compact_build(monkeypatch, on = True)
     (tmp_path / "on").mkdir()
-    backend, cmd = _auto_qwen4(tmp_path / "on")
+    backend, cmd = _auto_qwen4(tmp_path / "on", raise_cost_mib = 32)
 
     assert _ubatch_values(kept) == [], kept
-    assert _ubatch_values(cmd) == ["2048"], cmd
     assert backend._qsa_compact
-    # The compact indexer priced the 512 plan's context; the raise gives back at most 10% of that.
-    assert _ctx(cmd) >= int(0.9 * _ctx(kept)), (_ctx(cmd), _ctx(kept))
-    assert any("so --ubatch-size 2048 fits" in line for line in _inkling_log), _inkling_log
+    # The largest micro-batch that fits at today's context, never below it.
+    # Here the raise costs more than the pins free at today's context: 512 stays, with the context
+    # the pins priced (the golden launch table holds the real models' raises).
+    assert _ubatch_values(cmd) == [], cmd
+    assert _ctx(cmd) >= _ctx(kept), (_ctx(cmd), _ctx(kept))
+    assert any("keeping --ubatch-size 512" in line for line in _inkling_log), _inkling_log
+
+
+@pytest.mark.parametrize("raise_cost_mib", [32, 384, 2048, 8192])
+def test_a_pinned_raise_never_costs_auto_context(
+    tmp_path, _inkling_host, _inkling_log, _discrete_linux_host, monkeypatch, raise_cost_mib
+):
+    _proven_cards(monkeypatch, set())
+    _compact_build(monkeypatch, on = False)
+    (tmp_path / "off").mkdir()
+    _backend, today = _auto_qwen4(tmp_path / "off", raise_cost_mib = raise_cost_mib)
+    _compact_build(monkeypatch, on = True)
+    (tmp_path / "on").mkdir()
+    _backend, cmd = _auto_qwen4(tmp_path / "on", raise_cost_mib = raise_cost_mib)
+    assert _ctx(cmd) >= _ctx(today), (raise_cost_mib, _ctx(cmd), _ctx(today), cmd)
 
 
 def test_the_compact_indexer_alone_keeps_512(
