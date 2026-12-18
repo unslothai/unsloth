@@ -26,6 +26,7 @@ from core.inference import diffusion_transformer_quant as tq  # noqa: E402
 from core.inference.diffusion_families import detect_family  # noqa: E402
 
 QWEN21 = ("Qwen/Qwen-Image-2.1", "qwen-image-2.1")
+QWEN21_TURBO = "Qwen/Qwen-Image-2.1-Turbo"
 FLUX3 = ("black-forest-labs/flux-3-image-klein", "flux.3-klein")
 ZIMAGE = ("Tongyi-MAI/Z-Image-Turbo", "z-image")
 T4 = types.SimpleNamespace(device = "cuda", dtype = torch.float16, ordinal = 0)
@@ -42,6 +43,8 @@ def _fam(pair = QWEN21):
 def turing(monkeypatch):
     for env in (
         FH.FP16_CARD_HOSTED_INT8_ENV,
+        FH.FP16_CARD_HOSTED_INT8_ZIMAGE_ENV,
+        "UNSLOTH_FP16_CARD_HOSTED_INT8_QWEN21_TURBO",
         "UNSLOTH_NATIVE_INT8_ACT",
         "UNSLOTH_NATIVE_INT8_ROT",
         "UNSLOTH_DIFFUSION_INT8_CONVROT",
@@ -270,9 +273,11 @@ def test_the_cpu_allocators_runtime_error_is_an_allocation_failure(monkeypatch, 
 @pytest.mark.parametrize(
     "base",
     [
-        "Qwen/Qwen-Image-2.1-Turbo",  # a sibling distill, not scored on a T4
+        "Qwen/Qwen-Image-Edit",
         "someone/Qwen-Image-2.1",  # a Hub fine-tune
+        "someone/Qwen-Image-2.1-Turbo",
         "LOCAL",  # an edited local copy named like the release
+        "LOCAL_TURBO",
     ],
 )
 def test_only_the_released_repo_takes_the_hosted_dit(turing, monkeypatch, tmp_path, base):
@@ -281,6 +286,10 @@ def test_only_the_released_repo_takes_the_hosted_dit(turing, monkeypatch, tmp_pa
 
     if base == "LOCAL":
         local = tmp_path / "my-edited" / "Qwen-Image-2.1"
+        local.mkdir(parents = True)
+        base = str(local)
+    elif base == "LOCAL_TURBO":
+        local = tmp_path / "my-edited" / "Qwen-Image-2.1-Turbo"
         local.mkdir(parents = True)
         base = str(local)
     source = types.SimpleNamespace(kind = "repo", location = "unsloth/Qwen-Image-2.1-FP8")
@@ -323,3 +332,93 @@ def test_z_image_turbo_admitted_on_turing_and_undistilled_base_excluded(turing, 
     assert FH.fp16_card_hosted_int8_reason(fam, "int8", T4) is None
     assert FH.fp16_card_hosted_int8_reason(_fam(QWEN21), "int8", T4) is not None
     assert FH.fp16_card_hosted_int8_reason(_fam(FLUX3), "int8", T4) is not None
+
+
+def test_qwen_image_21_turbo_admitted_on_turing_and_undistilled_auto_unchanged(turing, monkeypatch):
+    from core.inference import diffusion_small_host as SH
+
+    monkeypatch.setattr(SH, "resolve_snapshot_dir", lambda *a, **k: None)
+    monkeypatch.setattr(SH, "host_commit_mib", lambda: None)
+    monkeypatch.setattr(SH, "host_ram_mib", lambda: (52223, 50118))
+    fam = _fam(QWEN21)
+    assert (
+        FH.fp16_card_hosted_int8_planned_scheme(fam, T4, None, kind = "pipeline", base = QWEN21_TURBO)
+        == "int8"
+    )
+    assert (
+        FH.fp16_card_hosted_int8_planned_scheme(fam, T4, None, kind = "pipeline", base = QWEN21[0])
+        is None
+    )
+    for official in (QWEN21_TURBO, "unsloth/Qwen-Image-2.1-Turbo-FP8"):
+        assert FH._official_hub_base(fam, official)
+    for excluded in ("someone/Qwen-Image-2.1-Turbo", "Qwen/Qwen-Image-Edit"):
+        assert not FH._official_hub_base(fam, excluded)
+        assert FH.fp16_card_hosted_int8_plan_source(fam, "int8", T4, base = excluded) is None
+    assert FH.FP16_CARD_HOSTED_INT8_QWEN21_TURBO_ENV == "UNSLOTH_FP16_CARD_HOSTED_INT8_QWEN21_TURBO"
+    monkeypatch.setenv(FH.FP16_CARD_HOSTED_INT8_QWEN21_TURBO_ENV, "0")
+    for turbo in (QWEN21_TURBO, "unsloth/Qwen-Image-2.1-Turbo-FP8"):
+        assert not FH._official_hub_base(fam, turbo)
+        assert FH.fp16_card_hosted_int8_plan_source(fam, "int8", T4, base = turbo) is None
+        assert (
+            FH.fp16_card_hosted_int8_transformer(fam, T4, object, base = turbo, config_source = None)
+            is None
+        )
+    for official in ("Qwen/Qwen-Image-2.1", "unsloth/Qwen-Image-2.1"):
+        assert FH._official_hub_base(fam, official)
+    assert FH.fp16_card_hosted_int8_reason(_fam(ZIMAGE), "int8", T4) is not None
+    assert FH.fp16_card_hosted_int8_reason(_fam(FLUX3), "int8", T4) is not None
+
+
+def test_qwen_image_21_turbo_auto_plan_and_reader_use_turbo_hosted_convrot(turing, monkeypatch):
+    from core.inference import diffusion as D
+    from core.inference import diffusion_denoiser_prequant as DP
+    from core.inference import diffusion_prequant as PQ
+
+    fam = _fam(QWEN21)
+    monkeypatch.setattr(PQ, "hosted_prequant_refusal", lambda *a, **k: None)
+    monkeypatch.setattr(D.DiffusionBackend, "_target_for_ordinal", lambda self, fam, ordinal: T4)
+    monkeypatch.setattr(
+        D.DiffusionBackend,
+        "_prequant_source_hub_entry",
+        staticmethod(lambda source, *a, **k: (source.location, source.filename, 7_258_392_528)),
+    )
+    backend = D.DiffusionBackend()
+    kwargs = {
+        "base_repo": QWEN21_TURBO,
+        "transformer_quant": None,
+        "_pipeline_prequant_planned": None,
+    }
+    assert backend._dit_prequant_plan_source(fam, "pipeline", None, kwargs) == (
+        "unsloth/Qwen-Image-2.1-Turbo-FP8",
+        "Qwen-Image-2.1-Turbo-INT8-ConvRot.safetensors",
+        7_258_392_528,
+    )
+    seen = {}
+    module = types.SimpleNamespace(
+        _unsloth_prequant_path = "/hub/snap/Qwen-Image-2.1-Turbo-INT8-ConvRot.safetensors"
+    )
+
+    def reader(fam_arg, cls_arg, base_arg, source_arg, **k):
+        seen["base"] = base_arg
+        seen["location"] = source_arg.location
+        seen["convrot"] = RH.rocm_convrot_source(source_arg)
+        seen.update(k)
+        return module
+
+    monkeypatch.setattr(RH, "load_rocm_hosted_transformer", reader)
+    got = FH.fp16_card_hosted_int8_transformer(
+        fam, T4, object, base = QWEN21_TURBO, config_source = "/snap-turbo"
+    )
+    assert got is module
+    assert seen["base"] == QWEN21_TURBO
+    assert seen["location"] == "unsloth/Qwen-Image-2.1-Turbo-FP8"
+    assert seen["convrot"].filename == "Qwen-Image-2.1-Turbo-INT8-ConvRot.safetensors"
+    assert seen["compute_dtype"] is torch.float16
+    assert seen["local_files_only"] is True
+    assert (
+        got._unsloth_prequant_artifact
+        == "prequant:unsloth/Qwen-Image-2.1-Turbo-FP8/Qwen-Image-2.1-Turbo-INT8-ConvRot.safetensors"
+    )
+    monkeypatch.setenv("UNSLOTH_FP16_CARD_HOSTED_INT8_QWEN21_TURBO", "0")
+    assert backend._dit_prequant_plan_source(fam, "pipeline", None, kwargs) is None
+    assert DP.denoiser_prequant_source(fam, "int8", base_repo = QWEN21_TURBO) is not None
