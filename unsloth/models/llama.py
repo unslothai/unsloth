@@ -19,6 +19,11 @@ import math
 import functools
 from typing import Optional, Tuple, List, Union
 
+from ._accelerate_onload import (
+    install_accelerate_onload,
+    onload_offloaded,
+    release_offloaded,
+)
 from ._utils import *
 from ._utils import apply_unsloth_gradient_checkpointing
 from ..import_fixes import assign_rope_scaling
@@ -270,7 +275,35 @@ def original_apply_qkv(self, X):
     return Q, K, V
 
 
+try:
+    from unsloth_zoo.fused_losses.cross_entropy_loss import (
+        trainable_tokens_head_parts as _zoo_trainable_tokens_head_parts,
+    )
+except Exception:
+    _zoo_trainable_tokens_head_parts = None
+
+
+def trainable_tokens_head_chunked(lm_head_module):
+    """True when unsloth_zoo scores this trainable_token_indices head chunk by chunk from its frozen base weight
+    and delta rows: no merged [V, H] weight, full logits or dense merged-weight gradient."""
+    return (
+        _zoo_trainable_tokens_head_parts is not None
+        and type(lm_head_module).__name__ == "TrainableTokensWrapper"
+        and _zoo_trainable_tokens_head_parts(lm_head_module) is not None
+    )
+
+
+def output_head_ce_not_fusable(lm_head_module):
+    """output_head_not_fusable, except a trainable_token_indices head the fused loss scores itself."""
+    return output_head_not_fusable(lm_head_module) and not trainable_tokens_head_chunked(
+        lm_head_module
+    )
+
+
 def fake_quantize_lm_head_inputs(lm_head_module, hidden_states, weight):
+    if weight is None and trainable_tokens_head_chunked(lm_head_module):
+        # A plain Linear base without quantizers; the loss reads the base weight and delta rows itself.
+        return hidden_states, None
     if weight is None and _trainable_tokens_weight_meta(lm_head_module) is not None:
         weight = lm_head_module.weight
     # Fused CE bypasses lm_head.forward(), where TorchAO QAT fake-quantizes both the input and the weight.
@@ -2093,6 +2126,7 @@ def _LlamaModel_fast_forward_inference(
         for idx, decoder_layer in enumerate(self.model.layers):
             if block_swap is not None:
                 block_swap.enter(idx)
+            onloaded = onload_offloaded(decoder_layer)
             layer_device, device_index = per_layer_device(decoder_layer)
             X, residual, position_ids = move_to_device(layer_device, X, residual, position_ids)
             # self_attn is called directly, so no accelerate hook moves the mask to a split layer's device.
@@ -2131,6 +2165,7 @@ def _LlamaModel_fast_forward_inference(
                 temp_gate = temp_gates[device_index],
                 temp_up = temp_ups[device_index],
             )
+            release_offloaded(onloaded)
             if block_swap is not None:
                 block_swap.leave(idx)
 
@@ -2470,7 +2505,7 @@ def CausalLM_fast_forward(fast_forward_inference):
             if (
                 not RETURN_LOGITS
                 and (labels is not None or shift_labels is not None)
-                and not output_head_not_fusable(self.lm_head)
+                and not output_head_ce_not_fusable(self.lm_head)
             ):
                 n_items = kwargs.get("num_items_in_batch", None)
                 if n_items is None:
@@ -5089,6 +5124,7 @@ class FastLlamaModel:
         mark_unsloth_fast_path(model)
         model, tokenizer = patch_tokenizer(model, tokenizer)
         model, tokenizer = model_patcher.post_patch(model, tokenizer, correct_dtype = dtype)
+        install_accelerate_onload(model)
         set_deepspeed_moe_leaf_modules(model)
         mark_auto_offload_for_ddp(model, _ddp_auto_swap)
         remember_offload_max_memory(
@@ -5985,6 +6021,9 @@ class FastLlamaModel:
             except torch.OutOfMemoryError as error:
                 raise_if_expert_lora_shortfall(model, error)
                 raise
+        from ._utils import record_added_rows
+
+        record_added_rows(model, getattr(lora_config, "trainable_token_indices", None))
         if fast["pissa"]:
             record_fast_pissa(model)
         snapshot_residual_lora_init(model, init_lora_weights)

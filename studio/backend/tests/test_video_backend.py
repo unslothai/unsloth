@@ -9292,6 +9292,61 @@ def test_h3_reference_audio_decodes_inside_the_trained_window():
     assert waveform.shape == (64_000, 2)
 
 
+def _h3_m4a_tone(rate, count):
+    import io
+    from fractions import Fraction
+
+    av = pytest.importorskip("av")
+    np = pytest.importorskip("numpy")
+    buf = io.BytesIO()
+    with av.open(buf, "w", format = "mp4") as out:
+        stream = out.add_stream("aac", rate = rate)
+        stream.layout = "mono"
+        tone = 0.1 * np.sin(2 * np.pi * 440 * np.arange(count) / rate)
+        frame = av.AudioFrame.from_ndarray(
+            tone.astype("float32")[None, :], format = "fltp", layout = "mono"
+        )
+        frame.sample_rate = rate
+        frame.time_base = Fraction(1, rate)
+        frame.pts = 0
+        for packet in stream.encode(frame):
+            out.mux(packet)
+        for packet in stream.encode():
+            out.mux(packet)
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("rate,seconds", [(48000, 15), (44100, 2)])
+def test_h3_m4a_keeps_exact_samples_without_encoder_padding(rate, seconds, monkeypatch):
+    import io
+
+    av = pytest.importorskip("av")
+    np = pytest.importorskip("numpy")
+    from core.inference.video_minimax_h3 import decode_h3_reference_audio
+
+    monkeypatch.delenv("UNSLOTH_H3_AAC_TAIL", raising = False)
+    count = rate * seconds
+    blob = _h3_m4a_tone(rate, count)
+    with av.open(io.BytesIO(blob)) as container:
+        raw = np.concatenate([frame.to_ndarray()[0] for frame in container.decode(audio = 0)])
+    wave, sr = decode_h3_reference_audio(blob)
+    assert sr == rate and wave.shape == (count, 1)
+    np.testing.assert_array_equal(wave[:, 0], raw[:count])
+    monkeypatch.setenv("UNSLOTH_H3_AAC_TAIL", "0")
+    if len(raw) > 15 * rate:
+        with pytest.raises(ValueError, match = "up to 15 seconds"):
+            decode_h3_reference_audio(blob)
+    else:
+        np.testing.assert_array_equal(decode_h3_reference_audio(blob)[0][:, 0], raw)
+
+
+def test_h3_m4a_rejects_real_overrun_within_the_same_aac_frame(monkeypatch):
+    from core.inference.video_minimax_h3 import decode_h3_reference_audio
+    monkeypatch.delenv("UNSLOTH_H3_AAC_TAIL", raising = False)
+    with pytest.raises(ValueError, match = "up to 15 seconds"):
+        decode_h3_reference_audio(_h3_m4a_tone(48000, 15 * 48000 + 480))
+
+
 def test_h3_reference_audio_refuses_a_clip_past_the_window_while_decoding():
     # Encoded size does not bound the float32 decode (32 MiB is ~1.9 GB), so refuse during it.
     pytest.importorskip("av")

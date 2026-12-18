@@ -65,6 +65,7 @@ from .diffusion_hub_evidence import cached_family
 from .diffusion_init_buffers import install_single_file_fp32_buffers
 from .diffusion_pickle_guard import install_diffusers_pickle_guard, torch_pickle_unsafe
 from .diffusion_step_noise import edit_row_seeds, seeded_scheduler_step
+from .image_color import condition_srgb
 from . import hub_reachability
 from .diffusion_families import (
     SMALL_DIT_BF16_WHEN_RESIDENT,
@@ -178,11 +179,14 @@ from .diffusion_conditioning import (
     match_source_size,
 )
 from .diffusion_ideogram4 import (
+    IDEOGRAM4_COMPONENT_FOLDERS,
     ideogram4_host_plan,
     ideogram4_repo_is_fp8,
+    ideogram_cache_root_enabled,
     load_ideogram4_pipeline,
 )
 from .diffusion_ideogram4_6 import (
+    IDEOGRAM46_COMPONENT_FOLDERS,
     edit_kwargs as ideogram46_edit_kwargs,
     load_ideogram46_pipeline,
     reference_budget_error as ideogram46_reference_budget_error,
@@ -1026,6 +1030,22 @@ def _drop_dense_twin_files(
         saved / 1e9,
     )
     return max(0, int(expected) - saved)
+
+
+# "0": stage hosted denoiser, hosted encoder / BF16 VAE, and base files one phase after another.
+HOSTED_FETCH_OVERLAP_ENV = "UNSLOTH_DIFFUSION_HOSTED_FETCH_OVERLAP"
+_HOSTED_PREFETCH_FILES: contextvars.ContextVar[
+    Optional[tuple[Optional[tuple[str, str, int]], tuple[tuple[str, str, int], ...]]]
+] = contextvars.ContextVar("_HOSTED_PREFETCH_FILES", default = None)
+
+
+def _hosted_fetch_overlap_enabled() -> bool:
+    return (os.environ.get(HOSTED_FETCH_OVERLAP_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
 
 
 def _planned_progress_files(
@@ -7241,26 +7261,59 @@ class DiffusionBackend:
         hf_token: Optional[str],
         *,
         cancel_event: Optional[threading.Event] = None,
+        local_files_only: bool = False,
     ) -> None:
         """Stage the seeded denoiser, best-effort; done here so an unload can preempt the fetch."""
         if entry is None:
             return
         repo, filename, _size = entry
+        cancel = cancel_event if cancel_event is not None else self._cancel_event
         try:
             from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
             hf_hub_download_with_xet_fallback(
                 repo,
                 filename,
                 hf_token,
-                cancel_event = cancel_event if cancel_event is not None else self._cancel_event,
+                cancel_event = cancel,
                 reuse_other_cache_root = True,
+                local_files_only = local_files_only,
             )
         except Exception as exc:  # noqa: BLE001 -- the loader re-resolves and falls back to dense
-            if isinstance(exc, RuntimeError) and str(exc) == "Cancelled":
+            if cancel.is_set() or (isinstance(exc, RuntimeError) and str(exc) == "Cancelled"):
+                raise
+            if local_files_only and isinstance(exc, OSError):
                 raise
             logger.warning(
                 "diffusion.denoiser_prequant_fetch_failed: %s/%s: %s", repo, filename, exc
             )
+
+    def _fetch_hosted_hub_file(
+        self,
+        entry: tuple[str, str, int],
+        hf_token: Optional[str],
+        *,
+        cancel_event: Optional[threading.Event] = None,
+        local_files_only: bool = False,
+    ) -> None:
+        """Stage a hosted pre-quantized encoder or hosted BF16 VAE outside the lock under cancel_event."""
+        repo, filename, _size = entry
+        cancel = cancel_event if cancel_event is not None else self._cancel_event
+        try:
+            from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
+            hf_hub_download_with_xet_fallback(
+                repo,
+                filename,
+                hf_token,
+                cancel_event = cancel,
+                reuse_other_cache_root = True,
+                local_files_only = local_files_only,
+            )
+        except Exception as exc:  # noqa: BLE001 -- load_pipeline re-resolves and falls back or reports disk full
+            if cancel.is_set() or (isinstance(exc, RuntimeError) and str(exc) == "Cancelled"):
+                raise
+            if local_files_only and isinstance(exc, OSError):
+                raise
+            logger.warning("diffusion.te_prequant_fetch_failed: %s/%s: %s", repo, filename, exc)
 
     def _prefetch_files(
         self,
@@ -7305,17 +7358,61 @@ class DiffusionBackend:
                 local_files_only = local_files_only,
             )
 
-        # The checkpoint and the base repo's files (VAE / text-encoder / scheduler; list from the estimate) download
-        # together, results in this order; cache lookups need no pool.
-        tasks = [_fetch_gguf] if fetch_gguf else []
-        tasks += [functools.partial(_fetch_base_file, rfilename) for rfilename in base_files]
+        hosted = _HOSTED_PREFETCH_FILES.get()
+        dit_entry, te_entries = hosted if hosted is not None else (None, ())
+        overlap_hosted = (dit_entry is not None or bool(te_entries)) and (
+            not local_files_only and _hosted_fetch_overlap_enabled()
+        )
+        if not overlap_hosted:
+            if dit_entry is not None:
+                self._fetch_denoiser_prequant(
+                    dit_entry,
+                    hf_token,
+                    cancel_event = cancel,
+                    local_files_only = local_files_only,
+                )
+            for te_entry in te_entries:
+                self._fetch_hosted_hub_file(
+                    te_entry,
+                    hf_token,
+                    cancel_event = cancel,
+                    local_files_only = local_files_only,
+                )
+
+        hosted_tasks: list[Callable[[threading.Event], Any]] = []
+        if overlap_hosted:
+            if dit_entry is not None:
+                hosted_tasks.append(
+                    lambda event, entry = dit_entry: self._fetch_denoiser_prequant(
+                        entry,
+                        hf_token,
+                        cancel_event = event,
+                        local_files_only = local_files_only,
+                    )
+                )
+            for te_entry in te_entries:
+                hosted_tasks.append(
+                    lambda event, entry = te_entry: self._fetch_hosted_hub_file(
+                        entry,
+                        hf_token,
+                        cancel_event = event,
+                        local_files_only = local_files_only,
+                    )
+                )
+
+        # The hosted denoiser / text-encoder / BF16 VAE, GGUF checkpoint and base companions download together
+        # outside _lock, results in this order; cache lookups need no pool.
+        prefix_tasks = [*hosted_tasks, *([_fetch_gguf] if fetch_gguf else [])]
+        tasks = prefix_tasks + [
+            functools.partial(_fetch_base_file, rfilename) for rfilename in base_files
+        ]
         fetched = run_downloads(
             tasks,
             cancel = cancel,
             cancelled = lambda: RuntimeError("Cancelled"),
             workers = 1 if local_files_only else download_workers(len(tasks)),
         )
-        base_paths = fetched[1:] if fetch_gguf else fetched
+        base_paths = fetched[len(prefix_tasks) :]
         snapshot_root: Optional[str] = None
         # Files may resolve through different roots; only return a snapshot that holds all of them.
         roots: set[str] = set()
@@ -7332,6 +7429,8 @@ class DiffusionBackend:
         if snapshot_root is not None and roots != {snapshot_root}:
             return None
         return snapshot_root
+
+    _ORIG_PREFETCH_FILES = _prefetch_files
 
     @staticmethod
     def _validate_component_files(
@@ -8063,6 +8162,12 @@ class DiffusionBackend:
             logger.info("diffusion.replicas: %s", note)
         if plan is None and key is None:
             return None, ordinals
+        try:
+            from dataclasses import asdict
+            from utils.account_context import current_account
+            load_account = asdict(current_account())
+        except Exception:  # noqa: BLE001
+            load_account = None
         record = card_replicas.LoadReplicas(
             token = -1,
             child_kwargs = card_replicas.child_load_kwargs(begin_args),
@@ -8070,6 +8175,7 @@ class DiffusionBackend:
             measure_key = key,
             note = note,
             measure_cards = measure_cards,
+            load_account = load_account,
         )
         # Automatic placement stays as it is; a replica takes its card back only when one starts.
         return record, ordinals
@@ -8103,6 +8209,7 @@ class DiffusionBackend:
                     restore_card = functools.partial(
                         self._restore_card_after_replica, state = state, primary = record.plan.primary
                     ),
+                    load_account = getattr(record, "load_account", None),
                 )
                 self._card_replica_pool = pool
         if stale is not None:
@@ -8637,6 +8744,23 @@ class DiffusionBackend:
                 for repo, files in (*te_downloads, *vae_downloads)
                 for name, size in te_prequant_unmirrored(repo, files)
             ]
+            dit_key = (
+                (dit_prequant[0].lower(), dit_prequant[1])
+                if skip_transformer_weights and dit_prequant is not None
+                else None
+            )
+            seen_hosted = {dit_key} if dit_key is not None else set()
+            fetch_te_list: list[tuple[str, str, int]] = []
+            for repo, files in (
+                *(v for c, v in te_prequant_files.items() if c not in reused_encoders),
+                *vae_downloads,
+            ):
+                for name, size in te_prequant_unmirrored(repo, files):
+                    key = (repo.lower(), name)
+                    if key not in seen_hosted:
+                        seen_hosted.add(key)
+                        fetch_te_list.append((repo, name, int(size or 0)))
+            fetch_te_files = tuple(fetch_te_list)
             expected += sum(size for _repo, _name, size in te_hub_files)
             # Dense fallback uses only shards this prefetch staged, or a local base on disk.
             kwargs["_transformer_prefetched"] = any(
@@ -8736,7 +8860,29 @@ class DiffusionBackend:
                 except Exception:  # noqa: BLE001 - a warm-up only; load_pipeline kicks it again
                     pass
             # Outside the lock: a disk scan, and nothing of ours has written to the artifact repo yet.
-            asset_baseline = self._cache_bytes(dit_prequant[0]) if skip_transformer_weights else 0
+            real_prefetch = (
+                "_prefetch_files" not in self.__dict__
+                and getattr(type(self), "_prefetch_files", None)
+                is DiffusionBackend._ORIG_PREFETCH_FILES
+            )
+            claimed_assets: list[tuple[str, str, int]] = []
+            if skip_transformer_weights and dit_prequant is not None:
+                claimed_assets.append((dit_prequant[0], dit_prequant[1], int(dit_prequant[2])))
+            if real_prefetch and te_hub_files:
+                claimed_assets.extend((repo, name, int(size)) for repo, name, size in te_hub_files)
+            assets_by_claim_repo: dict[str, list[tuple[str, int]]] = {}
+            for repo, name, size in claimed_assets:
+                assets_by_claim_repo.setdefault(repo, []).append((name, size))
+            claim_baselines: dict[str, int] = {}
+            for repo, entries in assets_by_claim_repo.items():
+                raw_cache = self._cache_bytes(repo)
+                if len(entries) > 1:
+                    already = sum(
+                        min(size, self._cache_file_bytes(repo, name)) for name, size in entries
+                    )
+                    claim_baselines[repo] = max(0, raw_cache - already)
+                else:
+                    claim_baselines[repo] = raw_cache
             planned_files = _planned_progress_files(
                 kwargs["repo_id"],
                 kwargs.get("gguf_filename"),
@@ -8768,42 +8914,42 @@ class DiffusionBackend:
                         # Last: load_progress reads lock-free and takes the planned path once this is set.
                         self._loading.planned_files = planned_files
                     self._loading.expected_bytes = expected
-                    if skip_transformer_weights:
-                        # Claimed before a byte moves. File entry first: load_progress reads lock-free.
-                        self._loading.asset_files += (
-                            (
-                                dit_prequant[0],
-                                dit_prequant[1],
-                                int(dit_prequant[2]),
-                                asset_baseline,
-                            ),
-                        )
-                        self._loading.asset_repos = tuple(
-                            dict.fromkeys(self._loading.asset_repos + (dit_prequant[0],))
-                        )
-            if skip_transformer_weights:
-                self._fetch_denoiser_prequant(
-                    dit_prequant,
-                    kwargs.get("hf_token"),
-                    cancel_event = cancel_event,
-                )
-            if te_hub_files:
-                # Baselined AFTER the denoiser fetch: one repo can hold both, and its bytes are not the encoder's.
-                te_baselines = {
-                    repo: self._cache_bytes(repo) for repo in {r for r, _n, _s in te_hub_files}
-                }
-                with self._load_cancel_lock:
-                    if self._load_token == token and self._loading is not None:
+                    if claimed_assets:
+                        # Claimed before a byte moves. File entries first: load_progress reads lock-free.
                         self._loading.asset_files += tuple(
-                            (repo, name, size, te_baselines[repo])
-                            for repo, name, size in te_hub_files
+                            (repo, name, size, claim_baselines[repo])
+                            for repo, name, size in claimed_assets
                         )
                         self._loading.asset_repos = tuple(
                             dict.fromkeys(
                                 self._loading.asset_repos
-                                + tuple(repo for repo, _n, _s in te_hub_files)
+                                + tuple(repo for repo, _n, _s in claimed_assets)
                             )
                         )
+            if not real_prefetch:
+                if skip_transformer_weights:
+                    self._fetch_denoiser_prequant(
+                        dit_prequant,
+                        kwargs.get("hf_token"),
+                        cancel_event = cancel_event,
+                    )
+                if te_hub_files:
+                    # Baselined AFTER the denoiser fetch when _prefetch_files is stubbed by tests.
+                    te_baselines = {
+                        repo: self._cache_bytes(repo) for repo in {r for r, _n, _s in te_hub_files}
+                    }
+                    with self._load_cancel_lock:
+                        if self._load_token == token and self._loading is not None:
+                            self._loading.asset_files += tuple(
+                                (repo, name, size, te_baselines[repo])
+                                for repo, name, size in te_hub_files
+                            )
+                            self._loading.asset_repos = tuple(
+                                dict.fromkeys(
+                                    self._loading.asset_repos
+                                    + tuple(repo for repo, _n, _s in te_hub_files)
+                                )
+                            )
             # Download outside the lock so unload can preempt it; the carried snapshot is a fallback
             # for an empty size estimate, else the load 401s with every byte on disk. Mirrors
             # diffusers' Couldn't connect fallback minus untimed revision and model_info calls.
@@ -8820,27 +8966,50 @@ class DiffusionBackend:
 
             def _prefetch_and_load(offline: bool) -> None:
                 kwargs["local_files_only"] = offline
-                staged = self._prefetch_files(
-                    kwargs["repo_id"],
-                    kwargs.get("gguf_filename"),
-                    base,
-                    base_files,
-                    kwargs.get("hf_token"),
-                    cancel_event = cancel_event,
-                    fetch_base = fetch_base,
-                    local_files_only = offline,
+                hosted_token = (
+                    _HOSTED_PREFETCH_FILES.set(
+                        (
+                            dit_prequant if skip_transformer_weights else None,
+                            fetch_te_files,
+                        )
+                    )
+                    if real_prefetch
+                    else None
                 )
+                try:
+                    staged = self._prefetch_files(
+                        kwargs["repo_id"],
+                        kwargs.get("gguf_filename"),
+                        base,
+                        base_files,
+                        kwargs.get("hf_token"),
+                        cancel_event = cancel_event,
+                        fetch_base = fetch_base,
+                        local_files_only = offline,
+                    )
+                finally:
+                    if hosted_token is not None:
+                        _HOSTED_PREFETCH_FILES.reset(hosted_token)
                 kwargs["_base_local_dir"] = staged or base_snapshot
                 # Only a single-root prefetch can vouch for all the files. The access check
                 # may return just the directory of a cached manifest.
                 if (
                     not offline
                     and kind == "pipeline"
-                    and getattr(fam, "name", None) == KREA2_FAMILY_NAME
                     and staged
                     and (Path(staged) / "text_encoder" / "config.json").is_file()
                     and Path(staged).name == planned_revisions.get(fetch_base)
-                    and os.environ.get("UNSLOTH_KREA2_STAGED_ONLINE", "1") != "0"
+                    and (
+                        (
+                            getattr(fam, "name", None) == KREA2_FAMILY_NAME
+                            and os.environ.get("UNSLOTH_KREA2_STAGED_ONLINE", "1") != "0"
+                        )
+                        or (
+                            getattr(fam, "name", None)
+                            in (IDEOGRAM4_FAMILY_NAME, IDEOGRAM46_FAMILY_NAME)
+                            and ideogram_cache_root_enabled()
+                        )
+                    )
                 ):
                     kwargs["_krea_staged_dir"] = staged
                 self.load_pipeline(**kwargs)
@@ -8974,14 +9143,31 @@ class DiffusionBackend:
         for asset in asset_repos:
             if asset and asset not in (loading.repo_id, companion) and asset not in scoped:
                 downloaded += self._cache_bytes(asset)
+        assets_by_repo: dict[str, list[tuple[str, int, int]]] = {}
         for repo, filename, size, baseline in asset_files:
             if not repo or repo in (loading.repo_id, companion):
                 continue
-            # Capped at the one file; a sibling scheme sits in the baseline.
-            downloaded += min(
-                size,
-                self._cache_file_bytes(repo, filename) + max(0, self._cache_bytes(repo) - baseline),
-            )
+            assets_by_repo.setdefault(repo, []).append((filename, size, baseline))
+        for repo, entries in assets_by_repo.items():
+            if len(entries) == 1:
+                filename, size, baseline = entries[0]
+                # Capped at the one file; a sibling scheme sits in the baseline.
+                downloaded += min(
+                    size,
+                    self._cache_file_bytes(repo, filename)
+                    + max(0, self._cache_bytes(repo) - baseline),
+                )
+            else:
+                planned_repo_total = sum(size for _f, size, _b in entries)
+                done_repo = sum(
+                    min(size, self._cache_file_bytes(repo, filename))
+                    for filename, size, _b in entries
+                )
+                repo_baseline = min(baseline for _f, _s, baseline in entries)
+                downloaded += min(
+                    planned_repo_total,
+                    max(done_repo, self._cache_bytes(repo) - repo_baseline),
+                )
         return DiffusionBackend._progress_from(loading, downloaded)
 
     @staticmethod
@@ -10722,6 +10908,19 @@ class DiffusionBackend:
                 declared_sizes,
                 hf_token,
             )
+            if revision and os.environ.get("UNSLOTH_DIFFUSION_CHECK_PINNED_REF", "1") != "0":
+                reusable.update(
+                    name
+                    for name in missing
+                    if self._hub_file_is_cached(
+                        repo,
+                        name,
+                        revision,
+                        declared_sizes.get(name),
+                        roots = (live,),
+                        pinned_only = True,
+                    )
+                )
             if checkpoint:
                 missing_checkpoints.add(repo)
             if hosted_denoiser:
@@ -10895,12 +11094,20 @@ class DiffusionBackend:
                 found.add(name)
             return found
 
-        live = _hits(roots[0])
-        if live == wanted:
+        for root in roots:
+            hits = _hits(root)
+            if not hits:
+                continue
+            if hits != wanted:
+                return set()
+            # A repo-id load reads refs/main, which a by-SHA download leaves behind; one ref per root.
+            if os.environ.get("UNSLOTH_DIFFUSION_CHECK_PINNED_REF", "1") != "0":
+                if not DiffusionBackend._hub_file_is_cached(
+                    repo_id, files[0], revision, roots = (root,)
+                ):
+                    return set()
             return wanted
-        if live:
-            return set()
-        return wanted if _hits(roots[1]) == wanted else set()
+        return set()
 
     @staticmethod
     def _reusable_from_older_snapshot(
@@ -10980,8 +11187,10 @@ class DiffusionBackend:
         revision: Optional[str] = None,
         expected_size: Optional[int] = None,
         roots: Optional[tuple[Optional[str], ...]] = None,
+        *,
+        pinned_only: bool = False,
     ) -> bool:
-        """Network-free; a pinned miss proves nothing; a hit must match the declared size, be a real file, and be the path the unpinned main ref resolves to."""
+        """Require a usable main ref to skip staging. Only the transfer estimate can count an unpublished pin."""
         try:
             from huggingface_hub import try_to_load_from_cache
 
@@ -11000,6 +11209,10 @@ class DiffusionBackend:
                 except OSError:
                     return False
 
+            if pinned_only:
+                return bool(revision) and any(
+                    sound(value) for root in search if (value := hit(root, revision))
+                )
             unpinned = [(root, value) for root in search if (value := hit(root, None))]
             if revision is None:
                 return any(sound(value) for _root, value in unpinned)
@@ -13111,10 +13324,15 @@ class DiffusionBackend:
 
                     if pipe is None:
                         if kind == "pipeline":
-                            if fam.name == IDEOGRAM4_FAMILY_NAME:
+                            if fam.name in (IDEOGRAM4_FAMILY_NAME, IDEOGRAM46_FAMILY_NAME):
                                 # ideogram ships the same transformers-5.x Qwen stack as krea; assemble per-component too,
-                                # from the mirror for the same reason. A hosted pre-cast fp8 encoder replaces the dense
-                                # vendor-fp8 one (whose shards the download plan then leaves out), as on krea.
+                                _ideogram_cache_ok = ideogram_cache_root_enabled()
+                                _ideogram_dir = (
+                                    _base_local_dir
+                                    if local_files_only and _ideogram_cache_ok
+                                    else None
+                                )
+                                _ideogram_staged = _krea_staged_dir if _ideogram_cache_ok else None
                                 ideogram_te = te_prequant_pipe_kwargs(
                                     fam,
                                     fetch_base,
@@ -13124,59 +13342,72 @@ class DiffusionBackend:
                                     hf_token = hf_token,
                                     logger = logger,
                                     local_files_only = local_files_only,
-                                    # assembly reads fetch_base (never the staged dir), like krea
-                                    dense_source = fetch_base if local_files_only else None,
+                                    dense_source = _ideogram_dir
+                                    or (fetch_base if local_files_only else None),
+                                    **(
+                                        {"config_source": _ideogram_dir or _ideogram_staged}
+                                        if (_ideogram_dir or _ideogram_staged)
+                                        else {}
+                                    ),
                                 ).get("text_encoder")
                                 self._raise_if_load_cancelled(_load_token)
+                                _ideogram_folders = (
+                                    IDEOGRAM4_COMPONENT_FOLDERS
+                                    if fam.name == IDEOGRAM4_FAMILY_NAME
+                                    else IDEOGRAM46_COMPONENT_FOLDERS
+                                )
+                                if (
+                                    _ideogram_dir is None
+                                    and _ideogram_staged
+                                    and local_pipeline_components_are_complete(
+                                        _ideogram_staged,
+                                        "model_index.json",
+                                        fixed_component_folders = _ideogram_folders,
+                                        excluded_components = ("text_encoder",)
+                                        if ideogram_te is not None
+                                        else (),
+                                    )
+                                ):
+                                    _ideogram_dir = _ideogram_staged
+                                _ideogram_source = _ideogram_dir or fetch_base
+                                _ideogram_local_kw = (
+                                    {"local_files_only": True}
+                                    if local_files_only and _ideogram_cache_ok
+                                    else {}
+                                )
                                 ideogram_fp8_storage = self._ideogram4_fp8_storage(
                                     fam,
-                                    fetch_base,
+                                    _ideogram_source,
                                     dtype,
                                     hf_token = hf_token,
                                     text_encoder_ready = ideogram_te is not None,
                                     lora_active = _has_active_lora(loras),
-                                )
-                                pipe = load_ideogram4_pipeline(
-                                    fetch_base,
-                                    dtype,
-                                    hf_token = hf_token,
-                                    check_cancelled = lambda: self._raise_if_load_cancelled(
-                                        _load_token
-                                    ),
-                                    text_encoder = ideogram_te,
-                                    **({"fp8_storage": True} if ideogram_fp8_storage else {}),
-                                )
-                            elif fam.name == IDEOGRAM46_FAMILY_NAME:
-                                ideogram_te = te_prequant_pipe_kwargs(
-                                    fam,
-                                    fetch_base,
-                                    te_quant_mode = text_encoder_quant,
-                                    target = target,
-                                    dtype = dtype,
-                                    hf_token = hf_token,
-                                    logger = logger,
                                     local_files_only = local_files_only,
-                                    dense_source = fetch_base if local_files_only else None,
-                                ).get("text_encoder")
-                                self._raise_if_load_cancelled(_load_token)
-                                ideogram_fp8_storage = self._ideogram4_fp8_storage(
-                                    fam,
-                                    fetch_base,
-                                    dtype,
-                                    hf_token = hf_token,
-                                    text_encoder_ready = ideogram_te is not None,
-                                    lora_active = _has_active_lora(loras),
                                 )
-                                pipe = load_ideogram46_pipeline(
-                                    fetch_base,
-                                    dtype,
-                                    hf_token = hf_token,
-                                    check_cancelled = lambda: self._raise_if_load_cancelled(
-                                        _load_token
-                                    ),
-                                    text_encoder = ideogram_te,
-                                    fp8_storage = ideogram_fp8_storage,
-                                )
+                                if fam.name == IDEOGRAM4_FAMILY_NAME:
+                                    pipe = load_ideogram4_pipeline(
+                                        _ideogram_source,
+                                        dtype,
+                                        hf_token = hf_token,
+                                        check_cancelled = lambda: self._raise_if_load_cancelled(
+                                            _load_token
+                                        ),
+                                        text_encoder = ideogram_te,
+                                        **_ideogram_local_kw,
+                                        **({"fp8_storage": True} if ideogram_fp8_storage else {}),
+                                    )
+                                else:
+                                    pipe = load_ideogram46_pipeline(
+                                        _ideogram_source,
+                                        dtype,
+                                        hf_token = hf_token,
+                                        check_cancelled = lambda: self._raise_if_load_cancelled(
+                                            _load_token
+                                        ),
+                                        text_encoder = ideogram_te,
+                                        fp8_storage = ideogram_fp8_storage,
+                                        **_ideogram_local_kw,
+                                    )
                             else:
                                 pipe_kwargs = {
                                     "local_files_only": local_files_only,
@@ -13245,6 +13476,13 @@ class DiffusionBackend:
                                     _base_local_dir or fetch_base,
                                     prequant_scheme = pipeline_seed_scheme,
                                     prequant_path_override = transformer_prequant_path,
+                                    native_resident_act = (
+                                        native_resident_act
+                                        if native_resident_act is not None
+                                        and not _pipeline_prequant_skipped
+                                        and plan_keeps_transformer_resident(plan)
+                                        else None
+                                    ),
                                     prequant_base_repo = base,
                                     text_encoders_replaced = tuple(_te_replaced or ())
                                     + tuple(_image_cast_cached(_cast_cands, _fp16_variant))
@@ -13823,11 +14061,18 @@ class DiffusionBackend:
                                     finally:
                                         self._stop_load_prefetch()
                                     if _cast_missed:
-                                        from .diffusion_cast_cache import defer_writes
+                                        from .diffusion_cast_cache import defer_writes, render_turn
 
                                         # Names only: the write reads the live tensors once the load is published.
                                         pending_cast_write = defer_writes(
-                                            pipe, _cast_missed, logger = logger
+                                            pipe,
+                                            _cast_missed,
+                                            logger = logger,
+                                            device_turn = render_turn(
+                                                self._generate_lock,
+                                                wait = self._te_restore_busy,
+                                                give_up = lambda: self._teardown_waiters > 0,
+                                            ),
                                         )
                                     if fam.single_file_is_pipeline:
                                         # Staged copy omits v_pred/ztsnr; read header from Hub.
@@ -17569,10 +17814,11 @@ class DiffusionBackend:
         hf_token: Optional[str],
         text_encoder_ready: bool,
         lora_active: bool,
+        local_files_only: bool = False,
     ) -> bool:
         """Whether this Ideogram 4 assembly keeps the DiTs' fp8 Linears stored; raises the host RAM refusal.
         ``text_encoder_ready``: the hosted pre-cast encoder is already built (and counted in the host reading)."""
-        if not ideogram4_repo_is_fp8(str(source), hf_token):
+        if not ideogram4_repo_is_fp8(str(source), hf_token, local_files_only = local_files_only):
             return False
         table = family_bf16_components_gb(fam, fam.base_repo)
         if table is None:
@@ -19539,8 +19785,12 @@ class DiffusionBackend:
                         init_pil, ref_extra = images_in[0], images_in[1:]
                     else:
                         # RGB for the instruction editors; the layered VAE reads the alpha as a fourth channel.
-                        init_pil = decode_b64_image(
-                            init_image, mode = getattr(fam, "condition_image_mode", "RGB") or "RGB"
+                        init_pil = condition_srgb(
+                            decode_b64_image(
+                                init_image,
+                                mode = getattr(fam, "condition_image_mode", "RGB") or "RGB",
+                            ),
+                            in_place = True,
                         )
                 elif requested_workflow == "edit":
                     if not (
@@ -19570,13 +19820,17 @@ class DiffusionBackend:
                 elif mask_image is not None and init_image is not None:
                     workflow = "inpaint"
                     pipe = self._workflow_pipe(state, fam.inpaint_pipeline_class, workflow)
-                    init_pil = decode_b64_image(init_image, mode = "RGB")
+                    init_pil = condition_srgb(
+                        decode_b64_image(init_image, mode = "RGB"), in_place = True
+                    )
                     mask_pil = decode_b64_image(mask_image, mode = "L")
                 elif init_image is not None and upscale is not None and upscale > 1.0:
                     # Upscale (hires fix): enlarge with Lanczos, then re-run img2img at low strength to add detail.
                     workflow = "upscale"
                     pipe = self._workflow_pipe(state, fam.img2img_pipeline_class, workflow)
-                    init_pil = decode_b64_image(init_image, mode = "RGB")
+                    init_pil = condition_srgb(
+                        decode_b64_image(init_image, mode = "RGB"), in_place = True
+                    )
                     iw, ih = init_pil.size
                     # Cap factor, then longest side 2048; round to 16 (VAE downsample + patch).
                     factor = max(1.0, min(float(upscale), 4.0))
@@ -19620,7 +19874,9 @@ class DiffusionBackend:
                 elif init_image is not None:
                     workflow = "img2img"
                     pipe = self._workflow_pipe(state, fam.img2img_pipeline_class, workflow)
-                    init_pil = decode_b64_image(init_image, mode = "RGB")
+                    init_pil = condition_srgb(
+                        decode_b64_image(init_image, mode = "RGB"), in_place = True
+                    )
                 else:
                     workflow = "txt2img"
                 ref_resolution = None
@@ -21727,7 +21983,9 @@ class DiffusionBackend:
         ]
         for event in events:
             event.set()
-        return bool(events)
+        replica_pool = getattr(self, "_card_replica_pool", None)
+        replica_hit = bool(replica_pool is not None and replica_pool.cancel_waiting(account))
+        return bool(events or replica_hit)
 
     def stop_waiting_work(self, account: Optional[str] = None) -> bool:
         with self._generation_cancel_lock:
@@ -21743,9 +22001,11 @@ class DiffusionBackend:
         """Live per-step progress for an in-flight generation (lock-free read)."""
         gen = self._gen
         if gen is None or gen.total_steps <= 0:
+            pool = getattr(self, "_card_replica_pool", None)
             return {
-                # A render on a card replica has no step feed here but still runs.
-                "active": bool(getattr(self, "_replica_generate_cancels", None)),
+                # A render on a card replica (or waiting in its line) has no step feed here but still runs.
+                "active": bool(getattr(self, "_replica_generate_cancels", None))
+                or bool(pool is not None and pool.has_waiting()),
                 "step": 0,
                 "total_steps": 0,
                 "fraction": 0.0,
@@ -21849,9 +22109,20 @@ class DiffusionBackend:
                     from hub.services.models.account_access import require_resident_control
 
                     # Authorize before changing either cancellation event.
+                    replica_pool = getattr(self, "_card_replica_pool", None)
                     if (
-                        self._active_generate_cancel is not None
-                        and self._active_generate_account != expected_account
+                        (
+                            self._active_generate_cancel is not None
+                            and self._active_generate_account != expected_account
+                        )
+                        or any(
+                            account not in (None, expected_account)
+                            for account in getattr(self, "_replica_generate_cancels", {}).values()
+                        )
+                        or (
+                            replica_pool is not None
+                            and replica_pool.has_foreign_waiting(expected_account)
+                        )
                     ):
                         raise GpuBusyForAnotherAccountError(DIFFUSION, 1)
                     require_resident_control(DIFFUSION, getattr(self._state, "repo_id", None))
@@ -22954,4 +23225,11 @@ def get_diffusion_backend() -> DiffusionBackend:
 def generation_in_flight() -> bool:
     """Read the active-generation marker without constructing or locking the backend."""
     backend = _diffusion_backend
-    return backend is not None and backend._gen is not None
+    if backend is None:
+        return False
+    pool = getattr(backend, "_card_replica_pool", None)
+    return (
+        backend._gen is not None
+        or bool(getattr(backend, "_replica_generate_cancels", None))
+        or bool(pool is not None and pool.has_waiting())
+    )
