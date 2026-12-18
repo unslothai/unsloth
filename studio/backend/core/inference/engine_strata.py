@@ -222,7 +222,7 @@ def _place(source: Path, dest: Path) -> None:
     try:
         temporary.symlink_to(source)
     except OSError:
-        # Windows needs a privilege for symbolic links; a hard link needs the same volume.
+        # Windows symlinks need a privilege; hard links do not, but need the same volume.
         os.link(source, temporary)
     try:
         os.replace(temporary, dest)
@@ -231,7 +231,6 @@ def _place(source: Path, dest: Path) -> None:
         raise
 
 
-# What Studio placed in a build's folder: {file name: the cached file it links to}.
 _SOURCES = ".unsloth-sources.json"
 
 
@@ -263,7 +262,6 @@ def _write_sources(folder: Path, sources: dict) -> None:
 
 
 def _remove_placed(folder: Path, names) -> set:
-    """Removes these placed files and returns the names that are gone; a locked file stays recorded."""
     from .audio_cpp_files import _unlink_link
 
     removed = set()
@@ -277,10 +275,7 @@ def _remove_placed(folder: Path, names) -> set:
 
 
 def prune_cached_build_links(hub_cache: Path) -> None:
-    """Drops the folders whose cached files are gone: a hard link would keep a deleted model on disk.
-
-    Only files Studio recorded placing are removed, and no link is ever followed.
-    """
+    """Prunes links to deleted cache files (a hard link keeps the model on disk); never follows a link."""
     from .audio_cpp_files import _is_link
 
     root = hub_cache / STRATA_CACHE_DIR / "files"
@@ -302,7 +297,6 @@ def prune_cached_build_links(hub_cache: Path) -> None:
 
 
 def _whole_on_the_hub(snapshot: Path, gguf_file: str) -> bool:
-    # The revision's sizes when the Hub answers, as llama.cpp loads check them; offline counts as whole.
     from .llama_cpp import _cached_candidate_matches_revision_size
 
     second = gguf_file.replace("-00001-of-", "-00002-of-")
@@ -311,11 +305,7 @@ def _whole_on_the_hub(snapshot: Path, gguf_file: str) -> bool:
 
 
 def _cached_build(launch: Launch, gguf_file: str, build: str) -> Path | None:
-    """A folder with a complete cached copy of the build and its picture reader.
-
-    Strata uses files given with --model-path in place and accepts a complete GGUF whose
-    SHA-256 differs from its catalog's, so the Hub can update a file without a new Strata.
-    """
+    """Strata accepts a complete GGUF whose SHA-256 differs from its catalog's, so none is checked here."""
     from hub.utils.gguf import iter_hf_cache_snapshots
     from .audio_cpp_files import _is_link, _unlink_link
 
@@ -330,8 +320,7 @@ def _cached_build(launch: Launch, gguf_file: str, build: str) -> Path | None:
         return None
     first = snapshot / gguf_file
     second = first.with_name(first.name.replace("-00001-of-", "-00002-of-"))
-    # Strata reads the picture reader only beside the shards, any of the three precisions. It has
-    # not changed between revisions, so an older snapshot's copy serves a newer one's shards.
+    # The reader must sit beside the shards and is unchanged across revisions, so older copies serve.
     siblings = sorted(p for p in snapshot.parent.iterdir() if p != snapshot)
     reader = next(
         (
@@ -345,7 +334,6 @@ def _cached_build(launch: Launch, gguf_file: str, build: str) -> Path | None:
     files = [path for path in (first, second, reader) if path is not None]
     folder = launch.hub_cache / STRATA_CACHE_DIR / "files" / build
     try:
-        # Never write through a link planted where this folder goes.
         for path in (folder.parent, folder):
             if _is_link(path):
                 _unlink_link(path)
@@ -364,16 +352,14 @@ def _cached_build(launch: Launch, gguf_file: str, build: str) -> Path | None:
                     new.add(name)
                 placed[name] = source
         finally:
-            # Records only what is in the folder, so pruning never takes a file it did not place.
             try:
                 _write_sources(folder, placed)
             except OSError:
-                # Unrecorded links would never be pruned, so this call's own go.
+                # Unrecorded links would never be pruned, so remove this call's own.
                 _remove_placed(folder, new)
                 raise
         return folder
     except OSError as exc:
-        # Strata reads the picture reader only beside the shards, so it downloads the build itself.
         logging.getLogger(__name__).warning(
             "Unable to link the cached Strata files (%s). Strata downloads the build.",
             type(exc).__name__,
@@ -564,7 +550,6 @@ class Strata(ServerEngine):
             model_args = ["--family", _FAMILY, "--model", build]
             if linked is not None:
                 prune_cached_build_links(launch.hub_cache)
-            # A build Strata downloaded, or started to, stays there; otherwise use the cached copy.
             shard = Path("models") / _FAMILY / Path(gguf_file).name
             has_build = any(
                 (d / shard).is_file() or (d / f"{shard}.part").is_file() for d, _ in roots
@@ -575,7 +560,7 @@ class Strata(ServerEngine):
             if cached is not None:
                 model_args += ["--model-path", cached / Path(gguf_file).name]
                 data = keep or linked
-                # Strata's auto skips the draft layer when the model files are already present.
+                # Strata's auto skips a prepared draft layer; Studio resolves auto only while it is missing.
                 layer = data / "models" / _FAMILY / "prepared" / build / "mtp-rt" / "dense.bin"
                 if mtp == "auto" and not layer.is_file():
                     mtp = "on" if _auto_drafts(launch.gpu_ids) else mtp

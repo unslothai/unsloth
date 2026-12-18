@@ -1413,14 +1413,12 @@ def test_strata_load_uses_selected_model_storage(tmp_path, monkeypatch, source, 
         None,
     )
     given = argv[argv.index("--model-path") + 1] if "--model-path" in argv else None
-    # Linux Strata finds its original folder by itself, so no --data-dir names it there.
     data = argv[argv.index("--data-dir") + 1] if "--data-dir" in argv else str(legacy)
     if source in ("file", "folder"):
         assert given == model_path and "--family" not in argv
         return
     assert argv[argv.index("--model") + 1] == build
     if source in ("evicted", "partial", "split-revisions", "legacy", "legacy-part"):
-        # Strata's catalog setup: it downloads, or finishes, the build itself.
         assert given is None
         assert data == (
             str(legacy) if source.startswith("legacy") else str(cache / ".unsloth-strata")
@@ -1431,7 +1429,6 @@ def test_strata_load_uses_selected_model_storage(tmp_path, monkeypatch, source, 
             ).read_bytes() == b"prior"
         return
     if source == "no-links":
-        # The picture reader must sit beside the shards, so Strata downloads the build instead.
         assert given is None and data == str(cache / ".unsloth-strata")
         return
     assert given == str(folder / first.name)
@@ -1469,7 +1466,6 @@ def test_strata_skips_a_cached_copy_the_hub_sizes_reject(tmp_path, monkeypatch):
     os.utime(older.parent, (1, 1))
     os.utime(older, (1, 1))
     monkeypatch.setattr(model_cache_search, "find_in_hub_caches", lambda repo, check: None)
-    # A shard cut short is still a file; the revision's sizes are what tell it apart.
     monkeypatch.setattr(
         engine_strata, "_whole_on_the_hub", lambda snapshot, gguf_file: snapshot == older
     )
@@ -1526,7 +1522,6 @@ def test_strata_link_folder_never_writes_through_a_planted_link(tmp_path, monkey
     assert engine_strata._cached_build(launch, f"{build}/{first.name}", build) == folder
     assert not folder.is_symlink()
     assert sorted(p.name for p in elsewhere.iterdir()) == ["mmproj-BF16.gguf", "notes.txt"]
-    # A reader of another precision replaces the one Studio placed; nothing else is touched.
     (folder / "notes.txt").write_text("keep", encoding = "utf-8")
     (snapshot / "mmproj-BF16.gguf").unlink()
     (snapshot / "mmproj-F16.gguf").write_bytes(b"img")
@@ -1560,12 +1555,10 @@ def test_strata_prunes_only_recorded_links_whose_cached_file_is_gone(tmp_path, m
         launch = _launch(tmp_path / build, served_name = engine_strata.QWEN4_REPO, hub_cache = cache)
         folders[build] = engine_strata._cached_build(launch, f"{build}/{first.name}", build)
         (folders[build] / "notes.txt").write_text("keep", encoding = "utf-8")
-    # Deleting one build leaves the other, and the picture reader they share, in the cache.
     shutil.rmtree(snapshot / "UD-Q4_K_XL")
     engine_strata.prune_cached_build_links(cache)
     assert sorted(p.name for p in folders["UD-Q4_K_XL"].iterdir()) == ["notes.txt"]
     assert len(list(folders["UD-IQ3_XXS"].iterdir())) == 5
-    # Deleting the model drops every recorded link, the shared reader included.
     shutil.rmtree(cache / "models--unsloth--Qwen4-35B-A3B-GGUF")
     engine_strata.prune_cached_build_links(cache)
     for folder in folders.values():
@@ -1611,7 +1604,6 @@ def test_strata_records_only_the_files_it_placed(tmp_path, monkeypatch):
         real_place(source, dest)
 
     monkeypatch.setattr(strata, "_place", place)
-    # The build falls back to Strata's download, and the reader it never placed is not claimed.
     assert strata._cached_build(launch, gguf_file, "UD-IQ3_XXS") is None
     assert "mmproj-BF16.gguf" not in strata._recorded_sources(folder)
     assert not list(folder.glob("*.unsloth-link"))
@@ -1627,7 +1619,6 @@ def test_strata_keeps_the_record_of_a_link_it_could_not_remove(tmp_path, monkeyp
     strata._cached_build(launch, gguf_file, "UD-IQ3_XXS")
     shutil.rmtree(tmp_path / "hub" / "models--unsloth--Qwen4-35B-A3B-GGUF")
     real_unlink = audio_cpp_files._unlink_link
-    # A file another program holds open on Windows cannot be removed yet.
     monkeypatch.setattr(
         audio_cpp_files,
         "_unlink_link",
@@ -1717,7 +1708,6 @@ def test_strata_asks_for_the_draft_layer_of_a_cached_build(
     from core.inference import engine_strata, model_cache_search
     from utils.hardware import nvidia
 
-    # nvidia-smi's total and free MiB. Card 1 is small, but only card 0 is chosen.
     cards = [value.split(", ") for value in (memory, "4096, 3900")]
     out = "".join(
         f"{i}, 0, 40, 100, {total}, 20, 300, {free}, 16, 4\n"
