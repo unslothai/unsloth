@@ -57,7 +57,6 @@ export function stepShownDraft(
   };
 }
 
-/** A held pick still applies only if its origin model is resident and no selection was made since, on any page. */
 export function hubAutoLoadStillWanted(
   pick: { originCheckpoint: string; originGgufVariant: string | null; intent: number },
   now: { checkpoint: string; ggufVariant: string | null; intent: number },
@@ -69,7 +68,7 @@ export function hubAutoLoadStillWanted(
   );
 }
 
-/** Deleting a held pick's repo drops it: replaying would download the deleted files again. */
+/** Replaying a deleted repo's pick would download it again. */
 export function heldPickAfterDelete<T extends { selection: { id: string } }>(
   held: T | null,
   deletedRepoId: string,

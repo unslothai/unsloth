@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   followDraftSave,
@@ -111,4 +112,26 @@ test("a draft saved on screen still carries its pick across a hidden stretch", (
   state = stepShownDraft(state.pickKey, state.shown, { key: draft, threadId: "t", active: true });
   state = stepShownDraft(state.pickKey, state.shown, { key: "thread:t", threadId: null, active: true });
   assert.equal(state.pickKey, "thread:t");
+});
+
+test("Chat holds a pick finished while hidden and replays it after a status sync, gated on the store", () => {
+  const page = readFileSync(new URL("../src/features/chat/chat-page.tsx", import.meta.url), "utf8");
+  const complete = page.slice(page.indexOf("onComplete: (variant) => {"), page.indexOf("onError: (variant) => {"));
+  assert.match(complete, /if \(!active\) \{\s*heldHubAutoLoadRef\.current = pending;\s*return;\s*\}\s*if \(hubPickChatRef\.current === hubChatKey\) void replayHubAutoLoad\(pending\);/);
+  assert.match(page, /if \(!meta\?\.adoptOnly\) \{\s*heldHubAutoLoadRef\.current = null;\s*hubPickChatRef\.current = hubChatKey;/);
+  assert.match(page, /heldHubAutoLoadRef\.current = null;\s*if \(hubPickChatRef\.current === hubChatKey\) void replayHubAutoLoad\(held\);/);
+  const run = page.slice(page.indexOf("const runHubAutoLoad = useCallback("), page.indexOf("const heldHubAutoLoadRef"));
+  assert.match(run, /if \(\s*!hubAutoLoadStillWanted\(pending, \{\s*checkpoint: store\.params\.checkpoint,[\s\S]*?\)\s*\)\s*\{\s*return;\s*\}\s*void stageOrLoad\(/);
+  const replay = page.slice(page.indexOf("const replayHubAutoLoad = useCallback("), page.indexOf("useRepoDownload({"));
+  assert.match(
+    replay,
+    /await refresh\([^;]*;\s*if \(replayingHubAutoLoadRef\.current !== pending \|\| userPickCountRef\.current !== picks\) return;/,
+  );
+  assert.match(replay, /if \(!shown\.active\) \{\s*heldHubAutoLoadRef\.current \?\?= pending;\s*return;\s*\}/);
+  assert.match(
+    replay,
+    /if \(hubPickChatRef\.current !== shown\.key \|\| useChatRuntimeStore\.getState\(\)\.modelLoading\) return;\s*runHubAutoLoad\(pending\);/,
+  );
+  assert.match(page, /useEffect\(\(\) => \{\s*hubShownRef\.current = \{ active, key: hubChatKey \};\s*\}, \[active, hubChatKey\]\);/);
+  assert.match(page, /replayingHubAutoLoadRef\.current = heldPickAfterDelete\(replayingHubAutoLoadRef\.current, repoId\);/);
 });

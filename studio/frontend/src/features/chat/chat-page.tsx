@@ -4261,19 +4261,43 @@ export function ChatPage({
   );
   // Finished while Chat was hidden: decided on the next show, and loaded only in the chat that picked it.
   const heldHubAutoLoadRef = useRef<PendingHubAutoLoad | null>(null);
+  const replayingHubAutoLoadRef = useRef<PendingHubAutoLoad | null>(null);
   useEffect(
     () =>
       subscribeModelDeleted((repoId) => {
         heldHubAutoLoadRef.current = heldPickAfterDelete(heldHubAutoLoadRef.current, repoId);
+        replayingHubAutoLoadRef.current = heldPickAfterDelete(replayingHubAutoLoadRef.current, repoId);
       }),
     [],
+  );
+  const hubShownRef = useRef({ active, key: hubChatKey });
+  useEffect(() => {
+    hubShownRef.current = { active, key: hubChatKey };
+  }, [active, hubChatKey]);
+  // Nothing polls /status, so sync it first: an API client may have replaced the origin model meanwhile.
+  const replayHubAutoLoad = useCallback(
+    async (pending: PendingHubAutoLoad) => {
+      const picks = userPickCountRef.current;
+      replayingHubAutoLoadRef.current = pending;
+      await refresh({ includeLoras: false, preserveIdleUnloaded: true }).catch(() => undefined);
+      if (replayingHubAutoLoadRef.current !== pending || userPickCountRef.current !== picks) return;
+      replayingHubAutoLoadRef.current = null;
+      const shown = hubShownRef.current;
+      if (!shown.active) {
+        heldHubAutoLoadRef.current ??= pending;
+        return;
+      }
+      if (hubPickChatRef.current !== shown.key || useChatRuntimeStore.getState().modelLoading) return;
+      runHubAutoLoad(pending);
+    },
+    [refresh, runHubAutoLoad],
   );
   useEffect(() => {
     const held = heldHubAutoLoadRef.current;
     if (!active || !held) return;
     heldHubAutoLoadRef.current = null;
-    if (hubPickChatRef.current === hubChatKey) runHubAutoLoad(held);
-  }, [active, hubChatKey, runHubAutoLoad]);
+    if (hubPickChatRef.current === hubChatKey) void replayHubAutoLoad(held);
+  }, [active, hubChatKey, replayHubAutoLoad]);
   useRepoDownload({
     kind: DOWNLOAD_KIND.MODEL,
     repoId: pendingHubAutoLoad?.selection.id ?? "__hub_autoload_idle__",
@@ -4291,7 +4315,7 @@ export function ChatPage({
         heldHubAutoLoadRef.current = pending;
         return;
       }
-      if (hubPickChatRef.current === hubChatKey) runHubAutoLoad(pending);
+      if (hubPickChatRef.current === hubChatKey) void replayHubAutoLoad(pending);
     },
     onError: (variant) => {
       if (
