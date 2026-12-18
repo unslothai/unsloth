@@ -467,7 +467,6 @@ def test_reused_encoder_snapshot_is_not_refetched_and_online_hosted_vae_reuses_p
 
 @pytest.mark.parametrize("case", ["unchanged", "changed", "disabled", "no_digest"])
 def test_online_layered_load_reuses_only_verified_encoder_bytes(monkeypatch, tmp_path, case):
-    """A checkpoint-only plan leaves the warm shared encoder to an online Hub read at assembly."""
     import hashlib
 
     import huggingface_hub as hf

@@ -2713,7 +2713,6 @@ def te_prequant_hub_files(
             if name in siblings and te_candidate_is_readable(name):
                 sibling = siblings[name]
                 found[component] = [(name, int(getattr(sibling, "size", 0) or 0))]
-                # Only the load worker has a pick scope. Keep the selected file and its exact revision.
                 staged = _CACHED_TE_PICK.get()
                 if staged is not None:
                     staged.setdefault("listings", {})[(source.location, name)] = (
@@ -2727,7 +2726,7 @@ def te_prequant_hub_files(
 def reuse_hosted_encoder_files(
     files: Iterable[tuple[str, str, int]], cache_dir: str, cancel: Any
 ) -> None:
-    """Before a Hub read advances main, verify unchanged encoder bytes in regular-file caches."""
+    """Before a Hub read advances main, verify unchanged encoder bytes in regular-file caches (best-effort)."""
     listings = (_CACHED_TE_PICK.get() or {}).get("listings")
     if not listings:
         return
@@ -2767,7 +2766,7 @@ def reuse_hosted_encoder_files(
                 ),
                 cancel = cancel.is_set,
             )
-    except Exception:  # noqa: BLE001 - the normal Hub resolution remains authoritative
+    except Exception:  # noqa: BLE001
         return
 
 
