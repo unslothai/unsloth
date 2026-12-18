@@ -221,10 +221,10 @@ def test_external_chat_explicit_key_honors_edited_target(monkeypatch):
         pass
 
     # Only the saved first-token limit may apply; routing, headers and key stay on the request.
-    monkeypatch.setattr(
-        inf_mod.providers_db,
-        "get_provider",
-        lambda _provider_id: {
+    def get_provider(provider_id):
+        if provider_id != "provider-1":
+            return None
+        return {
             "provider_type": "openai",
             "base_url": "https://saved.example/v1",
             "display_name": "Saved",
@@ -234,8 +234,9 @@ def test_external_chat_explicit_key_honors_edited_target(monkeypatch):
             "reasoning_config": {"dialect": "openai"},
             "request_usage": True,
             "first_token_timeout_minutes": 45,
-        },
-    )
+        }
+
+    monkeypatch.setattr(inf_mod.providers_db, "get_provider", get_provider)
     monkeypatch.setattr(
         inf_mod,
         "resolve_provider_api_key_or_400",
