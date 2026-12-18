@@ -208,3 +208,28 @@ def test_helper_real_child_on_windows():
     finally:
         child.kill()
         child.wait()
+
+
+def test_widened_retry_turns_studio_keepalive_off(monkeypatch):
+    monkeypatch.setattr(L.sys, "platform", "win32")
+    monkeypatch.delenv(L._CUDA_KEEPALIVE_OFF_SWITCH, raising = False)
+
+    def off(env, ours):
+        return L._cuda_keepalive_off_env(
+            env, gpu_backend = "cuda", n_devices = 1, studio_keepalive = ours
+        )
+
+    wide = {"CUDA_VISIBLE_DEVICES": "0,1", L._GGML_CUDA_KEEPALIVE_ENV: "1"}
+    assert off(wide, True)[L._GGML_CUDA_KEEPALIVE_ENV] == "0"
+    # a user value stands
+    assert off(wide, False) is None
+    assert off({**wide, L._GGML_CUDA_KEEPALIVE_ENV: "2"}, True) is None
+    # one visible card keeps Studio's value
+    assert off({**wide, "CUDA_VISIBLE_DEVICES": "1"}, True) is None
+
+
+def test_spawn_passes_studio_keepalive_flag():
+    src = inspect.getsource(L)
+    assert src.count("studio_keepalive = _win_keepalive_ours") == 1
+    assert src.count("_win_keepalive_ours = True") == 1
+    assert src.index("_win_keepalive_ours = False") < src.index("_win_keepalive_ours = True")

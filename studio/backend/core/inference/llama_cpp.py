@@ -7995,8 +7995,9 @@ def _dspark_default_draft_n_max(architecture: Optional[str]) -> int:
 
 
 # Pinned llama.cpp keep-alive (unslothai/llama.cpp#610): a sleep kernel on a low-priority stream stops Windows down-clocking
-# the GPU between decode submissions; it stops 0.2 s after the last graph. One discrete GPU, full offload only: llama.cpp
-# already turns it on for 2+ GPUs. A user GGML_CUDA_KEEPALIVE wins; UNSLOTH_WIN_CUDA_KEEPALIVE=0 turns ours off.
+# the GPU between decode submissions; it stops 0.2 s after the last graph. One discrete GPU, full offload only: on 2+
+# devices it slows decode, so _cuda_keepalive_off_env turns ours back to 0 when a retry widens the mask. A user
+# GGML_CUDA_KEEPALIVE wins; UNSLOTH_WIN_CUDA_KEEPALIVE=0 turns ours off.
 _WIN_CUDA_KEEPALIVE_ENV = "UNSLOTH_WIN_CUDA_KEEPALIVE"
 _GGML_CUDA_KEEPALIVE_ENV = "GGML_CUDA_KEEPALIVE"
 _WIN_CUDA_KEEPALIVE_DEFAULT = True
@@ -11713,11 +11714,12 @@ def _cuda_keepalive_off_env(
     gpu_backend: str,
     n_devices: int,
     switch_env: Optional[Mapping[str, str]] = None,
+    studio_keepalive: bool = False,
 ) -> Optional[dict]:
     """``env`` plus GGML_CUDA_KEEPALIVE=0 for a Windows CUDA launch that can see 2+ devices, or None. A user value
     (any case, any content, including empty) is left alone. Visibility, not argv, decides: the keep-alive arms on
     devices that actually ran a graph, which -ot, a draft device or a 1,0 tensor split can each add, and 0 is inert
-    while only one computes."""
+    while only one computes. ``studio_keepalive``: the value is Studio's own single-GPU "1", not a user's."""
     visible = next((v for k, v in env.items() if str(k).upper() == "CUDA_VISIBLE_DEVICES"), None)
     if visible is not None:
         n_devices = sum(1 for part in str(visible).split(",") if part.strip())
@@ -11725,7 +11727,10 @@ def _cuda_keepalive_off_env(
         sys.platform != "win32"
         or gpu_backend != "cuda"
         or _moe_switch(_CUDA_KEEPALIVE_OFF_SWITCH, switch_env) == "off"
-        or any(str(k).upper() == _CUDA_KEEPALIVE_ENV for k in env)
+        or (
+            any(str(k).upper() == _CUDA_KEEPALIVE_ENV for k in env)
+            and not (studio_keepalive and env.get(_CUDA_KEEPALIVE_ENV) == "1")
+        )
         or n_devices < 2
     ):
         return None
@@ -46489,6 +46494,7 @@ class LlamaCppBackend:
                     ):
                         env.pop("LLAMA_ARG_OVERRIDE_TENSOR", None)
 
+                _win_keepalive_ours = False
                 # Windows full offload: PASSIVE OMP + 2 threads stop spin-wait CPU burn.
                 if sys.platform == "win32" and full_offload_tuning_active:
                     env.setdefault("OMP_WAIT_POLICY", "PASSIVE")
@@ -46505,6 +46511,7 @@ class LlamaCppBackend:
                         ),
                     )
                     if _win_keepalive is not None:
+                        _win_keepalive_ours = True
                         env[_GGML_CUDA_KEEPALIVE_ENV] = _win_keepalive
                         logger.info(
                             "GGML_CUDA_KEEPALIVE=%s for this Windows CUDA launch (%s=0 disables)",
@@ -48041,6 +48048,7 @@ class LlamaCppBackend:
                                 _attempt_env,
                                 gpu_backend = self._mtp_draft_gpu_backend(binary),
                                 n_devices = len(_detected_gpus),
+                                studio_keepalive = _win_keepalive_ours,
                             )
                         )
                         if _ka_env is not None:
