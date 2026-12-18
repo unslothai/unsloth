@@ -9158,10 +9158,20 @@ def _unsloth_grpo_truncation_warn(trainer, mode):
     if masked and rate >= 1.0:
         if not trainer.__dict__.get("_unsloth_truncation_all_masked_warned", False):
             trainer._unsloth_truncation_all_masked_warned = True
+            accumulation = int(getattr(trainer.args, "gradient_accumulation_steps", 1) or 1)
+            generate_every = int(
+                getattr(trainer.args, "steps_per_generation", None) or accumulation
+            ) * int(getattr(trainer, "num_iterations", 1) or 1)
+            # TRL generates every steps_per_generation * num_iterations micro-steps.
+            lost = (
+                "this step learns nothing (loss and gradients are 0)"
+                if generate_every % accumulation == 0
+                else "this generation batch adds nothing to the step (its loss and gradients are 0)"
+            )
             _unsloth_logger.warning(
                 f"Unsloth: every completion hit {limit_name} = {max_length} at step {step} and "
-                "mask_truncated_completions = True masks every row, so this step learns nothing (loss and "
-                f"gradients are 0). Raise {limit_name} or set mask_truncated_completions = False. "
+                f"mask_truncated_completions = True masks every row, so {lost}. "
+                f"Raise {limit_name} or set mask_truncated_completions = False. "
                 "UNSLOTH_GRPO_TRUNCATION_WARN=0 turns this warning off."
             )
         return
@@ -9169,11 +9179,13 @@ def _unsloth_grpo_truncation_warn(trainer, mode):
     if last is not None and step - last < 50:
         return
     trainer._unsloth_truncation_warned_step = step
-    advice = (
-        f"raise {limit_name} (mask_truncated_completions = True already drops these rows from the loss)"
-        if masked
-        else f"raise {limit_name} or set mask_truncated_completions = True"
-    )
+    if masked:
+        advice = f"raise {limit_name} (mask_truncated_completions = True already drops these rows from the loss)"
+    elif rate >= 1.0:
+        # Masking every row would zero the loss.
+        advice = f"raise {limit_name}"
+    else:
+        advice = f"raise {limit_name} or set mask_truncated_completions = True"
     _unsloth_logger.warning(
         f"Unsloth: {rate:.0%} of completions hit {limit_name} = "
         f"{max_length} at step {step} "
