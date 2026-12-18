@@ -113,6 +113,7 @@ import {
   isScopedLiveVariant,
 } from "./gguf-live-variant-states";
 import {
+  ActiveGgufDownloadStrip,
   GgufDownloadStatusCard,
   GgufDownloadingFallbackCard,
 } from "./gguf-status-cards";
@@ -755,6 +756,8 @@ export function GgufDownloadCard({
     repoId: string;
     quant: string | null;
     userPicked?: boolean;
+    /** Picked by a download found running, not by the user. */
+    adopted?: boolean;
     preferredFile?: string | null;
 
     preferredFileIntent?: number;
@@ -828,8 +831,13 @@ export function GgufDownloadCard({
         : v,
     );
   }, [completedVariantKeys, liveVariantStates, rawSortedVariants]);
+  // A running download only takes the card over when nothing is on disk yet; otherwise the
+  // quants already downloaded stay selectable and runnable, and the progress shows below.
+  const adoptedOverOnDevice =
+    selectedQuantState.adopted === true &&
+    sortedVariants?.some((v) => v.downloaded && !v.partial) === true;
   const selectedQuant =
-    (selectedQuantOverride
+    (selectedQuantOverride && !adoptedOverOnDevice
       ? sortedVariants?.find((v) =>
           ggufVariantsMatch(v.quant, selectedQuantOverride),
         )?.quant
@@ -900,7 +908,7 @@ export function GgufDownloadCard({
           setSelectedQuantState((prev) =>
             prev.repoId === repoId && prev.userPicked
               ? prev
-              : { repoId, quant: active.variant },
+              : { repoId, quant: active.variant, adopted: true },
           );
         }
       },
@@ -1450,6 +1458,9 @@ export function GgufDownloadCard({
         )}
       </DownloadCard>
       {assets.dialog}
+      {!downloadingThisVariant && !hubPlan && (
+        <ActiveGgufDownloadStrip repoId={repoId} />
+      )}
       {selected?.downloaded && showMemoryBar ? (
         <ModelMemoryBarFor
           repoId={repoId}
