@@ -767,6 +767,9 @@ class ChatGenerationSupervisor:
                 timezone_headers = request_payload.pop(db.TIMEZONE_HEADERS_FIELD, None)
                 via_api_key = request_payload.pop(db.API_MONITOR_ORIGIN_FIELD, None)
                 _attach_embedded_media(request_payload, self._detached_media.pop(run_id, {}))
+                # The admitted user turn is stored on the run even when the
+                # client omits the optional field from its completion payload.
+                request_payload["user_message_id"] = run["userMessageId"]
                 payload = ChatCompletionRequest.model_validate(request_payload)
                 background = _background_request(
                     self.app,

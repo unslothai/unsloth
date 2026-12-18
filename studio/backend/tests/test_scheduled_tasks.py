@@ -2041,9 +2041,10 @@ def test_a_connection_run_reads_as_many_remembered_facts_as_chat_would(monkeypat
         system = payload.messages[0].content
         return system[system.index("<remembered_facts>") :]
 
+    # Compare equal recall pools. V2 omits ordinary memories for small talk.
     chat = ChatCompletionRequest.model_validate(
         {
-            "messages": [{"role": "user", "content": "Hi"}],
+            "messages": [{"role": "user", "content": "What do you remember about me?"}],
             "thread_id": "chat-1",
             "context_overflow": "truncate_oldest",
             "compaction_threshold": 96000,
@@ -2068,7 +2069,10 @@ def test_a_connection_run_reads_as_many_remembered_facts_as_chat_would(monkeypat
         make_task(id = "task-2", threadId = "chat-1", model = "external::conn-1::deepseek-chat"),
     )
     plain = ChatCompletionRequest.model_validate(
-        {"messages": [{"role": "user", "content": "Hi"}], "thread_id": "chat-1"}
+        {
+            "messages": [{"role": "user", "content": "What do you remember about me?"}],
+            "thread_id": "chat-1",
+        }
     )
     assert facts(producer.payload) == facts(plain) != facts(chat)
 
@@ -2103,9 +2107,10 @@ def test_a_connection_run_without_a_fetched_catalog_sizes_facts_like_chat(
         system = payload.messages[0].content
         return system[system.index("<remembered_facts>") :]
 
+    # Compare equal recall pools. V2 omits ordinary memories for small talk.
     chat = ChatCompletionRequest.model_validate(
         {
-            "messages": [{"role": "user", "content": "Hi"}],
+            "messages": [{"role": "user", "content": "What do you remember about me?"}],
             "thread_id": "chat-1",
             "context_overflow": "truncate_oldest",
             "compaction_threshold": min(2_000_000, int(window * 0.75)),

@@ -21,13 +21,16 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  listChatProjects,
+  refreshContextUsage,
+  useChatRuntimeStore,
+} from "@/features/chat";
 import { createNavigationNonce } from "@/lib/navigation-nonce";
-import { refreshContextUsage, useChatRuntimeStore } from "@/features/chat";
-import { listChatProjects } from "@/features/chat/api/chat-api";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import {
-  getMemoryContext,
   type LearnedMemory,
+  getMemoryContext,
   requestLearnedMemory as requestMemory,
 } from "../api/learned-memory";
 import { useSettingsDialogStore } from "../stores/settings-dialog-store";
@@ -62,11 +65,16 @@ export function LearnedMemorySection() {
   const memoryScopeRequested = useSettingsDialogStore(
     (state) => state.memoryScopeRequested,
   );
-  const [projectId, setProjectId] = useState(memoryScopeRequested?.projectId ?? "");
+  const [projectId, setProjectId] = useState(
+    memoryScopeRequested?.projectId ?? "",
+  );
   useEffect(() => {
     if (!memoryScopeRequested) return;
-    setProjectId(memoryScopeRequested.projectId ?? "");
-    useSettingsDialogStore.getState().consumeMemoryScopeRequest();
+    const frame = requestAnimationFrame(() => {
+      setProjectId(memoryScopeRequested.projectId ?? "");
+      useSettingsDialogStore.getState().consumeMemoryScopeRequest();
+    });
+    return () => cancelAnimationFrame(frame);
   }, [memoryScopeRequested]);
   const [projects, setProjects] = useState<
     Awaited<ReturnType<typeof listChatProjects>>
@@ -168,13 +176,14 @@ function MemoryEditor({
   }, [query]);
   useEffect(() => {
     let cancelled = false;
-    setOmitted(0);
     if (threadId && memory?.enabled && memory.thread_enabled)
       void getMemoryContext(threadId, contextLength)
         .then(({ omitted }) => {
           if (!cancelled) setOmitted(omitted);
         })
-        .catch(() => {});
+        .catch(() => {
+          if (!cancelled) setOmitted(0);
+        });
     return () => {
       cancelled = true;
     };
@@ -191,7 +200,12 @@ function MemoryEditor({
     setError("");
     try {
       setMemory(
-        await requestMemory(query, { revision: memory.revision, ...patch }),
+        await requestMemory(query, {
+          revision: memory.revision,
+          expected_account: memory.account_id,
+          ...(memory.profile ? { profile: memory.profile } : {}),
+          ...patch,
+        }),
       );
       void refreshContextUsage({ invalidate: true });
       return true;
@@ -263,7 +277,7 @@ function MemoryEditor({
       >
         {scopeControl}
       </SettingsRow>
-      {omitted > 0 && (
+      {memory?.enabled && memory.thread_enabled && omitted > 0 && (
         <p aria-live="polite" className="text-xs">
           {omitted} older memories won't be included in this chat because its
           context is small.

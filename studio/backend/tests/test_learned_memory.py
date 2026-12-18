@@ -192,6 +192,14 @@ def test_context_is_injected_bounded_and_never_slices_facts(db):
         model = "test", thread_id = "chat", messages = [ChatMessage(role = "user", content = "hi")]
     )
     memory.apply_to_request(payload)
+    # Small talk with no search terms gets guidance only, no ordinary facts (X6).
+    assert payload.messages[0].role == "system" and "語" not in payload.messages[0].content
+    payload = ChatCompletionRequest(
+        model = "test",
+        thread_id = "chat",
+        messages = [ChatMessage(role = "user", content = "What do you remember about me?")],
+    )
+    memory.apply_to_request(payload)
     assert payload.messages[0].role == "system" and "語" in payload.messages[0].content
 
 
@@ -270,7 +278,11 @@ def test_client_contracts_keep_the_memory_tool_out(db, contract):
 
 @pytest.mark.parametrize(
     "fields",
-    [{}, {"messages": _history("update_memory"), "studio_tool_history": True}],
+    [
+        {},
+        {"enable_tools": False},
+        {"messages": _history("update_memory"), "studio_tool_history": True},
+    ],
 )
 def test_saved_chats_get_the_memory_tool(db, fields):
     assert _routed(**fields)
@@ -433,7 +445,11 @@ def test_connection_memory_is_sized_without_a_request_window(
             inf.produce_openai_chat_completions(payload, request, "t", cancel_on_disconnect = False)
         )
     expected = memory.context("chat", expected_window)
-    assert str(sent.value) == expected["text"]
+    # Guidance travels outside the facts block; the facts must match the preview exactly.
+    guidance = memory.MEMORY_GUIDANCE
+    assert str(sent.value) == (
+        guidance + "\n\n" + expected["text"] if expected["text"] else guidance
+    )
     from routes.chat_history import get_memory_context
 
     preview = asyncio.run(
