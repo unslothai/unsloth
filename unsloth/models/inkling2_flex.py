@@ -25,9 +25,8 @@ training forwards, ``auto`` (default) uses flex on Ampere and newer and keeps ea
 measured 1.7x slower (see ``_auto_min_length``). Decode steps (one query against a cache) and every other call keep the
 eager path.
 
-The backward is split: flex gives q / k / v gradients with ``rel_logits`` constant, and ``inkling2_rel_bias_grad.py``
-gives ``d rel_logits``. UNSLOTH_INKLING2_FLEX_SPLIT_BWD: ``auto`` (default) splits full-attention layers from 4096 tokens,
-``1`` every layer (slightly slower on sliding layers), ``0`` keeps flex's own gradient.
+Backward is split: flex gives q / k / v grads, ``inkling2_rel_bias_grad.py`` gives ``d rel_logits``.
+UNSLOTH_INKLING2_FLEX_SPLIT_BWD: ``auto`` (default), ``1`` every layer, ``0`` flex's own gradient.
 """
 
 import contextvars
@@ -306,7 +305,6 @@ def _rel_bias_grad_module():
         except Exception:
             module = None
         if module is None:
-            # Loaded standalone (tests): the kernel file sits next to this package.
             import importlib.util
             import pathlib
 
@@ -345,8 +343,7 @@ def _split_backward_wanted(
     rel_logits,
     full_attention = False,
 ):
-    """Measured on L4 (bf16): split is 0.78-0.99x flex's time on full-attention layers at 4K-32K (1.00-1.06x at 2K),
-    1.01-1.09x on sliding layers, less peak memory on both. So ``auto`` splits full-attention layers from 4096 tokens."""
+    """L4 bf16: split takes 0.78-0.99x flex's time on full-attention at 4K-32K, 1.00-1.06x at 2K; slower on sliding."""
     mode = _split_mode()
     if mode == "0" or not rel_logits.requires_grad:
         return False

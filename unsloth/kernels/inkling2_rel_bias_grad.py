@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""d rel_logits of the relative bias as a banded pass: dS = P * (dO . v - delta) per visible pair, P = exp(s - lse),
-delta = rowsum(dO * O) - dlse, d rel[q, d] = dS[q, q - d]. Flex's buffer gradient scatters with atomics from every tile
-(about 1.4x slower attention backward); here each (q, d) has exactly one writer, so no atomics."""
+"""d rel_logits as a banded pass: one writer per (q, d), so no atomics (flex's atomic scatter is ~1.4x slower)."""
 
 import contextlib
 
@@ -177,7 +175,6 @@ def rel_bias_grad(
     block_m = 64,
     block_n = 64,
 ):
-    """Triton path. q / o / do [B, H, L, D]; k / v [B, H_kv, L, D]; rel [B, L, H, R]; lse / dlse [B, H, L]."""
     import triton
 
     kernel = _kernel()

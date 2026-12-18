@@ -862,7 +862,7 @@ def test_split_backward_falls_back_when_mask_mod_does_not_broadcast(fx, monkeypa
     (q, k, v, rel, sink), block_mask, keep, D, E = _bias_inputs(None)
     original = block_mask.mask_mod
 
-    def scalar_only(b, h, qi, ki):  # works under flex's vmap, not on broadcast index tensors
+    def scalar_only(b, h, qi, ki):
         if qi.ndim:
             raise RuntimeError("scalar indices only")
         return original(b, h, qi, ki)
