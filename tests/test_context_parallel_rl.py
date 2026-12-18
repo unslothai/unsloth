@@ -193,6 +193,15 @@ def test_unsupported_rl_configs_are_refused(kind, attrs, message):
         cp._check_rl_config(trainer, kind)
 
 
+def test_dpo_padding_free_reads_the_trainer_flag():
+    # DPOConfig(padding_free = True) on TRL >= 1.0: the trainer resets the flag and trains padded.
+    padded = types.SimpleNamespace(args = _args(padding_free = True), padding_free = False)
+    cp._check_rl_config(padded, "dpo_trainer")
+    really = types.SimpleNamespace(args = _args(), padding_free = True)
+    with pytest.raises(NotImplementedError, match = "padding_free"):
+        cp._check_rl_config(really, "dpo_trainer")
+
+
 def test_grpo_without_generate_hook_is_refused():
     trainer = types.SimpleNamespace(args = _args(), eval_dataset = None)
     with pytest.raises(NotImplementedError, match = "TRL >= 0.24"):
