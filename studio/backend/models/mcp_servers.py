@@ -240,8 +240,15 @@ class McpLocalServer(BaseModel):
     needs_secret: bool = False
 
 
+class McpLocalScan(BaseModel):
+    servers: list[McpLocalServer]
+    warnings: list[str]
+
+
 class McpLocalImportRequest(BaseModel):
+    # Connect sends one revision. Batch clients must pin each selected card by name.
     revision: Optional[StrictStr] = None
+    revisions: Optional[dict[StrictStr, StrictStr]] = Field(None, max_length = 100)
     client_id: Optional[StrictStr] = None
     client_secret: Optional[StrictStr] = Field(None, repr = False)
     source: StrictStr

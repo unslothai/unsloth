@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import asyncio
+import hashlib
 import json
 import os
 import secrets
@@ -97,6 +98,7 @@ from models.mcp_servers import (
     McpGoogleApproval,
     McpGoogleClientUpdate,
     McpLocalImportRequest,
+    McpLocalScan,
     McpLocalServer,
     McpConnectorResponse,
     McpOAuthFlowResponse,
@@ -1254,21 +1256,43 @@ def list_local_mcp_servers(
     return _local_scan()["servers"]
 
 
+# Keep just the last public result. Never retain config text, credentials, or
+# parsed entries. Imports always resolve independently from disk.
+_last_local_scan = None
+
+
 def _local_scan():
+    global _last_local_scan
     seen = _saved_identities(False)
     warnings = []
+    sources = mcp_local_configs.read_sources(warnings)
+    env = os.environ.copy()
+    # Read the bytes even on a hit: an editor can preserve both mtime and size.
+    key = hashlib.sha256(
+        json.dumps([current_account_id(), seen, env, warnings], sort_keys = True).encode()
+    )
+    for source, text in sources.items():
+        key.update(source.encode())
+        key.update(hashlib.sha256(text.encode()).digest())
+    digest = key.digest()
+    cached = _last_local_scan
+    if cached is not None and cached[0] == digest:
+        return cached[1]
+
     servers = []
-    for info, entry in mcp_local_configs.discover(os.environ, warnings):
+    for info, entry in mcp_local_configs.discover(env, warnings, sources):
         provider = mcp_connectors.get_connector(info.get("connector_id"))
         url = provider.url if provider else entry.url
         credential = _credential(url, entry.headers, mcp_local_configs.uses_oauth(entry))
         name = _import_name(entry.display_name, info.get("project"))
         if not _already_saved(seen, name, url, credential, local = True):
             servers.append(info)
-    return {"servers": servers, "warnings": warnings}
+    result = {"servers": servers, "warnings": warnings}
+    _last_local_scan = (digest, result)
+    return result
 
 
-@router.get("/import/local/scan")
+@router.get("/import/local/scan", response_model = McpLocalScan, response_model_exclude_unset = True)
 def scan_local_servers(
     current_subject: str = Depends(get_current_subject),
     via_api_key: ViaApiKey = False,
@@ -1288,20 +1312,29 @@ def _resolve_local_import(payload: McpLocalImportRequest):
     }
     if not wanted:
         raise HTTPException(status_code = 404, detail = "Those servers are no longer in that app.")
-    resolved = mcp_local_configs.parse_local(wanted, os.environ)
+    entries, errors = mcp_local_configs.parse_local(wanted, os.environ)
+    revisions = payload.revisions or {}
     if payload.revision is not None:
-        entries, errors = resolved
-        if (
-            errors
-            or len(entries) != 1
-            or entries[0].is_stdio
-            or mcp_local_configs.revision(payload.source, entries[0]) != payload.revision
-        ):
-            raise HTTPException(
-                status_code = 409,
-                detail = "This server changed. Review the refreshed entry and reconnect.",
-            )
-    return config, resolved
+        if payload.revisions is not None or len(payload.names) != 1:
+            raise HTTPException(status_code = 400, detail = "Select one revision per server.")
+        revisions = {payload.names[0]: payload.revision}
+    elif payload.client_id or payload.client_secret:
+        raise HTTPException(status_code = 400, detail = "Connect one server to enter client details.")
+    current = {
+        entry.display_name: mcp_local_configs.revision(payload.source, entry) for entry in entries
+    }
+    # Reject partial selections and ambiguous names (including whitespace collisions).
+    if (
+        errors
+        or len(entries) != len(current)
+        or len(current) != len(payload.names)
+        or current != revisions
+    ):
+        raise HTTPException(
+            status_code = 409,
+            detail = "Scan again and review the current server settings before importing.",
+        )
+    return config, (entries, errors)
 
 
 @router.post("/import/local", response_model = McpServerImportResult)
@@ -1316,10 +1349,9 @@ async def import_local_mcp_servers(
             status_code = 403,
             detail = "Open Unsloth Studio on this computer to import from other apps.",
         )
-    config, resolved = _resolve_local_import(payload)
-    if payload.revision is not None:
-        entry = resolved[0][0]
-        if not mcp_local_configs.uses_oauth(entry):
+    _, (entries, _) = _resolve_local_import(payload)
+    for entry in entries:
+        if not entry.is_stdio and not mcp_local_configs.uses_oauth(entry):
             provider = mcp_local_configs.connector(entry)
             url = _validate_url(provider.url if provider else entry.url)
             probe = await _test_server(url, _normalize_headers(entry.headers), False, {})
@@ -1328,8 +1360,7 @@ async def import_local_mcp_servers(
     # Do not hold the mutation lock over the network probe. Check duplicates at commit.
     async with mcp_server_snapshot_guard():
         # The file or an expanded environment value can change during the probe or lock wait.
-        if payload.revision is not None:
-            config, resolved = _resolve_local_import(payload)
+        config, resolved = _resolve_local_import(payload)
         return _import_config(
             config,
             via_api_key,

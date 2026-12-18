@@ -25,6 +25,11 @@ warning about one entry can appear alongside other usable entries. A pasted conf
 use `${NAME}`, `${NAME:-default}` or `${env:NAME}` under the same local conditions.
 The values come from the environment Studio was started in.
 
+Local API clients must pass the card's `revision` from `GET /api/mcp/servers/import/local/scan`
+with `source` and `names` to `POST /api/mcp/servers/import/local`. For a batch, send
+`revisions` instead, mapping each selected name to its revision from the same source.
+A missing or stale revision returns HTTP 409. Scan again before retrying.
+
 For detected OAuth services, review **OAuth client settings** to register the callback
 and supply a client secret if needed. Studio can use a detected client ID and leaves
 the source application's secret in place. **Back** cancels a pending sign-in from

@@ -79,7 +79,7 @@ def _sources() -> dict[str, tuple[str, Path]]:
     }
 
 
-def _configs(source: str, warnings: list[str]):
+def _read(source: str, warnings: list[str]):
     app, path = _sources()[source]
     try:
         if not path.is_file():
@@ -87,7 +87,18 @@ def _configs(source: str, warnings: list[str]):
         if path.stat().st_size > _MAX_BYTES:
             warnings.append(f"{app} configuration exceeds 4 MiB.")
             return
-        text = path.read_text(encoding = "utf-8-sig")
+        return path.read_text(encoding = "utf-8-sig")
+    except (OSError, UnicodeError):
+        warnings.append(f"Could not read the {app} MCP configuration.")
+
+
+def read_sources(warnings: list[str]) -> dict[str, str]:
+    return {key: text for key in _sources() if (text := _read(key, warnings)) is not None}
+
+
+def _configs(source: str, warnings: list[str], text: str):
+    app, path = _sources()[source]
+    try:
         if path.suffix == ".toml":
             if sys.version_info >= (3, 11):
                 import tomllib
@@ -131,8 +142,8 @@ def _configs(source: str, warnings: list[str]):
 
 def load(source: str) -> Optional[dict]:
     base = source.partition(":")[0]
-    if base in _sources():
-        for key, _, config in _configs(base, []):
+    if base in _sources() and (text := _read(base, [])) is not None:
+        for key, _, config in _configs(base, [], text):
             if key == source:
                 return config
     return None
@@ -235,11 +246,11 @@ def _target(entry: ParsedMcpEntry) -> str:
     return urlsplit(entry.url).hostname or ""
 
 
-def discover(env, warnings: list[str]):
+def discover(env, warnings: list[str], sources: dict[str, str]):
     from core.inference.mcp_connectors import catalog
     needs_registration = {item["id"] for item in catalog() if item["needs_client"]}
-    for base in _sources():
-        for source, app, config in _configs(base, warnings):
+    for base, text in sources.items():
+        for source, app, config in _configs(base, warnings, text):
             for name, spec in config["mcpServers"].items():
                 try:
                     entries, errors = parse_local({name: spec}, env)
@@ -259,13 +270,13 @@ def discover(env, warnings: list[str]):
                     "name": entry.display_name,
                     "kind": "command" if entry.is_stdio else "remote",
                     "target": target,
+                    "revision": revision(source, entry),
                     "auth": "oauth" if entry.is_stdio or uses_oauth(entry) else "token",
                 }
                 if not entry.is_stdio:
                     provider = connector(entry)
                     needs_client = provider and provider.id in needs_registration
                     info.update(
-                        revision = revision(source, entry),
                         disabled = not entry.is_enabled,
                         provider_name = provider.name if provider else None,
                         project = config.get("project"),
