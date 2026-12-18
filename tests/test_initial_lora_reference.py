@@ -252,6 +252,7 @@ with torch.no_grad():
     for name, p in model.named_parameters():
         if "lora_" in name:
             p.add_(torch.randn_like(p) * 0.5)
+_logits(model, disabled = True)  # a reference call before sharding must not pin an unsharded plan
 for layer in model.base_model.model.model.layers:
     fully_shard(layer)
 fully_shard(model)

@@ -38,18 +38,19 @@ def _sharded(model, modules):
         name = type(m).__name__
         if name == "FullyShardedDataParallel" or name.startswith("FSDP"):
             return True
-    for m in modules:
-        for p in m.parameters():
-            if hasattr(p, "ds_id") or type(p).__name__ == "DTensor":
-                return True
-    return False
+    # ZeRO-3 / DTensor sharding is model wide: one snapshot layer tells.
+    return any(
+        hasattr(p, "ds_id") or type(p).__name__ == "DTensor" for p in modules[0].parameters()
+    )
 
 
 def _plan(model):
     cached = _PLANS.get(model)
     if cached is not None and cached[0] == _GENERATION[0]:
-        return cached[1]
-    modules = [m for m in model.modules() if getattr(m, "_unsloth_initial_lora", None)]
+        modules = cached[1]
+    else:
+        modules = [m for m in model.modules() if getattr(m, "_unsloth_initial_lora", None)]
+    # Sharding can start after the first call (accelerator.prepare), so recheck until it is seen; it is permanent.
     if modules and _sharded(model, modules):
         modules = None
     try:
