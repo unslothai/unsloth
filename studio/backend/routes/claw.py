@@ -22,6 +22,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
 
+# The memory files the window edits, in the order it lists them.
+from core.claw.workspace import TEMPLATES as MEMORY_FILES
+
 router = APIRouter()
 
 _PING_S = 15.0
@@ -29,15 +32,6 @@ MAX_FILES = 10
 MAX_FILE_BYTES = 50 * 1024 * 1024
 # What a memory file may hold at all; past its prompt cap the claw reads it cut.
 MAX_MEMORY_FILE_BYTES = 256 * 1024
-MEMORY_FILES = (
-    "IDENTITY.md",
-    "SOUL.md",
-    "USER.md",
-    "AGENTS.md",
-    "TOOLS.md",
-    "MEMORY.md",
-    "HEARTBEAT.md",
-)
 
 
 class _Body(BaseModel):
