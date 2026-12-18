@@ -1089,6 +1089,14 @@ def test_tool_healing_parses_and_strips_dotted_xml_function_names():
     assert strip_tool_call_markup(text) == "before  after"
 
 
+def test_tool_healing_leaves_separator_only_function_names_as_text():
+    from core.tool_healing import parse_tool_calls_from_text, strip_tool_call_markup
+    for name in ("...", "---", ".-"):
+        text = f"<function={name}><parameter=x>1</parameter></function>"
+        assert not parse_tool_calls_from_text(text)
+        assert strip_tool_call_markup(text) == text
+
+
 def test_tool_healing_handles_incomplete_dotted_xml_function_name():
     import json as _json
 
