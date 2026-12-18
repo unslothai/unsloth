@@ -5540,7 +5540,6 @@ class SdCppDiffusionBackend:
                         hf_token = state.hf_token,
                         cancel_event = cancel,
                     )
-                # Normalize only the native inputs, keeping the original strings in the recipe.
                 text = _qwen_nfc_prompt(state, prompt)
                 negative = _qwen_nfc_prompt(state, negative_prompt)
                 try:
