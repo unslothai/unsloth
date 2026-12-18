@@ -258,7 +258,6 @@ class TestMtpReserveFollowsTheLoader:
         ],
     )
     def test_nemochonk_on_the_crashing_prebuilt(self, monkeypatch, tmp_path, mode, tag, charged):
-        """Auto launches no MTP for NemoChonk on that prebuilt, so the estimate reserves none."""
         import utils.llama_cpp_freshness as freshness
 
         monkeypatch.setattr(freshness, "read_install_marker", lambda _b: {"release_tag": tag})

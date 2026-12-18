@@ -6163,8 +6163,7 @@ def _auto_mode_drops_mtp(
     return req_mode == "auto" and size_b is not None and size_b < _MTP_MIN_SIZE_B
 
 
-# The b13171-mix-8dc11a8 prebuilt (r14) crashes on any NemoChonk draft-mtp launch, so Auto skips MTP there.
-# Exact tags only: every fork release reuses the b13171 base. Upstream builds and forced MTP keep it.
+# Exact tags only: fixed fork releases share the b13171 base, so a base-prefix match would drop MTP on them too.
 _NEMOCHONK_MTP_BROKEN_RELEASES = frozenset({"b13171-mix-8dc11a8"})
 # glm5next (upstream glm5-next): MTP covers only the NextN block, so Auto keeps MTP and the fit reserves no copy; old builds retry without speculation.
 _MLA_MTP_FAST_ARCHS = frozenset({"glm5next", "glm5-next"})
@@ -16632,7 +16631,6 @@ class LlamaCppBackend:
         return build
 
     def _auto_mtp_crashes_prebuilt(self, binary: Optional[str] = None) -> bool:
-        """NemoChonk on a prebuilt release in _NEMOCHONK_MTP_BROKEN_RELEASES; no marker or any other tag keeps MTP."""
         if getattr(self, "_architecture", None) != "nemochonk":
             return False
         try:
@@ -16641,7 +16639,7 @@ class LlamaCppBackend:
             binary = self._exec_path_for_launch(binary or self._find_llama_server_binary())
             marker = read_install_marker(binary) or {}
             tag = marker.get("binary_release_tag") or marker.get("release_tag") or marker.get("tag")
-        except Exception as exc:  # noqa: BLE001 -- unknown install: keep MTP
+        except Exception as exc:  # noqa: BLE001
             logger.debug("NemoChonk MTP prebuilt probe failed: %s", exc)
             return False
         return isinstance(tag, str) and tag.strip() in _NEMOCHONK_MTP_BROKEN_RELEASES
@@ -36755,7 +36753,6 @@ class LlamaCppBackend:
                             or _mtp_probe_raised
                         )
                     )
-                    # Mirrors the Auto stand-down for NemoChonk on an affected prebuilt.
                     if _auto_studio_mtp and _mtp_effective == "auto":
                         _auto_studio_mtp = not self._auto_mtp_crashes_prebuilt(binary)
                     _mtp_will_engage = bool(
@@ -50724,7 +50721,7 @@ class LlamaCppBackend:
             return flags
 
         if is_mtp_model and self._auto_mtp_crashes_prebuilt(binary):
-            # Updating to a newer prebuilt re-enables Auto MTP; forced mtp still engages above.
+            # Forced mtp still engages above.
             self._spec_fallback_reason = "binary_outdated"
             logger.info(
                 "Auto: this llama.cpp prebuilt crashes with NemoChonk MTP; using %s instead. "

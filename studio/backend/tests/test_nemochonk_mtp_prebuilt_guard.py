@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto skips NemoChonk draft-mtp on the b13171-mix-8dc11a8 prebuilt that crashes on it; no GPU or binary."""
-
 from __future__ import annotations
 
 import sys
@@ -22,7 +20,6 @@ from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 
 _MODEL = "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF"
 _BAD = {"published_repo": "unslothai/llama.cpp", "release_tag": "b13171-mix-8dc11a8"}
-# Fork releases keep the upstream build number, so a fixed release is also b13171.
 _FIXED = {"published_repo": "unslothai/llama.cpp", "release_tag": "b13171-mix-0000000"}
 
 
@@ -88,8 +85,8 @@ def test_auto_without_ngram_mod_runs_no_speculation(monkeypatch):
     "marker",
     [
         _FIXED,
-        None,  # upstream or source build: no install marker
-        {"upstream_tag": "b13171-mix-8dc11a8"},  # bundle info only, no release tag
+        None,
+        {"upstream_tag": "b13171-mix-8dc11a8"},
     ],
 )
 def test_auto_keeps_mtp_on_other_releases_and_upstream_builds(monkeypatch, marker):
@@ -117,7 +114,6 @@ def test_other_mtp_archs_keep_mtp_on_an_affected_prebuilt(monkeypatch):
 
 
 def _auto_fit(tmp_path, monkeypatch, marker):
-    """(argv, MTP reserves the fit saw) for an Auto NemoChonk launch."""
     _install(monkeypatch, marker)
     backend, gguf, _sidecar = _hybrid_reserve_backend(tmp_path)
     read_metadata = backend._read_gguf_metadata
