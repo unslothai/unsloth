@@ -3255,7 +3255,7 @@ export const id = {
         import: "Impor",
         exportLabel: "Ekspor tema Anda",
         export: "Ekspor",
-        exportTitle: "Ekspor tema",
+        exportTitle: "Salin atau ekspor tema",
         exportName: "Nama tema",
         exportNamePlaceholder: "Tema saya",
         exportIncludeLayout: "Sertakan tata letak bilah sisi",

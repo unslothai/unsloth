@@ -3271,7 +3271,7 @@ export const cs = {
         import: "Importovat",
         exportLabel: "Exportovat váš motiv",
         export: "Exportovat",
-        exportTitle: "Exportovat motiv",
+        exportTitle: "Kopírovat nebo exportovat motiv",
         exportName: "Název motivu",
         exportNamePlaceholder: "Můj motiv",
         exportIncludeLayout: "Zahrnout rozvržení postranního panelu",

@@ -3033,7 +3033,7 @@ export const ja = {
         import: "インポート",
         exportLabel: "テーマをエクスポート",
         export: "エクスポート",
-        exportTitle: "テーマをエクスポート",
+        exportTitle: "テーマをコピーまたはエクスポート",
         exportName: "テーマ名",
         exportNamePlaceholder: "マイテーマ",
         exportIncludeLayout: "サイドバーのレイアウトを含める",

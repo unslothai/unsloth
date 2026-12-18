@@ -3192,7 +3192,7 @@ export const sv = {
         import: "Importera",
         exportLabel: "Exportera ditt tema",
         export: "Exportera",
-        exportTitle: "Exportera tema",
+        exportTitle: "Kopiera eller exportera tema",
         exportName: "Temanamn",
         exportNamePlaceholder: "Mitt tema",
         exportIncludeLayout: "Inkludera layout för sidofältet",

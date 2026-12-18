@@ -3076,7 +3076,7 @@ export const ru = {
         import: "Импорт",
         exportLabel: "Экспорт вашей темы",
         export: "Экспорт",
-        exportTitle: "Экспорт темы",
+        exportTitle: "Копирование или экспорт темы",
         exportName: "Название темы",
         exportNamePlaceholder: "Моя тема",
         exportIncludeLayout: "Включить расположение боковой панели",

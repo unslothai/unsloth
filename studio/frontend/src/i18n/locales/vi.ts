@@ -3258,7 +3258,7 @@ export const vi = {
         import: "Nhập",
         exportLabel: "Xuất chủ đề của bạn",
         export: "Xuất",
-        exportTitle: "Xuất chủ đề",
+        exportTitle: "Sao chép hoặc xuất chủ đề",
         exportName: "Tên chủ đề",
         exportNamePlaceholder: "Chủ đề của tôi",
         exportIncludeLayout: "Bao gồm bố cục thanh bên",

@@ -3146,7 +3146,7 @@ export const th = {
         import: "นำเข้า",
         exportLabel: "ส่งออกธีมของคุณ",
         export: "ส่งออก",
-        exportTitle: "ส่งออกธีม",
+        exportTitle: "คัดลอกหรือส่งออกธีม",
         exportName: "ชื่อธีม",
         exportNamePlaceholder: "ธีมของฉัน",
         exportIncludeLayout: "รวมการจัดวางแถบด้านข้าง",

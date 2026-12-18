@@ -3099,7 +3099,7 @@ export const de = {
         import: "Importieren",
         exportLabel: "Dein Design exportieren",
         export: "Exportieren",
-        exportTitle: "Design exportieren",
+        exportTitle: "Design kopieren oder exportieren",
         exportName: "Designname",
         exportNamePlaceholder: "Mein Design",
         exportIncludeLayout: "Seitenleisten-Layout einschließen",

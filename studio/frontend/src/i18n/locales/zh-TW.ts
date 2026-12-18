@@ -3123,7 +3123,7 @@ export const zhTW = {
         import: "匯入",
         exportLabel: "匯出你的主題",
         export: "匯出",
-        exportTitle: "匯出主題",
+        exportTitle: "複製或匯出主題",
         exportName: "主題名稱",
         exportNamePlaceholder: "我的主題",
         exportIncludeLayout: "包含側邊欄版面配置",

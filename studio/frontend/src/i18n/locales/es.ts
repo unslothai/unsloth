@@ -3092,7 +3092,7 @@ export const es = {
         import: "Importar",
         exportLabel: "Exportar tu tema",
         export: "Exportar",
-        exportTitle: "Exportar tema",
+        exportTitle: "Copiar o exportar tema",
         exportName: "Nombre del tema",
         exportNamePlaceholder: "Mi tema",
         exportIncludeLayout: "Incluir diseño de la barra lateral",

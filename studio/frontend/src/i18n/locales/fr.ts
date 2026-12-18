@@ -3098,7 +3098,7 @@ export const fr = {
         import: "Importer",
         exportLabel: "Exporter votre thème",
         export: "Exporter",
-        exportTitle: "Exporter le thème",
+        exportTitle: "Copier ou exporter le thème",
         exportName: "Nom du thème",
         exportNamePlaceholder: "Mon thème",
         exportIncludeLayout: "Inclure la disposition de la barre latérale",

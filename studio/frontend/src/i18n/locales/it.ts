@@ -2891,7 +2891,7 @@ export const it = {
         import: "Importa",
         exportLabel: "Esporta il tuo tema",
         export: "Esporta",
-        exportTitle: "Esporta tema",
+        exportTitle: "Copia o esporta tema",
         exportName: "Nome del tema",
         exportNamePlaceholder: "Il mio tema",
         exportIncludeLayout: "Includi il layout della barra laterale",

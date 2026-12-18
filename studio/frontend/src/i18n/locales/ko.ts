@@ -3045,7 +3045,7 @@ export const ko = {
         import: "가져오기",
         exportLabel: "내 테마 내보내기",
         export: "내보내기",
-        exportTitle: "테마 내보내기",
+        exportTitle: "테마 복사 또는 내보내기",
         exportName: "테마 이름",
         exportNamePlaceholder: "내 테마",
         exportIncludeLayout: "사이드바 레이아웃 포함",

@@ -3113,7 +3113,7 @@ export const he = {
         import: "ייבוא",
         exportLabel: "ייצוא ערכת הנושא שלך",
         export: "ייצוא",
-        exportTitle: "ייצוא ערכת נושא",
+        exportTitle: "העתקה או ייצוא של ערכת נושא",
         exportName: "שם ערכת הנושא",
         exportNamePlaceholder: "ערכת הנושא שלי",
         exportIncludeLayout: "כלול את פריסת סרגל הצד",

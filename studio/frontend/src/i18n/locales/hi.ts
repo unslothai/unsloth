@@ -3070,7 +3070,7 @@ export const hi = {
         import: "आयात करें",
         exportLabel: "अपनी थीम निर्यात करें",
         export: "निर्यात करें",
-        exportTitle: "थीम निर्यात करें",
+        exportTitle: "थीम कॉपी या निर्यात करें",
         exportName: "थीम का नाम",
         exportNamePlaceholder: "मेरी थीम",
         exportIncludeLayout: "साइडबार लेआउट शामिल करें",

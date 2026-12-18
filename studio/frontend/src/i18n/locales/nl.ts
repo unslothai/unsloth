@@ -3291,7 +3291,7 @@ export const nl = {
         import: "Importeren",
         exportLabel: "Je thema exporteren",
         export: "Exporteren",
-        exportTitle: "Thema exporteren",
+        exportTitle: "Thema kopiëren of exporteren",
         exportName: "Themanaam",
         exportNamePlaceholder: "Mijn thema",
         exportIncludeLayout: "Indeling van de zijbalk opnemen",

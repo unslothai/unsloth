@@ -3065,7 +3065,7 @@ export const ar = {
         import: "استيراد",
         exportLabel: "تصدير سمتك",
         export: "تصدير",
-        exportTitle: "تصدير السمة",
+        exportTitle: "نسخ السمة أو تصديرها",
         exportName: "اسم السمة",
         exportNamePlaceholder: "سمتي",
         exportIncludeLayout: "تضمين تخطيط الشريط الجانبي",

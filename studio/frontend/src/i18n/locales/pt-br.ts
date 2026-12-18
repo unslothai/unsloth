@@ -3082,7 +3082,7 @@ export const ptBR = {
         import: "Importar",
         exportLabel: "Exportar seu tema",
         export: "Exportar",
-        exportTitle: "Exportar tema",
+        exportTitle: "Copiar ou exportar tema",
         exportName: "Nome do tema",
         exportNamePlaceholder: "Meu tema",
         exportIncludeLayout: "Incluir layout da barra lateral",

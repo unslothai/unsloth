@@ -3026,7 +3026,7 @@ export const zhCN = {
         import: "导入",
         exportLabel: "导出你的主题",
         export: "导出",
-        exportTitle: "导出主题",
+        exportTitle: "复制或导出主题",
         exportName: "主题名称",
         exportNamePlaceholder: "我的主题",
         exportIncludeLayout: "包含侧边栏布局",

@@ -3279,7 +3279,7 @@ export const uk = {
         import: "Імпорт",
         exportLabel: "Експорт вашої теми",
         export: "Експорт",
-        exportTitle: "Експорт теми",
+        exportTitle: "Копіювання або експорт теми",
         exportName: "Назва теми",
         exportNamePlaceholder: "Моя тема",
         exportIncludeLayout: "Включити розташування бічної панелі",
