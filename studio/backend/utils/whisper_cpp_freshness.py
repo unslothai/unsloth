@@ -24,7 +24,7 @@ _INSTALL_MARKER_NAME = "UNSLOTH_WHISPER_PREBUILT_INFO.json"
 
 _marker_cache: dict[str, Optional[dict]] = {}
 _release_memo: dict[str, tuple[float, Optional[str]]] = {}
-_release_failed_at: dict[str, float] = {}
+_release_failed_at: dict[str, tuple[float, float]] = {}
 # Newest-release asset sizes (name -> bytes), memoized like the tag (24h TTL).
 _assets_memo: dict[str, tuple[float, dict[str, int]]] = {}
 
@@ -64,7 +64,7 @@ def _fetch_latest_release_tag(repo: str, timeout: float = 5.0) -> Optional[str]:
 
 
 def latest_published_release(repo: str, *, force_refresh: bool = False) -> Optional[str]:
-    """Latest release tag for `repo` with 24h success and 60s failure caches. None when offline and never previously cached."""
+    """Latest release tag for `repo` with a 24h success cache and a failure hold backing off from 60s. None when offline and never previously cached."""
     return _flow.latest_published_release(
         repo,
         force_refresh = force_refresh,

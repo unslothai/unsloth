@@ -29,6 +29,8 @@ logger = structlog.get_logger(__name__)
 RELEASE_CACHE_TTL_SECONDS = 24 * 60 * 60
 # Briefly memoize failed lookups so recurring status reads do not retry an unreachable GitHub endpoint on every request.
 RELEASE_FAILURE_CACHE_TTL_SECONDS = 60
+# Consecutive failures double the hold up to this: a link that drops mid-transfer otherwise restarts the download every minute.
+RELEASE_FAILURE_CACHE_MAX_SECONDS = 60 * 60
 GITHUB_RATE_LIMITED_DEFAULT_SECONDS = 15 * 60
 # A skewed or proxied reset header is held to one primary window.
 GITHUB_RATE_LIMIT_MAX_SECONDS = 60 * 60
@@ -356,19 +358,16 @@ def latest_published_release(
     cache_dir: Callable[[], Path],
     fetch: Callable[[str], Optional[str]],
     save: Callable[[str, Optional[str]], None],
-    failed_at: Optional[dict[str, float]] = None,
+    failed_at: Optional[dict[str, tuple[float, float]]] = None,
 ) -> Optional[str]:
-    """Latest release tag with optional short-lived failure caching. Successes use the 24h memory and disk cache; supplying ``failed_at`` also caches failures for ``RELEASE_FAILURE_CACHE_TTL_SECONDS``, while omitting it keeps retry-on-every-call behavior."""
+    """Latest release tag with optional short-lived failure caching. Successes use the 24h memory and disk cache; supplying ``failed_at`` also caches failures for ``RELEASE_FAILURE_CACHE_TTL_SECONDS``, doubling per consecutive failure up to ``RELEASE_FAILURE_CACHE_MAX_SECONDS``, while omitting it keeps retry-on-every-call behavior."""
     if not repo:
         return None
     # Success timestamps persist to disk and need wall time. Failure timestamps are process-local and use monotonic time so clock changes cannot extend them.
     wall_now = time.time()
     if not force_refresh:
         last_failure = failed_at.get(repo) if failed_at is not None else None
-        if (
-            last_failure is not None
-            and time.monotonic() - last_failure < RELEASE_FAILURE_CACHE_TTL_SECONDS
-        ):
+        if last_failure is not None and time.monotonic() - last_failure[0] < last_failure[1]:
             cached = memo.get(repo)
             if cached:
                 return cached[1]
@@ -385,7 +384,13 @@ def latest_published_release(
         latest = fetch(repo)
     if latest is None:
         if failed_at is not None:
-            failed_at[repo] = time.monotonic()
+            previous = failed_at.get(repo)
+            hold = (
+                min(previous[1] * 2, RELEASE_FAILURE_CACHE_MAX_SECONDS)
+                if previous
+                else RELEASE_FAILURE_CACHE_TTL_SECONDS
+            )
+            failed_at[repo] = (time.monotonic(), hold)
         # Keep the last-good disk value rather than poison it with None.
         disk = load_disk_cache(repo, cache_dir())
         if disk:

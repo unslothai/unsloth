@@ -221,6 +221,42 @@ def test_latest_published_release_retries_after_failure_ttl(monkeypatch):
     assert calls == ["unslothai/llama.cpp", "unslothai/llama.cpp"]
 
 
+def test_consecutive_failures_back_off_until_a_success(monkeypatch):
+    mono = [100.0]
+    answers = [None, None, None, "b1", None]
+    calls = []
+    monkeypatch.setattr(fr._flow.time, "monotonic", lambda: mono[0])
+
+    def _fetch(repo, timeout = 5.0):
+        calls.append(mono[0])
+        return answers[len(calls) - 1]
+
+    monkeypatch.setattr(fr, "_fetch_latest_release_tag", _fetch)
+    monkeypatch.setattr(fr._flow, "load_disk_cache", lambda *a: None)
+    monkeypatch.setattr(fr, "_save_disk_cache", lambda *a: None)
+    ttl = fr._flow.RELEASE_FAILURE_CACHE_TTL_SECONDS
+    repo = "unslothai/llama.cpp"
+    for hold in (ttl, 2 * ttl):
+        fr.latest_published_release(repo)
+        mono[0] += hold - 1
+        fr.latest_published_release(repo)
+        mono[0] += 2
+    fr.latest_published_release(repo)
+    assert len(calls) == 3
+    mono[0] += 4 * ttl + 1
+    assert fr.latest_published_release(repo) == "b1"
+    # A success resets the streak: the next failure is held for the base TTL again.
+    fr._release_memo.clear()
+    fr.latest_published_release(repo)
+    assert fr._release_failed_at[repo][1] == ttl
+    fr._release_failed_at[repo] = (mono[0], fr._flow.RELEASE_FAILURE_CACHE_MAX_SECONDS)
+    fr._release_memo.clear()
+    mono[0] += fr._flow.RELEASE_FAILURE_CACHE_MAX_SECONDS + 1
+    answers.append(None)
+    fr.latest_published_release(repo)
+    assert fr._release_failed_at[repo][1] == fr._flow.RELEASE_FAILURE_CACHE_MAX_SECONDS
+
+
 def test_latest_published_release_force_refresh_bypasses_failure_ttl(monkeypatch):
     calls = []
 

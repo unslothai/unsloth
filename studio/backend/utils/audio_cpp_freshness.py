@@ -18,7 +18,7 @@ logger = structlog.get_logger(__name__)
 
 _release_memo: dict[str, tuple[float, Optional[str]]] = {}
 # The combined update status is polled, so an offline host pays the fetch deadline once a minute, not on every poll.
-_release_failed_at: dict[str, float] = {}
+_release_failed_at: dict[str, tuple[float, float]] = {}
 # Newest-release asset sizes (name -> bytes), memoized like the tag (24h TTL).
 _assets_memo: dict[str, tuple[float, dict[str, int]]] = {}
 # An offline host with a disk-cached newer tag still asks for its assets: without this every poll pays the fetch deadline.
