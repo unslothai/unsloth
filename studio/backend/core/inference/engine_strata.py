@@ -11,6 +11,7 @@ import platform
 import re
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 from .engine_specs import Command, INSTALLED_MARKER, Launch, ServerEngine, register
@@ -195,22 +196,29 @@ def _other_cached_copy(launch: Launch, gguf_file: str, build: str) -> Path | Non
     from core.inference.model_cache_search import find_in_hub_caches
     from hub.utils.gguf import iter_hf_cache_snapshots
 
-    active = os.path.normcase(os.path.realpath(launch.hub_cache))
+    tried = {os.path.normcase(os.path.realpath(launch.hub_cache))}
 
-    copies = []
+    def complete_copies(hub_cache: Path) -> list[Path] | None:
+        key = os.path.normcase(os.path.realpath(hub_cache))
+        if key in tried:
+            return None
+        tried.add(key)
+        snapshots = iter_hf_cache_snapshots(QWEN4_REPO, root = hub_cache)
+        return [s for s in snapshots if _complete_copy(s, gguf_file, build)] or None
 
-    def complete_copies(hub_cache: Path) -> None:
-        # Gathers every cache's copies (None keeps the search going) for the Hub check below.
-        if os.path.normcase(os.path.realpath(hub_cache)) != active:
-            snapshots = iter_hf_cache_snapshots(QWEN4_REPO, root = hub_cache)
-            copies.extend(s for s in snapshots if _complete_copy(s, gguf_file, build))
-
-    try:
-        find_in_hub_caches(QWEN4_REPO, complete_copies)
-    except Exception as exc:  # noqa: BLE001 - the active cache still counts
-        logging.getLogger(__name__).debug("Strata cache search failed: %s", exc)
-    # Outside the search: its time-bounded probe would drop a copy while the Hub is slow.
-    return next((s for s in copies if _whole_on_the_hub(s, gguf_file)), None)
+    # The Hub check stays outside the search, whose time-bounded probe would drop a copy while the
+    # Hub is slow; a rejected cache resumes the search past every cache already tried.
+    while True:
+        try:
+            copies = find_in_hub_caches(QWEN4_REPO, complete_copies)
+        except Exception as exc:  # noqa: BLE001 - the active cache still counts
+            logging.getLogger(__name__).debug("Strata cache search failed: %s", exc)
+            return None
+        if not copies:
+            return None
+        accepted = next((s for s in copies if _whole_on_the_hub(s, gguf_file)), None)
+        if accepted is not None:
+            return accepted
 
 
 def _place(source: Path, dest: Path) -> None:
@@ -273,7 +281,7 @@ def _remove_placed(folder: Path, names) -> set:
     return removed
 
 
-def prune_cached_build_links(hub_cache: Path) -> None:
+def prune_cached_build_links(hub_cache: Path, keep: str | None = None) -> None:
     """Prunes links to deleted cache files (a hard link keeps the model on disk); never follows a link."""
     from .audio_cpp_files import _is_link
 
@@ -282,7 +290,7 @@ def prune_cached_build_links(hub_cache: Path) -> None:
         if _is_link(root) or not root.is_dir():
             return
         for folder in root.iterdir():
-            if _is_link(folder) or not folder.is_dir():
+            if folder.name == keep or _is_link(folder) or not folder.is_dir():
                 continue
             sources = _recorded_sources(folder)
             if not sources or all(Path(source).is_file() for source in sources.values()):
@@ -547,8 +555,6 @@ class Strata(ServerEngine):
         mtp = launch.options.get("mtp")
         if catalog:
             model_args = ["--family", _FAMILY, "--model", build]
-            if linked is not None:
-                prune_cached_build_links(launch.hub_cache)
             shard = Path("models") / _FAMILY / Path(gguf_file).name
             has_build = any(
                 (d / shard).is_file() or (d / f"{shard}.part").is_file() for d, _ in roots
@@ -556,6 +562,14 @@ class Strata(ServerEngine):
             cached = (
                 None if has_build or linked is None else _cached_build(launch, gguf_file, build)
             )
+            if linked is not None:
+                # Off the load path: a source on a stalled network mount blocks its probe. The
+                # build's own folder, just linked, is left to this load.
+                threading.Thread(
+                    target = prune_cached_build_links,
+                    args = (launch.hub_cache, build if cached else None),
+                    daemon = True,
+                ).start()
             if cached is not None:
                 model_args += ["--model-path", cached / Path(gguf_file).name]
                 data = keep or linked

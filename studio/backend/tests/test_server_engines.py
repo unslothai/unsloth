@@ -1531,6 +1531,62 @@ def test_strata_keeps_searching_caches_after_the_hub_rejects_a_copy(tmp_path, mo
     assert engine_strata._other_cached_copy(launch, f"{build}/{first.name}", build) == accepted
 
 
+def test_strata_stops_searching_caches_once_the_hub_accepts_a_copy(tmp_path, monkeypatch):
+    from core.inference import engine_strata, model_cache_search
+
+    build = "UD-Q4_K_XL"
+    cache, good, slow = tmp_path / "active", tmp_path / "good", tmp_path / "slow"
+    cache.mkdir()
+    accepted, first = _qwen4_snapshot(good, build)
+    visited = []
+
+    def find(repo, lookup):
+        for root in (good, slow):
+            visited.append(root)
+            found = lookup(root)
+            if found is not None:
+                return found
+        return None
+
+    monkeypatch.setattr(model_cache_search, "find_in_hub_caches", find)
+    monkeypatch.setattr(engine_strata, "_whole_on_the_hub", lambda s, g: True)
+    launch = _launch(tmp_path, served_name = engine_strata.QWEN4_REPO, hub_cache = cache)
+    assert engine_strata._other_cached_copy(launch, f"{build}/{first.name}", build) == accepted
+    assert visited == [good]
+
+
+def test_strata_load_never_waits_for_link_pruning(tmp_path, monkeypatch):
+    import threading
+
+    from core.inference import engine_strata as strata, model_cache_search
+
+    monkeypatch.setattr(model_cache_search, "find_in_hub_caches", lambda repo, check: None)
+    monkeypatch.setattr(strata, "_whole_on_the_hub", lambda snapshot, gguf_file: True)
+    monkeypatch.setattr(strata, "_auto_drafts", lambda gpu_ids: True)
+    cache = tmp_path / "hub"
+    _, first = _qwen4_snapshot(cache, "UD-IQ3_XXS")
+    gguf_file = f"UD-IQ3_XXS/{first.name}"
+    folder = cache / ".unsloth-strata" / "files" / "UD-IQ3_XXS"
+    launch = _launch(tmp_path, model_path = "", served_name = strata.QWEN4_REPO, hub_cache = cache)
+    launch.options = {"gguf_file": gguf_file}
+    release, pruned = threading.Event(), []
+
+    def prune(hub_cache, keep = None):
+        release.wait(5)
+        pruned.append(keep)
+
+    monkeypatch.setattr(strata, "prune_cached_build_links", prune)
+    argv = [str(a) for a in strata.Strata().command(launch).argv]
+    assert argv[argv.index("--model-path") + 1] == str(folder / Path(gguf_file).name)
+    assert pruned == []
+    release.set()
+    for _ in range(100):
+        if pruned:
+            break
+        threading.Event().wait(0.05)
+    assert pruned == ["UD-IQ3_XXS"]
+
+
 def test_strata_takes_the_picture_reader_from_an_older_snapshot(tmp_path, monkeypatch):
     from core.inference import engine_strata, model_cache_search
 
