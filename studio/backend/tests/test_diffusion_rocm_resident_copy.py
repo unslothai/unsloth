@@ -165,3 +165,16 @@ def test_a_wrapper_rollback_leaves_the_host_copy_alone(monkeypatch):
         assert entries[p].data_ptr() == entry_ptrs[id(p)], name
         if id(p) not in moved_ids:
             assert p.data.data_ptr() == host[name].data_ptr(), name
+
+
+def test_gguf_weights_copy_through_a_clone_on_rocm_and_keep_their_quant_type(monkeypatch):
+    GGUFParameter = pytest.importorskip("diffusers.quantizers.gguf.utils").GGUFParameter
+    gguf = pytest.importorskip("gguf")
+    quant = gguf.GGMLQuantizationType.Q8_0
+    src = GGUFParameter(torch.arange(34 * 4, dtype = torch.uint8).view(4, 34), quant_type = quant)
+    for rocm in (True, False):
+        _rocm(monkeypatch, rocm)
+        out = dm._resident_device_copy(src, "cpu")
+        assert type(out) is GGUFParameter and out.quant_type == quant
+        assert torch.equal(out.as_tensor(), src.as_tensor())
+        assert (out.data_ptr() != src.data_ptr()) is rocm
