@@ -475,6 +475,14 @@ def test_total_steps_count_every_generation():
     assert grpo.total_grpo_steps(100, 4, 2, 4, 1, 7) == 7
 
 
+def test_total_steps_drop_the_partial_last_prompt_batch_like_trl():
+    grpo = _grpo_module()
+    assert grpo.total_grpo_steps(11, 4, 2, 4, 1, 0) == 5
+    assert grpo.total_grpo_steps(11, 4, 2, 4, 2, 0) == 10
+    assert grpo.total_grpo_steps(7473, 4, 2, 4, 1, 0) == 3736
+    assert grpo.total_grpo_steps(1, 4, 2, 4, 1, 0) == 1
+
+
 def test_rl_metrics_from_logs():
     grpo = _grpo_module()
     assert grpo.rl_metrics_from_logs({"loss": 1.0, "learning_rate": 1e-5}) is None
@@ -836,10 +844,15 @@ def _grpo_trainer_harness(monkeypatch, tmp_path):
         def __init__(self, **kwargs):
             recorded["config"] = kwargs
             self.__dict__.update(kwargs)
+            if (
+                self.per_device_train_batch_size * self.gradient_accumulation_steps
+            ) % self.num_generations:
+                self.per_device_train_batch_size = self.num_generations
 
     class FakeTrainer:
         def __init__(self, **kwargs):
             recorded["trainer"] = kwargs
+            self.args = kwargs["args"]
             self.callbacks = []
 
         def add_callback(self, callback):
@@ -967,6 +980,24 @@ def test_train_grpo_builds_unsloth_grpo_with_the_built_in_rewards(monkeypatch, t
     assert recorded["scores"] == [[1.0], [1.0]]
     assert finalized == [(str(tmp_path), "GRPO")]
     assert any(p.get("total_steps") == 3 for p in host.progress)
+    assert not any(p.get("error") for p in host.progress)
+
+
+def test_train_grpo_counts_steps_with_the_batch_unsloth_runs(monkeypatch, tmp_path):
+    host, dataset, recorded, _ = _grpo_trainer_harness(monkeypatch, tmp_path)
+    host._train_grpo(
+        {"dataset": dataset},
+        grpo = _request().grpo.model_dump(),
+        output_dir = str(tmp_path),
+        num_epochs = 1,
+        batch_size = 2,
+        gradient_accumulation_steps = 3,
+        max_steps = 0,
+        max_seq_length = 1024,
+        resume_from_checkpoint = None,
+    )
+    assert recorded["config"]["per_device_train_batch_size"] == 2
+    assert [p["total_steps"] for p in host.progress if "total_steps" in p] == [2]
     assert not any(p.get("error") for p in host.progress)
 
 
