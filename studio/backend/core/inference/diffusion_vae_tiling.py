@@ -467,8 +467,7 @@ def _strips_tile_area(vae: Any, z: Any, budget_mib: float) -> Optional[int]:
         return None
 
 
-# Discrete 16 GB+ ROCm cards decode Qwen-Image-2.1 in 40x40 tiles when free VRAM covers the ROCm-measured peak
-# (RX 9060 XT: ~1.85 MiB per latent); "0" keeps the 32x32 cap on every ROCm card.
+# Measured on an RX 9060 XT: ~1.85 MiB per latent for the Qwen-Image-2.1 decode.
 ROCM_WIDE_TILE_ENV = "UNSLOTH_DIFFUSION_VAE_ROCM_WIDE_TILE"
 ROCM_WIDE_TILE_LATENTS = 40
 _ROCM_QWEN21_DECODE_MIB_PER_LATENT = 1.85
@@ -484,7 +483,6 @@ def _card_total_mib(device: Any) -> Optional[float]:
 
 
 def _rocm_wide_tile_ok(vae: Any, z: Any) -> bool:
-    """Discrete (not an APU), 16 GB+, and free VRAM for a 40x40 Qwen-Image-2.1 tile."""
     if (os.environ.get(ROCM_WIDE_TILE_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         return False
     try:
@@ -501,15 +499,14 @@ def _rocm_wide_tile_ok(vae: Any, z: Any) -> bool:
         mib, scale = free
         need = ROCM_WIDE_TILE_LATENTS**2 * _ROCM_QWEN21_DECODE_MIB_PER_LATENT * scale
         return need <= FREE_FRACTION * mib
-    except Exception:  # noqa: BLE001 - unknown card: the measured 32x32 floor
+    except Exception:  # noqa: BLE001
         return False
 
 
 def decode_platform_cap(vae: Any, z: Any) -> Optional[int]:
     """The decode tile area (latents) a platform pins regardless of free memory, else None."""
     # CUDA-calibrated coefficients under-predict Qwen-Image-2.1 decode on ROCm (40x40, 64x32 and 96x56 OOM at
-    # 17/19 GiB limits): start at the tested 32x32 floor rather than retrying an oversized tile on every image, or at
-    # 40x40 on a discrete 16 GB+ card with room for the ROCm-measured peak.
+    # 17/19 GiB limits): start at the tested 32x32 floor rather than retrying an oversized tile on every image.
     import torch
 
     if (
