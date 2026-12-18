@@ -127,6 +127,10 @@ export function matchesConnector(
   return hasTerms(haystack, query);
 }
 
+export function connectorNeedsSignIn(server: McpServerConfig, state?: ConnectorAuthState): boolean {
+  return server.use_oauth && (state === "signed_out" || state === "expired");
+}
+
 export function menuConnectors(
   servers: readonly McpServerConfig[],
   catalog: readonly ConnectorEntry[],
@@ -236,6 +240,12 @@ export function connectorStatus(
 ): ConnectorStatus {
   if (options.signingIn) return { tone: "muted", label: t("settings.connectors.signingIn") };
   if (options.checking) return { tone: "muted", label: t("settings.apiKeys.decisionApi.checking") };
+  if (server.probe_error) {
+    return {
+      tone: "error", label: t("settings.connectors.failed"),
+      detail: server.probe_error, full: server.probe_error, action: "check",
+    };
+  }
   const probe = options.probe;
   if (server.use_oauth) {
     if (!options.authState && server.is_enabled) {

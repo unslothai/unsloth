@@ -96,7 +96,10 @@ async def _oauth_request(
         response = await _read(
             method, url, headers = {**(headers or {}), "Authorization": "Bearer " + token}, **kwargs
         )
-        if response[0] != 401 or attempt:
+        if response[0] != 401:
+            return response
+        if attempt:
+            await auth.bearer(connection, oauth, refused = token, final_refusal = True)
             return response
         token = await auth.bearer(connection, oauth, refused = token)
 

@@ -254,6 +254,29 @@ export function ConnectorsPage() {
     };
   }, []);
 
+  const recordProbe = useCallback((serverId: string, probe: ConnectorProbe | null) => {
+    if (!mounted.current) return;
+    if (probe) probeCache.set(serverId, probe);
+    else probeCache.delete(serverId);
+    setProbes((current) => {
+      const next = { ...current };
+      if (probe) next[serverId] = probe;
+      else delete next[serverId];
+      return next;
+    });
+  }, []);
+
+  const resetConnection = useCallback((serverId: string) => {
+    clearCheck(serverId);
+    clearListing(serverId);
+    recordProbe(serverId, null);
+    setTools((current) => {
+      const next = { ...current };
+      delete next[serverId];
+      return next;
+    });
+  }, [clearCheck, clearListing, recordProbe]);
+
   const revision = useRef(0);
   const reload = useCallback(async (minimumMutationEpoch?: number) => {
     const currentRevision = ++revision.current;
@@ -267,6 +290,11 @@ export function ConnectorsPage() {
         listConnectorAuth().catch(() => null),
       ]);
       if (!mounted.current || revision.current !== currentRevision) return rows;
+      for (const row of rows) {
+        if (!row.probe_error) continue;
+        resetConnection(row.id);
+        autoChecked.current.delete(row.id);
+      }
       setServers(rows);
       setAuthState(states?.states ?? {});
       setAccounts(states?.accounts ?? {});
@@ -277,7 +305,7 @@ export function ConnectorsPage() {
       setLoaded(true);
       toast.error(t("settings.tabs.connectors"), { description: errorText(error) });
     }
-  }, [t]);
+  }, [resetConnection, t]);
 
   const loadCatalog = useCallback(() => {
     setCatalogLoading(true);
@@ -371,29 +399,6 @@ export function ConnectorsPage() {
       window.clearInterval(timer);
     };
   }, [hasOAuth]);
-
-  const recordProbe = useCallback((serverId: string, probe: ConnectorProbe | null) => {
-    if (!mounted.current) return;
-    if (probe) probeCache.set(serverId, probe);
-    else probeCache.delete(serverId);
-    setProbes((current) => {
-      const next = { ...current };
-      if (probe) next[serverId] = probe;
-      else delete next[serverId];
-      return next;
-    });
-  }, []);
-
-  const resetConnection = useCallback((serverId: string) => {
-    clearCheck(serverId);
-    clearListing(serverId);
-    recordProbe(serverId, null);
-    setTools((current) => {
-      const next = { ...current };
-      delete next[serverId];
-      return next;
-    });
-  }, [clearCheck, clearListing, recordProbe]);
 
   const loadTools = useCallback(async (serverId: string) => {
     const currentRequest = beginListing(serverId);
@@ -528,7 +533,7 @@ export function ConnectorsPage() {
   useEffect(() => {
     if (!loaded) return;
     for (const server of listed) {
-      if (!canAutoCheck(server, authState) || autoChecked.current.has(server.id) || probes[server.id]) continue;
+      if (server.probe_error || !canAutoCheck(server, authState) || autoChecked.current.has(server.id) || probes[server.id]) continue;
       autoChecked.current.add(server.id);
       void check(server, { quiet: true });
     }

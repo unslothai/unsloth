@@ -1948,6 +1948,39 @@ def test_telegram_bot_reads_recent_messages_and_replies_without_exposing_its_tok
     assert TELEGRAM_TOKEN not in caplog.text
 
 
+def test_dropbox_rejected_retry_requires_new_login(provider_api):
+    server = _provider_row("dropbox")
+    asyncio.run(_provider_login(server, provider_api))
+    provider_api.status = 401
+    assert "Reconnect" in _chat(server, "list_files")
+    assert _states()[server] == "signed_out"
+    assert mcp_client.get_cached_tools(server) is None
+    before = len(provider_api.requests)
+    assert "Sign in" in _chat(server, "list_files")
+    assert len(provider_api.requests) == before
+
+
+def test_late_dropbox_refusal_preserves_rotated_token(provider_api):
+    from core.inference import mcp_provider_auth
+
+    server = _provider_row("dropbox")
+    asyncio.run(_provider_login(server, provider_api))
+    url = mcp_connectors.DROPBOX_URL
+    oauth = _kwargs(server)
+    catalog = mcp_client.get_cached_tools(server)
+
+    async def rotate():
+        previous = await mcp_provider_auth.bearer(url, oauth)
+        current = await mcp_provider_auth.bearer(url, oauth, refused = previous)
+        assert current != previous
+        await mcp_provider_auth.bearer(url, oauth, refused = previous, final_refusal = True)
+        assert await mcp_provider_auth.bearer(url, oauth) == current
+
+    asyncio.run(rotate())
+    assert mcp_client.get_cached_tools(server) is catalog
+    assert _states()[server] == "signed_in"
+
+
 def test_dropbox_refused_permissions_and_revoked_access(provider_api):
     server = _provider_row("dropbox")
     provider_api.missing_scope = True

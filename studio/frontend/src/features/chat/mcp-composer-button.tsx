@@ -62,6 +62,7 @@ import {
   type ConnectorAuthState,
   type ConnectorEntry,
   ConnectorLogo,
+  connectorNeedsSignIn,
   listConnectorAuthState,
   listConnectorCatalog,
   isRemoteServer,
@@ -390,6 +391,7 @@ export function useMcpMenu({
   const enabledCount = servers.filter(
     (s) =>
       checked(s) &&
+      !connectorNeedsSignIn(s, authState[s.id]) &&
       (decisionsUrl !== null || normalizeMcpUrl(s.url) !== "studio:decisions"),
   ).length;
   const active = usable && !paused && mcpEnabledForChat && enabledCount > 0;
@@ -491,9 +493,7 @@ export function useMcpMenu({
   }) => {
     const excluded = opts.existing ? !available(opts.existing.id) : !!(projectIds || assistantIds);
     const unknown = opts.existing?.use_oauth && !authState[opts.existing.id];
-    const signIn =
-      opts.existing?.use_oauth &&
-      (authState[opts.existing.id] === "signed_out" || authState[opts.existing.id] === "expired");
+    const signIn = opts.existing && connectorNeedsSignIn(opts.existing, authState[opts.existing.id]);
     return (
     <DropdownMenuItem
       key={opts.key}
@@ -511,7 +511,7 @@ export function useMcpMenu({
           }
           return;
         }
-        if (signIn && opts.existing) {
+        if (signIn && opts.existing && !opts.enabled) {
           openConnectors(opts.existing.id, true);
           return;
         }
@@ -544,7 +544,10 @@ export function useMcpMenu({
           {excluded ? "Outside this chat" : unknown ? t("desktopStartup.retry") : t("settings.mcp.status.off")}
         </span>
       ) : signIn ? (
-        <span className="ml-auto shrink-0 text-xs text-muted-foreground">{t("settings.connectors.signIn")}</span>
+        <span className="ml-auto flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+          {opts.enabled ? t("settings.connectors.signedOut") : t("settings.connectors.signIn")}
+          {opts.enabled && <HugeiconsIcon icon={MenuTickIcon} strokeWidth={2} />}
+        </span>
       ) : opts.enabled ? (
         <HugeiconsIcon
           icon={MenuTickIcon}
