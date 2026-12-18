@@ -6820,7 +6820,19 @@ class TestGgufVisionToolRouting:
 
     @pytest.mark.parametrize(
         "case",
-        ["off", "legacy", "on", "history", "custom", "override", "other", "disabled", "api"],
+        [
+            "off",
+            "legacy",
+            "on",
+            "history",
+            "followup",
+            "strict",
+            "custom",
+            "override",
+            "other",
+            "disabled",
+            "api",
+        ],
     )
     def test_qwen4_vision_date_only_prompt(self, monkeypatch, case):
         import routes.inference as inf_mod
@@ -6840,6 +6852,17 @@ class TestGgufVisionToolRouting:
             messages = [{"role": "user", "content": text["text"]}]
         if case == "history":
             messages += [{"role": "assistant", "content": "Red"}, {"role": "user", "content": "Hi"}]
+        if case in ("followup", "strict"):
+            messages[:0] = [
+                {"role": "user", "content": "Say hi"},
+                {"role": "assistant", "content": "Hi"},
+            ]
+        if case == "strict":
+            template = (
+                "{% for m in messages[1:] %}{% if m.role == 'system' %}"
+                "{{ raise_exception('System must come first') }}{% endif %}{% endfor %}"
+                + template
+            )
         if case == "custom":
             messages.insert(0, {"role": "developer", "content": "Use French."})
 
@@ -6876,10 +6899,15 @@ class TestGgufVisionToolRouting:
             assert sent[0]["role"] == "user"
             return
         expected = date
+        cue = "Provide only the requested answer, without a thinking process or thinking tags."
         if case in ("off", "legacy"):
-            expected += (
-                "\n\nProvide only the requested answer, without a thinking process or thinking tags."
-            )
+            expected += "\n\n" + cue
+        elif case == "followup":
+            assert sent[1:3] == messages[:2]
+            assert sent[3] == {"role": "system", "content": cue}
+            assert sent[4]["role"] == "user"
+        elif case == "strict":
+            assert [m["role"] for m in sent] == ["system", "user", "assistant", "user"]
         elif case == "custom":
             expected += "\n\nUse French."
         assert sent[0] == {"role": "system", "content": expected}

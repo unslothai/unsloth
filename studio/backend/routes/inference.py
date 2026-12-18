@@ -4232,6 +4232,7 @@ from utils.current_date_prompt_settings import (
     PROBE_TOOLS,
     contains_current_date_prompt_line,
     current_date_prompt_line,
+    template_accepts_followup_system,
     template_system_turn,
     replace_current_date_prompt_lines,
 )
@@ -40100,10 +40101,15 @@ async def produce_openai_chat_completions(
             and not llama_backend.chat_template_override
             and llama_backend._is_qwen4_model(llama_backend.gguf_path)
         ):
-            system_prompt += (
-                "\n\nProvide only the requested answer, without a thinking process or thinking tags."
-            )
-            gguf_messages = _set_or_prepend_system_message(gguf_messages, system_prompt)
+            cue = "Provide only the requested answer, without a thinking process or thinking tags."
+            if len(gguf_messages) == 2:
+                gguf_messages[0]["content"] = f"{system_prompt}\n\n{cue}"
+            elif template_accepts_followup_system(
+                _local_chat_template(image = True), system_prompt, _date_controls
+            ):
+                # Qwen4 supports system turns between exchanges. Changing the leading
+                # date on a follow-up would invalidate the entire cached conversation.
+                gguf_messages.insert(-1, {"role": "system", "content": cue})
 
         def gguf_generate(choice_index: int = 0):
             _seed = _choice_seed(payload.seed, choice_index, negative_is_random = True)
