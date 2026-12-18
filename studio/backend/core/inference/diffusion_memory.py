@@ -8706,6 +8706,11 @@ def apply_memory_plan(
                     "group offloading could not be set up for the quantised transformer, and it does not "
                     "fit the GPU whole for whole-module offload"
                 )
+            declined = _rocm_whole_fallback_refusal(pipe)
+            if declined is not None:
+                if logger is not None:
+                    logger.warning("diffusion.memory: %s", declined)
+                raise RuntimeError(declined)
             _fallback_to_model_offload()
             policy = OFFLOAD_MODEL
     elif policy == OFFLOAD_STREAMING:
@@ -8978,27 +8983,118 @@ def applied_plan(pipe: Any, plan: Any) -> Any:
     return getattr(pipe, "_unsloth_applied_plan", None) or plan
 
 
+# ``0`` turns the ROCm setup-OOM host-headroom refusal off (the retry then copies the card's weights back regardless).
+SETUP_OOM_ROCM_HOST_GUARD_ENV = "UNSLOTH_DIFFUSION_ROCM_SETUP_OOM_HOST_GUARD"
+_SETUP_OOM_HOST_REFUSAL = (
+    "group offload setup ran out of GPU memory, and moving the {card} MiB of weights already on the GPU back to host "
+    "RAM would leave {left} MiB of the {avail} MiB available (under the {reserve} MiB reserve): on ROCm that copy "
+    "swaps for tens of minutes (RX 7900 XTX, 15 GB host, Krea-2-Turbo). Refusing the load instead. A smaller "
+    "transformer quant (int8, a GGUF) or more free host RAM avoids it; {env}=0 retries anyway"
+)
+_WHOLE_FALLBACK_PAGEABLE_REFUSAL = (
+    "group offload could not be set up, and the whole-module fallback would upload the {dit} MiB denoiser from "
+    "pageable memory: {avail} MiB of host RAM cannot also hold pinned copies of it and the {te} MiB text encoder "
+    "({reserve} MiB reserve), which on ROCm hung every denoise step (RX 9060 XT, 15 GB host). Refusing the load "
+    "instead. {env}=0 allows the fallback"
+)
+
+
+def _setup_oom_retry_modules(pipe: Any) -> list:
+    """(name, module) of the denoisers and text encoders the setup-OOM retry moves back to the host."""
+    import torch
+    return [
+        (str(name), comp)
+        for name, comp in (getattr(pipe, "components", {}) or {}).items()
+        if isinstance(comp, torch.nn.Module)
+        and (
+            str(name) in ("transformer", "transformer_2", "unconditional_transformer")
+            or str(name).startswith("text_encoder")
+        )
+    ]
+
+
+def _off_host_mib(modules: list) -> int:
+    """MiB of the modules' weights and buffers not on the CPU (what returning them to the host allocates anew)."""
+    seen: set[int] = set()
+    nbytes = 0
+    for _name, module in modules:
+        for tensor in (*module.parameters(), *module.buffers()):
+            if id(tensor) in seen or getattr(tensor, "device", None) is None:
+                continue
+            seen.add(id(tensor))
+            if tensor.device.type != "cpu":
+                nbytes += sum(_storage_nbytes(tensor))
+    return -(-nbytes // (1024 * 1024))
+
+
+def _rocm_setup_oom_host_refusal(pipe: Any, modules: Optional[list] = None) -> Optional[str]:
+    """ROCm only: why the setup-OOM retry must not copy the card's weights back (host RAM minus them would fall under
+    the pin reserve), else None."""
+    if _env_off(SETUP_OOM_ROCM_HOST_GUARD_ENV):
+        return None
+    try:
+        import torch
+        if not is_rocm_torch(torch):
+            return None
+        card = _off_host_mib(_setup_oom_retry_modules(pipe) if modules is None else modules)
+    except Exception:  # noqa: BLE001 - unreadable: the retry runs as before
+        return None
+    if card <= 0:
+        return None
+    available, total = _available_system_memory_mib(), _host_ram_capacity_mib()
+    if available is None or total is None:
+        return None
+    reserve = max(_PIN_RESERVE_MIN_BYTES >> 20, int(int(total) * _PIN_RESERVE_FRACTION))
+    left = int(available) - card
+    if left >= reserve:
+        return None
+    return _SETUP_OOM_HOST_REFUSAL.format(
+        card = card,
+        left = left,
+        avail = int(available),
+        reserve = reserve,
+        env = SETUP_OOM_ROCM_HOST_GUARD_ENV,
+    )
+
+
+def _rocm_whole_fallback_refusal(pipe: Any) -> Optional[str]:
+    """ROCm only: why the runtime whole-module fallback must not run (the plan-time pageable guard of
+    ``_rocm_whole_upload_pageable`` would decline it), else None. ``WHOLE_MODULE_OFFLOAD_ENV=1`` forces it."""
+    switch = (os.environ.get(WHOLE_MODULE_OFFLOAD_ENV) or "auto").strip().lower()
+    if switch in ("1", "on", "true", "yes", "always"):
+        return None
+    sizes = _loaded_component_mib(pipe) or {}
+    dit = sum(m for m, role in sizes.values() if role == "dit")
+    te = sum(m for m, role in sizes.values() if role == "text_encoder")
+    if dit <= 0:
+        return None
+    pageable = _rocm_whole_upload_pageable(dit, te)
+    if pageable is None:
+        return None
+    return _WHOLE_FALLBACK_PAGEABLE_REFUSAL.format(env = WHOLE_MODULE_ROCM_PAGEABLE_ENV, **pageable)
+
+
 def _retry_group_offload_lower(
     pipe: Any, plan: MemoryPlan, placement: str, logger: Any, exc: BaseException
 ) -> Optional[MemoryPlan]:
     """One retry after an OOM while setting up group offload (another process can move VRAM between the plan's
     snapshot and placement): return every denoiser and text encoder to the host, empty the cache, and stream the
-    denoisers and encoders with nothing kept resident. Returns the re-plan, or None (the caller refuses as before)."""
+    denoisers and encoders with nothing kept resident. Returns the re-plan, or None (the caller refuses as before).
+    Raises instead on ROCm when the host cannot take the card's weights back above the pin reserve: that copy swaps
+    for tens of minutes (``_rocm_setup_oom_host_refusal``)."""
+    modules = _setup_oom_retry_modules(pipe)
+    refusal = _rocm_setup_oom_host_refusal(pipe, modules)
+    if refusal is not None:
+        if logger is not None:
+            logger.warning("diffusion.memory: %s", refusal)
+        raise RuntimeError(refusal)
     try:
         import gc
 
         import torch
 
-        for name, comp in (getattr(pipe, "components", {}) or {}).items():
-            name = str(name)
-            if not isinstance(comp, torch.nn.Module):
-                continue
-            if name in (
-                "transformer",
-                "transformer_2",
-                "unconditional_transformer",
-            ) or name.startswith("text_encoder"):
-                _return_module_tensors(comp, torch.device("cpu"))
+        for _name, comp in modules:
+            _return_module_tensors(comp, torch.device("cpu"))
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
