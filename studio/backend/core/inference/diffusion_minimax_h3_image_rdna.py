@@ -12,7 +12,8 @@ text-conditioning Linears are dequantised to bf16 as the torchao load does (``de
 AdaLN curve form is installed by the same ``h3_image_prepare_prequant_model``.
 
 gfx1151 (``ROCM_IMAGE_HOSTED_INT8_ARCHS``) and gfx1201 (``H3_IMAGE_RDNA_EXTRA_ARCHS``), bf16 only, resident placements
-only. Kill switches: ``UNSLOTH_H3_IMAGE_RDNA_W8A8=0`` (this route), ``UNSLOTH_H3_IMAGE_RDNA_GFX1201=0`` (gfx1151 only), ``UNSLOTH_NATIVE_INT8_ACT=0``, ``UNSLOTH_NATIVE_INT8_RDNA_TRITON=0``,
+only. Kill switches: ``UNSLOTH_H3_IMAGE_RDNA_W8A8=0`` (this route), ``UNSLOTH_H3_IMAGE_RDNA_GFX1201=0`` (gfx1151 only),
+``UNSLOTH_NATIVE_INT8_ACT=0``, ``UNSLOTH_NATIVE_INT8_RDNA_TRITON=0``,
 ``UNSLOTH_ROCM_IMAGE_HOSTED_INT8=0``, ``UNSLOTH_DIFFUSION_INT8_CONVROT=0``. Torch-free at import."""
 
 from __future__ import annotations
@@ -29,9 +30,9 @@ H3_IMAGE_RDNA_GFX1201_ENV = "UNSLOTH_H3_IMAGE_RDNA_GFX1201"
 # DiT runs torchao's per-Linear torch._int_mm: 2.93 s/step at 2048x2048 vs 2.03 for bf16 with 21 of 50 blocks streamed.
 H3_IMAGE_RDNA_EXTRA_ARCHS = frozenset({"gfx1201"})
 
-RDNA_H3_IMAGE_W8A8_REASON = "int8 W8A8 on the RDNA Triton kernels, read from the hosted INT8-ConvRot DiT (measured on gfx1151)"
+RDNA_H3_IMAGE_W8A8_REASON = "int8 W8A8 on the RDNA Triton kernels, read from the hosted INT8-ConvRot DiT (measured on gfx1151 and gfx1201)"
 RDNA_H3_IMAGE_AUTO_REASON = (
-    "auto: int8 W8A8 on the RDNA Triton kernels (faster than the bf16 DiT on gfx1151)"
+    "auto: int8 W8A8 on the RDNA Triton kernels (faster than the bf16 DiT on gfx1151 and gfx1201)"
 )
 # Auto takes the route by default: on gfx1151 at 2048x2048 the bf16 DiT runs 8.3 s/step vs 6.6 on this route.
 # Its LPIPS vs bf16 matches the NVIDIA int8 Auto. UNSLOTH_H3_IMAGE_RDNA_AUTO=0 opts out.
