@@ -884,7 +884,7 @@ pub fn refresh_path_fingerprint(
 }
 
 #[cfg(unix)]
-fn stable_path_identity(path: &Path) -> Result<(String, String), String> {
+pub(crate) fn stable_path_identity(path: &Path) -> Result<(String, String), String> {
     use std::os::unix::fs::MetadataExt;
 
     let metadata = fs::metadata(path).map_err(|e| format!("Path is no longer available: {e}"))?;
@@ -895,7 +895,7 @@ fn stable_path_identity(path: &Path) -> Result<(String, String), String> {
 }
 
 #[cfg(windows)]
-fn stable_path_identity(path: &Path) -> Result<(String, String), String> {
+pub(crate) fn stable_path_identity(path: &Path) -> Result<(String, String), String> {
     use std::mem::zeroed;
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;

@@ -730,7 +730,7 @@ fn attachment_payload_mime_type(path: &Path, raw: &[u8]) -> Option<&'static str>
 }
 
 // Never traverse a link swapped in after validation, and never block on a FIFO.
-fn open_attachment_file(path: &Path) -> Result<fs::File, String> {
+pub(crate) fn open_attachment_file(path: &Path) -> Result<fs::File, String> {
     let unavailable = || "Path is no longer available.".to_string();
     let metadata = fs::symlink_metadata(path).map_err(|_| unavailable())?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {

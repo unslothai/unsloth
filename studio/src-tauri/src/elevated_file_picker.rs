@@ -10,7 +10,9 @@ use tauri::ipc::Response;
 use tauri::AppHandle;
 use tauri_plugin_dialog::DialogExt;
 
-use crate::native_intents::ensure_main_window;
+use crate::native_intents::{ensure_main_window, open_attachment_file};
+use crate::native_path_policy::stable_path_identity;
+use std::io::Read;
 
 const TOKEN_TTL: Duration = Duration::from_secs(10 * 60);
 const MAX_FOLDER_FILES: usize = 10_000;
@@ -26,6 +28,9 @@ pub struct ElevatedPickRegistry {
 
 struct PickedEntry {
     path: PathBuf,
+    size: u64,
+    modified_ms: u64,
+    identity: (String, String),
     expires: Instant,
 }
 
@@ -179,16 +184,18 @@ impl ElevatedPickRegistry {
             .map_err(|_| "Picker state is unavailable.")?;
         entries.retain(|_, entry| entry.expires > now);
         let mut files = Vec::with_capacity(picks.len());
-        for (path, relative_path) in picks {
-            let metadata = std::fs::metadata(&path)
-                .map_err(|error| format!("Could not open {}: {error}", path.display()))?;
+        for (picked, relative_path) in picks {
+            let unavailable =
+                |error: std::io::Error| format!("Could not open {}: {error}", picked.display());
+            let path = picked.canonicalize().map_err(unavailable)?;
+            let metadata = std::fs::metadata(&path).map_err(unavailable)?;
             if !metadata.is_file() {
                 continue;
             }
             let token = new_token();
             files.push(PickedFile {
                 token: token.clone(),
-                name: display_name(&path),
+                name: display_name(&picked),
                 size: metadata.len(),
                 last_modified_ms: modified_ms(&metadata),
                 relative_path,
@@ -196,6 +203,9 @@ impl ElevatedPickRegistry {
             entries.insert(
                 token,
                 PickedEntry {
+                    identity: stable_path_identity(&path)?,
+                    size: metadata.len(),
+                    modified_ms: modified_ms(&metadata),
                     path,
                     expires: now + TOKEN_TTL,
                 },
@@ -204,13 +214,13 @@ impl ElevatedPickRegistry {
         Ok(files)
     }
 
-    fn take(&self, token: &str) -> Result<PathBuf, String> {
+    fn take(&self, token: &str) -> Result<PickedEntry, String> {
         let mut entries = self
             .entries
             .lock()
             .map_err(|_| "Picker state is unavailable.")?;
         match entries.remove(token) {
-            Some(entry) if entry.expires > Instant::now() => Ok(entry.path),
+            Some(entry) if entry.expires > Instant::now() => Ok(entry),
             _ => Err("That file is no longer available. Choose it again.".to_string()),
         }
     }
@@ -286,24 +296,39 @@ pub async fn read_elevated_file(
     token: String,
 ) -> Result<Response, String> {
     ensure_main_window(&webview)?;
-    let path = registry.take(&token)?;
-    tokio::task::spawn_blocking(move || read_limited(&path))
+    let entry = registry.take(&token)?;
+    tokio::task::spawn_blocking(move || read_picked(&entry))
         .await
         .map_err(|_| "The file reader stopped unexpectedly.".to_string())?
         .map(Response::new)
 }
 
-fn read_limited(path: &Path) -> Result<Vec<u8>, String> {
-    let size = std::fs::metadata(path)
-        .map_err(|error| format!("Could not open {}: {error}", display_name(path)))?
-        .len();
-    if size > MAX_FILE_BYTES {
+// The folder can change after the pick: refuse a link or junction swapped in, or a different file.
+fn read_picked(entry: &PickedEntry) -> Result<Vec<u8>, String> {
+    let name = display_name(&entry.path);
+    let changed = || format!("{name} changed after it was chosen. Choose it again.");
+    if entry.size > MAX_FILE_BYTES {
         return Err(format!(
-            "{} is larger than 2 GB, which the app cannot attach.",
-            display_name(path)
+            "{name} is larger than 2 GB, which the app cannot attach."
         ));
     }
-    std::fs::read(path).map_err(|error| format!("Could not read {}: {error}", display_name(path)))
+    let file = open_attachment_file(&entry.path).map_err(|_| changed())?;
+    let metadata = file.metadata().map_err(|_| changed())?;
+    if !metadata.is_file()
+        || metadata.len() != entry.size
+        || modified_ms(&metadata) != entry.modified_ms
+        || stable_path_identity(&entry.path).ok().as_ref() != Some(&entry.identity)
+    {
+        return Err(changed());
+    }
+    let mut bytes = Vec::with_capacity(entry.size as usize);
+    file.take(entry.size + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("Could not read {name}: {error}"))?;
+    if bytes.len() as u64 != entry.size {
+        return Err(changed());
+    }
+    Ok(bytes)
 }
 
 #[tauri::command]
@@ -361,10 +386,42 @@ mod tests {
         assert_eq!(picked[0].name, "photo.png");
         assert_eq!(picked[0].size, 7);
         assert_eq!(picked[0].relative_path, None);
-        let path = registry.take(&picked[0].token).unwrap();
-        assert_eq!(read_limited(&path).unwrap(), b"PNGDATA");
+        let entry = registry.take(&picked[0].token).unwrap();
+        assert_eq!(read_picked(&entry).unwrap(), b"PNGDATA");
         assert!(registry.take(&picked[0].token).is_err());
         assert!(registry.take("not-a-token").is_err());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_file_changed_after_the_pick_is_refused() {
+        let dir = temp_dir("changed");
+        let file = dir.join("a.txt");
+        fs::write(&file, b"one").unwrap();
+        let registry = ElevatedPickRegistry::default();
+        let picked = registry.register(vec![(file.clone(), None)]).unwrap();
+        fs::write(&file, b"longer").unwrap();
+        let entry = registry.take(&picked[0].token).unwrap();
+        assert!(read_picked(&entry)
+            .unwrap_err()
+            .contains("changed after it was chosen"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_swapped_in_after_the_pick_is_refused() {
+        let dir = temp_dir("swap");
+        let file = dir.join("a.txt");
+        let secret = dir.join("secret.txt");
+        fs::write(&file, b"pub").unwrap();
+        fs::write(&secret, b"sec").unwrap();
+        let registry = ElevatedPickRegistry::default();
+        let picked = registry.register(vec![(file.clone(), None)]).unwrap();
+        fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&secret, &file).unwrap();
+        let entry = registry.take(&picked[0].token).unwrap();
+        assert!(read_picked(&entry).is_err());
         let _ = fs::remove_dir_all(dir);
     }
 
