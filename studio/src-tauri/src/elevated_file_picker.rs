@@ -150,9 +150,12 @@ fn folder_files(root: &Path) -> Result<Vec<(PathBuf, String)>, String> {
                 continue;
             }
             if kind.is_dir() {
-                if depth + 1 < MAX_FOLDER_DEPTH {
-                    subdirs.push((child.path(), relative, depth + 1));
+                if depth + 1 == MAX_FOLDER_DEPTH {
+                    return Err(format!(
+                        "That folder nests more than {MAX_FOLDER_DEPTH} levels deep. Choose a smaller folder."
+                    ));
                 }
+                subdirs.push((child.path(), relative, depth + 1));
             } else if kind.is_file() {
                 if out.len() == MAX_FOLDER_FILES {
                     return Err(format!(
@@ -391,6 +394,20 @@ mod tests {
             .map(|(_, relative)| relative)
             .collect();
         assert_eq!(relative, ["shots/a.png", "shots/z.png", "shots/b/c.png"]);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn folder_files_refuse_folders_nested_past_the_limit() {
+        let dir = temp_dir("deep");
+        let root = dir.join("deep");
+        let mut leaf = root.clone();
+        for level in 0..MAX_FOLDER_DEPTH {
+            leaf = leaf.join(format!("{level}"));
+        }
+        fs::create_dir_all(&leaf).unwrap();
+        fs::write(leaf.join("x.png"), b"x").unwrap();
+        assert!(folder_files(&root).unwrap_err().contains("levels deep"));
         let _ = fs::remove_dir_all(dir);
     }
 
