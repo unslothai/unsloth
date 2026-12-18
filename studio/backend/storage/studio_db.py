@@ -531,6 +531,8 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE chat_projects ADD COLUMN root_path TEXT")
     if "mcp_server_ids" not in chat_project_cols:
         conn.execute("ALTER TABLE chat_projects ADD COLUMN mcp_server_ids TEXT")
+    if "system" not in chat_project_cols:
+        conn.execute("ALTER TABLE chat_projects ADD COLUMN system TEXT")
     # The user's folder, never deleted; only root_path (Studio's own) is removed on project delete.
     if "working_folder" not in chat_project_cols:
         conn.execute("ALTER TABLE chat_projects ADD COLUMN working_folder TEXT")
@@ -844,6 +846,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         """
     )
     _ensure_chat_history_revision_triggers(conn)
+    _ensure_chat_message_revision_triggers(conn)
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_chat_threads_model_type_created_at ON chat_threads(model_type, created_at)"
     )
@@ -2632,6 +2635,7 @@ def _chat_project_from_row(row: sqlite3.Row) -> dict:
         "archived": bool(data["archived"]),
         "createdAt": data["created_at"],
         "updatedAt": data["updated_at"],
+        "system": data.get("system") or None,
     }
 
 
@@ -3054,6 +3058,80 @@ def _bump_revision_sql(scope_expr: str, only_live_thread: bool = False) -> str:
     )
 
 
+_CHAT_MESSAGE_READ_COLUMNS = (
+    "id",
+    "thread_id",
+    "parent_id",
+    "role",
+    "content_json",
+    "attachments_json",
+    "metadata_json",
+    "created_at",
+)
+
+
+def _ensure_chat_message_revision_triggers(conn: sqlite3.Connection) -> None:
+    created = (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chat_message_revisions'"
+        ).fetchone()
+        is None
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS chat_message_revisions (
+            message_id TEXT NOT NULL PRIMARY KEY,
+            revision INTEGER NOT NULL
+        ) WITHOUT ROWID
+        """
+    )
+    if created:
+        conn.execute("INSERT OR IGNORE INTO chat_message_revisions VALUES ('', 0)")
+        conn.execute(
+            "INSERT OR IGNORE INTO chat_message_revisions (message_id, revision) "
+            "SELECT id, 0 FROM chat_messages"
+        )
+    take = """
+        INSERT INTO chat_message_revisions (message_id, revision) VALUES ('', 1)
+        ON CONFLICT(message_id) DO UPDATE SET revision = revision + 1;
+        INSERT INTO chat_message_revisions (message_id, revision)
+        VALUES (NEW.id, (SELECT revision FROM chat_message_revisions WHERE message_id = ''))
+        ON CONFLICT(message_id) DO UPDATE SET revision = excluded.revision;
+    """
+    changed = " OR ".join(
+        f"OLD.{column} IS NOT NEW.{column}" for column in _CHAT_MESSAGE_READ_COLUMNS
+    )
+    conn.execute(
+        f"""
+        CREATE TRIGGER IF NOT EXISTS chat_message_revision_insert
+        AFTER INSERT ON chat_messages
+        BEGIN
+            {take}
+        END
+        """
+    )
+    conn.execute(
+        f"""
+        CREATE TRIGGER IF NOT EXISTS chat_message_revision_update
+        AFTER UPDATE ON chat_messages
+        WHEN {changed}
+        BEGIN
+            DELETE FROM chat_message_revisions WHERE message_id = OLD.id AND OLD.id IS NOT NEW.id;
+            {take}
+        END
+        """
+    )
+    conn.execute(
+        """
+        CREATE TRIGGER IF NOT EXISTS chat_message_revision_delete
+        AFTER DELETE ON chat_messages
+        BEGIN
+            DELETE FROM chat_message_revisions WHERE message_id = OLD.id;
+        END
+        """
+    )
+
+
 def _ensure_chat_history_revision_triggers(conn: sqlite3.Connection) -> None:
     conn.execute(
         """
@@ -3211,14 +3289,20 @@ def get_chat_history_revisions(thread_ids: list[str]) -> tuple[int, dict[str, in
     )
 
 
+_SYSTEM_PROJECT_IDS_SQL = "(SELECT id FROM chat_projects WHERE system IS NOT NULL)"
+
+
 def list_chat_threads(
     model_type: str | None = None,
     pair_id: str | None = None,
     project_id: str | None = None,
     include_archived: bool = True,
+    include_system: bool = True,
 ) -> list[dict]:
     clauses = []
     values: list[object] = []
+    if not include_system and project_id is None:
+        clauses.append(f"COALESCE(project_id, '') NOT IN {_SYSTEM_PROJECT_IDS_SQL}")
     if model_type is not None:
         clauses.append("model_type = ?")
         values.append(model_type)
@@ -3239,6 +3323,29 @@ def list_chat_threads(
             values,
         ).fetchall()
         # the snapshot is only read when a thread is opened, so it is left out of the listing.
+        return [_chat_thread_from_row(row, include_settings = False) for row in rows]
+    finally:
+        conn.close()
+
+
+def list_project_threads_by_start(
+    project_id: str,
+    limit: int,
+    before: tuple[int, str] | None = None,
+) -> list[dict]:
+    """A project's unarchived threads, latest start first, after the `before` (created_at, id) key."""
+    clauses = ["project_id = ?", "archived = 0"]
+    values: list[object] = [project_id]
+    if before is not None:
+        clauses.append("(created_at, id) < (?, ?)")
+        values += list(before)
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            f"SELECT * FROM chat_threads WHERE {' AND '.join(clauses)} "
+            "ORDER BY created_at DESC, id DESC LIMIT ?",
+            [*values, limit],
+        ).fetchall()
         return [_chat_thread_from_row(row, include_settings = False) for row in rows]
     finally:
         conn.close()
@@ -3311,6 +3418,7 @@ def list_chat_sidebar_rows(
     if exclude_ids:
         filters.append("rows.row_id NOT IN (SELECT value FROM json_each(?))")
         filter_values.append(json.dumps(exclude_ids))
+    filters.append(f"COALESCE(rows.project_id, '') NOT IN {_SYSTEM_PROJECT_IDS_SQL}")
     if project_id is not None:
         filters.append("rows.project_id = ?")
         filter_values.append(project_id)
@@ -3985,12 +4093,14 @@ def upsert_chat_project(
         conn.execute(
             """
             INSERT INTO chat_projects
-                (id, name, instructions, mcp_server_ids, root_path, memory_mode, archived, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (id, name, instructions, mcp_server_ids, root_path, memory_mode, archived,
+                 created_at, updated_at, system)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 instructions = excluded.instructions,
                 root_path = COALESCE(chat_projects.root_path, excluded.root_path),
+                system = COALESCE(chat_projects.system, excluded.system),
                 archived = excluded.archived,
                 created_at = excluded.created_at,
                 updated_at = excluded.updated_at
@@ -4006,6 +4116,7 @@ def upsert_chat_project(
                 1 if project.get("archived") else 0,
                 int(project["createdAt"]),
                 int(project["updatedAt"]),
+                project.get("system") or None,
             ),
         )
         if working_folder is not None:
@@ -4199,6 +4310,20 @@ def ensure_chat_project_workspace(id: str) -> Optional[dict]:
     return get_chat_project(id)
 
 
+def thread_system_project(thread_id: str) -> Optional[str]:
+    """The system ("claw") of the project a thread belongs to, or None for a user's chat."""
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT p.system FROM chat_threads t JOIN chat_projects p ON p.id = t.project_id"
+            " WHERE t.id = ?",
+            (thread_id,),
+        ).fetchone()
+        return (row["system"] or None) if row is not None else None
+    finally:
+        conn.close()
+
+
 def get_chat_project(id: str) -> Optional[dict]:
     conn = get_connection()
     try:
@@ -4224,7 +4349,7 @@ def list_chat_projects(include_archived: bool = False) -> list[dict]:
     """Projects with `lastActivityAt`: their own last edit or newest unarchived chat, whichever is later."""
     conn = get_connection()
     try:
-        where = "" if include_archived else "WHERE p.archived = 0"
+        where = "WHERE p.system IS NULL" + ("" if include_archived else " AND p.archived = 0")
         rows = conn.execute(
             f"""
             SELECT p.*,
@@ -6186,6 +6311,75 @@ def list_chat_messages(thread_id: str) -> list[dict]:
         return [_chat_message_from_row(row) for row in rows]
     finally:
         conn.close()
+
+
+def _chat_message_digest(row: sqlite3.Row, tag: str) -> str:
+    digest = hashlib.blake2b(digest_size = 12)
+    for value in (
+        tag,
+        row["parent_id"],
+        row["role"],
+        row["content_json"],
+        row["attachments_json"],
+        row["metadata_json"],
+        row["created_at"],
+    ):
+        text = "" if value is None else str(value)
+        digest.update(b"\0" if value is None else b"\1")
+        digest.update(len(text).to_bytes(8, "little"))
+        digest.update(text.encode("utf-8", "surrogatepass"))
+    return base64.urlsafe_b64encode(digest.digest()).decode("ascii")
+
+
+def list_chat_message_changes(
+    thread_id: str,
+    known: Mapping[str, str],
+    tag: str = "",
+    have: Optional[Callable[[str, str], bool]] = None,
+) -> tuple[list[str], list[dict], dict[str, str]]:
+    """A thread's message ids in list_chat_messages order, the messages whose digest is not the one in `known`, and those messages' digests."""
+    conn = get_connection()
+    try:
+        heads = conn.execute(
+            """
+            SELECT m.id, r.revision FROM chat_messages AS m
+            LEFT JOIN chat_message_revisions AS r ON r.message_id = m.id
+            WHERE m.thread_id = ?
+            ORDER BY m.created_at ASC, m.id ASC
+            """,
+            (thread_id,),
+        ).fetchall()
+        ids = [row[0] for row in heads]
+        digests: dict[str, str] = {}
+        wanted: list[str] = []
+        for message_id, revision in heads:
+            if revision is None:
+                wanted.append(message_id)
+                continue
+            digest = f"{tag}.r{revision}"
+            if known.get(message_id) == digest:
+                continue
+            digests[message_id] = digest
+            if have is None or not have(message_id, digest):
+                wanted.append(message_id)
+        found: dict[str, dict] = {}
+        for start in range(0, len(wanted), _SQLITE_IN_CHUNK_SIZE):
+            chunk = wanted[start : start + _SQLITE_IN_CHUNK_SIZE]
+            for row in conn.execute(
+                f"SELECT * FROM chat_messages WHERE thread_id = ? AND id IN "
+                f"({', '.join('?' for _ in chunk)})",
+                (thread_id, *chunk),
+            ).fetchall():
+                if row["id"] not in digests:
+                    digest = _chat_message_digest(row, tag)
+                    if known.get(row["id"]) == digest:
+                        continue
+                    digests[row["id"]] = digest
+                found[row["id"]] = _chat_message_from_row(row)
+    finally:
+        conn.close()
+    changed = [found[message_id] for message_id in ids if message_id in found]
+    return ids, changed, digests
 
 
 def get_chat_message(thread_id: str, message_id: str) -> Optional[dict]:

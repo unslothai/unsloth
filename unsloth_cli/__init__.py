@@ -106,6 +106,7 @@ _COMMAND_ORDER = (
     "studio",
     "start",
     "mcp",
+    "claw",
     "connect",
 )
 
@@ -135,6 +136,7 @@ if _load_every_command:
     from unsloth_cli.commands.eval import evaluate as eval_command
     from unsloth_cli.commands.doctor import doctor
     from unsloth_cli.commands.mcp import mcp_app
+    from unsloth_cli.commands.claw import claw_app
     from unsloth_cli.commands.studio import run as studio_run, _LlamaPassthroughCommand
 
 # Always eager: `unsloth studio run` is the command Desktop starts the backend with.
@@ -277,6 +279,7 @@ _LAZY_COMMANDS = (
     "run",
     "start",
     "mcp",
+    "claw",
     "connect",
 )
 _ACTIVE_LAZY_COMMANDS = () if _windows_studio_mutation_entry else _LAZY_COMMANDS
@@ -320,6 +323,13 @@ def _register_command(app, name):
         from unsloth_cli.commands.mcp import mcp_app
         app.add_typer(
             mcp_app, name = "mcp", help = "Connect coding agents to the Unsloth Studio MCP server."
+        )
+    elif name == "claw":
+        from unsloth_cli.commands.claw import claw_app
+        app.add_typer(
+            claw_app,
+            name = "claw",
+            help = "Run a personal agent you talk to over Telegram, inside Unsloth Studio.",
         )
     elif name == "connect":
         from unsloth_cli.commands.start import start_app
@@ -414,6 +424,7 @@ _LAZY_ATTRIBUTES = {
     "eval_command": ("unsloth_cli.commands.eval", "evaluate"),
     "doctor": ("unsloth_cli.commands.doctor", "doctor"),
     "mcp_app": ("unsloth_cli.commands.mcp", "mcp_app"),
+    "claw_app": ("unsloth_cli.commands.claw", "claw_app"),
     "studio_run": ("unsloth_cli.commands.studio", "run"),
     "studio_app": ("unsloth_cli.commands.studio", "studio_app"),
     "_LlamaPassthroughCommand": ("unsloth_cli.commands.studio", "_LlamaPassthroughCommand"),

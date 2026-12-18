@@ -5,7 +5,6 @@
 export const THREAD_SCROLLED_ATTR = "data-thread-scrolled";
 // Static in the JSX, not set by the ref: React attaches child refs first, and they sync on mount.
 export const HOST_ATTR = "data-thread-scroll-host";
-// Thread viewports, plus the project landing list under the same header.
 const SCROLLERS = ".aui-thread-viewport, [data-header-fade-scroller]";
 
 // Also a callback ref on each scroller: a replacement mounts at scrollTop 0 and fires no scroll event.
@@ -14,6 +13,13 @@ export function syncThreadScroll(scroller: HTMLElement | null): void {
   const host = scroller?.closest<HTMLElement>(`[${HOST_ATTR}]`);
   if (!host || !scroller) return;
   host.toggleAttribute(THREAD_SCROLLED_ATTR, scroller.scrollTop > 0);
+}
+
+export function syncShownThreadScroll(root: HTMLElement | null): void {
+  const host = root?.closest<HTMLElement>(`[${HOST_ATTR}]`);
+  if (!host || !root) return;
+  const scroller = root.querySelector<HTMLElement>(SCROLLERS);
+  host.toggleAttribute(THREAD_SCROLLED_ATTR, (scroller?.scrollTop ?? 0) > 0);
 }
 
 function onThreadScroll(this: HTMLElement, event: Event): void {

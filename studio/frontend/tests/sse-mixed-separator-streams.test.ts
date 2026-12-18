@@ -100,6 +100,7 @@ function loadChatApi(response: Response): ChatApi {
       "../utils/load-warning-toast": { showLoadWarning: () => {} },
       "../lib/load-request": {},
       "./gguf-variants-request": {},
+      "./message-delta-cache": {},
       "./padded-response": { assertCompletedPaddedBody: () => {} },
       "../utils/chat-edited-sampling-keys": { copyChatEditedSamplingKeys: () => {} },
       "@/features/hf-auth": { prepareHfTokenForUse: async () => undefined },

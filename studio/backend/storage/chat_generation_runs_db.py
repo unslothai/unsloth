@@ -1076,6 +1076,147 @@ def finish_run(
         conn.close()
 
 
+def settle_server_run(
+    run_id: str,
+    *,
+    worker_token: str,
+    status: str,
+    content: list[dict[str, Any]],
+    metadata: dict[str, Any],
+    finish_reason: str | None = None,
+    error: str | None = None,
+) -> dict[str, Any] | None:
+    """Finish a run whose producer writes the reply itself (the claw), and write that reply into its assistant row, in one transaction: a reload never sees a finished run without its content."""
+    if status not in TERMINAL_STATUSES:
+        raise ValueError(f"Invalid terminal status: {status}")
+    conn = _connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT * FROM chat_generation_runs WHERE id=? AND worker_token=?",
+            (run_id, worker_token),
+        ).fetchone()
+        if row is None:
+            conn.commit()
+            return None
+        if row["status"] not in TERMINAL_STATUSES:
+            terminal: dict[str, Any] = {"status": status, "finishReason": finish_reason}
+            if error:
+                terminal["error"] = error
+            _append_events_locked(conn, run_id, [(f"run.{status}", terminal)])
+            completed = now_ms()
+            conn.execute(
+                """UPDATE chat_generation_runs
+                   SET status=?, finish_reason=?, error_message=?, updated_at=?, completed_at=?
+                   WHERE id=?""",
+                (status, finish_reason, error, completed, completed, run_id),
+            )
+        settled = conn.execute(
+            "SELECT * FROM chat_generation_runs WHERE id=?", (run_id,)
+        ).fetchone()
+        final_status = str(settled["status"])
+        written = dict(metadata)
+        written.update(
+            {
+                "generationRunId": run_id,
+                "generationStatus": final_status,
+                "generationSeq": int(settled["last_event_seq"]),
+                "generationSettled": True,
+                "serverManaged": True,
+            }
+        )
+        if final_status == "cancelled":
+            written["incomplete"] = {"reason": "cancelled"}
+        elif final_status == "failed":
+            written["incomplete"] = {"reason": "interrupted"}
+        elif settled["finish_reason"] == "length":
+            written["incomplete"] = {"reason": "length"}
+        conn.execute(
+            "UPDATE chat_messages SET content_json=?, metadata_json=? WHERE id=?",
+            (
+                json.dumps(content, ensure_ascii = False),
+                json.dumps(written, ensure_ascii = False),
+                settled["assistant_message_id"],
+            ),
+        )
+        _commit(conn, notify = True, run_id = run_id)
+        return _run_from_row(settled)
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def discard_server_run(run_id: str, *, error: str) -> bool:
+    """Fail a server-written run (if still active) and delete its reply placeholder when nothing was written into it, in one transaction; the deletion leaves a tombstone, as Studio's delete does, so an open tab does not save the placeholder back."""
+    conn = _connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT * FROM chat_generation_runs WHERE id=?", (run_id,)).fetchone()
+        if row is None:
+            conn.commit()
+            return False
+        if row["status"] not in TERMINAL_STATUSES:
+            payload = {"status": "failed", "error": error}
+            _append_events_locked(conn, run_id, [("run.failed", payload)])
+            completed = now_ms()
+            conn.execute(
+                """UPDATE chat_generation_runs
+                   SET status='failed', finish_reason='error', error_message=?, updated_at=?,
+                       completed_at=? WHERE id=?""",
+                (error, completed, completed, run_id),
+            )
+        message = conn.execute(
+            "SELECT id, thread_id, parent_id, content_json FROM chat_messages WHERE id=?",
+            (row["assistant_message_id"],),
+        ).fetchone()
+        deleted = False
+        if message is not None and not _has_content(_loads(message["content_json"], [])):
+            conn.execute(
+                "INSERT OR IGNORE INTO chat_message_tombstones (thread_id, message_id, parent_id,"
+                " role) VALUES (?, ?, ?, 'assistant')",
+                (message["thread_id"], message["id"], message["parent_id"]),
+            )
+            conn.execute("DELETE FROM chat_messages WHERE id=?", (message["id"],))
+            deleted = True
+        _commit(conn, notify = True, run_id = run_id)
+        return deleted
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def list_server_runs(id_prefix: str) -> list[str]:
+    """Finished runs of a server producer (ids starting with `id_prefix`) whose reply placeholder is still empty: what a restart left behind, for discard_server_run."""
+    conn = _connect()
+    try:
+        rows = conn.execute(
+            """SELECT r.id FROM chat_generation_runs r
+               JOIN chat_messages m ON m.id = r.assistant_message_id
+               WHERE substr(r.id, 1, ?) = ? AND r.status IN ('cancelled', 'completed', 'failed')
+                 AND m.content_json = '[]'
+               ORDER BY r.created_at, r.id""",
+            (len(id_prefix), id_prefix),
+        ).fetchall()
+        return [str(row["id"]) for row in rows]
+    finally:
+        conn.close()
+
+
+def _has_content(content: Any) -> bool:
+    return isinstance(content, list) and any(
+        isinstance(part, dict)
+        and (
+            (part.get("type") == "text" and str(part.get("text") or "").strip())
+            or part.get("type") not in (None, "text")
+        )
+        for part in content
+    )
+
+
 def list_events(
     run_id: str,
     after: int = 0,

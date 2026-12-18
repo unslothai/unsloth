@@ -66,6 +66,15 @@ import {
   runBoundedVariantsRequest,
 } from "./gguf-variants-request";
 import { assertCompletedPaddedBody } from "./padded-response";
+import {
+  type DeltaAnswer,
+  type DeltaSnapshot,
+  deltaSnapshot,
+  forgetDelta,
+  knownDigests,
+  mergeDelta,
+  rememberDelta,
+} from "./message-delta-cache";
 import { copyChatEditedSamplingKeys } from "../utils/chat-edited-sampling-keys";
 import {
   type LengthStopCause,
@@ -1640,9 +1649,20 @@ export function confirmedChatMessageIds(threadId: string): Set<string> {
   return new Set(confirmedMessageIdsByThread.get(threadId));
 }
 
+/** "display": a server-written thread (the claw's) comes with long tool results previewed. */
+export type ChatMessagesView = "display";
+
 export async function listChatMessages(
   threadId: string,
+  options: { view?: ChatMessagesView } = {},
 ): Promise<MessageRecord[]> {
+  if (options.view) {
+    const rows = await readChatMessagesDelta(threadId, options.view);
+    if (rows) {
+      confirmChatMessages(threadId, rows);
+      return rows;
+    }
+  }
   const response = await authFetch(
     `/api/chat/threads/${encodeURIComponent(threadId)}/messages`,
   );
@@ -1650,6 +1670,58 @@ export async function listChatMessages(
   const data = await parseJsonOrThrow<{ messages: MessageRecord[] }>(response);
   confirmChatMessages(threadId, data.messages);
   return data.messages;
+}
+
+/** Delta read merged into the full list; null means fall back to a full read. */
+async function readChatMessagesDelta(
+  threadId: string,
+  view: ChatMessagesView,
+): Promise<MessageRecord[] | null> {
+  const epoch = getAuthSessionEpoch();
+  for (const snapshot of [
+    deltaSnapshot<MessageRecord>(threadId, view, epoch),
+    new Map() as DeltaSnapshot<MessageRecord>,
+  ]) {
+    const response = await authFetch(
+      `/api/chat/threads/${encodeURIComponent(threadId)}/messages:delta`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ view, known: knownDigests(snapshot) }),
+      },
+    );
+    if (response.status === 404 || response.status === 405) {
+      forgetDelta(threadId);
+      return null;
+    }
+    const text = await response.text();
+    if (!response.ok) {
+      await parseJsonOrThrow(new Response(text, { status: response.status }));
+    }
+    const answer = JSON.parse(text) as DeltaAnswer<MessageRecord>;
+    const merged = mergeDelta(snapshot, answer, text.length);
+    if (!merged) continue;
+    if (getAuthSessionEpoch() !== epoch) return merged.rows;
+    return rememberDelta(threadId, view, epoch, merged.kept, merged.chars)
+      ? structuredClone(merged.rows)
+      : merged.rows;
+  }
+  forgetDelta(threadId);
+  return null;
+}
+
+export async function getChatToolResult(
+  threadId: string,
+  messageId: string,
+  toolCallId: string,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  const response = await authFetch(
+    `/api/chat/threads/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(messageId)}/tool-results/${encodeURIComponent(toolCallId)}`,
+    signal ? { signal } : undefined,
+  );
+  const data = await parseJsonOrThrow<{ result: unknown }>(response);
+  return data.result;
 }
 
 /**

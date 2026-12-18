@@ -2358,25 +2358,28 @@ def _consume_legacy_short_aliases(
     return value, out
 
 
-class _LlamaPassthroughCommand(TyperCommand):
+def _pass_unknown_short_opts(parser):
     """Pass unknown short tokens to llama-server whole: Click split `-dev` into `-de` + our -v,
     and `-ctxcp 8` into --port 8. Tokens starting with our own letter (`-p8888`) still cluster."""
+    match_short = getattr(parser, "_match_short_opt", None)
+    short_opts = getattr(parser, "_short_opt", None)
+    if match_short is None or short_opts is None:
+        return parser
 
+    def _match_short_opt(arg, state):
+        if len(arg) > 2 and arg[:2] not in short_opts:
+            state.largs.append(arg)
+            return
+        match_short(arg, state)
+
+    parser._match_short_opt = _match_short_opt
+    return parser
+
+
+class _LlamaPassthroughCommand(TyperCommand):
     def make_parser(self, ctx):
         parser = super().make_parser(ctx)
-        match_short = getattr(parser, "_match_short_opt", None)
-        short_opts = getattr(parser, "_short_opt", None)
-        if match_short is None or short_opts is None or not ctx.ignore_unknown_options:
-            return parser
-
-        def _match_short_opt(arg, state):
-            if len(arg) > 2 and arg[:2] not in short_opts:
-                state.largs.append(arg)
-                return
-            match_short(arg, state)
-
-        parser._match_short_opt = _match_short_opt
-        return parser
+        return _pass_unknown_short_opts(parser) if ctx.ignore_unknown_options else parser
 
 
 _RUN_PANEL_MODEL = "Model"

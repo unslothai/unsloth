@@ -961,6 +961,40 @@ export function isServerActiveGenerationRun(runId: string): boolean {
   return serverActiveGenerationRuns.has(runId);
 }
 
+export function hasUnconfirmedLiveRun(
+  threadId: string,
+  messages: readonly { role: string; metadata?: unknown }[],
+): boolean {
+  if (!serverHasAnsweredActiveRuns(threadId)) return false;
+  return messages.some((message) => {
+    if (message.role !== "assistant") return false;
+    const metadata = (message.metadata ?? {}) as Record<string, unknown>;
+    const runId = metadata.generationRunId;
+    const status = String(metadata.generationStatus);
+    return (
+      typeof runId === "string" &&
+      (status === "queued" || status === "running" || status === "cancelling") &&
+      metadata.generationLocallyInterrupted !== true &&
+      !isLiveGenerationRun(runId) &&
+      !isServerActiveGenerationRun(runId)
+    );
+  });
+}
+
+/** Re-reads active runs when a stored reply names a newer run, else it reads as interrupted. */
+export async function confirmLiveRuns(
+  threadId: string,
+  messages: readonly { role: string; metadata?: unknown }[],
+  readActiveRunIds: (threadId: string) => Promise<string[]>,
+): Promise<void> {
+  if (!hasUnconfirmedLiveRun(threadId, messages)) return;
+  try {
+    syncServerActiveGenerationRuns(threadId, await readActiveRunIds(threadId));
+  } catch {
+    markServerActiveGenerationRunsUnknown(threadId);
+  }
+}
+
 export function generationIsCorroboratedLive(
   metadata: Record<string, unknown>,
   threadId?: string,

@@ -8,7 +8,7 @@ studio run; other launchers leave it unset, so no tools"""
 import contextvars
 from contextlib import contextmanager
 from functools import partial, wraps
-from typing import Iterator, Optional
+from typing import Any, Callable, Iterator, Optional
 
 _tool_policy: Optional[bool] = None
 _tool_policy_default: Optional[bool] = None
@@ -20,6 +20,17 @@ _force_disabled: contextvars.ContextVar[bool] = contextvars.ContextVar(
 _direct_local: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "tool_policy_direct_local", default = False
 )
+# In-process approval rule: (name, args) -> True asks, False never, None defers; inherited by tasks and tool threads.
+confirmation_override: contextvars.ContextVar[Optional[Callable[[str, Any], Optional[bool]]]] = (
+    contextvars.ContextVar("tool_policy_confirmation_override", default = None)
+)
+
+
+def confirm_gate_armed(confirm_tool_calls: bool, bypass_permissions: bool) -> bool:
+    """Bypass Permissions disarms the confirm gate, unless the caller set its own rule: full access drops the sandbox, and that rule still decides what asks."""
+    return bool(confirm_tool_calls) and (
+        not bypass_permissions or confirmation_override.get() is not None
+    )
 
 
 def require_tool_access(
@@ -154,6 +165,10 @@ def needs_tool_confirmation(
         from core.inference import tools
         is_high_risk = is_high_risk or tools.is_high_risk_tool_call
         never_needs = never_needs or tools.never_needs_approval
+    rule = confirmation_override.get()
+    verdict = rule(name, arguments) if rule is not None and confirm_tool_calls else None
+    if verdict is not None:
+        return bool(verdict)
     if not confirm_tool_calls or bypass_permissions or never_needs(name):
         return False
     if permission_mode in ("off", "auto") and _is_computer_tool(name):

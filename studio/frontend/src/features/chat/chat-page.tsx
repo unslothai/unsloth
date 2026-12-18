@@ -232,6 +232,16 @@ import { contextUsageRows } from "./lib/context-usage-bar-state";
 import { ModelLoadInlineStatus } from "./components/model-load-status";
 import { ProjectSwitcher } from "./components/project-switcher";
 import { CastChip, CharacterStage, ChatViewMenu, requestCastReveal } from "@/features/characters";
+import {
+  ChatSurfaceContext,
+  ChatThreadMemory,
+  ClawHeader,
+  ClawStage,
+  type ChatSurface,
+  type ClawSearch,
+  useChatSurface,
+  useClawStore,
+} from "@/features/claw";
 import { EditProjectDialog } from "./components/lazy-project-dialogs";
 import { ProjectFolderChip } from "./components/project-folder-chip";
 import {
@@ -732,6 +742,7 @@ const SingleContent = memo(function SingleContent({
   threadId?: string;
 }): ReactElement {
   const activeThreadId = useChatRuntimeStore((state) => state.activeThreadId);
+  const surface = useChatSurface();
   const isMobile = useIsMobile();
   const chatActive = useChatActive();
   // Compare keeps this view mounted but hidden, so the backgrounded copy leaves the prompt to SharedComposer.
@@ -1013,13 +1024,19 @@ const SingleContent = memo(function SingleContent({
         browserFullView && chatDock === "minimized" && "hidden",
       )}
     >
-      <CharacterStage threadId={threadId}>
-        {/* A floating chat has no welcome screen, so its composer shows in a new chat too. */}
-        <Thread
-          hideWelcome={Boolean(threadId) || browserFullView}
-          targetThreadId={threadId}
-        />
-      </CharacterStage>
+      {surface === "claw" ? null : <ChatThreadMemory />}
+      {surface === "claw" ? (
+        <ClawStage threadId={threadId}>
+          <Thread hideWelcome={true} targetThreadId={threadId} />
+        </ClawStage>
+      ) : (
+        <CharacterStage threadId={threadId}>
+          <Thread
+            hideWelcome={Boolean(threadId) || browserFullView}
+            targetThreadId={threadId}
+          />
+        </CharacterStage>
+      )}
     </div>
   );
 
@@ -3041,10 +3058,25 @@ const ContextPanel = lazy(() =>
 
 // `search` comes from RootLayout so ChatPage stays mounted off-route; `active` is false there.
 export function ChatPage({
-  search,
+  search: routeSearch,
   active,
-}: { search: ChatSearch; active: boolean }): ReactElement {
+  surface = "chat",
+  clawSearch,
+}: {
+  search: ChatSearch;
+  active: boolean;
+  surface?: ChatSurface;
+  clawSearch?: ClawSearch;
+}): ReactElement {
   const t = useT();
+  const claw = surface === "claw";
+  const clawCurrentThreadId = useClawStore((state) => state.status?.thread_id ?? null);
+  const clawThreadId = claw ? (clawSearch?.conversation ?? clawCurrentThreadId) : null;
+  const clawThreadSearch = useMemo<ChatSearch>(
+    () => (clawThreadId ? { thread: clawThreadId } : {}),
+    [clawThreadId],
+  );
+  const search = claw ? clawThreadSearch : routeSearch;
   const [contextMeterHost, setContextMeterHost] = useState<HTMLDivElement | null>(null);
   const showContextWindowUsage = useChatPreferencesStore(
     (s) => s.showContextWindowUsage,
@@ -3112,7 +3144,12 @@ export function ChatPage({
     let canceled = false;
     void getStoredChatThread(threadId)
       .then((thread) => {
-        if (canceled || thread) return;
+        if (canceled) return;
+        if (thread?.systemProject === "claw" && !claw) {
+          navigate({ to: "/claw", search: { conversation: threadId }, replace: true });
+          return;
+        }
+        if (thread) return;
         useChatRuntimeStore.getState().setActiveThreadId(null);
         toast.info(translate("chatPage.toast.chatNotFound"), {
           description: translate("chatPage.toast.chatNotFoundDescription"),
@@ -3134,7 +3171,7 @@ export function ChatPage({
     return () => {
       canceled = true;
     };
-  }, [active, navigate, search.thread]);
+  }, [active, claw, navigate, search.thread]);
 
   const [modelSelectorOpen, setModelSelectorOpen] = useState(false);
   const [projectPickerOpen, setProjectPickerOpen] = useState(false);
@@ -3308,6 +3345,27 @@ export function ChatPage({
   const persistedActiveThreadId = isAssistantLocalThreadId(activeThreadId)
     ? null
     : activeThreadId;
+  // Back on Chat, an implicit chat is the one Chat showed before, not the claw's.
+  const [lastClawThreadId, setLastClawThreadId] = useState<string | null>(null);
+  const [lastChatThreadId, setLastChatThreadId] = useState<string | null>(null);
+  const savedChatThreadId = useClawStore((state) => state.chatThreadId);
+  const showsClawThread = persistedActiveThreadId !== null && persistedActiveThreadId === lastClawThreadId;
+  if (claw && clawThreadId !== lastClawThreadId) {
+    setLastClawThreadId(clawThreadId);
+  }
+  const chatThreadShown = persistedActiveThreadId ?? savedChatThreadId;
+  if (!claw && !showsClawThread && chatThreadShown !== lastChatThreadId) {
+    setLastChatThreadId(chatThreadShown);
+  }
+  const chatPersistedThreadId = !claw && showsClawThread ? lastChatThreadId : persistedActiveThreadId;
+  const backToBlankChat =
+    active && !claw && showsClawThread && lastChatThreadId === null &&
+    !search.thread && !search.compare && !search.new && !search.project;
+  useEffect(() => {
+    if (backToBlankChat) {
+      navigate({ to: "/chat", search: { new: crypto.randomUUID() }, replace: true });
+    }
+  }, [backToBlankChat, navigate]);
   // ?new=<nonce> lacks a URL thread; wait for ThreadNewChatSwitch to clear stale activeThreadId.
   const newChatBlankedRef = useRef<string | null>(null);
   if (
@@ -3834,6 +3892,11 @@ export function ChatPage({
   }, [search.compare, search.project, search.thread]);
 
   const view = useMemo<ChatView>(() => {
+    if (claw) {
+      return clawThreadId
+        ? { mode: "single", threadId: clawThreadId, projectId: currentProjectId }
+        : { mode: "single", projectId: null };
+    }
     if (search.compare) {
       return {
         mode: "compare",
@@ -3861,20 +3924,22 @@ export function ChatPage({
         projectId: search.project,
       };
     }
-    if (persistedActiveThreadId) {
+    if (chatPersistedThreadId) {
       return {
         mode: "single",
-        threadId: persistedActiveThreadId,
+        threadId: chatPersistedThreadId,
         projectId: currentProjectId,
       };
     }
     return { mode: "single", projectId: currentProjectId };
   }, [
+    claw,
+    clawThreadId,
     search.thread,
     search.compare,
     search.new,
     search.project,
-    persistedActiveThreadId,
+    chatPersistedThreadId,
     currentProjectId,
   ]);
 
@@ -4918,7 +4983,7 @@ export function ChatPage({
     },
     [failedModelLoad, handleModelPickerChange],
   );
-  const runSettingsOpen = active && modelConfigRequest === null && settingsOpen;
+  const runSettingsOpen = active && !claw && modelConfigRequest === null && settingsOpen;
   const handleEject = useCallback(
     (modelId?: string) => {
       void ejectModel(modelId);
@@ -5490,13 +5555,17 @@ export function ChatPage({
       : null;
 
   return (
+    <ChatSurfaceContext.Provider value={surface}>
     <ChatActiveContext.Provider value={active}>
     {/* Before adoption sets handoffOwnsPicker, the pending request is what holds the picker open. */}
     <ChatComposerFocusableContext.Provider
       value={modelConfigRequest === null && !handoffOwnsPicker}
     >
     <ComposerModelPickerContext.Provider value={composerPickerSource}>
-    <div data-chat-page-root="" className="flex min-h-0 min-w-0 flex-1 basis-0 overflow-hidden bg-background">
+    <div
+      data-chat-page-root=""
+      className="flex min-h-0 min-w-0 flex-1 basis-0 overflow-hidden bg-background"
+    >
       {/* Portaled surfaces escape the hidden wrapper, so gate them on `active`. */}
       {active && <GuidedTour {...tour.tourProps} />}
       {/* One app-level mount driven by global state, or Compare's composers each render a copy. */}
@@ -5533,6 +5602,21 @@ export function ChatPage({
               "right-[var(--thread-scrollbar-gutter,10px)] left-auto w-auto bg-transparent pl-0 pr-[calc(0.5rem*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]",
           )}
         >
+          {claw ? (
+            <ClawHeader
+              showMeter={showContextWindowUsage}
+              browserToggle={
+                !isMobile ? (
+                  <BrowserToggleButton
+                    active={active}
+                    hideWhenOpen={hasConversationLayout || showBrowserOverlay}
+                    layoutControls={hasConversationLayout}
+                  />
+                ) : null
+              }
+            />
+          ) : (
+          <>
           <div data-wallpaper-chrome-controls="" data-chat-model-controls="" className="group/chat-model-controls pointer-events-auto flex min-w-0 items-center gap-1">
             {isTauri && !isMobile && !pinned && view.mode !== "compare" && (
               <Button
@@ -5761,6 +5845,8 @@ export function ChatPage({
               </Tooltip>
             )}
           </div>
+          </>
+          )}
         </div>
 
         {/* One provider shared by the project and single views, never keyed on thread / nonce / project,
@@ -5973,5 +6059,6 @@ export function ChatPage({
     </ComposerModelPickerContext.Provider>
     </ChatComposerFocusableContext.Provider>
     </ChatActiveContext.Provider>
+    </ChatSurfaceContext.Provider>
   );
 }

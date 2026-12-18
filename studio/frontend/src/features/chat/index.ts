@@ -38,6 +38,7 @@ export {
   loadedChatPage,
   prefetchChatPage,
 } from "./load-chat-page";
+export { useMcpServersDialogStore } from "./stores/mcp-servers-dialog-store";
 export {
   isHeldRenderHtmlToolPart,
   isRenderableRenderHtmlToolPart,
@@ -77,7 +78,11 @@ export {
   type LocalModelInfo,
   CHAT_HISTORY_UPDATED_EVENT,
   fetchSidebarThreadRows,
+  getChatToolResult,
+  updateChatThread,
 } from "./api/chat-api";
+export { fallbackTitleFromUserText, titleCheckpoint } from "./utils/chat-title";
+export { generateTitleWithModel } from "./utils/generate-title";
 export type {
   ApiMonitorEntry,
   BackendModelDetails,
@@ -114,6 +119,7 @@ export {
   useInComparePane,
 } from "./runtime-provider";
 export { withAttachmentOriginal } from "./attachment-originals";
+export { syncShownThreadScroll, syncThreadScroll } from "./thread-scroll-flag";
 export {
   CHAT_RAG_CAPTION_KEY,
   CHAT_RAG_OCR_KEY,
@@ -237,6 +243,7 @@ export {
   isContextCommand,
 } from "./utils/context-command";
 export {
+  formatTokenCount,
   formatTokenCountFull,
   getSeverityColor,
 } from "./lib/context-usage-bar-state";

@@ -3304,6 +3304,7 @@ def test_large_python_tool_call_emits_early_provisional_start(monkeypatch):
     assert provisional[0]["provenance"].get("provisional") is True
     assert len(real) == 1
     assert real[0]["tool_call_id"] == "call_py_big"
+    assert provisional[0]["argument_preview"] is True and not real[0].get("argument_preview")
     assert events.index(provisional[0]) < events.index(real[0])
 
     assert calls == [("python", {"code": big_code})]
@@ -3343,6 +3344,7 @@ def test_gated_python_call_still_streams_its_arguments(monkeypatch):
     gated = [e for e in tool_starts if e.get("awaiting_confirmation")]
     assert gated, tool_starts
     assert events.index(provisional[0]) < events.index(gated[0])
+    assert provisional[0]["argument_preview"] and not gated[0].get("argument_preview")
 
 
 def test_gated_mcp_call_streams_its_arguments_before_approval(monkeypatch):

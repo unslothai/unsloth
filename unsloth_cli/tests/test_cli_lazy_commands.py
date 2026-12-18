@@ -27,6 +27,7 @@ LAZY_MODULES = (
     "unsloth_cli.commands.eval",
     "unsloth_cli.commands.doctor",
     "unsloth_cli.commands.mcp",
+    "unsloth_cli.commands.claw",
     "unsloth_cli.commands.start",
     "unsloth_cli.config",
 )
@@ -164,6 +165,13 @@ def test_a_named_command_loads_only_its_module():
     assert "unsloth_cli.commands.start" not in loaded
 
 
+def test_claw_loads_only_its_module():
+    loaded = _modules_after(["claw", "--no-such-option"])
+    assert "unsloth_cli.commands.claw" in loaded
+    assert "unsloth_cli.commands.start" not in loaded
+    assert "unsloth_cli.commands.train" not in loaded
+
+
 # What `unsloth -h` listed when every command module was imported up front.
 EAGER_ORDER = [
     "train",
@@ -179,6 +187,7 @@ EAGER_ORDER = [
     "studio",
     "start",
     "mcp",
+    "claw",
     "connect",
 ]
 

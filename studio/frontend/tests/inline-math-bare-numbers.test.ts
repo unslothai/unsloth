@@ -138,6 +138,19 @@ test("currency next to numbers stays text", () => {
   }
 });
 
+test("space-separated currency stays text while padded math renders", () => {
+  for (const source of [
+    "It costs US$ 13.99 for the basic plan and US$ 9.90 for students.",
+    "A$ 10 - A$ 3 = A$ 7",
+    "Pay $ 5 - $ 3 today.",
+  ]) {
+    assert.deepEqual(renderedMath(render(source)), [], source);
+  }
+  assert.deepEqual(renderedMath(render("So $ 3 + x = 5 $ here.")), [
+    "3 + x = 5",
+  ]);
+});
+
 test("a shell parameter right after a positional one stays text", () => {
   for (const [source, literal] of [
     ['Run echo "$1$HOME" to print both.', "$1$HOME"],

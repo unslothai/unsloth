@@ -80,10 +80,13 @@ export function TaskModelPicker({
   value,
   onChange,
   disabled,
+  placeholder,
 }: {
   value: string | null;
   onChange: (model: string | null) => void;
   disabled?: boolean;
+  /** What the chip says while no model is chosen. */
+  placeholder?: string;
 }): ReactElement {
   const t = useT();
   const modelNamesVersion = useModelDisplayNamesVersion();
@@ -176,7 +179,7 @@ export function TaskModelPicker({
       listsAudioChat: true,
       selection: {
         ...taskModelSelection(value),
-        placeholder: t("scheduledTasks.form.modelLoaded"),
+        placeholder: placeholder ?? t("scheduledTasks.form.modelLoaded"),
       },
     }),
     [
@@ -189,6 +192,7 @@ export function TaskModelPicker({
       refreshLocal,
       value,
       onChange,
+      placeholder,
       t,
     ],
   );

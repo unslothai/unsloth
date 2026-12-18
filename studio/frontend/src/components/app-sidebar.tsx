@@ -149,6 +149,7 @@ import {
   Clock01Icon,
   AiTranslateIcon,
   MaskTheater02Icon,
+  CrabIcon,
 } from "@hugeicons/core-free-icons";
 import { Folder02Icon, FolderExportIcon } from "@/lib/folder-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
@@ -390,6 +391,12 @@ import { useChatRowActionsStore } from "@/features/chat/stores/chat-row-actions-
 import { PinnedPageRow, usePinnedPages } from "@/features/browser/pinned-page-row";
 import type { PinnedPage } from "@/features/browser/pinned-pages-store";
 import { useUnseenScheduledRuns } from "@/features/scheduled-tasks";
+// eslint-disable-next-line no-restricted-imports -- the index would load the whole Claw window at startup.
+import {
+  useClawAttention,
+  useRunningOutsideClaw,
+  useWaitingOutsideClaw,
+} from "@/features/claw/startup";
 import { translate, useLocale, useT, type TranslationKey } from "@/i18n";
 import { Tick02Icon } from "@/lib/tick-icon";
 
@@ -444,6 +451,7 @@ type NavRowDef = {
 };
 
 const CLOCK_NOTICE_ICON = withNoticeDot(Clock01Icon);
+const CRAB_NOTICE_ICON = withNoticeDot(CrabIcon);
 
 // row kebab with centred dots: Hugeicons draws them half a unit low.
 const MoreVerticalCenteredIcon = MoreVerticalIcon.map(([tag, attrs]) => [
@@ -1406,7 +1414,7 @@ export function AppSidebar() {
   const sidebarMenu = useAppearanceCustomStore(
     (s) => s.customization.sidebarMenu,
   );
-  const sidebarNav = useAppearanceCustomStore(
+  const sidebarNavPrefs = useAppearanceCustomStore(
     (s) => s.customization.sidebarNav,
   );
   const sidebarNavAuto = useAppearanceCustomStore(
@@ -1435,6 +1443,7 @@ export function AppSidebar() {
   const routeTourId = getTourId(pathname);
   const scheduledNotice =
     useUnseenScheduledRuns((state) => state.page) && pathname !== "/tasks";
+  const clawAttention = useClawAttention(pathname === "/claw");
   const tourAvailable = useTourAvailable(routeTourId);
   const {
     pinned,
@@ -2162,9 +2171,13 @@ export function AppSidebar() {
     });
   const storeThreadId = useChatRuntimeStore((s) => s.activeThreadId);
   const setActiveThreadId = useChatRuntimeStore((s) => s.setActiveThreadId);
-  const runningByThreadId = useChatRuntimeStore((s) => s.runningByThreadId);
+  const runningByThreadId = useRunningOutsideClaw(
+    useChatRuntimeStore((s) => s.runningByThreadId),
+  );
   // Watched here, not by the tool cards: only the open chat mounts those.
-  const approvalWaitingThreadIds = useApprovalWaitingStore((s) => s.threadIds);
+  const approvalWaitingThreadIds = useWaitingOutsideClaw(
+    useApprovalWaitingStore((s) => s.threadIds),
+  );
   useEffect(() => watchApprovalWaiting(useChatRuntimeStore), []);
   // Shared with the thread's own Fork, so neither surface can post a second one.
   const forkInFlight = useForkInFlight((s) => s.forking);
@@ -3733,6 +3746,24 @@ export function AppSidebar() {
         preloadSilently(router.preloadRoute({ to: "/api-monitor" }));
       },
     },
+    claw: {
+      icon: clawAttention.notice ? CRAB_NOTICE_ICON : CrabIcon,
+      label: t("shell.navigation.claw"),
+      description:
+        clawAttention.approvals > 0
+          ? t("shell.navigation.clawApprovals", { count: clawAttention.approvals })
+          : t("shell.navigation.clawDescription"),
+      active: pathname === "/claw",
+      dot: clawAttention.notice,
+      badge: clawAttention.approvals > 0 ? String(clawAttention.approvals) : undefined,
+      onClick: () => {
+        navigateFromRow({ to: "/claw" });
+        closeMobileIfOpen();
+      },
+      onIntent: () => {
+        preloadSilently(router.preloadRoute({ to: "/claw" }));
+      },
+    },
     tasks: {
       icon: scheduledNotice ? CLOCK_NOTICE_ICON : Clock01Icon,
       label: t("shell.navigation.tasks"),
@@ -3875,6 +3906,9 @@ export function AppSidebar() {
   const navRowPinned = (item: SidebarNavItemPref) =>
     sidebarNavRowPinned(item, sidebarNavAuto, { projectsSectionShowing });
   // audio and images are temporarily pinned while active without saving the preference.
+  const sidebarNav = isOwner
+    ? sidebarNavPrefs
+    : sidebarNavPrefs.filter((item) => item.id !== "claw");
   const { inline: inlineNavIds, overflow: overflowNavIds } = placeNavRows(
     sidebarNav.map((item) => ({ id: item.id, pinned: navRowPinned(item) })),
     navRows.audio.active ? "audio" : navRows.images.active ? "images" : null,

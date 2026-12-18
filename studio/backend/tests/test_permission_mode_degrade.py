@@ -1050,3 +1050,36 @@ def test_a_backend_that_refuses_at_preparation_drops_the_cached_pass(
     with pytest.raises(type(error)):
         os_sandbox.prepare_tool_launch(plan)
     assert (os_sandbox.cached_tool_capability("python") is None) is forgotten
+
+
+def test_full_access_keeps_the_gate_armed_for_a_callers_own_rule(monkeypatch):
+    """Bypass Permissions must not disarm the gate when a caller's own rule decides (the claw)."""
+    import contextvars
+
+    from state import tool_policy
+
+    body = {
+        "messages": [{"role": "user", "content": "run it"}],
+        "stream": True,
+        "enable_tools": True,
+        "permission_mode": "full",
+        "confirm_tool_calls": True,
+    }
+    headers = {"X-Unsloth-Events": "1"}
+    captured = {}
+    response = _gguf_client(monkeypatch, captured).post(
+        "/chat/completions", json = body, headers = headers
+    )
+    assert response.status_code == 200, response.text
+    assert captured["bypass_permissions"] is True
+    assert captured["confirm_tool_calls"] is False
+
+    rule = contextvars.ContextVar("rule", default = lambda name, arguments: None)
+    monkeypatch.setattr(tool_policy, "confirmation_override", rule)
+    captured.clear()
+    response = _gguf_client(monkeypatch, captured).post(
+        "/chat/completions", json = body, headers = headers
+    )
+    assert response.status_code == 200, response.text
+    assert captured["bypass_permissions"] is True
+    assert captured["confirm_tool_calls"] is True

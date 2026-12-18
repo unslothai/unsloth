@@ -13,6 +13,7 @@ import {
   useShortcutLabel,
 } from "@/features/settings/hooks/use-shortcut";
 import { useT } from "@/i18n";
+import { cn } from "@/lib/utils";
 import { InternetIcon, PlusSignIcon, ThreeDViewIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useRef, useState } from "react";
@@ -38,10 +39,14 @@ export function BrowserToggleButton({
   active = true,
   hideWhenOpen = true,
   layoutControls = false,
+  ariaLabel,
+  className,
 }: {
   active?: boolean;
   hideWhenOpen?: boolean;
   layoutControls?: boolean;
+  ariaLabel?: string;
+  className?: string;
 }) {
   const t = useT();
   const panelOpen = useBrowserStore((state) => state.open);
@@ -123,7 +128,8 @@ export function BrowserToggleButton({
       <DropdownMenuTrigger asChild={true}>
         <button
           type="button"
-          aria-label={label}
+          aria-label={ariaLabel ?? label}
+          title={ariaLabel}
           onPointerEnter={onMouse(() => hoverTo(true))}
           onPointerLeave={onMouse(() => hoverTo(false))}
           // A press opens a tab rather than the menu; hovering, or the arrow keys, open the menu.
@@ -134,7 +140,10 @@ export function BrowserToggleButton({
             openTab();
           }}
           onClick={() => openTab()}
-          className="flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-[10px] text-nav-fg transition-colors hover:bg-nav-surface-hover hover:text-black focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring aria-expanded:bg-nav-surface-hover aria-expanded:text-black dark:hover:text-white dark:aria-expanded:text-white"
+          className={cn(
+            "flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-[10px] text-nav-fg transition-colors hover:bg-nav-surface-hover hover:text-black focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring aria-expanded:bg-nav-surface-hover aria-expanded:text-black dark:hover:text-white dark:aria-expanded:text-white",
+            className,
+          )}
         >
           <HugeiconsIcon icon={InternetIcon} strokeWidth={1.75} className="size-[calc(var(--icon-size)*0.95)]" />
         </button>

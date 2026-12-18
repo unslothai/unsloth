@@ -58,6 +58,7 @@ const { createReasoningOnlyLengthCheck, GenerationLengthError, offersKvCacheHint
   "../lib/load-request": {},
   "./generation-length.ts": generationLength,
   "./gguf-variants-request": {},
+  "./message-delta-cache": {},
   "./padded-response": {},
   "../utils/chat-edited-sampling-keys": { copyChatEditedSamplingKeys: () => {} },
   "@/features/hf-auth": {},

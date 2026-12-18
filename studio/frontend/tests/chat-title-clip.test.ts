@@ -699,10 +699,13 @@ test("a forced refresh re-fetches the public key instead of reusing the cached o
 });
 
 test("the title is wired to what answered, and built inside the fallback boundary", () => {
-  const provider = readFileSync(
-    new URL("../src/features/chat/runtime-provider.tsx", import.meta.url),
-    "utf8",
-  ).replace(/\s+/g, " ");
+  const provider = [
+    "../src/features/chat/runtime-provider.tsx",
+    "../src/features/chat/utils/generate-title.ts",
+  ]
+    .map((path) => readFileSync(new URL(path, import.meta.url), "utf8"))
+    .join("\n")
+    .replace(/\s+/g, " ");
   for (const rule of [
     /const answeredWith = answeringCheckpoint\( firstAssistant\?\.metadata\?\.custom, \);/,
     /if \(!payload\.checkpoint\) return null;/,

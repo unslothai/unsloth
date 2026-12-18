@@ -2170,6 +2170,17 @@ def _openai_admission_status_sse(
 
 # A server-side tool still running, unlike a stall keep-alive: durable runs renew their lease on it.
 _OPENAI_TOOL_HEARTBEAT_SSE = ": tool-heartbeat\n\n"
+_WHILE_TOOL_RUNS = frozenset(
+    {
+        "heartbeat",
+        "tool_output",
+        "tool_args",
+        "tool_model_note",
+        "tool_approved",
+        "status",
+        "tool_end",
+    }
+)
 # Prefill advancing with nothing to stream; renews the lease like the tool heartbeat.
 _OPENAI_PREFILL_PROGRESS_SSE = ": prefill-progress\n\n"
 _OPENAI_LLAMA_ADMISSION_POLL_S = 0.25
@@ -3996,6 +4007,7 @@ from auth.authentication import (
 )
 from state import active_generations, resumable_streams
 from state.resumable_streams import RESUMABLE_STREAM_HEADER
+from state.tool_policy import confirm_gate_armed
 
 
 def _request_api_key_token(request: Any) -> Optional[str]:
@@ -7021,6 +7033,12 @@ async def _select_request_tools(
     ):
         tools = [t for t in tools if t["function"]["name"] in _MEMORY_LOOP_TOOL_NAMES]
     tools += memory_tools
+    from core.claw.tools import offered as claw_tools_offered
+
+    # Only the claw's own requests get its tools; Studio's memory is its own there.
+    claw_tools = claw_tools_offered() if tools_on else None
+    if claw_tools is not None:
+        tools = [t for t in tools if t["function"]["name"] != "update_memory"] + claw_tools
     tools = _tools_for_search_images(tools)
     # Before the MCP append: Full access says nothing about how an MCP server runs.
     if payload.bypass_permissions:
@@ -15457,7 +15475,7 @@ def _gguf_runtime_bytes(
     # True also reserves for a flash-attention-off respawn the fitter cannot re-place (guard use).
     reserve_no_flash_respawn: bool = False,
 ) -> _GgufRuntimeBytes:
-    """Max of max_seq_length and -c; 0 if metadata unreadable; diffusion skips compute. ctx_last_wins uses the -c the launch runs, not the over-reserving guard rule"""
+    """Max of max_seq_length and -c; 0 if metadata unreadable; diffusion skips compute."""
     try:
         from core.inference.llama_cpp import (
             _ASSUMED_MAX_VOCAB,
@@ -39174,8 +39192,10 @@ async def produce_openai_chat_completions(
                     thread_id = payload.thread_id,
                     rag_scope = payload.rag_scope,
                     disable_parallel_tool_use = payload.parallel_tool_calls is False,
-                    # Bypass Permissions takes precedence over the confirm gate: never prompt while bypassing.
-                    confirm_tool_calls = _effective_confirm and not bool(payload.bypass_permissions),
+                    # Bypass Permissions takes precedence over the confirm gate, but not over a caller's rule.
+                    confirm_tool_calls = confirm_gate_armed(
+                        _effective_confirm, bool(payload.bypass_permissions)
+                    ),
                     mcp_image = _mcp_image,
                     bypass_permissions = bool(payload.bypass_permissions),
                     permission_mode = payload.permission_mode,
@@ -39183,14 +39203,8 @@ async def produce_openai_chat_completions(
                     perf_callback = _gguf_perf_callback,
                     on_conversation_grew = _gguf_recost,
                     chat_template_kwargs = _extra_chat_template_kwargs(payload),
-                    # Only streams park and reclaim; an MCP image forces the approval wait in any mode.
-                    on_decode_slot = _gguf_record_decode_slot
-                    if payload.stream
-                    and (
-                        (_effective_confirm and not payload.bypass_permissions)
-                        or _mcp_image is not None
-                    )
-                    else None,
+                    # Every streamed tool turn parks while its tools run, gate or not.
+                    on_decode_slot = _gguf_record_decode_slot if payload.stream else None,
                     context_overflow = _rolling_context_policy(payload),
                     context_policy = _request_context_policy(payload),
                     compaction_headroom_ratio = _request_compaction_headroom_ratio(payload),
@@ -39237,8 +39251,9 @@ async def produce_openai_chat_completions(
                 gen = None
                 next_task = None
                 stream_completed = False
-                # A call parked on approval gives its slot back, else unanswered prompts hold every slot.
+                # Parked calls give their slot back, else pending prompts and long tools hold every slot.
                 _parked = False
+                _tools_running: set = set()
 
                 _reclaim_task = None
                 _reclaim_stop = asyncio.Event()
@@ -39435,14 +39450,23 @@ async def produce_openai_chat_completions(
                             _tool_decode_finished = True
                             break
 
-                        # Anything after the gated tool_start is the answer, except the context meter sent before the wait.
+                        # Only the start that runs (or gates) the tool releases the slot, not the argument preview.
+                        running_start = event["type"] == "tool_start" and not event.get(
+                            "argument_preview"
+                        )
+                        if running_start:
+                            _tools_running.add(event.get("tool_call_id"))
+                        elif event["type"] == "tool_end":
+                            _tools_running.discard(event.get("tool_call_id"))
+                        # Not reclaimed while a tool of this round runs, nor for the pre-wait context meter.
                         if not (
-                            (event["type"] == "tool_start" and event.get("awaiting_confirmation"))
+                            running_start
                             or event["type"] == "context_usage"
                             or (
                                 event["type"] == "skill_load"
                                 and event.get("status") == "awaiting_approval"
                             )
+                            or (_tools_running and event["type"] in _WHILE_TOOL_RUNS)
                         ):
                             resume_before_next = True
 
@@ -39503,8 +39527,8 @@ async def produce_openai_chat_completions(
                                     yield chunk
                                 prev_text = ""
                                 reasoning_extractor = _new_chat_reasoning_extractor()
-                                # Yielded just before the loop blocks on the user.
-                                await _park_admission(bool(event.get("awaiting_confirmation")))
+                                if running_start:
+                                    await _park_admission(True)
                                 approval_flush_pending = bool(event.get("awaiting_confirmation"))
                             if _ui_events:
                                 yield f"data: {json.dumps(event)}\n\n"
@@ -41403,8 +41427,10 @@ async def produce_openai_chat_completions(
                 session_id = payload.session_id,
                 thread_id = payload.thread_id,
                 rag_scope = payload.rag_scope,
-                # Bypass Permissions takes precedence over the confirm gate: never prompt while bypassing.
-                confirm_tool_calls = _sf_effective_confirm and not bool(payload.bypass_permissions),
+                # Bypass Permissions takes precedence over the confirm gate, but not over a caller's rule.
+                confirm_tool_calls = confirm_gate_armed(
+                    _sf_effective_confirm, bool(payload.bypass_permissions)
+                ),
                 mcp_image = _mcp_image,
                 bypass_permissions = bool(payload.bypass_permissions),
                 permission_mode = payload.permission_mode,
@@ -44117,7 +44143,7 @@ def _servable_catalog_scan(catalog, catalog_at: Optional[float]):
 def _servable_catalog_rows(
     catalog, catalog_at: Optional[float] = None
 ) -> list[tuple[object, bool, tuple[str, ...], bool]]:
-    """Only the scan is cached; residency and the HF snapshot are read per request. Always call via asyncio.to_thread: it stats files and reads the singleton"""
+    """Only the scan is cached; residency and the HF snapshot are read per request."""
     from core.inference.local_model_resolver import local_load_dir
     return [
         (
