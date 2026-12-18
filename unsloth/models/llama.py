@@ -275,7 +275,35 @@ def original_apply_qkv(self, X):
     return Q, K, V
 
 
+try:
+    from unsloth_zoo.fused_losses.cross_entropy_loss import (
+        trainable_tokens_head_parts as _zoo_trainable_tokens_head_parts,
+    )
+except Exception:
+    _zoo_trainable_tokens_head_parts = None
+
+
+def trainable_tokens_head_chunked(lm_head_module):
+    """True when unsloth_zoo scores this trainable_token_indices head chunk by chunk from its frozen base weight
+    and delta rows: no merged [V, H] weight, full logits or dense merged-weight gradient."""
+    return (
+        _zoo_trainable_tokens_head_parts is not None
+        and type(lm_head_module).__name__ == "TrainableTokensWrapper"
+        and _zoo_trainable_tokens_head_parts(lm_head_module) is not None
+    )
+
+
+def output_head_ce_not_fusable(lm_head_module):
+    """output_head_not_fusable, except a trainable_token_indices head the fused loss scores itself."""
+    return output_head_not_fusable(lm_head_module) and not trainable_tokens_head_chunked(
+        lm_head_module
+    )
+
+
 def fake_quantize_lm_head_inputs(lm_head_module, hidden_states, weight):
+    if weight is None and trainable_tokens_head_chunked(lm_head_module):
+        # A plain Linear base without quantizers; the loss reads the base weight and delta rows itself.
+        return hidden_states, None
     if weight is None and _trainable_tokens_weight_meta(lm_head_module) is not None:
         weight = lm_head_module.weight
     # Fused CE bypasses lm_head.forward(), where TorchAO QAT fake-quantizes both the input and the weight.
@@ -2477,7 +2505,7 @@ def CausalLM_fast_forward(fast_forward_inference):
             if (
                 not RETURN_LOGITS
                 and (labels is not None or shift_labels is not None)
-                and not output_head_not_fusable(self.lm_head)
+                and not output_head_ce_not_fusable(self.lm_head)
             ):
                 n_items = kwargs.get("num_items_in_batch", None)
                 if n_items is None:
