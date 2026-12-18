@@ -175,3 +175,11 @@ def test_fast_gemv_bitsandbytes_fallback_non_contiguous_out(monkeypatch):
     assert got is out_nc
     assert torch.equal(got, ref)
     assert torch.equal(buf[..., 1::2], torch.full_like(buf[..., 1::2], 7.5))
+
+    tall_buf = torch.full((3, 1, n * 2), 7.5, dtype = dtype, device = "cuda")
+    tall_nc = tall_buf[..., ::2]
+    got_tall = kernel_utils.fast_gemv(x, q, qs, out = tall_nc)
+    assert got_tall is tall_nc
+    assert torch.equal(tall_nc[:1], ref)
+    assert torch.equal(tall_buf[1:], torch.full_like(tall_buf[1:], 7.5))
+    assert torch.equal(tall_buf[..., 1::2], torch.full_like(tall_buf[..., 1::2], 7.5))

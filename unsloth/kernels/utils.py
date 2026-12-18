@@ -1342,7 +1342,10 @@ elif DEVICE_TYPE in ("cuda", "hip") and HAS_CUDA_STREAM:
             return torch_matmul(X, fast_dequantize(W, quant_state, dtype = X.dtype).t(), out = out)
         if out is not None and not out.is_contiguous():
             # cgemm_4bit_inference stores flat rows through the raw pointer.
-            return out.copy_(_fast_gemv_ctypes(X, W, quant_state).view(out.shape))
+            result = _fast_gemv_ctypes(X, W, quant_state)
+            dst = out if out.numel() == result.numel() else out[: result.shape[0]]
+            dst.copy_(result.view(dst.shape))
+            return out
         device = W.device
         CUDA_STREAM = c_void_p(_gpu_getCurrentRawStream(device.index))
 
