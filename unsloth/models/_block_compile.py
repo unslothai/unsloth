@@ -669,6 +669,10 @@ _PACKED_GRAPHS = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_PACKED", "1").strip().
     "no",
     "off",
 )
+# Hugging Face blocks (Gemma 3, ...): bucketed packed rows whose traced attention runs flash varlen take graphs.
+_HF_PACKED_GRAPHS = os.environ.get(
+    "UNSLOTH_BLOCK_CUDAGRAPHS_HF_PACKED", "1"
+).strip().lower() not in ("0", "false", "no", "off")
 _PACK_PADDED = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_PACK_PADDED", "0").strip().lower() in (
     "1",
     "true",
@@ -1253,8 +1257,67 @@ def _release_graph_pool():
     )
 
 
+# Block calls outside training steps (the trainer's packed-row self-check, 44 tokens, no bucket) never decide
+# CUDA graphs: they run compiled without graphs and leave auto mode probing (forced mode on).
+_AUTO_QUIET = [0]
+
+
+@contextlib.contextmanager
+def graphs_quiet():
+    _AUTO_QUIET[0] += 1
+    try:
+        yield
+    finally:
+        _AUTO_QUIET[0] -= 1
+
+
+_HF_FLASH_KWARGS = ("cu_seq_lens_q", "cu_seq_lens_k", "max_length_q", "max_length_k")
+
+
+def _hf_static_varlen(layer, hidden_states, kwargs):
+    """A Hugging Face block's bucketed packed row: its static varlen inputs join the kwargs before the trial,
+    the graph decision and the graph key (the compiled region gets them in _run otherwise)."""
+    if not (_PACKED_GRAPHS and _HF_PACKED_GRAPHS):
+        return kwargs
+    module = sys.modules.get(_PACKED_MODULE)
+    static = getattr(module, "block_varlen_static", None)
+    if static is None or getattr(module, "BLOCK_VARLEN_KWARG", None) != _HF_VARLEN_KWARG:
+        return kwargs
+    try:
+        varlen = module.block_varlen_kwargs(layer, hidden_states, kwargs)
+    except Exception:
+        return kwargs
+    if varlen is None:
+        return kwargs
+    if not static(varlen) or any(
+        getattr(layer, name, None) is not None for name in ("linear_attn", "mamba", "mixer")
+    ):
+        # What _run would add: joined here once instead of looked up again per call.
+        return {**kwargs, _HF_VARLEN_KWARG: varlen}
+    # The collator's flash kwargs (per-document lengths, shapes change per layout) are read only by flash
+    # attention; this layer runs sdpa / flex, whose static row reads the varlen inputs above instead.
+    out = {k: v for k, v in kwargs.items() if k not in _HF_FLASH_KWARGS}
+    out[_HF_VARLEN_KWARG] = varlen
+    return out
+
+
+def _hf_packed_graphable(kwargs):
+    """A Hugging Face block's packed row laid out statically by hf_packed_attention (packed_seq_lengths stays for
+    the attention wrapper's dtype handling; the traced flash varlen reads only the static cu_seqlens)."""
+    static = getattr(sys.modules.get(_PACKED_MODULE), "block_varlen_static", None)
+    return (
+        _PACKED_GRAPHS
+        and _HF_PACKED_GRAPHS
+        and static is not None
+        and static(kwargs.get(_HF_VARLEN_KWARG))
+        and all(kwargs.get(k) is None for k in ("cu_seq_lens_q", "cu_seq_lens_k", "cu_seqlens"))
+    )
+
+
 def _packed_graphable(kwargs):
     """Packed row laid out statically by prepare_packed_block: its graphs are recorded once per bucket."""
+    if kwargs.get(_HF_VARLEN_KWARG) is not None:
+        return _hf_packed_graphable(kwargs)
     prepared = kwargs.get(_PACKED_BLOCK_KWARG)
     if (
         not _PACKED_GRAPHS
@@ -1271,6 +1334,8 @@ def _packed_graphable(kwargs):
 def _graph_key(hidden_states, kwargs):
     shape = tuple(hidden_states.shape)
     prepared = kwargs.get(_PACKED_BLOCK_KWARG)
+    if prepared is None:
+        prepared = kwargs.get(_HF_VARLEN_KWARG)
     if isinstance(prepared, tuple) and len(prepared) == 2 and isinstance(prepared[0], torch.Tensor):
         return shape + (prepared[0].shape[0],)
     return shape
@@ -1281,6 +1346,7 @@ def _packed_kwargs(kwargs):
     return (
         get("packed_seq_lengths") is not None
         or get(_PACKED_BLOCK_KWARG) is not None
+        or get(_HF_VARLEN_KWARG) is not None
         or get("cu_seq_lens_q") is not None
         or get("cu_seq_lens_k") is not None
         or get("cu_seqlens") is not None
@@ -2599,7 +2665,7 @@ def _auto_call_reason(layer, hidden_states, args, kwargs):
         return why
     if _graphs_unsafe_int8(layer, note = False):
         return "8-bit layer"
-    if _flex_block_mask_call(args, kwargs, note = False):
+    if _flex_block_mask_call(args, kwargs, note = False) and not _hf_packed_graphable(kwargs):
         return "flex attention"
     return None
 
@@ -4328,6 +4394,8 @@ _IN_COMPILED_REGION = [False]
 _PACKED_MODULE = "unsloth.utils.hf_packed_attention"
 _DISPATCH_MODULE = "unsloth.utils.attention_dispatch"
 _PACKED_BLOCK_KWARG = "_unsloth_packed_varlen"
+# hf_packed_attention.BLOCK_VARLEN_KWARG: a Hugging Face block's packed row prepared for its traced attention.
+_HF_VARLEN_KWARG = "_unsloth_block_varlen"
 _NO_PACKED = [False]
 _OFF, _FULL, _SPLIT = 0, 1, 2
 _DEMOTION = (_FULL, _SPLIT, _OFF)
@@ -4945,6 +5013,7 @@ def _wrap(
                 takes_kwargs
                 and packed_module is not None
                 and kwargs.get("packed_seq_lengths") is not None
+                and _HF_VARLEN_KWARG not in kwargs
             ):
                 varlen = packed_module.block_varlen_kwargs(self, hidden_states, kwargs)
                 if varlen is not None:
@@ -4953,6 +5022,10 @@ def _wrap(
             scratch = capture_scratch(owner = self) if scratch_takes_owner else capture_scratch()
             with scratch, _no_ddp_graph_split():
                 use_graphs = graphs
+                if _AUTO_QUIET[0]:
+                    # A setup check (tiny packed rows no bucket covers): compiled, no graphs, no verdict.
+                    region = fast(kwargs) if plain is compiled else plain
+                    return region(self, hidden_states, *args, **kwargs)
                 if auto and _CUDAGRAPH_STATE["auto"]["phase"] != "off":
                     verdict = _auto_observe(self, hidden_states, args, kwargs)
                     if verdict == "measure":
@@ -4975,7 +5048,12 @@ def _wrap(
                         else:
                             graph_shapes.add(shape)
                 # Before the graphs_off read: the observer may set or clear it for this block.
-                flex = use_graphs and _note_block_mask_call(self, args, kwargs)
+                # A static packed row's traced attention runs flash varlen, not flex: its BlockMask is unused.
+                flex = (
+                    use_graphs
+                    and not _hf_packed_graphable(kwargs)
+                    and _note_block_mask_call(self, args, kwargs)
+                )
                 side = use_graphs and _grad_side_inputs(args, kwargs)
                 ddp_run = auto and bool(_CUDAGRAPH_STATE["auto"]["ddp"])
                 if side and ddp_run:
@@ -5091,6 +5169,16 @@ def _wrap(
                 stock = True
             else:
                 kwargs = prepared
+        elif (
+            not stock
+            and not tracing
+            and takes_kwargs
+            and kwargs.get("packed_seq_lengths") is not None
+            and _HF_VARLEN_KWARG not in kwargs
+        ):
+            kwargs = _hf_static_varlen(self, hidden_states, kwargs)
+        if stock and _AUTO_QUIET[0]:
+            return original(self, hidden_states, *args, **kwargs)
         if stock:
             phase = _CUDAGRAPH_STATE["auto"]["phase"] if auto else None
             ddp_session = auto and _CUDAGRAPH_STATE["auto"]["ddp"]

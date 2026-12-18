@@ -6244,12 +6244,19 @@ def _packing_honored(
                 return value.float()
         return (out[0] if isinstance(out, (tuple, list)) else out).float()
 
+    # Its packed rows fit no CUDA graph bucket: they must not decide block graphs for training.
+    import contextlib
+    import sys
+
+    block_compile = sys.modules.get("unsloth.models._block_compile")
+    quiet = getattr(block_compile, "graphs_quiet", contextlib.nullcontext)
     try:
         arange = lambda n: torch.arange(n, device = device)[None]
-        packed = hidden(ids, torch.cat([arange(first), arange(second)], dim = 1), [first, second])
-        packed = packed[0, first:]
-        alone = hidden(ids[:, first:], arange(second), [second])[0]
-        crossed = hidden(ids, arange(first + second), [first + second])[0, first:]
+        with quiet():
+            packed = hidden(ids, torch.cat([arange(first), arange(second)], dim = 1), [first, second])
+            packed = packed[0, first:]
+            alone = hidden(ids[:, first:], arange(second), [second])[0]
+            crossed = hidden(ids, arange(first + second), [first + second])[0, first:]
     finally:
         # Through train(), not only the flag: Int4PackedLinear syncs its quant_state there and
         # PreTrainedModel re-kernelizes under use_kernels. modules() is parent-first, so the children's
