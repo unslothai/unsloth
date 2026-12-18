@@ -50,17 +50,16 @@ interface SignInAttempt {
 interface SignInPopup {
   window: Window;
   frame?: HTMLIFrameElement;
-  custom: boolean;
 }
 
 function openPlaceholderPopup(title: string, connectorId?: string): SignInPopup | null {
   if (isTauri) return null;
   const left = Math.max(0, window.screenX + (window.outerWidth - POPUP_WIDTH) / 2);
   const top = Math.max(0, window.screenY + (window.outerHeight - POPUP_HEIGHT) / 2);
-  // Chromium cannot close a cross-origin popup whose opener was severed, so Notion and custom apps keep a sandboxed iframe as opener.
+  // Keep Notion's cancellable frame. Custom providers may set COOP, which blocks
+  // navigation in popups that inherit sandbox flags from an iframe.
   let frame: HTMLIFrameElement | undefined;
-  const custom = connectorId === "custom";
-  if (custom || connectorId === "notion") {
+  if (connectorId === "notion") {
     frame = document.createElement("iframe");
     frame.hidden = true;
     frame.setAttribute("sandbox", "allow-popups allow-scripts allow-same-origin allow-forms");
@@ -79,12 +78,12 @@ function openPlaceholderPopup(title: string, connectorId?: string): SignInPopup 
   if (!frame) popup.opener = null;
   popup.document.title = title;
   popup.document.body.textContent = title;
-  return { window: popup, frame, custom };
+  return { window: popup, frame };
 }
 
 function navigatePopup(popup: SignInPopup, url: string): void {
   const target = new URL(url);
-  if (!popup.custom && (target.origin !== "https://mcp.notion.com" || target.pathname !== "/authorize")) {
+  if (popup.frame && (target.origin !== "https://mcp.notion.com" || target.pathname !== "/authorize")) {
     popup.window.opener = null;
   }
   popup.window.location.href = url;
