@@ -15696,6 +15696,7 @@ def _gguf_runtime_bytes(
                     flash_attn = flash_attn,
                     n_parallel = slots,
                     swa_full = swa_full,
+                    kv_unified = kv_unified,
                 )
             )
         if compute <= 0:
