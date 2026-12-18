@@ -282,6 +282,7 @@ def load_h3_image_rdna_transformer(
             dense_prefixes = () if keep_conditioning_quant else CONDITIONING_PREFIXES,
             log = lambda level, message: _log(logger, level, message),
             logger = logger,
+            share_upload = True,
         )
         if built is None:
             return None
@@ -315,6 +316,7 @@ def read_hosted_rdna_linears(
     dense_prefixes: tuple = (),
     log: Any,
     logger: Any = None,
+    share_upload: bool = False,
 ) -> Optional[tuple]:
     """Fill the empty (meta) ``model`` from the hosted INT8-ConvRot safetensors at ``path`` with plain ``safetensors``:
     each quantised Linear becomes a native W8A8 Linear over the stored codes and float32 row scales (no copy, nothing
@@ -411,6 +413,9 @@ def read_hosted_rdna_linears(
     if any(t.device.type == "meta" for t in (*model.parameters(), *model.buffers())):
         log("warning", "hosted INT8-ConvRot DiT left meta tensors; not used")
         return None
+    if share_upload and dev.type != "cpu":
+        from .diffusion_minimax_h3_image import _share_h3_image_mapped_weights
+        _share_h3_image_mapped_weights([model], logger, label = "diffusion.h3_image_dit")
     with fast_upload([model], dev, logger = logger):
         model = model.to(dev)
     model.eval()
