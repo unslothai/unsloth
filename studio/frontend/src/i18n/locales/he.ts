@@ -2108,6 +2108,14 @@ export const he = {
           label: "הכתבה",
           description: "התחל או הפסק הכתבה בתיבת ההודעה",
         },
+        readLastReplyAloud: {
+          label: "הקראת התשובה האחרונה",
+          description: "הקראת התשובה האחרונה בקול, או עצירת ההקראה",
+        },
+        toggleAutoReadAloud: {
+          label: "הקראה אוטומטית",
+          description: "הפעלה או כיבוי של הקראת כל תשובה בקול",
+        },
         attachFiles: {
           label: "צרף תמונות וקבצים",
           description: "הוסף קובץ מצורף לתיבת ההודעה",
@@ -7931,6 +7939,9 @@ export const he = {
   },
   messageActions: {
     label: "פעולות בהודעה",
+    autoReadOn: "התשובות יוקראו בקול",
+    autoReadOff: "התשובות לא יוקראו בקול",
+    nothingToRead: "עדיין אין תשובה להקראה",
     copy: "העתקה",
     edit: "עריכה",
     editResponse: "ערוך תשובה",

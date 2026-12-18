@@ -2076,6 +2076,14 @@ export const fr = {
           label: "Dictée",
           description: "Démarrer ou arrêter la dictée dans la zone de saisie",
         },
+        readLastReplyAloud: {
+          label: "Lire la dernière réponse à voix haute",
+          description: "Lire la réponse la plus récente à voix haute, ou arrêter la lecture",
+        },
+        toggleAutoReadAloud: {
+          label: "Lecture automatique à voix haute",
+          description: "Activer ou désactiver la lecture à voix haute de chaque réponse",
+        },
         attachFiles: {
           label: "Joindre photos et fichiers",
           description: "Ajouter une pièce jointe à la zone de saisie",
@@ -7959,6 +7967,9 @@ export const fr = {
   },
   messageActions: {
     label: "Actions du message",
+    autoReadOn: "Les réponses seront lues à voix haute",
+    autoReadOff: "Les réponses ne seront pas lues à voix haute",
+    nothingToRead: "Aucune réponse à lire pour l’instant",
     copy: "Copier",
     edit: "Modifier",
     editResponse: "Modifier la réponse",

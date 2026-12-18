@@ -2204,6 +2204,14 @@ export const cs = {
           label: "Diktování",
           description: "Spustit nebo zastavit diktování do pole zprávy",
         },
+        readLastReplyAloud: {
+          label: "Přečíst poslední odpověď nahlas",
+          description: "Přečte nejnovější odpověď nahlas, nebo čtení zastaví",
+        },
+        toggleAutoReadAloud: {
+          label: "Automatické předčítání",
+          description: "Zapne nebo vypne předčítání každé odpovědi",
+        },
         attachFiles: {
           label: "Připojit fotky a soubory",
           description: "Přidat přílohu do pole zprávy",
@@ -8277,6 +8285,9 @@ export const cs = {
   },
   messageActions: {
     label: "Akce se zprávou",
+    autoReadOn: "Odpovědi se budou předčítat",
+    autoReadOff: "Odpovědi se nebudou předčítat",
+    nothingToRead: "Zatím není žádná odpověď k přečtení",
     copy: "Kopírovat",
     edit: "Upravit",
     editResponse: "Upravit odpověď",

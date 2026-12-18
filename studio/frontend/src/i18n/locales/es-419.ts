@@ -2214,6 +2214,14 @@ export const es419 = {
           label: "Dictado",
           description: "Iniciar o detener el dictado en el redactor",
         },
+        readLastReplyAloud: {
+          label: "Leer en voz alta la última respuesta",
+          description: "Lee en voz alta la respuesta más reciente o detiene la lectura",
+        },
+        toggleAutoReadAloud: {
+          label: "Lectura automática en voz alta",
+          description: "Activa o desactiva la lectura en voz alta de cada respuesta",
+        },
         attachFiles: {
           label: "Adjuntar fotos y archivos",
           description: "Agregar un adjunto al redactor",
@@ -8360,6 +8368,9 @@ export const es419 = {
   },
   messageActions: {
     label: "Acciones del mensaje",
+    autoReadOn: "Las respuestas se leerán en voz alta",
+    autoReadOff: "Las respuestas no se leerán en voz alta",
+    nothingToRead: "Aún no hay ninguna respuesta para leer",
     copy: "Copiar",
     edit: "Editar",
     editResponse: "Editar respuesta",

@@ -2112,6 +2112,14 @@ export const zhTW = {
           label: "聽寫",
           description: "開始或停止在輸入框中聽寫",
         },
+        readLastReplyAloud: {
+          label: "朗讀最新回覆",
+          description: "朗讀最新的回覆，或停止朗讀",
+        },
+        toggleAutoReadAloud: {
+          label: "自動朗讀",
+          description: "開啟或關閉每則回覆的朗讀",
+        },
         attachFiles: {
           label: "附加照片與檔案",
           description: "在輸入框中新增附件",
@@ -7873,6 +7881,9 @@ export const zhTW = {
   },
   messageActions: {
     label: "訊息動作",
+    autoReadOn: "將朗讀回覆",
+    autoReadOff: "不再朗讀回覆",
+    nothingToRead: "還沒有可朗讀的回覆",
     copy: "複製",
     edit: "編輯",
     editResponse: "編輯回應",

@@ -2075,6 +2075,14 @@ export const de = {
           label: "Diktat",
           description: "Diktat im Eingabefeld starten oder stoppen",
         },
+        readLastReplyAloud: {
+          label: "Letzte Antwort vorlesen",
+          description: "Die neueste Antwort vorlesen oder das Vorlesen stoppen",
+        },
+        toggleAutoReadAloud: {
+          label: "Automatisches Vorlesen",
+          description: "Vorlesen jeder Antwort ein- oder ausschalten",
+        },
         attachFiles: {
           label: "Fotos und Dateien anhängen",
           description: "Einen Anhang zum Eingabefeld hinzufügen",
@@ -7948,6 +7956,9 @@ export const de = {
   },
   messageActions: {
     label: "Nachrichtenaktionen",
+    autoReadOn: "Antworten werden vorgelesen",
+    autoReadOff: "Antworten werden nicht vorgelesen",
+    nothingToRead: "Noch keine Antwort zum Vorlesen",
     copy: "Kopieren",
     edit: "Bearbeiten",
     editResponse: "Antwort bearbeiten",

@@ -2065,6 +2065,14 @@ export const ar = {
           label: "الإملاء",
           description: "بدء الإملاء في مربع الكتابة أو إيقافه",
         },
+        readLastReplyAloud: {
+          label: "قراءة آخر رد بصوت عالٍ",
+          description: "قراءة أحدث رد بصوت عالٍ، أو إيقاف القراءة",
+        },
+        toggleAutoReadAloud: {
+          label: "القراءة التلقائية بصوت عالٍ",
+          description: "تشغيل أو إيقاف قراءة كل رد بصوت عالٍ",
+        },
         attachFiles: {
           label: "إرفاق صور وملفات",
           description: "إضافة مرفق إلى مربع الكتابة",
@@ -7845,6 +7853,9 @@ export const ar = {
   },
   messageActions: {
     label: "إجراءات الرسالة",
+    autoReadOn: "ستُقرأ الردود بصوت عالٍ",
+    autoReadOff: "لن تُقرأ الردود بصوت عالٍ",
+    nothingToRead: "لا يوجد رد لقراءته بعد",
     copy: "نسخ",
     edit: "تعديل",
     editResponse: "تعديل الرد",

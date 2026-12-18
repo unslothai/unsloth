@@ -2201,6 +2201,14 @@ export const id = {
           label: "Dikte",
           description: "Mulai atau hentikan dikte ke kolom pesan",
         },
+        readLastReplyAloud: {
+          label: "Bacakan balasan terakhir",
+          description: "Bacakan balasan terbaru, atau hentikan pembacaan",
+        },
+        toggleAutoReadAloud: {
+          label: "Bacakan otomatis",
+          description: "Aktifkan atau nonaktifkan pembacaan setiap balasan",
+        },
         attachFiles: {
           label: "Lampirkan foto dan file",
           description: "Tambahkan lampiran ke kolom pesan",
@@ -8262,6 +8270,9 @@ export const id = {
   },
   messageActions: {
     label: "Tindakan pesan",
+    autoReadOn: "Balasan akan dibacakan",
+    autoReadOff: "Balasan tidak akan dibacakan",
+    nothingToRead: "Belum ada balasan untuk dibacakan",
     copy: "Salin",
     edit: "Edit",
     editResponse: "Edit respons",

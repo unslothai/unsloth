@@ -2053,6 +2053,14 @@ export const ko = {
           label: "받아쓰기",
           description: "입력창 받아쓰기를 시작하거나 중지합니다",
         },
+        readLastReplyAloud: {
+          label: "마지막 답변 읽어 주기",
+          description: "최신 답변을 소리 내어 읽거나 읽기를 멈춥니다",
+        },
+        toggleAutoReadAloud: {
+          label: "자동 읽어 주기",
+          description: "각 답변을 소리 내어 읽기를 켜거나 끕니다",
+        },
         attachFiles: {
           label: "사진 및 파일 첨부",
           description: "입력창에 첨부 파일을 추가합니다",
@@ -7799,6 +7807,9 @@ export const ko = {
   },
   messageActions: {
     label: "메시지 작업",
+    autoReadOn: "답변을 소리 내어 읽어 줍니다",
+    autoReadOff: "답변을 소리 내어 읽지 않습니다",
+    nothingToRead: "아직 읽을 답변이 없습니다",
     copy: "복사",
     edit: "편집",
     editResponse: "응답 편집",

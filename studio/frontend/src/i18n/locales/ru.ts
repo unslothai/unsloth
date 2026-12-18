@@ -2069,6 +2069,14 @@ export const ru = {
           label: "Диктовка",
           description: "Начать или остановить диктовку в поле ввода",
         },
+        readLastReplyAloud: {
+          label: "Прочитать последний ответ вслух",
+          description: "Прочитать вслух самый новый ответ или остановить чтение",
+        },
+        toggleAutoReadAloud: {
+          label: "Автоматическое чтение вслух",
+          description: "Включить или выключить чтение вслух каждого ответа",
+        },
         attachFiles: {
           label: "Прикрепить фото и файлы",
           description: "Добавить вложение в поле ввода",
@@ -7887,6 +7895,9 @@ export const ru = {
   },
   messageActions: {
     label: "Действия с сообщением",
+    autoReadOn: "Ответы будут читаться вслух",
+    autoReadOff: "Ответы не будут читаться вслух",
+    nothingToRead: "Пока нет ответа для чтения",
     copy: "Копировать",
     edit: "Изменить",
     editResponse: "Изменить ответ",

@@ -2219,6 +2219,14 @@ export const nl = {
           label: "Dicteren",
           description: "Dicteren in het invoerveld starten of stoppen",
         },
+        readLastReplyAloud: {
+          label: "Laatste antwoord voorlezen",
+          description: "Het nieuwste antwoord voorlezen of het voorlezen stoppen",
+        },
+        toggleAutoReadAloud: {
+          label: "Automatisch voorlezen",
+          description: "Het voorlezen van elk antwoord in- of uitschakelen",
+        },
         attachFiles: {
           label: "Foto's en bestanden bijvoegen",
           description: "Een bijlage aan het invoerveld toevoegen",
@@ -8327,6 +8335,9 @@ export const nl = {
   },
   messageActions: {
     label: "Berichtacties",
+    autoReadOn: "Antwoorden worden voorgelezen",
+    autoReadOff: "Antwoorden worden niet voorgelezen",
+    nothingToRead: "Nog geen antwoord om voor te lezen",
     copy: "Kopiëren",
     edit: "Bewerken",
     editResponse: "Antwoord bewerken",

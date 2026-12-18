@@ -2144,6 +2144,14 @@ export const sv = {
           label: "Diktering",
           description: "Starta eller stoppa diktering i skrivfältet",
         },
+        readLastReplyAloud: {
+          label: "Läs upp senaste svaret",
+          description: "Läs upp det senaste svaret eller stoppa uppläsningen",
+        },
+        toggleAutoReadAloud: {
+          label: "Automatisk uppläsning",
+          description: "Slå på eller av uppläsning av varje svar",
+        },
         attachFiles: {
           label: "Bifoga foton och filer",
           description: "Lägg till en bilaga i skrivfältet",
@@ -8103,6 +8111,9 @@ export const sv = {
   },
   messageActions: {
     label: "Meddelandeåtgärder",
+    autoReadOn: "Svaren läses upp",
+    autoReadOff: "Svaren läses inte upp",
+    nothingToRead: "Inget svar att läsa upp än",
     copy: "Kopiera",
     edit: "Redigera",
     editResponse: "Redigera svar",

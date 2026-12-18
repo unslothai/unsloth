@@ -2068,6 +2068,14 @@ export const hi = {
           label: "श्रुतलेख",
           description: "लिखने के बॉक्स में श्रुतलेख शुरू या बंद करें",
         },
+        readLastReplyAloud: {
+          label: "आख़िरी जवाब पढ़कर सुनाएँ",
+          description: "सबसे नया जवाब पढ़कर सुनाएँ, या पढ़ना रोकें",
+        },
+        toggleAutoReadAloud: {
+          label: "अपने-आप पढ़कर सुनाना",
+          description: "हर जवाब को पढ़कर सुनाना चालू या बंद करें",
+        },
         attachFiles: {
           label: "फ़ोटो और फ़ाइलें संलग्न करें",
           description: "लिखने के बॉक्स में अनुलग्नक जोड़ें",
@@ -7862,6 +7870,9 @@ export const hi = {
   },
   messageActions: {
     label: "संदेश की कार्रवाइयाँ",
+    autoReadOn: "जवाब पढ़कर सुनाए जाएँगे",
+    autoReadOff: "जवाब पढ़कर नहीं सुनाए जाएँगे",
+    nothingToRead: "पढ़कर सुनाने के लिए अभी कोई जवाब नहीं है",
     copy: "कॉपी करें",
     edit: "संपादित करें",
     editResponse: "उत्तर संपादित करें",
