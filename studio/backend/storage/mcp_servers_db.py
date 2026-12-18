@@ -232,8 +232,16 @@ MANAGED_MCP_IDS = frozenset({"blender", "unity", "unreal", "godot", "figma", "ro
 def approval_identity(row: dict) -> bytes:
     """Bind an approval to a destination and grant. Access-token refresh keeps the grant."""
     fields = (
-        "id", "url", "headers_json", "use_oauth", "oauth_session", "oauth_flow",
-        "connector_id", "oauth_client_id", "oauth_client_secret", "oauth_callback_host",
+        "id",
+        "url",
+        "headers_json",
+        "use_oauth",
+        "oauth_session",
+        "oauth_flow",
+        "connector_id",
+        "oauth_client_id",
+        "oauth_client_secret",
+        "oauth_callback_host",
         "slack_permissions",
     )
     return hashlib.sha256(json.dumps([row.get(field) for field in fields]).encode()).digest()

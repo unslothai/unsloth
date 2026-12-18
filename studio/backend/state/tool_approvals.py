@@ -179,7 +179,6 @@ def google_approval_preview(approval_id, session_id):
 
 def _current_connection(key: str) -> bytes:
     from storage import mcp_servers_db
-
     try:
         row = mcp_servers_db.get_server_for_tool(key)
     except sqlite3.Error:
