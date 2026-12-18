@@ -4626,9 +4626,7 @@ def test_layer_major_sees_the_block_compiled_forward_as_compiled(monkeypatch):
 
 
 def test_gemma4_router_padded_mask_does_not_guard_on_the_window(monkeypatch):
-    """A padded batch (both band flags False) must not split the dynamic length at the window:
-    the `S <= window` test used to run before the flag, so the first batch on the other side of
-    the window recompiled every sliding block (a 30-150 s stall on Gemma-4 unpacked SFT)."""
+    """A padded batch (both band flags False) must not split the dynamic length at the window."""
     M = _load()
     from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
     import torch._dynamo

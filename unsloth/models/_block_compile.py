@@ -4247,9 +4247,7 @@ def _gemma4_router_hook():
         ):
             window = kwargs.get("sliding_window", None) or getattr(module, "sliding_window", None)
             causal = is_causal if is_causal is not None else getattr(module, "is_causal", True)
-            # Mask flags before the length tests: a symbolic `S <= window` guard taken while the flag
-            # already declines would split the dynamic length range and recompile the block (a 30-150 s
-            # stall on the first batch on the other side of the window, padded batches included).
+            # Flags first: an `S <= window` guard on a declined flag splits the length (recompile).
             if (
                 window
                 and (
