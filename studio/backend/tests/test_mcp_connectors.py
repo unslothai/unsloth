@@ -1717,6 +1717,38 @@ def test_bot_delivery_mode_and_refusal_change_the_inventory(provider_api, monkey
     assert refresh().tool_count == 3 and not mcp_client.probe_refusal(row.id)
 
 
+@pytest.mark.parametrize("refused", [True, False])
+def test_refresh_cannot_overwrite_a_replacement_after_the_worker_returns(
+    studio, monkeypatch, refused
+):
+    server_id = _add(display_name = "Open", url = "https://open.example/mcp").id
+    row = mcp_servers_db.get_server(server_id)
+    mcp_client.cache_tools(server_id, [{"name": "old"}])
+    replacement = [{"name": "replacement"}]
+
+    async def discover(server):
+        if refused:
+            raise mcp_client.McpAccessRefused(401)
+        return [{"name": "stale"}]
+
+    to_thread = asyncio.to_thread
+
+    async def replace_before_resume(fn, *args):
+        result = await to_thread(fn, *args)
+        # Interleave the edit between the worker finishing and the coroutine resuming.
+        mcp_servers_db.update_server(server_id, {"headers_json": '{"Authorization":"new"}'})
+        mcp_client.invalidate_tool_cache(server_id)
+        mcp_client.cache_tools(server_id, replacement)
+        return result
+
+    monkeypatch.setattr(tools_module, "_discover_mcp_tools", discover)
+    monkeypatch.setattr(asyncio, "to_thread", replace_before_resume)
+    asyncio.run(tools_module._refresh_mcp_tools(row))
+    assert mcp_client.get_cached_tools(server_id) == replacement
+    assert not mcp_client.probe_refusal(server_id)
+    assert not mcp_client.in_failure_cooloff(server_id)
+
+
 def test_late_bot_refusal_keeps_the_replacement_inventory(studio, monkeypatch):
     from core.inference.mcp_providers import _Telegram
     from .fixtures.mcp_provider_api import TELEGRAM_TOKEN

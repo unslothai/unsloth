@@ -100,6 +100,7 @@ from core.inference.mcp_client import (
     TOOL_CACHE_INVALIDATING_FIELDS,
     _drop_forged_ui_sentinels,
     cache_tools,
+    commit_tool_refresh,
     call_tool_sync,
     get_cached_resources,
     get_cached_tools,
@@ -15665,21 +15666,10 @@ async def _refresh_mcp_tools(server: dict) -> None:
             server.get("display_name") or server["id"],
             exc,
         )
-        if isinstance(exc, McpAccessRefused):
-            fresh = await asyncio.to_thread(mcp_servers_db.get_server, server["id"])
-            if fresh and all(fresh.get(k) == server.get(k) for k in TOOL_CACHE_INVALIDATING_FIELDS):
-                record_probe_failure(server["id"], bool(server.get("use_oauth")), exc)
-        return
-    fresh = await asyncio.to_thread(mcp_servers_db.get_server, server["id"])
-    if (
-        fresh is None
-        or any(fresh.get(k) != server.get(k) for k in TOOL_CACHE_INVALIDATING_FIELDS)
-        # Signed out or edited while this ran: that eviction wins.
-        or get_cached_tools(server["id"]) is None
-        or not getattr(payload, "complete", True)
-    ):
-        return
-    cache_tools(server["id"], payload)
+        if not isinstance(exc, McpAccessRefused):
+            return
+        payload = exc
+    await asyncio.to_thread(commit_tool_refresh, server, payload)
 
 
 async def get_enabled_mcp_tools(

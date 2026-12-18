@@ -2744,17 +2744,24 @@ def cache_tools(server_id: str, tools: list[dict]) -> None:
         record_probe_failure(server_id, tools.use_oauth)
 
 
-def record_bot_refusal(server: dict, error: BotTokenRefused) -> None:
+def commit_tool_refresh(server: dict, result: list[dict] | McpAccessRefused) -> None:
+    """Commit a background result only while its connection is still current."""
     from storage import mcp_servers_db
 
-    # Edits invalidate the cache after committing. Hold the same lock from the
-    # credential check through eviction so a replacement always wins.
+    # Edits invalidate after committing. Keep both the read and the cache write
+    # inside the lock, without yielding to the event loop between them.
+    server_id = server["id"]
     with _tool_cache_lock:
-        current = mcp_servers_db.get_server(server["id"])
-        if current and all(
-            current.get(k) == server.get(k) for k in ("url", "use_oauth", "headers_json")
+        current = mcp_servers_db.get_server(server_id)
+        if current is None or any(
+            current.get(k) != server.get(k) for k in TOOL_CACHE_INVALIDATING_FIELDS
         ):
-            record_probe_failure(server["id"], False, error)
+            return
+        if isinstance(result, McpAccessRefused):
+            record_probe_failure(server_id, bool(server.get("use_oauth")), result)
+        elif get_cached_tools(server_id) is not None and getattr(result, "complete", True):
+            # A sign-out or eviction while discovery ran must win.
+            cache_tools(server_id, result)
 
 
 def record_probe_failure(
