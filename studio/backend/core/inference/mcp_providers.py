@@ -325,7 +325,8 @@ def _discord_tools(api, read):
         limit: int = 20,
         before: str = "",
     ):
-        """Read recent Discord messages, newest first. Pass the oldest message ID as before for older messages."""
+        """Read recent Discord messages, newest first. For older messages, pass the oldest
+        message ID or the before value from a page without text as before."""
         channel = _discord_id(channel_id)
         info = await api.request(f"/channels/{channel}")
         if not info.get("guild_id"):
@@ -335,8 +336,16 @@ def _discord_tools(api, read):
             params["before"] = _discord_id(before)
         rows = await api.request(f"/channels/{channel}/messages", params = params)
         if rows and not any(m.get("content") for m in rows):
+            # Attachment-only and content-restricted pages still have usable message IDs.
+            attachments = sum(len(m.get("attachments") or []) for m in rows)
+            notice = "No text available."
+            if not attachments:
+                notice += " Check Message Content Intent and Read Message History."
             return {
-                "notice": "No text available. Check Message Content Intent and Read Message History."
+                "notice": notice,
+                "message_count": len(rows),
+                "visible_attachments": attachments,
+                "before": rows[-1]["id"],
             }
         return [
             {**_pick(m, "id timestamp content"), "author": m["author"]["username"]} for m in rows
