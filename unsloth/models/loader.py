@@ -1669,12 +1669,16 @@ def _auto_bf16_lora_choice(
 
 def _lora_free_bytes(device, distributed):
     """Free memory on device for the bfloat16 choice. Under DDP / FSDP every rank must pick the same dtype, so it is
-    the device total minus this process's own allocations (equal across ranks loading one model on one GPU model),
-    not mem_get_info's free figure, which other processes move per rank."""
-    free, total = torch.cuda.mem_get_info(device)
+    the smallest visible card's total minus this process's own allocations (equal across ranks loading one model,
+    mixed cards included, as SUPPORTS_BFLOAT16 keeps the weakest card), not mem_get_info's free figure, which other
+    processes move per rank."""
     if distributed:
+        total = min(
+            torch.cuda.get_device_properties(index).total_memory
+            for index in range(torch.cuda.device_count())
+        )
         return total - torch.cuda.memory_allocated(device)
-    return free
+    return torch.cuda.mem_get_info(device)[0]
 
 
 def _auto_lora_dtype(model):
