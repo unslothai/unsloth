@@ -53,3 +53,11 @@ export function hubAutoLoadStillWanted(
     pick.intent === now.intent
   );
 }
+
+/** Deleting a held pick's repo drops it: replaying would download the deleted files again. */
+export function heldPickAfterDelete<T extends { selection: { id: string } }>(
+  held: T | null,
+  deletedRepoId: string,
+): T | null {
+  return held && normalizeModelRef(held.selection.id) === normalizeModelRef(deletedRepoId) ? null : held;
+}

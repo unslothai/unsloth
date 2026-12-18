@@ -116,6 +116,7 @@ import { getDiffusionStatus } from "@/features/images/api";
 // eslint-disable-next-line no-restricted-imports
 import { getVideoStatus } from "@/features/video/api";
 import {
+  subscribeModelDeleted,
   subscribeModelEjected,
   subscribeModelLifecycle,
 } from "@/lib/model-lifecycle-events";
@@ -366,6 +367,7 @@ import { isCoalescedHistoryEvent } from "./utils/chat-history-revision";
 import { persistChatModelSelection } from "./utils/chat-model-selection-persistence";
 import {
   followDraftSave,
+  heldPickAfterDelete,
   hubAutoLoadChatKey,
   hubAutoLoadStillWanted,
 } from "./utils/hub-auto-load-chat";
@@ -4254,6 +4256,13 @@ export function ChatPage({
   );
   // Finished while Chat was hidden: decided on the next show, and loaded only in the chat that picked it.
   const heldHubAutoLoadRef = useRef<PendingHubAutoLoad | null>(null);
+  useEffect(
+    () =>
+      subscribeModelDeleted((repoId) => {
+        heldHubAutoLoadRef.current = heldPickAfterDelete(heldHubAutoLoadRef.current, repoId);
+      }),
+    [],
+  );
   useEffect(() => {
     const held = heldHubAutoLoadRef.current;
     if (!active || !held) return;

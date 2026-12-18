@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   followDraftSave,
+  heldPickAfterDelete,
   hubAutoLoadChatKey,
   hubAutoLoadStillWanted,
 } from "../src/features/chat/utils/hub-auto-load-chat.ts";
@@ -83,4 +84,11 @@ test("a held pick yields to any later selection, the API page's included", () =>
   assert.equal(hubAutoLoadStillWanted(pick, { ...now, intent: 4 }), false);
   assert.equal(hubAutoLoadStillWanted(pick, { ...now, ggufVariant: "Q8_0" }), false);
   assert.equal(hubAutoLoadStillWanted(pick, { ...now, checkpoint: "other/model" }), false);
+});
+
+test("deleting the held pick's repo drops it, other deletions keep it", () => {
+  const held = { selection: { id: "unsloth/Qwen3-0.6B-GGUF" } };
+  assert.equal(heldPickAfterDelete(held, "unsloth/qwen3-0.6b-gguf"), null);
+  assert.equal(heldPickAfterDelete(held, "unsloth/other-GGUF"), held);
+  assert.equal(heldPickAfterDelete(null, "unsloth/Qwen3-0.6B-GGUF"), null);
 });
