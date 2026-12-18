@@ -99,18 +99,30 @@ test("a file input click delivers the native pick as input + change", async () =
   assert.equal(input.nativeClicks, 1);
 });
 
-test("cancelling or a read failure fires cancel and leaves files untouched", async () => {
+test("cancel fires cancel; unreadable files are reported and skipped", async () => {
   const cancelled = setup(null);
   cancelled.input.showPicker();
   await settle();
   assert.deepEqual(cancelled.events, ["cancel"]);
 
-  const failed = setup([file("t1", "a.png"), file("t2", "b.png")], { t1: "a" });
-  failed.input.click();
+  const partial = setup(
+    [file("t1", "a.png"), file("t2", "b.png"), file("t3", "c.png")],
+    { t1: "a" },
+  );
+  partial.input.click();
   await settle();
-  assert.deepEqual(failed.events, ["cancel"]);
-  assert.deepEqual(failed.calls.errors, ["gone t2"]);
-  assert.equal(failed.input.files, null);
+  assert.deepEqual(partial.events, ["input", "change"]);
+  assert.deepEqual(partial.calls.errors, ["gone t2 (+1 more)"]);
+  assert.deepEqual(
+    partial.input.files?.map((f) => f.name),
+    ["a.png"],
+  );
+
+  const none = setup([file("t1", "a.png")]);
+  none.input.click();
+  await settle();
+  assert.deepEqual(none.events, ["cancel"]);
+  assert.equal(none.input.files, null);
 });
 
 test("real clicks on a file input are taken over; other and disabled inputs are not", async () => {

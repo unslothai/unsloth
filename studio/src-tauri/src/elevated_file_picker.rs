@@ -156,7 +156,7 @@ impl ElevatedPickRegistry {
             files.push(PickedFile {
                 token: token.clone(),
                 name: display_name(&picked),
-                mime_type: attachment_mime_type(&path).unwrap_or(""),
+                mime_type: mime_type(&path),
                 last_modified_ms: modified_ms(&metadata),
                 relative_path,
             });
@@ -183,6 +183,21 @@ impl ElevatedPickRegistry {
             Some(entry) if entry.expires > Instant::now() => Ok(entry),
             _ => Err("That file is no longer available. Choose it again.".to_string()),
         }
+    }
+}
+
+// The chat table reads SVG as text and lacks a few image types that image pickers check for.
+fn mime_type(path: &Path) -> &'static str {
+    let ext = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase);
+    match ext.as_deref() {
+        Some("svg") => "image/svg+xml",
+        Some("ico") => "image/x-icon",
+        Some("jfif") => "image/jpeg",
+        Some("apng") => "image/apng",
+        _ => attachment_mime_type(path).unwrap_or(""),
     }
 }
 

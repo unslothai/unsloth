@@ -46,19 +46,39 @@ export function installNativeFilePicker(
         input.dispatchEvent(new Event("cancel", { bubbles: true }));
         return;
       }
+      // A file that cannot be read (too large, changed) is reported and skipped, like a browser
+      // keeping the rest of a folder; the picker's own filter still runs on what arrives.
       const transfer = new DataTransfer();
+      const kept: PickedFile[] = [];
+      const failures: string[] = [];
       for (const file of picked) {
-        const bytes = await backend.read(file.token);
-        transfer.items.add(
-          new File([bytes], file.name, {
-            type: file.mimeType,
-            lastModified: file.lastModifiedMs,
-          }),
+        try {
+          const bytes = await backend.read(file.token);
+          transfer.items.add(
+            new File([bytes], file.name, {
+              type: file.mimeType,
+              lastModified: file.lastModifiedMs,
+            }),
+          );
+          kept.push(file);
+        } catch (error) {
+          failures.push(error instanceof Error ? error.message : String(error));
+        }
+      }
+      if (failures.length > 0) {
+        backend.reportError(
+          failures.length === 1
+            ? failures[0]
+            : `${failures[0]} (+${failures.length - 1} more)`,
         );
+      }
+      if (kept.length === 0) {
+        input.dispatchEvent(new Event("cancel", { bubbles: true }));
+        return;
       }
       input.files = transfer.files;
       // FileList hands back its own File objects, so the folder path is set on those.
-      picked.forEach((file, index) => {
+      kept.forEach((file, index) => {
         const held = input.files?.[index];
         if (file.relativePath && held) {
           Object.defineProperty(held, "webkitRelativePath", {
