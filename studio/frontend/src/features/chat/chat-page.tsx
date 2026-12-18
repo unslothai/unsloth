@@ -366,10 +366,10 @@ import {
 import { isCoalescedHistoryEvent } from "./utils/chat-history-revision";
 import { persistChatModelSelection } from "./utils/chat-model-selection-persistence";
 import {
-  followDraftSave,
   heldPickAfterDelete,
   hubAutoLoadChatKey,
   hubAutoLoadStillWanted,
+  stepShownDraft,
 } from "./utils/hub-auto-load-chat";
 import { attachmentsSample } from "./utils/pasted-text";
 import {
@@ -4071,9 +4071,14 @@ export function ChatPage({
   const hubPickChatRef = useRef<string | null>(null);
   const shownDraftRef = useRef<{ key: string; threadId: string | null } | null>(null);
   useEffect(() => {
-    hubPickChatRef.current = followDraftSave(hubPickChatRef.current, shownDraftRef.current, hubChatKey);
-    shownDraftRef.current = { key: hubChatKey, threadId: unroutedThreadId };
-  }, [hubChatKey, unroutedThreadId]);
+    const next = stepShownDraft(hubPickChatRef.current, shownDraftRef.current, {
+      key: hubChatKey,
+      threadId: unroutedThreadId,
+      active,
+    });
+    hubPickChatRef.current = next.pickKey;
+    shownDraftRef.current = next.shown;
+  }, [active, hubChatKey, unroutedThreadId]);
   // Remembered per saved chat, so a revisit after another project cannot adopt that project's files.
   if (projectChatShownId) {
     nativeAttachmentScopesByThread.current.set(

@@ -27,7 +27,7 @@ export function hubAutoLoadChatKey(
 /** A draft's first save routes it to `?thread=<id>`; a pick made in the draft moves with it. */
 export function followDraftSave(
   pickKey: string | null,
-  previous: { key: string; threadId: string | null } | null,
+  previous: ShownDraft | null,
   key: string,
 ): string | null {
   if (
@@ -40,6 +40,21 @@ export function followDraftSave(
     return key;
   }
   return pickKey;
+}
+
+type ShownDraft = { key: string; threadId: string | null };
+
+/** Draft-to-thread links are only read on screen: hidden, the open thread can be a chat Library is opening. */
+export function stepShownDraft(
+  pickKey: string | null,
+  shown: ShownDraft | null,
+  now: ShownDraft & { active: boolean },
+): { pickKey: string | null; shown: ShownDraft | null } {
+  if (!now.active) return { pickKey, shown };
+  return {
+    pickKey: followDraftSave(pickKey, shown, now.key),
+    shown: { key: now.key, threadId: now.threadId },
+  };
 }
 
 /** A held pick still applies only if its origin model is resident and no selection was made since, on any page. */

@@ -8,6 +8,7 @@ import {
   heldPickAfterDelete,
   hubAutoLoadChatKey,
   hubAutoLoadStillWanted,
+  stepShownDraft,
 } from "../src/features/chat/utils/hub-auto-load-chat.ts";
 
 const drafts = { implicitKey: "single:implicit:d1", projectNonce: "n1" };
@@ -91,4 +92,23 @@ test("deleting the held pick's repo drops it, other deletions keep it", () => {
   assert.equal(heldPickAfterDelete(held, "unsloth/qwen3-0.6b-gguf"), null);
   assert.equal(heldPickAfterDelete(held, "unsloth/other-GGUF"), held);
   assert.equal(heldPickAfterDelete(null, "unsloth/Qwen3-0.6B-GGUF"), null);
+});
+
+test("a thread seen only while Chat is hidden does not claim a draft's pick", () => {
+  const draft = key({ new: "x" });
+  // Picked in an unsent draft, then Chat is left.
+  let state = stepShownDraft(draft, null, { key: draft, threadId: null, active: true });
+  // Library opens chat b: the hidden page sees thread b under the draft's frozen route.
+  state = stepShownDraft(state.pickKey, state.shown, { key: draft, threadId: "b", active: false });
+  state = stepShownDraft(state.pickKey, state.shown, { key: "thread:b", threadId: null, active: true });
+  assert.equal(state.pickKey, draft);
+});
+
+test("a draft saved on screen still carries its pick across a hidden stretch", () => {
+  const draft = key({ new: "x" });
+  let state = stepShownDraft(draft, null, { key: draft, threadId: "t", active: true });
+  state = stepShownDraft(state.pickKey, state.shown, { key: draft, threadId: null, active: false });
+  state = stepShownDraft(state.pickKey, state.shown, { key: draft, threadId: "t", active: true });
+  state = stepShownDraft(state.pickKey, state.shown, { key: "thread:t", threadId: null, active: true });
+  assert.equal(state.pickKey, "thread:t");
 });
