@@ -224,7 +224,7 @@ def run_local_agent(
         "--output-format",
         "json",
         "--no-session-persistence",
-        # The full tool set (~16k tokens) fills a small window; plan mode is no write barrier, so read-only gets no writer.
+        # The full tool set (~20k tokens) fills a small window; plan mode is no write barrier, so read-only gets no writer.
         "--tools",
         "Read,Grep,Glob,ExitPlanMode"
         if read_only

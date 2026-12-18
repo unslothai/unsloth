@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""AUTO picks the int8 W8A8 transformer for FLUX.3 Klein on gfx1151 only (Krea-2 keeps bf16) (rdna_auto_w8a8).
+"""AUTO picks the int8 W8A8 transformer for FLUX.3 Klein and Z-Image on gfx1151 only (rdna_auto_w8a8); Krea-2's row
+also needs the resident build cache (test_diffusion_rdna_auto_w8a8_krea2_cached.py).
 
 AMD CI measured the explicit int8 W8A8 build faster than AUTO's bf16 transformer on gfx1151 Linux and Windows for both
 families. Every other arch, every other family and every non-ROCm host must resolve exactly as before. CPU only:
@@ -19,11 +20,10 @@ import core.inference.diffusion_native_quant as nq
 import core.inference.diffusion_transformer_quant as tq
 import core.inference.rocm_bf16 as rocm_bf16
 
-NEW = ("flux.3-klein",)
+NEW = ("flux.3-klein", "z-image")
 # families whose AUTO answer must not move anywhere
 UNCHANGED_NONE = (
     "flux.3-klein-base",
-    "z-image",
     "ltx-2.5",
     "minimax-h3-image",
     "wan2.2-5b",
@@ -148,7 +148,13 @@ def test_nvidia_and_cpu_never_take_the_rdna_auto_rows(monkeypatch, family):
 
 
 def test_auto_table_is_the_measured_set():
-    assert set(tq._FAMILY_RDNA_AUTO_W8A8) == {"qwen-image", "qwen-image-2.1", "flux.3-klein"}
+    assert set(tq._FAMILY_RDNA_AUTO_W8A8) == {
+        "qwen-image",
+        "qwen-image-2.1",
+        "flux.3-klein",
+        "z-image",
+        "krea-2",
+    }
     assert tq.RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY == frozenset(NEW)
     assert tq.RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY <= set(tq._FAMILY_RDNA_AUTO_W8A8)
 
@@ -159,12 +165,16 @@ def test_eager_tier_answers_do_not_move(monkeypatch):
     monkeypatch.setattr(tq, "_rdna_triton_w8a8_ready", lambda _t: True)
     assert tq.rdna_eager_w8a8_reason(_target(), "flux.3-klein") is not None
     assert tq.rdna_eager_w8a8_reason(_target(), "krea-2") is None
+    # Z-Image's explicit W8A8 is compiled only, so its new AUTO row adds no eager W8A8 tier
+    assert tq.rdna_eager_w8a8_reason(_target(), "z-image") is None
 
 
 @pytest.mark.parametrize("platform", ["linux", "win32"])
-def test_krea2_keeps_bf16_auto_on_gfx1151(monkeypatch, platform):
-    # no hosted int8 file: the W8A8 build quantises at load and lost the cold start (AMD CI Dec 13), so AUTO keeps bf16
+def test_krea2_auto_keeps_bf16_without_the_resident_build_cache(monkeypatch, platform):
+    # no hosted int8 file: the W8A8 build quantises at load, which lost the cold start (AMD CI Dec 13) on every load
+    # while no cache served it back, so a disabled resident cache keeps bf16
     _rocm(monkeypatch, platform = platform)
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_NATIVE_CACHE_RESIDENT", "0")
     assert tq.rdna_auto_w8a8_reason(_target(), "krea-2") is None
     assert tq.rdna_explicit_w8a8_reason(_target(), "krea-2") is not None
 

@@ -7,8 +7,56 @@ import {
 } from "@/features/images/api";
 import { notifyModelEjected } from "@/lib/model-lifecycle-events";
 import { toast } from "@/lib/toast";
-import { localMediaReadyFromStatus } from "./stores/chat-runtime-store";
-import { useCreateImageStore } from "./stores/create-image-store";
+import { getFullAccessAllowed } from "@/features/auth/login-client";
+import { isAccountOwner } from "@/features/auth/account-session";
+import { localMediaReadyFromStatus, useChatRuntimeStore } from "./stores/chat-runtime-store";
+import { generatorName, useCreateImageConfirmStore, useCreateImageStore } from "./stores/create-image-store";
+
+let preparing = 0;
+let ejects = 0;
+
+/** Wraps a load POST: Eject before the backend registers the load still cancels it. */
+export async function trackCreateImageLoad(start: () => Promise<unknown>): Promise<void> {
+  const ejectsAtStart = ejects;
+  preparing += 1;
+  try {
+    await start();
+  } finally {
+    preparing -= 1;
+  }
+  if (ejects !== ejectsAtStart && !useCreateImageStore.getState().enabled) {
+    await unloadDiffusionModel().catch(() => undefined);
+    throw new Error("Create image was turned off.");
+  }
+}
+
+/** Deep Research runs its own tools, so it goes off. */
+export function turnOnCreateImage(): void {
+  useCreateImageStore.getState().setEnabled(true);
+  const runtime = useChatRuntimeStore.getState();
+  if (runtime.deepResearchEnabled) runtime.setDeepResearchEnabled(false);
+}
+
+/** The route refuses image_generator to all but the owner, and to everyone once a managed account exists. */
+export function localCreateImageSwapAllowed(): boolean {
+  return isAccountOwner() && getFullAccessAllowed();
+}
+
+export async function createImageGeneratorForTurn(): Promise<string | null> {
+  const ejectsAtStart = ejects;
+  const stored = useCreateImageStore.getState().generator;
+  const status = await getDiffusionStatus().catch(() => null);
+  // An Eject that landed during the read wins: this turn must not load the model back.
+  if (ejects !== ejectsAtStart || !useCreateImageStore.getState().enabled) return null;
+  if (!status?.loaded) return stored;
+  if (!localMediaReadyFromStatus(status, null).image) return null;
+  const repoId = status.display_repo_id ?? status.repo_id ?? null;
+  if (!repoId) return stored;
+  // A swap leaves it unloaded after this turn: the next one must ask for it again.
+  const resident = generatorName(repoId, status.gguf_filename);
+  useCreateImageStore.getState().setGenerator(resident);
+  return resident;
+}
 
 export async function createImageModelReady(): Promise<boolean | null> {
   try {
@@ -40,13 +88,15 @@ export async function loadedImageModel(): Promise<string | null> {
 }
 
 export async function ejectCreateImage(): Promise<void> {
+  useCreateImageConfirmStore.setState({ latest: null, pending: null });
   useCreateImageStore.getState().setEnabled(false);
+  ejects += 1;
   const status = await getDiffusionStatus().catch(() => null);
   const name = status?.loaded
     ? (status.display_repo_id ?? status.repo_id ?? null)
     : null;
   // A load still in flight is cancelled by the same unload.
-  const loading = !status?.loaded && Boolean(status?.load_id);
+  const loading = !status?.loaded && (Boolean(status?.load_id) || preparing > 0);
   if (!name && loading) {
     try {
       await unloadDiffusionModel();

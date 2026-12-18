@@ -248,7 +248,9 @@ test("a same-named file elsewhere is not the resident, and a repo id still match
     // A primary advertised under the monitor's name, loaded from another file.
     { id: "Qwen3-4B-Q4_K_M", checkpoint: "/lm/weights-Q4_K_M.gguf" },
   ]) {
-    assert.equal(residentMatchesMonitor(resident, { ...a, served: [primary, kept] }), false);
+    for (const served of [[primary, kept], [kept, primary]]) {
+      assert.equal(residentMatchesMonitor(resident, { ...a, served }), false);
+    }
   }
   assert.equal(checkpointNamesMonitor("/b/other.gguf", monitor.id), false);
   assert.equal(checkpointNamesMonitor(null, monitor.id), false);
@@ -283,4 +285,42 @@ test("a file-picker load listed by its file name matches the monitor's stem", ()
   assert.equal(residentMatchesMonitor({ ...resident, nativePathToken: null }, monitor, 1_000), false);
   // An expired lease still can't apply settings.
   assert.equal(residentMatchesMonitor(resident, monitor, 2_000), false);
+});
+
+test("a resident an API request renamed still opens its Run settings", () => {
+  // Auto-switch records the requested name, so the monitor no longer reports the path's stem.
+  const folder = "/models/Qwen4-35B-A3b/abliterated";
+  const resident = { ...GGUF, checkpoint: folder, ggufVariant: "Q6_K" };
+  const monitor = { id: "Qwen4-35B-A3b/abliterated", ggufVariant: "Q6_K", checkpoint: folder };
+  const served = [{ id: monitor.id, checkpoint: folder }];
+  assert.equal(residentMatchesMonitor(resident, monitor), false);
+  assert.equal(residentMatchesMonitor(resident, { ...monitor, served }), true);
+  assert.equal(residentMatchesMonitor(resident, { ...monitor, ggufVariant: "Q8_0", served }), false);
+  // The name must label the server's resident, not another loaded model.
+  const other = [{ id: monitor.id, checkpoint: "/other/abliterated" }];
+  assert.equal(residentMatchesMonitor(resident, { ...monitor, served: other }), false);
+  // A picked .gguf renamed to its folder's name.
+  const file = `${folder}/abliterated-Q6_K.gguf`;
+  const picked = { ...resident, checkpoint: file, ggufVariant: null };
+  const renamed = { ...monitor, checkpoint: file, served: [{ id: monitor.id, checkpoint: file }] };
+  assert.equal(residentMatchesMonitor(picked, renamed), true);
+});
+
+test("a kept slot carrying the monitor's name is not the primary", () => {
+  // The primary is listed by its file name, so only the kept slot carries the monitor's id.
+  const kept = { ...GGUF, checkpoint: "/a/Qwen3-4B-Q4_K_M.gguf", ggufVariant: null };
+  const monitor = {
+    id: "Qwen3-4B-Q4_K_M",
+    ggufVariant: null,
+    checkpoint: "/b/Qwen3-4B-Q4_K_M.gguf",
+    served: [
+      { id: "Qwen3-4B-Q4_K_M.gguf", checkpoint: "/b/Qwen3-4B-Q4_K_M.gguf" },
+      { id: "Qwen3-4B-Q4_K_M", checkpoint: "/a/Qwen3-4B-Q4_K_M.gguf" },
+    ],
+  };
+  assert.equal(residentMatchesMonitor(kept, monitor), false);
+  assert.equal(residentMatchesMonitor(kept, { ...monitor, checkpoint: null }), false);
+  // The primary renamed to the monitor's id, while Chat still holds the kept slot.
+  const primary = [{ id: monitor.id, checkpoint: "/b/Qwen3-4B-Q4_K_M.gguf" }];
+  assert.equal(residentMatchesMonitor(kept, { ...monitor, served: primary }), false);
 });

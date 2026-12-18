@@ -482,8 +482,12 @@ def load_ideogram4_transformer(
     hf_token: Optional[str] = None,
     check_cancelled: Optional[Callable[[], None]] = None,
     fp8_storage: bool = False,
+    model_class: Any = None,
 ):
     """Vendor fp8 shards are dequantised and renamed; bnb -nf4 repos load via stock from_pretrained.
+
+    ``model_class``: the DiT class to build (Ideogram 4.6's single DiT shares this fp8 layout); None is
+    ``diffusers.Ideogram4Transformer2DModel``.
 
     ``fp8_storage``: keep every fp8 Linear as its stored codes and row scale (``NativeWeightOnlyLinear``), widened
     per call to the same values the dequantised load holds, so the DiT costs about half its bf16 size in host RAM
@@ -495,6 +499,7 @@ def load_ideogram4_transformer(
     import torch
 
     token = hf_token or None
+    model_class = model_class or diffusers.Ideogram4Transformer2DModel
     config = _read_transformer_config(repo_id, subfolder, token)
     check_cancelled()
     shard_paths = _transformer_shard_paths(
@@ -515,7 +520,7 @@ def load_ideogram4_transformer(
         model_kwargs: dict[str, Any] = {"subfolder": subfolder, "torch_dtype": dtype}
         if token:
             model_kwargs["token"] = token
-        return diffusers.Ideogram4Transformer2DModel.from_pretrained(repo_id, **model_kwargs)
+        return model_class.from_pretrained(repo_id, **model_kwargs)
 
     check_cancelled()
     config.pop("quantization_config", None)
@@ -526,7 +531,7 @@ def load_ideogram4_transformer(
     torch.set_default_dtype(dtype)
     try:
         with _empty_weights():
-            model = diffusers.Ideogram4Transformer2DModel.from_config(config)
+            model = model_class.from_config(config)
     finally:
         torch.set_default_dtype(default_dtype)
     check_cancelled()

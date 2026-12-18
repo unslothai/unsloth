@@ -251,7 +251,9 @@ def _run_memory(task: dict) -> Optional[dict]:
         return chat_memory.thread_context(target["id"])
     if not chat_memory.enabled():
         return None
-    return {"projectId": _project_or_none(task.get("projectId"))}
+    project_id = _project_or_none(task.get("projectId"))
+    mode = chat_memory.project_mode(project_id)
+    return None if mode == "off" else {"projectId": project_id, "memoryMode": mode}
 
 
 def _connection_memory_limit(config: dict, model: str) -> Optional[int]:

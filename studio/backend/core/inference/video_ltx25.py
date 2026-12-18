@@ -239,16 +239,62 @@ def ltx25_canvas_for_aspect(aspect_width: float, aspect_height: float) -> tuple[
 # trip; LTX2ConditionPipeline then applies the CRF and fits the result to each stage's canvas (bilinear cover + centre
 # crop), in that order.
 LTX25_FIRST_FRAME_LONG_EDGE = 1536
+LTX25_COVER_MAX_BYTES = 1 << 30
 
 
-def prepare_ltx25_first_frame(image: Any) -> Any:
-    """The start image as the condition pipeline should receive it: longer side at ``LTX25_FIRST_FRAME_LONG_EDGE``,
-    aspect kept, not yet cropped to the canvas."""
+def _ltx25_fit_size(width: int, height: int) -> tuple[int, int]:
+    scale = LTX25_FIRST_FRAME_LONG_EDGE / max(width, height)
+    return max(1, round(width * scale)), max(1, round(height * scale))
+
+
+def ltx25_cover_bytes(size: tuple[int, int], width: int, height: int) -> Optional[int]:
+    """Float32 RGB cover-resize bytes; None if the CRF's even floor leaves a zero edge (H.264 can't encode it)."""
+    import math
+
+    w, h = size[0] // 2 * 2, size[1] // 2 * 2
+    if not w or not h:
+        return None
+    scale = max(height / h, width / w)
+    return math.ceil(h * scale) * math.ceil(w * scale) * 3 * 4
+
+
+def prepare_ltx25_first_frame(
+    image: Any,
+    width: Optional[int] = None,
+    height: Optional[int] = None,
+) -> Any:
+    """Scale the long edge to ``LTX25_FIRST_FRAME_LONG_EDGE`` before CRF; with a target canvas, centre-crop first if the codec would lose an edge or the cover exceeds ``LTX25_COVER_MAX_BYTES``."""
     from PIL import Image
 
-    source_w, source_h = image.size
-    scale = LTX25_FIRST_FRAME_LONG_EDGE / max(source_w, source_h)
-    size = (max(1, round(source_w * scale)), max(1, round(source_h * scale)))
+    # The preview applies an embedded profile; the encoder reads raw RGB: convert before resizing.
+    profile = image.info.get("icc_profile")
+    if profile and image.mode == "RGB" and os.environ.get("UNSLOTH_LTX25_START_ICC", "1") != "0":
+        import io
+        try:
+            from PIL import ImageCms
+        except ImportError:
+            pass  # Pillow without LittleCMS
+        else:
+            try:
+                image = ImageCms.profileToProfile(
+                    image, io.BytesIO(profile), ImageCms.createProfile("sRGB")
+                )
+            except (ImageCms.PyCMSError, OSError, TypeError, ValueError):
+                pass  # malformed or non-RGB profile: keep the pixels, as for an untagged image
+    size = _ltx25_fit_size(*image.size)
+    if width and height:
+        cover = ltx25_cover_bytes(size, width, height)
+        if cover is None or cover > LTX25_COVER_MAX_BYTES:
+            source_w, source_h = image.size
+            if source_w * height > source_h * width:
+                keep = max(1, min(source_w, round(source_h * width / height)))
+                left = (source_w - keep) // 2
+                image = image.crop((left, 0, left + keep, source_h))
+            else:
+                keep = max(1, min(source_h, round(source_w * height / width)))
+                top = (source_h - keep) // 2
+                image = image.crop((0, top, source_w, top + keep))
+            size = _ltx25_fit_size(*image.size)
     return image if size == image.size else image.resize(size, Image.LANCZOS)
 
 
@@ -509,6 +555,44 @@ def is_ltx25_single_file_listing(names: Any) -> bool:
 def ltx25_uses_upsampler(dev: bool) -> bool:
     """Whether a load attaches the latent upsampler: only the two-stage distilled recipe runs it."""
     return not dev and two_stage_enabled()
+
+
+def ltx25_local_pipeline_folders(
+    root: Path, *, dev: bool
+) -> Optional[dict[str, tuple[str, str, str]]]:
+    from .diffusion_families import _json_dict
+    from .video_families import LTX25_FAMILY, local_ltx_pipeline_family
+
+    if local_ltx_pipeline_family(str(root)) != LTX25_FAMILY:
+        return None
+
+    index = _json_dict(root / "model_index.json") or {}
+    if index.get("_class_name") != "LTX2Pipeline":
+        return None
+    required = ("scheduler", "transformer", "vae", "audio_vae", "vocoder", "connectors")
+    for name in required:
+        spec = index.get(name)
+        if (
+            not isinstance(spec, list)
+            or len(spec) != 2
+            or not all(isinstance(part, str) and part.strip() for part in spec)
+        ):
+            return {}
+    # text_encoder and tokenizer are fixed here, not read from the manifest; latent_upsampler is absent from the official model_index.json.
+    folders = {name: (name, "diffusers", index[name][1]) for name in required}
+    folders["text_encoder"] = (
+        "text_encoder",
+        "transformers",
+        "Gemma4UnifiedForConditionalGeneration",
+    )
+    folders["tokenizer"] = ("tokenizer", "transformers", "GemmaTokenizer")
+    if ltx25_uses_upsampler(dev):
+        folders["latent_upsampler"] = (
+            LATENT_UPSAMPLER_SUBFOLDER,
+            "diffusers",
+            "LTX2LatentUpsamplerModel",
+        )
+    return folders
 
 
 def ltx25_single_file_companions(
@@ -1944,8 +2028,11 @@ def start_text_encoder(
     sources = ltx25_te_prequant_sources(te_quant, hub_repo) if te_quant else {}
     source = sources.get("text_encoder")
     if source is not None:
+        from huggingface_hub import constants
         from .diffusion_te_prequant import te_prequant_mirror_path
         te_prequant = {
+            # Also check the server's HF_HUB_CACHE; a spawned worker defaults to the current Settings folder instead.
+            "fallback_cache_dir": constants.HF_HUB_CACHE,
             "repo": source.location,
             "filename": source.filename,
             "mirror_path": te_prequant_mirror_path(source.location, source.filename),
@@ -2410,6 +2497,70 @@ def reuse_connector_outputs(runner: Any):
                 del runner.encode_prompt
 
 
+UPSAMPLER_RESTORE_HOST_ENV = "UNSLOTH_LTX25_UPSAMPLER_RESTORE_HOST"
+
+
+def _upsampler_restore_host_enabled() -> bool:
+    return (os.environ.get(UPSAMPLER_RESTORE_HOST_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def _upsampler_to_device(tensor: Any, device: Any) -> Any:
+    try:
+        pinned = tensor.device.type == "cpu" and tensor.is_pinned()
+    except Exception:  # noqa: BLE001
+        pinned = False
+    return tensor.to(device, copy = True, non_blocking = pinned)
+
+
+def _repoints_upsampler(module: Any) -> bool:
+    import torch
+    if not _upsampler_restore_host_enabled() or not isinstance(module, torch.nn.Module):
+        return False
+    try:
+        return all(type(sub)._apply is torch.nn.Module._apply for sub in module.modules())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+class _UpsamplerOnload:
+    """Onload a CPU upsampler by swapping table entries; restore repoints the original tensors, no copy back."""
+
+    def __init__(self, device: Any) -> None:
+        self.device = device
+        self.saved: list = []
+        self.moved: dict = {}
+
+    def add(self, module: Any) -> None:
+        import torch
+        for sub in module.modules():
+            for table, is_param in ((sub._parameters, True), (sub._buffers, False)):
+                for key, tensor in list(table.items()):
+                    if tensor is None:
+                        continue
+                    copied = self.moved.get(id(tensor))
+                    if copied is None:
+                        raw = _upsampler_to_device(tensor.data if is_param else tensor, self.device)
+                        copied = (
+                            torch.nn.Parameter(raw, requires_grad = tensor.requires_grad)
+                            if is_param
+                            else raw
+                        )
+                        self.moved[id(tensor)] = copied
+                    self.saved.append((table, key, tensor))
+                    table[key] = copied
+
+    def restore(self) -> None:
+        while self.saved:
+            table, key, original = self.saved.pop()
+            table[key] = original
+        self.moved.clear()
+
+
 def _render(
     pipe: Any,
     kwargs: dict[str, Any],
@@ -2428,7 +2579,7 @@ def _render(
 
     import torch
 
-    from .video_ltx2 import ltx23_verbatim_sigmas
+    from .video_ltx2 import ltx2_audio_timing, ltx23_verbatim_sigmas
 
     # Batched clips (video_batch): one start frame per row, the first one the job's own.
     images = list(image) if isinstance(image, (list, tuple)) else None
@@ -2530,6 +2681,11 @@ def _render(
         scheduler.keep_tokens = (per_frame, per_frame * latent_frames)
 
     frames = int(kwargs.get("num_frames") or 121)
+
+    def _call(params: dict[str, Any]) -> Any:
+        with ltx2_audio_timing(runner, params, call_params):
+            return runner(**params)
+
     if dev:
         call = dict(base, width = width, height = height, num_inference_steps = steps)
         call.update(_conditions(1.0))
@@ -2549,7 +2705,7 @@ def _render(
             decision = fused_decision if isinstance(fused_decision, dict) else None,
             separate = (functools.partial(stg_prefix_reuse, speed_mode = speed_mode),),
         ):
-            return runner(**call)
+            return _call(call)
 
     distilled_sigmas = steps == len(LTX25_STAGE1_SIGMAS)
     guidance_off = _guidance_off(call_params)
@@ -2565,7 +2721,7 @@ def _render(
             call["callback_on_step_end"] = cb
         _keep(width, height, frames)
         with ltx23_verbatim_sigmas(pipe):
-            return runner(**call)
+            return _call(call)
 
     if upsampler is None:
         raise RuntimeError(
@@ -2596,7 +2752,7 @@ def _render(
         # The connectors and the upsampler run before the DiT is needed again.
         companions = (getattr(pipe, "connectors", None), upsampler)
         with ltx23_verbatim_sigmas(pipe), hold_denoiser_between_calls(pipe, runner, companions):
-            video_latents, audio_latents = runner(**stage1)
+            video_latents, audio_latents = _call(stage1)
         if cancel is not None and cancel.is_set():
             from .video_families import VIDEO_CANCELLED_MSG
             raise RuntimeError(VIDEO_CANCELLED_MSG)
@@ -2606,8 +2762,19 @@ def _render(
             # Saved before the move: Module.to() swaps the parameter's storage in place, so param.device follows it.
             home = param.device
             moved = home != video_latents.device
+            onload = (
+                _UpsamplerOnload(video_latents.device)
+                if moved and home.type == "cpu" and _repoints_upsampler(upsampler)
+                else None
+            )
             try:
-                if moved:
+                if onload is not None:
+                    onload.add(upsampler)
+                    logger.info(
+                        "video.ltx25: latent upsampler onloaded to %s, host weights kept (no copy back)",
+                        video_latents.device,
+                    )
+                elif moved:
                     # Inside the try: Module.to can move the first parameters before a later allocation fails.
                     upsampler.to(video_latents.device)
                 # ``dtype`` reads a per-layer cast's compute dtype (fp16-card low-RAM route), else the weights'
@@ -2624,7 +2791,9 @@ def _render(
                 else:
                     upsampled = upsampler(stage1_latents)
             finally:
-                if moved:
+                if onload is not None:
+                    onload.restore()
+                elif moved:
                     upsampler.to(home)
         if cancel is not None and cancel.is_set():
             from .video_families import VIDEO_CANCELLED_MSG
@@ -2646,4 +2815,4 @@ def _render(
             stage2["callback_on_step_end"] = cb
         _keep(half_w * 2, half_h * 2, frames)
         with ltx23_verbatim_sigmas(pipe):
-            return runner(**stage2)
+            return _call(stage2)

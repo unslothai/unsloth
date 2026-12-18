@@ -22,6 +22,7 @@ from utils.security.remote_code_scan import (
     MEDIUM,
     RemoteCodeUnscannable,
     config_declares_auto_map,
+    dynamic_module_copies,
     hub_config_path,
     remote_code_config_paths,
     versioned_config_paths,
@@ -405,6 +406,7 @@ def evaluate_remote_code_consent_for_targets(
         try:
             files = repo_remote_code_files(target, hf_token = hf_token, **scan_kwargs)
         except RemoteCodeUnscannable:
+            from huggingface_hub import constants
             from utils.hf_probe import hub_repo_not_found
             from utils.hub_settings import MODELSCOPE, active_source
             from utils.paths import is_local_path
@@ -412,13 +414,22 @@ def evaluate_remote_code_consent_for_targets(
 
             declared = declares_code is True
             on_modelscope = active_source() == MODELSCOPE
+            remote = not is_local_path(target)
+            # The Hub client's own flag: a spelling only Unsloth Studio reads as offline leaves loads free to download.
+            offline = remote and bool(constants.HF_HUB_OFFLINE)
             missing = (
-                (on_modelscope or not declared)
-                and not is_local_path(target)
+                not offline
+                and (on_modelscope or not declared)
+                and remote
                 and hub_repo_not_found(target, hf_token)
             )
             # Hugging Face's 404 may only mean private to this caller, so only ModelScope's counts.
-            snapshot = hf_cache_snapshot_dir_for_repo(target) if missing and on_modelscope else None
+            # Offline, the load can only run the cached snapshot's code, so that is what to judge.
+            snapshot = (
+                hf_cache_snapshot_dir_for_repo(target)
+                if offline or (missing and on_modelscope)
+                else None
+            )
             if snapshot is None:
                 return _unscannable_decision(target, declared = declared, missing = missing)
             # The hub falls back to this snapshot on a 404, so judge what it holds.
@@ -426,6 +437,8 @@ def evaluate_remote_code_consent_for_targets(
                 continue
             try:
                 files = repo_remote_code_files(str(snapshot), hf_token = hf_token, **scan_kwargs)
+                for name, body in dynamic_module_copies(snapshot.name).items():
+                    files.setdefault(name, body)
             except RemoteCodeUnscannable:
                 return _unscannable_decision(target, declared = True, missing = False)
         has_remote_code = True

@@ -571,6 +571,22 @@ export const IMAGE_CATALOG: CatalogGroup[] = [
     ],
   },
   {
+    // No unsloth mirror yet. -fp8 widens to bf16 at load (or keeps fp8 codes on a small host); -nf4 is bitsandbytes 4-bit.
+    canonicalId: "ideogram-ai/Ideogram-4.6-dev",
+    displayName: "Ideogram 4.6",
+    description: "Text-to-image and image editing",
+    scope: "image",
+    artifacts: [
+      bf16Pipeline("ideogram-ai/Ideogram-4.6-dev", 35, {
+        gated: true,
+        totalParams: 9281661568,
+        denseQuantable: false,
+      }),
+      fp8Pipeline("ideogram-ai/Ideogram-4.6-dev-fp8", 35, { gated: true, totalParams: 9281661568 }),
+      bnb4bit("ideogram-ai/Ideogram-4.6-dev-nf4", 12, { gated: true, totalParams: 9281661568 }),
+    ],
+  },
+  {
     canonicalId: "stabilityai/sdxl-turbo",
     displayName: "SDXL Turbo",
     description: "Text-to-image",

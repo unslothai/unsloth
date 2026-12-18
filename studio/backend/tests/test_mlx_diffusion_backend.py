@@ -1133,6 +1133,7 @@ def test_generated_images_record_the_mlx_build(env):
 
 def test_an_undistilled_base_tag_selects_the_base_config_and_companions(env, monkeypatch):
     # No explicit base_repo, as for a normal Hub pick: the repo's base_model card tag decides.
+    monkeypatch.setattr("core.inference.hub_reachability.offline_mode", lambda: False)
     import core.inference.diffusion as diffusion
 
     backend, runtime, calls = env
@@ -1155,6 +1156,7 @@ def test_an_online_undistilled_pick_without_a_card_tag_keeps_the_named_variant(
     env, monkeypatch, card_tag, expected_base, expected_config
 ):
     # A failed card read returns no tag: the name still decides, a real tag still wins.
+    monkeypatch.setattr("core.inference.hub_reachability.offline_mode", lambda: False)
     import core.inference.diffusion as diffusion
 
     backend, runtime, calls = env
@@ -1168,6 +1170,7 @@ def test_an_online_undistilled_pick_without_a_card_tag_keeps_the_named_variant(
 
 
 def test_a_resolver_error_keeps_the_named_variant(monkeypatch):
+    monkeypatch.setattr("core.inference.hub_reachability.offline_mode", lambda: False)
     import core.inference.diffusion as diffusion
 
     def _boom(*_a, **_k):
@@ -1207,6 +1210,7 @@ def test_base_fetch_is_cancellable_between_files(monkeypatch):
         "Info", (), {"sha": "abc", "siblings": [type("S", (), {"rfilename": f}) for f in files]}
     )
     monkeypatch.setattr(huggingface_hub.HfApi, "model_info", lambda self, *a, **k: info)
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_DOWNLOAD_WORKERS", "1")
     cancel = threading.Event()
     fetched = []
 
@@ -1464,6 +1468,60 @@ def _hub_listing(monkeypatch, files):
     return listed
 
 
+@pytest.mark.parametrize("outcome", ["complete", "error", "unload"])
+def test_mlx_cold_companions_overlap_and_drain(monkeypatch, tmp_path, outcome):
+    import huggingface_hub
+    import utils.hf_xet_fallback as xet
+
+    files = ["text_encoder/a.safetensors", "text_encoder/b.safetensors", "model_index.json"]
+    _hub_listing(monkeypatch, files)
+    monkeypatch.setattr(mb, "prefer_ungated_mirror", lambda base, *a, **k: base)
+    monkeypatch.setattr(huggingface_hub, "try_to_load_from_cache", lambda *a, **k: None)
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_DOWNLOAD_WORKERS", "2")
+    cancel = threading.Event()
+    both = threading.Barrier(2, timeout = 5)
+    finished = threading.Event()
+    seen = []
+
+    def _download(repo, name, token, *, cancel_event, revision, cache_dir):
+        assert (repo, revision) == (BASE, "abc")
+        seen.append((name, cache_dir))
+        if name in files[:2]:
+            both.wait()
+            if outcome == "unload":
+                if name == files[1]:
+                    cancel.set()
+                assert cancel_event.wait(5)
+                finished.set()
+                raise RuntimeError("Cancelled")
+            if name == files[1]:
+                if outcome == "error":
+                    raise OSError("shard unavailable")
+                finished.set()
+            elif outcome == "error":
+                assert cancel_event.wait(5)
+                finished.set()
+                raise RuntimeError("Cancelled")
+            else:
+                assert finished.wait(5)
+        return str(tmp_path / "snapshots" / revision / name)
+
+    monkeypatch.setattr(xet, "hf_hub_download_with_xet_fallback", _download)
+    if outcome == "unload":
+        with pytest.raises(mb.MlxCancelled):
+            mb.fetch_base_snapshot(BASE, None, local_files_only = False, cancel_event = cancel)
+    elif outcome == "error":
+        with pytest.raises(OSError, match = "shard unavailable"):
+            mb.fetch_base_snapshot(BASE, None, local_files_only = False, cancel_event = cancel)
+        assert not cancel.is_set()
+    else:
+        path = mb.fetch_base_snapshot(BASE, None, local_files_only = False, cancel_event = cancel)
+        assert Path(path) == tmp_path / "snapshots" / "abc"
+    assert finished.is_set()
+    assert sorted(name for name, _ in seen) == sorted(files if outcome == "complete" else files[:2])
+    assert len({root for _, root in seen}) == 1
+
+
 def test_base_companions_come_from_the_repo_the_plan_staged(monkeypatch):
     import utils.hf_xet_fallback as xet
 
@@ -1486,7 +1544,7 @@ def test_base_companions_come_from_the_repo_the_plan_staged(monkeypatch):
     mb.fetch_base_snapshot(BASE, None, local_files_only = False)
     assert judged == [files]
     assert listed == [BASE, "unsloth/Z-Image-Turbo"]
-    assert fetched == [("unsloth/Z-Image-Turbo", f, "abc") for f in files]
+    assert sorted(fetched) == [("unsloth/Z-Image-Turbo", f, "abc") for f in files]
 
 
 def _companion_snapshot(
@@ -1508,6 +1566,62 @@ def _companion_snapshot(
     for shard in shards if complete else shards[:1]:
         (root / "text_encoder" / shard).write_bytes(b"x")
     return str(root)
+
+
+def test_mlx_user_offline_load_uses_cache_for_both_fetches(env, monkeypatch):
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_MLX_OFFLINE_CACHE", raising = False)
+    backend, runtime, calls = env
+    assert _load(backend)["phase"] == "ready"
+    assert calls["fetch_gguf"] == [(REPO, GGUF, True)]
+    assert calls["fetch_base"] == [(BASE, True)]
+    assert len(runtime.builds) == 1
+
+
+def test_mlx_cache_only_pinned_companions(monkeypatch, tmp_path):
+    from huggingface_hub import constants
+    from huggingface_hub.errors import LocalEntryNotFoundError
+    from utils import hf_cache_settings
+
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_NO_MIRROR", raising = False)
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_MLX_OFFLINE_CACHE", raising = False)
+    live, old = tmp_path / "live", tmp_path / "old"
+    monkeypatch.setattr(hf_cache_settings, "active_hf_hub_cache", lambda: str(live))
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(old))
+    folder = old / "models--unsloth--Z-Image-Turbo"
+    first = folder / "snapshots" / ("a" * 40)
+    _companion_snapshot(first, complete = False)
+
+    def cached():
+        return mb.fetch_base_snapshot(BASE, None, local_files_only = True)
+
+    with pytest.raises(LocalEntryNotFoundError):
+        cached()
+    _companion_snapshot(first)
+    assert Path(cached()) == first
+    with monkeypatch.context() as upstream_only:
+        upstream_only.setenv("UNSLOTH_DIFFUSION_NO_MIRROR", "1")
+        with pytest.raises(LocalEntryNotFoundError):
+            cached()
+    with monkeypatch.context() as disabled:
+        disabled.setenv("UNSLOTH_DIFFUSION_MLX_OFFLINE_CACHE", "0")
+        with pytest.raises(LocalEntryNotFoundError):
+            cached()
+    second = folder / "snapshots" / ("b" * 40)
+    _companion_snapshot(second)
+    with pytest.raises(LocalEntryNotFoundError):
+        cached()
+    (folder / "refs").mkdir()
+    (folder / "refs" / "main").write_text(second.name)
+    assert Path(cached()) == second
+    # Even when only one complete commit remains, an explicit ref is authoritative.
+    (first / "tokenizer" / "tokenizer.json").unlink()
+    (folder / "refs" / "main").write_text(first.name)
+    with pytest.raises(LocalEntryNotFoundError):
+        cached()
+    (folder / "refs" / "main").write_text("c" * 40)
+    with pytest.raises(LocalEntryNotFoundError):
+        cached()
 
 
 def test_cache_only_companions_read_the_mirror_and_the_live_cache_root(monkeypatch, tmp_path):
@@ -1860,6 +1974,46 @@ def test_online_companions_land_under_one_cache_root(monkeypatch, tmp_path):
     out = mb.fetch_base_snapshot(BASE, None, local_files_only = False)
     assert roots == [live] * len(files)
     assert Path(out) == Path(live) / "snapshots" / "abc"
+
+
+def test_appledouble_files_leave_the_16gb_mlx_plan_unchanged(env, monkeypatch, tmp_path):
+    backend, runtime, calls = env
+    _clear_quant_env(monkeypatch)
+    base = tmp_path / "base"
+    for name, shape in (("text_encoder", (3072, 1024, 1280)), ("vae", (80, 1024, 1024))):
+        _header_only_safetensors(base / name / "model.safetensors", {"w": shape})
+        (base / name / "._model.safetensors").write_bytes(b"\x00\x05\x16\x07\x00\x02\x00\x00")
+    monkeypatch.setattr(mb.convert, "planned_output_bytes", lambda path, *a, **k: dict(ZIMAGE_Q4_0))
+    monkeypatch.setattr(mb, "_total_ram_bytes", lambda: 16 * GIB)
+    monkeypatch.setattr(mb, "working_set_bytes", lambda ram_bytes = None: int(10.67 * GIB))
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_MLX_VAE_TILING", raising = False)
+    monkeypatch.setattr(runtime, "vae_tiled", lambda: False, raising = False)
+    assert _load(backend)["phase"] == "ready"
+    assert runtime.builds[-1]["te_bits"] == 8 and calls["dense_bits"] == 0
+    assert backend.status()["mlx"]["timings"]["quant_plan"]["source"] == "plan"
+
+
+def test_offline_mlx_snapshot_ignores_only_appledouble_files(monkeypatch, tmp_path):
+    from huggingface_hub import constants
+    from huggingface_hub.errors import LocalEntryNotFoundError
+    import utils.hf_cache_settings as cache_settings
+
+    cache = tmp_path / "hub"
+    root = cache / "models--Tongyi-MAI--Z-Image-Turbo"
+    revision = "a" * 40
+    snapshot = Path(_companion_snapshot(root / "snapshots" / revision))
+    (root / "refs").mkdir()
+    (root / "refs" / "main").write_text(revision)
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_NO_MIRROR", "1")
+    monkeypatch.setattr(mb, "prefer_ungated_mirror", lambda base, tok = None, **k: base)
+    monkeypatch.setattr(cache_settings, "active_hf_hub_cache", lambda: str(cache))
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(cache))
+    (snapshot / "text_encoder" / "._model.safetensors.index.json").write_bytes(b"\x00\x05\x16\x07")
+    assert Path(mb.fetch_base_snapshot(BASE, None, local_files_only = True)) == snapshot
+    vae = snapshot / "vae" / "diffusion_pytorch_model.safetensors"
+    vae.rename(vae.with_name("._" + vae.name))
+    with pytest.raises(LocalEntryNotFoundError):
+        mb.fetch_base_snapshot(BASE, None, local_files_only = True)
 
 
 def test_cache_only_companions_skip_a_snapshot_without_tokenizer_config(monkeypatch, tmp_path):

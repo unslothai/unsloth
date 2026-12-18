@@ -18,6 +18,7 @@ import {
 import {
   COMPACTION_NOTICE_LABEL,
   compactionNoticeKind,
+  mergeContextTruncation,
 } from "../src/features/chat/utils/context-truncation.ts";
 
 import { readSrc } from "./helpers/kit.ts";
@@ -189,4 +190,35 @@ test("the composer offers no Compact chip: the header meter shows the context", 
   const thread = readSrc("components/assistant-ui/thread.tsx");
   assert.doesNotMatch(thread, /CompactOnReturnChip|compact-on-return/);
   assert.match(thread, /<AuiIf[\s\S]{0,200}?>\s*<ComposerPrimitive\.Send asChild=\{true\}>/);
+});
+
+test("summary_covered survives mergeContextTruncation and preserves the dropped notice kind", () => {
+  const first = {
+    dropped_messages: 4,
+    boundary_messages: 14,
+    boundary_anchor: "TURN_U_7",
+    fits: true,
+    summary_failed: false,
+    summary_covered: 10,
+  };
+  assert.equal(compactionNoticeKind(first), "dropped");
+  assert.equal(
+    compactionNoticeKind({ ...first, summary_failed: true }),
+    "dropped-after-failed-summary",
+  );
+  const single = mergeContextTruncation(undefined, first);
+  assert.equal(single.summary_covered, 10);
+  const merged = mergeContextTruncation(single, {
+    dropped_messages: 2,
+    boundary_messages: 16,
+    boundary_anchor: "TURN_U_8",
+    fits: true,
+    summary_failed: false,
+    summary_covered: 10,
+  });
+  const persisted = JSON.parse(JSON.stringify(merged));
+  assert.equal(persisted.summary_covered, 10);
+  assert.equal(persisted.boundary_messages, 16);
+  assert.equal(persisted.boundary_anchor, "TURN_U_8");
+  assert.equal(compactionNoticeKind(persisted), "dropped");
 });

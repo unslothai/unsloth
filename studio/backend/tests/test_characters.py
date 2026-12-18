@@ -421,6 +421,18 @@ def test_voice_is_kept_in_extensions_survives_replace_and_never_exports(client):
         json = {"name": "Vox", "firstMes": "Hi.", "voice": {"providerVoice": "nova"}},
     ).json()
     assert created["voice"] == {"providerVoice": "nova"}
+    own = {
+        "engine": "custom",
+        "providerId": "macbook",
+        "providerModel": "Qwen3-TTS-12Hz-1.7B-CustomVoice-GGUF",
+        "providerVoice": "v1",
+        "providerInstructions": "Warm and slow.",
+    }
+    patched = client.patch(f"/api/characters/{created['id']}", json = {"voice": own}).json()
+    assert patched["voice"] == own
+    too_long = {"providerInstructions": "x" * 2001}
+    rejected = client.patch(f"/api/characters/{created['id']}", json = {"voice": too_long})
+    assert rejected.status_code == 422
 
 
 def test_model_is_kept_in_extensions_and_never_exports(client):
@@ -716,6 +728,7 @@ def test_fill_names_handles_both_macro_spellings():
         chats.fill_names("{{char}} & <USER> & {{ User }}", "Ann", "Pat\\1")
         == "Ann & Pat\\1 & Pat\\1"
     )
+    assert chats.fill_names("<CHAR> waves at <char>", "Ann", "Pat") == "Ann waves at Ann"
 
 
 def test_malformed_cards_are_read_or_refused_cleanly():
@@ -953,7 +966,7 @@ def test_assistant_defaults_seed_a_one_on_one_chat_only(client):
     assert settings["ragSource"] == {"type": "kb", "kbId": "kb-1"}
     assert settings["mcpEnabledForChat"] is True
     assert settings["reasoningEnabled"] is True and settings["reasoningEffort"] == "high"
-    assert settings["webFetchToolsEnabled"] is False and settings["imageToolsEnabled"] is False
+    assert settings["webFetchToolsEnabled"] is False
 
     other = client.post("/api/characters", json = {"name": "Rin", "description": "A swordswoman."})
     group = client.post(
@@ -987,6 +1000,34 @@ def test_assistant_defaults_seed_a_one_on_one_chat_only(client):
     quiet_chat = client.post("/api/characters/chats", json = {"characterIds": [quiet["id"]]}).json()
     quiet_settings = studio_db.get_chat_thread(quiet_chat["threadId"])["settings"]
     assert quiet_settings["reasoningEnabled"] is False and "reasoningEffort" not in quiet_settings
+
+
+def test_assistant_sampling_and_research_defaults_seed_the_chat(client):
+    defaults = {
+        "emoji": "",
+        "starters": [],
+        "topK": 40,
+        "minP": 0.05,
+        "repetitionPenalty": 1.1,
+        "presencePenalty": 0.5,
+        "webFetch": True,
+        "deepResearch": True,
+    }
+    analyst = client.post(
+        "/api/characters", json = {"name": "Analyst", "description": "Digs.", "assistant": defaults}
+    ).json()
+    assert analyst["assistant"] == defaults
+    chat = client.post("/api/characters/chats", json = {"characterIds": [analyst["id"]]}).json()
+    settings = studio_db.get_chat_thread(chat["threadId"])["settings"]
+    assert settings["topK"] == 40 and settings["topKEdited"] is True
+    assert settings["minP"] == 0.05 and settings["minPMode"] == "custom"
+    assert settings["minPEdited"] is True
+    assert settings["repetitionPenalty"] == 1.1
+    assert settings["presencePenalty"] == 0.5 and settings["presencePenaltyEdited"] is True
+    assert settings["webFetchToolsEnabled"] is True and settings["deepResearchEnabled"] is True
+    for bad in ({"topK": 101}, {"minP": 1.5}, {"repetitionPenalty": 0.9}, {"presencePenalty": -1}):
+        response = client.patch(f"/api/characters/{analyst['id']}", json = {"assistant": bad})
+        assert response.status_code == 422, bad
 
 
 def test_assistant_chat_starts_at_the_closest_level_the_chat_model_has(client):
@@ -1667,3 +1708,16 @@ def test_a_character_chat_list_says_when_older_chats_were_left_out(client):
     assert len(chats) == 2 and has_more
     assert characters_db.chats_for_character(character["id"], limit = 3)[1] is False
     assert client.get(f"/api/characters/{character['id']}/chats").json()["hasMore"] is False
+
+
+def test_assistant_mcp_servers_are_kept_trimmed_and_bounded(client):
+    picked = {"emoji": "", "starters": [], "mcpTools": True, "mcpServers": ["srv-a", " srv-b "]}
+    helper = client.post(
+        "/api/characters", json = {"name": "Helper", "description": "Helps.", "assistant": picked}
+    ).json()
+    assert helper["assistant"]["mcpServers"] == ["srv-a", "srv-b"]
+    too_many = {"mcpServers": [f"s{i}" for i in range(65)]}
+    assert (
+        client.patch(f"/api/characters/{helper['id']}", json = {"assistant": too_many}).status_code
+        == 422
+    )

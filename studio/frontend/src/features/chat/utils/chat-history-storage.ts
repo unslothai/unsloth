@@ -33,6 +33,7 @@ import { DEXIE_DB_NAME, db } from "../db";
 import type {
   MessageRecord,
   ModelType,
+  ProjectMemoryMode,
   ProjectRecord,
   ThreadRecord,
 } from "../types";
@@ -970,11 +971,15 @@ export async function getStoredChatProject(
   return getChatProject(projectId, args);
 }
 
+export type CreateChatProjectOptions = SaveChatProjectOptions & {
+  memoryMode?: ProjectMemoryMode;
+};
+
 export async function createStoredChatProject(
   name: string,
   nativePathLease?: string,
   id: string = crypto.randomUUID(),
-  options: SaveChatProjectOptions = {},
+  options: CreateChatProjectOptions = {},
 ): Promise<ProjectRecord> {
   const trimmed = name.trim();
   if (!trimmed) {
@@ -985,6 +990,7 @@ export async function createStoredChatProject(
     id,
     name: trimmed,
     instructions: "",
+    ...(options.memoryMode ? { memoryMode: options.memoryMode } : {}),
     archived: false,
     createdAt: now,
     updatedAt: now,

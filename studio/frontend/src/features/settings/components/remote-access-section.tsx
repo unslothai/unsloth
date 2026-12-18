@@ -22,7 +22,9 @@ import {
   updateRemoteAccessAutoStart,
 } from "@/features/settings/api/remote-access";
 import {
+  type RemoteAccessAction,
   type RemoteAccessStatus,
+  remoteAccessAction,
   remoteAccessAutoStartReadOnly,
   remoteAccessBlockMessage,
   remoteAccessErrorMessage,
@@ -31,6 +33,7 @@ import {
   remoteAccessStopDisconnectsOrigin,
 } from "@/features/settings/api/remote-access-state";
 import { isTauri } from "@/lib/api-base";
+import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { QrCode01Icon, StopIcon } from "@hugeicons/core-free-icons";
@@ -50,6 +53,12 @@ const STATE_LABEL: Record<RemoteAccessStatus["state"], string> = {
   online: "Online",
   stopping: "Stopping",
   error: "Error",
+};
+
+const ACTION_LABEL: Record<RemoteAccessAction, string> = {
+  start: "Start",
+  retry: "Retry",
+  stop: "Stop",
 };
 
 const OWNER_LABEL: Record<
@@ -149,6 +158,7 @@ function RemoteUrlPanel({
   compact: boolean;
   highlight?: boolean;
 }) {
+  const t = useT();
   if (!status?.url) {
     return null;
   }
@@ -162,14 +172,14 @@ function RemoteUrlPanel({
         ) : null}
         <UrlPill url={status.url} />
         <SettingsRow
-          label="Allow tool calls"
+          label={t("settings.remoteLan.allowToolCalls")}
           description="Let tool calls run while this URL is on. They can run code on this computer."
         >
           <Switch
             checked={status.allowTools}
             disabled={busy}
             onCheckedChange={(tools) => onAllow({ tools })}
-            aria-label="Allow tool calls"
+            aria-label={t("settings.remoteLan.allowToolCalls")}
           />
         </SettingsRow>
         <SettingsRow
@@ -354,11 +364,8 @@ export function RemoteAccessSection({
     status?.blockReason ?? null,
     isTauri,
   );
-  const stopAction =
-    status?.canStop === true ||
-    status?.state === "starting" ||
-    status?.state === "online" ||
-    status?.state === "stopping";
+  const primaryAction = remoteAccessAction(status);
+  const stopAction = primaryAction === "stop";
   const actionDisabled =
     busy !== null || (stopAction ? !status?.canStop : !status?.canStart);
   const actionLabel =
@@ -366,9 +373,7 @@ export function RemoteAccessSection({
       ? "Starting…"
       : busy === "stop"
         ? "Stopping…"
-        : stopAction
-          ? "Stop"
-          : "Start";
+        : ACTION_LABEL[primaryAction];
 
   const action = (
     <Button

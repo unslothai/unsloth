@@ -7,6 +7,7 @@ import types
 from pathlib import Path
 
 import pytest
+from llama_patch_isolation import restore_llama_patches  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -119,6 +120,8 @@ def _fake_vllm_utils():
     return module
 
 
+# pre_patch runs before the use_async guard and swaps the stock Llama classes process-wide; restore them.
+@pytest.mark.usefixtures("restore_llama_patches")
 @pytest.mark.parametrize("use_async", [True, False])
 def test_from_pretrained_refuses_use_async_before_the_engine(tmp_path, monkeypatch, use_async):
     import torch

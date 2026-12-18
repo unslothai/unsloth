@@ -795,6 +795,38 @@ _LTX2_GUIDANCE_OFF: dict[str, float] = {
 }
 
 
+@contextlib.contextmanager
+def ltx2_audio_timing(pipe: Any, call: dict[str, Any], call_params: Any) -> Iterator[None]:
+    """Keep one audio token for one-frame LTX-2.x clips. The call dict is local to the render."""
+    if (
+        call.get("num_frames") != 1
+        or not call.get("frame_rate")
+        or not hasattr(pipe, "audio_hop_length")
+        or os.environ.get("UNSLOTH_LTX25_MIN_AUDIO", "1") == "0"
+    ):
+        yield
+        return
+    fps = float(call["frame_rate"])
+    hop = pipe.audio_hop_length
+    audio_rate = pipe.audio_sampling_rate / hop / pipe.audio_vae_temporal_compression_ratio
+    if round(1.0 / fps * audio_rate):
+        yield
+        return
+    if "motion_speed" in call_params:
+        # Video coordinates use frame_rate / motion_speed.
+        call["frame_rate"] = audio_rate
+        call["motion_speed"] = call.get("motion_speed", 1.0) * audio_rate / fps
+        yield
+        return
+
+    # Diffusers 0.41 uses frame_rate for video; scale only the audio hop, not the audio VAE, vocoder or mux rates.
+    try:
+        pipe.audio_hop_length = hop * audio_rate / fps
+        yield
+    finally:
+        pipe.audio_hop_length = hop
+
+
 def ltx2_distilled_guidance_kwargs(call_params: Any, guidance: Optional[float]) -> dict[str, float]:
     """Distilled LTX-2/2.3 guidance: STG, modality and rescale off, audio CFG = video CFG (one unguided forward per
     step). Only kwargs the installed pipeline accepts, so older diffusers get the call they always did."""

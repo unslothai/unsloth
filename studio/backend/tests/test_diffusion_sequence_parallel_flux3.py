@@ -324,7 +324,7 @@ def test_the_edit_call_cuts_its_reference_tokens_and_ids_per_card():
         assert torch.equal(ids0, kw["image_cond_ids"].reshape(-1, 4)[: REF // 2])
 
 
-def test_an_edit_call_is_split_unless_its_inputs_cannot_be():
+def test_an_edit_call_is_split_unless_its_inputs_cannot_be(monkeypatch):
     model = _model()
     plain = {
         "hidden_states": torch.zeros(1, IMG, CH),
@@ -335,10 +335,13 @@ def test_an_edit_call_is_split_unless_its_inputs_cannot_be():
     assert sp.call_refusal(model, plain) is None
     assert sp.call_tokens(model, kw["hidden_states"], kw) == IMG + TXT + REF
     assert sp.call_tokens(model, plain["hidden_states"], plain) == IMG + TXT
+    assert sp.call_refusal(model, {**plain, **_edit(ref = 7)}) is None
+    monkeypatch.setenv(sp.UNEVEN_TAIL_ENV, "0")
     assert (
         sp.call_refusal(model, {**plain, **_edit(ref = 7)})
         == "odd image_cond_hidden_states token count (7)"
     )
+    monkeypatch.delenv(sp.UNEVEN_TAIL_ENV)
     short = {**kw, "image_cond_ids": kw["image_cond_ids"][:-2]}
     assert sp.call_refusal(model, short) == (
         "image_cond_ids does not hold one row per image_cond_hidden_states token"
@@ -500,7 +503,8 @@ def test_an_edit_oom_reruns_whole_and_never_stops_the_text_to_image_split(monkey
     assert router.stats["sequence_split_skip"] == router.edit_split_off
 
 
-def test_an_odd_reference_token_count_stays_on_one_card():
+def test_an_odd_reference_token_count_stays_on_one_card_with_the_uneven_split_off(monkeypatch):
+    monkeypatch.setenv(sp.UNEVEN_TAIL_ENV, "0")
     extra = _edit(ref = 7)
     ref = _loop(_model(), extra = extra)
     model = _model()
@@ -853,6 +857,74 @@ def test_klein_split_encoder_loan(monkeypatch, case):
         assert router.stats["sequence_splits"] == (
             STEPS if case in ("loan", "default", "cancel", "fits", "other_card") else 0
         )
+        assert len(built) == 1
+    finally:
+        mg.uninstall_cfg_parallel(pipe)
+
+
+@pytest.mark.parametrize(
+    "width,height,aspect_env,expect_loan",
+    [
+        (1920, 1080, None, True),
+        (1536, 1024, None, True),
+        (1024, 1536, None, True),
+        (2048, 1152, None, True),
+        (2048, 1536, None, True),
+        (1024, 1024, None, False),
+        (1280, 768, None, False),
+        (1920, 1080, "0", False),
+        (2048, 1152, "0", False),
+        (1536, 1536, "0", True),
+        (2048, 2048, "0", True),
+    ],
+)
+def test_klein_split_encoder_loan_non_square_canvases(
+    monkeypatch, width, height, aspect_env, expect_loan
+):
+    from core.inference import diffusion_flux3 as f3
+    from core.inference import diffusion_vae_oom as recovery
+
+    model = _model()
+    encoder = torch.nn.Sequential(torch.nn.ModuleList([torch.nn.Linear(2, 2) for _ in range(32)]))
+    pipe = f3.flux3_pipeline_class()(
+        transformer = model,
+        vae = diffusers.AutoencoderKLFlux2(
+            block_out_channels = (32,) * 4, layers_per_block = 1, norm_num_groups = 8
+        ),
+        scheduler = diffusers.FlowMatchEulerDiscreteScheduler(),
+        text_encoder = encoder,
+        tokenizer = None,
+    )
+    router, built = _router(model)
+    mg._CFG_ROUTERS[pipe] = router
+    parked, returned = [], []
+    monkeypatch.delenv("UNSLOTH_FLUX3_SPLIT_TE_LOAN", raising = False)
+    if aspect_env is None:
+        monkeypatch.delenv("UNSLOTH_FLUX3_SPLIT_TE_LOAN_ASPECT", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_FLUX3_SPLIT_TE_LOAN_ASPECT", aspect_env)
+    monkeypatch.setattr(sp, "_card_identity", lambda dev: ("Tesla T4", (7, 5)))
+    monkeypatch.setattr(recovery, "_host_free_mib", lambda: 8192)
+    monkeypatch.setattr(recovery, "_to_host", lambda layer: parked.append(layer))
+    monkeypatch.setattr(recovery, "_return_to", lambda layer, device: returned.append(layer))
+
+    def room():
+        return (5000 if len(parked) == 16 else 500), 15360
+
+    try:
+        assert router.build_at_load(4096) is None
+        router.admitted_tokens = IMG - 1
+        monkeypatch.setattr(router, "_secondary_free_total_mib", room)
+        kwargs = dict(height = height, width = width, image = None)
+        with mg.flux3_split_room(pipe, 16, kwargs):
+            assert not parked
+            result = _loop(model)
+            assert not returned
+        _assert_split_matches(result, _loop(_model()))
+        assert router._lend_split_room is None
+        assert parked == (list(encoder[0])[:16] if expect_loan else [])
+        assert returned == parked[::-1]
+        assert router.stats["sequence_splits"] == (STEPS if expect_loan else 0)
         assert len(built) == 1
     finally:
         mg.uninstall_cfg_parallel(pipe)

@@ -39,6 +39,7 @@ import shutil
 import re
 from .ollama_template_mappers import OLLAMA_TEMPLATES, _format_ollama_system_line
 from .tokenizers_v1 import enable_tokenizers_v1
+from .tokenizers_compat import has_rust_backend
 try:
     from unsloth_zoo.dataset_utils import (
         train_on_responses_only as _zoo_train_on_responses_only,
@@ -2603,6 +2604,30 @@ yi_chat_template_eos_token = "<|endoftext|>"
 CHAT_TEMPLATES["yi-chat"] = (yi_chat_template, yi_chat_template_eos_token, False, yi_chat_ollama)
 DEFAULT_SYSTEM_MESSAGE["yi-chat"] = None
 
+def _auto_bos_gap(tokenizer, text = "<|im_start|>user\nA<|im_end|>\n"):
+    """Text between a template-emitted BOS and `text` that reproduces the tokenizer's own automatic BOS
+    encode: "" for most, " " for Metaspace prepend_scheme "first" (Mistral v0.3 encodes `<s> ▁<`, but
+    `<s><` without special tokens), None if plain encodes add no BOS or neither gap reproduces it."""
+    bos_token = getattr(tokenizer, "bos_token", None)
+    bos_token_id = getattr(tokenizer, "bos_token_id", None)
+    if not bos_token or bos_token_id is None:
+        return None
+    try:
+        auto = tokenizer(text)["input_ids"]
+        plain = tokenizer(text, add_special_tokens = False)["input_ids"]
+        # SmolLM2 declares <|im_start|> as BOS: the text itself starts with it, nothing is added.
+        if not auto or auto[0] != bos_token_id or plain[:1] == [bos_token_id]:
+            return None
+        for gap in ("", " "):
+            ids = tokenizer(bos_token + gap + text, add_special_tokens = False)["input_ids"]
+            # Prefix: a `<s> $A </s>` post-processor also appends EOS.
+            if auto[: len(ids)] == ids:
+                return gap
+    except Exception:
+        pass
+    return None
+
+
 # Caller text is spliced into Jinja '...' / "..." literals: a bare quote closes the literal, a
 # backslash reads as an escape, and \r becomes \n before unescaping.
 def _escape_jinja_literal(text):
@@ -2685,7 +2710,7 @@ def get_chat_template(
 
 
     # We first check if the tokenizer is a fast one. If not, we cannot convert this!
-    is_fast_tokenizer = getattr(tokenizer, "is_fast", False)
+    is_fast_tokenizer = has_rust_backend(tokenizer)
     old_padding_side = tokenizer.padding_side
 
     same_padding_token = False
@@ -2770,7 +2795,10 @@ def get_chat_template(
             pass
 
             if skipped != len(token_mapping):
-                new_tokenizer = tokenizer._tokenizer.from_str(string_vocab)
+                # tokenizers' own from_str: transformers may wrap _tokenizer in an object without one.
+                from tokenizers import Tokenizer as RustTokenizer
+
+                new_tokenizer = RustTokenizer.from_str(string_vocab)
 
                 # Careful on pad_token
                 old_pad_token = tokenizer.pad_token
@@ -2823,7 +2851,9 @@ def get_chat_template(
                 string_vocab = string_vocab.replace(old_eos_token, stop_word)
                 sentencepiece_mapping = { old_eos_token : stop_word, }
             pass
-            new_tokenizer = tokenizer._tokenizer.from_str(string_vocab)
+            from tokenizers import Tokenizer as RustTokenizer
+
+            new_tokenizer = RustTokenizer.from_str(string_vocab)
 
             # Careful on pad_token
             if old_pad_token == old_eos_token:
@@ -2874,6 +2904,13 @@ def get_chat_template(
         from .models._utils import patch_tokenizer
     _, tokenizer = patch_tokenizer(model = None, tokenizer = tokenizer)
     tokenizer.padding_side = old_padding_side
+
+    # ChatML has no BOS, so where plain encodes prepend one (Mistral v0.3) SFT rows got it but
+    # apply_chat_template(tokenize = True) and vLLM, which encode without special tokens, did not (#23522).
+    if type_chat_template == "chatml":
+        gap = _auto_bos_gap(tokenizer)
+        if gap is not None:
+            chat_template = "{{ bos_token }}" + gap + chat_template
 
     # If not normal HF, we add a check to make old templates work
     if mapping != {"role" : "role", "content" : "content", "user" : "user", "assistant" : "assistant"}:
@@ -3165,7 +3202,7 @@ def to_sharegpt(
 
 
 def get_ollama_eos_tokens(tokenizer, extra_eos_tokens = []):
-    # Non-special HTML tags (Gemma's `<b>`, `<table>`) are answer text, never turn delimiters.
+    # Non-special added tokens stop only if markup-shaped (`<think>`, `[INST]`); LFM2's `python`, Gemma's `<b>` are answer text.
     html_tags = {
         "a", "abbr", "article", "b", "blockquote", "body", "br", "button", "caption", "cite",
         "code", "dd", "del", "div", "dl", "dt", "em", "figcaption", "figure", "footer", "form",
@@ -3174,11 +3211,13 @@ def get_ollama_eos_tokens(tokenizer, extra_eos_tokens = []):
         "q", "script", "section", "small", "span", "strong", "style", "sub", "sup", "table",
         "tbody", "td", "tfoot", "th", "thead", "title", "tr", "u", "ul",
     }
-    added_tokens_decoder = [
-        str(x) for x in tokenizer.added_tokens_decoder.values()
-        if getattr(x, "special", True)
-        or not (str(x).startswith("<") and str(x).endswith(">") and str(x)[1:-1].lstrip("/") in html_tags)
-    ]
+    def is_turn_delimiter(token):
+        text = str(token)
+        if getattr(token, "special", True): return True
+        if text.startswith("[") and text.endswith("]"): return True
+        return text.startswith("<") and text.endswith(">") and text[1:-1].lstrip("/") not in html_tags
+
+    added_tokens_decoder = [str(x) for x in tokenizer.added_tokens_decoder.values() if is_turn_delimiter(x)]
 
     # Longest first, never through a set: the collapse below rewrites joined_text as it goes,
     # so a family member must be seen before any shorter token sharing its prefix (`<unused0>`

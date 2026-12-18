@@ -175,6 +175,8 @@ DENOISE_KEEP_ENV = "UNSLOTH_H3_IMAGE_DENOISE_KEEP"
 # "0": old stream pricing (activation_gb + 1.5 GB margin, no per-render fit)
 MEASURED_WORKING_SET_ENV = "UNSLOTH_H3_IMAGE_MEASURED_WORKING_SET"
 TE_MAPPED_ENV = "UNSLOTH_H3_IMAGE_TE_MAPPED"
+# "0": place the VAE once per image instead of once per lockstep decode group on sequential / parked-VAE tiers.
+GROUP_VAE_DECODE_ENV = "UNSLOTH_H3_IMAGE_GROUP_VAE_DECODE"
 # Posteriors kept per pipeline (a 2720x1536 reference is about 3 MB of mean / log-variance on the device)
 REF_CACHE_ENTRIES = 8
 
@@ -578,8 +580,11 @@ def install_pdd_head_bank(transformer: Any) -> bool:
         rows_w = torch.stack([w0] + offsets_w)
         rows_b = torch.stack([b0] + offsets_b)
         for k in range(1, len(heads)):
-            heads[k].weight.data.copy_(w0 + rows_w[k])
-            heads[k].bias.data.copy_(b0 + rows_b[k])
+            w = heads[k].weight
+            w.data = (w0 + rows_w[k]).to(device = w.device, dtype = w.dtype)
+            if heads[k].bias is not None:
+                b = heads[k].bias
+                b.data = (b0 + rows_b[k]).to(device = b.device, dtype = b.dtype)
     object.__setattr__(transformer, PDD_BANK_ATTR, (rows_w.cpu(), rows_b.cpu()))
     return True
 
@@ -846,6 +851,34 @@ def size_short_edge(
         max(multiple, round(width * scale / multiple) * multiple),
         max(multiple, round(height * scale / multiple) * multiple),
     )
+
+
+# "0": the request guard charges each extra reference the flat 1 MP of an SD-style canvas (8192 MiB), 66-70 GB for a
+# 9-picture edit at any canvas.
+GUARD_REFERENCE_PRICE_ENV = "UNSLOTH_H3_IMAGE_GUARD_REFERENCE_PRICE"
+# MiB the request guard charges per MP of extra-reference DiT rows: about 1.8x the measured per-row slope
+# (STREAM_WORKING_GB_PER_MP, 0.30 GB/MP). A reference is only rows in the one joint sequence; its VAE encode runs and
+# frees before the denoise, so nothing per reference is live beside the others.
+GUARD_REFERENCE_MIB_PER_MP = 512
+# The scale the guard's ``condition_pixels`` are charged at (``estimate_tiled_image_runtime_mib``).
+_GUARD_CONDITION_MIB_PER_MP = 8192
+
+
+def guard_reference_price_enabled() -> bool:
+    return not _env_off(GUARD_REFERENCE_PRICE_ENV)
+
+
+def guard_condition_pixels(sizes: Sequence[tuple]) -> Optional[int]:
+    """Condition pixels the request guard charges for the extra references (Picture 2 on), on its 8192 MiB/MP scale:
+    each at the area the VAE copy takes under the reference short-edge rule, at ``GUARD_REFERENCE_MIB_PER_MP``. Picture
+    1 is not charged here (as before). None under the kill switch (the flat charge stands)."""
+    if not guard_reference_price_enabled():
+        return None
+    rows = 0
+    for width, height in sizes:
+        w, h = size_short_edge(int(width), int(height), *H3_IMAGE_REFERENCE_SHORT_EDGE)
+        rows += w * h
+    return int(rows * GUARD_REFERENCE_MIB_PER_MP // _GUARD_CONDITION_MIB_PER_MP)
 
 
 # Reference edit workflow: Picture 1 to this many MP (area), then cover-cropped to multiples of 32.
@@ -1691,6 +1724,10 @@ def pinned_stream_enabled() -> bool:
 def stream_spread_enabled() -> bool:
     """Streamed DiT blocks spaced among the resident ones, so their copies overlap resident compute (same weights)."""
     return not _env_off(STREAM_SPREAD_ENV)
+
+
+def group_vae_decode_enabled() -> bool:
+    return not _env_off(GROUP_VAE_DECODE_ENV)
 
 
 def stream_inflight() -> int:
@@ -2802,6 +2839,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         self._unsloth_h3_device: Any = None
         self._unsloth_h3_te_loader: Optional[Callable[[], Any]] = None
         self._unsloth_h3_streamers: list = []
+        self._unsloth_h3_enter_depth: dict[str, int] = {}
         self._unsloth_h3_last_stats: dict = {}
         self._unsloth_h3_ref_posteriors: "OrderedDict[tuple, Any]" = OrderedDict()
         self._unsloth_h3_ref_stats: dict = {"hits": 0, "misses": 0}
@@ -2959,15 +2997,19 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         if module is None:
             return None
         if self._placement() == PLACE_SEQUENTIAL:
-            try:
-                module.to(self._device())
-            except BaseException:
-                # Module.to can fail after a prefix reached the card, before the phase's finally is active.
+            depths = self.__dict__.setdefault("_unsloth_h3_enter_depth", {})
+            depth = int(depths.get(name, 0))
+            if depth == 0:
                 try:
-                    self._leave(name)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("H3-Image failed to return %s to the host: %s", name, exc)
-                raise
+                    module.to(self._device())
+                except BaseException:
+                    # Module.to can fail after a prefix reached the card, before the phase's finally is active.
+                    try:
+                        self._leave(name)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("H3-Image failed to return %s to the host: %s", name, exc)
+                    raise
+            depths[name] = depth + 1
         parked = module.__dict__.get(PARKED_ATTR) if name == "vae" else None
         if parked is not None:
             parked.enter()
@@ -2979,8 +3021,14 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
             return
         placement = self._placement()
         if placement == PLACE_SEQUENTIAL:
-            module.to("cpu")
-            _empty_cache()
+            depths = self.__dict__.setdefault("_unsloth_h3_enter_depth", {})
+            depth = int(depths.get(name, 0))
+            if depth > 1:
+                depths[name] = depth - 1
+            else:
+                depths.pop(name, None)
+                module.to("cpu")
+                _empty_cache()
         parked = module.__dict__.get(PARKED_ATTR) if name == "vae" else None
         if parked is not None:
             parked.leave()
@@ -3003,6 +3051,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
             streamer.remove()
             streamer._host.clear()
         self._unsloth_h3_streamers.clear()
+        self.__dict__.setdefault("_unsloth_h3_enter_depth", {}).clear()
         self._unsloth_h3_te_loader = None
         self.__dict__.get("_unsloth_h3_ref_posteriors", OrderedDict()).clear()
         owned = getattr(self, "_unsloth_h3_owned", ())
@@ -4023,11 +4072,23 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
             self._leave("transformer")
         out = []
         shape = [len(b) for b in batches]
-        for job in jobs:
-            job["stats"]["lockstep"] = len(jobs)
-            job["stats"]["batched"] = shape
-            out_h, out_w = job.get("out_size") or (height, width)
-            out.append(self._render_finish(job, out_h, out_w, output_type))
+        group_vae = (
+            output_type != "latent"
+            and len(jobs) >= 2
+            and group_vae_decode_enabled()
+            and getattr(self, "vae", None) is not None
+        )
+        if group_vae:
+            self._enter("vae")
+        try:
+            for job in jobs:
+                job["stats"]["lockstep"] = len(jobs)
+                job["stats"]["batched"] = shape
+                out_h, out_w = job.get("out_size") or (height, width)
+                out.append(self._render_finish(job, out_h, out_w, output_type))
+        finally:
+            if group_vae:
+                self._leave("vae")
         return out
 
     def _decode(self, latents: Any, height: int, width: int, output_type: str) -> list:
@@ -4514,6 +4575,15 @@ def _auto_scheme_by_fit(
     )
 
 
+def _rocm_fp8_capable(dev: Any) -> bool:
+    """MI300-class ROCm cards (gfx94x / gfx95x) report compute capability 9.4 / 9.5."""
+    import torch
+    try:
+        return (9, 4) <= tuple(torch.cuda.get_device_capability(dev)) < (10, 0)
+    except Exception:
+        return False
+
+
 def resolve_dit_scheme(
     requested: Optional[str],
     *,
@@ -4559,7 +4629,16 @@ def resolve_dit_scheme(
                 return "int8", rdna_auto
         return None, "torchao unavailable: bf16"
     if req == "fp8":
+        from core._torchao_stub import torch_is_rocm
+
+        if torch_is_rocm() and not _rocm_fp8_capable(dev):
+            return (
+                "int8",
+                "fp8 is not supported on this ROCm card (torchao fp8 needs MI300 or newer): int8 instead",
+            )
         cap = torch.cuda.get_device_capability(dev)
+        if torch_is_rocm():
+            return "fp8", "fp8 requested"
         if tuple(cap) < (8, 9):
             return (
                 "int8",
@@ -4816,10 +4895,15 @@ def explicit_scheme_refusal(
             f"int8 weights without it need a resident DiT, not {PLACEMENT_ENV}="
             f"{(os.environ.get(PLACEMENT_ENV) or '').strip().lower()}"
         )
-    if scheme == "fp8" and dev.type == "cuda" and torch.cuda.is_available():
-        cap = tuple(torch.cuda.get_device_capability(dev))
-        if cap < (8, 9):
-            return f"fp8 needs compute capability 8.9 or newer, and this card is {cap[0]}.{cap[1]}; int8 runs here"
+    if scheme == "fp8" and dev.type == "cuda":
+        from core._torchao_stub import torch_is_rocm
+        if torch_is_rocm():
+            if not _rocm_fp8_capable(dev):
+                return "fp8 is not supported on this ROCm card (torchao fp8 needs MI300 or newer); int8 or bf16 runs here"
+        elif torch.cuda.is_available():
+            cap = tuple(torch.cuda.get_device_capability(dev))
+            if cap < (8, 9):
+                return f"fp8 needs compute capability 8.9 or newer, and this card is {cap[0]}.{cap[1]}; int8 runs here"
     return None
 
 
@@ -6056,6 +6140,193 @@ def _log_te_mapped_share(encoder: Any) -> None:
     )
 
 
+TE_TAIL_DROP_ENV = "UNSLOTH_H3_IMAGE_TE_TAIL_DROP"
+# Headroom so the kept head fits the cache: an oversized head is evicted whole.
+TE_PAGE_KEEP_MARGIN_GB = 2.0
+
+
+def te_page_keep_bytes(plan: H3ImagePlan) -> Optional[int]:
+    if not plan.te_mapped or plan.host_gb is None or plan.host_need_gb is None:
+        return None
+    room = float(plan.host_gb) - float(plan.host_need_gb) - TE_PAGE_KEEP_MARGIN_GB
+    return max(0, int(room * 1e9))
+
+
+def _plain_cpu_leaves(module: Any) -> list:
+    from .diffusion_offload_prefetch import _plain_leaves
+
+    out = []
+    seen = set()
+    for tensor in list(module.parameters()) + list(module.buffers()):
+        if tensor is None:
+            continue
+        try:
+            leaves = _plain_leaves(tensor)
+        except Exception:  # noqa: BLE001
+            continue
+        for leaf in leaves:
+            try:
+                if leaf.device.type != "cpu" or not leaf.numel():
+                    continue
+                ptr = int(leaf.data_ptr())
+            except Exception:  # noqa: BLE001
+                continue
+            if ptr not in seen:
+                seen.add(ptr)
+                out.append(leaf)
+    return out
+
+
+def _module_host_bytes(module: Any) -> int:
+    return sum(int(t.numel()) * int(t.element_size()) for t in _plain_cpu_leaves(module))
+
+
+def _merge_spans(spans: list) -> list:
+    out: list = []
+    for lo, hi in sorted(spans):
+        if out and lo <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], hi))
+        else:
+            out.append((lo, hi))
+    return out
+
+
+def _file_page_dropper() -> Optional[Callable[[Any], int]]:
+    """``drop(module)`` FADV_DONTNEEDs CPU tensors' file pages; clean mappings only (written pages would lose data)."""
+    if not sys.platform.startswith("linux") or not hasattr(os, "posix_fadvise"):
+        return None
+    import bisect
+    import ctypes
+    import ctypes.util
+    import mmap as _mmap
+
+    from .video_minimax_h3_te import _MADV_DONTNEED, _clean_file_mappings
+
+    mappings = _clean_file_mappings()
+    if not mappings:
+        return None
+    try:
+        libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno = True)
+        madvise = libc.madvise
+        madvise.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+        madvise.restype = ctypes.c_int
+    except (OSError, AttributeError):
+        return None
+    starts = [m[0] for m in mappings]
+    page = _mmap.PAGESIZE
+    # re-advise all spans dropped so far: a folio across two layers frees only once both are covered.
+    dropped: dict = {}
+
+    def drop(module: Any) -> int:
+        spans: dict = {}
+        for leaf in _plain_cpu_leaves(module):
+            ptr = int(leaf.data_ptr())
+            end = ptr + int(leaf.numel()) * int(leaf.element_size())
+            i = bisect.bisect_right(starts, ptr) - 1
+            if i < 0 or end > mappings[i][1]:
+                continue
+            spans.setdefault(i, []).append((ptr // page * page, -(-end // page) * page))
+        advised = 0
+        for i, ranges in spans.items():
+            start, _end, offset, path = mappings[i]
+            # unmap first: FADV_DONTNEED skips pages still mapped
+            fresh = [
+                (lo, hi)
+                for lo, hi in _merge_spans(ranges)
+                if madvise(lo, hi - lo, _MADV_DONTNEED) == 0
+            ]
+            if not fresh:
+                continue
+            merged = _merge_spans(dropped.get(i, []) + fresh)
+            dropped[i] = merged
+            try:
+                fd = os.open(path, os.O_RDONLY)
+            except OSError:
+                continue
+            try:
+                for lo, hi in merged:
+                    try:
+                        os.posix_fadvise(fd, offset + lo - start, hi - lo, os.POSIX_FADV_DONTNEED)
+                        advised += hi - lo
+                    except OSError:
+                        pass
+            finally:
+                os.close(fd)
+        return advised
+
+    return drop
+
+
+def install_te_page_drop(layers: Any, keep_bytes: Optional[int], sizes: Sequence[int]) -> int:
+    if keep_bytes is None or _env_off(TE_TAIL_DROP_ENV):
+        return 0
+    layers = list(layers)
+    head = 0
+    kept = 0
+    for size in sizes:
+        if kept + int(size) > keep_bytes:
+            break
+        kept += int(size)
+        head += 1
+    if head >= len(layers):
+        return 0
+    drop = _file_page_dropper()
+    if drop is None:
+        return 0
+
+    def _after(module: Any, _args: Any, _output: Any) -> None:
+        try:
+            drop(module)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("diffusion.minimax_h3_image: encoder page drop skipped: %r", exc)
+
+    for layer in layers[head:]:
+        layer.register_forward_hook(_after)
+    tail = sum(int(s) for s in list(sizes)[head:])
+    logger.info(
+        "diffusion.minimax_h3_image: encoder layers %d-%d (%.1f GB) leave the page cache after use; layers 0-%d "
+        "(%.1f GB) stay cached for the next prompt",
+        head,
+        len(layers) - 1,
+        tail / 1e9,
+        head - 1,
+        kept / 1e9,
+    )
+    return len(layers) - head
+
+
+H3_IMAGE_SHARED_UPLOAD_ENV = "UNSLOTH_H3_IMAGE_SHARED_UPLOAD"
+
+
+def _h3_image_shared_upload_enabled() -> bool:
+    return (os.environ.get(H3_IMAGE_SHARED_UPLOAD_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def _share_h3_image_mapped_weights(
+    modules: Sequence[Any],
+    log: Any = None,
+    *,
+    label: str = "diffusion.h3_image",
+) -> tuple[int, int]:
+    """Share clean MAP_PRIVATE views before ROCm H2D copies; private-mapping copies turn pages anonymous."""
+    if not _h3_image_shared_upload_enabled():
+        return 0, 0
+    try:
+        from .rocm_shared_mapping import share_mapped_weights
+        return share_mapped_weights(
+            [m for m in modules if m is not None],
+            log if log is not None else logger,
+            label = label,
+        )
+    except Exception:  # noqa: BLE001 - the private views upload as before
+        return 0, 0
+
+
 def pin_room_bytes(plan: H3ImagePlan, pinned: Sequence[Any] = ()) -> Optional[int]:
     """Host bytes left for pins, net of ``pinned`` locks that did not replace counted host copies. None without a budget."""
     if plan.host_gb is None or plan.host_need_gb is None:
@@ -6321,6 +6592,7 @@ def _place_streamed_dit(
     pinned_already: Sequence[Any] = (),
 ) -> Any:
     """Placed before the encoder so the DiT blocks (streamed every step) get the pin budget first."""
+    _share_h3_image_mapped_weights([vae, transformer], logger, label = "diffusion.h3_image")
     vae.to(device)
     for name, child in transformer.named_children():
         if name != "transformer_blocks":
@@ -7102,6 +7374,7 @@ def _place_text_encoder(
             )
     except Exception as exc:  # noqa: BLE001
         logger.warning("diffusion.minimax_h3_image: patch_embed_linear skipped: %s", exc)
+    _share_h3_image_mapped_weights([encoder], logger, label = "diffusion.h3_image_te")
     if plan.placement == PLACE_RESIDENT:
         encoder.to(device)
     elif plan.placement in (PLACE_STREAM, PLACE_DIT_RESIDENT):
@@ -7124,6 +7397,8 @@ def _place_text_encoder(
                 lookup_on_host(child, device)
             else:
                 child.to(device)
+        keep = te_page_keep_bytes(plan) if per_prompt else None
+        sizes = [_module_host_bytes(layer) for layer in layers] if keep is not None else ()
         stream_list(
             pipe,
             encoder.model.language_model,
@@ -7137,6 +7412,9 @@ def _place_text_encoder(
             replaces_counted = pins_replace_counted(plan),
             later_host_bytes = te_later_host_bytes(plan) + max(0, int(dit_pin_bytes)),
         )
+        if keep is not None:
+            # after the streamer's hooks, so each tail layer is back on its host views
+            install_te_page_drop(layers, keep, sizes)
     return encoder
 
 
@@ -7543,6 +7821,7 @@ def load_minimax_h3_image_pipeline(
             pinned_already = [early_streamer],
             dit_pin_bytes = dit_restream_pin_bytes(transformer, plan, early_streamer),
         )
+    _share_h3_image_mapped_weights([vae, transformer], logger, label = "diffusion.h3_image")
     if plan.placement != PLACE_SEQUENTIAL:
         vae.to(device)
     if plan.placement in (PLACE_RESIDENT, PLACE_DIT_RESIDENT):
@@ -7630,14 +7909,24 @@ def install_h3_image_vae_canvas(
     log: Any = None,
 ) -> tuple:
     """Composited-canvas tiled decode (seam-correct corners) plus, under the speed levers on CUDA, tile batching,
-    the tile-graph race and the probed fp16 decoder (``diffusion_vae_canvas``). Never raises."""
+    the tile-graph race, the probed fp16 decoder (``diffusion_vae_canvas``) and the fused ViT decoder block stack
+    (``video_minimax_h3_vae``). Never raises."""
+    levers: tuple = ()
     try:
         from .diffusion_minimax_h3_image_speed import speed_enabled
         from .diffusion_vae_canvas import install
-        return install(vae, device, speed = speed_enabled(), half = True, logger = log or logger)
+        levers = install(vae, device, speed = speed_enabled(), half = True, logger = log or logger)
     except Exception as exc:  # noqa: BLE001 - the stock tiled decode stays
         (log or logger).warning("diffusion.minimax_h3_image: VAE canvas skipped: %s", exc)
-        return ()
+    try:
+        from .diffusion_minimax_h3_image_speed import speed_enabled
+        from .video_minimax_h3_vae import install_h3_image_fast_decoder
+        levers = tuple(levers) + install_h3_image_fast_decoder(
+            vae, device, speed = speed_enabled(), logger = log or logger
+        )
+    except Exception as exc:  # noqa: BLE001 - the stock decoder stays
+        (log or logger).warning("diffusion.minimax_h3_image: fused VAE decoder skipped: %s", exc)
+    return tuple(levers)
 
 
 def _module_gb(module: Any) -> float:

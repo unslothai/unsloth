@@ -56,6 +56,9 @@ class CharacterVoice(BaseModel):
     studioVoiceId: Optional[ShortText] = None
     systemVoiceURI: Optional[Annotated[str, Field(max_length = 1000)]] = None
     providerVoice: Optional[ShortText] = None
+    providerId: Optional[Id] = None
+    providerModel: Optional[Annotated[str, Field(max_length = 1000)]] = None
+    providerInstructions: Optional[Annotated[str, Field(max_length = 2000)]] = None
     rate: Optional[float] = Field(default = None, ge = 0.5, le = 2)
     pitch: Optional[float] = Field(default = None, ge = 0, le = 2)
 
@@ -69,12 +72,21 @@ class AssistantConfig(BaseModel):
     )
     temperature: Optional[float] = Field(default = None, ge = 0, le = 2, allow_inf_nan = False)
     topP: Optional[float] = Field(default = None, ge = 0, le = 1, allow_inf_nan = False)
+    topK: Optional[int] = Field(default = None, ge = -1, le = 100)
+    minP: Optional[float] = Field(default = None, ge = 0, le = 1, allow_inf_nan = False)
+    repetitionPenalty: Optional[float] = Field(default = None, ge = 1, le = 2, allow_inf_nan = False)
+    presencePenalty: Optional[float] = Field(default = None, ge = 0, le = 2, allow_inf_nan = False)
     webSearch: Optional[bool] = None
+    webFetch: Optional[bool] = None
+    deepResearch: Optional[bool] = None
     codeTools: Optional[bool] = None
     knowledgeBaseId: Optional[Annotated[str, Field(max_length = 256)]] = None
     contextMessages: Optional[int] = Field(default = None, ge = 1, le = cards.MAX_CONTEXT_MESSAGES)
     replyLanguage: Optional[ShortText] = None
     mcpTools: Optional[bool] = None
+    mcpServers: Optional[list[Annotated[str, Field(max_length = 256), NotBlank]]] = Field(
+        default = None, max_length = 64
+    )
     thinking: Optional[bool] = None
     thinkingEffort: Optional[Literal["minimal", "low", "medium", "high", "xhigh", "max"]] = None
     preferredModel: Optional[Annotated[str, Field(max_length = 1000)]] = None

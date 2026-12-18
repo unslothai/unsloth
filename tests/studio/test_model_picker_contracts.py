@@ -1209,7 +1209,10 @@ def test_an_mlx_target_is_offered_a_context_length_not_a_sequence_length():
     assert en_string("modelConfigPage.context.label") == "Context"
     assert en_string("modelConfigPage.context.maxSeqLength") == "Max Seq Length"
     # A number, not a word: the placeholder is only for a window nobody has read.
+    # Separators go through formatValue: a non-null displayValue marks every blur an edit and pins it.
     assert "displayValue={isMlx && windowUnknown && !dragging ? unknownLabel : undefined}" in page
+    assert "formatValue={formatCount}" in page
+    assert "const formatCount = (v: number) => v.toLocaleString();" in page
     assert 'unknownLabel = "—",' in page
     assert (
         "savedContextPin(config) == null &&\n                mlxServedWindow == null &&\n"
@@ -1239,6 +1242,7 @@ def test_an_mlx_target_is_offered_a_context_length_not_a_sequence_length():
     # A record from before the pin moved fields carries it in maxSeqLength, and wins.
     assert "servedWindow(savedContextPin(config)) ??\n    mlxServedWindow ??" in page
     assert "final !== value || displayValue != null || derived;" in numeric
+    assert "displayValue ?? formatValue?.(value) ?? String(value)" in numeric
     assert "if (isEdit(final)) {\n      onChange(final);\n    }\n    return final;" in numeric
     assert "lastBlurCommittedRef.current = isEdit(final) ? final : null;" in numeric
     assert "update(contextPinPatch(value, pinsContextLength, config.npuPrefillChunkLen))" in page
@@ -1733,8 +1737,11 @@ def test_a_plan_that_lands_after_a_newer_pick_is_dropped():
             'if (source !== "hub"'
         ), f"{rel}: a non-hub pick returns without invalidating an in-flight hub plan"
         # The guard may release the pick first (dropReleasedPick, #18420); it must still return true.
+        # Images folds the check into superseded(), which must still compare the pick sequence.
+        helper = re.search(r"const superseded = \(\) =>([^;]*);", text)
+        assert helper is None or "pick !== pickSeq.current || !owns()" in helper.group(1), rel
         guards = re.findall(
-            r"if \((?:!downloadOnly && \()?pick !== pickSeq\.current(?: \|\| !owns\(\))?\){1,2} "
+            r"if \((?:superseded\(\)\)|(?:!downloadOnly && \()?pick !== pickSeq\.current(?: \|\| !owns\(\))?\){1,2}) "
             r"(?:\{\s*pickToast\.dismiss\(pickToastId\);\s*(?:\w+\([^;{}]*\);\s*)*)?return (\w+);",
             text,
         )
@@ -1744,7 +1751,7 @@ def test_a_plan_that_lands_after_a_newer_pick_is_dropped():
         ), f"{rel}: a superseded pick reports failure, so its rollback fires at the newer pick's label"
         tail = text[text.rindex("} catch") :]
         assert re.search(
-            r"if \((?:!downloadOnly && \()?pick !== pickSeq\.current(?: \|\| !owns\(\))?\){1,2} "
+            r"if \((?:superseded\(\)\)|(?:!downloadOnly && \()?pick !== pickSeq\.current(?: \|\| !owns\(\))?\){1,2}) "
             r"(?:\{\s*pickToast\.dismiss\(pickToastId\);\s*(?:\w+\([^;{}]*\);\s*)*)?return true;.*?return handleLoadRef",
             tail,
             re.S,
@@ -1907,7 +1914,7 @@ def test_staged_downloads_use_one_actionable_download_surface():
 
     panel = _read("features/hub/download-manager/download-manager-panel.tsx")
     assert 'job.variant?.startsWith("@")' in panel
-    assert '"Model file"' in panel
+    assert '"Model files"' in panel
     assert "assetLabel(" in panel and '"Required assets"' in panel
 
 
@@ -1940,8 +1947,8 @@ def test_staged_plans_label_the_checkpoint_without_guessing_from_the_extension()
     assert 'typeof value.checkpoint === "boolean"' in state
     assert "{ checkpoint: job.checkpoint }" in state
 
-    panel = _read("features/hub/download-manager/download-manager-panel.tsx")
-    suffix = re.search(r"function isRequiredAssetJob\(.*?\n\}", panel, re.S)
+    assets = _read("features/hub/download-manager/required-assets.ts")
+    suffix = re.search(r"function isRequiredAssetJob\(.*?\n\}.*?\n\}", assets, re.S)
     assert suffix, "isRequiredAssetJob not found"
     body = suffix.group(0)
     assert "job.checkpoint ??" in body, "the label ignores the flag the plan carried"
@@ -3535,7 +3542,9 @@ def test_cached_classification_reads_the_snapshot_the_row_loads():
     """_scan_cached_models passes only identity; snapshot_path alone made the gate a no-op."""
     src = _read_backend("hub/services/models/cache_inventory.py")
     fields = src.split("def _cache_inventory_fields", 1)[1].split("\ndef ", 1)[0]
-    assert "classify_snapshot = identity.load_snapshot or snapshot_path" in fields
+    assert (
+        "classify_snapshot = precision_folder or identity.load_snapshot or snapshot_path" in fields
+    )
     assert "_local_transformers_can_chat(classify_snapshot)" in fields
     assert fields.index("identity = _resolve_load_identity(") < fields.index("classify_snapshot =")
 
