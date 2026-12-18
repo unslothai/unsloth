@@ -1374,7 +1374,6 @@ _SHARED_KV_KWARG = "shared_kv_states"
 
 
 def _shared_kv_entries(shared):
-    """(key, value) pairs holding K/V; None if `shared` is not a mapping of tensors / flat tensor tuples."""
     if not isinstance(shared, Mapping) and not (
         hasattr(shared, "items") and hasattr(shared, "update")
     ):
@@ -1395,16 +1394,13 @@ def _shared_kv_entries(shared):
 
 
 def _shared_kv_before(kwargs):
-    """The shared K/V dict and its entries before a graphed call (None without one)."""
     shared = kwargs.get(_SHARED_KV_KWARG)
     entries = _shared_kv_entries(shared) if shared is not None else None
     return None if entries is None else (shared, dict(entries))
 
 
 def _shared_kv_out_of_pool(before):
-    """After a graphed call: K/V it stored into `shared_kv_states` are graph pool memory that outlives the
-    call. Under checkpointing the next call starts a new generation and frees them while later layers still
-    read them (segfault, or stale K/V), so they are copied out, as the call's own outputs are."""
+    """Copy out K/V a graphed call stored in graph pool memory; under checkpointing the next generation frees it."""
     if before is None:
         return
     shared, seen = before

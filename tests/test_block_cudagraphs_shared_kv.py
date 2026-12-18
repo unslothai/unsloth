@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""Block CUDA graphs with a shared K/V dict (`shared_kv_states`, Gemma 3n / Gemma 4 E-series style).
-
-A graphed writer stores K/V into the dict from graph pool memory. Under checkpointing every block call starts
-a new cudagraph generation, which frees those tensors while later layers still read them (a segfault, or stale
-K/V), so they are copied out of the pool after the call. The CPU tests stub compile; the GPU test trains a
-writer / reader stack with forced graphs against eager."""
-
 import os
 import sys
 
@@ -44,7 +37,6 @@ def test_stored_kv_leave_the_pool():
     k, v = shared["full_attention"]
     assert k is not pool_k and k.data_ptr() != pool_k.data_ptr()
     torch.testing.assert_close(k, pool_k)
-    # Entries the call did not touch, and the leaves entry, stay as they were.
     assert shared["sliding_attention"][0] is kept
     assert shared[bc._SHARED_KV_LEAVES_KEY]["x"][0] is kept
     assert bc._CUDAGRAPH_STATE["shared_kv_writes"] == 1
@@ -72,7 +64,6 @@ H = 8
 
 
 def _kv_layers(monkeypatch):
-    """Writer (layer 0) stores K/V; readers (layers 1, 2) read them. Compile is stubbed and tagged."""
     calls, stored, seen = [], [], []
 
     def fake_compile(fn, **kwargs):
@@ -134,7 +125,7 @@ def test_forced_graphs_copy_stored_kv_out_and_match_eager(monkeypatch):
     h.square().sum().backward()
     want = [_g(p) for p in ref.parameters()] + [xr.grad.clone()]
 
-    seen.clear()  # the eager reference read through the same body
+    seen.clear()
     xg, shared = x.clone().requires_grad_(True), {}
     h = xg
     for layer in layers:
@@ -143,7 +134,6 @@ def test_forced_graphs_copy_stored_kv_out_and_match_eager(monkeypatch):
     got = [_g(p) for p in layers.parameters()] + [xg.grad.clone()]
     # The writer graphs; readers take K/V needing a gradient, so they stay plain.
     assert calls == ["graphs", "plain", "plain"]
-    # The real dict holds a copy of what the graphed writer stored; readers read that copy.
     assert shared["full_attention"][0] is not stored[-1]
     assert all(k is shared["full_attention"][0] for k in seen)
     for a, b in zip(got, want):
@@ -203,8 +193,6 @@ _PLAN = [
     "writer_checkpoint", [True, False], ids = ["writers_recompute", "writers_kept"]
 )
 def test_gpu_forced_graphs_with_shared_kv_train_like_eager(monkeypatch, writer_checkpoint):
-    """Under reentrant checkpointing a writer's first pass is a no-grad graphed call: without the copy-out, the
-    next generation frees the K/V it stored while the readers still hold them."""
     from torch.utils.checkpoint import checkpoint as ckpt
 
     monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "on")
