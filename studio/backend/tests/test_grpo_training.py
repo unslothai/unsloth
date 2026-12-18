@@ -230,6 +230,35 @@ def test_numeric_match_keeps_a_spaced_minus_before_a_currency_sign_positive():
     assert _score(spec, completions, answers) == [1.0, 1.0, 1.0, 1.0, 0.0, 0.0]
 
 
+def test_numeric_match_reads_latex_digit_group_commas():
+    # Answers copied from the MATH dataset, which groups digits with ,\! or {,}.
+    answers = [
+        r"$5! \times 5! = \boxed{14,\!400}$",
+        r"$\boxed{10{,}000}$",
+        r"\boxed{\$16,\!386.16}",
+        r"\boxed{1,\!000,\!000}",
+        r"\boxed{\dfrac{2469}{20,\!000}}",
+        r"\boxed{\frac{12}{5,\!525}}",
+        r"\boxed{14,\!400}",
+        r"\boxed{1,\!000,\!000}",
+    ]
+    completions = [
+        "14400",
+        "10,000",
+        "$16,386.16",
+        r"\boxed{1{,}000{,}000}",
+        "0.12345",
+        "12/5525",
+        "400",
+        "#### 0",
+    ]
+    assert _score({"type": "numeric_match"}, completions, answers) == [1, 1, 1, 1, 1, 1, 0, 0]
+    spec = {"type": "numeric_match", "extract": "last_number"}
+    assert _score(spec, [r"So there are $14,\!400$ ways."], ["14400"]) == [1]
+    # A {,} that does not follow a digit is not a digit-group comma.
+    assert _score({"type": "numeric_match"}, [r"$(x{,}1/2)$"], ["0.5"]) == [1]
+
+
 def test_exact_match_normalizes_case_space_and_markers():
     completions = ["<answer> Paris </answer>", "\\boxed{x^2}", "paris", "PARIS"]
     answers = ["paris", "x^2", "Paris.", "Paris"]
