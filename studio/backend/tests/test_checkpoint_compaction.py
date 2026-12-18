@@ -4307,7 +4307,9 @@ def test_a_later_screenshot_does_not_move_the_saved_boundary():
 
     assert not details["checkpoint_started"]
     assert first in replayed and second in replayed
-    restated = [m["content"] for m in replayed if "Section" in str(m["content"])]
+    restated = [
+        m["content"] for m in replayed if m["role"] != "system" and "Section" in str(m["content"])
+    ]
     assert len(restated) == 2 and all(text.startswith("Section 7") for text in restated)
 
 
