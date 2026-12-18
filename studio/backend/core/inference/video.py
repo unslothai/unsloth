@@ -800,6 +800,19 @@ def assert_video_precision_available(
             )
         if shortfall is not None:
             raise RuntimeError(shortfall)
+    if getattr(fam, "name", None) == "minimax-h3" and model_kind in ("pipeline", "single_file"):
+        # The generate-time host-RAM floor never reads the resolution: a host below it would load, then refuse
+        # every render. Refuse before the eviction and the pull instead, on the devices that check runs on.
+        with diffusion_device_scope(gpu_ordinal):
+            target = (
+                resolve_diffusion_device_target()
+                if gpu_ordinal is None
+                else resolve_diffusion_device_target(ordinal = gpu_ordinal)
+            )
+        shortfall = _h3_preload_host_shortfall(target)
+        if shortfall is not None:
+            logger.error("video.h3_host_ram: refusing load: %s", shortfall)
+            raise RuntimeError(shortfall)
     if getattr(fam, "name", None) == "ltx-2.5" and model_kind == "pipeline":
         # Refuse before eviction / pull / worker start: a host short of RAM is OOM-killed mid-load.
         with diffusion_device_scope(gpu_ordinal):
@@ -1455,6 +1468,25 @@ def h3_fp16_host_shortfall(
         f"VAEs {sizes[2] * scale:.1f}) that must sit in system RAM, which has {host_mib / 953.674:.0f} GB. "
         "Load the MiniMax-H3 GGUF build instead, or use a bfloat16 GPU (NVIDIA Ampere or newer)."
     )
+
+
+def _h3_preload_host_shortfall(target: Any) -> Optional[str]:
+    """``h3_diffusers_preload_host_shortfall`` where the generate-time host check runs (an accelerator whose torch
+    module has ``mem_get_info``), else None; never raises."""
+    try:
+        import torch
+
+        device = getattr(target, "device", None)
+        if not device or device == "cpu":
+            return None
+        device_module = getattr(torch, torch.device(device).type, None)
+        if device_module is None or not hasattr(device_module, "mem_get_info"):
+            return None
+        from .video_minimax_h3 import h3_diffusers_preload_host_shortfall
+
+        return h3_diffusers_preload_host_shortfall()
+    except Exception:  # noqa: BLE001 -- a probe must never refuse a load it cannot size
+        return None
 
 
 def video_transformer_quant_request(

@@ -272,9 +272,119 @@ def h3_host_ram_shortfall(
         return (
             f"MiniMax-H3 needs about {required_host_gb:.0f} GB available "
             f"system RAM at this VRAM tier; {host_capacity_gb:.1f} GB is "
-            "available. Load the GGUF artifact instead."
+            f"available.{h3_gguf_host_advice(h3_gguf_host_room_bytes())}"
         )
     return None
+
+
+# Published unsloth/MiniMax-H3-GGUF sizes of the pair the bare repo defaults to (minimax_h3_fl2va_pruned-UD-Q3_K_XL,
+# video_gguf_default) with the Q4_K_M encoder, and the video + audio VAEs; priced as h3_native_memory_fit's "total".
+H3_NATIVE_AUTO_PAIR_BYTES = (int(8.90 * 1024**3), int(16.97 * 1024**3))
+H3_NATIVE_VAE_PAIR_BYTES = int(5.41 * 1024**3)
+
+
+def h3_gguf_host_room_bytes() -> Optional[int]:
+    """RAM plus swap the GGUF fit reads (``h3_native_host_budgets``) plus what this process holds, which unloading the
+    Diffusers build hands back; None when RAM is unreadable."""
+    ram, swap = h3_native_host_budgets()
+    if ram is None:
+        return None
+    try:
+        held = h3_process_held_host_bytes()
+    except Exception:  # noqa: BLE001 - no reading credits nothing
+        held = 0
+    return int(ram) + int(swap) + int(held)
+
+
+def h3_gguf_host_advice(room_bytes: Optional[int]) -> str:
+    """The GGUF hint for a Diffusers host-RAM refusal: the bare GGUF repo's default pair when it fits, else the Q2_K
+    pair Auto never picks (named as a manual pick), else that no GGUF pair fits."""
+    vae_overhead = H3_NATIVE_VAE_PAIR_BYTES + H3_NATIVE_HOST_OVERHEAD_BYTES
+    auto_need = sum(H3_NATIVE_AUTO_PAIR_BYTES) + vae_overhead
+    q2_need = sum(H3_NATIVE_Q2_PAIR_BYTES) + vae_overhead
+    if room_bytes is None or auto_need <= room_bytes:
+        return " Load the GGUF artifact instead."
+    if q2_need <= room_bytes:
+        return (
+            f" The GGUF artifact's default quant (UD-Q3_K_XL) needs about {_gib(auto_need)} of system RAM, so it does"
+            f" not fit here either; only the Q2_K denoiser (with its Q2_K_M encoder) fits, at about {_gib(q2_need)}."
+            " Auto never picks it, as its output is visibly worse, so to run it here choose Q2_K in the GGUF"
+            " artifact's quant list."
+        )
+    return (
+        f" The GGUF artifact does not fit either: even its smallest pair, the Q2_K denoiser with its Q2_K_M encoder,"
+        f" needs about {_gib(q2_need)} of system RAM."
+    )
+
+
+# Kill switch for the pre-download refusal below; "0" restores the load-then-refuse-every-render behaviour.
+H3_PRELOAD_HOST_RAM_ENV = "UNSLOTH_H3_PRELOAD_HOST_RAM_CHECK"
+
+
+def h3_diffusers_min_host_ram_gb() -> float:
+    """The smallest floor ``h3_host_ram_shortfall`` can apply to any H3 Diffusers load: every resident size the load
+    can record (hosted pre-quantized or bf16 denoiser, quantized or bf16 encoder), streamed or not. The floor never
+    reads the resolution, so no render on a host below it can pass."""
+    from .video_minimax_h3_te import H3_TE_QUANT_RESIDENT_GB
+
+    encoders = (*H3_TE_QUANT_RESIDENT_GB.values(), H3_TEXT_ENCODER_BF16_GB)
+    denoisers = (*H3_TRANSFORMER_PREQUANT_GB.values(), H3_TRANSFORMER_BF16_GB)
+    return min(
+        estimate_h3_diffusers_host_ram_gb(
+            0.0,
+            text_encoder_gb = te,
+            transformer_gb = dit,
+            transformer_streamed = dit_streamed,
+            text_encoder_streamed = te_streamed,
+        )
+        for te in encoders
+        for dit in denoisers
+        for dit_streamed in (False, True)
+        for te_streamed in (False, True)
+    )
+
+
+def h3_host_total_bytes() -> int:
+    """Physical RAM, capped at the enforcing cgroup limit: no reading of ``h3_host_capacity_bytes`` can exceed it on
+    Linux."""
+    import psutil
+    from utils import host_memory
+
+    total = int(psutil.virtual_memory().total)
+    limit_mib = host_memory.cgroup_limit_mib(host_memory.cgroup_memory_budgets())
+    if limit_mib is not None:
+        total = min(total, int(limit_mib) << 20)
+    return total
+
+
+def h3_diffusers_preload_host_shortfall(env: Optional[dict] = None) -> Optional[str]:
+    """Refusal for an H3 Diffusers load whose every render ``h3_host_ram_shortfall`` would refuse, else None.
+
+    Before the download and load, so a host that cannot render H3 at any size is not made to pull ~58 GB first. Uses
+    the generate-time floor (its smallest value, ``h3_diffusers_min_host_ram_gb``) and tolerance, and refuses only when
+    both the generate-time capacity reading and the host's whole RAM fall short: evicting another model before the load
+    can raise the capacity reading, never past the whole RAM. Never raises; an unreadable host refuses nothing."""
+    environ = os.environ if env is None else env
+    if str(environ.get(H3_PRELOAD_HOST_RAM_ENV, "1")).strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return None
+    try:
+        floor_gb = h3_diffusers_min_host_ram_gb()
+        total_gb = h3_host_total_bytes() / 1_000_000_000
+        capacity_gb = h3_host_capacity_bytes() / 1_000_000_000
+    except Exception:  # noqa: BLE001 - a probe must never refuse a load it cannot size
+        return None
+    if max(total_gb, capacity_gb) + 0.5 >= floor_gb:
+        return None
+    return (
+        f"MiniMax-H3 needs about {floor_gb:.0f} GB of system RAM to render at any resolution (its text encoder and "
+        f"denoiser weights stay in host RAM between steps); this machine has {total_gb:.1f} GB in total, so it was not "
+        f"downloaded or loaded.{h3_gguf_host_advice(h3_gguf_host_room_bytes())}"
+    )
 
 
 # Extra picker tiers gated by kill switches: VRAM by UNSLOTH_H3_TE_STREAM (else catalog 30), RAM by UNSLOTH_DIFFUSION_PIN_ARENA (else catalog 80).
