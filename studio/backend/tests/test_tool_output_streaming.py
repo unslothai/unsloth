@@ -52,11 +52,17 @@ from test_llama_cpp_tool_loop import _done, _make_backend, _sse
 _GATE_POLL_S = 0.02
 # Leak window is two orders of magnitude over the gate poll; a leak shows up in ~20ms.
 _LEAK_WINDOW_S = 1.0
+# A leaked grandchild whose gate never opens (failed test, pruned tmp_path) exits after this; far past timeout + leak window.
+_GATE_MAX_S = 60
+_GATE_MAX_POLLS = int(_GATE_MAX_S / _GATE_POLL_S)
 
 
 def _gated_grandchild_sh(gate: Path, sentinel: Path) -> str:
     """Shell for a grandchild that holds stdout and writes *sentinel* once *gate* exists."""
-    return f"while [ ! -f '{gate}' ]; do sleep {_GATE_POLL_S}; done; touch '{sentinel}'"
+    return (
+        f"n=0; while [ ! -f '{gate}' ]; do [ $n -ge {_GATE_MAX_POLLS} ] && exit 0; "
+        f"n=$((n+1)); sleep {_GATE_POLL_S}; done; touch '{sentinel}'"
+    )
 
 
 def _os_isolated_tools() -> bool:
@@ -718,7 +724,8 @@ def test_finite_drain_honors_cancel_after_leader_exit(tmp_path):
         [
             "bash",
             "-c",
-            f"( while [ ! -f '{gate}' ]; do echo tick; sleep 0.2; done; "
+            f"( n=0; while [ ! -f '{gate}' ]; do [ $n -ge {int(_GATE_MAX_S / 0.2)} ] && exit 0; "
+            f"n=$((n+1)); echo tick; sleep 0.2; done; "
             f"touch '{sentinel}' ) & echo parent-done",
         ],
         stdout = _sp.PIPE,

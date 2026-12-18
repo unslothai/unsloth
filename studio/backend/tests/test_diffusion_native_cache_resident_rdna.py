@@ -164,6 +164,64 @@ def test_resident_rdna_build_round_trips_under_its_own_act_flag(base_dir, rdna):
     assert lin_a.act_int8 and lin_b.act_int8 and lin_a.rot_group == lin_b.rot_group
 
 
+def test_resident_prefetch_tracks_the_native_entry(base_dir, rdna, monkeypatch):
+    import json
+    from core.inference import diffusion_fast_load as fl
+
+    monkeypatch.setattr(fl, "sys", types.SimpleNamespace(platform = "linux"))
+    monkeypatch.delenv(fl.PREFETCH_ENV, raising = False)
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_NATIVE_CACHE_PREFETCH", raising = False)
+    monkeypatch.setattr(C, "_REJECTED", set())
+    root = Path(base_dir)
+    (root / "model_index.json").write_text(
+        json.dumps(
+            {
+                "transformer": ["diffusers", "FluxTransformer2DModel"],
+                "vae": ["diffusers", "AutoencoderKL"],
+                "text_encoder": ["transformers", "CLIPTextModel"],
+            }
+        )
+    )
+    vae = root / "vae" / "diffusion_pytorch_model.safetensors"
+    vae.parent.mkdir()
+    vae.write_bytes(b"vae")
+    encoder = root / "text_encoder" / "model.safetensors"
+    encoder.parent.mkdir()
+    encoder.write_bytes(b"encoder")
+    dense = root / "transformer" / vae.name
+    model = _build(base_dir, True)
+    saved = NC.save(
+        model,
+        _fam(),
+        NC.native_spec("int8", FAMILY, act_int8 = True),
+        base_repo = BASE,
+        source_base = base_dir,
+    )
+    assert saved and Path(saved).is_file()
+    monkeypatch.setattr(fl, "start_prefetch", lambda paths, **kw: paths)
+
+    def files(act):
+        return fl.start_load_prefetch(
+            _fam(), base_dir, prequant_base_repo = BASE, native_resident_act = act
+        )
+
+    ordinary = [str(encoder), str(vae), str(dense)]
+    assert files(_act()) == [str(encoder), str(vae), saved]
+    assert _read(base_dir, act_int8 = True)._unsloth_runtime_quant_info["cache_path"] == saved
+    assert files(None) == files(False) == ordinary
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_NATIVE_CACHE_PREFETCH", "0")
+    assert files(True) == ordinary
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_NATIVE_CACHE_PREFETCH")
+    monkeypatch.setattr(fl.sys, "platform", "win32")
+    assert files(True) == ordinary
+    monkeypatch.setattr(fl.sys, "platform", "linux")
+    monkeypatch.setenv(RESIDENT_ENV, "0")
+    assert files(True) == ordinary
+    monkeypatch.delenv(RESIDENT_ENV)
+    C.note_rejected(saved)
+    assert files(True) == ordinary
+
+
 def test_weight_only_resident_build_keys_apart(base_dir, rdna, monkeypatch):
     monkeypatch.setattr(D, "rdna_explicit_w8a8_reason", lambda target, family: None)
     act = _act()

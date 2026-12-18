@@ -54,6 +54,12 @@ _RANK_NEUTRAL_READS = {
         "unsloth/device_type.py:distributed_launch",
         "unsloth/models/_utils.py:<module>",
     ),
+    # _SHARED_BF16: only _bf16_on_device reads it, for a CUDA tensor's card.
+    (
+        "WORLD_SIZE",
+        "unsloth/device_type.py:distributed_launch",
+        "unsloth/utils/attention_dispatch.py:<module>",
+    ),
 }
 # Read by the CUDA / ROCm runtimes outside os.environ, so compared whatever the recorder saw.
 _DEVICE_MASKS = (
@@ -1164,12 +1170,14 @@ def _why_not(module) -> str | None:
             and value in (None, "")
         ):
             continue
-        if _Z["rank_neutral"] and all(
-            (key, reader, caller) in _RANK_NEUTRAL_READS
+        unlisted = sorted(
+            f"{reader} from {caller}"
             for reader, caller in _Z["env_readers"].get(key, ())
-        ):
+            if (key, reader, caller) not in _RANK_NEUTRAL_READS
+        )
+        if _Z["rank_neutral"] and not unlisted:
             continue
-        return f"env {key}"
+        return f"env {key}" + (f" (read by {', '.join(unlisted)})" if unlisted else "")
     for scan in _Z["env_scans"]:
         prefix = _PREFIX_SCANS.get(scan)
         if prefix is None:

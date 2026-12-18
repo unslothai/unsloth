@@ -43,6 +43,11 @@ def _host(tmp_path, monkeypatch):
     ):
         monkeypatch.delenv(k, raising = False)
     monkeypatch.setattr(lc, "_metal_capable_host", lambda: False)
+    monkeypatch.setattr(
+        B,
+        "_available_system_memory_mib",
+        staticmethod(lambda: placement._PINNED_HOST_AVAILABLE_MIB),
+    )
     monkeypatch.setattr(B, "_apple_metal_memory_budget_bytes", staticmethod(lambda: 0))
     monkeypatch.setattr(B, "_sysmem_fallback_risk", staticmethod(lambda binary = None: False))
     # A MoE model, the case the Windows sysmem margin was measured on; the dense tests set 0.

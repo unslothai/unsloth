@@ -114,7 +114,7 @@ def _set_active_thread_id_reducer() -> str:
     """The one store reducer both components write through, verbatim."""
     return slice_between(
         read(STORE),
-        "setActiveThreadId: (activeThreadId) =>",
+        "setActiveThreadId: (activeThreadId",
         "applyThreadScopedSettings:",
     ).strip()
 
@@ -193,6 +193,7 @@ const state: any = {
   runningByThreadId: {},
   chatFullAccessGrants: {},
   chatFullAccessPreviousMode: null,
+  codexFastMode: false,
 };
 
 function set(updater: any): void {
@@ -201,6 +202,8 @@ function set(updater: any): void {
 }
 
 const actions: any = {
+  // Called by the New Chat switch between two drafts; the real one also flushes settings.
+  resetDraftCodexFastMode: () => set({ codexFastMode: false }),
   __SET_ACTIVE_THREAD_ID__
 };
 

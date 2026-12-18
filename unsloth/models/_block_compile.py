@@ -729,7 +729,11 @@ def graph_buckets_wanted():
         return False
     if _CUDAGRAPH_MODE == "on":
         return True
-    return _CUDAGRAPH_MODE == "auto" and _CUDAGRAPH_STATE["auto"]["phase"] != "off"
+    return (
+        _CUDAGRAPH_MODE == "auto"
+        and _CUDAGRAPH_STATE["auto"]["phase"] != "off"
+        and _auto_platform_reason() is None
+    )
 
 
 def _pack_padded_without_graphs():
@@ -1570,12 +1574,39 @@ def _drop_param_grad_hooks(layer):
             handle.remove()
 
 
+def _graphed_backward_pending():
+    """True while any cudagraph tree may still replay a backward (unknown counts as pending)."""
+    try:
+        from torch._inductor import cudagraph_trees
+        containers = cudagraph_trees.get_obj(cudagraph_trees.local, "tree_manager_containers")
+        for c in list(containers.values()):
+            m = c.tree_manager
+            if m is not None and (
+                m.running_forwards_with_pending_backwards
+                or m.live_cudagraph_pool_storages_in_curr_execution()
+            ):
+                return True
+    except Exception:
+        return True
+    return False
+
+
 def _after_graphs_off(layer):
     """Graphs off: free the pool once no graphed backward is pending, then drop this layer's grad copy hooks."""
     if _CUDAGRAPH_STATE["off"] is None:
         return
     if _CUDAGRAPH_STATE["release"] is None:
         _release_graph_pool()
+    session = _CUDAGRAPH_STATE["auto"]["ddp"]
+    release = _CUDAGRAPH_STATE["release"]
+    if (
+        session
+        and session.get("kept")
+        and (release == "done" or (release == "kept" and not _graphed_backward_pending()))
+    ):
+        # "kept" skips the pending check in _pool_release_verdict: a pending backward still reads these addresses.
+        session["kept"] = False
+        session["keep"](False)
     if _CUDAGRAPH_STATE["release"] == "done" and "_unsloth_block_grad_hooks" in layer.__dict__:
         _drop_param_grad_hooks(layer)
 
@@ -1596,13 +1627,23 @@ def _in_nonreentrant_checkpoint():
 
 
 # 16-bit MoE layers take graphs only on grad-mode calls: graphed no-grad calls (a checkpoint's first pass) returned NaN.
-# Quantized experts stay plain: they read group bounds on the host.
+# bnb NF4 expert stacks (MoE QLoRA) take them too: zoo decodes them on the device (Triton dequant, or its fused NF4
+# grouped GEMM) into the same grouped GEMMs, so no host read. UNSLOTH_BLOCK_CUDAGRAPHS_MOE_4BIT=0 keeps them plain.
+# Other quantized experts (fp8, MXFP4, int8, packed codes) stay plain.
 # Auto mode needs unsloth_zoo's Triton grouped GEMM for all expert GEMMs (torch._grouped_mm copies offsets to host).
 _MOE_GRAPHS_MODE = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_MOE", "auto").strip().lower()
 _MOE_GRAPHS = _MOE_GRAPHS_MODE not in ("0", "false", "no", "off")
 _MOE_GRAPHS_FORCE = _MOE_GRAPHS_MODE in ("1", "true", "yes", "on", "force")
+_MOE_GRAPHS_4BIT = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_MOE_4BIT", "1").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+    "off",
+)
 _MOE_GRAPHS_MIN_TORCH = "2.13"
 _MOE_GRAPHS_PROVEN_CAPS = ((8, 0), (8, 9), (12, 0))
+# NF4 experts: measured exact and faster (or equal, where auto mode declines) on these.
+_MOE_4BIT_PROVEN_CAPS = ((8, 9), (12, 0))
 _MOE_TRITON_KINDS = ("lora", "many", "mid", "few")
 
 
@@ -1620,26 +1661,72 @@ def _moe_layer(layer):
     return moe
 
 
-def _moe_16bit_experts(layer):
-    ok = layer.__dict__.get("_unsloth_block_graphs_moe_16bit")
-    if ok is None:
-        ok = True
+def _nf4_expert_stack(tensor):
+    """A frozen bitsandbytes NF4 stack of experts ([E, a, b] before packing)."""
+    if type(tensor).__name__ != "Params4bit" or tensor.requires_grad:
+        return False
+    state = getattr(tensor, "quant_state", None)
+    if state is None or getattr(state, "quant_type", None) != "nf4":
+        return False
+    shape = getattr(tensor, "_original_shape", None) or getattr(state, "shape", None)
+    return shape is not None and len(shape) == 3
+
+
+def _moe_expert_kind(layer):
+    """ "16bit", "nf4" (some stacks NF4, the rest 16-bit) or None (other quantized experts)."""
+    kind = layer.__dict__.get("_unsloth_block_graphs_moe_kind", False)
+    if kind is False:
+        kind = "16bit"
         for module in layer.modules():
             if _experts_of(module) is None and module._modules.get("experts") is None:
                 continue
             for tensor in (*module.parameters(), *module.buffers()):
-                if (
+                if _nf4_expert_stack(tensor):
+                    kind = "nf4"
+                elif (
                     type(tensor).__name__ in ("Params4bit", "Int8Params")
                     or not tensor.is_floating_point()
                     or tensor.element_size() < 2
                     or hasattr(tensor, "quant_state")
                 ):
-                    ok = False
+                    kind = None
                     break
-            if not ok:
+            if kind is None:
                 break
-        layer.__dict__["_unsloth_block_graphs_moe_16bit"] = ok
-    return ok
+        layer.__dict__["_unsloth_block_graphs_moe_kind"] = kind
+    return kind
+
+
+def _moe_4bit_reason(layer):
+    why = layer.__dict__.get("_unsloth_block_graphs_moe_4bit", False)
+    if why is False:
+        why = _moe_4bit_reason_uncached()
+        layer.__dict__["_unsloth_block_graphs_moe_4bit"] = why
+    return why
+
+
+def _moe_4bit_reason_uncached():
+    """Why NF4 experts stay plain (None: they take graphs)."""
+    if not _MOE_GRAPHS_4BIT:
+        return "quantized MoE experts"
+    env = os.environ.get
+    chunk = env("UNSLOTH_MOE_DEQUANT_CHUNK_EXPERTS", "0").strip()
+    if (
+        # Selective / chunked dequant plan from host token counts.
+        env("UNSLOTH_MOE_SELECTIVE_DEQUANT", "0").strip() == "1"
+        or (chunk.isdigit() and int(chunk) > 0)
+        # The traced expert cache decodes eagerly behind a graph break on every call.
+        or env("UNSLOTH_MOE_EXPERT_CACHE_TRACED", "0").strip() == "1"
+        # The pinned replay reads free memory on every replay.
+        or env("UNSLOTH_MOE_GC_REPLAY_PIN", "0").strip() == "1"
+        # In-op fused / dequant choice: a cudagraph-unsafe op that may read group bounds on the host.
+        or (
+            env("UNSLOTH_MOE_NF4_FUSED", "").strip().lower() == "auto"
+            and env("UNSLOTH_MOE_NF4_AUTO_IN_OP", "1").strip() != "0"
+        )
+    ):
+        return "quantized MoE experts (host-planned dequant)"
+    return None
 
 
 def _moe_graphs_static_reason(layer):
@@ -1651,8 +1738,13 @@ def _moe_graphs_static_reason(layer):
 
     if Version(torch.__version__.split("+")[0]) < Version(_MOE_GRAPHS_MIN_TORCH):
         return "MoE layer"
-    if not _moe_16bit_experts(layer):
+    kind = _moe_expert_kind(layer)
+    if kind is None:
         return "quantized MoE experts"
+    if kind == "nf4":
+        why = _moe_4bit_reason(layer)
+        if why is not None:
+            return why
     if not _MOE_GRAPHS_FORCE:
         return _moe_gemm_reason(layer)
     return None
@@ -1684,7 +1776,8 @@ def _moe_fused_experts(layer):
         experts = _experts_of(child)
         stacks = experts._parameters if experts is not None else {}
         if not any(
-            stacks.get(name) is not None and stacks[name].dim() == 3
+            stacks.get(name) is not None
+            and (stacks[name].dim() == 3 or _nf4_expert_stack(stacks[name]))
             for name in ("gate_up_proj", "down_proj")
         ):
             return False
@@ -1696,12 +1789,14 @@ def _moe_gemm_reason_uncached(layer):
     if not _moe_fused_experts(layer):
         return "MoE layer (per-expert loop)"
     device = _moe_expert_device(layer)
-    if device is None or device.type != "cuda" or torch.version.hip:
+    if device is None or device.type != "cuda" or is_rocm_torch(torch):
         return "MoE layer"
     index = device.index if device.index is not None else torch.cuda.current_device()
     cap = tuple(torch.cuda.get_device_capability(index))
     if cap not in _MOE_GRAPHS_PROVEN_CAPS:
         return f"MoE layer (sm_{cap[0]}{cap[1]} unproven)"
+    if _moe_expert_kind(layer) == "nf4" and cap not in _MOE_4BIT_PROVEN_CAPS:
+        return f"quantized MoE experts (sm_{cap[0]}{cap[1]} unproven)"
     try:
         from unsloth_zoo.temporary_patches import moe_utils
     except Exception:
@@ -1748,9 +1843,17 @@ def _graphs_unsafe_moe(layer, note = True):
 
 
 def _graphs_unsafe_int8(layer, note = True):
-    """bitsandbytes 8-bit layers run eagerly behind a graph break (unsloth_zoo disables dynamo for
-    them) and reassign weight.data every call, so the next graphed region reads tensors outside the
-    CUDA graph pool and cudagraph trees raise "storage data ptrs are not allocated in pool"."""
+    """bitsandbytes LLM.int8 layers (load_in_8bit = "bnb") run eagerly behind a graph break (unsloth_zoo
+    disables dynamo for them) and reassign weight.data every call. That once broke capture ("storage
+    data ptrs are not allocated in pool", #22204); on torch 2.14 it captures and matches eager bitwise,
+    but each break splits a block into many small graphs and the step gets slower (RTX 4090,
+    Llama-3.2-1B LoRA: 1114 graphs recorded, 0.372 vs 0.357 s/step), so these blocks stay plain.
+
+    Only bitsandbytes is matched. Unsloth's own int8 / fp8 LoRA bases (load_in_8bit = "int8", the
+    GeForce automatic int8 base, float8_training = "fp8_lora", load_in_fp8) keep a plain Linear with
+    the quantized state in `_unsloth_fp8_lora`; their kernels are capture-aware, so auto mode times
+    them like 16-bit LoRA (RTX 4090, LR 0 losses bitwise equal: int8 takes graphs at 1.32x, fp8 LoRA
+    at 1.43x; T4 int8 is GPU-bound and stays off)."""
     int8 = layer.__dict__.get("_unsloth_block_graphs_int8")
     if int8 is None:
         # _parameters, not .weight: a packed GGUF linear's weight property dequantizes the projection.
@@ -1763,7 +1866,8 @@ def _graphs_unsafe_int8(layer, note = True):
     if int8 and note:
         _rank0_note(
             "int8",
-            "Unsloth: block CUDA graphs skip 8-bit (bitsandbytes) layers; they run compiled without graphs.",
+            "Unsloth: block CUDA graphs skip bitsandbytes 8-bit layers (no faster with graphs); they run "
+            "compiled without graphs. load_in_8bit = 'int8' (Unsloth's int8 base) can take graphs.",
         )
     return int8
 
@@ -1876,6 +1980,7 @@ _AUTO_DDP = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_DDP", "1").strip() != "0"
 _AUTO_DDP_RECHECK = 64
 _AUTO_DDP_MAX_PROBES = 64  # synced forwards a rank may still be probing before graphs stay off
 _AUTO_DDP_NOTE = "Unsloth: block CUDA graphs turned off on every DDP rank ({})."
+_AUTO_FSDP2 = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_FSDP2", "1").strip() != "0"
 _DISABLE_DYNAMO = (
     getattr(getattr(torch, "compiler", None), "disable", None) or torch._dynamo.disable
 )
@@ -1960,7 +2065,10 @@ def _has_dtensor(params):
 
 def _compiled_inside_ddp(ddp):
     """DDP(torch.compile(model)) or a compiled forward: a disabled region can leave one rank eager."""
-    module = ddp.module
+    return _compiled_module(ddp.module)
+
+
+def _compiled_module(module):
     optimized = getattr(getattr(torch, "_dynamo", None), "OptimizedModule", None)
     forward = module.__dict__.get("forward")
     return (
@@ -2125,7 +2233,9 @@ def _auto_ddp_veto(auto, why):
     """This rank's graphs off now; the other ranks follow at the next agreement."""
     if auto["phase"] == "on":
         auto["why"] = auto["why"] or why
-        _graphs_off("ddp", _AUTO_DDP_NOTE.format(why))  # the run path releases the pool
+        session = auto["ddp"] or {}
+        note = _AUTO_DDP_NOTE.replace("DDP", session.get("kind", "DDP"))
+        _graphs_off("ddp", note.format(why))
     elif auto["phase"] != "off":
         _auto_off(auto, why)
 
@@ -2138,7 +2248,10 @@ def _auto_ddp_agree(auto, session, ddp, live):
     if live:
         try:
             why = session["why"] or _auto_cp_reason()
-            if why is None and _compiled_inside_ddp(ddp):
+            if why is None and session.get("kind") == "FSDP2":
+                if _compiled_module(ddp):
+                    why = "torch.compile of the FSDP2 model"
+            elif why is None and _compiled_inside_ddp(ddp):
                 why = "torch.compile inside the DDP wrapper"
             if why is not None:
                 _auto_ddp_veto(auto, why)
@@ -2154,7 +2267,7 @@ def _auto_ddp_agree(auto, session, ddp, live):
         else:
             flag = 1
     # Outside the try: a local failure must raise, else the other ranks' collective is skipped.
-    group = ddp.process_group
+    group = session["group"] if "group" in session else ddp.process_group
     world = group.size()
     rank = session["rank"]
     vote = session["vote"]
@@ -2194,14 +2307,180 @@ def _auto_ddp_agree(auto, session, ddp, live):
             auto["phase"] = "on"
             auto["first"] = None
             session["switching"] = True  # this forward's blocks check the probed shape once more
+            if session.get("keep") is not None:
+                session["kept"] = True
+                session["keep"](True)
             _rank0_note(
                 "auto",
-                auto.get("note", "Unsloth: block CUDA graphs on.") + " (every DDP rank agreed)",
+                auto.get("note", "Unsloth: block CUDA graphs on.")
+                + f" (every {session.get('kind', 'DDP')} rank agreed)",
             )
         session["next"] = count + session["interval"]
         session["interval"] = min(session["interval"] * 2, max(1, _AUTO_DDP_RECHECK))
     else:
         session["next"] = count + 1
+
+
+def _fsdp2_param_groups(module):
+    fsdp2 = _fsdp2_type()
+    out = []
+    for m in module.modules() if fsdp2 else ():
+        if not isinstance(m, fsdp2):
+            continue
+        try:
+            state = m._get_fsdp_state()
+        except Exception:
+            continue
+        groups = getattr(state, "_fsdp_param_groups", None)
+        if groups is None:
+            groups = [getattr(state, "_fsdp_param_group", None)]
+        out.extend(g for g in groups if g is not None)
+    return out
+
+
+def _auto_fsdp2_local_reason(root):
+    if _CUDAGRAPH_MODE != "auto":
+        return "UNSLOTH_BLOCK_CUDAGRAPHS is not auto"
+    if not _enabled():
+        return "block compilation disabled"
+    if not any(getattr(getattr(m, "forward", None), _MARK, False) for m in root.modules()):
+        return "no compiled blocks in the FSDP2 model"
+    param = next(root.parameters(), None)
+    if param is None or not _auto_is_cuda(param):
+        return "not a CUDA device"
+    why = _auto_platform_reason()
+    if why is not None:
+        return why
+    if _compiled_module(root):
+        return "torch.compile of the FSDP2 model"
+    return None
+
+
+def _auto_fsdp2_enroll(
+    root,
+    group,
+    why = None,
+    keep = None,
+    device = None,
+):
+    if not _AUTO_FSDP2:
+        return
+    world = _auto_world()
+    if world <= 1:
+        return
+    auto = _CUDAGRAPH_STATE["auto"]
+    try:
+        partial = group is None or group.size() != world
+    except Exception:
+        partial = True
+    if partial:
+        # Identical on every rank, or the collectives mismatch.
+        _auto_ddp_veto(auto, why or "FSDP2 over part of the ranks")
+        return
+    try:
+        why = why or _auto_fsdp2_local_reason(root)
+    except Exception:
+        why = "FSDP2 layout unavailable"
+    members = weakref.WeakSet()
+    try:
+        members.update(root.modules())
+        groups = _fsdp2_param_groups(root)
+        import torch.distributed as dist
+
+        backend = str(dist.get_backend(group)).lower()
+        if device is None:
+            param = next(root.parameters(), None)
+            device = param.device if param is not None else torch.device("cpu")
+        device = torch.device(device)
+        if not (device.type == "cuda" and device.index is not None and "nccl" in backend):
+            device = torch.device("cpu")
+    except Exception:
+        why = why or "FSDP2 layout unavailable"
+        groups = []
+        device = torch.device("cpu")
+    try:
+        import torch.distributed as dist
+        rank = dist.get_rank(group)
+        vote = torch.zeros(4, dtype = torch.int64, device = device)
+    except Exception:
+        why = why or "FSDP2 layout unavailable"
+        rank, vote = None, None
+    session = {
+        "kind": "FSDP2",
+        "owner": weakref.ref(root),
+        "auto": auto,
+        "members": members,
+        "admitted": weakref.WeakKeyDictionary(),
+        "owned": weakref.WeakKeyDictionary(),
+        "why": why,
+        "device": device,
+        "group": group,
+        "groups": groups,
+        "rank": rank,
+        "vote": vote,
+        "count": 0,
+        "next": 1,
+        "interval": 1,
+        "done": False,
+        "switching": False,
+        "active": 0,
+        "keep": keep,
+        "kept": False,
+    }
+    _AUTO_DDP_SESSIONS[root] = session
+    if _auto_fsdp2_pre_forward not in root._forward_pre_hooks.values():
+        root.register_forward_pre_hook(_auto_fsdp2_pre_forward)
+        try:
+            root.register_forward_hook(_auto_fsdp2_post_forward, always_call = True)
+        except TypeError:  # pragma: no cover - torch without always_call
+            root.register_forward_hook(_auto_fsdp2_post_forward)
+    previous = auto["ddp"]
+    auto["ddp"] = session
+    if previous:
+        return
+    if auto["phase"] == "on":
+        _auto_ddp_veto(auto, "process group started after graphs went on")
+    elif auto["first"] is not None and auto["phase"] == "probe":
+        auto.update(first = None, shape = None, device = None, passes = 0, decision = None)
+        auto["host"].clear()
+        auto["gpu"].clear()
+
+
+def _auto_fsdp2_pre_forward(root, args):
+    if torch.compiler.is_compiling():
+        return
+    _auto_fsdp2_step(root, _dynamo_callback_active())
+
+
+def _auto_fsdp2_post_forward(root, args, output):
+    session = _AUTO_DDP_SESSIONS.get(root)
+    if session is not None and session["active"] > 0:
+        session["active"] -= 1
+
+
+def _fsdp2_grad_sync(session):
+    return all(getattr(g, "reduce_grads", True) is not False for g in session["groups"])
+
+
+@_DISABLE_DYNAMO
+def _auto_fsdp2_step(root, compiling):
+    session = _AUTO_DDP_SESSIONS.get(root)
+    if session is None:
+        return
+    if not session["done"]:
+        auto = session["auto"]
+        live = _CUDAGRAPH_STATE["auto"] is auto and auto["ddp"] is session
+        session["switching"] = False
+        # Only grad-synced training forwards vote: their reduce-scatter is a collective every rank runs.
+        if torch.is_grad_enabled() and root.training and _fsdp2_grad_sync(session):
+            if compiling:
+                if live:
+                    _auto_ddp_veto(auto, "torch.compile around the FSDP2 model")
+            else:
+                session["count"] += 1
+                if session["count"] >= session["next"]:
+                    _auto_ddp_agree(auto, session, root, live)
+    session["active"] += 1
 
 
 _NOT_OURS = object()
@@ -2229,6 +2508,12 @@ def _ddp_stock_phase(session, layer, phase, tracing):
 
 
 def _auto_ddp_admit(session, layer):
+    if session.get("kind") == "FSDP2":
+        if layer not in session["admitted"]:
+            if _has_dtensor(layer.parameters()):
+                return "DTensor weights (tensor parallel)"
+            session["admitted"][layer] = True
+        return _auto_cp_reason()
     params = _block_params(layer)
     if session["admitted"].get(layer) is not params:
         # First call, or the parameter list changed since (a registration bumped the cache).
@@ -2248,11 +2533,12 @@ def _auto_ddp_call_reason(session, layer):
         if session["owned"].get(layer, False):
             return _auto_ddp_admit(session, layer)
         return _NOT_OURS
-    if _DDP._get_active_ddp_module() is not owner:
+    fsdp2 = session.get("kind") == "FSDP2"
+    if not (session["active"] if fsdp2 else _DDP._get_active_ddp_module() is owner):
         session["owned"][layer] = False
         return _NOT_OURS
     if layer not in session["members"]:
-        return "block outside the DDP module"
+        return f"block outside the {session.get('kind', 'DDP')} module"
     session["owned"][layer] = True
     return _auto_ddp_admit(session, layer)
 
@@ -2292,11 +2578,9 @@ def _auto_static_reason(layer, hidden_states):
 def _auto_distributed_reason(layer):
     if _auto_world() <= 1:
         return None
-    if not _AUTO_DDP:
-        return "distributed"
     session = _CUDAGRAPH_STATE["auto"]["ddp"]
     if not session:
-        return "distributed, not DDP"
+        return "distributed, not DDP" if _AUTO_DDP else "distributed"
     return session["why"]
 
 
@@ -2329,15 +2613,13 @@ def _auto_observe(layer, hidden_states, args, kwargs):
     auto = _CUDAGRAPH_STATE["auto"]
     if auto["phase"] == "off":
         return "plain"
-    session = auto["ddp"] if _AUTO_DDP else None
+    session = auto["ddp"]
     if session:
-        # DDP: ownership, DTensor and context parallel on every call, graphs on or not.
         why = _auto_ddp_call_reason(session, layer)
         if why is _NOT_OURS:
             return "plain"
         if why is None and layer.training and _packed_kwargs(kwargs):
-            # Packed rows are measured in one process only, so DDP vetoes them.
-            why = "packed / padding-free rows under DDP"
+            why = f"packed / padding-free rows under {session.get('kind', 'DDP')}"
         if why is not None:
             _auto_ddp_veto(auto, why)
             return "plain"
@@ -2352,7 +2634,7 @@ def _auto_observe(layer, hidden_states, args, kwargs):
             ):
                 _auto_ddp_veto(auto, "batch shape changed at the DDP switch")
                 return "plain"
-        elif _AUTO_DDP and _auto_world() > 1:
+        elif (_AUTO_DDP or _AUTO_FSDP2) and _auto_world() > 1:
             # Graphs went on in one process, then a process group came up without a DDP model.
             _auto_ddp_veto(auto, "distributed, not DDP")
             return "plain"
@@ -2640,9 +2922,16 @@ _SKIP_UNLESS_FORCED = set()
 
 
 def _enters_cuda_stream(layer):
-    """Whether forward's bytecode names cuda and stream (Nemotron-H). Such blocks segfault compiled recompute on ROCm."""
-    code = getattr(getattr(type(layer), "forward", None), "__code__", None)
-    return code is not None and {"cuda", "stream"} <= set(code.co_names)
+    """Whether forward names cuda and stream. Follows __wrapped__ (transformers >= 5.23 checkpointing wrapper)."""
+    fn = getattr(type(layer), "forward", None)
+    for _ in range(16):
+        code = getattr(fn, "__code__", None)
+        if code is not None and {"cuda", "stream"} <= set(code.co_names):
+            return True
+        fn = getattr(fn, "__wrapped__", None)
+        if fn is None:
+            return False
+    return False
 
 
 def _enabled():
@@ -4688,7 +4977,7 @@ def _wrap(
                 # Before the graphs_off read: the observer may set or clear it for this block.
                 flex = use_graphs and _note_block_mask_call(self, args, kwargs)
                 side = use_graphs and _grad_side_inputs(args, kwargs)
-                ddp_run = auto and _AUTO_DDP and bool(_CUDAGRAPH_STATE["auto"]["ddp"])
+                ddp_run = auto and bool(_CUDAGRAPH_STATE["auto"]["ddp"])
                 if side and ddp_run:
                     # Plain here while the other ranks replay: publish it as a veto.
                     _auto_ddp_veto(_CUDAGRAPH_STATE["auto"], "a side input takes a gradient")
@@ -4804,7 +5093,7 @@ def _wrap(
                 kwargs = prepared
         if stock:
             phase = _CUDAGRAPH_STATE["auto"]["phase"] if auto else None
-            ddp_session = auto and _AUTO_DDP and _CUDAGRAPH_STATE["auto"]["ddp"]
+            ddp_session = auto and _CUDAGRAPH_STATE["auto"]["ddp"]
             if ddp_session:
                 phase = _ddp_stock_phase(ddp_session, self, phase, tracing)
             if (
@@ -5599,7 +5888,7 @@ def patch_block_compile(model):
         if type(layer).__name__ in _SKIP:
             _count_layer(layer, "skipped", f"{type(layer).__name__} is not block compiled")
             continue
-        if torch.version.hip is not None and _enters_cuda_stream(layer):
+        if is_rocm_torch(torch) and _enters_cuda_stream(layer):
             cause = (
                 f"{type(layer).__name__} is not block compiled on ROCm: its forward enters "
                 "torch.cuda.stream, which crashes the compiled backward"
@@ -5735,7 +6024,7 @@ def patch_block_compile(model):
     if _CUDAGRAPH_MODE == "auto":
         # New model decides; launch-bound first must not enable graphs; shape churn stays off.
         state = _CUDAGRAPH_STATE
-        if _AUTO_DDP and state["off"] == "ddp":
+        if state["off"] == "ddp":
             # DDP veto (voting 0) ends with its run; once its pool frees, a new model decides.
             _release_graph_pool()
             if state["release"] == "done":
