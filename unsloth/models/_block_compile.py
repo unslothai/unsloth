@@ -4247,15 +4247,16 @@ def _gemma4_router_hook():
         ):
             window = kwargs.get("sliding_window", None) or getattr(module, "sliding_window", None)
             causal = is_causal if is_causal is not None else getattr(module, "is_causal", True)
+            # Flags first: an `S <= window` guard on a declined flag splits the length (recompile).
             if (
                 window
-                and query.shape[2] == key.shape[2]
-                and query.shape[2] <= window
                 and (
                     causal
                     if attention_mask is None
                     else getattr(attention_mask, "_unsloth_block_band", False) is True
                 )
+                and query.shape[2] == key.shape[2]
+                and query.shape[2] <= window
             ):
                 out = torch.nn.functional.scaled_dot_product_attention(
                     query,
@@ -4270,11 +4271,11 @@ def _gemma4_router_hook():
             if (
                 window
                 and attention_mask is not None
+                and getattr(attention_mask, _LONG_BAND_ATTR, False) is True
                 and query.shape[2] == key.shape[2]
                 and query.shape[2] > window
                 and not (dropout and module.training)
                 and kwargs.get("softcap", None) is None
-                and getattr(attention_mask, _LONG_BAND_ATTR, False) is True
                 and query.dtype == key.dtype == value.dtype
                 and query.dtype in (torch.float16, torch.bfloat16)
                 and query.shape[-1] == key.shape[-1] == value.shape[-1]
