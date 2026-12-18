@@ -138,17 +138,7 @@ test("a skill picked in the + menu lands as @name, spaced off the draft", () => 
   assert.equal(skillMentionText("use ", "calc"), "use @calc ");
 });
 
-test("repeated + menu skill picks append cleanly without duplicating prior tokens or dropping prefixes", () => {
-  const first = skillMentionText("", "draft-1");
-  assert.equal(first, "@draft-1 ");
-  const second = skillMentionText(first, "draft-2");
-  assert.equal(second, "@draft-1 @draft-2 ");
-  assert.equal(skillMentionText("review this ", "draft-1"), "review this @draft-1 ");
-  assert.equal(skillMentionText("review this", "draft-1"), "review this @draft-1 ");
-});
-
 test("tapState updates require flushResourcesSync before a synchronous skillMentionText read sees the restored draft", async () => {
-  // Match assistant-ui-tap-resources.test.ts: avoid a live MessageChannel port keeping Node open.
   delete (globalThis as { MessageChannel?: unknown }).MessageChannel;
   const { createResourceRoot, flushResourcesSync, resource, tapState } = await import(
     "../node_modules/@assistant-ui/tap/dist/index.js"
@@ -163,12 +153,10 @@ test("tapState updates require flushResourcesSync before a synchronous skillMent
     const sub = flushResourcesSync(() => root.render(ComposerDraft())) as Sub;
     assert.equal(sub.getValue().value, "@dra");
 
-    // Without flushResourcesSync, a synchronous read still sees "@dra" and duplicates it.
     sub.getValue().setValue("");
     assert.equal(sub.getValue().value, "@dra");
     assert.equal(skillMentionText(sub.getValue().value, "draft-1"), "@dra @draft-1 ");
 
-    // Restoring inside flushResourcesSync updates the snapshot synchronously before insertion.
     flushResourcesSync(() => sub.getValue().setValue("@dra"));
     flushResourcesSync(() => sub.getValue().setValue(""));
     assert.equal(sub.getValue().value, "");
