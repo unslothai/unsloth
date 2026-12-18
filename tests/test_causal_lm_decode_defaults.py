@@ -177,6 +177,11 @@ def test_decode_defaults_position_ids_unmasked_and_left_padded(monkeypatch):
         tok_b = torch.tensor([[7], [9]])
         decode_mask = torch.tensor([[0, 0, 1, 1, 1], [1, 1, 1, 1, 1]], dtype = torch.long)
         with torch.no_grad():
+            full = model_b(
+                input_ids = torch.cat((prompt, tok_b), dim = 1),
+                attention_mask = decode_mask,
+                use_cache = False,
+            )
             hf_prefill = model_b(
                 input_ids = prompt,
                 attention_mask = prefill_mask,
@@ -209,6 +214,7 @@ def test_decode_defaults_position_ids_unmasked_and_left_padded(monkeypatch):
                 position_ids = torch.tensor([[4], [4]]),
                 use_cache = True,
             )
+        torch.testing.assert_close(fast_decode.logits, full.logits[:, -1:, :], atol = 1e-5, rtol = 1e-5)
         assert torch.allclose(fast_decode.logits, hf_decode.logits, atol = 1e-5)
         assert torch.allclose(fast_decode.logits, explicit_b.logits, atol = 1e-6)
 
