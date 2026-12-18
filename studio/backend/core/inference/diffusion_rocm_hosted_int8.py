@@ -11,8 +11,10 @@ it instead (``diffusion_native_hosted.load_native_from_hosted``, which refuses a
 Only a load whose runtime build would be W8A8 qualifies, since the hosted file is W8A8 only: an explicit int8 request on
 the compiled RDNA tier (``rdna_explicit_int8_reason``) for a family whose explicit or AUTO table measured W8A8
 (``rdna_explicit_w8a8`` / ``rdna_auto_w8a8``), or with ``UNSLOTH_NATIVE_INT8_ACT=1``; off Linux, with no compiled tier,
-the eager RDNA Triton W8A8 tier (``rdna_eager_w8a8_reason``), which reads only this file and never quantises at load. AUTO is never changed and
-weight-only families keep the dense shards. Only the target card's measured archs take the route
+the eager RDNA Triton W8A8 tier (``rdna_eager_w8a8_reason``), which reads only this file and never quantises at load. AUTO
+reads it where its own row picks W8A8 on the compiled tier (FLUX.3 Klein, Z-Image, Qwen-Image-2.1 / Turbo;
+``UNSLOTH_ROCM_IMAGE_HOSTED_INT8_AUTO=0`` keeps Qwen-Image-2.1 on the at-load build); weight-only families keep the
+dense shards. Only the target card's measured archs take the route
 (``ROCM_IMAGE_HOSTED_INT8_ARCHS``, gfx1151): other RDNA3 / RDNA4 cards keep the at-load build. Kill switch
 ``UNSLOTH_ROCM_IMAGE_HOSTED_INT8=0``; ``UNSLOTH_NATIVE_INT8_ACT=0`` also keeps the old path. Torch-free at import."""
 
@@ -22,6 +24,8 @@ import os
 from typing import Any, Optional
 
 ROCM_IMAGE_HOSTED_INT8_ENV = "UNSLOTH_ROCM_IMAGE_HOSTED_INT8"
+# ``0`` keeps arch-free rdna_auto_w8a8 families (Qwen-Image-2.1 / Turbo) on the dense at-load AUTO build.
+ROCM_IMAGE_HOSTED_INT8_AUTO_ENV = "UNSLOTH_ROCM_IMAGE_HOSTED_INT8_AUTO"
 
 # Hosted W8A8 measured only on gfx1151; other gfx11xx/gfx12xx cards keep the at-load build.
 ROCM_IMAGE_HOSTED_INT8_ARCHS = frozenset({"gfx1151"})
@@ -29,6 +33,11 @@ ROCM_IMAGE_HOSTED_INT8_ARCHS = frozenset({"gfx1151"})
 
 def rocm_image_hosted_int8_enabled() -> bool:
     raw = (os.environ.get(ROCM_IMAGE_HOSTED_INT8_ENV) or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
+def rocm_image_hosted_int8_auto_enabled() -> bool:
+    raw = (os.environ.get(ROCM_IMAGE_HOSTED_INT8_AUTO_ENV) or "").strip().lower()
     return raw not in ("0", "off", "false", "no")
 
 
