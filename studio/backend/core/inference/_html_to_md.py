@@ -1894,7 +1894,7 @@ class _MarkdownRenderer(HTMLParser):
                 self._seg_dropped_start = self._dropped_chars
                 self._seg_heading_texts = []
                 parent = self._open_serials[-2] if len(self._open_serials) > 1 else -1
-                self._scope_sig = (_scope_signature(attr_dict), parent, _post_markup(attr_dict))
+                self._scope_sig = (_scope_signature(attr_dict), parent, _is_post_markup(attr_dict))
             self._scope_depth += 1
         if self._hidden_marks:
             return False
@@ -2676,39 +2676,16 @@ _POST_ITEMTYPES = frozenset({"comment", "discussionforumposting", "answer", "que
 _POST_ITEMPROPS = frozenset({"comment", "answer", "suggestedanswer", "acceptedanswer"})
 _POST_CLASS_WORDS = frozenset({"message", "comment", "reply", "answer"})
 _CLASS_WORD = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
-# a thread id, or a comment or reply id, marks a post; a post id alone also fits a blog's post cards
-_THREAD_ID_ATTRS = (
-    "data-thread-id",
-    "data-threadid",
-    "data-topic-id",
-    "data-topicid",
-    "data-discussion-id",
-)
-_COMMENT_ID_ATTRS = ("data-comment-id", "data-commentid", "data-reply-id", "data-replyid")
-_POST_ID_ATTRS = ("data-post-id", "data-postid", *_COMMENT_ID_ATTRS)
-
-
-def _post_markup(attrs: dict) -> tuple[bool, str, str]:
-    """whether a scope element is marked up as one post of a thread, and its thread id and post id if it names them"""
-    thread_id = next((attrs[name] for name in _THREAD_ID_ATTRS if attrs.get(name)), "")
-    post_id = next((attrs[name] for name in _POST_ID_ATTRS if attrs.get(name)), "")
-    return (
-        bool(thread_id)
-        or any(attrs.get(name) for name in _COMMENT_ID_ATTRS)
-        or _is_post_markup(attrs),
-        thread_id,
-        post_id,
-    )
 
 
 def _is_post_markup(attrs: dict) -> bool:
-    """whether schema.org or class words mark a scope element as a post; a shared class alone also fits story cards"""
+    """whether a scope element is marked up as one post of a thread; a shared class alone also fits story cards"""
     itemtype = (attrs.get("itemtype") or "").rstrip("/").rpartition("/")[2]
     if itemtype.casefold() in _POST_ITEMTYPES:
         return True
     if not _POST_ITEMPROPS.isdisjoint((attrs.get("itemprop") or "").casefold().split()):
         return True
-    # message--post, CommentPost and post-reply all name a post by one of their words
+    # message--post and CommentPost both name a post by one of their words
     words = _CLASS_WORD.findall(attrs.get("class") or "")
     return not _POST_CLASS_WORDS.isdisjoint(word.casefold() for word in words)
 
@@ -2976,7 +2953,6 @@ def _select_main_scope_render(
     posts = _thread_posts(segments, best_at) if best_len else []
     marked = len(posts) > 1
     if not marked and len(segments) == 2 and _is_thread_pair(segments):
-        # the two-post rule from before post markup was required; it holds only without <main>
         posts = segments
     thread = None
     if len(posts) > 1:
@@ -2997,19 +2973,25 @@ def _select_main_scope_render(
 
 
 def _thread_posts(segments: list, best_at: int) -> list:
-    """the selected article and every post of its thread, in page order, without repeated copies"""
+    """the selected post and every post beside it under the same parent, in page order, at any length"""
     best = next(seg for seg in segments if seg[5] == best_at)
-    posts = []
-    seen = set()
-    for seg in segments:
-        if seg is not best and not _same_thread(best, seg):
-            continue
-        # distinct post ids are distinct posts even when their words match
-        copy = (seg[4][2][2], _untracked_links(seg[3]))
-        if copy not in seen:
-            seen.add(copy)
-            posts.append(seg)
-    return posts
+    (_, _, _, _, (shape0, parent0, post0), _, _) = best
+    if not post0:
+        return []
+    return [
+        seg
+        for seg in segments
+        if seg is best
+        or (
+            seg[4][2]
+            and seg[4][1] == parent0
+            # the same class or itemtype: a reply form or a different widget beside the posts stays out
+            and (
+                not set(shape0[0]).isdisjoint(seg[4][0][0])
+                or (shape0[1] and shape0[1] == seg[4][0][1])
+            )
+        )
+    ]
 
 
 def _is_thread_pair(segments: list) -> bool:
@@ -3022,40 +3004,10 @@ def _is_thread_pair(segments: list) -> bool:
         and _LINK_DESTINATION.sub("]", text0) != _LINK_DESTINATION.sub("]", text1)
         and min(prose0, prose1) >= _MIN_THREAD_POST_CHARS
         and max(prose0, prose1) >= _MIN_MAIN_CONTENT_CHARS
-        and _shares_markup(shape0, shape1)
+        # posts share a class and per-post metadata (itemtype or data-* names); a reused class alone is a card
+        and not set(shape0[0]).isdisjoint(shape1[0])
+        and any(part and part == other for part, other in zip(shape0[1:], shape1[1:]))
     )
-
-
-def _same_thread(best: tuple, other: tuple) -> bool:
-    (_, _, _, _, (shape0, parent0, (post0, thread0, _)), _, _) = best
-    (_, _, _, _, (shape1, parent1, (post1, thread1, _)), _, _) = other
-    return (
-        post0
-        and post1
-        and parent0 == parent1
-        # a post of another thread on the same page is not a reply
-        and not (thread0 and thread1 and thread0 != thread1)
-        and _shares_markup(shape0, shape1)
-    )
-
-
-def _shares_markup(shape0: tuple, shape1: tuple) -> bool:
-    # posts share a class and per-post metadata (itemtype or data-* names); a reused class alone is a card
-    return not set(shape0[0]).isdisjoint(shape1[0]) and any(
-        part and part == other for part, other in zip(shape0[1:], shape1[1:])
-    )
-
-
-def _untracked_links(text: str) -> str:
-    """copies of one story differ only in tracking parameters; any other link target tells posts apart"""
-    return _LINK_DESTINATION.sub(lambda m: "](" + _untracked(m.group(1)) + ")", text)
-
-
-def _untracked(target: str) -> str:
-    target, hash_mark, fragment = target.partition("#")
-    base, _, query = target.partition("?")
-    kept = [part for part in query.split("&") if part and not _TRACKING_PARAM.match(part)]
-    return base + ("?" + "&".join(kept) if kept else "") + hash_mark + fragment
 
 
 _H1_LINE = re.compile(r"\[?#[ \t]+\S")
@@ -3246,8 +3198,8 @@ def _destination_ends(line: str) -> dict:
 # Scoped conversions shorter than this are rejected as main content, e.g. an empty article stub
 _MIN_MAIN_CONTENT_CHARS = 200
 _MIN_THREAD_POST_CHARS = 40
-_LINK_DESTINATION = re.compile(r"\]\(([^()\n]*)\)")
-_TRACKING_PARAM = re.compile(r"(?:utm\w*|fbclid|gclid|dclid|msclkid|mc_cid|mc_eid|ref_src)=", re.I)
+# link targets differ between copies of one story (tracking parameters), so duplicates compare without them
+_LINK_DESTINATION = re.compile(r"\]\([^()\n]*\)")
 # absent text = no such tag can tokenize, so that scope finds nothing and its pass is skipped
 _ARTICLE_START = re.compile(r"<article", re.IGNORECASE)
 _MAIN_START = re.compile(r"<main", re.IGNORECASE)
@@ -3318,8 +3270,8 @@ def _render_body(
                 or main_visible > 2 * article_visible
             ):
                 length, rendered = main_length, main_rendered
+            # posts marked up as posts are a thread anywhere; the unmarked two-post rule holds only without <main>
             elif thread is not None and (thread[2] or main_length < _MIN_MAIN_CONTENT_CHARS):
-                # the selected article is one post of a thread: keep its sibling posts with it
                 length, rendered = thread[:2]
         if length < _MIN_MAIN_CONTENT_CHARS:
             if not full_rendered:

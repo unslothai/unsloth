@@ -2672,18 +2672,6 @@ def test_thread_keeps_replies_after_an_aside_between_posts(wrap_main):
     assert "Sponsored hosting offer." not in out
 
 
-@pytest.mark.parametrize(
-    "link", ["https://paste.example/{}", "https://git.example/driver.c?ref={}"]
-)
-def test_replies_with_the_same_words_but_different_links_are_both_kept(link):
-    question = "My RAID1 array is degraded and the surviving disk reports bad sectors. " * 10
-    reply = f"Same crash here on 9.1, see <a href='{link}'>this</a>"
-    page = _thread_page([question, reply.format("first"), reply.format("second")], False)
-    out = html_to_markdown(page, main_content = True)
-    assert link.format("first") in out
-    assert link.format("second") in out
-
-
 @pytest.mark.parametrize("wrap_main", [False, True])
 def test_long_question_keeps_replies_that_are_all_short(wrap_main):
     question = "My RAID1 array is degraded and the surviving disk reports bad sectors. " * 10
@@ -2692,82 +2680,19 @@ def test_long_question_keeps_replies_that_are_all_short(wrap_main):
     assert out.index("My RAID1 array") < out.index("Thanks, that worked.") < out.index("Same here.")
 
 
-@pytest.mark.parametrize("posts", [2, 4])
 @pytest.mark.parametrize("wrap_main", [False, True])
-def test_thread_and_post_ids_mark_articles_as_posts(posts, wrap_main):
-    question = "How do I pass a GPU through to a VM after enabling IOMMU on the host?"
-    answer = "Bind the card to vfio-pci before the VM starts and add the vfio modules. " * 12
-    texts = [question, answer, "Thanks, that worked.", "Same here."][:posts]
-    articles = "".join(
-        f"<article class='forum-post' data-thread-id='7' data-post-id='{i}'><p>{text}</p></article>"
-        for i, text in enumerate(texts)
-    )
-    body = f"<div>{articles}</div>"
-    if wrap_main:
-        body = f"<main>{body}</main>"
-    out = html_to_markdown(f"<body>{body}</body>", main_content = True)
-    marks = [text[:20] for text in texts]
-    assert [out.index(mark) for mark in marks] == sorted(out.index(mark) for mark in marks)
-
-
-@pytest.mark.parametrize("utm", ["?utm_source=feed", "?utm_source=feed&id=1", "?id=1&utm=m"])
-def test_thread_keeps_one_copy_of_a_post_that_differs_only_by_tracking(utm):
+def test_schema_org_comments_are_thread_posts(wrap_main):
     question = "My RAID1 array is degraded and the surviving disk reports bad sectors. " * 10
-    reply = "Back up the VMs first, then follow <a href='https://wiki.example/raid{}'>the rebuild guide</a>."
-    plain = "?id=1" if "id=1" in utm else ""
-    page = _thread_page([question, reply.format(plain), reply.format(utm)], False)
-    out = html_to_markdown(page, main_content = True)
-    assert out.count("Back up the VMs first") == 1
-
-
-@pytest.mark.parametrize("attr", ["data-comment-count='{}'", "data-topic='topic-{}'"])
-@pytest.mark.parametrize("wrap_main", [False, True])
-def test_story_cards_with_comment_counts_or_topics_are_not_a_thread(attr, wrap_main):
-    story = "The main story paragraph with the real details readers came for. " * 8
-    cards = "".join(
-        f"<article class='story' {attr.format(i)}><p>Related: another story {i} "
-        "about something else entirely, read more here.</p></article>"
-        for i in range(3)
-    )
-    body = f"<div><article class='story' {attr.format(9)}><p>{story}</p></article>{cards}</div>"
-    if wrap_main:
-        body = f"<main>{body}</main>"
-    out = html_to_markdown(f"<body>{body}</body>", main_content = True)
-    assert "The main story paragraph" in out
-    assert "Related: another story" not in out
-
-
-def _forum_posts(posts, wrap_main):
+    replies = ["Thanks, that worked.", "Same here, the rebuild finished overnight."]
     articles = "".join(
-        f"<article class='forum-post' data-thread-id='{thread}' data-post-id='{post}'><p>{text}</p></article>"
-        for thread, post, text in posts
+        f"<article itemscope itemtype='https://schema.org/Comment'><p>{text}</p></article>"
+        for text in [question, *replies]
     )
     body = f"<div>{articles}</div>"
     if wrap_main:
         body = f"<main>{body}</main>"
-    return f"<body>{body}</body>"
-
-
-@pytest.mark.parametrize("wrap_main", [False, True])
-def test_post_of_another_thread_is_not_a_reply(wrap_main):
-    answer = "Bind the card to vfio-pci before the VM starts and add the vfio modules. " * 12
-    posts = [
-        (7, 1, answer),
-        (7, 2, "Reply in thread seven: that fixed it for me."),
-        (8, 3, "Post from thread eight about a different problem."),
-    ]
-    out = html_to_markdown(_forum_posts(posts, wrap_main), main_content = True)
-    assert "Reply in thread seven" in out
-    assert "thread eight" not in out
-
-
-@pytest.mark.parametrize("wrap_main", [False, True])
-def test_identical_replies_with_their_own_post_ids_are_both_kept(wrap_main):
-    answer = "Bind the card to vfio-pci before the VM starts and add the vfio modules. " * 12
-    reply = "+1, same problem here on my host too."
-    posts = [(7, 1, answer), (7, 2, reply), (7, 3, reply)]
-    out = html_to_markdown(_forum_posts(posts, wrap_main), main_content = True)
-    assert out.count(reply) == 2
+    out = html_to_markdown(f"<body>{body}</body>", main_content = True)
+    assert out.index("My RAID1") < out.index(replies[0]) < out.index(replies[1])
 
 
 def test_teaser_article_under_another_parent_is_not_a_thread_post():
