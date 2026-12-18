@@ -20,7 +20,11 @@ NAMES = (
     "_attach_block_swap",
     "trim_config_for_block_swap",
     "_optimizer_state_bytes_per_param",
+    "_optimizer_state_bytes",
     "_wrapper_chain",
+    "_offload_device_caps",
+    "_capped_usable_bytes",
+    "_offload_free_bytes",
     "_replan_load_auto_offload_for_adapters",
 )
 
@@ -574,6 +578,7 @@ def _load_skip():
         "_gc_keep_layers_env",
         "_default_checkpoint_skip_allowed",
         "_pipeline_stand_in",
+        "_stores_shared_kv",
     )
     ns = {"find_decoder_layers": lambda m: m.layers, "os": os}
     for n in mod.body:

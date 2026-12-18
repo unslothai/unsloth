@@ -421,3 +421,46 @@ def test_q21_pair_warm_up_key_separates_cache_mode_and_negative_length():
     assert len({eager, key(7, "cached"), key(5, "extract")}) == 3
     router.render_compiled = "the denoiser runs a compiled forward below its hooks"
     assert key(5, "cached") != eager
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+def test_unload_releases_cfg_denoiser(monkeypatch, streamed):
+    import weakref
+
+    from core.inference import diffusion
+    from core.inference.diffusion_families import detect_family
+
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_PROMPT_CACHE", "1")
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_PROMPT_CACHE_MB", "1")
+    backend = diffusion.DiffusionBackend()
+
+    class Pipe(_Pipe):
+        def encode_prompt(self, prompt):
+            return prompt
+
+    def load():
+        repo = "Qwen/Qwen-Image"
+        model = _tiny(layers = 1)
+        policy = "group" if streamed else "none"
+        pipe = Pipe(_offload(model) if streamed else model)
+        backend._state = diffusion._LoadState(
+            pipe,
+            detect_family(repo),
+            repo,
+            repo,
+            "cpu",
+            "float32",
+            streamed,
+            kind = "pipeline",
+            offload_policy = policy,
+        )
+        assert diffusion.prompt_cache.install(pipe)
+        assert cb.install_cfg_batch(pipe, offload_policy = policy) is None
+        assert cb.router_for(pipe).describe()["mode"] == ("pair" if streamed else "batch")
+        return weakref.ref(pipe), weakref.ref(model), weakref.ref(next(model.parameters()))
+
+    refs = load()
+    assert all(ref() is not None for ref in refs)
+    assert not backend.unload()["loaded"]
+    # The cache flush has already run. Another collection here would hide retained weights.
+    assert all(ref() is None for ref in refs)

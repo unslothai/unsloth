@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """`unsloth eval --backend hf` never imports unsloth, so it must install the torch < 2.6
-adapter_model.bin refusal on PEFT's torch_load itself (CVE-2025-32434)."""
+adapter_model.bin refusal on PEFT's torch_load itself."""
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ def test_hf_backend_adapter_bin_refused_on_old_torch(env, tmp_path, monkeypatch,
     assert result.exit_code == 0, result.output
     assert env["model_args"]["peft"].endswith("adapter")
     if refused:
-        with pytest.raises(RuntimeError, match = "CVE-2025-32434"):
+        with pytest.raises(RuntimeError, match = "Upgrade to torch >= 2.6"):
             mod.torch_load(str(tmp_path / "adapter" / "adapter_model.bin"))
         assert loads == []
     else:

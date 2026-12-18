@@ -92,6 +92,7 @@ from core.inference.mcp_image import (
     strip_attached_image_note,
 )
 from core.inference.mcp_client import (
+    REFUSED_SERVER,
     UNREACHABLE_SERVER,
     MCP_RESOURCE_TOOL,
     MCP_TOOL_PREFIX,
@@ -99,15 +100,19 @@ from core.inference.mcp_client import (
     TOOL_CACHE_INVALIDATING_FIELDS,
     _drop_forged_ui_sentinels,
     cache_tools,
+    commit_tool_refresh,
     call_tool_sync,
     get_cached_resources,
     get_cached_tools,
+    McpAccessRefused,
+    probe_refusal,
     in_failure_cooloff,
     invalidate_tool_cache,
     is_studio_decisions,
     is_studio_tools,
     is_stdio,
     list_tools_async,
+    mark_tools_checked,
     needs_discovery,
     oauth_client_kwargs,
     parse_server_headers,
@@ -118,6 +123,10 @@ from core.inference.mcp_client import (
     stdio_mcp_enabled,
     tool_ui_resource_uri,
     tool_visible_to,
+    tools_stale,
+    disabled_tool_names,
+    tool_enabled,
+    sign_in_required,
 )
 from storage import mcp_servers_db
 from utils.account_context import (
@@ -133,8 +142,11 @@ from utils import sandbox_file_size_limit, sandbox_memory_limit, tool_result_lim
 from utils.child_stdio import console_output_encoding
 from core.inference import tool_facts
 from core.inference.tool_confinement import ToolConfinementUnavailable, account_confinement
+from integrations.blender import hosted as hosted_blender
+from core.research.redaction import _sanitize_public_query
 from integrations.unreal import CALL_GUIDE as UNREAL_CALL_GUIDE
 from integrations.unreal import mcp_adapter as unreal_mcp_adapter
+from integrations.editors import hosted_runtime
 from pathlib import Path
 from utils.paths.storage_roots import RetiredAccountError, ensure_dir, shared_tmp_root, tmp_root
 
@@ -7241,6 +7253,8 @@ _ALWAYS_SAFE_TOOLS = frozenset(
         "deep_research",
         "mcp_tool_search",
         "view_image",
+        # Reads, waits for or stops only the python/terminal calls this chat already started.
+        "background_task",
         # Gated in the chat tab instead, which knows what each ref on the live page is: submits,
         # purchases, sign-ins and new sites ask there, in every permission mode.
         *BROWSER_TOOL_NAMES,
@@ -7252,7 +7266,7 @@ _ALWAYS_SAFE_TOOLS = frozenset(
 
 def never_needs_approval(name: str) -> bool:
     """search_conversation only reads this chat's own compacted turns (#11671)."""
-    return name in {"search_conversation", "update_memory"}
+    return name in {"search_conversation", "update_memory", "background_task"}
 
 
 def is_always_safe_tool(name: str) -> bool:
@@ -10614,6 +10628,16 @@ def _completion_reason(proc, timed_out: bool, cancel_event) -> str:
     return "finished"
 
 
+def _record_task_end(task, proc, timed_out: bool, output: str, sandboxed: bool) -> None:
+    """A background task's exit, plus the sandbox note its result would have led with."""
+    task.exit_code = proc.returncode
+    if timed_out and task.stopped_by is None:
+        task.stopped_by = "ceiling"
+    task.note = (
+        _memory_exceeded_note(proc) + _file_size_exceeded_note(proc, output, sandboxed)
+    ).strip()
+
+
 def _memory_exceeded_note(proc) -> str:
     limit_bytes = getattr(proc, "_unsloth_memory_exceeded", None)
     if not limit_bytes:
@@ -11190,10 +11214,11 @@ def approval_sandbox_paths(
         capability = os_sandbox.cached_tool_capability(name)
         if not capability or not capability[0]:
             return None
-        # A chosen project folder runs approved calls with software safeguards, not in the jail.
+        # A chosen project folder runs approved calls on the host unless the project keeps the sandbox.
         project = bool(session_id) and session_id.startswith(_PROJECT_SESSION_PREFIX)
         workdir = _tool_workdir_for_guard(session_id) if project else None
-        if workdir and _is_user_project_folder(session_id, workdir):
+        chosen = _chosen_project(session_id, workdir) if workdir else None
+        if chosen is not None and not chosen.get("sandboxWorkingFolder"):
             return None
         reads, writes, _dropped = _approved_host_grants(name, text)
         if sys.platform == "win32":
@@ -11255,8 +11280,14 @@ def _prepare_tool_launch(
         host_access_approved = False
         if not user_folder:
             plan = dataclasses.replace(plan, requested_mode = "required")
-    if host_access_approved and plan.requested_mode == "auto" and user_folder:
+    if (
+        host_access_approved
+        and plan.requested_mode == "auto"
+        and user_folder
+        and not folder_sandboxed
+    ):
         # A chosen project folder is never a sandbox workdir in auto, so its calls keep importing from it.
+        # A project that keeps the sandbox stays jailed: approval only grants the named paths below.
         return _software_safeguards_launch(plan, "user_approved_host_access")
     granted = None
     if host_access_approved and grantable:
@@ -13918,6 +13949,10 @@ WEB_SEARCH_TOOL = {
                     "type": "string",
                     "description": "A URL to fetch full page content from (instead of searching). Use this to read a page found in search results.",
                 },
+                "start": {
+                    "type": "integer",
+                    "description": "Character offset to read the url's page from, to continue a page that was cut off.",
+                },
             },
             "required": [],
         },
@@ -13946,12 +13981,21 @@ def _resolve_web_search_args(arguments) -> tuple[str, str]:
     )
 
 
+def _web_search_start(arguments) -> int:
+    start = arguments.get("start") if isinstance(arguments, dict) else None
+    try:
+        return max(0, int(start or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def canonicalize_web_search_arguments(arguments) -> dict:
     # URL mode returns before _web_search reads query or image_queries, so they are dropped from the key.
     args = dict(arguments) if isinstance(arguments, dict) else {}
     query, url = _resolve_web_search_args(args)
     if url:
-        return {"url": url}
+        start = _web_search_start(args)
+        return {"url": url, "start": start} if start else {"url": url}
     canonical: dict = {}
     if query:
         canonical["query"] = query
@@ -14530,6 +14574,7 @@ _MCP_LISTING_FORCED: ContextVar = ContextVar("mcp_listing_forced", default = Non
 _MCP_LISTING_IMAGE: ContextVar = ContextVar("mcp_listing_image", default = False)
 _MCP_LISTING_REMEMBER: ContextVar = ContextVar("mcp_listing_remember", default = True)
 _MCP_SERVER_IDS: ContextVar[frozenset[str] | None] = ContextVar("mcp_server_ids", default = None)
+_MCP_ALLOW_DISABLED: ContextVar[bool] = ContextVar("mcp_allow_disabled", default = False)
 # A dict set per request, so the listing can fill it from a thread running in a copy of the request's context.
 _MCP_LISTING_MATCHES: ContextVar = ContextVar("mcp_listing_matches", default = None)
 # (account, thread) -> MCP tools the thread ran while they were deferred, oldest first.
@@ -14652,6 +14697,8 @@ def _mcp_summary(description: str, limit: int = _MCP_SUMMARY_CHARS) -> str:
 
 
 def _mcp_cached_tool(server: dict, tool_name: str) -> dict | None:
+    if not tool_enabled(server, tool_name):
+        return None
     for tool in get_cached_tools(server["id"]) or []:
         if tool.get("name") == tool_name and tool_visible_to(tool, "model"):
             return public_tool(server, tool)
@@ -14931,6 +14978,36 @@ def mcp_match_exchange(messages: list[dict], tools) -> dict | None:
     return {**exchange, "names": names}
 
 
+def mcp_restored_names(messages: list[dict], tools, ctx) -> tuple[str, ...]:
+    """MCP tools beyond the listing for a loop that sends each as a full schema: the latest matches and run
+    tools first, then the newest searched in ``messages``, while they fit the share one search may load."""
+    tool_names = {(t.get("function") or {}).get("name") for t in tools or [] if isinstance(t, dict)}
+    if MCP_TOOL_SEARCH_NAME not in tool_names or not messages:
+        return ()
+    box = _MCP_LISTING_MATCHES.get() or {}
+    # Unlike mcp_match_exchange, history counts without a thread or a match box.
+    order = [
+        name
+        for name in dict.fromkeys(
+            [*(box.get("names") or []), *_mcp_searched_names(list(reversed(messages)))]
+        )
+        if name not in tool_names
+    ]
+    if not isinstance(ctx, int) or ctx <= 0:
+        return tuple(order)
+    specs = mcp_tool_specs(order)
+    left = ctx * _MCP_TOOL_LOAD_SHARE
+    kept = []
+    for name in order:
+        if name not in specs:
+            continue
+        cost = _text_token_cost(json.dumps(specs[name], separators = (",", ":")), ctx)
+        if cost <= left:
+            kept.append(name)
+            left -= cost
+    return tuple(kept)
+
+
 def _mcp_searched_names(messages: list[dict]) -> list[str]:
     """Names only: the tool loop checks each against the catalog once."""
     search_ids = {
@@ -14967,14 +15044,39 @@ def _runs_local_mcp(server: dict) -> bool:
     return is_stdio(server["url"]) or server.get("builtin_id") in mcp_servers_db.MANAGED_MCP_IDS
 
 
+def _mcp_server_allowed(server: dict, include_stdio: bool = True) -> bool:
+    if hosted_blender.is_server(server):
+        return include_stdio and hosted_blender.authorized()
+    if runtime := hosted_runtime(server):
+        return include_stdio and runtime.authorized()
+    return not _runs_local_mcp(server) or (include_stdio and stdio_mcp_enabled())
+
+
+def _listed_tools(server: dict) -> list[dict] | None:
+    if runtime := hosted_runtime(server):
+        return runtime.tools()
+    if hosted_blender.is_server(server):
+        # Never reuse a schema from the full local Blender runtime in hosted chat.
+        from integrations.blender import runtime_ready
+        return hosted_blender.tools() if runtime_ready() else None
+    return get_cached_tools(server["id"])
+
+
+def _catalog_tools(server: dict) -> list[dict] | None:
+    tools = _listed_tools(server)
+    disabled = disabled_tool_names(server)
+    if tools is None or not disabled:
+        return tools
+    return [tool for tool in tools if not (isinstance(tool, dict) and tool.get("name") in disabled)]
+
+
 def _cached_mcp_catalog() -> list[dict]:
     """Every model-visible MCP tool spec already cached for this account's enabled servers."""
     servers = _enabled_mcp_servers(mcp_servers_db.list_servers())
-    if not stdio_mcp_enabled():
-        servers = [s for s in servers if not _runs_local_mcp(s)]
+    servers = [s for s in servers if _mcp_server_allowed(s)]
     specs: list[dict] = []
     for server in servers:
-        payload = get_cached_tools(server["id"])
+        payload = _catalog_tools(server)
         # An empty list can still carry resources (a resource-only server).
         if payload is not None:
             specs.extend(
@@ -15256,7 +15358,7 @@ def _mcp_listed_resources(server: dict) -> list[dict]:
     """Readable resources; none when the server ships its own tool by that name."""
     tools = get_cached_tools(server["id"])
     resources = get_cached_resources(server["id"])
-    if tools is None or not resources:
+    if tools is None or not resources or MCP_RESOURCE_TOOL in disabled_tool_names(server):
         return []
     if any(
         isinstance(tool, dict)
@@ -15321,6 +15423,10 @@ def _mcp_read_resource(server: dict, arguments, url: str, headers, **kwargs) -> 
     try:
         resource = read_resource_sync(url, headers, uri, **kwargs)
     except Exception as exc:  # noqa: BLE001 - every failure goes back to the model
+        if (needs_sign_in := sign_in_required(exc)) is not None:
+            return (
+                f"Error: reading MCP resource '{uri}' did not run: {needs_sign_in} Tell the user."
+            )
         return f"Error: reading MCP resource '{uri}' failed: {exc or type(exc).__name__}"
 
     def _shown(text, blob, mime) -> str:
@@ -15417,8 +15523,27 @@ def mcp_project_excludes(server_id: str, session_id: str | None) -> bool:
     return selected is not None and server_id not in selected
 
 
-def set_mcp_server_scope(server_ids: frozenset[str] | None) -> None:
+def set_mcp_server_scope(
+    server_ids: frozenset[str] | None, *, allow_disabled: bool = False
+) -> None:
     _MCP_SERVER_IDS.set(server_ids)
+    _MCP_ALLOW_DISABLED.set(allow_disabled and server_ids is not None)
+
+
+def narrow_mcp_server_scope(server_ids) -> None:
+    """Keeps only these servers within whatever scope is already set (a project's, say)."""
+    chosen = frozenset(server_ids)
+    current = _MCP_SERVER_IDS.get()
+    set_mcp_server_scope(chosen if current is None else current & chosen)
+
+
+def _mcp_run_selects(server: dict) -> bool:
+    # Not for managed integrations: their on/off switch records consent (and Blender's hosted/local mode).
+    return (
+        _MCP_ALLOW_DISABLED.get()
+        and server["id"] in (_MCP_SERVER_IDS.get() or ())
+        and not server.get("builtin_id")
+    )
 
 
 async def set_mcp_project_scope(session_id: str | None) -> None:
@@ -15438,7 +15563,8 @@ def _enabled_mcp_servers(servers: list[dict]) -> list[dict]:
     enabled = [
         server
         for server in servers
-        if server.get("is_enabled")
+        if not server.get("pending_setup")
+        and (server.get("is_enabled") or _mcp_run_selects(server))
         and (selected is None or server["id"] in selected)
         and not (keyless and is_studio_tools(server["url"]))
     ]
@@ -15456,13 +15582,12 @@ def _enabled_mcp_servers(servers: list[dict]) -> list[dict]:
 def cached_mcp_tools(*, inventory: dict | None = None) -> tuple[list[dict], bool]:
     """Reads only cached MCP schemas so a background count never probes servers; complete is False for an uncached server not in cool-off; callers must decline."""
     servers = _enabled_mcp_servers(mcp_servers_db.list_servers())
-    if not stdio_mcp_enabled():
-        servers = [s for s in servers if not _runs_local_mcp(s)]
+    servers = [s for s in servers if _mcp_server_allowed(s)]
 
     listed: list[tuple[dict, list[dict], list[dict]]] = []
     complete = True
     for server in servers:
-        payload = get_cached_tools(server["id"])
+        payload = _catalog_tools(server)
         if payload is None:
             if not in_failure_cooloff(server["id"]):
                 complete = False
@@ -15489,15 +15614,63 @@ async def _discover_mcp_tools(server: dict) -> list[dict]:
     if server.get("builtin_id") == "blender":
         from integrations.blender import runtime_ready
         from integrations.blender.runtime import ensure_runtime
+
         if not runtime_ready():
             await asyncio.to_thread(ensure_runtime)
+        if hosted_blender.is_server(server):
+            return hosted_blender.tools()
     return await list_tools_async(
         url = server["url"],
         headers = parse_server_headers(server),
-        timeout = probe_timeout(server["url"], bool(server.get("use_oauth"))),
+        timeout = probe_timeout(
+            server["url"], bool(server.get("use_oauth")), server.get("oauth_flow")
+        ),
         use_oauth = bool(server.get("use_oauth")),
         **oauth_client_kwargs(server),
     )
+
+
+_mcp_tool_refreshes: dict[tuple, asyncio.Task] = {}
+
+
+def _refresh_stale_mcp_tools(servers: list[dict]) -> None:
+    """Re-read an old remote tool list in the background: this send keeps the cached one, the next sees what
+    the provider added or removed. Local commands and managed apps are left to their own checks."""
+    for server in servers:
+        url = (server.get("url") or "").strip().lower()
+        if (
+            server.get("builtin_id")
+            or not url.startswith(("http://", "https://"))
+            or not tools_stale(server["id"])
+        ):
+            continue
+        key = (current_account_id(), server["id"])
+        running = _mcp_tool_refreshes.get(key)
+        if running is not None and not running.done():
+            continue
+        # One attempt per window, also when it fails.
+        mark_tools_checked(server["id"])
+        task = asyncio.create_task(_refresh_mcp_tools(server))
+        _mcp_tool_refreshes[key] = task
+        task.add_done_callback(
+            lambda done, key = key: _mcp_tool_refreshes.get(key) is done
+            and _mcp_tool_refreshes.pop(key, None)
+        )
+
+
+async def _refresh_mcp_tools(server: dict) -> None:
+    try:
+        payload = await _discover_mcp_tools(server)
+    except Exception as exc:  # noqa: BLE001
+        logger.info(
+            "MCP server '%s' tool refresh failed: %s",
+            server.get("display_name") or server["id"],
+            exc,
+        )
+        if not isinstance(exc, McpAccessRefused):
+            return
+        payload = exc
+    await asyncio.to_thread(commit_tool_refresh, server, payload)
 
 
 async def get_enabled_mcp_tools(
@@ -15507,14 +15680,22 @@ async def get_enabled_mcp_tools(
     servers = await asyncio.to_thread(lambda: _enabled_mcp_servers(mcp_servers_db.list_servers()))
     if server_ids is not None:
         servers = [server for server in servers if server["id"] in server_ids]
-    if not include_stdio or not stdio_mcp_enabled():
-        servers = [s for s in servers if not _runs_local_mcp(s)]
+    servers = [s for s in servers if _mcp_server_allowed(s, include_stdio)]
     if not servers:
         return []
 
     # cool-off avoids blocking every send for the full probe timeout when a server is down. The in-process
     # Unsloth Studio row is re-listed every send, so tool toggles apply at once.
-    uncached = [s for s in servers if is_studio_tools(s["url"]) or needs_discovery(s["id"])]
+    uncached = [
+        s
+        for s in servers
+        if is_studio_tools(s["url"])
+        or (
+            (_catalog_tools(s) is None and not in_failure_cooloff(s["id"]))
+            if hosted_blender.is_server(s) or hosted_runtime(s)
+            else needs_discovery(s["id"])
+        )
+    ]
     if uncached:
         results = await asyncio.gather(
             *(_discover_mcp_tools(s) for s in uncached), return_exceptions = True
@@ -15535,17 +15716,19 @@ async def get_enabled_mcp_tools(
                     payload,
                 )
                 # Not cached, but a failure is recorded so a down server isn't re-probed during the cool-off.
-                record_probe_failure(server["id"], bool(fresh.get("use_oauth")))
+                record_probe_failure(server["id"], bool(fresh.get("use_oauth")), payload)
                 if is_studio_tools(server["url"]):
                     # Never fall back to an older listing that may name a tool since turned off.
                     invalidate_tool_cache(server["id"])
                 continue
             cache_tools(server["id"], payload)
 
+    _refresh_stale_mcp_tools([s for s in servers if s not in uncached])
+
     def _listing() -> list[dict]:
         listed: list[tuple[dict, list[dict], list[dict]]] = []
         for server in servers:
-            payload = get_cached_tools(server["id"])
+            payload = _catalog_tools(server)
             if payload is None:
                 continue
             payload = [public_tool(server, tool) for tool in payload]
@@ -15582,11 +15765,10 @@ async def mcp_search_tools(
     servers = _enabled_mcp_servers(await asyncio.to_thread(mcp_servers_db.list_servers))
     if server_ids is not None:
         servers = [server for server in servers if server["id"] in server_ids]
-    if not include_stdio or not stdio_mcp_enabled():
-        servers = [s for s in servers if not _runs_local_mcp(s)]
+    servers = [s for s in servers if _mcp_server_allowed(s, include_stdio)]
     found = []
     for server in servers:
-        for tool in get_cached_tools(server["id"]) or ():
+        for tool in _catalog_tools(server) or ():
             raw_name = tool.get("name") if isinstance(tool, dict) else None
             if not isinstance(raw_name, str) or not tool_visible_to(tool, "model"):
                 continue
@@ -15656,6 +15838,107 @@ def _render_html_result(arguments: dict) -> str:
     )
 
 
+def _run_code_tool_backgroundable(
+    name: str,
+    arguments: dict,
+    *,
+    cancel_event,
+    effective_timeout,
+    session_id: "str | None",
+    thread_id: str,
+    disable_sandbox: bool,
+    output_callback,
+    tool_execution_mode: str,
+    host_access_approved: bool,
+    python_analyses: "PythonCallAnalyses | None",
+) -> str:
+    """python/terminal in a chat with background tasks: past the window the call keeps running."""
+    from . import tool_tasks
+
+    source = arguments.get("code" if name == "python" else "command", "")
+
+    def _call(task, timeout, cancel, callback) -> str:
+        if name == "python":
+            return _python_exec(
+                source,
+                cancel,
+                timeout,
+                session_id,
+                disable_sandbox = disable_sandbox,
+                output_callback = callback,
+                thread_id = thread_id,
+                tool_execution_mode = tool_execution_mode,
+                host_access_approved = host_access_approved,
+                task = task,
+            )
+        return _bash_exec(
+            source,
+            cancel,
+            timeout,
+            session_id,
+            disable_sandbox = disable_sandbox,
+            output_callback = callback,
+            thread_id = thread_id,
+            tool_execution_mode = tool_execution_mode,
+            host_access_approved = host_access_approved,
+            use_host_gh_config = arguments.get("use_host_gh_config") is True,
+            task = task,
+        )
+
+    def _enter():
+        stack = contextlib.ExitStack()
+        stack.enter_context(_session_in_flight(session_id))
+        if name == "python":
+            stack.enter_context(using_python_call_analyses(python_analyses))
+        return stack
+
+    usable = (
+        isinstance(source, str) and bool(source.strip()) and not tool_tasks.background_disabled()
+    )
+    if usable:
+        # Before the window is chosen: under Max a retry would otherwise run a second copy.
+        duplicate = tool_tasks.running_duplicate(thread_id, name, source)
+        if duplicate is not None:
+            refusal = (
+                f"Not started: the same {name} call is already running as background task "
+                f'{duplicate.label}. Check it with {tool_tasks.BACKGROUND_TASK_TOOL_NAME} {{"task_id": '
+                f'"{duplicate.label}"}}, or stop it first to run it again.'
+            )
+            # The id is the model's only handle on the running copy, so it outlasts the wording.
+            shorter = (f"Already running as task {duplicate.label}.", duplicate.label)
+            return next(
+                (text for text in (refusal, *shorter) if _model_text_fits(text)), duplicate.label
+            )
+    explicit = arguments.get("background") is True
+    if effective_timeout is None:
+        window = tool_tasks.EXPLICIT_GRACE_S if explicit else None
+    else:
+        window = (
+            min(tool_tasks.EXPLICIT_GRACE_S, effective_timeout) if explicit else effective_timeout
+        )
+    if not usable or window is None:
+        with _enter():
+            return _call(None, effective_timeout, cancel_event, output_callback)
+    if explicit and not tool_tasks.has_room(thread_id):
+        # Asked for the background with no slot free: holding the reply for the grace is pointless.
+        return _truncate(
+            "Not started: this chat already has the most background tasks running at once. Stop "
+            f"one with {tool_tasks.BACKGROUND_TASK_TOOL_NAME} first."
+        )
+    return tool_tasks.run_backgroundable(
+        name,
+        source,
+        lambda task: _call(task, window, task.proc_cancel, task.tee),
+        thread_id = thread_id,
+        session_id = session_id,
+        window_s = window,
+        explicit = explicit,
+        turn_cancel = cancel_event,
+        card_callback = output_callback,
+        enter = _enter,
+    )
+
+
 def execute_tool(
     name: str,
     arguments: dict,
@@ -15677,8 +15960,10 @@ def execute_tool(
     tool_execution_mode: str = "auto",
     host_access_approved: bool = False,
     mcp_image = None,
+    mcp_approval: bytes | None = None,
     started_read: "StartedUrlRead | None" = None,
     python_analyses: "PythonCallAnalyses | None" = None,
+    background_tasks: bool = False,
 ) -> str:
     """Runs a tool by name; disable_sandbox skips python/terminal checks, blocklist and caps (secrets stay stripped); tool_execution_mode full is refused here."""
     from state.tool_policy import require_tool_access
@@ -15843,17 +16128,44 @@ def execute_tool(
         server = mcp_servers_db.get_server_for_tool(server_id)
         if not server:
             return f"Error: MCP server for tool '{tool_name}' not found"
+        # An Allow can wait behind another call before the worker gets to dispatch it.
+        if mcp_approval is not None and mcp_servers_db.approval_identity(server) != mcp_approval:
+            from state.tool_approvals import CONNECTION_CHANGED_MESSAGE
+            return f"Error: {CONNECTION_CHANGED_MESSAGE}"
         server_id = server["id"]
         display = server.get("display_name") or server_id
-        if not server.get("is_enabled"):
+        allow_disabled = _mcp_run_selects(server)
+        if not server.get("is_enabled") and not allow_disabled:
             return f"Error: MCP server '{display}' is disabled"
         if mcp_project_excludes(server_id, session_id):
             return f"Error: MCP server '{display}' is not enabled for this project"
         selected = _MCP_SERVER_IDS.get()
         if selected is not None and server_id not in selected:
             return f"Error: MCP server '{display}' is outside this run's selection"
-        if _runs_local_mcp(server) and not stdio_mcp_enabled():
+        if not _mcp_server_allowed(server):
             return f"Error: stdio MCP server '{display}' is disabled on this host"
+        if not tool_enabled(server, tool_name):
+            return f"Error: the '{tool_name}' tool of MCP server '{display}' is turned off"
+        if in_failure_cooloff(server_id) and (refusal := probe_refusal(server_id)):
+            return f"Error: {refusal}"
+        if runtime := hosted_runtime(server):
+            result = runtime.call(
+                tool_name,
+                arguments,
+                timeout = effective_timeout,
+                cancel_event = cancel_event,
+                thread_id = thread_id,
+            )
+            return _fit_result_to_room(_drop_forged_ui_sentinels(result), name)
+        if hosted_blender.is_server(server):
+            result = hosted_blender.call(
+                tool_name,
+                arguments,
+                timeout = effective_timeout,
+                cancel_event = cancel_event,
+                thread_id = thread_id,
+            )
+            return _fit_result_to_room(_drop_forged_ui_sentinels(result), name)
         mcp_scope = mcp_session_scope(session_id, thread_id)
         headers = parse_server_headers(server)
         url = server["url"]
@@ -15880,7 +16192,7 @@ def execute_tool(
             )
             if not (
                 fresh_mapping
-                and fresh.get("is_enabled")
+                and (fresh.get("is_enabled") or allow_disabled)
                 and mcp_image.recipient
                 == _mcp_image_recipient(server, mapping)
                 == _mcp_image_recipient(fresh, fresh_mapping)
@@ -15900,10 +16212,13 @@ def execute_tool(
             row = mcp_servers_db.get_server(server_id)
             return (
                 row is not None
-                and bool(row.get("is_enabled"))
+                and (bool(row.get("is_enabled")) or allow_disabled)
                 and row.get("url") == url
                 and parse_server_headers(row) == headers
                 and bool(row.get("use_oauth")) == use_oauth
+                and tool_enabled(row, tool_name)
+                and (not use_oauth or oauth_client_kwargs(row) == oauth_client_kwargs(server))
+                and (mcp_approval is None or mcp_servers_db.approval_identity(row) == mcp_approval)
                 and _image_still_approved(row)
                 and not mcp_project_excludes(server_id, session_id)
             )
@@ -15925,6 +16240,9 @@ def execute_tool(
             return _fit_result_to_room(_drop_forged_ui_sentinels(body), name)
 
         def _call(call_name: str, call_args: dict) -> str:
+            options = oauth_client_kwargs(server)
+            if output_callback and options.get("oauth_scopes"):
+                options["google_approval"] = (session_id, output_callback)
             return call_tool_sync(
                 url = url,
                 headers = headers,
@@ -15934,7 +16252,7 @@ def execute_tool(
                 use_oauth = use_oauth,
                 cancel_event = cancel_event,
                 scope = mcp_scope,
-                **oauth_client_kwargs(server),
+                **options,
                 config_check = _config_current,
                 ui_resource_uri = tool_ui_resource_uri(mcp_tool_definition(server_id, call_name)),
             )
@@ -15952,6 +16270,10 @@ def execute_tool(
             editor = EDITORS.get(server.get("builtin_id") or "")
             if editor is not None:
                 result += f" {editor.not_ready}"
+        elif isinstance(result, str) and result.startswith(
+            f"Error: MCP tool '{tool_name}' did not run: {REFUSED_SERVER}"
+        ):
+            result = result.replace(REFUSED_SERVER, f"'{display}' refused", 1)
         if mcp_image is not None and isinstance(result, str):
             # Returned images may be resized copies of the user's; none of them reach the model on this call.
             result, returned_images, _ = result.partition(MCP_IMAGES_SENTINEL)
@@ -15971,8 +16293,9 @@ def execute_tool(
         image_queries = arguments.get("image_queries") if isinstance(arguments, dict) else None
         if not query and not url and not _clean_image_queries(image_queries):
             return "No query provided."
+        start = _web_search_start(arguments)
         if started_read is not None:
-            return _fit_result_to_room(started_read.result(), name)
+            return _fit_result_to_room(started_read.result(start), name)
         return _fit_result_to_room(
             _web_search(
                 query,
@@ -15982,10 +16305,35 @@ def execute_tool(
                 website_policy = website_policy,
                 include_images = search_images,
                 image_queries = image_queries,
+                start = start,
             ),
             name,
         )
     # Both run with the session's sandbox as cwd, so a chat deleted mid-call must not unlink it from under them.
+    if name == "background_task":
+        from . import tool_tasks
+        result = tool_tasks.execute_background_task(
+            arguments,
+            thread_id = thread_id,
+            cancel_event = cancel_event,
+            timeout = effective_timeout,
+            output_callback = output_callback,
+        )
+        return _fit_result_to_room(result, name)
+    if name in ("python", "terminal") and background_tasks and thread_id:
+        return _run_code_tool_backgroundable(
+            name,
+            arguments,
+            cancel_event = cancel_event,
+            effective_timeout = effective_timeout,
+            session_id = session_id,
+            thread_id = thread_id,
+            disable_sandbox = disable_sandbox,
+            output_callback = output_callback,
+            tool_execution_mode = tool_execution_mode,
+            host_access_approved = host_access_approved,
+            python_analyses = python_analyses,
+        )
     if name == "python":
         with _session_in_flight(session_id), using_python_call_analyses(python_analyses):
             return _python_exec(
@@ -17247,7 +17595,7 @@ def _meta_refresh_target(body: bytes, page_url: str) -> str | None:
     return None
 
 
-def _extract_pdf_text(data: bytes) -> str:
+def _extract_pdf_text(data: bytes, max_chars: int = _MAX_PAGE_CHARS) -> str:
     """Extract page-delimited text with the same parser used by RAG ingestion."""
     from ..rag.parsers import parse_pdf_bytes
 
@@ -17262,7 +17610,7 @@ def _extract_pdf_text(data: bytes) -> str:
             continue
         section = f"## Page {page.page_number}\n\n{page_text}"
         piece = ("\n\n" if parts else "") + section
-        remaining = _MAX_PAGE_CHARS - length
+        remaining = max_chars - length
         if len(piece) > remaining:
             parts.append(piece[:remaining])
             text_limited = True
@@ -17277,12 +17625,12 @@ def _extract_pdf_text(data: bytes) -> str:
         return ""
     limits = []
     if text_limited:
-        limits.append(f"text limited to {_MAX_PAGE_CHARS:,} characters")
+        limits.append(f"text limited to {max_chars:,} characters")
     if page_limit_reached:
         limits.append(f"page processing capped at {_MAX_WEB_PDF_PAGES} pages")
     if limits:
         marker = f"\n\n... (PDF extraction {'; '.join(limits)})"
-        text = text[: _MAX_PAGE_CHARS - len(marker)].rstrip() + marker
+        text = text[: max_chars - len(marker)].rstrip() + marker
     return text
 
 
@@ -17653,6 +18001,145 @@ def _github_blob_raw_url(url: str) -> str | None:
     if not (_GITHUB_NAME_RE.match(owner) and _GITHUB_NAME_RE.match(repo)):
         return None
     return f"https://raw.githubusercontent.com/{owner}/{repo}/" + "/".join(parts[3:])
+
+
+_YOUTUBE_TRANSCRIPT_TIMEOUT_S = 20.0
+
+
+# The default executor's workers are joined at exit, so a stalled lookup there would hold up Quit.
+async def _daemon_getaddrinfo(
+    loop,
+    host,
+    port,
+    family = 0,
+    type = 0,
+    proto = 0,
+    flags = 0,
+):
+    import socket
+
+    future = loop.create_future()
+
+    def _settle(value, error):
+        if future.done():
+            return
+        if error is None:
+            future.set_result(value)
+        else:
+            future.set_exception(error)
+
+    def _resolve():
+        try:
+            outcome = (socket.getaddrinfo(host, port, family, type, proto, flags), None)
+        except Exception as exc:
+            outcome = (None, exc)
+        try:
+            loop.call_soon_threadsafe(_settle, *outcome)
+        except RuntimeError:
+            pass
+
+    threading.Thread(target = _resolve, name = "web-fetch-youtube-dns", daemon = True).start()
+    return await future
+
+
+def _youtube_transcript_text(url: str, deadline, cancel_event, website_policy) -> str | None:
+    from core.youtube_transcript import extract_video_id, fetch_transcript, watch_url
+    from .web_access_policy import check_url_access
+
+    video_id = extract_video_id(url)
+    if video_id is None or not check_url_access(watch_url(video_id), website_policy)[0]:
+        return None
+    # Half the read's deadline at most, so the watch page fallback still has time.
+    timeout = _YOUTUBE_TRANSCRIPT_TIMEOUT_S
+    if deadline is not None:
+        timeout = min(timeout, (deadline - time.monotonic()) / 2)
+    if timeout <= 0:
+        return None
+    result: "queue.Queue" = queue.Queue(maxsize = 1)
+
+    def _fetch():
+        loop = asyncio.new_event_loop()
+        loop.getaddrinfo = partial(_daemon_getaddrinfo, loop)
+        try:
+            result.put(
+                loop.run_until_complete(asyncio.wait_for(fetch_transcript(video_id), timeout))
+            )
+        except Exception:
+            result.put(None)
+        finally:
+            loop.close()
+
+    # A daemon thread, never joined: a stalled DNS lookup must not hold up Stop or the deadline.
+    threading.Thread(target = _fetch, name = "web-fetch-youtube", daemon = True).start()
+    give_up_at = time.monotonic() + timeout
+    while True:
+        if cancel_event is not None and cancel_event.is_set():
+            return None
+        try:
+            transcript = result.get(timeout = 0.05)
+            break
+        except queue.Empty:
+            if time.monotonic() >= give_up_at:
+                return None
+    if transcript is None:
+        return None
+    hours, rest = divmod(transcript.length_seconds, 3600)
+    duration = (
+        f"{hours}:{rest // 60:02d}:{rest % 60:02d}" if hours else f"{rest // 60}:{rest % 60:02d}"
+    )
+    header = [
+        transcript.title and f"Title: {transcript.title}",
+        transcript.author and f"Channel: {transcript.author}",
+        transcript.length_seconds and f"Duration: {duration}",
+        f"URL: {watch_url(video_id)}",
+        transcript.language and f"Captions: {transcript.language}",
+        transcript.truncated
+        and "Note: this transcript was truncated and stops before the video ends.",
+    ]
+    return "\n".join(line for line in header if line) + "\n\n" + transcript.text
+
+
+class _PageSummaryParser(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs = True)
+        self.title = ""
+        self.description = ""
+        self._in_title = False
+        self._title_done = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "title" and not self._title_done:
+            self._in_title = True
+        elif tag == "meta" and not self.description:
+            attrs = dict(attrs)
+            key = (attrs.get("name") or attrs.get("property") or "").lower()
+            if key in ("description", "og:description"):
+                self.description = " ".join((attrs.get("content") or "").split())
+
+    def handle_endtag(self, tag):
+        if tag == "title" and self._in_title:
+            self._in_title = False
+            self._title_done = True
+
+    def handle_data(self, data):
+        if self._in_title:
+            self.title += data
+
+
+def _youtube_page_summary(url: str, html: str) -> str:
+    from core.youtube_transcript import extract_video_id
+
+    if extract_video_id(url) is None:
+        return ""
+    parser = _PageSummaryParser()
+    parser.feed(html)
+    title = " ".join(parser.title.split()).removesuffix("- YouTube").strip()
+    if not title:
+        return ""
+    lines = [f"Title: {title}"]
+    if parser.description:
+        lines.append(f"Description: {parser.description}")
+    return "\n".join(lines) + "\n\n(the page had no other readable text)"
 
 
 # A per-socket timeout bounds one step, not a fetch chaining README, HTML and redirect hops; nothing
@@ -18363,7 +18850,7 @@ def _fetch_url_raw(
                 # Time queued behind another PDF is not spent on this read.
                 if deadline is not None:
                     deadline += time.monotonic() - queued_at
-                pdf_text = _extract_pdf_text(raw_bytes)
+                pdf_text = _extract_pdf_text(raw_bytes, _MAX_FETCH_BYTES)
             except Exception as exc:
                 logger.debug("web PDF text extraction failed (%s)", type(exc).__name__)
                 return "(PDF content could not be read as text)", "", content_type
@@ -18724,8 +19211,18 @@ def _neutralized_for_prompt(chunk: str, llama) -> str:
         return chunk
 
 
+# False while an external model serves the request: a local GGUF with the same window is not its tokenizer.
+_LOCAL_TOKENIZER_APPLIES: ContextVar = ContextVar("local_tokenizer_applies", default = True)
+
+
+def set_local_tokenizer_applies(applies: bool) -> None:
+    _LOCAL_TOKENIZER_APPLIES.set(bool(applies))
+
+
 def _loaded_token_counter(ctx: int):
     """Uses the GGUF backend only when its window matches, so other models are never priced by it."""
+    if not _LOCAL_TOKENIZER_APPLIES.get():
+        return None
     try:
         from routes.inference import get_llama_cpp_backend  # noqa: PLC0415
 
@@ -18944,13 +19441,24 @@ def _dense_char_limit(
     return min(max_chars, max(floor, fitted))
 
 
-def _truncate_page_text(text: str, max_chars: int) -> str:
+_PAGE_READ_ON_NOTICE = '\n\n... (truncated, {} chars total. To read the rest, call web_search again with the same url and "start": {}.)'
+_PAGE_READ_ON_RE = re.compile(re.escape(_PAGE_READ_ON_NOTICE).replace(r"\{\}", r"(\d+)") + r"\Z")
+
+
+def _truncate_page_text(
+    text: str,
+    max_chars: int,
+    start: int = 0,
+) -> str:
     if not text:
         return EMPTY_PAGE_TEXT
-    max_chars = _dense_char_limit(text, max_chars)
-    if len(text) > max_chars:
-        return text[:max_chars] + f"\n\n... (truncated, {len(text)} chars total)"
-    return text
+    if start >= len(text):
+        return f"(start {start} is past the end of this page, which has {len(text)} chars)"
+    window = text[start:]
+    cut = _dense_char_limit(window, max_chars)
+    if len(window) <= cut:
+        return window
+    return window[:cut] + _PAGE_READ_ON_NOTICE.format(len(text), start + cut)
 
 
 def _fetch_page_text(
@@ -18960,12 +19468,13 @@ def _fetch_page_text(
     timeout: int = 30,
     cancel_event = None,
     website_policy: dict | None = None,
+    start: int = 0,
 ) -> str:
     """Fetches a URL as readable text (HTML to Markdown); blocks private, loopback and link-local hosts"""
     page = _download_page(
         url, timeout = timeout, cancel_event = cancel_event, website_policy = website_policy
     )
-    return _render_page(page, max_chars)
+    return _render_page(page, max_chars, start)
 
 
 def _download_page(
@@ -19013,6 +19522,10 @@ def _download_page(
         if err is None and body.strip():
             return ("text", url, body.strip())
 
+    transcript = _youtube_transcript_text(url, deadline, cancel_event, website_policy)
+    if transcript:
+        return ("text", url, transcript)
+
     meta: dict = {}
     err, body, content_type = _fetch_url_raw(
         url,
@@ -19038,14 +19551,18 @@ def _download_page(
 
 
 # Reads the call's budget context vars: run inside execute_tool, never on a prefetch thread.
-def _render_page(page, max_chars: int | None = None) -> str:
+def _render_page(
+    page,
+    max_chars: int | None = None,
+    start: int = 0,
+) -> str:
     if isinstance(page, str):
         return page
     if max_chars is None:
         max_chars = _page_char_budget()
     kind, url, body = page
     if kind == "text":
-        return _truncate_page_text(body, max_chars)
+        return _truncate_page_text(body, max_chars, start)
     from ._html_to_md import SiteLinks, html_to_markdown
 
     if kind == "readme":
@@ -19057,6 +19574,7 @@ def _render_page(page, max_chars: int | None = None) -> str:
         return _truncate_page_text(
             f"README of {url} (fetched via the GitHub README API):\n\n" + readme_body,
             max_chars,
+            start,
         )
 
     site_links = SiteLinks(url)
@@ -19064,10 +19582,19 @@ def _render_page(page, max_chars: int | None = None) -> str:
     text = html_to_markdown(
         body, main_content = True, site_links = site_links, max_span_chars = max_chars // 2
     )
+    if not text.strip():
+        summary = _youtube_page_summary(url, body)
+        if summary:
+            return _truncate_page_text(summary, max_chars, start)
     # a page that fits keeps same-site links so the model can follow them.
-    if text and len(text) <= max_chars and len(text) <= _dense_char_limit(text, max_chars):
+    if (
+        not start
+        and text
+        and len(text) <= max_chars
+        and len(text) <= _dense_char_limit(text, max_chars)
+    ):
         return text
-    return _truncate_page_text(site_links.strip(text), max_chars)
+    return _truncate_page_text(site_links.strip(text), max_chars, start)
 
 
 def _is_ddgs_servfail(exc: BaseException) -> bool:
@@ -19420,11 +19947,11 @@ class StartedUrlRead:
         finally:
             self._done.set()
 
-    def result(self) -> str:
+    def result(self, start: int = 0) -> str:
         self._done.wait()
         if self._error is not None:
             raise self._error
-        return _render_page(self._value)
+        return _render_page(self._value, start = start)
 
 
 def _url_read_timeout(timeout):
@@ -19611,6 +20138,7 @@ def _web_search(
     website_policy: dict | None = None,
     include_images: bool = False,
     image_queries = None,
+    start: int = 0,
 ) -> str:
     """search approved tiers, fetch a URL, or return registered ``[[img:<id>]]`` images alone."""
     if url and url.strip():
@@ -19619,9 +20147,19 @@ def _web_search(
             timeout = _url_read_timeout(timeout),
             cancel_event = cancel_event,
             website_policy = website_policy,
+            start = start,
         )
 
     subjects = _clean_image_queries(image_queries)
+    if query and len(query) > SEARCH_QUERY_MAX_CHARS:
+        return SEARCH_QUERY_TOO_LONG
+    if query and query.strip():
+        try:
+            query = _sanitize_public_query(query, credentials_only = True)
+        except ValueError:
+            if not subjects:
+                return PRIVATE_SEARCH_QUERY
+            query = ""
     if subjects and not (query and query.strip()):
         if not include_images:
             return IMAGE_SEARCH_DISABLED
@@ -19804,6 +20342,16 @@ def _web_search(
         return failure
 
 
+# Bounds the credential scan; no search engine uses a query this long.
+SEARCH_QUERY_MAX_CHARS = 2000
+SEARCH_QUERY_TOO_LONG = (
+    f"Search skipped: the query is over {SEARCH_QUERY_MAX_CHARS} characters. "
+    "Search again with only the key terms."
+)
+PRIVATE_SEARCH_QUERY = (
+    "Search skipped: the query held a key, token or password, which is never sent to search "
+    "engines. Search again without it."
+)
 IMAGE_SEARCH_MAX_QUERIES = 5
 IMAGE_SEARCH_PER_QUERY = 2
 IMAGE_SEARCH_DISABLED = (
@@ -19819,9 +20367,13 @@ def _clean_image_queries(queries) -> list[str]:
         return []
     cleaned: list[str] = []
     for raw in queries:
-        if not isinstance(raw, (str, int, float)):
+        if not isinstance(raw, (str, int, float)) or len(str(raw)) > SEARCH_QUERY_MAX_CHARS:
             continue
-        subject = " ".join(str(raw).split())[:80]
+        try:
+            subject = _sanitize_public_query(str(raw), credentials_only = True)
+        except ValueError:
+            continue
+        subject = " ".join(subject.split())[:80]
         if subject and subject.lower() not in {c.lower() for c in cleaned}:
             cleaned.append(subject)
         if len(cleaned) >= IMAGE_SEARCH_MAX_QUERIES:
@@ -23463,6 +24015,31 @@ def _truncate(
     return head + common + f" -- continue with:\n  {resume})" + hint
 
 
+def _model_text_fits(text: str) -> bool:
+    """Whether `text` fits the request's priced room, measured as `_timed_out_result` measures it."""
+    room = _request_result_room()
+    if room is None:
+        return True
+    return _text_token_cost(text, _window_context_tokens()) + _appended_by_the_loop(text) <= room
+
+
+def _split_ui_envelope(result: str) -> "tuple[str, str]":
+    """(model-visible text, trailing file/image sentinels); the model never sees the second part."""
+    starts = [i for i in (result.find("\n__FILES__:"), result.find("\n__IMAGES__:")) if i != -1]
+    if not starts:
+        return result, ""
+    return result[: min(starts)], result[min(starts) :]
+
+
+def _append_if_fits(result: str, note: str) -> "tuple[str, bool]":
+    """`note` after the model-visible text, only if the whole still fits the request's room."""
+    body, envelope = _split_ui_envelope(result)
+    candidate = f"{body.rstrip(chr(10))}\n\n{note}"
+    if not _model_text_fits(candidate):
+        return result, False
+    return candidate + envelope, True
+
+
 def _fit_result_to_room(text, name = None):
     """Cap a tool that does not cap its own output, when this request priced its room.
 
@@ -23529,6 +24106,23 @@ def _fit_result_to_room(text, name = None):
         if not limit:
             return _zero_room_stub(len(body), None, True) + suffix
         return BROWSER_CONTENT_OPEN + page[:limit] + tail + suffix
+    read_on = _PAGE_READ_ON_RE.search(body) if name == "web_search" else None
+    nudge = _appended_by_the_loop(body) if read_on else 0.0
+    if read_on and len(body) > _dense_char_limit(body, cap, reserve_tokens = nudge):
+        # The cut comes off the page, not the notice that says where to read on.
+        page = body[: read_on.start()]
+        limit = _dense_char_limit(
+            page,
+            cap,
+            reserve_tokens = _text_token_cost(read_on.group(0), _window_context_tokens()) + nudge,
+        )
+        total, next_start = int(read_on.group(1)), int(read_on.group(2))
+        if limit:
+            next_start = max(0, next_start - (len(page) - min(limit, len(page))))
+            return page[:limit] + _PAGE_READ_ON_NOTICE.format(total, next_start) + suffix
+        # No room for the notice: the short form, cut as any other result.
+        body = page + f"\n\n... (truncated, {total} chars total)"
+        text = body + suffix
     fitted = _truncate(body, cap)
     return fitted + suffix if fitted is not body else text
 
@@ -24443,12 +25037,45 @@ def _is_outside_workdir(abs_path: str, workdir: str | None = None) -> bool:
     return rp != root and not rp.startswith(root + os.sep)
 
 
-def _missing_path_hint(output: str, workdir: str | None = None) -> str:
+_MANGLED_DRIVE_PATH_RE = re.compile(r"(?<![\w:/\\])([A-Za-z]:(?![\\/])[^\s'\":\\/]+)")
+
+
+def _full_access_missing_path_hint(
+    error_lines: list[str], abs_path: str | None, workdir: str | None
+) -> str:
+    """Full access runs on the host, so never call it a sandbox: models then refuse the user's files."""
+    for line in error_lines if sys.platform == "win32" else ():
+        mangled = _MANGLED_DRIVE_PATH_RE.search(line)
+        if mangled:
+            drive = mangled.group(1)[0].upper()
+            return (
+                "\nHint: Full access is on, so paths outside the working directory are "
+                "reachable. The Terminal shell is bash, which drops unquoted backslashes, "
+                f"so a Windows path arrived as '{mangled.group(1)}'. Quote Windows paths or "
+                f"use forward slashes (for example '{drive}:/folder'); a cmd command such "
+                'as dir /s runs as cmd //c "dir /s ...".'
+            )
+    if abs_path is None or not _is_outside_workdir(abs_path, workdir):
+        return ""
+    return (
+        f"\nHint: '{abs_path}' does not exist on this machine. Full access is on, "
+        "so this is the real filesystem, not a sandbox: check the path, for example by "
+        f"listing '{os.path.dirname(abs_path) or '/'}'."
+    )
+
+
+def _missing_path_hint(
+    output: str,
+    workdir: str | None = None,
+    full_access: bool = False,
+) -> str:
     """Detected on the full output before truncation; echoes the missing path so the model retries."""
     error_lines = _missing_error_lines(output)
     if not error_lines:
         return ""
     abs_path = _extract_missing_abs_path(output)
+    if full_access:
+        return _full_access_missing_path_hint(error_lines, abs_path, workdir)
     # Only on the failing-path error lines, and only when the exact path was not isolated.
     convention = any(prefix in line for line in error_lines for prefix in _MISSING_PATH_PREFIXES)
     if abs_path is not None:
@@ -24599,8 +25226,12 @@ def _drain_process_output(
     cancel_event = None,
     *,
     pgid = None,
+    handoff = None,
 ) -> "tuple[str, bool, tuple[int, int]]":
-    """Streams stdout to output_callback like communicate, keeping only a rolling tail past the head."""
+    """Streams stdout to output_callback like communicate, keeping only a rolling tail past the head.
+
+    `handoff` (a background task) is asked at the timeout; when it accepts, waiting goes on to its
+    ceiling instead of stopping the call."""
     chunks: list[str] = []
     tail: "deque[str]" = deque()
     kept = joined = tail_chars = omitted_chars = omitted_lines = 0
@@ -24644,10 +25275,37 @@ def _drain_process_output(
     reader.start()
     started_at = time.monotonic()
     timed_out = False
+    # Leader ended past the window: only the grace and busy caps bound the rest of the read.
+    exited_late = False
     try:
         _wait_process(proc, timeout)
     except subprocess.TimeoutExpired:
         timed_out = True
+
+        def _still_running() -> bool:
+            try:
+                return proc.poll() is None
+            except Exception:  # noqa: BLE001 - unknown counts as running, as before
+                return True
+
+        if handoff is not None and handoff.try_handoff(_still_running):
+            timeout = handoff.ceiling_s
+            try:
+                _wait_process(
+                    proc,
+                    None if timeout is None else max(0.0, started_at + timeout - time.monotonic()),
+                )
+                timed_out = False
+                exited_late = True
+            except subprocess.TimeoutExpired:
+                pass
+        elif handoff is not None and not _still_running():
+            # Ended while the handoff was decided: a finished call, not a timeout.
+            timed_out = False
+            timeout = None
+            exited_late = True
+            handoff.declined = "exited"
+    if timed_out:
         _kill_process_tree(proc)
         # Also kill the pre-captured group in case the leader was reaped first.
         _killpg_captured(pgid)
@@ -24681,8 +25339,11 @@ def _drain_process_output(
                 timed_out = True
                 _killpg_captured(pgid)
                 break
+            if give_up and exited_late:
+                # Something outside the group still holds stdout; stop waiting for it.
+                break
             reader.join(timeout = 0.25)
-    reader.join(timeout = 5)
+    reader.join(timeout = 0.5 if exited_late else 5)
     output = "".join(chunks) + "".join(tail)
     if background_stopped:
         output += ("\n" if output and not output.endswith("\n") else "") + _BACKGROUND_STOPPED_NOTE
@@ -24765,10 +25426,24 @@ def _volume_timestamps_finely(workdir: str) -> bool:
     return True
 
 
+# Openings of a background handoff notice (tool_tasks._handoff_statuses), which the card parses.
+_HANDOFF_OPENINGS = (
+    "[Still running after ",
+    "[Started in the background as task ",
+    "[In the background as task ",
+)
+
+
 def _defuse_sentinels(text: str) -> str:
-    """Adds a space before printed __FILES__ and __IMAGES__ lines, so the program cannot fake them."""
+    """Adds a space before printed __FILES__, __IMAGES__ and handoff lines, so the program cannot fake them."""
     for marker in ("\n__FILES__:", "\n__IMAGES__:"):
         text = text.replace(marker, "\n " + marker[1:])
+    if "[" in text:
+        for opening in _HANDOFF_OPENINGS:
+            if opening in text:
+                text = text.replace("\n" + opening, "\n " + opening)
+                if text.startswith(opening):
+                    text = " " + text
     return text
 
 
@@ -25161,6 +25836,7 @@ def _python_exec(
     *,
     tool_execution_mode: str = "auto",
     host_access_approved: bool = False,
+    task = None,
 ) -> str:
     """disable_sandbox skips safety analysis and rlimits, and uses the host env minus secrets."""
     from storage.studio_db import ProjectWorkspaceUnavailableError
@@ -25278,7 +25954,8 @@ def _python_exec(
                     env = safe_env,
                     preexec_fn = base_preexec,
                     requested_mode = requested_mode,
-                    timeout_seconds = timeout,
+                    # A background task outlives the window: an isolated launch keeps its own clock.
+                    timeout_seconds = timeout if task is None else task.ceiling_s,
                     execution_kind = "python",
                     cancel_event = cancel_event,
                     private_temp_dir = private_temp_dir,
@@ -25314,8 +25991,10 @@ def _python_exec(
 
         # Always drain this way: it kills the group on cancel and keeps output byte-identical.
         output, timed_out, omitted = _drain_process_output(
-            proc, timeout, output_callback, cancel_event, pgid = pgid
+            proc, timeout, output_callback, cancel_event, pgid = pgid, handoff = task
         )
+        if task is not None:
+            _record_task_end(task, proc, timed_out, output, not disable_sandbox)
         if prepared is not None:
             proc._unsloth_completion_reason = _completion_reason(proc, timed_out, cancel_event)
         if prepared is not None:
@@ -25347,7 +26026,7 @@ def _python_exec(
         if proc.returncode != 0:
             result = f"Exit code {proc.returncode}:\n{result}"
         # Detect on full output (truncation may hide it), append after truncation; use the real workdir.
-        hint = _missing_path_hint(result, workdir)
+        hint = _missing_path_hint(result, workdir, full_access = disable_sandbox)
         # Before the fit: defusing inserts characters, growing the result after measurement.
         result = _defuse_sentinels(result)
         result = (
@@ -25414,6 +26093,7 @@ def _bash_exec(
     tool_execution_mode: str = "auto",
     host_access_approved: bool = False,
     use_host_gh_config: bool = False,
+    task = None,
 ) -> str:
     """disable_sandbox skips the command blocklist and rlimits; the host env minus secrets is used."""
     from storage.studio_db import ProjectWorkspaceUnavailableError
@@ -25593,7 +26273,8 @@ def _bash_exec(
                     env = safe_env,
                     preexec_fn = base_preexec,
                     requested_mode = requested_mode,
-                    timeout_seconds = timeout,
+                    # A background task outlives the window: an isolated launch keeps its own clock.
+                    timeout_seconds = timeout if task is None else task.ceiling_s,
                     execution_kind = "terminal",
                     cancel_event = cancel_event,
                     egress_proxy = bool(contained & _OS_SANDBOX_PROXIED_COMMANDS),
@@ -25646,8 +26327,10 @@ def _bash_exec(
 
         # Always drain via _drain_process_output: kills the group on cancel and keeps output byte-identical.
         output, timed_out, omitted = _drain_process_output(
-            proc, timeout, output_callback, cancel_event, pgid = pgid
+            proc, timeout, output_callback, cancel_event, pgid = pgid, handoff = task
         )
+        if task is not None:
+            _record_task_end(task, proc, timed_out, output, not disable_sandbox)
         if prepared is not None:
             proc._unsloth_completion_reason = _completion_reason(proc, timed_out, cancel_event)
         if prepared is not None:
@@ -25679,7 +26362,7 @@ def _bash_exec(
         if proc.returncode != 0:
             result = f"Exit code {proc.returncode}:\n{result}"
         # Same missing-path healing as _python_exec.
-        hint = _missing_path_hint(result, workdir)
+        hint = _missing_path_hint(result, workdir, full_access = disable_sandbox)
         result = _defuse_sentinels(result)  # before the fit; see _python_exec
         result = (
             _truncate(result, workdir = spill_dir, scope = spill_scope, hint = hint, omitted = omitted)

@@ -155,6 +155,12 @@ test("a block collapsing a frame at a time mid-run keeps the stream followed", (
       scrolled = true;
     }
   };
+  const spacer = {
+    style: {
+      setProperty: (_name: string, value: string) => { stabilizer = Number.parseFloat(value); },
+      removeProperty: () => { stabilizer = 0; },
+    },
+  };
   const el = {
     get scrollHeight() { layout(); return Math.max(clientHeight, content + stabilizer); },
     get scrollTop() { layout(); return top; },
@@ -168,12 +174,8 @@ test("a block collapsing a frame at a time mid-run keeps the stream followed", (
         scrolled = true;
       }
     },
-    style: {
-      setProperty: (_name: string, value: string) => { stabilizer = Number.parseFloat(value); },
-      removeProperty: () => { stabilizer = 0; },
-    },
     toggleAttribute: noop,
-    querySelector: () => ({}),
+    querySelector: (selector: string) => (selector.includes("aui-scroll-stabilizer") ? spacer : {}),
     addEventListener: (type: string, listener: () => void) => listeners.set(type, listener),
     removeEventListener: noop,
     ownerDocument: { hidden: false, addEventListener: noop, removeEventListener: noop },

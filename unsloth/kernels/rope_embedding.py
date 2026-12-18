@@ -54,7 +54,7 @@ def _rope_heads_tile(
     CAST_TO_SIN: tl.constexpr,  # compute in sin dtype (fp32 gemma)
     LONG_INDEXING: tl.constexpr,  # int64 offsets past 2**31
     BACKWARD_PASS: tl.constexpr,  # backward (negated sin)
-    BF16_FMA_FP32: tl.constexpr,
+    BF16_FMA_FP32: tl.constexpr,  # bf16 fma in fp32 (XPU aborts on bf16 tl.fma); fixed per device, one variant
 ):
     # Rotates HEADS heads of one (batch, seq) row from X into OUT (OUT may be X: each element is
     # read before it is written by the same program).
@@ -149,7 +149,7 @@ def _rope_qk_program(
     HEADS_K: tl.constexpr,  # key heads per program
     BLOCK_SIZE: tl.constexpr,  # hd // 2 next pow2
     EVICT_INDICES: tl.constexpr,  # evict-first hint on position ids
-    BF16_FMA_FP32: tl.constexpr,
+    BF16_FMA_FP32: tl.constexpr,  # bf16 fma in fp32 (XPU aborts on bf16 tl.fma); fixed per device, one variant
 ):
     """RoPE is Q x cos + rotate_half(Q) x sin, with minus sin in the backward; one program handles a
     (batch, seq) row and a group of HEADS_Q or HEADS_K heads over half of head_dim, at any
@@ -278,7 +278,7 @@ def _rope_embedding_QK(
     HEADS_K: tl.constexpr,  # key heads per program
     BLOCK_SIZE: tl.constexpr,  # next pow2 of head_dim // 2
     EVICT_INDICES: tl.constexpr,  # evict-first hint on position ids
-    BF16_FMA_FP32: tl.constexpr,
+    BF16_FMA_FP32: tl.constexpr,  # bf16 fma in fp32 (XPU aborts on bf16 tl.fma); fixed per device, one variant
 ):
     """Layout strides as constexprs (fixed per model)."""
     _rope_qk_program(
@@ -363,7 +363,7 @@ def _rope_embedding_QK_strided(
     HEADS_K: tl.constexpr,  # key heads per program
     BLOCK_SIZE: tl.constexpr,  # next pow2 of head_dim // 2
     EVICT_INDICES: tl.constexpr,  # evict-first hint on position ids
-    BF16_FMA_FP32: tl.constexpr,
+    BF16_FMA_FP32: tl.constexpr,  # bf16 fma in fp32 (XPU aborts on bf16 tl.fma); fixed per device, one variant
 ):
     """Runtime layout strides, for strides that depend on seq_len (dK as [b, h, d, s])."""
     _rope_qk_program(

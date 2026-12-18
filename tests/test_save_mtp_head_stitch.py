@@ -43,7 +43,7 @@ def _calls(node):
             "unsloth_save_model",
             {
                 "_stitch_mtp_head",
-                "_save_mtp_head_beside_adapter",
+                "_save_mtp_head_beside_saved_adapters",
                 "_push_with_mtp_head",
                 "_mtp_head_tensor_names",
             },
@@ -374,6 +374,28 @@ def test_plain_save_push_uploads_the_head(save_module, tmp_path, monkeypatch):
     )
 
 
+def test_plain_save_push_without_repo_id_uploads_the_head_under_the_user(
+    save_module, tmp_path, monkeypatch
+):
+    import huggingface_hub
+    import torch
+
+    uploads = []
+
+    class Api:
+        def __init__(self, token = None):
+            pass
+
+        def upload_folder(self, **kwargs):
+            uploads.append(kwargs)
+
+    monkeypatch.setattr(huggingface_hub, "HfApi", Api)
+    monkeypatch.setattr(huggingface_hub, "whoami", lambda token = None: {"name": "me"})
+    model, _ = _wrapped_adapter(torch)
+    model.save_pretrained(str(tmp_path / "adapter"), push_to_hub = True)
+    assert uploads and uploads[0]["repo_id"] == "me/adapter"
+
+
 def test_plain_save_push_skips_peft_and_refuses_create_pr(save_module, tmp_path, monkeypatch):
     import huggingface_hub
     import torch
@@ -395,6 +417,40 @@ def test_plain_save_push_skips_peft_and_refuses_create_pr(save_module, tmp_path,
     with pytest.raises(ValueError, match = "create_pr"):
         model.save_pretrained(str(tmp_path / "b"), push_to_hub = True, repo_id = "me/m", create_pr = True)
     assert calls == [] and uploads == []
+
+
+def test_plain_private_push_refuses_an_existing_public_repo(save_module, tmp_path, monkeypatch):
+    import huggingface_hub
+    import torch
+
+    looked_up = []
+
+    class Api:
+        def __init__(self, token = None):
+            pass
+
+        def repo_info(
+            self,
+            repo_id,
+            repo_type = None,
+        ):
+            looked_up.append(repo_id)
+            return SimpleNamespace(private = repo_id != "me/public")
+
+        def upload_folder(self, **kwargs):
+            pass
+
+    monkeypatch.setattr(save_module, "HfApi", Api)
+    monkeypatch.setattr(huggingface_hub, "HfApi", Api)
+    model, calls = _wrapped_adapter(torch)
+    with pytest.raises(RuntimeError, match = "already exists and is public"):
+        model.save_pretrained(
+            str(tmp_path / "p"), push_to_hub = True, repo_id = "me/public", private = True
+        )
+    assert calls == []
+    model.save_pretrained(str(tmp_path / "q"), push_to_hub = True, repo_id = "me/private", private = True)
+    model.save_pretrained(str(tmp_path / "r"), push_to_hub = True, repo_id = "me/public")
+    assert looked_up == ["me/public", "me/private"] and len(calls) == 2
 
 
 def test_adapter_save_without_a_head_drops_a_stale_one(save_module, tmp_path):
@@ -657,6 +713,38 @@ def test_named_peft_adapter_save_keeps_the_head(save_module, tmp_path, adapter_n
     assert (folder / "adapter_config.json").is_file()
     assert (folder / "mtp_head.safetensors").is_file()
     assert not list(out.glob("model*.safetensors"))
+
+    reloaded = attach_saved_mtp_head(_tiny_glm(tmp_path, torch), str(folder))
+    assert reloaded is not None
+    assert all(torch.equal(reloaded.mtp_state_dict()[k], v) for k, v in expected.items())
+
+
+@pytest.mark.parametrize("adapter_name", ["default", "task"])
+def test_lora_save_method_keeps_the_head_beside_a_named_adapter(
+    save_module, tmp_path, adapter_name
+):
+    import torch
+    from peft import LoraConfig, get_peft_model
+
+    pytest.importorskip("unsloth_zoo.speculative.nextn")
+    from unsloth.models.speculative import attach_saved_mtp_head, get_mtp_head
+
+    model = get_peft_model(
+        _tiny_glm(tmp_path, torch),
+        LoraConfig(r = 4, lora_alpha = 8, target_modules = ["q_proj", "v_proj"]),
+        adapter_name = adapter_name,
+    )
+    head = get_mtp_head(model, random_init = True)
+    with torch.no_grad():
+        for p in head.parameters():
+            p.add_(0.01)
+    expected = {k: v.detach().clone() for k, v in head.mtp_state_dict().items()}
+
+    out = tmp_path / "saved"
+    save_module.unsloth_save_model(model, None, str(out), save_method = "lora")
+    folder = out if adapter_name == "default" else out / adapter_name
+    assert (folder / "adapter_config.json").is_file()
+    assert [p.parent for p in out.rglob("mtp_head.safetensors")] == [folder]
 
     reloaded = attach_saved_mtp_head(_tiny_glm(tmp_path, torch), str(folder))
     assert reloaded is not None

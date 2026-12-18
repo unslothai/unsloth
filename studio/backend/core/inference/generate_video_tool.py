@@ -246,6 +246,7 @@ def _await_job(
     loop = None,
 ) -> str:
     from core.inference import video_gallery
+    from core.library import chat_copy_name
     from routes.video import _lookup_video
     from utils.account_context import run_as
 
@@ -286,7 +287,7 @@ def _await_job(
         return "Error: the finished video is missing from the Video page."
     root = os.path.realpath(workdir)
     os.makedirs(root, exist_ok = True)
-    name = f"generated-video-{video_id.removeprefix('video_')[:8]}.mp4"
+    name = chat_copy_name("video", video_id)
     target = os.path.join(root, name)
     shutil.copyfile(source, target)
     shown = " ".join(prompt.split())

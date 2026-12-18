@@ -359,3 +359,11 @@ test("compare lists its threads once before it waits on any run", () => {
     "the settle edge is what re-lists; without it a fresh pair never learns its ids",
   );
 });
+
+test("a fresh new-chat draft starts with Codex Fast mode off", () => {
+  const switchSource = componentSource(provider, "function ThreadNewChatSwitch({");
+  assert.match(
+    switchSource,
+    /if \(!returningToOwnChat\) \{[\s\S]*?useChatRuntimeStore\.getState\(\)\.resetDraftCodexFastMode\(\)/,
+  );
+});

@@ -302,7 +302,6 @@ Describe "the uv version floor" {
         $script:SetupUvMinVersionSource | Should -Not -BeNullOrEmpty
         Test-SetupUvVersionAtLeast -VersionLine 'uv 0.13.5' -Minimum $script:SetupUvMinVersionSource |
             Should -BeTrue
-        # uv 0.12.x still trusts the emSign roots (GHSA-hq85-5cpj-mr62).
         Test-SetupUvVersionAtLeast -VersionLine 'uv 0.12.1' -Minimum $script:SetupUvMinVersionSource |
             Should -BeFalse
     }

@@ -177,6 +177,7 @@ export function currentContextUsageSettingsKey(
   state: ReturnType<typeof useChatRuntimeStore.getState>,
   browserTools: string,
   globalSystemPromptKey: string,
+  createImageEnabled: boolean,
 ): string {
   return JSON.stringify([
     state.params.systemPrompt,
@@ -203,7 +204,7 @@ export function currentContextUsageSettingsKey(
     state.sandboxLevel,
     state.maxToolCallsPerMessage,
     browserTools,
-    localMediaToolsForTurn(state),
+    localMediaToolsForTurn({ ...state, createImageEnabled }),
   ]);
 }
 
@@ -351,7 +352,7 @@ export async function refreshContextUsage(
     };
 
     const payloadThreadId = threadId ?? undefined;
-    const countHistory = await buildLocalTokenCountHistory(
+    const { rolling, ...countHistory } = await buildLocalTokenCountHistory(
       runMessages,
       payloadThreadId,
     );
@@ -359,6 +360,7 @@ export async function refreshContextUsage(
     const countExtras = await buildLocalTokenCountExtras(
       payloadThreadId,
       countHistory.messages,
+      rolling,
     );
     if (!canPublish()) return;
 

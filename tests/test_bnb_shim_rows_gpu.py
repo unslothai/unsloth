@@ -151,13 +151,15 @@ def test_fp16_bias_cancelling_a_large_sum_stays_finite():
     )
     for M, took, ref_finite, equal, sample in out["cases"]:
         assert ref_finite, M
+        # The rows GEMV adds the bias to its fp32 sums before rounding, as the tl.dot kernel and F.linear do.
+        assert equal, (M, took, sample)
         if out["mma"] and M <= 4:
             assert took == ["gemv"], (M, took, sample)
         elif out["mma"]:
-            assert took == ["mma"] and equal, (M, took, sample)
-        elif not took:
-            # No tl.dot kernel (sm75): the rows GEMV still rounds before the bias; dequantized rows match.
-            assert equal, (M, took, sample)
+            assert took == ["mma"], (M, took, sample)
+        elif M <= 8:
+            # No tl.dot kernel (sm75): programs of up to 8 rows take the GEMV.
+            assert took == ["gemv"], (M, took, sample)
 
 
 def test_fast_linear_forward_stand_in_stops_at_the_rule_rows():

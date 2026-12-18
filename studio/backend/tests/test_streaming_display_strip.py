@@ -97,3 +97,36 @@ def test_prose_turns_skip_the_full_rescan(monkeypatch):
     marked = _TRANSCRIPTS[1]
     strip.strip(marked)
     assert len(calls) == 1
+
+
+def test_orphan_parameter_only_needs_a_tail_check(monkeypatch):
+    monkeypatch.setattr(inference, "_STREAM_SCAN_FAST", True)
+    for names in (None, set(), _NAMES):
+        strip = _StreamingDisplayStrip(auto_heal_tool_calls = True, enabled_tool_names = names)
+        for text in (
+            '/// <param name="x">value</param>\n    public int X;',
+            "orphan</parameter>\u2003\r\n" + " " * 100 + "rest</param>",
+            "x </params> call " + " " * 80 + ":python{code:1}",
+            "a </param> <think>ok</think> <tool_call>body</tool_call>next",
+            "b </param> <function=python><parameter=code>1</parameter></function>",
+            "c </param> [TOOL_CALLS]python[ARGS]{}",
+            "d </param> \ue000 \u6279 `</param>`",
+        ):
+            for end in range(1, len(text) + 1):
+                buf = text[:end]
+                assert strip.strip(buf) == _strip_tool_xml_for_display(
+                    buf, auto_heal_tool_calls = True, enabled_tool_names = names
+                ), buf
+
+
+def test_mid_answer_parameter_resumes_incremental_scan(monkeypatch):
+    monkeypatch.setattr(inference, "_STREAM_SCAN_FAST", True)
+    strip = _StreamingDisplayStrip(auto_heal_tool_calls = True, enabled_tool_names = _NAMES)
+    assert strip.strip("abc</param>") == "abc"
+    text = "abc</param>"
+    for _ in range(100):
+        text += " next"
+        assert strip.strip(text) == text
+    assert strip._param_skips == 100
+    assert strip.strip("new turn") == "new turn"
+    assert strip._param_skips is None

@@ -1147,6 +1147,19 @@ class TestSixteenBitCheckpointDetection:
     def test_no_config_at_all_is_counted(self):
         assert S._gguf_writes_16bit_checkpoint(_FakeModel()) is True
 
+    def test_a_packed_gguf_model_from_a_local_folder_writes_its_dense_base(self, tmp_path):
+        import torch
+        from unsloth.kernels import gguf_reference as ref
+        from unsloth.models import gguf_packed as gp
+
+        q8_0 = ref.GGML_TYPE_IDS["Q8_0"]
+        model = torch.nn.Module()
+        model.q_proj = gp.UnslothGGUFLinear.from_packed(
+            torch.zeros(32, ref.row_bytes(q8_0, 32), dtype = torch.uint8), q8_0, 32, 32
+        )
+        model.config = type("cfg", (), {"_name_or_path": str(tmp_path)})()
+        assert S._gguf_writes_16bit_checkpoint(model) is True
+
 
 class TestFallbackCheckpointDtype:
     """Non-PEFT fallback writes the model at its own dtype, so fp32 costs twice the 2-byte estimate."""
