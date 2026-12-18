@@ -166,13 +166,24 @@ GET /p/{run}/{checkpoint}/v1/models|POST /p/{run}/v1/chat/completions|POST /p/{r
 GET /openapi.json|GET /docs|GET /docs/oauth2-redirect|GET /redoc|GET /recipes|GET /recipes/{rest:path}""".replace("\n", "|").split("|") if entry}
 
 
+def _app_routes(router, prefix = ""):
+    # FastAPI >= 0.141 keeps included routers as lazy entries instead of flattening them.
+    for route in router.routes:
+        original = getattr(route, "original_router", None)
+        if original is not None:
+            yield from _app_routes(original, prefix + route.include_context.prefix)
+        elif getattr(route, "methods", None):
+            yield prefix + route.path, route
+
+
 def test_every_api_route_is_classified_for_the_inference_scope():
     import main
 
-    registered = {(method, normalize_request_path(route.path)) for route in main.app.routes
-                  if getattr(route, "methods", None) and getattr(route, "name", "") != "_probe_not_found"
-                  and not route.path.startswith("/api/") and route.path not in ("/", "/{full_path:path}")
+    registered = {(method, normalize_request_path(path)) for path, route in _app_routes(main.app.router)
+                  if getattr(route, "name", "") != "_probe_not_found"
+                  and not path.startswith("/api/") and path not in ("/", "/{full_path:path}")
                   for method in route.methods - {"HEAD"}}
+    assert ("POST", "/v1/chat/completions") in registered
     unclassified = registered - KEYLESS_INFERENCE_ROUTES - KEYED_ROUTES
     assert not unclassified, f"Decide whether keyless inference access serves {sorted(unclassified)}"
     assert {route for route in registered if scope_covers("inference", *route)} == KEYLESS_INFERENCE_ROUTES
