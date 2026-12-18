@@ -11,7 +11,9 @@ const PAGE = await readSrcAsync("features/chat/projects-page.tsx");
 test("a project row opens its chats in place", () => {
   assert.match(PAGE, /aria-label=\{t\(chatsOpen \? "projectsPage\.hideChats" : "projectsPage\.showChats"\)\}/);
   assert.match(PAGE, /aria-expanded=\{chatsOpen\}/);
-  assert.match(PAGE, /if \(!opening\) return;\n\s*const cached = projectChats\[projectId\];\n\s*const loaded = cached !== undefined && cached !== "error";\n\s*if \(loaded && !staleProjectIds\.has\(projectId\)\) return;\n[^\n]*\n\s*loadProjectChats\(projectId, loaded\);/);
+  assert.match(PAGE, /setProjectOpen\(projectId, !openProjectIds\.has\(projectId\)\)/);
+  assert.match(PAGE, /const open = new Set\(visibleProjects\.map\(\(\{ id \}\) => id\)\.filter\(\(id\) => openProjectIds\.has\(id\)\)\)/);
+  assert.match(PAGE, /for \(const projectId of open\) \{\n\s*if \(previous\.has\(projectId\)\) continue;[\s\S]*?loadProjectChats\(projectId, loaded\);/);
   // A failed reload keeps loaded rows only if non-empty: an empty folder may have just gained a chat.
   assert.match(PAGE, /const rows = prev\[projectId\];\n\s*if \(silent && Array\.isArray\(rows\) && rows\.length > 0\) \{\n\s*setStale\(projectId, true\);\n\s*return prev;\n\s*\}\n\s*return \{ \.\.\.prev, \[projectId\]: "error" \};/);
   assert.match(PAGE, /setStale\(projectId, false\);\n\s*setProjectChats/);
