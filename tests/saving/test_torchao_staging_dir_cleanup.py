@@ -57,7 +57,12 @@ def test_torchao_staging_is_cleaned_without_touching_the_user_directory(
         assert Path(path) == staging[0]
         if failure == "reload":
             raise RuntimeError("failed reload")
-        return SimpleNamespace(save_pretrained = write_quantized, push_to_hub = write_quantized)
+        # The fp8 zero-row fix walks the reloaded model's modules(); a real model has them.
+        return SimpleNamespace(
+            save_pretrained = write_quantized,
+            push_to_hub = write_quantized,
+            modules = lambda: iter(()),
+        )
 
     torchao = ModuleType("torchao")
     torchao.quantize_ = lambda *args: None
