@@ -9,6 +9,7 @@ export interface PickedFile {
   mimeType: string;
   lastModifiedMs: number;
   relativePath: string | null;
+  error: string | null;
 }
 
 export interface NativeFilePickerBackend {
@@ -52,6 +53,10 @@ export function installNativeFilePicker(
       const kept: PickedFile[] = [];
       const failures: string[] = [];
       for (const file of picked) {
+        if (file.error) {
+          failures.push(file.error);
+          continue;
+        }
         try {
           const bytes = await backend.read(file.token);
           transfer.items.add(

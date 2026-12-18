@@ -67,6 +67,7 @@ const file = (token: string, name: string, extra = {}) => ({
   mimeType: "image/png",
   lastModifiedMs: 1000,
   relativePath: null,
+  error: null,
   ...extra,
 });
 
@@ -106,13 +107,18 @@ test("cancel fires cancel; unreadable files are reported and skipped", async () 
   assert.deepEqual(cancelled.events, ["cancel"]);
 
   const partial = setup(
-    [file("t1", "a.png"), file("t2", "b.png"), file("t3", "c.png")],
+    [
+      file("t1", "a.png"),
+      file("", "x.png", { error: "Could not open x.png" }),
+      file("t2", "b.png"),
+      file("t3", "c.png"),
+    ],
     { t1: "a" },
   );
   partial.input.click();
   await settle();
   assert.deepEqual(partial.events, ["input", "change"]);
-  assert.deepEqual(partial.calls.errors, ["gone t2 (+1 more)"]);
+  assert.deepEqual(partial.calls.errors, ["Could not open x.png (+2 more)"]);
   assert.deepEqual(
     partial.input.files?.map((f) => f.name),
     ["a.png"],

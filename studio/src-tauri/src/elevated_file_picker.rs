@@ -48,6 +48,8 @@ pub struct PickedFile {
     mime_type: &'static str,
     last_modified_ms: u64,
     relative_path: Option<String>,
+    /// Set (and `token` empty) when this entry could not be registered; the rest still go.
+    error: Option<String>,
 }
 
 #[cfg(windows)]
@@ -140,7 +142,12 @@ fn folder_files(root: &Path) -> Result<Vec<(PathBuf, Option<String>)>, String> {
 }
 
 impl ElevatedPickRegistry {
-    fn register(&self, picks: Vec<(PathBuf, Option<String>)>) -> Result<Vec<PickedFile>, String> {
+    /// `boundary`: a folder pick's canonical root; an entry resolving outside it is refused.
+    fn register(
+        &self,
+        picks: Vec<(PathBuf, Option<String>)>,
+        boundary: Option<&Path>,
+    ) -> Result<Vec<PickedFile>, String> {
         let now = Instant::now();
         let mut entries = self
             .entries
@@ -149,27 +156,29 @@ impl ElevatedPickRegistry {
         entries.retain(|_, entry| entry.expires > now);
         let mut files = Vec::with_capacity(picks.len());
         for (picked, relative_path) in picks {
-            let unavailable = |error| format!("Could not open {}: {error}", picked.display());
-            let path = picked.canonicalize().map_err(unavailable)?;
-            let metadata = std::fs::metadata(&path).map_err(unavailable)?;
-            let token = hex_token();
-            files.push(PickedFile {
-                token: token.clone(),
+            let mut file = PickedFile {
+                token: String::new(),
                 name: display_name(&picked),
-                mime_type: mime_type(&path),
-                last_modified_ms: modified_ms(&metadata),
+                mime_type: mime_type(&picked),
+                last_modified_ms: 0,
                 relative_path,
-            });
-            entries.insert(
-                token,
-                PickedEntry {
-                    identity: stable_path_identity(&path)?,
-                    size: metadata.len(),
-                    modified_ms: modified_ms(&metadata),
-                    path,
-                    expires: now + TOKEN_TTL,
-                },
-            );
+                error: None,
+            };
+            match fingerprint(&picked, boundary) {
+                Ok(entry) => {
+                    file.token = hex_token();
+                    file.last_modified_ms = entry.modified_ms;
+                    entries.insert(
+                        file.token.clone(),
+                        PickedEntry {
+                            expires: now + TOKEN_TTL,
+                            ..entry
+                        },
+                    );
+                }
+                Err(error) => file.error = Some(format!("Could not open {}: {error}", file.name)),
+            }
+            files.push(file);
         }
         Ok(files)
     }
@@ -199,6 +208,21 @@ fn mime_type(path: &Path) -> &'static str {
         Some("apng") => "image/apng",
         _ => attachment_mime_type(path).unwrap_or(""),
     }
+}
+
+fn fingerprint(picked: &Path, boundary: Option<&Path>) -> Result<PickedEntry, String> {
+    let path = picked.canonicalize().map_err(|error| error.to_string())?;
+    if boundary.is_some_and(|root| !path.starts_with(root)) {
+        return Err("it leads outside the chosen folder".to_string());
+    }
+    let metadata = std::fs::metadata(&path).map_err(|error| error.to_string())?;
+    Ok(PickedEntry {
+        identity: stable_path_identity(&path)?,
+        size: metadata.len(),
+        modified_ms: modified_ms(&metadata),
+        path,
+        expires: Instant::now(),
+    })
 }
 
 fn hex_token() -> String {
@@ -232,11 +256,15 @@ pub async fn pick_elevated_files(
         path.into_path()
             .map_err(|_| "Only local files are supported.")
     };
+    let mut boundary = None;
     let picks = if request.directory {
         let Some(folder) = ask(|done| dialog.pick_folder(done)).await? else {
             return Ok(None);
         };
-        let folder = local(folder)?;
+        let folder = local(folder)?
+            .canonicalize()
+            .map_err(|error| format!("Could not open the folder: {error}"))?;
+        boundary = Some(folder.clone());
         tokio::task::spawn_blocking(move || folder_files(&folder))
             .await
             .map_err(|_| "The folder reader stopped unexpectedly.".to_string())??
@@ -256,7 +284,7 @@ pub async fn pick_elevated_files(
             .map(|path| local(path).map(|path| (path, None)))
             .collect::<Result<_, _>>()?
     };
-    registry.register(picks).map(Some)
+    registry.register(picks, boundary.as_deref()).map(Some)
 }
 
 /// The picked file's bytes, as an ArrayBuffer on the page. Each token reads once.
@@ -318,7 +346,9 @@ mod tests {
 
     fn pick_one(path: &Path) -> (ElevatedPickRegistry, PickedFile) {
         let registry = ElevatedPickRegistry::default();
-        let mut picked = registry.register(vec![(path.to_path_buf(), None)]).unwrap();
+        let mut picked = registry
+            .register(vec![(path.to_path_buf(), None)], None)
+            .unwrap();
         (registry, picked.remove(0))
     }
 
@@ -378,6 +408,28 @@ mod tests {
         fs::remove_file(&file).unwrap();
         std::os::unix::fs::symlink(outside.join("secret.txt"), &file).unwrap();
         assert!(read_picked(&registry.take(&picked.token).unwrap()).is_err());
+
+        // A subfolder swapped for a link after the walk: that entry is refused, the rest still go.
+        let root = root.canonicalize().unwrap();
+        let files = folder_files(&root).unwrap();
+        fs::rename(root.join("b"), dir.join("moved")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("b")).unwrap();
+        fs::write(outside.join("c.png"), b"x").unwrap();
+        let picked = ElevatedPickRegistry::default()
+            .register(files, Some(&root))
+            .unwrap();
+        let refused: Vec<_> = picked.iter().filter(|file| file.error.is_some()).collect();
+        assert_eq!(refused.len(), 1);
+        assert!(refused[0].token.is_empty());
+        assert!(refused[0]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("outside the chosen folder"));
+        assert_eq!(
+            picked.iter().filter(|file| !file.token.is_empty()).count(),
+            1
+        );
         let _ = fs::remove_dir_all(dir);
     }
 
