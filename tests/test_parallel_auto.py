@@ -18,8 +18,7 @@ if multiprocessing.parent_process() is not None or getattr(
     from real_accelerator import hide_accelerators
 
     hide_accelerators()
-    # Windows ROCm ignores CUDA_VISIBLE_DEVICES="" once transformers imports torchao, which then fails on
-    # get_device_properties(0); the parent already cached TINY, and both ranks fetching it race on refs/main.
+    # Windows ROCm ignores CUDA_VISIBLE_DEVICES="" once torchao imports: use HIP. Offline so ranks don't race on TINY.
     os.environ["HIP_VISIBLE_DEVICES"] = "-1"
     os.environ["HF_HUB_OFFLINE"] = "1"
 
@@ -845,8 +844,7 @@ def _spawn(fn, *args):
     procs = mp.start_processes(
         fn, args = (2, _free_port(), out, *args), nprocs = 2, join = False, start_method = "spawn"
     )
-    # Read the results while the ranks run: a rank exits only once its queue feeder has written them,
-    # which blocks on a full pipe (Windows pipes fill with these results: joining first never returned).
+    # Drain results while ranks run: a full result pipe blocks each rank's exit, so joining first hangs on Windows.
     results = {}
     deadline = time.monotonic() + _SPAWN_TIMEOUT_S
     while True:
