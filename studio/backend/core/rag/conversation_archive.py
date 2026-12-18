@@ -1137,8 +1137,7 @@ def _archive_groups(
                 and len(group_vectors)
                 and store.vectors_refused(conn, len(group_vectors[0]), model, identity)
             ):
-                # This pass can only write text-only copies, marked under its own identity; the ones it
-                # already wrote count as archived, or a repeat would replace them instead of adding one.
+                # Its own text-only copies count as archived, or a repeat would replace one instead of adding.
                 stale = _stale_document(
                     conn, scope, digest, rag_db.VECTORS_DROPPED + identity, occurrences = budget
                 )

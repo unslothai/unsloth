@@ -418,7 +418,7 @@ def test_a_resize_cannot_slip_between_the_width_check_and_the_write(models, monk
     monkeypatch.setattr(rag_db, "vec_table_dim", real)
     with _connect() as c:
         assert rag_db.vec_table_dim(c) == WIDTHS[NEW]
-        assert store.get_document(c, "n")["embedding_model"] is None  # not marked dropped
+        assert store.get_document(c, "n")["embedding_model"] is None
         assert c.execute("SELECT chunk_id FROM chunks_vec").fetchall()[0][0] == "n:0"
 
 

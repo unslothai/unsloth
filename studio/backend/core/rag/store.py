@@ -518,10 +518,7 @@ def add_chunks(
 ) -> None:
     """Incrementally index one document's chunks into chunks + FTS5 + vec0.
     ``vectors`` parallels ``chunks``; optional ``regions`` (also parallel) holds
-    per-chunk PDF highlight rects, stored as JSON.
-
-    ``model_name`` names the embedder that made ``vectors``. When ``vectors_refused`` holds, only
-    the text rows are written and the document is marked ``VECTORS_DROPPED`` for Re-embed."""
+    per-chunk PDF highlight rects, stored as JSON. ``model_name`` made ``vectors``; see ``vectors_refused``."""
     if len(vectors) != len(chunks):
         # zip() below would silently drop the unpaired chunks from all three indexes.
         raise ValueError(
@@ -602,10 +599,8 @@ def _vector_identity(conn: sqlite3.Connection, document_id: str) -> str | None:
 def vectors_refused(
     conn: sqlite3.Connection, dim: int, model_name: str | None, identity: str | None
 ) -> bool:
-    """Whether ``dim``-wide vectors that ``model_name`` encoded as ``identity`` must not be written: they
-    would resize ``chunks_vec``, dropping every other document's vectors, though the selected model, or the
-    server behind a connection model, changed after the job pinned it. A setting that cannot be read refuses
-    too. Call under the write lock."""
+    """True when writing would resize ``chunks_vec`` (dropping every other document's vectors) for a model, or
+    connection server, that is no longer selected, or when the setting cannot be read. Call under the write lock."""
     if model_name is None:
         return False
     existing = rag_db.vec_table_dim(conn)
