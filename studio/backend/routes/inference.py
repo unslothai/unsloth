@@ -44,6 +44,7 @@ from typing import (
     NamedTuple,
     Iterator,
     Optional,
+    Sequence,
     TYPE_CHECKING,
     Union,
 )
@@ -1720,16 +1721,27 @@ def _openai_stream_usage_chunk(
     return f"data: {usage_chunk.model_dump_json(exclude_none = True)}\n\n"
 
 
-def _chat_chunk_sse(completion_id, created, model_name, *, delta, finish_reason) -> str:
+def _chat_chunk_sse(
+    completion_id,
+    created,
+    model_name,
+    *,
+    delta,
+    finish_reason,
+    extra = None,
+) -> str:
     """One ``ChatCompletionChunk`` as an SSE ``data:`` line. The role / content /
-    final chunks every in-process streamer emits differ only in their ``delta``
-    and ``finish_reason``."""
+    final chunks every in-process streamer emits differ only in their ``delta``,
+    ``finish_reason`` and any top-level ``extra`` fields."""
     chunk = ChatCompletionChunk(
         id = completion_id,
         created = created,
         model = model_name,
         choices = [ChunkChoice(delta = delta, finish_reason = finish_reason)],
     )
+    if extra:
+        fields = {**chunk.model_dump(mode = "json", exclude_none = True), **extra}
+        return f"data: {json.dumps(fields)}\n\n"
     return f"data: {chunk.model_dump_json(exclude_none = True)}\n\n"
 
 
@@ -1771,7 +1783,13 @@ def _chat_reasoning_chunk(completion_id, created, model_name, text) -> str:
     )
 
 
-def _chat_final_chunk(completion_id, created, model_name, finish_reason) -> str:
+def _chat_final_chunk(
+    completion_id,
+    created,
+    model_name,
+    finish_reason,
+    extra = None,
+) -> str:
     """Terminal stop chunk (empty delta) carrying the finish reason."""
     return _chat_chunk_sse(
         completion_id,
@@ -1779,7 +1797,17 @@ def _chat_final_chunk(completion_id, created, model_name, finish_reason) -> str:
         model_name,
         delta = ChoiceDelta(),
         finish_reason = finish_reason,
+        extra = extra,
     )
+
+
+def _stopping_word_fields(reports: bool, stats, finish_reason) -> Optional[dict]:
+    """llama-server's ``__verbose.stopping_word`` for a reply a stop sequence ended, only for
+    in-process callers that ask for it (``report_stopping_word``): chat replies are unchanged."""
+    word = stats.get("stop_sequence") if reports and isinstance(stats, dict) else None
+    if word and finish_reason == "stop":
+        return {"__verbose": {"stopping_word": word}}
+    return None
 
 
 def _stats_finish_reason(
@@ -7466,11 +7494,16 @@ from core.inference.tool_call_parser import _DEEPSEEK_OPEN_RE_SRC as _DS_OPEN_SR
 from core.inference.tool_call_parser import _STREAM_SCAN_FAST
 from core.inference.tool_call_parser import _STREAM_TAG_MENTIONS, _StreamTagMentions
 from core.inference.tool_call_parser import (
+    _DEEPSEEK_TOOL_PREFIX,
     _STREAM_NAMED_CALL,
+    _STREAM_NONCALL_MARKERS,
     _STREAM_PLAIN_ARGS,
+    _STREAM_XML_PREFIX,
+    _STREAM_XML_TOOL_CALL,
+    _stream_args_until,
+    _stream_function_pos,
     _stream_plain_args_until,
 )
-from core.inference.tool_call_parser import _STREAM_FUNCTION_MARKER as _DISPLAY_FUNCTION_MARKER
 
 _TOOL_XML_RE = _re.compile(
     # Closed <function=...> arm first so a literal </function> in a value does not leak.
@@ -7914,7 +7947,16 @@ class _StreamingDisplayStrip:
         gemma_from = self._gemma_from
         for sentinel in _DISPLAY_NON_PARAM:
             if sentinel == "<function":
-                if _DISPLAY_FUNCTION_MARKER.search(text, start) is not None:
+                if _stream_function_pos(text, start) >= 0:
+                    return True
+            elif sentinel == "<tool_call" and _STREAM_XML_PREFIX:
+                if _STREAM_XML_TOOL_CALL.search(text, start) is not None:
+                    return True
+            elif sentinel == "</tool_call" and _STREAM_XML_PREFIX:
+                if text.find("</tool_call>", start) >= 0:
+                    return True
+            elif sentinel == "<｜" and _STREAM_NONCALL_MARKERS:
+                if text.find(_DEEPSEEK_TOOL_PREFIX, start) >= 0:
                     return True
             elif text.find(sentinel, start) >= 0:
                 return True
@@ -8026,7 +8068,7 @@ class _StreamingDisplayStrip:
                 self._param_skips += 1
                 return text
         if self._marked and self._args_checked >= 0:
-            self._args_checked = _stream_plain_args_until(self._args_checked, text)
+            self._args_checked = _stream_args_until(self._args_checked, text, self._names)
             if self._args_checked >= 0:
                 return text
         if self._mentions is not None and self._marked and self._mentions.unchanged(text):
@@ -13944,6 +13986,14 @@ async def _maybe_auto_switch_model(
         speech_cache_environment = None
         speech_codec_path = None
         if speech_type is not None:
+            from core.inference.load_policy import LoadPolicy, current_load_policy
+
+            # The codec preflight downloads; refuse an inference-only key before it, as ensure_load would after.
+            if current_load_policy() is LoadPolicy.NEVER:
+                from core.inference.ensure_model import needs_user_load
+                raise needs_user_load(switch_kind, named_model or target_id).http_exception(
+                    getattr(getattr(fastapi_request, "url", None), "path", None)
+                )
             try:
                 speech_preflight_result = await asyncio.to_thread(
                     _preflight_speech_codec_for_switch,
@@ -19904,12 +19954,16 @@ def _model_json_response(model, status_code: int = 200) -> Response:
 
 
 def _model_json_response_with_context_truncation(
-    model, context_truncation: Optional[dict]
+    model,
+    context_truncation: Optional[dict],
+    extra: Optional[dict] = None,
 ) -> Response:
-    if context_truncation is None:
+    if context_truncation is None and not extra:
         return _model_json_response(model)
     content = model.model_dump()
-    content["context_truncated"] = context_truncation
+    if context_truncation is not None:
+        content["context_truncated"] = context_truncation
+    content.update(extra or {})
     return JSONResponse(content = content)
 
 
@@ -28922,7 +28976,18 @@ async def openai_audio_speech(
         _raise_unsupported_openai_parameter(
             "stream_format", "stream_format 'sse' is not supported. Use 'audio'."
         )
+    # Keyless inference access and inference-only keys share one allowlist: resident model only, no connection, saved audio or history.
+    from core.inference.load_policy import LoadPolicy, current_load_policy
+
+    held_back = current_load_policy() is LoadPolicy.NEVER or await _keyless_caller_held_back(
+        request
+    )
     if body.provider_id:
+        if held_back:
+            raise HTTPException(
+                status_code = 403,
+                detail = "Saved TTS connections need the Unsloth UI or a full access API key.",
+            )
         if fmt != "wav":
             raise HTTPException(
                 status_code = 400,
@@ -28964,6 +29029,11 @@ async def openai_audio_speech(
     if voice_id and body.reference is not None:
         _raise_unsupported_openai_parameter(
             "reference", "Send a saved voice or a reference, not both."
+        )
+    if held_back and (voice_id or body.reference is not None):
+        raise HTTPException(
+            status_code = 403,
+            detail = "Saved voices and reference clips need the Unsloth UI or a full access API key; inference only access uses the model's built-in voices.",
         )
     run = None
     if voice_id or body.reference is not None:
@@ -29024,9 +29094,10 @@ async def openai_audio_speech(
                 voice = voice if isinstance(voice, str) else None,
                 **tts_kwargs,
             )
-            await asyncio.to_thread(
-                _persist_tts_clip, wav_bytes, sample_rate, body.input, model_name, audio_type
-            )
+            if not held_back:
+                await asyncio.to_thread(
+                    _persist_tts_clip, wav_bytes, sample_rate, body.input, model_name, audio_type
+                )
         api_monitor.relabel(monitor_id, model_name)
     if fmt == "wav":
         return Response(content = wav_bytes, media_type = "audio/wav")
@@ -33302,10 +33373,22 @@ def _clip_turn_tool_results(
     return True
 
 
-def _sent_recall_tokens(conversation: list[dict], thread_id: Optional[str], count) -> int:
-    from core.inference.llama_cpp import _with_sent_recall
-    resent = _with_sent_recall(conversation, thread_id)
-    return count(resent) if resent is not conversation else 0
+def _sent_recall(
+    conversation: list[dict], thread_id: Optional[str], count
+) -> tuple[int, bool, int]:
+    from core.inference.llama_cpp import _sent_recall_blocks
+    from core.inference.tools import _last_user_text
+
+    resent, kept_cost = _sent_recall_blocks(conversation, thread_id)
+    if resent is conversation:
+        return 0, False, 0
+    newest = next(
+        (i for i in range(len(conversation) - 1, -1, -1) if conversation[i].get("role") == "user"),
+        None,
+    )
+    if newest is None or not _last_user_text(conversation):
+        return count(resent), True, kept_cost
+    return count(resent), resent[newest] is not conversation[newest], kept_cost
 
 
 def _fresh_recall_floor() -> int:
@@ -33315,11 +33398,11 @@ def _fresh_recall_floor() -> int:
     )
 
 
-def _recall_needs_compaction(sent: int, plain: int, target: int, offered: bool) -> bool:
+def _recall_needs_compaction(sent: int, kept_cost: int, target: int, looks_up: bool) -> bool:
     from core.inference.llama_cpp import _kept_recall_cap
-    if not sent or offered:
+    if not sent or not looks_up:
         return sent > target
-    return min(target - sent, _kept_recall_cap() - (sent - plain)) < _fresh_recall_floor()
+    return min(target - sent, _kept_recall_cap() - kept_cost) < _fresh_recall_floor()
 
 
 def _recall_budgets(
@@ -33372,12 +33455,14 @@ def _fit_external_context(
     count_tokens: Optional[Callable[[list[dict]], int]] = None,
     unsummarised: Optional[list[dict]] = None,
     summary_covered: int = 0,
+    refits: Optional[dict] = None,
 ) -> tuple[list[dict], Optional[dict], Optional[int]]:
     """``branch`` is the client's request when ``messages`` is a tool loop's conversation: recall
     queries the user's turn, not a controller re-prompt, and still filters on the loop's turns.
     ``can_reset`` lets the fit start a checkpoint epoch, which /compact needs; ``replays_manual``
     replays a /compact epoch on a request that may not start one. ``unsummarised`` is ``messages``
-    before a summary replaced its oldest turns, so those are archived and recalled too."""
+    before a summary replaced its oldest turns.
+    ``refits``: one request's recall-refit memory; later tool passes keep its cut, so dropped turns stay dropped."""
     from core.inference import cloud_compaction
     from core.inference.context_window import (
         _ATTACHMENT_FIT_MARGIN,
@@ -33483,28 +33568,58 @@ def _fit_external_context(
             **_compaction_fit_kwargs(policy, ratio),
         )
 
-    def resent_tokens(fitted: list[dict], truncation: Optional[dict]) -> int:
+    def resent(fitted: list[dict], truncation: Optional[dict]) -> tuple[int, bool, int]:
         if not (truncation and truncation.get("fits")):
-            return 0
-        return _sent_recall_tokens(fitted, str(thread_id) if thread_id else None, _count)
+            return 0, False, 0
+        return _sent_recall(fitted, str(thread_id) if thread_id else None, _count)
 
     # Keep sent blocks while they fit: dropping one makes the provider re-read everything after it.
     target = prompt_budget(context_length, max_tokens)
-    fitted, truncation = fit(sticky)
-    sent_tokens = resent_tokens(fitted, truncation)
+    remembered = bool(
+        refits
+        and sticky
+        and refits.get("sticky") == sticky
+        and not force_reset
+        and not sticky_manual
+    )
+    boundary = refits["cut"] if remembered else sticky
+    fitted, truncation = fit(boundary)
+    sent_tokens, skips_lookup, kept_cost = resent(fitted, truncation)
+
+    def looks_up(truncation) -> bool:
+        # Looks up without search_conversation, on an epoch's first turn, or on rolling fits (no epoch start).
+        return not recall_offered or bool((truncation or {}).get("checkpoint_started", True))
+
     if (
-        sticky
+        boundary
         and not sticky_manual
         and _recall_needs_compaction(
-            sent_tokens, (truncation or {}).get("prompt_tokens_after") or 0, target, recall_offered
+            sent_tokens,
+            kept_cost,
+            target,
+            looks_up(truncation) and not skips_lookup,
         )
     ):
         fitted, truncation = fit(0)
-        sent_tokens = resent_tokens(fitted, truncation)
-        if sent_tokens and not sticky_is_checkpoint:
-            # A fresh rolling fit can pick the very same cut when the plain turns are small.
-            fitted, truncation = fit(sticky + 1)
-            sent_tokens = resent_tokens(fitted, truncation)
+        reset = (truncation or {}).get("checkpoint") is True
+        dropped = int((truncation or {}).get("dropped_messages") or 0)
+        sent_tokens, _, _ = resent(fitted, truncation)
+        if sent_tokens and not reset and not sticky_is_checkpoint and dropped <= boundary:
+            fitted, truncation = fit(boundary + 1)
+            sent_tokens, _, _ = resent(fitted, truncation)
+        # A reset epoch is replayed from its own record; a rolling cut is saved with its turn.
+        if (
+            refits is not None
+            and sticky
+            and not reset
+            and not sticky_is_checkpoint
+            and truncation
+            and truncation.get("fits")
+        ):
+            refits.update(sticky = sticky, cut = int(truncation.get("dropped_messages") or 0))
+    elif remembered and truncation and truncation.get("fits"):
+        # A pass that overflowed on its own cut deeper: later passes must not come back above it.
+        refits["cut"] = max(boundary, int(truncation.get("dropped_messages") or 0))
     keep_sent = sent_tokens <= target
     if truncation and _records_boundary(truncation):
         # From the fit, not the recalled list: inline recall swaps the latest user dict and the
@@ -33533,7 +33648,7 @@ def _fit_external_context(
             query_messages = branch,
             thread_id = str(thread_id) if thread_id else None,
             style = "inline",
-            force_recall = not recall_offered or bool(truncation.get("checkpoint_started", True)),
+            force_recall = looks_up(truncation),
             recall_done = not truncation.get("fits", True),
             **_recall_budgets(
                 context_length,
@@ -33639,10 +33754,13 @@ def _plan_external_compaction(
     # Sent recall blocks go out again, so they count toward the next summary.
     over = False
     if plan.budget is not None:
-        sent_tokens = _sent_recall_tokens(plan.current, thread_id, count)
+        sent_tokens, skips_lookup, kept_cost = _sent_recall(plan.current, thread_id, count)
         plain = count(plan.current)
         over = plain > plan.budget or _recall_needs_compaction(
-            sent_tokens, plain, plan.budget, "search_conversation" in _catalog_names(tools)
+            sent_tokens,
+            kept_cost,
+            plan.budget,
+            "search_conversation" not in _catalog_names(tools) and not skips_lookup,
         )
     cut_off = force != "manual" and cloud_compaction.summary_was_cut_off(
         thread_id, payload.external_model or payload.model
@@ -33847,7 +33965,7 @@ async def _finish_external_compaction(
         # A replay recalls inline only without search_conversation (prefix-cache stability, #22817).
         recall_offered = tool_loop and "search_conversation" in _catalog_names(tools)
         room_for = plan.context_length or payload.context_window
-        sent_tokens = _sent_recall_tokens(current, thread_id, count)
+        sent_tokens, _, _ = await asyncio.to_thread(_sent_recall, current, thread_id, count)
         keep_sent = bool(room_for) and sent_tokens <= prompt_budget(room_for, max_tokens)
         recalled = await asyncio.to_thread(
             _archive_and_recall,
@@ -33965,6 +34083,14 @@ async def _heal_upstream_sse(lines, make_healer):
                 await close()
             except RuntimeError:
                 pass
+
+
+def _first_token_override(saved: Optional[dict], provider_type: str) -> dict:
+    # Relayed Remote Unsloth chats run under the peer's own limit, so none of its chats take one.
+    if provider_type == REMOTE_UNSLOTH_PROVIDER_TYPE:
+        return {}
+    minutes = (saved or {}).get("first_token_timeout_minutes")
+    return {} if minutes is None else {"first_token_timeout_minutes": minutes}
 
 
 async def _proxy_to_external_provider(
@@ -34663,6 +34789,10 @@ async def _proxy_to_external_provider(
     _supports_vision = (
         managed.supports_vision if managed is not None else _pinfo.get("supports_vision", False)
     )
+    timeout_source = saved_provider_snapshot
+    if timeout_source is None and managed is None and payload.provider_id:
+        # A browser-held key skips the saved row above, but its own limit still applies.
+        timeout_source = await asyncio.to_thread(providers_db.get_provider, payload.provider_id)
     client = await asyncio.to_thread(
         ExternalProviderClient,
         provider_type = provider_type,
@@ -34673,6 +34803,7 @@ async def _proxy_to_external_provider(
         **({"request_usage": True} if request_usage else {}),
         **({"extra_headers": extra_headers} if extra_headers else {}),
         **({"managed_loopback": True} if managed is not None else {}),
+        **_first_token_override(timeout_source, provider_type),
     )
     from core.inference.tools import set_local_tokenizer_applies
 
@@ -34989,6 +35120,7 @@ async def _proxy_to_external_provider(
 
     # Managed local engines keep the evicting fit, with its /compact checkpoint epochs.
     _checkpoint_pass: dict = {}
+    _recall_refits: dict = {}
     # Set when the server refused the recall tool: its turns are refit with inline recall.
     _recall_withdrawn = False
     _first_payload = _evicting_payload
@@ -35019,6 +35151,7 @@ async def _proxy_to_external_provider(
                 can_reset = (not _rolling_only and not _calls_disabled and _model_can_reset),
                 first_pass = first_pass,
                 replays_manual = not _rolling_only,
+                refits = _recall_refits,
             )
 
         refit = not later
@@ -40983,6 +41116,8 @@ async def produce_openai_chat_completions(
             _sf_use_tools = False
             _sf_none_survived = True
 
+    # Read now: a delegating caller restores request state before the stream body runs.
+    _sf_reports_stop = getattr(request.state, "report_stopping_word", False)
     if _sf_use_tools and _wants_multiple_choices(payload):
         _raise_unsupported_n("non-GGUF tool chat completions", monitor_id)
 
@@ -41423,7 +41558,15 @@ async def produce_openai_chat_completions(
                     _sf_mark_cut_thought(
                         _sf_reply["reasoning"], _sf_reply["visible"], _stats, cancel_event.is_set()
                     )
-                yield _chat_final_chunk(completion_id, created, model_name, _sf_finish)
+                yield _chat_final_chunk(
+                    completion_id,
+                    created,
+                    model_name,
+                    _sf_finish,
+                    _stopping_word_fields(
+                        _sf_reports_stop and not cancel_event.is_set(), _stats, _sf_finish
+                    ),
+                )
                 # Outside the stats block: a run with unknown token count reports no stats.
                 api_monitor.set_perf(monitor_id, stop_reason = _sf_finish)
                 if _stats:
@@ -42193,7 +42336,13 @@ async def produce_openai_chat_completions(
                 _sf_mark_cut_thought(
                     _sf_reply["reasoning"], _sf_reply["visible"], _stats, _cancelled
                 )
-                yield _chat_final_chunk(completion_id, created, model_name, _finish)
+                yield _chat_final_chunk(
+                    completion_id,
+                    created,
+                    model_name,
+                    _finish,
+                    _stopping_word_fields(_sf_reports_stop and not _cancelled, _stats, _finish),
+                )
                 # Outside the stats block: a run with unknown token count reports no stats.
                 api_monitor.set_perf(monitor_id, stop_reason = _finish)
                 if _stats:
@@ -42622,7 +42771,13 @@ async def produce_openai_chat_completions(
                 )
             api_monitor.finish(monitor_id)
             return _model_json_response_with_context_truncation(
-                response, _sf_context_truncation_holder["value"]
+                response,
+                _sf_context_truncation_holder["value"],
+                _stopping_word_fields(
+                    _sf_reports_stop and len(_choices) == 1 and not cancel_event.is_set(),
+                    _last_stats,
+                    _finish,
+                ),
             )
 
         except asyncio.CancelledError:
@@ -44329,8 +44484,9 @@ _MLX_COMPLETION_FIELDS_OFF = {
     "timings_per_token": lambda v, b: v is False,
     "return_tokens": lambda v, b: v is False,
     "return_progress": lambda v, b: v is False,
-    "verbose": lambda v, b: v is False,
-    "response_fields": lambda v, b: v == [],
+    "verbose": lambda v, b: v is False or (v is True and _mlx_serves_verbose(b)),
+    # llama-server reads response_fields only into __verbose.
+    "response_fields": lambda v, b: True,
     "lora": lambda v, b: v == [],
     # A raw reply decodes without special tokens, so none can be kept.
     "preserved_tokens": lambda v, b: v == [],
@@ -44449,6 +44605,51 @@ def _mlx_completion_grammar(body: dict) -> Optional[str]:
         return grammar_from_json_schema(schema or {"type": "object"})
     spec = constraint_spec_from_response_format(body.get("response_format"))
     return spec.grammar if spec is not None else None
+
+
+def _mlx_serves_verbose(body: dict) -> bool:
+    """Streamed chunks and a full ``__verbose`` carry slot state MLX has no equivalent for, so
+    ``verbose`` is served on a non-streaming completion that picks fields with ``response_fields``;
+    as llama-server does, a field it does not have is left out."""
+    picked = body.get("response_fields")
+    return (
+        body.get("stream") is not True
+        and isinstance(picked, list)
+        and bool(picked)
+        and all(isinstance(path, str) for path in picked)
+    )
+
+
+def _mlx_verbose(
+    body: dict, text: str, stats, usage: dict, reason: str, model_name: str, cancelled: bool
+):
+    """llama-server's ``__verbose`` for one completion, narrowed to ``response_fields``."""
+    stats = stats or {}
+    word = stats.get("stop_sequence") or ""
+    if cancelled:
+        stop_type = "none"
+    else:
+        stop_type = "word" if word else "limit" if reason == "length" else "eos"
+    full = {
+        "index": 0,
+        "content": text,
+        "stop": True,
+        "model": model_name,
+        "tokens_predicted": usage.get("completion_tokens", 0),
+        "tokens_evaluated": usage.get("prompt_tokens", 0),
+        "stop_type": stop_type,
+        "stopping_word": word,
+        **({"timings": stats["timings"]} if stats.get("timings") else {}),
+    }
+    picked = {}
+    for path in body["response_fields"]:
+        value, found = full, True
+        for key in path.split("/"):
+            found = found and isinstance(value, dict) and key in value
+            value = value[key] if found else None
+        if found:
+            picked[path] = value
+    return picked
 
 
 def _mlx_completions_refusal(body: dict) -> Optional[str]:
@@ -44931,11 +45132,18 @@ async def _mlx_completions(request, current_subject, backend, body: dict, refusa
         from core.inference.llama_keepwarm import mark_current_response_failed
         mark_current_response_failed()
     api_monitor.finish(monitor_id, "cancelled" if cancel_event.is_set() else "completed")
-    return {
+    response = {
         **_text_completion_chunk(completion_id, created, model_name, "", None),
         "choices": choices,
         "usage": usage,
     }
+    if body.get("verbose") is True:
+        text, first = produced[0]
+        reason, first_usage = choice_end(resolved[0]["ids"], first)
+        response["__verbose"] = _mlx_verbose(
+            body, text, first, first_usage, reason, model_name, cancel_event.is_set()
+        )
+    return response
 
 
 @router.post("/completions", dependencies = [Depends(_refuse_ignored_alias_load_settings)])
@@ -48070,6 +48278,7 @@ class _InProcessChatStream:
         current_subject,
         cancel_event: Optional[threading.Event] = None,
         tool_names = None,
+        report_stopping_word: bool = False,
     ):
         """``tool_names``: the caller's server-tool selection, run with chat's tool-loop frames."""
         chat_req.stream = True
@@ -48083,6 +48292,7 @@ class _InProcessChatStream:
                 # Only a server-tool caller relays chat's control frames; elsewhere an approval
                 # prompt would be lost, so the client's opt-in is hidden.
                 ui_stream_events = tool_names is not None,
+                report_stopping_word = report_stopping_word,
             ),
             _delegated_tool_selection(tool_names),
         ):
@@ -51593,6 +51803,7 @@ class _ChatToolLoopEvents:
         self._text = ""
         self._wrap = None
         self._finish_reason = None
+        self._stop_sequence = None
         self._usage = {}
 
     def _content(self) -> dict:
@@ -51612,6 +51823,7 @@ class _ChatToolLoopEvents:
             self._usage = chunk.get("usage") or self._usage
             return []
         events = []
+        self._stop_sequence = stopping_word_from_chunk(chunk)
         for choice in chunk["choices"]:
             delta = choice.get("delta") or {}
             reasoning = delta.get("reasoning_content")
@@ -51633,7 +51845,14 @@ class _ChatToolLoopEvents:
         return events
 
     def finish(self) -> list:
-        return [{"type": "metadata", "finish_reason": self._finish_reason, "usage": self._usage}]
+        return [
+            {
+                "type": "metadata",
+                "finish_reason": self._finish_reason,
+                "stop_sequence": self._stop_sequence,
+                "usage": self._usage,
+            }
+        ]
 
 
 def _anthropic_in_process_sse(
@@ -51762,6 +51981,7 @@ async def _anthropic_in_process_tool_message(
         current_subject,
         cancel_event = cancel_event,
         tool_names = chat_req.enabled_tools,
+        report_stopping_word = True,
     )
     cancelled = False
     chunks = source.chunks()
@@ -51868,6 +52088,7 @@ async def _anthropic_in_process_messages(
                 current_subject,
                 cancel_event = cancel_event,
                 tool_names = chat_req.enabled_tools if server_tools else None,
+                report_stopping_word = True,
             )
             response = _anthropic_in_process_sse(
                 source,
@@ -51895,7 +52116,10 @@ async def _anthropic_in_process_messages(
             sink_token = _monitor_perf_sink.set(perf if monitor_id else None)
             try:
                 with _delegated_request_state(
-                    request, skip_api_monitor = True, generation_cancel_event = cancel_event
+                    request,
+                    skip_api_monitor = True,
+                    generation_cancel_event = cancel_event,
+                    report_stopping_word = True,
                 ):
                     result = await openai_chat_completions(chat_req, request, current_subject)
             finally:
@@ -57736,13 +57960,19 @@ def generation_in_flight() -> bool:
 
 
 _GENERATE_FAILURE_FALLBACK = "Image generation failed."
+_GENERATE_OOM_DETAIL = (
+    "The device ran out of memory. Try a smaller size, fewer steps, or a smaller batch."
+)
+# The last one is stable-diffusion.cpp's model manager: classified here only for a render that failed.
+_GENERATE_OOM_NEEDLES = (
+    "out of memory",
+    "outofmemory",
+    "oom",
+    "cannot make enough memory available",
+)
 # Failure classes worth naming in the UI, as FIXED text: the engine's own message can embed local paths and argv, so only the class is reported.
 _GENERATE_FAILURE_CLASSES: tuple[tuple[tuple[str, ...], str], ...] = (
-    (
-        # The last one is stable-diffusion.cpp's model manager: classified here only for a render that failed.
-        ("out of memory", "outofmemory", "oom", "cannot make enough memory available"),
-        "The device ran out of memory. Try a smaller size, fewer steps, or a smaller batch.",
-    ),
+    (_GENERATE_OOM_NEEDLES, _GENERATE_OOM_DETAIL),
     (
         ("decoded image contains nan",),
         "The model or VAE overflowed at this resolution and precision. Try a smaller resolution or another "
@@ -57756,7 +57986,44 @@ _GENERATE_FAILURE_CLASSES: tuple[tuple[tuple[str, ...], str], ...] = (
 )
 
 
-def _generate_failure_detail(message: str) -> str:
+async def _input_image_memory_remedies(
+    request: Any, backend: Any, status: Any, message: str
+) -> list[str]:
+    """What to try when a request with input images runs out of memory, or [] for the general text. Fewer steps are
+    never listed: they do not lower the memory the images take."""
+    from core.inference.diffusion_conditioning import DEFAULT_REFERENCE_RESOLUTION
+
+    text = str(message or "").lower()
+    if request.init_image is None or not any(
+        _failure_text_mentions(text, n) for n in _GENERATE_OOM_NEEDLES
+    ):
+        return []
+    if status is None:
+        try:
+            status = await asyncio.to_thread(backend.status)
+        except Exception as exc:  # noqa: BLE001 - the render's own failure is the one to report
+            logger.debug("images.generate: status read for the failure text failed: %s", exc)
+    remedies = ["fewer input images"] if request.reference_images else []
+    allowed = ((status or {}).get("conditioning") or {}).get("reference_resolutions") or []
+    # With no named workflow, a mask or an upscale redraws the source and takes no reference resolution.
+    redraw = request.workflow is None and (request.mask_image or (request.upscale or 0) > 1)
+    # effective_reference_resolution's default
+    default = (
+        DEFAULT_REFERENCE_RESOLUTION
+        if DEFAULT_REFERENCE_RESOLUTION in allowed
+        else min(allowed or [0])
+    )
+    used = request.reference_resolution or default
+    if allowed and not redraw and min(allowed) < used:
+        remedies.append("a lower reference detail (reference_resolution in the API)")
+    remedies.append("a smaller size")
+    # A prompt or seed list sets the image count, whatever batch_size says.
+    if (len(request.prompts or request.seeds or ()) or request.batch_size) > 1:
+        remedies.append("a smaller batch")
+    return remedies
+
+
+def _generate_failure_detail(message: str, memory_remedies: Sequence[str] = ()) -> str:
     """A user-facing reason for a failed generation, built only from fixed text.
 
     The bare literal left a real failure undiagnosable from the UI: on a Metal host the native
@@ -57766,6 +58033,10 @@ def _generate_failure_detail(message: str) -> str:
     text = str(message or "").lower()
     for needles, detail in _GENERATE_FAILURE_CLASSES:
         if any(_failure_text_mentions(text, n) for n in needles):
+            if memory_remedies and detail == _GENERATE_OOM_DETAIL:
+                *most, last = memory_remedies
+                listed = f"{', '.join(most)}{',' if len(most) > 1 else ''} or " if most else ""
+                detail = f"The device ran out of memory. Try {listed}{last}."
             return f"{_GENERATE_FAILURE_FALLBACK} {detail}"
     return _GENERATE_FAILURE_FALLBACK
 
@@ -58576,10 +58847,14 @@ async def _generate_diffusion_image_run(
                     headers = {IMAGE_REFUSAL_HEADER: refusal},
                 )
             logger.error("diffusion.generate_failed: %s", exc, exc_info = True)
-            raise HTTPException(status_code = 500, detail = _generate_failure_detail(msg))
+            remedies = await _input_image_memory_remedies(request, backend, status, msg)
+            raise HTTPException(status_code = 500, detail = _generate_failure_detail(msg, remedies))
         except Exception as exc:
             logger.error("diffusion.generate_failed: %s", exc, exc_info = True)
-            raise HTTPException(status_code = 500, detail = _generate_failure_detail(str(exc)))
+            remedies = await _input_image_memory_remedies(request, backend, status, str(exc))
+            raise HTTPException(
+                status_code = 500, detail = _generate_failure_detail(str(exc), remedies)
+            )
 
     global _diffusion_persist_active
     if detailer is not None:
@@ -61207,6 +61482,7 @@ async def _coalesced_image_generate(
             # Left out of a fired batch: coalesce again behind the generation running now.
             on_rejoin = lambda: (arrived_behind.clear(), rejoined.append(True)),
             seed_is_random = seed_is_random,
+            stopped = stopped.is_set,
         )
         # A Stop recorded while the batch ran is final: never fall back to rendering alone or retry.
         if result is None and stopped.is_set():

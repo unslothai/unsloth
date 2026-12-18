@@ -36,8 +36,29 @@ export const isToolCallCancelled = (
   status?: ToolCallMessagePartStatus,
 ): boolean => status?.type === "incomplete" && status.reason === "cancelled";
 
-export function toolFallbackLabel(status?: ToolCallMessagePartStatus): string {
+const APPROVAL_OUTCOME_LABELS = {
+  cancelled: "Cancelled tool",
+  denied: "Denied tool",
+  expired: "Approval expired",
+  unattended: "Skipped tool",
+} as const;
+
+export type ApprovalOutcome = keyof typeof APPROVAL_OUTCOME_LABELS;
+
+export function approvalOutcomeOf(part: unknown): ApprovalOutcome | null {
+  const outcome = (part as { provenance?: { approval_outcome?: unknown } } | null)
+    ?.provenance?.approval_outcome;
+  return typeof outcome === "string" && Object.hasOwn(APPROVAL_OUTCOME_LABELS, outcome)
+    ? (outcome as ApprovalOutcome)
+    : null;
+}
+
+export function toolFallbackLabel(
+  status?: ToolCallMessagePartStatus,
+  approvalOutcome?: ApprovalOutcome | null,
+): string {
   if (isToolCallCancelled(status)) return "Cancelled tool";
+  if (approvalOutcome) return APPROVAL_OUTCOME_LABELS[approvalOutcome];
   return isToolCallRunning(status) ? "Using tool" : "Used tool";
 }
 

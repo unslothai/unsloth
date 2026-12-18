@@ -346,7 +346,11 @@ def test_import_route_creates_and_dedups(tmp_path, monkeypatch):
     assert set(res2.skipped) == {"fs", "remote", "oauth", "disabled"}
 
 
-def _import(config, no_credential = False):
+def _import(
+    config,
+    no_credential = False,
+    via_api_key = False,
+):
     import asyncio
 
     from models.mcp_servers import McpServerImportRequest
@@ -357,6 +361,7 @@ def _import(config, no_credential = False):
             McpServerImportRequest(config = config),
             current_subject = "u",
             no_credential = no_credential,
+            via_api_key = via_api_key,
         )
     )
 
@@ -388,7 +393,9 @@ def test_import_keeps_named_connections_sharing_a_url(tmp_path, monkeypatch):
     assert _names(res.created) == ["fs-a", "fs-b", "github-personal", "github-work"]
     assert res.skipped == ["github-copy"]
     work = next(c for c in res.created if c.display_name == "github-work")
-    assert work.headers == {"Authorization": "Bearer WORK"}
+    assert work.headers == {"Authorization": ""}
+    stored = mcp_servers_db.get_server(work.id)
+    assert mcp_client.parse_server_headers(stored) == {"Authorization": "Bearer WORK"}
 
     assert _import({"mcpServers": {"github-work": _bearer("NEW")}}).skipped == ["github-work"]
     assert set(_import(cfg).skipped) == set(cfg["mcpServers"])
@@ -440,6 +447,7 @@ def test_import_matches_hidden_headers_on_url_alone(tmp_path, monkeypatch):
     _import({"mcpServers": {"github-work": _bearer("WORK")}})
     guesses = {"mcpServers": {"right": _bearer("WORK"), "wrong": _bearer("NOPE")}}
     assert sorted(_import(guesses, no_credential = True).skipped) == ["right", "wrong"]
+    assert sorted(_import(guesses, via_api_key = True).skipped) == ["right", "wrong"]
 
     fresh = {
         "mcpServers": {

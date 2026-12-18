@@ -729,7 +729,11 @@ def graph_buckets_wanted():
         return False
     if _CUDAGRAPH_MODE == "on":
         return True
-    return _CUDAGRAPH_MODE == "auto" and _CUDAGRAPH_STATE["auto"]["phase"] != "off"
+    return (
+        _CUDAGRAPH_MODE == "auto"
+        and _CUDAGRAPH_STATE["auto"]["phase"] != "off"
+        and _auto_platform_reason() is None
+    )
 
 
 def _pack_padded_without_graphs():
@@ -1623,13 +1627,23 @@ def _in_nonreentrant_checkpoint():
 
 
 # 16-bit MoE layers take graphs only on grad-mode calls: graphed no-grad calls (a checkpoint's first pass) returned NaN.
-# Quantized experts stay plain: they read group bounds on the host.
+# bnb NF4 expert stacks (MoE QLoRA) take them too: zoo decodes them on the device (Triton dequant, or its fused NF4
+# grouped GEMM) into the same grouped GEMMs, so no host read. UNSLOTH_BLOCK_CUDAGRAPHS_MOE_4BIT=0 keeps them plain.
+# Other quantized experts (fp8, MXFP4, int8, packed codes) stay plain.
 # Auto mode needs unsloth_zoo's Triton grouped GEMM for all expert GEMMs (torch._grouped_mm copies offsets to host).
 _MOE_GRAPHS_MODE = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_MOE", "auto").strip().lower()
 _MOE_GRAPHS = _MOE_GRAPHS_MODE not in ("0", "false", "no", "off")
 _MOE_GRAPHS_FORCE = _MOE_GRAPHS_MODE in ("1", "true", "yes", "on", "force")
+_MOE_GRAPHS_4BIT = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_MOE_4BIT", "1").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+    "off",
+)
 _MOE_GRAPHS_MIN_TORCH = "2.13"
 _MOE_GRAPHS_PROVEN_CAPS = ((8, 0), (8, 9), (12, 0))
+# NF4 experts: measured exact and faster (or equal, where auto mode declines) on these.
+_MOE_4BIT_PROVEN_CAPS = ((8, 9), (12, 0))
 _MOE_TRITON_KINDS = ("lora", "many", "mid", "few")
 
 
@@ -1647,26 +1661,72 @@ def _moe_layer(layer):
     return moe
 
 
-def _moe_16bit_experts(layer):
-    ok = layer.__dict__.get("_unsloth_block_graphs_moe_16bit")
-    if ok is None:
-        ok = True
+def _nf4_expert_stack(tensor):
+    """A frozen bitsandbytes NF4 stack of experts ([E, a, b] before packing)."""
+    if type(tensor).__name__ != "Params4bit" or tensor.requires_grad:
+        return False
+    state = getattr(tensor, "quant_state", None)
+    if state is None or getattr(state, "quant_type", None) != "nf4":
+        return False
+    shape = getattr(tensor, "_original_shape", None) or getattr(state, "shape", None)
+    return shape is not None and len(shape) == 3
+
+
+def _moe_expert_kind(layer):
+    """ "16bit", "nf4" (some stacks NF4, the rest 16-bit) or None (other quantized experts)."""
+    kind = layer.__dict__.get("_unsloth_block_graphs_moe_kind", False)
+    if kind is False:
+        kind = "16bit"
         for module in layer.modules():
             if _experts_of(module) is None and module._modules.get("experts") is None:
                 continue
             for tensor in (*module.parameters(), *module.buffers()):
-                if (
+                if _nf4_expert_stack(tensor):
+                    kind = "nf4"
+                elif (
                     type(tensor).__name__ in ("Params4bit", "Int8Params")
                     or not tensor.is_floating_point()
                     or tensor.element_size() < 2
                     or hasattr(tensor, "quant_state")
                 ):
-                    ok = False
+                    kind = None
                     break
-            if not ok:
+            if kind is None:
                 break
-        layer.__dict__["_unsloth_block_graphs_moe_16bit"] = ok
-    return ok
+        layer.__dict__["_unsloth_block_graphs_moe_kind"] = kind
+    return kind
+
+
+def _moe_4bit_reason(layer):
+    why = layer.__dict__.get("_unsloth_block_graphs_moe_4bit", False)
+    if why is False:
+        why = _moe_4bit_reason_uncached()
+        layer.__dict__["_unsloth_block_graphs_moe_4bit"] = why
+    return why
+
+
+def _moe_4bit_reason_uncached():
+    """Why NF4 experts stay plain (None: they take graphs)."""
+    if not _MOE_GRAPHS_4BIT:
+        return "quantized MoE experts"
+    env = os.environ.get
+    chunk = env("UNSLOTH_MOE_DEQUANT_CHUNK_EXPERTS", "0").strip()
+    if (
+        # Selective / chunked dequant plan from host token counts.
+        env("UNSLOTH_MOE_SELECTIVE_DEQUANT", "0").strip() == "1"
+        or (chunk.isdigit() and int(chunk) > 0)
+        # The traced expert cache decodes eagerly behind a graph break on every call.
+        or env("UNSLOTH_MOE_EXPERT_CACHE_TRACED", "0").strip() == "1"
+        # The pinned replay reads free memory on every replay.
+        or env("UNSLOTH_MOE_GC_REPLAY_PIN", "0").strip() == "1"
+        # In-op fused / dequant choice: a cudagraph-unsafe op that may read group bounds on the host.
+        or (
+            env("UNSLOTH_MOE_NF4_FUSED", "").strip().lower() == "auto"
+            and env("UNSLOTH_MOE_NF4_AUTO_IN_OP", "1").strip() != "0"
+        )
+    ):
+        return "quantized MoE experts (host-planned dequant)"
+    return None
 
 
 def _moe_graphs_static_reason(layer):
@@ -1678,8 +1738,13 @@ def _moe_graphs_static_reason(layer):
 
     if Version(torch.__version__.split("+")[0]) < Version(_MOE_GRAPHS_MIN_TORCH):
         return "MoE layer"
-    if not _moe_16bit_experts(layer):
+    kind = _moe_expert_kind(layer)
+    if kind is None:
         return "quantized MoE experts"
+    if kind == "nf4":
+        why = _moe_4bit_reason(layer)
+        if why is not None:
+            return why
     if not _MOE_GRAPHS_FORCE:
         return _moe_gemm_reason(layer)
     return None
@@ -1711,7 +1776,8 @@ def _moe_fused_experts(layer):
         experts = _experts_of(child)
         stacks = experts._parameters if experts is not None else {}
         if not any(
-            stacks.get(name) is not None and stacks[name].dim() == 3
+            stacks.get(name) is not None
+            and (stacks[name].dim() == 3 or _nf4_expert_stack(stacks[name]))
             for name in ("gate_up_proj", "down_proj")
         ):
             return False
@@ -1723,12 +1789,14 @@ def _moe_gemm_reason_uncached(layer):
     if not _moe_fused_experts(layer):
         return "MoE layer (per-expert loop)"
     device = _moe_expert_device(layer)
-    if device is None or device.type != "cuda" or torch.version.hip:
+    if device is None or device.type != "cuda" or is_rocm_torch(torch):
         return "MoE layer"
     index = device.index if device.index is not None else torch.cuda.current_device()
     cap = tuple(torch.cuda.get_device_capability(index))
     if cap not in _MOE_GRAPHS_PROVEN_CAPS:
         return f"MoE layer (sm_{cap[0]}{cap[1]} unproven)"
+    if _moe_expert_kind(layer) == "nf4" and cap not in _MOE_4BIT_PROVEN_CAPS:
+        return f"quantized MoE experts (sm_{cap[0]}{cap[1]} unproven)"
     try:
         from unsloth_zoo.temporary_patches import moe_utils
     except Exception:
@@ -1775,9 +1843,17 @@ def _graphs_unsafe_moe(layer, note = True):
 
 
 def _graphs_unsafe_int8(layer, note = True):
-    """bitsandbytes 8-bit layers run eagerly behind a graph break (unsloth_zoo disables dynamo for
-    them) and reassign weight.data every call, so the next graphed region reads tensors outside the
-    CUDA graph pool and cudagraph trees raise "storage data ptrs are not allocated in pool"."""
+    """bitsandbytes LLM.int8 layers (load_in_8bit = "bnb") run eagerly behind a graph break (unsloth_zoo
+    disables dynamo for them) and reassign weight.data every call. That once broke capture ("storage
+    data ptrs are not allocated in pool", #22204); on torch 2.14 it captures and matches eager bitwise,
+    but each break splits a block into many small graphs and the step gets slower (RTX 4090,
+    Llama-3.2-1B LoRA: 1114 graphs recorded, 0.372 vs 0.357 s/step), so these blocks stay plain.
+
+    Only bitsandbytes is matched. Unsloth's own int8 / fp8 LoRA bases (load_in_8bit = "int8", the
+    GeForce automatic int8 base, float8_training = "fp8_lora", load_in_fp8) keep a plain Linear with
+    the quantized state in `_unsloth_fp8_lora`; their kernels are capture-aware, so auto mode times
+    them like 16-bit LoRA (RTX 4090, LR 0 losses bitwise equal: int8 takes graphs at 1.32x, fp8 LoRA
+    at 1.43x; T4 int8 is GPU-bound and stays off)."""
     int8 = layer.__dict__.get("_unsloth_block_graphs_int8")
     if int8 is None:
         # _parameters, not .weight: a packed GGUF linear's weight property dequantizes the projection.
@@ -1790,7 +1866,8 @@ def _graphs_unsafe_int8(layer, note = True):
     if int8 and note:
         _rank0_note(
             "int8",
-            "Unsloth: block CUDA graphs skip 8-bit (bitsandbytes) layers; they run compiled without graphs.",
+            "Unsloth: block CUDA graphs skip bitsandbytes 8-bit layers (no faster with graphs); they run "
+            "compiled without graphs. load_in_8bit = 'int8' (Unsloth's int8 base) can take graphs.",
         )
     return int8
 
@@ -2845,9 +2922,16 @@ _SKIP_UNLESS_FORCED = set()
 
 
 def _enters_cuda_stream(layer):
-    """Whether forward's bytecode names cuda and stream (Nemotron-H). Such blocks segfault compiled recompute on ROCm."""
-    code = getattr(getattr(type(layer), "forward", None), "__code__", None)
-    return code is not None and {"cuda", "stream"} <= set(code.co_names)
+    """Whether forward names cuda and stream. Follows __wrapped__ (transformers >= 5.23 checkpointing wrapper)."""
+    fn = getattr(type(layer), "forward", None)
+    for _ in range(16):
+        code = getattr(fn, "__code__", None)
+        if code is not None and {"cuda", "stream"} <= set(code.co_names):
+            return True
+        fn = getattr(fn, "__wrapped__", None)
+        if fn is None:
+            return False
+    return False
 
 
 def _enabled():
@@ -5804,7 +5888,7 @@ def patch_block_compile(model):
         if type(layer).__name__ in _SKIP:
             _count_layer(layer, "skipped", f"{type(layer).__name__} is not block compiled")
             continue
-        if torch.version.hip is not None and _enters_cuda_stream(layer):
+        if is_rocm_torch(torch) and _enters_cuda_stream(layer):
             cause = (
                 f"{type(layer).__name__} is not block compiled on ROCm: its forward enters "
                 "torch.cuda.stream, which crashes the compiled backward"

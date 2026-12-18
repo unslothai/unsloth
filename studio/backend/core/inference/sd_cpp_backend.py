@@ -3630,6 +3630,19 @@ _EMBEDDED_GUIDANCE_FAMILIES = ("flux.1", "flux.1-kontext", "flux.2-dev")
 _CFG_MINUS_ONE_FAMILIES = ("z-image", "krea-2")
 
 
+def _qwen_nfc_prompt(state: Any, text: Optional[str]) -> Optional[str]:
+    """sd.cpp's embedded tokenizer skips the NFC step; external tokenizer.json files apply their own."""
+    if not text or state.files.tokenizer or os.environ.get("UNSLOTH_SD_CPP_QWEN_NFC") == "0":
+        return text
+    encoders = getattr(state.family, "sd_cpp_text_encoders", None) or ()
+    # The file name too: MiniMax-H3's Qwen3-VL encoder lives in a repo not named after Qwen.
+    if not any("qwen" in f"{repo}/{file}".lower() for repo, file, _kind in encoders):
+        return text
+    import unicodedata
+
+    return unicodedata.normalize("NFC", text)
+
+
 def _map_guidance(
     fam: DiffusionFamily, guidance: Optional[float]
 ) -> tuple[Optional[float], Optional[float]]:
@@ -5526,12 +5539,14 @@ class SdCppDiffusionBackend:
                         hf_token = state.hf_token,
                         cancel_event = cancel,
                     )
+                text = _qwen_nfc_prompt(state, prompt)
+                negative = _qwen_nfc_prompt(state, negative_prompt)
                 try:
                     if state.mode == "server" and state.server is not None:
                         images, seeds = self._generate_server(
                             state,
-                            prompt = prompt,
-                            negative_prompt = negative_prompt,
+                            prompt = text,
+                            negative_prompt = negative,
                             width = width,
                             height = height,
                             steps = steps,
@@ -5548,8 +5563,8 @@ class SdCppDiffusionBackend:
                     else:
                         images, seeds = self._generate_oneshot(
                             state,
-                            prompt = prompt,
-                            negative_prompt = negative_prompt,
+                            prompt = text,
+                            negative_prompt = negative,
                             width = width,
                             height = height,
                             steps = steps,
@@ -6396,8 +6411,9 @@ class SdCppDiffusionBackend:
                 None,
             )
         if gen is None or gen.total_steps <= 0:
+            pool = getattr(self, "_replicas", None)
             return {
-                "active": False,
+                "active": bool(pool is not None and pool.has_waiting()),
                 "step": 0,
                 "total_steps": 0,
                 "fraction": 0.0,
@@ -6448,11 +6464,16 @@ class SdCppDiffusionBackend:
         pool = getattr(self, "_replicas", None)
         return pool.lane_backends() if pool is not None else []
 
+    def stop_waiting_work(self, account: Optional[str] = None) -> bool:
+        pool = getattr(self, "_replicas", None)
+        return bool(pool is not None and pool.cancel_waiting(account))
+
     def cancel_generate(self, expected_account: Optional[str] = None) -> bool:
         """Native runner polls this event and kills the sd-cli process tree, so stop lands within
-        one poll. Card replicas' renders for the same account stop too."""
+        one poll."""
+        waiting = self.stop_waiting_work(expected_account)
         replicas = [b.cancel_generate(expected_account) for b in self._replica_backends()]
-        return self._cancel_own_generate(expected_account) or any(replicas)
+        return self._cancel_own_generate(expected_account) or any(replicas) or waiting
 
     def _cancel_own_generate(self, expected_account: Optional[str] = None) -> bool:
         with self._lock:
@@ -6484,11 +6505,12 @@ class SdCppDiffusionBackend:
                 from .gpu_arbiter import DIFFUSION, GpuBusyForAnotherAccountError
                 from hub.services.models.account_access import require_resident_control
 
+                pool = getattr(self, "_replicas", None)
                 if any(
                     b._active_generate_cancel is not None
                     and b._active_generate_account != expected_account
                     for b in (self, *self._replica_backends())
-                ):
+                ) or (pool is not None and pool.has_foreign_waiting(expected_account)):
                     raise GpuBusyForAnotherAccountError(DIFFUSION, 1)
                 require_resident_control(
                     DIFFUSION, self._state.repo_id if self._state is not None else None
@@ -6801,6 +6823,9 @@ def generation_in_flight() -> bool:
     backend = _sd_cpp_backend
     if backend is None:
         return False
-    return backend._gen is not None or any(
-        getattr(b, "_gen", None) is not None for b in backend._replica_backends()
+    pool = getattr(backend, "_replicas", None)
+    return (
+        backend._gen is not None
+        or any(getattr(b, "_gen", None) is not None for b in backend._replica_backends())
+        or bool(pool is not None and pool.has_waiting())
     )

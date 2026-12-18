@@ -371,6 +371,27 @@ class TestTheDowngradesRePlanTheAttention:
         import ast
 
         func = self._load_model_body()
+        parents = {}
+        for node in ast.walk(func):
+            for attr in ("body", "orelse", "finalbody"):
+                block = getattr(node, attr, None)
+                if not isinstance(block, list):
+                    continue
+                for child in block:
+                    for child_attr in ("body", "orelse"):
+                        inner = getattr(child, child_attr, None)
+                        if isinstance(child, ast.If) and isinstance(inner, list):
+                            parents[id(inner)] = (child, block)
+
+        def next_executed(block, index):
+            # Only leave an `if` body: a loop body's last statement is followed by the next iteration.
+            while index + 1 >= len(block):
+                if id(block) not in parents:
+                    return None
+                owner, block = parents[id(block)]
+                index = block.index(owner)
+            return block[index + 1]
+
         strips = 0
         for node in ast.walk(func):
             for attr in ("body", "orelse", "finalbody"):
@@ -387,7 +408,7 @@ class TestTheDowngradesRePlanTheAttention:
                     ):
                         continue
                     strips += 1
-                    following = block[index + 1] if index + 1 < len(block) else None
+                    following = next_executed(block, index)
                     assert isinstance(following, ast.Assign), ast.dump(statement)
                     assert (
                         getattr(following.targets[0], "id", None) == "planned_flash_attn"

@@ -204,6 +204,7 @@ export function buildConnectorGallery(
 }
 
 export interface ConnectorProbe {
+  telegramWebhook?: boolean;
   discordApp?: McpServerProbeResult["discord_app"];
   ok: boolean;
   toolCount: number;
@@ -237,6 +238,9 @@ export function connectorStatus(
   if (options.checking) return { tone: "muted", label: t("settings.apiKeys.decisionApi.checking") };
   const probe = options.probe;
   if (server.use_oauth) {
+    if (!options.authState && server.is_enabled) {
+      return { tone: "warn", label: t("settings.resources.environment.unknown"), action: "check" };
+    }
     if (options.authState === "expired") {
       return { tone: "warn", label: t("settings.connectors.expired"), action: "reconnect" };
     }
@@ -248,6 +252,9 @@ export function connectorStatus(
   if (probe && !probe.ok) {
     const message = (probe.error ?? "").trim() || t("settings.connectors.failed");
     return { tone: "error", label: t("settings.connectors.failed"), detail: message, full: message, action: "check" };
+  }
+  if (probe?.telegramWebhook) {
+    return { tone: "warn", label: "Send only", detail: "Telegram webhook active", action: "check" };
   }
   if (probe) {
     return {
@@ -311,6 +318,20 @@ export function tokenHeaders(
   const header = entry.token_header || "Authorization";
   const prefix = entry.token_prefix ?? "";
   return { [header]: value.startsWith(prefix) ? value : `${prefix}${value}` };
+}
+
+export function connectorClientReady(
+  values: { auth: ConnectorAuth; clientId: string; clientSecret: string },
+  needsClient: boolean,
+  entry: ConnectorEntry | null,
+  editing: McpServerConfig | null,
+): boolean {
+  if (values.auth !== "oauth") return true;
+  const id = values.clientId.trim();
+  if (!id) return !needsClient && !values.clientSecret;
+  const needsSecret = needsClient && entry?.id !== "dropbox" && (entry?.needs_client || entry?.slack_scopes);
+  return !needsSecret || Boolean(values.clientSecret ||
+    (editing?.has_oauth_client_secret && id === editing.oauth_client_id));
 }
 
 export function connectorEdits(

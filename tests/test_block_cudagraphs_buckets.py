@@ -40,6 +40,7 @@ def _block_env(monkeypatch):
         monkeypatch.delenv(key, raising = False)
     monkeypatch.setattr(bc, "_CUDAGRAPH_STATE", bc._new_cudagraph_state())
     monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "auto")
+    monkeypatch.setattr(bc, "_auto_platform_reason", lambda: None)
     monkeypatch.setattr(bc, "_BUCKETS_PER_OCTAVE", 4)
     for key in bc.BUCKET_STATS:
         monkeypatch.setitem(bc.BUCKET_STATS, key, 0)
