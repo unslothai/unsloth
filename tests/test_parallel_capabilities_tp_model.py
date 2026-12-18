@@ -56,9 +56,7 @@ def test_gpt_oss_under_tp_is_refused_by_the_registry_before_weights_load(tp, pp)
 
 
 def _tiny_gpt_oss():
-    """Materialized random weights from a local config: from_pretrained(GPT_OSS) reads an mxfp4
-    quantization_config, and on a runner with triton + kernels transformers resolves
-    kernels-community/gpt-oss-triton-kernels through a Hub API call (a 429 failed CI)."""
+    """Random local weights: from_pretrained(GPT_OSS) resolves mxfp4 kernels via the Hub, which 429'd CI."""
     from transformers import AutoModelForCausalLM, GptOssConfig
 
     config = GptOssConfig(
