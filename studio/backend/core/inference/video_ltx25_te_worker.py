@@ -851,8 +851,7 @@ OWN_PARTIAL_ENV = "UNSLOTH_LTX25_TE_OWN_PARTIAL"
 ROCM_OWN_HOST_ENV = "UNSLOTH_LTX25_TE_ROCM_OWN_HOST"
 # A smaller remainder above the floor is not worth a pass over the weights.
 _OWN_PARTIAL_MIN_BYTES = 256 << 20
-# A server holding this share of host RAM as anonymous memory (a baked LoRA) cannot give pages back under pressure: a
-# partial copy then stops at the full pin reserve. Below it the floor is kept (the server's pages are file-backed).
+# Server anonymous RSS share (a baked LoRA: unevictable) past which a partial copy keeps the full pin reserve.
 _SERVER_ANON_HEAVY_SHARE = 0.25
 # The server's anonymous RSS (MiB) from its latest encode request; None when it did not send one.
 _SERVER_ANON_MIB: list = [None]
@@ -1001,9 +1000,8 @@ def _own_host_copy(model: Any, server_anon_mib: Optional[int] = None) -> bool:
     pending_ids = {id(t) for t in pending}
     budget: Optional[int] = None
     if not _host_fits(pending, copies = 1, floor_only = True, widened_bytes = widened):
-        # A short host keeps the mapping rather than risk the OOM killer; what fits above the floor is owned. Next to
-        # an anonymous-heavy server (a baked LoRA) only what fits above the full pin reserve: its memory cannot be
-        # evicted and keeps growing after this read (a floor-only copy left an L4 host 0.9 GiB at the first render).
+        # A short host owns only what fits above the floor, or above the full pin reserve beside an anonymous-heavy
+        # server, whose memory keeps growing after this read.
         room = _host_room_bytes(
             floor_only = not _server_anon_heavy(server_anon_mib), widened_bytes = widened
         )

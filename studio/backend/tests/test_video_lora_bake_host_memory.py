@@ -78,7 +78,9 @@ def test_a_bake_leaves_the_mapped_checkpoint_clean(tmp_path, monkeypatch):
     module, ckpt = _mapped_module(tmp_path)
     before = _mapping_kb(ckpt)
     if before is None:
-        pytest.skip("this safetensors copies on load (no mapping to keep clean)")
+        pytest.skip(
+            reason = "this safetensors build copies on load, so there is no checkpoint mapping to check"
+        )
     params = {n: p for n, p in module.named_parameters()}
     assert video_lora.bake_into_module_(module, [(str(_lora(tmp_path)), 1.0)]) == 2
     after = _mapping_kb(ckpt)
@@ -110,7 +112,9 @@ def test_the_kill_switch_writes_in_place(tmp_path, monkeypatch):
     monkeypatch.setenv(FRESH_ENV, "0")
     module, ckpt = _mapped_module(tmp_path)
     if _mapping_kb(ckpt) is None:
-        pytest.skip("this safetensors copies on load (no mapping to write through)")
+        pytest.skip(
+            reason = "this safetensors build copies on load, so there is no checkpoint mapping to write through"
+        )
     storage = module.to_q.weight.data.untyped_storage().data_ptr()
     video_lora.bake_into_module_(module, [(str(_lora(tmp_path)), 1.0)])
     assert module.to_q.weight.data.untyped_storage().data_ptr() == storage

@@ -783,8 +783,7 @@ BAKE_FRESH_HOST_ENV = "UNSLOTH_VIDEO_LORA_BAKE_FRESH_HOST"
 
 
 def bake_fresh_host_weights_enabled() -> bool:
-    """A bake gives each merged host weight a fresh tensor rather than writing into the (often mmapped) loaded one;
-    ``UNSLOTH_VIDEO_LORA_BAKE_FRESH_HOST=0`` writes in place."""
+    """``UNSLOTH_VIDEO_LORA_BAKE_FRESH_HOST=0`` bakes into the loaded (often mmapped) host weights in place."""
     import os
     return (os.environ.get(BAKE_FRESH_HOST_ENV) or "").strip().lower() not in (
         "0",
@@ -839,9 +838,7 @@ def bake_into_module_(
                 for a, b, scale in terms:
                     w.addmm_(b.to(dev, torch.float32), a.to(dev, torch.float32), alpha = float(scale))
                 if fresh and param.device.type == "cpu":
-                    # A fresh host tensor, not a write into the checkpoint's mmap: writing there turns the whole
-                    # denoiser into copy-on-write anonymous pages that stay held while any weight of the shard is
-                    # mapped, beside the quantized copy built next (an OOM kill on a 53 GB host).
+                    # Writing into the checkpoint mmap makes every page copy-on-write anonymous memory (OOM on 53 GB hosts).
                     merged = torch.empty_like(param.data)
                     merged.copy_(w.to(param.dtype))
                     param.data = merged
