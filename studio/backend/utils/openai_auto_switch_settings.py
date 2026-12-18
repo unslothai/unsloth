@@ -468,6 +468,12 @@ def normalize_model_override(
     parallel = _bounded_int(payload.get("engine_parallel_requests"), minimum = 1, maximum = 64)
     if parallel is not None:
         entry["engine_parallel_requests"] = parallel
+    reserve = _bounded_int(payload.get("engine_vram_reserve_mib"), minimum = 0, maximum = 131072)
+    if reserve is not None:
+        entry["engine_vram_reserve_mib"] = reserve
+    yarn = payload.get("engine_yarn_factor")
+    if isinstance(yarn, (int, float)) and not isinstance(yarn, bool) and 1 < yarn <= 8:
+        entry["engine_yarn_factor"] = float(yarn)
 
     extra_args = payload.get("llama_extra_args")
     if isinstance(extra_args, (list, tuple)) and extra_args:
@@ -708,6 +714,8 @@ def model_override_load_kwargs(override: dict[str, Any], *, is_gguf: bool) -> di
             "engine_gpu_memory_utilization",
             "engine_mtp",
             "engine_parallel_requests",
+            "engine_vram_reserve_mib",
+            "engine_yarn_factor",
         ):
             if key in override:
                 kwargs[key] = override[key]

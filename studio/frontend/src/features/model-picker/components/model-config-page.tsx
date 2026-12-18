@@ -3929,10 +3929,19 @@ export function ModelConfigPage({
   const activeLoadedContext =
     isActiveModel && target.isGguf ? loadedContextLength : null;
   const minContext = CONTEXT_LENGTH_MIN;
+  // Strata's YaRN stretches the trained window, so the slider may go past it.
+  const yarnFactor =
+    engineForModel(config.engine, target.isGguf) === "strata"
+      ? (config.engineYarnFactor ?? null)
+      : null;
+  const yarnContextLength =
+    nativeContextLength != null && yarnFactor != null
+      ? Math.min(MAX_SEQ_LENGTH_MAX, Math.floor(nativeContextLength * yarnFactor))
+      : null;
   const maxContext = Math.max(
     minContext,
     Math.max(
-      nativeContextLength ?? 0,
+      yarnContextLength ?? nativeContextLength ?? 0,
       activeLoadedContext ?? 0,
       config.customContextLength ?? 0,
     ) || 32768,
@@ -5196,7 +5205,7 @@ export function ModelConfigPage({
           </>
         )}
         {!targetIsMlx && !targetIsNpu && !classifiedIsDiffusion && !target.meta.isLora && !target.meta.audioType && (
-          <InferenceEnginePicker expanded={advancedExpanded} isGguf={target.isGguf} parallelism={config.engineParallelism ?? "tensor"} onParallelismChange={engineParallelism => update({ engineParallelism })} precision={config.enginePrecision ?? "auto"} onPrecisionChange={enginePrecision => update({ enginePrecision })} kvCacheDtype={config.engineKvCacheDtype ?? "auto"} onKvCacheDtypeChange={engineKvCacheDtype => update({ engineKvCacheDtype })} gpuMemoryUtilization={config.engineGpuMemoryUtilization ?? null} onGpuMemoryUtilizationChange={engineGpuMemoryUtilization => update({ engineGpuMemoryUtilization })} seed={config.engineSeed ?? null} onSeedChange={engineSeed => update({ engineSeed })} mtp={config.engineMtp ?? "auto"} onMtpChange={engineMtp => update({ engineMtp })} parallelRequests={config.engineParallelRequests ?? null} onParallelRequestsChange={engineParallelRequests => update({ engineParallelRequests })} value={engineForModel(config.engine, target.isGguf)} onChange={engine => update({ engine })} onReadyChange={setEngineReady} onUse={handleRun} gpuIds={config.selectedGpuIds} onGpuChange={(ids, indexKind) => update({ selectedGpuIds: ids, selectedGpuIndexKind: indexKind ?? "physical" })} />
+          <InferenceEnginePicker expanded={advancedExpanded} isGguf={target.isGguf} parallelism={config.engineParallelism ?? "tensor"} onParallelismChange={engineParallelism => update({ engineParallelism })} precision={config.enginePrecision ?? "auto"} onPrecisionChange={enginePrecision => update({ enginePrecision })} kvCacheDtype={config.engineKvCacheDtype ?? "auto"} onKvCacheDtypeChange={engineKvCacheDtype => update({ engineKvCacheDtype })} gpuMemoryUtilization={config.engineGpuMemoryUtilization ?? null} onGpuMemoryUtilizationChange={engineGpuMemoryUtilization => update({ engineGpuMemoryUtilization })} seed={config.engineSeed ?? null} onSeedChange={engineSeed => update({ engineSeed })} mtp={config.engineMtp ?? "auto"} onMtpChange={engineMtp => update({ engineMtp })} parallelRequests={config.engineParallelRequests ?? null} onParallelRequestsChange={engineParallelRequests => update({ engineParallelRequests })} vramReserveMib={config.engineVramReserveMib ?? null} onVramReserveMibChange={engineVramReserveMib => update({ engineVramReserveMib })} yarnFactor={config.engineYarnFactor ?? null} onYarnFactorChange={engineYarnFactor => update({ engineYarnFactor })} value={engineForModel(config.engine, target.isGguf)} onChange={engine => update({ engine })} onReadyChange={setEngineReady} onUse={handleRun} gpuIds={config.selectedGpuIds} onGpuChange={(ids, indexKind) => update({ selectedGpuIds: ids, selectedGpuIndexKind: indexKind ?? "physical" })} />
         )}
       </div>
 

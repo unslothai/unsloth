@@ -2033,6 +2033,8 @@ export function useChatModelRuntime() {
           engineGpuMemoryUtilization: null,
           engineMtp: "auto",
           engineParallelRequests: null,
+          engineVramReserveMib: null,
+          engineYarnFactor: null,
           loadIn4bit: true,
         });
       }

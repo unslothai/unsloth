@@ -175,6 +175,8 @@ function residentEngineParams(status: InferenceStatusResponse) {
     engineGpuMemoryUtilization: status.engine_gpu_memory_utilization ?? null,
     engineMtp: status.engine_mtp ?? "auto",
     engineParallelRequests: status.engine_parallel_requests ?? null,
+    engineVramReserveMib: status.engine_vram_reserve_mib ?? null,
+    engineYarnFactor: status.engine_yarn_factor ?? null,
     // As requested, so a model started with --no-load-in-4bit reloads in 16-bit too. vLLM / SGLang
     // record false because they take engine_precision instead, so they leave the choice alone.
     ...((status.engine ?? "auto") === "auto"

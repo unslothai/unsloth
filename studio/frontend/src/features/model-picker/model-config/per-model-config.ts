@@ -35,6 +35,10 @@ export interface PerModelConfig {
   engineGpuMemoryUtilization?: number | null;
   engineMtp?: "auto" | "on" | "off";
   engineParallelRequests?: number | null;
+  /** Strata only: GPU memory (MiB) it keeps free for other programs; null keeps Strata's default. */
+  engineVramReserveMib?: number | null;
+  /** Strata only: YaRN context extension factor; null keeps the model's own RoPE. */
+  engineYarnFactor?: number | null;
   engine?: InferenceEngineId;
   /** Default engine only; optional so older blobs parse, and anything but false is the 4-bit default. */
   loadIn4bit?: boolean;
@@ -97,6 +101,8 @@ export const DEFAULT_PER_MODEL_CONFIG: PerModelConfig = {
   engineGpuMemoryUtilization: null,
   engineMtp: "auto",
   engineParallelRequests: null,
+  engineVramReserveMib: null,
+  engineYarnFactor: null,
   loadIn4bit: true,
   customContextLength: null,
   maxSeqLength: null,
@@ -141,6 +147,18 @@ export function normalizeEngineSeed(value: unknown): number | null {
 
 export function normalizeEngineParallelRequests(value: unknown): number | null {
   return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 64
+    ? value
+    : null;
+}
+
+export function normalizeEngineVramReserveMib(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 131072
+    ? value
+    : null;
+}
+
+export function normalizeEngineYarnFactor(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value > 1 && value <= 8
     ? value
     : null;
 }
@@ -1223,6 +1241,10 @@ function normalizeV1(partial: RawConfig): PerModelConfig {
         : "auto",
     engineParallelRequests:
       engine === "strata" ? normalizeEngineParallelRequests(partial.engineParallelRequests) : null,
+    engineVramReserveMib:
+      engine === "strata" ? normalizeEngineVramReserveMib(partial.engineVramReserveMib) : null,
+    engineYarnFactor:
+      engine === "strata" ? normalizeEngineYarnFactor(partial.engineYarnFactor) : null,
     loadIn4bit: partial.loadIn4bit !== false,
     customContextLength:
       typeof partial.customContextLength === "number" &&
@@ -1538,6 +1560,8 @@ export function isDefaultConfig(config: PerModelConfig): boolean {
     config.engineGpuMemoryUtilization == null &&
     (config.engineMtp ?? "auto") === "auto" &&
     config.engineParallelRequests == null &&
+    config.engineVramReserveMib == null &&
+    config.engineYarnFactor == null &&
     config.loadIn4bit !== false &&
     config.customContextLength == null &&
     config.maxSeqLength == null &&
