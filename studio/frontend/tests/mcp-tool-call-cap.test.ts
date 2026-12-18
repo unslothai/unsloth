@@ -274,6 +274,21 @@ test("the first app selected in a draft follows only the chat it creates", async
   assert.deepEqual(state().mcpChatServerIds, ["blender", "unity"]);
 });
 
+test("an app picked while the new chat is still pairing keeps MCP on after leaving it", async (t) => {
+  const runtime = await boot(t);
+  const state = () => runtime.useChatRuntimeStore.getState();
+  state().setActiveThreadId("draft", { draftMaterialized: true });
+  runtime.beginThreadScopedPairing("draft");
+  state().selectMcpServers(["telegram"]);
+  state().setActiveThreadId("other");
+  assert.equal(state().mcpEnabledForChat, false);
+  await runtime.commitHeldThreadScopedEditsToTheirThread();
+  await runtime.awaitThreadScopedSettingsWrite("draft");
+  const saved = threadRows.rows.get("draft");
+  assert.deepEqual(saved?.mcpChatServerIds, ["telegram"]);
+  assert.equal(saved?.mcpEnabledForChat, true);
+});
+
 test("leaving an unsent draft restores the MCP default for the next new chat", async (t) => {
   const runtime = await boot(t);
   const state = () => runtime.useChatRuntimeStore.getState();

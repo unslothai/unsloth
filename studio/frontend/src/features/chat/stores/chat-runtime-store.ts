@@ -2362,9 +2362,11 @@ function heldThreadScopedChanges(
     edited[edit.field] =
       edit.value !== undefined &&
       (edit.field === "reasoningEffort" ||
-        // Chat switches already cleared the live speed; read the held value.
+        // Chat switches already reset these live values; read the held value.
         edit.field === "codexFastMode" ||
         edit.field === "mcpChatServerIds" ||
+        edit.field === "mcpEnabledForChat" ||
+        edit.field === "deepResearchEnabled" ||
         isThreadSamplingEditMarker(edit.field) ||
         (isClampedPillKey(edit.field) &&
           (live.modelLoading || isPillClampedOff(live, edit.field))))
