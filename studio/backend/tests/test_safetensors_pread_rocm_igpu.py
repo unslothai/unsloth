@@ -383,8 +383,6 @@ def test_windows_rocm_ample_memory_keeps_the_commit_rule(monkeypatch, tmp_path):
     assert "Windows converting loads still read through pread" in sp.last_reader_decision["reason"]
 
 
-# Per-component assemblers (FLUX.3, Krea-2, MOSS-Image, Anima, Ideogram 4 / 4.6) read like a generic pipeline load:
-# pread on an integrated GPU, unchanged on discrete hosts; UNSLOTH_CUSTOM_PIPELINE_PREAD=0 opts out.
 CUSTOM_LOADERS = (
     "load_flux3_pipeline",
     "load_krea2_pipeline",

@@ -5769,9 +5769,6 @@ CUSTOM_PIPELINE_PREAD_ENV = "UNSLOTH_CUSTOM_PIPELINE_PREAD"
 
 
 def _custom_pipeline_pread(dtype: Any, small_host: Any, device: Any) -> Any:
-    """Scope of a per-component assembler (FLUX.3, Krea-2, MOSS-Image, Anima, Ideogram 4 / 4.6): on an integrated GPU
-    its shards read as a generic pipeline load's do (``_converted_shards_pread``); a discrete host keeps its reader.
-    UNSLOTH_CUSTOM_PIPELINE_PREAD=0 loads unscoped."""
     from .host_pinning import cuda_is_integrated, rocm_is_integrated
 
     off = (os.environ.get(CUSTOM_PIPELINE_PREAD_ENV) or "").strip().lower() in (
@@ -13835,8 +13832,7 @@ class DiffusionBackend:
                                                 transformer = pipe_kwargs.get("transformer"),
                                                 family_name = fam.name,
                                                 storage_dtype = flux3_storage_dtype(target, dtype),
-                                                # fp16-card native build reads Linears as stored (bf16, manual cast).
-                                                # A dense transformer reads as stored only when that saves memory.
+                                                # fp16-card native: Linears as stored; dense only if that saves memory.
                                                 transformer_storage = (
                                                     True
                                                     if (
@@ -14431,7 +14427,6 @@ class DiffusionBackend:
                                             _load_token
                                         ),
                                         transformer = transformer,
-                                        # Same as full-pipeline: single file supplies only the denoiser; other GB parts must not be fetched.
                                         local_files_only = local_files_only,
                                         text_encoder = krea_components.get("text_encoder"),
                                         vae = krea_components.get("vae"),
@@ -17178,7 +17173,6 @@ class DiffusionBackend:
                     transformer = transformer,
                     text_encoder = krea_te,
                     check_cancelled = check_cancelled,
-                    # ``base_local_dir`` is None if nothing was staged, leaving a repo id; pipe_kwargs guards it too.
                     local_files_only = local_files_only,
                     vae = supplied_component_pipe_kwargs(
                         base,
