@@ -1513,6 +1513,24 @@ def test_strata_asks_the_hub_outside_the_bounded_cache_search(tmp_path, monkeypa
     assert engine_strata._other_cached_copy(launch, f"{build}/{first.name}", build) == snapshot
 
 
+def test_strata_keeps_searching_caches_after_the_hub_rejects_a_copy(tmp_path, monkeypatch):
+    from core.inference import engine_strata, model_cache_search
+
+    build = "UD-Q4_K_XL"
+    cache, stale, good = tmp_path / "active", tmp_path / "stale", tmp_path / "good"
+    cache.mkdir()
+    rejected, first = _qwen4_snapshot(stale, build)
+    accepted, _ = _qwen4_snapshot(good, build, revision = "b")
+
+    def find(repo, lookup):
+        return lookup(stale) or lookup(good)
+
+    monkeypatch.setattr(model_cache_search, "find_in_hub_caches", find)
+    monkeypatch.setattr(engine_strata, "_whole_on_the_hub", lambda s, g: s == accepted)
+    launch = _launch(tmp_path, served_name = engine_strata.QWEN4_REPO, hub_cache = cache)
+    assert engine_strata._other_cached_copy(launch, f"{build}/{first.name}", build) == accepted
+
+
 def test_strata_takes_the_picture_reader_from_an_older_snapshot(tmp_path, monkeypatch):
     from core.inference import engine_strata, model_cache_search
 

@@ -197,17 +197,18 @@ def _other_cached_copy(launch: Launch, gguf_file: str, build: str) -> Path | Non
 
     active = os.path.normcase(os.path.realpath(launch.hub_cache))
 
-    def complete_copies(hub_cache: Path) -> list[Path] | None:
-        if os.path.normcase(os.path.realpath(hub_cache)) == active:
-            return None
-        snapshots = iter_hf_cache_snapshots(QWEN4_REPO, root = hub_cache)
-        return [s for s in snapshots if _complete_copy(s, gguf_file, build)] or None
+    copies = []
+
+    def complete_copies(hub_cache: Path) -> None:
+        # Gathers every cache's copies (None keeps the search going) for the Hub check below.
+        if os.path.normcase(os.path.realpath(hub_cache)) != active:
+            snapshots = iter_hf_cache_snapshots(QWEN4_REPO, root = hub_cache)
+            copies.extend(s for s in snapshots if _complete_copy(s, gguf_file, build))
 
     try:
-        copies = find_in_hub_caches(QWEN4_REPO, complete_copies) or []
+        find_in_hub_caches(QWEN4_REPO, complete_copies)
     except Exception as exc:  # noqa: BLE001 - the active cache still counts
         logging.getLogger(__name__).debug("Strata cache search failed: %s", exc)
-        return None
     # Outside the search: its time-bounded probe would drop a copy while the Hub is slow.
     return next((s for s in copies if _whole_on_the_hub(s, gguf_file)), None)
 
