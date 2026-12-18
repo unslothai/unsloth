@@ -953,3 +953,18 @@ def test_sliding_window_attention_counts_only_pairs_in_the_window(
         int(callback._pairs) * callback._attention_per_pair == sum(pairs_per_layer) * per_layer_pair
     )
     callback.on_train_end(None, None, None)
+
+
+def test_unsloth_qwen_forward_counts_the_full_causal_triangle(monkeypatch):
+    # The fast forward drops the 2D mask on unpadded batches, so every layer attends causally.
+    monkeypatch.setenv("UNSLOTH_PEAK_TFLOPS", "1")
+    monkeypatch.setattr(mfu, "_runs_unsloth_head_window", lambda m: True)
+    model = _windowed("qwen3")
+    callback = mfu.UnslothMFUCallback()
+    callback.on_train_begin(None, _State(), None, model = model)
+    assert callback._causal_window is None
+    model.train()
+    ids = torch.arange(1, 11).unsqueeze(0)
+    model(input_ids = ids, attention_mask = torch.ones_like(ids))
+    assert int(callback._pairs) * callback._attention_per_pair == 2 * 55 * 3 * 2 * 2 * 4 * 4
+    callback.on_train_end(None, None, None)

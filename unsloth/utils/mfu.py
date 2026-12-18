@@ -404,7 +404,7 @@ def _runs_unsloth_head_window(model):
     return getattr(forward, "__module__", "").startswith("unsloth.")
 
 
-def _causal_window_counts(config):
+def _causal_window_counts(config, unsloth_forward = False):
     """(width, local layers, total layers) for causal decoders with uniform attention dimensions."""
     config = _text_config(config)
     width = getattr(config, "sliding_window", None)
@@ -414,7 +414,12 @@ def _causal_window_counts(config):
     kind = getattr(config, "model_type", None)
     if kind == "mistral":
         return width, layers, layers
-    if kind not in ("qwen2", "qwen3") or getattr(config, "use_bidirectional_attention", False):
+    # Unsloth's Qwen2 / Qwen3 fast forward trains unpadded batches with full causal attention.
+    if (
+        unsloth_forward
+        or kind not in ("qwen2", "qwen3")
+        or getattr(config, "use_bidirectional_attention", False)
+    ):
         return None
     types = getattr(config, "layer_types", None)
     if not isinstance(types, (list, tuple)) or len(types) != layers:
@@ -685,7 +690,11 @@ class UnslothMFUCallback(TrainerCallback):
         self._hw_attention_per_pair = (
             count_attention_flops_per_pair(config, checkpointing) if config is not None else 0
         )
-        self._causal_window = None if self._bidirectional else _causal_window_counts(config)
+        self._causal_window = (
+            None
+            if self._bidirectional
+            else _causal_window_counts(config, self._unsloth_head_window)
+        )
         if self._causal_window is not None:
             # For mixed windows _pairs sums over layers, so use one layer's FLOPs per pair.
             layers = self._causal_window[2]
