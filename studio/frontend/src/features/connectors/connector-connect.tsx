@@ -19,7 +19,7 @@ import { toast } from "sonner";
 import { submitDropboxCode, type ConnectorAuth, type ConnectorEntry } from "./api";
 import { ConnectorAddress, ConnectorError, ConnectorLogo, CopyField, FieldRow, SetupStep, SubpageHeader } from "./connector-layout";
 import {
-  canParseUrl, completeConnectorUrl, parseSlackCredentials, slackAppSetup, slackPermissionsChanged,
+  canParseUrl, completeConnectorUrl, connectorClientReady, parseSlackCredentials, slackAppSetup, slackPermissionsChanged,
 } from "./connector-model";
 import { connectorCallbackUrl, type SignInState } from "./use-connector-sign-in";
 
@@ -232,13 +232,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
     !waiting &&
     (custom ? values.name.trim().length > 0 && urlOk : true) &&
     (values.auth !== "token" || values.token.trim().length > 0 || keepsSavedToken) &&
-    (values.auth !== "oauth" || !values.clientSecret || Boolean(values.clientId.trim())) &&
-    (!needsClient ||
-      Boolean(
-        values.clientId.trim() &&
-          (dropbox || values.clientSecret ||
-            (editing?.has_oauth_client_secret && values.clientId.trim() === editing.oauth_client_id)),
-      ));
+    connectorClientReady(values, needsClient, entry, editing);
   const hasFields = newSlack ? slackAppOpened : custom || needsClient || Boolean(slack) || values.auth === "token";
   const guidedToken = entry?.id === "discord" || entry?.id === "github" || entry?.id === "telegram";
   const guided = (dropbox && needsClient) || guidedToken;
