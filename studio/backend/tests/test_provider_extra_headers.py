@@ -195,7 +195,7 @@ def test_saved_headers_follow_the_saved_key_gate(monkeypatch, may_use_saved):
         "is_enabled": True,
         "reasoning_config": None,
         "extra_headers": {"X-Gateway-Token": "saved-secret"},
-        "first_token_timeout_minutes": 0,  # Unlimited must not read as unset.
+        "first_token_timeout_minutes": 0,
     }
     monkeypatch.setattr(inf_mod.providers_db, "get_provider", lambda _pid: dict(row))
     monkeypatch.setattr(inf_mod, "_request_may_use_saved_provider_key", lambda _r: may_use_saved)

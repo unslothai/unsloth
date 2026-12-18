@@ -236,7 +236,7 @@ async def _ok(status = 200):
 
 
 async def _next(reader):
-    return await asyncio.wait_for(anext(reader), 5)  # A broken bound fails, not hangs.
+    return await asyncio.wait_for(anext(reader), 5)
 
 
 _PROGRESS = 'data: {"choices": [{"index": 0, "delta": {"role": "assistant", "content": null}}], "prompt_progress": {"processed": %d}}'
@@ -276,7 +276,7 @@ def test_connections_use_saved_limit_with_stall_floor():
         limit.set_minutes(minutes)
         bounds = client._stream_bounds()
         assert (bounds.wait_s, bounds.stall_s, bounds.timeout.read) == (wait_s, 300.0, read)
-    for minutes, wait_s in [(60, 3600.0), (1, 300.0), (0, math.inf)]:  # A connection's own limit.
+    for minutes, wait_s in [(60, 3600.0), (1, 300.0), (0, math.inf)]:
         own = ExternalProviderClient(
             "openai", "https://api.openai.com/v1", "k", first_token_timeout_minutes = minutes
         )
@@ -290,7 +290,7 @@ def test_connections_use_saved_limit_with_stall_floor():
         .wait_s
         == math.inf
     )
-    bounds = client._stream_bounds(900.0)  # Compaction keeps its own timers.
+    bounds = client._stream_bounds(900.0)
     assert (bounds.wait_s, bounds.stall_s, bounds.timeout.read) == (None, 900.0, 900.0)
 
 
@@ -317,7 +317,7 @@ class _Upstream(BaseHTTPRequestHandler):
             time.sleep(0.6)
         self.wfile.write(b'data: {"choices": [{"index": 0, "delta": {"content": "late"}}]}\n\n')
         self.wfile.flush()
-        time.sleep(0.4)  # Mid-reply, inside the renewed wait: only the stall bound ends it.
+        time.sleep(0.4)
         self.wfile.write(b"data: [DONE]\n\n")
 
 
@@ -353,7 +353,7 @@ async def test_stall_timeout_measures_idle_reads_inside_a_single_sse_line(wait_s
                 await asyncio.sleep(0.05)
                 yield b"x"
             yield b'"}\n\n'
-            await asyncio.Future()  # Now the upstream really has stalled.
+            await asyncio.Future()
 
         async def aclose(self):
             self.closed = True
@@ -383,7 +383,7 @@ def test_silence_refusal_and_stop_each_release_the_wait():
                     await _next(reader)
                     await _next(reader)
             assert not wait.active() and closed
-            async with bounds.opened(_ok(429)) as refused:  # Its error body gets the stall bound.
+            async with bounds.opened(_ok(429)) as refused:
                 assert not wait.active() and refused.request.extensions["timeout"]["read"] == 10.0
             async with (
                 unlimited := ep_mod._StreamBounds(httpx.Timeout(10.0), math.inf, 10.0)

@@ -397,7 +397,7 @@ def test_a_connection_can_set_preserve_and_clear_its_first_token_limit(provider_
             first_token_timeout_minutes = 0,
         )
     )
-    assert created.first_token_timeout_minutes == 0  # Unlimited, distinct from unset.
+    assert created.first_token_timeout_minutes == 0
     for update, expected in [
         ({"first_token_timeout_minutes": 90}, 90),
         ({"display_name": "R"}, 90),

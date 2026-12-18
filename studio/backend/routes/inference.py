@@ -33966,7 +33966,6 @@ async def _heal_upstream_sse(lines, make_healer):
 
 
 def _first_token_override(saved: Optional[dict], provider_type: str) -> dict:
-    """The saved connection's own first-token limit, when it sets one (0 = Unlimited)."""
     # Relayed Remote Unsloth chats run under the peer's own limit, so none of its chats take one.
     if provider_type == REMOTE_UNSLOTH_PROVIDER_TYPE:
         return {}

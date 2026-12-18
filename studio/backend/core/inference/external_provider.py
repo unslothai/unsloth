@@ -1769,9 +1769,7 @@ def custom_reasoning_fields(
     return {}
 
 
-# Bounds each read after the first output: a dead upstream must error, not hang.
 _STREAM_STALL_TIMEOUT_S = 300.0
-# Frames that carry no generated output yet.
 _PRE_OUTPUT_EVENT_TYPES = frozenset(
     {
         "message_start",
@@ -1862,8 +1860,6 @@ async def _next_within(iterator, seconds: Optional[float]):
 
 
 class _StallBoundStream(httpx.AsyncByteStream):
-    """Apply the decode idle limit before HTTPX decodes bytes and SSE buffers lines."""
-
     def __init__(self, inner: httpx.AsyncByteStream):
         self.inner = inner
         self.stall_s: Optional[float] = None
@@ -1887,10 +1883,7 @@ class _StallBoundStream(httpx.AsyncByteStream):
 
 
 class _StreamBounds:
-    """One stream request's read bounds. Until the first output the first-token wait applies,
-    started when the request is sent and renewed while llama-server prompt_progress rises;
-    after it, the stall bound per read. With ``wait_s`` None the caller keeps its own timers
-    and only the stall bound applies. Open the request with ``opened`` and read with ``lines``."""
+    """Read bounds for one stream request: the first-token wait, then a per-read stall bound."""
 
     def __init__(self, base: httpx.Timeout, wait_s: Optional[float], stall_s: float):
         self.wait_s = wait_s
@@ -1942,7 +1935,6 @@ class _StreamBounds:
             while True:
                 if not waiting and self._body is not None:
                     # A single SSE line can take longer than the stall limit while bytes arrive.
-                    # Until first output only rising prompt progress may extend the deadline.
                     self._body.stall_s = socket_timeout(self.stall_s)
                     async for line in lines:
                         yield line
@@ -1975,7 +1967,7 @@ class _StreamBounds:
                         else:
                             info = data.get("prompt_progress")
                             if info is None and data.get("type") == "generation_progress":
-                                info = data  # A Remote Unsloth peer reports it at the top level.
+                                info = data
                             processed = info.get("processed") if isinstance(info, dict) else None
                             if type(processed) in (int, float) and processed > progress:
                                 progress = processed
@@ -2041,11 +2033,10 @@ class ExternalProviderClient:
         self._stream_timeout = httpx.Timeout(timeout, connect = 10.0, read = _STREAM_STALL_TIMEOUT_S)
 
     def _stream_bounds(self, read_timeout: Optional[float] = None) -> _StreamBounds:
-        """read_timeout is for a caller that bounds the wait with its own timers; it replaces
-        the first-token wait with a per-read bound of at least the stall bound."""
+        """A caller's own read_timeout (compaction) replaces the first-token wait with a per-read bound."""
         if read_timeout is not None:
             return _StreamBounds(self._timeout, None, max(_STREAM_STALL_TIMEOUT_S, read_timeout))
-        minutes = self._first_token_minutes  # The connection's own limit, when it sets one.
+        minutes = self._first_token_minutes
         if minutes is None:
             limit = first_token_timeout_s()
         else:
@@ -2194,9 +2185,7 @@ class ExternalProviderClient:
         on_prompt: Optional[Callable[[dict[str, Any]], None]] = None,
         prompt_progress: bool = False,
     ) -> AsyncGenerator[str, None]:
-        """tool_choice none disables all tools so they cannot bill or leak; top_k and penalties are opt-in.
-        read_timeout is for a caller that bounds the wait with its own timers (conversation compaction).
-        prompt_progress asks a llama.cpp-compatible server for prompt_progress chunks."""
+        """tool_choice none disables all tools so they cannot bill or leak; top_k and penalties are opt-in; prompt_progress asks a llama.cpp-compatible server for prompt_progress chunks."""
         self.set_header_context(thread_id, model)
 
         if self.provider_type == "github_copilot":
