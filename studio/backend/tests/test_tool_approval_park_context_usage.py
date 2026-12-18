@@ -115,7 +115,6 @@ def test_context_meter_before_the_wait_does_not_take_the_slot_back(monkeypatch, 
 
 
 def test_a_running_tool_gives_the_slot_back_until_its_round_ends(monkeypatch, lease_log):
-
     class _Backend(FakeLlamaCppBackend):
         supports_tools = True
         context_length = 8192

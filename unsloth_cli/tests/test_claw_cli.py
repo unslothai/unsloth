@@ -211,7 +211,6 @@ _BOT = {"channels": {"telegram": {"bot_username": "fake_claw_bot"}}}
 
 
 class FakeStudio:
-
     def __init__(self):
         self.requests: list = []
         self.streams: list = []
@@ -600,5 +599,3 @@ def test_status_from_a_running_studio(home, studio):
     assert "unsloth/Qwen4-8B-GGUF:UD-Q4_K_XL" in result.output
     assert f"yes (owner {OWNER_ID})" in result.output
     assert "morning-news  daily 09:00  (on, deliver always)" in result.output
-
-

@@ -22,7 +22,6 @@ CONFIGURED = "org/model-GGUF:Q4_K_M"
 
 
 class Studio:
-
     def __init__(
         self,
         model = None,
@@ -127,5 +126,3 @@ async def test_none_only_when_nothing_is_configured_or_served(fake, tmp_path, mo
         assert idle["state"] == "idle" and idle["name"] == CONFIGURED
     finally:
         await service.stop()
-
-

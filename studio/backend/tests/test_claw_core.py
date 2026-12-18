@@ -640,7 +640,6 @@ def test_provider_replay_data_goes_back_with_its_tool_round():
 
 
 def test_tool_rounds_stay_apart_when_nothing_separates_them():
-
     def call(call_id, round_id):
         return {
             "type": "tool-call",
@@ -817,5 +816,3 @@ def test_past_conversations_stay_out_of_runs_and_never_ask(ws, project):
         tools.deactivate(token)
     assert _past(ws, {"query": "x"}, kind = "job").startswith("Error: search_past_conversations")
     assert is_always_safe_tool("search_past_conversations")
-
-

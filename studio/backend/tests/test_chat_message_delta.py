@@ -243,5 +243,3 @@ def test_messages_stored_before_revisions_existed_start_at_revision_zero(tmp_pat
     _write_sql("UPDATE chat_messages SET created_at = 5 WHERE id = 'u2'")
     _, changed, _ = studio_db.list_chat_message_changes("old", digests)
     assert [row["id"] for row in changed] == ["u2"]
-
-

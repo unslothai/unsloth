@@ -115,7 +115,6 @@ class ClawService:
         self._stopper: Optional[asyncio.Task] = None
         self._lock = asyncio.Lock()
 
-
     def emit(
         self,
         kind: str,
@@ -158,7 +157,6 @@ class ClawService:
 
         task.add_done_callback(done)
         return task
-
 
     @property
     def channels(self) -> list[Channel]:
@@ -271,7 +269,6 @@ class ClawService:
         if self.lane.turn_active and self.lane.thread_id in self._turns:
             return self._turns[self.lane.thread_id]
         return None
-
 
     async def start(
         self,
@@ -424,7 +421,6 @@ class ClawService:
             return self.status()
 
     def _supervised(self, name: str, loop: Callable[[], Awaitable[None]]) -> asyncio.Task:
-
         async def run() -> None:
             while self.running:
                 try:
@@ -452,7 +448,6 @@ class ClawService:
                     self.stop(reason = "stopped (its terminal went away)")
                 )
                 return
-
 
     @property
     def timezone(self) -> str:
@@ -649,7 +644,6 @@ class ClawService:
 
         return on_event
 
-
     async def receive(self, inbound: Inbound) -> Optional[dict]:
         """Queue an owner message from a channel; None for a key already queued."""
         thread_id = await asyncio.to_thread(self.conversation.ensure_thread)
@@ -750,7 +744,6 @@ class ClawService:
         if origin != "telegram" and self.telegram is not None and self.telegram.bound():
             await self.telegram.notice("New conversation started from Unsloth Studio.")
         return new
-
 
     def channels_view(self) -> dict:
         token = claw_config.load_token()

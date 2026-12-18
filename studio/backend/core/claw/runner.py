@@ -471,7 +471,6 @@ def _delivery(kind: str, job: dict, text: str, files: list[dict]) -> dict:
 
 def _following_run(job: dict) -> Optional[int]:
     from core.claw.schedule_text import next_run_ms
-
     now = store.now_ms()
     try:
         return next_run_ms(

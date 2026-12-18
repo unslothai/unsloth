@@ -88,7 +88,6 @@ _FULL_ACCESS_BANNER = (
 def _claw_config():
     ensure_studio_backend_path(seed_cache_env = False)
     from core.claw import config
-
     return config
 
 
@@ -172,7 +171,6 @@ def _bot_username(api_base: str, token: str) -> str:
 def _pairing():
     ensure_studio_backend_path(seed_cache_env = False)
     from core.claw.channels import telegram_pairing
-
     return telegram_pairing
 
 
@@ -345,7 +343,6 @@ class _StudioAuthError(RuntimeError):
 
 
 class _Studio:
-
     def __init__(self, base: str):
         self.base = base.rstrip("/")
         self._token: Optional[str] = None

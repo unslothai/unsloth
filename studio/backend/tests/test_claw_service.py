@@ -28,7 +28,6 @@ TOKEN = "123456789:TEST_token_for_the_claw_service_tests_x"
 
 
 class Script:
-
     def __init__(self) -> None:
         self.calls: list[dict] = []
         self.reply: Callable[[list[dict], Optional[tools.ClawContext], str], Any] = (

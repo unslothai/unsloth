@@ -84,7 +84,6 @@ class QuestionSettled(_Body):
 
 def _require_owner(via_api_key: bool) -> None:
     from utils.account_context import is_owner_context
-
     if via_api_key:
         raise HTTPException(
             status_code = 403, detail = "The claw can only be controlled from the Unsloth CLI or app."
@@ -104,8 +103,6 @@ async def owner(
 def _service(request: Request):
     from core.claw.service import get_service
     return get_service(request.app)
-
-
 
 
 @router.get("/status")
@@ -183,8 +180,6 @@ async def claw_events(
         media_type = "text/event-stream",
         headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
-
-
 
 
 @router.post("/messages")
@@ -431,8 +426,6 @@ async def claw_delete_conversation(
     return {"deleted": True}
 
 
-
-
 @router.get("/settings")
 async def claw_settings(subject: str = Depends(owner)):
     from core.claw import config as claw_config
@@ -480,8 +473,6 @@ def _validation_text(exc) -> str:
         where = ".".join(str(item) for item in error.get("loc") or ())
         parts.append(f"{where}: {error.get('msg')}" if where else str(error.get("msg")))
     return "; ".join(parts) or "Invalid settings."
-
-
 
 
 @router.put("/telegram/token")
@@ -625,8 +616,6 @@ async def claw_unpair(request: Request, subject: str = Depends(owner)):
     await asyncio.to_thread(unpair)
     await _service(request).reload_telegram_config()
     return {"unpaired": True}
-
-
 
 
 @router.get("/jobs")
@@ -781,8 +770,6 @@ async def claw_job_delete(
     return {"message": message}
 
 
-
-
 def _workspace_ready() -> str:
     from core.claw import workspace
 
@@ -883,8 +870,6 @@ async def claw_write_file(
     return await asyncio.to_thread(write)
 
 
-
-
 @router.get("/attachments/workspace/{path:path}")
 async def claw_workspace_file(path: str, subject: str = Depends(owner)):
     """A file in the claw's workspace (what the owner sent), read without following links."""
@@ -960,8 +945,6 @@ def _bytes_response(data: bytes, name: str) -> Response:
     )
 
 
-
-
 @router.get("/approvals")
 async def claw_approvals(request: Request, subject: str = Depends(owner)):
     return {"approvals": [item.view() for item in _service(request).broker.pending()]}
@@ -976,8 +959,6 @@ async def claw_decide(
 ):
     result = await _service(request).broker.decide(key, payload.decision, "studio")
     return {"result": "done" if result == "done" else "stale"}
-
-
 
 
 @router.post("/browser/host")

@@ -23,7 +23,6 @@ STRANGER_ID = 5550999
 
 
 class _QuietServer(ThreadingHTTPServer):
-
     def handle_error(self, request, client_address) -> None:
         import sys
         if isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)):

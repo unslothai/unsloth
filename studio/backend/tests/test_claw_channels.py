@@ -167,5 +167,3 @@ async def test_a_refused_token_leaves_the_claw_running_with_telegram_in_error(ba
     assert telegram["token_set"] and telegram["paired"] and not telegram["connected"]
     assert "Unauthorized" in (telegram["last_error"] or "")
     assert "x" * 35 not in str(status)
-
-

@@ -118,7 +118,6 @@ def summarize(tool: str, arguments: Any) -> str:
 
 @dataclass
 class TurnInfo:
-
     origin: str  # "chat" | "job:<slug>" | "heartbeat"
     thread_id: str
     run_id: Optional[str]

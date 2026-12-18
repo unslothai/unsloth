@@ -14,7 +14,6 @@ if TYPE_CHECKING:
 
 @dataclass(frozen = True)
 class Inbound:
-
     channel: str
     key: str
     text: str
@@ -27,7 +26,6 @@ class Inbound:
 
 @dataclass(frozen = True)
 class Outgoing:
-
     kind: str  # "reply" | "notice" | "delivery" | "owner" (the owner's message from `channel`)
     text: str
     files: tuple[dict, ...] = ()  # {"path", "caption"} as send_file collects them

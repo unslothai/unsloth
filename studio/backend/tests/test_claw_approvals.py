@@ -89,7 +89,6 @@ def test_without_confirm_tool_calls_nothing_asks():
 
 
 def test_the_override_reaches_tool_threads():
-
     async def main():
         token = tool_policy.confirmation_override.set(_rule)
         try:
@@ -241,7 +240,6 @@ def test_the_claw_rule_table(tmp_path, mode, name, arguments, full_access, risky
 
 
 class Gated:
-
     def __init__(
         self,
         script: Script,
@@ -316,7 +314,6 @@ async def _prompt(
     seq: int = 0,
     timeout: float = 10.0,
 ) -> dict:
-
     def asked(out: list[dict]) -> bool:
         return any(_buttons(m) for m in out)
 
@@ -469,5 +466,3 @@ async def test_stop_cancels_a_pending_approval(gated):
     assert gate.results == [tool_approvals.TOOL_REJECTED_MESSAGE]
     assert await _until(lambda: _inbound_statuses() == ["done"])
     assert await service.broker.decide(key, "allow", "telegram") == "stale"
-
-

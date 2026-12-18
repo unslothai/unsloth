@@ -330,5 +330,3 @@ def test_download_refuses_files_over_20_mb(fake, tmp_path):
 
     error = run(_with_client(fake, body))
     assert error.code == 413 and "20 MB" in error.description
-
-

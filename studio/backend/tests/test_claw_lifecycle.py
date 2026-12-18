@@ -75,5 +75,3 @@ async def test_the_window_cannot_take_over_a_terminal_claw(service):
     await service.stop(disable = True)
     assert not service.running and claw_config.load_config()["enabled"] is False
     service.events.unsubscribe(follower)
-
-

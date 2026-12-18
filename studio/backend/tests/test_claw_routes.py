@@ -421,5 +421,3 @@ def test_a_sent_file_is_listed_on_the_reply_and_served_from_the_claw_home(app, c
     assert "path" not in sent
     served = client.get(f"/api/claw/attachments/sent/{sent['id']}/report.txt")
     assert served.status_code == 200 and served.content == b"the report"
-
-
