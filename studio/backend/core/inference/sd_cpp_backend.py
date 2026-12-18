@@ -3630,6 +3630,20 @@ _EMBEDDED_GUIDANCE_FAMILIES = ("flux.1", "flux.1-kontext", "flux.2-dev")
 _CFG_MINUS_ONE_FAMILIES = ("z-image", "krea-2")
 
 
+def _qwen_nfc_prompt(state: Any, text: Optional[str]) -> Optional[str]:
+    """NFC ``text`` for a Qwen text encoder read by sd.cpp's embedded Qwen2 tokenizer, which skips the NFC normalizer
+    of the checkpoint's tokenizer.json: a decomposed (NFD) paste would otherwise get other token ids. An external
+    tokenizer.json applies its own normalizer. UNSLOTH_SD_CPP_QWEN_NFC=0 sends the prompt unchanged."""
+    if not text or state.files.tokenizer or os.environ.get("UNSLOTH_SD_CPP_QWEN_NFC") == "0":
+        return text
+    encoders = getattr(state.family, "sd_cpp_text_encoders", None) or ()
+    if not any("qwen" in repo.lower() for repo, _file, _kind in encoders):
+        return text
+    import unicodedata
+
+    return unicodedata.normalize("NFC", text)
+
+
 def _map_guidance(
     fam: DiffusionFamily, guidance: Optional[float]
 ) -> tuple[Optional[float], Optional[float]]:
@@ -5526,12 +5540,15 @@ class SdCppDiffusionBackend:
                         hf_token = state.hf_token,
                         cancel_event = cancel,
                     )
+                # Normalize only the native inputs, keeping the original strings in the recipe.
+                text = _qwen_nfc_prompt(state, prompt)
+                negative = _qwen_nfc_prompt(state, negative_prompt)
                 try:
                     if state.mode == "server" and state.server is not None:
                         images, seeds = self._generate_server(
                             state,
-                            prompt = prompt,
-                            negative_prompt = negative_prompt,
+                            prompt = text,
+                            negative_prompt = negative,
                             width = width,
                             height = height,
                             steps = steps,
@@ -5548,8 +5565,8 @@ class SdCppDiffusionBackend:
                     else:
                         images, seeds = self._generate_oneshot(
                             state,
-                            prompt = prompt,
-                            negative_prompt = negative_prompt,
+                            prompt = text,
+                            negative_prompt = negative,
                             width = width,
                             height = height,
                             steps = steps,
