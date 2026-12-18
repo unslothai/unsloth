@@ -115,9 +115,11 @@ def _host(
     monkeypatch,
     available_mib,
     floor_mib = 4,
+    total_mib = 1,
 ):
+    # A 1 MiB "host" keeps the 15% share under the floor unless a test sets total_mib.
     monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: int(available_mib))
-    monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: 52 * 1024)
+    monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: int(total_mib))
     monkeypatch.setattr(dm, "_windows_commit_headroom_mib", lambda: int(available_mib))
     monkeypatch.setattr(dm, "_PIN_RESERVE_MIN_BYTES", floor_mib * MIB)
     monkeypatch.setattr(worker, "_OWN_PARTIAL_MIN_BYTES", MIB, raising = False)
@@ -159,6 +161,42 @@ def test_a_short_host_owns_what_fits_above_the_floor(tmp_path, monkeypatch):
     with torch.inference_mode():
         assert torch.equal(model(ids), ref)
     assert worker._own_host_copy(model)  # already owned: no further copy
+
+
+@linux_only
+def test_a_partial_copy_keeps_the_full_pin_reserve(tmp_path, monkeypatch):
+    """A short host's partial copy stops at the 15% pin reserve, not the bare floor: the server's own anonymous memory
+    (baked LoRA weights, compile workers, stream buffers) keeps growing after this budget is read (L4: the floor-only
+    copy took MemAvailable from 22.8 to 0.9 GiB and the host OOM killer stopped the render)."""
+    model = _mapped_encoder(tmp_path)
+    ids = torch.tensor([[3, 2, 1, 7]])
+    with torch.inference_mode():
+        ref = model(ids).clone()
+    # 40 MiB host: 6 MiB reserve (15%) over a 4 MiB floor. 7.5 MiB available: 1.5 MiB of room, one projection.
+    _host(monkeypatch, 7.5, total_mib = 40)
+    assert not worker._own_host_copy(model)
+    assert worker._owned_bytes(model) == 1 * MIB
+    assert _mapped_count(model) == 3
+    with torch.inference_mode():
+        assert torch.equal(model(ids), ref)
+
+
+@linux_only
+def test_room_under_the_pin_reserve_owns_nothing(tmp_path, monkeypatch):
+    model = _mapped_encoder(tmp_path)
+    _host(monkeypatch, 6.5, total_mib = 40)  # 2.5 MiB above the floor, 0.5 MiB above the reserve
+    assert not worker._own_host_copy(model)
+    assert _mapped_count(model) == 4
+
+
+@linux_only
+def test_whole_copy_still_needs_only_the_floor(tmp_path, monkeypatch):
+    model = _mapped_encoder(tmp_path)
+    _host(
+        monkeypatch, 8.5, total_mib = 40
+    )  # the whole 4 MiB fits above the 4 MiB floor, under the reserve
+    assert worker._own_host_copy(model)
+    assert _mapped_count(model) == 0
 
 
 @linux_only

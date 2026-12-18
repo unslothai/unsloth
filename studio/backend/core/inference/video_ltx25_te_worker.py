@@ -849,7 +849,7 @@ def _pin_host_copy(model: Any, config: dict) -> int:
 # ``0``: own the host copy only when all of it fits above the floor (a short host then rereads the file every prompt).
 OWN_PARTIAL_ENV = "UNSLOTH_LTX25_TE_OWN_PARTIAL"
 ROCM_OWN_HOST_ENV = "UNSLOTH_LTX25_TE_ROCM_OWN_HOST"
-# A smaller remainder above the floor is not worth a pass over the weights.
+# A smaller remainder above the reserve is not worth a pass over the weights.
 _OWN_PARTIAL_MIN_BYTES = 256 << 20
 # On the model: data_ptr -> bytes of each host tensor this process owns (a clone made here).
 _OWNED_ATTR = "_unsloth_ltx25_owned_host"
@@ -971,8 +971,8 @@ def _owned_bytes(model: Any) -> int:
 
 def _own_host_copy(model: Any) -> bool:
     """Copy host weights off the checkpoint's file mapping before the card encodes: kept mapped, the server's pins
-    evict the pages and each onload re-reads 23 GB. A short host copies what fits above the floor and later calls copy
-    more; True once every host tensor is owned."""
+    evict the pages and each onload re-reads 23 GB. A short host copies what fits above the pin reserve and later calls
+    copy more; True once every host tensor is owned."""
     import torch
 
     from core.inference.diffusion_te_embed_host import is_host_embedding
@@ -985,8 +985,10 @@ def _own_host_copy(model: Any) -> bool:
     pending_ids = {id(t) for t in pending}
     budget: Optional[int] = None
     if not _host_fits(pending, copies = 1, floor_only = True, widened_bytes = widened):
-        # A short host keeps the mapping rather than risk the OOM killer; what fits above the floor is owned.
-        room = _host_room_bytes(floor_only = True, widened_bytes = widened)
+        # A short host keeps the mapping rather than risk the OOM killer; what fits above the full pin reserve is
+        # owned. Not the bare floor: the server's anonymous memory (baked LoRA layers, compile workers, stream buffers)
+        # keeps growing after this read, and a floor-only copy left an L4 host 0.9 GiB at the first render.
+        room = _host_room_bytes(floor_only = False, widened_bytes = widened)
         if not _own_partial_enabled() or room is None or room < _OWN_PARTIAL_MIN_BYTES:
             return False
         budget = int(room)
