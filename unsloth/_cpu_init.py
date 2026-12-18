@@ -1188,7 +1188,7 @@ class UnslothTrainer(_SFTTrainer):
             if row_ids or factor_ids:
                 previous_layouts[_MODULE_IDENTITY_SPLIT] = _group_layout(layout(module_groups))
             _install_legacy_resume(self.optimizer, previous_layouts = previous_layouts)
-        # The parent enables bf16 stochastic rounding on the returned optimizer (Muon, 8-bit AdamW).
+        # bf16 stochastic rounding is enabled by the parent call below, not here.
         return _parent_create_optimizer(self, *args, **kwargs)
 
     def create_scheduler(
