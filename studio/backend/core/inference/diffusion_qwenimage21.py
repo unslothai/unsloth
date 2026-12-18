@@ -117,8 +117,7 @@ class _Rows:
 
 
 def _layout_rope(rope: Any, shapes: list, mask: Any, device: Any) -> Any:
-    # A block consumes h*w tokens but advances the frame by max(h, w). Count the last
-    # advance too, so this bounds even a layout with text after the target.
+    # Each block takes h*w tokens but advances the frame by max(h, w), the last one included.
     positive = mask.numel()
     negative = 0
     for _, h, w in shapes:
@@ -127,9 +126,8 @@ def _layout_rope(rope: Any, shapes: list, mask: Any, device: Any) -> Any:
     if positive <= 8192 and negative <= 1024:
         return rope(shapes, mask, device = device)
 
-    # Diffusers concatenates [0, 8192) and [-1024, 0). Positive indices from
-    # 8192 silently read negative phases before 9216 finally goes out of range.
-    # Extend only this layout, keeping the module and its signed tail intact.
+    # Diffusers' table is [0, 8192) then [-1024, 0): 8192..9215 silently read the negative
+    # tail, 9216+ raise. A private table keeps the shared module stock.
     import copy
 
     import torch

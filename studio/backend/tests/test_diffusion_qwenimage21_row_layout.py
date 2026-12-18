@@ -465,15 +465,13 @@ def test_long_prompt_signed_rope(longest, cond):
     shapes = inp["img_shapes"]
     with torch.inference_mode():
         lay = q._layout_for(m, qmod, mask, shapes, mask.device)
-        # Exercise per-row reconstruction directly, even when a newer Diffusers
-        # rotary multiply prevents installing the separate mixed-batch wrapper.
+        # Per-row rebuild called directly: newer Diffusers may not install the mixed-batch wrapper.
         tables = [lay.rotary_emb]
         for drop in (1, longest - 5):
             keep = torch.ones_like(lay.image_pad_mask)
             keep[lay.text_positions[-drop:]] = False
             tables.append(q._row_table(m, lay, shapes[0], keep, mask.device))
-        # The first target token has signed spatial coordinates (-2, -3).
-        # A reference adds three lead tokens and advances by its longer side.
+        # First target token sits at (frame, -2, -3); a reference adds 3 lead tokens + its longer side.
         frame = longest + (3 + max(cond) if cond else 0)
         rope = m.pos_embed
         for table, index in zip(tables, (frame, frame - 1, frame - longest + 5)):
