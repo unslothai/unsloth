@@ -55,7 +55,7 @@ def _offload_layer(model, index):
         offload = True,
         weights_map = OffloadedWeightsLoader(state_dict = state),
     )
-    assert layer.mlp.gate_proj.weight.device.type == "meta"
+    assert layer.mlp.down_proj.weight.device.type == "meta"
     return layer
 
 
@@ -177,3 +177,65 @@ def test_get_peft_model_wraps_peft_in_the_context(path):
         if "_get_peft_model" in calls and "adapters_on_execution_device" in names:
             found = True
     assert found, f"{path}: _get_peft_model is not run under adapters_on_execution_device(model)"
+
+
+class _Clippable(torch.nn.Module):
+    def __init__(self, linear):
+        super().__init__()
+        self.linear = linear
+
+    def forward(self, x):
+        return self.linear(x)
+
+
+def test_wrapper_target_redirected_to_inner_linear_does_not_refuse(monkeypatch):
+    # vision.py points PEFT at a Gemma4 ClippableLinear's inner .linear, so the outer target's parameter paths move.
+    from peft.tuners.lora.model import LoraModel
+
+    onload = _load_onload()
+    original = LoraModel._create_and_replace
+
+    def redirect(
+        self,
+        config,
+        adapter_name,
+        target,
+        target_name,
+        parent,
+        current_key = None,
+        **kwargs,
+    ):
+        if isinstance(target, _Clippable):
+            return original(
+                self,
+                config,
+                adapter_name,
+                target.linear,
+                "linear",
+                target,
+                current_key = current_key,
+                **kwargs,
+            )
+        return original(
+            self,
+            config,
+            adapter_name,
+            target,
+            target_name,
+            parent,
+            current_key = current_key,
+            **kwargs,
+        )
+
+    monkeypatch.setattr(LoraModel, "_create_and_replace", redirect)
+    model = _tiny_llama()
+    mlp = model.model.layers[1].mlp
+    mlp.gate_proj = _Clippable(mlp.gate_proj)
+    _offload_layer(model, 1)
+    config = peft.LoraConfig(r = 4, target_modules = ["gate_proj"], lora_dropout = 0.0)
+    with onload.adapters_on_execution_device(model):
+        peft_model = peft.get_peft_model(model, config)
+    params = _adapter_params(peft_model, 1)
+    assert params and all(p.device.type == "cpu" for p in params.values())
+    inner = peft_model.base_model.model.model.layers[1].mlp.gate_proj.linear
+    assert inner.base_layer.weight.device.type == "meta"

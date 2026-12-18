@@ -70,13 +70,21 @@ def adapters_on_execution_device(model):
         held = _onload(_offloaded_modules(base))
         if not held:
             return original(self, lora_config, adapter_name, target, *args, **kwargs)
-        before = {n: p.data_ptr() for n, p in base.named_parameters()}
+        # Keyed by (module, name), not dotted path: wrappers (Gemma4 ClippableLinear) rename paths in place.
+        before = [
+            (m, n, p.data_ptr())
+            for m in base.modules()
+            for n, p in m.named_parameters(recurse = False)
+        ]
         try:
             original(self, lora_config, adapter_name, target, *args, **kwargs)
-            after = {n: p.data_ptr() for n, p in base.named_parameters()}
+            rewritten = any(
+                getattr(getattr(m, n, None), "data_ptr", lambda: None)() != ptr
+                for m, n, ptr in before
+            )
         finally:
             release_offloaded(held)
-        if after != before:
+        if rewritten:
             raise ValueError(
                 f"Unsloth: init_lora_weights = {lora_config.init_lora_weights!r} rewrites the base weights of its "
                 "target layers, but this layer is offloaded by the device_map (cpu / disk), so the rewrite would be "
