@@ -219,3 +219,20 @@ def test_off_host_mib_judges_torchao_wrappers_by_their_inner_tensors():
     )
     assert dm._off_host_mib([("transformer", _Holder(on_host))]) == 0
     assert dm._off_host_mib([("transformer", _Holder(on_card))]) == 8
+
+
+@pytest.mark.skipif(
+    not (torch.cuda.is_available() and getattr(torch.version, "hip", None)),
+    reason = "needs a ROCm device",
+)
+def test_real_rocm_weights_on_the_card_are_counted_and_refused(monkeypatch):
+    m = torch.nn.Linear(4096, 4096, bias = False, dtype = torch.bfloat16).to("cuda")
+    pipe = types.SimpleNamespace(components = {"transformer": m})
+    assert dm.is_rocm_torch(torch)
+    assert dm._off_host_mib(dm._setup_oom_retry_modules(pipe)) == 32
+    monkeypatch.delenv(GUARD_ENV, raising = False)
+    monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: 15 * GIB)
+    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: 4 * GIB)
+    assert "Refusing the load" in dm._rocm_setup_oom_host_refusal(pipe)
+    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: 14 * GIB)
+    assert dm._rocm_setup_oom_host_refusal(pipe) is None
