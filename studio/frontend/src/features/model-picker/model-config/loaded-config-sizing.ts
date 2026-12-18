@@ -3,9 +3,8 @@
 
 import type { PerModelConfig } from "./per-model-config";
 
-/** The loaded model's editor config, with the saved context and parallel slots kept where the live
-  load has none: a load this tab did not make (an API client's) leaves them blank, and a Load or
-  Save from that draft would wipe them from the saved row. */
+/** A load this tab did not make (an API client's) has no context or slots; a Load or Save from that
+  draft would wipe them from the saved row. */
 export function withSavedSizing(
   loaded: PerModelConfig,
   saved: PerModelConfig | null,
