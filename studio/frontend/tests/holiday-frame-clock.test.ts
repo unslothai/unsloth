@@ -217,7 +217,14 @@ test("the decorations' infinite CSS animations step with the clock's draws and r
     const glowSets = glow.sets;
     run(500);
     assert.equal(glow.sets, glowSets);
+    const lightSets = lights.sets;
     stop();
+    assert.equal(lights.sets, lightSets + 1);
+    const resumed = Number(lights.currentTime) - 400;
+    assert.ok(
+      resumed > now - start - 1000 / 30 - vsync && resumed <= now - start,
+      `resumed at ${resumed} after ${now - start} ms`,
+    );
     assert.equal(
       lights.playState,
       "running",
