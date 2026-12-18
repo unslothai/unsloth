@@ -12,7 +12,7 @@ use tauri::AppHandle;
 use tauri_plugin_dialog::{DialogExt, FilePath};
 
 use crate::native_intents::{attachment_mime_type, ensure_main_window, open_attachment_file};
-use crate::native_path_policy::stable_path_identity;
+use crate::native_path_policy::{open_file_identity, stable_path_identity};
 
 const TOKEN_TTL: Duration = Duration::from_secs(10 * 60);
 const MAX_FOLDER_FILES: usize = 10_000;
@@ -315,7 +315,7 @@ fn read_picked(entry: &PickedEntry) -> Result<Vec<u8>, String> {
     let metadata = file.metadata().map_err(|_| changed())?;
     if metadata.len() != entry.size
         || modified_ms(&metadata) != entry.modified_ms
-        || stable_path_identity(&entry.path).ok().as_ref() != Some(&entry.identity)
+        || open_file_identity(&file).ok().as_ref() != Some(&entry.identity)
     {
         return Err(changed());
     }
