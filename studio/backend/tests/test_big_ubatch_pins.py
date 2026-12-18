@@ -162,11 +162,10 @@ def test_inkling_slots_price_keys_not_the_mask(ub):
 def test_pinned_flags_per_architecture():
     q = _qwen4()
     assert not q._resident_ubatch_pinned(1)
+    # Qwen4 decodes slower at ub 1024: its pins only widen the ub 512 context.
     q._qsa_compact = True
-    # The compact indexer alone leaves the 2048 plan with less headroom than the 512 one.
-    assert not q._resident_ubatch_pinned(1)
     q._moe_reduce_inplace = True
-    assert q._resident_ubatch_pinned(1)
+    assert not q._resident_ubatch_pinned(1)
     assert _inkling(True)._resident_ubatch_pinned(4)
     assert not _inkling(True)._resident_ubatch_pinned(1)
     assert not _inkling(False)._resident_ubatch_pinned(4)
@@ -246,14 +245,30 @@ def test_a_pinned_raise_never_costs_auto_context(
     assert _ctx(cmd) >= _ctx(today), (raise_cost_mib, _ctx(cmd), _ctx(today), cmd)
 
 
-def test_the_compact_indexer_alone_keeps_512(
-    tmp_path, _inkling_host, _inkling_log, _discrete_linux_host, monkeypatch
+@pytest.mark.parametrize("moe_inplace", [False, True])
+def test_a_pinned_qwen4_keeps_512(
+    tmp_path, _inkling_host, _inkling_log, _discrete_linux_host, monkeypatch, moe_inplace
 ):
     _proven_cards(monkeypatch, set())
-    _compact_build(monkeypatch, on = True, moe_inplace = False)
-    backend, cmd = _auto_qwen4(tmp_path)
-    assert backend._qsa_compact and not backend._moe_reduce_inplace
+    _compact_build(monkeypatch, on = True, moe_inplace = moe_inplace)
+    backend, cmd = _auto_qwen4(tmp_path, raise_cost_mib = 32)
+    assert backend._qsa_compact and backend._moe_reduce_inplace is moe_inplace
     assert _ubatch_values(cmd) == [], cmd
+
+
+def test_a_spilled_qwen4_plans_as_today(
+    tmp_path, _inkling_host, _inkling_log, _discrete_linux_host, monkeypatch
+):
+    # Experts in host RAM: the compact indexer's context would take VRAM from the expert cache.
+    _proven_cards(monkeypatch, set())
+    _compact_build(monkeypatch, on = False)
+    (tmp_path / "off").mkdir()
+    _backend, today = _auto_qwen4(tmp_path / "off", size_gib = 60)
+    _compact_build(monkeypatch, on = True)
+    (tmp_path / "on").mkdir()
+    backend, cmd = _auto_qwen4(tmp_path / "on", size_gib = 60)
+    assert not backend._qsa_compact and not backend._moe_reduce_inplace
+    assert _ctx(cmd) == _ctx(today), (cmd, today)
 
 
 @pytest.mark.parametrize(

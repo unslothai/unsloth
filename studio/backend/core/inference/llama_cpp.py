@@ -27955,14 +27955,14 @@ class LlamaCppBackend:
                 setattr(self, name, value)
 
     def _resident_ubatch_pinned(self, n_parallel: int) -> bool:
-        """Whether big-ubatch pins keep this model's ub-scaled context term flat: Qwen4's compact QSA
-        indexer with the in-place MoE reduction (without it the 2048 plan has less headroom than the 512
-        one on a 5090), or Inkling 2's slots without the full-attention KQ mask."""
+        """Whether a big-ubatch pin lets the resident raise run without the row lists: Inkling 2's
+        slots without the full-attention KQ mask."""
         arch = getattr(self, "_architecture", None)
         if arch == "qwen4exp":
-            return bool(getattr(self, "_qsa_compact", False)) and bool(
-                getattr(self, "_moe_reduce_inplace", False)
-            )
+            # Decode first: on a 5090 the Qwen4 Q4 plan at ub 1024 decoded 2.5% slower at 16K and
+            # 8.4% slower in chat (the pins alone at ub 512 decode as today), so the pins only
+            # widen the ub 512 context here.
+            return False
         if arch in _INKLING2_ARCHS:
             return int(n_parallel) > 1 and getattr(self, "_inkling2_seqs", False)
         return False
@@ -38703,6 +38703,21 @@ class LlamaCppBackend:
                         + _soft_overhead
                         + _shared_pool_mmproj
                     )
+                    # Qwen4 spilling experts to host RAM keeps today's plan: the compact indexer's
+                    # context there takes VRAM from the expert cache.
+                    if (
+                        getattr(self, "_qsa_compact", False)
+                        and sum(
+                            max(0.0, _gpu_usable(g, _pin_fraction))
+                            for g in gpus
+                            if total_by_idx.get(g[0], 0) > 0
+                        )
+                        * 1024
+                        * 1024
+                        < model_size_fit
+                    ):
+                        self._qsa_compact = False
+                        self._moe_reduce_inplace = False
                     # A MoE whose weights cannot all sit on the discrete GPUs spills its experts to
                     # host RAM: a default count serves _MOE_SPILL_DEFAULT_SLOTS, cut before the context
                     # walk so the plan is the one Studio makes for that count; a chosen count stays.
@@ -42248,10 +42263,32 @@ class LlamaCppBackend:
                                     _res_kept = True
                                     break
                                 if not _res_kept:
-                                    # Nothing fits at today's context: the pinned 512 plan stays.
+                                    # Nothing fits at today's context: today's plan, without the pins
+                                    # (Inkling's keys cost 1.4-2.1% prompt speed at ub 512 on a 4090).
                                     n_ubatch = _res_target
                                     _effective_ubatch = _ubatch_for_slots(n_parallel)
                                     _res_fits = False
+                                    if self._inkling2_seqs:
+                                        self._inkling2_seqs = False
+                                        # Today's context: the largest the unpinned pricing fits in
+                                        # the GPU budget, never above the pinned plan's.
+                                        _effective_ubatch = _pre_raise[2]
+                                        _res_budget_now = _pool_budget_mib(_res_on, _pin_fraction)
+                                        _lo_i = _res_today_ctx // _res_step
+                                        _hi_i = effective_ctx // _res_step + 1
+                                        while _hi_i - _lo_i > 1:
+                                            _mid = (_lo_i + _hi_i) // 2
+                                            if (
+                                                _res_footprint_mib(0, _mid * _res_step)
+                                                <= _res_budget_now
+                                            ):
+                                                _lo_i = _mid
+                                            else:
+                                                _hi_i = _mid
+                                        effective_ctx = min(
+                                            effective_ctx, max(_res_today_ctx, _lo_i * _res_step)
+                                        )
+                                        _effective_ubatch = _ubatch_for_slots(n_parallel)
                                 _res_lo = None
                             if _res_lo is not None:
                                 _lo_i, _hi_i = -(-_res_lo // _res_step), effective_ctx // _res_step
