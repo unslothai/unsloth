@@ -159,7 +159,8 @@ function LocalConnection({ item, adding, needsClient, onConnect }: {
           setConfirming(true);
           return;
         }
-        onConnect(id.trim() || undefined, secret || undefined);
+        if (item.auth === "oauth") onConnect(id.trim() || undefined, secret || undefined);
+        else onConnect();
         setSecret("");
       }}
     >
@@ -196,21 +197,23 @@ function LocalConnection({ item, adding, needsClient, onConnect }: {
           </AlertDialogContent>
         </AlertDialog>
       )}
-      <details className="w-full text-xs" open={needsClient || undefined} hidden={item.auth !== "oauth"}>
-        <summary className="cursor-pointer">OAuth client settings</summary>
-        <p className="my-2">
-          {needsClient && "Create an OAuth app or use an existing client. "}
-          Register this callback with the provider before connecting.
-          <code className="block select-all break-all" data-connector-callback>{connectorCallbackUrl()}</code>
-        </p>
-        <div className="flex flex-wrap gap-2">
-          <Input aria-label="Client ID" placeholder="Client ID" autoComplete="off" required={needsClient}
-            value={id} onChange={(event) => setId(event.target.value)} />
-          <Input aria-label="Client secret" type="password" autoComplete="new-password"
-            placeholder={t("settings.connectors.secret")} required={item.needs_secret}
-            value={secret} onChange={(event) => setSecret(event.target.value)} />
-        </div>
-      </details>
+      {item.auth === "oauth" && (
+        <details className="w-full text-xs" open={needsClient || undefined}>
+          <summary className="cursor-pointer">OAuth client settings</summary>
+          <p className="my-2">
+            {needsClient && "Create an OAuth app or use an existing client. "}
+            Register this callback with the provider before connecting.
+            <code className="block select-all break-all" data-connector-callback>{connectorCallbackUrl()}</code>
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Input aria-label="Client ID" placeholder="Client ID" autoComplete="off" required={needsClient}
+              value={id} onChange={(event) => setId(event.target.value)} />
+            <Input aria-label="Client secret" type="password" autoComplete="new-password"
+              placeholder={t("settings.connectors.secret")} required={item.needs_secret}
+              value={secret} onChange={(event) => setSecret(event.target.value)} />
+          </div>
+        </details>
+      )}
     </form>
   );
 }
@@ -634,7 +637,8 @@ export function ConnectorsPage() {
     });
   }
 
-  const localKey = (item: LocalServer) => `local:${item.source}:${item.name}`;
+  // A rescan can give the same source and name a different server or authentication method.
+  const localKey = (item: LocalServer) => `local:${item.source}:${item.name}:${item.revision}`;
 
   async function addLocal(item: LocalServer, clientId?: string, secret?: string) {
     const bring = async () => {
@@ -1085,7 +1089,7 @@ export function ConnectorsPage() {
                   key={item.replacement ?? item.revision}
                   item={item}
                   adding={adding}
-                  needsClient={Boolean(item.needs_client || state?.needsClient)}
+                  needsClient={item.auth === "oauth" && Boolean(item.needs_client || state?.needsClient)}
                   onConnect={(id, secret) => void addLocal(item, id, secret)}
                 />
               );
