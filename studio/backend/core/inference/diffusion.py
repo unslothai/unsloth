@@ -5177,6 +5177,7 @@ def _rocm_hosted_int8_route_reason(
     W8A8 quantise at load). Never raises."""
     try:
         from .diffusion_rocm_hosted_int8 import (
+            rocm_image_hosted_int8_auto_enabled,
             rocm_image_hosted_int8_enabled,
             rocm_image_hosted_int8_family_ok,
             rocm_image_hosted_int8_reason,
@@ -5194,9 +5195,13 @@ def _rocm_hosted_int8_route_reason(
         if _memory_request_forces_offload(memory_mode, cpu_offload):
             return None
         if auto:
-            # AUTO reads the same hosted file an explicit int8 pick reads, on the compiled tier only, and only for the
-            # rows measured with that file on gfx1151 (the Qwen rows keep their own AUTO build).
-            if getattr(fam, "name", None) not in RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY:
+            # AUTO reads the same hosted file an explicit int8 pick reads, on the compiled tier only, for measured
+            # rdna_auto_w8a8 families on gfx1151 (rocm_image_hosted_int8_reason enforces ROCM_IMAGE_HOSTED_INT8_ARCHS
+            # and hosted ConvRot availability; UNSLOTH_ROCM_IMAGE_HOSTED_INT8_AUTO=0 keeps arch-free rows at-load).
+            if (
+                getattr(fam, "name", None) not in RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY
+                and not rocm_image_hosted_int8_auto_enabled()
+            ):
                 return None
             if speed_mode is not None and normalize_speed_mode(speed_mode) not in (
                 SPEED_DEFAULT,
@@ -9937,8 +9942,11 @@ class DiffusionBackend:
             logger.info(
                 "diffusion.denoiser_prequant: %s on this ROCm GPU reads the hosted int8 "
                 "ConvRot checkpoint as native W8A8 Linears instead of quantising the dense denoiser shards "
-                "(UNSLOTH_ROCM_IMAGE_HOSTED_INT8=0 keeps the dense shards)",
+                "(%s=0 keeps the dense shards)",
                 "an explicit int8 pick" if raw is not None else "AUTO's int8 W8A8 pick",
+                "UNSLOTH_ROCM_IMAGE_HOSTED_INT8"
+                if raw is not None
+                else "UNSLOTH_ROCM_IMAGE_HOSTED_INT8_AUTO",
             )
             return TQ_INT8
         except Exception as exc:  # noqa: BLE001 -- an unanswerable probe keeps the released shards
