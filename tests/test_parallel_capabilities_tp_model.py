@@ -56,7 +56,7 @@ def test_gpt_oss_under_tp_is_refused_by_the_registry_before_weights_load(tp, pp)
 
 
 def _tiny_gpt_oss():
-    """Random local weights: from_pretrained(GPT_OSS) resolves mxfp4 kernels via the Hub, which 429'd CI."""
+    """Not from_pretrained(GPT_OSS): it resolves mxfp4 kernels via the Hub, which 429'd CI."""
     from transformers import AutoModelForCausalLM, GptOssConfig
 
     config = GptOssConfig(
