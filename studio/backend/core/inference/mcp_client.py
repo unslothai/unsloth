@@ -3563,6 +3563,18 @@ def call_tool_sync(
             config_check = config_check,
         )
 
+    from core.inference.mcp_connectors import (
+        describe_search_page,
+        drive_page_scope,
+        resolve_drive_page,
+    )
+
+    page_scope = drive_page_scope(url, name, args, scope, oauth) if use_oauth else None
+    if page_scope:
+        args = resolve_drive_page(page_scope, args)
+        if args is None:
+            return "Error: This Drive page token is unavailable. Start the listing again."
+
     async def _one_shot() -> Any:
         connection = _client(url, headers, use_oauth, **oauth)
         if use_oauth and oauth.get("oauth_scopes") and google_approval is not None:
@@ -3630,9 +3642,9 @@ def call_tool_sync(
     body = _flatten_result(result, ui_resource_uri)
     if getattr(result, "is_error", False) or body.startswith("Error:"):
         return body
-    from core.inference.mcp_connectors import describe_search_page
-
-    return describe_search_page(url, name, getattr(result, "structured_content", None), body)
+    return describe_search_page(
+        url, name, getattr(result, "structured_content", None), body, page_scope
+    )
 
 
 UNREACHABLE_SERVER = "the MCP server is not reachable (nothing answered the connection)"

@@ -15490,6 +15490,15 @@ def _mcp_specs_for_server(server: dict, mcp_tools: list[dict]) -> list[dict]:
         description = tool.get("description") or ""
         if server.get("builtin_id") == "unreal" and raw_name == "call_tool":
             description = description.rstrip() + "\n" + UNREAL_CALL_GUIDE.strip()
+        if server.get("connector_id") == "google-drive" and raw_name in (
+            "list_recent_files",
+            "search_files",
+        ):
+            description += (
+                "\nRequest one page at a time. Omit pageToken on the first call, then wait for "
+                "its result. Copy nextPageToken exactly into pageToken on the next call. "
+                "Never request pages in parallel or use placeholder tokens."
+            )
         if name.split("__", 2)[2] != raw_name:
             _MCP_TOOL_ALIASES[name] = raw_name
             # The alias is the only name the model may emit; the description carries the real name.

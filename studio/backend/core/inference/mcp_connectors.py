@@ -8,7 +8,9 @@ import json
 import os
 import secrets
 import sys
+import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any, Optional
@@ -347,8 +349,48 @@ _DRAFT_WRITES = frozenset({"create_draft", "update_draft"})
 _DRAFT_TOOLS = _DRAFT_WRITES | {"list_drafts", "get_draft"}
 
 
-def describe_search_page(url: str, tool: str, structured: Any, body: str) -> str:
-    """Give chat an exact page count before truncation, leaving the provider payload intact."""
+# Drive tokens can be hundreds of characters. Keep the original out of
+# model-generated arguments and resolve a short reference only for the
+# same conversation, user, OAuth grant and listing. Never persist tokens.
+_drive_pages = deque(maxlen = 128)
+_drive_pages_lock = threading.Lock()
+_DRIVE_PAGE_PREFIX = "studio-page-"
+
+
+def drive_page_scope(url, tool, args, scope, oauth):
+    if (
+        url == _BY_ID["google-drive"].url
+        and tool in ("search_files", "list_recent_files")
+        and scope
+        and oauth.get("oauth_session")
+        and oauth.get("oauth_scopes")
+    ):
+        return (_account(), scope, oauth["oauth_session"], tool, args.get("query"))
+    return None
+
+
+def _remember_drive_page(scope, token: str) -> str:
+    ref = _DRIVE_PAGE_PREFIX + secrets.token_hex(5)
+    with _drive_pages_lock:
+        _drive_pages.append((scope, ref, token, time.monotonic() + 900))
+    return ref
+
+
+def resolve_drive_page(scope, args: dict) -> Optional[dict]:
+    ref = args.get("pageToken")
+    if not isinstance(ref, str) or not ref.startswith(_DRIVE_PAGE_PREFIX):
+        return args
+    with _drive_pages_lock:
+        for owner, key, token, expiry in reversed(_drive_pages):
+            if key == ref and owner == scope and time.monotonic() < expiry:
+                return {**args, "pageToken": token}
+    return None
+
+
+def describe_search_page(
+    url: str, tool: str, structured: Any, body: str, page_scope = None
+) -> str:
+    """Keep page counts and Drive continuation tokens ahead of long file metadata."""
     if url == _BY_ID["google-drive"].url and tool in ("search_files", "list_recent_files"):
         provider, key, noun = "Google Drive", "files", "file"
     elif url == _BY_ID["notion"].url and tool == "notion-search":
@@ -356,11 +398,14 @@ def describe_search_page(url: str, tool: str, structured: Any, body: str) -> str
     else:
         return body
 
-    if structured is None:
+    parsed = None
+    if structured is None or key == "files":
         try:
-            structured = json.loads(body)
+            parsed = json.loads(body)
         except (ValueError, RecursionError):
-            return body
+            pass
+        if structured is None:
+            structured = parsed
     if not isinstance(structured, dict) or "error" in structured:
         return body
     items = structured.get(key)
@@ -370,8 +415,22 @@ def describe_search_page(url: str, tool: str, structured: Any, body: str) -> str
         items = []
     if not isinstance(items, list):
         return body
+    # Drive puts the token after the files. Move it only in a plain JSON
+    # response, without duplicating it or dropping other content blocks.
+    hint = ""
+    if key == "files" and isinstance(parsed, dict) and "error" not in parsed:
+        token = parsed.get("nextPageToken")
+        if isinstance(token, str) and token:
+            page = {"nextPageToken": token, **parsed}
+            if page_scope and 32 < len(token) <= 8192:
+                page["nextPageToken"] = _remember_drive_page(page_scope, token)
+            body = json.dumps(page, ensure_ascii = False, separators = (",", ":"))
+            hint = (
+                " More files are available. If this page is cut off, retry it with a smaller "
+                "pageSize before using nextPageToken as pageToken."
+            )
     count = len(items)
-    return f"{provider} returned {count} {noun}{'' if count == 1 else 's'} on this page.\n{body}"
+    return f"{provider} returned {count} {noun}{'' if count == 1 else 's'} on this page.{hint}\n{body}"
 
 
 def google_connector(url: str) -> Optional[Connector]:
