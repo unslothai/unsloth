@@ -102,4 +102,4 @@ def test_other_families_are_untouched():
 def test_generate_passes_rows_alone_only_for_several_jobs():
     import inspect
     src = inspect.getsource(D.DiffusionBackend.generate)
-    assert "rows_alone = len(jobs) > 1 and self._flux3_rows_alone(state)" in src
+    assert "rows_alone = len(jobs) > 1 and self._flux3_rows_alone(state, guidance)" in src

@@ -1029,6 +1029,34 @@ class TrainingStartRequest(BaseModel):
             "is slower per step; Unsloth ignores it on other GPUs and loads. Off by default"
         ),
     )
+    block_cuda_graphs: Literal["auto", "on", "off"] = Field(
+        "auto",
+        description = (
+            "CUDA graphs for compiled decoder blocks during training (UNSLOTH_BLOCK_CUDAGRAPHS). 'auto' "
+            "leaves it to Unsloth (graphs turn on per run where they were measured faster), 'on' forces "
+            "them, 'off' keeps compiled blocks without graphs"
+        ),
+    )
+    label_smoothing_factor: Optional[float] = Field(
+        None,
+        ge = 0,
+        lt = 1,
+        allow_inf_nan = False,
+        description = (
+            "Label smoothing epsilon for the supervised loss (TrainingArguments.label_smoothing_factor). "
+            "Unsloth applies it through its fused cross entropy. Unset or 0 is off"
+        ),
+    )
+    neftune_noise_alpha: Optional[float] = Field(
+        None,
+        ge = 0,
+        le = 100,
+        allow_inf_nan = False,
+        description = (
+            "NEFTune: scale of the uniform noise added to input embeddings while training "
+            "(TrainingArguments.neftune_noise_alpha; 5 is the paper's usual value). Unset or 0 is off"
+        ),
+    )
     use_rslora: bool = Field(False, description = "Use RSLoRA")
     use_loftq: bool = Field(False, description = "Use LoftQ")
     use_dora: bool = Field(False, description = "Use DoRA")

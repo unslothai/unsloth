@@ -30,7 +30,7 @@ export {
   type McpServerConfig,
   type McpServerToolInfo,
 } from "./api/mcp-servers-api";
-export { subscribeToMcpServerMutationSettlements, trackMcpServerMutation } from "./api/mcp-server-mutation-tracker";
+export { broadcastMcpServerChange, subscribeToMcpServerMutationSettlements, trackMcpServerMutation } from "./api/mcp-server-mutation-tracker";
 export { ConnectionStatusLine } from "./connection-row";
 export { argumentsAreBlank, looksLikeCommandLine } from "./mcp-server-form";
 export {
@@ -39,7 +39,10 @@ export {
   prefetchChatPage,
 } from "./load-chat-page";
 export { useMcpServersDialogStore } from "./stores/mcp-servers-dialog-store";
-export { isRenderableRenderHtmlToolPart } from "./artifacts/html-fences";
+export {
+  isHeldRenderHtmlToolPart,
+  isRenderableRenderHtmlToolPart,
+} from "./artifacts/html-fences";
 export {
   browseFolders,
   ChatThreadDeletedError,

@@ -216,6 +216,20 @@ def test_numeric_match_reads_gsm8k_answers_and_tolerates_formatting():
     assert _score({"type": "numeric_match", "tolerance": 0.001}, completions, answers)[2] == 1.0
 
 
+def test_numeric_match_reads_a_minus_sign_before_a_currency_sign_or_as_u2212():
+    spec = {"type": "numeric_match"}
+    completions = ["The balance is -$5.", "-$1,250.50", "\u22125", "-\u20ac3", "$3-$5", "-$5"]
+    answers = ["-5", "-1250.5", "-5", "-3", "5", "5"]
+    assert _score(spec, completions, answers) == [1.0, 1.0, 1.0, 1.0, 1.0, 0.0]
+
+
+def test_numeric_match_keeps_a_spaced_minus_before_a_currency_sign_positive():
+    spec = {"type": "numeric_match"}
+    completions = ["Answer:\n- $5", "$8 - $5", "$3 -$5", "10 -$5", "-$5", "\u2212$5"]
+    answers = ["5", "5", "5", "5", "5", "5"]
+    assert _score(spec, completions, answers) == [1.0, 1.0, 1.0, 1.0, 0.0, 0.0]
+
+
 def test_exact_match_normalizes_case_space_and_markers():
     completions = ["<answer> Paris </answer>", "\\boxed{x^2}", "paris", "PARIS"]
     answers = ["paris", "x^2", "Paris.", "Paris"]
@@ -393,6 +407,29 @@ def test_an_earlier_assistant_turn_is_history_not_the_answer():
     assert [m["content"] for m in mapped[0]["prompt"]] == ["1+1?", "2", "3+3?"]
 
 
+def test_capitalized_roles_are_read_like_lowercase_ones():
+    grpo = _grpo_module()
+    ds = _dataset(
+        [
+            {
+                "messages": [
+                    {"role": "System", "content": "Be brief."},
+                    {"role": "User", "content": "Capital of France?"},
+                    {"role": "Assistant", "content": "Paris"},
+                ]
+            }
+        ]
+    )
+    mapped, _, _ = grpo.build_prompt_dataset(
+        ds, system_prompt = "Think first.", rewards = [{"type": "exact_match"}]
+    )
+    assert mapped[0]["prompt"] == [
+        {"role": "system", "content": "Be brief."},
+        {"role": "user", "content": "Capital of France?"},
+    ]
+    assert mapped[0]["answer"] == "Paris"
+
+
 def test_missing_columns_fail_clearly():
     grpo = _grpo_module()
     ds = _dataset([{"text": "hello"}])
@@ -436,6 +473,14 @@ def test_total_steps_count_every_generation():
     assert grpo.total_grpo_steps(100, 4, 2, 4, 1, 0) == 50
     assert grpo.total_grpo_steps(100, 4, 2, 4, 2, 0) == 100
     assert grpo.total_grpo_steps(100, 4, 2, 4, 1, 7) == 7
+
+
+def test_total_steps_drop_the_partial_last_prompt_batch_like_trl():
+    grpo = _grpo_module()
+    assert grpo.total_grpo_steps(11, 4, 2, 4, 1, 0) == 5
+    assert grpo.total_grpo_steps(11, 4, 2, 4, 2, 0) == 10
+    assert grpo.total_grpo_steps(7473, 4, 2, 4, 1, 0) == 3736
+    assert grpo.total_grpo_steps(1, 4, 2, 4, 1, 0) == 1
 
 
 def test_rl_metrics_from_logs():
@@ -799,10 +844,15 @@ def _grpo_trainer_harness(monkeypatch, tmp_path):
         def __init__(self, **kwargs):
             recorded["config"] = kwargs
             self.__dict__.update(kwargs)
+            if (
+                self.per_device_train_batch_size * self.gradient_accumulation_steps
+            ) % self.num_generations:
+                self.per_device_train_batch_size = self.num_generations
 
     class FakeTrainer:
         def __init__(self, **kwargs):
             recorded["trainer"] = kwargs
+            self.args = kwargs["args"]
             self.callbacks = []
 
         def add_callback(self, callback):
@@ -930,6 +980,24 @@ def test_train_grpo_builds_unsloth_grpo_with_the_built_in_rewards(monkeypatch, t
     assert recorded["scores"] == [[1.0], [1.0]]
     assert finalized == [(str(tmp_path), "GRPO")]
     assert any(p.get("total_steps") == 3 for p in host.progress)
+    assert not any(p.get("error") for p in host.progress)
+
+
+def test_train_grpo_counts_steps_with_the_batch_unsloth_runs(monkeypatch, tmp_path):
+    host, dataset, recorded, _ = _grpo_trainer_harness(monkeypatch, tmp_path)
+    host._train_grpo(
+        {"dataset": dataset},
+        grpo = _request().grpo.model_dump(),
+        output_dir = str(tmp_path),
+        num_epochs = 1,
+        batch_size = 2,
+        gradient_accumulation_steps = 3,
+        max_steps = 0,
+        max_seq_length = 1024,
+        resume_from_checkpoint = None,
+    )
+    assert recorded["config"]["per_device_train_batch_size"] == 2
+    assert [p["total_steps"] for p in host.progress if "total_steps" in p] == [2]
     assert not any(p.get("error") for p in host.progress)
 
 

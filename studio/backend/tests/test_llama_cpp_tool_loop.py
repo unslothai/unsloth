@@ -3240,6 +3240,8 @@ def test_confirm_tool_calls_deny_skips_gguf_tool_and_retry_can_execute(monkeypat
     ends = [event for event in events if event.get("type") == "tool_end"]
     assert len(starts) == 2
     assert [event["result"] for event in ends] == [TOOL_REJECTED_MESSAGE, "OK"]
+    assert ends[0]["provenance"]["approval_outcome"] == "denied"
+    assert "approval_outcome" not in ends[1]["provenance"]
     assert calls == [("python", {"code": "print(1)"})]
     assert [payload.get("tool_choice") for payload in payloads] == ["required", "auto", "auto"]
 

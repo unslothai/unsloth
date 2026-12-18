@@ -353,12 +353,15 @@ def test_planner_keeps_auto_off_the_hosted_file_off_gfx1151(planner_host, monkey
     assert _seed(planner, raw = None) is None
 
 
-def test_auto_route_takes_only_the_gfx1151_measured_rows(eligible):
+def test_auto_route_takes_only_the_gfx1151_measured_rows(eligible, monkeypatch):
     args = dict(kind = "pipeline", speed_mode = None, memory_mode = None, cpu_offload = False)
     assert D._rocm_hosted_int8_route_reason(_fam(), GPU_BF16, None, **args) is not None
     assert D._rocm_hosted_int8_route_reason(_fam(), GPU_BF16, "auto", **args) is not None
-    # Qwen-Image 2.1 has an arch-free AUTO row and a hosted file: AUTO keeps its own build
+    # Qwen-Image 2.1 has an rdna_auto_w8a8 row and a hosted ConvRot file: AUTO seeds it on gfx1151 unless switched off.
+    assert D._rocm_hosted_int8_route_reason(_fam(QWEN21), GPU_BF16, None, **args) is not None
+    monkeypatch.setenv("UNSLOTH_ROCM_IMAGE_HOSTED_INT8_AUTO", "0")
     assert D._rocm_hosted_int8_route_reason(_fam(QWEN21), GPU_BF16, None, **args) is None
+    monkeypatch.delenv("UNSLOTH_ROCM_IMAGE_HOSTED_INT8_AUTO", raising = False)
     for off in (dict(speed_mode = "off"), dict(speed_mode = "eager"), dict(memory_mode = "low_vram")):
         assert D._rocm_hosted_int8_route_reason(_fam(), GPU_BF16, None, **{**args, **off}) is None
 

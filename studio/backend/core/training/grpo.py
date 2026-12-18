@@ -103,6 +103,9 @@ def _last_line(text: str) -> Optional[str]:
 
 
 _NUMBER = _re.compile(r"-?\d[\d,]*(?:\.\d+)?(?:[eE][-+]?\d+)?|-?\.\d+")
+# A minus written right before the currency sign ("-$5"), unless it joins two numbers ("$3-$5", "$3 -$5").
+# A spaced "- $5" is a list bullet or a subtraction ("$8 - $5"), so it stays positive.
+_MINUS_BEFORE_CURRENCY = _re.compile(r"(?<![\w.,])-[$\u20ac\u00a3\u00a5]\s*$")
 
 
 def _last_number_text(text: str) -> Optional[str]:
@@ -186,6 +189,10 @@ def parse_number(value: Any) -> Optional[float]:
         number = float(last.group().replace(",", ""))
     except ValueError:
         return None
+    if not last.group().startswith("-"):
+        sign = _MINUS_BEFORE_CURRENCY.search(text[: last.start()])
+        if sign and not text[: sign.start()].rstrip()[-1:].isdigit():
+            number = -number
     return number if math.isfinite(number) else None
 
 
@@ -465,7 +472,7 @@ def prompt_messages(value: Any, system_prompt: Optional[str]) -> list[dict]:
     if isinstance(value, (list, tuple)) and value and all(isinstance(m, dict) for m in value):
         messages = [
             {
-                "role": str(m.get("role") or m.get("from") or "user"),
+                "role": str(m.get("role") or m.get("from") or "user").strip().lower(),
                 "content": _content_text(m.get("content", m.get("value"))),
             }
             for m in value
@@ -494,8 +501,10 @@ def _final_assistant(value: Any) -> Optional[str]:
     assistant reply stays prompt history, not the answer."""
     if isinstance(value, (list, tuple)) and value:
         m = value[-1]
-        if isinstance(m, dict) and (m.get("role") or m.get("from")) in ("assistant", "gpt"):
-            return _content_text(m.get("content", m.get("value")))
+        if isinstance(m, dict):
+            role = str(m.get("role") or m.get("from") or "").strip().lower()
+            if role in ("assistant", "gpt"):
+                return _content_text(m.get("content", m.get("value")))
     return None
 
 
@@ -621,11 +630,12 @@ def total_grpo_steps(
     epochs: float,
     max_steps: int,
 ) -> int:
-    """Each prompt is sampled num_generations times; one optimizer step takes batch_size * grad_accum completions."""
+    """TRL's sampler drops a last batch smaller than one step, so the epoch length rounds down."""
     if max_steps and max_steps > 0:
         return int(max_steps)
     per_step = max(1, int(batch_size) * int(grad_accum))
-    per_epoch = math.ceil(max(0, int(num_prompts)) * max(1, int(num_generations)) / per_step)
+    prompts_per_step = max(1, per_step // max(1, int(num_generations)))
+    per_epoch = max(1, max(0, int(num_prompts)) // prompts_per_step)
     return max(1, math.ceil(per_epoch * float(epochs or 1)))
 
 

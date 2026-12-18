@@ -2441,6 +2441,9 @@ def test_read_gguf_metadata_captures_kv_lora_rank(tmp_path):
         extra_uint32 = {
             "glm-dsa.block_count": 4,
             "glm-dsa.attention.kv_lora_rank": 512,
+            # Both MLA head lengths must be present: since #24377 a rank alone is priced as plain K/V.
+            "glm-dsa.attention.key_length_mla": 192,
+            "glm-dsa.attention.value_length_mla": 128,
         },
     )
     backend = LlamaCppBackend()
