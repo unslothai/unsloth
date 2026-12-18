@@ -10,7 +10,7 @@ import {
   TrashIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactElement, type ReactNode, Suspense, isValidElement, lazy, useCallback, useEffect, useState } from "react";
+import { type ReactElement, type ReactNode, Suspense, isValidElement, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
 import { HEADER_ICON_BUTTON } from "@/components/media-page-link";
@@ -269,7 +269,7 @@ export function ClawSidePanel(): ReactElement {
           />
         </Tabs>
       </div>
-      <div className="relative flex min-h-0 flex-1 flex-col overflow-y-auto">
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-y-auto" data-claw-panel-scroll="">
         <div aria-hidden={true} className="pointer-events-none sticky top-0 z-10 -mb-6 h-6 shrink-0 bg-gradient-to-b from-background to-transparent" />
         {tab === "activity" ? (
           <ActivityList filter={filter} />
@@ -546,14 +546,61 @@ function ConversationList(): ReactElement {
   const { conversation, openConversation } = useClawView();
   const [items, setItems] = useState<ClawConversation[] | null>(null);
   const [failed, setFailed] = useState(false);
+  // The generation travels with the cursor, so a page asked for while the list refetches is dropped.
+  const [nextPage, setNextPage] = useState<{ cursor: string; ticket: number } | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [moreFailed, setMoreFailed] = useState(false);
+  const [sentinel, setSentinel] = useState<HTMLDivElement | null>(null);
+  const generation = useRef(0);
   const [deleting, setDeleting] = useState<ClawConversation | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new current conversation is the refetch trigger.
   useEffect(() => {
+    const ticket = ++generation.current;
     listClawConversations().then(
-      (result) => setItems(result.items),
-      () => setFailed(true),
+      (result) => {
+        if (ticket !== generation.current) return;
+        setItems(result.items);
+        setNextPage(result.next_cursor ? { cursor: result.next_cursor, ticket } : null);
+        setFailed(false);
+        setMoreFailed(false);
+        setLoadingMore(false);
+      },
+      () => {
+        if (ticket === generation.current) setFailed(true);
+      },
     );
   }, [current]);
+  // A new observer after each page: one does not fire again while the end stays in view.
+  useEffect(() => {
+    if (!sentinel || !nextPage || loadingMore || moreFailed) return;
+    const { cursor, ticket } = nextPage;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        observer.disconnect();
+        setLoadingMore(true);
+        listClawConversations(cursor).then(
+          (result) => {
+            if (ticket !== generation.current) return;
+            setItems((previous) => {
+              const seen = new Set((previous ?? []).map((item) => item.thread_id));
+              return [...(previous ?? []), ...result.items.filter((item) => !seen.has(item.thread_id))];
+            });
+            setNextPage(result.next_cursor ? { cursor: result.next_cursor, ticket } : null);
+            setLoadingMore(false);
+          },
+          () => {
+            if (ticket !== generation.current) return;
+            setMoreFailed(true);
+            setLoadingMore(false);
+          },
+        );
+      },
+      { root: sentinel.closest("[data-claw-panel-scroll]"), rootMargin: "0px 0px 200px 0px" },
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [sentinel, nextPage, loadingMore, moreFailed]);
   const shown = conversation ?? current;
   const confirmDelete = () => {
     const target = deleting;
@@ -561,6 +608,7 @@ function ConversationList(): ReactElement {
     if (!target) return;
     deleteClawConversation(target.thread_id).then(
       () => {
+        // The cursor is the last loaded row's own key, so a row taken out does not move later pages.
         setItems((previous) => previous?.filter((item) => item.thread_id !== target.thread_id) ?? null);
         if (conversation === target.thread_id) openConversation(null);
       },
@@ -606,6 +654,23 @@ function ConversationList(): ReactElement {
           );
         })}
       </div>
+      {nextPage && !moreFailed ? (
+        <div ref={setSentinel} aria-hidden={true} className="flex justify-center">
+          {loadingMore ? <Spinner className="my-3 size-4" /> : <span className="h-px" />}
+        </div>
+      ) : null}
+      {moreFailed ? (
+        <p className="flex items-center justify-center gap-2 px-5 py-3 text-ui-13 text-muted-foreground">
+          {t("claw.conversations.loadFailed")}
+          <button
+            type="button"
+            onClick={() => setMoreFailed(false)}
+            className="cursor-pointer font-medium text-foreground hover:underline"
+          >
+            {t("picker.retry")}
+          </button>
+        </p>
+      ) : null}
       <ConfirmDestructiveDialog
         open={deleting !== null}
         onOpenChange={(next) => (next ? undefined : setDeleting(null))}
