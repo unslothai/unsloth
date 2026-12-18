@@ -234,6 +234,7 @@ def _optimizer_overrides(training_args) -> dict:
 
 
 def _regularization_overrides(training_args) -> dict:
+    """label_smoothing_factor / neftune_noise_alpha for supervised trainers; unset and 0 both mean off."""
     keys = ("label_smoothing_factor", "neftune_noise_alpha")
     return {k: float(training_args[k]) for k in keys if training_args.get(k)}
 
