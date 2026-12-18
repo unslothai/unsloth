@@ -809,8 +809,6 @@ def _fused_apply_ok(device, targets):
     )
 
 
-# Eager stacks of LoRA-sized weights (below the fused apply's size floor): views of the stack in one unbind, and the
-# update cast once to the weight dtype so the foreach add stays one multi-tensor kernel. UNSLOTH_MUON_STACK_APPLY=0 off.
 _STACK_APPLY_ENV = "UNSLOTH_MUON_STACK_APPLY"
 _STACK_APPLY_MAX_BYTES = 64 << 20
 _STACK_APPLY_CALLS = {"cast": 0, "unbind": 0}
@@ -824,7 +822,6 @@ def _stack_apply_on():
 
 
 def _stack_views(X, chunk, m, n):
-    """Per-entry views of a (count, m, n) stack, in chunk order: whole 2-D entries in one unbind."""
     if X.size(0) == len(chunk) and _stack_apply_on() and all(g.ndim == 2 for _, g, *_ in chunk):
         _STACK_APPLY_CALLS["unbind"] += 1
         return X.unbind(0)
@@ -848,8 +845,7 @@ def _stack_cast_ok(chunk, O, device, sr_steps):
     ):
         return False
     dtype = chunk[0][0].dtype
-    # Widening casts only (bfloat16 or float16 into float32): a narrowing or bfloat16 to float16 cast rounds the update
-    # before the add, which the per-weight path does in float32.
+    # Widening casts only: a narrowing (or bfloat16 to float16) cast rounds the update before the add.
     if (
         O.dtype == dtype
         or not O.is_floating_point()
@@ -872,7 +868,7 @@ def _stack_cast(O, dtype):
     try:
         return O.to(dtype, memory_format = torch.contiguous_format)
     except torch.cuda.OutOfMemoryError:
-        # Optional copy, outside the out of memory split: no weight changed yet, so add the uncast stack instead.
+        # Optional copy: on OOM no weight has changed yet, so add the uncast stack.
         return O
 
 
@@ -2920,9 +2916,7 @@ class UnslothMuon(torch.optim.Optimizer):
         lr, weight_decay, decay, sr, sr_steps = apply
         targets, outs = [], []
         if _stack_cast_ok(chunk, O, device, sr_steps):
-            # One contiguous cast of the stack: foreach then adds into float32 weights with one multi-tensor kernel,
-            # not one add per weight (mixed dtypes or a transposed tall stack take the per-tensor path). The cast is
-            # exact and the add is the same fma, so weights match bit for bit.
+            # One cast keeps the foreach add into float32 weights one multi-tensor kernel; widening casts are exact.
             O = _stack_cast(O, chunk[0][0].dtype)
         for (p, g, _, owner, start_at), out in zip(chunk, _stack_views(O, chunk, m, n)):
             if id(owner) in sr_steps:

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Eager Muon stacks of LoRA-sized weights: one unbind for the stack views and one cast of the update to the weight
-# dtype (UNSLOTH_MUON_STACK_APPLY). The weights must match the per-weight path bit for bit.
-
 import importlib.util
 import os
 import sys
@@ -26,7 +23,6 @@ def _load(name, filename):
 M = _load("unsloth.optimizers.muon_stack_apply_under_test", "muon.py")
 COEFFS = M.DEFAULT_NS_COEFFICIENTS
 
-# LoRA A (r, in) and B (out, r) factors of a few layers, a square weight and a 3-D expert stack.
 _LORA = [(8, 48), (96, 8), (8, 48), (48, 8), (8, 96), (48, 8)] * 3
 _SHAPES = _LORA + [(32, 32), (4, 24, 40)]
 _DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
@@ -60,10 +56,8 @@ def _run(
     dtype = torch.float32,
 ):
     monkeypatch.setenv(M._STACK_APPLY_ENV, "1" if on else "0")
-    # CUDA graphs would take the float32 step past the eager stacks under test.
     monkeypatch.setenv(M._GRAPH_ENV, "0")
-    # CPU keeps its production skip (no cast, unbind only): a CPU add of a bfloat16 operand into float32 may round
-    # differently from the float32 add (1 ulp on Windows), and the CPU never casts.
+    # CPU keeps its cast skip: a bfloat16 operand added into float32 can round differently (1 ulp on Windows).
     if device != "cpu":
         monkeypatch.setattr(M, "_STACK_CAST_SKIP_DEVICES", ())
     for k in M._STACK_APPLY_CALLS:
@@ -95,7 +89,6 @@ def test_stack_apply_matches_per_weight_path(monkeypatch, device, weight_decay, 
         monkeypatch, device, True, weight_decay = weight_decay, nesterov = nesterov
     )
     assert base_calls == {"cast": 0, "unbind": 0}
-    # The new path ran: casts on mixed-dtype stacks off CPU, unbind on whole 2-D stacks.
     assert head_calls["unbind"] > 0, head_calls
     assert (head_calls["cast"] > 0) == (device != "cpu"), head_calls
     for b, h in zip(base, head):
@@ -108,7 +101,6 @@ def test_stack_apply_matches_per_weight_path(monkeypatch, device, weight_decay, 
 
 @pytest.mark.parametrize("device", _DEVICES)
 def test_stack_apply_skips_same_dtype_and_cpu(monkeypatch, device):
-    # bfloat16 weights already match the bfloat16 update: no cast.
     _, _, calls = _run(monkeypatch, device, True, steps = 1, dtype = torch.bfloat16)
     assert calls["cast"] == 0
     monkeypatch.setattr(M, "_STACK_CAST_SKIP_DEVICES", ("cpu",))
@@ -155,7 +147,7 @@ def test_stack_apply_matches_fp64_oracle(monkeypatch, device):
         delta = p.detach().double().cpu() - p0
         rel = ((delta - (want - p0)).norm() / (want - p0).norm()).item()
         worst = max(worst, rel)
-    # bfloat16 Newton-Schulz: about 1e-2 relative error against the float64 iteration.
+    # bfloat16 Newton-Schulz: ~1e-2 relative error vs float64, hence the 5e-2 bound.
     assert worst < 5e-2, worst
 
 
@@ -196,7 +188,6 @@ def test_stack_apply_matches_torch_muon(monkeypatch, device):
     ],
 )
 def test_stack_apply_never_rounds_the_update(monkeypatch, dtype, ns_dtype):
-    # A cast that is not exact (narrowing, or bfloat16 into float16) would round the update before the add.
     monkeypatch.setattr(M, "_STACK_CAST_SKIP_DEVICES", ())
     monkeypatch.setenv(M._GRAPH_ENV, "0")
     out = []
