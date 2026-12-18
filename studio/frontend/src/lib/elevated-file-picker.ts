@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// WebView2 cannot reliably open its file chooser when the Windows app runs as administrator
-// (#24233, MicrosoftEdge/WebView2Feedback#802). There, every <input type="file"> opens the app's
-// own dialog instead and receives the picked files as if the browser had chosen them.
+// WebView2's file chooser is unreliable as administrator (#24233, MicrosoftEdge/WebView2Feedback#802).
 
 export interface PickRequest {
   extensions: string[];
@@ -20,7 +18,6 @@ export interface PickedFile {
 }
 
 export interface NativeFilePickerBackend {
-  /** null = cancelled. */
   pick(request: PickRequest): Promise<PickedFile[] | null>;
   read(token: string): Promise<ArrayBuffer>;
   release(tokens: string[]): Promise<void>;
@@ -86,14 +83,13 @@ const MIME_BY_EXTENSION: Record<string, string> = {
   odp: "application/vnd.oasis.opendocument.presentation",
 };
 
-/** What Chromium would put in File.type; "" when it is not a common type. */
 export function mimeForName(name: string): string {
   const dot = name.lastIndexOf(".");
   if (dot < 0) return "";
   return MIME_BY_EXTENSION[name.slice(dot + 1).toLowerCase()] ?? "";
 }
 
-/** The dialog's "Supported files" extensions; [] = no filter, only "All files". */
+/** Dialog extensions; [] = no filter, so the dialog offers only "All files". */
 export function acceptToExtensions(accept: string): string[] {
   const out = new Set<string>();
   for (const raw of accept.split(",")) {
@@ -123,7 +119,6 @@ function isFileInput(
   return target instanceof win.HTMLInputElement && target.type === "file";
 }
 
-/** Routes every file input in `win` through `backend`. Returns an uninstaller. */
 export function installNativeFilePicker(
   win: PageWindow,
   backend: NativeFilePickerBackend,
@@ -204,7 +199,7 @@ export function installNativeFilePicker(
     }
     nativeShowPicker.call(this);
   };
-  // Real clicks, keyboard activation and <label> clicks reach the input as a click event.
+  // Real clicks, keyboard activation and <label> clicks skip the patched click(); catch them here.
   const onClick = (event: MouseEvent) => {
     if (!isFileInput(win, event.target)) return;
     event.preventDefault();
@@ -219,7 +214,6 @@ export function installNativeFilePicker(
   };
 }
 
-/** Desktop on Windows: installs the native picker when the app runs elevated. */
 export async function installElevatedFilePicker(
   win: PageWindow,
 ): Promise<void> {
@@ -228,7 +222,6 @@ export async function installElevatedFilePicker(
   try {
     elevated = await invoke<boolean>("desktop_file_picker_elevated");
   } catch {
-    // An older desktop shell without the command keeps WebView2's chooser.
     return;
   }
   if (!elevated) return;

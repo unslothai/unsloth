@@ -1,13 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-//! File pickers for a Windows app started "Run as administrator" (#24233).
-//!
-//! WebView2 does not support an elevated host: its own file chooser for `<input type="file">`
-//! can fail to open (MicrosoftEdge/WebView2Feedback#802, #3096; tauri-apps/tauri#13926 under
-//! Administrator Protection). Only then does the page ask this module instead: the dialog runs in
-//! the elevated app process, and the page reads each picked file back by an opaque one-shot token.
-
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -23,8 +16,7 @@ const TOKEN_TTL: Duration = Duration::from_secs(10 * 60);
 const MAX_FOLDER_FILES: usize = 10_000;
 const MAX_FOLDER_DEPTH: usize = 32;
 const MAX_FILTER_EXTENSIONS: usize = 512;
-// A browser File holds the whole payload here, so very large picks fail clearly instead of
-// exhausting memory.
+// A browser File holds the whole payload in memory, so larger picks are refused.
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 #[derive(Default)]
@@ -55,7 +47,6 @@ pub struct PickedFile {
     name: String,
     size: u64,
     last_modified_ms: u64,
-    /// Folder picks only: "<folder>/<sub>/<name>", the browser's `webkitRelativePath`.
     relative_path: Option<String>,
 }
 
@@ -137,8 +128,7 @@ fn display_name(path: &Path) -> String {
         .unwrap_or_else(|| path.to_string_lossy().into_owned())
 }
 
-/// Regular files under `root`, depth first in name order; links and reparse points are skipped
-/// so a folder pick never walks out of the chosen folder.
+/// Regular files under `root`; symlinks are skipped so a folder pick never leaves it.
 fn folder_files(root: &Path) -> Result<Vec<(PathBuf, String)>, String> {
     let root_name = display_name(root);
     let mut out = Vec::new();
@@ -231,7 +221,6 @@ impl ElevatedPickRegistry {
     }
 }
 
-/// `None` = the dialog was cancelled.
 #[tauri::command]
 pub async fn pick_elevated_files(
     webview: tauri::Webview,
@@ -287,7 +276,6 @@ pub async fn pick_elevated_files(
     registry.register(picks).map(Some)
 }
 
-/// The picked file's bytes, as an ArrayBuffer on the page. Each token reads once.
 #[tauri::command]
 pub async fn read_elevated_file(
     webview: tauri::Webview,
@@ -433,7 +421,6 @@ mod tests {
         assert!(!process_is_elevated());
     }
 
-    // Cross-check against .NET's view of the same token: GitHub's Windows runners are elevated.
     #[cfg(windows)]
     #[test]
     fn elevation_matches_the_administrator_role() {
