@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""LoRA on a layer that accelerate offloaded (cpu / disk device_map): PEFT moves new adapters to the base layer's
-device, which is meta there, so they lose their init and the fused LoRA backward fails with "expected device meta".
-get_peft_model now creates them on the layer's execution device."""
-
 import ast
 import importlib.util
 import pathlib
@@ -78,7 +74,6 @@ def _adapter_params(model, layer_index):
 
 
 def test_plain_peft_puts_offloaded_layer_adapters_on_meta():
-    # The defect this guards against: without Unsloth's context the offloaded layer's adapters land on meta.
     model = _tiny_llama()
     _offload_layer(model, 1)
     peft_model = _lora(model)
@@ -100,7 +95,6 @@ def test_offloaded_layer_adapters_keep_init_on_execution_device_and_train():
         assert param.device.type == "cpu", name
         assert param.requires_grad, name
         torch.testing.assert_close(param.detach(), expected[name], rtol = 0, atol = 0)
-    # The base weights stay offloaded and their hooks are armed again.
     layer = peft_model.base_model.model.model.layers[1]
     for name in ("q_proj", "o_proj"):
         base = layer.self_attn.get_submodule(name).base_layer
@@ -109,7 +103,6 @@ def test_offloaded_layer_adapters_keep_init_on_execution_device_and_train():
         base = layer.mlp.get_submodule(name).base_layer
         assert base.weight.device.type == "meta" and base._hf_hook.offload is True
 
-    # Same output as the same adapters on the model without offload.
     ids = torch.randint(0, 64, (2, 8), generator = torch.Generator().manual_seed(0))
     with torch.no_grad():
         for n, p in reference.named_parameters():
@@ -137,7 +130,6 @@ def test_patch_is_scoped_and_skipped_without_offload():
     original = LoraModel.__dict__["_create_and_replace"]
     plain = _tiny_llama()
     with onload.adapters_on_execution_device(plain):
-        # Non-offloaded model: PEFT's method is not touched at all.
         assert LoraModel.__dict__["_create_and_replace"] is original
     offloaded = _tiny_llama()
     _offload_layer(offloaded, 0)
@@ -145,7 +137,6 @@ def test_patch_is_scoped_and_skipped_without_offload():
         assert LoraModel.__dict__["_create_and_replace"] is not original
     assert LoraModel.__dict__["_create_and_replace"] is original
 
-    # Same adapters as plain PEFT on a model without offload.
     reference = _lora(_tiny_llama())
     model = _tiny_llama()
     patched = _lora(model, onload.adapters_on_execution_device(model))

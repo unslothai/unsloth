@@ -54,9 +54,7 @@ def _has_offloaded(model):
 
 @contextlib.contextmanager
 def adapters_on_execution_device(model):
-    """PEFT puts new adapters on their base layer's device, which is meta for an accelerate-offloaded layer, so they
-    lose their init and the fused LoRA backward fails. Onload each offloaded target while PEFT wraps it, so the
-    adapters are made on its execution device; the base weights go back offloaded right after. No-op without offload."""
+    """Onload offloaded targets while PEFT wraps them, so new adapters are created on the execution device, not meta."""
     if model is None or not _has_offloaded(model):
         yield
         return
