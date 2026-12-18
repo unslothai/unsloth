@@ -26,6 +26,7 @@ import {
   type McpServerConfig,
   type McpServerToolInfo,
   refreshMcpServerTools,
+  broadcastMcpServerChange,
   subscribeToMcpServerMutationSettlements,
   testMcpServer,
   updateMcpServer,
@@ -71,6 +72,7 @@ import {
   matchesConnector,
   probeRequiresSignIn,
   sameConnectorView,
+  setToolsEnabled,
   serverHost,
   signInKeyFor,
   tokenHeaders,
@@ -185,10 +187,8 @@ export function ConnectorsPage() {
       ]);
       if (!mounted.current || revision.current !== currentRevision) return rows;
       setServers(rows);
-      if (states) {
-        setAuthState(states.states);
-        setAccounts(states.accounts);
-      }
+      setAuthState(states?.states ?? {});
+      setAccounts(states?.accounts ?? {});
       setLoaded(true);
       return rows;
     } catch (error) {
@@ -219,11 +219,48 @@ export function ConnectorsPage() {
     void reload();
     loadCatalog();
     loadLocal();
-    return subscribeToMcpServerMutationSettlements((epoch) => void reload(epoch));
+    const unsubscribe = subscribeToMcpServerMutationSettlements((epoch) => void reload(epoch));
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void reload();
+    };
+    window.addEventListener("focus", onVisible);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      unsubscribe();
+      window.removeEventListener("focus", onVisible);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [loadCatalog, loadLocal, reload]);
 
   const listed = useMemo(() => servers.filter(isRemoteServer), [servers]);
   const entryFor = (server: McpServerConfig) => connectorForServer(server, catalog);
+
+  // Expiry and revocation happen without a settings mutation; poll local auth status only, never providers.
+  const hasOAuth = listed.some((server) => server.use_oauth);
+  useEffect(() => {
+    if (!hasOAuth) return;
+    let stopped = false;
+    let pending = false;
+    const timer = window.setInterval(async () => {
+      if (pending || document.visibilityState !== "visible") return;
+      pending = true;
+      const start = revision.current;
+      try {
+        const next = await listConnectorAuth();
+        if (stopped || start !== revision.current) return;
+        setAuthState((old) => JSON.stringify(old) === JSON.stringify(next.states) ? old : next.states);
+        const names = next.accounts ?? {};
+        setAccounts((old) => JSON.stringify(old) === JSON.stringify(names) ? old : names);
+      } catch {
+      } finally {
+        pending = false;
+      }
+    }, 2000);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
+  }, [hasOAuth]);
 
   const recordProbe = useCallback((serverId: string, probe: ConnectorProbe | null) => {
     if (!mounted.current) return;
@@ -274,6 +311,19 @@ export function ConnectorsPage() {
     }
   }, [beginListing, clearListing, recordProbe]);
 
+  const previousAccounts = useRef(accounts);
+  useEffect(() => {
+    const previous = previousAccounts.current;
+    previousAccounts.current = accounts;
+    for (const id of Object.keys(previous)) {
+      if (previous[id] === accounts[id]) continue;
+      resetConnection(id);
+      if (accounts[id] && viewRef.current.kind === "detail" && viewRef.current.serverId === id) {
+        void loadTools(id);
+      }
+    }
+  }, [accounts, loadTools, resetConnection]);
+
   const check = useCallback(
     async (server: McpServerConfig, { quiet = false } = {}) => {
       const currentRequest = beginCheck(server.id);
@@ -282,6 +332,8 @@ export function ConnectorsPage() {
         if (!mounted.current || !currentRequest()) return;
         const probe = newProbe(result.ok, result.tool_count, result.error, result.sign_in_required);
         probe.discordApp = result.discord_app;
+        probe.telegramWebhook = result.telegram_webhook;
+        if (result.access_refused) resetConnection(server.id);
         if (server.use_oauth && probeRequiresSignIn(probe)) {
           resetConnection(server.id);
           setAuthState((current) => ({ ...current, [server.id]: "signed_out" }));
@@ -289,6 +341,7 @@ export function ConnectorsPage() {
         } else {
           recordProbe(server.id, probe);
           if (result.ok) void loadTools(server.id);
+          if (!quiet) void reload();
         }
         if (!quiet && !result.ok) {
           toast.error(`${server.display_name} · ${t("settings.connectors.failed")}`, {
@@ -317,6 +370,7 @@ export function ConnectorsPage() {
       signInViews.current.delete(result.key);
       const stillThere = () => Boolean(origin && sameConnectorView(origin, viewRef.current));
       if (result.ok && serverId) {
+        broadcastMcpServerChange();
         loadLocal();
         resetConnection(serverId);
         recordProbe(serverId, newProbe(true, result.toolCount ?? 0));
@@ -414,15 +468,24 @@ export function ConnectorsPage() {
     setServers((current) => current.some((row) => row.id === server.id) ? current : [...current, server]);
   }
 
-  async function saveServer(server: McpServerConfig, edits: { isEnabled?: boolean; disabledTools?: string[] }) {
+  async function saveServer(
+    server: McpServerConfig,
+    edits: { isEnabled?: boolean; tools?: McpServerToolInfo[]; enabled?: boolean },
+  ) {
     setServers((current) => current.map((row) => row.id !== server.id ? row : {
       ...row,
       is_enabled: edits.isEnabled ?? row.is_enabled,
-      disabled_tools: edits.disabledTools ?? row.disabled_tools,
+      disabled_tools: edits.tools
+        ? setToolsEnabled(new Set(row.disabled_tools), edits.tools, Boolean(edits.enabled))
+        : row.disabled_tools,
     }));
     await withBusy(server.id, async () => {
       try {
-        applyServer(await updateMcpServer(server.id, edits));
+        const names = edits.tools?.map((tool) => tool.name);
+        const change = names
+          ? edits.enabled ? { enableTools: names } : { disableTools: names }
+          : { isEnabled: edits.isEnabled };
+        applyServer(await updateMcpServer(server.id, change));
       } catch (error) {
         applyServer(server);
         throw error;
@@ -550,7 +613,19 @@ export function ConnectorsPage() {
       if (signInChanged) {
         const detail: View = { kind: "detail", serverId: editing.id };
         setView(detail);
-        beginSignIn(editing.id, detail, { create: async () => (await save()).id });
+        // Narrowing Slack permissions takes effect immediately, even if consent is cancelled.
+        const narrowing = edits.slackPermissions && editing.slack_permissions?.some(
+          (permission) => !edits.slackPermissions?.includes(permission),
+        );
+        if (editing.use_oauth && !narrowing) {
+          beginSignIn(editing.id, detail, { connectorId: entry?.id ?? "custom", edits: {
+            display_name: edits.displayName, url: edits.url,
+            oauth_client_id: edits.oauthClientId, oauth_client_secret: edits.oauthClientSecret,
+            slack_permissions: edits.slackPermissions,
+          } });
+        } else {
+          beginSignIn(editing.id, detail, { connectorId: entry?.id ?? "custom", create: async () => (await save()).id });
+        }
         return;
       }
       setConnectBusy(true);
@@ -569,6 +644,7 @@ export function ConnectorsPage() {
 
     const payload = {
       displayName: name,
+      pendingSetup: auth === "oauth",
       url,
       useOauth: auth === "oauth",
       oauthFlow: auth === "oauth" ? ("web" as const) : null,
@@ -582,6 +658,7 @@ export function ConnectorsPage() {
     if (auth === "oauth") {
       const key = `new:${entry?.id ?? "custom"}`;
       beginSignIn(key, origin, {
+        connectorId: entry?.id ?? "custom",
         create: async () => {
           const created = await createMcpServer(payload);
           newServers.current.set(created.id, created.updated_at);
@@ -728,6 +805,7 @@ export function ConnectorsPage() {
         <ConnectorDetail
           key={server.id}
           discordApp={probes[server.id]?.discordApp}
+          telegramWebhook={probes[server.id]?.telegramWebhook}
           fromGoogle={view.fromGoogle}
           server={server}
           entry={entry}
@@ -740,16 +818,16 @@ export function ConnectorsPage() {
           checking={checking.has(server.id)}
           signIn={signIn.states[signInKey]}
           onBack={() => {
-            void signIn.cancel(server.id);
+            void signIn.cancel(signInKey);
             setView(view.fromGoogle ? { kind: "google" } : { kind: "list" });
           }}
           onEnabledChange={(enabled) => void saveServer(server, { isEnabled: enabled })}
-          onSignIn={(fresh) => beginSignIn(server.id, view, { fresh })}
+          onSignIn={(fresh) => beginSignIn(server.id, view, { fresh, connectorId: entry?.id ?? "custom" })}
           onSignOut={() => void signOut(server)}
-          onCheck={() => void check(server)}
+          onCheck={() => server.use_oauth && !authState[server.id] ? void reload() : void check(server)}
           onEdit={() => navigate({ kind: "connect", entryId: entry?.id ?? null, editId: server.id })}
           onDelete={() => setPendingDelete(server)}
-          onToolsChange={(disabled) => void saveServer(server, { disabledTools: disabled })}
+          onToolsChange={(tools, enabled) => void saveServer(server, { tools, enabled })}
           onReopen={() => signIn.reopen(signInKey)}
           onCancelSignIn={() => void signIn.cancel(signInKey)}
         />
@@ -848,10 +926,11 @@ export function ConnectorsPage() {
                   onSignIn={() => {
                     openServer(server);
                     beginSignIn(server.id, { kind: "detail", serverId: server.id }, {
+                      connectorId: entryFor(server)?.id ?? "custom",
                       fresh: authState[server.id] === "expired",
                     });
                   }}
-                  onCheck={() => void check(server)}
+                  onCheck={() => server.use_oauth && !authState[server.id] ? void reload() : void check(server)}
                   onDelete={() => setPendingDelete(server)}
                   onEnabledChange={(enabled) => void saveServer(server, { isEnabled: enabled })}
                 />

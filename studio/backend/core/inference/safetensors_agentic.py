@@ -99,6 +99,7 @@ from state.tool_approvals import (
     begin_tool_decision,
     new_approval_id,
     decision_reason,
+    bind_mcp_approval,
     note_host_access,
     sandbox_paths_for_card,
     wait_tool_decision,
@@ -1721,6 +1722,7 @@ def run_safetensors_tool_loop(
             bind_permission_upgrade(decision_slot, live_permissions, eligible = image_share is None)
             if needs_confirm:
                 note_host_access(approval_id, decision.tool_name, decision.arguments)
+            connection = bind_mcp_approval(decision_slot, decision.tool_name)
             start_event = decision.tool_start_event()
             start_event["approval_id"] = approval_id
             start_event["awaiting_confirmation"] = needs_confirm
@@ -1818,6 +1820,7 @@ def run_safetensors_tool_loop(
                 def _invoke_tool(
                     _output_callback,
                     _decision = decision,
+                    approved_connection = connection,
                     _approved = _host_access_approved,
                     _strict = strict_isolation,
                     _analyses = python_analyses,
@@ -1929,6 +1932,8 @@ def run_safetensors_tool_loop(
                     if _accepts_output_callback(execute_tool):
                         kwargs["output_callback"] = _output_callback
                     kwargs.update(_search_images_kwargs(execute_tool, _decision.tool_name))
+                    if approved_connection is not None:
+                        kwargs["mcp_approval"] = approved_connection
                     if image_share is not None:
                         kwargs["mcp_image"] = image_share["image"]
                     if _analyses is not None and _accepts_kwarg(execute_tool, "python_analyses"):

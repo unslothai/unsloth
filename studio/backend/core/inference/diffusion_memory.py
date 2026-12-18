@@ -6273,16 +6273,20 @@ def _resident_copy_staged() -> bool:
     return torch is not None and is_rocm_torch(torch)
 
 
+def _gguf_parameter(src: Any) -> bool:
+    return type(src).__name__ == "GGUFParameter" and hasattr(src, "quant_type")
+
+
 def _resident_device_copy(src: Any, device: Any) -> Any:
     """``src.to(device)``; on ROCm a pageable source goes through a transient clone. ROCm keeps the host pages of a
     pageable copy locked while their mapping lives, and resident groups keep their checkpoint-mapping host tensors,
-    so later ``pin_memory`` calls fail while MemAvailable still counts those pages (MADV_DONTNEED does not unlock)."""
+    so later ``pin_memory`` calls fail (MADV_DONTNEED does not unlock); GGUF file-page copies also stall on a short host."""
     import torch
 
     if (
         getattr(src, "device", None) is not None
         and src.device.type == "cpu"
-        and type(src) in (torch.Tensor, torch.nn.Parameter)
+        and (type(src) in (torch.Tensor, torch.nn.Parameter) or _gguf_parameter(src))
         and _resident_copy_staged()
         and not src.is_pinned()
     ):

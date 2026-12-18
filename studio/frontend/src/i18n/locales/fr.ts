@@ -2076,6 +2076,14 @@ export const fr = {
           label: "Dictée",
           description: "Démarrer ou arrêter la dictée dans la zone de saisie",
         },
+        readLastReplyAloud: {
+          label: "Lire la dernière réponse à voix haute",
+          description: "Lire la réponse la plus récente à voix haute, ou arrêter la lecture",
+        },
+        toggleAutoReadAloud: {
+          label: "Lecture automatique à voix haute",
+          description: "Activer ou désactiver la lecture à voix haute de chaque réponse",
+        },
         attachFiles: {
           label: "Joindre photos et fichiers",
           description: "Ajouter une pièce jointe à la zone de saisie",
@@ -3095,7 +3103,7 @@ export const fr = {
         exportNamePlaceholder: "Mon thème",
         exportIncludeLayout: "Inclure la disposition de la barre latérale",
         exportIncludeAssets: "Inclure les polices importées et l'image de fond",
-        exportAction: "Télécharger",
+        exportAction: "Exporter",
         exported: "Thème enregistré sous le nom {name}",
         exportFailed: "Impossible d'exporter le thème.",
         exportBackgroundOmitted: "L'image de fond était trop volumineuse pour être incluse, le fichier a donc été enregistré sans elle.",
@@ -3919,7 +3927,7 @@ export const fr = {
       keepRunningWhenTabClosedKeywords:
         "arrière-plan onglet fermer fermé quitter continuer arrêter annuler recherche web appareil téléphone background tab close keep running continue stop cancel deep research web search resume",
       firstTokenLabel: "Limite d’attente du premier jeton",
-      firstTokenDescription: "Durée pendant laquelle les modèles GGUF locaux peuvent attendre le premier jeton sans progression du traitement du prompt. S’applique aux nouvelles attentes de tous les comptes. Avec « Illimité », l’attente continue jusqu’à ce que vous arrêtiez.",
+      firstTokenDescription: "Durée pendant laquelle un modèle GGUF local ou une connexion peut attendre le premier jeton sans progression du traitement du prompt. Les connexions disposent toujours d’au moins 5 minutes. S’applique aux nouvelles attentes de tous les comptes. Avec « Illimité », l’attente continue jusqu’à ce que vous arrêtiez.",
       firstTokenDefault: "20 min (par défaut)",
       firstTokenCustom: "Personnalisé",
       firstTokenUnlimited: "Illimité",
@@ -4282,7 +4290,7 @@ export const fr = {
       description: "Gérez les fournisseurs et les connexions externes.",
     },
     remoteLan: {
-      toolsPaused: "Les outils de Studio et les applications connectées sont suspendus pour ce lien d’accès à distance.",
+      toolsPaused: "Les outils de Unsloth et les applications connectées sont suspendus pour ce lien d’accès à distance.",
       imagePaused: "Créer une image est également suspendu.",
       allowToolCalls: "Autoriser les appels d’outils",
       title: "Accès distant et LAN",
@@ -4376,6 +4384,10 @@ export const fr = {
       requestUsage: {
         label: "Signaler l’utilisation des jetons",
         description: "Demande au point de terminaison le nombre exact de jetons pour que la barre de contexte affiche l’utilisation réelle. Désactivez-le si le point de terminaison rejette les requêtes.",
+      },
+      firstTokenWait: {
+        useSettings: "Limite des paramètres",
+        description: "Durée pendant laquelle cette connexion peut attendre son premier jeton. La limite des paramètres utilise la limite d’attente globale définie dans les Paramètres.",
       },
       title: "API",
       description: "Accédez à Unsloth via l'API compatible OpenAI.",
@@ -7959,6 +7971,9 @@ export const fr = {
   },
   messageActions: {
     label: "Actions du message",
+    autoReadOn: "Les réponses seront lues à voix haute",
+    autoReadOff: "Les réponses ne seront pas lues à voix haute",
+    nothingToRead: "Aucune réponse à lire pour l’instant",
     copy: "Copier",
     edit: "Modifier",
     editResponse: "Modifier la réponse",

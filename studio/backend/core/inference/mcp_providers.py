@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -100,11 +101,44 @@ async def _oauth_request(
         token = await auth.bearer(connection, oauth, refused = token)
 
 
-class _Discord:
+class _Bot:
+    def __init__(self, headers):
+        self.authorization = next(
+            (v for k, v in (headers or {}).items() if k.lower() == "authorization"), ""
+        )
+
+    async def refused(self, url):
+        from core.inference.mcp_client import (
+            BotTokenRefused,
+            commit_tool_refresh,
+            parse_server_headers,
+        )
+        from storage import mcp_servers_db
+
+        error = BotTokenRefused(401, f"Replace the {self.name} bot token in Connected apps.")
+
+        # FastMCP flattens provider exceptions into tool results, so evict here too.
+        def invalidate():
+            for row in mcp_servers_db.list_servers():
+                if row["url"] != url or row.get("use_oauth"):
+                    continue
+                headers = parse_server_headers(row) or {}
+                if any(
+                    k.lower() == "authorization" and v == self.authorization
+                    for k, v in headers.items()
+                ):
+                    commit_tool_refresh(row, error)
+
+        await asyncio.to_thread(invalidate)
+        raise error
+
+
+class _Discord(_Bot):
     name = "Discord"
 
     def __init__(self, headers):
-        token = next((v for k, v in (headers or {}).items() if k.lower() == "authorization"), "")
+        super().__init__(headers)
+        token = self.authorization
         if not re.fullmatch(r"Bot [!-~]+", token):
             raise ValueError("Enter a Discord bot token from the Developer Portal.")
         self.headers = {
@@ -119,6 +153,8 @@ class _Discord:
         params = None,
     ):
         status, _, raw = await _read("GET", DISCORD_URL + path, headers = self.headers, params = params)
+        if status == 401:
+            await self.refused(DISCORD_URL)
         _check(status)
         return json.loads(raw)
 
@@ -131,11 +167,12 @@ class _Discord:
         }
 
 
-class _Telegram:
+class _Telegram(_Bot):
     name = "Telegram"
 
     def __init__(self, headers):
-        token = next((v for k, v in (headers or {}).items() if k.lower() == "authorization"), "")
+        super().__init__(headers)
+        token = self.authorization
         token = token.removeprefix("Bot ").strip()
         if not re.fullmatch(r"[0-9]{3,20}:[A-Za-z0-9_-]{20,80}", token):
             raise ValueError("Enter the bot token from @BotFather.")
@@ -155,7 +192,7 @@ class _Telegram:
         if status == 200 and reply.get("ok"):
             return reply["result"]
         if status == 401:
-            raise ValueError("Telegram refused the bot token. Replace it in Settings > Connectors.")
+            await self.refused(TELEGRAM_URL)
         if status == 409:
             raise ValueError(
                 "This bot delivers its messages to a webhook, so they cannot be read here. "
@@ -168,6 +205,7 @@ class _Telegram:
 
     async def verify(self):
         bot = await self.request("getMe")
+        self.webhook = bool((await self.request("getWebhookInfo")).get("url"))
         return f"@{bot['username']}" if bot.get("username") else None
 
     async def messages(self):

@@ -2065,6 +2065,14 @@ export const ar = {
           label: "الإملاء",
           description: "بدء الإملاء في مربع الكتابة أو إيقافه",
         },
+        readLastReplyAloud: {
+          label: "قراءة آخر رد بصوت عالٍ",
+          description: "قراءة أحدث رد بصوت عالٍ، أو إيقاف القراءة",
+        },
+        toggleAutoReadAloud: {
+          label: "القراءة التلقائية بصوت عالٍ",
+          description: "تشغيل أو إيقاف قراءة كل رد بصوت عالٍ",
+        },
         attachFiles: {
           label: "إرفاق صور وملفات",
           description: "إضافة مرفق إلى مربع الكتابة",
@@ -3062,7 +3070,7 @@ export const ar = {
         exportNamePlaceholder: "سمتي",
         exportIncludeLayout: "تضمين تخطيط الشريط الجانبي",
         exportIncludeAssets: "تضمين الخطوط المستوردة وصورة الخلفية",
-        exportAction: "تنزيل",
+        exportAction: "تصدير",
         exported: "تم حفظ السمة باسم {name}",
         exportFailed: "تعذّر تصدير السمة.",
         exportBackgroundOmitted: "كانت صورة الخلفية كبيرة جدًا لتضمينها، فحُفظ الملف بدونها.",
@@ -3876,7 +3884,7 @@ export const ar = {
       keepRunningWhenTabClosedKeywords:
         "خلفية علامة تبويب إغلاق مغلقة مغادرة مواصلة التشغيل استمرار إيقاف إلغاء بحث الويب جهاز هاتف background tab close keep running continue stop cancel deep research web search resume",
       firstTokenLabel: "حد انتظار أول رمز",
-      firstTokenDescription: "المدة التي يمكن لنماذج GGUF المحلية انتظارها دون تقدم في معالجة الطلب قبل أول رمز. يسري على فترات الانتظار الجديدة لجميع الحسابات. مع «غير محدود» يستمر الانتظار حتى توقفه بنفسك.",
+      firstTokenDescription: "المدة التي يمكن لنموذج GGUF محلي أو لاتصال انتظارها دون تقدم في معالجة الطلب قبل أول رمز. تحصل الاتصالات دائمًا على 5 دقائق على الأقل. يسري على فترات الانتظار الجديدة لجميع الحسابات. مع «غير محدود» يستمر الانتظار حتى توقفه بنفسك.",
       firstTokenDefault: "20 دقيقة (افتراضي)",
       firstTokenCustom: "مخصص",
       firstTokenUnlimited: "غير محدود",
@@ -4230,7 +4238,7 @@ export const ar = {
       description: "إدارة المزوّدين والاتصالات الخارجية.",
     },
     remoteLan: {
-      toolsPaused: "أدوات Studio والتطبيقات المتصلة متوقفة مؤقتًا عبر هذا الرابط البعيد.",
+      toolsPaused: "أدوات Unsloth والتطبيقات المتصلة متوقفة مؤقتًا عبر هذا الرابط البعيد.",
       imagePaused: "إنشاء صورة متوقف مؤقتًا أيضًا.",
       allowToolCalls: "السماح باستدعاء الأدوات",
       title: "الوصول عن بُعد والشبكة المحلية",
@@ -4324,6 +4332,10 @@ export const ar = {
       requestUsage: {
         label: "الإبلاغ عن استخدام الرموز",
         description: "يطلب من نقطة النهاية أعداد الرموز الدقيقة ليعرض شريط السياق الاستخدام الفعلي. أوقفه إذا رفضت نقطة النهاية الطلبات.",
+      },
+      firstTokenWait: {
+        useSettings: "حد الإعدادات",
+        description: "المدة التي يمكن لهذا الاتصال انتظارها حتى أول رمز. حد الإعدادات يستخدم حد الانتظار العام للتطبيق من الإعدادات.",
       },
       title: "API",
       description: "الوصول إلى Unsloth عبر واجهة API المتوافقة مع OpenAI.",
@@ -7845,6 +7857,9 @@ export const ar = {
   },
   messageActions: {
     label: "إجراءات الرسالة",
+    autoReadOn: "ستُقرأ الردود بصوت عالٍ",
+    autoReadOff: "لن تُقرأ الردود بصوت عالٍ",
+    nothingToRead: "لا يوجد رد لقراءته بعد",
     copy: "نسخ",
     edit: "تعديل",
     editResponse: "تعديل الرد",

@@ -2054,6 +2054,14 @@ export const ja = {
           label: "音声入力",
           description: "入力欄への音声入力を開始または停止します",
         },
+        readLastReplyAloud: {
+          label: "最後の返信を読み上げ",
+          description: "最新の返信を読み上げるか、読み上げを停止します",
+        },
+        toggleAutoReadAloud: {
+          label: "自動読み上げ",
+          description: "各返信の読み上げをオンまたはオフにします",
+        },
         attachFiles: {
           label: "写真とファイルを添付",
           description: "入力欄に添付ファイルを追加します",
@@ -3030,7 +3038,7 @@ export const ja = {
         exportNamePlaceholder: "マイテーマ",
         exportIncludeLayout: "サイドバーのレイアウトを含める",
         exportIncludeAssets: "インポートしたフォントと背景画像を含める",
-        exportAction: "ダウンロード",
+        exportAction: "エクスポート",
         exported: "テーマを{name}として保存しました",
         exportFailed: "テーマをエクスポートできませんでした。",
         exportBackgroundOmitted: "背景画像が大きすぎたため含めることができず、背景画像なしでファイルを保存しました。",
@@ -3845,7 +3853,7 @@ export const ja = {
       keepRunningWhenTabClosedKeywords:
         "バックグラウンド タブ 閉じる 離れる 実行を続ける 継続 停止 キャンセル ウェブ検索 デバイス スマートフォン background tab close keep running continue stop cancel deep research web search resume",
       firstTokenLabel: "最初のトークンの待機上限",
-      firstTokenDescription: "ローカル GGUF モデルが、プロンプト処理の進捗がないまま最初のトークンを待てる時間です。すべてのアカウントの新しい待機に適用されます。「無制限」では停止するまで待ち続けます。",
+      firstTokenDescription: "ローカル GGUF モデルまたは接続が、プロンプト処理の進捗がないまま最初のトークンを待てる時間です。接続には常に 5 分以上が確保されます。すべてのアカウントの新しい待機に適用されます。「無制限」では停止するまで待ち続けます。",
       firstTokenDefault: "20 分（既定）",
       firstTokenCustom: "カスタム",
       firstTokenUnlimited: "無制限",
@@ -4188,7 +4196,7 @@ export const ja = {
       description: "プロバイダーと外部接続を管理します。",
     },
     remoteLan: {
-      toolsPaused: "このリモートアクセスリンクでは Studio のツールと連携アプリが一時停止しています。",
+      toolsPaused: "このリモートアクセスリンクでは Unsloth のツールと連携アプリが一時停止しています。",
       imagePaused: "画像を作成も一時停止しています。",
       allowToolCalls: "ツールの呼び出しを許可",
       title: "リモートとLAN",
@@ -4282,6 +4290,10 @@ export const ja = {
       requestUsage: {
         label: "トークン使用量を報告",
         description: "エンドポイントに正確なトークン数を要求し、コンテキストバーに実際の使用量を表示します。エンドポイントがリクエストを拒否する場合はオフにしてください。",
+      },
+      firstTokenWait: {
+        useSettings: "設定の上限",
+        description: "この接続が最初のトークンを待てる時間です。「設定の上限」は設定で指定したアプリ全体の待機上限を使います。",
       },
       title: "API",
       description: "OpenAI互換 API を介して Unsloth にアクセスします。",
@@ -7761,6 +7773,9 @@ export const ja = {
   },
   messageActions: {
     label: "メッセージの操作",
+    autoReadOn: "返信を読み上げます",
+    autoReadOff: "返信を読み上げません",
+    nothingToRead: "読み上げる返信はまだありません",
     copy: "コピー",
     edit: "編集",
     editResponse: "応答を編集",

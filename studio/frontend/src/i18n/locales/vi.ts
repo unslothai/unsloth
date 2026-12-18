@@ -2204,6 +2204,14 @@ export const vi = {
           label: "Đọc chính tả",
           description: "Bắt đầu hoặc dừng đọc chính tả vào khung soạn thảo",
         },
+        readLastReplyAloud: {
+          label: "Đọc to câu trả lời gần nhất",
+          description: "Đọc to câu trả lời mới nhất, hoặc dừng đọc",
+        },
+        toggleAutoReadAloud: {
+          label: "Tự động đọc to",
+          description: "Bật hoặc tắt đọc to từng câu trả lời",
+        },
         attachFiles: {
           label: "Đính kèm ảnh và tệp",
           description: "Thêm tệp đính kèm vào khung soạn thảo",
@@ -3255,7 +3263,7 @@ export const vi = {
         exportNamePlaceholder: "Chủ đề của tôi",
         exportIncludeLayout: "Bao gồm bố cục thanh bên",
         exportIncludeAssets: "Bao gồm phông chữ đã nhập và ảnh nền",
-        exportAction: "Tải xuống",
+        exportAction: "Xuất",
         exported: "Đã lưu chủ đề thành {name}",
         exportFailed: "Không thể xuất chủ đề.",
         exportBackgroundOmitted: "Ảnh nền quá lớn nên không thể đưa vào, vì vậy tệp đã được lưu mà không có ảnh nền.",
@@ -4121,7 +4129,7 @@ export const vi = {
         "background tab close closed leave keep running continue stop cancel deep research web search resume reconnect device phone chạy nền thẻ đóng tiếp tục dừng hủy nghiên cứu chuyên sâu tìm kiếm kết nối lại thiết bị điện thoại",
       firstTokenLabel: "Giới hạn chờ token đầu tiên",
       firstTokenDescription:
-        "Thời gian tối đa các mô hình GGUF cục bộ được chờ mà không có tiến triển xử lý lời nhắc trước khi có token đầu tiên. Áp dụng cho các lần chờ mới của mọi tài khoản. Không giới hạn sẽ tiếp tục chờ cho đến khi bạn dừng.",
+        "Thời gian tối đa một mô hình GGUF cục bộ hoặc một kết nối được chờ mà không có tiến triển xử lý lời nhắc trước khi có token đầu tiên. Kết nối luôn được phép chờ ít nhất 5 phút. Áp dụng cho các lần chờ mới của mọi tài khoản. Không giới hạn sẽ tiếp tục chờ cho đến khi bạn dừng.",
       firstTokenDefault: "20 phút (mặc định)",
       firstTokenCustom: "Tùy chỉnh",
       firstTokenUnlimited: "Không giới hạn",
@@ -4501,7 +4509,7 @@ export const vi = {
       description: "Quản lý nhà cung cấp và các kết nối bên ngoài.",
     },
     remoteLan: {
-      toolsPaused: "Các công cụ và ứng dụng đã kết nối của Studio đang tạm dừng trên liên kết truy cập từ xa này.",
+      toolsPaused: "Các công cụ và ứng dụng đã kết nối của Unsloth đang tạm dừng trên liên kết truy cập từ xa này.",
       imagePaused: "Tạo hình ảnh cũng đang tạm dừng.",
       allowToolCalls: "Cho phép gọi công cụ",
       title: "Từ xa và LAN",
@@ -4512,6 +4520,10 @@ export const vi = {
       requestUsage: {
         label: "Báo cáo mức dùng token",
         description: "Yêu cầu endpoint trả về số token chính xác để thanh ngữ cảnh hiển thị mức dùng thực tế. Hãy tắt nếu endpoint từ chối yêu cầu.",
+      },
+      firstTokenWait: {
+        useSettings: "Giới hạn trong Cài đặt",
+        description: "Thời gian kết nối này được chờ token đầu tiên. Giới hạn trong Cài đặt dùng giới hạn chờ chung của ứng dụng trong Cài đặt.",
       },
       title: "API",
       description: "Truy cập Unsloth qua API tương thích OpenAI và Anthropic.",
@@ -8257,6 +8269,9 @@ export const vi = {
   },
   messageActions: {
     label: "Thao tác với tin nhắn",
+    autoReadOn: "Câu trả lời sẽ được đọc to",
+    autoReadOff: "Câu trả lời sẽ không được đọc to",
+    nothingToRead: "Chưa có câu trả lời nào để đọc",
     copy: "Sao chép",
     edit: "Chỉnh sửa",
     editResponse: "Sửa câu trả lời",

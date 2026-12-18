@@ -2204,6 +2204,14 @@ export const cs = {
           label: "Diktování",
           description: "Spustit nebo zastavit diktování do pole zprávy",
         },
+        readLastReplyAloud: {
+          label: "Přečíst poslední odpověď nahlas",
+          description: "Přečte nejnovější odpověď nahlas, nebo čtení zastaví",
+        },
+        toggleAutoReadAloud: {
+          label: "Automatické předčítání",
+          description: "Zapne nebo vypne předčítání každé odpovědi",
+        },
         attachFiles: {
           label: "Připojit fotky a soubory",
           description: "Přidat přílohu do pole zprávy",
@@ -3268,7 +3276,7 @@ export const cs = {
         exportNamePlaceholder: "Můj motiv",
         exportIncludeLayout: "Zahrnout rozvržení postranního panelu",
         exportIncludeAssets: "Zahrnout importovaná písma a obrázek na pozadí",
-        exportAction: "Stáhnout",
+        exportAction: "Exportovat",
         exported: "Motiv uložen jako {name}",
         exportFailed: "Motiv se nepodařilo exportovat.",
         exportBackgroundOmitted: "Obrázek pozadí byl pro zahrnutí příliš velký, soubor byl proto uložen bez něj.",
@@ -4139,7 +4147,7 @@ export const cs = {
         "pozadí karta zavřít zavřená opustit pokračovat zastavit zrušit hloubkový výzkum vyhledávání na webu obnovit znovu připojit zařízení telefon background tab close closed leave keep running continue stop cancel deep research web search resume reconnect device phone",
       firstTokenLabel: "Limit čekání na první token",
       firstTokenDescription:
-        "Jak dlouho mohou místní modely GGUF čekat bez postupu ve zpracování promptu, než vygenerují první token. Platí pro nová čekání u všech účtů. Možnost Neomezeně čeká, dokud ji nezastavíte.",
+        "Jak dlouho může místní model GGUF nebo připojení čekat bez postupu ve zpracování promptu, než vznikne první token. Připojení mají vždy alespoň 5 minut. Platí pro nová čekání u všech účtů. Možnost Neomezeně čeká, dokud ji nezastavíte.",
       firstTokenDefault: "20 min (výchozí)",
       firstTokenCustom: "Vlastní",
       firstTokenUnlimited: "Neomezeně",
@@ -4519,7 +4527,7 @@ export const cs = {
       description: "Spravujte poskytovatele a externí připojení.",
     },
     remoteLan: {
-      toolsPaused: "Nástroje Studia a propojené aplikace jsou pro tento odkaz pro vzdálený přístup pozastavené.",
+      toolsPaused: "Nástroje Unslothu a propojené aplikace jsou pro tento odkaz pro vzdálený přístup pozastavené.",
       imagePaused: "Vytvořit obrázek je také pozastaveno.",
       allowToolCalls: "Povolit volání nástrojů",
       title: "Vzdálený přístup a LAN",
@@ -4530,6 +4538,10 @@ export const cs = {
       requestUsage: {
         label: "Hlásit využití tokenů",
         description: "Požádá koncový bod o přesné počty tokenů, aby lišta kontextu ukazovala skutečné využití. Vypněte, pokud koncový bod požadavky odmítá.",
+      },
+      firstTokenWait: {
+        useSettings: "Limit z nastavení",
+        description: "Jak dlouho může toto připojení čekat na první token. Limit z nastavení použije limit čekání pro celou aplikaci z Nastavení.",
       },
       title: "API",
       description:
@@ -8277,6 +8289,9 @@ export const cs = {
   },
   messageActions: {
     label: "Akce se zprávou",
+    autoReadOn: "Odpovědi se budou předčítat",
+    autoReadOff: "Odpovědi se nebudou předčítat",
+    nothingToRead: "Zatím není žádná odpověď k přečtení",
     copy: "Kopírovat",
     edit: "Upravit",
     editResponse: "Upravit odpověď",

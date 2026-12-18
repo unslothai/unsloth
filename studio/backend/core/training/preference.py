@@ -99,7 +99,7 @@ def _messages(value: Any) -> Optional[list[dict]]:
         return None
     out = []
     for m in value:
-        role = str(m.get("role") or m.get("from") or "user")
+        role = str(m.get("role") or m.get("from") or "user").strip().lower()
         role = {"human": "user", "gpt": "assistant"}.get(role, role)
         out.append({"role": role, "content": _content_text(m.get("content", m.get("value")))})
     return out
