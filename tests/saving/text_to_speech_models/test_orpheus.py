@@ -11,6 +11,7 @@ _require_opt_in(
 )
 
 from unsloth import FastLanguageModel, FastModel
+from unsloth.device_type import DEVICE_TYPE_TORCH
 from transformers import CsmForConditionalGeneration
 import torch
 
@@ -35,7 +36,7 @@ import soundfile as sf
 from snac import SNAC
 
 snac_model = SNAC.from_pretrained("hubertsiuzdak/snac_24khz")
-snac_model = snac_model.to("cuda")
+snac_model = snac_model.to(DEVICE_TYPE_TORCH)
 print(f"\n{'='*80}")
 print("🔍 SECTION 1: Loading Model and LoRA Adapters")
 print(f"{'='*80}")
@@ -183,8 +184,8 @@ for modified_input_ids in all_modified_input_ids:
 all_padded_tensors = torch.cat(all_padded_tensors, dim = 0)
 all_attention_masks = torch.cat(all_attention_masks, dim = 0)
 
-input_ids = all_padded_tensors.to("cuda")
-attention_mask = all_attention_masks.to("cuda")
+input_ids = all_padded_tensors.to(DEVICE_TYPE_TORCH)
+attention_mask = all_attention_masks.to(DEVICE_TYPE_TORCH)
 generated_ids = model.generate(
     input_ids = input_ids,
     attention_mask = attention_mask,

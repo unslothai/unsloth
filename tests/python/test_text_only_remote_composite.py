@@ -685,12 +685,14 @@ def test_adapter_trained_on_the_wrapper_keeps_the_full_model(tmp_path):
     peft.get_peft_model(text_model(), peft.LoraConfig(**lora)).save_pretrained(text_adapter)
 
     saved = list(load_file(str(wrapper_adapter / "adapter_model.safetensors")).values())
-    from real_accelerator import has_real_accelerator
+    from real_accelerator import has_real_cuda
 
     loaded = peft.PeftModel.from_pretrained(
         text_model(),
         wrapper_adapter,
-        torch_device = "cuda" if has_real_accelerator() else "cpu",
+        torch_device = "cuda"
+        if has_real_cuda()
+        else ("xpu" if hasattr(torch, "xpu") and torch.xpu.is_available() else "cpu"),
     )
     got = [v for k, v in loaded.state_dict().items() if "lora_" in k]
     assert got and not any(any(torch.equal(v, s) for s in saved) for v in got)
