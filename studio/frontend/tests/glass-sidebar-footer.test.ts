@@ -29,10 +29,12 @@ test("the sidebar footer fade paints nothing over a glass or patterned sidebar",
 		const hidden = rules.find((r) => r.selector.split(",").some((s) => s.trim() === `${scope} ${fade}`));
 		assert.ok(hidden && /display:\s*none/.test(hidden.body), scope);
 		const masked = rules.find((r) =>
-			r.selector.split(",").some((s) => s.trim().startsWith(`${scope}:has(${fade}[data-visible="true"])`) && s.includes(".sidebar-scroll-fade")),
+			r.selector.split(",").some((s) => s.trim() === `${scope} .sidebar-scroll-fade[data-footer-fade="true"]`),
 		);
 		assert.ok(masked && /(^|[^-])mask-image:[^;]*transparent calc\(100% - 8px\)/.test(masked.body), scope);
 	}
+	assert.match(sidebar, /if \(el\.dataset\.footerFade !== visible\) el\.dataset\.footerFade = visible;/);
+	assert.ok(!rules.some((r) => r.selector.includes(`:has(${fade}`)));
 	// Glass over an opaque sidebar (no image on that route) keeps the fade.
 	for (const rule of rules.filter((r) => r.selector.includes(fade) && /display:\s*none/.test(r.body))) {
 		for (const s of rule.selector.split(",")) assert.ok(NOT_FLAT_SIDEBAR.some((scope) => s.trim().startsWith(scope)), s);

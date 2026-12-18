@@ -8158,6 +8158,12 @@ class DiffusionBackend:
             logger.info("diffusion.replicas: %s", note)
         if plan is None and key is None:
             return None, ordinals
+        try:
+            from dataclasses import asdict
+            from utils.account_context import current_account
+            load_account = asdict(current_account())
+        except Exception:  # noqa: BLE001
+            load_account = None
         record = card_replicas.LoadReplicas(
             token = -1,
             child_kwargs = card_replicas.child_load_kwargs(begin_args),
@@ -8165,6 +8171,7 @@ class DiffusionBackend:
             measure_key = key,
             note = note,
             measure_cards = measure_cards,
+            load_account = load_account,
         )
         # Automatic placement stays as it is; a replica takes its card back only when one starts.
         return record, ordinals
@@ -8198,6 +8205,7 @@ class DiffusionBackend:
                     restore_card = functools.partial(
                         self._restore_card_after_replica, state = state, primary = record.plan.primary
                     ),
+                    load_account = getattr(record, "load_account", None),
                 )
                 self._card_replica_pool = pool
         if stale is not None:
@@ -13410,6 +13418,13 @@ class DiffusionBackend:
                                     _base_local_dir or fetch_base,
                                     prequant_scheme = pipeline_seed_scheme,
                                     prequant_path_override = transformer_prequant_path,
+                                    native_resident_act = (
+                                        native_resident_act
+                                        if native_resident_act is not None
+                                        and not _pipeline_prequant_skipped
+                                        and plan_keeps_transformer_resident(plan)
+                                        else None
+                                    ),
                                     prequant_base_repo = base,
                                     text_encoders_replaced = tuple(_te_replaced or ())
                                     + tuple(_image_cast_cached(_cast_cands, _fp16_variant))
@@ -13988,11 +14003,18 @@ class DiffusionBackend:
                                     finally:
                                         self._stop_load_prefetch()
                                     if _cast_missed:
-                                        from .diffusion_cast_cache import defer_writes
+                                        from .diffusion_cast_cache import defer_writes, render_turn
 
                                         # Names only: the write reads the live tensors once the load is published.
                                         pending_cast_write = defer_writes(
-                                            pipe, _cast_missed, logger = logger
+                                            pipe,
+                                            _cast_missed,
+                                            logger = logger,
+                                            device_turn = render_turn(
+                                                self._generate_lock,
+                                                wait = self._te_restore_busy,
+                                                give_up = lambda: self._teardown_waiters > 0,
+                                            ),
                                         )
                                     if fam.single_file_is_pipeline:
                                         # Staged copy omits v_pred/ztsnr; read header from Hub.

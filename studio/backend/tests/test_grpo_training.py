@@ -150,6 +150,17 @@ def _chat(text):
     return [{"role": "assistant", "content": text}]
 
 
+def test_numeric_match_preserves_math_minus():
+    for mode in ("auto", "last_number"):
+        spec = {"type": "numeric_match", "extract": mode}
+        assert _score(
+            spec,
+            [_chat("−3"), "3", "-3", "−3", "1e−3", "−1/2", r"\frac{1}{−2}", "−.5"],
+            ["-3", "−3", "−3", "3", "0.001", "-0.5", "-0.5", "0.5"],
+        ) == [1, 0, 1, 0, 1, 1, 1, 0]
+    assert _score({"type": "exact_match"}, ["−3"], ["-3"]) == [0]
+
+
 def test_numeric_match_compares_whole_fractions():
     spec = {"type": "numeric_match"}
     answers = ["1/2", "1/2", "1/2", "1/2", "2", "0", "0", "1/2", "0.5", "-0.5", "1/2"]
@@ -1183,6 +1194,35 @@ def _prepare_harness():
 
 def _qa_rows(n, prefix = "q"):
     return [{"question": f"{prefix}{i}", "answer": "#### 4"} for i in range(n)]
+
+
+def test_prepare_grpo_dataset_keeps_alpaca_instructions():
+    dataset = pytest.importorskip("datasets").Dataset.from_list
+    train = dataset(
+        [
+            {"instruction": "Double", "input": "7", "output": "14"},
+            {"instruction": "Triple", "input": "7", "output": "21"},
+        ]
+    )
+    held = dataset(
+        [
+            {"instruction": "What is 2 + 3?", "input": "", "output": "5"},
+            {"instruction": "Square", "input": "7", "output": "49"},
+        ]
+    )
+    host = _prepare_harness()
+    info, evaluation = host._prepare_grpo_dataset(
+        train, _grpo(system_prompt = "Math"), eval_dataset = held
+    )
+    assert "prompt column 'instruction + input'" in host.progress[-1]["status_message"]
+    prompts = info["dataset"]["prompt"]
+    assert [p[-1]["content"] for p in prompts] == ["Double\n\n7", "Triple\n\n7"]
+    assert prompts[0][0] == {"role": "system", "content": "Math"}
+    assert list(info["dataset"]["answer"]) == ["14", "21"]
+    assert [p[-1]["content"] for p in evaluation["prompt"]] == ["What is 2 + 3?", "Square\n\n7"]
+    for column in ("input", "instruction"):
+        explicit, _, _ = _grpo_module().build_prompt_dataset(train, prompt_column = column)
+        assert explicit[0]["prompt"][-1]["content"] == train[0][column]
 
 
 def test_prepare_grpo_dataset_maps_the_eval_split_like_train():

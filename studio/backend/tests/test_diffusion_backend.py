@@ -13976,6 +13976,43 @@ def test_auto_on_rdna_runs_compiled_w8a8_for_a_measured_family(fake_runtime, tmp
     backend.unload()
 
 
+@pytest.mark.parametrize(
+    "repo, request_quant",
+    [("Qwen/Qwen-Image-2.1-Turbo", "auto"), ("unsloth/Krea-2-Turbo", "int8")],
+)
+def test_rdna_prefetch_receives_resident_build_policy(
+    fake_runtime, tmp_path, monkeypatch, repo, request_quant
+):
+    from core.inference import diffusion as dmod
+    from core.inference import diffusion_native_cache as nc
+    from core.inference import diffusion_rocm_compile as rc
+    from core.inference import rocm_bf16
+
+    diffusers = sys.modules["diffusers"]
+    diffusers.QwenImage21Pipeline = diffusers.Krea2Pipeline = _FakePipeline
+    diffusers.QwenImage21Transformer2DModel = diffusers.Krea2Transformer2DModel = _FakeTransformer
+    backend = DiffusionBackend()
+    _stub_rdna_w8a8_host(backend, monkeypatch)
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda *a: True)
+    monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda *a: "gfx1151")
+    monkeypatch.setattr(rc, "rocm_block_compile_known", lambda *a: True)
+    monkeypatch.setattr(rc, "rocm_block_compile_works", lambda *a: True)
+    monkeypatch.delenv(nc.RESIDENT_CACHE_ENV, raising = False)
+    monkeypatch.setattr(dmod, "load_krea2_pipeline", lambda *a, **kw: _FakePipe())
+    seen = []
+    monkeypatch.setattr(
+        dmod, "start_load_prefetch", lambda *a, **kw: seen.append(kw.get("native_resident_act"))
+    )
+    backend.load_pipeline(
+        repo,
+        model_kind = "pipeline",
+        _base_local_dir = str(tmp_path),
+        transformer_quant = request_quant,
+    )
+    backend.unload()
+    assert seen == [True]
+
+
 def test_auto_on_rdna_kill_switch_keeps_bf16(fake_runtime, tmp_path, monkeypatch):
     from core.inference import diffusion_native_quant as nq
 
