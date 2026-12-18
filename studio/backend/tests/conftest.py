@@ -210,6 +210,15 @@ def _no_real_windows_commit_reading(monkeypatch):
 
 
 @pytest.fixture(autouse = True)
+def _no_leaked_archive_ingest_failure(monkeypatch):
+    """A failed archive write sets a process-wide flag that stops recall room being reserved until
+    the next write succeeds. Left set by an earlier test, it changes where a later test's fit cuts."""
+    module = sys.modules.get("core.rag.conversation_archive")
+    if module is not None and hasattr(module, "_INGEST_FAILED"):
+        monkeypatch.setattr(module, "_INGEST_FAILED", False)
+
+
+@pytest.fixture(autouse = True)
 def _dspark_auto_build_gate_open(request):
     """Open the gate for fake binaries; own MonkeyPatch, as helpers call monkeypatch.undo()."""
     module = sys.modules.get("core.inference.llama_cpp")
