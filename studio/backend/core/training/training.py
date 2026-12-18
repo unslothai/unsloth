@@ -233,6 +233,12 @@ def _optimizer_overrides(training_args) -> dict:
     return {k: float(training_args[k]) for k in keys if training_args.get(k) is not None}
 
 
+def _regularization_overrides(training_args) -> dict:
+    """label_smoothing_factor / neftune_noise_alpha for supervised trainers; unset and 0 both mean off."""
+    keys = ("label_smoothing_factor", "neftune_noise_alpha")
+    return {k: float(training_args[k]) for k in keys if training_args.get(k)}
+
+
 def _coerce_optional_nonneg_float(name: str, value):
     """Reject negatives and non-finite; `ge=0` misses raw callers, and inf never binds."""
     if value is None:
@@ -409,6 +415,13 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "async_checkpoint": bool(values.get("async_checkpoint")),
         "nvtx_ranges": bool(values.get("nvtx_ranges")),
         "fp8_experts_keep_sm80": bool(values.get("fp8_experts_keep_sm80")),
+        "block_cuda_graphs": values.get("block_cuda_graphs") or "auto",
+        "label_smoothing_factor": _coerce_optional_nonneg_float(
+            "label_smoothing_factor", values.get("label_smoothing_factor")
+        ),
+        "neftune_noise_alpha": _coerce_optional_nonneg_float(
+            "neftune_noise_alpha", values.get("neftune_noise_alpha")
+        ),
         "use_rslora": values.get("use_rslora", False),
         "use_loftq": values.get("use_loftq", False),
         "use_dora": values.get("use_dora", False),
