@@ -1178,7 +1178,6 @@ class _MarkdownRenderer(HTMLParser):
 
         # open non-void tags plus hidden-start indices, so an omitted </p>/</li> cannot leave the renderer stuck hidden
         self._open_tags: list[str] = []
-        # a serial per open tag, so two scope elements can tell whether they share a parent element
         self._open_serials: list[int] = []
         self._next_serial: int = 0
         # tag indices in _open_tags keep scoped end-tag recovery at constant time
@@ -2671,7 +2670,6 @@ class _MarkdownRenderer(HTMLParser):
             self._scope_depth = 0
 
 
-# schema.org types and props, and class words, that forums and comment sections put on each post
 _POST_ITEMTYPES = frozenset({"comment", "discussionforumposting", "answer", "question"})
 _POST_ITEMPROPS = frozenset({"comment", "answer", "suggestedanswer", "acceptedanswer"})
 _POST_CLASS_WORDS = frozenset({"message", "comment", "reply", "answer"})
