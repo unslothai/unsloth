@@ -365,26 +365,49 @@ def drive_page_scope(url, tool, args, scope, oauth):
         and oauth.get("oauth_session")
         and oauth.get("oauth_scopes")
     ):
-        return (_account(), scope, oauth["oauth_session"], tool, args.get("query"))
+        return (
+            _account(),
+            scope,
+            oauth["oauth_session"],
+            tool,
+            args.get("query"),
+            args.get("orderBy"),
+        )
     return None
 
 
-def _remember_drive_page(scope, token: str) -> str:
+def _remember_drive_page(scope, token: str, file_ids: tuple) -> str:
     ref = _DRIVE_PAGE_PREFIX + secrets.token_hex(5)
     with _drive_pages_lock:
-        _drive_pages.append((scope, ref, token, time.monotonic() + 900))
+        _drive_pages.append((scope, ref, token, file_ids, time.monotonic() + 900))
     return ref
 
 
-def resolve_drive_page(scope, args: dict) -> Optional[dict]:
+def resolve_drive_page(scope, args: dict) -> tuple[Optional[dict], tuple]:
     ref = args.get("pageToken")
     if not isinstance(ref, str) or not ref.startswith(_DRIVE_PAGE_PREFIX):
-        return args
+        return args, ()
     with _drive_pages_lock:
-        for owner, key, token, expiry in reversed(_drive_pages):
+        for owner, key, token, file_ids, expiry in reversed(_drive_pages):
             if key == ref and owner == scope and time.monotonic() < expiry:
-                return {**args, "pageToken": token}
-    return None
+                return {**args, "pageToken": token}, file_ids
+    return None, ()
+
+
+def _drive_id(row) -> Optional[str]:
+    value = row.get("id") if isinstance(row, dict) else None
+    return value if isinstance(value, str) and value else None
+
+
+def drive_search_ids(result) -> tuple:
+    if getattr(result, "is_error", False):
+        return ()
+    data = getattr(result, "structured_content", None)
+    rows = data.get("files") if isinstance(data, dict) and "error" not in data else None
+    if not isinstance(rows, list):
+        return ()
+    ids = tuple(_drive_id(row) for row in rows)
+    return ids if all(ids) else ()
 
 
 def describe_search_page(
@@ -393,6 +416,7 @@ def describe_search_page(
     structured: Any,
     body: str,
     page_scope = None,
+    seen: tuple = (),
 ) -> str:
     """Keep page counts and Drive continuation tokens ahead of long file metadata."""
     if url == _BY_ID["google-drive"].url and tool in ("search_files", "list_recent_files"):
@@ -424,10 +448,24 @@ def describe_search_page(
     hint = ""
     if key == "files" and isinstance(parsed, dict) and "error" not in parsed:
         token = parsed.get("nextPageToken")
+        if seen and parsed.get("files") == items:
+            fresh = [row for row in items if _drive_id(row) not in seen]
+            if items and not fresh and token:
+                return "Error: Drive repeated this page. Retry the search with a larger pageSize."
+            if len(fresh) != len(items):
+                items = fresh
+                parsed = {**parsed, "files": fresh}
+                body = json.dumps(parsed, ensure_ascii = False, separators = (",", ":"))
         if isinstance(token, str) and token:
             page = {"nextPageToken": token, **parsed}
             if page_scope and 32 < len(token) <= 8192:
-                page["nextPageToken"] = _remember_drive_page(page_scope, token)
+                # Relevance-ranked search can include the end of the preceding
+                # page. Only retain a bounded tail of IDs, never file contents.
+                ids = ()
+                if tool == "search_files":
+                    recent = tuple(filter(None, map(_drive_id, items[-128:])))
+                    ids = (seen + recent)[-128:]
+                page["nextPageToken"] = _remember_drive_page(page_scope, token, ids)
             body = json.dumps(page, ensure_ascii = False, separators = (",", ":"))
             hint = (
                 " More files are available. If this page is cut off, retry it with a smaller "

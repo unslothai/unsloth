@@ -3566,12 +3566,14 @@ def call_tool_sync(
     from core.inference.mcp_connectors import (
         describe_search_page,
         drive_page_scope,
+        drive_search_ids,
         resolve_drive_page,
     )
 
     page_scope = drive_page_scope(url, name, args, scope, oauth) if use_oauth else None
+    seen = ()
     if page_scope:
-        args = resolve_drive_page(page_scope, args)
+        args, seen = resolve_drive_page(page_scope, args)
         if args is None:
             return "Error: This Drive page token is unavailable. Start the listing again."
 
@@ -3592,7 +3594,25 @@ def call_tool_sync(
             if config_check is not None and not config_check():
                 raise RuntimeError("MCP server was updated or removed while connecting")
             # raise_on_error=False so an is_error result keeps its image content.
-            return await _call_tool_with_param_headers(client, name, args, config_check)
+            result = await _call_tool_with_param_headers(client, name, args, config_check)
+            # Drive relevance search sometimes starts at the previous page's last
+            # item. Refill once at the same cursor, without changing the sort.
+            size = args.get("pageSize") if seen and not args.get("orderBy") else None
+            if type(size) is int and size > 0:
+                ids = drive_search_ids(result)
+                overlap = sum(file_id in seen for file_id in ids)
+                if overlap and result.structured_content.get("nextPageToken"):
+                    await _check_tool_grant(url, name, oauth)
+                    if config_check is not None and not config_check():
+                        raise RuntimeError("MCP server was updated or removed during the call")
+                    larger = await _call_tool_with_param_headers(
+                        client, name, {**args, "pageSize": size + overlap}, config_check
+                    )
+                    # If the ranking changed, do not consume a cursor past unseen files.
+                    expanded = drive_search_ids(larger)
+                    if len(ids) < len(expanded) <= size + overlap and expanded[: len(ids)] == ids:
+                        result = larger
+            return result
 
     refused = watch_refusals()
     try:
@@ -3643,7 +3663,7 @@ def call_tool_sync(
     if getattr(result, "is_error", False) or body.startswith("Error:"):
         return body
     return describe_search_page(
-        url, name, getattr(result, "structured_content", None), body, page_scope
+        url, name, getattr(result, "structured_content", None), body, page_scope, seen
     )
 
 
