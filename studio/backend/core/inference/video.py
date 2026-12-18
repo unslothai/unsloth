@@ -3909,7 +3909,7 @@ def _h3_explicit_audio_pairing(runtime: Any) -> bool:
 
 
 def _h3_native_nfc_prompt(text: Optional[str], files: Any) -> Optional[str]:
-    """sd.cpp's embedded Qwen2 tokenizer skips the NFC step Qwen3-VL's tokenizer.json declares (as in sd_cpp_backend)."""
+    """sd.cpp's embedded Qwen2 tokenizer skips the NFC step Qwen3-VL's tokenizer.json declares (as in sd_cpp_backend); external tokenizer.json files normalize themselves."""
     if (
         not text
         or getattr(files, "tokenizer", None)

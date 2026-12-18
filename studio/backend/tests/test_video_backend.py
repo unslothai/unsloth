@@ -7277,7 +7277,6 @@ def test_h3_native_generate_stages_both_keyframes_on_the_canvas(monkeypatch):
 
 
 def test_h3_native_generate_sends_an_nfc_prompt(monkeypatch):
-    """sd.cpp's embedded Qwen2 tokenizer skips Qwen3-VL's NFC step: decomposed text must reach it composed."""
     pytest.importorskip("PIL.Image")
     monkeypatch.delenv("UNSLOTH_SD_CPP_QWEN_NFC", raising = False)
     calls: list = []
@@ -7303,7 +7302,6 @@ def test_h3_native_nfc_skips_an_external_tokenizer():
 
     from core.inference.video import _h3_native_nfc_prompt
 
-    # An external tokenizer.json runs its own normalizer inside sd.cpp.
     assert _h3_native_nfc_prompt("cafe\u0301", SimpleNamespace(tokenizer = "/t.json")) == "cafe\u0301"
     assert _h3_native_nfc_prompt("cafe\u0301", SimpleNamespace(tokenizer = None)) == "caf\u00e9"
     assert _h3_native_nfc_prompt("", object()) == ""
