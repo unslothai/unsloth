@@ -394,6 +394,46 @@ def _telegram_tools(api, read, write):
         return {"sent": True, **_pick(sent, "message_id date")}
 
 
+def fit_page(tool_name, arguments, result, fallback, fit):
+    """Fit a complete native page, accounting for JSON escaping and the actual chat budget."""
+    if tool_name not in ("read_file", "search_files", "list_files", "list_active_threads"):
+        return fallback
+    try:
+        data = json.loads(result)
+    except (TypeError, ValueError):
+        return fallback
+    if not isinstance(data, dict):
+        return fallback
+    if tool_name == "read_file":
+        key = "text"
+    elif tool_name == "list_active_threads":
+        key = "threads"
+    else:
+        key = "files"
+    rows = data.get(key)
+    if not isinstance(rows, str if key == "text" else list):
+        return fallback
+    # A partial provider page must be resumed before passing on its cursor.
+    lo, hi = 1, len(rows) - 1
+    best = None
+    while lo <= hi:
+        count = (lo + hi) // 2
+        page = {key: rows[:count]}
+        if key == "text":
+            page["next_offset"] = int(arguments.get("offset") or 0) + count
+        elif key == "threads":
+            page["next_after"] = rows[count - 1]["id"]
+        else:
+            page["next_page_offset"] = int(arguments.get("page_offset") or 0) + count
+        encoded = json.dumps(page, ensure_ascii = False, separators = (",", ":"))
+        if fit(encoded) == encoded:
+            best = encoded
+            lo = count + 1
+        else:
+            hi = count - 1
+    return best or fit("Error: Not enough context for one complete result. Free space and retry.")
+
+
 def _dropbox_tools(api, read):
     def item(row):
         return _pick(row, ".tag id name path_display size server_modified")

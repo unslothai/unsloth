@@ -16291,7 +16291,17 @@ def execute_tool(
                     + "\n[Images the tool returned were withheld from the model.]"
                 )
             result = mcp_image.redact(result)
-        return _fit_result_to_room(result, name)
+        fitted = _fit_result_to_room(result, name)
+        if fitted != result and server.get("connector_id") == "discord":
+            from .mcp_providers import fit_page
+            return fit_page(
+                tool_name,
+                arguments,
+                result,
+                fitted,
+                lambda page: _fit_result_to_room(page, name),
+            )
+        return fitted
     if name == "deep_research":
         if not str(arguments.get("question") or "").strip():
             return "Error: deep_research needs a question to investigate."
