@@ -374,7 +374,7 @@ def _telegram_tools(api, read, write):
             api,
             [
                 {
-                    **_pick(m, "message_id date"),
+                    **_pick(m, "message_id date message_thread_id is_topic_message"),
                     "chat": chat(m["chat"]),
                     "from": (m.get("from") or {}).get("username")
                     or (m.get("from") or {}).get("first_name"),
@@ -385,13 +385,22 @@ def _telegram_tools(api, read, write):
         )
 
     @write
-    async def send_message(chat_id: str, text: str):
-        """Send a Telegram message as this bot to a chat that has already messaged it or a group it is in."""
+    async def send_message(
+        chat_id: str,
+        text: str,
+        message_thread_id: int | None = None,
+    ):
+        """Send to a Telegram chat. For forum topics pass message_thread_id from read_messages."""
         text = text.strip()
         if not text or len(text) > 4096:
             raise ValueError("A Telegram message needs 1 to 4096 characters.")
-        sent = await api.request("sendMessage", chat_id = _telegram_chat(chat_id), text = text)
-        return {"sent": True, **_pick(sent, "message_id date")}
+        topic = {}
+        if message_thread_id is not None:
+            if message_thread_id <= 0:
+                raise ValueError("Use a positive Telegram topic ID.")
+            topic["message_thread_id"] = message_thread_id
+        sent = await api.request("sendMessage", chat_id = _telegram_chat(chat_id), text = text, **topic)
+        return {"sent": True, **_pick(sent, "message_id date message_thread_id")}
 
 
 def _dropbox_tools(api, read):

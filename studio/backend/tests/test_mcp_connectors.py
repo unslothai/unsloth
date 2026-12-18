@@ -1876,6 +1876,44 @@ def test_discord_bot_chat_and_access(provider_api):
     assert "turned off" in _chat(row.id, "read_messages", channel_id = "456")
 
 
+def test_telegram_forum_topic_round_trip(provider_api, monkeypatch):
+    from .fixtures.mcp_provider_api import TELEGRAM_TOKEN, http
+
+    server = _add(
+        display_name = "Telegram",
+        url = mcp_connectors.TELEGRAM_URL,
+        connector_id = "telegram",
+        headers = {"Authorization": "Bot " + TELEGRAM_TOKEN},
+    ).id
+    original = provider_api.handle
+
+    def handle(request):
+        if request.url.path.endswith("/getUpdates"):
+            updates = [
+                {
+                    "message": {
+                        "message_id": i,
+                        "chat": {"id": -1234, "type": "supergroup"},
+                        "message_thread_id": topic,
+                        "is_topic_message": True,
+                        "text": "Status?",
+                    }
+                }
+                for i, topic in enumerate((777, 999), 1)
+            ]
+            return http.Response(200, json = {"ok": True, "result": updates})
+        return original(request)
+
+    monkeypatch.setattr(provider_api, "handle", handle)
+    assert asyncio.run(routes.refresh_mcp_server_tools(server, current_subject = "u")).ok
+    messages = json.loads(_chat(server, "read_messages"))
+    assert [row["message_thread_id"] for row in messages] == [999, 777]
+    reply = {"chat_id": "-1234", "text": "Ready", "message_thread_id": 777}
+    assert json.loads(_chat(server, "send_message", **reply))["sent"]
+    assert "positive" in _chat(server, "send_message", **{**reply, "message_thread_id": 0})
+    assert provider_api.telegram_sent == [reply]
+
+
 def test_telegram_bot_reads_recent_messages_and_replies_without_exposing_its_token(
     provider_api, caplog
 ):
