@@ -423,7 +423,7 @@ test("composer applies new presets and keeps existing app choices local to the c
   );
   assert.match(
     MCP_COMPOSER_BUTTON,
-    /store\.selectMcpServers\(\[\.\.\.ids\]\)[\s\S]*pendingUrlsRef\.current\.delete\(norm\)/,
+    /store\.includeMcpServer\(target\.id\)[\s\S]*store\.selectMcpServers\(ids\.filter[\s\S]*pendingUrlsRef\.current\.delete\(norm\)/,
   );
   assert.match(
     MCP_COMPOSER_BUTTON,

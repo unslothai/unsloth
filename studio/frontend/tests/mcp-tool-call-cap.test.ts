@@ -273,3 +273,15 @@ test("the first app selected in a draft follows only the chat it creates", async
   state().includeMcpServer("unity");
   assert.deepEqual(state().mcpChatServerIds, ["blender", "unity"]);
 });
+
+test("leaving an unsent draft restores the MCP default for the next new chat", async (t) => {
+  const runtime = await boot(t);
+  const state = () => runtime.useChatRuntimeStore.getState();
+  state().selectMcpServers(["telegram"]);
+  state().setActiveThreadId("existing");
+  state().applyThreadScopedSettings("existing", { mcpEnabledForChat: true });
+  state().setActiveThreadId(null);
+  state().applyThreadScopedSettings(null, null);
+  assert.equal(state().mcpEnabledForChat, false);
+  assert.equal(state().mcpChatServerIds, undefined);
+});

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { Button } from "@/components/ui/button";
 import { getChatProject } from "./api/chat-api";
-import { resolveProjectId } from "./api/chat-adapter";
-import { assistantMcpServerIds } from "@/features/characters/assistant-mcp";
+import { mcpServerScope, resolveProjectId } from "./api/chat-adapter";
 import "@/i18n/en/surfaces";
 import { useT } from "@/i18n";
 import { usePlatformStore } from "@/config/env";
@@ -167,7 +167,7 @@ export function useMcpMenu({
   const projectId = useChatRuntimeStore((s) => s.activeProjectId);
   const selected = useChatRuntimeStore((s) => s.mcpChatServerIds);
   const [projectIds, setProjectIds] = useState<string[] | null>(null);
-  const assistantIds = assistantMcpServerIds(threadId);
+  const assistantIds = mcpServerScope(threadId).mcp_server_ids;
   const mcpEnabledForChat = useChatRuntimeStore((s) => s.mcpEnabledForChat);
   const setToolsEnabled = useChatRuntimeStore((s) => s.setToolsEnabled);
 
@@ -435,6 +435,20 @@ export function useMcpMenu({
     );
   }
 
+  function selectServer(target: McpServerConfig, enabled: boolean) {
+    if (!available(target.id) || !target.is_enabled) return false;
+    const store = useChatRuntimeStore.getState();
+    if (store.activeThreadId !== threadId || store.activeProjectId !== projectId) return false;
+    if (enabled) {
+      // Another preset may have finished while this one was being created.
+      store.includeMcpServer(target.id);
+    } else {
+      const ids = store.mcpChatServerIds ?? servers.filter(checked).map((server) => server.id);
+      store.selectMcpServers(ids.filter((id) => id !== target.id));
+    }
+    return true;
+  }
+
   async function toggleServer(args: {
     url: string;
     displayName: string;
@@ -452,14 +466,7 @@ export function useMcpMenu({
         target = await createMcpServer({ displayName: args.displayName, url: args.url, isEnabled: true });
         applyServer(target);
       }
-      if (!available(target.id) || !target.is_enabled) return;
-      const store = useChatRuntimeStore.getState();
-      if (store.activeThreadId !== threadId || store.activeProjectId !== projectId) return;
-      const ids = new Set(servers.filter(checked).map((server) => server.id));
-      if (args.checked) ids.add(target.id);
-      else ids.delete(target.id);
-      store.selectMcpServers([...ids]);
-      if (args.checked && args.disablesWebSearch) setToolsEnabled(false);
+      if (selectServer(target, args.checked) && args.checked && args.disablesWebSearch) setToolsEnabled(false);
     } catch (err) {
       toast.error("Failed to update MCP server", {
         description: err instanceof Error ? err.message : String(err),
@@ -761,6 +768,23 @@ export function useMcpMenu({
       </>
     );
   };
+  function managedChatToggle(builtin: string, busy: boolean) {
+    const server = servers.find((s) => s.builtin_id === builtin && s.is_enabled);
+    if (!server) return null;
+    const allowed = available(server.id);
+    const on = checked(server);
+    return (
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={!allowed || !serversLoaded || busy}
+        onClick={() => selectServer(server, !on)}
+      >
+        {!allowed ? "Outside this chat" : on ? "Remove from this chat" : "Use in this chat"}
+      </Button>
+    );
+  }
+
   const dialogs = (
     <>
       <Dialog
@@ -780,6 +804,7 @@ export function useMcpMenu({
               Let the model control Blender through MCP.
             </DialogDescription>
           </DialogHeader>
+          {blenderOpen && managedChatToggle("blender", blenderBusy)}
           {blenderOpen && (
             <BlenderMcpSetup
               servers={servers}
@@ -807,6 +832,7 @@ export function useMcpMenu({
               Let the model control {EDITOR_MCP[editorShown].name} through MCP.
             </DialogDescription>
           </DialogHeader>
+          {editorOpen && managedChatToggle(editorOpen, editorBusy)}
           {editorOpen && (
             <EditorMcpSetup
               key={editorOpen}

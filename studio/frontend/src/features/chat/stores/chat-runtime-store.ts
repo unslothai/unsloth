@@ -6243,7 +6243,14 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         activeThreadId,
         // Keep the draft selection and speed through its first send.
         ...(activeThreadId !== state.activeThreadId && !options?.draftMaterialized
-          ? { codexFastMode: false, mcpChatServerIds: undefined }
+          ? {
+              codexFastMode: false,
+              mcpChatServerIds: undefined,
+              // Restore the default before an abandoned draft loses its scope.
+              ...(state.activeThreadId === null && state.mcpChatServerIds
+                ? { mcpEnabledForChat: loadOptionalBool(CHAT_MCP_ENABLED_KEY) ?? false }
+                : {}),
+            }
           : {}),
         chatFullAccessPendingRunId: null,
         activeThreadEpoch: state.activeThreadEpoch + 1,
