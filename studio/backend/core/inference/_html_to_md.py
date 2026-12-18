@@ -2870,7 +2870,7 @@ def _select_main_scope_render(
     tokens: _TokenLog | None = None,
     revealed: list[bool] | None = None,
 ) -> tuple[int, str, int, int, tuple[int, str] | None]:
-    """return the best eligible score, subtree, count, visible length, and a two-post thread's score and render; cap header credit at retained prose."""
+    """return the best eligible score, subtree, count, visible length, and its thread's score and render; cap header credit at retained prose."""
     renderer = _new_renderer(
         source_html,
         frozenset({tag}),
@@ -2932,31 +2932,46 @@ def _select_main_scope_render(
             + render
         )
 
-    pair = None
-    if len(segments) == 2 and _is_thread_pair(segments):
-        (size0, _, render0, _, _, at0, visible0), (size1, _, render1, _, _, _, visible1) = segments
-        # the page headline leads the opening post even when the reply has a heading of its own
-        lead = with_headline(at0, render0, visible0 + visible1)
-        pair = (size0 + size1, lead + "\n\n" + render1)
+    thread = None
+    posts = _thread_posts(segments, best_at) if best_len else []
+    if len(posts) > 1:
+        # the page headline leads the opening post even when a reply has a heading of its own
+        lead = with_headline(posts[0][5], posts[0][2], sum(post[6] for post in posts))
+        thread = (
+            sum(post[0] for post in posts),
+            "\n\n".join([lead] + [post[2] for post in posts[1:]]),
+        )
     return (
         best_len,
         with_headline(best_at, best_render, best_visible),
         sum(1 for seg in renderer.scope_segments if seg.strip()),
         best_visible,
-        pair,
+        thread,
     )
 
 
-def _is_thread_pair(segments: list) -> bool:
-    (
-        (_, prose0, _, text0, (shape0, parent0), _, _),
-        (_, prose1, _, text1, (shape1, parent1), _, _),
-    ) = segments
+def _thread_posts(segments: list, best_at: int) -> list:
+    """the selected article and every sibling post of its thread, in page order, without repeated copies"""
+    best = next(seg for seg in segments if seg[5] == best_at)
+    posts = []
+    seen = set()
+    for seg in segments:
+        if seg is not best and not _same_thread(best, seg):
+            continue
+        # link targets differ between copies of one story (tracking parameters)
+        text = _LINK_DESTINATION.sub("]", seg[3])
+        if text not in seen:
+            seen.add(text)
+            posts.append(seg)
+    return posts
+
+
+def _same_thread(best: tuple, other: tuple) -> bool:
+    (_, _, _, _, (shape0, parent0), _, _) = best
+    (_, prose1, _, _, (shape1, parent1), _, _) = other
     return (
         parent0 == parent1
-        and _LINK_DESTINATION.sub("]", text0) != _LINK_DESTINATION.sub("]", text1)
-        and min(prose0, prose1) >= _MIN_THREAD_POST_CHARS
-        and max(prose0, prose1) >= _MIN_MAIN_CONTENT_CHARS
+        and prose1 >= _MIN_THREAD_POST_CHARS
         # posts share a class and per-post metadata (itemtype or data-* names); a reused class alone is a card
         and not set(shape0[0]).isdisjoint(shape1[0])
         and any(part and part == other for part, other in zip(shape0[1:], shape1[1:]))
@@ -3187,7 +3202,7 @@ def _render_body(
         disclosed_only = False
         if has_article:
             revealed: list[bool] = []
-            length, rendered, articles, article_visible, pair = _select_main_scope_render(
+            length, rendered, articles, article_visible, thread = _select_main_scope_render(
                 source_html, "article", site_links, span_limit, tokens, revealed = revealed
             )
             # an article eligible only through disclosure labels or answers kept here must not outrank <main>
@@ -3201,7 +3216,7 @@ def _render_body(
                     _DISCLOSURES_OFF.reset(token)
                 disclosed_only = closed_length < _MIN_MAIN_CONTENT_CHARS
         else:
-            length, rendered, articles, article_visible, pair = 0, "", 0, 0, None
+            length, rendered, articles, article_visible, thread = 0, "", 0, 0, None
         if length < _MIN_MAIN_CONTENT_CHARS or articles > 1 or disclosed_only:
             if _MAIN_START.search(source_html) is not None:
                 main_length, main_rendered, _, main_visible, _ = _select_main_scope_render(
@@ -3211,8 +3226,6 @@ def _render_body(
                 main_length, main_rendered, main_visible = 0, "", 0
                 # the whole-page pass follows and re-renders span pages to score them
                 tokens.armed = tokens.armed or _SPAN_ATTR.search(source_html) is not None
-            if pair is not None and main_length < _MIN_MAIN_CONTENT_CHARS:
-                length, rendered = pair
             if articles > 2 and main_length < _MIN_MAIN_CONTENT_CHARS:
                 main_length, full_rendered = _render_main_document(
                     source_html, site_links, span_limit, tokens
@@ -3225,6 +3238,9 @@ def _render_body(
                 or main_visible > 2 * article_visible
             ):
                 length, rendered = main_length, main_rendered
+            elif thread is not None:
+                # the selected article is one post of a thread: keep its sibling posts with it
+                length, rendered = thread
         if length < _MIN_MAIN_CONTENT_CHARS:
             if not full_rendered:
                 _, full_rendered = _render_main_document(
