@@ -393,6 +393,29 @@ def test_an_earlier_assistant_turn_is_history_not_the_answer():
     assert [m["content"] for m in mapped[0]["prompt"]] == ["1+1?", "2", "3+3?"]
 
 
+def test_capitalized_roles_are_read_like_lowercase_ones():
+    grpo = _grpo_module()
+    ds = _dataset(
+        [
+            {
+                "messages": [
+                    {"role": "System", "content": "Be brief."},
+                    {"role": "User", "content": "Capital of France?"},
+                    {"role": "Assistant", "content": "Paris"},
+                ]
+            }
+        ]
+    )
+    mapped, _, _ = grpo.build_prompt_dataset(
+        ds, system_prompt = "Think first.", rewards = [{"type": "exact_match"}]
+    )
+    assert mapped[0]["prompt"] == [
+        {"role": "system", "content": "Be brief."},
+        {"role": "user", "content": "Capital of France?"},
+    ]
+    assert mapped[0]["answer"] == "Paris"
+
+
 def test_missing_columns_fail_clearly():
     grpo = _grpo_module()
     ds = _dataset([{"text": "hello"}])
