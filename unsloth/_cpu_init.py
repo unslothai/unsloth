@@ -1366,10 +1366,8 @@ def _install_cpu_parallel_resume_guard():
             checkpoint is not None
             and getattr(self, "optimizer", None) is not None
             and not self.__dict__.get("_unsloth_portable_resume")
-            and not os.path.isdir(os.path.join(checkpoint, "unsloth_ep"))
         ):
-            # CPU twin of the GPU Trainer's install_portable_resume (models/_utils.py): name-keyed TP optimizer.pt
-            # and AdamW4bit codes into torch AdamW. Expert parallel checkpoints keep the stock positional load.
+            # EP optimizer.pt is keyed by name; read positionally, rank 0's expert moments go to the wrong parameters.
             try:
                 installed = _import_without_triton(
                     "models.portable_resume", stub_models = True
