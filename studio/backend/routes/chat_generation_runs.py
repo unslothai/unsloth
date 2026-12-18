@@ -113,6 +113,7 @@ class CreateChatGenerationRun(BaseModel):
     userMessageId: str = Field(min_length = 1, max_length = 256)
     assistantMessageId: str = Field(min_length = 1, max_length = 256)
     requestPayload: dict[str, Any]
+    researchSettings: dict[str, Any] | None = None
     # The owner's "stop when I close the tab": cancel the run once no tab has followed it for a
     # while (state/unattended_runs.py) rather than letting it finish in the background.
     stopWhenUnattended: bool = False
@@ -337,6 +338,25 @@ def _sanitize_request(
     sanitized["thread_id"] = payload.threadId
     sanitized["cancel_id"] = payload.runId
     sanitized["generation_run_id"] = payload.runId
+    if payload.researchSettings is not None:
+        settings = payload.researchSettings
+        allowed = {
+            "inferenceRequest",
+            "instructions",
+            "ragScope",
+            "mcpSources",
+            "budgets",
+            "websitePolicy",
+            "stopWhenUnattended",
+        }
+        if (
+            not request.deep_research_armed
+            or set(settings) - allowed
+            or not isinstance(settings.get("instructions"), (str, type(None)))
+            or _contains_sensitive_key({k: v for k, v in settings.items() if k != "instructions"})
+        ):
+            raise HTTPException(status_code = 400, detail = "Invalid research handoff settings")
+        sanitized["research_handoff"] = settings
     return sanitized
 
 
@@ -515,6 +535,9 @@ def cancel_chat_generation_run(
         or policy.installation_has_managed_accounts()
     ):
         cancel_account_run(request, run_id, supervisor_name = "chat_generation_supervisor")
+    if run["cancelRequested"] and run["requestPayload"].get("research_handoff"):
+        from routes.research_runs import cancel_bound_research
+        cancel_bound_research(request, run)
     return run
 
 
