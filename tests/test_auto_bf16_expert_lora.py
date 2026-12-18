@@ -76,16 +76,16 @@ def test_auto_bf16_lora_choice(expert, adapters, free, bf16, enabled, expected):
     assert _choice()(expert, adapters, free, bf16, enabled) is expected
 
 
-def test_wrapper_only_picks_a_dtype_when_lora_dtype_is_unset():
+def test_wrapper_only_tags_adapters_when_lora_dtype_is_unset():
     body = SOURCE[SOURCE.index("def _lora_dtype_peft(fn):") :]
     body = body[: body.index("\ndef ", 10)]
-    assert (
-        "if dtype is None and lora_dtype is None and isinstance(model_out, torch.nn.Module):"
-        in body
-    )
-    assert body.index("dtype = _auto_lora_dtype(model_out)") < body.index(
-        "cast_lora_adapters_(model_out, dtype)"
-    )
+    auto = body[
+        body.index("if dtype is None and lora_dtype is None") : body.index("if dtype is not None")
+    ]
+    assert "_auto_lora_dtype(model_out) is not None" in auto
+    assert "p._unsloth_auto_bf16_lora = True" in auto
+    # No cast at get_peft_model time: a custom training loop keeps float32 adapters.
+    assert ".to(" not in auto and "cast_lora_adapters_" not in auto
 
 
 def test_auto_lora_dtype_guards():
@@ -111,6 +111,45 @@ def _sr_module():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _trainer_setup(sr, optimizer):
+    # The order Unsloth's create_scheduler hook runs them in.
+    sr.cast_auto_bf16_adapters_(optimizer)
+    sr.enable_bf16_stochastic_rounding(optimizer, verbose = False)
+    return sr.restore_unrounded_auto_bf16_adapters_(optimizer)
+
+
+def _tagged(dtype):
+    import torch
+
+    p = torch.nn.Parameter(torch.randn(4, 4, dtype = dtype))
+    p._unsloth_auto_bf16_lora = True
+    return p
+
+
+@pytest.mark.parametrize("name", ["SGD", "Adagrad"])
+def test_trainer_keeps_float32_for_optimizers_without_rounding(name):
+    import torch
+
+    sr = _sr_module()
+    auto = _tagged(torch.float32)
+    optimizer = getattr(torch.optim, name)([auto], lr = 0.1)
+    assert _trainer_setup(sr, optimizer) == 1
+    assert auto.dtype == torch.float32
+    # Adagrad builds its state eagerly: restored all the same.
+    auto.grad = torch.ones_like(auto)
+    optimizer.step()
+
+
+def test_trainer_casts_tagged_adapters_for_rounded_optimizers():
+    import torch
+
+    sr = _sr_module()
+    auto = _tagged(torch.float32)
+    optimizer = torch.optim.AdamW([auto], lr = 0.1)
+    assert _trainer_setup(sr, optimizer) == 0
+    assert auto.dtype == torch.bfloat16
 
 
 def _auto_cast_params():

@@ -1717,8 +1717,8 @@ def _auto_lora_dtype(model):
     adapter_bytes, free_bytes = crowded
     print(
         f"Unsloth: the float32 LoRA adapters on the MoE experts ({adapter_bytes / 2**30:.2f} GiB, twice that with "
-        f"gradients) would take a large share of the {free_bytes / 2**30:.1f} GiB of free GPU memory, so they train "
-        "in bfloat16 with stochastic rounding. Pass lora_dtype = torch.float32 (or set UNSLOTH_AUTO_BF16_LORA=0) to "
+        f"gradients) would take a large share of the {free_bytes / 2**30:.1f} GiB of free GPU memory, so Unsloth's "
+        "trainer steps them in bfloat16 with stochastic rounding. Pass lora_dtype = torch.float32 (or set UNSLOTH_AUTO_BF16_LORA=0) to "
         "keep float32."
     )
     return torch.bfloat16
@@ -1742,21 +1742,19 @@ def _lora_dtype_peft(fn):
         dtype = resolve_lora_dtype(lora_dtype)  # a bad value raises before PEFT changes the model
         out = fn(model, *args, **kwargs)
         model_out = out[0] if isinstance(out, (tuple, list)) and out else out
-        auto = None
         if dtype is None and lora_dtype is None and isinstance(model_out, torch.nn.Module):
-            dtype = _auto_lora_dtype(model_out)
-            if dtype is not None:
-                auto = [
-                    p
-                    for p in model_out.parameters()
-                    if p.requires_grad and p.dtype == torch.float32
-                ]
+            # Only tagged here: Unsloth's trainer casts them once it knows its optimizer rounds them.
+            if _auto_lora_dtype(model_out) is not None:
+                from ..optimizers.bf16_stochastic_rounding import _ADAPTER_KEYS
+                for name, p in model_out.named_parameters():
+                    if (
+                        p.requires_grad
+                        and p.dtype == torch.float32
+                        and any(k in name for k in _ADAPTER_KEYS)
+                    ):
+                        p._unsloth_auto_bf16_lora = True
         if dtype is not None and isinstance(model_out, torch.nn.Module):
             cast_lora_adapters_(model_out, dtype)
-        # The trainer casts these back to float32 if its optimizer turns out not to round them.
-        for p in auto or ():
-            if p.dtype == torch.bfloat16:
-                p._unsloth_auto_bf16_lora = True
         return out
 
     return get_peft_model
