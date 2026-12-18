@@ -35,7 +35,11 @@ PAD = 0
 BUILDERS = [pg.build_group_layout, pg._build_group_layout_reference]
 
 
-def _rows(prompts, completions, left_packed = True):
+def _rows(
+    prompts,
+    completions,
+    left_packed = True,
+):
     """Rows [prompt | completion], one per (prompt, completion) pair; returns ids, left-pad counts, width."""
     P = max(len(p) for p in prompts)
     C = max(len(c) for c in completions)

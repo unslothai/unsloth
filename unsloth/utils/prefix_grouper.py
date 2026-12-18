@@ -236,7 +236,12 @@ class GroupLayout:
 
 
 def _build_groups(
-    ids_cpu, real_cols_cpu, cstart_cpu, num_generations, total_rows, row_key_cpu = None
+    ids_cpu,
+    real_cols_cpu,
+    cstart_cpu,
+    num_generations,
+    total_rows,
+    row_key_cpu = None,
 ):
     """CPU mirror of the _pk_* partition: rows grouped by identical prompt (TRL shuffles at GA>1, so
     rows need not be adjacent), groups in first-appearance order, rows in batch order."""
