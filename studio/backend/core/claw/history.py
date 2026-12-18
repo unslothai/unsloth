@@ -20,9 +20,7 @@ import json
 import re
 import sqlite3
 import threading
-from datetime import datetime, timezone as dt_timezone
 from typing import Optional
-from zoneinfo import ZoneInfo
 
 TOOL_NAME = "search_past_conversations"
 # Search: the best conversations, each with its best matching messages; the best one also with
@@ -54,16 +52,9 @@ _cache_lock = threading.Lock()
 _cache: dict[str, tuple[Optional[int], list]] = {}
 
 
-def _zone(tz: str):
-    try:
-        return ZoneInfo(tz)
-    except Exception:
-        return ZoneInfo("UTC")
-
-
 def _stamp(ms: Optional[int], tz: str) -> str:
-    moment = datetime.fromtimestamp((ms or 0) / 1000, tz = dt_timezone.utc)
-    return moment.astimezone(_zone(tz)).strftime("%Y-%m-%d %H:%M")
+    from core.claw.store import local_time
+    return local_time(ms or 0, tz).strftime("%Y-%m-%d %H:%M")
 
 
 def _tool_calls(content) -> list[tuple[str, str]]:

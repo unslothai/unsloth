@@ -329,6 +329,7 @@ class ModelKeeper:
 
         from core.inference.gpu_arbiter import GpuBusyForAnotherAccountError
         from core.inference.model_identity import split_variant
+        from core.scheduled_tasks.scheduler import _error_text
         from hub.services.models.account_access import gpu_busy_error
         from models.inference import LoadRequest
         from routes.inference import load_model_gated
@@ -349,9 +350,9 @@ class ModelKeeper:
                 user_initiated = True,
             )
         except GpuBusyForAnotherAccountError:
-            return False, _detail_text(gpu_busy_error().detail)
+            return False, _error_text(gpu_busy_error().detail)
         except HTTPException as exc:
-            return False, _detail_text(exc.detail)
+            return False, _error_text(exc.detail)
         except Exception as exc:
             return False, str(exc)[:400]
         return True, ""
@@ -410,9 +411,3 @@ def is_connection(model: Optional[str]) -> bool:
         return _connection_model_ref(model) is not None
     except Exception:
         return False
-
-
-def _detail_text(detail: Any) -> str:
-    if isinstance(detail, dict):
-        detail = detail.get("message") or detail.get("detail") or detail
-    return str(detail)[:400]

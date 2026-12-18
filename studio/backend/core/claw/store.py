@@ -11,7 +11,9 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from typing import Any, Callable, Iterator, Optional
+from zoneinfo import ZoneInfo
 
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS claw_state (
@@ -87,6 +89,15 @@ _schema_ready: set[str] = set()
 
 def now_ms() -> int:
     return int(time.time() * 1000)
+
+
+def local_time(ms: int, tz: str) -> datetime:
+    """Epoch `ms` in time zone `tz`, or in UTC when `tz` is unknown."""
+    try:
+        zone = ZoneInfo(tz)
+    except Exception:
+        zone = ZoneInfo("UTC")
+    return datetime.fromtimestamp(ms / 1000, tz = timezone.utc).astimezone(zone)
 
 
 @contextmanager

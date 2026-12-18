@@ -8,9 +8,7 @@ from __future__ import annotations
 import difflib
 import re
 import unicodedata
-from datetime import datetime, timezone as dt_timezone
 from typing import Any, Callable, Optional
-from zoneinfo import ZoneInfo
 
 from core.claw import store, workspace
 
@@ -138,15 +136,7 @@ def normalize_deliver(value: Any) -> str:
 def _local(ms: Optional[int], tz: str) -> str:
     if not ms:
         return "never"
-    try:
-        zone = ZoneInfo(tz)
-    except Exception:
-        zone = ZoneInfo("UTC")
-    return (
-        datetime.fromtimestamp(ms / 1000, tz = dt_timezone.utc)
-        .astimezone(zone)
-        .strftime("%a %Y-%m-%d %H:%M")
-    )
+    return store.local_time(ms, tz).strftime("%a %Y-%m-%d %H:%M")
 
 
 _DELIVERY_WORDS = {"always": "always sends", "on_finding": "sends findings", "never": "silent"}
@@ -163,12 +153,8 @@ def _when(ms: Optional[int], tz: str) -> str:
     else Mon 6 Apr 09:00."""
     if not ms:
         return "never"
-    try:
-        zone = ZoneInfo(tz)
-    except Exception:
-        zone = ZoneInfo("UTC")
-    when = datetime.fromtimestamp(ms / 1000, tz = dt_timezone.utc).astimezone(zone)
-    today = datetime.fromtimestamp(store.now_ms() / 1000, tz = dt_timezone.utc).astimezone(zone)
+    when = store.local_time(ms, tz)
+    today = store.local_time(store.now_ms(), tz)
     days = (when.date() - today.date()).days
     clock = when.strftime("%H:%M")
     named = {0: "today", 1: "tomorrow", -1: "yesterday"}

@@ -9,9 +9,8 @@ import json
 import re
 from datetime import datetime, timezone as dt_timezone
 from typing import Any, Optional
-from zoneinfo import ZoneInfo
 
-from core.claw import workspace
+from core.claw import store, workspace
 
 PREAMBLE = """You are the owner's personal assistant, running on their own computer through Unsloth Studio. The owner talks to you in the Claw window in Unsloth Studio, and from their phone through Telegram when it is connected.
 
@@ -115,12 +114,8 @@ def _gap(ms: int) -> str:
 
 
 def time_prefix(sent_ms: int, tz: str, previous_ms: Optional[int]) -> str:
-    try:
-        zone = ZoneInfo(tz)
-    except Exception:
-        zone = ZoneInfo("UTC")
-        tz = "UTC"
-    moment = datetime.fromtimestamp(sent_ms / 1000, tz = dt_timezone.utc).astimezone(zone)
+    moment = store.local_time(sent_ms, tz)
+    tz = moment.tzinfo.key  # "UTC" when tz is unknown
     offset = moment.strftime("%z")
     offset = f"UTC{offset[:3]}:{offset[3:]}" if offset else "UTC"
     stamp = moment.strftime("%a %Y-%m-%d %H:%M")
