@@ -7302,6 +7302,26 @@ def _llama_lib_has_qsa_kv_rows(lib_dir: Path, env: Optional[Mapping[str, str]] =
     return _lib_dir_matches(lib_dir, _LLAMA_LIB_GLOBS, _QSA_KV_ROWS_RE)
 
 
+# unslothai/llama.cpp (multi-slot Inkling 2): per-cell keys, not the KQ mask.
+_INKLING2_CAUSAL_SEQS_ENV = "LLAMA_INKLING_BANDED_CAUSAL_SEQS"
+_INKLING_CAUSAL_SEQS_SWITCH_ENV = "UNSLOTH_INKLING_CAUSAL_SEQS"
+
+
+def _inkling2_causal_seqs(binary: Optional[str], env: Optional[Mapping[str, str]] = None) -> bool:
+    env = os.environ if env is None else env
+    if _INKLING2_CAUSAL_SEQS_ENV in env:
+        match = re.match(r"\s*[+-]?\d+", str(env.get(_INKLING2_CAUSAL_SEQS_ENV) or ""))
+        return bool(match) and int(match.group(0)) != 0
+    if _moe_switch(_INKLING_CAUSAL_SEQS_SWITCH_ENV, env) == "off":
+        return False
+    try:
+        return bool(binary) and _lib_reads_env(
+            _llama_lib_dir(binary), _LLAMA_LIB_GLOBS, _INKLING2_CAUSAL_SEQS_ENV
+        )
+    except Exception:
+        return False
+
+
 def _llama_lib_has_banded_pos(lib_dir: Path) -> bool:
     """Whether libllama beside llama-server has the banded-position fix to the #386 reserve; fails
     closed, so a build without it keeps the dense pricing."""
@@ -10747,6 +10767,7 @@ _INKLING_RESIDENT_N_UBATCH = 1024
 _QWEN4_RESIDENT_N_UBATCH = 2048
 # Free VRAM the raised launch must still leave, on top of the occupancy cap.
 _RESIDENT_MOE_UBATCH_MIN_FREE_MIB = 256
+_RESIDENT_MOE_UBATCH_PINNED_TODAY_SHARE = 0.9
 # An Auto context may shrink for the resident micro-batch, keeping at least this share of itself and the floor.
 _RESIDENT_MOE_UBATCH_MIN_CTX_SHARE = 0.75
 _RESIDENT_MOE_UBATCH_CTX_FLOOR = 262144
@@ -10756,6 +10777,46 @@ _CTX_OVERRIDE_ENVS = ("LLAMA_ARG_CTX_SIZE", "LLAMA_ARG_FIT_CTX", "LLAMA_ARG_KV_U
 
 # Read by the unslothai/llama.cpp fork, which reserves QSA pools once per unified cache.
 _QSA_POOL_RESERVE_UNSHARED_ENV = "LLAMA_QSA_POOL_RESERVE_UNSHARED"
+
+
+# unslothai/llama.cpp#684 all-fit fix (chunked indexer scoring); only it reads LLAMA_QSA_COMPACT_ALLFIT.
+_QSA_COMPACT_INDEXER_ENV = "LLAMA_QSA_COMPACT_INDEXER"
+_QSA_COMPACT_ALLFIT_ENV = "LLAMA_QSA_COMPACT_ALLFIT"
+_QWEN4_QSA_COMPACT_ENV = "UNSLOTH_QWEN4_QSA_COMPACT"
+
+
+def _qsa_compact_indexer(binary: Optional[str], env: Optional[Mapping[str, str]] = None) -> bool:
+    env = os.environ if env is None else env
+    if _QSA_COMPACT_INDEXER_ENV in env:
+        return env.get(_QSA_COMPACT_INDEXER_ENV) == "1"
+    if _moe_switch(_QWEN4_QSA_COMPACT_ENV, env) == "off":
+        return False
+    try:
+        return bool(binary) and _lib_reads_env(
+            _llama_lib_dir(binary), _LLAMA_LIB_GLOBS, _QSA_COMPACT_ALLFIT_ENV
+        )
+    except Exception:
+        return False
+
+
+_CUDA_MOE_REDUCE_INPLACE_ENV = "GGML_CUDA_MOE_REDUCE_INPLACE"
+_MOE_REDUCE_INPLACE_SWITCH_ENV = "UNSLOTH_MOE_REDUCE_INPLACE"
+
+
+def _cuda_moe_reduce_inplace(
+    binary: Optional[str], env: Optional[Mapping[str, str]] = None
+) -> bool:
+    env = os.environ if env is None else env
+    if _CUDA_MOE_REDUCE_INPLACE_ENV in env:
+        return env.get(_CUDA_MOE_REDUCE_INPLACE_ENV) == "1"
+    if _moe_switch(_MOE_REDUCE_INPLACE_SWITCH_ENV, env) == "off":
+        return False
+    try:
+        return bool(binary) and _lib_reads_env(
+            _llama_lib_dir(binary), _GGML_GPU_LIB_GLOBS["cuda"], _CUDA_MOE_REDUCE_INPLACE_ENV
+        )
+    except Exception:
+        return False
 
 
 def _qsa_pool_reserve_unshared(binary: Optional[str] = None) -> bool:
@@ -14356,6 +14417,9 @@ class LlamaCppBackend:
         # Set from reserves_micro_batch_outputs() by the callers that know the binary.
         self._reserves_micro_batch_outputs: bool = False
         self._qsa_kv_rows_ids: frozenset = frozenset()
+        self._qsa_compact: bool = False
+        self._moe_reduce_inplace: bool = False
+        self._inkling2_seqs: bool = False
         # None resolves the installed build on first use.
         self._inkling2_banded_support: Optional[_Inkling2BandedSupport] = None
         self._inkling2_metal_indexed: Optional[bool] = None
@@ -27813,8 +27877,9 @@ class LlamaCppBackend:
             ratio = int(ratios or 0)
         if ratio <= 0:
             return 0
+        ub_rate = ub // 6 if getattr(self, "_qsa_compact", False) else 6 * ub
         per_slot = (
-            -(-(6 * ub + 4 * key_len + 4) // ratio) + 4 + self._QSA_CTX_COMPUTE_SLACK_PER_SLOT
+            -(-(ub_rate + 4 * key_len + 4) // ratio) + 4 + self._QSA_CTX_COMPUTE_SLACK_PER_SLOT
         )
         # A non-unified cache sizes one stream's pools and stays under this; Studio launches unified.
         slots = max(1, int(n_parallel))
@@ -27826,6 +27891,49 @@ class LlamaCppBackend:
             # Not measured: llama.cpp's unfused selection path builds an f32 mask plus a scatter copy.
             extra += 2 * ub
         return extra
+
+    _QWEN4_PINNED_DRAFT_N_UBATCH = 512
+
+    def _qwen4_pinned_draft_n_ubatch(
+        self,
+        caps: Mapping[str, object],
+        extra_args: Optional[Iterable[str]],
+        env: Optional[Mapping[str, str]] = None,
+    ) -> Optional[int]:
+        if getattr(self, "_architecture", None) != "qwen4exp" or not getattr(
+            self, "_qsa_compact", False
+        ):
+            return None
+        if not caps.get("supports_spec_draft_n_ubatch"):
+            return None
+        if _draft_n_ubatch(extra_args, env) is not None or _extra_args_set_any_flag(
+            extra_args, {"--spec-draft-n-ubatch"}
+        ):
+            return None
+        return self._QWEN4_PINNED_DRAFT_N_UBATCH
+
+    @contextlib.contextmanager
+    def _big_ubatch_pins_off(self):
+        saved = {
+            name: getattr(self, name, False)
+            for name in ("_qsa_compact", "_inkling2_seqs", "_moe_reduce_inplace")
+        }
+        try:
+            for name in saved:
+                setattr(self, name, False)
+            yield
+        finally:
+            for name, value in saved.items():
+                setattr(self, name, value)
+
+    def _resident_ubatch_pinned(self, n_parallel: int) -> bool:
+        arch = getattr(self, "_architecture", None)
+        if arch == "qwen4exp":
+            # Qwen4 at ub 1024 decodes 2.5-8.4% slower (5090), so its pins only widen the ub 512 context.
+            return False
+        if arch in _INKLING2_ARCHS:
+            return int(n_parallel) > 1 and getattr(self, "_inkling2_seqs", False)
+        return False
 
     def _qsa_rows_replace_mask(
         self,
@@ -27901,7 +28009,9 @@ class LlamaCppBackend:
     # KQ mask per cell and ub token, plus up to 94 KiB per ub token past the flat estimate (and
     # 48 KiB for mixed K/V types), whatever the slots, K/V type or context.
     _INKLING2_BANDED_POS_MASK_BYTES = 2
+    _INKLING2_CAUSAL_SEQS_KEY_BYTES = 4
     _INKLING2_BANDED_POS_BYTES_PER_UB = 160 * 1024
+    _INKLING2_CAUSAL_SEQS_BYTES_PER_UB = 96 * 1024
     # Metal indexed-bias FA (#626): bytes per cell per ub token.
     _INKLING2_METAL_INDEXED_BYTES = 32
 
@@ -28231,15 +28341,21 @@ class LlamaCppBackend:
         *,
         split_extra: int = 0,
         swa_full: bool = False,
+        n_parallel: int = 1,
     ) -> int:
         """banded_pos context scratch, any slots and K/V type: f16 KQ mask over the padded cache
         (sliding layers too with --swa-full) plus per-ubatch remainder the flat estimate omits."""
         masks = 2 if swa_full and self._effective_sliding_window() > 0 else 1
         n_kv = _pad_kv_cells(n_ctx)
-        return int(
-            (self._INKLING2_BANDED_POS_MASK_BYTES * ub + split_extra) * n_kv * masks
-            + self._INKLING2_BANDED_POS_BYTES_PER_UB * ub
-        )
+        mask_cell = (self._INKLING2_BANDED_POS_MASK_BYTES * ub + split_extra) * masks
+        slots = max(1, int(n_parallel or 1))
+        if slots > 1 and getattr(self, "_inkling2_seqs", False):
+            copies = self._CTX_COMPUTE_SPLIT_MULT if split_extra else 1
+            mask_cell = self._INKLING2_CAUSAL_SEQS_KEY_BYTES * slots * copies + (
+                self._INKLING2_BANDED_POS_MASK_BYTES * ub + split_extra
+            ) * (masks - 1)
+            return int(mask_cell * n_kv + self._INKLING2_CAUSAL_SEQS_BYTES_PER_UB * ub)
+        return int(mask_cell * n_kv + self._INKLING2_BANDED_POS_BYTES_PER_UB * ub)
 
     def _inkling2_fit_regrowth_mib(
         self,
@@ -28432,7 +28548,11 @@ class LlamaCppBackend:
             if banded is not None:
                 if self._inkling2_banded().banded_pos:
                     return self._inkling2_banded_pos_reserve_bytes(
-                        n_ctx, ub, split_extra = split_extra, swa_full = swa_full
+                        n_ctx,
+                        ub,
+                        split_extra = split_extra,
+                        swa_full = swa_full,
+                        n_parallel = n_parallel,
                     )
                 if self._inkling2_banded().multi_seq_dense:
                     return self._inkling2_reserve_bytes(
@@ -35561,8 +35681,31 @@ class LlamaCppBackend:
                 )
             except Exception:
                 self._qsa_kv_rows_ids = frozenset()
+            try:
+                self._qsa_compact = bool(
+                    self._architecture == "qwen4exp"
+                    and "cuda" in self._installed_ggml_backends(binary)
+                    and not self._llama_server_runs_on_rocm(binary)
+                    and _qsa_compact_indexer(binary)
+                )
+            except Exception:
+                self._qsa_compact = False
+            try:
+                self._moe_reduce_inplace = bool(
+                    self._qsa_compact and _cuda_moe_reduce_inplace(binary)
+                )
+            except Exception:
+                self._moe_reduce_inplace = False
+            # A previous Inkling load's value must not reach another architecture's plan.
+            self._inkling2_seqs = False
             if self._architecture in _INKLING2_ARCHS:
                 self._inkling2_banded_support = self.inkling2_banded_support(binary)
+                _ink = self._inkling2_banded_support
+                self._inkling2_seqs = bool(
+                    _ink.banded_pos
+                    and _ink.backend in ("cuda", "cpu")
+                    and _inkling2_causal_seqs(binary)
+                )
                 self._inkling2_metal_indexed = (
                     self._inkling2_banded_support.backend == "metal"
                     and _metal_build_has_indexed_bias_fa(binary)
@@ -37151,6 +37294,15 @@ class LlamaCppBackend:
                                     or _block_ub
                                     or _n_ubatch
                                 )
+                                _pin_ub = (
+                                    self._qwen4_pinned_draft_n_ubatch(
+                                        server_caps, extra_args, os.environ
+                                    )
+                                    if _mtp
+                                    else None
+                                )
+                                if _pin_ub and _n_ubatch:
+                                    _n_ubatch = min(_n_ubatch, _pin_ub)
                                 v = self._estimate_mtp_overhead_bytes(
                                     ctx,
                                     spec_draft_n_max = _n,
@@ -38088,6 +38240,33 @@ class LlamaCppBackend:
                                             )
                                         )
                                     break
+                            if (
+                                not _slot_cands
+                                and _qwen4_ctx_shrink
+                                and not explicit_ctx
+                                and (
+                                    getattr(self, "_qsa_compact", False)
+                                    or getattr(self, "_inkling2_seqs", False)
+                                )
+                                and _target_placements
+                            ):
+                                _n, _ctx_c, _budget_c, _ckpts_c = _target_placements[0]
+                                _best = max(
+                                    (
+                                        (_ctx_with_drafter(_n, _ctx_c, _budget_c, _s, _ckpts_c), _s)
+                                        for _s in range(n_parallel - 1, 0, -1)
+                                    ),
+                                    default = (0, 0),
+                                )
+                                if _best[0] > _qwen4_ctx_shrink[1]:
+                                    _slot_cands = [
+                                        (
+                                            _best[1],
+                                            _best[0],
+                                            _ctx_c,
+                                            _slot_ctx_reach(_n, _budget_c, _best[1], _ckpts_c),
+                                        )
+                                    ]
                             _slot_strict_cands = list(_slot_cands)
                             if _slot_near_on:
                                 _slot_cands = _mtp_slot_near_admit(_slot_cands, _slot_near)
@@ -38487,6 +38666,20 @@ class LlamaCppBackend:
                         + _soft_overhead
                         + _shared_pool_mmproj
                     )
+                    # Spilled experts keep today's plan: the indexer context would take VRAM from the expert cache.
+                    if (
+                        getattr(self, "_qsa_compact", False)
+                        and sum(
+                            max(0.0, _gpu_usable(g, _pin_fraction))
+                            for g in gpus
+                            if total_by_idx.get(g[0], 0) > 0
+                        )
+                        * 1024
+                        * 1024
+                        < model_size_fit
+                    ):
+                        self._qsa_compact = False
+                        self._moe_reduce_inplace = False
                     # A MoE whose weights cannot all sit on the discrete GPUs spills its experts to
                     # host RAM: a default count serves _MOE_SPILL_DEFAULT_SLOTS, cut before the context
                     # walk so the plan is the one Studio makes for that count; a chosen count stays.
@@ -41920,6 +42113,12 @@ class LlamaCppBackend:
                         _res_grows = int(_effective_ubatch or 0) > int(
                             _pre_raise[2] or _DEFAULT_LLAMA_N_UBATCH
                         )
+                        _res_pinned = self._resident_ubatch_pinned(int(n_parallel or 1))
+                        _res_rows = self._qsa_rows_replace_mask(
+                            flash_attn = planned_flash_attn,
+                            n_parallel = int(n_parallel or 1),
+                            gpu_ids = [g[0] for g in _res_on],
+                        )
                         # Measured only where the row lists apply; a pass-through or env context is the user's.
                         if (
                             _res_grows
@@ -41930,25 +42129,121 @@ class LlamaCppBackend:
                             and not explicit_ctx
                             # A load that refuses a VRAM-capped context keeps the one that fits.
                             and not intent.refuse_partial_gpu_fit
-                            and self._qsa_rows_replace_mask(
-                                flash_attn = planned_flash_attn,
-                                n_parallel = int(n_parallel or 1),
-                                gpu_ids = [g[0] for g in _res_on],
-                            )
+                            and (_res_rows or _res_pinned)
                             and not _extra_args_set_any_flag(extra_args, _CTX_OVERRIDE_FLAGS)
                             and not any(
                                 str(os.environ.get(name) or "").strip()
                                 for name in _CTX_OVERRIDE_ENVS
                             )
-                            and effective_ctx > _RESIDENT_MOE_UBATCH_CTX_FLOOR
+                            and (_res_pinned or effective_ctx > _RESIDENT_MOE_UBATCH_CTX_FLOOR)
                         ):
                             _res_lo = max(
                                 _RESIDENT_MOE_UBATCH_CTX_FLOOR,
                                 int(effective_ctx * _RESIDENT_MOE_UBATCH_MIN_CTX_SHARE),
                             )
                             _res_step = 256
-                            _lo_i, _hi_i = -(-_res_lo // _res_step), effective_ctx // _res_step
-                            if _res_fit_at(_lo_i * _res_step)[0]:
+                            if _res_pinned:
+                                _effective_ubatch = _pre_raise[2]
+                                with self._big_ubatch_pins_off():
+                                    _lo_i, _hi_i = 0, effective_ctx // _res_step + 1
+                                    while _hi_i - _lo_i > 1:
+                                        _mid = (_lo_i + _hi_i) // 2
+                                        if (
+                                            _res_footprint_mib(0, _mid * _res_step)
+                                            <= _res_before_mib
+                                        ):
+                                            _lo_i = _mid
+                                        else:
+                                            _hi_i = _mid
+                                _res_today_ctx = min(effective_ctx, _lo_i * _res_step)
+                                if (
+                                    _res_today_ctx
+                                    < effective_ctx * _RESIDENT_MOE_UBATCH_PINNED_TODAY_SHARE
+                                ):
+                                    _res_today_ctx = effective_ctx
+                                _res_target = int(n_ubatch)
+                                _res_kept = False
+                                for _res_try in [_res_target] + _resident_ubatch_steps(
+                                    _res_target, int(_pre_raise[1] or _DEFAULT_LLAMA_N_UBATCH)
+                                ):
+                                    n_ubatch = _res_try
+                                    _effective_ubatch = _ubatch_for_slots(n_parallel)
+                                    _compute_buffer_pipeline = self._estimate_compute_buffer_bytes(
+                                        n_ubatch = _effective_ubatch,
+                                        n_parallel = n_parallel,
+                                        per_device_tensor = False,
+                                    ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
+                                    _compute_buffer_tensor = self._estimate_compute_buffer_bytes(
+                                        n_ubatch = _effective_ubatch,
+                                        n_parallel = n_parallel,
+                                        per_device_tensor = True,
+                                    ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
+                                    if not _res_fit_at(_res_today_ctx)[0]:
+                                        continue
+                                    _lo_i = -(-_res_today_ctx // _res_step)
+                                    _hi_i = effective_ctx // _res_step
+                                    if _lo_i * _res_step > effective_ctx:
+                                        _lo_i = _hi_i
+                                    while _hi_i - _lo_i > 1:
+                                        _mid = (_lo_i + _hi_i) // 2
+                                        if _res_fit_at(_mid * _res_step)[0]:
+                                            _lo_i = _mid
+                                        else:
+                                            _hi_i = _mid
+                                    _res_ctx = max(_res_today_ctx, _lo_i * _res_step)
+                                    if not _res_fit_at(_res_ctx)[0]:
+                                        _res_ctx = _res_today_ctx
+                                    logger.info(
+                                        "%s on GPU: --ubatch-size %s fits at context %d (pinned "
+                                        "plan %d, today's %d) for faster prompt processing; "
+                                        "%s=off keeps --ubatch-size %s.",
+                                        _res_label,
+                                        _effective_ubatch,
+                                        _res_ctx,
+                                        effective_ctx,
+                                        _res_today_ctx,
+                                        _res_env,
+                                        _res_from,
+                                    )
+                                    effective_ctx = _res_ctx
+                                    _effective_ubatch = _pre_raise[2]
+                                    _res_before_mib = _res_footprint_mib(0, effective_ctx)
+                                    _effective_ubatch = _ubatch_for_slots(n_parallel)
+                                    (
+                                        _res_fits,
+                                        _res_need_mib,
+                                        _res_cost_mib,
+                                        _res_budget_mib,
+                                    ) = _res_fit_at(effective_ctx)
+                                    _res_kept = True
+                                    break
+                                if not _res_kept:
+                                    n_ubatch = _res_target
+                                    _effective_ubatch = _ubatch_for_slots(n_parallel)
+                                    _res_fits = False
+                                    if self._inkling2_seqs:
+                                        self._inkling2_seqs = False
+                                        _effective_ubatch = _pre_raise[2]
+                                        _res_budget_now = _pool_budget_mib(_res_on, _pin_fraction)
+                                        _lo_i = _res_today_ctx // _res_step
+                                        _hi_i = effective_ctx // _res_step + 1
+                                        while _hi_i - _lo_i > 1:
+                                            _mid = (_lo_i + _hi_i) // 2
+                                            if (
+                                                _res_footprint_mib(0, _mid * _res_step)
+                                                <= _res_budget_now
+                                            ):
+                                                _lo_i = _mid
+                                            else:
+                                                _hi_i = _mid
+                                        effective_ctx = min(
+                                            effective_ctx, max(_res_today_ctx, _lo_i * _res_step)
+                                        )
+                                        _effective_ubatch = _ubatch_for_slots(n_parallel)
+                                _res_lo = None
+                            if _res_lo is not None:
+                                _lo_i, _hi_i = -(-_res_lo // _res_step), effective_ctx // _res_step
+                            if _res_lo is not None and _res_fit_at(_lo_i * _res_step)[0]:
                                 while _hi_i - _lo_i > 1:
                                     _mid = (_lo_i + _hi_i) // 2
                                     if _res_fit_at(_mid * _res_step)[0]:
@@ -44898,6 +45193,20 @@ class LlamaCppBackend:
                     and self._mtp_draft_gpu_backend(binary) == "cuda"
                 ):
                     spec_flags.extend(["--spec-draft-n-ubatch", "128"])
+                _q4_draft_ub = (
+                    self._qwen4_pinned_draft_n_ubatch(server_caps, extra_args, os.environ)
+                    if self._speculative_type == "draft-mtp" and "--model-draft" not in spec_flags
+                    else None
+                )
+                if (
+                    _q4_draft_ub
+                    and "--spec-draft-n-ubatch" not in spec_flags
+                    and _named_batch_sizes(
+                        [*cmd, *(extra_args or [])], os.environ, n_batch, n_ubatch
+                    )[1]
+                    > _q4_draft_ub
+                ):
+                    spec_flags.extend(["--spec-draft-n-ubatch", str(_q4_draft_ub)])
                 # --fit measures a block drafter at the target's ubatch unless told the one it runs at.
                 if (
                     self._speculative_type in ("draft-dspark", "draft-dflash")
@@ -47586,6 +47895,40 @@ class LlamaCppBackend:
                                         )
                                     )
                                 ),
+                            )
+                        if (
+                            getattr(self, "_qsa_compact", False)
+                            and _QSA_COMPACT_INDEXER_ENV not in _attempt_env
+                        ):
+                            _attempt_env = {**_attempt_env, _QSA_COMPACT_INDEXER_ENV: "1"}
+                            logger.info(
+                                "Qwen4: compact QSA indexer on (%s=1; %s=off keeps the dense one).",
+                                _QSA_COMPACT_INDEXER_ENV,
+                                _QWEN4_QSA_COMPACT_ENV,
+                            )
+                        # Unpriced: 2048 headroom at the 512 price; resident plans only (MoE-cache path not measured).
+                        if (
+                            getattr(self, "_moe_reduce_inplace", False)
+                            and _CUDA_MOE_REDUCE_INPLACE_ENV not in _attempt_env
+                            and _argv_fully_gpu_resident(run_cmd, _attempt_env)
+                        ):
+                            _attempt_env = {**_attempt_env, _CUDA_MOE_REDUCE_INPLACE_ENV: "1"}
+                            logger.info(
+                                "Qwen4: MoE reduction in place (%s=1; %s=off keeps it apart).",
+                                _CUDA_MOE_REDUCE_INPLACE_ENV,
+                                _MOE_REDUCE_INPLACE_SWITCH_ENV,
+                            )
+                        if (
+                            getattr(self, "_architecture", None) in _INKLING2_ARCHS
+                            and getattr(self, "_inkling2_seqs", False)
+                            and _INKLING2_CAUSAL_SEQS_ENV not in _attempt_env
+                        ):
+                            _attempt_env = {**_attempt_env, _INKLING2_CAUSAL_SEQS_ENV: "1"}
+                            logger.info(
+                                "Inkling 2: slots attend without the full-attention KQ mask "
+                                "(%s=1; %s=off keeps the mask).",
+                                _INKLING2_CAUSAL_SEQS_ENV,
+                                _INKLING_CAUSAL_SEQS_SWITCH_ENV,
                             )
                         _hip_env = (
                             None
