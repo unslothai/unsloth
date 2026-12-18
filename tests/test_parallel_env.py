@@ -39,8 +39,7 @@ def clean_env(monkeypatch):
 
     for key in _ENV:
         monkeypatch.delenv(key, raising = False)
-    # Layout rules only: no process group starts here, so the collective backend check (a CUDA / ROCm torch without
-    # NCCL, as native Windows ships, is refused) does not apply; test_parallel_preflight_gloo.py covers it.
+    # No process group starts here; the no-NCCL refusal is covered in test_parallel_preflight_gloo.py.
     monkeypatch.setattr(parallel_env.ParallelLayout, "check_backend", lambda self: None)
     yield monkeypatch
     for key in _ENV:  # what apply_parallel_env / parallelize wrote around monkeypatch
