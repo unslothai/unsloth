@@ -33319,9 +33319,6 @@ def _clip_turn_tool_results(
 def _sent_recall(
     conversation: list[dict], thread_id: Optional[str], count
 ) -> tuple[int, bool, int]:
-    """Prompt tokens with the sent recall blocks (0 when none apply); whether this pass looks
-    nothing up: a sent block is resent on its newest user turn, or that turn has no text to
-    search with; and the blocks' cached cost, as the recall cap counts them."""
     from core.inference.llama_cpp import _sent_recall_blocks
     from core.inference.tools import _last_user_text
 
@@ -33407,9 +33404,8 @@ def _fit_external_context(
     queries the user's turn, not a controller re-prompt, and still filters on the loop's turns.
     ``can_reset`` lets the fit start a checkpoint epoch, which /compact needs; ``replays_manual``
     replays a /compact epoch on a request that may not start one. ``unsummarised`` is ``messages``
-    before a summary replaced its oldest turns, so those are archived and recalled too.
-    ``refits`` is one request's memory of a recall-triggered refit: its later tool-loop passes read
-    the saved boundary, and replaying that would bring back the turns the refit dropped."""
+    before a summary replaced its oldest turns.
+    ``refits``: one request's recall-refit memory; later tool passes keep its cut, so dropped turns stay dropped."""
     from core.inference import cloud_compaction
     from core.inference.context_window import (
         _ATTACHMENT_FIT_MARGIN,
@@ -33534,8 +33530,7 @@ def _fit_external_context(
     sent_tokens, skips_lookup, kept_cost = resent(fitted, truncation)
 
     def looks_up(truncation) -> bool:
-        # Inline recall runs where search_conversation is not offered, on an epoch's first turn,
-        # and on every rolling fit, which records no epoch start.
+        # Looks up without search_conversation, on an epoch's first turn, or on rolling fits (no epoch start).
         return not recall_offered or bool((truncation or {}).get("checkpoint_started", True))
 
     if (
@@ -33553,7 +33548,6 @@ def _fit_external_context(
         dropped = int((truncation or {}).get("dropped_messages") or 0)
         sent_tokens, _, _ = resent(fitted, truncation)
         if sent_tokens and not reset and not sticky_is_checkpoint and dropped <= boundary:
-            # A fresh rolling fit can land on or before the saved cut when plain turns are small.
             fitted, truncation = fit(boundary + 1)
             sent_tokens, _, _ = resent(fitted, truncation)
         # A reset epoch is replayed from its own record; a rolling cut is saved with its turn.

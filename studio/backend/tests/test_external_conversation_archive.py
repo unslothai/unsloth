@@ -201,7 +201,6 @@ def test_a_recall_refit_moves_past_the_rolling_cut_only_while_blocks_remain(
     saved = 8
 
     def fit(messages, *, sticky_dropped, **kwargs):
-        # A fresh fit (0) lands before the saved cut; a sticky one replays what it is given.
         dropped = sticky_dropped or saved - 2
         return messages[dropped:], {
             "fits": True,
@@ -219,7 +218,6 @@ def test_a_recall_refit_moves_past_the_rolling_cut_only_while_blocks_remain(
 
     _, truncation, _ = ri._fit_external_context(_chat(), _payload(THREAD))
 
-    # A fresh fit that cleared the sent blocks already made room: it keeps the turns it can.
     assert truncation["dropped_messages"] == (saved + 1 if blocks_left else saved - 2)
 
 
@@ -733,7 +731,6 @@ def test_kept_blocks_are_held_to_the_cap_at_their_cached_cost(monkeypatch):
     assert not ri._recall_needs_compaction(12_000, 4_000, 19_000, True)
     assert ri._recall_needs_compaction(12_000, 7_500, 19_000, True)
 
-    # The fit passes the cached cost, not the prompt's re-estimate (an image priced another way).
     def fit(messages, *, sticky_dropped, **kwargs):
         return messages[sticky_dropped:], {
             "fits": True,
@@ -759,7 +756,6 @@ def test_a_pass_that_overflows_past_a_remembered_cut_keeps_the_deeper_one(monkey
 
     def fit(messages, *, sticky_dropped, **kwargs):
         calls.append(sticky_dropped)
-        # The first replay overflows on a large tool result and bites four turns deeper.
         dropped = sticky_dropped + 4 if len(calls) == 1 else sticky_dropped
         return messages[dropped:], {
             "fits": True,
@@ -823,6 +819,5 @@ def test_a_checkpoint_refit_is_not_remembered_as_a_rolling_cut(monkeypatch):
 
     _, truncation, _ = ri._fit_external_context(_chat(), _payload(THREAD), refits = memory)
 
-    # Later passes replay the checkpoint from its own record, not this request's cut.
     assert truncation["dropped_messages"] == 9
     assert memory == {}

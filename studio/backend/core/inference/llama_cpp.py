@@ -1856,8 +1856,7 @@ def _with_transcript_link(messages: list[dict], thread_id: Optional[str]) -> lis
 def _sent_recall_blocks(
     conversation: list[dict], thread_id: Optional[str]
 ) -> tuple[list[dict], int]:
-    """The conversation with its sent blocks (``conversation`` itself when none apply: callers test
-    identity), and their cached cost, which the recall cap counts."""
+    """Conversation with sent blocks (``conversation`` itself if none: callers test identity), and their cached cost."""
     if not thread_id or not _stored_recall_prefixes(thread_id):
         return conversation, 0
     try:
@@ -1876,7 +1875,6 @@ def _sent_recall_blocks(
         for index, key in keys.items():
             if key in blocks and index not in attached and blocks[key].get("resend", True):
                 if resent is conversation:
-                    # Priced as sent: with the link, not just matched on it.
                     resent = list(linked)
                 resent[index] = _prefix_user_text(resent[index], blocks[key]["prefix"])
                 cost += int(blocks[key].get("cost") or 0)
@@ -2637,7 +2635,6 @@ def _archive_and_recall(
 
         from core.rag.retrieval import query_vector_memo
 
-        # A retried lookup searches the same query: encode it once.
         with query_vector_memo():
             found, kept, updated = assemble(blocks)
             if (

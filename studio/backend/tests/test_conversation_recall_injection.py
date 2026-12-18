@@ -2138,7 +2138,6 @@ def test_a_retried_lookup_encodes_its_query_once(sticky, monkeypatch):
         keep_sent = True,
     )
 
-    # The miss is retried with the replacement budget inside one query-vector memo.
     assert len(memos) >= 2
     assert memos[0] is not None and all(memo is memos[0] for memo in memos)
 
@@ -2166,7 +2165,6 @@ def test_sent_recall_is_priced_with_the_transcript_link_it_is_sent_with(monkeypa
 
     resent, cost = llama_cpp._sent_recall_blocks(chat, "t")
 
-    # The cap counts the cost cached with the block, not a re-estimate of the prompt.
     assert cost == 3
     assert resent[0]["content"].endswith(link)
     assert resent[1]["content"] == "[recalled] first"

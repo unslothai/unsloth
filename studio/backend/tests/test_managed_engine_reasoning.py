@@ -885,7 +885,6 @@ def test_a_managed_refit_recalls_with_the_first_branch_it_saw(monkeypatch):
     asyncio.run(fit(first))
     asyncio.run(fit(later))
     assert [(branch, loop) for branch, loop, _ in seen] == [(first, True), (first, True)]
-    # Both passes share one request's refit memory.
     assert seen[0][2] is seen[1][2] is not None
 
 
