@@ -365,9 +365,10 @@ import {
 import { isCoalescedHistoryEvent } from "./utils/chat-history-revision";
 import { persistChatModelSelection } from "./utils/chat-model-selection-persistence";
 import {
-  backInHubAutoLoadChat,
   type HubAutoLoadChat,
-  hubAutoLoadOnComplete,
+  inHubAutoLoadChat,
+  rekeyedHubAutoLoadChat,
+  shownHubAutoLoadChat,
 } from "./utils/held-hub-auto-load";
 import { attachmentsSample } from "./utils/pasted-text";
 import {
@@ -3020,6 +3021,7 @@ async function engramSwitchNeedsDownload(selection: SelectedModelInput): Promise
 
 type PendingHubAutoLoad = HubAutoLoadChat & {
   selection: SelectedModelInput;
+  contextKey: string;
   originCheckpoint: string;
   originGgufVariant: string | null;
 };
@@ -4009,6 +4011,15 @@ export function ChatPage({
     projectChat.nonce === projectNewThreadNonce
       ? projectChat.threadId
       : null;
+  // The chat a Hub auto-load picked here belongs to (see held-hub-auto-load.ts).
+  const shownHubChat = shownHubAutoLoadChat(view, {
+    implicitKey: implicitDropTarget.current,
+    projectNonce: projectNewThreadNonce,
+  });
+  const shownHubChatIdRef = useRef(shownHubChat.chatId);
+  shownHubChatIdRef.current = shownHubChat.chatId;
+  // Drafts saved since a pick, keyed by the draft's chat id.
+  const savedHubDraftsRef = useRef(new Map<string, HubAutoLoadChat>());
   const unroutedThreadId =
     view.mode === "project"
       ? projectChatShownId
@@ -4034,6 +4045,13 @@ export function ChatPage({
       // draft's unique target so both callbacks and the composer use it.
       if (view.mode === "single" && !view.threadId) {
         nativeAttachmentScopesByThread.current.set(unroutedThreadId, nativeAttachmentTargetKey);
+      }
+      const draftChatId = shownHubChatIdRef.current;
+      if (draftChatId) {
+        savedHubDraftsRef.current.set(draftChatId, {
+          chatId: `thread:${unroutedThreadId}`,
+          threadId: unroutedThreadId,
+        });
       }
       navigate({
         to: "/chat",
@@ -4211,11 +4229,14 @@ export function ChatPage({
             : {
                 selection,
                 contextKey: chatContextKey,
-                threadId: shownThreadId,
+                chatId: shownHubChat.chatId,
+                threadId: shownHubChat.threadId,
                 originCheckpoint: store.params.checkpoint,
                 originGgufVariant: store.activeGgufVariant,
               },
         );
+        // A pick made in this draft now is not the one an earlier save of a same-keyed draft carried.
+        if (shownHubChat.chatId) savedHubDraftsRef.current.delete(shownHubChat.chatId);
         return;
       }
       setPendingHubAutoLoad(null);
@@ -4230,7 +4251,15 @@ export function ChatPage({
         previousConfig,
       });
     },
-    [selectModel, loadingModel, rememberedConfigFor, chatContextKey, readModelLoadEpochs, shownThreadId],
+    [
+      selectModel,
+      loadingModel,
+      rememberedConfigFor,
+      chatContextKey,
+      readModelLoadEpochs,
+      shownHubChat.chatId,
+      shownHubChat.threadId,
+    ],
   );
   // Skipped if anything replaced the model since the pick.
   const runHubAutoLoad = useCallback(
@@ -4247,22 +4276,28 @@ export function ChatPage({
     },
     [stageOrLoad],
   );
+  const inPickChat = useCallback(
+    (pending: PendingHubAutoLoad) =>
+      inHubAutoLoadChat(
+        {
+          ...rekeyedHubAutoLoadChat(pending, savedHubDraftsRef.current),
+          contextKey: pending.contextKey,
+        },
+        {
+          ...shownHubChat,
+          active,
+          contextKey: chatContextKey,
+          runtimeThreadId: activeThreadId,
+        },
+      ),
+    [active, activeThreadId, chatContextKey, shownHubChat.chatId, shownHubChat.threadId],
+  );
   useEffect(() => {
     const ready = readyHubAutoLoadRef.current;
-    if (
-      !ready ||
-      !backInHubAutoLoadChat(ready, {
-        active,
-        contextKey: chatContextKey,
-        threadId: shownThreadId,
-        runtimeThreadId: activeThreadId,
-      })
-    ) {
-      return;
-    }
+    if (!ready || !inPickChat(ready)) return;
     readyHubAutoLoadRef.current = null;
     runHubAutoLoad(ready);
-  }, [active, activeThreadId, chatContextKey, runHubAutoLoad, shownThreadId]);
+  }, [inPickChat, runHubAutoLoad]);
   useRepoDownload({
     kind: DOWNLOAD_KIND.MODEL,
     repoId: pendingHubAutoLoad?.selection.id ?? "__hub_autoload_idle__",
@@ -4276,10 +4311,9 @@ export function ChatPage({
         return;
       }
       setPendingHubAutoLoad(null);
-      // Chat stays mounted while hidden: hold the load until the user is back, as Images and Video do.
-      const next = hubAutoLoadOnComplete(pending, { active, contextKey: chatContextKey });
-      if (next === "hold") readyHubAutoLoadRef.current = pending;
-      else if (next === "load") runHubAutoLoad(pending);
+      // Chat stays mounted while hidden: hold the load until its chat is shown, as Images and Video do.
+      if (inPickChat(pending)) runHubAutoLoad(pending);
+      else readyHubAutoLoadRef.current = pending;
     },
     onError: (variant) => {
       if (
