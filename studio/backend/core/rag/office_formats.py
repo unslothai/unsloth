@@ -84,7 +84,15 @@ def _row(cells: list[str]) -> str:
     return " | ".join(cells) if any(c.strip() for c in cells) else ""
 
 
+def _shown(value: float) -> float:
+    # Excel shows at most 15 significant digits; the rest of a stored double is binary noise
+    # (=0.1+0.2 is saved as 0.30000000000000004 and shown as 0.3).
+    shown = float(f"{value:.15g}")
+    return shown if math.isfinite(shown) else value
+
+
 def _number(value: float) -> str:
+    value = _shown(value)
     if math.isfinite(value) and value == int(value) and abs(value) < 1e15:
         return str(int(value))
     return repr(value)
@@ -506,6 +514,7 @@ def _number_plan(code: str):
 def _apply_number(value: float, plan) -> str | None:
     if plan is None:
         return None
+    value = _shown(value)
     if value < 0 and len(plan) > 1:
         return _apply_section(-value, plan[1])
     if value == 0 and len(plan) > 2:
