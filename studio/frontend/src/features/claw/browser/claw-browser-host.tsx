@@ -142,7 +142,7 @@ export function ClawBrowserHost(): null {
             signal: controller.signal,
           }).finally(() => set.delete(controller));
         });
-      } else if (effect.kind === "turnFinished" && effect.threadId) {
+      } else if ((effect.kind === "turnFinished" || effect.kind === "runEnded") && effect.threadId) {
         for (const controller of running.get(effect.threadId) ?? []) controller.abort();
         running.delete(effect.threadId);
         const ended = runKeys.get(effect.threadId);

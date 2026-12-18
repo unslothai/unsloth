@@ -207,6 +207,32 @@ async def test_a_lapsed_lease_ends_the_browser_tool_at_once(claw, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_job_run_that_ends_withdraws_its_open_browser_question(claw):
+    """A job out of time while its browser question waits: the question is withdrawn, so a late
+    Allow runs nothing, and the window hears which run ended."""
+    from core.claw import jobs
+    from core.claw.engine import TurnFailed
+
+    service, script, fake = claw
+    jobs.manage({"action": "add", "name": "probe", "schedule": "every 2h", "goal": "x"}, "UTC")
+    opened = []
+
+    def reply(messages, context, thread):
+        question = {"host_id": HOST_A, "question_id": 3, "ask": "open", "host": "example.com"}
+        opened.append(service.broker.open_browser(question, service.turn_info_for(thread)))
+        return TurnFailed("timeout", "out of time")
+
+    script.reply = reply
+    _run_job(service, "probe")
+    finished = await _job_finished(service, "probe", 1)
+    assert finished and finished[-1]["status"] == "failed"
+    (request,) = opened
+    assert await _until(lambda: request.outcome == "cancelled")
+    assert finished[-1]["thread_id"] == request.thread_id
+    assert await service.broker.decide(request.key, "allow", "studio") == "stale"
+
+
+@pytest.mark.asyncio
 async def test_a_refusing_run_denies_browser_questions_without_asking(claw, api):
     """The heartbeat refuses what needs approval by default: its browser questions too."""
     service, script, fake = claw

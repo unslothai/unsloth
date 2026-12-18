@@ -105,6 +105,17 @@ test("events past the last one seen move the cursor; the input state is left alo
   assert.equal(before.lastSeq, 10);
 });
 
+test("a finished job run tells the window which run ended", () => {
+  const { effects } = applyClawEvent(state(), {
+    seq: 11,
+    type: "job_run",
+    job: "probe",
+    phase: "finished",
+    thread_id: "run-thread",
+  });
+  assert.ok(effects.some((e) => e.kind === "runEnded" && e.threadId === "run-thread"));
+});
+
 test("the waiting messages follow queue events", () => {
   const queue = [{ inbound_id: "i1", channel: "telegram" as const, text: "hi", files: 0, created_at: 1 }];
   const { state: after } = applyClawEvent(state(), { seq: 11, type: "queue", queue });

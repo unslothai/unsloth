@@ -366,9 +366,13 @@ class ApprovalBroker:
                 except Exception:
                     logger.exception("claw: could not settle an approval on %s", channel.name)
 
-    def expire_turn(self, thread_id: Optional[str]) -> None:
+    def expire_turn(
+        self,
+        thread_id: Optional[str],
+        chat_only: bool = True,
+    ) -> None:
         for request in self.pending():
-            if request.thread_id == thread_id and request.origin == "chat":
+            if request.thread_id == thread_id and (request.origin == "chat" or not chat_only):
                 self.claw.spawn(self.settle(request.key, "cancelled", None), "claw-approval-cancel")
 
     async def expire_all(self) -> None:

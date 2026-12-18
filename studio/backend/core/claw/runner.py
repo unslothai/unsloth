@@ -256,6 +256,10 @@ class JobRunner:
                 await asyncio.to_thread(close_mcp_thread_sessions, thread_id)
             except Exception:
                 logger.exception("claw: could not close the MCP sessions of %s", job["slug"])
+        if thread_id is not None:
+            # Nothing answers for this run any more: an approval still open for it (a browser
+            # question in the window, a Telegram prompt) is withdrawn, so a late Allow runs nothing.
+            claw.broker.expire_turn(thread_id, chat_only = False)
         files = context.files if context is not None else []
         await self.settle_job(job, run, status, outcome, message, error_code, error, files)
 
@@ -440,6 +444,7 @@ class JobRunner:
             f"{job['slug']}: {status}, {outcome or error_code}, {delivery}",
             job = job["slug"],
             phase = "finished",
+            thread_id = (self.live.get(job["id"]) or (None,))[0],
             status = status,
             outcome = outcome,
             delivered = delivered,

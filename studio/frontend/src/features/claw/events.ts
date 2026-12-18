@@ -56,7 +56,9 @@ export type ClawEffect =
   | { kind: "approval"; approval: ClawApproval }
   | { kind: "approvalSettled"; key: string; outcome: string; by: string | null; decision?: string }
   | { kind: "browserAction"; event: ClawEvent }
-  | { kind: "turnFinished"; threadId: string | null; status: string };
+  | { kind: "turnFinished"; threadId: string | null; status: string }
+  /** A job or heartbeat run ended: what it left running in the window stops. */
+  | { kind: "runEnded"; threadId: string };
 
 export const MAX_CARDS = 6;
 const MAX_SAVED_IDS = 100;
@@ -252,6 +254,9 @@ export function applyClawEvent(
     case "job_run":
       effects.push({ kind: "jobsChanged" });
       effects.push({ kind: "refetchStatus" });
+      if (event.phase === "finished" && typeof event.thread_id === "string") {
+        effects.push({ kind: "runEnded", threadId: event.thread_id });
+      }
       break;
     case "jobs_changed":
       effects.push({ kind: "jobsChanged" });
