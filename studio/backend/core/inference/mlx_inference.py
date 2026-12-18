@@ -3229,6 +3229,12 @@ def _mlx_partial_stop_cut(
     return len(text) - held
 
 
+def _mlx_stop_match(text: str, cut: int, stops) -> str:
+    """The sequence a stop at ``cut`` matched: the first listed there, as llama-server names it."""
+    resolved = text.rstrip("\ufffd")
+    return next(sequence for sequence in stops if resolved.startswith(sequence, cut))
+
+
 def _mlx_stable_stop_cut(text: str, stops, stopped: bool) -> int:
     if stopped:
         return _mlx_stop_cut(text, stops)[0]
@@ -3258,6 +3264,7 @@ def _build_generation_stats(
     cached_n = 0,
     finish_reason = None,
     drafts = None,
+    stop_sequence = None,
 ):
     """Map mlx stream stats onto the usage/timings shape llama-server emits, plus the reason
     generation ended. ``drafts`` is a speculative reply's (drafted, accepted) token counts."""
@@ -3291,6 +3298,7 @@ def _build_generation_stats(
         },
         # Latched at generation exit so a later cancel cannot rewrite the finish reason
         "finish_reason": finish_reason,
+        **({} if stop_sequence is None else {"stop_sequence": stop_sequence}),
     }
 
 
@@ -5587,6 +5595,10 @@ class _RowStream:
         self._cut, self.stopped = _mlx_stop_cut(self.sampled, self._sequences)
         return []
 
+    @property
+    def stop_sequence(self):
+        return _mlx_stop_match(self.sampled, self._cut, self._sequences) if self.stopped else None
+
     def settle(self):
         if not self._sequences:
             if self._decode is not None and self.sampled.endswith("\ufffd"):
@@ -6157,6 +6169,7 @@ class _TextBatchSession:
             row.generated / max(decoded, 1e-9),
             row.cached,
             finish_reason = row.reason,
+            stop_sequence = stream.stop_sequence,
         )
         yield row.handle, None
 
@@ -6566,6 +6579,7 @@ class _VisionBatchSession:
             cached_n = row.cached_tokens,
             finish_reason = row.reason or "stop",
             drafts = row.drafts,
+            stop_sequence = stream.stop_sequence,
         )
         yield row.handle, None
 
@@ -8905,10 +8919,11 @@ class MLXInferenceBackend:
         else:
             yield from self._generate_text(None, *args, **sampling)
 
-    def _mark_stopped(self):
-        """Record that a text sequence ended the turn, not the runtime."""
+    def _mark_stopped(self, sequence):
+        """Record that a text sequence ended the turn, not the runtime, and which one."""
         if isinstance(self.last_generation_stats, dict):
             self.last_generation_stats["finish_reason"] = "stop"
+            self.last_generation_stats["stop_sequence"] = sequence
 
     def _generate_text(
         self,
@@ -9299,7 +9314,7 @@ class MLXInferenceBackend:
                 normalized_output += tail
                 yield with_thought_spans(normalized_output, normalizer, think_prefix)
         if stopped:
-            self._mark_stopped()
+            self._mark_stopped(_mlx_stop_match(sampled, cut, sequences))
 
     def _plan_text_row(
         self,
@@ -9964,6 +9979,7 @@ class MLXInferenceBackend:
         # Matched on the sampled text, for the reason _generate_text gives.
         sequences = _mlx_stop_sequences(stop)
         stopped = False
+        stopped_on = None
         budget_kwargs = dict(
             max_tokens = max_new_tokens,
             enable_thinking = enable_thinking,
@@ -10166,7 +10182,7 @@ class MLXInferenceBackend:
         live = self._live_progress()
 
         def _stream_vlm_snapshots():
-            nonlocal stopped
+            nonlocal stopped, stopped_on
             sampled = ""
             released = 0
             # Hold the lock and adapter state for the whole stream (Base-vs-LoRA compare)
@@ -10316,6 +10332,8 @@ class MLXInferenceBackend:
                     # As in _generate_text: what was withheld is ordinary text now.
                     if sequences and not stopped and released < len(sampled):
                         yield prefill + sampled
+                    if stopped:
+                        stopped_on = _mlx_stop_match(sampled, cut, sequences)
                 finally:
                     for clip_path in clip_paths:
                         _discard_video_clip(clip_path)
@@ -10378,7 +10396,7 @@ class MLXInferenceBackend:
                 prefix = prefill,
             )
         if stopped:
-            self._mark_stopped()
+            self._mark_stopped(stopped_on)
 
     def _kv_policy_batch_reason(self, resident = False):
         if self._kv_quant_bits() is None and not getattr(self, "_kv_context_budget", None):
@@ -10999,7 +11017,7 @@ class MLXInferenceBackend:
             if tail:
                 yield tail
         if stopped:
-            self._mark_stopped()
+            self._mark_stopped(_mlx_stop_match(sampled, cut, sequences))
 
     def _speak_audio_reply(
         self,

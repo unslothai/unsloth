@@ -135,7 +135,7 @@ export function HolidaySnowBand() {
 
 export function HolidaySnow({ page }: { page: "login" | "chat" | null }) {
   const login = page === "login";
-  const { dressed, snow, embers } = useHolidayDecor(login);
+  const { dressed, snow, embers } = useHolidayDecor();
   const welcome = useChatWelcomeShown();
   const showPill = login || (page === "chat" && welcome);
   const onHolidayPalette = isHolidayThemeId(usePalette().palette);

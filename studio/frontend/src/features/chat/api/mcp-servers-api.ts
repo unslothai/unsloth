@@ -45,6 +45,8 @@ export interface McpServerConfig {
 }
 
 export interface McpServerProbeResult {
+  telegram_webhook?: boolean;
+  access_refused?: boolean;
   discord_app?: { application_id: string; message_content: boolean } | null;
   sign_in_required?: boolean;
   ok: boolean;
@@ -457,7 +459,7 @@ export interface McpUiResource {
 
 export interface McpUiToolCallResult {
   content: Record<string, unknown>[];
-  structured_content: Record<string, unknown> | null;
+  structured_content: unknown;
   is_error: boolean;
   meta: Record<string, unknown> | null;
 }

@@ -6053,7 +6053,8 @@ class UnslothTrainer:
             )
             eval_mapped = eval_mapped.select(range(GRPO_EVAL_MAX_PROMPTS))
         n = len(mapped)
-        detail = f"prompt column '{prompt_col}'" + (
+        prompt_label = " + ".join(prompt_col) if isinstance(prompt_col, tuple) else prompt_col
+        detail = f"prompt column '{prompt_label}'" + (
             f", answer column '{answer_col}'" if answer_col else ", no answer column"
         )
         if eval_mapped is not None:
@@ -6196,11 +6197,13 @@ class UnslothTrainer:
             self.trainer.add_callback(self._create_progress_callback())
             _drop_hf_stdout_callbacks(self.trainer)
 
+            # Unsloth may raise the batch size, so count steps from the trainer's effective args.
+            run_args = self.trainer.args
             total_steps = total_grpo_steps(
                 len(train_dataset),
-                config_args["num_generations"],
-                self.batch_size,
-                self.gradient_accumulation_steps,
+                run_args.num_generations,
+                run_args.per_device_train_batch_size,
+                run_args.gradient_accumulation_steps,
                 training_args.get("num_epochs", 1),
                 max_steps,
             )

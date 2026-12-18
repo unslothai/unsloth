@@ -599,10 +599,19 @@ export function usePlusMenuSearch(
       };
       content.addEventListener("scroll", pin, { passive: true });
       viewport.addEventListener("scroll", update, { passive: true });
+      // Rows can grow after open (late fonts) without resizing the viewport.
       const observer = new ResizeObserver(update);
-      observer.observe(viewport);
+      const watch = () => {
+        observer.disconnect();
+        observer.observe(viewport);
+        for (const child of viewport.children) observer.observe(child);
+      };
+      watch();
       // Swapping in the image picker keeps the viewport's size and scroll, so no other update runs.
-      const swapped = new MutationObserver(update);
+      const swapped = new MutationObserver(() => {
+        watch();
+        update();
+      });
       swapped.observe(viewport, { childList: true });
       detach = () => {
         content.removeEventListener("scroll", pin);

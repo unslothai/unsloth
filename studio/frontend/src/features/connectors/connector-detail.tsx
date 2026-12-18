@@ -77,13 +77,14 @@ function ToolRow({ tool, enabled, disabled, onChange }: {
 }
 
 export function ConnectorDetail({
-  server, entry, discordApp, status, authState, account, tools, toolsLoading, busy, checking, signIn,
+  server, entry, discordApp, telegramWebhook, status, authState, account, tools, toolsLoading, busy, checking, signIn,
   onBack, fromGoogle, onEnabledChange, onSignIn, onSignOut, onCheck, onEdit,
   onDelete, onToolsChange, onReopen, onCancelSignIn,
 }: {
   server: McpServerConfig;
   entry: ConnectorEntry | undefined;
   discordApp?: ConnectorProbe["discordApp"];
+  telegramWebhook?: boolean;
   status: ConnectorStatus;
   authState: ConnectorAuthState | undefined;
   account?: string;
@@ -164,6 +165,12 @@ export function ConnectorDetail({
         ) : null}
 
         {status.tone === "error" && status.full && <ConnectorError>{status.full}</ConnectorError>}
+        {telegramWebhook && (
+          <p role="status" className="text-sm text-muted-foreground">
+            This bot delivers messages to a webhook. Only sending is available here.
+            To read messages, use a bot without a webhook and check the connection again.
+          </p>
+        )}
         {installUrl && discordApp && (
           <div className="flex flex-wrap items-center gap-2">
             <Button type="button" size="sm" onClick={() => openExternalLink(installUrl)}>

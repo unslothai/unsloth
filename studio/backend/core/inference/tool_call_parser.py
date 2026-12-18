@@ -1585,6 +1585,11 @@ _STREAM_SCAN_FAST = os.environ.get("UNSLOTH_STUDIO_STREAM_SCAN_FAST", "1").strip
 # At end of buffer, wait for the next character. Both streaming scans overlap
 # by more than len("<function"), so a split '=' or whitespace is still seen.
 _STREAM_FUNCTION_MARKER = re.compile(r"<function(?=\W)")
+_STREAM_XML_PREFIX = (
+    _STREAM_SCAN_FAST and os.environ.get("UNSLOTH_STUDIO_STREAM_XML_PREFIX", "1").strip() != "0"
+)
+_STREAM_XML_FUNCTION = re.compile(r"<function(?=[=\s])")
+_STREAM_XML_TOOL_CALL = re.compile(r"<tool_call(?=>|\|>)")
 
 
 # Usage synopses ("COMMAND [ARGS]...") pass without full strips; real calls still fall back.
@@ -1612,6 +1617,81 @@ def _stream_plain_args_until(checked: int, text: str) -> int:
     # Search on the original string so the lookbehind can see before start.
     if _PLAIN_ARGS_AMBIGUOUS.search(text, start) is not None:
         return -1
+    return len(text)
+
+
+_STREAM_NONCALL_MARKERS = (
+    _STREAM_SCAN_FAST
+    and os.environ.get("UNSLOTH_STUDIO_STREAM_NONCALL_MARKERS", "1").strip() != "0"
+)
+_THINK_PREFIX_TO_EXACT = {
+    "<think": "<think>",
+    "</think": "</think>",
+    "[THINK": "[THINK]",
+    "[/THINK": "[/THINK]",
+}
+_DEEPSEEK_TOOL_PREFIX = "<｜tool"
+_NONCALL_ARGS_OTHER = tuple(
+    _DEEPSEEK_TOOL_PREFIX if s == "<｜" else _THINK_PREFIX_TO_EXACT.get(s, s)
+    for s in _PLAIN_ARGS_OTHER
+    if s != "<function"
+)
+_PLAIN_ARGS_WORD_PREFIX_RE = re.compile(r"(?<=[\w-])\[ARGS\]")
+_SENTINEL_FINDS = tuple(s for s in _STRIP_SENTINELS if s != _GEMMA_BARE_SENTINEL)
+_SENTINEL_FINDS_NARROW = tuple(
+    _DEEPSEEK_TOOL_PREFIX if s == "<｜" else _THINK_PREFIX_TO_EXACT.get(s, s)
+    for s in _SENTINEL_FINDS
+)
+
+
+def _args_prefix_may_promote(start_idx: int, text: str, enabled_tool_names) -> bool:
+    """True if ``text[:start_idx]`` ends with a ``NAME`` (or ``[CALL_ID]`` id) that a strip arm may promote.
+
+    ``text[:start_idx]`` is immutable once ``[ARGS]`` arrives, so an unpromotable name never edits later.
+    """
+    i = start_idx
+    while i > 0 and (text[i - 1].isalnum() or text[i - 1] in "_-"):
+        i -= 1
+    if i >= 9 and text[i - 9 : i] == "[CALL_ID]":
+        return True
+    raw = text[i:start_idx].lstrip("-")
+    if not raw:
+        return False
+    if _tool_healing._markerless_promotable(raw, enabled_tool_names):
+        return True
+    if "-" in raw:
+        idx = raw.find("-")
+        while idx >= 0:
+            cand = raw[idx + 1 :].lstrip("-")
+            if cand and _tool_healing._markerless_promotable(cand, enabled_tool_names):
+                return True
+            idx = raw.find("-", idx + 1)
+    return False
+
+
+def _stream_args_until(
+    checked: int,
+    text: str,
+    enabled_tool_names = None,
+) -> int:
+    """Incremental ``[ARGS]`` check with non-call marker and inactive-name rehearsal filtering."""
+    if not (_STREAM_SCAN_FAST and _STREAM_NONCALL_MARKERS):
+        return _stream_plain_args_until(checked, text)
+    if not checked and "[ARGS]" not in text:
+        return -1
+    start = max(0, checked - _PLAIN_ARGS_OVERLAP)
+    if _stream_function_pos(text, start) >= 0:
+        return -1
+    if any(text.find(other, start) >= 0 for other in _NONCALL_ARGS_OTHER):
+        return -1
+    call = _MENTION_CALL.search(text, start)
+    if call is not None and call.end() < len(text):
+        return -1
+    for match in _PLAIN_ARGS_WORD_PREFIX_RE.finditer(text, start):
+        if _args_prefix_may_promote(match.start(), text, enabled_tool_names):
+            return -1
+    if call is not None:
+        return min(len(text), call.start() + _PLAIN_ARGS_OVERLAP)
     return len(text)
 
 
@@ -1677,7 +1757,8 @@ class _StreamTagMentions:
 def _stream_function_pos(text: str, start: int) -> int:
     if not _STREAM_SCAN_FAST:
         return text.find("<function", start)
-    match = _STREAM_FUNCTION_MARKER.search(text, start)
+    marker = _STREAM_XML_FUNCTION if _STREAM_XML_PREFIX else _STREAM_FUNCTION_MARKER
+    match = marker.search(text, start)
     return match.start() if match else -1
 
 
@@ -1688,14 +1769,17 @@ def _first_sentinel(
 ) -> int:
     """Lowest index >= start of a strip sentinel, or -1. A bare call counts if its name is removable or still partial, else prose forces a full strip per token."""
     best = -1
-    for sentinel in _STRIP_SENTINELS:
-        if sentinel == _GEMMA_BARE_SENTINEL:
-            continue
-        found = (
-            _stream_function_pos(text, start)
-            if sentinel == "<function"
-            else text.find(sentinel, start)
-        )
+    literals = (
+        _SENTINEL_FINDS_NARROW if _STREAM_SCAN_FAST and _STREAM_NONCALL_MARKERS else _SENTINEL_FINDS
+    )
+    for sentinel in literals:
+        if sentinel == "<function":
+            found = _stream_function_pos(text, start)
+        elif sentinel == "<tool_call" and _STREAM_SCAN_FAST and _STREAM_XML_PREFIX:
+            match = _STREAM_XML_TOOL_CALL.search(text, start)
+            found = match.start() if match else -1
+        else:
+            found = text.find(sentinel, start)
         if found >= 0 and (best < 0 or found < best):
             best = found
     at = start
@@ -2085,7 +2169,9 @@ class StreamingMarkupStripper:
                     return self._unchanged(text)
                 self._first = found - self._floor
             if self._args_checked >= 0 and not self._floor:
-                self._args_checked = _stream_plain_args_until(self._args_checked, text)
+                self._args_checked = _stream_args_until(
+                    self._args_checked, text, self._enabled_tool_names
+                )
                 if self._args_checked >= 0:
                     return self._unchanged(text)
             if self._mentions is not None and not self._floor and self._mentions.unchanged(text):
