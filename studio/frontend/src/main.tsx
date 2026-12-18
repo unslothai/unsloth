@@ -118,6 +118,12 @@ if (isTauri && document.documentElement.classList.contains("render-linux")) {
 
 if (uaLower.includes("windows")) {
   document.documentElement.classList.add("client-windows");
+  if (isTauri) {
+    // Kept out of the startup bundle: only an elevated app uses it (#24233).
+    void import("./lib/elevated-file-picker")
+      .then(({ installElevatedFilePicker }) => installElevatedFilePicker(window))
+      .catch(() => undefined);
+  }
 }
 
 // Must run before the first render: arming the containment rule late relayouts the first thread.
