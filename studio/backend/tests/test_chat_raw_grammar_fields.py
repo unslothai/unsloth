@@ -223,7 +223,7 @@ def test_transformers_backend_refuses_the_constraint(monkeypatch, field, value):
 def _require_mlx_grammar_engine():
     from core.inference import grammar_constraint
     if not grammar_constraint.LLGUIDANCE_AVAILABLE:
-        pytest.skip("llguidance.mlx did not import")
+        pytest.skip("MLX constrained decoding needs llguidance.mlx, which did not import here")
 
 
 def _mlx_call(monkeypatch, **fields):
