@@ -1679,9 +1679,8 @@ def _auto_lora_dtype(model):
         return None
     from ..optimizers.bf16_stochastic_rounding import _ADAPTER_KEYS, _float16_frozen_weights
 
-    if _float16_frozen_weights(
-        model
-    ):  # a float16 model keeps float32 adapters (cast_lora_adapters_)
+    # A float16 model keeps float32 adapters (cast_lora_adapters_).
+    if _float16_frozen_weights(model):
         return None
     expert_bytes = adapter_bytes = 0
     device = None
