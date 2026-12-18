@@ -822,6 +822,7 @@ def _stack_apply_on():
 
 
 def _stack_views(X, chunk, m, n):
+    """Per-entry views of a (count, m, n) stack, in chunk order: whole 2-D entries in one unbind."""
     if X.size(0) == len(chunk) and _stack_apply_on() and all(g.ndim == 2 for _, g, *_ in chunk):
         _STACK_APPLY_CALLS["unbind"] += 1
         return X.unbind(0)
