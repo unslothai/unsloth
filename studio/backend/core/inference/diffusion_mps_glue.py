@@ -1041,8 +1041,6 @@ def _zimage_norm_rope(x: Any, norm: Any, tables: list, mod: Any) -> Optional[Any
 
 
 def _make_zimage_processor(mod: Any, prev: Callable) -> Callable:
-    dispatch = mod.dispatch_attention_fn
-
     def __call__(
         self,
         attn,
@@ -1084,7 +1082,8 @@ def _make_zimage_processor(mod: Any, prev: Callable) -> Callable:
         dtype = query.dtype
         if attention_mask is not None and attention_mask.ndim == 2:
             attention_mask = attention_mask[:, None, None, :]
-        hidden_states = dispatch(
+        # Looked up per call like stock: Studio reroutes the module's dispatch_attention_fn after install.
+        hidden_states = mod.dispatch_attention_fn(
             query,
             key,
             value,

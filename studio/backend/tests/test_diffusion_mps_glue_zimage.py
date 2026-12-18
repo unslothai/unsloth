@@ -229,3 +229,18 @@ def test_unsupported_table_falls_back_to_stock_math(engaged):
         got = block(x, None, freqs_bad, adaln_input = adaln)
     torch.testing.assert_close(got, want, rtol = 1e-6, atol = 1e-6)
     assert G.STATS["fallback"] == 1 and G.STATS["qk_norm_rope"] == 0
+
+
+def test_dispatch_rerouted_after_install_is_used(engaged, monkeypatch):
+    block = _block(torch.float32)
+    G.install_for_pipe(_zimage_pipe(), "mps", "default", None)
+    stock = z.dispatch_attention_fn
+    seen = []
+
+    def routed(*args, **kwargs):
+        seen.append(1)
+        return stock(*args, **kwargs)
+
+    monkeypatch.setattr(z, "dispatch_attention_fn", routed)
+    _run(block, _inputs(torch.float32))
+    assert seen and G.STATS["qk_norm_rope"] == 2
