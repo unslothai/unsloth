@@ -256,11 +256,10 @@ def refused_overflow_counts() -> Optional[tuple[int, int]]:
         return None
     payload = _sse_json(line)
     error = payload.get("error") if payload else None
+    # Serialised whole: llama-server states the counts as n_prompt_tokens / n_ctx fields.
     if isinstance(error, dict):
-        text = " ".join(str(v) for v in error.values() if isinstance(v, (str, int)))
-    else:
-        text = str(error) if error is not None else line
-    return overflow_counts(text)
+        return overflow_counts(json.dumps(error))
+    return overflow_counts(str(error) if error is not None else line)
 
 
 def _sse_line_has_output(line: str) -> bool:

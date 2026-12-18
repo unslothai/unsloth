@@ -191,3 +191,33 @@ def test_stated_counts_try_the_trigger_for_that_window_first():
     assert unstated[0] == 150_000
     # Capped first; the old probes stay behind it for a latest turn too large to fit under it.
     assert probes == [75_000] + unstated
+
+
+@pytest.mark.parametrize(
+    ("error", "counts"),
+    [
+        (
+            {
+                "code": 400,
+                "message": "the request exceeds the available context size, try increasing it",
+                "type": "exceed_context_size_error",
+                "n_prompt_tokens": 5000,
+                "n_ctx": 4096,
+            },
+            (5_000, 4_096),
+        ),
+        (
+            {
+                "message": "Message too long: 613830 tokens exceeds the 200192-token context window.",
+                "code": "context_length_exceeded",
+            },
+            (613_830, 200_192),
+        ),
+    ],
+)
+def test_a_refusal_lines_structured_counts_reach_the_refit(error, counts):
+    token = cloud_compaction._refusal_line.set(f"data: {json.dumps({'error': error})}")
+    try:
+        assert cloud_compaction.refused_overflow_counts() == counts
+    finally:
+        cloud_compaction._refusal_line.reset(token)
