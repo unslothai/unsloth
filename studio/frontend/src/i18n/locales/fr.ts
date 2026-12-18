@@ -2076,6 +2076,14 @@ export const fr = {
           label: "Dictée",
           description: "Démarrer ou arrêter la dictée dans la zone de saisie",
         },
+        readLastReplyAloud: {
+          label: "Lire la dernière réponse à voix haute",
+          description: "Lire la réponse la plus récente à voix haute, ou arrêter la lecture",
+        },
+        toggleAutoReadAloud: {
+          label: "Lecture automatique à voix haute",
+          description: "Activer ou désactiver la lecture à voix haute de chaque réponse",
+        },
         attachFiles: {
           label: "Joindre photos et fichiers",
           description: "Ajouter une pièce jointe à la zone de saisie",
@@ -3095,7 +3103,7 @@ export const fr = {
         exportNamePlaceholder: "Mon thème",
         exportIncludeLayout: "Inclure la disposition de la barre latérale",
         exportIncludeAssets: "Inclure les polices importées et l'image de fond",
-        exportAction: "Télécharger",
+        exportAction: "Exporter",
         exported: "Thème enregistré sous le nom {name}",
         exportFailed: "Impossible d'exporter le thème.",
         exportBackgroundOmitted: "L'image de fond était trop volumineuse pour être incluse, le fichier a donc été enregistré sans elle.",
@@ -4282,7 +4290,7 @@ export const fr = {
       description: "Gérez les fournisseurs et les connexions externes.",
     },
     remoteLan: {
-      toolsPaused: "Les outils de Studio et les applications connectées sont suspendus pour ce lien d’accès à distance.",
+      toolsPaused: "Les outils de Unsloth et les applications connectées sont suspendus pour ce lien d’accès à distance.",
       imagePaused: "Créer une image est également suspendu.",
       allowToolCalls: "Autoriser les appels d’outils",
       title: "Accès distant et LAN",
@@ -7959,6 +7967,9 @@ export const fr = {
   },
   messageActions: {
     label: "Actions du message",
+    autoReadOn: "Les réponses seront lues à voix haute",
+    autoReadOff: "Les réponses ne seront pas lues à voix haute",
+    nothingToRead: "Aucune réponse à lire pour l’instant",
     copy: "Copier",
     edit: "Modifier",
     editResponse: "Modifier la réponse",

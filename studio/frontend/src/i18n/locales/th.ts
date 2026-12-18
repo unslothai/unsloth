@@ -2127,6 +2127,14 @@ export const th = {
           label: "ป้อนตามคำบอก",
           description: "เริ่มหรือหยุดการป้อนตามคำบอกลงในช่องเขียนข้อความ",
         },
+        readLastReplyAloud: {
+          label: "อ่านคำตอบล่าสุดออกเสียง",
+          description: "อ่านคำตอบล่าสุดออกเสียง หรือหยุดอ่าน",
+        },
+        toggleAutoReadAloud: {
+          label: "อ่านออกเสียงอัตโนมัติ",
+          description: "เปิดหรือปิดการอ่านออกเสียงทุกคำตอบ",
+        },
         attachFiles: {
           label: "แนบรูปภาพและไฟล์",
           description: "เพิ่มไฟล์แนบลงในช่องเขียนข้อความ",
@@ -3143,7 +3151,7 @@ export const th = {
         exportNamePlaceholder: "ธีมของฉัน",
         exportIncludeLayout: "รวมการจัดวางแถบด้านข้าง",
         exportIncludeAssets: "รวมฟอนต์ที่นำเข้าและรูปพื้นหลัง",
-        exportAction: "ดาวน์โหลด",
+        exportAction: "ส่งออก",
         exported: "บันทึกธีมเป็น {name} แล้ว",
         exportFailed: "ไม่สามารถส่งออกธีมได้",
         exportBackgroundOmitted: "รูปพื้นหลังมีขนาดใหญ่เกินไปจึงไม่ได้รวมไว้ ไฟล์จึงถูกบันทึกโดยไม่มีรูปพื้นหลัง",
@@ -4339,7 +4347,7 @@ export const th = {
       description: "จัดการผู้ให้บริการและการเชื่อมต่อภายนอก",
     },
     remoteLan: {
-      toolsPaused: "เครื่องมือและแอปที่เชื่อมต่อของ Studio หยุดทำงานชั่วคราวสำหรับลิงก์เข้าถึงระยะไกลนี้",
+      toolsPaused: "เครื่องมือและแอปที่เชื่อมต่อของ Unsloth หยุดทำงานชั่วคราวสำหรับลิงก์เข้าถึงระยะไกลนี้",
       imagePaused: "สร้างภาพก็หยุดทำงานชั่วคราวเช่นกัน",
       allowToolCalls: "อนุญาตให้เรียกใช้เครื่องมือ",
       title: "ระยะไกลและ LAN",
@@ -7965,6 +7973,9 @@ export const th = {
   },
   messageActions: {
     label: "การดำเนินการกับข้อความ",
+    autoReadOn: "จะอ่านคำตอบออกเสียง",
+    autoReadOff: "จะไม่อ่านคำตอบออกเสียง",
+    nothingToRead: "ยังไม่มีคำตอบให้อ่าน",
     copy: "คัดลอก",
     edit: "แก้ไข",
     editResponse: "แก้ไขคำตอบ",

@@ -1905,6 +1905,11 @@ const GeneralCompareContent = memo(function GeneralCompareContent({
           throw new Error(translate("chatCompare.chooseModel"));
         }
         const store = () => useChatRuntimeStore.getState();
+        // Connected models run at the provider, as in shared Send; exact match, as provider IDs are case-sensitive.
+        if (isExternalModelId(sel.id)) {
+          if (store().params.checkpoint !== sel.id) store().setCheckpoint(sel.id, null);
+          return;
+        }
         // A shared Send has already loaded this pane's model, so it is active here.
         await loadComparePaneModel(
           {

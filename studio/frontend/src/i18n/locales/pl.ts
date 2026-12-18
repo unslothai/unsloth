@@ -2214,6 +2214,14 @@ export const pl = {
           label: "Dyktowanie",
           description: "Rozpocznij lub zatrzymaj dyktowanie do pola wiadomości",
         },
+        readLastReplyAloud: {
+          label: "Odczytaj ostatnią odpowiedź",
+          description: "Odczytuje na głos najnowszą odpowiedź lub zatrzymuje czytanie",
+        },
+        toggleAutoReadAloud: {
+          label: "Automatyczne czytanie na głos",
+          description: "Włącza lub wyłącza czytanie na głos każdej odpowiedzi",
+        },
         attachFiles: {
           label: "Załącz zdjęcia i pliki",
           description: "Dodaj załącznik do pola wiadomości",
@@ -3286,7 +3294,7 @@ export const pl = {
         exportNamePlaceholder: "Mój motyw",
         exportIncludeLayout: "Uwzględnij układ paska bocznego",
         exportIncludeAssets: "Uwzględnij zaimportowane czcionki i obraz tła",
-        exportAction: "Pobierz",
+        exportAction: "Eksportuj",
         exported: "Motyw zapisano jako {name}",
         exportFailed: "Nie udało się wyeksportować motywu.",
         exportBackgroundOmitted: "Obraz tła był zbyt duży, aby go dołączyć, dlatego plik zapisano bez niego.",
@@ -4549,7 +4557,7 @@ export const pl = {
       description: "Zarządzaj dostawcami i połączeniami zewnętrznymi.",
     },
     remoteLan: {
-      toolsPaused: "Narzędzia Studio i połączone aplikacje są wstrzymane dla tego linku do zdalnego dostępu.",
+      toolsPaused: "Narzędzia Unsloth i połączone aplikacje są wstrzymane dla tego linku do zdalnego dostępu.",
       imagePaused: "Utwórz obraz też jest wstrzymane.",
       allowToolCalls: "Zezwól na wywołania narzędzi",
       title: "Zdalnie i LAN",
@@ -8315,6 +8323,9 @@ export const pl = {
   },
   messageActions: {
     label: "Działania na wiadomości",
+    autoReadOn: "Odpowiedzi będą czytane na głos",
+    autoReadOff: "Odpowiedzi nie będą czytane na głos",
+    nothingToRead: "Nie ma jeszcze odpowiedzi do odczytania",
     copy: "Kopiuj",
     edit: "Edytuj",
     editResponse: "Edytuj odpowiedź",

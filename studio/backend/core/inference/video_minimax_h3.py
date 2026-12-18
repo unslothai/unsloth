@@ -1543,16 +1543,24 @@ class DecodedReferenceImages:
 
 
 def take_decoded_image(
-    pool: Optional[list], source: str, *, max_side: int, max_pixels: Optional[int]
+    pool: Optional[list],
+    source: str,
+    *,
+    max_side: int,
+    max_pixels: Optional[int],
+    srgb: bool = False,
 ) -> Any:
     from .diffusion import decode_b64_image, refuse_oversized_image
+    from .image_color import condition_srgb
+
     if pool:
         for index, (known, size, image) in enumerate(pool):
             if known is source or known == source:
                 del pool[index]
                 refuse_oversized_image(*size, max_side, max_pixels)
-                return image
-    return decode_b64_image(source, mode = "RGB", max_side = max_side, max_pixels = max_pixels)
+                return condition_srgb(image) if srgb else image
+    image = decode_b64_image(source, mode = "RGB", max_side = max_side, max_pixels = max_pixels)
+    return condition_srgb(image, in_place = True) if srgb else image
 
 
 @dataclass(frozen = True)

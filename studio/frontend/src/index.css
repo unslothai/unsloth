@@ -4545,8 +4545,8 @@ html[data-chat-font] .aui-root {
 		height: var(--icon-size) !important;
 	}
 
-	.unsloth-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="context-menu-item"]).text-primary:is(:hover, :focus, :focus-visible, [data-highlighted]),
-	.unsloth-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="context-menu-item"]).text-primary:is(:hover, :focus, :focus-visible, [data-highlighted]) svg {
+	.unsloth-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]).text-primary:is(:hover, :focus, :focus-visible, [data-highlighted], [data-state="open"]),
+	.unsloth-plus-menu :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="context-menu-item"], [data-slot="context-menu-sub-trigger"]).text-primary:is(:hover, :focus, :focus-visible, [data-highlighted], [data-state="open"]) :is(svg, .plus-item-label) {
 		color: var(--primary) !important;
 	}
 
@@ -5882,7 +5882,7 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	padding-right: calc(4px * var(--ui-space-scale, 1) - 2px);
 }
 .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar {
-	width: 21px;
+	width: 19px;
 }
 .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-track {
 	/* Clear the settings button, including the viewport’s negative bottom margin. */
@@ -5892,9 +5892,9 @@ html.force-reduced-motion .sidebar-section-drop-line {
 .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-thumb {
 	border-style: solid;
 	border-color: transparent;
-	border-width: 0 12px 0 1px;
+	border-width: 0 10px 0 1px;
 	/* Each side's border comes off that side's horizontal radius, leaving a 4px pill. */
-	border-radius: 5px 16px 16px 5px / 4px;
+	border-radius: 5px 14px 14px 5px / 4px;
 	background: rgb(99 99 99 / calc(0.15 * var(--contrast-wash-gain, 1))) padding-box;
 }
 .dark .unsloth-plus-menu.composer-plus-menu[data-slot] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-thumb {
@@ -6369,6 +6369,29 @@ html.dark .translate-page .hub-tab-toggle-pill {
 @media (width < 40rem) {
 	.scroll-rounded.max-sm\:rounded-none { --scroll-radius: 0px; }
 	.scroll-rounded.max-sm\:rounded-2xl { --scroll-radius: var(--radius-2xl); }
+}
+
+@supports selector(::-webkit-scrollbar) {
+	.log-details .log-details-log {
+		scrollbar-width: auto;
+		scrollbar-color: auto;
+	}
+}
+.log-details .log-details-log::-webkit-scrollbar {
+	width: 12px;
+	height: 12px;
+}
+.log-details .log-details-log::-webkit-scrollbar-track {
+	background: transparent;
+	margin-block: 6px;
+}
+.log-details .log-details-log::-webkit-scrollbar-thumb {
+	border: 4px solid transparent;
+	border-radius: 9999px;
+	background: color-mix(in oklab, var(--foreground) 20%, transparent) padding-box;
+}
+.log-details .log-details-log::-webkit-scrollbar-thumb:hover {
+	background-color: color-mix(in oklab, var(--foreground) 32%, transparent);
 }
 
 /* Start and end the track where the corners do. */
@@ -7920,6 +7943,17 @@ html[data-palette="gingerbread"] [data-sidebar="sidebar"] [data-slot="sidebar-fo
 html[data-palette="fireside"] [data-sidebar="sidebar"] [data-slot="sidebar-footer-fade"] {
   display: none;
 }
+[data-slot="sidebar-footer-fade"] {
+  background: linear-gradient(
+    to top,
+    var(--sidebar-surface) 8px,
+    color-mix(in oklab, var(--sidebar-surface) 90%, transparent) 30%,
+    color-mix(in oklab, var(--sidebar-surface) 70%, transparent) 48%,
+    color-mix(in oklab, var(--sidebar-surface) 42%, transparent) 66%,
+    color-mix(in oklab, var(--sidebar-surface) 16%, transparent) 84%,
+    transparent
+  );
+}
 /* The footer fade paints the opaque sidebar colour, so where the sidebar is not that flat colour (glass,
    Gingerbread's texture, Fireside's glow) the list masks its own bottom edge (data-footer-fade, set by syncFade in app-sidebar.tsx). */
 html[data-glass][data-chat-wallpaper-workspace-ready] [data-slot="sidebar-inner"] .sidebar-scroll-fade[data-footer-fade="true"],
@@ -7927,9 +7961,9 @@ html[data-glass="macos"] [data-slot="sidebar-inner"] .sidebar-scroll-fade[data-f
 html[data-glass-clear] [data-slot="sidebar-inner"] .sidebar-scroll-fade[data-footer-fade="true"],
 html[data-palette="gingerbread"] [data-sidebar="sidebar"] .sidebar-scroll-fade[data-footer-fade="true"],
 html[data-palette="fireside"] [data-sidebar="sidebar"] .sidebar-scroll-fade[data-footer-fade="true"] {
-  -webkit-mask-image: linear-gradient(to bottom, var(--sidebar-fade-top, #000) 0, #000 14px, #000 calc(100% - 40px), transparent calc(100% - 8px)),
+  -webkit-mask-image: linear-gradient(to bottom, var(--sidebar-fade-top, #000) 0, #000 14px, #000 calc(100% - 56px), rgb(0 0 0 / 0.7) calc(100% - 38px), rgb(0 0 0 / 0.3) calc(100% - 22px), transparent calc(100% - 8px)),
     linear-gradient(var(--sidebar-rail-side, to left), #000 var(--sidebar-rail, 0px), transparent 0);
-  mask-image: linear-gradient(to bottom, var(--sidebar-fade-top, #000) 0, #000 14px, #000 calc(100% - 40px), transparent calc(100% - 8px)),
+  mask-image: linear-gradient(to bottom, var(--sidebar-fade-top, #000) 0, #000 14px, #000 calc(100% - 56px), rgb(0 0 0 / 0.7) calc(100% - 38px), rgb(0 0 0 / 0.3) calc(100% - 22px), transparent calc(100% - 8px)),
     linear-gradient(var(--sidebar-rail-side, to left), #000 var(--sidebar-rail, 0px), transparent 0);
 }
 .sidebar-scroll-fade.is-scrolled {
@@ -8548,12 +8582,46 @@ html.tauri.client-windows[data-glass-clear][data-glass-menus] .composer-plus-men
   &[data-plus-sections] > [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-track {
     margin-block-start: calc(var(--plus-heading-line) + 12px * var(--plus-s));
   }
-  /* --plus-push: the next heading's climb into the band. */
+  /* Solid fades would paint the opaque fill over the glass: mask the rows instead. */
+  &::before,
+  & .create-image-top-fade::after {
+    content: none;
+  }
+  & > [data-slot="dropdown-menu-viewport"] {
+    --plus-cut: 0px;
+    --plus-fade-top: 0px;
+    --plus-fade-bottom: 0px;
+    /* The viewport overhangs the foot by its padding; the fade ends above it. */
+    --plus-fade-end: 0px;
+    mask-image: linear-gradient(
+      to bottom,
+      transparent var(--plus-cut),
+      #000 calc(var(--plus-cut) + var(--plus-fade-top)),
+      #000 calc(100% - var(--plus-fade-end) - var(--plus-fade-bottom)),
+      rgb(0 0 0 / 0.8) calc(100% - var(--plus-fade-end) - var(--plus-fade-bottom) * 0.7),
+      rgb(0 0 0 / 0.45) calc(100% - var(--plus-fade-end) - var(--plus-fade-bottom) * 0.42),
+      rgb(0 0 0 / 0.15) calc(100% - var(--plus-fade-end) - var(--plus-fade-bottom) * 0.16),
+      transparent calc(100% - var(--plus-fade-end))
+    );
+  }
+  &[data-more-above] > [data-slot="dropdown-menu-viewport"] {
+    --plus-fade-top: calc(14px * var(--plus-s));
+  }
+  &[data-more-below] > [data-slot="dropdown-menu-viewport"] {
+    --plus-fade-bottom: calc(26px * var(--plus-s));
+    --plus-fade-end: calc(8px * var(--plus-s));
+  }
   &[data-plus-heading] > [data-slot="dropdown-menu-viewport"] {
     --plus-cut: max(0px, calc(var(--plus-heading-line) + 12px * var(--plus-s) - var(--plus-push, 0px)));
+    --plus-fade-top: calc(14px * var(--plus-s));
     clip-path: inset(max(0px, calc(var(--plus-heading-line) + 12px * var(--plus-s) - var(--plus-push, 0px))) 0 0);
-    /* The fade the solid menus draw with a gradient: here rows fade out under the pinned label. */
-    mask-image: linear-gradient(to bottom, transparent var(--plus-cut), #000 calc(var(--plus-cut) + 14px * var(--plus-s)));
+  }
+  /* A fill too: WebKit skips a backdrop-filter nested in the menu's own. */
+  & [data-slot="dropdown-menu-item"].plus-customize-btn {
+    background-color: color-mix(in srgb, color-mix(in srgb, var(--plus-bg) 75%, var(--foreground)) 34%, transparent);
+    -webkit-backdrop-filter: blur(14px) saturate(1.3);
+    backdrop-filter: blur(14px) saturate(1.3);
+    box-shadow: var(--glass-rim, none);
   }
   &[data-plus-heading]::after {
     content: attr(data-plus-heading) / "";
@@ -8603,6 +8671,11 @@ html[data-glass][data-glass-menus].dark .browser-menu[data-slot] {
 @layer utilities {
 html[data-glass^="liquid"][data-glass-menus] :is([data-slot$="menu-content"], [data-slot$="menu-sub-content"], [data-slot="select-content"], [data-slot="combobox-content"], [data-slot="popover-content"], [data-slot="hover-card-content"], .menu-soft-surface, .menu-soft-surface-up, .dropdown-surface, .find-bar-surface, .glass-float-surface) {
   box-shadow: var(--glass-rim), var(--glass-lift) !important;
+}
+/* Outranks the solid hover fill (layered !important). */
+html[data-glass][data-glass-menus] .unsloth-plus-menu.composer-plus-menu[data-slot] :is([data-slot="dropdown-menu-item"], [data-slot="context-menu-item"]).plus-customize-btn:is(:hover, :focus, :focus-visible, [data-highlighted], [data-plus-active]),
+html.tauri.client-windows[data-glass-clear][data-glass-menus] .unsloth-plus-menu.composer-plus-menu[data-slot] :is([data-slot="dropdown-menu-item"], [data-slot="context-menu-item"]).plus-customize-btn:is(:hover, :focus, :focus-visible, [data-highlighted], [data-plus-active]) {
+  background-color: color-mix(in srgb, var(--foreground) 14%, transparent) !important;
 }
 /* Outranks the flat dark .sidebar-menu shadow. */
 html[data-glass^="liquid"][data-glass-menus].dark .unsloth-plus-menu.sidebar-menu[data-slot] {
@@ -9790,7 +9863,11 @@ html.webkit-cpu-paint .holiday-glint { display: none; }
 	--tex-crumb: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='48'%3E%3Cfilter id='n' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' seed='5' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.3 0 0 0 0 0.15 0 0 0 0 0.04 0 0 0 1.6 -0.6'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
 }
 :root[data-palette="evergreen"] {
-	--deco-fill: var(--tex-pine) 0 50% / 80px 100% repeat-x, #103823;
+	--deco-fill:
+		linear-gradient(to bottom, rgb(255 255 255 / 0.24), rgb(255 255 255 / 0) 48%, rgb(0 0 0 / 0.18)),
+		linear-gradient(to right, rgb(212 178 90 / 0), rgb(212 178 90 / 0.85)) right / 18px 100% no-repeat,
+		repeating-linear-gradient(-45deg, rgb(255 255 255 / 0.07) 0 5px, rgb(255 255 255 / 0) 5px 10px),
+		linear-gradient(to right, #0b3320, #145a35 50%, #22804b);
 	--deco-knob:
 		radial-gradient(circle at 34% 28%, rgb(255 255 255 / 0.9) 0 5%, rgb(255 255 255 / 0.35) 11%, rgb(255 255 255 / 0) 24%),
 		radial-gradient(ellipse 60% 35% at 55% 82%, rgb(255 140 150 / 0.4), rgb(255 140 150 / 0) 70%),
@@ -9840,6 +9917,7 @@ html.webkit-cpu-paint .holiday-glint { display: none; }
 :root[data-palette="gingerbread"].dark {
 	--ginger-texture: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='360' height='360'%3E%3Cfilter id='m' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.006' numOctaves='2' seed='11' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 0.86 0 0 0 0 0.68 0 0 0 0.12 -0.05039999999999999'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23m)'/%3E%3Cfilter id='g' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.95' numOctaves='2' seed='5' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 0.86 0 0 0 0 0.68 0 0 0 0.16 -0.064'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3Cfilter id='p' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.62' numOctaves='1' seed='23' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 0.86 0 0 0 0 0.68 0 0 0 2.2 -1.584'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23p)'/%3E%3C/svg%3E");
 }
+:root[data-palette="gingerbread"]:not([data-glass], [data-chat-wallpaper-ready]) [data-wallpaper-sidebar-pinned]:not([data-fullscreen]),
 :root[data-palette="gingerbread"]:not([data-glass]) [data-slot="sidebar-inner"],
 :root[data-palette="gingerbread"]:not([data-glass]) [data-slot="sidebar-inner"] .sidebar-sticky-label {
 	background-image: var(--ginger-texture);
@@ -9992,6 +10070,87 @@ html.webkit-cpu-paint .holiday-glint { display: none; }
 	border-radius: 0;
 	filter: drop-shadow(-1px 1px 1.5px rgb(90 45 15 / 0.35));
 }
+
+/* Bend the sidebar trim around the titlebar corner and fade it along the drag region. */
+:root[data-palette="candy-cane"] {
+	--deco-edge-w: 9px;
+	--deco-edge: var(--candy-gloss-x), repeating-linear-gradient(150deg,
+		var(--candy-red-deep), var(--candy-red) 5px, var(--candy-white) 6.5px 12px,
+		var(--candy-red) 13.5px, var(--candy-red-deep) 16.5px);
+	--deco-corner:
+		radial-gradient(circle at bottom right, rgb(80 0 10 / 0.12) 12px, transparent 14px, rgb(255 255 255 / 0.55) 17px, rgb(80 0 10 / 0.16) 21px),
+		repeating-conic-gradient(at bottom right, var(--candy-red-deep), var(--candy-red) 9deg,
+			var(--candy-white) 14deg 32deg, var(--candy-red) 37deg, var(--candy-red-deep) 45deg);
+	--deco-side-mask: none;
+}
+:root[data-palette="gingerbread"] {
+	--deco-corner: radial-gradient(circle at bottom right, #f4e4c9 12px, #fff8ec 15px, #ead5b2 16px, transparent 17px);
+}
+:root[data-palette="evergreen"] {
+	--deco-join: 2px;
+	--deco-side-mask: linear-gradient(transparent, #000 7px, #000 90%, transparent);
+	--deco-top-mask: linear-gradient(transparent, #000 60%, #000 calc(100% - 7px), transparent);
+}
+/* An unglazed Linux wallpaper hides the rounded corner, so the trim stays straight there. */
+:root:is([data-palette="evergreen"], [data-palette="gingerbread"], [data-palette="candy-cane"]):where(:not([data-chat-wallpaper-ready]:not(.client-windows, [data-glass], [data-glass-clear]))) [data-wallpaper-sidebar-pinned]:not([data-fullscreen]) {
+	& ~ div [data-windows-glass-frame] > [data-slot="sidebar-inner"]::after {
+		top: calc(var(--studio-custom-titlebar-height) + var(--deco-join, 12px));
+		border-top-left-radius: 0;
+		border-top-right-radius: 0;
+		background: var(--deco-edge);
+		mask-image: var(--deco-side-mask, linear-gradient(#000 90%, transparent));
+	}
+
+	/* The trim paints above the titlebar's backdrop, so it dims itself to match. */
+	&[data-viewport-backdrop-open] > [data-slot="window-titlebar-drag"] { filter: brightness(0.7); }
+	&[data-viewport-backdrop-tone="strong"] > [data-slot="window-titlebar-drag"] { filter: brightness(0.6); }
+	&[data-viewport-backdrop-tone="dense"] > [data-slot="window-titlebar-drag"] { filter: brightness(0.3); }
+
+	& > [data-slot="window-titlebar-drag"] {
+		container-type: inline-size;
+		z-index: 91;
+		transition: filter 100ms;
+
+		&::before, &::after {
+			content: "";
+			position: absolute;
+			right: 100%;
+			bottom: 0;
+			pointer-events: none;
+			transform-origin: bottom right;
+		}
+		&::before {
+			width: 21px;
+			height: 21px;
+			transform: translate(12px, 12px);
+			background: var(--deco-corner);
+			mask-image: radial-gradient(circle at bottom right, transparent 11.5px, #000 12px 20.5px, transparent 21px);
+		}
+		&::after {
+			width: var(--deco-edge-w);
+			height: min(114px, 100cqw - 12px);
+			transform: translateX(var(--deco-join, 12px)) rotate(90deg);
+			background: var(--deco-edge);
+			mask-image: var(--deco-top-mask, linear-gradient(transparent, #000 60%));
+		}
+		/* A very narrow window may leave no room for the bend itself. */
+		@container (width < 16px) {
+			&::before, &::after { content: none; }
+		}
+		@media (prefers-reduced-motion: no-preference) {
+			&::before, &::after { animation: var(--deco-edge-anim, none); }
+		}
+	}
+}
+:root[data-palette="evergreen"] [data-wallpaper-sidebar-pinned]:not([data-fullscreen]) > [data-slot="window-titlebar-drag"]::before {
+	width: var(--deco-edge-w);
+	height: 28px;
+	transform: translate(-5px, 15px) rotate(45deg);
+	background: var(--deco-edge);
+	background-position-y: -28px;
+	mask-image: linear-gradient(transparent, #000 26% 74%, transparent);
+}
+
 .holiday-fireside {
 	mask-image: linear-gradient(to top, #000 0%, rgb(0 0 0 / 0.85) 22%, rgb(0 0 0 / 0.5) 48%, rgb(0 0 0 / 0.2) 72%, transparent 100%);
 }

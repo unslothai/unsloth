@@ -1866,6 +1866,14 @@ export const it = {
           label: "Dettatura",
           description: "Avvia o interrompi la dettatura nell’editor",
         },
+        readLastReplyAloud: {
+          label: "Leggi ad alta voce l'ultima risposta",
+          description: "Legge ad alta voce la risposta più recente o interrompe la lettura",
+        },
+        toggleAutoReadAloud: {
+          label: "Lettura automatica ad alta voce",
+          description: "Attiva o disattiva la lettura ad alta voce di ogni risposta",
+        },
         attachFiles: {
           label: "Allega foto e file",
           description: "Aggiungi un allegato all’editor",
@@ -2888,7 +2896,7 @@ export const it = {
         exportNamePlaceholder: "Il mio tema",
         exportIncludeLayout: "Includi il layout della barra laterale",
         exportIncludeAssets: "Includi font importati e immagine di sfondo",
-        exportAction: "Scarica",
+        exportAction: "Esporta",
         exported: "Tema salvato come {name}",
         exportFailed: "Impossibile esportare il tema.",
         exportBackgroundOmitted: "L'immagine di sfondo era troppo grande per essere inclusa, quindi il file è stato salvato senza.",
@@ -4068,7 +4076,7 @@ export const it = {
       description: "Gestisci provider e connessioni esterne.",
     },
     remoteLan: {
-      toolsPaused: "Gli strumenti di Studio e le app collegate sono in pausa per questo link di accesso remoto.",
+      toolsPaused: "Gli strumenti di Unsloth e le app collegate sono in pausa per questo link di accesso remoto.",
       imagePaused: "Anche Crea immagine è in pausa.",
       allowToolCalls: "Consenti chiamate agli strumenti",
       title: "Remoto e LAN",
@@ -7935,6 +7943,9 @@ export const it = {
   },
   messageActions: {
     label: "Azioni del messaggio",
+    autoReadOn: "Le risposte verranno lette ad alta voce",
+    autoReadOff: "Le risposte non verranno lette ad alta voce",
+    nothingToRead: "Ancora nessuna risposta da leggere",
     copy: "Copia",
     edit: "Modifica",
     editResponse: "Modifica risposta",
