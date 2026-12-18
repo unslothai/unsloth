@@ -1754,7 +1754,7 @@ _MOE_GRAPHS_4BIT = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_MOE_4BIT", "1").stri
 _MOE_GRAPHS_MIN_TORCH = "2.13"
 _MOE_GRAPHS_PROVEN_CAPS = ((8, 0), (8, 9), (12, 0))
 # NF4 experts: measured exact and faster (or equal, where auto mode declines) on these.
-_MOE_4BIT_PROVEN_CAPS = ((8, 9), (12, 0))
+_MOE_4BIT_PROVEN_CAPS = ((8, 0), (8, 9), (12, 0))
 _MOE_TRITON_KINDS = ("lora", "many", "mid", "few")
 
 
@@ -2698,6 +2698,20 @@ def _auto_distributed_reason(layer):
     return session["why"]
 
 
+_NONREENTRANT_WHY = "non-reentrant checkpointing"
+_KEEP_PLAN_WAIT_PASSES = 4
+
+
+def _keep_plan_pending(auto, layer, outside):
+    """Non-reentrant checkpointing checkpoints every layer until the keep planner runs; wait for it."""
+    pending = getattr(sys.modules.get("unsloth.models._utils"), "checkpoint_skip_pending", None)
+    if pending is None or not pending():
+        return False
+    if not outside and auto["first"] is not None and auto["first"]() is layer:
+        auto["plan_waits"] = auto.get("plan_waits", 0) + 1
+    return auto.get("plan_waits", 0) <= _KEEP_PLAN_WAIT_PASSES
+
+
 def _auto_call_reason(layer, hidden_states, args, kwargs):
     """Why this probed call rules graphs out (None: it does not)."""
     if _packed_kwargs(kwargs) and not _packed_graphable(kwargs):
@@ -2705,7 +2719,7 @@ def _auto_call_reason(layer, hidden_states, args, kwargs):
     if _grad_side_inputs(args, kwargs):
         return "a side input takes a gradient"
     if _in_nonreentrant_checkpoint():
-        return "non-reentrant checkpointing"
+        return _NONREENTRANT_WHY
     if _MIXED_GRAPHS == "off" and _checkpoint_keep_mixed(layer):
         return "some layers keep activations, others recompute them"
     why = _moe_graphs_static_reason(layer)
@@ -2778,6 +2792,10 @@ def _auto_observe(layer, hidden_states, args, kwargs):
     if why is None and _auto_block_device(hidden_states) != auto["device"]:
         # A device_map split: timing and free memory are only read on one device.
         why = "blocks on several devices"
+    if why == _NONREENTRANT_WHY and _keep_plan_pending(auto, layer, outside):
+        return (
+            "plain"  # no auto-off: the run path refuses this call too; kept layers may graph later
+        )
     if why is not None:
         _auto_off(auto, why)
         return "plain"
