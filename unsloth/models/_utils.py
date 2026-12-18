@@ -1853,15 +1853,18 @@ def _flex_preferred_attn_impl(config, model_class):
     if text_config is None:
         return "flex_attention"
     impl = {"": "flex_attention"}
-    for field_name, child_class in _sub_config_model_classes(config, model_class) or ():
+    for field_name, child_class in _sub_config_model_classes(config, model_class):
         child_config = _config_get(config, field_name, None)
-        if child_config is None or _is_same_config(child_config, text_config):
+        if child_config is None:
             continue
-        if getattr(child_class, "_supports_sdpa", False) and not _is_sdpa_excluded(
+        # Named explicitly: Transformers leaves a sub-config the mapping omits at its current value.
+        if _is_same_config(child_config, text_config):
+            impl[field_name] = "flex_attention"
+        elif getattr(child_class, "_supports_sdpa", False) and not _is_sdpa_excluded(
             _config_get(child_config, "model_type", "")
         ):
             impl[field_name] = "sdpa"
-    return impl if len(impl) > 1 else "flex_attention"
+    return impl if "sdpa" in impl.values() else "flex_attention"
 
 
 def _sibling_model_class_for_config(model_class, child_config):

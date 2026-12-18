@@ -62,9 +62,10 @@ def _vlm_config():
 
 def test_vision_tower_runs_sdpa_while_the_decoder_keeps_flex(a100):
     config = _vlm_config()
-    _utils.resolve_attention_implementation(
+    impl = _utils.resolve_attention_implementation(
         Gemma3ForConditionalGeneration, config, supports_sdpa = False
     )
+    assert impl == {"": "flex_attention", "text_config": "flex_attention", "vision_config": "sdpa"}
     assert config.text_config._attn_implementation == "flex_attention"
     assert config.vision_config._attn_implementation == "sdpa"
 
