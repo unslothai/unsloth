@@ -1978,10 +1978,8 @@ def _gemma4_object_arguments(conversations):
 
 
 def fix_gemma4_string_tool_arguments():
-    """Gemma 4 templates write call:NAME{key:<|"|>value<|"|>} only for mapping arguments and paste an
-    OpenAI-style JSON string verbatim (Google's raises), so training data with string arguments teaches
-    the wrong call syntax. Decode JSON-object strings before rendering any template with that call syntax;
-    anything else renders as before."""
+    """Decode OpenAI-style JSON objects before rendering templates that expect mapping arguments.
+    Gemma 4 needs a mapping for its call syntax. Llama 3.x and Qwen 2.5 double-encode strings."""
     try:
         from transformers.utils import chat_template_utils
     except Exception as e:
@@ -1994,7 +1992,18 @@ def fix_gemma4_string_tool_arguments():
     @functools.wraps(original)
     def render_jinja_template(*args, **kwargs):
         chat_template = kwargs.get("chat_template", args[3] if len(args) > 3 else None)
-        if isinstance(chat_template, str) and _GEMMA4_TOOL_CALL_MARKER in chat_template:
+        if isinstance(chat_template, str) and (
+            _GEMMA4_TOOL_CALL_MARKER in chat_template
+            or (
+                "tool_call.arguments | tojson" in chat_template
+                # Qwen 3 has the same tool instructions but handles strings itself.
+                and "tool_call.arguments is string" not in chat_template
+                and (
+                    '"parameters": dictionary' in chat_template
+                    or "<args-json-object>" in chat_template
+                )
+            )
+        ):
             if args:
                 args = (_gemma4_object_arguments(args[0]),) + args[1:]
             elif "conversations" in kwargs:
