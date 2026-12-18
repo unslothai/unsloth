@@ -29,7 +29,7 @@ def _choice():
     ]
     assert len(nodes) == 2
     namespace = {}
-    exec(compile(ast.Module(body=nodes, type_ignores=[]), "loader", "exec"), namespace)
+    exec(compile(ast.Module(body = nodes, type_ignores = []), "loader", "exec"), namespace)
     return namespace["_auto_bf16_lora_choice"]
 
 
@@ -53,8 +53,22 @@ def _choice():
             False,
         ),  # same model on an 80 GB card: 5% -> float32
         (0, 0.1 * GIB, 0.5 * GIB, True, True, False),  # dense LoRA never switches
-        (1.48 * GIB, 1.51 * GIB, 8.4 * GIB, False, True, False),  # no bfloat16 (T4, V100)
-        (1.48 * GIB, 1.51 * GIB, 8.4 * GIB, True, False, False),  # UNSLOTH_AUTO_BF16_LORA=0
+        (
+            1.48 * GIB,
+            1.51 * GIB,
+            8.4 * GIB,
+            False,
+            True,
+            False,
+        ),  # no bfloat16 (T4, V100)
+        (
+            1.48 * GIB,
+            1.51 * GIB,
+            8.4 * GIB,
+            True,
+            False,
+            False,
+        ),  # UNSLOTH_AUTO_BF16_LORA=0
         (1.48 * GIB, 1.51 * GIB, 0, True, True, False),  # unknown free memory
     ],
 )
@@ -103,7 +117,7 @@ def _free_bytes_fn(free, total, allocated):
         },
     )
     namespace = {"torch": type("torch", (), {"cuda": cuda})}
-    exec(compile(ast.Module(body=[node], type_ignores=[]), "loader", "exec"), namespace)
+    exec(compile(ast.Module(body = [node], type_ignores = []), "loader", "exec"), namespace)
     return namespace["_lora_free_bytes"]
 
 
