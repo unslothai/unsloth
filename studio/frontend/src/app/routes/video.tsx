@@ -3,6 +3,7 @@
 
 import { createRoute } from "@tanstack/react-router";
 import { requireAuth } from "../auth-guards";
+import { loadVideoPage, preloadPage } from "../media-page-loaders";
 import { Route as rootRoute } from "./__root";
 
 export const Route = createRoute({
@@ -20,6 +21,9 @@ export const Route = createRoute({
       : {}),
     ...(typeof search.item === "string" ? { item: search.item } : {}),
   }),
-  beforeLoad: () => requireAuth(),
+  beforeLoad: () => {
+    preloadPage(loadVideoPage);
+    return requireAuth();
+  },
   component: () => null,
 });
