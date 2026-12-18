@@ -28,6 +28,14 @@ confirmation_override: contextvars.ContextVar[Optional[Callable[[str, Any], Opti
 )
 
 
+def confirm_gate_armed(confirm_tool_calls: bool, bypass_permissions: bool) -> bool:
+    """Bypass Permissions disarms the confirm gate, unless the caller set its own rule: full
+    access drops the sandbox, and that rule still decides what asks."""
+    return bool(confirm_tool_calls) and (
+        not bypass_permissions or confirmation_override.get() is not None
+    )
+
+
 def require_tool_access(
     permission_mode: Optional[str] = None,
     *,

@@ -3978,6 +3978,7 @@ from auth.authentication import (
 )
 from state import active_generations, resumable_streams
 from state.resumable_streams import RESUMABLE_STREAM_HEADER
+from state.tool_policy import confirm_gate_armed
 
 
 def _request_api_key_token(request: Any) -> Optional[str]:
@@ -38982,8 +38983,10 @@ async def produce_openai_chat_completions(
                     thread_id = payload.thread_id,
                     rag_scope = payload.rag_scope,
                     disable_parallel_tool_use = payload.parallel_tool_calls is False,
-                    # Bypass Permissions takes precedence over the confirm gate: never prompt while bypassing.
-                    confirm_tool_calls = _effective_confirm and not bool(payload.bypass_permissions),
+                    # Bypass Permissions takes precedence over the confirm gate, but not over a caller's rule.
+                    confirm_tool_calls = confirm_gate_armed(
+                        _effective_confirm, bool(payload.bypass_permissions)
+                    ),
                     mcp_image = _mcp_image,
                     bypass_permissions = bool(payload.bypass_permissions),
                     permission_mode = payload.permission_mode,
@@ -41218,8 +41221,10 @@ async def produce_openai_chat_completions(
                 session_id = payload.session_id,
                 thread_id = payload.thread_id,
                 rag_scope = payload.rag_scope,
-                # Bypass Permissions takes precedence over the confirm gate: never prompt while bypassing.
-                confirm_tool_calls = _sf_effective_confirm and not bool(payload.bypass_permissions),
+                # Bypass Permissions takes precedence over the confirm gate, but not over a caller's rule.
+                confirm_tool_calls = confirm_gate_armed(
+                    _sf_effective_confirm, bool(payload.bypass_permissions)
+                ),
                 mcp_image = _mcp_image,
                 bypass_permissions = bool(payload.bypass_permissions),
                 permission_mode = payload.permission_mode,
