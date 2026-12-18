@@ -61221,6 +61221,7 @@ async def _coalesced_image_generate(
             # Left out of a fired batch: coalesce again behind the generation running now.
             on_rejoin = lambda: (arrived_behind.clear(), rejoined.append(True)),
             seed_is_random = seed_is_random,
+            stopped = stopped.is_set,
         )
         # A Stop recorded while the batch ran is final: never fall back to rendering alone or retry.
         if result is None and stopped.is_set():

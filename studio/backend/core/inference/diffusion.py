@@ -22106,7 +22106,10 @@ class DiffusionBackend:
                     return None
                 if expected_account is not None:
                     from .gpu_arbiter import DIFFUSION, GpuBusyForAnotherAccountError
-                    from hub.services.models.account_access import require_resident_control
+                    from hub.services.models.account_access import (
+                        foreign_slot_holders,
+                        require_resident_control,
+                    )
 
                     # Authorize before changing either cancellation event.
                     replica_pool = getattr(self, "_card_replica_pool", None)
@@ -22115,6 +22118,8 @@ class DiffusionBackend:
                             self._active_generate_cancel is not None
                             and self._active_generate_account != expected_account
                         )
+                        # Another account's request riding the running batch.
+                        or foreign_slot_holders("diffusion", expected_account)
                         or any(
                             account not in (None, expected_account)
                             for account in getattr(self, "_replica_generate_cancels", {}).values()
