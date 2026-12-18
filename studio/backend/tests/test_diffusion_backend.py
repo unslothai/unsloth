@@ -845,6 +845,11 @@ def fake_runtime(monkeypatch):
     monkeypatch.setitem(sys.modules, "torch", torch)
     monkeypatch.setitem(sys.modules, "diffusers", diffusers)
     monkeypatch.setattr("core.inference.diffusion.clear_gpu_cache", lambda: None)
+    # The fake torch is a CUDA build: hardware state from the host (a ROCm box) or from an earlier test's detection
+    # under a fake HIP torch must not route device / dtype picks through the ROCm path.
+    from utils.hardware import hardware as hardware_mod
+
+    monkeypatch.setattr(hardware_mod, "IS_ROCM", False)
     _FakePipeline.last = {}
     _FakePipeline.last_single_file = {}
     _FakeTransformer.last = {}
