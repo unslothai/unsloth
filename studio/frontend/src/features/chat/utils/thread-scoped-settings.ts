@@ -29,7 +29,6 @@ export function boundedMcpServerIds(ids: readonly unknown[], imageServer?: strin
   const unique = [...new Set(valid)];
   if (unique.length <= MAX_CHAT_MCP_SERVERS) return unique;
   const limited = unique.slice(0, MAX_CHAT_MCP_SERVERS);
-  // Only reserve a slot if the image server survived the assistant restriction.
   if (imageServer && unique.includes(imageServer) && !limited.includes(imageServer)) {
     limited[MAX_CHAT_MCP_SERVERS - 1] = imageServer;
   }

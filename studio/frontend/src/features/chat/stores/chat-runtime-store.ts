@@ -1089,7 +1089,6 @@ function clearDraftChatSettings(state: ChatRuntimeStore): Partial<ChatRuntimeSto
     mcpChatServerIds: undefined,
     mcpChatEpoch: state.mcpChatEpoch + 1,
   };
-  // An incognito chat gets an ID on first send but never pairs with a stored row.
   if (threadScopedSettingsThreadId === null && state.mcpChatServerIds) {
     const checkpoint = state.params.checkpoint;
     const remembered = loadModelPills()[checkpoint];
@@ -1106,7 +1105,6 @@ function readInstallationDefaults(state: ChatRuntimeStore): ThreadScopedSettings
   const settings = readThreadScopedSettings(state);
   settings.codexFastMode = false;
   if (state.mcpChatServerIds) {
-    // The draft's app choices must never turn on the installation-wide MCP default.
     settings.mcpEnabledForChat = loadOptionalBool(CHAT_MCP_ENABLED_KEY) ?? false;
     settings.deepResearchEnabled = loadBool(CHAT_DEEP_RESEARCH_ENABLED_KEY, false);
     delete settings.mcpChatServerIds;
@@ -2362,7 +2360,6 @@ function heldThreadScopedChanges(
     edited[edit.field] =
       edit.value !== undefined &&
       (edit.field === "reasoningEffort" ||
-        // Chat switches already reset these live values; read the held value.
         edit.field === "codexFastMode" ||
         edit.field === "mcpChatServerIds" ||
         edit.field === "mcpEnabledForChat" ||
@@ -3179,7 +3176,6 @@ type ChatRuntimeStore = {
   searchImages: boolean;
   mcpEnabledForChat: boolean;
   mcpChatServerIds?: string[];
-  // Invalidate pending app requests on navigation or a mode change, not on the first send.
   mcpChatEpoch: number;
   selectMcpServers: (ids: string[]) => void;
   includeMcpServer: (id: string) => boolean;
@@ -6273,7 +6269,6 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       return {
         ...chatFullAccessPermissionPatch(state, state.chatFullAccessGrants, activeThreadId),
         activeThreadId,
-        // Keep the draft selection and speed through its first send.
         ...(activeThreadId !== state.activeThreadId && !options?.draftMaterialized
           ? clearDraftChatSettings(state)
           : {}),
@@ -7017,7 +7012,6 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     captureThreadScopedEdit("mcpEnabledForChat", null, enabled);
     if (enabled) captureThreadScopedEdit("deepResearchEnabled", null, false);
     set((state) => ({
-      // No epoch bump: pending app additions can finish in any order; mode switches invalidate them.
       ...changedPills("mcpEnabledForChat", enabled),
       queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
       mcpChatServerIds: ids,

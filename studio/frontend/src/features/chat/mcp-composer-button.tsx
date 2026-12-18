@@ -429,7 +429,6 @@ export function useMcpMenu({
     const store = useChatRuntimeStore.getState();
     if (store.mcpChatEpoch !== chatEpoch || store.activeProjectId !== projectId) return false;
     if (enabled) {
-      // Another preset may have finished while this one was being created.
       return store.includeMcpServer(target.id);
     } else {
       const ids = store.mcpChatServerIds ?? servers.filter(checked).map((server) => server.id);

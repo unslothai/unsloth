@@ -35,7 +35,6 @@ export async function setMcpEnabledForChat(enabled: boolean): Promise<boolean> {
     if (current.mcpChatEpoch !== state.mcpChatEpoch ||
         current.activeProjectId !== state.activeProjectId ||
         current.mcpChatServerIds !== state.mcpChatServerIds) return false;
-    // Filter first so selectMcpServers' cap counts only apps that pass both allowlists.
     const projectIds = project?.mcpServerIds;
     const assistantIds = mcpServerScope(current.activeThreadId).mcp_server_ids;
     const allowed = rows.filter((s) =>

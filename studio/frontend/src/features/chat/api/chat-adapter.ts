@@ -2789,7 +2789,6 @@ export async function resolveChatInstructions(
   return withProjectInstructions(threadId, safeSystemPrompt, readThreadRecord, { ...opts, clock });
 }
 
-/** The backend independently intersects this selection with the saved project. */
 export function mcpServerScope(
   threadId: string | null | undefined,
   selected?: string[],
@@ -2797,7 +2796,6 @@ export function mcpServerScope(
   mcpPillOn = true,
 ): { mcp_server_ids?: string[] } {
   const assistant = assistantMcpServerIds(threadId);
-  // Create-image may enable MCP for one turn; keep unrelated apps off.
   const scoped = mcpPillOn ? selected : [];
   const requested = scoped && imageServer ? [...scoped, imageServer] : scoped;
   const ids = assistant && requested ? requested.filter((id) => assistant.includes(id)) : requested ?? assistant;
