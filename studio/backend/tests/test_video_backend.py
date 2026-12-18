@@ -686,6 +686,11 @@ def fake_runtime(monkeypatch):
     monkeypatch.setitem(sys.modules, "torch", torch)
     monkeypatch.setitem(sys.modules, "diffusers", diffusers)
     monkeypatch.setattr("core.inference.video.clear_gpu_cache", lambda: None)
+    # The manual-cast classes are built once from the real torch; an earlier test in the same process may have built
+    # them, and the resident conversion would then walk the fake pipes with this fake torch (no torch.nn).
+    from core.inference import diffusion_manual_cast
+
+    monkeypatch.setattr(diffusion_manual_cast, "_CLASSES", {})
     # LTX-2.5's Gemma 4 encoder is a spawned worker on the transformers sidecar: never start one here.
     monkeypatch.setattr(
         "core.inference.video_ltx25.start_text_encoder", lambda **_kw: _FakeLtx25Encoder()
