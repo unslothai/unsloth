@@ -2069,6 +2069,14 @@ export const ptBR = {
           label: "Ditado",
           description: "Iniciar ou parar o ditado no compositor",
         },
+        readLastReplyAloud: {
+          label: "Ler a última resposta em voz alta",
+          description: "Lê em voz alta a resposta mais recente ou para a leitura",
+        },
+        toggleAutoReadAloud: {
+          label: "Leitura automática em voz alta",
+          description: "Ativa ou desativa a leitura em voz alta de cada resposta",
+        },
         attachFiles: {
           label: "Anexar fotos e arquivos",
           description: "Adicionar um anexo ao compositor",
@@ -3079,7 +3087,7 @@ export const ptBR = {
         exportNamePlaceholder: "Meu tema",
         exportIncludeLayout: "Incluir layout da barra lateral",
         exportIncludeAssets: "Incluir fontes importadas e imagem de fundo",
-        exportAction: "Baixar",
+        exportAction: "Exportar",
         exported: "Tema salvo como {name}",
         exportFailed: "Não foi possível exportar o tema.",
         exportBackgroundOmitted: "A imagem de fundo era grande demais para ser incluída, então o arquivo foi salvo sem ela.",
@@ -3891,7 +3899,7 @@ export const ptBR = {
       keepRunningWhenTabClosedKeywords:
         "segundo plano aba fechar fechada sair continuar parar cancelar pesquisa web dispositivo celular background tab close keep running continue stop cancel deep research web search resume",
       firstTokenLabel: "Limite de espera do primeiro token",
-      firstTokenDescription: "Por quanto tempo os modelos GGUF locais podem esperar o primeiro token sem progresso no processamento do prompt. Vale para as novas esperas de todas as contas. Com “Ilimitado”, a espera continua até você parar.",
+      firstTokenDescription: "Por quanto tempo um modelo GGUF local ou uma conexão pode esperar o primeiro token sem progresso no processamento do prompt. Conexões sempre têm pelo menos 5 minutos. Vale para as novas esperas de todas as contas. Com “Ilimitado”, a espera continua até você parar.",
       firstTokenDefault: "20 min (padrão)",
       firstTokenCustom: "Personalizado",
       firstTokenUnlimited: "Ilimitado",
@@ -4244,7 +4252,7 @@ export const ptBR = {
       description: "Gerencie provedores e conexões externas.",
     },
     remoteLan: {
-      toolsPaused: "As ferramentas do Studio e os apps conectados estão pausados para este link de acesso remoto.",
+      toolsPaused: "As ferramentas do Unsloth e os apps conectados estão pausados para este link de acesso remoto.",
       imagePaused: "Criar imagem também está pausado.",
       allowToolCalls: "Permitir chamadas de ferramentas",
       title: "Remoto e LAN",
@@ -4338,6 +4346,10 @@ export const ptBR = {
       requestUsage: {
         label: "Informar uso de tokens",
         description: "Pede ao endpoint a contagem exata de tokens para que a barra de contexto mostre o uso real. Desative se o endpoint rejeitar as solicitações.",
+      },
+      firstTokenWait: {
+        useSettings: "Limite das configurações",
+        description: "Quanto tempo esta conexão pode esperar pelo primeiro token. O limite das configurações usa o limite de espera geral do app definido em Configurações.",
       },
       title: "API",
       description:
@@ -7890,6 +7902,9 @@ export const ptBR = {
   },
   messageActions: {
     label: "Ações da mensagem",
+    autoReadOn: "As respostas serão lidas em voz alta",
+    autoReadOff: "As respostas não serão lidas em voz alta",
+    nothingToRead: "Ainda não há resposta para ler",
     copy: "Copiar",
     edit: "Editar",
     editResponse: "Editar resposta",

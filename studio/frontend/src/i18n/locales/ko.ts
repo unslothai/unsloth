@@ -2053,6 +2053,14 @@ export const ko = {
           label: "받아쓰기",
           description: "입력창 받아쓰기를 시작하거나 중지합니다",
         },
+        readLastReplyAloud: {
+          label: "마지막 답변 읽어 주기",
+          description: "최신 답변을 소리 내어 읽거나 읽기를 멈춥니다",
+        },
+        toggleAutoReadAloud: {
+          label: "자동 읽어 주기",
+          description: "각 답변을 소리 내어 읽기를 켜거나 끕니다",
+        },
         attachFiles: {
           label: "사진 및 파일 첨부",
           description: "입력창에 첨부 파일을 추가합니다",
@@ -3042,7 +3050,7 @@ export const ko = {
         exportNamePlaceholder: "내 테마",
         exportIncludeLayout: "사이드바 레이아웃 포함",
         exportIncludeAssets: "가져온 글꼴 및 배경 이미지 포함",
-        exportAction: "다운로드",
+        exportAction: "내보내기",
         exported: "테마 저장됨: {name}",
         exportFailed: "테마를 내보내지 못했습니다.",
         exportBackgroundOmitted: "배경 이미지가 너무 커서 포함하지 못했으므로, 이미지 없이 파일을 저장했습니다.",
@@ -3853,7 +3861,7 @@ export const ko = {
       keepRunningWhenTabClosedKeywords:
         "백그라운드 탭 닫기 닫힘 나가기 계속 실행 중지 취소 웹 검색 기기 휴대폰 background tab close keep running continue stop cancel deep research web search resume",
       firstTokenLabel: "첫 토큰 대기 한도",
-      firstTokenDescription: "로컬 GGUF 모델이 프롬프트 처리 진행 없이 첫 토큰을 기다릴 수 있는 시간입니다. 모든 계정의 새 대기에 적용됩니다. 무제한은 중지할 때까지 계속 기다립니다.",
+      firstTokenDescription: "로컬 GGUF 모델 또는 연결이 프롬프트 처리 진행 없이 첫 토큰을 기다릴 수 있는 시간입니다. 연결에는 항상 최소 5분이 주어집니다. 모든 계정의 새 대기에 적용됩니다. 무제한은 중지할 때까지 계속 기다립니다.",
       firstTokenDefault: "20분 (기본값)",
       firstTokenCustom: "사용자 지정",
       firstTokenUnlimited: "무제한",
@@ -4201,7 +4209,7 @@ export const ko = {
       description: "제공자 및 외부 연결을 관리합니다.",
     },
     remoteLan: {
-      toolsPaused: "이 원격 접속 링크에서는 Studio 도구와 연결된 앱 사용이 일시 중지되었습니다.",
+      toolsPaused: "이 원격 접속 링크에서는 Unsloth 도구와 연결된 앱 사용이 일시 중지되었습니다.",
       imagePaused: "이미지 만들기도 일시 중지되었습니다.",
       allowToolCalls: "도구 호출 허용",
       title: "원격 및 LAN",
@@ -4295,6 +4303,10 @@ export const ko = {
       requestUsage: {
         label: "토큰 사용량 보고",
         description: "엔드포인트에 정확한 토큰 수를 요청해 컨텍스트 바에 실제 사용량을 표시합니다. 엔드포인트가 요청을 거부하면 끄세요.",
+      },
+      firstTokenWait: {
+        useSettings: "설정 한도",
+        description: "이 연결이 첫 토큰을 기다릴 수 있는 시간입니다. 설정 한도는 설정에서 지정한 앱 전체 대기 한도를 사용합니다.",
       },
       title: "API",
       description: "OpenAI 호환 API를 통해 Unsloth에 접근합니다.",
@@ -7799,6 +7811,9 @@ export const ko = {
   },
   messageActions: {
     label: "메시지 작업",
+    autoReadOn: "답변을 소리 내어 읽어 줍니다",
+    autoReadOff: "답변을 소리 내어 읽지 않습니다",
+    nothingToRead: "아직 읽을 답변이 없습니다",
     copy: "복사",
     edit: "편집",
     editResponse: "응답 편집",

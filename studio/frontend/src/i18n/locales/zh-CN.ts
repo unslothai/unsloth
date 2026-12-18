@@ -2050,6 +2050,14 @@ export const zhCN = {
           label: "语音输入",
           description: "开始或停止在输入框中语音输入",
         },
+        readLastReplyAloud: {
+          label: "朗读最新回复",
+          description: "朗读最新的回复，或停止朗读",
+        },
+        toggleAutoReadAloud: {
+          label: "自动朗读",
+          description: "开启或关闭每条回复的朗读",
+        },
         attachFiles: {
           label: "添加照片和文件",
           description: "为输入框添加附件",
@@ -3023,7 +3031,7 @@ export const zhCN = {
         exportNamePlaceholder: "我的主题",
         exportIncludeLayout: "包含侧边栏布局",
         exportIncludeAssets: "包含已导入的字体和背景图片",
-        exportAction: "下载",
+        exportAction: "导出",
         exported: "主题已保存为 {name}",
         exportFailed: "无法导出主题。",
         exportBackgroundOmitted: "背景图片太大，无法包含，因此文件已在不含背景图片的情况下保存。",
@@ -3816,7 +3824,7 @@ export const zhCN = {
       keepRunningWhenTabClosedKeywords:
         "后台 标签页 关闭 离开 继续运行 停止 取消 网页搜索 设备 手机 background tab close keep running continue stop cancel deep research web search resume",
       firstTokenLabel: "首个 token 等待上限",
-      firstTokenDescription: "本地 GGUF 模型在提示词处理没有进展时，最多可等待首个 token 多久。适用于所有账户的新等待。选择“无限制”会一直等待，直到你手动停止。",
+      firstTokenDescription: "本地 GGUF 模型或连接在提示词处理没有进展时，最多可等待首个 token 多久。连接始终至少可以等待 5 分钟。适用于所有账户的新等待。选择“无限制”会一直等待，直到你手动停止。",
       firstTokenDefault: "20 分钟（默认）",
       firstTokenCustom: "自定义",
       firstTokenUnlimited: "无限制",
@@ -4156,7 +4164,7 @@ export const zhCN = {
       description: "管理提供方和外部服务的连接。",
     },
     remoteLan: {
-      toolsPaused: "此远程访问链接已暂停使用 Studio 工具和已连接的应用。",
+      toolsPaused: "此远程访问链接已暂停使用 Unsloth 工具和已连接的应用。",
       imagePaused: "创建图像也已暂停。",
       allowToolCalls: "允许调用工具",
       title: "远程与局域网",
@@ -4250,6 +4258,10 @@ export const zhCN = {
       requestUsage: {
         label: "报告 token 用量",
         description: "向端点请求精确的 token 数，让上下文栏显示真实用量。如果端点拒绝请求，请关闭此项。",
+      },
+      firstTokenWait: {
+        useSettings: "跟随设置",
+        description: "此连接等待首个 token 的最长时间。“跟随设置”使用设置中适用于整个应用的等待上限。",
       },
       title: "API",
       description: "通过兼容 OpenAI 的 API 以编程方式访问 Unsloth。",
@@ -7697,6 +7709,9 @@ export const zhCN = {
   },
   messageActions: {
     label: "消息操作",
+    autoReadOn: "将朗读回复",
+    autoReadOff: "不再朗读回复",
+    nothingToRead: "还没有可朗读的回复",
     copy: "复制",
     edit: "编辑",
     editResponse: "编辑回复",

@@ -2112,6 +2112,14 @@ export const zhTW = {
           label: "聽寫",
           description: "開始或停止在輸入框中聽寫",
         },
+        readLastReplyAloud: {
+          label: "朗讀最新回覆",
+          description: "朗讀最新的回覆，或停止朗讀",
+        },
+        toggleAutoReadAloud: {
+          label: "自動朗讀",
+          description: "開啟或關閉每則回覆的朗讀",
+        },
         attachFiles: {
           label: "附加照片與檔案",
           description: "在輸入框中新增附件",
@@ -3120,7 +3128,7 @@ export const zhTW = {
         exportNamePlaceholder: "我的主題",
         exportIncludeLayout: "包含側邊欄版面配置",
         exportIncludeAssets: "包含已匯入的字型和背景圖片",
-        exportAction: "下載",
+        exportAction: "匯出",
         exported: "主題已儲存為 {name}",
         exportFailed: "無法匯出主題。",
         exportBackgroundOmitted: "背景圖片太大，無法包含，因此檔案已在不含背景圖片的情況下儲存。",
@@ -3952,7 +3960,7 @@ export const zhTW = {
         "背景 分頁 關閉 離開 繼續執行 繼續 停止 取消 深度研究 網頁搜尋 接續 重新連線 裝置 手機 background tab close closed leave keep running continue stop cancel deep research web search resume reconnect device phone",
       firstTokenLabel: "首個 token 等待上限",
       firstTokenDescription:
-        "本機 GGUF 模型在提示詞處理沒有進度的情況下，等待首個 token 的最長時間。適用於所有帳號的新等待。「無限制」會持續等待，直到您停止為止。",
+        "本機 GGUF 模型或連線在提示詞處理沒有進度的情況下，等待首個 token 的最長時間。連線一律至少可以等待 5 分鐘。適用於所有帳號的新等待。「無限制」會持續等待，直到您停止為止。",
       firstTokenDefault: "20 分鐘（預設）",
       firstTokenCustom: "自訂",
       firstTokenUnlimited: "無限制",
@@ -4303,7 +4311,7 @@ export const zhTW = {
       description: "管理供應商與外部連線。",
     },
     remoteLan: {
-      toolsPaused: "此遠端存取連結已暫停使用 Studio 工具和已連結的應用程式。",
+      toolsPaused: "此遠端存取連結已暫停使用 Unsloth 工具和已連結的應用程式。",
       imagePaused: "建立圖片也已暫停。",
       allowToolCalls: "允許呼叫工具",
       title: "遠端與區域網路",
@@ -4313,6 +4321,10 @@ export const zhTW = {
       requestUsage: {
         label: "回報 token 用量",
         description: "向端點請求精確的 token 數，讓上下文列顯示實際用量。如果端點拒絕請求，請關閉此項。",
+      },
+      firstTokenWait: {
+        useSettings: "依照設定",
+        description: "此連線等待首個 token 的最長時間。「依照設定」使用設定中適用於整個應用程式的等待上限。",
       },
       title: "API",
       description: "透過與 OpenAI 及 Anthropic 相容的 API 存取 Unsloth。",
@@ -7873,6 +7885,9 @@ export const zhTW = {
   },
   messageActions: {
     label: "訊息動作",
+    autoReadOn: "將朗讀回覆",
+    autoReadOff: "不再朗讀回覆",
+    nothingToRead: "還沒有可朗讀的回覆",
     copy: "複製",
     edit: "編輯",
     editResponse: "編輯回應",

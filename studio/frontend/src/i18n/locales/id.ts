@@ -2201,6 +2201,14 @@ export const id = {
           label: "Dikte",
           description: "Mulai atau hentikan dikte ke kolom pesan",
         },
+        readLastReplyAloud: {
+          label: "Bacakan balasan terakhir",
+          description: "Bacakan balasan terbaru, atau hentikan pembacaan",
+        },
+        toggleAutoReadAloud: {
+          label: "Bacakan otomatis",
+          description: "Aktifkan atau nonaktifkan pembacaan setiap balasan",
+        },
         attachFiles: {
           label: "Lampirkan foto dan file",
           description: "Tambahkan lampiran ke kolom pesan",
@@ -3252,7 +3260,7 @@ export const id = {
         exportNamePlaceholder: "Tema saya",
         exportIncludeLayout: "Sertakan tata letak bilah sisi",
         exportIncludeAssets: "Sertakan font yang diimpor dan gambar latar",
-        exportAction: "Unduh",
+        exportAction: "Ekspor",
         exported: "Tema disimpan sebagai {name}",
         exportFailed: "Tema tidak dapat diekspor.",
         exportBackgroundOmitted: "Gambar latar belakang terlalu besar untuk disertakan, jadi file disimpan tanpa gambar tersebut.",
@@ -4123,7 +4131,7 @@ export const id = {
         "background tab close closed leave keep running continue stop cancel deep research web search resume reconnect device phone latar belakang tutup tetap berjalan lanjutkan hentikan riset ponsel",
       firstTokenLabel: "Batas waktu tunggu token pertama",
       firstTokenDescription:
-        "Berapa lama model GGUF lokal boleh menunggu tanpa progres pemrosesan prompt sebelum token pertama. Berlaku untuk penantian baru di semua akun. Tanpa batas akan terus menunggu hingga Anda menghentikannya.",
+        "Berapa lama model GGUF lokal atau koneksi boleh menunggu tanpa progres pemrosesan prompt sebelum token pertama. Koneksi selalu mendapat setidaknya 5 menit. Berlaku untuk penantian baru di semua akun. Tanpa batas akan terus menunggu hingga Anda menghentikannya.",
       firstTokenDefault: "20 menit (default)",
       firstTokenCustom: "Kustom",
       firstTokenUnlimited: "Tanpa batas",
@@ -4501,7 +4509,7 @@ export const id = {
       description: "Kelola penyedia dan koneksi eksternal.",
     },
     remoteLan: {
-      toolsPaused: "Alat Studio dan aplikasi terhubung dijeda untuk tautan akses jarak jauh ini.",
+      toolsPaused: "Alat Unsloth dan aplikasi terhubung dijeda untuk tautan akses jarak jauh ini.",
       imagePaused: "Buat gambar juga dijeda.",
       allowToolCalls: "Izinkan pemanggilan alat",
       title: "Jarak jauh & LAN",
@@ -4512,6 +4520,10 @@ export const id = {
       requestUsage: {
         label: "Laporkan penggunaan token",
         description: "Meminta jumlah token yang tepat dari endpoint agar bilah konteks menampilkan penggunaan sebenarnya. Matikan jika endpoint menolak permintaan.",
+      },
+      firstTokenWait: {
+        useSettings: "Batas Pengaturan",
+        description: "Berapa lama koneksi ini boleh menunggu token pertamanya. Batas Pengaturan memakai batas waktu tunggu seluruh aplikasi dari Pengaturan.",
       },
       title: "API",
       description:
@@ -8262,6 +8274,9 @@ export const id = {
   },
   messageActions: {
     label: "Tindakan pesan",
+    autoReadOn: "Balasan akan dibacakan",
+    autoReadOff: "Balasan tidak akan dibacakan",
+    nothingToRead: "Belum ada balasan untuk dibacakan",
     copy: "Salin",
     edit: "Edit",
     editResponse: "Edit respons",

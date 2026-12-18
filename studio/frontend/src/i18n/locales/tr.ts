@@ -2199,6 +2199,14 @@ export const tr = {
           label: "Dikte",
           description: "Yazma alanına dikte etmeyi başlatın veya durdurun",
         },
+        readLastReplyAloud: {
+          label: "Son yanıtı sesli oku",
+          description: "En yeni yanıtı sesli okur veya okumayı durdurur",
+        },
+        toggleAutoReadAloud: {
+          label: "Otomatik sesli okuma",
+          description: "Her yanıtın sesli okunmasını açar veya kapatır",
+        },
         attachFiles: {
           label: "Fotoğraf ve dosya ekle",
           description: "Yazma alanına bir ek ekleyin",
@@ -3246,7 +3254,7 @@ export const tr = {
         exportNamePlaceholder: "Temam",
         exportIncludeLayout: "Kenar çubuğu düzenini ekle",
         exportIncludeAssets: "İçe aktarılan yazı tiplerini ve arka plan görselini ekle",
-        exportAction: "İndir",
+        exportAction: "Dışa aktar",
         exported: "Tema {name} olarak kaydedildi",
         exportFailed: "Tema dışa aktarılamadı.",
         exportBackgroundOmitted: "Arka plan görseli eklemek için çok büyüktü, bu yüzden dosya onsuz kaydedildi.",
@@ -4122,7 +4130,7 @@ export const tr = {
         "arka plan sekme kapat kapandı ayrıl çalışmaya devam et sürdür durdur iptal derin araştırma web araması devam ettir yeniden bağlan cihaz telefon background",
       firstTokenLabel: "İlk token bekleme sınırı",
       firstTokenDescription:
-        "Yerel GGUF modellerinin ilk tokendan önce istem işleme ilerlemesi olmadan ne kadar bekleyebileceği. Tüm hesaplar için yeni beklemelere uygulanır. Sınırsız, siz durdurana kadar beklemeye devam eder.",
+        "Yerel bir GGUF modelinin veya bir bağlantının ilk tokendan önce istem işleme ilerlemesi olmadan ne kadar bekleyebileceği. Bağlantılara her zaman en az 5 dakika tanınır. Tüm hesaplar için yeni beklemelere uygulanır. Sınırsız, siz durdurana kadar beklemeye devam eder.",
       firstTokenDefault: "20 dk (varsayılan)",
       firstTokenCustom: "Özel",
       firstTokenUnlimited: "Sınırsız",
@@ -4501,7 +4509,7 @@ export const tr = {
       description: "Sağlayıcıları ve harici bağlantıları yönetin.",
     },
     remoteLan: {
-      toolsPaused: "Bu uzaktan erişim bağlantısında Studio araçları ve bağlı uygulamalar duraklatıldı.",
+      toolsPaused: "Bu uzaktan erişim bağlantısında Unsloth araçları ve bağlı uygulamalar duraklatıldı.",
       imagePaused: "Görsel oluştur da duraklatıldı.",
       allowToolCalls: "Araç çağrılarına izin ver",
       title: "Uzak ve LAN",
@@ -4512,6 +4520,10 @@ export const tr = {
       requestUsage: {
         label: "Token kullanımını bildir",
         description: "Bağlam çubuğunun gerçek kullanımı göstermesi için uç noktadan kesin token sayılarını ister. Uç nokta istekleri reddederse kapatın.",
+      },
+      firstTokenWait: {
+        useSettings: "Ayarlar sınırı",
+        description: "Bu bağlantının ilk token için ne kadar bekleyebileceği. Ayarlar sınırı, Ayarlar'daki uygulama geneli bekleme sınırını kullanır.",
       },
       title: "API",
       description: "Unsloth'a OpenAI ve Anthropic uyumlu API üzerinden erişin.",
@@ -8256,6 +8268,9 @@ export const tr = {
   },
   messageActions: {
     label: "Mesaj işlemleri",
+    autoReadOn: "Yanıtlar sesli okunacak",
+    autoReadOff: "Yanıtlar sesli okunmayacak",
+    nothingToRead: "Henüz okunacak bir yanıt yok",
     copy: "Kopyala",
     edit: "Düzenle",
     editResponse: "Yanıtı düzenle",

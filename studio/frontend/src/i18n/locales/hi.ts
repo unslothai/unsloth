@@ -2068,6 +2068,14 @@ export const hi = {
           label: "श्रुतलेख",
           description: "लिखने के बॉक्स में श्रुतलेख शुरू या बंद करें",
         },
+        readLastReplyAloud: {
+          label: "आख़िरी जवाब पढ़कर सुनाएँ",
+          description: "सबसे नया जवाब पढ़कर सुनाएँ, या पढ़ना रोकें",
+        },
+        toggleAutoReadAloud: {
+          label: "अपने-आप पढ़कर सुनाना",
+          description: "हर जवाब को पढ़कर सुनाना चालू या बंद करें",
+        },
         attachFiles: {
           label: "फ़ोटो और फ़ाइलें संलग्न करें",
           description: "लिखने के बॉक्स में अनुलग्नक जोड़ें",
@@ -3067,7 +3075,7 @@ export const hi = {
         exportNamePlaceholder: "मेरी थीम",
         exportIncludeLayout: "साइडबार लेआउट शामिल करें",
         exportIncludeAssets: "आयातित फ़ॉन्ट और पृष्ठभूमि छवि शामिल करें",
-        exportAction: "डाउनलोड करें",
+        exportAction: "निर्यात करें",
         exported: "थीम {name} के रूप में सहेजी गई",
         exportFailed: "थीम निर्यात नहीं हो सकी।",
         exportBackgroundOmitted: "पृष्ठभूमि छवि शामिल करने के लिए बहुत बड़ी थी, इसलिए फ़ाइल उसके बिना सहेजी गई।",
@@ -3884,7 +3892,7 @@ export const hi = {
       keepRunningWhenTabClosedKeywords:
         "बैकग्राउंड टैब बंद छोड़ना चलते रहें जारी रोकें रद्द वेब खोज डिवाइस फ़ोन background tab close keep running continue stop cancel deep research web search resume",
       firstTokenLabel: "पहले टोकन की प्रतीक्षा सीमा",
-      firstTokenDescription: "पहले टोकन से पहले, प्रॉम्प्ट प्रोसेसिंग में कोई प्रगति न होने पर स्थानीय GGUF मॉडल कितनी देर प्रतीक्षा कर सकते हैं। सभी खातों की नई प्रतीक्षाओं पर लागू होता है। असीमित चुनने पर प्रतीक्षा तब तक चलती है जब तक आप रोक न दें।",
+      firstTokenDescription: "पहले टोकन से पहले, प्रॉम्प्ट प्रोसेसिंग में कोई प्रगति न होने पर कोई स्थानीय GGUF मॉडल या कनेक्शन कितनी देर प्रतीक्षा कर सकता है। कनेक्शन को हमेशा कम से कम 5 मिनट मिलते हैं। सभी खातों की नई प्रतीक्षाओं पर लागू होता है। असीमित चुनने पर प्रतीक्षा तब तक चलती है जब तक आप रोक न दें।",
       firstTokenDefault: "20 मिनट (डिफ़ॉल्ट)",
       firstTokenCustom: "कस्टम",
       firstTokenUnlimited: "असीमित",
@@ -4238,7 +4246,7 @@ export const hi = {
       description: "प्रदाता और बाहरी कनेक्शन प्रबंधित करें।",
     },
     remoteLan: {
-      toolsPaused: "इस रिमोट लिंक पर Studio के टूल और कनेक्टेड ऐप्स फ़िलहाल बंद हैं।",
+      toolsPaused: "इस रिमोट लिंक पर Unsloth के टूल और कनेक्टेड ऐप्स फ़िलहाल बंद हैं।",
       imagePaused: "इमेज बनाएँ भी फ़िलहाल बंद है।",
       allowToolCalls: "टूल कॉल की अनुमति दें",
       title: "रिमोट और LAN",
@@ -4332,6 +4340,10 @@ export const hi = {
       requestUsage: {
         label: "टोकन उपयोग रिपोर्ट करें",
         description: "एंडपॉइंट से सटीक टोकन गिनती मांगता है ताकि कॉन्टेक्स्ट बार असली उपयोग दिखाए। अगर एंडपॉइंट अनुरोध अस्वीकार करे तो इसे बंद करें।",
+      },
+      firstTokenWait: {
+        useSettings: "सेटिंग्स सीमा",
+        description: "यह कनेक्शन पहले टोकन के लिए कितनी देर प्रतीक्षा कर सकता है। सेटिंग्स सीमा सेटिंग्स में तय पूरे ऐप की प्रतीक्षा सीमा का उपयोग करती है।",
       },
       title: "API",
       description: "OpenAI-संगत API के माध्यम से Unsloth तक पहुंचें।",
@@ -7862,6 +7874,9 @@ export const hi = {
   },
   messageActions: {
     label: "संदेश की कार्रवाइयाँ",
+    autoReadOn: "जवाब पढ़कर सुनाए जाएँगे",
+    autoReadOff: "जवाब पढ़कर नहीं सुनाए जाएँगे",
+    nothingToRead: "पढ़कर सुनाने के लिए अभी कोई जवाब नहीं है",
     copy: "कॉपी करें",
     edit: "संपादित करें",
     editResponse: "उत्तर संपादित करें",

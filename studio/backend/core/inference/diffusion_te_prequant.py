@@ -2703,17 +2703,71 @@ def te_prequant_hub_files(
         except Exception as exc:  # noqa: BLE001 -- unavailable pre-cast means the dense encoder
             _warn(logger, f"hub_files:{source.location}", exc)
             continue
-        sizes = {s.rfilename: int(getattr(s, "size", 0) or 0) for s in (info.siblings or [])}
+        siblings = {s.rfilename: s for s in (info.siblings or [])}
         from .diffusion_prequant import prefer_cached_pickle_twins
 
         ordered = prefer_cached_pickle_twins(
             source.location, te_candidate_filenames(source), readable = te_candidate_is_readable
         )
         for name in ordered:
-            if name in sizes and te_candidate_is_readable(name):
-                found[component] = [(name, sizes[name])]
+            if name in siblings and te_candidate_is_readable(name):
+                sibling = siblings[name]
+                found[component] = [(name, int(getattr(sibling, "size", 0) or 0))]
+                staged = _CACHED_TE_PICK.get()
+                if staged is not None:
+                    staged.setdefault("listings", {})[(source.location, name)] = (
+                        getattr(info, "sha", None),
+                        sibling,
+                    )
                 break
     return found
+
+
+def reuse_hosted_encoder_files(
+    files: Iterable[tuple[str, str, int]], cache_dir: str, cancel: Any
+) -> None:
+    """Before a Hub read advances main, verify unchanged encoder bytes in regular-file caches (best-effort)."""
+    listings = (_CACHED_TE_PICK.get() or {}).get("listings")
+    if not listings:
+        return
+    try:
+        import os
+        from pathlib import Path
+
+        if os.environ.get("UNSLOTH_DIFFUSION_REUSE_TE_SNAPSHOT", "1") == "0":
+            return
+        from huggingface_hub import constants
+        from huggingface_hub.file_download import are_symlinks_supported
+        from hub.utils.download_manifest import ExpectedFile
+        from hub.utils.download_registry import incomplete_blob_hashes
+        from hub.utils.gguf_plan import sibling_sha256
+        from hub.utils.snapshot_reuse import cached_ref_commit, reuse_unchanged_snapshot_files
+
+        root = Path(cache_dir)
+        if root != Path(constants.HF_HUB_CACHE):
+            return
+        for repo, name, size in files:
+            if cancel.is_set():
+                return
+            revision, sibling = listings.get((repo, name), (None, None))
+            if not revision or not size:
+                continue
+            previous = cached_ref_commit("model", repo, root)
+            if not previous or previous == revision or are_symlinks_supported(root):
+                continue
+            reuse_unchanged_snapshot_files(
+                "model",
+                repo,
+                revision,
+                [ExpectedFile(name, size, sibling_sha256(sibling))],
+                hub_cache = root,
+                protected_blob_hashes = frozenset(
+                    incomplete_blob_hashes("model", repo, active_only = True, root = root)
+                ),
+                cancel = cancel.is_set,
+            )
+    except Exception:  # noqa: BLE001
+        return
 
 
 def _has_meta_tensors(module: Any) -> bool:

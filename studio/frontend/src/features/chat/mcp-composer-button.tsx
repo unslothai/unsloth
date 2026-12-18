@@ -14,7 +14,7 @@ import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { MenuTickIcon } from "@/lib/tick-icon";
 import { openExternalLink } from "@/lib/open-link";
 import { cn } from "@/lib/utils";
-import { Cancel01Icon, McpServerIcon, PlusSignIcon } from "@hugeicons/core-free-icons";
+import { Cancel01Icon, McpServerIcon, PlusSignIcon, PowerIcon } from "@hugeicons/core-free-icons";
 import { ConnectorPlugIcon } from "@/lib/plug-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
@@ -629,6 +629,11 @@ export function useMcpMenu({
     const appRows = renderAppRows("", true);
     return (
       <>
+        <DropdownMenuItem onSelect={() => setMcpEnabledForChat(!mcpEnabledForChat)}>
+          <HugeiconsIcon icon={PowerIcon} strokeWidth={2} />
+          {mcpEnabledForChat ? "Turn off MCP" : "Turn on MCP"}
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
         <DropdownMenuLabel>MCP Servers</DropdownMenuLabel>
         {usable && paused ? (
           <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">

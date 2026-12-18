@@ -2108,6 +2108,14 @@ export const he = {
           label: "הכתבה",
           description: "התחל או הפסק הכתבה בתיבת ההודעה",
         },
+        readLastReplyAloud: {
+          label: "הקראת התשובה האחרונה",
+          description: "הקראת התשובה האחרונה בקול, או עצירת ההקראה",
+        },
+        toggleAutoReadAloud: {
+          label: "הקראה אוטומטית",
+          description: "הפעלה או כיבוי של הקראת כל תשובה בקול",
+        },
         attachFiles: {
           label: "צרף תמונות וקבצים",
           description: "הוסף קובץ מצורף לתיבת ההודעה",
@@ -3110,7 +3118,7 @@ export const he = {
         exportNamePlaceholder: "ערכת הנושא שלי",
         exportIncludeLayout: "כלול את פריסת סרגל הצד",
         exportIncludeAssets: "כלול גופנים מיובאים ותמונת רקע",
-        exportAction: "הורדה",
+        exportAction: "ייצוא",
         exported: "ערכת הנושא נשמרה בשם {name}",
         exportFailed: "לא ניתן לייצא את ערכת הנושא.",
         exportBackgroundOmitted: "תמונת הרקע גדולה מדי כדי לכלול אותה, ולכן הקובץ נשמר בלעדיה.",
@@ -3948,7 +3956,7 @@ export const he = {
       keepRunningWhenTabClosedKeywords:
         "רקע כרטיסייה סגירה סגורה עזיבה להמשיך לרוץ המשך עצירה ביטול חיפוש באינטרנט מכשיר טלפון background tab close keep running continue stop cancel deep research web search resume",
       firstTokenLabel: "מגבלת המתנה לטוקן הראשון",
-      firstTokenDescription: "כמה זמן מודלי GGUF מקומיים רשאים להמתין ללא התקדמות בעיבוד הפרומפט לפני הטוקן הראשון. חל על המתנות חדשות בכל החשבונות. במצב ״ללא הגבלה״ ההמתנה נמשכת עד שתעצרו.",
+      firstTokenDescription: "כמה זמן מודל GGUF מקומי או חיבור רשאים להמתין ללא התקדמות בעיבוד הפרומפט לפני הטוקן הראשון. לחיבורים יש תמיד לפחות 5 דקות. חל על המתנות חדשות בכל החשבונות. במצב ״ללא הגבלה״ ההמתנה נמשכת עד שתעצרו.",
       firstTokenDefault: "20 דק׳ (ברירת מחדל)",
       firstTokenCustom: "מותאם אישית",
       firstTokenUnlimited: "ללא הגבלה",
@@ -4303,7 +4311,7 @@ export const he = {
       description: "נהל ספקים וחיבורים חיצוניים.",
     },
     remoteLan: {
-      toolsPaused: "הכלים של Studio והאפליקציות המחוברות מושהים בקישור הזה לגישה מרחוק.",
+      toolsPaused: "הכלים של Unsloth והאפליקציות המחוברות מושהים בקישור הזה לגישה מרחוק.",
       imagePaused: "גם יצירת תמונה מושהית.",
       allowToolCalls: "לאפשר קריאות לכלים",
       title: "שליטה מרחוק ורשת מקומית",
@@ -4397,6 +4405,10 @@ export const he = {
       requestUsage: {
         label: "דיווח על שימוש בטוקנים",
         description: "מבקש מנקודת הקצה ספירת טוקנים מדויקת כדי שסרגל ההקשר יציג את השימוש האמיתי. כבו אם נקודת הקצה דוחה בקשות.",
+      },
+      firstTokenWait: {
+        useSettings: "מגבלת ההגדרות",
+        description: "כמה זמן החיבור הזה יכול להמתין לטוקן הראשון. מגבלת ההגדרות משתמשת במגבלת ההמתנה הכללית של האפליקציה מההגדרות.",
       },
       title: "API",
       description: "גישה ל-Unsloth באמצעות ה-API התואם ל-OpenAI.",
@@ -7931,6 +7943,9 @@ export const he = {
   },
   messageActions: {
     label: "פעולות בהודעה",
+    autoReadOn: "התשובות יוקראו בקול",
+    autoReadOff: "התשובות לא יוקראו בקול",
+    nothingToRead: "עדיין אין תשובה להקראה",
     copy: "העתקה",
     edit: "עריכה",
     editResponse: "ערוך תשובה",

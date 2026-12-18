@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import posixpath
 import re
 import zipfile
 
@@ -32,14 +33,32 @@ def _office_text(archive):
     strings = []
     if "xl/sharedStrings.xml" in archive.namelist():
         strings = ["".join(s.itertext()) for s in xml("xl/sharedStrings.xml").iter("{*}si")]
+    names = {}
+    if {"xl/workbook.xml", "xl/_rels/workbook.xml.rels"}.issubset(archive.namelist()):
+        targets = {
+            rel.get("Id"): posixpath.normpath(posixpath.join("xl", rel.get("Target", ""))).lstrip(
+                "/"
+            )
+            for rel in xml("xl/_rels/workbook.xml.rels").iter("{*}Relationship")
+        }
+        for sheet in xml("xl/workbook.xml").iter("{*}sheet"):
+            rid = next((v for k, v in sheet.items() if k.endswith("}id")), None)
+            if targets.get(rid) in sheets and sheet.get("name"):
+                names[targets[rid]] = sheet.get("name")
     for path in sheets:
-        yield path.split("/")[-1].removesuffix(".xml")
+        yield names.get(path, path.split("/")[-1].removesuffix(".xml"))
         for cell in xml(path).iter("{*}c"):
             value = cell.findtext("{*}v", "")
             if cell.get("t") == "s" and value:
                 value = strings[int(value)]
             elif cell.get("t") == "inlineStr":
                 value = "".join(t.text or "" for t in cell.iter("{*}t"))
+            formula = cell.find("{*}f")
+            # A string formula can deliberately cache the empty string.
+            cached_blank = cell.get("t") == "str" and cell.find("{*}v") is not None
+            if formula is not None and not value and not cached_blank:
+                expression = f"={formula.text}" if formula.text else "Shared formula"
+                value = f"{expression} [cached result unavailable]"
             if value:
                 yield f"{cell.get('r')} {value}"
 

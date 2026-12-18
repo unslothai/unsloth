@@ -2214,6 +2214,14 @@ export const es419 = {
           label: "Dictado",
           description: "Iniciar o detener el dictado en el redactor",
         },
+        readLastReplyAloud: {
+          label: "Leer en voz alta la última respuesta",
+          description: "Lee en voz alta la respuesta más reciente o detiene la lectura",
+        },
+        toggleAutoReadAloud: {
+          label: "Lectura automática en voz alta",
+          description: "Activa o desactiva la lectura en voz alta de cada respuesta",
+        },
         attachFiles: {
           label: "Adjuntar fotos y archivos",
           description: "Agregar un adjunto al redactor",
@@ -3290,7 +3298,7 @@ export const es419 = {
         exportNamePlaceholder: "Mi tema",
         exportIncludeLayout: "Incluir diseño de la barra lateral",
         exportIncludeAssets: "Incluir fuentes importadas e imagen de fondo",
-        exportAction: "Descargar",
+        exportAction: "Exportar",
         exported: "Tema guardado como {name}",
         exportFailed: "No se pudo exportar el tema.",
         exportBackgroundOmitted: "La imagen de fondo era muy grande para incluirla, así que el archivo se guardó sin ella.",
@@ -4170,7 +4178,7 @@ export const es419 = {
         "segundo plano pestaña cerrar cerrada salir seguir ejecutando continuar detener cancelar investigación búsqueda web reanudar reconectar dispositivo celular teléfono background tab close closed leave keep running continue stop cancel deep research web search resume reconnect device phone",
       firstTokenLabel: "Límite de espera del primer token",
       firstTokenDescription:
-        "Cuánto pueden esperar los modelos GGUF locales sin avance en el procesamiento del prompt antes del primer token. Se aplica a las nuevas esperas de todas las cuentas. Con “Sin límite” se sigue esperando hasta que lo detengas.",
+        "Cuánto puede esperar un modelo GGUF local o una conexión sin avance en el procesamiento del prompt antes del primer token. Las conexiones siempre tienen al menos 5 minutos. Se aplica a las nuevas esperas de todas las cuentas. Con “Sin límite” se sigue esperando hasta que lo detengas.",
       firstTokenDefault: "20 min (predeterminado)",
       firstTokenCustom: "Personalizado",
       firstTokenUnlimited: "Sin límite",
@@ -4561,7 +4569,7 @@ export const es419 = {
       description: "Administra proveedores y conexiones externas.",
     },
     remoteLan: {
-      toolsPaused: "Las herramientas de Studio y las apps conectadas están en pausa para este enlace de acceso remoto.",
+      toolsPaused: "Las herramientas de Unsloth y las apps conectadas están en pausa para este enlace de acceso remoto.",
       imagePaused: "Crear imagen también está en pausa.",
       allowToolCalls: "Permitir llamadas a herramientas",
       title: "Remoto y LAN",
@@ -4572,6 +4580,10 @@ export const es419 = {
       requestUsage: {
         label: "Informar uso de tokens",
         description: "Pide al endpoint el número exacto de tokens para que la barra de contexto muestre el uso real. Desactívalo si el endpoint rechaza las solicitudes.",
+      },
+      firstTokenWait: {
+        useSettings: "Límite de Configuración",
+        description: "Cuánto puede esperar esta conexión su primer token. El límite de Configuración usa el límite de espera general de la app definido en Configuración.",
       },
       title: "API",
       description:
@@ -8360,6 +8372,9 @@ export const es419 = {
   },
   messageActions: {
     label: "Acciones del mensaje",
+    autoReadOn: "Las respuestas se leerán en voz alta",
+    autoReadOff: "Las respuestas no se leerán en voz alta",
+    nothingToRead: "Aún no hay ninguna respuesta para leer",
     copy: "Copiar",
     edit: "Editar",
     editResponse: "Editar respuesta",

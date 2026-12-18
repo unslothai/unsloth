@@ -2075,6 +2075,14 @@ export const de = {
           label: "Diktat",
           description: "Diktat im Eingabefeld starten oder stoppen",
         },
+        readLastReplyAloud: {
+          label: "Letzte Antwort vorlesen",
+          description: "Die neueste Antwort vorlesen oder das Vorlesen stoppen",
+        },
+        toggleAutoReadAloud: {
+          label: "Automatisches Vorlesen",
+          description: "Vorlesen jeder Antwort ein- oder ausschalten",
+        },
         attachFiles: {
           label: "Fotos und Dateien anhängen",
           description: "Einen Anhang zum Eingabefeld hinzufügen",
@@ -3096,7 +3104,7 @@ export const de = {
         exportNamePlaceholder: "Mein Design",
         exportIncludeLayout: "Seitenleisten-Layout einschließen",
         exportIncludeAssets: "Importierte Schriften und Hintergrundbild einschließen",
-        exportAction: "Herunterladen",
+        exportAction: "Exportieren",
         exported: "Design als {name} gespeichert",
         exportFailed: "Das Design konnte nicht exportiert werden.",
         exportBackgroundOmitted: "Das Hintergrundbild war zu groß, um es aufzunehmen, daher wurde die Datei ohne Hintergrundbild gespeichert.",
@@ -3922,7 +3930,7 @@ export const de = {
       keepRunningWhenTabClosedKeywords:
         "Hintergrund Tab schließen geschlossen verlassen weiterlaufen fortsetzen stoppen abbrechen Websuche Gerät Handy background tab close keep running continue stop cancel deep research web search resume",
       firstTokenLabel: "Wartelimit für das erste Token",
-      firstTokenDescription: "Wie lange lokale GGUF-Modelle ohne Fortschritt bei der Prompt-Verarbeitung auf das erste Token warten dürfen. Gilt für neue Wartezeiten aller Konten. Bei „Unbegrenzt“ wird gewartet, bis du stoppst.",
+      firstTokenDescription: "Wie lange ein lokales GGUF-Modell oder eine Verbindung ohne Fortschritt bei der Prompt-Verarbeitung auf das erste Token warten darf. Verbindungen erhalten immer mindestens 5 Minuten. Gilt für neue Wartezeiten aller Konten. Bei „Unbegrenzt“ wird gewartet, bis du stoppst.",
       firstTokenDefault: "20 Min. (Standard)",
       firstTokenCustom: "Benutzerdefiniert",
       firstTokenUnlimited: "Unbegrenzt",
@@ -4281,7 +4289,7 @@ export const de = {
       description: "Verwalten Sie Anbieter und externe Verbindungen.",
     },
     remoteLan: {
-      toolsPaused: "Studio-Tools und verbundene Apps sind für diesen Fernzugriffslink pausiert.",
+      toolsPaused: "Unsloth-Tools und verbundene Apps sind für diesen Fernzugriffslink pausiert.",
       imagePaused: "Bild erstellen ist ebenfalls pausiert.",
       allowToolCalls: "Tool-Aufrufe zulassen",
       title: "Remote & LAN",
@@ -4375,6 +4383,10 @@ export const de = {
       requestUsage: {
         label: "Token-Verbrauch melden",
         description: "Fragt den Endpunkt nach exakten Token-Zahlen, damit die Kontextleiste den echten Verbrauch zeigt. Schalte es aus, wenn der Endpunkt Anfragen ablehnt.",
+      },
+      firstTokenWait: {
+        useSettings: "Limit aus Einstellungen",
+        description: "Wie lange diese Verbindung auf das erste Token warten darf. „Limit aus Einstellungen“ verwendet das app-weite Wartelimit aus den Einstellungen.",
       },
       title: "API",
       description: "Zugriff auf Unsloth über die OpenAI-kompatible API.",
@@ -7948,6 +7960,9 @@ export const de = {
   },
   messageActions: {
     label: "Nachrichtenaktionen",
+    autoReadOn: "Antworten werden vorgelesen",
+    autoReadOff: "Antworten werden nicht vorgelesen",
+    nothingToRead: "Noch keine Antwort zum Vorlesen",
     copy: "Kopieren",
     edit: "Bearbeiten",
     editResponse: "Antwort bearbeiten",
