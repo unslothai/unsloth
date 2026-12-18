@@ -231,6 +231,7 @@ class McpLocalServer(BaseModel):
     target: str
     auth: Literal["oauth", "token"]
     revision: Optional[str] = None
+    replacement: Optional[str] = None
     provider_name: Optional[str] = None
     disabled: bool = False
     project: Optional[str] = None
@@ -253,6 +254,11 @@ class McpLocalImportRequest(BaseModel):
     client_secret: Optional[StrictStr] = Field(None, repr = False)
     source: StrictStr
     names: list[StrictStr] = Field(min_length = 1, max_length = 100)
+
+
+class McpLocalTokenUpdate(McpLocalImportRequest):
+    revision: StrictStr
+    replacement: StrictStr
 
 
 class McpUiResourceResponse(BaseModel):

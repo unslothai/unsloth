@@ -2246,3 +2246,74 @@ def test_mcp_approvals_follow_one_grant(studio):
     mcp_servers_db.delete_server(server)
     assert tool_approvals.wait_tool_decision(slot, aid, timeout = 2) == "deny"
     assert not tool_approvals.tool_decision_is_pending(aid)
+
+
+def test_local_token_update_pins_both_sides_and_preserves_tool_policy(studio, tmp_path, monkeypatch):
+    from core.inference import mcp_local_configs
+
+    monkeypatch.setattr(mcp_local_configs.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(routes, "stdio_mcp_enabled", lambda: True)
+    source = tmp_path / ".cursor/mcp.json"
+    source.parent.mkdir()
+    url = "https://team.example/mcp"
+
+    def write(token, **headers):
+        spec = {"url": url, "headers": {"Authorization": token, **headers}}
+        source.write_text(json.dumps({"mcpServers": {"Team": spec}}))
+
+    def scan():
+        return [s for s in routes.list_local_mcp_servers(current_subject = "u") if s["name"] == "Team"]
+
+    def request():
+        card, = scan()
+        assert "new-token" not in json.dumps(card)
+        return routes.McpLocalTokenUpdate(
+            source = card["source"], names = ["Team"], revision = card["revision"],
+            replacement = card["replacement"],
+        )
+
+    def update(payload, **kwargs):
+        return asyncio.run(routes.replace_local_token(payload, current_subject = "u", **kwargs))
+
+    mcp_servers_db.create_server(
+        id = "team", display_name = "Team", url = url, is_enabled = False,
+        headers_json = json.dumps({"authorization": "first-token"}),
+        disabled_tools_json = '["write"]',
+    )
+    write("first-token")
+    assert not scan()
+    write("new-token", Workspace = "different")
+    assert not scan()
+    write("new-token")
+    selected = request()
+    with pytest.raises(HTTPException) as denied:
+        update(selected, via_api_key = True)
+    assert denied.value.status_code == 403
+    write("different")
+    with pytest.raises(HTTPException) as changed:
+        update(selected)
+    assert changed.value.status_code == 409
+    write("new-token")
+
+    async def probe(*args):
+        if edit_during_probe:
+            mcp_servers_db.update_server("team", {"disabled_tools_json": '["write", "delete"]'})
+        return routes.McpServerProbeResult(ok = valid)
+
+    monkeypatch.setattr(routes, "_test_server", probe)
+    valid = False
+    edit_during_probe = False
+    with pytest.raises(HTTPException) as invalid:
+        update(selected)
+    assert invalid.value.status_code == 400
+    valid = edit_during_probe = True
+    with pytest.raises(HTTPException) as stale:
+        update(selected)
+    assert stale.value.status_code == 409
+    assert "first-token" in mcp_servers_db.get_server("team")["headers_json"]
+    edit_during_probe = False
+    assert update(request()).id == "team"
+    row, = mcp_servers_db.list_servers()
+    assert "new-token" in row["headers_json"] and not row["is_enabled"]
+    assert json.loads(row["disabled_tools_json"]) == ["write", "delete"]
+    assert not scan()

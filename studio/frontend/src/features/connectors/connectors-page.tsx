@@ -146,6 +146,7 @@ function LocalConnection({ item, adding, needsClient, onConnect }: {
   onConnect: (clientId?: string, secret?: string) => void;
 }) {
   const t = useT();
+  const [confirming, setConfirming] = useState(false);
   const [id, setId] = useState(item.client_id ?? "");
   const [secret, setSecret] = useState("");
   return (
@@ -154,6 +155,10 @@ function LocalConnection({ item, adding, needsClient, onConnect }: {
       className="flex min-w-0 flex-wrap items-center gap-3 px-4 py-2.5"
       onSubmit={(event) => {
         event.preventDefault();
+        if (item.replacement) {
+          setConfirming(true);
+          return;
+        }
         onConnect(id.trim() || undefined, secret || undefined);
         setSecret("");
       }}
@@ -164,7 +169,7 @@ function LocalConnection({ item, adding, needsClient, onConnect }: {
           {item.name}{item.provider_name && item.provider_name !== item.name && " · " + item.provider_name}
         </span>
         <span className="truncate text-xs text-muted-foreground">{item.app} · {item.target}</span>
-        {(item.project || item.disabled) && (
+        {!item.replacement && (item.project || item.disabled) && (
           <span className="text-xs">
             {item.project ? "Project " + item.project : "Disabled in " + item.app} · Off in chat until enabled
           </span>
@@ -172,8 +177,25 @@ function LocalConnection({ item, adding, needsClient, onConnect }: {
       </div>
       <Button type="submit" size="sm" variant="outline" className="h-8 px-3 text-xs" disabled={adding}>
         {adding && <Spinner className="size-3.5" />}
-        {t("settings.connectors.connect")}
+        {item.replacement ? "Replace token" : t("settings.connectors.connect")}
       </Button>
+      {item.replacement && (
+        <AlertDialog open={confirming} onOpenChange={setConfirming}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Replace the token for {item.name}?</AlertDialogTitle>
+              <AlertDialogDescription>
+                Use the token from {item.app} for {item.target}. This may change the account used
+                by chats. Existing tool permissions will stay the same.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+              <AlertDialogAction onClick={() => onConnect()}>Replace token</AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
       <details className="w-full text-xs" open={needsClient || undefined} hidden={item.auth !== "oauth"}>
         <summary className="cursor-pointer">OAuth client settings</summary>
         <p className="my-2">
@@ -264,18 +286,24 @@ export function ConnectorsPage() {
   }, []);
 
   const scanRevision = useRef(0);
+  const scanning = useRef(false);
   const loadLocal = useCallback(() => {
     const scan = ++scanRevision.current;
+    scanning.current = true;
     listLocalServers()
       .then(({ servers, warnings }) => {
         if (!mounted.current || scanRevision.current !== scan) return;
-        setLocal(servers.filter((row) => row.kind === "remote"));
-        setLocalWarnings(warnings);
+        const remote = servers.filter((row) => row.kind === "remote");
+        setLocal((old) => JSON.stringify(old) === JSON.stringify(remote) ? old : remote);
+        setLocalWarnings((old) => JSON.stringify(old) === JSON.stringify(warnings) ? old : warnings);
       })
       .catch((error) => {
         if (!mounted.current || scanRevision.current !== scan) return;
         setLocal([]);
         setLocalWarnings([errorText(error)]);
+      })
+      .finally(() => {
+        if (scanRevision.current === scan) scanning.current = false;
       });
   }, []);
 
@@ -284,8 +312,11 @@ export function ConnectorsPage() {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- loads the list on mount
     void reload();
     loadCatalog();
-    loadLocal();
-    const unsubscribe = subscribeToMcpServerMutationSettlements((epoch) => void reload(epoch));
+    const unsubscribe = subscribeToMcpServerMutationSettlements((epoch) => {
+      void reload(epoch);
+      // One connection can satisfy several cards from different apps.
+      if (viewRef.current.kind === "list") loadLocal();
+    });
     const onVisible = () => {
       if (document.visibilityState === "visible") {
         void reload();
@@ -303,6 +334,16 @@ export function ConnectorsPage() {
 
   const listed = useMemo(() => servers.filter(isRemoteServer), [servers]);
   const entryFor = (server: McpServerConfig) => connectorForServer(server, catalog);
+
+  // Local editors can save, rename or delete a config without changing browser focus.
+  useEffect(() => {
+    if (view.kind !== "list") return;
+    loadLocal();
+    const timer = window.setInterval(() => {
+      if (!scanning.current && document.visibilityState === "visible") loadLocal();
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [loadLocal, view.kind]);
 
   // Expiry and revocation during a tool call happen without a settings mutation.
   // Read only local auth status. Never probe providers on a timer.
@@ -598,7 +639,12 @@ export function ConnectorsPage() {
         loadLocal();
         throw error;
       });
-      addServer(created);
+      if (item.replacement) {
+        resetConnection(created.id);
+        applyServer(created);
+      } else {
+        addServer(created);
+      }
       setLocal((current) => current.filter((row) => localKey(row) !== localKey(item)));
       return created;
     };
@@ -1033,7 +1079,7 @@ export function ConnectorsPage() {
               const adding = busyIds.has(localKey(item)) || Boolean(state && state.status !== "failed");
               return (
                 <LocalConnection
-                  key={item.revision}
+                  key={item.replacement ?? item.revision}
                   item={item}
                   adding={adding}
                   needsClient={Boolean(item.needs_client || state?.needsClient)}

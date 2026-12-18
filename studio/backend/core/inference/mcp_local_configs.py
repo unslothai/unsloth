@@ -204,18 +204,15 @@ def same_endpoint(url: str, canonical: str) -> bool:
         return False
 
 
+CREDENTIAL_HEADERS = frozenset(
+    {"authorization", "proxy-authorization", "x-api-key", "api-key", "cookie", "x-auth-token"}
+)
+
+
 def uses_oauth(entry: ParsedMcpEntry) -> bool:
     if entry.is_stdio:
         return False
-    credentials = {
-        "authorization",
-        "proxy-authorization",
-        "x-api-key",
-        "api-key",
-        "cookie",
-        "x-auth-token",
-    }
-    return entry.use_oauth or not any(k.lower() in credentials for k in entry.headers or {})
+    return entry.use_oauth or not any(k.lower() in CREDENTIAL_HEADERS for k in entry.headers or {})
 
 
 def connector(entry: ParsedMcpEntry):
@@ -233,6 +230,12 @@ def connector(entry: ParsedMcpEntry):
 def revision(source: str, entry: ParsedMcpEntry) -> str:
     # Include expanded headers and tool policy without exposing a digest usable to guess secrets.
     data = json.dumps([source, vars(entry)], sort_keys = True).encode()
+    return hmac.digest(_REVISION_KEY, data, "sha256").hex()
+
+
+def replacement_revision(revision: str, row: dict) -> str:
+    # Bind the reviewed source to this exact saved connection, including edits and re-creation.
+    data = json.dumps([revision, row["id"], row["updated_at"]]).encode()
     return hmac.digest(_REVISION_KEY, data, "sha256").hex()
 
 

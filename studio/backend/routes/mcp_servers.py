@@ -98,6 +98,7 @@ from models.mcp_servers import (
     McpGoogleApproval,
     McpGoogleClientUpdate,
     McpLocalImportRequest,
+    McpLocalTokenUpdate,
     McpLocalScan,
     McpLocalServer,
     McpConnectorResponse,
@@ -920,6 +921,12 @@ async def update_mcp_server(
     old = mcp_servers_db.get_server(server_id)
     if not old:
         raise HTTPException(status_code = 404, detail = "MCP server not found")
+    return await _apply_server_update(old, payload, via_api_key, no_credential)
+
+
+async def _apply_server_update(old, payload, via_api_key, no_credential):
+    # The caller holds mcp_server_snapshot_guard through validation and cache invalidation.
+    server_id = old["id"]
     changes = _validated_edits(old, payload, via_api_key, no_credential)
     changed = {
         k for k in changes.keys() & TOOL_CACHE_INVALIDATING_FIELDS if changes[k] != old.get(k)
@@ -1137,9 +1144,9 @@ def _may_read_this_computer(via_api_key: bool, no_credential: bool) -> bool:
     return not (via_api_key or no_credential) and is_owner_context() and stdio_mcp_enabled()
 
 
-def _saved_identities(no_credential: bool, *, via_api_key: bool = False):
+def _saved_identities(no_credential: bool, *, via_api_key: bool = False, rows = None):
     seen = []
-    for row in mcp_servers_db.list_servers():
+    for row in rows if rows is not None else mcp_servers_db.list_servers():
         if row.get("pending_setup"):
             continue
         # Only the owner UI may distinguish accounts by their masked tokens.
@@ -1261,15 +1268,53 @@ def list_local_mcp_servers(
 _last_local_scan = None
 
 
+def _token_target(rows, name, url, entry):
+    """Offer only an unambiguous change to credentials, never a new endpoint or grant."""
+    if entry.is_stdio or mcp_local_configs.uses_oauth(entry):
+        return None
+    matches = [r for r in rows if r["display_name"] == name and r["url"] == url]
+    if len(matches) != 1:
+        return None
+    row = matches[0]
+    if row.get("pending_setup") or row.get("builtin_id") or row.get("use_oauth"):
+        return None
+    # Replacing a token keeps the saved permissions. Never bypass a stricter source policy.
+    allowed = allowed_tool_names(row)
+    if entry.allowed_tools is not None and (
+        allowed is None or not allowed.issubset(entry.allowed_tools)
+    ):
+        return None
+    if not disabled_tool_names(row).issuperset(entry.disabled_tools or []):
+        return None
+    before = _credential(url, parse_server_headers(row), False)
+    after = _credential(url, entry.headers, False)
+    if [k for k, _ in before] != [k for k, _ in after] or len(dict(after)) != len(after):
+        return None
+    if any(
+        k not in mcp_local_configs.CREDENTIAL_HEADERS and v != new
+        for (k, v), (_, new) in zip(before, after)
+    ):
+        return None
+    if any(
+        r["url"] == url and not r.get("use_oauth")
+        and _credential(url, parse_server_headers(r), False) == after
+        for r in rows
+    ):
+        return None
+    return row
+
+
 def _local_scan():
     global _last_local_scan
-    seen = _saved_identities(False)
+    rows = mcp_servers_db.list_servers()
+    seen = _saved_identities(False, rows = rows)
+    versions = [(r["id"], r["updated_at"]) for r in rows]
     warnings = []
     sources = mcp_local_configs.read_sources(warnings)
     env = os.environ.copy()
     # Read the bytes even on a hit: an editor can preserve both mtime and size.
     key = hashlib.sha256(
-        json.dumps([current_account_id(), seen, env, warnings], sort_keys = True).encode()
+        json.dumps([current_account_id(), seen, versions, env, warnings], sort_keys = True).encode()
     )
     for source, text in sources.items():
         key.update(source.encode())
@@ -1286,6 +1331,9 @@ def _local_scan():
         credential = _credential(url, entry.headers, mcp_local_configs.uses_oauth(entry))
         name = _import_name(entry.display_name, info.get("project"))
         if not _already_saved(seen, name, url, credential, local = True):
+            servers.append(info)
+        elif target := _token_target(rows, name, url, entry):
+            info["replacement"] = mcp_local_configs.replacement_revision(info["revision"], target)
             servers.append(info)
     result = {"servers": servers, "warnings": warnings}
     _last_local_scan = (digest, result)
@@ -1335,6 +1383,38 @@ def _resolve_local_import(payload: McpLocalImportRequest):
             detail = "Scan again and review the current server settings before importing.",
         )
     return config, (entries, errors)
+
+
+def _resolve_token_update(payload: McpLocalTokenUpdate):
+    config, (entries, _) = _resolve_local_import(payload)
+    entry = entries[0]
+    provider = mcp_local_configs.connector(entry)
+    url = _validate_url(provider.url if provider else entry.url)
+    name = _import_name(entry.display_name, config.get("project"))
+    target = _token_target(mcp_servers_db.list_servers(), name, url, entry)
+    if not target or mcp_local_configs.replacement_revision(payload.revision, target) != payload.replacement:
+        raise HTTPException(status_code = 409, detail = "The saved connection changed. Scan again.")
+    return target, _normalize_headers(entry.headers)
+
+
+@router.put("/import/local", response_model = McpServerResponse)
+async def replace_local_token(
+    payload: McpLocalTokenUpdate,
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: ViaApiKey = False,
+    no_credential: WithoutCredential = False,
+):
+    if not _may_read_this_computer(via_api_key, no_credential):
+        raise HTTPException(status_code = 403, detail = "Open Studio on this computer.")
+    target, headers = _resolve_token_update(payload)
+    probe = await _test_server(target["url"], headers, False, {})
+    if not probe.ok:
+        raise HTTPException(status_code = 400, detail = probe.error or "Connection failed")
+    async with mcp_server_snapshot_guard():
+        target, headers = _resolve_token_update(payload)
+        return await _apply_server_update(
+            target, McpServerUpdate(headers = headers), via_api_key, no_credential
+        )
 
 
 @router.post("/import/local", response_model = McpServerImportResult)

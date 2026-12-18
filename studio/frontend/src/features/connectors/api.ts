@@ -93,6 +93,7 @@ export function signOutConnector(serverId: string): Promise<McpServerConfig> {
 
 export interface LocalServer {
   revision: string;
+  replacement?: string;
   disabled?: boolean;
   provider_name?: string;
   project?: string;
@@ -113,6 +114,14 @@ export function listLocalServers(): Promise<{ servers: LocalServer[]; warnings: 
 }
 
 export async function importLocalServer(item: LocalServer, clientId?: string, secret?: string): Promise<McpServerConfig> {
+  if (item.replacement) {
+    return trackMcpServerMutation(
+      mcpRequest<McpServerConfig>("/import/local", {
+        method: "PUT",
+        body: { source: item.source, names: [item.name], revision: item.revision, replacement: item.replacement },
+      }),
+    );
+  }
   const result = await trackMcpServerMutation(
     mcpRequest<{ created: McpServerConfig[]; skipped: string[]; errors: string[] }>("/import/local", {
       method: "POST",

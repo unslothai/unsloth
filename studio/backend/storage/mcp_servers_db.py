@@ -240,7 +240,7 @@ def approval_identity(row: dict) -> bytes:
     fields = (
         "id", "url", "headers_json", "use_oauth", "oauth_session", "oauth_flow",
         "connector_id", "oauth_client_id", "oauth_client_secret", "oauth_callback_host",
-        "slack_permissions",
+        "slack_permissions", "oauth_scopes_json",
     )
     return hashlib.sha256(json.dumps([row.get(field) for field in fields]).encode()).digest()
 
