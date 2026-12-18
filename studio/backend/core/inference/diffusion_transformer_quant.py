@@ -2579,7 +2579,7 @@ def _child_probe_entry(device: str, schemes: tuple[str, ...], out: Any) -> None:
     try:
         from . import diffusion_fp8_unit_scale
         diffusion_fp8_unit_scale._PROBE_CHILD = True
-    except Exception:  # noqa: BLE001 - no fp8 module: the probe runs as before
+    except Exception:  # noqa: BLE001
         pass
     _select_probe_card(device)
     table: dict[str, Optional[bool]] = {}

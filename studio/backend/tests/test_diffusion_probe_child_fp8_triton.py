@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The scheme probe child judges fp8 support without the fused Triton fp8 GEMM self-check (sm_12x cold start)."""
-
 from __future__ import annotations
 
 import types
@@ -15,7 +13,6 @@ import core.inference.diffusion_transformer_quant as tq
 
 @pytest.fixture(autouse = True)
 def _restore_flag(monkeypatch):
-    # raising=False: the base tree has no flag, so these tests fail there on behaviour, not on a missing name
     monkeypatch.setattr(us, "_PROBE_CHILD", False, raising = False)
 
 

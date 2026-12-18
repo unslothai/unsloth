@@ -54,8 +54,7 @@ _STATE: dict = {
 }
 # device index -> True (row-wise kernel runs), False (only tensorwise runs), None (neither / unknown); per process.
 _ROWWISE: dict = {}
-# Set in the scheme probe child: its fp8 verdict is the tensorwise fallback's, so the fused GEMM self-check waits for
-# the serving process.
+# Set only in the scheme probe child: skips the fused GEMM self-check (sm_12x cold start); serving still runs it.
 _PROBE_CHILD = False
 
 
