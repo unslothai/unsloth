@@ -92,6 +92,5 @@ test("Characters and Assistants each have a settings button beside Select that o
   const library = read("features/characters/components/characters-library.tsx");
   assert.match(library, /aria-label=\{t\(assistants \? "characters\.assistantSettings" : "characters\.settings"\)\}/);
   assert.match(library, /openDialog\(assistants \? "assistants" : "characters"\)/);
-  // Square assistant tiles get a wider floor, so a full-width page shows five a row, not six.
   assert.match(library, /\? "grid-cols-\[repeat\(auto-fill,minmax\(190px,1fr\)\)\]"/);
 });
