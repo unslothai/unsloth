@@ -3853,7 +3853,7 @@ export const ja = {
       keepRunningWhenTabClosedKeywords:
         "バックグラウンド タブ 閉じる 離れる 実行を続ける 継続 停止 キャンセル ウェブ検索 デバイス スマートフォン background tab close keep running continue stop cancel deep research web search resume",
       firstTokenLabel: "最初のトークンの待機上限",
-      firstTokenDescription: "ローカル GGUF モデルが、プロンプト処理の進捗がないまま最初のトークンを待てる時間です。すべてのアカウントの新しい待機に適用されます。「無制限」では停止するまで待ち続けます。",
+      firstTokenDescription: "ローカル GGUF モデルまたは接続が、プロンプト処理の進捗がないまま最初のトークンを待てる時間です。接続には常に 5 分以上が確保されます。すべてのアカウントの新しい待機に適用されます。「無制限」では停止するまで待ち続けます。",
       firstTokenDefault: "20 分（既定）",
       firstTokenCustom: "カスタム",
       firstTokenUnlimited: "無制限",
@@ -4290,6 +4290,10 @@ export const ja = {
       requestUsage: {
         label: "トークン使用量を報告",
         description: "エンドポイントに正確なトークン数を要求し、コンテキストバーに実際の使用量を表示します。エンドポイントがリクエストを拒否する場合はオフにしてください。",
+      },
+      firstTokenWait: {
+        useSettings: "設定の上限",
+        description: "この接続が最初のトークンを待てる時間です。「設定の上限」は設定で指定したアプリ全体の待機上限を使います。",
       },
       title: "API",
       description: "OpenAI互換 API を介して Unsloth にアクセスします。",

@@ -3718,7 +3718,7 @@ export const it = {
       keepRunningWhenTabClosedKeywords:
         "background scheda chiudere chiusa uscire continuare fermare annullare ricerca web dispositivo telefono tab close keep running continue stop cancel deep research web search resume",
       firstTokenLabel: "Limite di attesa del primo token",
-      firstTokenDescription: "Per quanto tempo i modelli GGUF locali possono attendere il primo token senza progressi nell’elaborazione del prompt. Si applica alle nuove attese di tutti gli account. Con «Illimitato» l’attesa continua finché non interrompi.",
+      firstTokenDescription: "Per quanto tempo un modello GGUF locale o una connessione può attendere il primo token senza progressi nell’elaborazione del prompt. Le connessioni hanno sempre almeno 5 minuti. Si applica alle nuove attese di tutti gli account. Con «Illimitato» l’attesa continua finché non interrompi.",
       firstTokenDefault: "20 min (predefinito)",
       firstTokenCustom: "Personalizzato",
       firstTokenUnlimited: "Illimitato",
@@ -4170,6 +4170,10 @@ export const it = {
       requestUsage: {
         label: "Segnala l'uso dei token",
         description: "Chiede all'endpoint il conteggio esatto dei token, così la barra del contesto mostra l'uso reale. Disattivalo se l'endpoint rifiuta le richieste.",
+      },
+      firstTokenWait: {
+        useSettings: "Limite delle impostazioni",
+        description: "Quanto può attendere questa connessione il primo token. Il limite delle impostazioni usa il limite di attesa generale dell'app definito nelle Impostazioni.",
       },
       title: "API",
       description: "Accedi a Unsloth tramite le API compatibili con OpenAI.",

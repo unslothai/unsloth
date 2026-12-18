@@ -3899,7 +3899,7 @@ export const ptBR = {
       keepRunningWhenTabClosedKeywords:
         "segundo plano aba fechar fechada sair continuar parar cancelar pesquisa web dispositivo celular background tab close keep running continue stop cancel deep research web search resume",
       firstTokenLabel: "Limite de espera do primeiro token",
-      firstTokenDescription: "Por quanto tempo os modelos GGUF locais podem esperar o primeiro token sem progresso no processamento do prompt. Vale para as novas esperas de todas as contas. Com “Ilimitado”, a espera continua até você parar.",
+      firstTokenDescription: "Por quanto tempo um modelo GGUF local ou uma conexão pode esperar o primeiro token sem progresso no processamento do prompt. Conexões sempre têm pelo menos 5 minutos. Vale para as novas esperas de todas as contas. Com “Ilimitado”, a espera continua até você parar.",
       firstTokenDefault: "20 min (padrão)",
       firstTokenCustom: "Personalizado",
       firstTokenUnlimited: "Ilimitado",
@@ -4346,6 +4346,10 @@ export const ptBR = {
       requestUsage: {
         label: "Informar uso de tokens",
         description: "Pede ao endpoint a contagem exata de tokens para que a barra de contexto mostre o uso real. Desative se o endpoint rejeitar as solicitações.",
+      },
+      firstTokenWait: {
+        useSettings: "Limite das configurações",
+        description: "Quanto tempo esta conexão pode esperar pelo primeiro token. O limite das configurações usa o limite de espera geral do app definido em Configurações.",
       },
       title: "API",
       description:

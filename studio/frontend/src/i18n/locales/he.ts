@@ -3956,7 +3956,7 @@ export const he = {
       keepRunningWhenTabClosedKeywords:
         "רקע כרטיסייה סגירה סגורה עזיבה להמשיך לרוץ המשך עצירה ביטול חיפוש באינטרנט מכשיר טלפון background tab close keep running continue stop cancel deep research web search resume",
       firstTokenLabel: "מגבלת המתנה לטוקן הראשון",
-      firstTokenDescription: "כמה זמן מודלי GGUF מקומיים רשאים להמתין ללא התקדמות בעיבוד הפרומפט לפני הטוקן הראשון. חל על המתנות חדשות בכל החשבונות. במצב ״ללא הגבלה״ ההמתנה נמשכת עד שתעצרו.",
+      firstTokenDescription: "כמה זמן מודל GGUF מקומי או חיבור רשאים להמתין ללא התקדמות בעיבוד הפרומפט לפני הטוקן הראשון. לחיבורים יש תמיד לפחות 5 דקות. חל על המתנות חדשות בכל החשבונות. במצב ״ללא הגבלה״ ההמתנה נמשכת עד שתעצרו.",
       firstTokenDefault: "20 דק׳ (ברירת מחדל)",
       firstTokenCustom: "מותאם אישית",
       firstTokenUnlimited: "ללא הגבלה",
@@ -4405,6 +4405,10 @@ export const he = {
       requestUsage: {
         label: "דיווח על שימוש בטוקנים",
         description: "מבקש מנקודת הקצה ספירת טוקנים מדויקת כדי שסרגל ההקשר יציג את השימוש האמיתי. כבו אם נקודת הקצה דוחה בקשות.",
+      },
+      firstTokenWait: {
+        useSettings: "מגבלת ההגדרות",
+        description: "כמה זמן החיבור הזה יכול להמתין לטוקן הראשון. מגבלת ההגדרות משתמשת במגבלת ההמתנה הכללית של האפליקציה מההגדרות.",
       },
       title: "API",
       description: "גישה ל-Unsloth באמצעות ה-API התואם ל-OpenAI.",

@@ -4131,7 +4131,7 @@ export const id = {
         "background tab close closed leave keep running continue stop cancel deep research web search resume reconnect device phone latar belakang tutup tetap berjalan lanjutkan hentikan riset ponsel",
       firstTokenLabel: "Batas waktu tunggu token pertama",
       firstTokenDescription:
-        "Berapa lama model GGUF lokal boleh menunggu tanpa progres pemrosesan prompt sebelum token pertama. Berlaku untuk penantian baru di semua akun. Tanpa batas akan terus menunggu hingga Anda menghentikannya.",
+        "Berapa lama model GGUF lokal atau koneksi boleh menunggu tanpa progres pemrosesan prompt sebelum token pertama. Koneksi selalu mendapat setidaknya 5 menit. Berlaku untuk penantian baru di semua akun. Tanpa batas akan terus menunggu hingga Anda menghentikannya.",
       firstTokenDefault: "20 menit (default)",
       firstTokenCustom: "Kustom",
       firstTokenUnlimited: "Tanpa batas",
@@ -4520,6 +4520,10 @@ export const id = {
       requestUsage: {
         label: "Laporkan penggunaan token",
         description: "Meminta jumlah token yang tepat dari endpoint agar bilah konteks menampilkan penggunaan sebenarnya. Matikan jika endpoint menolak permintaan.",
+      },
+      firstTokenWait: {
+        useSettings: "Batas Pengaturan",
+        description: "Berapa lama koneksi ini boleh menunggu token pertamanya. Batas Pengaturan memakai batas waktu tunggu seluruh aplikasi dari Pengaturan.",
       },
       title: "API",
       description:
