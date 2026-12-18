@@ -195,6 +195,29 @@ def test_8bit_state_dict_round_trip_is_bitwise():
     assert torch.equal(p, q)
 
 
+def test_dense_8bit_embedding_restart_preserves_first_moment_and_next_update():
+    from unsloth.models.portable_resume import _normalize_entry
+
+    torch.manual_seed(831)
+    p = torch.nn.Parameter(torch.randn(101, 129))  # partial final block
+    opt = _make(p, (p.numel(),))
+    for _ in range(3):
+        p.grad = torch.randn_like(p)
+        opt.step()
+    # Like FSDP2, pass the two decoded FP32 moments through the loader.
+    checkpoint = copy.deepcopy(opt.state_dict())
+    checkpoint["state"][0] = dense = _normalize_entry(checkpoint["state"][0])
+    q = torch.nn.Parameter(p.detach().clone())
+    resumed = _make(q, (q.numel(),))
+    resumed.load_state_dict(checkpoint)
+    assert torch.equal(_normalize_entry(resumed.state[q])["exp_avg"], dense["exp_avg"])
+    p.grad = torch.randn_like(p)
+    q.grad = p.grad.clone()
+    opt.step()
+    resumed.step()
+    assert torch.equal(p, q)
+
+
 def test_portable_resume_reads_8bit_embedding_state():
     from unsloth.models.portable_resume import _normalize_entry
 

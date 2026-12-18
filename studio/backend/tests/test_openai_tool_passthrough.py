@@ -627,7 +627,7 @@ class TestChatCompletionRequestToolFields:
 
         captured = {}
 
-        async def _fake_proxy(payload, request, current_subject):
+        async def _fake_proxy(payload, request, current_subject, **_kwargs):
             assert current_subject == "test-user"
             captured["stream"] = payload.stream
             return JSONResponse({"choices": [], "object": "chat.completion"})
@@ -11859,6 +11859,9 @@ class _MLXCompletionBackend:
         usage = {"prompt_tokens": n, "completion_tokens": n, "total_tokens": 2 * n}
         usage["prompt_tokens_details"] = {"cached_tokens": n - 1}
         stats_holder["stats"] = {"usage": usage, "finish_reason": "length" if n == 2 else "stop"}
+        stats_holder["stats"]["timings"] = {"prompt_n": n}
+        if "word" in (kw["stop"] or ()):
+            stats_holder["stats"].update(finish_reason = "stop", stop_sequence = "word")
 
     def generate_completion_batch(self, rows, cancel_event, stats_holder, **kw):
         self.batches = [*getattr(self, "batches", []), len(rows)]
@@ -12035,7 +12038,7 @@ _LLAMA_IGNORED = (
 _LLAMA_UNSERVED = json.loads(
     '{"best_of": [2, 1], "suffix": ["x", ""],'
     ' "timings_per_token": [true, false], "return_tokens": [true, false],'
-    ' "return_progress": [true, false], "verbose": [true, false], "response_fields": [["id"], []], "lora":'
+    ' "return_progress": [true, false], "verbose": [true, false], "lora":'
     ' [[{"id": 0, "scale": 1}], []], "n_indent": [2, 0], "t_max_predict_ms": [100, -1], "ignore_eos":'
     ' [true, false], "min_keep": [2, 0], "samplers": ["kt", "edskypmxt"], "typical_p": [0.5, 1.0],'
     ' "top_n_sigma": [1.0, -1.0], "xtc_probability": [0.5, 0.0], "dynatemp_range": [0.5, 0.0],'
@@ -12048,8 +12051,23 @@ _LLAMA_DEPENDENT = json.loads(
     ' "mirostat", "mirostat_eta": "mirostat", "dry_base": "dry_multiplier", "dry_allowed_length":'
     ' "dry_multiplier", "dry_penalty_last_n": "dry_multiplier", "dry_sequence_breakers":'
     ' "dry_multiplier", "adaptive_decay": "adaptive_target", "grammar_lazy": "grammar",'
-    ' "post_sampling_probs": "n_probs"}'
+    ' "post_sampling_probs": "n_probs", "response_fields": "verbose"}'
 )
+
+
+@pytest.mark.parametrize("stop, word, kind", [(["z", "word"], "word", "word"), ("x", "", "limit")])
+def test_mlx_completion_reports_the_verbose_fields_it_reproduces(monkeypatch, stop, word, kind):
+    fields = ["stopping_word", "stop_type", "timings/prompt_n", "id"]
+    body = {"prompt": ["P", "PP"], "stop": stop, "verbose": True, "response_fields": fields}
+    _, out = _run_mlx_completion(monkeypatch, body)
+    assert out["__verbose"] == dict(zip(fields, (word, kind, 2)))
+    _, empty = _run_mlx_completion(
+        monkeypatch, {**body, "n_predict": 0, "response_fields": ["tokens_evaluated"]}
+    )
+    assert empty["__verbose"] == {"tokens_evaluated": 2}
+    refusal = inf_mod._mlx_completions_refusal
+    for unserved in ({"response_fields": []}, {"verbose": 1}, {"stream": True}):
+        assert "'verbose'" in refusal({**body, **unserved})
 
 
 def test_mlx_completion_grammar_follows_llama_server_precedence(monkeypatch):

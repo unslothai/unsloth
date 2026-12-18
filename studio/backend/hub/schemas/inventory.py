@@ -33,6 +33,10 @@ class EngramTableDetail(BaseModel):
     filename: str = Field(..., description = "Repo path of the table file")
     size_bytes: int = Field(0, description = "File size in bytes")
     downloaded: bool = Field(False, description = "Whether the table is in the local HF cache")
+    deletable: bool = Field(
+        False,
+        description = "Whether a standalone copy is cached; a quant's built-in table never is",
+    )
 
 
 class GgufVariantDetail(BaseModel):
@@ -147,6 +151,16 @@ class GgufVariantDetail(BaseModel):
     )
 
 
+class CheckpointUpdateResponse(BaseModel):
+    """Whether a downloaded root checkpoint (no variants) has newer weights on the Hub."""
+
+    repo_id: str
+    update_available: bool = Field(
+        False,
+        description = "A weight file on the Hub's main differs from, or is missing in, the cached copy",
+    )
+
+
 class GgufVariantsResponse(BaseModel):
     """Response for listing GGUF quantization variants in a HuggingFace repo."""
 
@@ -219,6 +233,7 @@ class LocalModelInfo(BaseModel):
     is_strata_ple: bool = False
     _scan_root: Optional[str] = PrivateAttr(None)
     _scan_model_id: Optional[str] = PrivateAttr(None)
+    _scan_native_context_length: Optional[int] = PrivateAttr(None)
 
     id: str = Field(..., description = "Identifier to use for loading/training")
     inventory_id: Optional[str] = Field(
@@ -462,6 +477,13 @@ class DeleteCachedModelResponse(BaseModel):
     status: str
     repo_id: str
     variant: Optional[str] = None
+
+
+class DeleteEngramTableResponse(BaseModel):
+    status: str
+    repo_id: str
+    precision: str
+    deleted_bytes: int = 0
 
 
 class CompanionAssetInfo(BaseModel):

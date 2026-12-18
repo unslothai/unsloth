@@ -48,7 +48,10 @@ _CPU_FSDP2 = pytest.mark.skipif(
     [
         ("tp", "Phi3", "dpo"),
         ("tp", "Qwen3", "grpo"),
-        ("tp", "Qwen3", "dpo_compile"),  # torch_compile: accelerate keeps `_orig_mod.` wrappers
+        # torch_compile: accelerate keeps `_orig_mod.` wrappers. Compiling on two ranks takes about 3 minutes
+        # alone and longer on a shared 4 vCPU runner, past the shard's 330 s per-test cap. 960 s sits above
+        # the subprocess's 900 s so a hang raises TimeoutExpired (killing torchrun) before the worker dies.
+        pytest.param("tp", "Qwen3", "dpo_compile", marks = pytest.mark.timeout(960)),
         pytest.param("fsdp2", "Qwen3Tied", "dpo", marks = _CPU_FSDP2),
     ],
 )

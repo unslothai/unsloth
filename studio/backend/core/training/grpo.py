@@ -1,0 +1,705 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""GRPO in Studio: the built-in reward library, the prompt-only dataset mapping and the RL metrics.
+
+Phase 1 runs only these rewards; a request never carries Python. Importing this module needs no torch,
+so the route validates with the same code the worker runs.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any, Callable, Iterable, Optional
+
+try:  # transformers depends on `regex`, whose matcher takes a timeout; plain `re` is the fallback.
+    import regex as _re
+    _HAS_TIMEOUT = True
+except ImportError:  # pragma: no cover - transformers always brings it
+    import re as _re
+    _HAS_TIMEOUT = False
+
+REWARD_TYPES = ("exact_match", "numeric_match", "regex_match", "length_penalty", "xml_format")
+# Rewards that compare a completion with the dataset's answer column.
+ANSWER_REWARDS = frozenset({"exact_match", "numeric_match"})
+EXTRACT_MODES = ("auto", "full", "xml_answer", "boxed", "hash", "last_line", "last_number")
+LOSS_TYPES = ("grpo", "bnpo", "dr_grpo", "dapo")
+MAX_REWARDS = 8
+# A user pattern runs on every completion: a pathological one gives up and scores 0 instead of hanging the run.
+REGEX_TIMEOUT_SECONDS = 0.25
+PROMPT_COLUMN_CANDIDATES = ("prompt", "question", "problem", "query", "input", "instruction")
+ANSWER_COLUMN_CANDIDATES = ("answer", "solution", "final_answer", "target", "output", "label")
+# Multi-process layouts Studio cannot plan for GRPO generation yet.
+SINGLE_PROCESS_MODES = (None, "auto", "single")
+
+
+class GRPOConfigError(ValueError):
+    """A GRPO request the worker cannot run; the route turns it into a 400."""
+
+
+# ---------------------------------------------------------------- answer extraction
+
+
+def _completion_text(completion: Any) -> str:
+    """TRL passes a list of messages for conversational prompts and a string otherwise."""
+    if isinstance(completion, str):
+        return completion
+    if isinstance(completion, dict):
+        return _content_text(completion.get("content"))
+    if isinstance(completion, (list, tuple)):
+        return "".join(
+            _content_text(m.get("content")) if isinstance(m, dict) else str(m) for m in completion
+        )
+    return "" if completion is None else str(completion)
+
+
+def _content_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):  # multimodal content parts
+        return "".join(str(part.get("text", "")) for part in content if isinstance(part, dict))
+    return "" if content is None else str(content)
+
+
+def _boxed(text: str) -> Optional[str]:
+    """The last \\boxed{...}, braces balanced."""
+    start = text.rfind("\\boxed{")
+    if start < 0:
+        return None
+    i, depth = start + len("\\boxed{"), 1
+    begin = i
+    while i < len(text):
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[begin:i]
+        i += 1
+    return None
+
+
+def _tagged(text: str, tag: str) -> Optional[str]:
+    open_tag, close_tag = f"<{tag}>", f"</{tag}>"
+    end = text.rfind(close_tag)
+    if end < 0:
+        return None
+    start = text.rfind(open_tag, 0, end)
+    if start < 0:
+        return None
+    return text[start + len(open_tag) : end]
+
+
+def _after_hash(text: str) -> Optional[str]:
+    # GSM8K writes the final answer after "####".
+    if "####" not in text:
+        return None
+    return text.rsplit("####", 1)[1]
+
+
+def _last_line(text: str) -> Optional[str]:
+    lines = [line for line in text.strip().splitlines() if line.strip()]
+    return lines[-1] if lines else None
+
+
+_NUMBER = _re.compile(r"-?\d[\d,]*(?:\.\d+)?(?:[eE][-+]?\d+)?|-?\.\d+")
+# A minus written right before the currency sign ("-$5"), unless it joins two numbers ("$3-$5", "$3 -$5").
+# A spaced "- $5" is a list bullet or a subtraction ("$8 - $5"), so it stays positive.
+_MINUS_BEFORE_CURRENCY = _re.compile(r"(?<![\w.,])-[$\u20ac\u00a3\u00a5]\s*$")
+
+
+def _last_number_text(text: str) -> Optional[str]:
+    found = _NUMBER.findall(text or "")
+    return found[-1] if found else None
+
+
+def extract_answer(text: Any, mode: str = "auto") -> str:
+    """The part of a completion (or a dataset answer) that a reward compares."""
+    text = _completion_text(text)
+    if mode == "full":
+        return text.strip()
+    if mode == "xml_answer":
+        found = _tagged(text, "answer")
+    elif mode == "boxed":
+        found = _boxed(text)
+    elif mode == "hash":
+        found = _after_hash(text)
+    elif mode == "last_line":
+        found = _last_line(text)
+    elif mode == "last_number":
+        found = _last_number_text(text)
+    else:  # auto: the most explicit marker present wins
+        found = _tagged(text, "answer")
+        if found is None:
+            found = _boxed(text)
+        if found is None:
+            found = _after_hash(text)
+        if found is None:
+            found = text
+    return (found if found is not None else "").strip()
+
+
+def _normalize_text(value: str, case_sensitive: bool) -> str:
+    value = " ".join(value.split()).strip().rstrip(".")
+    if value.startswith("$") and value.endswith("$") and len(value) > 1:
+        value = value.strip("$").strip()
+    return value if case_sensitive else value.casefold()
+
+
+# A fraction is one number: grade it by its value, not by its denominator.
+_FRACTION = _re.compile(
+    r"(?<![\w.,])([+-]?\d+)\s*/\s*([+-]?\d+)"
+    r"|([+-]?)\\[dt]?frac\s*\{\s*([+-]?\d+)\s*\}\s*\{\s*([+-]?\d+)\s*\}"
+)
+
+
+def _trailing_fraction(text: str, number_end: int):
+    """The value of a fraction whose denominator is the last number, else False."""
+    for match in _FRACTION.finditer(text):
+        top, bottom, sign, latex_top, latex_bottom = match.groups()
+        if match.end(2 if top is not None else 5) != number_end:
+            continue
+        try:
+            if top is not None:
+                return int(top) / int(bottom)
+            return (-1 if sign == "-" else 1) * int(latex_top) / int(latex_bottom)
+        except (ValueError, OverflowError, ZeroDivisionError):
+            return None
+    return False
+
+
+def parse_number(value: Any) -> Optional[float]:
+    """The last number in value: commas, a currency sign and a trailing % are tolerated."""
+    text = _completion_text(value) if not isinstance(value, (int, float)) else value
+    if isinstance(text, bool):
+        return None
+    if isinstance(text, (int, float)):
+        return float(text) if math.isfinite(float(text)) else None
+    text = text.replace("\N{MINUS SIGN}", "-")
+    last = None
+    for last in _NUMBER.finditer(text):
+        pass
+    if last is None:
+        return None
+    if "/" in text or "frac" in text:
+        fraction = _trailing_fraction(text, last.end())
+        if fraction is not False:
+            return fraction
+    try:
+        number = float(last.group().replace(",", ""))
+    except ValueError:
+        return None
+    if not last.group().startswith("-"):
+        sign = _MINUS_BEFORE_CURRENCY.search(text[: last.start()])
+        if sign and not text[: sign.start()].rstrip()[-1:].isdigit():
+            number = -number
+    return number if math.isfinite(number) else None
+
+
+# ---------------------------------------------------------------- rewards
+
+
+def _answers(kwargs: dict, n: int) -> list:
+    answers = kwargs.get("answer")
+    if answers is None:
+        return [None] * n
+    return list(answers)
+
+
+def _exact_match(spec: dict) -> Callable:
+    mode = spec.get("extract") or "auto"
+    case_sensitive = bool(spec.get("case_sensitive", False))
+
+    def reward(
+        prompts = None,
+        completions = None,
+        **kwargs,
+    ) -> list[float]:
+        completions = completions or []
+        scores = []
+        for completion, answer in zip(completions, _answers(kwargs, len(completions))):
+            if answer is None:
+                scores.append(0.0)
+                continue
+            got = _normalize_text(extract_answer(completion, mode), case_sensitive)
+            want = _normalize_text(extract_answer(answer, "auto"), case_sensitive)
+            scores.append(1.0 if got and got == want else 0.0)
+        return scores
+
+    return reward
+
+
+def _numeric_match(spec: dict) -> Callable:
+    mode = spec.get("extract") or "auto"
+    tolerance = float(spec.get("tolerance", 1e-6) or 0.0)
+
+    def reward(
+        prompts = None,
+        completions = None,
+        **kwargs,
+    ) -> list[float]:
+        completions = completions or []
+        scores = []
+        for completion, answer in zip(completions, _answers(kwargs, len(completions))):
+            want = parse_number(extract_answer(answer, "auto")) if answer is not None else None
+            # parse_number needs the text around the last number to see a fraction.
+            got = parse_number(
+                extract_answer(completion, "full" if mode == "last_number" else mode)
+            )
+            if want is None or got is None:
+                scores.append(0.0)
+                continue
+            scores.append(1.0 if abs(got - want) <= tolerance else 0.0)
+        return scores
+
+    return reward
+
+
+def compile_pattern(pattern: str):
+    """Raises GRPOConfigError with the compiler's message for an invalid pattern."""
+    try:
+        return _re.compile(pattern, _re.DOTALL | _re.MULTILINE)
+    except Exception as exc:  # re.error / regex.error
+        raise GRPOConfigError(f"Invalid regex_match pattern {pattern!r}: {exc}") from None
+
+
+def _regex_match(spec: dict) -> Callable:
+    compiled = compile_pattern(spec.get("pattern") or "")
+    full = bool(spec.get("full_match", False))
+
+    def _matches(text: str) -> bool:
+        method = compiled.fullmatch if full else compiled.search
+        if _HAS_TIMEOUT:
+            try:
+                return method(text, timeout = REGEX_TIMEOUT_SECONDS) is not None
+            except TimeoutError:
+                return False
+        return method(text) is not None
+
+    def reward(
+        prompts = None,
+        completions = None,
+        **kwargs,
+    ) -> list[float]:
+        return [
+            1.0 if _matches(_completion_text(c).strip() if full else _completion_text(c)) else 0.0
+            for c in (completions or [])
+        ]
+
+    return reward
+
+
+def _length_penalty(spec: dict) -> Callable:
+    target = max(1, int(spec.get("target_chars") or 1000))
+
+    def reward(
+        prompts = None,
+        completions = None,
+        **kwargs,
+    ) -> list[float]:
+        scores = []
+        for completion in completions or []:
+            over = len(_completion_text(completion)) - target
+            scores.append(0.0 if over <= 0 else -min(1.0, over / target))
+        return scores
+
+    return reward
+
+
+def _xml_format(spec: dict) -> Callable:
+    think = spec.get("think_tag") or "think"
+    # A missing key is the default tag; an explicit None (or "") checks the reasoning tag only.
+    answer = spec.get("answer_tag", "answer")
+    tags = [think] + ([answer] if answer else [])
+    escaped = [_re.escape(t) for t in tags]
+    body = r"\s*".join(rf"<{t}>.*?</{t}>" for t in escaped)
+    strict = _re.compile(rf"^\s*{body}\s*$", _re.DOTALL)
+    # Reasoning templates often open <think> in the prompt, so the completion may start inside it.
+    opened = _re.compile(
+        rf"^.*?</{escaped[0]}>\s*"
+        + (rf"<{escaped[1]}>.*?</{escaped[1]}>" if answer else "")
+        + r"\s*$",
+        _re.DOTALL,
+    )
+    # Wildcards can swallow extra delimiters. Require the configured sequence,
+    # allowing only the first opening tag to come from the prompt.
+    expected = [marker for tag in tags for marker in (f"<{tag}>", f"</{tag}>")]
+    marker_pattern = _re.compile("|".join(_re.escape(marker) for marker in expected))
+    per_tag = 0.5 / (2 * len(tags))
+
+    def score(text: str) -> float:
+        markers = marker_pattern.findall(text)
+        if (markers == expected and strict.match(text)) or (
+            markers == expected[1:] and opened.match(text)
+        ):
+            return 1.0
+        partial = 0.0
+        for tag in tags:
+            partial += per_tag if text.count(f"<{tag}>") == 1 else 0.0
+            partial += per_tag if text.count(f"</{tag}>") == 1 else 0.0
+        return partial
+
+    def reward(
+        prompts = None,
+        completions = None,
+        **kwargs,
+    ) -> list[float]:
+        return [score(_completion_text(c)) for c in (completions or [])]
+
+    return reward
+
+
+_BUILDERS = {
+    "exact_match": _exact_match,
+    "numeric_match": _numeric_match,
+    "regex_match": _regex_match,
+    "length_penalty": _length_penalty,
+    "xml_format": _xml_format,
+}
+
+
+def validate_rewards(rewards: Iterable[dict]) -> list[dict]:
+    """Checks a reward list (already typed by the request model); raises GRPOConfigError."""
+    rewards = [dict(r) for r in rewards or []]
+    if not rewards:
+        raise GRPOConfigError(
+            "GRPO needs at least one reward: choose from exact_match, numeric_match, regex_match, "
+            "length_penalty and xml_format."
+        )
+    if len(rewards) > MAX_REWARDS:
+        raise GRPOConfigError(f"GRPO takes at most {MAX_REWARDS} rewards; got {len(rewards)}.")
+    for spec in rewards:
+        kind = spec.get("type")
+        if kind not in _BUILDERS:
+            raise GRPOConfigError(
+                f"Unknown GRPO reward type {kind!r}; choose from {', '.join(REWARD_TYPES)}."
+            )
+        weight = spec.get("weight", 1.0)
+        if (
+            isinstance(weight, bool)
+            or not isinstance(weight, (int, float))
+            or not math.isfinite(weight)
+        ):
+            raise GRPOConfigError(f"The {kind} reward weight must be a finite number.")
+        if kind == "regex_match":
+            if not (spec.get("pattern") or "").strip():
+                raise GRPOConfigError("The regex_match reward needs a pattern.")
+            compile_pattern(spec["pattern"])
+    if all(float(spec.get("weight", 1.0)) == 0.0 for spec in rewards):
+        raise GRPOConfigError(
+            "Every GRPO reward has weight 0, so no completion would ever be preferred."
+        )
+    return rewards
+
+
+def reward_names(rewards: Iterable[dict]) -> list[str]:
+    """Stable, unique names; TRL logs each reward as rewards/<name>/mean."""
+    names, seen = [], {}
+    for spec in rewards:
+        kind = spec["type"]
+        seen[kind] = seen.get(kind, 0) + 1
+        names.append(kind if seen[kind] == 1 else f"{kind}_{seen[kind]}")
+    return names
+
+
+def build_reward_functions(rewards: Iterable[dict]) -> tuple[list[Callable], list[float]]:
+    rewards = validate_rewards(rewards)
+    funcs, weights = [], []
+    for spec, name in zip(rewards, reward_names(rewards)):
+        func = _BUILDERS[spec["type"]](spec)
+        func.__name__ = name
+        func.__qualname__ = name
+        funcs.append(func)
+        weights.append(float(spec.get("weight", 1.0)))
+    return funcs, weights
+
+
+def needs_answer_column(rewards: Iterable[dict]) -> bool:
+    return any(spec.get("type") in ANSWER_REWARDS for spec in rewards or [])
+
+
+# ---------------------------------------------------------------- dataset
+
+
+def resolve_columns(
+    column_names: Iterable[str],
+    prompt_column: Optional[str],
+    answer_column: Optional[str],
+    rewards: Iterable[dict],
+    first_row: Optional[dict] = None,
+) -> tuple[str, Optional[str]]:
+    """first_row lets a conversation prompt column supply the answer from its final assistant turn."""
+    columns = list(column_names or [])
+    if prompt_column:
+        if prompt_column not in columns:
+            raise GRPOConfigError(
+                f"The prompt column {prompt_column!r} is not in the dataset (columns: {', '.join(columns)})."
+            )
+        prompt = prompt_column
+    else:
+        prompt = next((c for c in PROMPT_COLUMN_CANDIDATES if c in columns), None)
+        if prompt is None and "messages" in columns:
+            prompt = "messages"
+        if prompt is None:
+            raise GRPOConfigError(
+                "Could not find a prompt column; set grpo.prompt_column to one of: "
+                + ", ".join(columns)
+            )
+    if answer_column:
+        if answer_column not in columns:
+            raise GRPOConfigError(
+                f"The answer column {answer_column!r} is not in the dataset (columns: {', '.join(columns)})."
+            )
+        answer = answer_column
+    else:
+        answer = next((c for c in ANSWER_COLUMN_CANDIDATES if c in columns and c != prompt), None)
+    if (
+        answer is None
+        and first_row is not None
+        and _final_assistant(first_row.get(prompt)) is not None
+    ):
+        return prompt, None
+    if answer is None and needs_answer_column(rewards):
+        raise GRPOConfigError(
+            "exact_match and numeric_match compare completions with an answer column, and none was found; "
+            "set grpo.answer_column, or use only regex_match, length_penalty and xml_format."
+        )
+    return prompt, answer
+
+
+def prompt_messages(value: Any, system_prompt: Optional[str]) -> list[dict]:
+    """One row's prompt as chat messages, ending on a user turn, so TRL renders it with the chat template."""
+    if isinstance(value, (list, tuple)) and value and all(isinstance(m, dict) for m in value):
+        messages = [
+            {
+                "role": str(m.get("role") or m.get("from") or "user").strip().lower(),
+                "content": _content_text(m.get("content", m.get("value"))),
+            }
+            for m in value
+        ]
+        messages = [
+            {**m, "role": {"human": "user", "gpt": "assistant"}.get(m["role"], m["role"])}
+            for m in messages
+        ]
+        # A conversation dataset's final assistant turn is the reference answer, not part of the prompt.
+        while messages and messages[-1]["role"] == "assistant":
+            messages.pop()
+        if not messages:
+            raise GRPOConfigError("A prompt row holds only assistant messages.")
+    else:
+        text = _content_text(value).strip()
+        if not text:
+            raise GRPOConfigError("A prompt row is empty.")
+        messages = [{"role": "user", "content": text}]
+    if system_prompt and messages[0]["role"] != "system":
+        messages = [{"role": "system", "content": system_prompt}] + messages
+    return messages
+
+
+def _final_assistant(value: Any) -> Optional[str]:
+    """The reference answer only when the conversation ends on an assistant turn; an earlier
+    assistant reply stays prompt history, not the answer."""
+    if isinstance(value, (list, tuple)) and value:
+        m = value[-1]
+        if isinstance(m, dict):
+            role = str(m.get("role") or m.get("from") or "").strip().lower()
+            if role in ("assistant", "gpt"):
+                return _content_text(m.get("content", m.get("value")))
+    return None
+
+
+_ALPACA_PROMPT = ("instruction", "input")
+
+
+def build_prompt_dataset(
+    dataset,
+    prompt_column: Optional[str | tuple[str, str]] = None,
+    answer_column: Optional[str] = None,
+    system_prompt: Optional[str] = None,
+    rewards: Iterable[dict] = (),
+):
+    """Map a Hugging Face Dataset to TRL's conversational prompt-only layout: prompt (+ answer)."""
+    rewards = list(rewards)
+    columns = list(getattr(dataset, "column_names", None) or [])
+    first_row = dataset[0] if len(dataset) else None
+    # The worker passes the resolved selector back in for a separate eval split.
+    alpaca = prompt_column == _ALPACA_PROMPT
+    prompt_col, answer_col = resolve_columns(
+        columns, "input" if alpaca else prompt_column, answer_column, rewards, first_row
+    )
+    if alpaca or (not prompt_column and prompt_col == "input" and answer_col == "output"):
+        text_pair = "instruction" in columns and all(
+            isinstance((first_row or {}).get(key), (str, type(None))) for key in _ALPACA_PROMPT
+        )
+        if alpaca and not text_pair:
+            raise GRPOConfigError(
+                "Expected text instruction and input columns in the eval dataset."
+            )
+        alpaca = text_pair
+    system_prompt = (system_prompt or "").strip() or None
+    # A conversation column carries its own reference answer in the last assistant turn.
+    answer_from_messages = (
+        answer_col is None
+        and first_row is not None
+        and _final_assistant(first_row.get(prompt_col)) is not None
+    )
+
+    def _row(example):
+        prompt = example[prompt_col]
+        if alpaca:
+            instruction = _content_text(example["instruction"]).strip()
+            context = _content_text(prompt).strip()
+            prompt = f"{instruction}\n\n{context}".strip()
+        out = {"prompt": prompt_messages(prompt, system_prompt)}
+        if answer_col is not None:
+            value = example[answer_col]
+            out["answer"] = (
+                ""
+                if value is None
+                else _completion_text(value)
+                if not isinstance(value, (int, float))
+                else str(value)
+            )
+        elif answer_from_messages:
+            out["answer"] = _final_assistant(example[prompt_col]) or ""
+        return out
+
+    mapped = dataset.map(_row, remove_columns = columns, desc = "Building GRPO prompts")
+    selector = _ALPACA_PROMPT if alpaca else prompt_col
+    return mapped, selector, answer_col or (prompt_col if answer_from_messages else None)
+
+
+# ---------------------------------------------------------------- trainer arguments and metrics
+
+
+def grpo_config_kwargs(settings: dict, max_seq_length: int) -> dict:
+    """The GRPOConfig fields Studio sets; an unset optional keeps Unsloth's default."""
+    kwargs: dict[str, Any] = {
+        "num_generations": int(settings.get("num_generations") or 4),
+        "max_completion_length": int(settings.get("max_completion_length") or 256),
+        "temperature": float(
+            settings.get("temperature") if settings.get("temperature") is not None else 1.0
+        ),
+        "use_vllm": bool(settings.get("use_vllm", False)),
+        "remove_unused_columns": False,
+    }
+    max_prompt = settings.get("max_prompt_length")
+    if max_prompt is None:
+        # Whatever the context leaves after the completion.
+        max_prompt = max(8, int(max_seq_length) - kwargs["max_completion_length"])
+    kwargs["max_prompt_length"] = int(max_prompt)
+    for key in ("beta", "loss_type"):
+        if settings.get(key) is not None:
+            kwargs[key] = settings[key]
+    if settings.get("importance_sampling_correction") is not None:
+        kwargs["vllm_importance_sampling_correction"] = bool(
+            settings["importance_sampling_correction"]
+        )
+    return kwargs
+
+
+def prompt_token_count(tokenizer, messages: list) -> int:
+    """Tokens of one prompt as GRPO generates from it (chat template plus generation prompt)."""
+    text = tokenizer.apply_chat_template(messages, tokenize = False, add_generation_prompt = True)
+    return len(tokenizer(text, add_special_tokens = False)["input_ids"])
+
+
+def drop_overlong_prompts(dataset, tokenizer, max_prompt_length: int):
+    """TRL 0.28+ no longer truncates to max_prompt_length, so prompts over it are dropped up front
+    (TRL's own advice); on older TRL nothing reaches its truncation. Returns (dataset, dropped)."""
+    kept = dataset.filter(
+        lambda example: prompt_token_count(tokenizer, example["prompt"]) <= max_prompt_length,
+        desc = "Dropping GRPO prompts over max_prompt_length",
+    )
+    dropped = len(dataset) - len(kept)
+    if not dropped:
+        return dataset, 0
+    if not len(kept):
+        raise GRPOConfigError(
+            f"Every prompt is longer than max_prompt_length ({max_prompt_length} tokens); raise "
+            "max_seq_length or grpo.max_prompt_length, or lower grpo.max_completion_length."
+        )
+    return kept, dropped
+
+
+def total_grpo_steps(
+    num_prompts: int,
+    num_generations: int,
+    batch_size: int,
+    grad_accum: int,
+    epochs: float,
+    max_steps: int,
+) -> int:
+    """TRL's sampler drops a last batch smaller than one step, so the epoch length rounds down."""
+    if max_steps and max_steps > 0:
+        return int(max_steps)
+    per_step = max(1, int(batch_size) * int(grad_accum))
+    prompts_per_step = max(1, per_step // max(1, int(num_generations)))
+    per_epoch = max(1, max(0, int(num_prompts)) // prompts_per_step)
+    return max(1, math.ceil(per_epoch * float(epochs or 1)))
+
+
+_RL_KEYS = {
+    "reward": "reward",
+    "reward_std": "reward_std",
+    "kl": "kl",
+    "completions/mean_length": "completion_length",
+    "completion_length": "completion_length",
+    "completions/clipped_ratio": "clipped_ratio",
+    "frac_reward_zero_std": "frac_reward_zero_std",
+    "entropy": "entropy",
+}
+
+
+def rl_metrics_from_logs(logs: Optional[dict]) -> Optional[dict]:
+    """The GRPO numbers in one trainer log record, or None for a record without any (eval, summary)."""
+    if not logs or ("reward" not in logs and not any(str(k).startswith("rewards/") for k in logs)):
+        return None
+    out: dict[str, Any] = {}
+    for key, name in _RL_KEYS.items():
+        value = _finite(logs.get(key))
+        if value is not None and name not in out:
+            out[name] = value
+    per_reward = {}
+    for key, value in logs.items():
+        key = str(key)
+        if key.startswith("rewards/") and key.endswith("/mean"):
+            number = _finite(value)
+            if number is not None:
+                per_reward[key[len("rewards/") : -len("/mean")]] = number
+    if per_reward:
+        out["rewards"] = per_reward
+    return out or None
+
+
+def eval_rl_metrics_from_logs(logs: Optional[dict]) -> Optional[dict]:
+    """The held-out GRPO numbers in an evaluation log record (TRL prefixes them `eval_`), keyed `eval_<name>`
+    (`eval_reward`, `eval_kl`, `eval_completion_length`, ..., `eval_rewards`), or None."""
+    if not logs:
+        return None
+    stripped = {str(k)[len("eval_") :]: v for k, v in logs.items() if str(k).startswith("eval_")}
+    metrics = rl_metrics_from_logs(stripped)
+    if not metrics:
+        return None
+    return {f"eval_{name}": value for name, value in metrics.items()}
+
+
+def merged_rl_metrics(logs: Optional[dict]) -> Optional[dict]:
+    """Training and evaluation GRPO numbers of one log record in one dict, or None when it has neither."""
+    out = {**(rl_metrics_from_logs(logs) or {}), **(eval_rl_metrics_from_logs(logs) or {})}
+    return out or None
+
+
+# A GRPO evaluation generates num_generations completions for every eval prompt at each evaluation, so the
+# eval prompts are capped well below the automatic held-out split's 128 rows.
+GRPO_EVAL_MAX_PROMPTS = 64
+
+
+def _finite(value: Any) -> Optional[float]:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None

@@ -45,13 +45,9 @@ export type LoadedModelEntry = {
   name: string;
   label?: string;
   servingCheckpoint?: string;
+  /** Identifies this media load even if the same repository is loaded again. */
+  residentLoadId?: string;
   residentMib?: number;
-  /**
-   * Load token of the resident model this row was built from (image/video only).
-   * Eject names this exact load, so a same-repo reload after the row rendered
-   * answers superseded instead of unloading the replacement (#23301).
-   */
-  residentLoadId?: string | null;
   residentOnGpu?: boolean;
   /** A Vulkan llama.cpp's buffers in MiB by Vulkan ordinal. */
   residentVulkanMib?: Readonly<Record<string, number>>;
@@ -382,9 +378,9 @@ export function describeDiffusionStatus(
       kind: "image",
       source: "image",
       name: status.repo_id,
+      ...(status.resident_load_id ? { residentLoadId: status.resident_load_id } : {}),
       ...(status.display_repo_id ? { label: status.display_repo_id } : {}),
       ...residentMib(status.resident_mib),
-      residentLoadId: status.resident_load_id ?? status.load_id ?? null,
       ...(status.device ? { residentOnGpu: status.device !== "cpu" } : {}),
       detail: joinDetail(
         status.family,
@@ -411,9 +407,9 @@ export function describeVideoStatus(
       kind: "video",
       source: "video",
       name: status.repo_id,
+      ...(status.resident_load_id ? { residentLoadId: status.resident_load_id } : {}),
       ...(status.display_repo_id ? { label: status.display_repo_id } : {}),
       ...residentMib(status.resident_mib),
-      residentLoadId: status.resident_load_id ?? status.load_id ?? null,
       ...(status.device ? { residentOnGpu: status.device !== "cpu" } : {}),
       detail: joinDetail(
         status.family,
@@ -600,6 +596,7 @@ export function sameLoadedModels(
       entry.loading === other.loading &&
       entry.sttEngine === other.sttEngine &&
       entry.servingCheckpoint === other.servingCheckpoint &&
+      entry.residentLoadId === other.residentLoadId &&
       entry.residentMib === other.residentMib &&
       entry.residentOnGpu === other.residentOnGpu &&
       JSON.stringify(entry.residentVulkanMib ?? null) ===

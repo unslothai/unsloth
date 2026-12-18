@@ -30,6 +30,7 @@ from utils.wheel_utils import (
     install_wheel,
     mslk_wheel_url,
     package_installs_offline_env,
+    pinned_source_build_supported,
     probe_torch_wheel_env,
     redact_url_credentials,
     url_exists,
@@ -380,9 +381,19 @@ def uninstall_command(
 # Install order: mamba_ssm's fast path imports causal_conv1d.
 KERNELS = {
     # The same steps as `import unsloth`: xFormers 0.0.36+ registers its extension fine without
-    # mslk, yet then has no memory_efficient_attention.
+    # mslk, yet then has no memory_efficient_attention. An mslk built for another torch passes that
+    # too (xformers retries it python-only), yet `import unsloth` hides it, so the mslk xformers
+    # declares must load first, as it does there.
     "xformers": (
         "xformers",
+        "import re, importlib.metadata\n"
+        "try:\n"
+        "    requires = importlib.metadata.requires('xformers') or []\n"
+        "except Exception:\n"
+        "    requires = []\n"
+        "if any(re.match(r'\\s*mslk(?![\\w.-])', r, re.I) and 'extra' not in r.partition(';')[2]"
+        " for r in requires):\n"
+        "    import mslk\n"
         "from xformers._cpp_lib import _register_extensions; _register_extensions()\n"
         "import xformers.ops.fmha as fmha; fmha.memory_efficient_attention",
     ),
@@ -678,6 +689,19 @@ def install_kernel(
     torch_desc = f"torch {env.get('torch_version')}" if env else "this environment"
     # Only a 404 proves nothing is published; an unreachable check falls through to the install.
     if url is None or exists(url) is False:
+        source_built = (
+            name == "mamba_ssm"
+            and env
+            and env.get("hip_version")
+            and str(env.get("platform_tag") or "").startswith("linux")
+            and pinned_source_build_supported(env)
+        )
+        if source_built:
+            return skip(
+                f"Unsloth: no prebuilt mamba_ssm for {torch_desc}. Nemotron-H, Falcon-H1 and "
+                "Granite-4.0-H get it on first load (a source build with hipcc from the ROCm HIP "
+                "SDK, else its Triton-only wheel); other models use the torch fallback."
+            )
         return skip(f"Unsloth: no prebuilt {name} for {torch_desc}; using the torch fallback.")
     # mamba_ssm imports triton at load; on Windows that is triton-windows, which its metadata cannot name.
     if name == "mamba_ssm" and sys.platform == "win32" and not _loads("import triton", run):

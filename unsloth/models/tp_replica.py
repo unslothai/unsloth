@@ -169,10 +169,11 @@ def _merge_workspace(items):
 
 
 def _free_bytes(device):
-    if device.type == "cuda":
+    if device.type in ("cuda", "xpu"):
+        backend = getattr(torch, device.type)
         gc.collect()
-        torch.cuda.empty_cache()
-        free, _ = torch.cuda.mem_get_info(device)
+        backend.empty_cache()
+        free, _ = backend.mem_get_info(device)
         return free, "free on its GPU"
     return _host_free(), "of available host RAM"
 
@@ -322,7 +323,7 @@ def _room(need, free, device):
     """Every rank's (need, free) in bytes, rank order (all ranks run the gather or none does)."""
     dist = _dist()
     mine = torch.tensor(
-        [float(need), float(free)], dtype = torch.float64, device = _comm_device(None, device)
+        [int(need), int(free)], dtype = torch.int64, device = _comm_device(None, device)
     )
     if dist is None:
         return [(need, free)]
@@ -338,19 +339,29 @@ def _short(room):
     )
 
 
-def _plan(root, select, keep, what, allow_cpu):
+def _plan(
+    root,
+    select,
+    keep,
+    what,
+    allow_cpu,
+    generation_lora = (),
+):
     """(items, device, coalesce) once every rank agreed the gather fits; raises with the numbers otherwise."""
     items = _items(root, select)
     kept = sum(_bytes(p) for p, _ in items) if keep else 0
     workspace = _workspace(items)
     device = _device(root)
     free, where = _free_bytes(device)
-    if (
-        select == "adapters"
-    ):  # not gated on the local kill switch: _full_many settles it across ranks
+    # _full_many settles the kill switch and bucket size across ranks.
+    if select == "adapters" or generation_lora:
         # A coalesced gather holds every adapter whole at once, on ranks that keep nothing too, plus one
         # bucket's send + receive buffers (the bucket cap); without room for that, gather per tensor.
-        sharded = sum(_bytes(p) for p, _ in items if tpn._is_dtensor(p))
+        sharded = (
+            sum(_bytes(p) for p in generation_lora)
+            if generation_lora
+            else sum(_bytes(p) for p, _ in items if tpn._is_dtensor(p))
+        )
         need = (kept if keep else sharded) + min(2 * sharded, coalesced_gather._bucket_bytes())
         if _short(_room(need + workspace, free, device)) is None:
             return items, device, True
@@ -404,13 +415,19 @@ def gather_replica(
     if mesh is None:
         raise RuntimeError("Unsloth: this tensor parallel model has no tp mesh.")
     group, tp = mesh.get_group(), mesh.size()
-    items, device, coalesce = _plan(root, select, keep, what, allow_cpu)
+    # generate / for_inference: the LoRA shards go through the coalesced gather too.
+    generation_lora = []
+    if select == "all" and not allow_cpu and what in ("generate", "for_inference"):
+        generation_lora = [
+            p for name, p in root.named_parameters() if "lora_" in name and tpn._is_dtensor(p)
+        ]
+    items, device, coalesce = _plan(root, select, keep, what, allow_cpu, generation_lora)
     layouts = tpn._param_layouts(root)
     replica = _Replica(select, device) if keep else None
     with torch.no_grad():
         pre = {}
-        if coalesce:  # adapters: one all_gather for all of them instead of one per tensor
-            sharded = [param for param, _ in items if tpn._is_dtensor(param)]
+        if coalesce:  # one all_gather per bucket instead of one per tensor
+            sharded = generation_lora or [param for param, _ in items if tpn._is_dtensor(param)]
             fulls = tpn._full_many((p, p, layouts.get(id(p))) for p in sharded)
             pre = {id(p): full for p, full in zip(sharded, fulls)}
             del fulls
@@ -510,8 +527,11 @@ def release_replica(model):
     replica.swaps.clear()
     replica.attrs.clear()
     gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
+    for name in ("cuda", "xpu"):
+        backend = getattr(torch, name, None)
+        if backend is not None and backend.is_available():
+            backend.empty_cache()
+            break
     return True
 
 
@@ -545,10 +565,11 @@ def sync_generation_rng(model):
     cpu = torch.get_rng_state().to(comm)
     dist.broadcast(cpu, src = src, group = group)
     torch.set_rng_state(cpu.cpu())
-    if device.type == "cuda":
-        state = torch.cuda.get_rng_state(device).to(comm)
+    if device.type in ("cuda", "xpu"):
+        backend = getattr(torch, device.type)
+        state = backend.get_rng_state(device).to(comm)
         dist.broadcast(state, src = src, group = group)
-        torch.cuda.set_rng_state(state.cpu(), device)
+        backend.set_rng_state(state.cpu(), device)
 
 
 def tp_generate(level, prior, args, kwargs):

@@ -3,21 +3,22 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 
 import { deriveContextUsageBar } from "../src/features/chat/lib/context-usage-bar-state.ts";
 
 import { readSrc } from "./helpers/kit.ts";
 
 test("the compact face is the ring, unless there is no window to fill", () => {
-  assert.equal(deriveContextUsageBar({ used: 16384, total: 32768 })?.compactFace, null);
-  assert.equal(deriveContextUsageBar({ used: null, total: 32768 })?.compactFace, null);
-  assert.equal(deriveContextUsageBar({ used: 4096, total: null })?.compactFace, "4.1k");
+  assert.equal(deriveContextUsageBar({ used: 16384, total: 32768 }, enText)?.compactFace, null);
+  assert.equal(deriveContextUsageBar({ used: null, total: 32768 }, enText)?.compactFace, null);
+  assert.equal(deriveContextUsageBar({ used: 4096, total: null }, enText)?.compactFace, "4.1k");
 });
 
 test("the bar hands every input to the state, batching flags included", () => {
   const bar = readSrc("features/chat/components/context-usage-bar.tsx");
   assert.match(bar, /\.\.\.input\s*\n\}\) => \{/);
-  assert.match(bar, /const state = deriveContextUsageBar\(input\);/);
+  assert.match(bar, /const state = deriveContextUsageBar\(input, t\);/);
 });
 
 test("the chat header opens an interactive report in the selected thread runtime", () => {

@@ -420,7 +420,10 @@ def prepare_mistral_format_checkpoint(
             pass
     digest = hashlib.sha256(
         json.dumps(
-            [os.path.realpath(source_dir), config, weight_map, source_files], sort_keys = True
+            # "linked": the view links its shards; older views list absolute paths, which
+            # transformers >= 5.27 refuses, so they must not be reused.
+            ["linked", os.path.realpath(source_dir), config, weight_map, source_files],
+            sort_keys = True,
         ).encode()
     ).hexdigest()[:16]
     safe_name = re.sub(r"[\\/:]+", "--", str(model_name).strip("/\\"))[-80:]
@@ -435,9 +438,13 @@ def prepare_mistral_format_checkpoint(
     tmp = lambda name: os.path.join(view, name + suffix)
     with open(tmp("config.json"), "w", encoding = "utf-8") as f:
         json.dump(config, f, indent = 2)
+    # transformers >= 5.27 refuses index shard names that are absolute or leave the model dir, so
+    # link each shard into the view under its relative name; an absolute path is the fallback for a
+    # filesystem with neither symlinks nor hard links (older transformers still read it).
+    view_names = {shard: _link_shard_into_view(view, shard, shard_paths[shard]) for shard in shards}
     with open(tmp("model.safetensors.index.json"), "w", encoding = "utf-8") as f:
         json.dump(
-            {"metadata": {}, "weight_map": {k: shard_paths[v] for k, v in weight_map.items()}},
+            {"metadata": {}, "weight_map": {k: view_names[v] for k, v in weight_map.items()}},
             f,
         )
     for name in ("config.json", "model.safetensors.index.json"):
@@ -460,6 +467,55 @@ def prepare_mistral_format_checkpoint(
     return view
 
 
+def _link_shard_into_view(view, shard, source):
+    """Expose `source` inside `view` as `shard` (relative); return the name the index should list."""
+    name = os.path.normpath(str(shard)).replace(os.sep, "/")
+    target = os.path.join(view, *name.split("/"))
+    # The caller already refuses absolute or parent-relative shard names; check again here, as this
+    # function removes whatever sits at `target`.
+    root = os.path.abspath(view)
+    if (
+        os.path.isabs(name)
+        or os.path.splitdrive(name)[0]
+        or name.split("/")[0] in ("", ".", "..")
+        or os.path.commonpath([root, os.path.abspath(target)]) != root
+    ):
+        raise ValueError(f"Unsloth: shard name {shard!r} leaves the checkpoint view")
+    # A relative symlink resolves against the view, not the CWD (relative cache_dir).
+    source = os.path.abspath(source)
+    try:
+        # samefile also matches the hard-link fallback, which realpath equality never does.
+        if os.path.samefile(target, source):
+            return name
+    except OSError:
+        pass
+    os.makedirs(os.path.dirname(target), exist_ok = True)
+    link = f"{target}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+    # os.replace swaps a stale entry atomically: ranks building one view never see the shard missing.
+    for make, link_source in ((os.symlink, source), (os.link, os.path.realpath(source))):
+        try:
+            make(link_source, link)
+            os.replace(link, target)
+        except OSError:
+            pass
+        else:
+            # rename(2) onto a hard link of the same file is a no-op that leaves `link` behind.
+            if os.path.lexists(link):
+                os.remove(link)
+            return name
+        try:
+            os.remove(link)
+        except OSError:
+            pass
+    try:
+        # Another rank may hold the target open (Windows refuses the replace) after linking it.
+        if os.path.samefile(target, source):
+            return name
+    except OSError:
+        pass
+    return source
+
+
 def _bytes_to_unicode():
     bs = (
         list(range(ord("!"), ord("~") + 1))
@@ -480,8 +536,7 @@ def _write_tokenizer_from_tekken(tekken_path, view, tmp):
     ids match mistral-common's Tekkenizer, and the tokenizer.json Mistral ships beside it."""
     import base64
 
-    from tokenizers import Regex, Tokenizer, decoders, pre_tokenizers, processors
-    from tokenizers.models import BPE
+    from tokenizers import Tokenizer
 
     with open(tekken_path, encoding = "utf-8") as f:
         tekken = json.load(f)
@@ -505,18 +560,69 @@ def _write_tokenizer_from_tekken(tekken_path, view, tmp):
     merges.sort(key = lambda merge: merge[2])
     vocab = {token: i for i, token in enumerate(special_strs)}
     vocab.update({token: rank + n_special for token, rank in ranks.items()})
-    tokenizer = Tokenizer(BPE(vocab, [(a, b) for a, b, _ in merges], ignore_merges = True))
-    tokenizer.pre_tokenizer = pre_tokenizers.Sequence(
-        [
-            pre_tokenizers.Split(Regex(config["pattern"]), behavior = "isolated", invert = False),
-            pre_tokenizers.ByteLevel(add_prefix_space = False, use_regex = False),
-        ]
-    )
-    tokenizer.decoder = decoders.ByteLevel()
-    tokenizer.add_special_tokens(special_strs)
     bos = special_strs[1]
-    tokenizer.post_processor = processors.TemplateProcessing(
-        single = f"{bos} $A", pair = f"{bos} $A $B", special_tokens = [(bos, 1)]
+    # tokenizer.json 1.0: 0.x loads it as is; 1.x converts on load (no ByteLevel, ids in TemplateProcessing).
+    added = dict(single_word = False, lstrip = False, rstrip = False, normalized = False, special = True)
+    tokenizer = Tokenizer.from_str(
+        json.dumps(
+            {
+                "version": "1.0",
+                "truncation": None,
+                "padding": None,
+                "added_tokens": [
+                    {"id": i, "content": token, **added} for i, token in enumerate(special_strs)
+                ],
+                "normalizer": None,
+                "pre_tokenizer": {
+                    "type": "Sequence",
+                    "pretokenizers": [
+                        {
+                            "type": "Split",
+                            "pattern": {"Regex": config["pattern"]},
+                            "behavior": "Isolated",
+                            "invert": False,
+                        },
+                        {
+                            "type": "ByteLevel",
+                            "add_prefix_space": False,
+                            "trim_offsets": True,
+                            "use_regex": False,
+                        },
+                    ],
+                },
+                "post_processor": {
+                    "type": "TemplateProcessing",
+                    "single": [
+                        {"SpecialToken": {"id": bos, "type_id": 0}},
+                        {"Sequence": {"id": "A", "type_id": 0}},
+                    ],
+                    "pair": [
+                        {"SpecialToken": {"id": bos, "type_id": 0}},
+                        {"Sequence": {"id": "A", "type_id": 0}},
+                        {"Sequence": {"id": "B", "type_id": 0}},
+                    ],
+                    "special_tokens": {bos: {"id": bos, "ids": [1], "tokens": [bos]}},
+                },
+                "decoder": {
+                    "type": "ByteLevel",
+                    "add_prefix_space": True,
+                    "trim_offsets": True,
+                    "use_regex": True,
+                },
+                "model": {
+                    "type": "BPE",
+                    "dropout": None,
+                    "unk_token": None,
+                    "continuing_subword_prefix": None,
+                    "end_of_word_suffix": None,
+                    "fuse_unk": False,
+                    "byte_fallback": False,
+                    "ignore_merges": True,
+                    "vocab": vocab,
+                    "merges": [[a, b] for a, b, _ in merges],
+                },
+            }
+        )
     )
     tokenizer.save(tmp("tokenizer.json"))
     os.replace(tmp("tokenizer.json"), os.path.join(view, "tokenizer.json"))

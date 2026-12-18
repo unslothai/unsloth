@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -28,7 +29,7 @@ def test_h3_reference_prefix(monkeypatch, requested, count):
     last = weakref.ref(refs.videos[0][0][-1])
     original = refs.videos[0][0][:count]
     for obj, name, value in (
-        (state, "engine", "sd_cpp"),
+        (state, "engine", "other"),
         (pipe, "fps", 25),
         (pipe, "vae_frames_per_chunk", 16),
         (pipe, "vae_latents_per_chunk", 4),
@@ -114,3 +115,75 @@ def test_h3_reference_prefix_matches_the_setup_frames(source_fps):
         assert np.array_equal(full_own, kept_own)
         assert np.array_equal(full_stock, kept_stock)
     assert len(refs.videos[0][0]) == 360
+
+
+def _sd_cpp_read_frames(frame_count, request_frames):
+    """Frames sd.cpp encodes (sdcpp fork src/pipeline/video.cpp:683-722, upstream src/api/generation_h3.cpp:69-76)."""
+    request = max(request_frames, 5)
+    while request % 17 != 5:
+        request += 1
+    source_fps = 24
+    normalized = min(round(frame_count * 24.0 / source_fps), request)
+    if normalized < 5:
+        return None
+    while normalized % 17 != 5:
+        normalized -= 1
+    return [min(frame_count - 1, (frame * source_fps) // 24) for frame in range(normalized)]
+
+
+def _native_state():
+    from core.inference import video
+    return SimpleNamespace(
+        family = video.detect_video_family("", "minimax-h3"), engine = "sd_cpp", pipe = SimpleNamespace()
+    )
+
+
+@pytest.mark.parametrize("length", [48, 100, 124, 125, 141, 200, 345, 360])
+@pytest.mark.parametrize("requested", [None, 124, 125, 200, 345, 400])
+def test_h3_native_reference_prefix_is_what_sd_cpp_reads(monkeypatch, length, requested):
+    from core.inference import video
+    from core.inference.video_minimax_h3 import MiniMaxH3References
+
+    monkeypatch.delenv("UNSLOTH_H3_NATIVE_REF_PREFIX", raising = False)
+    state = _native_state()
+    audio = object()
+    frames = [object() for _ in range(length)]
+    refs = MiniMaxH3References(videos = ((frames, audio, 32000),))
+    trimmed = video._h3_reference_prefix(state, refs, requested)
+    kept, kept_audio, kept_rate = trimmed.videos[0]
+    sent = video.snap_num_frames(state.family, requested or state.family.default_num_frames)
+    full = _sd_cpp_read_frames(len(frames), sent)
+    assert full is not None
+    assert [frames[i] for i in full] == [kept[i] for i in _sd_cpp_read_frames(len(kept), sent)]
+    assert len(kept) == min(length, sent), "frames past the prefix sd.cpp reads are dropped"
+    assert kept_audio is audio and kept_rate == 32000, "the soundtrack keeps its full duration"
+    assert len(frames) == length
+
+
+def test_h3_native_reference_prefix_kill_switch(monkeypatch):
+    from core.inference import video
+    from core.inference.video_minimax_h3 import MiniMaxH3References
+
+    refs = MiniMaxH3References(videos = (([object() for _ in range(360)], None, None),))
+    monkeypatch.setenv("UNSLOTH_H3_NATIVE_REF_PREFIX", "0")
+    assert video._h3_reference_prefix(_native_state(), refs, None) is refs
+    monkeypatch.setenv("UNSLOTH_H3_NATIVE_REF_PREFIX", "1")
+    assert len(video._h3_reference_prefix(_native_state(), refs, None).videos[0][0]) == 124
+
+
+def test_h3_native_reference_prefix_stages_only_read_frames(monkeypatch, tmp_path):
+    pytest.importorskip("PIL")
+    from PIL import Image
+
+    from core.inference import video
+    from core.inference.video_minimax_h3 import MiniMaxH3References, stage_h3_references
+
+    monkeypatch.delenv("UNSLOTH_H3_NATIVE_REF_PREFIX", raising = False)
+    frames = [Image.new("RGB", (32, 32), (i % 256, 0, 0)) for i in range(360)]
+    refs = video._h3_reference_prefix(
+        _native_state(), MiniMaxH3References(videos = ((frames, None, None),)), None
+    )
+    staged = stage_h3_references(refs, tmp_path)
+    written = sorted(p.name for p in Path(staged.videos[0]).iterdir())
+    assert written == [f"{i:05d}.png" for i in range(124)]
+    assert Image.open(Path(staged.videos[0]) / "00123.png").getpixel((0, 0)) == (123, 0, 0)

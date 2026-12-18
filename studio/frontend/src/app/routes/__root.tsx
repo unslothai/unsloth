@@ -11,6 +11,7 @@ import { useAppShellReadySignal } from "@/components/app-readiness";
 import { LazyImportFailure } from "@/components/lazy-import-boundary";
 import { AppSidebar } from "@/components/app-sidebar";
 import { CommandPalette } from "@/components/command-palette";
+import { HolidaySnow } from "@/features/holiday";
 import { Navbar } from "@/components/navbar";
 import { SidebarEdgeTrigger } from "@/components/sidebar-edge-trigger";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
@@ -34,6 +35,7 @@ import {
 import { startLlamaCppAutoReload } from "@/features/chat/llama-cpp-auto-reload";
 import { StopRunningChatsDialog } from "@/features/chat/components/stop-running-chats-dialog";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { newChatAsDefaultAssistant } from "@/lib/default-assistant";
 import { useSidebarSectionsSync } from "@/features/chat/hooks/use-sidebar-sections-sync";
 import { usePinnedChatsSync } from "@/features/chat/hooks/use-pinned-chats-sync";
 import { useExportRuntimeLifecycle } from "@/features/export";
@@ -248,6 +250,12 @@ const llmCompressorConsentDialog = <LlmCompressorConsentDialog />;
 const stopRunningChatsDialog = <StopRunningChatsDialog />;
 const imageViewer = <ImageViewer />;
 const ChatPageSlot = memo(ChatPage);
+// Above the composers, which remount per thread: a staged download and its auto-load survive a switch.
+const CreateImageDownloads = lazy(() =>
+  import("@/features/chat/create-image-download-dialog").then((m) => ({
+    default: m.CreateImageDownloads,
+  })),
+);
 
 const ImagesPage = lazy(() =>
   import("@/features/images").then((m) => ({ default: m.ImagesPage })),
@@ -399,6 +407,7 @@ function isChatOnlyAllowed(pathname: string, trainAvailable: boolean): boolean {
     return true;
   // Characters only need a chat model, which a chat-only host runs.
   if (pathname === "/characters" || pathname.startsWith("/characters/")) return true;
+  if (pathname === "/assistants") return true;
   if (pathname === "/images" || pathname.startsWith("/images/")) return true;
   if (pathname === "/audio" || pathname.startsWith("/audio/")) return true;
   if (pathname === "/video" || pathname.startsWith("/video/")) return true;
@@ -590,10 +599,19 @@ function RootLayout() {
     chatRuntime.setActiveThreadId(null);
     chatRuntime.setActiveProjectId(projectId);
     chatRuntime.setIncognito(Boolean(options?.incognito));
-    void navigate({
-      to: "/chat",
-      search: projectId ? { project: projectId } : { new: createNavigationNonce() },
-    });
+    const plain = () =>
+      void navigate({
+        to: "/chat",
+        search: projectId ? { project: projectId } : { new: createNavigationNonce() },
+      });
+    if (
+      !projectId &&
+      !options?.incognito &&
+      newChatAsDefaultAssistant((thread) => void navigate({ to: "/chat", search: { thread } }), plain)
+    ) {
+      return;
+    }
+    plain();
   };
 
   const routeShortcutEnabled = !isAuthFlowRoute && !settingsDialogOpen;
@@ -740,6 +758,9 @@ function RootLayout() {
       {stopRunningChatsDialog}
       {imageViewer}
       {!hideNavbar && commandPalette}
+      <HolidaySnow
+        page={pathname === "/login" ? "login" : isChatRoute ? "chat" : null}
+      />
       {hideNavbar ? (
         <main className="h-dvh flex-1 overflow-y-auto pt-[var(--studio-hidden-route-top-inset,0px)] [--studio-titlebar-height:var(--studio-hidden-route-top-inset,0px)]">
           <RouteBoundary readyWhenCommitted={!routeOwnsReloadReadiness}>
@@ -877,6 +898,11 @@ function RootLayout() {
       {!isAuthFlowRoute && <HubSourceNoticeMount />}
       {!isAuthFlowRoute && <ScheduledTaskRunNotifier />}
       {!isAuthFlowRoute && <BlockedOriginPrompt />}
+      {!isAuthFlowRoute && (
+        <Suspense fallback={null}>
+          <CreateImageDownloads />
+        </Suspense>
+      )}
     </>
   );
 

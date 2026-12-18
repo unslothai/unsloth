@@ -37,12 +37,11 @@ export interface DiffusionResolvedControl {
 import type { MultiGpuStatus } from "@/lib/multi-gpu-placement";
 
 export interface DiffusionStatus {
+  /** The load in flight or resident. */
+  load_id?: string | null;
+  resident_load_id?: string | null;
   chat_swap_available?: boolean;
   loaded: boolean;
-  /** Token of the load this status describes; name an unload with it to eject only that load. */
-  load_id?: string | null;
-  /** Token of the resident load (equal to load_id unless a replacement is in flight). */
-  resident_load_id?: string | null;
   /** Per transformer scheme, why the loaded family or card refuses it (null = nothing known); absent on older backends. */
   precision_options?: Record<string, string | null> | null;
   /** The GPU index precision_options was judged on (probe verdicts are per card); null when unknown. */
@@ -214,6 +213,11 @@ export interface DiffusionLoadRequest {
   // Separate .safetensors files (e.g. ComfyUI models/text_encoders, models/vae); gguf / single_file only.
   text_encoder_file?: string | string[];
   vae_file?: string;
+  /** Load only from local files when a transfer was not authorized. */
+  local_files_only?: boolean;
+  /** Only on load, after confirming the selected local or staged encoder. */
+  require_cached_text_encoder?: "fp8" | "int8" | null;
+  planned_te_bf16_auto?: boolean;
   // Advanced (load-time) tuning. All optional; omit for the backend's auto defaults.
   speed_mode?: "off" | "eager" | "default" | "max";
   transformer_quant?: "auto" | "none" | "off" | "int8" | "fp8" | "nvfp4" | "mxfp8";
@@ -465,8 +469,10 @@ export async function chatImageSwapSetting(
 
 export async function getDiffusionStatus(
   signal?: AbortSignal,
+  options?: { explicitImage?: boolean },
 ): Promise<DiffusionStatus> {
-  return parseJson(await authFetch("/api/inference/images/status", { signal }));
+  const query = options?.explicitImage ? "?explicit_image=true" : "";
+  return parseJson(await authFetch(`/api/inference/images/status${query}`, { signal }));
 }
 
 export interface DiffusionInferenceInfo {
@@ -556,6 +562,8 @@ export async function loadDiffusionModel(body: DiffusionLoadRequest): Promise<Di
 }
 
 export interface DiffusionDownloadPlan {
+  reused_text_encoder?: "fp8" | null;
+  planned_te_bf16_auto?: boolean;
   plan_failed?: boolean;
   entries: {
     repo_id: string;
@@ -730,28 +738,8 @@ export async function clearDiffusionQueue(): Promise<ImageQueueJob[]> {
   return queueJobs(await parseJson(res));
 }
 
-export type MediaUnloadResult<T> = T & {
-  unloaded?: boolean;
-  outcome?: "superseded" | "cancelled" | "unloaded";
-};
-
-/**
- * With expectedLoadId the backend unloads only that load (answering
- * {unloaded:false, outcome} and touching nothing when it was replaced);
- * without it, whatever is resident is unloaded.
- */
-export async function unloadDiffusionModel(
-  expectedLoadId?: string | null,
-): Promise<MediaUnloadResult<DiffusionStatus>> {
-  return parseJson(
-    await authFetch("/api/inference/images/unload", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(
-        expectedLoadId ? { expected_load_id: expectedLoadId } : {},
-      ),
-    }),
-  );
+export async function unloadDiffusionModel(): Promise<DiffusionStatus> {
+  return parseJson(await authFetch("/api/inference/images/unload", { method: "POST" }));
 }
 
 /** List diffusion LoRA adapters, optionally filtered to a model family. */

@@ -2242,6 +2242,21 @@ def test_explicit_dit_schemes_are_honored_or_refused(h3i, monkeypatch):
     assert h3i.explicit_scheme_refusal("fp8", "cuda") is None
 
 
+@pytest.mark.parametrize("cap", [(9, 4), (9, 5)])
+def test_rocm_mi300_class_keeps_explicit_fp8(h3i, monkeypatch, cap):
+    import torch
+    import core._torchao_stub as stub
+    from core.inference import diffusion_precision as dp
+
+    monkeypatch.setattr(dp, "torchao_quantize_importable", lambda: True)
+    monkeypatch.setattr(stub, "torch_is_rocm", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    _fake_card(monkeypatch, cap)
+
+    assert h3i.resolve_dit_scheme("fp8", device = "cuda", vram_gb = 64.0)[0] == "fp8"
+    assert h3i.explicit_scheme_refusal("fp8", "cuda") is None
+
+
 def test_the_plan_scheme_plans_the_whole_card(h3i, monkeypatch):
     """The plan uses the whole card (the load evicts chat first); a VRAM budget still wins."""
     import torch
@@ -2342,3 +2357,26 @@ def test_the_request_ceiling_admits_every_family_side(h3i):
         DiffusionGenerateRequest(prompt = "x", width = width, height = height)
     with pytest.raises(ValidationError):
         DiffusionGenerateRequest(prompt = "x", width = MAX_REQUEST_SIDE + 16, height = 1024)
+
+
+@pytest.mark.parametrize("cap", [(11, 5), (12, 0), (11, 0), (10, 3)])
+def test_rocm_explicit_fp8_is_refused_and_downgraded(h3i, monkeypatch, cap):
+    """ROCm gfx versions show as capability 11.5 / 12.0 (>= 8.9): the ROCm check must refuse fp8 first."""
+    import torch
+    import core._torchao_stub as stub
+    from core.inference import diffusion_precision as dp
+
+    monkeypatch.setattr(dp, "torchao_quantize_importable", lambda: True)
+    monkeypatch.setattr(stub, "torch_is_rocm", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    _fake_card(monkeypatch, cap)
+
+    scheme, reason = h3i.resolve_dit_scheme("fp8", device = "cuda", vram_gb = 64.0)
+    assert scheme == "int8" and "rocm" in reason.lower()
+
+    refusal = h3i.explicit_scheme_refusal("fp8", "cuda")
+    assert refusal is not None and "rocm" in refusal.lower()
+
+    monkeypatch.setattr(stub, "torch_is_rocm", lambda: False)
+    assert h3i.resolve_dit_scheme("fp8", device = "cuda", vram_gb = 64.0)[0] == "fp8"
+    assert h3i.explicit_scheme_refusal("fp8", "cuda") is None

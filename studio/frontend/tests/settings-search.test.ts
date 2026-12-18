@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  SETTINGS_SEARCH_INDEX,
   SETTINGS_SEARCH_KEYWORDS,
   createSettingsSearchIndex,
   renderedSearchEntries,
@@ -19,7 +20,7 @@ import { foldSearchText as normalizeSearchText, searchTerms as searchTokens } fr
 const UPDATE_ENTRY = "settings.about.updates";
 const INTERFACE_SCALE_ENTRY = "settings.appearance.custom.interfaceScale.label";
 
-test("composer searches route to Chat, with no stale Appearance results", () => {
+test("composer behavior searches route to Chat, composer layout to Appearance", () => {
   const keys = [
     "composerSettings.title",
     "composerSettings.sendShortcut",
@@ -29,10 +30,14 @@ test("composer searches route to Chat, with no stale Appearance results", () => 
     "composerSettings.richPaste",
     "settings.chat.pastedTextThreshold",
     "composerSettings.showContext",
+    "settings.appearance.custom.sentAttachments.label",
+  ];
+  const appearanceKeys = [
+    "settings.appearance.composer.title",
     "settings.appearance.custom.chatWidth.label",
     "settings.chat.composerPosition",
     "chatBackground.outline",
-    "settings.appearance.custom.sentAttachments.label",
+    "settings.chat.modelSelection.pickerMonochromeIcons",
   ];
   for (const desktop of [false, true]) {
     const index = createSettingsSearchIndex({ desktop, closeToTray: desktop, menuBarIcon: false });
@@ -42,7 +47,12 @@ test("composer searches route to Chat, with no stale Appearance results", () => 
       );
       assert.deepEqual(tabs, ["chat"], `${key} has exactly one destination`);
     }
-    assert.ok(!index.appearance.includes("settings.appearance.composer.title"));
+    for (const key of appearanceKeys) {
+      const tabs = Object.entries(index).flatMap(([tab, entries]) =>
+        entries.filter((entry) => entry === key).map(() => tab),
+      );
+      assert.deepEqual(tabs, ["appearance"], `${key} has exactly one destination`);
+    }
   }
 });
 
@@ -103,6 +113,7 @@ test("model memory rows are reachable by the terms the feature is about", () => 
 const DESKTOP_STARTUP_ENTRIES = [
   "settings.general.startup.sectionTitle",
   "settings.general.startup.launchAtLogin",
+  "settings.general.desktopApp.serverPort",
 ] as const;
 const CLOSE_TO_TRAY_ENTRY = "settings.general.startup.closeToTray";
 const CURRENT_DATE_ENTRY = "settings.chat.currentDate.label";
@@ -366,4 +377,12 @@ test("llama.cpp searches find the engine rows and the custom folder on System", 
     assert.ok(hits(query).includes("Custom llama.cpp folder"), `${query}: ${hits(query).join(", ")}`);
   }
   assert.ok(hits("gguf engine").includes("GGUF inference engine"));
+});
+
+test("MCP and provider searches lead to the Connectors header", () => {
+  const [row] = settingsSearchRows(SETTINGS_SEARCH_INDEX.connectors, "connectors", (key) => key);
+  assert.equal(row.label, "settings.tabs.connectors");
+  for (const term of ["mcp", "oauth", "github", "gmail", "google workspace", "notion"]) {
+    assert.ok(row.haystack.includes(term), term);
+  }
 });

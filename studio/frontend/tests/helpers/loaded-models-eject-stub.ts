@@ -12,6 +12,7 @@ export const state = {
   servingCheckpoints: [] as string[],
   servingQuants: [] as (string | null)[],
   embeddingLoaded: false,
+  media: { loaded: false } as { loaded: boolean; repo_id?: string; resident_load_id?: string | null },
   generating: false,
   confirmAnswer: { proceed: true, forceCancelActive: false },
   confirmCalls: [] as { action: string; effect: string; model?: string }[],
@@ -32,6 +33,7 @@ export function resetStub({
   state.servingCheckpoints = [...servingCheckpoints];
   state.servingQuants = [...servingQuants];
   state.embeddingLoaded = embeddingLoaded;
+  state.media = { loaded: false };
   state.generating = generating;
   state.confirmAnswer = { proceed: true, forceCancelActive: false };
   state.confirmCalls = [];
@@ -112,6 +114,9 @@ export const mediaState = {
 };
 
 function mediaStatus(slot: "diffusion" | "video") {
+  // A test that scripts the status through state.media (the #23305 media
+  // tests) wins; otherwise the resident named here is the status.
+  if (state.media.loaded) return state.media;
   const resident = mediaState[slot];
   if (!resident) return { loaded: false, repo_id: null, load_id: null, resident_load_id: null };
   return { loaded: true, repo_id: resident.repo_id, load_id: resident.load_id, resident_load_id: resident.load_id };
