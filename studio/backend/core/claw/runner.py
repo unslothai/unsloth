@@ -17,6 +17,7 @@ from loggers import get_logger
 
 from core.claw import engine, jobs, prompt, store, workspace
 from core.claw.channels.base import Outgoing
+from core.claw.conversation import save_message
 from core.claw.engine import TurnFailed, answer_parts, chat_sampling
 from core.claw.lane import _file_view, final_text, reply_text
 from core.claw.live import RunMirror
@@ -142,7 +143,10 @@ class JobRunner:
                 user = await asyncio.to_thread(jobs.run_user_message, job, started, previous)
             user_id = str(uuid.uuid4())
             brief = {"jobRunId": run["id"], "brief": kind, "job": job["slug"]}
-            await asyncio.to_thread(self._save_job_user, thread_id, user_id, user, brief)
+            # The window shows this run brief folded, under the job's name.
+            await asyncio.to_thread(
+                save_message, thread_id, user_id, None, "user", user, brief, store.now_ms()
+            )
             state = await self.wait_model(job, cancel)
             system = await asyncio.to_thread(
                 claw.system_prompt,
@@ -318,26 +322,6 @@ class JobRunner:
             on_event = claw.turn_events(mirror, origin, thread_id, [], []),
             confirmation_rule = claw.confirmation_rule(kind),
             private_attrs = claw.mcp_attrs(context),
-        )
-
-    @staticmethod
-    def _save_job_user(thread_id: str, user_id: str, text: str, brief: dict) -> None:
-        from storage import studio_db
-        studio_db.sync_chat_messages(
-            thread_id,
-            [
-                {
-                    "id": user_id,
-                    "threadId": thread_id,
-                    "parentId": None,
-                    "role": "user",
-                    "content": [{"type": "text", "text": text}],
-                    # The window shows this run brief folded, under the job's name.
-                    "metadata": {"claw": brief},
-                    "createdAt": store.now_ms(),
-                }
-            ],
-            return_rows = False,
         )
 
     async def settle_job(

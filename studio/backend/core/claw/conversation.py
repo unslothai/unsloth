@@ -27,6 +27,34 @@ LAST_INBOUND_KEY = "last_inbound_ms"
 DELIVERIES_KEY = "pending_deliveries"
 
 
+def save_message(
+    thread_id: str,
+    message_id: str,
+    parent_id: Optional[str],
+    role: str,
+    text: str,
+    claw: dict,
+    created_at: int,
+) -> None:
+    """One text message of a claw conversation, as Studio's chat stores it; `claw` is its metadata."""
+    from storage import studio_db
+    studio_db.sync_chat_messages(
+        thread_id,
+        [
+            {
+                "id": message_id,
+                "threadId": thread_id,
+                "parentId": parent_id,
+                "role": role,
+                "content": [{"type": "text", "text": text}],
+                "metadata": {"claw": claw},
+                "createdAt": created_at,
+            }
+        ],
+        return_rows = False,
+    )
+
+
 class Conversation:
     def __init__(self, claw: "ClawService") -> None:
         self.claw = claw
@@ -101,28 +129,20 @@ class Conversation:
         if inbound.get("replyTo") and inbound["replyTo"].get("text"):
             body = f'(Replying to: "{inbound["replyTo"]["text"]}")\n{body}'.strip()
         model_text = "\n\n".join(part for part in [body, *notes] if part)
-        studio_db.sync_chat_messages(
+        save_message(
             thread_id,
-            [
-                {
-                    "id": inbound["id"],
-                    "threadId": thread_id,
-                    "parentId": self.branch_leaf(thread_id),
-                    "role": "user",
-                    "content": [{"type": "text", "text": inbound["text"] or "(file)"}],
-                    "metadata": {
-                        "claw": {
-                            "prefix": prefix,
-                            "modelText": model_text,
-                            "inboundId": inbound["id"],
-                            "channel": inbound.get("channel") or "telegram",
-                            "files": inbound["files"],
-                        }
-                    },
-                    "createdAt": max(store.now_ms(), inbound["createdAt"]),
-                }
-            ],
-            return_rows = False,
+            inbound["id"],
+            self.branch_leaf(thread_id),
+            "user",
+            inbound["text"] or "(file)",
+            {
+                "prefix": prefix,
+                "modelText": model_text,
+                "inboundId": inbound["id"],
+                "channel": inbound.get("channel") or "telegram",
+                "files": inbound["files"],
+            },
+            max(store.now_ms(), inbound["createdAt"]),
         )
         return True
 
@@ -156,20 +176,14 @@ class Conversation:
         if studio_db.get_chat_message(thread_id, message_id) is not None:
             return
         delivery = {key: item.get(key) for key in ("kind", "job", "jobKind", "at", "telegram")}
-        studio_db.sync_chat_messages(
+        save_message(
             thread_id,
-            [
-                {
-                    "id": message_id,
-                    "threadId": thread_id,
-                    "parentId": self.branch_leaf(thread_id),
-                    "role": "assistant",
-                    "content": [{"type": "text", "text": item.get("text") or ""}],
-                    "metadata": {"claw": {"delivery": delivery, "files": item.get("files") or []}},
-                    "createdAt": max(store.now_ms(), int(item.get("at") or 0)),
-                }
-            ],
-            return_rows = False,
+            message_id,
+            self.branch_leaf(thread_id),
+            "assistant",
+            item.get("text") or "",
+            {"delivery": delivery, "files": item.get("files") or []},
+            max(store.now_ms(), int(item.get("at") or 0)),
         )
 
     @staticmethod
@@ -207,15 +221,11 @@ class Conversation:
             return None, str(exc)
         finally:
             claw_tools.deactivate(token)
-        if hasattr(result, "model_dump"):
-            return 200, result.model_dump()
-        if hasattr(result, "body") and hasattr(result, "status_code"):
-            # The route answers with a JSONResponse; the UI reads the same body.
-            try:
-                return result.status_code, json.loads(bytes(result.body))
-            except ValueError:
-                return result.status_code, None
-        return 200, result
+        # The route answers with a JSONResponse; the UI reads the same body.
+        try:
+            return result.status_code, json.loads(bytes(result.body))
+        except ValueError:
+            return result.status_code, None
 
     async def context_report(self) -> str:
         """The conversation's size as Studio's context meter counts it: the request the next turn
