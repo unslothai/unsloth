@@ -44,23 +44,25 @@ export function connectorCallbackUrl(): string {
 interface SignInAttempt {
   target?: string;
   deadline?: number;
-  notion: boolean;
+  connectorId?: string;
 }
 
 interface SignInPopup {
   window: Window;
   frame?: HTMLIFrameElement;
+  custom: boolean;
 }
 
-function openPlaceholderPopup(title: string, notion: boolean): SignInPopup | null {
+function openPlaceholderPopup(title: string, connectorId?: string): SignInPopup | null {
   if (isTauri) return null;
   const left = Math.max(0, window.screenX + (window.outerWidth - POPUP_WIDTH) / 2);
   const top = Math.max(0, window.screenY + (window.outerHeight - POPUP_HEIGHT) / 2);
   // Chromium cannot close a cross-origin popup after its opener has been severed.
-  // For Notion keep an empty sandbox as the opener. The popup inherits the
+  // For Notion and custom apps keep an empty sandbox as the opener. The popup inherits the
   // sandbox, including the prohibition on navigating the Studio tab.
   let frame: HTMLIFrameElement | undefined;
-  if (notion) {
+  const custom = connectorId === "custom";
+  if (custom || connectorId === "notion") {
     frame = document.createElement("iframe");
     frame.hidden = true;
     frame.setAttribute("sandbox", "allow-popups allow-scripts allow-same-origin allow-forms");
@@ -79,12 +81,12 @@ function openPlaceholderPopup(title: string, notion: boolean): SignInPopup | nul
   if (!frame) popup.opener = null;
   popup.document.title = title;
   popup.document.body.textContent = title;
-  return { window: popup, frame };
+  return { window: popup, frame, custom };
 }
 
 function navigatePopup(popup: SignInPopup, url: string): void {
   const target = new URL(url);
-  if (target.origin !== "https://mcp.notion.com" || target.pathname !== "/authorize") {
+  if (!popup.custom && (target.origin !== "https://mcp.notion.com" || target.pathname !== "/authorize")) {
     popup.window.opener = null;
   }
   popup.window.location.href = url;
@@ -277,9 +279,9 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
   const start = useCallback(
     async (serverId: string, options: { connectorId?: string; fresh?: boolean; edits?: Record<string, unknown>; create?: () => Promise<string> } = {}) => {
       if (attempts.current.has(serverId)) return;
-      const attempt: SignInAttempt = { notion: options.connectorId === "notion" };
+      const attempt: SignInAttempt = { connectorId: options.connectorId };
       attempts.current.set(serverId, attempt);
-      const popup = openPlaceholderPopup(tRef.current("settings.connectors.signingIn"), attempt.notion);
+      const popup = openPlaceholderPopup(tRef.current("settings.connectors.signingIn"), attempt.connectorId);
       if (popup) popups.current.set(serverId, popup);
       update(serverId, { flowId: null, status: "starting", authorizationUrl: null, error: null, popupBlocked: false });
       let flow: SignInFlow;
@@ -351,7 +353,7 @@ export function useConnectorSignIn(onFinished: (result: SignInResult) => void) {
       // A blocked first attempt has no popup or frame to recover this from.
       const popup = openPlaceholderPopup(
         tRef.current("settings.connectors.signingIn"),
-        attempts.current.get(serverId)?.notion ?? false,
+        attempts.current.get(serverId)?.connectorId,
       );
       if (popup) {
         navigatePopup(popup, url);

@@ -265,7 +265,7 @@ test("a transient poll failure is retried; a flow the backend no longer has fail
   harness.unmount();
 });
 
-test("Notion cancellation closes the login and removes its sandbox", async (context) => {
+for (const connectorId of ["notion", "custom"]) test(`${connectorId} cancellation closes the login and removes its sandbox`, async (context) => {
   const browser = browserWindow(context);
   const harness = hookHarness();
   let removed = 0;
@@ -288,10 +288,10 @@ test("Notion cancellation closes the login and removes its sandbox", async (cont
   });
   const { useConnectorSignIn, cancelled } = loadSignIn(harness, {
     tauri: false,
-    start: async () => ({ ...WAITING, authorization_url: "https://mcp.notion.com/authorize" }),
+    start: async () => ({ ...WAITING, authorization_url: connectorId === "notion" ? "https://mcp.notion.com/authorize" : "https://example.org/login" }),
   });
   const signIn = () => useConnectorSignIn(() => undefined);
-  await harness.render(signIn).start("s1", { connectorId: "notion" });
+  await harness.render(signIn).start("s1", { connectorId });
   assert.match(sandbox, /allow-popups/);
   assert.doesNotMatch(sandbox, /allow-top-navigation|escape-sandbox/);
   const popup = browser.opened[0].popup;
@@ -303,7 +303,7 @@ test("Notion cancellation closes the login and removes its sandbox", async (cont
   assert.deepEqual(cancelled, ["flow"]);
 
   frame.contentWindow.open = () => null;
-  await harness.render(signIn).start("s2", { connectorId: "notion" });
+  await harness.render(signIn).start("s2", { connectorId });
   assert.equal(removed, 2);
   frame.contentWindow.open = window.open;
   harness.render(signIn).reopen("s2");

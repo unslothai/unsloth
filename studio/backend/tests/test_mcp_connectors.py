@@ -2216,3 +2216,33 @@ def test_local_batch_requires_current_revisions_before_any_probe(studio, tmp_pat
     path.write_text(path.read_text().replace("left.example", "next.example"))
     updated = scan()
     assert updated["left"] != current["left"] and updated["right"] == current["right"]
+
+
+def test_mcp_approvals_follow_one_grant(studio):
+    server = _create("https://acme.example/mcp")
+    name = f"mcp__{server}__whoami"
+    mcp_servers_db.update_server(server, {"oauth_session": "first"})
+
+    def pending():
+        aid = tool_approvals.new_approval_id()
+        slot = tool_approvals.begin_tool_decision("chat", aid)
+        identity = tool_approvals.bind_mcp_approval(slot, name)
+        return aid, slot, identity
+
+    aid, slot, first = pending()
+    mcp_servers_db.update_server(server, {"display_name": "Renamed"})
+    assert tool_approvals.resolve_tool_decision(aid, "allow", session_id = "chat")
+    assert tool_approvals.wait_tool_decision(slot, aid) == "allow"
+
+    aid, slot, _ = pending()
+    mcp_servers_db.update_server(server, {"oauth_session": "second"})
+    assert not tool_approvals.resolve_tool_decision(aid, "allow", session_id = "chat")
+    assert tool_approvals.wait_tool_decision(slot, aid) == "deny"
+    assert tool_approvals.decision_reason(slot) == tool_approvals.DECISION_CONNECTION_CHANGED
+    # A worker may also resume after the switch with an already answered approval.
+    assert "cancelled" in tools_module.execute_tool(name, {}, mcp_approval = first)
+
+    aid, slot, _ = pending()
+    mcp_servers_db.delete_server(server)
+    assert tool_approvals.wait_tool_decision(slot, aid, timeout = 2) == "deny"
+    assert not tool_approvals.tool_decision_is_pending(aid)

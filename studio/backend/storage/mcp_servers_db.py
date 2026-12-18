@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import hashlib
+import json
 import sqlite3
 import threading
 from pathlib import Path
@@ -231,6 +233,16 @@ def list_servers() -> list[dict]:
 
 # Managed rows name their tools mcp__<builtin_id>__; other rows use their random hex id.
 MANAGED_MCP_IDS = frozenset({"blender", "unity", "unreal", "godot", "figma", "roblox"})
+
+
+def approval_identity(row: dict) -> bytes:
+    """Bind an approval to a destination and grant. Access-token refresh keeps the grant."""
+    fields = (
+        "id", "url", "headers_json", "use_oauth", "oauth_session", "oauth_flow",
+        "connector_id", "oauth_client_id", "oauth_client_secret", "oauth_callback_host",
+        "slack_permissions",
+    )
+    return hashlib.sha256(json.dumps([row.get(field) for field in fields]).encode()).digest()
 
 
 def get_server_for_tool(key: str) -> Optional[dict]:
