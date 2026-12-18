@@ -196,7 +196,8 @@ def raced_ref():
 
 def test_a_lost_check_races_nothing_inside_the_load(monkeypatch, raced_ref):
     table: dict = {}
-    raced = _env(monkeypatch, table)
+    go = threading.Event()
+    raced = _env(monkeypatch, table, gate = lambda n, m: go.wait(10))
     raced_ref.append(raced)
     _rtx3060()
     plan, inside = _image_load(0, [_rec()])
@@ -206,6 +207,8 @@ def test_a_lost_check_races_nothing_inside_the_load(monkeypatch, raced_ref):
     # until the race ends the shape runs cuBLAS: no CUTLASS tile, no Triton tile (the op falls to ``reference``)
     assert g8._cutlass_tile(0, *_call(4096)) is None
     assert g8.tile_for(0, 4096, 64, 32) is None
+    go.set()
+    _wait_state("done")
 
 
 def test_the_race_runs_after_the_load_with_no_render_and_persists(monkeypatch):
