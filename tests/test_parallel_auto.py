@@ -828,6 +828,13 @@ def _decision_worker(rank, world, port, out, snapshot):
 
 
 _SPAWN_TIMEOUT_S = 300
+# Observed on Windows ROCm (gfx1151): the spawned CPU ranks still see torch.cuda.is_available() while their
+# transformers Trainer import runs, and torchao's import then fails on get_device_properties(0) ("Invalid device
+# id"), so no rank reaches the code under test. Linux ROCm and CUDA run them.
+_cpu_ranks = pytest.mark.skipif(
+    sys.platform == "win32" and torch.version.hip is not None,
+    reason = "Windows ROCm: spawned CPU ranks fail in torchao's import (Invalid device id)",
+)
 
 
 def _spawn(fn, *args):
@@ -868,6 +875,7 @@ def _spawn(fn, *args):
     return results
 
 
+@_cpu_ranks
 def test_ranks_agree_fits_ddp_tight_fsdp2_split_fsdp2():
     snapshot = _snapshot()
     results = _spawn(_decision_worker, snapshot)
@@ -993,6 +1001,7 @@ def _e2e_worker(rank, world, port, out, tmp, budget_gb, expected):
         dist.destroy_process_group()
 
 
+@_cpu_ranks
 @pytest.mark.parametrize("budget_gb, expected", [("64", "ddp"), ("1e-6", "fsdp2")])
 def test_auto_trains_like_the_explicit_layout_it_picked(tmp_path, budget_gb, expected):
     pytest.importorskip("peft")
@@ -1443,6 +1452,7 @@ def _offload_worker(rank, world, port, out, nvlink_by_rank):
         dist.destroy_process_group()
 
 
+@_cpu_ranks
 @pytest.mark.parametrize(
     "nvlink_by_rank, expected",
     [((False, False), "ddp"), ((False, None), "fsdp2")],
