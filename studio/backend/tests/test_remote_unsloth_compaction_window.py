@@ -221,3 +221,50 @@ def test_a_refusal_lines_structured_counts_reach_the_refit(error, counts):
         assert cloud_compaction.refused_overflow_counts() == counts
     finally:
         cloud_compaction._refusal_line.reset(token)
+
+
+class _LlamaServer(_RemoteStudio):
+    """llama-server: refuses an over-window prompt with HTTP 400, its counts only as fields."""
+
+    def do_POST(self) -> None:  # noqa: N802
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        self.server.recorded.append(body)  # type: ignore[attr-defined]
+        tokens = len(json.dumps(body.get("messages") or [])) // 2
+        type(self).chat_sizes.append(tokens)
+        if tokens <= self.window:
+            status, kind = 200, "text/event-stream"
+            raw = (
+                'data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}'
+                "\n\ndata: [DONE]\n\n"
+            ).encode()
+        else:
+            status, kind = 400, "application/json"
+            error = {
+                "code": 400,
+                "message": "the request exceeds the available context size, try increasing it",
+                "type": "exceed_context_size_error",
+                "n_prompt_tokens": tokens,
+                "n_ctx": self.window,
+            }
+            raw = json.dumps({"error": error}).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+
+def test_an_http_400_overflow_retry_lands_under_llama_servers_stated_window():
+    chat = _long_chat(turns = 12)
+    window = len(json.dumps(chat)) // 2 // 3
+    server = type(
+        "Llama",
+        (_LlamaServer,),
+        {"gets": [], "chat_sizes": [], "models": [], "window": window},
+    )
+    ep_mod._served_windows.clear()
+    chunks, _ = _proxy("llama_cpp", chat, handler = server, model = "m", **_CLIENT_SIZED)
+    assert [c for c in chunks if "error" in c] == []
+    refused, resent = server.chat_sizes
+    assert refused > 2 * window
+    assert resent <= window

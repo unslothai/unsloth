@@ -9082,7 +9082,26 @@ def _error_sse_line(
     }
     if retry_after:
         error["retry_after"] = retry_after
+    error.update(_stated_overflow_fields(message))
     return f"data: {json.dumps({'error': error})}"
+
+
+def _stated_overflow_fields(message: str) -> dict[str, int]:
+    """llama-server's n_prompt_tokens / n_ctx, which an overflow retry sizes itself from."""
+    import json
+
+    try:
+        payload = json.loads(message)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    source = payload.get("error") if isinstance(payload.get("error"), dict) else payload
+    return {
+        key: source[key]
+        for key in ("n_prompt_tokens", "n_ctx")
+        if type(source.get(key)) is int and source[key] > 0
+    }
 
 
 def _build_usage_chunk(
