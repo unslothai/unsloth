@@ -1287,8 +1287,7 @@ def _h3_downmix_reference(samples: Any, layout: Any) -> Any:
     if os.environ.get("UNSLOTH_H3_SURROUND_DOWNMIX", "1") == "0":
         return samples
 
-    # As in swresample with rematrix_maxval=1: centre to both, surrounds to
-    # their own side at -3 dB, omit LFE. Keep headroom for the native PCM16 WAV.
+    # swresample's stereo fold at rematrix_maxval=1 (no LFE): headroom for the native PCM16 WAV.
     index = {channel.name: i for i, channel in enumerate(layout.channels)}
     weight = math.sqrt(0.5)
     stereo = samples[:, :2].copy()  # FL, FR in all of the layouts above
