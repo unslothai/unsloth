@@ -4688,6 +4688,23 @@ def test_torchao_floor_reads_an_interpolated_literal():
         assert nv._install_cell_lower_bound(variant, "torchao") is None, variant
         assert nv.rule_inst_003_peft_torchao(variant, colab, "nb.ipynb", 0) != [], variant
 
+    # An unquoted placeholder lets the shell redirect on `>`, and a multi-package literal
+    # may pin the target through another package's specifier. Neither floors anything.
+    unquoted = cell.replace('"{_torchao}"', "{_torchao}")
+    assert nv._install_cell_lower_bound(unquoted, "torchao") is None
+    assert nv.rule_inst_003_peft_torchao(unquoted, colab, "nb.ipynb", 0) != []
+    multi = cell.replace(
+        '"torchao>=0.17.0" if _v >= (2, 10) else "torchao>=0.16.0,<0.18.0"',
+        '"torchao==0.10.0 numpy==2.0.0"',
+    )
+    assert nv._install_cell_lower_bound(multi, "torchao") is None
+    assert nv.rule_inst_003_peft_torchao(multi, colab, "nb.ipynb", 0) != []
+
+
+def test_torchao_floor_binding_order_and_shadowing():
+    nv = _load_notebook_validator_module()
+    colab = {"peft": "0.19.1", "torchao": "0.10.0"}
+
     # An assignment after the install does not reach it, and a helper parameter shadows a global literal.
     after = "\n".join(
         [
@@ -4707,18 +4724,6 @@ def test_torchao_floor_reads_an_interpolated_literal():
     assert nv._install_cell_lower_bound(helper, "torchao") is None
     assert nv.rule_inst_003_peft_torchao(helper, colab, "nb.ipynb", 0) != []
 
-    # An unquoted placeholder lets the shell redirect on `>`, and a multi-package literal
-    # may pin the target through another package's specifier. Neither floors anything.
-    unquoted = cell.replace('"{_torchao}"', "{_torchao}")
-    assert nv._install_cell_lower_bound(unquoted, "torchao") is None
-    assert nv.rule_inst_003_peft_torchao(unquoted, colab, "nb.ipynb", 0) != []
-    multi = cell.replace(
-        '"torchao>=0.17.0" if _v >= (2, 10) else "torchao>=0.16.0,<0.18.0"',
-        '"torchao==0.10.0 numpy==2.0.0"',
-    )
-    assert nv._install_cell_lower_bound(multi, "torchao") is None
-    assert nv.rule_inst_003_peft_torchao(multi, colab, "nb.ipynb", 0) != []
-
     # A local assignment inside an uncalled helper does not reach a module-level install.
     nested = "\n".join(
         [
@@ -4729,6 +4734,11 @@ def test_torchao_floor_reads_an_interpolated_literal():
     )
     assert nv._install_cell_lower_bound(nested, "torchao") is None
     assert nv.rule_inst_003_peft_torchao(nested, colab, "nb.ipynb", 0) != []
+
+
+def test_torchao_floor_replacement_pins():
+    nv = _load_notebook_validator_module()
+    colab = {"peft": "0.19.1", "torchao": "0.10.0"}
 
     # A later exact pin replaces an earlier interpolated floor instead of feeding its maximum.
     repin = "\n".join(
@@ -4803,6 +4813,11 @@ def test_torchao_floor_reads_an_interpolated_literal():
     obscured = spanning.replace('"torchao==0.10.0"', "pick()")
     assert nv._install_cell_lower_bound(obscured, "torchao") is None
     assert nv.rule_inst_003_peft_torchao(obscured, colab, "nb.ipynb", 0) != []
+
+
+def test_torchao_floor_caps_and_ranges():
+    nv = _load_notebook_validator_module()
+    colab = {"peft": "0.19.1", "torchao": "0.10.0"}
 
     # A later upper bound that excludes the credited floor caps the version below it, so the
     # earlier floor no longer holds; a cap above the floor leaves it in place.
@@ -4898,6 +4913,11 @@ def test_torchao_floor_reads_an_interpolated_literal():
     assert nv._install_cell_lower_bound(wheel, "torchao") == "0.10.0"
     assert nv.rule_inst_003_peft_torchao(wheel, colab, "nb.ipynb", 0) != []
 
+
+def test_torchao_floor_conditional_alternatives():
+    nv = _load_notebook_validator_module()
+    colab = {"peft": "0.19.1", "torchao": "0.10.0"}
+
     # Conditional alternatives replay against the previous installation before merging: the
     # exact-pin branch replaces the earlier floor on its path, so the merged floor follows it.
     conditional_alt = "\n".join(
@@ -4936,6 +4956,10 @@ def test_torchao_floor_reads_an_interpolated_literal():
         ]
     )
     assert nv._install_cell_lower_bound(tilde_compatible, "torchao") == "0.16.0"
+
+
+def test_torchao_floor_helper_rebinding():
+    nv = _load_notebook_validator_module()
 
     # A helper reads globals at call time: a rebinding between its definition and its call
     # reaches the install inside it.
@@ -5021,6 +5045,10 @@ def test_torchao_floor_reads_an_interpolated_literal():
     )
     assert nv._install_cell_lower_bound(unquoted_floor, "torchao") is None
 
+
+def test_torchao_floor_global_writes():
+    nv = _load_notebook_validator_module()
+
     # A called helper that writes the variable as a global replaces its value before the install.
     global_write = "\n".join(
         [
@@ -5079,6 +5107,11 @@ def test_torchao_floor_reads_an_interpolated_literal():
         ]
     )
     assert nv._install_cell_lower_bound(nonlocal_helper, "torchao") is None
+
+
+def test_torchao_floor_quoted_requirements():
+    nv = _load_notebook_validator_module()
+    colab = {"peft": "0.19.1", "torchao": "0.10.0"}
 
     # Whitespace inside one quoted requirement is still one requirement; a second package
     # name in the literal is several and stays unreadable.
@@ -5158,6 +5191,11 @@ def test_torchao_floor_reads_an_interpolated_literal():
     assert nv._install_cell_lower_bound(overwritten_import, "torchao") == "0.16.0"
     assert nv.rule_inst_003_peft_torchao(overwritten_import, colab, "nb.ipynb", 0) == []
 
+
+def test_torchao_floor_unreachable_helpers():
+    nv = _load_notebook_validator_module()
+    colab = {"peft": "0.19.1", "torchao": "0.10.0"}
+
     # A helper that is never called credits no install from its body.
     uncalled_helper = "\n".join(
         [
@@ -5228,6 +5266,11 @@ def test_torchao_floor_reads_an_interpolated_literal():
     )
     assert nv._install_cell_lower_bound(archive_interp, "torchao") == "0.10.0"
     assert nv.rule_inst_003_peft_torchao(archive_interp, colab, "nb.ipynb", 0) != []
+
+
+def test_torchao_floor_helper_call_order():
+    nv = _load_notebook_validator_module()
+    colab = {"peft": "0.19.1", "torchao": "0.10.0"}
 
     # A reachable helper install replays at its call site, after the installs before the call.
     helper_order = "\n".join(
@@ -5320,6 +5363,11 @@ def test_torchao_floor_reads_an_interpolated_literal():
     assert nv._install_cell_lower_bound(strict_lower, "torchao") == "0.16.0"
     assert nv.rule_inst_003_peft_torchao(strict_lower, colab, "nb.ipynb", 0) == []
 
+
+def test_torchao_floor_exclusive_branches():
+    nv = _load_notebook_validator_module()
+    colab = {"peft": "0.19.1", "torchao": "0.10.0"}
+
     # Mutually exclusive install branches merge their outcomes instead of sequencing.
     mutual = "\n".join(
         [
@@ -5374,6 +5422,11 @@ def test_torchao_floor_reads_an_interpolated_literal():
     )
     assert nv._install_cell_lower_bound(fallback_calls, "torchao") == "0.16.0"
     assert nv.rule_inst_003_peft_torchao(fallback_calls, colab, "nb.ipynb", 0) == []
+
+
+def test_torchao_floor_branch_guards():
+    nv = _load_notebook_validator_module()
+    colab = {"peft": "0.19.1", "torchao": "0.10.0"}
 
     # A guard bound to a literal False skips its install like `if False:` does.
     named_dead = "\n".join(
@@ -5453,6 +5506,11 @@ def test_torchao_floor_reads_an_interpolated_literal():
     )
     assert nv._install_cell_lower_bound(conditional_args, "torchao") == "0.10.0"
     assert nv.rule_inst_003_peft_torchao(conditional_args, colab, "nb.ipynb", 0) != []
+
+
+def test_torchao_floor_helper_redefinitions():
+    nv = _load_notebook_validator_module()
+    colab = {"peft": "0.19.1", "torchao": "0.10.0"}
 
     # A helper redefined as a no-op before its call runs no install from the first body.
     redefined_helper = "\n".join(
@@ -5537,6 +5595,11 @@ def test_torchao_floor_reads_an_interpolated_literal():
     assert nv._install_cell_lower_bound(augassign_guard, "torchao") == "0.10.0"
     assert nv.rule_inst_003_peft_torchao(augassign_guard, colab, "nb.ipynb", 0) != []
 
+
+def test_torchao_floor_deferred_execution():
+    nv = _load_notebook_validator_module()
+    colab = {"peft": "0.19.1", "torchao": "0.10.0"}
+
     # Creating a generator runs none of its body, so its install credits nothing.
     generator_helper = "\n".join(
         [
@@ -5590,6 +5653,11 @@ def test_torchao_floor_reads_an_interpolated_literal():
         ]
     )
     assert nv.rule_inst_003_peft_torchao(closure_read, colab, "nb.ipynb", 0) != []
+
+
+def test_torchao_floor_archive_markers():
+    nv = _load_notebook_validator_module()
+    colab = {"peft": "0.19.1", "torchao": "0.10.0"}
 
     # An archive requirement whose marker excludes this environment replaces nothing.
     archive_marker = "\n".join(
@@ -5674,6 +5742,11 @@ def test_torchao_floor_reads_an_interpolated_literal():
     )
     assert nv.rule_inst_003_peft_torchao(uncalled_setter, colab, "nb.ipynb", 0) == []
 
+
+def test_torchao_floor_bare_requirement_markers():
+    nv = _load_notebook_validator_module()
+    colab = {"peft": "0.19.1", "torchao": "0.10.0"}
+
     # A bare name whose marker excludes this environment discards no floor, even forced.
     skipped_forced = "\n".join(
         [
@@ -5729,6 +5802,11 @@ def test_torchao_floor_reads_an_interpolated_literal():
     )
     assert nv._install_cell_lower_bound(interp_bare_upgrade, "torchao") == "0.16.0"
     assert nv.rule_inst_003_peft_torchao(interp_bare_upgrade, colab, "nb.ipynb", 0) == []
+
+
+def test_torchao_floor_direct_reference_markers():
+    nv = _load_notebook_validator_module()
+    colab = {"peft": "0.19.1", "torchao": "0.10.0"}
 
     # A named direct reference in a placeholder is one requirement, so its marker applies.
     interp_direct_ref = "\n".join(
