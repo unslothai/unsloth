@@ -119,7 +119,6 @@ if (isTauri && document.documentElement.classList.contains("render-linux")) {
 if (uaLower.includes("windows")) {
   document.documentElement.classList.add("client-windows");
   if (isTauri) {
-    // Dynamic import keeps the picker out of the startup bundle (#24233).
     void import("./lib/elevated-file-picker")
       .then(({ installElevatedFilePicker }) => installElevatedFilePicker(window))
       .catch(() => undefined);

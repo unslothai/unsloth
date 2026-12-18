@@ -303,7 +303,7 @@ pub async fn read_elevated_file(
         .map(Response::new)
 }
 
-// The folder can change after the pick: refuse a link or junction swapped in, or a different file.
+// The file can change after the pick: refuse a link or junction swapped in, or a different file.
 fn read_picked(entry: &PickedEntry) -> Result<Vec<u8>, String> {
     let name = display_name(&entry.path);
     let changed = || format!("{name} changed after it was chosen. Choose it again.");
