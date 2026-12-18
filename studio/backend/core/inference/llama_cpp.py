@@ -9122,6 +9122,57 @@ def _extra_args_spec_draft_n_max(extra_args: Optional[Iterable[str]]) -> Optiona
     return found
 
 
+# Drafterless m-gram lengths llama.cpp reads per type (common.h defaults); --spec-default resets mod to 64.
+_NGRAM_ROWS_SIZE_M_FLAGS = {
+    "--spec-ngram-simple-size-m": "ngram-simple",
+    "--spec-ngram-map-k-size-m": "ngram-map-k",
+    "--spec-ngram-map-k4v-size-m": "ngram-map-k4v",
+}
+_NGRAM_SIZE_M_DEFAULT = 48
+_NGRAM_CACHE_N_MAX = 8
+# Off switch for the wider verify-row price (UNSLOTH_NGRAM_WIDE_ROWS=0 prices every drafterless depth at 64 again).
+_NGRAM_WIDE_ROWS_ENV = "UNSLOTH_NGRAM_WIDE_ROWS"
+
+
+def _extra_args_ngram_rows_n_max(
+    extra_args: Optional[Iterable[str]],
+    named: Iterable[str],
+    spec_default: bool = False,
+) -> int:
+    """common_speculative_n_max over the drafterless types the extras name: the depth whose verify rows
+    llama-server reserves (server_output_limits). Flags are read in order, as llama.cpp parses them."""
+    args = [str(a) for a in extra_args] if extra_args else []
+    mod_n = _NGRAM_MOD_DEFAULT_N_MAX
+    size_m = {t: _NGRAM_SIZE_M_DEFAULT for t in _NGRAM_ROWS_SIZE_M_FLAGS.values()}
+    for i, raw in enumerate(args):
+        flag = _flag_name(raw)
+        if flag == "--spec-default":
+            mod_n = _NGRAM_MOD_DEFAULT_N_MAX
+            continue
+        if flag != "--spec-ngram-mod-n-max" and flag not in _NGRAM_ROWS_SIZE_M_FLAGS:
+            continue
+        _, eq, inline = raw.partition("=")
+        value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
+        try:
+            v = int(value)
+        except (TypeError, ValueError):
+            continue
+        if flag == "--spec-ngram-mod-n-max":
+            mod_n = max(0, v)
+        else:
+            size_m[_NGRAM_ROWS_SIZE_M_FLAGS[flag]] = max(0, v)
+    named = set(named)
+    n = 0
+    if "ngram-mod" in named or "ngram" in named or spec_default:
+        n = max(n, mod_n)
+    for t, m in size_m.items():
+        if t in named:
+            n = max(n, m)
+    if "ngram-cache" in named:
+        n = max(n, _NGRAM_CACHE_N_MAX)
+    return n
+
+
 def _extra_args_mtp_draft_path(
     extra_args: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
 ) -> Optional[str]:
@@ -27890,6 +27941,8 @@ class LlamaCppBackend:
     _UNKNOWN_SPEC_DRAFT_N_MAX = 16
     # Vocabulary-wide float32 copies per verified draft token (logits and sampling).
     _SPEC_VERIFY_ROW_COPIES = 3
+    # A drafterless depth above 64: vocab rows per verify row (logits + parked argmax copy), see _spec_verify_output_bytes.
+    _NGRAM_WIDE_ROW_COPIES = 2
     # GGML_SCHED_MAX_COPIES input copies per device, unless pipeline parallel is disabled.
     _CTX_COMPUTE_SPLIT_MULT = 4
     # DSV4 indexer buffer the rates miss (~65.5 GiB at 1M, any KV type); else auto-fit OOMs.
@@ -28176,11 +28229,26 @@ class LlamaCppBackend:
         if spec_draft_n_max <= 0:
             return 0
         kw = {"n_ubatch": n_ubatch, "n_parallel": n_parallel}
-        return max(
+        priced_n = min(spec_draft_n_max, _NGRAM_MOD_DEFAULT_N_MAX)
+        priced = max(
             0,
-            self._estimate_compute_buffer_bytes(**kw, spec_draft_n_max = spec_draft_n_max)
+            self._estimate_compute_buffer_bytes(**kw, spec_draft_n_max = priced_n)
             - self._estimate_compute_buffer_bytes(**kw),
         )
+        if spec_draft_n_max <= _NGRAM_MOD_DEFAULT_N_MAX:
+            return priced
+        # Past 64 the rows outgrow what the ubatch graph reuses. The CPU reserve probe (native scheduler with the
+        # server's parked argmax chains; Gemma-4-26B / Qwen4, 1 and 4 slots, -ub 512 / 1120) grows by 2 vocab rows
+        # per output row (logits + the parked argmax copy) past that point, capped like the graph at the ubatch.
+        if getattr(self, "_reserves_micro_batch_outputs", False) or self.is_embedding_gguf:
+            return priced
+        n_vocab = getattr(self, "_vocab_size", None) or 0
+        if n_vocab <= 0:
+            return priced
+        ub = max(1, int(self._DEFAULT_N_UBATCH if n_ubatch is None else n_ubatch))
+        par = max(1, int(n_parallel))
+        rows = min(ub, par * (1 + spec_draft_n_max)) - min(ub, par)
+        return max(priced, rows * n_vocab * 4 * self._NGRAM_WIDE_ROW_COPIES)
 
     def _effective_sliding_window(self) -> int:
         """The sliding window when some layer really slides, else 0. Phi-4-mini
@@ -37433,10 +37501,18 @@ class LlamaCppBackend:
                             _default = any(
                                 _flag_name(str(_a)) == "--spec-default" for _a in extra_args or ()
                             )
-                            return (
-                                _NGRAM_MOD_DEFAULT_N_MAX
-                                if (_named & _NGRAM_SPEC_TYPES) or _default
-                                else 0
+                            if not ((_named & _NGRAM_SPEC_TYPES) or _default):
+                                return 0
+                            if (
+                                str(os.environ.get(_NGRAM_WIDE_ROWS_ENV) or "").strip().lower()
+                                in _MOE_SWITCH_OFF
+                            ):
+                                return _NGRAM_MOD_DEFAULT_N_MAX
+                            # A user depth above 64 reserves more rows than the 64 priced so far (#24403 priced 64);
+                            # never below 64, so shorter user depths keep today's plan.
+                            return max(
+                                _NGRAM_MOD_DEFAULT_N_MAX,
+                                _extra_args_ngram_rows_n_max(extra_args, _named, _default),
                             )
                         if _spec_canon in ("off", "eagle3"):
                             return 0
