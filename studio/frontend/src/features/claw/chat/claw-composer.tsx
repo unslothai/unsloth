@@ -29,6 +29,10 @@ import { useClawView } from "./use-claw-view";
 
 // Notices older than this stay out of the strip; ones that stop being true are cleared sooner.
 const NOTICE_WINDOW_MS = 2 * 3600 * 1000;
+// Chat's amber notice (tool-calls-paused-notice) over an opaque page colour: these sit over the
+// thread, and a see-through notice would show the messages scrolling under it.
+const WARNING_SURFACE =
+  "bg-background bg-[linear-gradient(rgb(245_158_11/0.1),rgb(245_158_11/0.1))] text-amber-900 dark:text-amber-200";
 
 function Card({
   children,
@@ -43,10 +47,8 @@ function Card({
   return (
     <div
       className={cn(
-        "relative flex items-start gap-2.5 rounded-2xl border px-3.5 py-2.5 text-ui-14 shadow-sm",
-        tone === "warning"
-          ? "border-amber-500/25 bg-amber-50 text-amber-950 dark:bg-amber-500/10 dark:text-amber-100"
-          : "border-border/70 bg-background",
+        "relative flex items-start gap-2.5 rounded-lg px-3 py-2 text-ui-14",
+        tone === "warning" ? WARNING_SURFACE : "menu-soft-surface",
       )}
     >
       {/* The icon and the dismiss button each sit in a box one text line tall: centered on a
@@ -65,9 +67,9 @@ function Card({
             type="button"
             onClick={onDismiss}
             aria-label={t("claw.cards.dismiss")}
-            className="-mr-1 flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground"
+            className="-mr-1 flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-nav-surface-hover hover:text-foreground"
           >
-            <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-3.5" />
+            <HugeiconsIcon icon={Cancel01Icon} strokeWidth={1.75} className="size-3.5" />
           </button>
         </span>
       ) : null}
@@ -173,8 +175,11 @@ export function ClawComposerTop(): ReactElement | null {
         </Card>
       ))}
       {waiting ? (
-        <p className="flex items-center gap-1.5 px-2 text-ui-13 font-medium text-amber-700 dark:text-amber-400">
-          <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-3.5" />
+        <p className={cn("flex items-start gap-2 rounded-lg px-3 py-2 text-pretty text-ui-12 leading-relaxed", WARNING_SURFACE)}>
+          <span className="flex h-[1lh] shrink-0 items-center">
+            <HugeiconsIcon icon={Alert02Icon} strokeWidth={1.75} className="size-3.5" />
+          </span>
+          <span className="min-w-0">
           {inPanel
             ? t("claw.composer.approvalWaitingPanel", { name })
             : t("claw.composer.approvalWaiting", {
@@ -184,6 +189,7 @@ export function ClawComposerTop(): ReactElement | null {
                   Math.max(now, Math.min(...waitingFor.map((approval) => approval.expires_at))),
                 ),
               })}
+          </span>
         </p>
       ) : null}
     </div>
@@ -248,7 +254,7 @@ export function ClawStoppedStand(): ReactElement {
         {starting ? (
           <Spinner className="size-3.5" />
         ) : (
-          <HugeiconsIcon icon={PowerIcon} strokeWidth={2} className="size-3.5" />
+          <HugeiconsIcon icon={PowerIcon} strokeWidth={1.75} className="size-icon" />
         )}
         {t("claw.actions.start", { name })}
       </Button>
@@ -259,7 +265,7 @@ export function ClawStoppedStand(): ReactElement {
 function Stand({ children }: { children: ReactNode }): ReactElement {
   return (
     <div
-      className="mx-auto flex w-full max-w-(--thread-max-width) flex-wrap items-center justify-between gap-3 rounded-[22px] border border-border/70 bg-background px-5 py-4 shadow-sm"
+      className="menu-soft-surface mx-auto flex w-full max-w-(--thread-max-width) flex-wrap items-center justify-between gap-3 rounded-[22px] px-5 py-4"
       data-claw-composer-stand=""
     >
       {children}

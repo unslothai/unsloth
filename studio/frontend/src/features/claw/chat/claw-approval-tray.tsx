@@ -52,7 +52,7 @@ export function ApprovalItem({ approval }: { approval: ClawApproval }): ReactEle
   const origin = approvalOrigin(approval);
   const action = approvalAction(approval);
   return (
-    <div className="flex flex-col gap-2 rounded-xl bg-muted/60 p-3" data-claw-approval={approval.key}>
+    <div className="flex flex-col gap-2 rounded-md bg-muted/70 p-3" data-claw-approval={approval.key}>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-ui-12 text-muted-foreground">
         <span className="font-medium text-foreground">
           {t(`claw.approvals.action.${action.id}`, action.values)}
@@ -67,12 +67,12 @@ export function ApprovalItem({ approval }: { approval: ClawApproval }): ReactEle
           </span>
         ) : null}
       </div>
-      <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-background px-2.5 py-2 font-mono text-ui-12">
+      <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-sm bg-background px-3 py-2 font-mono text-ui-12">
         {approval.summary}
       </pre>
       {approval.host_access ? (
         <p className="flex items-center gap-1.5 text-ui-12 text-destructive">
-          <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-3.5" />
+          <HugeiconsIcon icon={Alert02Icon} strokeWidth={1.75} className="size-3.5" />
           {t("claw.approvals.hostAccess")}
         </p>
       ) : null}
@@ -83,15 +83,15 @@ export function ApprovalItem({ approval }: { approval: ClawApproval }): ReactEle
         </p>
       ) : (
         <div className="flex items-center gap-2">
-          <Button size="sm" variant="primary" disabled={sending} onClick={() => void decide("allow")}>
+          <Button size="xs" variant="dark" disabled={sending} onClick={() => void decide("allow")}>
             {t("claw.approvals.allow")}
           </Button>
-          <Button size="sm" variant="destructive" disabled={sending} onClick={() => void decide("deny")}>
+          <Button size="xs" variant="ghost" className="text-muted-foreground" disabled={sending} onClick={() => void decide("deny")}>
             {t("claw.approvals.deny")}
           </Button>
           {approval.thread_id && approval.origin === "chat" ? (
             <Button
-              size="sm"
+              size="xs"
               variant="ghost"
               className="ml-auto text-muted-foreground"
               onClick={() => openConversation(null)}
@@ -122,17 +122,17 @@ export function ClawApprovalTray({ compact = false }: { compact?: boolean }): Re
         <Button
           variant="ghost"
           size="sm"
-          className="gap-1.5 text-amber-700 dark:text-amber-400"
+          className="gap-1.5 rounded-[10px] text-amber-700 aria-expanded:bg-nav-surface-hover dark:text-amber-400"
           aria-label={label}
           title={label}
           data-claw-approval-tray=""
         >
-          <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-4" />
+          <HugeiconsIcon icon={Alert02Icon} strokeWidth={1.75} className="size-icon" />
           <span className="tabular-nums">{compact ? open.length : label}</span>
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="flex w-96 max-w-[calc(100vw-2rem)] flex-col gap-2 rounded-[14px] p-3">
-        <p className="px-1 text-ui-13 font-semibold">{t("claw.approvals.tray")}</p>
+      <PopoverContent align="end" className="menu-soft-surface flex w-96 max-w-[calc(100vw-2rem)] flex-col gap-2 rounded-lg border-0 p-3 ring-0">
+        <p className="px-1 pb-0.5 text-ui-13 font-normal text-muted-foreground">{t("claw.approvals.tray")}</p>
         {open.map((approval) => (
           <ApprovalItem key={approval.key} approval={approval} />
         ))}

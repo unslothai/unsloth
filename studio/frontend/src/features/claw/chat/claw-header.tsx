@@ -22,6 +22,8 @@ import {
 } from "@/components/ui/select";
 import { useWidth } from "@/components/file-viewer/use-width";
 import { Spinner } from "@/components/ui/spinner";
+import { type SegmentedTabOption, SegmentedTabsList } from "@/components/segmented-tabs";
+import { Tabs } from "@/components/ui/tabs";
 import { formatTokenCount, formatTokenCountFull } from "@/features/chat";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { type TranslationKey, useT } from "@/i18n";
@@ -38,13 +40,13 @@ import { clawRunState, elapsedLabel, modelLabel } from "./claw-state";
 import { useClawView } from "./use-claw-view";
 
 const PILL: Record<string, string> = {
-  running: "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400",
-  starting: "bg-amber-500/12 text-amber-700 dark:text-amber-400",
+  running: "bg-primary/10 text-primary",
+  starting: "bg-amber-500/10 text-amber-700 dark:text-amber-400",
   stopped: "bg-muted text-muted-foreground",
   error: "bg-destructive/10 text-destructive",
 };
 const DOT: Record<string, string> = {
-  running: "bg-emerald-500",
+  running: "bg-primary",
   starting: "bg-amber-500 animate-pulse",
   stopped: "bg-muted-foreground/50",
   error: "bg-destructive",
@@ -111,14 +113,14 @@ export function ClawHeader({
     >
       <div className="flex h-[var(--studio-chat-control-height,34px)] min-w-0 items-center gap-2">
         <span
-          className="min-w-0 max-w-[40%] shrink-0 truncate pl-2.5 font-heading text-ui-16 font-semibold tracking-[-0.01em]"
+          className="min-w-0 max-w-[40%] shrink-0 truncate pl-2.5 text-ui-13p5 font-medium text-foreground"
           title={t("claw.header.nameHint")}
         >
           {name}
         </span>
         <span
           className={cn(
-            "flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-ui-12 font-medium",
+            "inline-flex h-5 shrink-0 items-center gap-1 rounded-full px-2 text-xs font-medium",
             PILL[state],
           )}
           data-claw-state={state}
@@ -148,9 +150,9 @@ export function ClawHeader({
               onClick={() => void newConversation()}
               title={t("claw.actions.newTooltip")}
               aria-label={t("claw.actions.new")}
-              className="text-muted-foreground"
+              className={cn("rounded-[10px] text-muted-foreground", tight && "!size-[calc(30px*var(--ui-space-scale,1))]")}
             >
-              <HugeiconsIcon icon={PencilEdit02Icon} strokeWidth={1.75} className="size-4" />
+              <HugeiconsIcon icon={PencilEdit02Icon} strokeWidth={1.75} className="size-icon" />
               {tight ? null : t("claw.actions.new")}
             </Button>
           ) : null}
@@ -172,7 +174,7 @@ export function ClawHeader({
               {busy === action ? (
                 <Spinner className="size-3.5" />
               ) : (
-                <HugeiconsIcon icon={PowerIcon} strokeWidth={2} className="size-3.5" />
+                <HugeiconsIcon icon={PowerIcon} strokeWidth={1.75} className="size-icon" />
               )}
               {isMobile
                 ? null
@@ -183,7 +185,8 @@ export function ClawHeader({
           )}
         </div>
       </div>
-      <div className="flex min-w-0 items-center gap-3">
+      {/* Inset like the name above (pl-2.5), so the tabs start under its first letter. */}
+      <div className="flex min-w-0 items-center gap-3 pl-2.5">
         {isMobile ? (
           <Select value={pane} onValueChange={(value) => setPane(value as ClawTab)}>
             <SelectTrigger size="sm" className="h-8 w-28 shrink-0" aria-label={t("claw.tabs.label")}>
@@ -198,26 +201,19 @@ export function ClawHeader({
             </SelectContent>
           </Select>
         ) : (
-          <div role="tablist" aria-label={t("claw.tabs.label")} className="flex shrink-0 items-center gap-0.5">
-            {CLAW_TABS.map((tab) => (
-              <button
-                key={tab}
-                type="button"
-                role="tab"
-                aria-selected={pane === tab}
-                onClick={() => setPane(tab)}
-                data-claw-tab={tab}
-                className={cn(
-                  "h-7 rounded-full px-3 text-ui-13 font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-                  pane === tab
-                    ? "bg-muted text-foreground"
-                    : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
-                )}
-              >
-                {t(`claw.tabs.${tab}` as TranslationKey)}
-              </button>
-            ))}
-          </div>
+          <Tabs value={pane} onValueChange={(value) => setPane(value as ClawTab)} className="shrink-0">
+            <SegmentedTabsList
+              value={pane}
+              size="compact"
+              ariaLabel={t("claw.tabs.label")}
+              className="w-auto [&>*]:flex-none [&>*]:px-4"
+              options={CLAW_TABS.map((tab) => ({ value: tab, label: t(`claw.tabs.${tab}` as TranslationKey) })) as [
+                SegmentedTabOption<ClawTab>,
+                SegmentedTabOption<ClawTab>,
+                ...SegmentedTabOption<ClawTab>[],
+              ]}
+            />
+          </Tabs>
         )}
         <ClawStatusStrip compact={isMobile} />
       </div>
@@ -335,7 +331,7 @@ export function ClawStatusStrip({ compact = false }: { compact?: boolean }): Rea
   if (waiting > 0) {
     items.push(
       <span key="approvals" className="flex items-center gap-1 font-medium text-amber-700 dark:text-amber-400">
-        <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-3.5" />
+        <HugeiconsIcon icon={Alert02Icon} strokeWidth={1.75} className="size-3.5" />
         {waiting === 1 ? t("claw.status.approvalsOne") : t("claw.status.approvals", { count: waiting })}
       </span>,
     );

@@ -53,7 +53,7 @@ export function NumberInput({
       onKeyDown={(event) => {
         if (event.key === "Enter") (event.target as HTMLInputElement).blur();
       }}
-      className={`${compact ? "h-8" : "h-9"} w-20 rounded-full text-center tabular-nums`}
+      className={`${compact ? "h-8" : "h-control"} w-24 tabular-nums`}
     />
   );
 }

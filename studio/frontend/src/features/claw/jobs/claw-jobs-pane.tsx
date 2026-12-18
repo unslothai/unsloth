@@ -6,10 +6,8 @@ import {
   ArrowDown01Icon,
   ArrowRight01Icon,
   Clock01Icon,
-  FavouriteIcon,
   MoreHorizontalIcon,
   PauseIcon,
-  PlayIcon,
   TrashIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -39,6 +37,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { type TranslationKey, useT } from "@/i18n";
 import { browserTimeZone } from "@/lib/time-format";
+import { PlayIcon } from "@/lib/play-icon";
 import { cn } from "@/lib/utils";
 import {
   clawJobAction,
@@ -56,16 +55,18 @@ import { clawTime } from "../time-zone";
 import type { ClawJob, ClawJobs, ClawRun } from "../types";
 import { useNow } from "../use-now";
 
+// Studio's Scheduled page row button and columns.
 const ROW_BUTTON =
-  "flex h-8 items-center gap-1.5 rounded-full px-2.5 text-ui-13 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
-const ICON_BUTTON =
-  "flex size-8 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
+  "flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition hover:bg-[rgb(0_0_0_/_calc(0.05*var(--contrast-wash-gain,1)))] hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 data-[state=open]:bg-[rgb(0_0_0_/_calc(0.05*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] dark:data-[state=open]:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]";
+const ROW =
+  "rounded-xl px-5 py-4 transition-colors duration-150 hover:bg-muted/70 dark:hover:bg-[rgb(255_255_255_/_calc(0.055*var(--contrast-wash-gain,1)))]";
 const TIME_LIMITS = [5, 10, 15, 30, 60, 120];
-// The actions column has a fixed width, so the header row lines up with the job rows.
-// The table switches on its own width (a container query), not the window's: with Studio's
-// sidebar open, a 1024 px window leaves too little room for six columns.
-const GRID =
-  "@4xl/jobs:grid-cols-[minmax(0,1.2fr)_minmax(0,1.1fr)_5.5rem_11.5rem_minmax(0,1.2fr)_13.5rem]";
+// The columns switch on the pane's own width (a container query), not the window's: with
+// Studio's sidebar open, a 1024 px window leaves too little room for them.
+const SCHEDULE_COLUMN = "hidden w-36 shrink-0 truncate @3xl/jobs:block";
+const NEXT_COLUMN = "hidden w-32 shrink-0 truncate @3xl/jobs:block";
+const DELIVER_COLUMN = "hidden w-48 shrink-0 @3xl/jobs:block";
+const ACTIONS_COLUMN = "flex min-w-[4.75rem] shrink-0 items-center justify-end gap-1";
 
 function useWhen(): (ms: number | null) => string {
   const zone = useClawStore((state) => state.status?.timezone) || undefined;
@@ -118,22 +119,25 @@ export function ClawJobsPane(): ReactElement {
   }, [load]);
   if (!data) {
     return (
-      <div className="flex flex-1 items-center justify-center p-6 text-ui-14 text-muted-foreground">
+      <div className="flex flex-1 items-center justify-center p-6 text-sm text-muted-foreground">
         {failed ? t("claw.jobs.loadFailed") : <Spinner className="size-5" />}
       </div>
     );
   }
   const example = t("claw.jobs.emptyExample");
   return (
-    <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-5 pb-16 font-heading @container/jobs sm:px-8" data-claw-pane="jobs">
-      <p className="px-1 text-ui-13 leading-snug text-muted-foreground">{t("claw.jobs.intro", { name })}</p>
+    <div className="mx-auto flex w-full max-w-5xl flex-col px-6 pb-10 font-heading @container/jobs max-sm:px-4 sm:px-10" data-claw-pane="jobs">
+      <p className="text-ui-15 text-muted-foreground">{t("claw.jobs.intro", { name })}</p>
       <HeartbeatCard data={data} reload={load} name={name} />
       {data.jobs.length === 0 ? (
-        <div className="flex flex-col items-center gap-3 rounded-[20px] border border-dashed border-border px-6 py-12 text-center" data-claw-jobs-empty="">
-          <HugeiconsIcon icon={Clock01Icon} strokeWidth={1.5} className="size-7 text-muted-foreground" />
-          <p className="text-ui-15 text-muted-foreground">{t("claw.jobs.empty", { name })}</p>
-          <button
-            type="button"
+        <div className="mt-12 flex flex-col items-center gap-2 text-center" data-claw-jobs-empty="">
+          <span className="mb-2 flex size-12 items-center justify-center rounded-2xl bg-muted text-foreground/70">
+            <HugeiconsIcon icon={Clock01Icon} strokeWidth={1.75} className="size-6" />
+          </span>
+          <p className="max-w-sm text-sm text-muted-foreground">{t("claw.jobs.empty", { name })}</p>
+          <Button
+            variant="outline"
+            className="mt-3 h-auto min-h-9 max-w-md whitespace-normal border-none bg-background py-2 shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] dark:bg-card dark:shadow-none"
             onClick={() => {
               setPane("chat");
               aui.composer().setText(example);
@@ -142,34 +146,32 @@ export function ClawJobsPane(): ReactElement {
                 50,
               );
             }}
-            className="max-w-md rounded-xl bg-muted/60 px-4 py-2.5 text-ui-15 transition-colors hover:bg-muted"
           >
             “{example}”
-          </button>
+          </Button>
         </div>
       ) : (
-        <div className="flex flex-col">
+        <div className="mt-8 flex flex-col">
           {zone && zone !== browserTimeZone() ? (
-            <p className="px-4 pb-2 text-ui-12 text-muted-foreground">
+            <p className="px-5 pb-3 text-ui-13 text-muted-foreground">
               {t("claw.jobs.timesIn", { zone, name })}{" "}
               <button
                 type="button"
                 onClick={() => setPane("settings")}
-                className="underline underline-offset-2 hover:text-foreground"
+                className="cursor-pointer font-medium text-foreground underline-offset-2 hover:underline"
               >
                 {t("claw.jobs.changeZone")}
               </button>
             </p>
           ) : null}
-          <div className={cn("hidden gap-3 px-4 pb-2 text-ui-12 font-medium text-muted-foreground @4xl/jobs:grid", GRID)}>
-            <span>{t("claw.jobs.name")}</span>
-            <span>{t("claw.jobs.schedule")}</span>
-            <span>{t("claw.jobs.next")}</span>
-            <span title={t("claw.jobs.deliversHint")} className="cursor-help underline decoration-dotted underline-offset-2">
+          <div className="flex items-center gap-4 px-5 pb-2 text-ui-14 font-medium text-muted-foreground">
+            <span className="min-w-0 flex-1">{t("claw.jobs.name")}</span>
+            <span className={SCHEDULE_COLUMN}>{t("claw.jobs.schedule")}</span>
+            <span className={NEXT_COLUMN}>{t("claw.jobs.next")}</span>
+            <span title={t("claw.jobs.deliversHint")} className={cn(DELIVER_COLUMN, "cursor-help")}>
               {t("claw.jobs.delivers")}
             </span>
-            <span>{t("claw.jobs.lastRun")}</span>
-            <span />
+            <span className={ACTIONS_COLUMN} />
           </div>
           {data.jobs.map((job) => (
             <JobRow key={job.slug} job={job} reload={load} />
@@ -230,12 +232,11 @@ function HeartbeatCard({
             count: beat.tasks.length,
           });
   return (
-    <div className="flex flex-col gap-3 rounded-[20px] border border-border px-5 py-4 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.05*var(--contrast-wash-gain,1)))]" data-claw-heartbeat="">
-      <div className="flex items-start gap-3">
-        <HugeiconsIcon icon={FavouriteIcon} strokeWidth={1.75} className="mt-0.5 size-5 shrink-0 text-rose-500" />
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="text-ui-15 font-semibold">{t("claw.jobs.heartbeat")}</span>
-          <span className="text-ui-13 leading-snug text-muted-foreground">
+    <div className="mt-8 flex flex-col gap-3 border-b border-border/60 px-5 pb-6" data-claw-heartbeat="">
+      <div className="flex items-start gap-4">
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <span className="text-ui-15 font-semibold text-foreground">{t("claw.jobs.heartbeat")}</span>
+          <span className="text-ui-13 text-muted-foreground">
             {beat.running ? (
               <span className="flex items-center gap-1.5">
                 <Spinner className="size-3" />
@@ -250,11 +251,11 @@ function HeartbeatCard({
           checked={beat.enabled}
           onCheckedChange={(enabled) => patch({ enabled })}
           aria-label={t("claw.jobs.heartbeat")}
-          className="mt-0.5"
+          className="mt-1"
         />
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-3 pl-8">
-        <label className="flex items-center gap-2 text-ui-13 text-muted-foreground">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <label className="flex items-center gap-2 text-sm font-medium text-foreground">
           {t("claw.jobs.every")}
           <NumberInput
             compact={true}
@@ -264,19 +265,19 @@ function HeartbeatCard({
             label={`${t("claw.jobs.every")} (${t("claw.jobs.everyHint")})`}
             onSave={(every_minutes) => patch({ every_minutes })}
           />
-          <span className="text-ui-12">{t("claw.jobs.everyHint")}</span>
+          <span className="text-xs font-normal text-muted-foreground">{t("claw.jobs.everyHint")}</span>
         </label>
-        <span className="flex items-center gap-1">
+        <span className="flex items-center gap-2">
           {beat.running ? (
-            <Button size="sm" variant="ghost" onClick={() => openRun(beat.running?.thread_id as string, "heartbeat")}>
+            <Button size="sm" variant="outline" onClick={() => openRun(beat.running?.thread_id as string, "heartbeat")}>
               {t("claw.jobs.openLive")}
             </Button>
           ) : (
             // As a job row's Run now: one check of the list, on or off; an empty list says so.
-            <button type="button" className={ROW_BUTTON} onClick={() => act(() => clawJobAction("heartbeat", "run"))}>
-              <HugeiconsIcon icon={PlayIcon} strokeWidth={1.75} className="size-3.5" />
+            <Button size="sm" variant="outline" onClick={() => act(() => clawJobAction("heartbeat", "run"))}>
+              <PlayIcon strokeWidth={1.75} className="size-icon" />
               {t("claw.jobs.run")}
-            </button>
+            </Button>
           )}
           <Button
             size="sm"
@@ -303,7 +304,7 @@ function DeliverSelect({ job, act }: { job: ClawJob; act: (action: () => Promise
     >
       <SelectTrigger
         size="sm"
-        className="h-8 w-full border-none bg-transparent px-2 text-ui-14 shadow-none hover:bg-muted dark:bg-transparent"
+        className="w-full"
         aria-label={t("claw.jobs.delivers")}
         title={t("claw.jobs.deliversHint")}
       >
@@ -363,68 +364,86 @@ function JobRow({ job, reload }: { job: ClawJob; reload: () => void }): ReactEle
   const failures =
     job.failures === 1 ? t("claw.jobs.failuresOne") : t("claw.jobs.failures", { count: job.failures });
   return (
-    <div className="border-t border-border/60 first:border-t-0" data-claw-job={job.slug}>
-      <div className={cn("grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 rounded-xl px-4 py-3 transition-colors hover:bg-muted/50", GRID)}>
-        <button
-          type="button"
-          onClick={() => setExpanded((open) => !open)}
-          className="flex min-w-0 items-center gap-1.5 text-left"
-          aria-expanded={expanded}
-        >
-          <HugeiconsIcon
-            icon={expanded ? ArrowDown01Icon : ArrowRight01Icon}
-            strokeWidth={2}
-            className="size-3.5 shrink-0 text-muted-foreground"
-          />
-          <span className={cn("truncate text-ui-15 font-semibold", !job.enabled && "text-muted-foreground")}>
-            {job.slug}
-          </span>
-          {job.failures > 0 ? (
-            <span className="shrink-0 rounded-full bg-destructive/10 px-2 py-0.5 text-ui-11 font-medium text-destructive">
-              {failures}
+    <div data-claw-job={job.slug}>
+      <div className={cn("group/task-row flex items-center gap-4", ROW)}>
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <button
+            type="button"
+            onClick={() => setExpanded((open) => !open)}
+            className="flex min-w-0 cursor-pointer items-center gap-2 rounded-md text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            aria-expanded={expanded}
+          >
+            <span className={cn("truncate text-ui-15 font-semibold text-foreground", !job.enabled && "text-muted-foreground")}>
+              {job.slug}
             </span>
-          ) : null}
-        </button>
-        <span
-          className="col-start-1 row-start-2 pl-5 text-ui-13 leading-snug text-muted-foreground @4xl/jobs:col-start-auto @4xl/jobs:row-start-auto @4xl/jobs:pl-0 @4xl/jobs:text-ui-14 @4xl/jobs:text-foreground/85"
-          title={job.schedule}
-        >
+            <HugeiconsIcon
+              icon={expanded ? ArrowDown01Icon : ArrowRight01Icon}
+              strokeWidth={1.75}
+              className="size-4 shrink-0 text-muted-foreground"
+            />
+            {job.failures > 0 ? (
+              <span className="shrink-0 rounded-full bg-destructive/10 px-2 py-0.5 text-ui-11 font-medium text-destructive">
+                {failures}
+              </span>
+            ) : null}
+          </button>
+          <p className="truncate text-ui-13 text-muted-foreground @3xl/jobs:hidden" title={job.schedule}>
+            {job.schedule}
+          </p>
+          <p
+            className={cn("truncate text-ui-13 text-muted-foreground", last?.status === "failed" && "text-destructive")}
+            title={last?.message ?? last?.error ?? undefined}
+          >
+            {t("claw.jobs.lastRun")}: {lastText}
+          </p>
+        </div>
+        <span className={cn(SCHEDULE_COLUMN, "text-ui-15 text-foreground/85")} title={job.schedule}>
           {job.schedule}
         </span>
-        <span className="hidden text-ui-14 text-muted-foreground @4xl/jobs:block">{next}</span>
-        <span className="hidden @4xl/jobs:block">
+        <span className={cn(NEXT_COLUMN, "text-ui-15 text-muted-foreground")}>{next}</span>
+        <span className={DELIVER_COLUMN}>
           <DeliverSelect job={job} act={act} />
         </span>
-        <span className="hidden truncate text-ui-14 text-muted-foreground @4xl/jobs:block" title={last?.message ?? last?.error ?? undefined}>
-          {lastText}
-        </span>
-        <span className="row-span-2 flex items-center justify-end gap-0.5 @4xl/jobs:row-span-1">
+        <div className={ACTIONS_COLUMN}>
           {job.running ? (
             <Button size="sm" variant="ghost" onClick={() => openRun(job.running?.thread_id as string, job.slug)}>
               {t("claw.jobs.openLive")}
             </Button>
           ) : (
-            <button type="button" className={ROW_BUTTON} onClick={() => act(() => clawJobAction(job.slug, "run"))}>
-              <HugeiconsIcon icon={PlayIcon} strokeWidth={1.75} className="size-3.5" />
-              {t("claw.jobs.run")}
+            <button
+              type="button"
+              aria-label={t("claw.jobs.run")}
+              title={t("claw.jobs.run")}
+              onClick={() => act(() => clawJobAction(job.slug, "run"))}
+              className={cn(
+                ROW_BUTTON,
+                "opacity-0 group-hover/task-row:opacity-100 group-focus-within/task-row:opacity-100 [@media(pointer:coarse)]:opacity-100",
+              )}
+            >
+              <PlayIcon strokeWidth={1.75} className="size-4.5" />
             </button>
           )}
           <DropdownMenu>
             <DropdownMenuTrigger asChild={true}>
-              <button type="button" className={ICON_BUTTON} aria-label={t("claw.jobs.more")} title={t("claw.jobs.more")}>
-                <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={1.75} className="size-4" />
+              <button type="button" className={ROW_BUTTON} aria-label={t("claw.jobs.more")} title={t("claw.jobs.more")}>
+                <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={1.75} className="size-5" />
               </button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="app-user-menu menu-soft-surface menu-flat-destructive w-52 rounded-[14px] border-0 font-heading ring-0">
+            <DropdownMenuContent
+              align="end"
+              className="app-user-menu menu-soft-surface menu-flat-destructive ring-0 w-52 font-heading rounded-[14px] border-0"
+            >
               {/* As on Studio's Scheduled page: Pause and Resume live in the row's menu. */}
               <DropdownMenuItem onSelect={() => act(() => clawJobAction(job.slug, job.enabled ? "pause" : "resume"))}>
-                <HugeiconsIcon icon={job.enabled ? PauseIcon : PlayIcon} strokeWidth={1.75} className="size-icon" />
+                {job.enabled ? (
+                  <HugeiconsIcon icon={PauseIcon} strokeWidth={1.75} className="size-icon" />
+                ) : (
+                  <PlayIcon strokeWidth={1.75} className="size-icon" />
+                )}
                 {job.enabled ? t("claw.jobs.pause") : t("claw.jobs.resume")}
               </DropdownMenuItem>
               <DropdownMenuSeparator />
-              <DropdownMenuLabel className="text-ui-12 font-medium text-muted-foreground">
-                {t("claw.jobs.timeLimit")}
-              </DropdownMenuLabel>
+              <DropdownMenuLabel className="text-muted-foreground">{t("claw.jobs.timeLimit")}</DropdownMenuLabel>
               <DropdownMenuRadioGroup
                 value={String(job.timeout_minutes)}
                 onValueChange={(value) => act(() => patchClawJob(job.slug, { timeout_minutes: Number(value) }))}
@@ -442,34 +461,32 @@ function JobRow({ job, reload }: { job: ClawJob; reload: () => void }): ReactEle
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
-        </span>
+        </div>
       </div>
       {expanded ? (
-        <div className="mb-3 ml-9 mr-4 flex flex-col gap-1 rounded-xl bg-muted/40 px-3 py-2 text-ui-13" data-claw-runs="">
+        <div className="mb-2 flex flex-col px-5 text-ui-13" data-claw-runs="">
           {/* On narrow widths the row's columns are hidden: they are listed here instead. */}
-          <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1 border-b border-border/50 pb-2 @4xl/jobs:hidden" data-claw-job-details="">
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-2 border-b border-border/60 pb-3 @3xl/jobs:hidden" data-claw-job-details="">
             <dt className="text-muted-foreground">{t("claw.jobs.next")}</dt>
             <dd>{next}</dd>
             <dt className="text-muted-foreground">{t("claw.jobs.delivers")}</dt>
             <dd>
               <DeliverSelect job={job} act={act} />
             </dd>
-            <dt className="text-muted-foreground">{t("claw.jobs.lastRun")}</dt>
-            <dd className="truncate">{lastText}</dd>
           </dl>
           {runs === null ? (
-            <Spinner className="m-2 size-4" />
+            <Spinner className="my-3 size-4" />
           ) : runs.length === 0 ? (
-            <span className="p-1 text-muted-foreground">{t("claw.jobs.noRuns")}</span>
+            <span className="py-2 text-muted-foreground">{t("claw.jobs.noRuns")}</span>
           ) : (
             runs.map((run) => (
-              <div key={run.id} className="flex min-w-0 items-center gap-3 py-1">
+              <div key={run.id} className="flex min-w-0 items-center gap-4 py-2">
                 <span className="w-12 shrink-0 tabular-nums text-muted-foreground @3xl/jobs:w-24">
                   {when(run.started_at ?? run.finished_at)}
                 </span>
                 <span
                   className={cn(
-                    "min-w-0 flex-1 @3xl/jobs:flex-none @3xl/jobs:shrink-0",
+                    "min-w-0 flex-1 text-foreground @3xl/jobs:flex-none @3xl/jobs:shrink-0",
                     run.status === "failed" && "text-destructive",
                   )}
                   title={run.error_code ?? undefined}
@@ -481,9 +498,13 @@ function JobRow({ job, reload }: { job: ClawJob; reload: () => void }): ReactEle
                   {run.status === "failed" ? "" : (run.message ?? "")}
                 </span>
                 {run.thread_id ? (
-                  <Button size="sm" variant="ghost" className="h-7 shrink-0" onClick={() => openRun(run.thread_id as string, job.slug)}>
+                  <button
+                    type="button"
+                    onClick={() => openRun(run.thread_id as string, job.slug)}
+                    className="shrink-0 cursor-pointer font-medium text-foreground underline-offset-2 hover:underline"
+                  >
                     {run.status === "running" ? t("claw.jobs.openLive") : t("claw.jobs.open")}
-                  </Button>
+                  </button>
                 ) : null}
               </div>
             ))

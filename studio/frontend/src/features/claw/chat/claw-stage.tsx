@@ -183,10 +183,10 @@ function ClawGreeting({
   return (
     <div className="flex w-full flex-col items-center gap-5">
       <div className="flex max-w-xl flex-col items-center gap-2 text-center">
-        <h2 className="font-heading text-ui-26 font-semibold tracking-[-0.02em]">{name}</h2>
+        <h2 className="font-heading text-3xl tracking-[-0.02em]">{name}</h2>
         {/* Stopped, the stand under it says so and offers Start. */}
-        {running ? <p className="text-ui-15 text-muted-foreground">{t("claw.empty.title")}</p> : null}
-        <p className="text-ui-13 text-muted-foreground/80">{t("claw.empty.subtitle", { name })}</p>
+        {running ? <p className="font-heading text-ui-15 text-foreground/85">{t("claw.empty.title")}</p> : null}
+        <p className="font-heading text-sm text-muted-foreground">{t("claw.empty.subtitle", { name })}</p>
       </div>
       {running && onExample ? (
         <div className="pointer-events-auto flex w-full max-w-xl flex-col gap-2">
@@ -195,7 +195,7 @@ function ClawGreeting({
               key={example}
               type="button"
               onClick={() => onExample(example)}
-              className="rounded-xl bg-muted/60 px-4 py-2.5 text-left text-ui-14 text-foreground/85 transition-colors hover:bg-muted"
+              className="cursor-pointer rounded-full bg-muted/70 px-4 py-2.5 text-left text-sm text-foreground/85 transition-colors hover:bg-muted hover:text-foreground"
             >
               {example}
             </button>

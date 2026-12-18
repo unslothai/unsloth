@@ -48,7 +48,7 @@ export function TelegramPairingCard({
   const message = `/pair ${pairing.code ?? ""}`;
   if (pairing.state === "paired") {
     return (
-      <div className="flex items-center gap-2.5 px-5 py-4 text-ui-15" data-claw-pairing="paired">
+      <div className="flex items-center gap-2.5 py-3 text-sm" data-claw-pairing="paired">
         <HugeiconsIcon icon={CheckmarkCircle02Icon} strokeWidth={1.75} className="size-5 text-emerald-600" />
         {t("claw.settings.pairing.paired", { bot })}
       </div>
@@ -56,7 +56,7 @@ export function TelegramPairingCard({
   }
   if (pairing.state !== "waiting" && pairing.state !== "saving") {
     return (
-      <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4 text-ui-14" data-claw-pairing={pairing.state}>
+      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 py-3 text-sm" data-claw-pairing={pairing.state}>
         <span className="text-muted-foreground">
           {pairing.state === "expired"
             ? t("claw.settings.pairing.expired")
@@ -69,10 +69,10 @@ export function TelegramPairingCard({
     );
   }
   return (
-    <div className="flex flex-col gap-4 px-5 py-4" data-claw-pairing="waiting">
-      <p className="text-ui-15 font-semibold">{t("claw.settings.pairing.title")}</p>
+    <div className="flex flex-col gap-4 py-3" data-claw-pairing="waiting">
+      <p className="text-sm font-medium">{t("claw.settings.pairing.title")}</p>
       <div className="flex flex-col gap-5 sm:flex-row sm:items-start sm:justify-between">
-        <ol className="flex min-w-0 flex-1 flex-col gap-3 text-ui-14">
+        <ol className="flex min-w-0 flex-1 flex-col gap-3 text-sm">
           <li className="flex flex-wrap items-center gap-x-3 gap-y-2">
             <span>1. {t("claw.settings.pairing.step1", { bot })}</span>
             {pairing.deep_link ? (
@@ -88,9 +88,9 @@ export function TelegramPairingCard({
           </li>
           <li>2. {t("claw.settings.pairing.step2")}</li>
           <li className="flex flex-col gap-1.5">
-            <span className="flex flex-wrap items-center gap-2 text-ui-13 text-muted-foreground">
+            <span className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
               {t("claw.settings.pairing.fallback")}
-              <code className="rounded-md bg-muted px-2 py-0.5 font-mono text-ui-14">{message}</code>
+              <code className="rounded-md bg-muted px-2 py-0.5 font-mono text-xs">{message}</code>
               <Button
                 size="icon-sm"
                 variant="ghost"
@@ -112,11 +112,11 @@ export function TelegramPairingCard({
             <div className="rounded-xl bg-white p-2.5">
               <QRCode value={pairing.deep_link} size={112} />
             </div>
-            <span className="text-ui-11 text-muted-foreground">{t("claw.settings.pairing.qr")}</span>
+            <span className="text-xs text-muted-foreground">{t("claw.settings.pairing.qr")}</span>
           </div>
         ) : null}
       </div>
-      <div className="flex items-center justify-between gap-3 border-t border-border/60 pt-3 text-ui-13 text-muted-foreground">
+      <div className="flex items-center justify-between gap-3 border-t border-border/60 pt-3 text-xs text-muted-foreground">
         <span className="flex items-center gap-2">
           <Spinner className="size-3.5" />
           {t("claw.settings.pairing.waiting", { time: countdown(pairing.expires_at, now) })}
@@ -193,16 +193,17 @@ export function TelegramSection({
   const showTokenField = !telegram.token_from_env && (!telegram.token_set || editing);
   const waiting = pairing?.state === "waiting" || pairing?.state === "saving";
   return (
-    <SettingsSection title={t("claw.settings.telegram.label")} anchor="telegram">
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-5 pt-3.5 pb-1">
-        <p className="min-w-0 flex-[1_1_16rem] text-ui-13 leading-snug text-muted-foreground">
-          {t("claw.settings.telegram.intro", { name })}
-        </p>
-        <Button size="sm" variant="ghost" onClick={() => openLink("https://t.me/BotFather")}>
+    <SettingsSection
+      title={t("claw.settings.telegram.label")}
+      anchor="telegram"
+      description={t("claw.settings.telegram.intro", { name })}
+      aside={
+        <Button size="sm" variant="outline" onClick={() => openLink("https://t.me/BotFather")}>
           <HugeiconsIcon icon={TelegramIcon} strokeWidth={1.75} className="size-4" />
           {t("claw.settings.telegram.openBotFather")}
         </Button>
-      </div>
+      }
+    >
       <SettingsRow
         label={t("claw.settings.telegram.token")}
         description={
@@ -216,7 +217,7 @@ export function TelegramSection({
         }
       >
         {telegram.token_from_env ? (
-          <span className="text-ui-15 text-muted-foreground">
+          <span className="text-sm text-muted-foreground">
             {t("claw.settings.telegram.tokenFromEnv", { variable: "UNSLOTH_CLAW_TELEGRAM_TOKEN" })}
           </span>
         ) : showTokenField ? (
@@ -232,7 +233,7 @@ export function TelegramSection({
               autoComplete="off"
               value={token}
               onChange={(event) => setToken(event.target.value)}
-              className="h-9 min-w-0 flex-1 rounded-full sm:w-72"
+              className="h-control min-w-0 flex-1 sm:w-56"
               aria-label={t("claw.settings.telegram.token")}
               data-claw-token=""
             />
@@ -256,7 +257,7 @@ export function TelegramSection({
             ) : null}
           </form>
         ) : (
-          <span className="flex flex-wrap items-center gap-2 text-ui-15 text-muted-foreground">
+          <span className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
             <HugeiconsIcon icon={TelegramIcon} strokeWidth={1.75} className="size-4 text-[#229ED9]" />
             {telegram.bot_username ? `@${telegram.bot_username}` : t("claw.settings.telegram.tokenSet")}
             {/* Unpaired, the bot is only read for the pairing code: the row below says so. */}
@@ -273,7 +274,7 @@ export function TelegramSection({
                     : t("claw.settings.telegram.notConnected")}
               </span>
             ) : null}
-            <Button size="sm" variant="ghost" onClick={() => setEditing(true)}>
+            <Button size="sm" variant="outline" onClick={() => setEditing(true)}>
               {t("claw.settings.telegram.change")}
             </Button>
           </span>
@@ -288,12 +289,12 @@ export function TelegramSection({
           }
         >
           {waiting ? null : (
-            <span className="flex items-center gap-1">
+            <span className="flex items-center gap-2">
               <Button size="sm" variant="outline" onClick={() => void pair()}>
                 {telegram.paired ? t("claw.settings.telegram.pairAgain") : t("claw.settings.telegram.pair")}
               </Button>
               {telegram.paired ? (
-                <Button size="sm" variant="ghost" onClick={() => setConfirm("unpair")}>
+                <Button size="sm" variant="outline" onClick={() => setConfirm("unpair")}>
                   {t("claw.settings.telegram.unpair")}
                 </Button>
               ) : null}

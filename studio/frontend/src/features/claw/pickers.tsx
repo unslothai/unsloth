@@ -6,7 +6,13 @@ import { type ComponentProps, type ReactElement, Suspense, lazy } from "react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useT } from "@/i18n";
+import { cn } from "@/lib/utils";
 import { SettingsRow } from "./settings/settings-ui";
+
+// The picker's trigger is the composer's model chip, which takes no class: drawn here as
+// SELECT_TRIGGER's filled pill (settings-ui), so it matches the selects in the rows around it.
+const FILLED_CHIP =
+  "[&_.composer-model-chip]:h-9! [&_.composer-model-chip]:rounded-full! [&_.composer-model-chip]:border! [&_.composer-model-chip]:border-border! [&_.composer-model-chip]:bg-background! [&_.composer-model-chip]:px-3.5! [&_.composer-model-chip]:text-sm! [&_.composer-model-chip]:font-normal! [&_.composer-model-chip]:hover:bg-accent/50! dark:[&_.composer-model-chip]:border-transparent! dark:[&_.composer-model-chip]:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]! dark:[&_.composer-model-chip]:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]! dark:[&_.composer-model-chip[data-state=open]]:bg-[rgb(255_255_255_/_calc(0.12*var(--contrast-wash-gain,1)))]!";
 
 // Scheduled tasks' own pickers, loaded with the pane that shows them.
 const LazyModelPicker = lazy(() =>
@@ -57,7 +63,7 @@ export function ClawModelRow({
         value ? t("claw.settings.model.hintChosen", { name }) : t("claw.settings.model.hint", { name })
       }
     >
-      <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1 [&>button:last-child]:min-w-0">
+      <div className={cn("flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1 [&>button:last-child]:min-w-0", FILLED_CHIP)}>
         {value ? (
           <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={() => onChange(null)} data-claw-model-reset="">
             {t("claw.settings.model.useLoaded")}

@@ -43,7 +43,7 @@ export function ClawCommandList({
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => onPick(item)}
                 className={cn(
-                  "flex w-full flex-col gap-0.5 rounded-lg px-2 py-1 text-left transition-colors hover:bg-muted sm:flex-row sm:items-baseline sm:gap-3",
+                  "flex w-full cursor-pointer flex-col gap-0.5 rounded-md px-2 py-1.5 sm:rounded-full sm:px-3 text-left transition-colors hover:bg-accent hover:text-accent-foreground sm:flex-row sm:items-baseline sm:gap-3",
                 )}
               >
                 {body}

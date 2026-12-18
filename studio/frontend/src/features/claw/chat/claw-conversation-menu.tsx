@@ -29,7 +29,7 @@ import type { ClawConversation } from "../types";
 import { useClawView } from "./use-claw-view";
 
 // A header menu as Chat's title menu: its surface, rows, section label and separator inset.
-const MENU = "library-actions-menu menu-flat-destructive";
+const MENU = "library-actions-menu menu-soft-surface menu-flat-destructive rounded-[14px] border-0 ring-0";
 const LABEL = "px-3 pb-1 pt-2 font-normal text-muted-foreground";
 const SEPARATOR = "mx-3";
 // A two-line row: py-2 around both lines, rounded up to a whole pixel as min-h-menu-row is.
@@ -227,12 +227,12 @@ export function ClawConversationMenu({ compact }: { compact: boolean }): ReactEl
           <Button
             variant="ghost"
             size={compact ? "icon-sm" : "sm"}
-            className="text-muted-foreground"
+            className={cn("rounded-[10px] text-muted-foreground aria-expanded:bg-nav-surface-hover", compact && "!size-[calc(30px*var(--ui-space-scale,1))]")}
             aria-label={t("claw.conversations.menu")}
             title={t("claw.conversations.menu")}
             data-claw-conversations=""
           >
-            <HugeiconsIcon icon={Clock01Icon} strokeWidth={1.75} className="size-4" />
+            <HugeiconsIcon icon={Clock01Icon} strokeWidth={1.75} className="size-icon" />
             {compact ? null : (
               <>
                 <span className="max-w-48 truncate">
@@ -242,7 +242,7 @@ export function ClawConversationMenu({ compact }: { compact: boolean }): ReactEl
                       ? t("claw.conversations.past")
                       : t("claw.conversations.current")}
                 </span>
-                <HugeiconsIcon icon={ArrowDown01Icon} strokeWidth={2} className="size-3.5" />
+                <HugeiconsIcon icon={ArrowDown01Icon} strokeWidth={2} className="size-3.5 shrink-0 text-muted-foreground" />
               </>
             )}
           </Button>

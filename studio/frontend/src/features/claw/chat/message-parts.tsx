@@ -107,7 +107,7 @@ const FileChip: FC<{ name: string; detail: string; url: string }> = ({ name, det
       type="button"
       onClick={() => void download(url, name)}
       title={t("claw.message.download", { name })}
-      className="flex max-w-64 items-center gap-2 rounded-xl border border-border/70 bg-background px-3 py-2 text-left text-ui-13 transition-colors hover:bg-muted"
+      className="flex max-w-64 items-center gap-2 rounded-md border border-border/70 bg-background px-3 py-2 text-left text-ui-13 transition-colors hover:bg-muted"
     >
       <HugeiconsIcon icon={Attachment01Icon} strokeWidth={1.75} className="size-4 shrink-0 text-muted-foreground" />
       <span className="min-w-0 flex-1">
