@@ -46,6 +46,20 @@ def _codex_servers(config: dict, warnings: list[str]) -> dict:
             for key in ("command", "args", "env", "url", "oauth", "enabled_tools", "disabled_tools")
             if key in table
         }
+        # Codex keeps these next to the URL, unlike the nested OAuth registration.
+        if "scopes" in table or "oauth_resource" in table:
+            registration = spec.get("oauth", {})
+            if not isinstance(registration, dict) or any(
+                key in registration and registration[key] != table[key]
+                for key in ("scopes", "oauth_resource")
+                if key in table
+            ):
+                warnings.append(f"Codex · {name} has conflicting OAuth settings.")
+                continue
+            spec["oauth"] = {
+                **registration,
+                **{key: table[key] for key in ("scopes", "oauth_resource") if key in table},
+            }
         if table.get("enabled") is False:
             spec["disabled"] = True
         if not all(
@@ -61,6 +75,11 @@ def _codex_servers(config: dict, warnings: list[str]) -> dict:
         if table.get("bearer_token_env_var"):
             headers["Authorization"] = "Bearer ${" + str(table["bearer_token_env_var"]) + "}"
         if headers:
+            if ("scopes" in table or "oauth_resource" in table) and any(
+                key.lower() in CREDENTIAL_HEADERS for key in headers
+            ):
+                warnings.append(f"Codex · {name} mixes token and OAuth settings.")
+                continue
             spec["headers"] = headers
         servers[name] = spec
     return {"mcpServers": servers}
@@ -272,6 +291,11 @@ def discover(env, warnings: list[str], sources: dict[str, str]):
                 }
                 if not entry.is_stdio:
                     provider = connector(entry)
+                    if provider and (entry.scopes or entry.oauth_resource):
+                        warnings.append(
+                            f"{app} · {name} uses {provider.name}’s built-in OAuth settings. "
+                            "Custom scopes and resources will not be imported."
+                        )
                     needs_client = provider and provider.id in needs_registration
                     info.update(
                         disabled = not entry.is_enabled,

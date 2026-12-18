@@ -493,3 +493,19 @@ def test_import_route_gates_stdio_when_disabled(tmp_path, monkeypatch):
     assert {c.display_name for c in res.created} == {"remote"}
     assert any("fs" in err for err in res.errors)
     assert len(mcp_servers_db.list_servers()) == 1
+
+
+@pytest.mark.parametrize(
+    "resource", ["relative", "#empty", "https://host/#frag", "https://u@host", 1]
+)
+def test_invalid_oauth_resource_is_reported_per_entry(resource):
+    entries, errors = parse_mcp_config(
+        {
+            "mcpServers": {
+                "bad": {"url": "https://service.test", "oauth": {"oauth_resource": resource}},
+                "good": {"url": "https://other.test"},
+            }
+        }
+    )
+    assert [entry.display_name for entry in entries] == ["good"]
+    assert errors == ["bad: invalid OAuth resource."]

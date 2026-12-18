@@ -1265,6 +1265,7 @@ def _oauth(
     oauth_flow: Optional[str] = None,
     oauth_web = None,
     oauth_scopes: Optional[list[str]] = None,
+    oauth_resource: Optional[str] = None,
     oauth_session: Optional[str] = None,
     oauth_server_id: Optional[str] = None,
 ):
@@ -1289,6 +1290,20 @@ def _oauth(
         client_name = OAUTH_CLIENT_NAME,
         additional_client_metadata = {"client_uri": "https://unsloth.ai"},
     )
+    if oauth_resource:
+        # This is an audience identifier, never a discovery endpoint. Keep the SDK's
+        # issuer and protected-resource validation against the actual server URL.
+        auth.context.get_resource_url = lambda: oauth_resource
+        auth.context.should_include_resource_param = lambda protocol_version = None: True
+    if oauth_scopes:
+        # SDK discovery replaces the configured scope with the server challenge.
+        authorize = auth._perform_authorization
+
+        async def authorize_configured_scopes():
+            auth.context.client_metadata.scope = " ".join(oauth_scopes)
+            return await authorize()
+
+        auth._perform_authorization = authorize_configured_scopes
     _strip_client_id_under_basic_auth(auth)
     _accept_root_issuer_slash(auth)
     _remember_server_metadata(auth, store)
@@ -1655,6 +1670,8 @@ def oauth_client_kwargs(row: dict) -> dict:
         kwargs["oauth_callback_host"] = row["oauth_callback_host"]
     if row.get("use_oauth"):
         kwargs.update(oauth_storage_kwargs(row))
+        if row.get("oauth_resource"):
+            kwargs["oauth_resource"] = row["oauth_resource"]
         if row.get("oauth_scopes_json"):
             kwargs["oauth_scopes"] = json.loads(row["oauth_scopes_json"])
     if row.get("use_oauth") and row.get("oauth_flow") == OAUTH_FLOW_WEB:
@@ -2750,6 +2767,7 @@ TOOL_CACHE_INVALIDATING_FIELDS = frozenset(
         "oauth_flow",
         "oauth_session",
         "oauth_scopes_json",
+        "oauth_resource",
         "pending_setup",
         "slack_permissions",
         "connector_id",

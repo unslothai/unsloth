@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from typing import Mapping, Optional
+from urllib.parse import urlsplit
 
 from core.inference.mcp_client import join_stdio_command
 
@@ -63,6 +64,7 @@ class ParsedMcpEntry:
     client_id: Optional[str] = None
     requires_secret: bool = False
     scopes: Optional[list[str]] = None
+    oauth_resource: Optional[str] = None
     allowed_tools: Optional[list[str]] = None
     disabled_tools: Optional[list[str]] = None
 
@@ -196,6 +198,24 @@ def _parse_entry(
         or not all(isinstance(scope, str) and scope for scope in scopes)
     ):
         return None, f"{label}: invalid OAuth scopes."
+    resource = registration.get("oauth_resource")
+    if resource is not None:
+        try:
+            if not isinstance(resource, str):
+                raise ValueError
+            uri = urlsplit(resource)
+            if (
+                not uri.scheme
+                or not (uri.hostname or uri.path)
+                or uri.username is not None
+                or "#" in resource
+                or (uri.scheme in ("http", "https") and not uri.hostname)
+                or uri.port == 0
+                or any(ch.isspace() or ord(ch) < 32 for ch in resource)
+            ):
+                raise ValueError
+        except ValueError:
+            return None, f"{label}: invalid OAuth resource."
     headers_raw = spec.get("headers")
     if headers_raw is not None and not isinstance(headers_raw, dict):
         return None, f"{label}: 'headers' must be an object."
@@ -211,6 +231,7 @@ def _parse_entry(
         use_oauth = oauth_raw is not None or bool(client),
         client_id = client,
         scopes = scopes,
+        oauth_resource = resource,
         requires_secret = any(
             registration.get(k) for k in ("clientSecret", "client_secret", "CLIENT_SECRET")
         ),

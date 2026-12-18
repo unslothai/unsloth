@@ -2178,6 +2178,39 @@ def test_oauth_edit_is_committed_only_on_success(provider_api):
     assert _states()[server] == "signed_in"
 
 
+def test_codex_oauth_overrides_reach_consent(studio, oauth_server, tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr(routes, "stdio_mcp_enabled", lambda: True)
+
+    def scan(scope, resource):
+        (tmp_path / "config.toml").write_text(
+            f'[mcp_servers.ledger]\nurl="{oauth_server}/mcp"\n'
+            f'scopes=["{scope}"]\noauth_resource="{resource}"\n'
+        )
+        rows = routes.scan_local_servers(current_subject = "u")["servers"]
+        return next(row["revision"] for row in rows if row["name"] == "ledger")
+
+    resource = "https://ledger.example"
+    first = scan("ledger.write", resource)
+    other = scan("ledger.read", resource + "/other")
+    revision = scan("ledger.read", resource)
+    assert revision not in (first, other)
+
+    async def bring():
+        payload = routes.McpLocalImportRequest(names = ["ledger"], source = "codex", revision = revision)
+        result = await routes.import_local_mcp_servers(payload, current_subject = "u")
+        server = result.created[0].id
+        flow = await _start(server)
+        params = parse_qs(urlsplit(flow["authorization_url"]).query)
+        assert params["scope"] == ["ledger.read"] and params["resource"] == [resource]
+        await routes.cancel_oauth_flow(flow["flow_id"], current_subject = "u")
+        return server
+
+    server = asyncio.run(bring())
+    _update(server, url = "https://example.org/mcp")
+    assert not {"oauth_scopes", "oauth_resource"}.intersection(_kwargs(server))
+
+
 def test_local_discovery_scope_isolation_and_changed_entry(studio, tmp_path, monkeypatch):
     from core.inference import mcp_local_configs
 
