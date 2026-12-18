@@ -22,7 +22,7 @@ import types
 import pytest
 import torch
 from llama_patch_isolation import restore_llama_patches  # noqa: F401
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import accel, has_real_cuda, has_real_unsloth_accelerator, unsloth_device_type
 
 import unsloth  # noqa: F401
 from unsloth.models.compressed_tensors_bnb import _transformers_supports_weight_converters
@@ -37,9 +37,11 @@ try:
 except Exception:
     HAS_CT = CT_HONOURS_G_IDX = False
 
+DEVICE = unsloth_device_type()
+
 HAS_CONVERTERS = _transformers_supports_weight_converters()
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-needs_gpu = pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA device")
+needs_gpu = pytest.mark.skipif(not has_real_unsloth_accelerator(), reason = "needs a CUDA device")
 needs_ct = pytest.mark.skipif(not HAS_CT, reason = "needs compressed-tensors")
 
 
@@ -85,7 +87,7 @@ def _packed_layer(
     comp = BaseCompressor.get_value_from_registry("pack-quantized")
     packed = comp.compress(state, scheme)
     ref = comp.decompress(dict(packed), scheme)["weight"].to(torch.bfloat16)
-    return {k: v.cuda() for k, v in packed.items()}, ref.cuda(), gs
+    return {k: v.to(DEVICE) for k, v in packed.items()}, ref.to(DEVICE), gs
 
 
 CASES = [
@@ -134,19 +136,19 @@ def test_kernels_decode_bit_exact_and_multiply_like_dense(
 
     for rows, gemv in itertools.product((1, 3, 5, 64), (True, False)):
         monkeypatch.setattr(ip, "GEMV_MAX_ROWS", 1 << 30 if gemv else 0)
-        x = torch.randn(rows, in_f, device = "cuda", dtype = torch.bfloat16)
+        x = torch.randn(rows, in_f, device = DEVICE, dtype = torch.bfloat16)
         y = int4_matmul(x, W, qs)
         want = x.float() @ ref.float().t()
         assert y.shape == (rows, out_f) and y.dtype == torch.bfloat16
         assert ((y.float() - want).norm() / want.norm()) < 5e-3
-        dy = torch.randn(rows, out_f, device = "cuda", dtype = torch.bfloat16)
+        dy = torch.randn(rows, out_f, device = DEVICE, dtype = torch.bfloat16)
         dx = int4_matmul_t(dy, W, qs)
         want = dy.float() @ ref.float()
         assert ((dx.float() - want).norm() / want.norm()) < 5e-3
 
 
 def _has_marlin():
-    if not has_real_cuda():
+    if not has_real_unsloth_accelerator():
         return False
     import unsloth.kernels.int4_packed as ip
     return bool(ip._marlin_api())
@@ -203,14 +205,14 @@ def test_repacked_weights_dequantize_exactly_and_save_in_checkpoint_layout(
     assert torch.equal(ip.int4_dequantize(W, qs), ref)
     assert torch.equal(ip.int4_unpack(W, qs), checkpoint)
     assert ip._fast_args(W, qs) is not None
-    fast = ip._fast_rows(layout, torch.cuda.current_device())
+    fast = ip._fast_rows(layout, accel.current_device_index())
     for rows in (1, 3, fast, fast + 1):
-        x = torch.randn(rows, 1024, device = "cuda", dtype = torch.bfloat16)
+        x = torch.randn(rows, 1024, device = DEVICE, dtype = torch.bfloat16)
         with torch.no_grad():
             y = ip.int4_matmul(x, W, qs)
         want = x.float() @ ref.float().t()
         assert ((y.float() - want).norm() / want.norm()) < 5e-3
-    out = torch.empty(1, 1, out_f, device = "cuda", dtype = torch.bfloat16)
+    out = torch.empty(1, 1, out_f, device = DEVICE, dtype = torch.bfloat16)
     with torch.no_grad():
         got = ip.int4_matmul(x[:1].view(1, 1, 1024), W, qs, out = out)
         want = ip.int4_matmul(x[:1], W, qs)
@@ -247,7 +249,7 @@ def test_layers_that_cannot_be_repacked_keep_the_checkpoint_layout(why, monkeypa
     checkpoint = W.clone()
     qs = _qs(ip, packed, (256, 512), bits, gs, dtype)
     assert ip.int4_repack_(W, qs) is None and qs.layout is None and torch.equal(W, checkpoint)
-    x = torch.randn(2, 512, device = "cuda", dtype = dtype)
+    x = torch.randn(2, 512, device = DEVICE, dtype = dtype)
     with torch.no_grad():
         y = ip.int4_matmul(x, W, qs)
     want = x.float() @ ref.float().t()
@@ -280,7 +282,7 @@ def test_packed_linear_state_dict_round_trips_through_the_checkpoint_layout():
     state = model.state_dict()
     assert torch.equal(state["0.weight_packed"], packed["weight_packed"])
     assert torch.equal(lin.dequantize_weight(), ref)
-    x = torch.randn(4, 1024, device = "cuda", dtype = torch.bfloat16, requires_grad = True)
+    x = torch.randn(4, 1024, device = DEVICE, dtype = torch.bfloat16, requires_grad = True)
     assert torch.equal(lin(x), x @ ref.t())
     model.load_state_dict({}, strict = False)
     assert lin.quant_state.layout is not None
@@ -345,7 +347,7 @@ def test_repacked_linear_infers_after_a_dtype_cast(cast):
     lin, _, ref = _repacked_linear()
     getattr(lin, cast)()
     dtype = lin.quant_state.dtype
-    x = torch.randn(2, 1024, device = "cuda", dtype = dtype)
+    x = torch.randn(2, 1024, device = DEVICE, dtype = dtype)
     with torch.no_grad():
         y = lin(x)
     want = x.float() @ ref.float().t()
@@ -365,7 +367,7 @@ def test_adapter_saves_skip_unpacking_repacked_words(monkeypatch, tmp_path):
         def __init__(self):
             super().__init__()
             self.proj = lin
-            self.head = torch.nn.Linear(256, 8, device = "cuda", dtype = torch.bfloat16)
+            self.head = torch.nn.Linear(256, 8, device = DEVICE, dtype = torch.bfloat16)
 
     model = get_peft_model(Tiny(), LoraConfig(r = 4, target_modules = ["head"]))
     calls = []
@@ -396,9 +398,9 @@ def test_jit_launch_fallback_matches_the_compiled_launcher(monkeypatch):
         x = torch.randn(
             3,
             512,
-            device = "cuda",
+            device = DEVICE,
             dtype = torch.bfloat16,
-            generator = torch.Generator("cuda").manual_seed(1),
+            generator = torch.Generator(DEVICE).manual_seed(1),
         )
         return ip.int4_dequantize(W, qs), ip.int4_matmul(x, W, qs)
 
@@ -443,7 +445,7 @@ def test_packed_route_keeps_the_checkpoint_weights_exactly(variant, tmp_path, mo
             assert not any(p.requires_grad for p in m.parameters())
             n += 1
     assert n == 2 * 7, n
-    ids = torch.randint(0, 256, (1, 16), device = "cuda:0")
+    ids = torch.randint(0, 256, (1, 16), device = f"{DEVICE}:0")
     with torch.no_grad():
         a = model_a(input_ids = ids).logits.float()
         b = model_b(input_ids = ids).logits.float()
@@ -485,7 +487,7 @@ def test_packed_route_lora_trains_merges_and_unmerges(tmp_path, monkeypatch):
         ],
     )
     model.train()
-    ids = torch.randint(0, 256, (2, 16), device = "cuda:0")
+    ids = torch.randint(0, 256, (2, 16), device = f"{DEVICE}:0")
     loss = model(input_ids = ids, labels = ids).loss
     loss.backward()
     grads = [p.grad for n, p in model.named_parameters() if "lora_B" in n]
@@ -720,7 +722,7 @@ def test_a_full_save_of_the_packed_route_reloads(tmp_path, monkeypatch):
     assert model.config.quantization_config is runtime
     saved = json.load(open(f"{out}/config.json"))["quantization_config"]
     assert saved["quant_method"] == "compressed-tensors"
-    ids = torch.randint(0, 256, (1, 16), device = "cuda:0")
+    ids = torch.randint(0, 256, (1, 16), device = f"{DEVICE}:0")
     with torch.no_grad():
         want = model(input_ids = ids).logits.float()
         again, _ = FastLanguageModel.from_pretrained(out, load_in_4bit = True, **kw)
@@ -758,7 +760,7 @@ def test_an_empty_batch_returns_an_empty_output(grad, lead):
 
     packed, _, gs = _packed_layer(200, 512, 4, 128, True, False, torch.bfloat16)
     qs = Int4QuantState(packed["weight_scale"], None, None, (200, 512), 4, gs, torch.bfloat16)
-    x = torch.randn(*lead, 512, device = "cuda", dtype = torch.bfloat16)
+    x = torch.randn(*lead, 512, device = DEVICE, dtype = torch.bfloat16)
     with torch.set_grad_enabled(grad):
         assert int4_matmul(x, packed["weight_packed"], qs).shape == (*lead, 200)
 
@@ -891,7 +893,7 @@ def test_training_single_row_forward_uses_the_backward_weights():
         packed["weight_scale"], None, packed.get("weight_g_idx"), (200, 512), 4, gs, torch.bfloat16
     )
     W = packed["weight_packed"]
-    x = torch.randn(1, 512, device = "cuda", dtype = torch.bfloat16)
+    x = torch.randn(1, 512, device = DEVICE, dtype = torch.bfloat16)
     want = x @ int4_dequantize(W, qs, torch.bfloat16).t()
     assert torch.equal(int4_matmul(x, W, qs, fast = False), want)
 
@@ -956,7 +958,7 @@ def test_train_mode_no_grad_forward_skips_the_fused_kernel_cache():
 
     lin, _, _ = _repacked_linear()
     qs = lin.quant_state
-    x = torch.randn(2, 1024, device = "cuda", dtype = torch.bfloat16)
+    x = torch.randn(2, 1024, device = DEVICE, dtype = torch.bfloat16)
     want = x @ int4_dequantize(lin._parameters["weight_packed"], qs, torch.bfloat16).t()
 
     lin.train()
@@ -1013,9 +1015,9 @@ def test_training_linear_traces_inside_torch_compile(layout):
     compiled = torch.compile(step, fullgraph = True)
     try:
         for rows in (37, 64, 129, 500):
-            g = torch.Generator(device = "cuda").manual_seed(rows)
-            x = torch.randn(2, rows, 1024, device = "cuda", dtype = torch.bfloat16, generator = g)
-            dy = torch.randn(2, rows, 256, device = "cuda", dtype = torch.bfloat16, generator = g)
+            g = torch.Generator(device = DEVICE).manual_seed(rows)
+            x = torch.randn(2, rows, 1024, device = DEVICE, dtype = torch.bfloat16, generator = g)
+            dy = torch.randn(2, rows, 256, device = DEVICE, dtype = torch.bfloat16, generator = g)
             xe = x.clone().requires_grad_(True)
             ye = step(xe)
             ye.backward(dy)

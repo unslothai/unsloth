@@ -113,6 +113,19 @@ def has_real_rocm() -> bool:
     return has_real_cuda() and not has_real_nvidia()
 
 
+def has_native_bf16() -> bool:
+    """bf16 in hardware on the Unsloth accelerator: on the torch.cuda family sm_80+ (ROCm reports
+    its gfx major), elsewhere what the device module says."""
+    if not has_real_unsloth_accelerator():
+        return False
+    import torch
+
+    if has_real_cuda():
+        return torch.cuda.get_device_capability()[0] >= 8
+    probe = getattr(device_module(), "is_bf16_supported", None)
+    return bool(probe()) if probe is not None else True
+
+
 def device_module():
     """The torch module for unsloth_device_type() (torch.cuda, torch.xpu, torch.npu, ...)."""
     import torch
