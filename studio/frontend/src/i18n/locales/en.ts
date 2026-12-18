@@ -2072,6 +2072,14 @@ export const en = {
           label: "Dictation",
           description: "Start or stop dictating into the composer",
         },
+        readLastReplyAloud: {
+          label: "Read last reply aloud",
+          description: "Read the latest reply aloud, or stop reading",
+        },
+        toggleAutoReadAloud: {
+          label: "Automatic read aloud",
+          description: "Turn reading each reply aloud on or off",
+        },
         attachFiles: {
           label: "Attach photos and files",
           description: "Add an attachment to the composer",
@@ -7909,6 +7917,9 @@ export const en = {
   },
   messageActions: {
     label: "Message actions",
+    autoReadOn: "Replies will be read aloud",
+    autoReadOff: "Replies will not be read aloud",
+    nothingToRead: "No reply to read aloud yet",
     copy: "Copy",
     edit: "Edit",
     editResponse: "Edit response",

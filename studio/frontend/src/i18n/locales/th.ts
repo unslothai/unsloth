@@ -2127,6 +2127,14 @@ export const th = {
           label: "ป้อนตามคำบอก",
           description: "เริ่มหรือหยุดการป้อนตามคำบอกลงในช่องเขียนข้อความ",
         },
+        readLastReplyAloud: {
+          label: "อ่านคำตอบล่าสุดออกเสียง",
+          description: "อ่านคำตอบล่าสุดออกเสียง หรือหยุดอ่าน",
+        },
+        toggleAutoReadAloud: {
+          label: "อ่านออกเสียงอัตโนมัติ",
+          description: "เปิดหรือปิดการอ่านออกเสียงทุกคำตอบ",
+        },
         attachFiles: {
           label: "แนบรูปภาพและไฟล์",
           description: "เพิ่มไฟล์แนบลงในช่องเขียนข้อความ",
@@ -7965,6 +7973,9 @@ export const th = {
   },
   messageActions: {
     label: "การดำเนินการกับข้อความ",
+    autoReadOn: "จะอ่านคำตอบออกเสียง",
+    autoReadOff: "จะไม่อ่านคำตอบออกเสียง",
+    nothingToRead: "ยังไม่มีคำตอบให้อ่าน",
     copy: "คัดลอก",
     edit: "แก้ไข",
     editResponse: "แก้ไขคำตอบ",

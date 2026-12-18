@@ -2204,6 +2204,14 @@ export const vi = {
           label: "Đọc chính tả",
           description: "Bắt đầu hoặc dừng đọc chính tả vào khung soạn thảo",
         },
+        readLastReplyAloud: {
+          label: "Đọc to câu trả lời gần nhất",
+          description: "Đọc to câu trả lời mới nhất, hoặc dừng đọc",
+        },
+        toggleAutoReadAloud: {
+          label: "Tự động đọc to",
+          description: "Bật hoặc tắt đọc to từng câu trả lời",
+        },
         attachFiles: {
           label: "Đính kèm ảnh và tệp",
           description: "Thêm tệp đính kèm vào khung soạn thảo",
@@ -8257,6 +8265,9 @@ export const vi = {
   },
   messageActions: {
     label: "Thao tác với tin nhắn",
+    autoReadOn: "Câu trả lời sẽ được đọc to",
+    autoReadOff: "Câu trả lời sẽ không được đọc to",
+    nothingToRead: "Chưa có câu trả lời nào để đọc",
     copy: "Sao chép",
     edit: "Chỉnh sửa",
     editResponse: "Sửa câu trả lời",

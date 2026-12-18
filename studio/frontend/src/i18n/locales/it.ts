@@ -1866,6 +1866,14 @@ export const it = {
           label: "Dettatura",
           description: "Avvia o interrompi la dettatura nell’editor",
         },
+        readLastReplyAloud: {
+          label: "Leggi ad alta voce l'ultima risposta",
+          description: "Legge ad alta voce la risposta più recente o interrompe la lettura",
+        },
+        toggleAutoReadAloud: {
+          label: "Lettura automatica ad alta voce",
+          description: "Attiva o disattiva la lettura ad alta voce di ogni risposta",
+        },
         attachFiles: {
           label: "Allega foto e file",
           description: "Aggiungi un allegato all’editor",
@@ -7935,6 +7943,9 @@ export const it = {
   },
   messageActions: {
     label: "Azioni del messaggio",
+    autoReadOn: "Le risposte verranno lette ad alta voce",
+    autoReadOff: "Le risposte non verranno lette ad alta voce",
+    nothingToRead: "Ancora nessuna risposta da leggere",
     copy: "Copia",
     edit: "Modifica",
     editResponse: "Modifica risposta",

@@ -2190,6 +2190,14 @@ export const fa = {
           label: "دیکته",
           description: "شروع یا توقف دیکته در کادر نوشتن",
         },
+        readLastReplyAloud: {
+          label: "خواندن آخرین پاسخ با صدای بلند",
+          description: "خواندن تازه‌ترین پاسخ با صدای بلند، یا توقف خواندن",
+        },
+        toggleAutoReadAloud: {
+          label: "خواندن خودکار با صدای بلند",
+          description: "روشن یا خاموش کردن خواندن هر پاسخ با صدای بلند",
+        },
         attachFiles: {
           label: "پیوست عکس‌ها و فایل‌ها",
           description: "افزودن پیوست به کادر نوشتن",
@@ -8228,6 +8236,9 @@ export const fa = {
   },
   messageActions: {
     label: "کنش‌های پیام",
+    autoReadOn: "پاسخ‌ها با صدای بلند خوانده می‌شوند",
+    autoReadOff: "پاسخ‌ها با صدای بلند خوانده نمی‌شوند",
+    nothingToRead: "هنوز پاسخی برای خواندن نیست",
     copy: "کپی",
     edit: "ویرایش",
     editResponse: "ویرایش پاسخ",

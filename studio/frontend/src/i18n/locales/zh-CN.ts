@@ -2050,6 +2050,14 @@ export const zhCN = {
           label: "语音输入",
           description: "开始或停止在输入框中语音输入",
         },
+        readLastReplyAloud: {
+          label: "朗读最新回复",
+          description: "朗读最新的回复，或停止朗读",
+        },
+        toggleAutoReadAloud: {
+          label: "自动朗读",
+          description: "开启或关闭每条回复的朗读",
+        },
         attachFiles: {
           label: "添加照片和文件",
           description: "为输入框添加附件",
@@ -7697,6 +7705,9 @@ export const zhCN = {
   },
   messageActions: {
     label: "消息操作",
+    autoReadOn: "将朗读回复",
+    autoReadOff: "不再朗读回复",
+    nothingToRead: "还没有可朗读的回复",
     copy: "复制",
     edit: "编辑",
     editResponse: "编辑回复",

@@ -2054,6 +2054,14 @@ export const ja = {
           label: "音声入力",
           description: "入力欄への音声入力を開始または停止します",
         },
+        readLastReplyAloud: {
+          label: "最後の返信を読み上げ",
+          description: "最新の返信を読み上げるか、読み上げを停止します",
+        },
+        toggleAutoReadAloud: {
+          label: "自動読み上げ",
+          description: "各返信の読み上げをオンまたはオフにします",
+        },
         attachFiles: {
           label: "写真とファイルを添付",
           description: "入力欄に添付ファイルを追加します",
@@ -7761,6 +7769,9 @@ export const ja = {
   },
   messageActions: {
     label: "メッセージの操作",
+    autoReadOn: "返信を読み上げます",
+    autoReadOff: "返信を読み上げません",
+    nothingToRead: "読み上げる返信はまだありません",
     copy: "コピー",
     edit: "編集",
     editResponse: "応答を編集",

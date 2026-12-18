@@ -2214,6 +2214,14 @@ export const pl = {
           label: "Dyktowanie",
           description: "Rozpocznij lub zatrzymaj dyktowanie do pola wiadomości",
         },
+        readLastReplyAloud: {
+          label: "Odczytaj ostatnią odpowiedź",
+          description: "Odczytuje na głos najnowszą odpowiedź lub zatrzymuje czytanie",
+        },
+        toggleAutoReadAloud: {
+          label: "Automatyczne czytanie na głos",
+          description: "Włącza lub wyłącza czytanie na głos każdej odpowiedzi",
+        },
         attachFiles: {
           label: "Załącz zdjęcia i pliki",
           description: "Dodaj załącznik do pola wiadomości",
@@ -8315,6 +8323,9 @@ export const pl = {
   },
   messageActions: {
     label: "Działania na wiadomości",
+    autoReadOn: "Odpowiedzi będą czytane na głos",
+    autoReadOff: "Odpowiedzi nie będą czytane na głos",
+    nothingToRead: "Nie ma jeszcze odpowiedzi do odczytania",
     copy: "Kopiuj",
     edit: "Edytuj",
     editResponse: "Edytuj odpowiedź",

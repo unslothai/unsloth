@@ -2199,6 +2199,14 @@ export const tr = {
           label: "Dikte",
           description: "Yazma alanına dikte etmeyi başlatın veya durdurun",
         },
+        readLastReplyAloud: {
+          label: "Son yanıtı sesli oku",
+          description: "En yeni yanıtı sesli okur veya okumayı durdurur",
+        },
+        toggleAutoReadAloud: {
+          label: "Otomatik sesli okuma",
+          description: "Her yanıtın sesli okunmasını açar veya kapatır",
+        },
         attachFiles: {
           label: "Fotoğraf ve dosya ekle",
           description: "Yazma alanına bir ek ekleyin",
@@ -8256,6 +8264,9 @@ export const tr = {
   },
   messageActions: {
     label: "Mesaj işlemleri",
+    autoReadOn: "Yanıtlar sesli okunacak",
+    autoReadOff: "Yanıtlar sesli okunmayacak",
+    nothingToRead: "Henüz okunacak bir yanıt yok",
     copy: "Kopyala",
     edit: "Düzenle",
     editResponse: "Yanıtı düzenle",

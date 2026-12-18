@@ -2069,6 +2069,14 @@ export const ptBR = {
           label: "Ditado",
           description: "Iniciar ou parar o ditado no compositor",
         },
+        readLastReplyAloud: {
+          label: "Ler a última resposta em voz alta",
+          description: "Lê em voz alta a resposta mais recente ou para a leitura",
+        },
+        toggleAutoReadAloud: {
+          label: "Leitura automática em voz alta",
+          description: "Ativa ou desativa a leitura em voz alta de cada resposta",
+        },
         attachFiles: {
           label: "Anexar fotos e arquivos",
           description: "Adicionar um anexo ao compositor",
@@ -7890,6 +7898,9 @@ export const ptBR = {
   },
   messageActions: {
     label: "Ações da mensagem",
+    autoReadOn: "As respostas serão lidas em voz alta",
+    autoReadOff: "As respostas não serão lidas em voz alta",
+    nothingToRead: "Ainda não há resposta para ler",
     copy: "Copiar",
     edit: "Editar",
     editResponse: "Editar resposta",

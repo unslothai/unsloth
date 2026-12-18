@@ -410,6 +410,8 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.keyboardShortcuts.actions.openModelPicker.label",
     "settings.keyboardShortcuts.actions.openProjectPicker.label",
     "settings.keyboardShortcuts.actions.startDictation.label",
+    "settings.keyboardShortcuts.actions.readLastReplyAloud.label",
+    "settings.keyboardShortcuts.actions.toggleAutoReadAloud.label",
     "settings.keyboardShortcuts.actions.sendMessage.label",
     "settings.keyboardShortcuts.actions.queueMessage.label",
     "settings.keyboardShortcuts.actions.steerMessage.label",
