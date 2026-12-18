@@ -10453,7 +10453,6 @@ def snapshot_residual_lora_init(model, init_lora_weights):
             module._unsloth_initial_lora = initial
             seen = True
     if seen:
-        # disable_adapter() then scores the initial model, not the residual base (_initial_lora_reference.py).
         from ._initial_lora_reference import mark_snapshot
         mark_snapshot()
     if init_lora_weights in CONVERT_ON_SAVE_LORA_WEIGHTS:

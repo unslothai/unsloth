@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A LoRA init that rewrites the base weights (PiSSA, OLoRA, CorDA, LoftQ, LoRA-GA) leaves W_res = W - s * B0 @ A0
-in the base layer, so ``disable_adapter()`` scores the residual, a model that never existed. GRPO / RLOO / DPO /
-KTO / Online DPO / distillation use ``disable_adapter()`` as the reference (Unsloth drops TRL's frozen "ref" adapter
-copy for vLLM LoRA sync and MoE target_parameters). Inside ``disable_adapter()`` the layers holding an
-``_unsloth_initial_lora`` snapshot are re-enabled with the snapshot factors swapped in (W_res + s * B0 @ A0, the
-initial model, which is also what TRL's "ref" copy computes), their LoRA dropout off; the trained Parameters are put
-back on exit. No in-place write, so a pending backward of an earlier policy forward is untouched.
-A zero init (no snapshot) never enters here. UNSLOTH_REF_INITIAL_LORA=0 restores the plain adapters-off reference."""
+"""Inside disable_adapter(), rebind (never write in place) snapshot factors so W_res + s * B0 @ A0 is the reference."""
 
 import contextlib
 import os
@@ -18,7 +11,6 @@ import torch
 
 __all__ = ["mark_snapshot", "swap_in_initial_lora", "wanted"]
 
-# Bumped whenever any model gets a snapshot: False means no residual init in this process, so nothing to do.
 _GENERATION = [0]
 _PLANS = weakref.WeakKeyDictionary()
 _WARNED = set()
@@ -38,7 +30,6 @@ def _sharded(model, modules):
         name = type(m).__name__
         if name == "FullyShardedDataParallel" or name.startswith("FSDP"):
             return True
-    # ZeRO-3 / DTensor sharding is model wide: one snapshot layer tells.
     return any(
         hasattr(p, "ds_id") or type(p).__name__ == "DTensor" for p in modules[0].parameters()
     )
@@ -73,16 +64,15 @@ def _warn_once(reason):
 
 @contextlib.contextmanager
 def swap_in_initial_lora(model):
-    """Call inside disable_adapter(): re-enables the snapshot layers with their initial factors, then undoes it."""
     from unsloth.models._utils import _lora_factors
 
     modules = _plan(model)
     if modules is None:
         _warn_once("FSDP / DeepSpeed ZeRO-3 sharded parameters are not supported")
         modules = ()
-    swapped = []  # (holder, attr, original Parameter)
-    enabled = []  # layers re-enabled here
-    dropouts = []  # dropout modules put in eval mode here
+    swapped = []
+    enabled = []
+    dropouts = []
     try:
         for module in modules:
             initial = module._unsloth_initial_lora
@@ -102,7 +92,7 @@ def swap_in_initial_lora(model):
                 _warn_once("lora_bias is not supported")
                 continue
             if all(not initial[k][2] for k in active):
-                continue  # lora_alpha = 0: the base rewrite was a no-op
+                continue
             factors = [row for row in _lora_factors(module) if row[0] in active]
             for k, a, a_name, b, b_name in factors:
                 A0, B0, _ = initial[k]
