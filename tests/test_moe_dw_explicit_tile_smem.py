@@ -13,7 +13,7 @@ import types
 from pathlib import Path
 
 import pytest
-from real_accelerator import has_real_cuda, unsloth_device_type
+from real_accelerator import accel, has_real_cuda, unsloth_device_type
 from torch_version_tag import drop_rocm_tag
 
 DEVICE = unsloth_device_type()
@@ -128,12 +128,12 @@ def test_explicit_tile_launches_on_this_gpu(monkeypatch, gg):
     legacy = gg._grouped_gemm_dW_impl(X, dY, m_sizes, gather, topk, **kw)
     monkeypatch.delenv("UNSLOTH_MOE_DW_KERNEL")
     default = gg._grouped_gemm_dW_impl(X, dY, m_sizes, gather, topk, **kw)
-    torch.cuda.synchronize()
+    accel.synchronize()
     assert torch.equal(default, legacy)
     assert bool((default[1] == 0).all())
     acc = default.float()
     gg._grouped_gemm_dW_accumulate_impl(X, dY, m_sizes, gather, acc, topk, **kw)
-    torch.cuda.synchronize()
+    accel.synchronize()
     torch.testing.assert_close(acc, 2 * default.float(), rtol = 1e-2, atol = 1e-2)
 
 
@@ -210,6 +210,6 @@ def test_unpermuted_heuristic_tile_launches_on_this_gpu(gg):
     M, BN, BK, stages = HEURISTIC
     kw = dict(BLOCK_SIZE_M = M, BLOCK_SIZE_N = BN, BLOCK_SIZE_K = BK, num_warps = 8, num_stages = stages)
     out = gg._grouped_gemm_dW_impl(X, dY, m_sizes, gather, topk, **kw)
-    torch.cuda.synchronize()
+    accel.synchronize()
     ref = _ref(X, dY, m_sizes, E, N, K)
     assert ((out.double() - ref).norm() / ref.norm()) < 5e-3

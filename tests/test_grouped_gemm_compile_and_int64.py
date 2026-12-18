@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from real_accelerator import (
+    accel,
     has_real_cuda,
     unsloth_device_type,
 )  # tests/_shared, on sys.path via tests/conftest.py
@@ -105,7 +106,7 @@ def test_compiled_matches_eager_forward_and_backward():
 def test_weight_past_2_pow_31_elements_reads_the_right_expert():
     n_experts, N, K, tokens = 129, 4096, 4096, 256  # 129 * 4096 * 4096 > 2^31
     need = n_experts * N * K * 2 + (1 << 30)
-    if torch.accelerator.get_memory_info()[0] < need:
+    if accel.get_memory_info()[0] < need:
         pytest.skip(reason = f"needs {need / 2**30:.1f} GiB free for a > 2^31 element bf16 weight")
     torch.manual_seed(0)
     W = torch.empty(n_experts, N, K, device = DEVICE, dtype = torch.bfloat16)
@@ -121,4 +122,4 @@ def test_weight_past_2_pow_31_elements_reads_the_right_expert():
     ref = X.float() @ W[-1].float().T
     assert (y.float() - ref).abs().max().item() < 0.05 * ref.abs().max().item()
     del W
-    torch.accelerator.empty_cache()
+    accel.empty_cache()

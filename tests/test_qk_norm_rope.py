@@ -7,6 +7,7 @@ fast_rms_layernorm + fast_rope_embedding path and an fp64 reference."""
 import pytest
 import torch
 from real_accelerator import (
+    accel,
     has_real_nvidia,
     has_real_unsloth_accelerator,
     has_real_xpu,
@@ -247,12 +248,12 @@ def test_trainable_norm_fallback_reuses_grad_buffer():
     for fn in (flag_off, fast_qk_norm_rope, flag_off):
         for n in case[-1]:
             n.weight.grad = None
-        torch.accelerator.synchronize()
-        torch.accelerator.reset_peak_memory_stats()
-        start = torch.accelerator.memory_allocated()
+        accel.synchronize()
+        accel.reset_peak_memory_stats()
+        start = accel.memory_allocated()
         outs.append(_run(fn, *case, 128) + tuple(n.weight.grad.clone() for n in case[-1]))
-        torch.accelerator.synchronize()
-        peaks.append(torch.accelerator.max_memory_allocated() - start)
+        accel.synchronize()
+        peaks.append(accel.max_memory_allocated() - start)
     assert peaks[0] == peaks[2]
     assert peaks[1] <= peaks[0], peaks
     for x, y in zip(outs[0], outs[1]):
@@ -302,7 +303,7 @@ activity = getattr(torch.profiler.ProfilerActivity, DEVICE.upper())
 with torch.profiler.profile(activities = [activity]) as prof:
     out = model(input_ids = ids, labels = ids)
     out.loss.backward()
-    torch.accelerator.synchronize()
+    accel.synchronize()
 names = [e.key for e in prof.key_averages() for _ in range(e.count)]
 fwd = sum("_qk_norm_rope_forward" in n for n in names)
 bwd = sum("_qk_norm_rope_backward" in n for n in names)

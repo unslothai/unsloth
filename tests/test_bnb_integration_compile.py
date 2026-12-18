@@ -6,6 +6,7 @@
 import pytest
 import torch
 from real_accelerator import (
+    accel,
     device_graph,
     device_module,
     has_real_cuda,
@@ -247,13 +248,13 @@ def test_side_streams_never_share_the_scratch(path):
     X = torch.randn(64, 4096, dtype = torch.bfloat16, device = DEVICE)
     refs = [X @ F.dequantize_4bit(q, s).t() for q, s in ((q1, s1), (q2, s2))]
     outs = [None, None]
-    torch.accelerator.synchronize()
+    accel.synchronize()
     for _ in range(10):
         for i, (q, s) in enumerate(((q1, s1), (q2, s2))):
             with torch.Stream(DEVICE):
                 W = U.fast_dequantize(q, s, use_global_buffer = True)
                 outs[i] = X @ W.t()
-    torch.accelerator.synchronize()
+    accel.synchronize()
     for got, ref in zip(outs, refs):
         assert torch.equal(got, ref)
     assert not U._SCRATCH
@@ -280,21 +281,21 @@ def test_gemv_side_stream_and_cuda_graph(path):
     X = torch.randn(1, 1, 4096, dtype = torch.bfloat16, device = DEVICE)
     expected = U.fast_gemv(X, q, s)
     side = torch.Stream(DEVICE)
-    side.wait_stream(torch.accelerator.current_stream())
+    side.wait_stream(accel.current_stream())
     with side:
         x = X.clone() * 1
         results = [U.fast_gemv(x, q, s) for _ in range(10)]
         for _ in range(2):
             U.fast_gemv(x, q, s)
-    torch.accelerator.current_stream().wait_stream(side)
-    torch.accelerator.synchronize()
+    accel.current_stream().wait_stream(side)
+    accel.synchronize()
     assert all(torch.equal(r, expected) for r in results)
     graph = _graph()
     with device_module().graph(graph):
         static_out = U.fast_gemv(x, q, s)
     x.copy_(X * 2)
     graph.replay()
-    torch.accelerator.synchronize()
+    accel.synchronize()
     assert torch.equal(static_out, U.fast_gemv(X * 2, q, s))
 
 
@@ -364,12 +365,12 @@ def test_matmul_lora_cuda_graph_capture_and_replay(path):
     static_x = torch.randn(4, 512, dtype = torch.bfloat16, device = DEVICE)
 
     side = torch.Stream(DEVICE)
-    side.wait_stream(torch.accelerator.current_stream())
+    side.wait_stream(accel.current_stream())
     with side:
         for _ in range(3):
             U.matmul_lora(static_x, q1, s1, A, B, 2.0)
             U.matmul_lora(static_x, q2, s2, A, B, 2.0)
-    torch.accelerator.current_stream().wait_stream(side)
+    accel.current_stream().wait_stream(side)
 
     g1, g2 = _graph(), _graph()
     with device_module().graph(g1):
@@ -384,7 +385,7 @@ def test_matmul_lora_cuda_graph_capture_and_replay(path):
         big_q, big_s = _quantize((4096, 2048), torch.bfloat16, seed = 10 + seed)
         U.fast_dequantize(big_q, big_s, use_global_buffer = True)
         g2.replay()
-        torch.accelerator.synchronize()
+        accel.synchronize()
         assert torch.equal(static_y1, U.matmul_lora(static_x, q1, s1, A, B, 2.0))
         assert torch.equal(static_y2, U.matmul_lora(static_x, q2, s2, A, B, 2.0))
 
@@ -639,7 +640,7 @@ def test_eager_gemv_gate_off_takes_bitsandbytes(monkeypatch):
     q, s = _quantize((512, 256), torch.bfloat16)
     X = torch.randn(1, 1, 256, dtype = torch.bfloat16, device = DEVICE)
     stream = torch.Stream(DEVICE)
-    stream.wait_stream(torch.accelerator.current_stream())
+    stream.wait_stream(accel.current_stream())
     with stream:
         out = U.fast_gemv(X, q, s)
     stream.synchronize()
@@ -720,7 +721,7 @@ def test_decode_forward_ad_keeps_the_tangent(nf4_kernels, monkeypatch, rows, sup
     monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
     monkeypatch.setattr(U, "_BNB_GEMM_4BIT_DEVICE", {})
     monkeypatch.setattr(U, "_BNB_GEMM_4BIT_DTYPES", U._BNB_GEMM_4BIT_DTYPES)
-    monkeypatch.setitem(U._GEMV_ROWS_CAP, torch.accelerator.current_device_index(), 4)
+    monkeypatch.setitem(U._GEMV_ROWS_CAP, accel.current_device_index(), 4)
     monkeypatch.setattr(U, "_TRITON_GEMV_EAGER", True)
     x = torch.randn(rows, 1, 256, dtype = torch.float16, device = DEVICE)
     tangent = torch.randn_like(x)

@@ -49,3 +49,28 @@ def test_feature_helpers_answer_on_the_device():
     assert graph is None or type(graph).__module__.startswith("torch")
     backend = ra.device_collective_backend()
     assert backend is None or isinstance(backend, str)
+
+
+def test_accel_prefers_torch_accelerator(monkeypatch):
+    import torch
+
+    marker = object()
+    monkeypatch.setattr(
+        torch, "accelerator", type("A", (), {"synchronize": marker})(), raising = False
+    )
+    assert ra.accel.synchronize is marker
+
+
+def test_accel_falls_back_to_the_device_module_on_older_torch(monkeypatch):
+    import types
+
+    import torch
+
+    module = types.SimpleNamespace(
+        synchronize = object(), current_device = object(), mem_get_info = object()
+    )
+    monkeypatch.delattr(torch, "accelerator", raising = False)
+    monkeypatch.setattr(ra, "device_module", lambda: module)
+    assert ra.accel.synchronize is module.synchronize
+    assert ra.accel.current_device_index is module.current_device
+    assert ra.accel.get_memory_info is module.mem_get_info

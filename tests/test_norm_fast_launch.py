@@ -13,6 +13,7 @@ import torch
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent / "_shared"))
 from real_accelerator import (
+    accel,
     device_graph,
     device_module,
     has_real_cuda,
@@ -175,11 +176,11 @@ def test_cuda_graph_capture_replays(kind, width, gemma, train):
         _clear(weight, bias)
     static_x, static_dy = x.clone(), dy.clone()
     stream = torch.Stream(DEVICE)
-    stream.wait_stream(torch.accelerator.current_stream())
+    stream.wait_stream(accel.current_stream())
     with stream:
         _step(kind, gemma, static_x, weight, bias, static_dy)
         _clear(weight, bias)
-    torch.accelerator.current_stream().wait_stream(stream)
+    accel.current_stream().wait_stream(stream)
     graph = device_graph()
     if graph is None:
         pytest.skip("no graph capture on this accelerator")
@@ -190,7 +191,7 @@ def test_cuda_graph_capture_replays(kind, width, gemma, train):
         static_x.copy_(new_x)
         static_dy.copy_(new_dy)
         graph.replay()
-        torch.accelerator.synchronize()
+        accel.synchronize()
         _clear(weight, bias)
         ref = _step(kind, gemma, new_x, weight, bias, new_dy)
         _clear(weight, bias)
@@ -209,7 +210,7 @@ def test_launches_follow_the_current_stream(kind, width, gemma, train):
     _clear(weight, bias)
     side = torch.Stream(DEVICE)
     late_x = torch.zeros_like(x)
-    torch.accelerator.synchronize()
+    accel.synchronize()
     with side:
         # A launch on any other stream would read late_x before the copy lands.
         sleep = getattr(device_module(), "_sleep", None)
@@ -232,14 +233,14 @@ def test_launches_follow_the_current_stream(kind, width, gemma, train):
 def test_second_device_with_first_current(kind, width, gemma, train):
     weight, bias = _module(kind, width, train, device = "cuda:1")
     x, dy = _inputs(width, device = "cuda:1", seed = 5)
-    with torch.cuda.device(1):
+    with accel.device_index(1):
         ref = [t.clone() for t in _step(kind, gemma, x, weight, bias, dy)]
     _clear(weight, bias)
     for _ in range(2):  # the second call is the warm fast-launch one
-        with torch.cuda.device(0):
+        with accel.device_index(0):
             got = _step(kind, gemma, x, weight, bias, dy)
         _clear(weight, bias)
-        torch.cuda.synchronize(1)
+        accel.synchronize(1)
         for a, b in zip(ref, got):
             assert a.device == b.device and torch.equal(a, b)
 

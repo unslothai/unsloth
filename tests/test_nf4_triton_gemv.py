@@ -6,6 +6,7 @@
 import pytest
 import torch
 from real_accelerator import (
+    accel,
     device_module,
     has_real_cuda,
     has_real_unsloth_accelerator,
@@ -284,7 +285,7 @@ def test_one_row_into_a_taller_out_writes_only_that_row():
     X = torch.randn(1, 1, 4096, dtype = torch.bfloat16, device = DEVICE)
     tall = torch.zeros(4, 1, 1024, dtype = torch.bfloat16, device = DEVICE)
     gemv_nf4(X, *_args(q, s), out = tall)
-    torch.accelerator.synchronize()
+    accel.synchronize()
     assert torch.equal(tall[:1], gemv_nf4(X, *_args(q, s)))
     assert not tall[1:].any()
 
@@ -642,7 +643,7 @@ def test_the_bnb_gemm_runs_only_on_listed_archs_unless_forced(env, monkeypatch):
     proj = _linear4bit(1024, 4096, dtype = torch.float16)
     X = torch.randn(8, 4096, dtype = torch.float16, device = DEVICE)
     monkeypatch.delenv("UNSLOTH_BNB_GEMM_4BIT", raising = False)
-    listed = [utils._bnb_gemm_4bit_arch_ok(i) for i in range(torch.cuda.device_count())]
+    listed = [utils._bnb_gemm_4bit_arch_ok(i) for i in range(accel.device_count())]
     if env is not None:
         monkeypatch.setenv("UNSLOTH_BNB_GEMM_4BIT", env)
     with torch.no_grad():

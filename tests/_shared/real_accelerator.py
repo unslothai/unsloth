@@ -123,6 +123,32 @@ def device_module():
     return getattr(torch, device_type)
 
 
+# torch.accelerator names that torch.cuda / torch.xpu / torch.npu spell differently.
+_DEVICE_MODULE_NAMES = {
+    "current_device_index": "current_device",
+    "set_device_index": "set_device",
+    "device_index": "device",
+    "get_memory_info": "mem_get_info",
+}
+
+
+class _Accelerator:
+    """torch.accelerator on every torch Unsloth supports. A name resolves to torch.accelerator when
+    this torch has it (2.6 or later; the memory calls arrived later), else to device_module()."""
+
+    def __getattr__(self, name):
+        import torch
+
+        found = getattr(getattr(torch, "accelerator", None), name, None)
+        if found is not None:
+            return found
+        return getattr(device_module(), _DEVICE_MODULE_NAMES.get(name, name))
+
+
+# Tests write accel.synchronize(), accel.memory_allocated(), accel.device_index(1), ...
+accel = _Accelerator()
+
+
 def device_graph():
     """A capturable graph for the device (torch.cuda.CUDAGraph, torch.xpu.XPUGraph, ...), or None
     when its torch build has no graph capture."""

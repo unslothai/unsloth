@@ -311,6 +311,9 @@ def run_lora_case(path, arch, api, out_dir):
     params = [p for p in model.parameters() if p.requires_grad]
     opt = torch.optim.AdamW(params, lr = 1e-3)
     device = next(model.parameters()).device.type
+    # torch.accelerator when this torch has it (2.9 or later for memory stats), else the device module.
+    peak_bytes = getattr(getattr(torch, "accelerator", None), "max_memory_allocated", None)
+    peak_bytes = peak_bytes or getattr(torch, device).max_memory_allocated
     torch.manual_seed(0)
     ids = torch.randint(0, 1000, (2, 32), device = device)
     losses = []
@@ -349,7 +352,7 @@ def run_lora_case(path, arch, api, out_dir):
         "reload_max_abs": (got - want).abs().max().item(),
         "adapters_equal": trained.keys() == reloaded.keys()
         and all(torch.equal(trained[k], reloaded[k]) for k in trained),
-        "peak_gb": torch.accelerator.max_memory_allocated() / 2**30,
+        "peak_gb": peak_bytes() / 2**30,
     }
 
 

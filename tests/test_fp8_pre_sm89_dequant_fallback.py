@@ -8,6 +8,7 @@ import pytest
 import torch
 
 from real_accelerator import (  # noqa: E402
+    accel,
     has_real_cuda,
     has_real_unsloth_accelerator,
     unsloth_device_type,
@@ -229,13 +230,13 @@ def test_fallback_does_not_materialize_a_full_size_scale(monkeypatch):
 
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (8, 0))
     monkeypatch.setattr(fp8, "_DEQUANT_CHUNK_ELEMS", 1 << 20)
-    torch.cuda.synchronize()
-    torch.cuda.empty_cache()
-    torch.cuda.reset_peak_memory_stats()
-    before = torch.cuda.memory_allocated()
+    accel.synchronize()
+    accel.empty_cache()
+    accel.reset_peak_memory_stats()
+    before = accel.memory_allocated()
     out = fp8._blockwise_weight_dequant_any_shape(weight, scale, BLOCK, torch.bfloat16)
-    torch.cuda.synchronize()
-    peak = torch.cuda.max_memory_allocated() - before
+    accel.synchronize()
+    peak = accel.max_memory_allocated() - before
 
     assert out.shape == (m, n)
     # Unchunked is 10+ bytes/element; chunking stays near the 2-byte output.
@@ -274,7 +275,7 @@ def test_pre_sm89_forward_never_reaches_the_fp8_only_kernels(monkeypatch, weight
 
     out = fp8.FP8BlockQuantLinear.apply(X, weight, scale)
     out.float().pow(2).mean().backward()
-    torch.cuda.synchronize()
+    accel.synchronize()
 
     assert called == [], f"pre-sm89 forward reached fp8-only kernels: {called}"
     assert out.shape == (32, m) and torch.isfinite(out.float()).all()
@@ -373,7 +374,7 @@ def test_real_device_forward_matches_the_dequant_reference():
     scale.block_size = [bs, bs]
     X = torch.randn(16, k, device = DEVICE, dtype = torch.bfloat16) * 0.5
     out = fp8.FP8BlockQuantLinear.apply(X, weight, scale)
-    torch.accelerator.synchronize()
+    accel.synchronize()
     full_scale = scale.repeat_interleave(bs, 0).repeat_interleave(bs, 1)
     ref = X.float() @ (weight.float() * full_scale).t()
     rel = (out.float() - ref).norm() / ref.norm()

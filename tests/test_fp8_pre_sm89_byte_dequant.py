@@ -11,6 +11,7 @@ import pytest
 import torch
 
 from real_accelerator import (
+    accel,
     has_real_cuda,
     has_real_unsloth_accelerator,
     unsloth_device_type,
@@ -153,12 +154,12 @@ def test_real_shapes_and_peak_memory(pre_sm89, shape):
     s = _scale(m, n, [128, 128], torch.float32, DEVICE)
     ref = fp8._torch_blockwise_dequant(w, s, [128, 128], torch.bfloat16)
     del_ref_bytes = ref.numel() * ref.element_size()
-    torch.accelerator.synchronize()
-    torch.accelerator.reset_peak_memory_stats()
-    before = torch.accelerator.memory_allocated()
+    accel.synchronize()
+    accel.reset_peak_memory_stats()
+    before = accel.memory_allocated()
     out = fp8._blockwise_weight_dequant_any_shape(w, s, [128, 128], torch.bfloat16)
-    torch.accelerator.synchronize()
-    peak = torch.accelerator.max_memory_allocated() - before
+    accel.synchronize()
+    peak = accel.max_memory_allocated() - before
     _same_bits(out, ref)
     # Only the output is allocated (the chunked fallback adds float32 scratch on top).
     assert peak <= del_ref_bytes + (1 << 20), peak
@@ -418,7 +419,7 @@ def test_cpu_keeps_torch_path(monkeypatch):
 def test_past_int32_offsets(pre_sm89):
     # 2**31 + 128 * 512 elements: int32 offsets would wrap; spot-check the last rows against the torch loop.
     m, n = (2**31) // 4096 + 128, 4096
-    if torch.accelerator.get_memory_info()[0] < 8 * 1024**3:
+    if accel.get_memory_info()[0] < 8 * 1024**3:
         pytest.skip("needs 8 GB free GPU memory")
     w = (
         torch.empty(m, n, dtype = torch.uint8, device = DEVICE)
