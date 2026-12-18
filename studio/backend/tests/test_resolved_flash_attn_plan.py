@@ -356,9 +356,11 @@ class TestTheDowngradesRePlanTheAttention:
                     ):
                         continue
                     checked += 1
+                    # Same block, any later statement: bookkeeping such as the
+                    # drop reason or the extras strip may sit between the two.
                     following = [
                         getattr(getattr(later, "targets", [None])[0], "id", None)
-                        for later in block[index + 1 : index + 4]
+                        for later in block[index + 1 :]
                         if isinstance(later, ast.Assign)
                     ]
                     assert "planned_flash_attn" in following, (
