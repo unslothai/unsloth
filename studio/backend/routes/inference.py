@@ -33317,10 +33317,22 @@ def _clip_turn_tool_results(
     return True
 
 
-def _sent_recall_tokens(conversation: list[dict], thread_id: Optional[str], count) -> int:
-    from core.inference.llama_cpp import _with_sent_recall
-    resent = _with_sent_recall(conversation, thread_id)
-    return count(resent) if resent is not conversation else 0
+def _sent_recall(
+    conversation: list[dict], thread_id: Optional[str], count
+) -> tuple[int, bool, int]:
+    from core.inference.llama_cpp import _sent_recall_blocks
+    from core.inference.tools import _last_user_text
+
+    resent, kept_cost = _sent_recall_blocks(conversation, thread_id)
+    if resent is conversation:
+        return 0, False, 0
+    newest = next(
+        (i for i in range(len(conversation) - 1, -1, -1) if conversation[i].get("role") == "user"),
+        None,
+    )
+    if newest is None or not _last_user_text(conversation):
+        return count(resent), True, kept_cost
+    return count(resent), resent[newest] is not conversation[newest], kept_cost
 
 
 def _fresh_recall_floor() -> int:
@@ -33330,11 +33342,11 @@ def _fresh_recall_floor() -> int:
     )
 
 
-def _recall_needs_compaction(sent: int, plain: int, target: int, offered: bool) -> bool:
+def _recall_needs_compaction(sent: int, kept_cost: int, target: int, looks_up: bool) -> bool:
     from core.inference.llama_cpp import _kept_recall_cap
-    if not sent or offered:
+    if not sent or not looks_up:
         return sent > target
-    return min(target - sent, _kept_recall_cap() - (sent - plain)) < _fresh_recall_floor()
+    return min(target - sent, _kept_recall_cap() - kept_cost) < _fresh_recall_floor()
 
 
 def _recall_budgets(
@@ -33387,12 +33399,14 @@ def _fit_external_context(
     count_tokens: Optional[Callable[[list[dict]], int]] = None,
     unsummarised: Optional[list[dict]] = None,
     summary_covered: int = 0,
+    refits: Optional[dict] = None,
 ) -> tuple[list[dict], Optional[dict], Optional[int]]:
     """``branch`` is the client's request when ``messages`` is a tool loop's conversation: recall
     queries the user's turn, not a controller re-prompt, and still filters on the loop's turns.
     ``can_reset`` lets the fit start a checkpoint epoch, which /compact needs; ``replays_manual``
     replays a /compact epoch on a request that may not start one. ``unsummarised`` is ``messages``
-    before a summary replaced its oldest turns, so those are archived and recalled too."""
+    before a summary replaced its oldest turns.
+    ``refits``: one request's recall-refit memory; later tool passes keep its cut, so dropped turns stay dropped."""
     from core.inference import cloud_compaction
     from core.inference.context_window import (
         _ATTACHMENT_FIT_MARGIN,
@@ -33498,28 +33512,58 @@ def _fit_external_context(
             **_compaction_fit_kwargs(policy, ratio),
         )
 
-    def resent_tokens(fitted: list[dict], truncation: Optional[dict]) -> int:
+    def resent(fitted: list[dict], truncation: Optional[dict]) -> tuple[int, bool, int]:
         if not (truncation and truncation.get("fits")):
-            return 0
-        return _sent_recall_tokens(fitted, str(thread_id) if thread_id else None, _count)
+            return 0, False, 0
+        return _sent_recall(fitted, str(thread_id) if thread_id else None, _count)
 
     # Keep sent blocks while they fit: dropping one makes the provider re-read everything after it.
     target = prompt_budget(context_length, max_tokens)
-    fitted, truncation = fit(sticky)
-    sent_tokens = resent_tokens(fitted, truncation)
+    remembered = bool(
+        refits
+        and sticky
+        and refits.get("sticky") == sticky
+        and not force_reset
+        and not sticky_manual
+    )
+    boundary = refits["cut"] if remembered else sticky
+    fitted, truncation = fit(boundary)
+    sent_tokens, skips_lookup, kept_cost = resent(fitted, truncation)
+
+    def looks_up(truncation) -> bool:
+        # Looks up without search_conversation, on an epoch's first turn, or on rolling fits (no epoch start).
+        return not recall_offered or bool((truncation or {}).get("checkpoint_started", True))
+
     if (
-        sticky
+        boundary
         and not sticky_manual
         and _recall_needs_compaction(
-            sent_tokens, (truncation or {}).get("prompt_tokens_after") or 0, target, recall_offered
+            sent_tokens,
+            kept_cost,
+            target,
+            looks_up(truncation) and not skips_lookup,
         )
     ):
         fitted, truncation = fit(0)
-        sent_tokens = resent_tokens(fitted, truncation)
-        if sent_tokens and not sticky_is_checkpoint:
-            # A fresh rolling fit can pick the very same cut when the plain turns are small.
-            fitted, truncation = fit(sticky + 1)
-            sent_tokens = resent_tokens(fitted, truncation)
+        reset = (truncation or {}).get("checkpoint") is True
+        dropped = int((truncation or {}).get("dropped_messages") or 0)
+        sent_tokens, _, _ = resent(fitted, truncation)
+        if sent_tokens and not reset and not sticky_is_checkpoint and dropped <= boundary:
+            fitted, truncation = fit(boundary + 1)
+            sent_tokens, _, _ = resent(fitted, truncation)
+        # A reset epoch is replayed from its own record; a rolling cut is saved with its turn.
+        if (
+            refits is not None
+            and sticky
+            and not reset
+            and not sticky_is_checkpoint
+            and truncation
+            and truncation.get("fits")
+        ):
+            refits.update(sticky = sticky, cut = int(truncation.get("dropped_messages") or 0))
+    elif remembered and truncation and truncation.get("fits"):
+        # A pass that overflowed on its own cut deeper: later passes must not come back above it.
+        refits["cut"] = max(boundary, int(truncation.get("dropped_messages") or 0))
     keep_sent = sent_tokens <= target
     if truncation and _records_boundary(truncation):
         # From the fit, not the recalled list: inline recall swaps the latest user dict and the
@@ -33548,7 +33592,7 @@ def _fit_external_context(
             query_messages = branch,
             thread_id = str(thread_id) if thread_id else None,
             style = "inline",
-            force_recall = not recall_offered or bool(truncation.get("checkpoint_started", True)),
+            force_recall = looks_up(truncation),
             recall_done = not truncation.get("fits", True),
             **_recall_budgets(
                 context_length,
@@ -33654,10 +33698,13 @@ def _plan_external_compaction(
     # Sent recall blocks go out again, so they count toward the next summary.
     over = False
     if plan.budget is not None:
-        sent_tokens = _sent_recall_tokens(plan.current, thread_id, count)
+        sent_tokens, skips_lookup, kept_cost = _sent_recall(plan.current, thread_id, count)
         plain = count(plan.current)
         over = plain > plan.budget or _recall_needs_compaction(
-            sent_tokens, plain, plan.budget, "search_conversation" in _catalog_names(tools)
+            sent_tokens,
+            kept_cost,
+            plan.budget,
+            "search_conversation" not in _catalog_names(tools) and not skips_lookup,
         )
     cut_off = force != "manual" and cloud_compaction.summary_was_cut_off(
         thread_id, payload.external_model or payload.model
@@ -33862,7 +33909,7 @@ async def _finish_external_compaction(
         # A replay recalls inline only without search_conversation (prefix-cache stability, #22817).
         recall_offered = tool_loop and "search_conversation" in _catalog_names(tools)
         room_for = plan.context_length or payload.context_window
-        sent_tokens = _sent_recall_tokens(current, thread_id, count)
+        sent_tokens, _, _ = await asyncio.to_thread(_sent_recall, current, thread_id, count)
         keep_sent = bool(room_for) and sent_tokens <= prompt_budget(room_for, max_tokens)
         recalled = await asyncio.to_thread(
             _archive_and_recall,
@@ -35004,6 +35051,7 @@ async def _proxy_to_external_provider(
 
     # Managed local engines keep the evicting fit, with its /compact checkpoint epochs.
     _checkpoint_pass: dict = {}
+    _recall_refits: dict = {}
     # Set when the server refused the recall tool: its turns are refit with inline recall.
     _recall_withdrawn = False
     _first_payload = _evicting_payload
@@ -35034,6 +35082,7 @@ async def _proxy_to_external_provider(
                 can_reset = (not _rolling_only and not _calls_disabled and _model_can_reset),
                 first_pass = first_pass,
                 replays_manual = not _rolling_only,
+                refits = _recall_refits,
             )
 
         refit = not later

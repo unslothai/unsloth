@@ -1853,15 +1853,17 @@ def _with_transcript_link(messages: list[dict], thread_id: Optional[str]) -> lis
     return compaction_transcript.link_in_block(messages, path) if path else messages
 
 
-def _with_sent_recall(conversation: list[dict], thread_id: Optional[str]) -> list[dict]:
-    """``conversation`` itself when no sent block applies: callers test identity."""
+def _sent_recall_blocks(
+    conversation: list[dict], thread_id: Optional[str]
+) -> tuple[list[dict], int]:
+    """Conversation with sent blocks (``conversation`` itself if none: callers test identity), and their cached cost."""
     if not thread_id or not _stored_recall_prefixes(thread_id):
-        return conversation
+        return conversation, 0
     try:
         from core.rag import conversation_archive
 
         if not conversation_archive.enabled():
-            return conversation
+            return conversation, 0
         # The blocks are keyed on the prompt with the transcript link `_archive_and_recall` adds.
         linked = (
             _with_transcript_link(conversation, thread_id)
@@ -1869,15 +1871,16 @@ def _with_sent_recall(conversation: list[dict], thread_id: Optional[str]) -> lis
             else conversation
         )
         _, keys, attached, blocks = _sticky_recall_state(thread_id, linked)
-        resent = conversation
+        resent, cost = conversation, 0
         for index, key in keys.items():
             if key in blocks and index not in attached and blocks[key].get("resend", True):
                 if resent is conversation:
-                    resent = list(conversation)
+                    resent = list(linked)
                 resent[index] = _prefix_user_text(resent[index], blocks[key]["prefix"])
-        return resent
+                cost += int(blocks[key].get("cost") or 0)
+        return resent, cost
     except Exception:  # noqa: BLE001
-        return conversation
+        return conversation, 0
 
 
 def _records_boundary(truncation: dict) -> bool:
@@ -2483,7 +2486,7 @@ def _archive_and_recall(
 ) -> dict:
     """Never raises: any failure falls back to the plain fitted messages. Recall runs at most once per request or refits stack recall blocks.
     ``query_messages`` is the client's transcript: a tool loop's live branch ends on its own notices, not the user's question.
-    ``keep_sent``: the caller priced sent blocks (`_with_sent_recall`); the budget is new room."""
+    ``keep_sent``: the caller priced sent blocks (`_sent_recall_blocks`); the budget is new room."""
     result = {
         "conversation": conversation,
         "events": [],
@@ -2630,20 +2633,23 @@ def _archive_and_recall(
                 kept[keys[index]] = block
             return found, kept, updated
 
-        found, kept, updated = assemble(blocks)
-        if (
-            not keep_sent
-            and blocks
-            and updated is not conversation
-            and count_tokens is not None
-            and budget > 0
-        ):
-            try:
-                over = count_tokens(updated) - count_tokens(conversation) > budget
-            except Exception:
-                over = False
-            if over:
-                found, kept, updated = assemble({})
+        from core.rag.retrieval import query_vector_memo
+
+        with query_vector_memo():
+            found, kept, updated = assemble(blocks)
+            if (
+                not keep_sent
+                and blocks
+                and updated is not conversation
+                and count_tokens is not None
+                and budget > 0
+            ):
+                try:
+                    over = count_tokens(updated) - count_tokens(conversation) > budget
+                except Exception:
+                    over = False
+                if over:
+                    found, kept, updated = assemble({})
         _remember_recall(thread_id, head, kept)
         result["conversation"] = updated
         if found is not None:
