@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Gemma / Gemma2 prefill final norm must scale by (1 + weight) in float32, as transformers does.
-
-The decode loops pass a float32 scratch buffer for 1 + weight. The final norm of a prefill passes
-none, and fast_rms_layernorm_inference_gemma then rounded 1 + weight to the bf16 / fp16 weight dtype.
-"""
+"""Gemma / Gemma2 prefill final norm (no float32 scratch) must scale by 1 + weight in float32."""
 
 from __future__ import annotations
 
