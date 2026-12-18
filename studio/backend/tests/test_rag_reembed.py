@@ -339,33 +339,46 @@ def test_web_ranking_pinned_before_a_switch_keeps_the_new_index(models, tmp_path
     assert hits[0].chunk_id == f"{fresh}:0"
 
 
-def test_a_re_upload_pinned_before_a_switch_keeps_the_re_embedded_copy(
-    models, tmp_path, monkeypatch
-):
+def test_a_re_upload_keeps_a_copy_re_embedded_before_it_replaces_it(models, tmp_path, monkeypatch):
     kb = store.kb_scope("K15")
+    monkeypatch.setattr(config, "CHUNK_TOKENS", 3)
+    original = _ingest(tmp_path, kb, "a.txt", "alpha bravo charlie\n\ndelta echo foxtrot")
     models["model"] = NEW
-    (tmp_path / "a.txt").write_text("alpha bravo", encoding = "utf-8")
-    current = ingestion.start_ingestion(
-        kb, None, None, "a.txt", str(tmp_path / "a.txt"), background = False
-    )[0]
-    models["model"] = OLD
-    real = embeddings.encode
+    (tmp_path / "b.txt").write_text("kilo lima mike", encoding = "utf-8")
+    ingestion.start_ingestion(kb, None, None, "b.txt", str(tmp_path / "b.txt"), background = False)
+    monkeypatch.setattr(config, "CHUNK_TOKENS", 512)  # the re-upload chunks differently
+    real_replace, events = ingestion._replace_old_document, []
 
-    def switch_back_mid_encode(texts, model_name, **kwargs):
-        if model_name == OLD:
-            models["model"] = NEW  # the copy being replaced is current again
-        return real(texts, model_name, **kwargs)
+    def re_embed_first(conn, replaces, keep_path, document_id):
+        # Re-embed rewrites the original after the re-upload's text-only write, before its replacement.
+        with _connect() as c:
+            stale, chunks = _row(original)
+            vectors = embeddings.encode([t for _, t in chunks], model_name = NEW)
+            assert store.replace_document_vectors(
+                c,
+                original,
+                stale,
+                [i for i, _ in chunks],
+                vectors,
+                embeddings.embedding_identity(NEW),
+                NEW,
+            )
+        return real_replace(conn, replaces, keep_path, document_id)
 
-    monkeypatch.setattr(embeddings, "encode", switch_back_mid_encode)
-    again = _ingest(tmp_path, kb, "a.txt", "alpha bravo")  # re-upload pinned to OLD
-    assert again != current
+    monkeypatch.setattr(ingestion, "_replace_old_document", re_embed_first)
+    monkeypatch.setattr(ingestion, "_emit", lambda job_id, event: events.append(event))
+    again = _ingest(tmp_path, kb, "a.txt", "alpha bravo charlie\n\ndelta echo foxtrot")
     with _connect() as c:
-        assert store.get_document(c, current) is None
-        assert rag_db.vec_table_dim(c) == WIDTHS[NEW]
-        hits = retrieval.retrieve_dense(c, kb, "alpha bravo", k = 5, model_name = NEW)
-    assert [h.chunk_id for h in hits] == [f"{again}:0"]
-    assert _row(again)[0] == embeddings.embedding_identity(NEW)
-    assert reembed.stale_counts() == {"documents": 0, "archived": 0}
+        assert store.get_document(c, original) is None
+        doc = store.get_document(c, again)
+        hits = retrieval.retrieve_dense(c, kb, "delta echo foxtrot", k = 5, model_name = NEW)
+    assert doc["embedding_model"] == embeddings.embedding_identity(NEW)
+    assert hits[0].chunk_id == f"{again}:1"
+    assert (
+        [e["num_chunks"] for e in events if e and e.get("type") == "complete"]
+        == [doc["num_chunks"]]
+        == [2]
+    )
 
 
 def _resize_attempt(old_model, identity = None):

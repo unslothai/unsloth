@@ -1138,62 +1138,66 @@ def _archive_groups(
                 # Widen here too, after the commit above, since widen carries its own: both occurrences can arrive in one compaction.
                 _widen_span(conn, scope, digest, span)
                 continue
-            if (
+            # This pass's vectors would be text-only: keep the copy, which may hold the selected
+            # model's, and only top up the occurrences it lacks.
+            keep_stale = bool(
                 stale is not None
                 and len(group_vectors)
                 and store.vectors_refused(conn, len(group_vectors[0]), model, identity)
-            ):
-                # This pass's vectors would be text-only: keep the copy, which may hold the selected model's.
+            )
+            if keep_stale:
                 if _write_lock:
                     conn.rollback()
-                continue
-            ordinal = None
-            archived_at = None
-            archived_rowid = None
-            if stale is not None:
-                # Replace stale copy, keeping position, timestamp and rowid (same-tick turns tie on created_at); NULL stays NULL or the oldest turn sorts last.
-                previous = store.document_rewrite_identity(conn, stale) or {}
-                ordinal = previous.get("archive_ordinal")
-                archived_at = previous.get("created_at")
-                archived_rowid = previous.get("rowid")
-                store.delete_document(conn, stale, commit = False)
             else:
-                # The nth copy of a repeated turn takes the nth occurrence's position.
-                ordinal = (
-                    seats[len(copies)]
-                    if seats and len(copies) < len(seats)
-                    else _fallback_ordinal(conn, scope, positions)
+                ordinal = None
+                archived_at = None
+                archived_rowid = None
+                if stale is not None:
+                    # Replace stale copy, keeping position, timestamp and rowid (same-tick turns tie on created_at); NULL stays NULL or the oldest turn sorts last.
+                    previous = store.document_rewrite_identity(conn, stale) or {}
+                    ordinal = previous.get("archive_ordinal")
+                    archived_at = previous.get("created_at")
+                    archived_rowid = previous.get("rowid")
+                    store.delete_document(conn, stale, commit = False)
+                else:
+                    # The nth copy of a repeated turn takes the nth occurrence's position.
+                    ordinal = (
+                        seats[len(copies)]
+                        if seats and len(copies) < len(seats)
+                        else _fallback_ordinal(conn, scope, positions)
+                    )
+                document_id = store.create_document(
+                    conn,
+                    scope = scope,
+                    thread_id = thread_id,
+                    filename = f"earlier turn ({roles})",
+                    sha256 = digest,
+                    status = "completed",
+                    embedding_model = identity,
+                    # Real transcript size so the branch check can bound its run exactly.
+                    archive_messages = span,
+                    # Allocated under the write lock in group_turns order, so it holds across epochs. Written unconditionally, so toggling ordering leaves no holes.
+                    archive_ordinal = ordinal,
+                    # Archive time, not row write time; None for a first-seen turn, which uses the clock.
+                    created_at = archived_at,
+                    # Likewise None for a first sighting: SQLite then assigns the next rowid.
+                    rowid = archived_rowid,
+                    commit = False,
                 )
-            document_id = store.create_document(
-                conn,
-                scope = scope,
-                thread_id = thread_id,
-                filename = f"earlier turn ({roles})",
-                sha256 = digest,
-                status = "completed",
-                embedding_model = identity,
-                # Real transcript size so the branch check can bound its run exactly.
-                archive_messages = span,
-                # Allocated under the write lock in group_turns order, so it holds across epochs. Written unconditionally, so toggling ordering leaves no holes.
-                archive_ordinal = ordinal,
-                # Archive time, not row write time; None for a first-seen turn, which uses the clock.
-                created_at = archived_at,
-                # Likewise None for a first sighting: SQLite then assigns the next rowid.
-                rowid = archived_rowid,
-                commit = False,
-            )
-            try:
-                store.add_chunks(conn, scope, document_id, chunks, group_vectors, model_name = model)
-                _retire_clipped_web_read(conn, scope, digest, legacy_hash, seats)
-            except Exception:
-                conn.rollback()
-                raise
-            # Surplus only, not a restamp (restamping would renumber a pre-column row). Runs after the new row exists, so the count is what the scope holds.
-            _retire_surplus(conn, scope, digest, seats)
-            if stale is not None:
-                _restamp(conn, scope, digest, seats, skip_null = True)
-            conn.commit()
-            written += 1
+                try:
+                    store.add_chunks(
+                        conn, scope, document_id, chunks, group_vectors, model_name = model
+                    )
+                    _retire_clipped_web_read(conn, scope, digest, legacy_hash, seats)
+                except Exception:
+                    conn.rollback()
+                    raise
+                # Surplus only, not a restamp (restamping would renumber a pre-column row). Runs after the new row exists, so the count is what the scope holds.
+                _retire_surplus(conn, scope, digest, seats)
+                if stale is not None:
+                    _restamp(conn, scope, digest, seats, skip_null = True)
+                conn.commit()
+                written += 1
             # Top up copies to budget (re-embed replaces, never adds). Only when the budget counts evicted occurrences; else it would copy a turn still in the prompt.
             while (
                 stale is not None

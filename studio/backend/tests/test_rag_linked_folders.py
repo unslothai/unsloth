@@ -381,6 +381,63 @@ def test_failed_replacement_commit_keeps_the_prior_snapshot_readable(
 
 
 @requires_sqlite_vec
+def test_an_older_rebuild_keeps_the_re_embedded_copy_of_an_unchanged_file(
+    rag_home, stub_embeddings
+):
+    """A rebuild copy whose vectors were refused must not replace a copy that has them."""
+    source, folder = _folder(rag_home)
+    path = source / "notes.txt"
+    path.write_text("first searchable text", encoding = "utf-8")
+    assert _run(folder["id"])["status"] == "completed"
+    with _connection() as conn:
+        current = store.get_document(conn, _mapping(folder)["document_id"])
+        # What an older rebuild leaves when its model was switched away: text rows only.
+        rebuilt = store.create_document(
+            conn,
+            scope = folder["scope"],
+            filename = "notes.txt",
+            sha256 = current["sha256"],
+            status = "completed",
+            embedding_model = "st:switched-away",
+            commit = False,
+        )
+        chunks = store.all_chunks_for_scope(conn, folder["scope"])
+        store.add_lexical_chunks(conn, folder["scope"], rebuilt, [_as_chunk(c) for c in chunks])
+        rag_db.mark_vectors_dropped(conn, rebuilt)
+        conn.commit()
+    stat = path.stat()
+    metadata = {
+        "path": str(path),
+        "size_bytes": stat.st_size,
+        "mtime_ns": stat.st_mtime_ns,
+        "device": stat.st_dev,
+        "inode": stat.st_ino,
+    }
+    folder_sync._install_mapping(folder, "notes.txt", metadata, rebuilt, current["sha256"])
+
+    assert _mapping(folder)["document_id"] == rebuilt
+    with _connection() as conn:
+        assert store.get_document(conn, current["id"]) is None
+        assert store.get_document(conn, rebuilt)["embedding_model"] == current["embedding_model"]
+        assert len(store.vec_rowids_by_document(conn, folder["scope"]).get(rebuilt, [])) == len(
+            chunks
+        )
+
+
+def _as_chunk(row):
+    from core.rag.chunking import Chunk
+    return Chunk(
+        text = row["text"],
+        token_count = row.get("token_count") or 1,
+        page_number = None,
+        source_page_index = None,
+        chunk_index = row["chunk_index"],
+        page_char_start = None,
+        page_char_end = None,
+    )
+
+
+@requires_sqlite_vec
 def test_failed_deletion_commit_keeps_the_snapshot_readable(rag_home, stub_embeddings, monkeypatch):
     """An auto_sync=0 folder may not reconcile again for a long time."""
     source, folder = _folder(rag_home)

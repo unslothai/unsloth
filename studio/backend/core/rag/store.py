@@ -901,6 +901,38 @@ def copy_document_index(
     return len(rows)
 
 
+def adopt_replaced_index(conn: sqlite3.Connection, source_id: str, target_id: str) -> int | None:
+    """Give ``target_id`` the index of ``source_id``, the copy it is about to replace, when only the source
+    can serve dense search: the target's vectors are missing (``VECTORS_DROPPED``, as after a write from a
+    switched-away model was refused) while the source, the same content, still has every vector in the
+    current table, for example because Re-embed rewrote it while the target indexed. Returns the chunks
+    adopted, else None. Uncommitted; call under the write lock that deletes the source."""
+    target, source = get_document(conn, target_id), get_document(conn, source_id)
+    if (
+        target is None
+        or source is None
+        or not (target.get("embedding_model") or "").startswith(rag_db.VECTORS_DROPPED)
+        or (source.get("embedding_model") or "").startswith(rag_db.VECTORS_DROPPED)
+        or source.get("status") != "completed"
+        or not source.get("num_chunks")
+        or source.get("sha256") != target.get("sha256")
+    ):
+        return None
+    conn.execute("SAVEPOINT adopt_replaced_index")
+    rag_db._delete_documents_chunks(conn, [target_id])
+    if copy_document_index(conn, source, target_id, target["scope"]) != source["num_chunks"]:
+        # The source lost vectors after all; the target keeps its text-only rows.
+        conn.execute("ROLLBACK TO adopt_replaced_index")
+        conn.execute("RELEASE adopt_replaced_index")
+        return None
+    conn.execute("RELEASE adopt_replaced_index")
+    conn.execute(
+        "UPDATE documents SET embedding_model=?, num_chunks=? WHERE id=?",
+        (source["embedding_model"], source["num_chunks"], target_id),
+    )
+    return source["num_chunks"]
+
+
 def copy_documents(
     conn: sqlite3.Connection,
     documents: list[tuple[dict, str | None]],

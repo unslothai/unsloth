@@ -1616,6 +1616,53 @@ def test_a_pass_pinned_before_a_switch_keeps_the_re_embedded_copy(conn, monkeypa
     assert conn.execute("SELECT COUNT(*) FROM chunks_vec").fetchone()[0] == len(chunk_ids)
 
 
+def test_a_pass_pinned_before_a_switch_still_archives_a_repeat(conn, monkeypatch):
+    """Keeping a re-embedded copy must not drop the repeat's other evicted occurrence."""
+    from core.rag import config, embeddings, store
+
+    real = embeddings.encode_with_identity
+    monkeypatch.setattr(
+        embeddings,
+        "encode_with_identity",
+        lambda texts, **kwargs: (real(texts, **kwargs)[0], "st:model-a"),
+    )
+    monkeypatch.setattr(embeddings, "embedding_identity", lambda *_a, **_k: "st:model-a")
+    monkeypatch.setattr(
+        config, "effective_embedding_model", lambda fresh = False: "model-b" if fresh else "model-a"
+    )
+    repeat = _turn("set ZQXVARA123 to 1", "ok")
+    middle = _turn("set ZQXVARA123 to 2", "ok")
+    tail = _turn("and now something else about ZQXVARA123", "fine")
+    _save_thread(THREAD, repeat + middle + list(repeat) + tail)
+    conversation_archive.archive_turns(THREAD, repeat + middle, live = list(repeat) + tail)
+    scope = store.conversation_archive_scope(THREAD)
+    first = conn.execute(
+        "SELECT id FROM documents WHERE scope=? AND archive_ordinal=0", (scope,)
+    ).fetchone()["id"]
+    chunk_ids = [
+        r["id"]
+        for r in conn.execute(
+            "SELECT id FROM chunks WHERE document_id=? ORDER BY chunk_index", (first,)
+        )
+    ]
+    # Re-embedded under model-b (48 wide) before the pass below, which pinned model-a, finishes.
+    vectors = [[1.0] + [0.0] * 47 for _ in chunk_ids]
+    assert store.replace_document_vectors(
+        conn, first, "st:model-a", chunk_ids, vectors, "st:model-b", "model-b"
+    )
+
+    conversation_archive.archive_turns(THREAD, list(repeat), live = tail)
+    rows = conn.execute(
+        "SELECT id, archive_ordinal, embedding_model FROM documents WHERE scope=? "
+        "ORDER BY archive_ordinal",
+        (scope,),
+    ).fetchall()
+    assert [r["archive_ordinal"] for r in rows] == [0, 1, 2]
+    assert (rows[0]["id"], rows[0]["embedding_model"]) == (first, "st:model-b")
+    assert rows[2]["embedding_model"] == rag_db.VECTORS_DROPPED + "st:model-a"
+    assert len(store.vec_rowids_by_document(conn, scope).get(first, [])) == len(chunk_ids)
+
+
 def test_a_first_compaction_embeds_its_turns_in_one_pass(conn, monkeypatch):
     """Embed a first compaction's turns in one pass; per-turn jobs serialise and delay the reply."""
     from core.rag import embeddings
