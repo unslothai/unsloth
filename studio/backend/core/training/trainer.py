@@ -6196,11 +6196,13 @@ class UnslothTrainer:
             self.trainer.add_callback(self._create_progress_callback())
             _drop_hf_stdout_callbacks(self.trainer)
 
+            # Unsloth's GRPOConfig raises the batch to num_generations when batch * grad_accum is not a multiple of it.
+            run_args = self.trainer.args
             total_steps = total_grpo_steps(
                 len(train_dataset),
-                config_args["num_generations"],
-                self.batch_size,
-                self.gradient_accumulation_steps,
+                run_args.num_generations,
+                run_args.per_device_train_batch_size,
+                run_args.gradient_accumulation_steps,
                 training_args.get("num_epochs", 1),
                 max_steps,
             )
