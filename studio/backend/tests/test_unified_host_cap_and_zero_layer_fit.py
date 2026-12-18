@@ -305,9 +305,7 @@ def test_a_vulkan_bios_carve_out_is_not_capped_by_os_ram(tmp_path, monkeypatch):
     box = dict(m.GFX1151, memory = [(0, CARVE_OUT_POOL, 0)], ram_gib = OS_AVAIL / 1024)
     cmd, fit_target = _plan(tmp_path, monkeypatch, box, OS_AVAIL)
     margin = lc._unified_fit_margin_mib(CARVE_OUT_POOL, env = {})
-    # The fitter may fill the carve-out plus what available RAM backs, less the host side and margin.
     assert fit_target == pytest.approx(margin + OS_RAM - (OS_AVAIL - 2560), abs = 1)
-    # The Auto budget takes the same credit; without it the context stops at 171008.
     assert cmd[cmd.index("-c") + 1] == "1048576"
 
 
