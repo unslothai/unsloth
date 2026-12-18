@@ -1178,6 +1178,9 @@ class _MarkdownRenderer(HTMLParser):
 
         # open non-void tags plus hidden-start indices, so an omitted </p>/</li> cannot leave the renderer stuck hidden
         self._open_tags: list[str] = []
+        # a serial per open tag, so two scope elements can tell whether they share a parent element
+        self._open_serials: list[int] = []
+        self._next_serial: int = 0
         # tag indices in _open_tags keep scoped end-tag recovery at constant time
         self._open_at: dict[str, list[int]] = {}
         # zero avoids scanning when no tags can close implicitly
@@ -1198,9 +1201,6 @@ class _MarkdownRenderer(HTMLParser):
         self.scope_heading_prose: list[int] = []
         self.scope_signatures: list[tuple] = []
         self._scope_sig: tuple = ()
-        self._scope_at: int = -1
-        self._scope_gap_min: int = -1
-        self._scope_parent: int = 0
         # Open-tag indices of headings, unwound with _hidden_marks.
         self._heading_marks: list[int] = []
 
@@ -1639,7 +1639,7 @@ class _MarkdownRenderer(HTMLParser):
             if name in _IMPLICIT_CLOSERS:
                 self._closable_open -= 1
         del self._open_tags[index:]
-        self._scope_gap_min = min(self._scope_gap_min, index)
+        del self._open_serials[index:]
         # discard <sup> frames whose ancestor closed to avoid filling the depth cap
         while self._sup_starts and self._sup_starts[-1][0] >= index:
             self._sup_starts.pop()
@@ -1846,6 +1846,8 @@ class _MarkdownRenderer(HTMLParser):
             if tag in _INDEXED_OPEN_TAGS:
                 self._open_at.setdefault(tag, []).append(len(self._open_tags))
             self._open_tags.append(tag)
+            self._open_serials.append(self._next_serial)
+            self._next_serial += 1
             if tag in _IMPLICIT_CLOSERS:
                 self._closable_open += 1
             if hidden:
@@ -1891,11 +1893,8 @@ class _MarkdownRenderer(HTMLParser):
                 self.scope_starts.append(self.getpos())
                 self._seg_dropped_start = self._dropped_chars
                 self._seg_heading_texts = []
-                at = len(self._open_tags) - 1
-                if at != self._scope_at or self._scope_gap_min < at:
-                    self._scope_parent += 1
-                self._scope_sig = (_scope_signature(attr_dict), self._scope_parent)
-                self._scope_at = self._scope_gap_min = at
+                parent = self._open_serials[-2] if len(self._open_serials) > 1 else -1
+                self._scope_sig = (_scope_signature(attr_dict), parent, _is_post_markup(attr_dict))
             self._scope_depth += 1
         if self._hidden_marks:
             return False
@@ -2672,6 +2671,25 @@ class _MarkdownRenderer(HTMLParser):
             self._scope_depth = 0
 
 
+# schema.org types and props, and class words, that forums and comment sections put on each post
+_POST_ITEMTYPES = frozenset({"comment", "discussionforumposting", "answer", "question"})
+_POST_ITEMPROPS = frozenset({"comment", "answer", "suggestedanswer", "acceptedanswer"})
+_POST_CLASS_WORDS = frozenset({"message", "comment", "reply", "answer"})
+_CLASS_WORD = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
+
+
+def _is_post_markup(attrs: dict) -> bool:
+    """whether a scope element is marked up as one post of a thread; a shared class alone also fits story cards"""
+    itemtype = (attrs.get("itemtype") or "").rstrip("/").rpartition("/")[2]
+    if itemtype.casefold() in _POST_ITEMTYPES:
+        return True
+    if not _POST_ITEMPROPS.isdisjoint((attrs.get("itemprop") or "").casefold().split()):
+        return True
+    # message--post, CommentPost and post-reply all name a post by one of their words
+    words = _CLASS_WORD.findall(attrs.get("class") or "")
+    return not _POST_CLASS_WORDS.isdisjoint(word.casefold() for word in words)
+
+
 def _scope_signature(attrs: dict) -> tuple:
     return (
         tuple(sorted((attrs.get("class") or "").split())),
@@ -2951,31 +2969,46 @@ def _select_main_scope_render(
 
 
 def _thread_posts(segments: list, best_at: int) -> list:
-    """the selected article and every sibling post of its thread, in page order, without repeated copies"""
+    """the selected article and every post of its thread, in page order, without repeated copies"""
     best = next(seg for seg in segments if seg[5] == best_at)
     posts = []
     seen = set()
     for seg in segments:
         if seg is not best and not _same_thread(best, seg):
             continue
-        # link targets differ between copies of one story (tracking parameters)
-        text = _LINK_DESTINATION.sub("]", seg[3])
+        text = _untracked_links(seg[3])
         if text not in seen:
             seen.add(text)
             posts.append(seg)
+    # one other post with real text makes a thread; after that a short reply is a post too
+    if not any(post is not best and post[1] >= _MIN_THREAD_POST_CHARS for post in posts):
+        return []
     return posts
 
 
 def _same_thread(best: tuple, other: tuple) -> bool:
-    (_, _, _, _, (shape0, parent0), _, _) = best
-    (_, prose1, _, _, (shape1, parent1), _, _) = other
+    (_, _, _, _, (shape0, parent0, post0), _, _) = best
+    (_, _, _, _, (shape1, parent1, post1), _, _) = other
     return (
-        parent0 == parent1
-        and prose1 >= _MIN_THREAD_POST_CHARS
+        post0
+        and post1
+        and parent0 == parent1
         # posts share a class and per-post metadata (itemtype or data-* names); a reused class alone is a card
         and not set(shape0[0]).isdisjoint(shape1[0])
         and any(part and part == other for part, other in zip(shape0[1:], shape1[1:]))
     )
+
+
+def _untracked_links(text: str) -> str:
+    """copies of one story differ only in tracking parameters; any other link target tells posts apart"""
+    return _LINK_DESTINATION.sub(lambda m: "](" + _untracked(m.group(1)) + ")", text)
+
+
+def _untracked(target: str) -> str:
+    target, hash_mark, fragment = target.partition("#")
+    base, _, query = target.partition("?")
+    kept = [part for part in query.split("&") if part and not _TRACKING_PARAM.match(part)]
+    return base + ("?" + "&".join(kept) if kept else "") + hash_mark + fragment
 
 
 _H1_LINE = re.compile(r"\[?#[ \t]+\S")
@@ -3166,8 +3199,10 @@ def _destination_ends(line: str) -> dict:
 # Scoped conversions shorter than this are rejected as main content, e.g. an empty article stub
 _MIN_MAIN_CONTENT_CHARS = 200
 _MIN_THREAD_POST_CHARS = 40
-# link targets differ between copies of one story (tracking parameters), so duplicates compare without them
-_LINK_DESTINATION = re.compile(r"\]\([^()\n]*\)")
+_LINK_DESTINATION = re.compile(r"\]\(([^()\n]*)\)")
+_TRACKING_PARAM = re.compile(
+    r"(?:utm\w*|fbclid|gclid|dclid|msclkid|mc_cid|mc_eid|ref|ref_src)=", re.I
+)
 # absent text = no such tag can tokenize, so that scope finds nothing and its pass is skipped
 _ARTICLE_START = re.compile(r"<article", re.IGNORECASE)
 _MAIN_START = re.compile(r"<main", re.IGNORECASE)

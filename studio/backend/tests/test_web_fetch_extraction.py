@@ -2624,6 +2624,7 @@ def test_thread_whose_longest_post_is_a_reply_keeps_the_question(wrap_main):
     out = html_to_markdown(_thread_page(posts, wrap_main), main_content = True)
     assert out.index("How do I pass a GPU through") < out.index("Bind the card to vfio-pci")
     assert out.index("Bind the card to vfio-pci") < out.index("Thanks, that worked for me.")
+    assert out.index("Thanks, that worked for me.") < out.index("Same fix here, confirmed.")
     assert "Forum software footer" not in out
 
 
@@ -2635,6 +2636,59 @@ def test_thread_does_not_take_in_a_differently_built_sibling_card():
     out = html_to_markdown(html.replace("</div>", card + "</div>"), main_content = True)
     assert "Also back up the VMs" in out
     assert "premium support plan" not in out
+
+
+@pytest.mark.parametrize("wrap_main", [False, True])
+@pytest.mark.parametrize("cards", [1, 3])
+def test_story_and_related_cards_with_shared_markup_are_not_a_thread(cards, wrap_main):
+    story = "The main story paragraph with the real details readers came for. " * 8
+    related = "".join(
+        f"<article class='story related' data-testid='rel-{i}'><p>Related: another story {i} "
+        "about something else entirely, read more here.</p></article>"
+        for i in range(cards)
+    )
+    body = f"<div><article class='story featured' data-testid='lead'><p>{story}</p></article>{related}</div>"
+    if wrap_main:
+        body = f"<main>{body}</main>"
+    out = html_to_markdown(f"<body>{body}</body>", main_content = True)
+    assert "The main story paragraph" in out
+    assert "Related: another story" not in out
+
+
+@pytest.mark.parametrize("wrap_main", [False, True])
+def test_thread_keeps_replies_after_an_aside_between_posts(wrap_main):
+    question = "My RAID1 array is degraded and the surviving disk reports bad sectors. " * 10
+    page = _thread_page(
+        [question, "Reply 0: back up the VMs first, then replace the disk."], wrap_main
+    )
+    later = "".join(
+        f"<article class='message message--post' data-author='{i}'><p>Reply {i}: "
+        "check the SMART data before you rebuild the array.</p></article>"
+        for i in (1, 2)
+    )
+    aside = "<aside><article class='promo'><p>Sponsored hosting offer.</p></article></aside>"
+    out = html_to_markdown(page.replace("</div>", aside + later + "</div>"), main_content = True)
+    assert out.index("Reply 0:") < out.index("Reply 1:") < out.index("Reply 2:")
+    assert "Sponsored hosting offer." not in out
+
+
+def test_replies_with_the_same_words_but_different_links_are_both_kept():
+    question = "My RAID1 array is degraded and the surviving disk reports bad sectors. " * 10
+    reply = "Same crash here on 9.1, my log is attached: <a href='https://paste.example/{}'>log</a>"
+    page = _thread_page([question, reply.format("first"), reply.format("second")], False)
+    out = html_to_markdown(page, main_content = True)
+    assert "paste.example/first" in out
+    assert "paste.example/second" in out
+
+
+@pytest.mark.parametrize("utm", ["?utm_source=feed", "?utm_source=feed&id=1", "?id=1&utm=m"])
+def test_thread_keeps_one_copy_of_a_post_that_differs_only_by_tracking(utm):
+    question = "My RAID1 array is degraded and the surviving disk reports bad sectors. " * 10
+    reply = "Back up the VMs first, then follow <a href='https://wiki.example/raid{}'>the rebuild guide</a>."
+    plain = "?id=1" if "id=1" in utm else ""
+    page = _thread_page([question, reply.format(plain), reply.format(utm)], False)
+    out = html_to_markdown(page, main_content = True)
+    assert out.count("Back up the VMs first") == 1
 
 
 def test_teaser_article_under_another_parent_is_not_a_thread_post():
