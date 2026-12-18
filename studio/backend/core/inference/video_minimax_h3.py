@@ -2180,7 +2180,8 @@ def h3_native_memory_fit(
     problem = host_problem(True)
     if problem == "total":
         smaller = (
-            f" The Q2_K denoiser (with its Q2_K_M encoder) needs about {_gib(q2_total)}."
+            f" The Q2_K denoiser (with its Q2_K_M encoder) needs about {_gib(q2_total)}; Auto never picks it, as its"
+            f" output is visibly worse, so to run it here choose Q2_K in the model's quant list."
             if q2_total < total + gpu_copy + overhead
             else ""
         )

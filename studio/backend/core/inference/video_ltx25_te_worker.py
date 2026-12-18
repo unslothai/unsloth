@@ -698,11 +698,19 @@ def _stream_parts(model: Any) -> Optional[tuple[list, list, list]]:
     return resident, containers, layers
 
 
-def _tensors_mib(modules: list, recurse: bool = True) -> int:
+def _tensors_mib(
+    modules: list,
+    recurse: bool = True,
+    skip_host_embedding: bool = False,
+) -> int:
+    from core.inference.diffusion_te_embed_host import is_host_embedding
+
     seen: set = set()
     total = 0
     for module in modules:
         for sub in module.modules() if recurse else (module,):
+            if skip_host_embedding and is_host_embedding(sub):
+                continue  # never onloaded: the streamed encode gathers its rows on the host
             for table in _tensor_tables(sub):
                 for tensor in table.values():
                     if tensor is None or id(tensor) in seen:
@@ -734,12 +742,43 @@ def _stream_need_mib(parts: tuple[list, list, list]) -> int:
     )
 
 
+# The streamed encode's own peak: the stacked hidden states and one layer's activations, without the whole-onload
+# forward's. Measured 1.3-2.2 GB reserved for the resident modules, two layers and this (L4 / T4 / A100, max_len 1024).
+STREAM_ENCODE_FIT_MARGIN_MIB = 2048
+STREAM_FIT_ENV = "UNSLOTH_LTX25_TE_STREAM_FIT"
+
+
+def _stream_fit_need_mib(parts: tuple[list, list, list]) -> int:
+    """``_stream_need_mib`` priced at what a streamed encode holds: an input embedding kept on the host stays off the
+    card, and the margin is the streamed encode's (an OOM still retries without the lookahead, then on the CPU)."""
+    resident, containers, layers = parts
+    biggest = max(_tensors_mib([layer]) for layer in layers)
+    return (
+        _tensors_mib(resident, skip_host_embedding = True)
+        + _tensors_mib(containers, recurse = False, skip_host_embedding = True)
+        + 2 * biggest
+        + STREAM_ENCODE_FIT_MARGIN_MIB
+    )
+
+
+def _hold_embedding_on_host(config: dict, model: Any, device: str) -> None:
+    """What ``_run_encode`` does before a card encode, done before the plan prices the streamed need."""
+    if "_embed_host_bytes" in config or not _discrete_card(device) or not _onloads_whole(model):
+        return
+    from core.inference.diffusion_te_embed_host import keep_on_host
+
+    config["_embed_host_bytes"] = keep_on_host(model)
+
+
 def _encode_plan(
     config: dict,
     model: Any,
     server_reserved_mib: Optional[int] = None,
 ) -> tuple[str, Optional[tuple[list, list, list]]]:
-    """``(device, parts)``: an encoder too big to onload whole streams its layers (``parts`` set) instead of CPU."""
+    """``(device, parts)``: an encoder too big to onload whole streams its layers (``parts`` set) instead of CPU.
+    A card short of the conservative streamed need streams at the measured need before it falls back to the CPU
+    (8 GB cards: a 500 s CPU encode against about 20 s streamed)."""
+    config.pop("_plan", None)
     device = _encode_device(config, model, server_reserved_mib)
     configured = str(config["device"])
     if device != "cpu" or configured.split(":", 1)[0] not in ("cuda", "xpu"):
@@ -751,8 +790,21 @@ def _encode_plan(
         if parts is None:
             return device, None
         room = _encode_room_mib(config, server_reserved_mib)
-        if room is None or room < _stream_need_mib(parts):
+        if room is None:
             return device, None
+        need = _stream_need_mib(parts)
+        if room >= need:
+            return configured, parts
+        plan: dict = {"room_mib": int(room), "stream_need_mib": int(need)}
+        config["_plan"] = plan
+        if (os.environ.get(STREAM_FIT_ENV) or "").strip() == "0":
+            return device, None
+        _hold_embedding_on_host(config, model, configured)
+        fit = _stream_fit_need_mib(parts)
+        plan["stream_fit_need_mib"] = int(fit)
+        if room < fit:
+            return device, None
+        plan["stream_fit"] = True
     except Exception:  # noqa: BLE001
         return device, None
     return configured, parts
@@ -1725,10 +1777,14 @@ def _run_encode(model: Any, config: dict, inputs: Any, device: str, stream: Any)
 
             # Before the copies below, while the table is still the checkpoint's file view.
             config["_embed_host_bytes"] = keep_on_host(model)
-        if config.get("_pin_host") and "_pinned_bytes" not in config:
+        # The fit tier is a host as short as its card: no pinned or owned copy, the weights stay a reclaimable file
+        # view (an owned copy took an 8 GB card's 30 GB host to its cgroup OOM killer on the second prompt).
+        fit_tier = bool((config.get("_plan") or {}).get("stream_fit"))
+        if config.get("_pin_host") and "_pinned_bytes" not in config and not fit_tier:
             config["_pinned_bytes"] = _pin_host_copy(model, config)
         if (
-            not config.get("_pinned_bytes")
+            not fit_tier
+            and not config.get("_pinned_bytes")
             and not config.get("_owned_host")
             and not config.get("_shared_host")
         ):
@@ -2126,6 +2182,7 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
                     "owned_host_mib": int(config.get("_owned_host_bytes") or 0) >> 20,
                     "embed_host_mib": int(config.get("_embed_host_bytes") or 0) >> 20,
                     "bounced_mib": int(_BOUNCED["bytes"]) >> 20,
+                    **{f"plan_{k}": v for k, v in (config.get("_plan") or {}).items()},
                     **_memory_stats(config.get("device") or ""),
                 },
             )
