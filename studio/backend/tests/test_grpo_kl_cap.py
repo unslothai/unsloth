@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""grpo.kl_cap reaches the training worker as UNSLOTH_GRPO_KL_CAP; unset changes nothing."""
-
 from __future__ import annotations
 
 import os
@@ -33,7 +31,6 @@ def _request(**grpo):
 
 
 def _worker_config(request):
-    # The route hands the worker request.grpo.model_dump(), through _build_training_worker_config.
     from core.training.training import _build_training_worker_config
     return _build_training_worker_config(
         {
