@@ -22,6 +22,8 @@ def ws(tmp_path, monkeypatch):
     directory = tmp_path / "workspace"
     (directory / "out").mkdir(parents = True)
     monkeypatch.setattr(workspace, "workspace_dir", lambda: str(directory))
+    # Conversations made here create the claw's project: keep it out of the real projects home.
+    monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "projects"))
     return directory
 
 
