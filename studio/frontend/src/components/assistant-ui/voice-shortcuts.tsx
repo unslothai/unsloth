@@ -9,7 +9,6 @@ import { toast } from "@/lib/toast";
 import { useAui } from "@assistant-ui/react";
 import type { FC } from "react";
 
-/** Read-aloud chords for the visible chat; a second press while it reads stops it, like the reply's own button. */
 export const VoiceShortcuts: FC = () => {
   const aui = useAui();
   const t = useT();
