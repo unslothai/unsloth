@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ROCm group offload setup OOM on a short host (RX 7900 XTX, 15 GB host, Krea-2-Turbo Auto): the lower-residency retry
-copied the card's weights back into pageable host RAM and swapped for 15+ minutes inside ``_return_module_tensors``
-(py-spy). It now refuses the load when the host cannot take them back above the pin reserve, and the runtime
-whole-module fallback refuses where the plan-time pageable guard would. CPU only: meta tensors stand in for the
-card's weights."""
+"""ROCm setup-OOM host-RAM guard and whole-module fallback refusal. CPU only: meta tensors stand in for the card's weights."""
 
 from __future__ import annotations
 
@@ -29,7 +25,6 @@ _OOM.__name__ = "OutOfMemoryError"
 
 
 def _card_module(mib: int) -> torch.nn.Module:
-    """A module whose ``mib`` MiB of bf16 weights sit off the host (meta stands in for the card)."""
     m = torch.nn.Module()
     m.w = torch.nn.Parameter(
         torch.empty(mib * 1024 * 1024 // 2, dtype = torch.bfloat16, device = "meta"),
@@ -66,7 +61,6 @@ def _plan():
 
 @pytest.fixture
 def rocm_host(monkeypatch):
-    """A 15 GiB ROCm host with ``avail`` MiB available (cgroup-capped reading), returned as a setter."""
     monkeypatch.setattr(dm, "is_rocm_torch", lambda *a, **k: True)
     monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: 15 * GIB)
     monkeypatch.setattr(dm, "keep_cpu_weights_on_offload", lambda pipe, logger: 0)
@@ -111,7 +105,7 @@ def test_guard_env_name():
 
 def test_off_host_mib_counts_only_weights_off_the_cpu():
     dit = _card_module(64)
-    te = torch.nn.Linear(1024, 1024, bias = False)  # 4 MiB on the CPU
+    te = torch.nn.Linear(1024, 1024, bias = False)
     assert dm._off_host_mib([("transformer", dit), ("text_encoder", te)]) == 64
 
 
@@ -190,8 +184,6 @@ def test_whole_module_fallback_kept_with_room_or_switches(monkeypatch, rocm_host
 
 
 class _Wrapper:
-    """A torchao-style wrapper that reports the card while its inner tensors may already be on the host."""
-
     device = torch.device("meta")
 
     def __init__(self, qdata, scale):

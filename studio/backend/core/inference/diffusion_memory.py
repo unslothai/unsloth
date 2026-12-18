@@ -8983,7 +8983,6 @@ def applied_plan(pipe: Any, plan: Any) -> Any:
     return getattr(pipe, "_unsloth_applied_plan", None) or plan
 
 
-# ``0`` turns the ROCm setup-OOM host-headroom refusal off (the retry then copies the card's weights back regardless).
 SETUP_OOM_ROCM_HOST_GUARD_ENV = "UNSLOTH_DIFFUSION_ROCM_SETUP_OOM_HOST_GUARD"
 _SETUP_OOM_HOST_REFUSAL = (
     "group offload setup ran out of GPU memory, and moving the {card} MiB of weights already on the GPU back to host "
@@ -9000,7 +8999,6 @@ _WHOLE_FALLBACK_PAGEABLE_REFUSAL = (
 
 
 def _setup_oom_retry_modules(pipe: Any) -> list:
-    """(name, module) of the denoisers and text encoders the setup-OOM retry moves back to the host."""
     import torch
     return [
         (str(name), comp)
@@ -9030,7 +9028,6 @@ def _off_host_nbytes(tensor: Any, depth: int = 0) -> int:
 
 
 def _off_host_mib(modules: list) -> int:
-    """MiB of the modules' weights and buffers not on the CPU (what returning them to the host allocates anew)."""
     seen: set[int] = set()
     nbytes = 0
     for _name, module in modules:
@@ -9043,8 +9040,7 @@ def _off_host_mib(modules: list) -> int:
 
 
 def _rocm_setup_oom_host_refusal(pipe: Any, modules: Optional[list] = None) -> Optional[str]:
-    """ROCm only: why the setup-OOM retry must not copy the card's weights back (host RAM minus them would fall under
-    the pin reserve), else None."""
+    """ROCm only: why the setup-OOM retry must not copy the card's weights back to host RAM, else None."""
     if _env_off(SETUP_OOM_ROCM_HOST_GUARD_ENV):
         return None
     try:
@@ -9052,7 +9048,7 @@ def _rocm_setup_oom_host_refusal(pipe: Any, modules: Optional[list] = None) -> O
         if not is_rocm_torch(torch):
             return None
         card = _off_host_mib(_setup_oom_retry_modules(pipe) if modules is None else modules)
-    except Exception:  # noqa: BLE001 - unreadable: the retry runs as before
+    except Exception:  # noqa: BLE001
         return None
     if card <= 0:
         return None
@@ -9073,8 +9069,6 @@ def _rocm_setup_oom_host_refusal(pipe: Any, modules: Optional[list] = None) -> O
 
 
 def _rocm_whole_fallback_refusal(pipe: Any) -> Optional[str]:
-    """ROCm only: why the runtime whole-module fallback must not run (the plan-time pageable guard of
-    ``_rocm_whole_upload_pageable`` would decline it), else None. ``WHOLE_MODULE_OFFLOAD_ENV=1`` forces it."""
     switch = (os.environ.get(WHOLE_MODULE_OFFLOAD_ENV) or "auto").strip().lower()
     if switch in ("1", "on", "true", "yes", "always"):
         return None
@@ -9094,9 +9088,7 @@ def _retry_group_offload_lower(
 ) -> Optional[MemoryPlan]:
     """One retry after an OOM while setting up group offload (another process can move VRAM between the plan's
     snapshot and placement): return every denoiser and text encoder to the host, empty the cache, and stream the
-    denoisers and encoders with nothing kept resident. Returns the re-plan, or None (the caller refuses as before).
-    Raises instead on ROCm when the host cannot take the card's weights back above the pin reserve: that copy swaps
-    for tens of minutes (``_rocm_setup_oom_host_refusal``)."""
+    denoisers and encoders with nothing kept resident. Returns the re-plan, or None (the caller refuses as before)."""
     modules = _setup_oom_retry_modules(pipe)
     refusal = _rocm_setup_oom_host_refusal(pipe, modules)
     if refusal is not None:
