@@ -19,7 +19,10 @@ import {
   ClawComposerSlot,
   ClawComposerTop,
   ClawDeliveryHeader,
+  ClawComposerModel,
   ClawMessageFiles,
+  ClawReplyButton,
+  ClawReplyChip,
   ClawSentFiles,
   ClawUserBubble,
   stopClawTurn,
@@ -6501,6 +6504,7 @@ const Composer: FC<{
   const attachments = useMemo(
     () => (
       <>
+        <ClawReplyChip />
         <ComposerAttachments oneRowInChat={true} />
         <PendingAudioChip />
       </>
@@ -7322,7 +7326,8 @@ const ClawComposerActions: FC<{
   const turnActive = useClawTurnActive();
   const micLabel = t("chatComposer.dictate");
   return (
-    <div className="aui-composer-action-wrapper flex shrink-0 items-center gap-1.5">
+    <div className="aui-composer-action-wrapper flex min-w-0 shrink-0 items-center gap-1.5">
+      <ClawComposerModel />
       <ComposerPrimitive.If dictation={false}>
         <TooltipIconButton
           tooltip={micLabel}
@@ -9845,6 +9850,7 @@ const ClawAssistantActionBar: FC = () => {
       className={ASSISTANT_ACTION_BAR}
     >
       <CopyButton />
+      <ClawReplyButton />
       <SpeechButtons />
       <MessageTiming side="top" className="h-8 px-2" />
     </ActionBarPrimitive.Root>

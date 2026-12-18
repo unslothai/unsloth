@@ -32,8 +32,9 @@ export function SettingsSection({
         title={title}
         description={description}
         action={aside}
+        actionAlign="center"
       >
-        {children}
+        <div className="mt-2 flex flex-col rounded-2xl bg-muted/50 px-5 py-1 dark:bg-muted/40">{children}</div>
       </StudioSettingsSection>
     </div>
   );
@@ -68,15 +69,15 @@ export function ChoiceRow<T extends string>({
 }): ReactElement {
   const chosen = options.find((option) => option.value === value);
   const disabledNotes = options.filter((option) => option.disabled && option.description);
+  const notes = [chosen?.description, ...disabledNotes.map((option) => option.description)].filter(Boolean);
   const description =
-    chosen?.description || footnote || aside || disabledNotes.length > 0 ? (
-      <span className="flex flex-col gap-1">
-        {chosen?.description ? <span>{chosen.description}</span> : null}
-        {disabledNotes.map((option) => (
-          <span key={option.value}>{option.description}</span>
+    notes.length > 0 || footnote || aside ? (
+      <span className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+        {notes.map((note) => (
+          <span key={note}>{note}</span>
         ))}
         {footnote ? <span>{footnote}</span> : null}
-        {aside ? <span>{aside}</span> : null}
+        {aside}
       </span>
     ) : undefined;
   return (

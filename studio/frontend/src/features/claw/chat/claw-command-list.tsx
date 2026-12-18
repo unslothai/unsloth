@@ -26,7 +26,7 @@ export function ClawCommandList({
       {commands.map((item) => {
         const body = (
           <>
-            <code className="shrink-0 font-mono text-ui-13 text-foreground sm:w-40">{commandUsage(item, t)}</code>
+            <code className="shrink-0 font-mono text-ui-12 text-foreground sm:w-36">{commandUsage(item, t)}</code>
             <span className="min-w-0 flex-1 text-ui-13 text-muted-foreground">
               {t(`claw.commands.${item.key}` as TranslationKey)}
             </span>
@@ -40,7 +40,7 @@ export function ClawCommandList({
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => onPick(item)}
                 className={cn(
-                  "flex w-full cursor-pointer flex-col gap-0.5 rounded-md px-2 py-1.5 sm:rounded-full sm:px-3 text-left transition-colors hover:bg-accent hover:text-accent-foreground sm:flex-row sm:items-baseline sm:gap-3",
+                  "flex w-full cursor-pointer flex-col gap-0.5 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-muted/60 sm:flex-row sm:items-baseline sm:gap-3",
                 )}
               >
                 {body}

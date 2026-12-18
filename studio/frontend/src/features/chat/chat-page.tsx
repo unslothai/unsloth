@@ -3043,14 +3043,6 @@ const ContextPanel = lazy(() =>
   })),
 );
 
-// Claw's header is two rows; the shell's one-row height stays reachable for the browser's tab strip.
-const CLAW_SHELL_HEADER_HEIGHT = {
-  "--studio-shell-chat-header-height": "var(--studio-chat-header-height)",
-} as CSSProperties;
-const CLAW_HEADER_HEIGHT = {
-  "--studio-chat-header-height": "calc(84px * var(--ui-space-scale, 1))",
-} as CSSProperties;
-
 // `search` comes from RootLayout so ChatPage stays mounted off-route; `active` is false there.
 export function ChatPage({
   search: routeSearch,
@@ -5487,8 +5479,6 @@ export function ChatPage({
     <div
       data-chat-page-root=""
       className="flex min-h-0 min-w-0 flex-1 basis-0 overflow-hidden bg-background"
-      data-claw-page={claw ? "" : undefined}
-      style={claw ? CLAW_SHELL_HEADER_HEIGHT : undefined}
     >
       {/* Portaled surfaces escape the hidden wrapper, so gate them on `active`. */}
       {active && <GuidedTour {...tour.tourProps} />}
@@ -5502,7 +5492,6 @@ export function ChatPage({
         data-thread-scroll-host=""
         data-chat-content-root=""
         className="relative flex min-h-0 min-w-0 flex-1 basis-0 flex-col overflow-hidden"
-        style={claw ? CLAW_HEADER_HEIGHT : undefined}
       >
         <NativeModelDropOverlay state={nativeModelDropState} />
         {view.mode !== "compare" && (

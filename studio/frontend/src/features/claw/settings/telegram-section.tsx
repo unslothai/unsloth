@@ -115,7 +115,7 @@ export function TelegramPairingCard({
           </div>
         ) : null}
       </div>
-      <div className="flex items-center justify-between gap-3 border-t border-border/60 pt-3 text-xs text-muted-foreground">
+      <div className="flex items-center justify-between gap-3 pt-1 text-xs text-muted-foreground">
         <span className="flex items-center gap-2">
           <Spinner className="size-3.5" />
           {t("claw.settings.pairing.waiting", { time: countdown(pairing.expires_at, now) })}
@@ -196,7 +196,7 @@ export function TelegramSection({
       anchor="telegram"
       description={t("claw.settings.telegram.intro", { name })}
       aside={
-        <Button size="sm" variant="outline" onClick={() => openLink("https://t.me/BotFather")}>
+        <Button size="sm" variant="ghost" onClick={() => openLink("https://t.me/BotFather")}>
           <HugeiconsIcon icon={TelegramIcon} strokeWidth={1.75} className="size-4" />
           {t("claw.settings.telegram.openBotFather")}
         </Button>
@@ -204,6 +204,7 @@ export function TelegramSection({
     >
       <SettingsRow
         label={t("claw.settings.telegram.token")}
+        wideControl={true}
         description={
           showTokenField ? (
             tokenError ? (
@@ -220,7 +221,7 @@ export function TelegramSection({
           </span>
         ) : showTokenField ? (
           <form
-            className="flex w-full max-w-md items-center gap-2 sm:w-auto"
+            className="flex w-full items-center gap-2 sm:w-auto"
             onSubmit={(event) => {
               event.preventDefault();
               if (token.trim()) void saveToken();
@@ -231,7 +232,7 @@ export function TelegramSection({
               autoComplete="off"
               value={token}
               onChange={(event) => setToken(event.target.value)}
-              className="h-control min-w-0 flex-1 sm:w-56"
+              className="h-control min-w-0 flex-1 sm:w-52"
               aria-label={t("claw.settings.telegram.token")}
               data-claw-token=""
             />

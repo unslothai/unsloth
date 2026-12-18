@@ -10,7 +10,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { type McpServerConfig, listMcpServers, useMcpServersDialogStore } from "@/features/chat";
-import { useT } from "@/i18n";
+import { useLocale, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { useClawView } from "../chat/use-claw-view";
 import { ClawModelRow, ClawZonePicker } from "../pickers";
@@ -24,10 +24,17 @@ import { type SaveState, useClawSettings } from "./use-claw-settings";
 
 type Save = (patch: DeepPartial<ClawSettings>) => Promise<boolean>;
 
-function NumberField(props: ComponentProps<typeof NumberInput>): ReactElement {
+function minuteUnit(locale: string): string {
+  const parts = new Intl.NumberFormat(locale, { style: "unit", unit: "minute", unitDisplay: "short" }).formatToParts(1);
+  return parts.find((part) => part.type === "unit")?.value ?? "min";
+}
+
+function NumberField({ minutes, ...props }: ComponentProps<typeof NumberInput> & { minutes?: boolean }): ReactElement {
+  const locale = useLocale();
   return (
-    <span className="flex items-center gap-1.5">
-      <NumberInput {...props} />
+    <span className="flex items-center gap-2">
+      <NumberInput {...props} className="w-20" title={`${props.min}–${props.max}`} />
+      <span className="w-7 text-ui-13 text-muted-foreground">{minutes ? minuteUnit(locale) : null}</span>
     </span>
   );
 }
@@ -122,10 +129,13 @@ export function ClawSettingsPane(): ReactElement {
       : t("claw.settings.claw.runningSince", { time: since })
     : t("claw.settings.claw.stopped");
   return (
-    <div className="mx-auto w-full max-w-3xl px-5 pb-16 sm:px-8" data-claw-pane="settings">
+    <div className="mx-auto w-full max-w-[calc(44rem*var(--ui-space-scale,1))] px-6 pb-16" data-claw-pane="settings">
       <div className="settings-page">
-        <div className="flex min-h-5 flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs text-muted-foreground" data-claw-save-state="">
-          <span>{t("claw.settings.autosave")}</span>
+        <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1" data-claw-save-state="">
+          <span className="flex flex-col gap-0.5">
+            <h2 className="text-ui-15 font-semibold text-foreground">{t("claw.tabs.settings")}</h2>
+            <span className="text-ui-13 text-muted-foreground">{t("claw.settings.autosave")}</span>
+          </span>
           <SaveBadge state={saveState} />
         </div>
         <SettingsSection
@@ -133,10 +143,7 @@ export function ClawSettingsPane(): ReactElement {
           anchor="claw"
           aside={<span className="text-xs text-muted-foreground" data-claw-run-state="">{state}</span>}
         >
-          <SettingsRow
-            label={t("claw.settings.claw.keepRunning", { name })}
-            description={t("claw.settings.claw.keepRunningHint")}
-          >
+          <SettingsRow label={t("claw.settings.claw.keepRunning", { name })}>
             <Switch
               checked={settings.enabled}
               onCheckedChange={(checked) => void save({ enabled: checked })}
@@ -167,7 +174,7 @@ export function ClawSettingsPane(): ReactElement {
               aria-label={t("claw.settings.browser.chat")}
             />
           </SettingsRow>
-          <SettingsRow label={t("claw.settings.browser.jobs")} description={t("claw.settings.browser.jobsHint")}>
+          <SettingsRow label={t("claw.settings.browser.jobs")} hint={t("claw.settings.browser.jobsHint")}>
             <Switch
               checked={settings.browser.jobs}
               onCheckedChange={(checked) => void save({ browser: { jobs: checked } })}
@@ -177,10 +184,7 @@ export function ClawSettingsPane(): ReactElement {
         </SettingsSection>
         <TelegramSection settings={settings} save={save} />
         <SettingsSection title={t("claw.settings.limits.label")}>
-          <SettingsRow
-            label={t("claw.settings.limits.toolCalls")}
-            description={t("claw.settings.limits.toolCallsHint")}
-          >
+          <SettingsRow label={t("claw.settings.limits.toolCalls")}>
             <NumberField
               value={settings.chat.max_tool_calls}
               min={1}
@@ -191,6 +195,7 @@ export function ClawSettingsPane(): ReactElement {
           </SettingsRow>
           <SettingsRow label={t("claw.settings.limits.jobTime")} description={t("claw.settings.limits.jobTimeHint")}>
             <NumberField
+              minutes={true}
               value={Math.round(settings.jobs.default_timeout_s / 60)}
               min={1}
               max={120}
@@ -225,7 +230,6 @@ export function ClawSettingsPane(): ReactElement {
           value={settings.approvals.mode}
           recommendedLabel={recommended}
           onChange={(mode) => void save({ approvals: { mode } })}
-          footnote={t("claw.settings.approvals.modeHint")}
           options={[
             {
               value: "risky",
@@ -272,7 +276,7 @@ export function ClawSettingsPane(): ReactElement {
             <button
               type="button"
               onClick={() => openConversation(null, "jobs")}
-              className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
+              className="cursor-pointer text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
             >
               {t("claw.settings.approvals.heartbeatLink")}
             </button>
@@ -297,6 +301,7 @@ export function ClawSettingsPane(): ReactElement {
           description={t("claw.settings.approvals.timeoutHint")}
         >
           <NumberField
+            minutes={true}
             value={settings.approvals.timeout_minutes}
             min={1}
             max={240}
@@ -332,8 +337,8 @@ export function ClawSettingsPane(): ReactElement {
     };
     const openDialog = () => useMcpServersDialogStore.getState().setOpen(true);
     const manage = (
-      <Button size="sm" variant="outline" onClick={openDialog}>
-        {t("claw.settings.mcp.manage")}
+      <Button size="sm" variant="ghost" onClick={openDialog}>
+        {servers?.length === 0 ? t("claw.settings.mcp.add") : t("claw.settings.mcp.manage")}
       </Button>
     );
     let body: ReactNode;
@@ -347,12 +352,7 @@ export function ClawSettingsPane(): ReactElement {
       );
     } else if (servers.length === 0) {
       body = (
-        <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 py-3">
-          <p className="text-sm text-muted-foreground">{t("claw.settings.mcp.none")}</p>
-          <Button size="sm" variant="outline" onClick={openDialog}>
-            {t("claw.settings.mcp.add")}
-          </Button>
-        </div>
+        <p className="py-3 text-sm text-muted-foreground">{t("claw.settings.mcp.none")}</p>
       );
     } else {
       body = (
@@ -369,7 +369,7 @@ export function ClawSettingsPane(): ReactElement {
               </thead>
               <tbody>
                 {servers.map((server) => (
-                  <tr key={server.id} className="border-t border-border/60">
+                  <tr key={server.id}>
                     <td className="py-2 pr-3">
                       <span className={cn("font-medium", !server.is_enabled && "text-muted-foreground")}>
                         {server.display_name}
@@ -405,8 +405,8 @@ export function ClawSettingsPane(): ReactElement {
       description={servers?.length ? t("claw.settings.mcp.intro", { name }) : undefined}
     >
       {body}
-      <p className="flex items-start gap-2 py-3 text-xs leading-snug text-amber-600 dark:text-amber-400" data-claw-mcp-warning="">
-        <HugeiconsIcon icon={Alert02Icon} strokeWidth={1.75} className="mt-px size-3.5 shrink-0" />
+      <p className="mb-3 flex items-center gap-2 rounded-xl bg-amber-500/10 px-3 py-2 text-ui-13 leading-snug text-amber-700 dark:text-amber-300" data-claw-mcp-warning="">
+        <HugeiconsIcon icon={Alert02Icon} strokeWidth={1.75} className="size-4 shrink-0" />
         {t("claw.settings.mcp.warning", { name })}
       </p>
     </SettingsSection>

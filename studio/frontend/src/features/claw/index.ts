@@ -4,6 +4,8 @@
 export { ClawStage } from "./chat/claw-stage";
 export { ClawHeader } from "./chat/claw-header";
 export { ClawComposerSlot, ClawComposerTop } from "./chat/claw-composer";
+export { ClawComposerModel } from "./chat/claw-composer-model";
+export { ClawReplyButton, ClawReplyChip } from "./chat/claw-reply";
 export {
   type ClawPromptQueue,
   useClawAnswering,

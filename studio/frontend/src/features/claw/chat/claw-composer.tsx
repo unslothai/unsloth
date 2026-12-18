@@ -4,9 +4,9 @@
 import "@/i18n/en/surfaces";
 import {
   Alert02Icon,
+  ArrowRight02Icon,
   Cancel01Icon,
   InformationCircleIcon,
-  PowerIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useAui, useAuiState } from "@assistant-ui/react";
@@ -163,20 +163,21 @@ export function ClawComposerTop(): ReactElement | null {
         </Card>
       ))}
       {waiting ? (
-        <p className={cn("flex items-start gap-2 rounded-lg px-3 py-2 text-pretty text-ui-12 leading-relaxed", WARNING_SURFACE)}>
-          <span className="flex h-[1lh] shrink-0 items-center">
-            <HugeiconsIcon icon={Alert02Icon} strokeWidth={1.75} className="size-3.5" />
-          </span>
-          <span className="min-w-0">
-          {inPanel
-            ? t("claw.composer.approvalWaitingPanel", { name })
-            : t("claw.composer.approvalWaiting", {
-                name,
-                time: elapsedLabel(
-                  now,
-                  Math.max(now, Math.min(...waitingFor.map((approval) => approval.expires_at))),
-                ),
-              })}
+        <p
+          className="mx-auto flex max-w-full items-center gap-2 rounded-full bg-amber-500/10 px-4 py-2 text-ui-13 text-amber-800 dark:text-amber-200"
+          data-claw-approval-wait=""
+        >
+          <HugeiconsIcon icon={Alert02Icon} strokeWidth={1.75} className="size-3.5 shrink-0" />
+          <span className="min-w-0 truncate">
+            {inPanel
+              ? t("claw.composer.approvalWaitingPanel", { name })
+              : t("claw.composer.approvalWaiting", {
+                  name,
+                  time: elapsedLabel(
+                    now,
+                    Math.max(now, Math.min(...waitingFor.map((approval) => approval.expires_at))),
+                  ),
+                })}
           </span>
         </p>
       ) : null}
@@ -194,14 +195,18 @@ export function ClawComposerSlot({ children }: { children: ReactNode }): ReactEl
   if (thread.readOnly) {
     const job = runThreads[thread.threadId];
     return (
-      <Stand>
-        <span className="text-ui-14 text-muted-foreground">
+      <div
+        className="mx-auto flex h-12 w-fit max-w-full items-center gap-3 rounded-full bg-muted/60 pr-1.5 pl-5 text-sm"
+        data-claw-composer-stand=""
+      >
+        <span className="min-w-0 truncate text-muted-foreground">
           {job ? t("claw.composer.jobRun", { name: job }) : t("claw.composer.pastConversation")}
         </span>
-        <Button size="sm" variant="outline" onClick={() => openConversation(null)}>
+        <Button size="sm" variant="dark" className="shrink-0 rounded-full" onClick={() => openConversation(null)}>
           {job ? t("claw.composer.backToConversation") : t("claw.composer.goToCurrent")}
+          <HugeiconsIcon icon={ArrowRight02Icon} strokeWidth={1.75} className="size-4" data-icon="inline-end" />
         </Button>
-      </Stand>
+      </div>
     );
   }
   if (!status?.running) return <ClawStoppedStand />;
@@ -215,16 +220,16 @@ export function ClawStoppedStand(): ReactElement {
   const name = status?.name || t("claw.defaultName");
   const starting = busy === "start" || Boolean(status?.starting);
   return (
-    <Stand>
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="text-ui-14 font-medium">
+    <div
+      className="mx-auto flex w-full max-w-(--thread-max-width) items-center gap-3 rounded-full bg-muted/60 py-1.5 pr-1.5 pl-5"
+      data-claw-composer-stand=""
+    >
+      <div className="flex min-w-0 flex-1 flex-col">
+        <span className="truncate text-sm" title={starting ? undefined : t("claw.composer.stoppedHint")}>
           {starting ? t("claw.composer.startingHint", { name }) : t("claw.composer.stopped", { name })}
         </span>
-        {starting ? null : (
-          <span className="text-ui-13 text-muted-foreground">{t("claw.composer.stoppedHint")}</span>
-        )}
         {!starting && status?.last_error ? (
-          <span className="text-ui-13 text-destructive" data-claw-error="">
+          <span className="truncate text-ui-13 text-destructive" title={status.last_error} data-claw-error="">
             {t("claw.state.errorNotice", { name, error: status.last_error })}
           </span>
         ) : null}
@@ -232,28 +237,14 @@ export function ClawStoppedStand(): ReactElement {
       <Button
         size="sm"
         variant="primary"
+        className="shrink-0 rounded-full"
         disabled={starting}
         onClick={() => void start()}
         title={t("claw.actions.startHint")}
       >
-        {starting ? (
-          <Spinner className="size-3.5" />
-        ) : (
-          <HugeiconsIcon icon={PowerIcon} strokeWidth={1.75} className="size-icon" />
-        )}
+        {starting ? <Spinner className="size-3.5" /> : null}
         {t("claw.actions.start", { name })}
       </Button>
-    </Stand>
-  );
-}
-
-function Stand({ children }: { children: ReactNode }): ReactElement {
-  return (
-    <div
-      className="menu-soft-surface mx-auto flex w-full max-w-(--thread-max-width) flex-wrap items-center justify-between gap-3 rounded-[22px] px-5 py-4"
-      data-claw-composer-stand=""
-    >
-      {children}
     </div>
   );
 }

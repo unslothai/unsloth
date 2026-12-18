@@ -2,84 +2,74 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
-import { Alert02Icon, PencilEdit02Icon, PowerIcon } from "@hugeicons/core-free-icons";
+import {
+  ArrowRight01Icon,
+  Clock01Icon,
+  MoreHorizontalIcon,
+  PencilEdit02Icon,
+  PowerIcon,
+  Settings01Icon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type ReactElement,
   type ReactNode,
   cloneElement,
   isValidElement,
-  useState,
 } from "react";
 import { toast } from "sonner";
+import { HEADER_ICON_BUTTON } from "@/components/media-page-link";
 import { Button } from "@/components/ui/button";
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { useWidth } from "@/components/file-viewer/use-width";
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Spinner } from "@/components/ui/spinner";
-import { type SegmentedTabOption, SegmentedTabsList } from "@/components/segmented-tabs";
-import { Tabs } from "@/components/ui/tabs";
-import { formatTokenCount, formatTokenCountFull } from "@/features/chat";
-import { useIsMobile } from "@/hooks/use-mobile";
-import { type TranslationKey, useT } from "@/i18n";
+import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { newClawConversation } from "../api";
-import { CLAW_TABS, type ClawTab } from "../claw-search";
-import { openApprovals } from "../events";
 import { useClawStore } from "../store";
 import { useNow } from "../use-now";
-import { ClawApprovalTray } from "./claw-approval-tray";
+import {
+  ClawAvatar,
+  SummaryToggle,
+  useOpenPanel,
+  useTogglePanel,
+} from "./claw-side-panel";
+import { elapsedLabel } from "./claw-state";
 import { useClawLifecycle } from "./use-claw-lifecycle";
-import { ClawConversationMenu } from "./claw-conversation-menu";
-import { clawRunState, elapsedLabel, modelLabel } from "./claw-state";
 import { useClawView } from "./use-claw-view";
 
-const PILL: Record<string, string> = {
-  running: "bg-primary/10 text-primary",
-  starting: "bg-amber-500/10 text-amber-700 dark:text-amber-400",
-  stopped: "bg-muted text-muted-foreground",
-  error: "bg-destructive/10 text-destructive",
-};
-const DOT: Record<string, string> = {
-  running: "bg-primary",
-  starting: "bg-amber-500 animate-pulse",
-  stopped: "bg-muted-foreground/50",
-  error: "bg-destructive",
-};
-
-const COMPACT_BELOW_PX = 620;
-const TIGHT_BELOW_PX = 900;
+const MENU = "menu-soft-surface w-52 rounded-2xl border-0 ring-0";
 
 export function ClawHeader({
-  showMeter,
   browserToggle,
-}: {
-  showMeter: boolean;
-  browserToggle: ReactNode;
-}): ReactElement {
+}: { showMeter: boolean; browserToggle: ReactNode }): ReactElement {
   const t = useT();
-  // Narrow by the header's own width: docked panels take room the window width does not show.
-  const [root, setRoot] = useState<HTMLDivElement | null>(null);
-  const width = useWidth(root);
-  const isMobile = useIsMobile() || (width > 0 && width < COMPACT_BELOW_PX);
-  const tight = isMobile || (width > 0 && width < TIGHT_BELOW_PX);
+  const ICON_BUTTON = cn(
+    HEADER_ICON_BUTTON,
+    "rounded-full aria-expanded:bg-nav-surface-hover",
+  );
   const status = useClawStore((state) => state.status);
-  const { busy, start, stop } = useClawLifecycle();
   const { pane, setPane, openConversation } = useClawView();
-  const state = clawRunState(status, busy);
+  const { busy, start, stop } = useClawLifecycle();
+  const openPanel = useOpenPanel();
+  const { shown, toggle: togglePanel } = useTogglePanel();
   const name = status?.name || t("claw.defaultName");
-  const turnActive = Boolean(status?.turn.active);
   const running = Boolean(status?.running);
-  const action = running ? "stop" : "start";
+  const canToggle = !(status && !status.configured && !status.running);
+  const turnActive = Boolean(status?.turn.active);
   const now = useNow(turnActive ? 1000 : null);
   const working =
-    turnActive && status?.turn.started_at && now - status.turn.started_at > 20_000
-      ? t("claw.status.working", { time: elapsedLabel(status.turn.started_at, now) })
+    turnActive &&
+    status?.turn.started_at &&
+    now - status.turn.started_at > 20_000
+      ? t("claw.status.working", {
+          time: elapsedLabel(status.turn.started_at, now),
+        })
       : turnActive
         ? t("claw.status.workingShort")
         : null;
@@ -96,242 +86,138 @@ export function ClawHeader({
       });
     }
   };
+  const panelLabel = t("claw.panel.summary");
 
   return (
     <div
-      ref={setRoot}
-      className="pointer-events-auto flex w-full min-w-0 flex-col gap-1.5 pl-[calc(6px*var(--ui-space-scale,1))]"
+      className={cn(
+        "pointer-events-auto grid h-[var(--studio-chat-control-height,34px)] w-full min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 pl-[calc(6px*var(--ui-space-scale,1))]",
+        shown && "md:pr-[calc(26rem*var(--ui-space-scale,1))]",
+      )}
       data-claw-header=""
-      data-compact={isMobile ? "" : undefined}
     >
-      <div className="flex h-[var(--studio-chat-control-height,34px)] min-w-0 items-center gap-2">
-        <span
-          className="min-w-0 max-w-[40%] shrink-0 truncate pl-2.5 text-ui-13p5 font-medium text-foreground"
-          title={t("claw.header.nameHint")}
-        >
-          {name}
-        </span>
-        <span
-          className={cn(
-            "inline-flex h-5 shrink-0 items-center gap-1 rounded-full px-2 text-xs font-medium",
-            PILL[state],
-          )}
-          data-claw-state={state}
-          title={state === "error" ? (status?.last_error ?? undefined) : undefined}
-        >
-          <span className={cn("size-1.5 rounded-full", DOT[state])} />
-          {status?.controller === "cli" && state === "running"
-            ? t("claw.state.cli")
-            : t(`claw.state.${state}` as TranslationKey)}
-        </span>
+      <div className="flex min-w-0 items-center">
         {working ? (
-          <span className="hidden shrink-0 items-center gap-1.5 text-ui-13 text-muted-foreground sm:flex">
-            <Spinner className="size-3" />
+          <span className="flex min-w-0 items-center gap-1.5 truncate pl-2 text-ui-13 text-muted-foreground">
+            <Spinner className="size-3 shrink-0" />
             {working}
           </span>
         ) : null}
-        {/* What shows of each control sits 8px inside its edge, as in an icon button, so the gaps
-            read even, as in Chat's icon row: ghost buttons with words get 8px sides (7px plus the
-            border) instead of 12px, and the filled switch, whose own edge shows, an 8px margin. */}
-        <div className="ml-auto flex shrink-0 items-center gap-1 *:data-[variant=ghost]:px-[calc(7px*var(--ui-space-scale,1))]">
-          <ClawApprovalTray compact={tight} />
-          {status?.thread_id ? <ClawConversationMenu compact={tight} /> : null}
-          {status?.running ? (
-            <Button
-              variant="ghost"
-              size={tight ? "icon-sm" : "sm"}
-              onClick={() => void newConversation()}
-              title={t("claw.actions.newTooltip")}
-              aria-label={t("claw.actions.new")}
-              className={cn("rounded-full text-muted-foreground", tight && "!size-[calc(30px*var(--ui-space-scale,1))]")}
-            >
-              <HugeiconsIcon icon={PencilEdit02Icon} strokeWidth={1.75} className="size-icon" />
-              {tight ? null : t("claw.actions.new")}
-            </Button>
-          ) : null}
-          {isMobile || !showMeter ? null : <ClawContextMeter />}
-          {isValidElement<{ ariaLabel?: string; className?: string }>(browserToggle)
-            ? cloneElement(browserToggle, { ariaLabel: t("claw.header.browserPanel", { name }), className: "rounded-full" })
-            : browserToggle}
-          {status && !status.configured && !status.running ? null : (
-            <Button
-              variant={running ? "muted" : "primary"}
-              size={isMobile ? "icon-sm" : "sm"}
-              className="ml-2"
-              disabled={busy !== null || !status}
-              onClick={() => void (running ? stop() : start())}
-              aria-label={t(`claw.actions.${action}`, { name })}
-              title={t(running ? "claw.actions.stopHint" : "claw.actions.startHint")}
-              data-claw-action={action}
-            >
-              {busy === action ? (
-                <Spinner className="size-3.5" />
-              ) : (
-                <HugeiconsIcon icon={PowerIcon} strokeWidth={1.75} className="size-icon" />
-              )}
-              {isMobile
-                ? null
-                : busy === action
-                  ? t(running ? "claw.actions.stopping" : "claw.actions.starting")
-                  : t(`claw.actions.${action}`, { name })}
-            </Button>
-          )}
-        </div>
       </div>
-      <div className="flex min-w-0 items-center gap-3 pl-2.5">
-        {isMobile ? (
-          <Select value={pane} onValueChange={(value) => setPane(value as ClawTab)}>
-            <SelectTrigger size="sm" className="h-8 w-28 shrink-0" aria-label={t("claw.tabs.label")}>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {CLAW_TABS.map((tab) => (
-                <SelectItem key={tab} value={tab}>
-                  {t(`claw.tabs.${tab}` as TranslationKey)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        ) : (
-          <Tabs value={pane} onValueChange={(value) => setPane(value as ClawTab)} className="shrink-0">
-            <SegmentedTabsList
-              value={pane}
-              size="compact"
-              ariaLabel={t("claw.tabs.label")}
-              className="w-auto [&>*]:flex-none [&>*]:px-4"
-              options={CLAW_TABS.map((tab) => ({ value: tab, label: t(`claw.tabs.${tab}` as TranslationKey) })) as [
-                SegmentedTabOption<ClawTab>,
-                SegmentedTabOption<ClawTab>,
-                ...SegmentedTabOption<ClawTab>[],
-              ]}
-            />
-          </Tabs>
+      <div className="relative h-full w-24">
+        {shown ? null : (
+          <button
+            type="button"
+            onClick={togglePanel}
+            className="group/avatar absolute top-[calc(-2px*var(--ui-space-scale,1))] left-1/2 flex -translate-x-1/2 cursor-pointer flex-col items-center focus-visible:outline-none"
+            aria-label={panelLabel}
+            aria-expanded={shown}
+            title={panelLabel}
+            data-claw-identity=""
+          >
+            <span className="transition-transform duration-200 group-hover/avatar:scale-105">
+              <ClawAvatar size="sm" />
+            </span>
+            <span className="-mt-1 flex max-w-40 items-center gap-0.5 rounded-full bg-muted py-0.5 pr-1.5 pl-2.5 text-ui-13 font-medium text-foreground shadow-sm ring-1 ring-background transition-colors group-hover/avatar:bg-accent group-focus-visible/avatar:ring-ring">
+              <span className="truncate">{name}</span>
+              <HugeiconsIcon
+                icon={ArrowRight01Icon}
+                strokeWidth={2}
+                className={cn(
+                  "size-3 shrink-0 text-muted-foreground transition-transform",
+                  shown && "rotate-180",
+                )}
+              />
+            </span>
+          </button>
         )}
-        <ClawStatusStrip compact={isMobile} />
       </div>
-    </div>
-  );
-}
-
-/** Context the model last took in, not Chat's whole-thread estimate. */
-function ClawContextMeter(): ReactElement | null {
-  const t = useT();
-  const tokens = useClawStore((state) => state.status?.context_tokens ?? null);
-  const window = useClawStore((state) => state.status?.model.context ?? null);
-  if (!tokens || !window) return null;
-  return (
-    <span
-      className="px-2 font-mono text-ui-13 tabular-nums text-chat-icon-fg"
-      title={t("claw.status.contextTitle", {
-        tokens: formatTokenCountFull(tokens),
-        window: formatTokenCountFull(window),
-      })}
-      data-claw-context=""
-    >
-      {formatTokenCount(tokens)} / {formatTokenCount(window)}
-    </span>
-  );
-}
-
-export function ClawStatusStrip({ compact = false }: { compact?: boolean }): ReactElement | null {
-  const t = useT();
-  const isMobile = useIsMobile() || compact;
-  const status = useClawStore((state) => state.status);
-  const connection = useClawStore((state) => state.connection);
-  const { openSettings } = useClawView();
-  if (!status) return null;
-  const items: ReactNode[] = [];
-  if (connection === "lost") {
-    items.push(
-      <span key="conn" className="flex items-center gap-1 text-amber-700 dark:text-amber-400">
-        <Spinner className="size-3" />
-        {t("claw.status.reconnecting")}
-      </span>,
-    );
-  }
-  if (status.running) {
-    const model = status.model;
-    const label = modelLabel(model.name ?? model.id) || t("claw.status.modelUnknown");
-    if (model.state === "loading") {
-      items.push(<span key="model">{t("claw.status.modelLoading", { model: label })}</span>);
-    } else if (model.state === "idle") {
-      items.push(<span key="model">{t("claw.status.modelIdle", { model: label })}</span>);
-    } else if (model.state === "none") {
-      items.push(
-        <button
-          key="model"
-          type="button"
-          onClick={() => openSettings("claw")}
-          data-claw-status-link="claw"
-          className="text-amber-700 underline-offset-2 hover:underline dark:text-amber-400"
-        >
-          {t("claw.status.modelNone")}
-        </button>,
-      );
-    } else {
-      items.push(
-        <span key="model" title={model.name ?? undefined}>
-          {t("claw.status.modelReady", { model: label })}
-        </span>,
-      );
-    }
-  }
-  if (!isMobile || status.access === "full") items.push(
-    <button
-      key="access"
-      type="button"
-      onClick={() => openSettings("approvals")}
-      className={cn("underline-offset-2 hover:underline", status.access === "full" && "text-destructive")}
-      data-claw-status-link="approvals"
-    >
-      {status.access === "full" ? t("claw.status.fullAccess") : t("claw.status.sandboxed")}
-    </button>,
-  );
-  const telegram = status.channels.telegram;
-  if (status.running && telegram.token_set && telegram.paired) {
-    const bad = telegram.enabled && !telegram.connected;
-    if (!isMobile || bad) items.push(
-      <button
-        key="tg"
-        type="button"
-        onClick={() => openSettings("telegram")}
-        data-claw-status-link="telegram"
-        className={cn("underline-offset-2 hover:underline", bad && "text-destructive")}
-      >
-        {!telegram.enabled
-          ? t("claw.status.telegramOff")
-          : bad
-            ? t("claw.status.telegramError")
-            : t("claw.status.telegramConnected")}
-      </button>,
-    );
-  }
-  const jobs = status.jobs_running;
-  if (jobs.length === 1) {
-    items.push(<span key="jobs">{t("claw.status.jobRunning", { name: jobs[0].slug })}</span>);
-  } else if (jobs.length > 1) {
-    items.push(<span key="jobs">{t("claw.status.jobsRunningMany", { count: jobs.length })}</span>);
-  }
-  const waiting = openApprovals(status).length;
-  if (waiting > 0) {
-    items.push(
-      <span key="approvals" className="flex items-center gap-1 font-medium text-amber-700 dark:text-amber-400">
-        <HugeiconsIcon icon={Alert02Icon} strokeWidth={1.75} className="size-3.5" />
-        {waiting === 1 ? t("claw.status.approvalsOne") : t("claw.status.approvals", { count: waiting })}
-      </span>,
-    );
-  }
-  return (
-    <div
-      className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden whitespace-nowrap text-ui-12 text-muted-foreground"
-      data-claw-status-strip=""
-    >
-      {items.map((item, index) => (
-        <span key={index} className="flex min-w-0 shrink items-center gap-1.5 truncate">
-          {index > 0 ? <span aria-hidden={true}>·</span> : null}
-          {item}
-        </span>
-      ))}
+      <div className="flex min-w-0 items-center justify-end gap-1">
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild={true}>
+            <button
+              type="button"
+              className={ICON_BUTTON}
+              aria-label={t("claw.tabs.label")}
+              title={t("claw.tabs.label")}
+            >
+              <HugeiconsIcon
+                icon={MoreHorizontalIcon}
+                strokeWidth={2.25}
+                className="size-icon"
+              />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className={MENU}>
+            {running ? (
+              <DropdownMenuItem
+                onSelect={() => void newConversation()}
+                title={t("claw.actions.newTooltip")}
+              >
+                <HugeiconsIcon
+                  icon={PencilEdit02Icon}
+                  strokeWidth={1.75}
+                  className="size-4"
+                />
+                {t("claw.actions.new")}
+              </DropdownMenuItem>
+            ) : null}
+            <DropdownMenuItem onSelect={() => openPanel("jobs")}>
+              <HugeiconsIcon
+                icon={Clock01Icon}
+                strokeWidth={1.75}
+                className="size-4"
+              />
+              {t("claw.tabs.jobs")}
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => openPanel("settings")}>
+              <HugeiconsIcon
+                icon={Settings01Icon}
+                strokeWidth={1.75}
+                className="size-4"
+              />
+              {t("claw.tabs.settings")}
+            </DropdownMenuItem>
+            {canToggle ? (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  disabled={busy !== null || !status}
+                  onSelect={() => void (running ? stop() : start())}
+                  className={
+                    running
+                      ? "text-destructive focus:text-destructive"
+                      : undefined
+                  }
+                  title={t(
+                    running
+                      ? "claw.actions.stopHint"
+                      : "claw.actions.startHint",
+                  )}
+                >
+                  <HugeiconsIcon
+                    icon={PowerIcon}
+                    strokeWidth={1.75}
+                    className="size-4"
+                  />
+                  {t(running ? "claw.actions.stop" : "claw.actions.start", {
+                    name,
+                  })}
+                </DropdownMenuItem>
+              </>
+            ) : null}
+          </DropdownMenuContent>
+        </DropdownMenu>
+        {isValidElement<{ ariaLabel?: string; className?: string }>(
+          browserToggle,
+        )
+          ? cloneElement(browserToggle, {
+              ariaLabel: t("claw.header.browserPanel", { name }),
+              className: "rounded-full",
+            })
+          : browserToggle}
+        {shown ? null : <SummaryToggle />}
+      </div>
     </div>
   );
 }

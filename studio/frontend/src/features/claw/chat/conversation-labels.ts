@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import "@/i18n/en/surfaces";
+import { fallbackTitleFromUserText } from "@/features/chat";
+import type { useT } from "@/i18n";
+import type { ClawConversation } from "../types";
+
+export function conversationWhen(
+  createdAt: number,
+  t: ReturnType<typeof useT>,
+  now = new Date(),
+): string {
+  const date = new Date(createdAt);
+  const time = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const day = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const started = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  return started === day
+    ? t("claw.conversations.today", { time })
+    : day - started === 24 * 3600 * 1000
+      ? t("claw.conversations.yesterday", { time })
+      : date.toLocaleString([], {
+          month: "short",
+          day: "numeric",
+          year: date.getFullYear() === now.getFullYear() ? undefined : "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+        });
+}
+
+export function conversationTitle(item: ClawConversation): string | null {
+  if (item.titled) return item.title;
+  return item.opening ? fallbackTitleFromUserText(item.opening) : null;
+}

@@ -197,7 +197,7 @@ export const ClawDeliveryHeader: FC = () => {
   return (
     <div
       className={cn(
-        "mb-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-ui-13 font-medium [&>span]:whitespace-nowrap",
+        "mb-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-ui-12 [&>span]:whitespace-nowrap",
         alert ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground",
       )}
       data-claw-delivery={delivery.kind ?? "finding"}
@@ -205,14 +205,17 @@ export const ClawDeliveryHeader: FC = () => {
       <HugeiconsIcon
         icon={alert ? Alert02Icon : delivery.jobKind === "heartbeat" ? FavouriteIcon : Clock01Icon}
         strokeWidth={1.75}
-        className="size-4"
+        className="size-3.5"
       />
-      <span>{who}</span>
-      {time ? <span className="font-normal opacity-80">· {time}</span> : null}
+      <span className="font-medium">{who}</span>
+      {time ? <span className="opacity-80">· {time}</span> : null}
       {delivery.telegram ? (
-        <span className="ml-1 flex items-center gap-1 font-normal opacity-80">
-          · <HugeiconsIcon icon={TelegramIcon} strokeWidth={1.75} className="size-3.5" />
-          {t("claw.delivery.alsoTelegram")}
+        <span
+          className="flex items-center opacity-80"
+          title={t("claw.delivery.alsoTelegram")}
+          aria-label={t("claw.delivery.alsoTelegram")}
+        >
+          <HugeiconsIcon icon={TelegramIcon} strokeWidth={1.75} className="size-3.5" />
         </span>
       ) : null}
     </div>
@@ -226,10 +229,10 @@ export const ClawUserBubble: FC<{ children: ReactNode }> = ({ children }) => {
   const heartbeat = meta.brief === "heartbeat";
   return (
     <details className="group/brief flex w-full max-w-[80%] flex-col items-end" data-claw-brief="">
-      <summary className="ml-auto flex w-fit cursor-pointer list-none items-center gap-2 rounded-full bg-muted px-3.5 py-1.5 text-ui-13 text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
-        <HugeiconsIcon icon={heartbeat ? FavouriteIcon : Clock01Icon} strokeWidth={1.75} className="size-4" />
+      <summary className="ml-auto flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-full bg-muted/60 px-3 py-1 text-ui-12 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground [&::-webkit-details-marker]:hidden">
+        <HugeiconsIcon icon={heartbeat ? FavouriteIcon : Clock01Icon} strokeWidth={1.75} className="size-3.5" />
         {heartbeat ? t("claw.delivery.heartbeatBrief") : t("claw.delivery.jobBrief", { name: meta.job ?? "" })}
-        <HugeiconsIcon icon={ArrowDown01Icon} strokeWidth={2} className="size-3.5 transition-transform group-open/brief:rotate-180" />
+        <HugeiconsIcon icon={ArrowDown01Icon} strokeWidth={2} className="size-3 transition-transform group-open/brief:rotate-180" />
       </summary>
       <div className="mt-2 flex justify-end">{children}</div>
     </details>

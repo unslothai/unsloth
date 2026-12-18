@@ -3,11 +3,11 @@
 
 import "@/i18n/en/surfaces";
 import { useAui, useAuiState } from "@assistant-ui/react";
+import { Calendar03Icon, CrabIcon, HardDriveIcon, Note01Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type ReactElement,
   type ReactNode,
-  Suspense,
-  lazy,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -16,7 +16,7 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { useIsAccountOwner } from "@/features/auth";
 import { useBrowserPanelAvailable } from "@/features/browser";
-import { syncShownThreadScroll, syncThreadScroll } from "@/features/chat";
+import { syncShownThreadScroll } from "@/features/chat";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { ClawBrowserHost } from "../browser/claw-browser-host";
@@ -26,20 +26,11 @@ import { useClawStore } from "../store";
 import { ClawStoppedStand } from "./claw-composer";
 import { useClawAnswering } from "./claw-queue";
 import { ClawSetupCard } from "./claw-setup-card";
+import { ClawSidePanel } from "./claw-side-panel";
 import { useClawView } from "./use-claw-view";
 
-const ClawJobsPane = lazy(() =>
-  import("../jobs/claw-jobs-pane").then((module) => ({ default: module.ClawJobsPane })),
-);
-const ClawMemoryPane = lazy(() =>
-  import("../memory/claw-memory-pane").then((module) => ({ default: module.ClawMemoryPane })),
-);
-const ClawSettingsPane = lazy(() =>
-  import("../settings/claw-settings-pane").then((module) => ({ default: module.ClawSettingsPane })),
-);
-
 export const CLAW_PANE_TOP =
-  "pt-[calc(var(--studio-content-top-inset,0px)+var(--studio-chat-header-height,48px)+0.75rem)]";
+  "pt-[calc(var(--studio-content-top-inset,0px)+var(--studio-chat-header-height,48px)+1.75rem)]";
 
 export function ClawStage({
   threadId,
@@ -53,13 +44,13 @@ export function ClawStage({
   const status = useClawStore((state) => state.status);
   const unavailable = useClawStore((state) => state.unavailable);
   const { pane } = useClawView();
+  const panelOpen = useClawStore((state) => state.panelOpen);
   const panelAvailable = useBrowserPanelAvailable();
   useEffect(() => (threadId ? showClawThread(threadId) : undefined), [threadId]);
   const chatColumn = useRef<HTMLDivElement>(null);
-  const chatTab = pane === "chat";
   useLayoutEffect(() => {
-    if (chatTab) syncShownThreadScroll(chatColumn.current);
-  }, [chatTab]);
+    syncShownThreadScroll(chatColumn.current);
+  }, []);
   const value = useMemo<ClawThread | null>(() => {
     if (!threadId) return null;
     const current = threadId === status?.thread_id;
@@ -82,9 +73,10 @@ export function ClawStage({
   const setup = status !== null && !status.configured && !status.running;
   return (
     <ClawThreadContext.Provider value={value}>
+      <div className="relative flex min-h-0 min-w-0 flex-1 basis-0">
       <div className="relative flex min-h-0 min-w-0 flex-1 basis-0 flex-col" data-claw-stage={pane}>
         {panelAvailable && status?.running ? <ClawBrowserHost /> : null}
-        <div ref={chatColumn} className={cn("relative flex min-h-0 min-w-0 flex-1 basis-0 flex-col", !chatTab && "hidden")}>
+        <div ref={chatColumn} className="relative flex min-h-0 min-w-0 flex-1 basis-0 flex-col">
           {status === null ? (
             <div className={cn("flex flex-1 items-center justify-center", CLAW_PANE_TOP)}>
               {unavailable ? (
@@ -102,7 +94,7 @@ export function ClawStage({
             </>
           ) : (
             <div className={cn("flex flex-1 flex-col items-center justify-between gap-6 px-4 pb-4", CLAW_PANE_TOP)}>
-              <div className="w-full pt-[12vh]">
+              <div className="w-full pt-[14vh]">
                 <ClawGreeting running={false} />
               </div>
               <div className="w-full">
@@ -111,23 +103,8 @@ export function ClawStage({
             </div>
           )}
         </div>
-        {chatTab ? null : (
-          <div
-            ref={syncThreadScroll}
-            data-header-fade-scroller=""
-            className={cn("flex min-h-0 flex-1 basis-0 flex-col overflow-y-auto", CLAW_PANE_TOP)}
-          >
-            <Suspense
-              fallback={
-                <div className="flex flex-1 items-center justify-center">
-                  <Spinner className="size-5" />
-                </div>
-              }
-            >
-              {pane === "jobs" ? <ClawJobsPane /> : pane === "memory" ? <ClawMemoryPane /> : <ClawSettingsPane />}
-            </Suspense>
-          </div>
-        )}
+      </div>
+      {(panelOpen || pane !== "chat") && status !== null ? <ClawSidePanel /> : null}
       </div>
     </ClawThreadContext.Provider>
   );
@@ -169,24 +146,31 @@ function ClawGreeting({
   const t = useT();
   const status = useClawStore((state) => state.status);
   const name = status?.name || t("claw.defaultName");
-  const examples = [t("claw.empty.example1"), t("claw.empty.example2"), t("claw.empty.example3")];
+  const examples = [
+    { icon: Calendar03Icon, text: t("claw.empty.example1") },
+    { icon: Note01Icon, text: t("claw.empty.example2") },
+    { icon: HardDriveIcon, text: t("claw.empty.example3") },
+  ];
   return (
-    <div className="flex w-full flex-col items-center gap-5">
+    <div className="flex w-full flex-col items-center gap-8">
       <div className="flex max-w-xl flex-col items-center gap-2 text-center">
-        <h2 className="font-heading text-3xl tracking-[-0.02em]">{name}</h2>
-        {running ? <p className="font-heading text-ui-15 text-foreground/85">{t("claw.empty.title")}</p> : null}
-        <p className="font-heading text-sm text-muted-foreground">{t("claw.empty.subtitle", { name })}</p>
+        <span className="mb-2 flex size-12 items-center justify-center rounded-2xl bg-muted text-foreground/70">
+          <HugeiconsIcon icon={CrabIcon} strokeWidth={1.75} className="size-6" />
+        </span>
+        <h2 className="font-heading text-2xl tracking-[-0.02em]">{name}</h2>
+        <p className="text-sm text-muted-foreground">{t("claw.setup.intro")}</p>
       </div>
       {running && onExample ? (
-        <div className="pointer-events-auto flex w-full max-w-xl flex-col gap-2">
+        <div className="pointer-events-auto grid w-full max-w-2xl gap-2 sm:grid-cols-3">
           {examples.map((example) => (
             <button
-              key={example}
+              key={example.text}
               type="button"
-              onClick={() => onExample(example)}
-              className="cursor-pointer rounded-full bg-muted/70 px-4 py-2.5 text-left text-sm text-foreground/85 transition-colors hover:bg-muted hover:text-foreground"
+              onClick={() => onExample(example.text)}
+              className="flex cursor-pointer flex-col gap-3 rounded-2xl bg-muted/80 p-4 text-left text-sm text-foreground/85 transition-colors hover:bg-muted hover:text-foreground dark:bg-muted/50"
             >
-              {example}
+              <HugeiconsIcon icon={example.icon} strokeWidth={1.75} className="size-4 text-muted-foreground" />
+              {example.text}
             </button>
           ))}
         </div>

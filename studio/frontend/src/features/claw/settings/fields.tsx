@@ -11,6 +11,8 @@ export function NumberInput({
   label,
   onSave,
   compact = false,
+  className,
+  title,
 }: {
   value: number;
   min: number;
@@ -18,6 +20,8 @@ export function NumberInput({
   label: string;
   onSave: (value: number) => void;
   compact?: boolean;
+  className?: string;
+  title?: string;
 }): ReactElement {
   const [draft, setDraft] = useState(String(value));
   const [shown, setShown] = useState(value);
@@ -43,12 +47,13 @@ export function NumberInput({
       max={max}
       value={draft}
       aria-label={label}
+      title={title}
       onChange={(event) => setDraft(event.target.value)}
       onBlur={commit}
       onKeyDown={(event) => {
         if (event.key === "Enter") (event.target as HTMLInputElement).blur();
       }}
-      className={`${compact ? "h-8" : "h-control"} w-24 tabular-nums`}
+      className={`${compact ? "h-8" : "h-control"} w-24 tabular-nums ${className ?? ""}`}
     />
   );
 }

@@ -7090,10 +7090,6 @@ html[data-find-bar-open] [data-sonner-toaster][data-y-position="top"] {
 	}
 }
 
-[data-claw-page] [data-slot="browser-panel"] {
-	--studio-chat-header-height: var(--studio-shell-chat-header-height);
-}
-
 /* Placed by floating-preview.ts. No transition: a drag's transform must drop without easing back. */
 .chat-artifact-pop-surface.chat-browser-floating {
 	/* In front of everything in the chat, its header (z-40) included. */

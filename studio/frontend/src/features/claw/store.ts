@@ -17,6 +17,16 @@ import {
 } from "./events";
 import type { ClawEvent, ClawStatus } from "./types";
 
+export const CLAW_PANEL_KEY = "unsloth_claw_panel";
+
+function readPanelOpen(): boolean {
+  try {
+    return globalThis.localStorage?.getItem(CLAW_PANEL_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
 export type ClawConnection = "idle" | "connecting" | "open" | "lost";
 
 export type ClawSettingsSection = "claw" | "approvals" | "telegram";
@@ -26,6 +36,9 @@ interface ClawStore extends ClawEventState {
   unavailable: boolean;
   runThreads: Record<string, string>;
   memoryFile: string | null;
+  panelOpen: boolean;
+  replyQuote: string | null;
+  panelTab: "activity" | "chats";
   settingsSection: ClawSettingsSection | null;
   chatThreadId: string | null;
   withdrawing: string[];
@@ -91,6 +104,9 @@ const INITIAL = {
   unavailable: false,
   runThreads: {},
   memoryFile: null,
+  panelOpen: readPanelOpen(),
+  replyQuote: null,
+  panelTab: "activity",
   settingsSection: null,
   chatThreadId: null,
 } satisfies Partial<ClawStore>;
