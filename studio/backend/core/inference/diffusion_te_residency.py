@@ -19,6 +19,8 @@ TEXT_ENCODER_PREFIX = "text_encoder"
 HOST_MARGIN_MIB = 2048
 KIND_PLAIN = "plain"
 KIND_GROUPS = "groups"
+# "0": a multi-image render keeps the static one-image seed times the batch even where this card measured its peaks.
+MEASURED_ROWS_ENV = "UNSLOTH_DIFFUSION_TE_RESIDENCY_MEASURED_ROWS"
 
 
 def enabled() -> bool:
@@ -96,8 +98,11 @@ def render_need_mib(
     extra_mib: int = 0,
     measured_activation: Any = None,
     tiled: bool = False,
+    cfg: Optional[bool] = None,
+    workflow: Optional[str] = None,
 ) -> Optional[int]:
-    """MiB above weights after prompt encode (with margin); None if unpriced, placement stands."""
+    """MiB above weights after prompt encode (with margin); None if unpriced, placement stands.
+    ``cfg`` / ``workflow``: the guidance and workflow the request is priced at (the learned-peak key it reads)."""
     from .diffusion_memory import (
         DEFAULT_IMAGE_HEIGHT,
         DEFAULT_IMAGE_WIDTH,
@@ -145,6 +150,10 @@ def render_need_mib(
             )
         except Exception:  # noqa: BLE001
             measured = None
+        if measured and batch > 1:
+            measured = _batch_from_measured_rows(
+                pipe, identity, int(measured), width, height, batch, cfg, workflow
+            )
         if measured:
             candidates.append(int(measured))
     if measured_activation is not None:
@@ -174,6 +183,81 @@ def render_need_mib(
         except Exception:  # noqa: BLE001 - an unpriced LoRA forward: the figures above stand
             pass
     return max(candidates) if candidates else None
+
+
+def _learned_read_labels(
+    pipe: Any, label: str, cfg: Optional[bool], workflow: Optional[str]
+) -> list[str]:
+    """Learned-peak keys a request reads, most specific first: a guidance-off render on a CFG family records under
+    ``cfg:off``; a non-txt2img workflow under ``wf:<name>`` (``_record_peak_probe``)."""
+    from .diffusion_memory import (
+        CFG_OFF_PART,
+        cfg_off_peaks_enabled,
+        with_workflow,
+        without_cfg_off,
+    )
+
+    labels = []
+    if (
+        cfg is False
+        and getattr(pipe, "_unsloth_peak_expects_cfg", False)
+        and cfg_off_peaks_enabled()
+    ):
+        labels.append(with_workflow(f"{without_cfg_off(label)}|{CFG_OFF_PART}", workflow))
+    labels.append(with_workflow(label, workflow))
+    return labels
+
+
+def _batch_from_measured_rows(
+    pipe: Any,
+    identity: tuple,
+    seeded: int,
+    width: Optional[int],
+    height: Optional[int],
+    batch: int,
+    cfg: Optional[bool],
+    workflow: Optional[str],
+) -> int:
+    """A multi-image render priced from what this card measured, not the static one-image seed times the batch.
+
+    The static seed is the worst phase of one image (often its untiled VAE decode) measured elsewhere; times the batch
+    it priced a 4-image Z-Image render at 12288 MiB on an RTX 5090 that measured 1482 MiB per image, so the encoders
+    left the card and never came back. When this card recorded a peak for the same load and request key, the batch is
+    priced from it (a recorded batch bucket as is, else the per-image peak times the batch, with the usual margin),
+    never under the one-image price and never above the seeded batch price. Unrecorded: the seeded price stands."""
+    if os.environ.get(MEASURED_ROWS_ENV, "").strip().lower() in ("0", "false", "no", "off"):
+        return seeded
+    try:
+        from .diffusion_memory import measured_image_runtime_mib
+
+        family, label, speed = identity[0], str(identity[1]), identity[2]
+        learned = None
+        for key in _learned_read_labels(pipe, label, cfg, workflow):
+            learned = measured_image_runtime_mib(
+                family, speed, width = width, height = height, batch_size = batch, quant = key,
+                static_seed = False,
+            )  # fmt: skip
+            if learned:
+                break
+        if not learned:
+            return seeded
+        one = measured_image_runtime_mib(
+            family, speed, width = width, height = height, batch_size = 1, quant = label
+        )
+        priced = max(int(one or 0), int(learned))
+        if priced >= seeded:
+            return seeded
+        if pipe is not None:
+            last = getattr(pipe, "_unsloth_te_rows_note", None)
+            if last != (batch, priced, seeded):
+                pipe._unsloth_te_rows_note = (batch, priced, seeded)
+                residency = of(pipe)
+                _note(getattr(residency, "logger", None), "info",
+                      "diffusion.te_residency: a %d-image render priced at %d MiB from this card's measured peaks "
+                      "(static estimate %d MiB)", batch, priced, seeded)  # fmt: skip
+        return priced
+    except Exception:  # noqa: BLE001 - the seeded price stands
+        return seeded
 
 
 class EncoderResidency:
