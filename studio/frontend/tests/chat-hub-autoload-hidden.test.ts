@@ -6,6 +6,7 @@ import test from "node:test";
 import {
   followDraftSave,
   hubAutoLoadChatKey,
+  hubAutoLoadStillWanted,
 } from "../src/features/chat/utils/hub-auto-load-chat.ts";
 
 const drafts = { implicitKey: "single:implicit:d1", projectNonce: "n1" };
@@ -72,4 +73,14 @@ test("only the pick made in that draft moves", () => {
     followDraftSave(null, { key: key({}), threadId: "t" }, "thread:t"),
     null,
   );
+});
+
+test("a held pick yields to any later selection, the API page's included", () => {
+  const pick = { originCheckpoint: "unsloth/Qwen3-0.6B-GGUF", originGgufVariant: "Q4_K_M", intent: 3 };
+  const now = { checkpoint: "unsloth/qwen3-0.6b-gguf", ggufVariant: "Q4_K_M", intent: 3 };
+  assert.equal(hubAutoLoadStillWanted(pick, now), true);
+  // A pick still in preflight has not replaced the resident model yet.
+  assert.equal(hubAutoLoadStillWanted(pick, { ...now, intent: 4 }), false);
+  assert.equal(hubAutoLoadStillWanted(pick, { ...now, ggufVariant: "Q8_0" }), false);
+  assert.equal(hubAutoLoadStillWanted(pick, { ...now, checkpoint: "other/model" }), false);
 });

@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { ChatSearch } from "../chat-search";
+import { normalizeModelRef } from "../lib/training-compare-handoff.ts";
 
 /** From the route, which holds while Chat is hidden; the runtime's open thread is cleared then. */
 export function hubAutoLoadChatKey(
@@ -39,4 +40,16 @@ export function followDraftSave(
     return key;
   }
   return pickKey;
+}
+
+/** A held pick still applies only if its origin model is resident and no selection was made since, on any page. */
+export function hubAutoLoadStillWanted(
+  pick: { originCheckpoint: string; originGgufVariant: string | null; intent: number },
+  now: { checkpoint: string; ggufVariant: string | null; intent: number },
+): boolean {
+  return (
+    normalizeModelRef(pick.originCheckpoint) === normalizeModelRef(now.checkpoint) &&
+    pick.originGgufVariant === now.ggufVariant &&
+    pick.intent === now.intent
+  );
 }

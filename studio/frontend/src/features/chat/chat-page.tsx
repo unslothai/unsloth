@@ -364,7 +364,11 @@ import {
 } from "./utils/chat-history-storage";
 import { isCoalescedHistoryEvent } from "./utils/chat-history-revision";
 import { persistChatModelSelection } from "./utils/chat-model-selection-persistence";
-import { followDraftSave, hubAutoLoadChatKey } from "./utils/hub-auto-load-chat";
+import {
+  followDraftSave,
+  hubAutoLoadChatKey,
+  hubAutoLoadStillWanted,
+} from "./utils/hub-auto-load-chat";
 import { attachmentsSample } from "./utils/pasted-text";
 import {
   type DocumentAnnotations,
@@ -3019,6 +3023,7 @@ type PendingHubAutoLoad = {
   contextKey: string;
   originCheckpoint: string;
   originGgufVariant: string | null;
+  intent: number;
 };
 
 const ContextPanel = lazy(() =>
@@ -4196,8 +4201,10 @@ export function ChatPage({
         // A different pick falls through: selectModel cancels the pending load and keeps the rollback target.
       }
       if (wantManagerStaging) {
+        const intent = readModelLoadEpochs().intent;
         setPendingHubAutoLoad((current) =>
           current &&
+          current.intent === intent &&
           current.selection.id === selection.id &&
           (current.selection.ggufVariant ?? null) ===
             (selection.ggufVariant ?? null) &&
@@ -4210,6 +4217,7 @@ export function ChatPage({
                 contextKey: chatContextKey,
                 originCheckpoint: store.params.checkpoint,
                 originGgufVariant: store.activeGgufVariant,
+                intent,
               },
         );
         return;
@@ -4232,15 +4240,17 @@ export function ChatPage({
     (pending: PendingHubAutoLoad) => {
       const store = useChatRuntimeStore.getState();
       if (
-        normalizeModelRef(pending.originCheckpoint) !==
-          normalizeModelRef(store.params.checkpoint) ||
-        pending.originGgufVariant !== store.activeGgufVariant
+        !hubAutoLoadStillWanted(pending, {
+          checkpoint: store.params.checkpoint,
+          ggufVariant: store.activeGgufVariant,
+          intent: readModelLoadEpochs().intent,
+        })
       ) {
         return;
       }
       void stageOrLoad({ ...pending.selection, isDownloaded: true, engramStaged: true });
     },
-    [stageOrLoad],
+    [stageOrLoad, readModelLoadEpochs],
   );
   // Finished while Chat was hidden: decided on the next show, and loaded only in the chat that picked it.
   const heldHubAutoLoadRef = useRef<PendingHubAutoLoad | null>(null);
