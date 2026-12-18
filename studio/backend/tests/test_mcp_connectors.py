@@ -2248,7 +2248,9 @@ def test_mcp_approvals_follow_one_grant(studio):
     assert not tool_approvals.tool_decision_is_pending(aid)
 
 
-def test_local_token_update_pins_both_sides_and_preserves_tool_policy(studio, tmp_path, monkeypatch):
+def test_local_token_update_pins_both_sides_and_preserves_tool_policy(
+    studio, tmp_path, monkeypatch
+):
     from core.inference import mcp_local_configs
 
     monkeypatch.setattr(mcp_local_configs.Path, "home", classmethod(lambda cls: tmp_path))
@@ -2262,13 +2264,17 @@ def test_local_token_update_pins_both_sides_and_preserves_tool_policy(studio, tm
         source.write_text(json.dumps({"mcpServers": {"Team": spec}}))
 
     def scan():
-        return [s for s in routes.list_local_mcp_servers(current_subject = "u") if s["name"] == "Team"]
+        return [
+            s for s in routes.list_local_mcp_servers(current_subject = "u") if s["name"] == "Team"
+        ]
 
     def request():
-        card, = scan()
+        (card,) = scan()
         assert "new-token" not in json.dumps(card)
         return routes.McpLocalTokenUpdate(
-            source = card["source"], names = ["Team"], revision = card["revision"],
+            source = card["source"],
+            names = ["Team"],
+            revision = card["revision"],
             replacement = card["replacement"],
         )
 
@@ -2276,7 +2282,10 @@ def test_local_token_update_pins_both_sides_and_preserves_tool_policy(studio, tm
         return asyncio.run(routes.replace_local_token(payload, current_subject = "u", **kwargs))
 
     mcp_servers_db.create_server(
-        id = "team", display_name = "Team", url = url, is_enabled = False,
+        id = "team",
+        display_name = "Team",
+        url = url,
+        is_enabled = False,
         headers_json = json.dumps({"authorization": "first-token"}),
         disabled_tools_json = '["write"]',
     )
@@ -2313,7 +2322,7 @@ def test_local_token_update_pins_both_sides_and_preserves_tool_policy(studio, tm
     assert "first-token" in mcp_servers_db.get_server("team")["headers_json"]
     edit_during_probe = False
     assert update(request()).id == "team"
-    row, = mcp_servers_db.list_servers()
+    (row,) = mcp_servers_db.list_servers()
     assert "new-token" in row["headers_json"] and not row["is_enabled"]
     assert json.loads(row["disabled_tools_json"]) == ["write", "delete"]
     assert not scan()

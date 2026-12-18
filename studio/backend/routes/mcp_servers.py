@@ -1144,7 +1144,12 @@ def _may_read_this_computer(via_api_key: bool, no_credential: bool) -> bool:
     return not (via_api_key or no_credential) and is_owner_context() and stdio_mcp_enabled()
 
 
-def _saved_identities(no_credential: bool, *, via_api_key: bool = False, rows = None):
+def _saved_identities(
+    no_credential: bool,
+    *,
+    via_api_key: bool = False,
+    rows = None,
+):
     seen = []
     for row in rows if rows is not None else mcp_servers_db.list_servers():
         if row.get("pending_setup"):
@@ -1296,7 +1301,8 @@ def _token_target(rows, name, url, entry):
     ):
         return None
     if any(
-        r["url"] == url and not r.get("use_oauth")
+        r["url"] == url
+        and not r.get("use_oauth")
         and _credential(url, parse_server_headers(r), False) == after
         for r in rows
     ):
@@ -1392,7 +1398,10 @@ def _resolve_token_update(payload: McpLocalTokenUpdate):
     url = _validate_url(provider.url if provider else entry.url)
     name = _import_name(entry.display_name, config.get("project"))
     target = _token_target(mcp_servers_db.list_servers(), name, url, entry)
-    if not target or mcp_local_configs.replacement_revision(payload.revision, target) != payload.replacement:
+    if (
+        not target
+        or mcp_local_configs.replacement_revision(payload.revision, target) != payload.replacement
+    ):
         raise HTTPException(status_code = 409, detail = "The saved connection changed. Scan again.")
     return target, _normalize_headers(entry.headers)
 
