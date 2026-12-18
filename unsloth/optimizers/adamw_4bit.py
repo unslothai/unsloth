@@ -584,7 +584,10 @@ def _shard_ordinal(p):
             return 0
         ordinal = 0
         for dim, placement in enumerate(p.placements):
-            if isinstance(placement, Shard):
+            # FSDP2 over a tensor parallel weight shards its data parallel dim as _StridedShard, not a Shard.
+            if isinstance(placement, Shard) or any(
+                c.__name__ in ("_StridedShard", "StridedShard") for c in type(placement).__mro__
+            ):
                 ordinal = ordinal * p.device_mesh.size(dim) + coord[dim]
         return ordinal
     except Exception:
