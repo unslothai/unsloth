@@ -6163,6 +6163,8 @@ def _auto_mode_drops_mtp(
     return req_mode == "auto" and size_b is not None and size_b < _MTP_MIN_SIZE_B
 
 
+# Exact tags only: fixed fork releases share the b13171 base, so a base-prefix match would drop MTP on them too.
+_NEMOCHONK_MTP_BROKEN_RELEASES = frozenset({"b13171-mix-8dc11a8"})
 # glm5next (upstream glm5-next): MTP covers only the NextN block, so Auto keeps MTP and the fit reserves no copy; old builds retry without speculation.
 _MLA_MTP_FAST_ARCHS = frozenset({"glm5next", "glm5-next"})
 # Smallest context Auto shrinks to so a fast MLA head still launches.
@@ -16627,6 +16629,20 @@ class LlamaCppBackend:
         with cls._capability_cache_lock:
             cls._build_number_cache[cache_key] = build
         return build
+
+    def _auto_mtp_crashes_prebuilt(self, binary: Optional[str] = None) -> bool:
+        if getattr(self, "_architecture", None) != "nemochonk":
+            return False
+        try:
+            from utils.llama_cpp_freshness import read_install_marker
+
+            binary = self._exec_path_for_launch(binary or self._find_llama_server_binary())
+            marker = read_install_marker(binary) or {}
+            tag = marker.get("binary_release_tag") or marker.get("release_tag") or marker.get("tag")
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("NemoChonk MTP prebuilt probe failed: %s", exc)
+            return False
+        return isinstance(tag, str) and tag.strip() in _NEMOCHONK_MTP_BROKEN_RELEASES
 
     @classmethod
     def reserves_micro_batch_outputs(cls, binary: Optional[str] = None) -> bool:
@@ -36737,6 +36753,8 @@ class LlamaCppBackend:
                             or _mtp_probe_raised
                         )
                     )
+                    if _auto_studio_mtp and _mtp_effective == "auto":
+                        _auto_studio_mtp = not self._auto_mtp_crashes_prebuilt(binary)
                     _mtp_will_engage = bool(
                         _user_mtp_via_extras or _user_draft_via_extras or _auto_studio_mtp
                     )
@@ -50700,6 +50718,19 @@ class LlamaCppBackend:
                     "Engaging anyway (user override)."
                 )
             _emit_mtp(chain_ngram = chain_ngram)
+            return flags
+
+        if is_mtp_model and self._auto_mtp_crashes_prebuilt(binary):
+            # Forced mtp still engages above.
+            self._spec_fallback_reason = "binary_outdated"
+            logger.info(
+                "Auto: this llama.cpp prebuilt crashes with NemoChonk MTP; using %s instead. "
+                "Run `unsloth studio update`, or choose MTP in the Speculative Decoding "
+                "dropdown to force it.",
+                "ngram-mod" if caps.get("supports_ngram_mod") else "no speculative decoding",
+            )
+            if caps.get("supports_ngram_mod"):
+                _emit_ngram_mod()
             return flags
 
         # No vision gate (DFlash measured with mmproj); MLA with no sidecar gets its own reason, not VRAM.
