@@ -145,6 +145,10 @@ from core.inference.auto_tensor_split import (
     auto_tensor_split_reason,
     nvidia_smi_rows,
 )
+from core.inference.tensor_fallback import (
+    tensor_split_fallback_enabled,
+    tensor_split_refused,
+)
 from core.inference.llama_server_args import (
     _CACHE_RAM_FLAGS,
     _CACHE_TYPE_K_FLAGS,
@@ -5030,6 +5034,20 @@ def _with_gguf_load_marker(load: Callable):
     return wrapped
 
 
+# Why a requested tensor split was dropped: the load notice, or the error under UNSLOTH_TENSOR_SPLIT_FALLBACK=0.
+_TP_DROP_REASONS = {
+    "gpu_layers_0": "GPU layers is 0, so nothing runs on the GPUs",
+    "arch": "this llama.cpp build has no tensor split for the '{arch}' architecture",
+    "few_gpus": "fewer than 2 GPUs are in use",
+    "fit": "manual mode with Auto layers uses llama.cpp --fit, which cannot run a tensor split",
+    "quant_kv": "this llama.cpp build cannot use a quantized KV cache with a tensor split (needs b9455+)",
+    "aborted": "this llama.cpp build aborted on a tensor split for this model earlier this session",
+    "reserve": "fewer than 2 GPUs have enough free VRAM for a tensor split's compute buffer",
+    "ctx_short": "the requested context does not fit in VRAM under a tensor split",
+    "budget": "free VRAM cannot hold the weights and every GPU's compute buffer under a tensor split",
+}
+
+
 def _retry_failed_auto_tensor_split(load: Callable):
     """Auto's tensor split is no request, so its failure is latched and retried as a layer split."""
 
@@ -5056,12 +5074,17 @@ def _retry_failed_auto_tensor_split(load: Callable):
         LlamaCppBackend._auto_tensor_split_failed.add(key[:2])
         # The tensor launch's scheduler abort says nothing about the layer split.
         LlamaCppBackend._forget_sched_reserve_abort(*key[2:])
+        self._auto_tensor_launch_key = None
+        if not tensor_split_fallback_enabled():
+            raise tensor_split_refused(
+                f"the automatic tensor split failed ({error or 'llama-server did not start'}); "
+                f"{AUTO_TENSOR_SPLIT_ENV}=0 keeps Auto on a layer split"
+            ) from error
         logger.warning(
             "Automatic --split-mode tensor failed for '%s' (%s); loading with a layer split.",
             intent.model_identifier,
             error or "llama-server did not start",
         )
-        self._auto_tensor_launch_key = None
         return load(self, intent, load_cancel_event = load_cancel_event)
 
     return wrapped
@@ -25687,6 +25710,12 @@ class LlamaCppBackend:
             and (*key, architecture.strip().lower()) in cls._tensor_split_unsupported_archs
         )
 
+    def note_tensor_split_fallback(self) -> None:
+        self._tensor_parallel_notice = (
+            "Tensor parallelism was requested but llama-server did not start with it, so the "
+            "model was loaded with a layer split."
+        )
+
     @staticmethod
     def _tensor_split_arch_notice(architecture: str) -> str:
         return (
@@ -35596,6 +35625,8 @@ class LlamaCppBackend:
                 )
                 split_mode_override = parse_split_mode_override(extra_args)
                 tensor_parallel = _effective_tensor_parallel(extra_args, tensor_parallel)
+                _tp_requested = tensor_parallel
+                _tp_drop_reason: Optional[str] = None
                 # Nothing to split; tensor mode under the CPU-only mask would abort.
                 if gpu_memory_mode == "manual" and gpu_layers == 0:
                     if tensor_parallel or tensor_split:
@@ -35604,6 +35635,7 @@ class LlamaCppBackend:
                             "flags (nothing to split on the GPU)"
                         )
                     tensor_parallel = False
+                    _tp_drop_reason = "gpu_layers_0"
                     tensor_split = None
                     if _tp_downgrade_match:
                         extra_args = strip_split_mode_only(extra_args)
@@ -35627,6 +35659,7 @@ class LlamaCppBackend:
                         self._architecture,
                     )
                     tensor_parallel = False
+                    _tp_drop_reason = "arch"
                     extra_args = strip_split_mode_only(extra_args)
                     planned_flash_attn = _replanned_flash_attn(tensor_parallel)
                     preserve_multi_gpu_on_layer = True
@@ -35664,6 +35697,7 @@ class LlamaCppBackend:
                         "than 2 GPUs are in use; ignoring (needs >= 2)."
                     )
                     tensor_parallel = False
+                    _tp_drop_reason = "few_gpus"
                     if _tp_downgrade_match:
                         extra_args = strip_split_mode_only(extra_args)
                     planned_flash_attn = _replanned_flash_attn(tensor_parallel)
@@ -35674,6 +35708,7 @@ class LlamaCppBackend:
                         "parallelism; ignoring the tensor split."
                     )
                     tensor_parallel = False
+                    _tp_drop_reason = "fit"
                     if _tp_downgrade_match:
                         extra_args = strip_split_mode_only(extra_args)
                     planned_flash_attn = _replanned_flash_attn(tensor_parallel)
@@ -37166,6 +37201,7 @@ class LlamaCppBackend:
                             "(needs b9455+); loading with a layer split."
                         )
                         tensor_parallel = False
+                        _tp_drop_reason = "quant_kv"
                         # A missing capability says nothing about capacity, so keep multi-GPU.
                         _layer_min_gpus = max(_layer_min_gpus, len(gpus))
                         extra_args = strip_split_mode_only(extra_args)
@@ -37180,6 +37216,7 @@ class LlamaCppBackend:
                             len(gpus),
                         )
                         tensor_parallel = False
+                        _tp_drop_reason = "aborted"
                         # The abort says nothing about capacity, so keep multi-GPU.
                         _layer_min_gpus = max(_layer_min_gpus, len(gpus))
                         # An extras --split-mode tensor would re-engage tensor mode.
@@ -37218,6 +37255,7 @@ class LlamaCppBackend:
                             len(gpus),
                         )
                         tensor_parallel = False
+                        _tp_drop_reason = "reserve"
                         # Cards below tensor's reserve can still do layer split, so keep multi-GPU.
                         if len(gpus) >= 2:
                             _layer_min_gpus = max(_layer_min_gpus, len(gpus))
@@ -38469,6 +38507,7 @@ class LlamaCppBackend:
                                     "per-device compute buffers; falling back to layer split."
                                 )
                             tensor_parallel = False
+                            _tp_drop_reason = "ctx_short" if _tp_explicit_ctx_short else "budget"
                             # Weights need >1 card; keep multi-GPU across usable tensor GPUs.
                             if len(tp_gpus) >= 2:
                                 _layer_min_gpus = max(_layer_min_gpus, len(tp_gpus))
@@ -44428,6 +44467,16 @@ class LlamaCppBackend:
                         _emitted_tensor_split,
                     )
                 else:
+                    if _tp_requested:
+                        _tp_why = _TP_DROP_REASONS.get(
+                            _tp_drop_reason, "the placement needed a layer split"
+                        ).format(arch = self._architecture)
+                        if not tensor_split_fallback_enabled():
+                            raise tensor_split_refused(_tp_why)
+                        if self._tensor_parallel_notice is None:
+                            self._tensor_parallel_notice = (
+                                f"Tensor parallelism was requested but not used: {_tp_why}."
+                            )
                     _auto_tp_dropped = self._auto_tensor_parallel
                     self._tensor_parallel = False
                     self._auto_tensor_parallel = False
