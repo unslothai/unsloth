@@ -6,6 +6,7 @@
 
 import { create } from "zustand";
 import { authFetch } from "@/features/auth";
+import { readSseJsonEvents } from "@/lib/sse-json-events";
 import { expectThreadOpen } from "@/lib/thread-open-prefetch";
 import { CLAW_API, getClawStatus } from "./api";
 import {
@@ -199,56 +200,25 @@ export async function followClawEvents(signal: AbortSignal): Promise<void> {
       attempt += 1;
       continue;
     }
-    const controller = new AbortController();
-    const abort = () => controller.abort();
-    signal.addEventListener("abort", abort);
-    let silence: number | undefined;
-    const arm = () => {
-      window.clearTimeout(silence);
-      silence = window.setTimeout(() => controller.abort(), SILENCE_MS);
-    };
     try {
       const after = store.getState().lastSeq;
       const response = await authFetch(`${CLAW_API}/events?after=${after}`, {
         headers: { Accept: "text/event-stream" },
-        signal: controller.signal,
+        signal,
       });
       if (!response.ok || !response.body) throw new Error(`events ${response.status}`);
       store.setState({ connection: "open" });
       attempt = 0;
-      arm();
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        arm();
-        buffer += decoder.decode(value, { stream: true });
-        let split = buffer.indexOf("\n\n");
-        while (split >= 0) {
-          const frame = buffer.slice(0, split);
-          buffer = buffer.slice(split + 2);
-          const data = frame
-            .split("\n")
-            .filter((line) => line.startsWith("data:"))
-            .map((line) => line.slice(5).trimStart())
-            .join("\n");
-          if (data) {
-            try {
-              store.getState().apply(JSON.parse(data) as ClawEvent);
-            } catch (error) {
-              console.error("claw event", error);
-            }
-          }
-          split = buffer.indexOf("\n\n");
+      // A stream silent for SILENCE_MS ends, and is opened again.
+      for await (const event of readSseJsonEvents<ClawEvent>(response.body, SILENCE_MS)) {
+        try {
+          store.getState().apply(event);
+        } catch (error) {
+          console.error("claw event", error);
         }
       }
     } catch {
-      // Dropped, aborted by the silence watchdog, or the claw routes are gone: reconnect.
-    } finally {
-      window.clearTimeout(silence);
-      signal.removeEventListener("abort", abort);
+      // Dropped, or the claw routes are gone: reconnect.
     }
     if (signal.aborted) return;
     store.setState({ connection: "lost" });
