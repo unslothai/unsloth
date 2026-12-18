@@ -32,11 +32,26 @@ def wanted():
     return _GENERATION[0] != 0 and os.environ.get("UNSLOTH_REF_INITIAL_LORA", "1") != "0"
 
 
+def _sharded(model, modules):
+    # FSDP / FSDP2 re-set the parameters they manage on every forward, undoing the swap (reference = policy, KL 0).
+    for m in model.modules():
+        name = type(m).__name__
+        if name == "FullyShardedDataParallel" or name.startswith("FSDP"):
+            return True
+    for m in modules:
+        for p in m.parameters():
+            if hasattr(p, "ds_id") or type(p).__name__ == "DTensor":
+                return True
+    return False
+
+
 def _plan(model):
     cached = _PLANS.get(model)
     if cached is not None and cached[0] == _GENERATION[0]:
         return cached[1]
     modules = [m for m in model.modules() if getattr(m, "_unsloth_initial_lora", None)]
+    if modules and _sharded(model, modules):
+        modules = None
     try:
         _PLANS[model] = (_GENERATION[0], modules)
     except TypeError:
@@ -61,6 +76,9 @@ def swap_in_initial_lora(model):
     from unsloth.models._utils import _lora_factors
 
     modules = _plan(model)
+    if modules is None:
+        _warn_once("FSDP / DeepSpeed ZeRO-3 sharded parameters are not supported")
+        modules = ()
     swapped = []  # (holder, attr, original Parameter)
     enabled = []  # layers re-enabled here
     dropouts = []  # dropout modules put in eval mode here

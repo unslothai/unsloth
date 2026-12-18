@@ -231,3 +231,60 @@ def test_grpo_rloo_kl_is_zero_at_lr_zero(init, tmp_path):
         assert row["kl"], (name, row)
         assert not row["ref_adapter"], (name, row)
         assert max(row["kl"]) < 1e-4, (init, name, row)
+
+
+_FSDP2 = r"""
+import os, socket, sys
+sys.path.insert(0, sys.argv[1])
+with socket.socket() as s:
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+os.environ.update(MASTER_ADDR = "127.0.0.1", MASTER_PORT = str(port), RANK = "0", WORLD_SIZE = "1")
+import unsloth
+import torch
+import torch.distributed as dist
+from torch.distributed.fsdp import fully_shard
+sys.path.insert(0, os.path.join(sys.argv[1], "tests"))
+from test_initial_lora_reference import _gap, _logits, _tiny
+dist.init_process_group("gloo")
+model, original = _tiny("olora")
+with torch.no_grad():
+    for name, p in model.named_parameters():
+        if "lora_" in name:
+            p.add_(torch.randn_like(p) * 0.5)
+for layer in model.base_model.model.model.layers:
+    fully_shard(layer)
+fully_shard(model)
+model.eval()
+policy = _logits(model)
+ref = _logits(model, disabled = True)
+print("GAP", _gap(ref, policy), _gap(_logits(model), policy))
+dist.destroy_process_group()
+"""
+
+
+def test_fsdp2_keeps_residual_reference_not_policy(tmp_path):
+    # FSDP2 re-sets its parameters on every forward, so a swap would score the trained policy as its own reference.
+    from torch.distributed import fsdp
+
+    if not hasattr(fsdp, "fully_shard") or not torch.distributed.is_gloo_available():
+        pytest.skip("needs FSDP2 fully_shard and gloo")
+    env = dict(
+        os.environ,
+        CUDA_VISIBLE_DEVICES = "",
+        UNSLOTH_FORCE_CPU = "1",
+        UNSLOTH_DISABLE_STATISTICS = "1",
+        UNSLOTH_COMPILE_LOCATION = str(tmp_path / "compiled"),
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", _FSDP2, str(_ROOT)],
+        env = env,
+        capture_output = True,
+        text = True,
+        timeout = 600,
+    )
+    line = [l for l in proc.stdout.splitlines() if l.startswith("GAP ")]
+    assert proc.returncode == 0 and line, proc.stdout[-3000:] + proc.stderr[-6000:]
+    ref_vs_policy, restore = map(float, line[-1].split()[1:])
+    assert ref_vs_policy > 1e-1, ref_vs_policy
+    assert restore == 0.0, restore
