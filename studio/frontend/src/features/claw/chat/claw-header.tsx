@@ -9,7 +9,6 @@ import {
   type ReactNode,
   cloneElement,
   isValidElement,
-  useEffect,
   useState,
 } from "react";
 import { toast } from "sonner";
@@ -21,6 +20,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { useWidth } from "@/components/file-viewer/use-width";
 import { Spinner } from "@/components/ui/spinner";
 import { formatTokenCount, formatTokenCountFull } from "@/features/chat";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -56,19 +56,6 @@ const COMPACT_BELOW_PX = 620;
  * names stay as tooltips), so the claw's name keeps its room. */
 const TIGHT_BELOW_PX = 900;
 
-function useElementWidth(element: HTMLElement | null): number {
-  const [width, setWidth] = useState(0);
-  useEffect(() => {
-    if (!element) return;
-    const observer = new ResizeObserver(([entry]) => {
-      setWidth(Math.round(entry?.contentRect.width ?? 0));
-    });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [element]);
-  return width;
-}
-
 /** The Claw window's header, in the chat header's slot: who and how it is, its conversations and
  * the switch on the first row; the tabs and a one-line status on the second. */
 export function ClawHeader({
@@ -82,7 +69,7 @@ export function ClawHeader({
   // Narrow by the header's own width, not the window's: a docked browser panel or side panel
   // takes the room, and the controls must then fold to icons rather than run under it.
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
-  const width = useElementWidth(root);
+  const width = useWidth(root);
   const isMobile = useIsMobile() || (width > 0 && width < COMPACT_BELOW_PX);
   const tight = isMobile || (width > 0 && width < TIGHT_BELOW_PX);
   const status = useClawStore((state) => state.status);
@@ -91,6 +78,8 @@ export function ClawHeader({
   const state = clawRunState(status, busy);
   const name = status?.name || t("claw.defaultName");
   const turnActive = Boolean(status?.turn.active);
+  const running = Boolean(status?.running);
+  const action = running ? "stop" : "start";
   const now = useNow(turnActive ? 1000 : null);
   const working =
     turnActive && status?.turn.started_at && now - status.turn.started_at > 20_000
@@ -169,49 +158,27 @@ export function ClawHeader({
           {isValidElement<{ ariaLabel?: string }>(browserToggle)
             ? cloneElement(browserToggle, { ariaLabel: t("claw.header.browserPanel", { name }) })
             : browserToggle}
-          {status && !status.configured && !status.running ? null : status?.running ? (
+          {status && !status.configured && !status.running ? null : (
             <Button
-              variant="muted"
-              size={isMobile ? "icon-sm" : "sm"}
-              className="ml-2"
-              disabled={busy !== null}
-              onClick={() => void stop()}
-              aria-label={t("claw.actions.stop", { name })}
-              title={t("claw.actions.stopHint")}
-              data-claw-action="stop"
-            >
-              {busy === "stop" ? (
-                <Spinner className="size-3.5" />
-              ) : (
-                <HugeiconsIcon icon={PowerIcon} strokeWidth={2} className="size-3.5" />
-              )}
-              {isMobile
-                ? null
-                : busy === "stop"
-                  ? t("claw.actions.stopping")
-                  : t("claw.actions.stop", { name })}
-            </Button>
-          ) : (
-            <Button
-              variant="primary"
+              variant={running ? "muted" : "primary"}
               size={isMobile ? "icon-sm" : "sm"}
               className="ml-2"
               disabled={busy !== null || !status}
-              onClick={() => void start()}
-              aria-label={t("claw.actions.start", { name })}
-              title={t("claw.actions.startHint")}
-              data-claw-action="start"
+              onClick={() => void (running ? stop() : start())}
+              aria-label={t(`claw.actions.${action}`, { name })}
+              title={t(running ? "claw.actions.stopHint" : "claw.actions.startHint")}
+              data-claw-action={action}
             >
-              {busy === "start" ? (
+              {busy === action ? (
                 <Spinner className="size-3.5" />
               ) : (
                 <HugeiconsIcon icon={PowerIcon} strokeWidth={2} className="size-3.5" />
               )}
               {isMobile
                 ? null
-                : busy === "start"
-                  ? t("claw.actions.starting")
-                  : t("claw.actions.start", { name })}
+                : busy === action
+                  ? t(running ? "claw.actions.stopping" : "claw.actions.starting")
+                  : t(`claw.actions.${action}`, { name })}
             </Button>
           )}
         </div>
