@@ -186,7 +186,45 @@ def release_request(page, held: list) -> None:
     held[0].continue_()
 
 
-def run(page, launch_log: Path, fixture: Path) -> None:
+def mcp_preset(page, name: str = "Unsloth Docs"):
+    """An example server row, wherever it sits: the top list or the More submenu."""
+    # While a toggle moves the row, the old and new copies can both be in the DOM.
+    item = page.get_by_role("menuitem", name = name).locator("visible=true").first
+    if item.count() == 0:
+        page.get_by_role("menuitem", name = "More").click()
+    return item
+
+
+def check_connector_sign_in(page, token: str) -> None:
+    step("Sign in opens the connector without disabling it for chat")
+    server = api(
+        "/api/mcp/servers/",
+        {
+            "display_name": "Playwright OAuth",
+            "url": "https://example.invalid/mcp",
+            "use_oauth": True,
+            "oauth_flow": "web",
+            "is_enabled": True,
+        },
+        token,
+    )
+    server_id = server["id"]
+    try:
+        page.goto(BASE + "/chat", wait_until = "domcontentloaded")
+        # Remote servers are listed under Connected apps in the + menu, not the MCP menu.
+        page.get_by_role("button", name = "Tools and attachments").first.click(timeout = 30_000)
+        item = page.locator(f'[data-mcp-row="{server_id}"]')
+        expect(item).to_contain_text("Sign in", timeout = 15_000)
+        item.click()
+        detail = page.locator(f'[data-connector-detail="{server_id}"]')
+        expect(detail.locator("[data-connector-sign-in-button]")).to_be_visible(timeout = 15_000)
+        servers = api("/api/mcp/servers/", token = token, method = "GET")
+        assert next(row for row in servers if row["id"] == server_id)["is_enabled"]
+    finally:
+        api(f"/api/mcp/servers/{server_id}", token = token, method = "DELETE")
+
+
+def run(page, launch_log: Path, fixture: Path, token: str) -> None:
     step("open /chat with the seeded session")
     page.goto(BASE + "/hub", wait_until = "domcontentloaded")
     page.goto(BASE + "/chat", wait_until = "domcontentloaded")
@@ -305,8 +343,8 @@ def run(page, launch_log: Path, fixture: Path) -> None:
     dialog.get_by_role("button", name = "Close").click()
     composer = page.get_by_role("button", name = "MCP servers")
     composer.click()
-    expect(page.get_by_role("menuitem", name = "Unsloth Docs")).to_be_disabled()
-    page.get_by_role("menu").screenshot(
+    expect(mcp_preset(page)).to_be_disabled()
+    page.get_by_role("menu").first.screenshot(
         path = str(ART / f"fixed-composer-import-reconciliation-busy-{BROWSER}.png")
     )
     page.keyboard.press("Escape")
@@ -387,7 +425,7 @@ def run(page, launch_log: Path, fixture: Path) -> None:
     composer = page.get_by_role("button", name = "MCP servers")
     expect(composer).to_be_visible()
     composer.click()
-    preset = page.get_by_role("menuitem", name = "Unsloth Docs")
+    preset = mcp_preset(page)
     expect(preset).to_be_enabled()
     # Let a menu-triggered list refresh go out first, so the held GET is the preset's own.
     page.wait_for_timeout(250)
@@ -415,17 +453,21 @@ def run(page, launch_log: Path, fixture: Path) -> None:
     while (not held_list or writes.count("POST") != 1) and time.monotonic() < deadline:
         page.wait_for_timeout(50)
     assert held_list and writes.count("POST") == 1
-    page.get_by_role("menu").screenshot(
+    page.get_by_role("menu").first.screenshot(
         path = str(ART / f"fixed-composer-preset-waits-for-refresh-{BROWSER}.png")
     )
     release_request(page, held_list)
     page.unroute("**/api/mcp/servers/", hold_first_list)
-    expect(preset).to_be_enabled(timeout = 10_000)
-    preset.click()
-    # A "nothing more may happen" window: the second click must add one PUT and no POST.
-    page.wait_for_timeout(500)
-    assert writes.count("POST") == 1
-    assert writes.count("PUT") == 1
+    # Turning it on moves the row up out of More; look it up again wherever it sits now.
+    expect(mcp_preset(page)).to_be_enabled(timeout = 10_000)
+    expect(mcp_preset(page).locator("svg")).to_have_count(1)
+    mcp_preset(page).click()
+    expect(mcp_preset(page).locator("svg")).to_have_count(0)
+    servers = api("/api/mcp/servers/", token = token, method = "GET")
+    assert [row["is_enabled"] for row in servers if row["display_name"] == "Unsloth Docs"] == [True]
+
+    page.keyboard.press("Escape")
+    expect(preset).to_be_hidden()
     failed_list = []
 
     def fail_next_list(route):
@@ -436,13 +478,18 @@ def run(page, launch_log: Path, fixture: Path) -> None:
             route.continue_()
 
     page.route("**/api/mcp/servers/", fail_next_list)
-    preset.click()
-    deadline = time.monotonic() + 10
-    while (not failed_list or writes.count("PUT") != 2) and time.monotonic() < deadline:
-        page.wait_for_timeout(50)
-    assert failed_list and writes.count("PUT") == 2
-    expect(preset).to_be_enabled()
-    page.get_by_role("menu").screenshot(
+    with page.expect_response(lambda r: r.url.endswith("/api/mcp/servers/") and r.status == 503):
+        composer.click()
+    expect(mcp_preset(page)).to_be_disabled()
+    page.keyboard.press("Escape")
+    expect(preset).to_be_hidden()
+    composer.click()
+    expect(mcp_preset(page)).to_be_enabled()
+    expect(mcp_preset(page).locator("svg")).to_have_count(0)
+    mcp_preset(page).click()
+    expect(mcp_preset(page).locator("svg")).to_have_count(1)
+    assert writes == ["POST"]
+    page.get_by_role("menu").first.screenshot(
         path = str(ART / f"fixed-composer-recovers-after-refresh-error-{BROWSER}.png")
     )
     page.unroute("**/api/mcp/servers/", fail_next_list)
@@ -519,7 +566,8 @@ def main() -> int:
         page = context.new_page()
         page.set_default_timeout(15_000)
         try:
-            run(page, launch_log, fixture)
+            run(page, launch_log, fixture, session["access_token"])
+            check_connector_sign_in(page, session["access_token"])
         finally:
             page.screenshot(path = str(ART / f"fixed-final-{BROWSER}.png"), full_page = True)
             context.close()

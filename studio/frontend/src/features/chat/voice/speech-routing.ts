@@ -9,6 +9,9 @@ export interface SpeechVoiceOverride {
   studioVoiceId?: string;
   systemVoiceURI?: string;
   providerVoice?: string;
+  providerId?: string;
+  providerModel?: string;
+  providerInstructions?: string;
   rate?: number;
   pitch?: number;
 }

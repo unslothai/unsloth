@@ -8,6 +8,8 @@ import {
   accountTransitionPending,
   sameBrowserAccount,
 } from "@/lib/account-transition";
+import { isTauri } from "@/lib/api-base";
+import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import {
   DEFAULT_TARGET_LANGUAGE,
   findTranslateLanguage,
@@ -56,6 +58,7 @@ import {
   type TranslateTone,
   clipText,
 } from "./translate-text";
+import { type LanguagePair, parseSampling } from "./translate-settings";
 
 const PREFS_KEY = "unsloth_translate_prefs";
 const LEGACY_HISTORY_KEY = "unsloth_translate_history";
@@ -77,6 +80,14 @@ export type TranslatePrefs = {
   autoTranslate: boolean;
   saveHistory: boolean;
   keepNames: boolean;
+  autoCopy: boolean;
+  markdown: boolean;
+  scrollSync: boolean;
+  bidirectional: boolean;
+  languagePair: LanguagePair;
+  /** null = model default. */
+  temperature: number | null;
+  topP: number | null;
 };
 
 export type TranslateError =
@@ -94,6 +105,7 @@ type Result = {
   modelKey: string;
   custom: string | null;
   customName: string | null;
+  sampling: string;
 };
 
 type TranslateState = {
@@ -109,6 +121,7 @@ type TranslateState = {
   clipped: boolean;
   /** Models that served a translation this session: translating as you type never starts a download. */
   readyModels: string[];
+  autoCopies: number;
   setSource: (
     source: string,
     opened?: boolean,
@@ -195,6 +208,11 @@ function fitLanguages(prefs: TranslatePrefs): TranslatePrefs {
     : { ...prefs, from, target };
 }
 
+function defaultLanguagePair(): LanguagePair {
+  const first = suggestedTarget();
+  return [first, first === "en" ? "zh" : "en"];
+}
+
 function usableModelId(
   value: unknown,
   customModel: CustomTranslateModel | null,
@@ -260,6 +278,19 @@ function loadPrefs(): TranslatePrefs {
     autoTranslate: saved.autoTranslate === true,
     saveHistory: saved.saveHistory !== false,
     keepNames: saved.keepNames === true,
+    autoCopy: saved.autoCopy === true,
+    markdown: saved.markdown === true,
+    scrollSync: saved.scrollSync === true,
+    bidirectional: saved.bidirectional === true,
+    languagePair:
+      Array.isArray(saved.languagePair) &&
+      saved.languagePair.length === 2 &&
+      saved.languagePair.every(known) &&
+      saved.languagePair[0] !== saved.languagePair[1]
+        ? [saved.languagePair[0], saved.languagePair[1]]
+        : defaultLanguagePair(),
+    temperature: parseSampling(saved.temperature, "temperature"),
+    topP: parseSampling(saved.topP, "topP"),
   });
 }
 
@@ -333,16 +364,26 @@ function mutateHistory(
 
 function savedSettings(
   raw: string | undefined,
-): Pick<Result, "modelKey" | "mode" | "tone" | "keepNames"> | null {
+):
+  | (Pick<Result, "modelKey" | "mode" | "tone" | "keepNames"> &
+      Pick<TranslatePrefs, "temperature" | "topP">)
+  | null {
   try {
-    const [modelKey, mode, tone, keepNames] = JSON.parse(raw ?? "");
+    const [modelKey, mode, tone, keepNames, , sampling] = JSON.parse(raw ?? "");
     if (
       typeof modelKey === "string" &&
       TRANSLATE_MODES.includes(mode) &&
       TRANSLATE_TONES.includes(tone) &&
       typeof keepNames === "boolean"
     )
-      return { modelKey, mode, tone, keepNames };
+      return {
+        modelKey,
+        mode,
+        tone,
+        keepNames,
+        temperature: parseSampling(sampling?.temperature, "temperature"),
+        topP: parseSampling(sampling?.top_p, "topP"),
+      };
   } catch {
     return null;
   }
@@ -368,7 +409,14 @@ function resultOf(
       prefs.modelId === CUSTOM_TRANSLATE_MODEL
         ? (prefs.customModel?.name ?? null)
         : null,
+    sampling: samplingKey(prefs),
   };
+}
+
+export function samplingKey(
+  prefs: Pick<TranslatePrefs, "temperature" | "topP">,
+): string {
+  return JSON.stringify(samplingOverrides(prefs));
 }
 
 export function customPromptOf(
@@ -401,6 +449,26 @@ export function translatePromptOptions(
     custom: customPromptOf(prefs),
     keepNames: prefs.keepNames,
     sourceCode: prefs.from === AUTO_SOURCE ? null : prefs.from,
+  };
+}
+
+// No execCommand fallback: it steals focus mid-typing.
+async function copyWithoutFocus(text: string): Promise<boolean> {
+  if (isTauri) return copyToClipboard(text);
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function samplingOverrides(
+  prefs: Pick<TranslatePrefs, "temperature" | "topP">,
+): { temperature?: number; top_p?: number } {
+  return {
+    ...(prefs.temperature !== null && { temperature: prefs.temperature }),
+    ...(prefs.topP !== null && { top_p: prefs.topP }),
   };
 }
 
@@ -495,6 +563,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
   historyUnsaved: false,
   clipped: false,
   readyModels: [],
+  autoCopies: 0,
 
   setSource: (source, opened = false, inputType, overflow = false, whole) => {
     const { source: previous, clipped } = get();
@@ -669,6 +738,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
         prompt,
         modelId: prefs.modelId,
         custom: prefs.customModel,
+        sampling: samplingOverrides(prefs),
         signal: run.signal,
         onPhase: (phase) => current() && set({ phase }),
         onOutput: (text) => {
@@ -691,6 +761,12 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
           ? state.readyModels
           : [...state.readyModels, request.modelKey],
       });
+      if (state.prefs.autoCopy && output.trim()) {
+        void copyWithoutFocus(output).then((copied) => {
+          if (copied && get().result === request)
+            set({ autoCopies: get().autoCopies + 1 });
+        });
+      }
       if (!state.prefs.saveHistory) return;
       const from = prefs.from === AUTO_SOURCE ? null : prefs.from;
       const settings = JSON.stringify([
@@ -699,6 +775,8 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
         request.tone,
         request.keepNames,
         request.custom,
+        // Omitted at defaults so settings match older entries.
+        ...(request.sampling === "{}" ? [] : [JSON.parse(request.sampling)]),
       ]);
       await queueHistory(async () => {
         if (!get().prefs.saveHistory) return;
@@ -814,6 +892,8 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
         mode: saved.mode,
         tone: saved.tone,
         keepNames: saved.keepNames,
+        temperature: saved.temperature,
+        topP: saved.topP,
         ...(modelId && { modelId }),
       });
       set({ prefs: next });
@@ -921,6 +1001,7 @@ export function translationIsStale(
       result.tone !== prefs.tone ||
       result.keepNames !== prefs.keepNames ||
       result.custom !== customPromptOf(prefs) ||
+      result.sampling !== samplingKey(prefs) ||
       result.modelKey !== translateModelKey(prefs.modelId, prefs.customModel))
   );
 }

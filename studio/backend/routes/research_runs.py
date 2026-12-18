@@ -88,6 +88,7 @@ class CreateResearchRun(BaseModel):
     websitePolicy: dict[str, list[str]] | None = None
     instructions: str | None = Field(default = None, max_length = 32_000)
     question: str | None = Field(default = None, max_length = 2000)
+    recoveredGenerationId: str | None = None
     # The owner's "stop when I close the tab": cancel the run once no tab has followed it for a
     # while (state/unattended_runs.py). Stored in the config, so a retry and a restart keep it.
     stopWhenUnattended: bool = False
@@ -131,6 +132,7 @@ class RetryResearchRun(BaseModel):
     # Extra fields are ignored, not refused: a newer client must never lose Retry on an older server.
     budgets: dict[str, int] | None = None
     websitePolicy: dict[str, list[str]] | None = None
+    inferenceRequest: dict[str, Any] | None = None
 
     @field_validator("budgets", mode = "before")
     @classmethod
@@ -292,12 +294,8 @@ def _contains_sensitive_key(value: object) -> bool:
     return False
 
 
-def _sanitize_config(
-    payload: CreateResearchRun,
-    thread: dict,
-    http_request: Request = None,
-) -> dict:
-    request = dict(payload.inferenceRequest)
+def _sanitize_inference_request(raw: dict[str, Any], thread: dict) -> dict:
+    request = dict(raw)
     if _contains_sensitive_key(request):
         raise HTTPException(status_code = 400, detail = "Inference credentials cannot be persisted")
     if any(key in request for key in ("baseUrl", "endpoint", "provider", "tools", "enabledTools")):
@@ -421,6 +419,16 @@ def _sanitize_config(
                 raise ValueError
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code = 400, detail = "Invalid inferenceRequest value") from exc
+    return request
+
+
+def _sanitize_config(
+    payload: CreateResearchRun,
+    thread: dict,
+    http_request: Request = None,
+) -> dict:
+    request = _sanitize_inference_request(payload.inferenceRequest, thread)
+    model = request["model"]
     rag_scope = payload.ragScope
     if rag_scope is not None:
         allowed_rag = {
@@ -526,6 +534,7 @@ def create_research_run(
         if db.has_thread_claim(payload.threadId):
             # A stopped run is re-pointed at this question instead of refusing every later message in the chat.
             run = db.rebind_cancelled(
+                recovered_generation_id = payload.recoveredGenerationId,
                 thread_id = payload.threadId,
                 user_message_id = payload.userMessageId,
                 assistant_message_id = payload.assistantMessageId,
@@ -538,6 +547,7 @@ def create_research_run(
                 )
         else:
             run = db.create_run(
+                recovered_generation_id = payload.recoveredGenerationId,
                 run_id = uuid.uuid4().hex,
                 owner_subject = current_subject,
                 thread_id = payload.threadId,
@@ -614,14 +624,44 @@ def approve_research_plan(
     return run
 
 
+def cancel_bound_research(request: Request, generation: dict) -> None:
+    for run in db.list_active(generation["threadId"]):
+        if (
+            run["assistantMessageId"] != generation["assistantMessageId"]
+            or run["userMessageId"] != generation["userMessageId"]
+        ):
+            continue
+        # A rebind reuses the run ID. Never stop its next attempt.
+        try:
+            status = db.request_cancel(
+                run["id"], expected_attempt = run["retryCount"], original_attempt_only = True
+            )
+        except KeyError:
+            return
+        if status is None:
+            return
+        supervisor = getattr(request.app.state, "research_supervisor", None)
+        if supervisor is not None and status == "cancelling":
+            supervisor.cancel(run["id"])
+        current = db.get_run(run["id"])
+        if current is not None:
+            _sync_assistant(current)
+
+
 @router.post("/{run_id}/cancel")
 def cancel_research_run(
     run_id: str,
     request: Request,
     current_subject: str = Depends(get_current_subject),
+    expected_attempt: int | None = None,
+    original_attempt_only: bool = False,
 ):
     _require_run(run_id)
-    status = db.request_cancel(run_id)
+    status = db.request_cancel(
+        run_id, expected_attempt = expected_attempt, original_attempt_only = original_attempt_only
+    )
+    if status is None:
+        raise HTTPException(status_code = 409, detail = "Research attempt changed")
     supervisor = getattr(request.app.state, "research_supervisor", None)
     if supervisor is not None and status == "cancelling":
         supervisor.cancel(run_id)
@@ -638,9 +678,10 @@ def retry_research_run(
     payload: RetryResearchRun | None = None,
 ):
     _require_tools_enabled()
-    _require_run(run_id)
+    run = _require_run(run_id)
     model_timeout = None
     website_policy = None
+    inference_request = None
     if payload is not None:
         if payload.budgets and "modelTimeoutSeconds" in payload.budgets:
             model_timeout = int(payload.budgets["modelTimeoutSeconds"])
@@ -659,8 +700,17 @@ def retry_research_run(
                 website_policy = normalize_website_policy(payload.websitePolicy)
             except ValueError as exc:
                 raise HTTPException(status_code = 400, detail = str(exc)) from exc
+        if payload.inferenceRequest is not None:
+            inference_request = _sanitize_inference_request(
+                payload.inferenceRequest, get_chat_thread(run["threadId"]) or {}
+            )
     try:
-        db.retry(run_id, model_timeout_seconds = model_timeout, website_policy = website_policy)
+        db.retry(
+            run_id,
+            model_timeout_seconds = model_timeout,
+            website_policy = website_policy,
+            inference_request = inference_request,
+        )
     except (db.ResearchConflictError, KeyError) as exc:
         raise HTTPException(status_code = 409, detail = str(exc)) from exc
     supervisor = getattr(request.app.state, "research_supervisor", None)

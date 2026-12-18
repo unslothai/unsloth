@@ -230,3 +230,113 @@ def test_a_non_finite_chunk_is_refused():
     session = _open(pipe)
     with pytest.raises(NonFiniteFramesError):
         _render(pipe, session, z)
+
+
+def _refuse_thread_start(monkeypatch):
+    import threading
+    import types
+
+    class _NoThread(threading.Thread):
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(
+        vse, "threading", types.SimpleNamespace(**{**vars(threading), "Thread": _NoThread})
+    )
+
+
+def test_a_refused_encoder_thread_keeps_the_sink_decode(monkeypatch):
+    pipe = _Pipe(_vae())
+    z = _latents(14)
+    reference = _reference(pipe, z)
+    session = _open(pipe)
+    _refuse_thread_start(monkeypatch)
+    frames = _render(pipe, session, z)
+    assert session.sink_passes == 1 and torch.equal(frames, reference)
+    assert session.take(frames, 8, (torch.rand(2, _RATE * len(frames) // 8) - 0.5), _RATE) is None
+    assert vse.STATS["last"] == "encoder start failed: RuntimeError"
+
+
+def test_a_refused_encoder_thread_keeps_the_passive_stream_closable(monkeypatch):
+    monkeypatch.setenv(SINK_ENV, "0")
+    pipe = _Pipe(_vae())
+    z = _latents(14)
+    reference = _reference(pipe, z)
+    session = _open(pipe)
+    _refuse_thread_start(monkeypatch)
+    frames = _render(pipe, session, z)
+    assert session.sink_passes == 0 and torch.equal(frames, reference)
+    assert session.take(frames, 8, (torch.rand(2, _RATE * len(frames) // 8) - 0.5), _RATE) is None
+    assert vse.STATS["last"] == "encoder start failed: RuntimeError"
+
+
+def test_a_refused_pin_keeps_the_pixel_constants(monkeypatch):
+    pipe = _Pipe(_vae())
+    session = _open(pipe)
+    cuda = torch.device("cuda")
+    real_to = torch.Tensor.to
+
+    def refuse_pin(self, *args, **kwargs):
+        raise RuntimeError("host pin refused")
+
+    def to(self, *args, **kwargs):
+        # this host has no CUDA: the copy to the card is the identity
+        if args and args[0] == cuda:
+            return self
+        return real_to(self, *args, **kwargs)
+
+    monkeypatch.setattr(vse, "host_pinning_allowed", lambda device: True)
+    monkeypatch.setattr(torch.Tensor, "pin_memory", refuse_pin)
+    monkeypatch.setattr(torch.Tensor, "to", to)
+    mean, std = session._pixel_tensors(cuda)
+    monkeypatch.undo()
+    assert mean.flatten().tolist() == pytest.approx(list(_PIXEL[0]))
+    assert std.flatten().tolist() == pytest.approx(list(_PIXEL[1]))
+    session.close()
+
+
+@pytest.mark.parametrize("stream", ["sink", "passive", "none"])
+@pytest.mark.parametrize("at", ["first", "last"])
+def test_a_stop_between_chunks_ends_the_decode(monkeypatch, stream, at):
+    import contextlib
+    import os
+
+    from core.inference.video import _h3_decode_stop
+
+    if stream != "sink":
+        monkeypatch.setenv(SINK_ENV, "0")
+    pipe = _Pipe(_vae())
+    vae = pipe.vae
+    z = _latents(20)
+    reference = _reference(pipe, z)
+    calls = []
+    vae.decoder.register_forward_pre_hook(lambda *_: calls.append(1))
+    seen = []
+    with torch.inference_mode(), uint8_video_frames(pipe), _open(pipe).hooks():
+        with _h3_decode_stop(pipe, lambda: seen.append(len(calls))):
+            pipe(z)
+    boundaries = sorted(set(seen))
+    assert boundaries[0] == 0 and len(boundaries) > 3
+    stop_at = boundaries[1] if at == "first" else boundaries[-1]
+
+    class _Stopped(Exception):
+        pass
+
+    def check_cancel():
+        if len(calls) >= stop_at:
+            raise _Stopped()
+
+    calls.clear()
+    session = _open(pipe)
+    hooks = session.hooks() if stream != "none" else contextlib.nullcontext()
+    with pytest.raises(_Stopped):
+        with torch.inference_mode(), uint8_video_frames(pipe), hooks:
+            with _h3_decode_stop(pipe, check_cancel):
+                pipe(z)
+    assert len(calls) == stop_at
+    if stream != "none":
+        assert not os.path.exists(session.path)
+    else:
+        session.close()
+    assert "_decode_clip" not in vars(vae) and "_decode" not in vars(vae)
+    assert torch.equal(_render(pipe, _open(pipe), z), reference)

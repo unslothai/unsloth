@@ -12,6 +12,7 @@ import { copyTabPageStorage, dropTabPageStorage } from "./page-storage";
 import { setShownBrowserChat } from "./panel-availability";
 import { type ChatSide, defaultZoom, useBrowserPrefsStore } from "./prefs-store";
 import { REACT_PREVIEW_KEY_PREFIX, REACT_PREVIEW_TYPE } from "./react-preview-type";
+import { sandboxHtmlOrigins } from "@/components/assistant-ui/sandbox-html-images";
 import { chatIsUnsaved, loadTabSession, sameKindOfChat, saveTabSession } from "./tab-session";
 
 export type BrowserEntry =
@@ -37,7 +38,6 @@ export type BrowserEntry =
       /** the tab's openKey while this entry shows, so Back restores it. */
       openKey?: string;
       chatPage?: boolean;
-      /** Unified diff of the chat's edits to this file, for the Changes view. */
       diff?: string;
     };
 
@@ -782,7 +782,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
           }
           if (await sameBytes(files.get(shown.fileId), blob)) {
             files.delete(fileId);
-            // Same bytes from the Files popover still bring the diff a chat card did not have.
+            // Same bytes can still bring a diff the open tab lacks.
             if (entry.diff && shown.diff !== entry.diff) {
               const withDiff = { ...shown, diff: entry.diff };
               set({
@@ -819,6 +819,9 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       const tab = get().tabs.find((candidate) => candidate.id === tabId);
       const shown = tab && currentEntry(tab);
       if (shown?.kind !== "file") return;
+      const previous = files.get(shown.fileId);
+      const origin = previous && sandboxHtmlOrigins.get(previous);
+      if (origin) sandboxHtmlOrigins.set(blob, origin);
       const fileId = newId("file");
       files.set(fileId, blob);
       // No openKey: a reopen from chat would replace the edit in place.

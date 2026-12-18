@@ -182,7 +182,7 @@ export function fitsDevice(opts: {
   gpuCount?: number;
   /** Images / Video: diffusion backend placement, so the media rule applies. */
   mediaLoad?: boolean;
-  /** Load device memory is host RAM, so RAM is not a second budget. Media rule only. */
+  /** Host RAM already counted as device memory cannot be a second spill budget. */
   hostPooledMemory?: boolean;
 }): boolean {
   const {
@@ -214,7 +214,7 @@ export function fitsDevice(opts: {
     return (
       classifyGgufFit(sizeBytes, {
         gpuGb,
-        systemRamGb,
+        systemRamGb: hostPooledMemory && (gpuGb ?? 0) > 0 ? 0 : systemRamGb,
         budgetFraction,
         gpuCount,
       }) !== "oom"
@@ -317,7 +317,10 @@ export function hfModelFitsDevice(
     budgetFraction: opts.budgetFraction,
     gpuCount: opts.gpuCount,
     mediaLoad: opts.mediaLoad,
-    hostPooledMemory: opts.hostPooledMemory,
+    // For llama.cpp the hook already removed the GPU-visible pool from free RAM.
+    // The remaining host memory can still accept offloaded layers on an iGPU.
+    hostPooledMemory:
+      isMlxId(model.id) || (opts.hostPooledMemory && (!isGguf || opts.mediaLoad)),
   });
 }
 

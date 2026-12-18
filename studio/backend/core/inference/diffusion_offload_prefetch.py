@@ -25,6 +25,8 @@ SEED_LIST_ORDER_ENV = "UNSLOTH_DIFFUSION_SEED_LIST_ORDER"
 SEED_GROUP_ORDER_ENV = "UNSLOTH_DIFFUSION_SEED_GROUP_ORDER"
 # "0": checkpoint pages a streamed member's pinned copies replaced stay mapped until their tensors die
 PIN_RELEASE_MAPPED_ENV = "UNSLOTH_DIFFUSION_PIN_RELEASE_MAPPED"
+# "0": a background pin leaves the checkpoint pages it copied in the page cache; "1": drops them on any Linux host
+PIN_DROP_PAGES_ENV = "UNSLOTH_DIFFUSION_PIN_DROP_PAGES"
 # Groups carried while the last streamed block still runs (see GroupPrefetcher._carry).
 TAIL_CARRY_GROUPS = 1
 DEFAULT_PREFETCH_DEPTH = 2
@@ -197,6 +199,147 @@ def mapped_source_releaser() -> Optional[_MappedSourceReleaser]:
     except Exception:  # noqa: BLE001 - nothing released is the old behaviour
         return None
     return _MappedSourceReleaser(files) if files else None
+
+
+def pin_drop_pages_wanted(need: int, budget_mib: Optional[int]) -> bool:
+    """Whether a pin of ``need`` bytes drops its copied checkpoint pages: by default only where the cache can't hold the unread sources beside the pins."""
+    import sys
+
+    raw = (os.environ.get(PIN_DROP_PAGES_ENV) or "").strip().lower()
+    if raw in ("0", "off", "false", "no"):
+        return False
+    if not sys.platform.startswith("linux") or not hasattr(os, "posix_fadvise"):
+        return False
+    if raw in ("1", "on", "true", "yes", "force"):
+        return True
+    if budget_mib is None or int(need) <= 0:
+        return False
+    return (int(budget_mib) << 20) - int(need) < int(need)
+
+
+class _SourcePageDropper:
+    """Unmaps (MADV_DONTNEED) then drops (POSIX_FADV_DONTNEED) copied sources' pages on a clean file mapping, rounded
+    inward to the run of byte-contiguous copied tensors, so a page holding an uncopied byte stays (neither its
+    neighbour's read nor a copy-on-write page written after the smaps snapshot is lost); a folio straddling two copied
+    tensors leaves once both are copied."""
+
+    _FOLIO_SLACK = 2 << 20
+
+    def __init__(self, mappings: list, madvise: Any, page: int):
+        import bisect
+
+        self._bisect = bisect.bisect_right
+        self._mappings = mappings
+        self._starts = [m[0] for m in mappings]
+        self._madvise = madvise
+        self._page = page
+        self._dropped: dict = {}
+        self._fds: dict = {}
+        self.advised = 0
+
+    def _fd(self, path: str) -> Optional[int]:
+        fd = self._fds.get(path)
+        if fd is None:
+            try:
+                fd = os.open(path, os.O_RDONLY)
+            except OSError:
+                return None
+            self._fds[path] = fd
+        return fd
+
+    def __call__(self, sources: Sequence[Any]) -> int:
+        page = self._page
+        spans: dict = {}
+        for src in sources:
+            try:
+                # a strided view's [ptr, ptr + nbytes) holds bytes of uncopied siblings
+                if not src.is_contiguous():
+                    continue
+                ptr = int(src.data_ptr())
+                end = ptr + int(src.numel()) * int(src.element_size())
+            except Exception:  # noqa: BLE001
+                continue
+            i = self._bisect(self._starts, ptr) - 1
+            if i < 0 or end > self._mappings[i][1] or end <= ptr:
+                continue
+            spans.setdefault(i, []).append((ptr, end))
+        advised = 0
+        for i, ranges in spans.items():
+            start, map_end, offset, path = self._mappings[i]
+            old = self._dropped.get(i, [])
+            # a tied source copied for a second group was already dropped: neither advised nor counted again
+            new = [r for r in ranges if not _span_covers(old, r)]
+            if not new:
+                continue
+            # runs of byte-contiguous copied tensors: only a page wholly inside one holds no uncopied byte
+            merged = _merge_spans(old + new)
+            self._dropped[i] = merged
+            fd = self._fd(path)
+            if fd is None:
+                continue
+            for lo, hi in _merge_spans(new):
+                run = merged[self._bisect([r[0] for r in merged], lo) - 1]
+                a = max(-(-run[0] // page) * page, lo // page * page - self._FOLIO_SLACK)
+                b = min(run[1] // page * page, -(-hi // page) * page + self._FOLIO_SLACK, map_end)
+                if b <= a or self._madvise(a, b - a) != 0:
+                    continue
+                try:
+                    os.posix_fadvise(fd, offset + a - start, b - a, os.POSIX_FADV_DONTNEED)
+                    advised += max(0, hi // page * page - -(-lo // page) * page)
+                except OSError:
+                    pass
+        self.advised += advised
+        return advised
+
+    def close(self) -> None:
+        for fd in self._fds.values():
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        self._fds.clear()
+
+
+def _merge_spans(spans: list) -> list:
+    out: list = []
+    for lo, hi in sorted(spans):
+        if out and lo <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], hi))
+        else:
+            out.append((lo, hi))
+    return out
+
+
+def _span_covers(spans: list, span: tuple) -> bool:
+    import bisect
+    k = bisect.bisect_right(spans, (span[0], float("inf"))) - 1
+    return k >= 0 and spans[k][0] <= span[0] and span[1] <= spans[k][1]
+
+
+def source_page_dropper() -> Optional[_SourcePageDropper]:
+    import sys
+
+    if not sys.platform.startswith("linux") or not hasattr(os, "posix_fadvise"):
+        return None
+    try:
+        import ctypes
+        import ctypes.util
+        import mmap as _mmap
+
+        from .video_minimax_h3_te import _MADV_DONTNEED, _clean_file_mappings
+
+        mappings = _clean_file_mappings()
+        if not mappings:
+            return None
+        libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno = True)
+        madvise = libc.madvise
+        madvise.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+        madvise.restype = ctypes.c_int
+    except Exception:  # noqa: BLE001
+        return None
+    return _SourcePageDropper(
+        mappings, lambda lo, n: madvise(lo, n, _MADV_DONTNEED), _mmap.PAGESIZE
+    )
 
 
 def seed_list_order_enabled() -> bool:
@@ -680,29 +823,42 @@ class GroupPrefetcher:
             staged = sum(sum(_storage_nbytes(cpu[t])) for t, p in zip(tensors, pinned) if not p)
             self._bound_staging(staged)
         # compiled blocks guard on dispatch keys: inference-mode copies would recompile every block (FLUX.1)
-        with _normal_tensors(), torch.cuda.stream(stream):
-            # made on the copy stream: a block the compute stream freed but has not finished reading is never handed
-            # to these copies (the allocator orders reuse per stream)
-            buffers = self._views_for(group, where) if where is not None else None
-            for i, t in enumerate(tensors):
-                src = cpu[t]
-                if not pinned[i]:
-                    if getattr(self, "capturing", False):
-                        # a graph would replay this copy from a temporary pinned buffer reused after the call
-                        raise RuntimeError("a streamed group's host copy is not pinned")
-                    src = src.pin_memory()
-                if buffers is not None:
-                    _copy_into(buffers[i], src)
-                    _point_at(t, buffers[i], is_torchao(t), swap)
-                    continue
-                # a wrapper already on the device takes the new inner tensors: swap_tensors would refuse a weight a
-                # compile traced (its fake-mode memo keeps a weakref to it after the compile)
-                _point_at(t, _to_device(src, self.device), is_torchao(t), swap)
-        if buffers is not None:
-            self.slot_owner[where] = id(group)
-            self.stats["slot_fills"] = self.stats.get("slot_fills", 0) + 1
-        ready = torch.cuda.Event()
-        ready.record(stream)
+        touched = 0
+        try:
+            with _normal_tensors(), torch.cuda.stream(stream):
+                # on the copy stream: the allocator never hands these copies a block the compute stream still reads
+                buffers = self._views_for(group, where) if where is not None else None
+                for i, t in enumerate(tensors):
+                    src = cpu[t]
+                    if not pinned[i]:
+                        if getattr(self, "capturing", False):
+                            raise RuntimeError("a streamed group's host copy is not pinned")
+                        src = src.pin_memory()
+                    if buffers is not None:
+                        _copy_into(buffers[i], src)
+                        touched = i + 1
+                        _point_at(t, buffers[i], is_torchao(t), swap)
+                        continue
+                    # not swap_tensors: it refuses a weight a compile traced (its fake-mode memo holds a weakref to it)
+                    buf = _to_device(src, self.device)
+                    touched = i + 1
+                    _point_at(t, buf, is_torchao(t), swap)
+                    del buf
+            if buffers is not None:
+                self.slot_owner[where] = id(group)
+                self.stats["slot_fills"] = self.stats.get("slot_fills", 0) + 1
+            ready = torch.cuda.Event()
+            ready.record(stream)
+        except BaseException:
+            # end() drains only published groups: undo a partial upload here, before a retry can reuse its slot
+            if not getattr(self, "capturing", False):
+                from .diffusion_memory import _undo_partial_resident_move
+                if where is not None and self.slot_owner.get(where) == id(group):
+                    self.slot_owner.pop(where)
+                with _normal_tensors():
+                    undo = [(t, None, cpu[t]) for t in tensors[:touched]]
+                    _undo_partial_resident_move(self.module, undo, [], is_torchao, go, go_compat)
+            raise
         gid = id(group)
         self.ready[gid] = ready
         self.inflight_bytes += self.nbytes.get(gid, 0)

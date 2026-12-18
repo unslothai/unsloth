@@ -438,7 +438,6 @@ test("reopening unchanged bytes with a diff adds it to the open tab, keeping its
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(entry()?.fileId, first);
   assert.equal(entry()?.diff, diff);
-  // A later open without one, from a chat card, leaves it.
   store.openFile({ blob: new Blob(["x = 2"]), name: "edited.py", key: "sandbox/edited.py" });
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(entry()?.diff, diff);

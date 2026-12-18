@@ -80,3 +80,9 @@ def dismiss_notice(current_gb: Optional[float]) -> Optional[float]:
     except Exception:
         return existing
     return value
+
+
+def clear_dismissal() -> None:
+    """Raises, unlike dismiss_notice, so the caller can report a failed clear."""
+    from storage.studio_db import upsert_app_settings
+    upsert_app_settings({IGPU_CARVEOUT_NOTICE_KEY: None}, read_back = False)

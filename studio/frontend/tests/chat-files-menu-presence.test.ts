@@ -231,6 +231,7 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
   assert.deepEqual(pages, [
     {
       key: "sandbox:s:game.html",
+      sandbox: { sessionId: "s", file: "game.html" },
       name: "game.html",
       code: "<p>hi</p>",
       diff: undefined,
@@ -259,7 +260,6 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
     { name: "plot.png", key: "chat-file:3", type: "image/png", text: "hi" },
   ]);
 
-  // An edited file carries its diff and opens on the Changes view.
   const edited = file(4);
   edited.name = "notes.md";
   edited.kind = "code";
@@ -276,7 +276,6 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
   });
   assert.deepEqual(views, [["tab", { mode: "changes" }]]);
 
-  // A percent-encoded binary payload keeps its raw bytes; %89 is not valid UTF-8.
   const png = dataUrlBlob("data:image/png,%89PNG%0D%0A%E2%9C%93é");
   assert.equal(png.type, "image/png");
   assert.deepEqual(

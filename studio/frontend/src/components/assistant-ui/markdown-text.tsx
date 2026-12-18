@@ -22,6 +22,7 @@ import {
 // Leaf module, not the barrel: SEARCH_IMAGE_TAG is read at module scope and the barrel cycles (TDZ).
 // eslint-disable-next-line no-restricted-imports
 import {
+  EMPTY_SEARCH_IMAGES,
   holdBackPartialSearchImageToken,
   parseSearchImagesSignature,
   placeSubjectImages,
@@ -74,7 +75,9 @@ import { createMathPlugin } from "@streamdown/math";
 import {
   type ComponentProps,
   type ReactNode,
+  cloneElement,
   createContext,
+  isValidElement,
   memo,
   useCallback,
   useContext,
@@ -90,6 +93,7 @@ import {
   type BlockProps,
   Streamdown,
   type StreamdownProps,
+  useIsCodeFenceIncomplete,
 } from "streamdown";
 import {
   awaitWorker,
@@ -559,7 +563,7 @@ function SandboxFileLink({
         void target
           .load()
           .then((blob) =>
-            openFileInBrowser({ blob, name: target.name, contentType: blob.type, key: `sandbox:${sessionId}:${file}` }),
+            openFileInBrowser({ blob, name: target.name, contentType: blob.type, key: `sandbox:${sessionId}:${file}`, sandbox: { sessionId, file } }),
           )
           .catch(() => toast.error(t("linkMenu.openFailed", { name: target.name })));
         return;
@@ -608,6 +612,7 @@ const STREAMDOWN_COMPONENTS = {
   // Module-scoped: Streamdown's memo comparator ignores `components`.
   [SEARCH_IMAGE_TAG]: SearchImageElement,
   img: MarkdownMedia,
+  pre: MarkdownPre,
   table: MarkdownTable,
 };
 const DEFAULT_STREAMDOWN_REMEND = mathSafeRemendOptions();
@@ -902,6 +907,25 @@ export function CodeBlockActions({
   );
 }
 
+function MarkdownPre({ children }: ComponentProps<"pre">) {
+  const isIncomplete = useIsCodeFenceIncomplete();
+  if (!isValidElement<{ className?: string; children?: ReactNode }>(children)) return children;
+  const code = cloneElement(children, { "data-block": "true" } as object);
+  const language = /language-(\S+)/.exec(children.props.className ?? "")?.[1] ?? null;
+  const source = children.props.children;
+  if (language === "mermaid" || typeof source !== "string") return code;
+  return (
+    <div className="relative isolate">
+      {code}
+      <CodeBlockActions
+        disabled={isIncomplete}
+        language={language}
+        source={trimTrailingNewlines(source)}
+      />
+    </div>
+  );
+}
+
 function useAnimationFreeBlockProps(props: BlockProps): BlockProps {
   // Drop animated's word-wrapping rehype plugin (kept only for direct scheduling); keep the array
   // stable so completed blocks stay memoised.
@@ -1044,18 +1068,27 @@ function StreamdownBlockContent(props: BlockProps) {
   /* Fence forms getCodeFence misses (tildes, 4+ backticks, indent) stay on the bounded renderer too. */
   const settledFence = props.isIncomplete ? null : markdownBlockFallback(props.content);
   if (settledFence?.fenced && !(settledFence.language === "mermaid" && mermaidSource)) {
-    return highlightCode ? (
-      <StreamingFenceBlock
-        isIncomplete={false}
-        language={settledFence.language}
-        source={settledFence.text}
-      />
-    ) : (
-      <LiveThinkingFence
-        language={settledFence.language}
-        settled
-        source={settledFence.text}
-      />
+    return (
+      <div className="relative isolate">
+        {highlightCode ? (
+          <StreamingFenceBlock
+            isIncomplete={false}
+            language={settledFence.language}
+            source={settledFence.text}
+          />
+        ) : (
+          <LiveThinkingFence
+            language={settledFence.language}
+            settled
+            source={settledFence.text}
+          />
+        )}
+        <CodeBlockActions
+          disabled={false}
+          language={settledFence.language}
+          source={settledFence.text}
+        />
+      </div>
     );
   }
 
@@ -1638,10 +1671,16 @@ function MarkdownTextRenderer({
       ]),
     [threadId, projectId],
   );
-  const searchImages = useMemo(
+  const searchImagesEnabled = useChatRuntimeStore(
+    (state) => state.searchImages,
+  );
+  const parsedSearchImages = useMemo(
     () => parseSearchImagesSignature(searchImagesKey),
     [searchImagesKey],
   );
+  // Off also hides cards already fetched, not only new lookups (#23118).
+  const searchImages =
+    searchImagesEnabled ? parsedSearchImages : EMPTY_SEARCH_IMAGES;
   const messageTexts = useMemo(
     () => JSON.parse(messageTextKey) as string[],
     [messageTextKey],

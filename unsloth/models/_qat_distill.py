@@ -587,16 +587,18 @@ def qat_distill_compute_loss(
                     "candidate_k). Update unsloth_zoo, or drop candidate_k for the full-vocabulary KD."
                 )
             kd_extra["candidate_k"] = min(candidate_k, head.weight.shape[0])
-        ce = fused_ce(
-            s_hidden,
-            s_weight,
-            head.bias,
-            shift_labels,
-            divisor = divisor,
-            scaling = scaling,
-            logit_scale_multiply = scale if scale != 1.0 else 0.0,
-            logit_softcapping = softcap,
-        )
+        # Fused CE computes gradients during forward. Pure KD only logs the CE scalar.
+        with torch.set_grad_enabled(torch.is_grad_enabled() and coef < 1.0):
+            ce = fused_ce(
+                s_hidden,
+                s_weight,
+                head.bias,
+                shift_labels,
+                divisor = divisor,
+                scaling = scaling,
+                logit_scale_multiply = scale if scale != 1.0 else 0.0,
+                logit_softcapping = softcap,
+            )
         kd = fused_jsd(
             s_hidden,
             s_weight,

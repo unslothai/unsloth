@@ -10,6 +10,7 @@ import { persist } from "zustand/middleware";
 import { syncAcrossWindows } from "../../lib/sync-across-windows.ts";
 import { getInferenceStatus, streamChatCompletions } from "./api/chat-api";
 import { isExternalModelId } from "./external-providers";
+import { enhanceMaxTokens } from "./utils/enhance-max-tokens";
 import { useChatRuntimeStore } from "./stores/chat-runtime-store";
 import { buildTitleRequest } from "./utils/chat-title";
 
@@ -130,19 +131,25 @@ export const usePromptEnhanceRun = create<{ running: boolean }>(() => ({
 export class PromptEnhanceError extends Error {}
 
 /** External ids as is; a local one only while it is served. */
-async function enhanceModel(signal: AbortSignal): Promise<string> {
+async function enhanceModel(
+  signal: AbortSignal,
+): Promise<{ model: string; windowSized: boolean }> {
   const { params, loadedModels, activeGgufVariant } =
     useChatRuntimeStore.getState();
   const picked = params.checkpoint;
   if (!picked) throw new PromptEnhanceError("Load a model first.");
-  if (isExternalModelId(picked)) return picked;
+  if (isExternalModelId(picked)) return { model: picked, windowSized: false };
   const served = servedCheckpoint(loadedModels, picked, activeGgufVariant);
   const status = await getInferenceStatus(signal, served || undefined);
   if (!status.active_model || status.is_audio || status.is_diffusion) {
     throw new PromptEnhanceError("Load a chat model first.");
   }
   const pinned = pinnedCheckpoint(served, activeGgufVariant);
-  return pinned !== picked ? pinned : status.active_model;
+  return {
+    model: pinned !== picked ? pinned : status.active_model,
+    // llama-server sizes an unset max_tokens to the window; text-diffusion falls back to 256.
+    windowSized: Boolean(status.is_gguf),
+  };
 }
 
 const SYSTEM_PROMPT = [
@@ -151,8 +158,6 @@ const SYSTEM_PROMPT = [
   "Write in the draft's language unless the instruction says otherwise.",
   "Reply with the rewritten draft only, with no preamble, explanation or surrounding quotes.",
 ].join(" ");
-
-const MAX_TOKENS = 2048;
 
 function deltaText(content: unknown): string {
   if (typeof content === "string") return content;
@@ -184,7 +189,7 @@ export async function enhancePrompt(
   signal: AbortSignal,
   onText: (text: string) => void,
 ): Promise<string> {
-  const model = await enhanceModel(signal);
+  const { model, windowSized } = await enhanceModel(signal);
   const base = await buildTitleRequest(model, "", SYSTEM_PROMPT);
   if (!base)
     throw new PromptEnhanceError("This model is not available right now.");
@@ -193,8 +198,7 @@ export async function enhancePrompt(
   const stream = streamChatCompletions(
     {
       ...base,
-      // A provider's own minimum can sit above this cap.
-      max_tokens: Math.max(base.max_tokens ?? 0, MAX_TOKENS),
+      max_tokens: enhanceMaxTokens(windowSized, base.max_tokens, draft.length),
       messages: [
         { role: "system", content: SYSTEM_PROMPT },
         {

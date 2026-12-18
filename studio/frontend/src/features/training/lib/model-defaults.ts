@@ -197,6 +197,12 @@ export function mapBackendModelConfigToTrainingPatch(
       patch.qatScheme = qatScheme as QatScheme;
     }
   }
+  if (Object.hasOwn(training ?? {}, "qat_distill")) {
+    const qatDistill = training?.qat_distill == null ? 0 : toNumber(training.qat_distill);
+    if (qatDistill !== undefined && qatDistill >= 0 && qatDistill <= 1) {
+      patch.qatDistill = qatDistill;
+    }
+  }
   const fullFinetuningPrecision = String(training?.full_finetuning_precision ?? "")
     .trim()
     .toLowerCase();
@@ -270,7 +276,19 @@ export function mapBackendModelConfigToTrainingPatch(
   if (lora?.use_loftq === true) patch.loraVariant = "loftq";
   else if (lora?.use_rslora === true) patch.loraVariant = "rslora";
   else if (lora?.use_dora === true) patch.loraVariant = "dora";
+  else if (lora?.use_pissa === true) patch.loraVariant = "pissa";
   else if (lora) patch.loraVariant = "lora";
+
+  // Preserve explicit null (LoRA+ off) versus an absent or invalid value.
+  if (Object.hasOwn(lora ?? {}, "loraplus_lr_ratio")) {
+    const raw = lora?.loraplus_lr_ratio;
+    if (raw === null) {
+      patch.loraPlusRatio = null;
+    } else {
+      const loraPlusRatio = toNumber(raw);
+      if (loraPlusRatio !== undefined) patch.loraPlusRatio = loraPlusRatio;
+    }
+  }
 
   const finetuneVisionLayers = toBoolean(lora?.finetune_vision_layers);
   if (finetuneVisionLayers !== undefined) {

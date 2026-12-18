@@ -194,9 +194,21 @@ test("only vLLM and SGLang take the stack load options", () => {
     engine_kv_cache_dtype: "auto",
     engine_seed: null,
     engine_gpu_memory_utilization: null,
+    engine_mtp: "auto",
+    engine_parallel_requests: null,
+  });
+  assert.deepEqual(nonStackEngineFields("strata"), {
+    engine_precision: "auto",
+    engine_parallelism: "tensor",
+    engine_kv_cache_dtype: "auto",
+    engine_seed: null,
+    engine_gpu_memory_utilization: null,
   });
   for (const engine of ["vllm", "sglang", "auto", undefined]) {
-    assert.deepEqual(nonStackEngineFields(engine), {});
+    assert.deepEqual(nonStackEngineFields(engine), {
+      engine_mtp: "auto",
+      engine_parallel_requests: null,
+    });
   }
 });
 

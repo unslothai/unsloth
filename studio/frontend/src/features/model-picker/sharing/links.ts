@@ -5,9 +5,10 @@ import { isValidRepoId as isShareableModelId } from "@/features/deep-links";
 import type { PerModelConfig } from "../model-config/per-model-config";
 import {
   SHARED_CONFIG_FIELDS,
-  SHARED_CONFIG_KEYS,
   type SharedConfigKey,
   isSharedConfigKey,
+  sharedConfigKeys,
+  validSharedField,
 } from "./fields";
 import {
   MAX_RUN_CONFIG_URL_LENGTH,
@@ -19,6 +20,8 @@ export const DESKTOP_RUN_CONFIG_URL_WARNING_LENGTH = 2_083;
 export type SharedRunConfig = {
   model?: string;
   ggufVariant?: string;
+  /** Absent for GGUF, so GGUF links read the same in older Unsloth builds. */
+  format?: "mlx";
   config: Partial<PerModelConfig>;
 };
 export type RunConfigLinkResult =
@@ -79,6 +82,7 @@ function readParameter(
   result: SharedRunConfig,
   key: string,
   value: string,
+  mlx: boolean,
 ): void {
   if (key === "v") {
     if (value !== "1") {
@@ -93,9 +97,20 @@ function readParameter(
     result.model = value;
   } else if (key === "ggufVariant") {
     if (!validVariant(value)) {
-      throw new Error("The GGUF variant is invalid.");
+      throw new Error(
+        mlx
+          ? "The MLX precision folder is invalid."
+          : "The GGUF variant is invalid.",
+      );
     }
     result.ggufVariant = value;
+  } else if (key === "format") {
+    if (value !== "mlx") {
+      throw new Error(
+        "This run configuration link names an unsupported model format.",
+      );
+    }
+    result.format = value;
   } else if (isSharedConfigKey(key)) {
     const { valid } = SHARED_CONFIG_FIELDS[key];
     let decoded: unknown = value;
@@ -118,17 +133,38 @@ function readParameter(
 function parseParameters(query: string): SharedRunConfig {
   const seen = new Set<string>();
   const result: SharedRunConfig = { config: {} };
-  for (const [key, value] of new URLSearchParams(query)) {
+  const params = new URLSearchParams(query);
+  const mlx = params.get("format") === "mlx";
+  for (const [key, value] of params) {
     if (seen.has(key)) {
       throw new Error(
         "This run configuration link contains a repeated setting.",
       );
     }
     seen.add(key);
-    readParameter(result, key, value);
+    readParameter(result, key, value, mlx);
   }
   if (!seen.has("v")) {
     throw new Error("This run configuration link is missing its version.");
+  }
+  const format = result.format ?? "gguf";
+  const allowed = sharedConfigKeys(format);
+  if (
+    Object.keys(result.config).some(
+      (key) => !allowed.includes(key as SharedConfigKey),
+    )
+  ) {
+    throw new Error(
+      "This run configuration link contains an unsupported setting.",
+    );
+  }
+  for (const key of allowed) {
+    if (
+      Object.hasOwn(result.config, key) &&
+      !validSharedField(format, key, result.config[key])
+    ) {
+      throw fieldError(key);
+    }
   }
   return result;
 }
@@ -180,7 +216,10 @@ function encodeParameters(value: SharedRunConfig): URLSearchParams {
   if (value.ggufVariant !== undefined) {
     params.set("ggufVariant", value.ggufVariant);
   }
-  for (const key of SHARED_CONFIG_KEYS) {
+  if (value.format !== undefined) {
+    params.set("format", value.format);
+  }
+  for (const key of sharedConfigKeys(value.format ?? "gguf")) {
     const field = value.config[key];
     if (field !== undefined) {
       if (!SHARED_CONFIG_FIELDS[key].valid(field)) {

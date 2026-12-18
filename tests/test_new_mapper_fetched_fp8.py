@@ -151,6 +151,7 @@ def _load_resolver(installed_source):
         "_NEW_MAPPER_TTL_S": _loader_utils_globals()["_NEW_MAPPER_TTL_S"],
         "_NEW_MAPPER_RETRY_S": _loader_utils_globals()["_NEW_MAPPER_RETRY_S"],
         "_time_monotonic": _loader_utils_globals()["_time_monotonic"],
+        "_note_16bit_redirect": _loader_utils_globals()["_note_16bit_redirect"],
         "SUPPORTS_FOURBIT": True,
         "transformers_version": Version("4.57.6"),
         "Version": Version,

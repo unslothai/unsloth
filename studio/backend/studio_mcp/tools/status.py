@@ -79,6 +79,7 @@ def _media(slot: type, payload: dict) -> Any:
     family = {"family": opt_text(payload.get("family"))} if slot is ImageSlot else {}
     if slot is ImageSlot:
         conditioning = as_dict(payload.get("conditioning"))
+        resolutions = conditioning.get("reference_resolutions")
         recipe = as_dict(payload.get("generation_defaults"))
         steps, guidance = number(recipe.get("steps")), number(recipe.get("guidance"))
         overrides = {
@@ -90,6 +91,11 @@ def _media(slot: type, payload: dict) -> Any:
             ),
             "dimension_multiple": integer(conditioning.get("dimension_multiple")),
             "max_condition_images": integer(conditioning.get("max_condition_images")),
+            "reference_resolutions": [
+                value
+                for value in (resolutions if isinstance(resolutions, list) else [])
+                if integer(value) is not None
+            ],
         }
     else:
         presets = as_dict(payload.get("defaults")).get("resolution_presets")

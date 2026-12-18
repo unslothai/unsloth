@@ -442,3 +442,37 @@ def test_a_batch_row_matches_its_lone_render_only_at_equal_text_length(fast):
     mixed = _rows(m, [short, long], lat)[-1]
     assert torch.equal(mixed[1], long_alone)
     assert torch.allclose(mixed[0], alone, atol = 1e-5) is fast
+
+
+@pytest.mark.parametrize(
+    "case, direct",
+    [({}, True), ({"batch": 2, "pad": 3}, True), ({"cond": (4, 4)}, False)],
+)
+def test_text_to_image_prefill_joins_text_and_target_directly(case, direct, monkeypatch):
+    import weakref
+
+    # Stock lays padded rows out from row 0; the kill switch keeps that.
+    monkeypatch.setenv(q.ROW_LAYOUT_ENV, "0")
+    m = _model()
+    inp = _inputs(**case)
+    ref = _render(m, inp)
+    assert q.install()
+    expands = []
+    real = torch.Tensor.repeat_interleave
+
+    def counting(self, *a, **k):
+        if "output_size" in k:
+            expands.append(1)
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(torch.Tensor, "repeat_interleave", counting)
+    projected, alive = [], []
+    m.img_in.register_forward_hook(lambda _m, _a, out: projected.append(weakref.ref(out)))
+    m.transformer_blocks[0].register_forward_pre_hook(
+        lambda *_: alive.append(any(r() is not None for r in projected))
+    )
+    got = _render(m, inp)
+    for a, b in zip(ref, got):
+        assert torch.equal(a, b)
+    assert len(expands) == (0 if direct else 1)
+    assert alive[0] is False

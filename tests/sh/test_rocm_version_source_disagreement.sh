@@ -126,6 +126,20 @@ assert_contains() {
     esac
 }
 
+assert_not_contains() {
+    _label="$1"; _needle="$2"; _haystack="$3"
+    case "$_haystack" in
+        *"$_needle"*)
+            echo "  FAIL: $_label (unexpected '$_needle' in: $_haystack)"
+            FAIL=$((FAIL + 1))
+            ;;
+        *)
+            echo "  PASS: $_label"
+            PASS=$((PASS + 1))
+            ;;
+    esac
+}
+
 _MOCK_DIR=$(mktemp -d)
 
 reset_sources() {
@@ -444,6 +458,29 @@ for _pos in amd-smi version-file hipconfig rpm; do
             "sources disagree (rocm6.1 rocm9.9) -- using the highest, rocm9.9" "$(run_warnings)"
     fi
 done
+
+reset_sources
+add_amd_smi "10.0.0"
+add_hipconfig "7.15.26333-0000000"
+assert_eq "ROCm 10 + HIP 7.15 is capped to the newest published leaf" "$_BASE/rocm7.2" "$(run_index)"
+assert_not_contains "ROCm 10 + HIP 7.15 emits no disagreement warning" \
+    "sources disagree" "$(run_warnings)"
+
+reset_sources
+add_version_file "10.0.0-1"
+add_hipconfig "7.15.26333-0000000"
+assert_not_contains "a ROCm 10 version file also drops the HIP reading" \
+    "sources disagree" "$(run_warnings)"
+
+reset_sources
+add_hipconfig "7.15.26333-0000000"
+assert_eq "hipconfig alone is still read on a ROCm 10 host" "$_BASE/rocm7.2" "$(run_index)"
+
+reset_sources
+add_amd_smi "7.2.0"
+add_hipconfig "6.1.40093-0"
+assert_contains "below ROCm 10 a hipconfig disagreement still warns" \
+    "sources disagree (rocm6.1 rocm7.2) -- using the highest, rocm7.2" "$(run_warnings)"
 
 # An INSTALLED high dpkg reading is the runtime, so the cap applies, not a rejection.
 reset_sources

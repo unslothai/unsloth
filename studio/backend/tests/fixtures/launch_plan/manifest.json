@@ -12,6 +12,26 @@
    "header_bytes": 24000,
    "size": 639348160
   },
+  "unsloth__Inkling-2-Mini-GGUF__dspark/Inkling-2-Mini-UD-Q4_K_XL.gguf": {
+   "header_bytes": 2460160,
+   "size": 17629760736
+  },
+  "unsloth__Inkling-2-Mini-GGUF__dspark/dspark-Inkling-2-Mini-Q8_0.gguf": {
+   "header_bytes": 2413760,
+   "size": 503889952
+  },
+  "unsloth__Inkling-2-Mini-GGUF__dspark/dspark-Inkling-2-Mini-Q8_0_Old.gguf": {
+   "header_bytes": 2413440,
+   "size": 402278560
+  },
+  "unsloth__Inkling-2-Mini-GGUF__dspark/mmproj-BF16.gguf": {
+   "header_bytes": 24000,
+   "size": 641805760
+  },
+  "unsloth__Inkling-2-Mini-GGUF__dspark/mmproj-F16.gguf": {
+   "header_bytes": 24000,
+   "size": 639348160
+  },
   "unsloth__Qwen3.6-35B-A3B-GGUF/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf": {
    "header_bytes": 3047264,
    "size": 22360456160
@@ -84,6 +104,14 @@
    "header_bytes": 192,
    "size": 11520258240
   },
+  "unsloth__Qwen4-35B-A3B-GGUF/UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf": {
+   "header_bytes": 3063776,
+   "size": 40530169952
+  },
+  "unsloth__Qwen4-35B-A3B-GGUF/UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00002-of-00002.gguf": {
+   "header_bytes": 192,
+   "size": 21760487616
+  },
   "unsloth__Qwen4-35B-A3B-GGUF/mmproj-BF16.gguf": {
    "header_bytes": 19776,
    "size": 902822144
@@ -136,6 +164,13 @@
     "unsloth__Inkling-2-Mini-GGUF/Inkling-2-Mini-UD-Q4_K_XL.gguf"
    ]
   },
+  "inkling2_mini_q4kxl_dspark": {
+   "repo": "unsloth/Inkling-2-Mini-GGUF",
+   "revision": "8078d149286eec7193795413b9e0643da6d11fa1",
+   "weights": [
+    "unsloth__Inkling-2-Mini-GGUF__dspark/Inkling-2-Mini-UD-Q4_K_XL.gguf"
+   ]
+  },
   "qwen36_35b_a3b_q4kxl": {
    "repo": "unsloth/Qwen3.6-35B-A3B-GGUF",
    "revision": "a483e9e6cbd595906af30beda3187c2663a1118c",
@@ -164,6 +199,14 @@
    "weights": [
     "unsloth__Qwen4-35B-A3B-GGUF/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
     "unsloth__Qwen4-35B-A3B-GGUF/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf"
+   ]
+  },
+  "qwen4_35b_a3b_q8kxl": {
+   "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+   "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+   "weights": [
+    "unsloth__Qwen4-35B-A3B-GGUF/UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf",
+    "unsloth__Qwen4-35B-A3B-GGUF/UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00002-of-00002.gguf"
    ]
   }
  },
