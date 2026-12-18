@@ -73,7 +73,6 @@ def test_hub_id_keeps_its_org_model_layout(tmp_path, monkeypatch):
 
 
 def test_windows_paths_stay_under_temporary_location_and_keep_the_drive():
-    # Run the path logic with ntpath so the Windows cases are checked on any OS.
     ns = _load(types.SimpleNamespace(path = ntpath, sep = "\\"))
     assert "_offload_location" in ns, "_offload_location not found in _utils.py"
     location = ns["_offload_location"]
