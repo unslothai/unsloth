@@ -878,7 +878,9 @@ def test_masked_cudnn_checks_the_training_card_not_the_current_one(monkeypatch):
 )
 def test_masked_cudnn_per_card_torch_floor(monkeypatch, cap, version, routed):
     if not hasattr(torch._C, "_get_sdp_priority_order"):
-        pytest.skip("needs the SDPA priority API")
+        pytest.skip(
+            "installed torch lacks torch._C._get_sdp_priority_order, so no priority to route"
+        )
     from core.training import diffusion_train_common as T
 
     monkeypatch.delenv("UNSLOTH_DIFFUSION_TRAIN_CUDNN_SDPA", raising = False)
