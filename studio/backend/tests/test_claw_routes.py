@@ -347,7 +347,6 @@ def test_an_earlier_conversation_can_be_deleted_but_not_the_current_one(app, cli
     current = client.post("/api/claw/new").json()["thread_id"]
     assert studio_db.list_chat_messages(past)
     store.set_state(conversation.USAGE_PREFIX + past, {"tokens": 10, "at": 1})
-    conversation.Conversation.set_pending(past, 1)
 
     refused = client.delete(f"/api/claw/conversations/{current}")
     assert refused.status_code == 409 and "current conversation" in refused.json()["detail"]
@@ -383,7 +382,6 @@ def test_an_earlier_conversation_can_be_deleted_but_not_the_current_one(app, cli
     assert studio_db.get_chat_thread(past) is None
     assert studio_db.list_chat_messages(past) == []
     assert store.get_state(conversation.USAGE_PREFIX + past) is None
-    assert past not in store.get_state(conversation.PENDING_KEY, {})
     assert client.delete(f"/api/claw/conversations/{past}").status_code == 404
 
     # The current conversation carries on.

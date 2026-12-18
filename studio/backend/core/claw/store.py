@@ -240,6 +240,20 @@ def remove_queued(inbound_id: str) -> str:
     return "unknown" if row is None or row["status"] == "removed" else "started"
 
 
+def thread_busy(thread_id: str, binding: Binding) -> bool:
+    """A message in this conversation is still waiting or being answered."""
+    where, args = _owned(binding)
+    with connect() as conn:
+        return (
+            conn.execute(
+                "SELECT 1 FROM claw_inbound WHERE status IN ('queued', 'running')"
+                f" AND thread_id = ? AND {where} LIMIT 1",
+                (thread_id, *args),
+            ).fetchone()
+            is not None
+        )
+
+
 def mark_inbound(ids: list[str], status: str) -> None:
     with connect() as conn:
         conn.executemany(

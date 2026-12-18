@@ -452,11 +452,7 @@ async def claw_delete_conversation(
     await asyncio.to_thread(check)
     await delete_threads(ChatDeleteRequest(ids = [thread_id]), request, subject)
 
-    def forget() -> None:
-        store.delete_state(conversation.USAGE_PREFIX + thread_id)
-        conversation.Conversation.set_pending(thread_id, None)
-
-    await asyncio.to_thread(forget)
+    await asyncio.to_thread(store.delete_state, conversation.USAGE_PREFIX + thread_id)
     return {"deleted": True}
 
 
