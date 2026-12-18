@@ -4016,8 +4016,6 @@ export function ChatPage({
     implicitKey: implicitDropTarget.current,
     projectNonce: projectNewThreadNonce,
   });
-  const shownHubChatIdRef = useRef(shownHubChat.chatId);
-  shownHubChatIdRef.current = shownHubChat.chatId;
   // Drafts saved since a pick, keyed by the draft's chat id.
   const savedHubDraftsRef = useRef(new Map<string, HubAutoLoadChat>());
   const unroutedThreadId =
@@ -4046,13 +4044,6 @@ export function ChatPage({
       if (view.mode === "single" && !view.threadId) {
         nativeAttachmentScopesByThread.current.set(unroutedThreadId, nativeAttachmentTargetKey);
       }
-      const draftChatId = shownHubChatIdRef.current;
-      if (draftChatId) {
-        savedHubDraftsRef.current.set(draftChatId, {
-          chatId: `thread:${unroutedThreadId}`,
-          threadId: unroutedThreadId,
-        });
-      }
       navigate({
         to: "/chat",
         search: (prev) => ({ ...prev, new: undefined, thread: unroutedThreadId }),
@@ -4078,6 +4069,37 @@ export function ChatPage({
       unsubscribe();
     };
   }, [active, incognito, navigate, unroutedThreadId, view, nativeAttachmentTargetKey]);
+  // A Hub auto-load picked in a draft follows the draft to its saved thread. Not gated on `active`: the first
+  // message can finish saving after Chat is left, and the route above only changes on screen.
+  const hubDraftChatId = shownHubChat.threadId ? null : shownHubChat.chatId;
+  useEffect(() => {
+    if (!hubDraftChatId || !unroutedThreadId) return;
+    let recorded = false;
+    const record = () => {
+      if (recorded) return;
+      recorded = true;
+      savedHubDraftsRef.current.set(hubDraftChatId, {
+        chatId: `thread:${unroutedThreadId}`,
+        threadId: unroutedThreadId,
+      });
+    };
+    const unsubscribe = subscribeChatHistoryUpdated(({ savedMessageThreadId }) => {
+      if (savedMessageThreadId === unroutedThreadId) record();
+    });
+    void batchCountChatMessages([unroutedThreadId])
+      .then(async (counts) => {
+        if (recorded) return;
+        const count = counts
+          ? counts.get(unroutedThreadId) ?? 0
+          : (await listStoredChatMessages(unroutedThreadId)).length;
+        if (count > 0) record();
+      })
+      .catch(() => undefined);
+    return () => {
+      recorded = true;
+      unsubscribe();
+    };
+  }, [hubDraftChatId, unroutedThreadId]);
   // Remembered per saved chat, so a revisit after another project cannot adopt that project's files.
   if (projectChatShownId) {
     nativeAttachmentScopesByThread.current.set(
@@ -4235,8 +4257,6 @@ export function ChatPage({
                 originGgufVariant: store.activeGgufVariant,
               },
         );
-        // A pick made in this draft now is not the one an earlier save of a same-keyed draft carried.
-        if (shownHubChat.chatId) savedHubDraftsRef.current.delete(shownHubChat.chatId);
         return;
       }
       setPendingHubAutoLoad(null);
@@ -4517,7 +4537,11 @@ export function ChatPage({
       }
       setPendingHubAutoLoad(null);
       // Opening a chat adopts and is not a pick; runHubAutoLoad checks whether it replaced the model.
-      if (!meta?.adoptOnly) readyHubAutoLoadRef.current = null;
+      if (!meta?.adoptOnly) {
+        readyHubAutoLoadRef.current = null;
+        // Before the awaits below: a draft saved while this pick resolves keeps its link to the saved thread.
+        if (shownHubChat.chatId) savedHubDraftsRef.current.delete(shownHubChat.chatId);
+      }
       const isExternalSelection =
         meta?.source === "external" || isExternalModelId(value);
       const isActiveModelLoad = modelOperationInProgress || loadingModel;
@@ -4808,6 +4832,7 @@ export function ChatPage({
       restoreConfigForExternalReplacement,
 
       isModelSelectionIntentCurrent,
+      shownHubChat.chatId,
     ],
   );
 
