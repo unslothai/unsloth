@@ -388,7 +388,11 @@ def resolve_drive_page(scope, args: dict) -> Optional[dict]:
 
 
 def describe_search_page(
-    url: str, tool: str, structured: Any, body: str, page_scope = None
+    url: str,
+    tool: str,
+    structured: Any,
+    body: str,
+    page_scope = None,
 ) -> str:
     """Keep page counts and Drive continuation tokens ahead of long file metadata."""
     if url == _BY_ID["google-drive"].url and tool in ("search_files", "list_recent_files"):
@@ -430,7 +434,9 @@ def describe_search_page(
                 "pageSize before using nextPageToken as pageToken."
             )
     count = len(items)
-    return f"{provider} returned {count} {noun}{'' if count == 1 else 's'} on this page.{hint}\n{body}"
+    return (
+        f"{provider} returned {count} {noun}{'' if count == 1 else 's'} on this page.{hint}\n{body}"
+    )
 
 
 def google_connector(url: str) -> Optional[Connector]:
