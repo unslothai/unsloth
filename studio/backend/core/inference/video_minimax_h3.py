@@ -1390,6 +1390,28 @@ def decode_h3_reference_audio(
     return waveform, sample_rate
 
 
+def _h3_downmix_reference(samples: Any, layout: Any) -> Any:
+    """Fold labelled surround into stereo while the container still identifies each speaker."""
+    if layout.name not in ("3.0", "5.0", "5.0(side)", "5.1", "5.1(side)", "7.0", "7.1"):
+        return samples
+    if os.environ.get("UNSLOTH_H3_SURROUND_DOWNMIX", "1") == "0":
+        return samples
+
+    # swresample's stereo fold at rematrix_maxval=1 (no LFE): headroom for the native PCM16 WAV.
+    index = {channel.name: i for i, channel in enumerate(layout.channels)}
+    weight = math.sqrt(0.5)
+    stereo = samples[:, :2].copy()  # FL, FR in all of the layouts above
+    stereo += samples[:, index["FC"], None] * weight
+    scale = 1 + weight
+    for left, right in (("BL", "BR"), ("SL", "SR")):
+        if left in index:
+            stereo[:, 0] += samples[:, index[left]] * weight
+            stereo[:, 1] += samples[:, index[right]] * weight
+            scale += weight
+    stereo /= scale
+    return stereo
+
+
 def _decode_audio_stream(
     container: Any,
     np: Any,
@@ -1524,7 +1546,8 @@ def _decode_audio_stream(
     # Short soundtracks are kept, not refused, as in the timestamp path above.
     if not chunks:
         return None, None
-    return np.concatenate(chunks, axis = 0).astype("float32"), sample_rate
+    samples = np.concatenate(chunks, axis = 0).astype("float32")
+    return _h3_downmix_reference(samples, stream.layout), sample_rate
 
 
 def _decode_audio_trim_by_timestamp(
@@ -1595,7 +1618,7 @@ def _decode_audio_trim_by_timestamp(
     # No copied samples means no soundtrack; silence would hide the gap from positional pairing.
     if not copied_any:
         return None, None
-    return output, sample_rate
+    return _h3_downmix_reference(output, stream.layout), sample_rate
 
 
 def write_h3_reference_wav(path: Path, waveform: Any, sample_rate: int) -> None:
