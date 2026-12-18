@@ -1049,6 +1049,11 @@ def _server_reserved_mib(device: Optional[str]) -> Optional[int]:
         return None
 
 
+def _server_anon_mib() -> Optional[int]:
+    from .diffusion_memory import _rss_anon_mib
+    return _rss_anon_mib()
+
+
 def _encode_room_mib(client: Any) -> Optional[int]:
     """The room the worker's encode plan sees now (``video_ltx25_te_worker._encode_room_mib``); None when unreadable."""
     from .video_ltx25_te_worker import _encode_room_mib as worker_room
@@ -1734,6 +1739,7 @@ class Ltx25TextEncoderClient:
                     "prompts": list(prompts),
                     "max_sequence_length": int(max_sequence_length),
                     "server_reserved_mib": _server_reserved_mib(self.config.get("device")),
+                    "server_anon_mib": _server_anon_mib(),
                     # Encoder pin waits on server's first-render pins, so their RAM stays free.
                     "pin_host": self.renders > 1,
                     "compact": compact,
@@ -1798,6 +1804,7 @@ class Ltx25TextEncoderClient:
                     "rows": True,
                     "max_sequence_length": int(max_sequence_length),
                     "server_reserved_mib": _server_reserved_mib(self.config.get("device")),
+                    "server_anon_mib": _server_anon_mib(),
                     "pin_host": self.renders > 1,
                     "compact": compact,
                 }
