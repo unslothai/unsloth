@@ -34989,6 +34989,7 @@ async def _proxy_to_external_provider(
             # The connection's own "Auto-compact after" count stands while the served window holds it.
             _explicit = (
                 payload.compaction_uncapped
+                and not payload.compaction_percent
                 and payload.compaction_threshold
                 and payload.compaction_threshold < _served_window
             )

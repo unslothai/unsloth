@@ -289,3 +289,24 @@ def test_the_connections_own_token_threshold_stands_within_the_running_window():
     # 75% of the window is below this chat; the connection's own count is above it.
     assert len(sent["messages"]) == len(_long_chat())
     assert _truncations(chunks) == []
+
+
+def test_a_percent_setting_is_recomputed_against_the_running_window():
+    tokens = estimate_messages_tokens_conservative(_long_chat())
+    native, window = tokens * 10, int(tokens * 1.2)
+    remote = _remote([_remote_row(True, window)])
+    _, sent = _proxy(
+        "unsloth_studio",
+        _long_chat(),
+        handler = remote,
+        model = _MODEL,
+        context_overflow = "truncate_oldest",
+        context_window = native,
+        compaction_threshold = native * 11 // 100,
+        compaction_percent = 11,
+        compaction_uncapped = True,
+        compaction_mode = "rolling",
+    )
+    # 11% of the native window would hold this chat; 11% of the running one does not.
+    assert len(sent["messages"]) < len(_long_chat())
+    assert _fits(sent, window)
