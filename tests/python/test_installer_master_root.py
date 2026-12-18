@@ -312,3 +312,44 @@ def test_saved_launcher_keeps_runtime_path_without_master_env(tmp_path, env, pre
         )
         output = _run(script, env, tmp_path).stdout.splitlines()
         assert output == [str(studio), override or str(master / "llama.cpp")]
+
+
+def _setup_custom_root_script():
+    return (
+        'set -eu\nsetup_fail() { exit "$1"; }\n'
+        + _part("studio/setup.sh", '_studio_override_var=""', "\nSTAGE_ROOT=")
+        + '\nSTAGE_ROOT=""\n'
+        + _part(
+            "studio/setup.sh",
+            "_LEGACY_STUDIO_HOME=",
+            "# Directory-local evidence Unsloth created",
+        )
+        + '\necho "$STUDIO_HOME|$_STUDIO_HOME_IS_CUSTOM|$_RUNTIME_ROOT_IS_CUSTOM"'
+    )
+
+
+@POSIX
+@pytest.mark.parametrize("variable", ["UNSLOTH_STUDIO_HOME", "UNSLOTH_HOME"])
+def test_setup_custom_root_runs_without_home(tmp_path, env, variable):
+    # A systemd unit without User= has no HOME; `unsloth studio update` passes that env through.
+    master = tmp_path / "portable"
+    (master / "studio").mkdir(parents = True)
+    del env["HOME"]
+    env[variable] = str(master / "studio" if variable == "UNSLOTH_STUDIO_HOME" else master)
+    output = _run(_setup_custom_root_script(), env, tmp_path).stdout.strip()
+    assert output == f"{master / 'studio'}|true|true"
+
+
+@POSIX
+def test_setup_without_home_or_root_fails_clearly(tmp_path, env):
+    del env["HOME"]
+    result = _run(_setup_custom_root_script(), env, tmp_path, expected_exit = 1)
+    assert "HOME is not set" in result.stderr
+
+
+@POSIX
+def test_setup_legacy_root_is_not_custom(tmp_path, env):
+    (tmp_path / ".unsloth" / "studio").mkdir(parents = True)
+    env["UNSLOTH_HOME"] = str(tmp_path / ".unsloth")
+    output = _run(_setup_custom_root_script(), env, tmp_path).stdout.strip()
+    assert output == f"{tmp_path / '.unsloth' / 'studio'}|false|false"
