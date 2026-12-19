@@ -6860,8 +6860,7 @@ class TestGgufVisionToolRouting:
         if case == "strict":
             template = (
                 "{% for m in messages[1:] %}{% if m.role == 'system' %}"
-                "{{ raise_exception('System must come first') }}{% endif %}{% endfor %}"
-                + template
+                "{{ raise_exception('System must come first') }}{% endif %}{% endfor %}" + template
             )
         if case == "custom":
             messages.insert(0, {"role": "developer", "content": "Use French."})
@@ -6929,7 +6928,11 @@ class TestGgufVisionToolRouting:
             yield "Red"
             yield metadata
 
-        def call(messages, thread = "image-thread", **kwargs):
+        def call(
+            messages,
+            thread = "image-thread",
+            **kwargs,
+        ):
             self._run_gguf_case(
                 monkeypatch,
                 generate = generate,
@@ -6957,10 +6960,14 @@ class TestGgufVisionToolRouting:
             )
             return sent[-1]
 
-        start = [] if first else [
-            {"role": "user", "content": "Hi"},
-            {"role": "assistant", "content": "Hello"},
-        ]
+        start = (
+            []
+            if first
+            else [
+                {"role": "user", "content": "Hi"},
+                {"role": "assistant", "content": "Hello"},
+            ]
+        )
         image = {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{_RED_PNG_B64}"}}
         question = {"role": "user", "content": [{"type": "text", "text": "Color?"}, image]}
         prompt = [*start, question]
@@ -6979,7 +6986,9 @@ class TestGgufVisionToolRouting:
         assert "thinking tags" not in str(call(replay, thread = "different"))
         assert "thinking tags" not in str(call(replay, seed = 42))
         assert "thinking tags" not in str(call([*prompt, {**answer, "content": "Edited"}, follow]))
-        assert "thinking tags" not in str(call([*start, {**question, "name": "new"}, answer, follow]))
+        assert "thinking tags" not in str(
+            call([*start, {**question, "name": "new"}, answer, follow])
+        )
         with monkeypatch.context() as other:
             other.setattr(inf_mod, "current_account_id", lambda: "different-account")
             assert "thinking tags" not in str(call(replay))

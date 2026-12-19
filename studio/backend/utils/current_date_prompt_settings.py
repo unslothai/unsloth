@@ -205,7 +205,11 @@ def template_accepts_followup_system(
             ]
             rendered = _render_probe(template, messages, None, dict(controls))
             before, after = rendered.split(_PROBE_SYSTEM)
-            if date_line not in before or _PROBE_USER not in after or (turns and "Hello" not in before):
+            if (
+                date_line not in before
+                or _PROBE_USER not in after
+                or (turns and "Hello" not in before)
+            ):
                 return False
     except Exception:
         return False
