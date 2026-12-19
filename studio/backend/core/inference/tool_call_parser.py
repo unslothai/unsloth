@@ -994,6 +994,7 @@ _UNICODE_WS_RE = re.compile(r"\s*")
 
 
 def _bare_probe_start(text: str, pos: int) -> int:
+    """Where a bare-JSON value may start at ``pos``; offsets only, as a tail copy per value was quadratic."""
     n = len(text)
     while pos < n and text[pos] in " \t\r\n;":
         pos += 1
@@ -3455,6 +3456,7 @@ def _whole_content_is_json_value(text: str) -> bool:
 
 
 def _leading_json_value_end(text: str, i: int = 0) -> int | None:
+    """End of the leading JSON answer span from ``i``, possibly followed by prose; a mid-prose JSON blob is not one."""
     n = len(text)
     while i < n and text[i].isspace():
         i += 1

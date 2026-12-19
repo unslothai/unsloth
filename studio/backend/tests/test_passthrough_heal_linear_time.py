@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+"""Tool-call healing stays linear: 1 MB adversarial replies finish far inside BOUND_S."""
+
 from __future__ import annotations
 
 import random

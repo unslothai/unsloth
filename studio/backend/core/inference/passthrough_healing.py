@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Promotes text tool calls for declared tools only; unmatched output is never deleted."""
+"""Promotes text tool calls for declared tools only; unmatched output is never deleted. Opt out:
+auto_heal_tool_calls false or UNSLOTH_DISABLE_TOOL_CALL_HEALING=1; UNSLOTH_DISABLE_SINGLE_PARAM_HEAL=1
+turns off only the garbled-opener repair for single string parameter tools."""
 
 import bisect
 import functools
@@ -579,6 +581,7 @@ _SP_VALUE_MARKUP = tuple(
 
 
 def _single_string_param_key(name: Any, schema: Any, tool_schemas: dict) -> Optional[str]:
+    """The tool's one required string parameter, or None if its call tags could misread it."""
     key = _string_arg_key_from_schema(schema)
     if key is None:
         return None
@@ -651,7 +654,7 @@ class _SingleParamBlock(NamedTuple):
 def _single_param_block(
     content: str, pos: int, limit: int, func_close: Callable[[int], int], keys: dict
 ) -> tuple:
-    """``(block or None, floor)``; a refusal that found a </function> moves floor past it, so no block starts inside."""
+    """``(block or None, floor)``: a refused header still owns the text up to its </function>, so nothing in between is a call."""
     head = _SP_HEAD_RE.match(content, pos)
     if head is None:
         return None, pos
@@ -728,6 +731,7 @@ def _repair_single_string_params(
     tool_schemas: Optional[dict],
     parses: tuple = (True,),
 ) -> Optional[tuple]:
+    """Returns ``(parsed, spans, repaired spans)`` or None. A block is taken only if its rewrite parses as one call in every ``parses`` mode."""
     keys = getattr(allowed_tools, "single_keys", None)
     if (
         not keys
@@ -1140,6 +1144,7 @@ _MISTRAL_PROBE = len("[CALL_ID]")
 
 
 def _mistral_tag_ends(buffer: str, pos: int) -> tuple:
+    """``(bracket end, array end, final)`` for the tag at ``pos``; ``final`` once appending cannot change them."""
     lead = _WS_RE.match(buffer, pos + len(_CALLS_TAG)).end()
     head = _MISTRAL_HEAD_RE.match(buffer, pos)
     reach = lead if head is None else max(lead, head.end() + _MISTRAL_PROBE)
@@ -1350,6 +1355,7 @@ class StreamToolCallHealer:
         return self._buffer
 
     def _defer(self, text: str) -> bool:
+        """Holds ``text`` back unexamined if the held buffer stays under the hold limit."""
         if len(self._buffer) + self._pending_len + len(text) > _MAX_HOLD_CHARS:
             return False
         self._pending.append(text)

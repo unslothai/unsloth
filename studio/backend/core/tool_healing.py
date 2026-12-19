@@ -1097,6 +1097,7 @@ def _func_close_index(
 
 
 def strip_trailing_close(text: str, tags) -> str:
+    """``re.sub(r"\\s*(?:TAGS)\\s*$", "", text)`` in linear time: that regex retries at every whitespace run."""
     stripped = text.rstrip()
     for tag in tags:
         if stripped.endswith(tag):
