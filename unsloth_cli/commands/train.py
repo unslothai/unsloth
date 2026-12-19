@@ -247,13 +247,21 @@ def _torch_launch_store(rank: int):
         from torch.distributed import TCPStore
 
         host = rank == 0 and os.environ.get("TORCHELASTIC_USE_AGENT_STORE") != "True"
-        store = TCPStore(
-            os.environ["MASTER_ADDR"],
-            int(os.environ["MASTER_PORT"]),
-            is_master = host,
-            timeout = timedelta(minutes = 30),
-            multi_tenant = True,
-        )
+
+        def _open(**kwargs):
+            return TCPStore(
+                os.environ["MASTER_ADDR"],
+                int(os.environ["MASTER_PORT"]),
+                is_master = host,
+                timeout = timedelta(minutes = 30),
+                multi_tenant = True,
+                **kwargs,
+            )
+
+        try:
+            store = _open()
+        except Exception:  # noqa: BLE001 -- some PyTorch wheels (Windows CPU) are built without libuv
+            store = _open(use_libuv = False)
     except Exception:  # noqa: BLE001 -- no store reachable: fall back to the launcher's start time
         return None
     if host:
