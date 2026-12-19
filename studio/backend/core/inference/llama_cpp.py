@@ -4120,10 +4120,21 @@ _QUOTED_STRING_RE = re.compile(r"'([^']*)'|\"([^\"]*)\"")
 _QUOTED_KEY_RE = re.compile(r"""(?:'([^']*)'|"([^"]*)")\s*:""")
 
 
-def _literal_members(literal: str, is_mapping_or_set: bool) -> list:
-    """Quoted members of a list / tuple / set literal, or the keys of a dict literal."""
+_STR = r"""\s*(?:'[^']*'|"[^"]*")\s*"""
+_CONST = r"""\s*(?:'[^']*'|"[^"]*"|-?\d+(?:\.\d+)?|true|false|none|True|False|None)\s*"""
+_CONSTANT_SEQUENCE_RE = re.compile(rf"(?:{_STR}(?:,{_STR})*,?)?\s*")
+_CONSTANT_MAPPING_RE = re.compile(rf"(?:{_STR}:{_CONST}(?:,{_STR}:{_CONST})*,?)?\s*")
+
+
+def _literal_members(literal: str, is_mapping_or_set: bool) -> Optional[list]:
+    """Members of a list / tuple / set of strings, or the keys of a dict with constant values; None
+    when the collection holds anything else (filters, variables, calls)."""
     if is_mapping_or_set and _QUOTED_KEY_RE.search(literal):
+        if not _CONSTANT_MAPPING_RE.fullmatch(literal):
+            return None
         return [m.group(1) or m.group(2) or "" for m in _QUOTED_KEY_RE.finditer(literal)]
+    if not _CONSTANT_SEQUENCE_RE.fullmatch(literal):
+        return None
     return [m.group(1) or m.group(2) or "" for m in _QUOTED_STRING_RE.finditer(literal)]
 
 

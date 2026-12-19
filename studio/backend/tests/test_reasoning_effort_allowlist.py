@@ -634,3 +634,29 @@ def test_conditional_assignment_is_unreadable():
         "{%- if reasoning_effort", "{%- if messages %}{%- if reasoning_effort"
     )
     assert _reasoning_effort_allowlist(reopened + "{%- endif %}") == []
+
+
+@pytest.mark.parametrize(
+    "collection",
+    [
+        "[preferred | default('low')]",
+        "['low', extra]",
+        "{'low': 1, 'high': budget}",
+        "('low', 'high' ~ suffix)",
+    ],
+)
+def test_collections_with_expressions_are_unreadable(collection):
+    from core.inference.llama_cpp import (
+        _fit_reasoning_effort_to_template,
+        _reasoning_effort_allowlist,
+    )
+    for template in (
+        "{%- set allowed = " + collection + " %}"
+        "{%- if reasoning_effort not in allowed %}{{- raise_exception('bad') }}{%- endif %}",
+        "{%- if reasoning_effort not in "
+        + collection
+        + " %}{{- raise_exception('bad') }}{%- endif %}",
+    ):
+        template += "{{ 'high' }}"
+        assert _reasoning_effort_allowlist(template) == []
+        assert _fit_reasoning_effort_to_template(template, "high") == "high"
