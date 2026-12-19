@@ -1123,7 +1123,7 @@ export const id = {
   picker: {
     unifiedTightFit: "Pas-pasan",
     unifiedTightFitHint:
-      "Mungkin dimuat dengan konteks lebih pendek atau berjalan lebih lambat di Mac ini.",
+      "Mungkin dimuat dengan konteks lebih pendek atau berjalan lebih lambat di komputer ini.",
     residentToRun: "untuk menjalankan",
     residentToRunHint:
       "Memori GPU yang dibutuhkan pemeriksaan pemuatan saat berjalan",

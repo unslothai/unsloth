@@ -1078,7 +1078,7 @@ export const sv = {
   },
   picker: {
     unifiedTightFit: "Snäv passform",
-    unifiedTightFitHint: "Kan laddas med kortare kontext eller köras långsammare på den här Macen.",
+    unifiedTightFitHint: "Kan laddas med kortare kontext eller köras långsammare på den här datorn.",
     residentToRun: "för att köra",
     residentToRunHint: "GPU-minne som laddningskontrollen kräver under körning",
     onDevice: "På enheten",
