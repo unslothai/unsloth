@@ -4115,6 +4115,8 @@ _REASONING_EFFORT_ALLOW_FORMS = (
 _REASONING_EFFORT_DENY_FORM = re.compile(
     _REASONING_EFFORT_TYPE_CHECK + r"reasoning_effort\s+in\s+" + _REASONING_EFFORT_RHS
 )
+_SCOPE_START_RE = re.compile(r"\{%-?\s*(?:for|macro|call|filter)\b")
+_SCOPE_END_RE = re.compile(r"\{%-?\s*end(?:for|macro|call|filter)\b")
 _QUOTED_STRING_RE = re.compile(r"'([^']*)'|\"([^\"]*)\"")
 _QUOTED_KEY_RE = re.compile(r"""(?:'([^']*)'|"([^"]*)")\s*:""")
 
@@ -4134,6 +4136,10 @@ def _set_variable_members(chat_template: str, name: str, before: int) -> Optiona
         pass
     if last is None:
         return None
+    # An assignment inside a loop / macro that closed before the guard is not the value it sees.
+    between = chat_template[last.end() : before]
+    if len(_SCOPE_END_RE.findall(between)) > len(_SCOPE_START_RE.findall(between)):
+        return None
     literal = re.compile(r"\s*(?:\[(.*?)\]|\((.*?)\)|\{(.*?)\})\s*-?%\}", re.DOTALL)
     found = literal.match(chat_template, last.end(), before)
     if found is None:
@@ -4148,7 +4154,7 @@ def _reasoning_effort_guard(chat_template: str):
     """("allow", levels) for a parsed raising allowlist, ("deny", levels) for a raising denylist,
     ("unknown", ()) for a raising membership guard whose set cannot be read, else (None, ())."""
     scale = _REASONING_EFFORT_SCALE + _TEMPLATE_OFF_EFFORT_ALIASES
-    unknown = False
+    unknown, denied = False, None
     for guard in _REASONING_EFFORT_GUARD_RE.finditer(chat_template):
         condition = guard.group(1).strip()
         allows, membership = True, None
@@ -4173,13 +4179,17 @@ def _reasoning_effort_guard(chat_template: str):
         levels = [level for level in scale if members is not None and level in members]
         if not allows:
             if levels:
-                return "deny", tuple(levels)
-            unknown = True
+                # A later guard may still name the allowlist.
+                denied = denied or tuple(levels)
+            else:
+                unknown = True
         elif levels:
             return "allow", tuple(levels)
         else:
             unknown = True
-    return ("unknown", ()) if unknown else (None, ())
+    if unknown:
+        return "unknown", ()
+    return ("deny", denied) if denied else (None, ())
 
 
 def _reasoning_effort_allowlist(chat_template: str) -> list:

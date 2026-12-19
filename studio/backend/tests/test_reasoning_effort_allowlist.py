@@ -570,3 +570,40 @@ def test_partially_readable_guards_are_not_allowlists(guard):
     assert _reasoning_effort_allowlist(template) == []
     assert _fit_reasoning_effort_to_template(template, "low") == "low"
     assert _fit_reasoning_effort_to_template(template, "high") == "high"
+
+
+def test_allowlist_after_a_denylist_guard_is_found():
+    from core.inference.llama_cpp import (
+        _fit_reasoning_effort_to_template,
+        _reasoning_effort_allowlist,
+    )
+
+    template = (
+        "{%- if reasoning_effort in ['max'] %}{{- raise_exception('no max') }}{%- endif %}"
+        "{%- if reasoning_effort not in ['low', 'high'] %}{{- raise_exception('bad') }}{%- endif %}"
+    )
+    assert _reasoning_effort_allowlist(template) == ["low", "high"]
+    assert _fit_reasoning_effort_to_template(template, "none") == "low"
+
+
+def test_assignment_in_a_closed_loop_scope_is_unreadable():
+    from core.inference.llama_cpp import (
+        _fit_reasoning_effort_to_template,
+        _reasoning_effort_allowlist,
+    )
+
+    template = (
+        "{%- set allowed = ['high'] %}"
+        "{%- for message in messages %}{%- set allowed = ['low'] %}{%- endfor %}"
+        "{%- if reasoning_effort not in allowed %}{{- raise_exception('bad') }}{%- endif %}"
+        "{{ 'high' }}"
+    )
+    assert _reasoning_effort_allowlist(template) == []
+    assert _fit_reasoning_effort_to_template(template, "high") == "high"
+    # The guard inside the same loop as the assignment still sees it.
+    same_scope = (
+        "{%- for message in messages %}{%- set allowed = ['low', 'high'] %}"
+        "{%- if reasoning_effort not in allowed %}{{- raise_exception('bad') }}{%- endif %}"
+        "{%- endfor %}"
+    )
+    assert _reasoning_effort_allowlist(same_scope) == ["low", "high"]
