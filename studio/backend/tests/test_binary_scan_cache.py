@@ -379,3 +379,16 @@ def test_the_windowed_pass_agrees_with_a_whole_file_search(tmp_path, monkeypatch
         for q in queries[-2:]:
             m = q.search(data)
             assert binary_scan.search_groups(lib, q) == (m.groups() if m else None)
+
+
+@pytest.mark.skipif(binary_scan is None, reason = "new scanner only")
+def test_a_match_cut_by_the_window_end_waits_for_the_next_window(tmp_path, monkeypatch):
+    """A bounded regex starting past the window, in its overlap tail, sees a truncated file there."""
+    monkeypatch.setattr(binary_scan, "_WINDOW", 8)
+    data = b"a" * 9 + b"v123" + b"b" * 20
+    lib = tmp_path / "libtail.so"
+    lib.write_bytes(data)
+    groups = re.compile(rb"v(\d{1,3})")
+    lookahead = re.compile(rb"v1(?!2)")
+    assert binary_scan.search_groups(lib, groups) == (b"123",)
+    assert binary_scan.contains_each(lib, [lookahead, groups]) == [False, True]

@@ -179,7 +179,9 @@ def _scan(data, size: int, todo: dict) -> dict:
                 pending.discard(members)
         for key, (kind, plan) in list(regexes.items()):
             match = plan[1].search(data, start, end)
-            if match is not None:
+            # ``endpos`` truncates the file: a match starting in the overlap tail may be cut
+            # short (groups, lookahead), so it is left for the next window to find whole.
+            if match is not None and (match.start() < start + _WINDOW or end == size):
                 found[key] = _answer(kind, match)
                 del regexes[key]
         start += _WINDOW
