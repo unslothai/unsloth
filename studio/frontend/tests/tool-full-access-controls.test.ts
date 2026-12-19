@@ -292,6 +292,8 @@ test("a read-only sandbox grant can always allow its folder, then the call runs"
   const h = harness();
   Object.assign(h.state.toolConfirmations.call, { sandboxPaths: { read: ["/srv/notes/a.txt"], write: [] } });
   click(h.get(h.render(), "MenuItem", "toolApproval.alwaysAllowFolder"));
+  // Saving the folder already holds the card: no Deny can slip in before the Allow.
+  assert.equal(h.get(h.render(), "Button", "Deny").props.disabled, true);
   await settle();
   assert.deepEqual(h.trustedPaths, ["/srv/notes/a.txt"]);
   assert.deepEqual(h.requests, [["project-shared", "approval-a", "allow", false]]);
@@ -305,6 +307,7 @@ test("a refused folder keeps the card asking, and writes or other accounts never
   await settle();
   assert.deepEqual(refused.requests, []);
   assert.ok(refused.render().some((node) => node.props["data-slot"] === "folder-not-trusted"));
+  assert.equal(refused.get(refused.render(), "Button", "Deny").props.disabled, false);
 
   const offered = (h: ReturnType<typeof harness>) =>
     h.render().some((node) => String(node.props.children).startsWith("toolApproval.alwaysAllowFolder"));

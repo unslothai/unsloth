@@ -39,7 +39,7 @@ test("an owner can always allow a read-only grant's folder, and a writable grant
   // The call is allowed only after every folder was trusted; a refusal keeps the card asking.
   assert.match(
     card,
-    /setFolderError\(err instanceof Error \? err\.message : t\("toolApproval\.folderNotTrusted"\)\);\s*return;\s*\}\s*await resolve\("allow"\);/,
+    /setFolderError\(err instanceof Error \? err\.message : t\("toolApproval\.folderNotTrusted"\)\);\s*setPending\(null\);\s*return;\s*\}\s*await resolve\("allow"\);/,
   );
   const api = readFileSync(
     new URL("../src/features/settings/api/trusted-tool-folders.ts", import.meta.url),

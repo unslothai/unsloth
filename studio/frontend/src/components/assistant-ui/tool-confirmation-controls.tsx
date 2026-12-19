@@ -218,7 +218,10 @@ export function ToolConfirmationControls({
   const readFolders =
     isOwner && sandboxPaths && sandboxPaths.write.length === 0 ? sandboxPaths.read : [];
   const alwaysAllowReads = async () => {
+    if (pending !== null) return;
     setFolderError(null);
+    // Pending for the whole save-then-allow: a Deny meanwhile would still trust the folder.
+    setPending("allow");
     try {
       const folders: string[] = [];
       for (const path of readFolders) {
@@ -227,6 +230,7 @@ export function ToolConfirmationControls({
       toast.success(t("toolApproval.folderTrusted", { folder: [...new Set(folders)].join(", ") }));
     } catch (err) {
       setFolderError(err instanceof Error ? err.message : t("toolApproval.folderNotTrusted"));
+      setPending(null);
       return;
     }
     await resolve("allow");
