@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { getInferenceStatus } from "@/features/chat/api/chat-api";
+import { getInferenceStatus, loadModel, unloadModel } from "@/features/chat/api/chat-api";
 import { chatModelIsResident, type LoadedChatModelSlot } from "@/features/chat/components/chat-model-notice-switch";
 import { isExternalModelId } from "@/features/chat/external-providers";
 import { reasoningCapsFromLoad, resolveInferenceCheckpointId } from "@/features/chat/lib/apply-inference-status-to-store";
@@ -11,12 +11,14 @@ import { type InferenceStatusResponse, isMultimodalResponse } from "@/features/c
 import { resolveExternalRouting } from "@/features/chat/utils/chat-title";
 import { mergeQueuedModelCapabilities } from "@/features/chat/utils/queued-model-capabilities";
 import { servedCheckpoint } from "@/features/hub/lib/model-identity";
+import { useHfTokenStore } from "@/features/hub/stores/hf-token-store";
 import { loadedContextFields } from "@/features/model-picker/model-config/per-model-config";
 import { getLocale, translate } from "@/i18n";
+import { createNavigationNonce } from "@/lib/navigation-nonce";
 import { toast } from "@/lib/toast";
 import type { CharacterTurn } from "./chat-runtime";
 import { routeSpeakerModel, speakerModelLabel, speakerModelOf } from "./speaker-model";
-import type { CharacterReplyMeta } from "./types";
+import type { CharacterModel, CharacterReplyMeta } from "./types";
 
 type ChatRuntime = ReturnType<typeof useChatRuntimeStore.getState>;
 
@@ -81,6 +83,45 @@ function servesModel(status: InferenceStatusResponse, checkpoint: string, varian
   );
 }
 
+/** Beside the chat's model under Keep multiple models loaded (the server ignores `alongside` when off), on its saved settings. */
+async function loadSpeakerModel(model: CharacterModel, signal: AbortSignal): Promise<boolean> {
+  // A dropped fetch does not stop the server's load; this cancel id does, and never unloads a resident model.
+  const loadRequestId = createNavigationNonce();
+  let sent = false;
+  const cancel = () => {
+    if (sent) void unloadModel({ model_path: model.id, cancel_load_request_id: loadRequestId }).catch(() => {});
+  };
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    await loadModel(
+      {
+        model_path: model.id,
+        gguf_variant: model.variant ?? null,
+        hf_token: useHfTokenStore.getState().token || null,
+        max_seq_length: 0,
+        load_in_4bit: true,
+        is_lora: false,
+        alongside: true,
+        use_saved_settings: true,
+        load_request_id: loadRequestId,
+      },
+      {
+        signal,
+        runtime: "character",
+        onRequestStart: () => {
+          sent = true;
+        },
+      },
+    );
+    return true;
+  } catch {
+    signal.throwIfAborted();
+    return false;
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
+}
+
 const noticed = new Set<string>();
 
 function noticeFallback(turn: CharacterTurn, name: string, model: string): void {
@@ -104,14 +145,25 @@ export async function speakerModelRun(turn: CharacterTurn, runtime: ChatRuntime,
   const chatCheckpoint = runtime.params.checkpoint;
   const chatVariant = isExternalModelId(chatCheckpoint) ? null : (runtime.activeGgufVariant ?? null);
   const chatLabel = speakerModelLabel({ id: chatCheckpoint, ...(chatVariant ? { variant: chatVariant } : {}) }, names);
-  const loadedModels = own && !isExternalModelId(own.id) ? await fetchServingModels(signal).catch(() => []) : runtime.loadedModels;
-  signal.throwIfAborted();
-  const route = routeSpeakerModel(own, {
-    chatCheckpoint,
-    chatVariant,
-    loadedModels,
-    externalAvailable: (id) => resolveExternalRouting(id).kind === "external",
-  });
+  const readServing = async () => {
+    const serving = own && !isExternalModelId(own.id) ? await fetchServingModels(signal).catch(() => []) : runtime.loadedModels;
+    signal.throwIfAborted();
+    return serving;
+  };
+  const routeOn = (serving: readonly LoadedChatModelSlot[]) =>
+    routeSpeakerModel(own, {
+      chatCheckpoint,
+      chatVariant,
+      loadedModels: serving,
+      externalAvailable: (id) => resolveExternalRouting(id).kind === "external",
+    });
+  let loadedModels = await readServing();
+  let route = routeOn(loadedModels);
+  // Only a model the character was set to is loaded for it; a card's preferred model stays a hint.
+  if (route.kind === "load" && own && !chosen?.preferred && (await loadSpeakerModel(own, signal))) {
+    loadedModels = await readServing();
+    route = routeOn(loadedModels);
+  }
   const chatModel = { checkpoint: chatCheckpoint, variant: runtime.activeGgufVariant ?? null };
   if (route.kind === "chat") return quiet ? { runtime } : { runtime, meta: { model: chatLabel } };
   if (route.kind === "external") {
