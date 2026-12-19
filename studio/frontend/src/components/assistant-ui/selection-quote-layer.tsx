@@ -47,12 +47,6 @@ const PAD = 5;
 
 type Picked = { text: string; range: Range };
 
-function elementOf(node: Node): Element | null {
-  return node.nodeType === Node.ELEMENT_NODE
-    ? (node as Element)
-    : node.parentElement;
-}
-
 export function pickReplySelection(
   viewport: Element,
   selection: Selection | null,
@@ -61,29 +55,42 @@ export function pickReplySelection(
     return null;
   }
   const selected = selection.getRangeAt(0);
-  const range = selected.cloneRange();
-  const start = elementOf(range.startContainer);
-  const reply = start?.closest(REPLY_SELECTOR);
-  if (!start || !reply || !viewport.contains(reply)) {
+  // From the selected text itself: a whole-paragraph selection also reaches the start of the next
+  // block, often a tool row's button, which must not decide where it ends.
+  const texts = selectedTextNodes(selected).filter(
+    (text) => !text.parentElement?.closest(EDITABLE_SELECTOR),
+  );
+  const first = texts[0];
+  const last = texts.at(-1);
+  const reply = first?.parentElement?.closest(REPLY_SELECTOR);
+  if (
+    !first ||
+    !last ||
+    !reply ||
+    !viewport.contains(reply) ||
+    !reply.contains(last)
+  ) {
     return null;
   }
-  const end = elementOf(range.endContainer);
-  if (!end || !reply.contains(end)) {
-    // A triple click ends at offset 0 of the next block, which may be the next row.
-    if (range.endOffset !== 0) {
-      return null;
-    }
-    range.setEnd(reply, reply.childNodes.length);
-    // Only the boundary itself may lie past the reply, not later messages.
-    if (range.toString().trim() !== selected.toString().trim()) {
-      return null;
-    }
-  }
-  if (start.closest(EDITABLE_SELECTOR) || end?.closest(EDITABLE_SELECTOR)) {
-    return null;
+  const range = document.createRange();
+  range.setStart(
+    first,
+    first === selected.startContainer ? selected.startOffset : 0,
+  );
+  range.setEnd(
+    last,
+    last === selected.endContainer ? selected.endOffset : last.length,
+  );
+  if (
+    range.compareBoundaryPoints(Range.START_TO_START, selected) !== 0 ||
+    range.compareBoundaryPoints(Range.END_TO_END, selected) !== 0
+  ) {
+    // Narrowed to the reply's text, so the highlight and the quoted text match what is offered.
+    selection.removeAllRanges();
+    selection.addRange(range);
   }
   const text = normalizeQuoteText(selection.toString());
-  return text ? { text, range } : null;
+  return text ? { text, range: range.cloneRange() } : null;
 }
 
 function isVisibleIn(rect: DOMRect, bounds: DOMRect): boolean {
@@ -94,20 +101,32 @@ function isVisibleIn(rect: DOMRect, bounds: DOMRect): boolean {
   );
 }
 
-// Not range.getClientRects(): a triple-click range also reports the next block's element box.
-function textRects(range: Range): DOMRect[] {
+/** Text nodes with selected, non-blank characters, in document order. */
+function selectedTextNodes(range: Range): Text[] {
   const common = range.commonAncestorContainer;
-  const root = common.nodeType === Node.TEXT_NODE ? common.parentNode : common;
-  if (!root) {
-    return [];
+  if (common.nodeType === Node.TEXT_NODE) {
+    return (common as Text).data.trim() ? [common as Text] : [];
   }
-  const rects: DOMRect[] = [];
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const texts: Text[] = [];
+  const walker = document.createTreeWalker(common, NodeFilter.SHOW_TEXT);
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const text = node as Text;
-    if (!(range.intersectsNode(text) && text.data.trim())) {
-      continue;
+    if (
+      range.intersectsNode(text) &&
+      text.data.trim() &&
+      !(text === range.endContainer && range.endOffset === 0) &&
+      !(text === range.startContainer && range.startOffset >= text.length)
+    ) {
+      texts.push(text);
     }
+  }
+  return texts;
+}
+
+// Not range.getClientRects(): a triple-click range also reports the next block's element box.
+function textRects(range: Range): DOMRect[] {
+  const rects: DOMRect[] = [];
+  for (const text of selectedTextNodes(range)) {
     const piece = document.createRange();
     piece.selectNodeContents(text);
     if (text === range.startContainer) {
