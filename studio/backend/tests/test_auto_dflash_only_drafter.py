@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto and a model whose only drafter is a DFlash sidecar (unsloth/Muse-Glimmer-1.5-30B-GGUF: no MTP head, root
-dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf). _AUTO_DFLASH_ONLY_DRAFTER_DEFAULT (on, measured archs) /
-UNSLOTH_AUTO_DFLASH_ONLY_DRAFTER."""
-
 from __future__ import annotations
 
 import sys
@@ -96,11 +92,11 @@ def _glimmer_load(
     [
         (None, False, "muse-glimmer", False),
         (None, True, "muse-glimmer", True),
-        (None, True, "llama", False),  # default covers measured archs only
+        (None, True, "llama", False),
         ("", True, "muse-glimmer", True),
         ("auto", True, "muse-glimmer", True),
         ("1", False, "muse-glimmer", True),
-        ("on", False, "llama", True),  # the switch covers any arch
+        ("on", False, "llama", True),
         ("0", True, "muse-glimmer", False),
         ("off", True, "muse-glimmer", False),
     ],
@@ -117,20 +113,19 @@ def test_the_default_ships_on_for_muse_glimmer_only():
     assert lc._AUTO_DFLASH_ONLY_DRAFTER_ARCHS == frozenset({"muse-glimmer"})
 
 
-# Device = 14.61 GB + 1 GiB KV floor = 15.68 GB; x1.1 = 17.25 GB, + 2.5 GiB drafter room = 19.94 GB, so the
-# resident edge sits near 19.01k MiB free (a 16 GB card, 16.3k MiB, stays on ngram-mod).
+# Resident edge: 14.61 GB weights + 1 GiB KV floor, x1.1 margin, + 2.5 GiB drafter room = 19.01k MiB free.
 @pytest.mark.parametrize(
     "free_mib, backend_kind, switch, default, expected",
     [
-        (32_000, "cuda", None, None, True),  # shipped default: on
-        (32_000, "cuda", None, False, False),  # default turned off
-        (32_000, "cuda", "1", False, True),  # switch beats the default
+        (32_000, "cuda", None, None, True),
+        (32_000, "cuda", None, False, False),
+        (32_000, "cuda", "1", False, True),
         (24_000, "cuda", None, True, True),
         (19_100, "cuda", None, True, True),
-        (18_900, "cuda", None, True, False),  # no room for the drafter beside the margin
-        (16_303, "cuda", None, True, False),  # 16 GB card
-        (12_000, "cuda", None, True, False),  # spills
-        (32_000, "cuda", "0", True, False),  # env beats the default
+        (18_900, "cuda", None, True, False),
+        (16_303, "cuda", None, True, False),
+        (12_000, "cuda", None, True, False),
+        (32_000, "cuda", "0", True, False),
         (32_000, "rocm", None, True, False),
         (32_000, "vulkan", None, True, False),
         (32_000, "metal", None, True, False),
@@ -286,7 +281,6 @@ def test_launch_on_vulkan_keeps_ngram_mod_with_the_switch_on(monkeypatch, tmp_pa
 
 
 MIB = 1024 * 1024
-# Muse Glimmer 1.5 + dflash Q4_K_M on an RTX PRO 6000 (-c 196096, 4 slots, -b 2048 -ub 512), CUDA0 buffers.
 MEASURED_DRAFT_MODEL = 1784.23 * MIB
 MEASURED_DRAFT_KV = 165.00 * MIB
 MEASURED_DRAFT_COMPUTE = 62.37 * MIB
@@ -334,7 +328,6 @@ def _dflash_gpu_reserve(
     n_parallel = 4,
     n_ubatch = 512,
 ):
-    """What the plan charges the GPU for the drafter: the reserve plus the separately charged floor."""
     return (
         backend._estimate_mtp_overhead_bytes(
             196096,
@@ -353,18 +346,15 @@ def _dflash_gpu_reserve(
 def test_the_dflash2_reserve_matches_the_measured_muse_load(monkeypatch, tmp_path):
     backend, draft = _muse_dflash2_backend(monkeypatch, tmp_path)
     reserve = _dflash_gpu_reserve(backend, draft)
-    # Never under the measured 2511 MiB, and no more than 160 MiB over it (was ~3.1 GiB).
     assert MEASURED_DFLASH_GPU <= reserve <= MEASURED_DFLASH_GPU + 160 * MIB
 
 
 def test_the_dflash2_reserve_scales_with_slots_and_batch(monkeypatch, tmp_path):
     backend, draft = _muse_dflash2_backend(monkeypatch, tmp_path)
     four = _dflash_gpu_reserve(backend, draft)
-    # Draft rows are (block + 1) per sequence; four more slots also verify four more rows sets.
     assert _dflash_gpu_reserve(backend, draft, n_parallel = 8) - four == pytest.approx(
         MEASURED_DRAFT_COMPUTE + backend._spec_verify_rows_bytes(4, 3), abs = MIB
     )
-    # The layer-input buffer follows a ubatch past the default 2048 batch.
     assert _dflash_gpu_reserve(backend, draft, n_ubatch = 4096) - four == pytest.approx(
         MEASURED_LAYER_INPUT, abs = MIB
     )

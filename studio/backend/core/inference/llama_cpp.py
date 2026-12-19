@@ -8107,17 +8107,11 @@ _AUTO_DFLASH_SPILL_KV_FLOOR_BYTES = 1 << 30
 # Spill ratio = predicted GPU bytes / free VRAM. Measured 12-11: DFlash2 won or tied at 1.05, lost at 0.80, 1.59.
 # Not a measured edge: ratios between 1.05 and 1.59, and 20 GB-class cards, are untested.
 _AUTO_DFLASH_MAX_SPILL_RATIO = 1.25
-# Auto, a model whose only drafter is a DFlash sidecar (no MTP head, MTP or DSpark sidecar) and that fits in
-# CUDA VRAM: DFlash2 instead of --spec-default (ngram-mod). Muse Glimmer 1.5 30B Q4_K_XL, RTX 5090, greedy:
-# DFlash2 Q4_K_M n_max 3 decodes 1.85x-2.17x ngram-mod at d0 / chat / d16k, pp8k -3.2%. Default on for the
-# measured architectures only; UNSLOTH_AUTO_DFLASH_ONLY_DRAFTER=1 extends it to any, =0 (or
-# UNSLOTH_AUTO_DFLASH=0) turns it off.
+# Muse Glimmer 1.5 30B on RTX 5090: DFlash2 decodes 1.85-2.17x ngram-mod; default on for measured archs only.
 _AUTO_DFLASH_ONLY_DRAFTER_DEFAULT = True
 _AUTO_DFLASH_ONLY_DRAFTER_ENV = "UNSLOTH_AUTO_DFLASH_ONLY_DRAFTER"
 _AUTO_DFLASH_ONLY_DRAFTER_ARCHS = frozenset({"muse-glimmer"})
-# Room the drafter needs beside the target before Auto fetches it: the launch plan prices the Muse Glimmer DFlash
-# Q4_K_M reserve at 2.50 GB at 4k context (1.63 GiB weights, SWA draft KV, DFlash compute). Without it a 16 GB card
-# downloads the sidecar and the plan then drops it.
+# Free VRAM beside the target before Auto fetches the sidecar: 2.5 GiB, so 16 GB cards do not fetch then drop it.
 _AUTO_DFLASH_ONLY_DRAFTER_ROOM_BYTES = 5 << 29
 
 
@@ -8138,8 +8132,7 @@ def _auto_dflash_enabled() -> bool:
 def _auto_dflash_only_drafter_enabled(
     architecture: Optional[str] = None, env: Optional[Mapping[str, str]] = None
 ) -> bool:
-    """Auto promotes the DFlash sidecar of a model with no other drafter when it fits in CUDA VRAM: the
-    switch on, or unset with the default on and a measured ``architecture`` (None asks for the switch only)."""
+    """Env switch on, or unset with the default on for a measured ``architecture`` (None skips that check)."""
     switch = _moe_switch(_AUTO_DFLASH_ONLY_DRAFTER_ENV, env)
     if switch != "auto":
         return switch == "on"
@@ -8170,15 +8163,11 @@ def _dflash_block_size(path: Optional[str]) -> Optional[int]:
         return None
 
 
-# DFlash2 drafters (a selector head) price from a measured load, not the DSpark vocab-wide prompt graph: Muse
-# Glimmer 1.5 30B Q4_K_XL + dflash Q4_K_M, RTX PRO 6000, -c 196096, 4 slots, -b 2048 -ub 512, CUDA0:
-# draft compute 62.37 MiB at the draft n_ubatch of 68 ((block 16 + 1) x 4 seqs), layer input 260.00 MiB
-# (5 extracted layers x 6656 x 2048 x f32), target compute 456.31 -> 695.71 MiB, draft model buffer
-# 1784.23 MiB against a 1.75 GB file; draft KV 165.00 MiB is priced by _mtp_draft_kv_bytes.
+# Fit to a measured Muse Glimmer DFlash2 load (RTX PRO 6000, -c 196096, 4 slots), not the DSpark vocab-wide graph.
 _DFLASH2_DRAFT_COMPUTE_PER_ROW_BYTES = int(62.37 * 1024 * 1024 / 68)
 _DFLASH2_TARGET_COMPUTE_BYTES = 240 * 1024 * 1024
 _DFLASH2_WEIGHTS_OVER_FILE_BYTES = 128 * 1024 * 1024
-# Targets this price was measured on; Qwen4's DFlash2 keeps the older price its launch table was tuned against.
+# Qwen4 keeps the old DFlash2 price, which its launch table was tuned against.
 _DFLASH2_MEASURED_TARGET_ARCHS = frozenset({"muse-glimmer"})
 
 
@@ -17983,10 +17972,7 @@ class LlamaCppBackend:
         gpu_ids: Optional[Iterable[int]] = None,
         extra_args: Optional[list[str]] = None,
     ) -> bool:
-        """Auto DFlash for a model whose only drafter is a DFlash sidecar (the caller checks that): the
-        only-drafter switch is on, the backend is CUDA and the Auto DFlash estimate of
-        _auto_dflash_spill_expected fits free VRAM with its margin plus room for the drafter. Qwen4 keeps
-        the spill rule."""
+        """Whether the DFlash-only drafter fits free CUDA VRAM with margin and room; Qwen4 keeps the spill rule."""
         if _auto_dflash_mode() != "spill" or not model_path:
             return False
         try:
@@ -18033,7 +18019,7 @@ class LlamaCppBackend:
                 else "expected to spill, keeping ngram-mod",
             )
             return resident
-        except Exception as exc:  # noqa: BLE001 -- unknown keeps ngram-mod
+        except Exception as exc:  # noqa: BLE001
             logger.debug("Auto DFlash residency prediction failed: %s", exc)
             return False
 
@@ -28019,7 +28005,7 @@ class LlamaCppBackend:
             shape = _dflash2_draft_shape(drafter_path)
             if shape is not None and (getattr(self, "_embedding_length", None) or 0) > 0:
                 block, n_extract = shape
-                # The layer-input buffer holds a logical batch (-b) of extracted target activations.
+                # Layer-input buffer is sized by the default batch or the ubatch, whichever is larger.
                 rows = max(_DEFAULT_LLAMA_N_BATCH, ub)
                 extra = (
                     _DFLASH2_DRAFT_COMPUTE_PER_ROW_BYTES
@@ -35506,8 +35492,7 @@ class LlamaCppBackend:
             _auto_has_mtp_verdict: list = []
 
             def _auto_has_mtp() -> bool:
-                """An MTP drafter Auto would run: embedded head, MTP sidecar, extras naming one, an MTP name,
-                or Qwen4 (its MTP ships under MTP/ and keeps the Qwen4 spill rule)."""
+                """MTP drafter present: embedded head, sidecar, MTP name, or Qwen4 (its MTP ships under MTP/)."""
                 if mtp_draft_path or _extra_args_mtp_draft_path(
                     extra_args, env = _child_spec_env(extra_args)
                 ):
