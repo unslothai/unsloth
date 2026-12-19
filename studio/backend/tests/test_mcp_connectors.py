@@ -1851,6 +1851,34 @@ def test_workbook_preserves_sheet_names_formulas_and_zero():
     ]
 
 
+def test_discord_thread_pages_are_stable(provider_api, monkeypatch):
+    from .fixtures.mcp_provider_api import http
+
+    server = _add(
+        display_name = "Discord",
+        url = mcp_connectors.DISCORD_URL,
+        connector_id = "discord",
+        headers = {"Authorization": "Bot test-bot"},
+    ).id
+    original = provider_api.handle
+    threads = [{"id": str(i), "name": f"thread-{i}"} for i in range(102, 0, -1)]
+
+    def handle(request):
+        if request.url.path.endswith("/threads/active"):
+            threads.reverse()
+            return http.Response(200, json = {"threads": threads})
+        return original(request)
+
+    monkeypatch.setattr(provider_api, "handle", handle)
+    assert asyncio.run(routes.refresh_mcp_server_tools(server, current_subject = "u")).ok
+    after, ids = "", []
+    for _ in range(3):
+        data = json.loads(_chat(server, "list_active_threads", server_id = "123", after = after))
+        ids.extend(int(t["id"]) for t in data["threads"])
+        after = data["next_after"]
+    assert after is None and ids == list(range(1, 103))
+
+
 def test_discord_bot_chat_and_access(provider_api):
     url = mcp_connectors.DISCORD_URL
     with pytest.raises(ValueError):
