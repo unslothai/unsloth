@@ -230,6 +230,48 @@ def test_numeric_match_keeps_a_spaced_minus_before_a_currency_sign_positive():
     assert _score(spec, completions, answers) == [1.0, 1.0, 1.0, 1.0, 0.0, 0.0]
 
 
+def test_numeric_match_reads_latex_digit_group_commas():
+    # Answers copied from the MATH dataset, which groups digits with ,\! or {,}.
+    answers = [
+        r"$5! \times 5! = \boxed{14,\!400}$",
+        r"$\boxed{10{,}000}$",
+        r"\boxed{\$16,\!386.16}",
+        r"\boxed{1,\!000,\!000}",
+        r"\boxed{\dfrac{2469}{20,\!000}}",
+        r"\boxed{\frac{12}{5,\!525}}",
+        r"\boxed{14,\!400}",
+        r"\boxed{1,\!000,\!000}",
+    ]
+    completions = [
+        "14400",
+        "10,000",
+        "$16,386.16",
+        r"\boxed{1{,}000{,}000}",
+        "0.12345",
+        "12/5525",
+        "400",
+        "#### 0",
+    ]
+    assert _score({"type": "numeric_match"}, completions, answers) == [1, 1, 1, 1, 1, 1, 0, 0]
+    spec = {"type": "numeric_match", "extract": "last_number"}
+    assert _score(spec, [r"So there are $14,\!400$ ways."], ["14400"]) == [1]
+    # A {,} that does not follow a digit is not a digit-group comma.
+    assert _score({"type": "numeric_match"}, [r"$(x{,}1/2)$"], ["0.5"]) == [1]
+
+
+def test_numeric_match_requires_digits_around_latex_fraction_commas():
+    completions = [
+        r"\frac{1,,000}{4}",
+        r"\frac{1,}{2}",
+        r"\frac{1}{2,,000}",
+        r"\frac{1}{2,}",
+        r"\frac{1,000}{4}",
+        r"\frac{1}{2,000}",
+    ]
+    answers = ["250", "0.5", "0.0005", "0.5", "250", "0.0005"]
+    assert _score({"type": "numeric_match"}, completions, answers) == [0, 0, 0, 0, 1, 1]
+
+
 def test_auto_answer_ignores_reasoning():
     draft = r"<think>Try \boxed{5}.</think>"
     completions = [

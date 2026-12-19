@@ -106,6 +106,8 @@ _NUMBER = _re.compile(r"-?\d[\d,]*(?:\.\d+)?(?:[eE][-+]?\d+)?|-?\.\d+")
 # A minus written right before the currency sign ("-$5"), unless it joins two numbers ("$3-$5", "$3 -$5").
 # A spaced "- $5" is a list bullet or a subtraction ("$8 - $5"), so it stays positive.
 _MINUS_BEFORE_CURRENCY = _re.compile(r"(?<![\w.,])-[$\u20ac\u00a3\u00a5]\s*$")
+# LaTeX spellings of the digit-group comma, as MATH writes 14,\!400 and 10{,}000.
+_LATEX_GROUP_COMMA = _re.compile(r"(?<=\d)(?:,\\!|\{,\})(?=\d)")
 
 
 def _last_number_text(text: str) -> Optional[str]:
@@ -153,7 +155,8 @@ def _normalize_text(value: str, case_sensitive: bool) -> str:
 # A fraction is one number: grade it by its value, not by its denominator.
 _FRACTION = _re.compile(
     r"(?<![\w.,])([+-]?\d+)\s*/\s*([+-]?\d+)"
-    r"|([+-]?)\\[dt]?frac\s*\{\s*([+-]?\d+)\s*\}\s*\{\s*([+-]?\d+)\s*\}"
+    r"|([+-]?)\\[dt]?frac\s*\{\s*([+-]?\d+(?:,\d+)*)\s*\}"
+    r"\s*\{\s*([+-]?\d+(?:,\d+)*)\s*\}"
 )
 
 
@@ -166,7 +169,9 @@ def _trailing_fraction(text: str, number_end: int):
         try:
             if top is not None:
                 return int(top) / int(bottom)
-            return (-1 if sign == "-" else 1) * int(latex_top) / int(latex_bottom)
+            # Inside \frac's braces a comma can only group digits.
+            numerator, denominator = latex_top.replace(",", ""), latex_bottom.replace(",", "")
+            return (-1 if sign == "-" else 1) * int(numerator) / int(denominator)
         except (ValueError, OverflowError, ZeroDivisionError):
             return None
     return False
@@ -180,6 +185,7 @@ def parse_number(value: Any) -> Optional[float]:
     if isinstance(text, (int, float)):
         return float(text) if math.isfinite(float(text)) else None
     text = text.replace("\N{MINUS SIGN}", "-")
+    text = _LATEX_GROUP_COMMA.sub(",", text)
     last = None
     for last in _NUMBER.finditer(text):
         pass
