@@ -3625,8 +3625,7 @@ def _top_level_bare_json_name(probe: str) -> Optional[str]:
     """Top-level name of a bare-JSON object, skipping nested ones; truncated tail yields the name so far."""
     if not probe.startswith("{"):
         return None
-    # A long streamed object can reach this scan on each delta. raw_decode accepts
-    # a start index and returns an absolute end, avoiding a suffix copy per field.
+    # Passing a start index to raw_decode avoids a suffix copy per field of long objects.
     decoder = json.JSONDecoder()
     function_value = None  # the ``"function"`` alias, used only if no ``"name"`` key
     name_value = None  # last top-level ``"name"``, which is the one json.loads keeps
