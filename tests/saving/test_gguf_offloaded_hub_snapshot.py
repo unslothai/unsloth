@@ -216,3 +216,9 @@ def test_a_single_file_variant_load_converts_its_variant_snapshot(hub_cache):
 def test_a_snapshot_holding_another_variants_weights_is_not_converted(hub_cache):
     (hub_cache / "model.fp16-00001-of-00001.safetensors").write_bytes(b"\0" * 8)
     assert unsloth_save._gguf_reused_checkpoint_dir(_offloaded_model()) is None
+
+
+def test_a_model_without_its_load_commit_is_not_matched_to_a_cached_snapshot(hub_cache):
+    model = _offloaded_model()
+    model.config._commit_hash = None
+    assert unsloth_save._offloaded_hub_snapshot(model, REPO) is None

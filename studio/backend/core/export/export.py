@@ -194,7 +194,7 @@ def _adapter_base_fit(
         f"This base model needs about {weight_bytes / gb:.0f} GB to merge the LoRA, but this "
         f"computer only has {free_vram / gb:.0f} GB of free GPU memory and {free_ram / gb:.0f} GB "
         f"of free system memory, so the merged export would fail. Run the export on a machine "
-        f"with more GPU or system memory."
+        f"with more GPU or system memory, or export the LoRA adapter alone."
     )
 
 
@@ -1343,6 +1343,9 @@ class ExportBackend:
         # True from a load's start until cleanup_memory clears the GPU cache.
         self._gpu_cache_dirty = False
 
+    def _peft_merge_refusal(self) -> Optional[str]:
+        return getattr(self, "_merge_refusal", None) if getattr(self, "is_peft", False) else None
+
     def _diffusion_refusal(self, method: str) -> Optional[str]:
         profile = getattr(self, "diffusion_lm_profile", None)
         if not profile:
@@ -1480,6 +1483,8 @@ class ExportBackend:
             self.diffusion_lm_profile = None
             self._gguf_base = None
             self._qat_export_applied = False
+            # Set when the base cannot be merged; adapter-only exports still run.
+            self._merge_refusal = None
 
             # Before the base / audio / vision probes: a decision run never reaches the chat loaders.
             from core.export.decision import decision_kind
@@ -1595,9 +1600,7 @@ class ExportBackend:
                 weight_bytes = _checkpoint_weight_bytes(base_model, token, local_files_only)
                 budget = _export_memory_budget() if weight_bytes else None
                 if budget:
-                    _offload_kw, refusal = _adapter_base_fit(weight_bytes, *budget)
-                    if refusal:
-                        return False, refusal
+                    _offload_kw, self._merge_refusal = _adapter_base_fit(weight_bytes, *budget)
 
             if self._audio_type == "csm":
                 from unsloth import FastModel
@@ -1782,12 +1785,10 @@ class ExportBackend:
                 self.is_peft = isinstance(model, (PeftModel, PeftModelForCausalLM))
                 # A single-GPU full-precision spill loads silently, and the merge cannot read the spilled weights.
                 if self.is_peft and not _device_map_kw and _cpu_offloaded_modules(model):
-                    del model
-                    self.cleanup_memory()
-                    return False, (
+                    self._merge_refusal = self._merge_refusal or (
                         "The base model did not fit in GPU memory, so part of it was left in system "
                         "memory where the LoRA merge cannot read it. Run the export on a machine "
-                        "with more GPU memory."
+                        "with more GPU memory, or export the LoRA adapter alone."
                     )
                 _restore_use_cache(model)
 
@@ -2192,7 +2193,7 @@ class ExportBackend:
             return False, _export_runtime_message(), None
         if not self.current_model or not self.current_tokenizer:
             return False, "No model loaded. Please select a checkpoint first.", None
-        refusal = self._diffusion_refusal("merged")
+        refusal = self._diffusion_refusal("merged") or self._peft_merge_refusal()
         if refusal:
             return False, refusal, None
         if compressed_method == QAT_EXPORT_METHOD:
@@ -2758,7 +2759,7 @@ class ExportBackend:
             )
         if not self.current_model or not self.current_tokenizer:
             return False, "No model loaded. Please select a checkpoint first.", None
-        refusal = self._diffusion_refusal("gguf")
+        refusal = self._diffusion_refusal("gguf") or self._peft_merge_refusal()
         if refusal:
             return False, refusal, None
 

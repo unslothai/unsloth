@@ -4700,7 +4700,9 @@ def _has_meta_parameters(model):
 
 def _offloaded_hub_snapshot(model, repo_id):
     """The cached Hub snapshot of an offloaded model, else None: save_pretrained cannot read its meta-device parameters, but the load cached every shard."""
-    if not _has_meta_parameters(model):
+    # Without the load's commit the lookup would fall back to whatever `main` caches.
+    revision = getattr(getattr(model, "config", None), "_commit_hash", None)
+    if not revision or not _has_meta_parameters(model):
         return None
     try:
         from huggingface_hub import hf_hub_download
@@ -4709,7 +4711,7 @@ def _offloaded_hub_snapshot(model, repo_id):
             str(repo_id),
             "config.json",
             subfolder = getattr(model, "_unsloth_hub_subfolder", None),
-            revision = getattr(getattr(model, "config", None), "_commit_hash", None),
+            revision = revision,
             cache_dir = getattr(model, "_unsloth_hub_cache_dir", None),
             local_files_only = True,
         )

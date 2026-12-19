@@ -77,11 +77,25 @@ def _adapter(tmp_path):
     return str(checkpoint)
 
 
-def test_a_16bit_base_too_big_for_vram_and_ram_is_refused_before_the_load(monkeypatch, tmp_path):
-    mod, backend = _backend(monkeypatch, 52 * GB, (23 * GB, 28 * GB))
-    ok, message = backend.load_checkpoint(_adapter(tmp_path), load_in_4bit = False)
+def _merge_refusal(backend):
+    backend.current_model = object()
+    backend.current_tokenizer = object()
+    backend.decision = None
+    backend.diffusion_lm_profile = None
+    ok, message, _path = backend.export_merged_model("out")
     assert not ok
-    assert _Loader.calls == []
+    gguf_ok, gguf_message, _ = backend.export_gguf("out")
+    assert not gguf_ok and gguf_message == message
+    return message
+
+
+def test_a_16bit_base_too_big_for_vram_and_ram_refuses_only_the_merge(monkeypatch, tmp_path):
+    mod, backend = _backend(monkeypatch, 52 * GB, (23 * GB, 28 * GB))
+    monkeypatch.setattr(mod, "_export_runtime_available", lambda: True)
+    ok, message = backend.load_checkpoint(_adapter(tmp_path), load_in_4bit = False)
+    assert ok, message
+    assert "offload_layers" not in _Loader.calls[0]
+    message = _merge_refusal(backend)
     assert "52 GB" in message and "23 GB" in message and "28 GB" in message
     assert "device_map" not in message and "meta" not in message
 
@@ -126,13 +140,13 @@ def test_unknown_sizes_load_as_before(monkeypatch, tmp_path):
     assert "offload_layers" not in _Loader.calls[0]
 
 
-def test_a_single_gpu_spill_is_reported_after_the_load(monkeypatch, tmp_path):
+def test_a_single_gpu_spill_refuses_only_the_merge(monkeypatch, tmp_path):
     spilled = {"model.language_model.layers.0": 0, "model.language_model.layers.12": "cpu"}
     mod, backend = _backend(monkeypatch, None, None, device_map = spilled)
+    monkeypatch.setattr(mod, "_export_runtime_available", lambda: True)
     ok, message = backend.load_checkpoint(_adapter(tmp_path), load_in_4bit = False)
-    assert not ok
-    assert "did not fit in GPU memory" in message
-    assert getattr(backend, "current_model", None) is None
+    assert ok, message
+    assert "did not fit in GPU memory" in _merge_refusal(backend)
 
 
 def test_weight_bytes_count_every_shard(monkeypatch, tmp_path):
