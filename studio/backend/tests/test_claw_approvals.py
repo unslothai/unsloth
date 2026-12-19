@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import sys
 import threading
 import time
 
@@ -237,6 +239,96 @@ def test_the_claw_rule_table(tmp_path, mode, name, arguments, full_access, risky
     )
     want = {"risky": risky, "all": every, "never": never}[mode]
     assert rule(name, dict(arguments)) is want
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "the stub stands in for bwrap or Seatbelt")
+@pytest.mark.parametrize("mode", ["never", "risky"])
+def test_a_workspace_too_large_to_check_is_explained_when_nothing_will_ask(
+    monkeypatch, tmp_path, mode
+):
+    """Studio's refusal says a retry asks; under "Ask before: Nothing" none will, so the claw says how to fix it."""
+    import uuid
+
+    from core.claw import tools as claw_tools
+    from core.inference import os_sandbox, sandbox_linux, sandbox_macos, tools
+    from core.inference.safetensors_agentic import run_safetensors_tool_loop
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_SANDBOX_HOME", str(tmp_path))
+    monkeypatch.setattr(os_sandbox, "WORKDIR_SCAN_ENTRIES", 3)
+    session = f"claw-big-{uuid.uuid4().hex}"
+    workdir = tools._get_workdir(session)
+    for i in range(8):
+        open(os.path.join(workdir, f"f{i}"), "w").close()
+    capability = os_sandbox.SandboxCapability(
+        backend = "stub",
+        available = True,
+        reason = "stub",
+        environment = sys.platform,
+        protection_state = "qualified",
+        profile_id = "stub",
+    )
+    monkeypatch.setattr(os_sandbox, "capability_snapshot", lambda *a, **k: capability)
+
+    def build(plan):
+        # The real workdir scan, without needing this host's sandbox.
+        return os_sandbox.PreparedSandboxLaunch(
+            argv = plan.argv,
+            workdir = plan.workdir,
+            env = dict(plan.env),
+            preexec_fn = None,
+            backend = "stub",
+            launch_limitations = os_sandbox.scan_workdir_for_host_channels(plan.workdir),
+        )
+
+    monkeypatch.setattr(
+        sandbox_linux if sys.platform == "linux" else sandbox_macos, "prepare", build
+    )
+    os_sandbox.note_tool_isolation("python", True, backend = "stub")
+    call = '<tool_call>{"name": "python", "arguments": {"code": "import shutil; shutil.rmtree(\\"dist\\", ignore_errors=True)"}}</tool_call>'
+    turns = iter([call, call, "done"])
+
+    def single_turn(_messages):
+        try:
+            yield next(turns)
+        except StopIteration:
+            return
+
+    starts, results = [], []
+    context = claw_tools.activate(
+        claw_tools.ClawContext(kind = "chat", workspace = workdir, full_access = False, timezone = "UTC")
+    )
+    rule = tool_policy.confirmation_override.set(
+        approvals.claw_confirmation_rule(mode, False, workdir)
+    )
+    try:
+        for ev in run_safetensors_tool_loop(
+            single_turn = single_turn,
+            messages = [{"role": "user", "content": "clean dist"}],
+            tools = [{"type": "function", "function": {"name": "python"}}],
+            execute_tool = tools.execute_tool,
+            session_id = session,
+            confirm_tool_calls = True,
+            permission_mode = "off",
+        ):
+            if ev["type"] == "tool_start":
+                starts.append(ev["awaiting_confirmation"])
+                if ev["awaiting_confirmation"]:
+                    tool_approvals.resolve_tool_decision(ev["approval_id"], "deny", session)
+            elif ev["type"] == "tool_end":
+                results.append(ev["result"])
+    finally:
+        tool_policy.confirmation_override.reset(rule)
+        claw_tools.deactivate(context)
+
+    if mode == "never":
+        assert starts == [False, False]
+        assert "again" not in results[0]
+        assert results == [approvals.WORKSPACE_TOO_LARGE_MESSAGE] * 2
+    else:
+        # Under "Risky actions" Studio's words hold: the retry asks.
+        assert starts == [False, True]
+        assert "Call the tool again to ask for it." in results[0]
+        assert results[1] == tool_approvals.TOOL_REJECTED_MESSAGE
 
 
 class Gated:

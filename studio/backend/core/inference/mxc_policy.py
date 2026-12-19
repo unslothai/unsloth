@@ -200,10 +200,7 @@ def _scan_workdir(workdir: str, *, required: bool) -> tuple[str, ...]:
     except os_sandbox.WorkdirUnsafeError as exc:
         raise MxcPolicyError(str(exc)) from exc
     if required and os_sandbox.WORKDIR_SCAN_INCOMPLETE in limitations:
-        raise MxcPolicyError(
-            "the session workdir is too large to check for host channels, "
-            "so this call needs the user's approval. Call the tool again to ask for it."
-        )
+        raise MxcPolicyError(os_sandbox.WORKDIR_TOO_LARGE_REFUSAL)
     return limitations
 
 

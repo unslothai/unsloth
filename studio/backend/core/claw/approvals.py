@@ -60,6 +60,27 @@ def claw_confirmation_rule(
     return rule
 
 
+# An error like Studio's own refusal, so the tool loop and the card still treat the call as failed.
+WORKSPACE_TOO_LARGE_MESSAGE = (
+    "Execution error: the workspace has too many files for the sandbox to check, and "
+    '"Ask before" is set to Nothing, so this call cannot ask the owner for approval instead. '
+    "Calls like this one will fail the same way until the owner frees up the workspace (moves or "
+    'deletes files in it) or sets "Ask before" to Risky actions or Most actions in the Claw '
+    "window's Settings. Tell the owner this."
+)
+
+
+def workspace_too_large_refusal(name: str, arguments: Any) -> Optional[str]:
+    """For a call the sandbox refused as too large to check: Studio's text says a retry asks, which is false when this rule ran it unasked."""
+    from core.claw.tools import current
+    from state.tool_policy import confirmation_override
+
+    rule = confirmation_override.get()
+    if current() is None or rule is None or rule(name, arguments) is not False:
+        return None
+    return WORKSPACE_TOO_LARGE_MESSAGE
+
+
 def _risky(check, name: str, args: dict) -> bool:
     try:
         return bool(check(name, args))

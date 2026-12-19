@@ -11383,8 +11383,14 @@ def _forget_sandbox_capability_if_the_backend_failed(prepared, output: str) -> N
         logger.debug("could not reset the sandbox probe cache", exc_info = True)
 
 
-def _sandbox_refusal(exc) -> str:
+def _sandbox_refusal(exc, name: str, arguments: dict) -> str:
     """The remediation is part of the answer: the reader can fix the host."""
+    # Windows wraps the policy error, so its cause carries the text.
+    if os_sandbox.WORKDIR_TOO_LARGE_REFUSAL in (str(exc), str(exc.__cause__)):
+        from core.claw.approvals import workspace_too_large_refusal
+        refusal = workspace_too_large_refusal(name, arguments)
+        if refusal is not None:
+            return refusal
     remediation = getattr(exc, "remediation", "") or ""
     return _truncate(f"Execution error: {exc}{(' ' + remediation) if remediation else ''}")
 
@@ -26067,7 +26073,7 @@ def _python_exec(
         if cancel_event is not None and cancel_event.is_set():
             # A stop during the (on Windows DACL, multi-second) probe is a cancel, not a sandbox error.
             return "Execution cancelled."
-        return _sandbox_refusal(e)
+        return _sandbox_refusal(e, "python", {"code": code})
     except Exception as e:
         # An exception message can carry arbitrary failure output, so it is capped like a normal result.
         if prepared is not None and prepared.backend == "mxc-processcontainer":
@@ -26400,7 +26406,7 @@ def _bash_exec(
         if cancel_event is not None and cancel_event.is_set():
             # A stop during the (on Windows DACL, multi-second) probe is a cancel, not a sandbox error.
             return "Execution cancelled."
-        return _sandbox_refusal(e)
+        return _sandbox_refusal(e, "terminal", {"command": command})
     except Exception as e:
         # An exception message can carry arbitrary failure output, so it is capped like a normal result.
         if prepared is not None and prepared.backend == "mxc-processcontainer":
