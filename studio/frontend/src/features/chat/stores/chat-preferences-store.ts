@@ -5,6 +5,7 @@ import { create } from "zustand";
 import { adoptCurrentDraft } from "../utils/composer-draft.ts";
 import { persist } from "zustand/middleware";
 import { syncAcrossWindows } from "../../../lib/sync-across-windows.ts";
+import { isTauri } from "../../../lib/api-base.ts";
 import {
   type ComposerSendShortcut,
   type ComposerFollowUpBehavior,
@@ -77,8 +78,8 @@ export interface ChatPreferencesState {
 }
 
 export const COMPOSER_POSITION_MIDDLE = 50;
-// A little above the middle, so a model picker opening down has room under the composer.
-export const COMPOSER_POSITION_DEFAULT = 45;
+// Above the middle so a picker opening down fits; higher on the web, where browser chrome takes height.
+export const COMPOSER_POSITION_DEFAULT = isTauri ? 45 : 40;
 export const COMPOSER_POSITION_BOTTOM = 100;
 // Records from the old on/off setting carry only newChatComposerAtBottom.
 export function normaliseComposerPosition(value: unknown, legacyBottom = false): number {
