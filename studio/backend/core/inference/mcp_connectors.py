@@ -349,9 +349,7 @@ _DRAFT_WRITES = frozenset({"create_draft", "update_draft"})
 _DRAFT_TOOLS = _DRAFT_WRITES | {"list_drafts", "get_draft"}
 
 
-# Drive tokens can be hundreds of characters. Keep the original out of
-# model-generated arguments and resolve a short reference only for the
-# same conversation, user, OAuth grant and listing. Never persist tokens.
+# Long Drive tokens get short in-memory refs, scoped to chat, user, grant and listing.
 _drive_pages = deque(maxlen = 128)
 _drive_pages_lock = threading.Lock()
 _DRIVE_PAGE_PREFIX = "studio-page-"
@@ -443,8 +441,7 @@ def describe_search_page(
         items = []
     if not isinstance(items, list):
         return body
-    # Drive puts the token after the files. Move it only in a plain JSON
-    # response, without duplicating it or dropping other content blocks.
+    # Drive puts the token after the files, where a clipped result loses it.
     hint = ""
     if key == "files" and isinstance(parsed, dict) and "error" not in parsed:
         token = parsed.get("nextPageToken")
@@ -459,8 +456,6 @@ def describe_search_page(
         if isinstance(token, str) and token:
             page = {"nextPageToken": token, **parsed}
             if page_scope and 32 < len(token) <= 8192:
-                # Relevance-ranked search can include the end of the preceding
-                # page. Only retain a bounded tail of IDs, never file contents.
                 ids = ()
                 if tool == "search_files":
                     recent = tuple(filter(None, map(_drive_id, items[-128:])))

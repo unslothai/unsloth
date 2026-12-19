@@ -1404,8 +1404,7 @@ class ToolLoopController:
         self._batch_start = len(self._history)
 
     def _drive_continuation(self, name: str, arguments: dict) -> str | None:
-        # A model can emit two dependent calls together. Only repair an explicit
-        # reference to the preceding, successful first page in this same batch.
+        # Only a placeholder for the preceding successful first page in this batch.
         token = arguments.get("pageToken")
         if (
             not isinstance(token, str)

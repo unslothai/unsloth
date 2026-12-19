@@ -3595,8 +3595,7 @@ def call_tool_sync(
                 raise RuntimeError("MCP server was updated or removed while connecting")
             # raise_on_error=False so an is_error result keeps its image content.
             result = await _call_tool_with_param_headers(client, name, args, config_check)
-            # Drive relevance search sometimes starts at the previous page's last
-            # item. Refill once at the same cursor, without changing the sort.
+            # Drive relevance search can repeat the previous page's tail: refill once at the same cursor.
             size = args.get("pageSize") if seen and not args.get("orderBy") else None
             if type(size) is int and size > 0:
                 ids = drive_search_ids(result)
