@@ -7708,19 +7708,12 @@ html.tauri.client-windows:is([data-glass], [data-glass-clear]):not([data-chat-we
 html:not([data-chat-welcome]) :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-root:not(.chat-full-view-dock *) > .aui-thread-viewport {
   background: transparent;
 }
-:is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .unsloth-welcome-greeting {
-  position: relative;
-  isolation: isolate;
+/* Shadows that follow the glyphs and artwork, not a halo behind the row: a halo reads as a dark oval over a photo. */
+:is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-image] .unsloth-welcome-greeting {
+  text-shadow: 0 1px 8px var(--background);
 }
-/* Only over an image (data-wallpaper-image): the plain Glass backdrop is the page colour itself, so the halo
-   changes nothing there, and blending it rounds a step dark in places, which draws rings around the greeting. */
-:is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-image] .unsloth-welcome-greeting::before {
-  content: "";
-  position: absolute;
-  inset: -48px -40px;
-  z-index: -1;
-  pointer-events: none;
-  background: radial-gradient(ellipse, color-mix(in srgb, var(--background) calc((1 - var(--wallpaper-safe, 0)) * 70%), transparent) 0%, transparent 72%);
+:is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-image] .unsloth-welcome-greeting img {
+  filter: drop-shadow(0 1px 8px var(--background));
 }
 :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .unsloth-composer-surface,
 .wallpaper-preview-composer {
