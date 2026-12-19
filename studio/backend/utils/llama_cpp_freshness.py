@@ -23,7 +23,8 @@ STALENESS_THRESHOLD_DAYS = 3
 
 _INSTALL_MARKER_NAME = "UNSLOTH_PREBUILT_INFO.json"
 
-_marker_cache: dict[str, Optional[dict]] = {}
+# binary path -> (marker file version, parsed marker)
+_marker_cache: dict[str, tuple] = {}
 _release_memo: dict[str, tuple[float, Optional[str]]] = {}
 _release_failed_at: dict[str, tuple[float, float]] = {}
 _OWNER = "llama.cpp"

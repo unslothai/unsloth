@@ -8,7 +8,6 @@ from __future__ import annotations
 import inspect
 import math
 import os
-import pathlib
 from pathlib import Path
 
 import pytest
@@ -676,14 +675,17 @@ def test_the_linked_library_names_are_read_once_per_binary_version(tmp_path, mon
     server.write_bytes(b"\0libllama-common.so.0\0" * 4)
     lib = tmp_path / "libllama-common.so.0"
     lib.write_bytes(b"lib")
+    from utils import binary_scan
+
+    binary_scan.clear()
     reads = []
-    real = pathlib.Path.read_bytes
+    real = open
 
-    def read_bytes(self):
-        reads.append(self.name)
-        return real(self)
+    def counting_open(path, *a, **k):
+        reads.append(os.path.basename(os.fspath(path)))
+        return real(path, *a, **k)
 
-    monkeypatch.setattr(pathlib.Path, "read_bytes", read_bytes)
+    monkeypatch.setattr(binary_scan, "open", counting_open, raising = False)
     for _ in range(3):
         assert lc._linked_llama_libs(server, tmp_path) == [lib]
     assert reads.count("llama-server") == 1
@@ -708,8 +710,7 @@ def test_a_missing_binary_fails_closed(tmp_path):
 def test_a_cached_probe_rereads_the_shared_library(tmp_path, monkeypatch):
     """Capability cache keys on the server only; a swapped libllama-common must re-probe."""
     binary = h.elf(tmp_path / "llama-server", b"libllama-common.so")
-    st = binary.stat()
-    key = (str(binary), st.st_mtime_ns, st.st_size)
+    key = B._probe_cache_key(str(binary))
     monkeypatch.setattr(B, "_exec_path_for_launch", staticmethod(lambda b: b))
     monkeypatch.setitem(
         B._capability_cache,
