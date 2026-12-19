@@ -293,6 +293,8 @@ def test_device_properties_are_read_per_card(monkeypatch):
     tuning = types.SimpleNamespace(**namespace)
     current = {"device": 0}
     monkeypatch.setattr(torch.cuda, "current_device", lambda: current["device"])
+    if hasattr(torch, "xpu"):
+        monkeypatch.setattr(torch.xpu, "current_device", lambda: current["device"])
     assert tuning.get_device_properties().SIZE_SMEM == smem[0]
     current["device"] = 1
     assert tuning.get_device_properties().SIZE_SMEM == smem[1]
