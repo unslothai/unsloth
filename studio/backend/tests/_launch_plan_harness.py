@@ -180,8 +180,8 @@ HELP_EXTRA = {
 
 
 def _ram_avail_gb(ram_gb):
-    # Desktop session running: what Studio sees as available on an idle 16 / 32 / 64 / 128 GB host.
-    return {16: 11.5, 32: 27.5, 64: 57.0, 128: 120.0, 256: 240.0}[ram_gb]
+    # Desktop session running: what Studio sees as available on an idle 16 / 24 / 32 / 64 / 128 GB host.
+    return {16: 11.5, 24: 19.5, 32: 27.5, 64: 57.0, 128: 120.0, 256: 240.0}[ram_gb]
 
 
 def cells(full = None):
@@ -326,6 +326,11 @@ def cells(full = None):
     # projector stays on the GPU.
     for profile in ("x4_used512", "x4_used512_mmoff"):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", 23, 4, 64, profile)
+    # Qwen4-35B-A3B Q4_K_XL on a 24 GB host: RAM holds the plain mapped load but not all 20.4 GB of routed
+    # experts, so the mapped expert cache is a fixed size from the RAM left (a flat 2048 MiB lost a third of decode).
+    for group in ("cuda-linux", "cuda-win"):
+        for vram in (16, 24):
+            add(group, "qwen4_35b_a3b_q4kxl", vram, 4, 24)
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
     if pat:
         import re
