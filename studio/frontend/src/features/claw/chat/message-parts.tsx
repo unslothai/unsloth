@@ -14,6 +14,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type FC, type ReactNode, useEffect, useState } from "react";
+import { AudioPlayer } from "@/components/assistant-ui/audio-player";
 import { authFetch } from "@/features/auth";
 import { useT } from "@/i18n";
 import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
@@ -140,6 +141,31 @@ const ImageTile: FC<{ url: string; name: string; caption?: string; align: "start
   );
 };
 
+/** An audio file as a player, fetched as ImageTile fetches an image, with the name and detail a FileChip shows. */
+const AudioTile: FC<{ url: string; name: string; detail: string; align: "start" | "end" }> = ({
+  url,
+  name,
+  detail,
+  align,
+}) => {
+  const src = useClawFileUrl(url);
+  return (
+    <figure className={cn("flex w-72 max-w-full flex-col gap-1", align === "end" ? "text-right" : "text-left")}>
+      {src ? (
+        <AudioPlayer src={src} filename={name} className="my-0" />
+      ) : (
+        <div className="h-14 animate-pulse rounded-lg bg-muted" />
+      )}
+      <figcaption className="text-ui-13">
+        <span className="block truncate font-medium">{name}</span>
+        {detail ? <span className="block truncate text-muted-foreground">{detail}</span> : null}
+      </figcaption>
+    </figure>
+  );
+};
+
+const isAudio = (file: ClawFileView): boolean => (file.mime ?? "").startsWith("audio/");
+
 export const ClawMessageFiles: FC = () => {
   const meta = useClawMeta();
   const files = meta?.files ?? [];
@@ -149,6 +175,9 @@ export const ClawMessageFiles: FC = () => {
       {files.map((file) => {
         if (!file.path) return null;
         const url = clawWorkspaceFileUrl(file.path);
+        if (isAudio(file)) {
+          return <AudioTile key={file.path} url={url} name={file.name} detail={sizeLabel(file.bytes)} align="end" />;
+        }
         return file.kind === "image" ? (
           <ImageTile key={file.path} url={url} name={file.name} align="end" />
         ) : (
@@ -167,15 +196,14 @@ export const ClawSentFiles: FC = () => {
     <div className="mt-2 flex flex-wrap gap-2" data-claw-files="sent-by-claw">
       {files.map((file) => {
         const url = clawSentFileUrl(file.id as string, file.name);
+        const detail = [file.caption, sizeLabel(file.size)].filter(Boolean).join(" · ");
+        if (isAudio(file)) {
+          return <AudioTile key={file.id} url={url} name={file.name} detail={detail} align="start" />;
+        }
         return (file.mime ?? "").startsWith("image/") ? (
           <ImageTile key={file.id} url={url} name={file.name} caption={file.caption} align="start" />
         ) : (
-          <FileChip
-            key={file.id}
-            name={file.name}
-            detail={[file.caption, sizeLabel(file.size)].filter(Boolean).join(" · ")}
-            url={url}
-          />
+          <FileChip key={file.id} name={file.name} detail={detail} url={url} />
         );
       })}
     </div>

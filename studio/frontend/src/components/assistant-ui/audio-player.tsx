@@ -10,16 +10,19 @@ import { Download01Icon } from "@hugeicons/core-free-icons";
 import { PauseIcon } from "@/lib/media-control-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { PlayIcon } from "@/lib/play-icon";
+import { cn } from "@/lib/utils";
 import { type FC, useRef, useState } from "react";
 
 interface AudioPlayerProps {
   src: string;
   filename?: string;
+  className?: string;
 }
 
 export const AudioPlayer: FC<AudioPlayerProps> = ({
   src,
   filename = "generated-audio.wav",
+  className,
 }) => {
   const audioRef = useRef<HTMLAudioElement>(null);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -81,7 +84,7 @@ export const AudioPlayer: FC<AudioPlayerProps> = ({
   };
 
   return (
-    <div className="my-2 flex max-w-md items-center gap-3 rounded-lg border bg-muted/50 px-4 py-3">
+    <div className={cn("my-2 flex max-w-md items-center gap-3 rounded-lg border bg-muted/50 px-4 py-3", className)}>
       <audio
         ref={audioRef}
         src={src}
