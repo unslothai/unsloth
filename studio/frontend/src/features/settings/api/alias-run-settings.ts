@@ -6,6 +6,7 @@ import {
   savedContextPin,
 } from "../../model-picker/model-config/per-model-config.ts";
 import { splitQuantSuffix } from "../../model-picker/model-config/model-identity.ts";
+import { SPECULATIVE_TYPES } from "../../../lib/speculative-modes.ts";
 import type { AliasLoadSettings } from "./model-aliases.ts";
 
 /** Saved run settings are keyed by model across quants, so `repo:QUANT` reads its repo's sets. Only a
@@ -22,6 +23,11 @@ export function aliasLoadSettingsFromRunSettings(
   return {
     max_seq_length: savedContextPin(config) ?? undefined,
     kv_cache_dtype: config.kvCacheDtype ?? undefined,
-    speculative_type: config.speculativeType ?? undefined,
+    // Only the modes the alias picker offers: an MLX-only mode (eagle3) would fail the save.
+    speculative_type:
+      config.speculativeType &&
+      (SPECULATIVE_TYPES as readonly string[]).includes(config.speculativeType)
+        ? config.speculativeType
+        : undefined,
   };
 }

@@ -34,6 +34,25 @@ test("filling from a saved setting copies its context, KV cache and speculative 
     }),
     { max_seq_length: 32768, kv_cache_dtype: "q8_0", speculative_type: undefined },
   );
+  // An MLX-only mode is not an alias choice and would fail the save, so it falls back to Auto.
+  assert.deepEqual(
+    aliasLoadSettingsFromRunSettings({
+      customContextLength: 16384,
+      maxSeqLength: null,
+      kvCacheDtype: null,
+      speculativeType: "eagle3",
+    }),
+    { max_seq_length: 16384, kv_cache_dtype: undefined, speculative_type: undefined },
+  );
+  assert.equal(
+    aliasLoadSettingsFromRunSettings({
+      customContextLength: null,
+      maxSeqLength: null,
+      kvCacheDtype: null,
+      speculativeType: "ngram",
+    }).speculative_type,
+    "ngram",
+  );
   // A blank saved field clears the alias field back to Auto.
   assert.deepEqual(
     aliasLoadSettingsFromRunSettings({
