@@ -11319,7 +11319,8 @@ _MOE_CACHE_LOWRAM_FIXED_MIB = 2048
 
 
 def _moe_cache_lowram_fixed_on() -> bool:
-    return _moe_switch(_MOE_CACHE_LOWRAM_FIXED_ENV) != "off"
+    # Opt-in: a flat 2048 MiB cache lost to auto on cards with spare VRAM (Qwen4-35B-A3B 120 -> 80 tok/s).
+    return _moe_switch(_MOE_CACHE_LOWRAM_FIXED_ENV) == "on"
 
 
 # The expert cache on routed experts left in pageable host memory: a memory-mapped load on a HIP
