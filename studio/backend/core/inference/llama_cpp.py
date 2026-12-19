@@ -8162,16 +8162,10 @@ _AUTO_DFLASH_ONLY_DRAFTER_ARCHS = frozenset({"muse-glimmer"})
 # Free VRAM beside the target before Auto fetches the sidecar: 2.5 GiB, so 16 GB cards do not fetch then drop it.
 _AUTO_DFLASH_ONLY_DRAFTER_ROOM_BYTES = 5 << 29
 
-# The projector's VRAM residency is priced at _MMPROJ_FIT_FLOOR_CTX (8192), but an Auto file drafter
-# (DFlash, DSpark, an MTP sidecar) is kept only down to _FAST_MTP_MIN_CTX (65536). Between the two the
-# projector stayed on the GPU and the drafter was dropped (Muse Glimmer 1.5 on a 24 GB Linux card:
-# ngram-mod instead of DFlash, 1.7-2x slower decode). The drafter wins instead: Auto prices the
-# projector at the drafter's floor and, when only that floor fails, first launches the model's Q8_0
-# projector on the GPU (fetched beside the projector on repo loads; a Muse image turn takes 2.8 s
-# against 4.6 s stock), else runs the projector on the CPU (--no-mmproj-offload; a Muse image then
-# encodes in about 25 s). A projector the user passed with --mmproj is pinned, never replaced.
-# UNSLOTH_MMPROJ_DRAFTER_FLOOR: unset / "q8": that default; "0" / "off": the stock plan;
-#   "1" / "cpu": skip the Q8_0 step and run the projector on the CPU.
+# The projector fits at _MMPROJ_FIT_FLOOR_CTX (8192) but an Auto drafter is kept only down to
+# _FAST_MTP_MIN_CTX (65536); in between the drafter was dropped. Now the projector gives way: its
+# Q8_0 sibling on the GPU, else the CPU. A user --mmproj is pinned, never replaced.
+# UNSLOTH_MMPROJ_DRAFTER_FLOOR: unset / "q8" default, "0" / "off" stock, "1" / "cpu" skips Q8_0.
 _MMPROJ_DRAFTER_FLOOR_ENV = "UNSLOTH_MMPROJ_DRAFTER_FLOOR"
 _MMPROJ_QUANT_TAG_RE = re.compile(r"[-_.](bf16|f16|f32|q8_0)$", re.IGNORECASE)
 
@@ -8185,7 +8179,6 @@ def _mmproj_drafter_floor_mode(env: Optional[Mapping[str, str]] = None) -> str:
         return "off"
     if raw in ("1", "on", "true", "yes", "cpu", "all", "all-cpu"):
         return "cpu"
-    # Unset, "q8", "all-q8" (or unrecognised): the default.
     return "q8"
 
 
@@ -35810,7 +35803,6 @@ class LlamaCppBackend:
             )
             self._dflash_retry_needed = False
             model_path = _preflight_model_path
-            # A Q8_0 projector fetched for the drafter-floor plan (UNSLOTH_MMPROJ_DRAFTER_FLOOR); the plan decides whether it launches.
             _mmproj_q8_fetched: Optional[str] = None
             try:
                 if hf_repo:
@@ -35906,8 +35898,7 @@ class LlamaCppBackend:
                                     near_path = model_path,
                                     binary = binary,
                                 )
-                        # The Q8_0 projector the drafter-floor plan may launch instead of the stock
-                        # one; only beside an Auto file drafter, and never for a user --mmproj.
+                        # Q8_0 projector for the drafter-floor plan; never for a user --mmproj.
                         if (
                             is_vision
                             and mmproj_path
@@ -38369,7 +38360,6 @@ class LlamaCppBackend:
                             devices: list,
                             ctx: Optional[int] = None,
                         ) -> bool:
-                            # ctx: the context the probe prices at (default the projector floor).
                             _probe_ctx_at = _mm_floor_ctx if ctx is None else ctx
                             return (
                                 self._select_gpus_split_aware(
@@ -38421,11 +38411,7 @@ class LlamaCppBackend:
                             else:
                                 _apply_mmproj_cpu_pin(_mm_floor_ctx)
 
-                        # UNSLOTH_MMPROJ_DRAFTER_FLOOR (on by default): the drafter outranks the
-                        # projector's VRAM. When an Auto drafter (DFlash, DSpark, an MTP sidecar or
-                        # an embedded MTP head) would be dropped only because the projector is on the
-                        # GPU, the projector gives way: its Q8_0 sibling on the GPU, else the CPU.
-                        # Nothing moves when the drafter is kept anyway or is lost either way.
+                        # Drafter floor: move the projector only when that turns a dropped Auto drafter into a kept one.
                         _mm_df_mode = _mmproj_drafter_floor_mode()
                         _mm_df_kind = _mmproj_drafter_kind(
                             auto_drafter = bool(
@@ -38466,11 +38452,9 @@ class LlamaCppBackend:
                                 )
                                 if drafter:
                                     need += self._MTP_DRAFT_COMPUTE_BYTES + _mtp_bytes(ctx)
-                                # The block is gated on _can_estimate_kv, so the probe is split-aware.
                                 return not _mm_probe_needs_fit(need, _mm_budgeted_gpus, ctx)
 
                             def _mm_max_ctx(proj: int, drafter: bool) -> int:
-                                # Largest context (256 steps) that fits; 0 when none does.
                                 lo, hi = 0, effective_ctx // 256
                                 while lo < hi:
                                     mid = (lo + hi + 1) // 2
@@ -38488,7 +38472,6 @@ class LlamaCppBackend:
                                 )
 
                             if not _mm_keeps_drafter(mmproj_size) and _mm_keeps_drafter(0):
-                                # Never replace a projector the user passed with --mmproj.
                                 _mm_q8 = (
                                     (_mmproj_q8_fetched or _mmproj_q8_sibling(launch_mmproj_path))
                                     if _mmproj_q8_mode(_mm_df_mode)
