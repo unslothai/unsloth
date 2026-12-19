@@ -40083,9 +40083,8 @@ async def produce_openai_chat_completions(
 
         # ── Standard GGUF path (no tools) ─────────────────────
 
-        # Qwen4 can emit a second thinking block as answer text after a date-only
-        # system turn. Keep its image instruction stable on live replay, before
-        # admission counts the prompt. Never strip literal tags from model output.
+        # Qwen4 can emit a second thinking block as answer text after a date-only system turn.
+        # Patch before admission counts the prompt; never strip literal tags from model output.
         _image_prefix = None
         if (
             _gguf_has_image

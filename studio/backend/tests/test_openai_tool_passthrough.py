@@ -6974,7 +6974,6 @@ class TestGgufVisionToolRouting:
         answer = {"role": "assistant", "content": "Red"}
         follow = {"role": "user", "content": "Explain in three steps."}
         replay = [*prompt, answer, follow]
-        # An unfinished image answer must never qualify as a reusable exchange.
         metadata["finish_reason"] = "length"
         call(prompt, thread = "truncated")
         metadata["finish_reason"] = "stop"

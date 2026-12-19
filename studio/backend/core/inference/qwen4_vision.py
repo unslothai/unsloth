@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keep Qwen4's image instruction at the same token position on live chat replay."""
-
 from __future__ import annotations
 
 from collections import OrderedDict
@@ -42,11 +40,7 @@ def remember_image_answer(prefix: bytes, answer: str) -> None:
 
 
 def apply_image_instruction(messages, template, controls, scope) -> bytes | None:
-    """Update the request-local prompt before counting it. Return a key to commit on success.
-
-    Only an exact replay of the original image exchange can restore the instruction.
-    A single image-scoped instruction covers later images, without growing the prompt.
-    """
+    """Patch messages in place; return the prefix for remember_image_answer on success, else None."""
     prefix = _digest(scope) if scope is not None else None
     for index, message in enumerate(messages):
         if prefix is not None:
