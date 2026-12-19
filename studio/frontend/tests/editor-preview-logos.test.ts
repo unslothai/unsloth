@@ -45,3 +45,9 @@ test("the in-app Unsloth MCP row says it is this app and opens its tool list", (
   assert.match(mcp, /openDialog\(\(\) => setStudioToolsOpen\(true\)\)/);
   assert.match(mcp, /<StudioMcpToolsDialog open=\{studioToolsOpen\} onOpenChange=\{setStudioToolsOpen\} \/>/);
 });
+
+test("the Unsloth tools dialog still opens with its error when the first load fails", () => {
+  const src = readSrc("features/settings/components/studio-mcp-tools-dialog.tsx");
+  assert.match(src, /if \(!\(tools \|\| error\)\) \{\s*return null;\s*\}/);
+  assert.match(src, /tools=\{tools \?\? \[\]\}/);
+});

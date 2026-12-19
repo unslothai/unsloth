@@ -58,14 +58,15 @@ export function StudioMcpToolsDialog({
     }
   };
 
-  if (!tools) {
+  // A failed first load still opens, with the error, so the click is not lost.
+  if (!(tools || error)) {
     return null;
   }
   return (
     <McpToolsDialog
       open={open}
       onOpenChange={onOpenChange}
-      tools={tools}
+      tools={tools ?? []}
       error={error}
       onSave={(states) => void save(states)}
     />
