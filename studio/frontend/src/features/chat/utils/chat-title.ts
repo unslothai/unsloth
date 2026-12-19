@@ -399,10 +399,10 @@ function titleMaxTokens(connection: ResolvedExternalConnection): number {
 }
 
 const TITLE_SYSTEM_PROMPT =
-  "Write 1 concise chat title summarizing the conversation topic, not the user's exact wording. Use the assistant reply as context when provided. Rules: 2-6 words, no quotes, no punctuation, do not echo input. Write the title in the same language as the conversation. Output title only.";
+  "Write 1 concise chat title summarizing the conversation topic, not the user's exact wording. Use the assistant reply as context when provided. Rules: 2-6 words, no quotes, no punctuation, do not echo input. For English titles, use Title Case. Write the title in the same language as the conversation. Output title only.";
 
 const TITLE_REFRESH_SYSTEM_PROMPT =
-  "Write 1 concise chat title for what this conversation is about now. The excerpt holds its latest messages, oldest first; weight the newest most. Rules: 2-6 words, no quotes, no punctuation, do not echo input. Write the title in the same language as the conversation. Output title only.";
+  "Write 1 concise chat title for what this conversation is about now. The excerpt holds its latest messages, oldest first; weight the newest most. Rules: 2-6 words, no quotes, no punctuation, do not echo input. For English titles, use Title Case. Write the title in the same language as the conversation. Output title only.";
 
 // About 250 tokens however long the chat: the last 2-3 turns, Open WebUI's {{MESSAGES:END:2}} window.
 const REFRESH_MESSAGE_CHARS = 300;

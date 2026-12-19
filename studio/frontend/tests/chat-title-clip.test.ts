@@ -414,7 +414,7 @@ test("a title on a saved connection is routed to it, and streamed", async () => 
   );
   assert.match(
     String(local?.messages?.[0]?.content),
-    /2-6 words, no quotes, no punctuation, do not echo input\. Write the title in the same language as the conversation\./,
+    /2-6 words, no quotes, no punctuation, do not echo input\. For English titles, use Title Case\. Write the title in the same language as the conversation\./,
   );
 });
 
@@ -607,6 +607,8 @@ test("the title is assembled from the deltas, unless it was cut short or reasone
     await title(deltas("<think>The user asks about gardens.</think>Spring Garden Plan")),
     "Spring Garden Plan",
   );
+  assert.equal(await title(deltas("hola mundo")), "hola mundo");
+  assert.equal(await title(deltas("train LoRA models")), "train LoRA models");
   for (const raw of [
     "<think>hmm</think>",
     "<THINK>hmm Ok",
