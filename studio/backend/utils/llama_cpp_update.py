@@ -958,6 +958,22 @@ def _run_llama_phase(
         )
         # A migration asks for "auto", so it can land back where it started (the ROCm fallback behind the preference), which would read as applied and be re-offered.
         migration_kept = bool(migration_target) and new_backend != migration_target
+        # A plain update re-runs Automatic detection, which can land another backend (Vulkan to ROCm on a Strix Halo, #24472); say so instead of switching silently.
+        prior_backend = marker_backend(prior_marker)
+        backend_moved = (
+            backend_request is None
+            and not migration_target
+            and prior_backend is not None
+            and new_backend is not None
+            and new_backend != prior_backend
+        )
+        if backend_moved:
+            logger.warning(
+                "llama update: automatic backend selection changed the llama.cpp backend",
+                from_backend = prior_backend,
+                to_backend = new_backend,
+                to_tag = new_tag,
+            )
         logger.info(
             "llama update: success",
             to_tag = new_tag,
@@ -988,6 +1004,14 @@ def _run_llama_phase(
             )
         else:
             message = f"Updated llama.cpp to {new_tag}.{reload_hint}"
+            if backend_moved:
+                _names = {"cuda": "CUDA", "rocm": "ROCm", "vulkan": "Vulkan", "cpu": "CPU"}
+                _was = _names.get(prior_backend, prior_backend)
+                message += (
+                    f" Automatic backend selection moved llama.cpp from {_was} to "
+                    f"{_names.get(new_backend, new_backend)}; choose {_was} in Settings to "
+                    "switch back."
+                )
             docker_note = _docker_persistence_note(install_dir)
             if docker_note:
                 message += f" {docker_note}"
