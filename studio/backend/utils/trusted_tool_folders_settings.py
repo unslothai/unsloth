@@ -109,7 +109,11 @@ def add_trusted_tool_folder_for(path: Any) -> tuple[str, list[str]]:
     # Compare-and-set: two approvals adding different folders at once must both stay saved.
     for _ in range(8):
         stored = run_as(OWNER, get_app_setting, TRUSTED_TOOL_FOLDERS_SETTING_KEY, None)
-        current = [item for item in stored if isinstance(item, str) and item] if isinstance(stored, list) else []
+        current = (
+            [item for item in stored if isinstance(item, str) and item]
+            if isinstance(stored, list)
+            else []
+        )
         if folder in current:
             return folder, current
         if len(current) >= MAX_TRUSTED_TOOL_FOLDERS:
