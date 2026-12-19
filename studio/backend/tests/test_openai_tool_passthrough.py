@@ -79,6 +79,7 @@ from routes.inference import (
     _proxy_to_external_provider,
     _SameTaskStreamingResponse,
     _OPENAI_COMPAT_STREAM_STALL_TIMEOUT_ENV,
+    _apply_ordered_system_messages,
     _set_or_prepend_system_message,
     _strip_provider_synthetic_tool_history,
     _tool_results_in_call_order,
@@ -11282,6 +11283,88 @@ class TestGgufChatHistoryAlternation:
             {"role": "user", "name": "alice", "content": "hi"},
             {"role": "assistant", "name": "researcher", "content": "hello"},
             {"role": "user", "content": "again"},
+        ]
+
+    def test_non_leading_and_trailing_system_messages_preserve_order(self):
+        req = ChatCompletionRequest.model_validate(
+            {
+                "model": "default",
+                "messages": [
+                    {"role": "system", "content": "hey sys"},
+                    {"role": "assistant", "content": "hey"},
+                    {"role": "assistant", "content": "hey222222222"},
+                    {
+                        "role": "system",
+                        "content": "hi, pause your current discussion to summarize it in one reply",
+                    },
+                ],
+            }
+        )
+        out, _ = _openai_messages_for_gguf_chat(req, is_vision = False)
+        system_prompt, _, _ = _extract_content_parts(req.messages)
+        ordered = _apply_ordered_system_messages(out, system_prompt, apply_date = False)
+        assert ordered == [
+            {"role": "system", "content": "hey sys"},
+            {"role": "assistant", "content": "hey"},
+            {"role": "assistant", "content": "hey222222222"},
+            {
+                "role": "system",
+                "content": "hi, pause your current discussion to summarize it in one reply",
+            },
+        ]
+
+    def test_single_mid_conversation_system_message_preserves_order(self):
+        req = ChatCompletionRequest.model_validate(
+            {
+                "model": "default",
+                "messages": [
+                    {"role": "user", "content": "hi"},
+                    {"role": "system", "content": "respond in french"},
+                    {"role": "user", "content": "how are you?"},
+                ],
+            }
+        )
+        out, _ = _openai_messages_for_gguf_chat(req, is_vision = False)
+        system_prompt, _, _ = _extract_content_parts(req.messages)
+        ordered = _apply_ordered_system_messages(out, system_prompt, apply_date = False)
+        assert ordered == [
+            {"role": "user", "content": "hi"},
+            {"role": "system", "content": "respond in french"},
+            {"role": "user", "content": "how are you?"},
+        ]
+
+    def test_leading_only_and_no_system_still_normalize_with_system_prompt(self):
+        leading = [
+            {"role": "system", "name": "supervisor", "content": "be brief"},
+            {"role": "user", "content": "hi"},
+        ]
+        assert _apply_ordered_system_messages(
+            leading, "Today is Monday.\n\nbe brief", apply_date = False
+        ) == [
+            {"role": "system", "name": "supervisor", "content": "Today is Monday.\n\nbe brief"},
+            {"role": "user", "content": "hi"},
+        ]
+
+        no_sys = [{"role": "user", "content": "hi"}]
+        assert _apply_ordered_system_messages(no_sys, "Default system", apply_date = False) == [
+            {"role": "system", "content": "Default system"},
+            {"role": "user", "content": "hi"},
+        ]
+
+        trailing_with_recovery = [
+            {"role": "system", "content": "base"},
+            {"role": "user", "content": "hi"},
+            {"role": "system", "content": "depth 0"},
+        ]
+        assert _apply_ordered_system_messages(
+            trailing_with_recovery,
+            "base\n\ndepth 0",
+            apply_date = False,
+            cut_recovery_text = "finish concisely",
+        ) == [
+            {"role": "system", "content": "base\n\nfinish concisely"},
+            {"role": "user", "content": "hi"},
+            {"role": "system", "content": "depth 0"},
         ]
 
 
