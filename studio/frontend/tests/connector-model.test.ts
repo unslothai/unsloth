@@ -489,3 +489,19 @@ test("a second account gets its own free name, and a catalog app can be renamed"
   assert.deepEqual(connectorEdits(saved, { ...input, name: "Work" }), { displayName: "Work" });
   assert.deepEqual(connectorEdits(saved, { ...input, name: "Notion" }), {});
 });
+
+test("Kling AI Global and China catalog entries match by id and address", () => {
+  const globalKling = entry({
+    id: "kling-ai",
+    name: "Kling AI",
+    url: "https://kling.ai/mcp/plugin",
+  });
+  const chinaKling = entry({
+    id: "kling-ai-cn",
+    name: "Kling AI (China)",
+    url: "https://klingai.com/mcp/plugin",
+  });
+  const catalog = [globalKling, chinaKling];
+  assert.equal(connectorForServer(server({ connector_id: "kling-ai", url: globalKling.url }), catalog)?.id, "kling-ai");
+  assert.equal(connectorForServer(server({ url: "https://klingai.com/mcp/plugin/" }), catalog)?.id, "kling-ai-cn");
+});

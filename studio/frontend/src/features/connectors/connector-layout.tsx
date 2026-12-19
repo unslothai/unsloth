@@ -225,7 +225,7 @@ const SVG_LOGO_IDS = new Set([
 ]);
 
 // Google publishes the gradient G only as a PNG.
-const PNG_LOGO_IDS = new Set(["google-workspace"]);
+const PNG_LOGO_IDS = new Set(["google-workspace", "kling-ai", "kling-ai-cn"]);
 
 const DARK_INVERT = new Set(["notion", "github", "intercom"]);
 // Multi-colour marks with a black part: `<id>-dark.svg` swaps it for white.
@@ -245,7 +245,7 @@ export function serverLogoId(url: string, connectorId?: string | null): string |
 }
 
 // Bump when replacing a file under connector-logos: Studio serves them with max-age=86400.
-const LOGO_VERSION = 5;
+const LOGO_VERSION = 6;
 
 function connectorLogoSrc(connectorId: string | null | undefined): string | undefined {
   const base = import.meta.env.BASE_URL;
@@ -253,6 +253,9 @@ function connectorLogoSrc(connectorId: string | null | undefined): string | unde
   if (connectorId === "huggingface") return `${base}hub/profile/logo/hf.svg`;
   if (connectorId === UNSLOTH_APP_ID) return `${base}rounded.png`;
   if (connectorId === "unsloth-docs") return `${base}sticker.png`;
+  if (connectorId === "kling-ai" || connectorId === "kling-ai-cn") {
+    return `${base}connector-logos/kling-ai.png?v=${LOGO_VERSION}`;
+  }
   if (PNG_LOGO_IDS.has(connectorId)) return `${base}connector-logos/${connectorId}.png?v=${LOGO_VERSION}`;
   return SVG_LOGO_IDS.has(connectorId) ? `${base}connector-logos/${connectorId}.svg?v=${LOGO_VERSION}` : undefined;
 }
