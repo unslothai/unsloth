@@ -4200,6 +4200,11 @@ export function ComposerModelPicker({
     if (!drag) {
       return;
     }
+    // A release we never saw (Escape closed the picker mid-drag) ends the drag.
+    if (event.buttons === 0) {
+      endResize();
+      return;
+    }
     const next = pickerResize({
       edges: drag.edges,
       start: drag.start,
@@ -4302,6 +4307,7 @@ export function ComposerModelPicker({
       setOpenSide(pickerSide(side, rect, window.innerHeight));
       setDropOffset(PICKER_GAP);
       setShift({ x: 0, y: 0 });
+      resizing.current = null;
       const scale = trigger
         ? Number.parseFloat(
             getComputedStyle(trigger).getPropertyValue("--ui-space-scale"),
@@ -7082,6 +7088,7 @@ export function ComposerModelPicker({
                 onPointerMove={moveResize}
                 onPointerUp={endResize}
                 onPointerCancel={endResize}
+                onLostPointerCapture={endResize}
                 onDoubleClick={resetSize}
               />
             ))

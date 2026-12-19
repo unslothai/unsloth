@@ -863,6 +863,15 @@ test("a window resize drops the drag offset so the panel re-anchors on screen", 
   );
 });
 
+test("a drag whose release was missed ends instead of resizing on hover", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(picker, /if \(event\.buttons === 0\) \{\s*endResize\(\);\s*return;\s*\}/);
+  assert.match(picker, /onLostPointerCapture=\{endResize\}/);
+  assert.match(picker, /setShift\(\{ x: 0, y: 0 \}\);\s*resizing\.current = null;/);
+});
+
 test("opening down, a panel short of room rides up over the composer", () => {
   assert.equal(pickerDropOffset(480, 420, 900), -8);
   assert.equal(pickerDropOffset(400, 300, 900), 8);
