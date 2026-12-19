@@ -395,6 +395,13 @@ test("the prompt line, live line, timing tooltip and placement row hold no Engli
   assert.doesNotMatch(progress, /\} tokens`|\} left`|`draft \$\{|"token" : "tokens"/);
 });
 
+test("the working label stops animating while waiting for the first token", () => {
+  const rule = readSrc("index.css").match(/\.generating-glint::after\s*\{([^}]*)\}/)?.[1];
+  assert.ok(rule);
+  assert.match(rule, /animation:\s*generating-glint\b/);
+  assert.doesNotMatch(rule, /\binfinite\b/);
+});
+
 test("both live lines wrap instead of clipping on a narrow chat column", () => {
   // .generating-glint is nowrap and overflow: hidden; at 390 px the prefill details and the decode line ran past the edge.
   const thread = readSrc("components/assistant-ui/thread.tsx");
