@@ -250,7 +250,10 @@ def nvidia_driver_cuda_version() -> Optional[tuple[int, int]]:
     ):
         return memo[3]
     try:
-        out = runner([exe], capture_output = True, text = True, timeout = 15).stdout
+        # nvidia-smi can truncate a process path mid-character below the CUDA header.
+        out = runner(
+            [exe], capture_output = True, text = True, encoding = "utf-8", errors = "replace", timeout = 15
+        ).stdout
     except (OSError, subprocess.SubprocessError):
         return None
     match = re.search(r"CUDA(?: UMD)? Version:\s*(\d+)\.(\d+)", out or "")
