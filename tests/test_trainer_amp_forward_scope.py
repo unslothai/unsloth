@@ -152,14 +152,13 @@ def test_a_forward_set_after_training_is_kept(tmp_path, scoped_trainer_class):
 
 
 @pytest.fixture
-def fresh_accelerator_state():
-    # AcceleratorState is a process-wide singleton: an earlier test on the same worker that built an
-    # Accelerator with another mixed_precision makes Accelerator(mixed_precision="bf16") raise.
-    from accelerate.state import AcceleratorState
-
-    AcceleratorState._reset_state(reset_partial_state = True)
-    yield
-    AcceleratorState._reset_state(reset_partial_state = True)
+def fresh_accelerator_state(monkeypatch):
+    # Accelerate's states are process-wide singletons: an earlier Accelerator on this worker with another
+    # mixed_precision makes Accelerator(mixed_precision="bf16") raise. Swap in empty dicts (not .clear(),
+    # which live Accelerators share as __dict__); monkeypatch puts the originals back.
+    from accelerate.state import AcceleratorState, GradientState, PartialState
+    for state in (PartialState, AcceleratorState, GradientState):
+        monkeypatch.setattr(state, "_shared_state", {})
 
 
 def test_a_twice_prepared_model_is_fully_unwrapped(fresh_accelerator_state):
