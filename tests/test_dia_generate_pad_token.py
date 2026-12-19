@@ -65,7 +65,10 @@ def _captured_generate_kwargs(config, **generate_kwargs):
         "_uses_flash_attention_for_generation": lambda config: True,
         "_clear_generation_caches": lambda model: None,
         "_set_generate_param": _load_function(
-            "_set_generate_param", {"copy": copy}, VISION_PATH.with_name("_utils.py")
+            "_set_generate_param", {}, VISION_PATH.with_name("_utils.py")
+        ),
+        "_copy_generation_config": _load_function(
+            "_copy_generation_config", {"copy": copy}, VISION_PATH.with_name("_utils.py")
         ),
         "_is_text_seq2seq_config": lambda config: False,
     }
@@ -112,3 +115,17 @@ def test_dia_explicit_pad_token_id_wins():
 def test_other_models_still_default_to_eos():
     config = SimpleNamespace(model_type = "csm", eos_token_id = [2, 3], pad_token_id = 0)
     assert _captured_generate_kwargs(config)["pad_token_id"] == 2
+
+
+def test_dia_pad_beats_a_pad_on_the_callers_generation_config():
+    generation_config = SimpleNamespace(pad_token_id = 7)
+    captured = _captured_generate_kwargs(_dia_config(), generation_config = generation_config)
+    assert "pad_token_id" not in captured
+    assert captured["generation_config"].pad_token_id == 1025
+    assert generation_config.pad_token_id == 7
+
+
+def test_other_models_keep_a_pad_on_the_callers_generation_config():
+    config = SimpleNamespace(model_type = "csm", eos_token_id = [2, 3], pad_token_id = 0)
+    captured = _captured_generate_kwargs(config, generation_config = SimpleNamespace(pad_token_id = 7))
+    assert captured["generation_config"].pad_token_id == 7
