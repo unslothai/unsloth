@@ -243,8 +243,16 @@ def test_rdna_explicit_int8_reason_is_rocm_only(nvidia, monkeypatch):
 
 
 def test_rdna_auto_w8a8_ships_only_for_the_measured_families():
-    # Wan, small DiTs, edit / layered stay bf16; FLUX.3 Klein only on gfx1151 (RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY).
-    assert set(tq._FAMILY_RDNA_AUTO_W8A8) == {"qwen-image", "qwen-image-2.1", "flux.3-klein"}
+    # Wan, small DiTs, edit / layered stay bf16; FLUX.3 Klein and Z-Image only on gfx1151
+    # (RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY); Krea-2 only on gfx1151 with the resident build cache on
+    # (RDNA_AUTO_W8A8_CACHED_BUILD).
+    assert set(tq._FAMILY_RDNA_AUTO_W8A8) == {
+        "qwen-image",
+        "qwen-image-2.1",
+        "flux.3-klein",
+        "z-image",
+        "krea-2",
+    }
 
 
 def _compile_probe(monkeypatch, verdict):

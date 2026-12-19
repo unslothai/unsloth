@@ -6,6 +6,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { cn } from "@/lib/utils";
 import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -19,7 +20,7 @@ export function SettingsRow({
   description,
   hint,
   badge,
-  afterHint,
+  disclosure,
   icon,
   iconAlign = "center",
   children,
@@ -33,8 +34,8 @@ export function SettingsRow({
   /** Shown on hover; plain text because it doubles as the trigger's aria-label. */
   hint?: string;
   badge?: ReactNode;
-  /** After the info glyph, e.g. a disclosure chevron that should not sit between label and hint. */
-  afterHint?: ReactNode;
+  /** Makes the label a button that shows or hides options below the row, chevron before the hint. */
+  disclosure?: { open: boolean; onToggle: () => void };
   icon?: ReactNode;
   iconAlign?: "center" | "top";
   children?: ReactNode;
@@ -72,7 +73,26 @@ export function SettingsRow({
         ) : null}
         <div className="flex min-w-0 w-full max-w-[calc(32rem*var(--ui-space-scale,1))] flex-col gap-0.5">
           <span className="text-sm font-medium text-foreground">
-            {label}
+            {disclosure ? (
+              <button
+                type="button"
+                onClick={disclosure.onToggle}
+                aria-expanded={disclosure.open}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-sm text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              >
+                {label}
+                <HugeiconsIcon
+                  icon={ChevronDownStandardIcon}
+                  strokeWidth={1.75}
+                  className={cn(
+                    "size-4 text-muted-foreground transition-transform",
+                    !disclosure.open && "-rotate-90 rtl:rotate-90",
+                  )}
+                />
+              </button>
+            ) : (
+              label
+            )}
             {badge ? <span className="ml-1.5 inline-flex align-middle">{badge}</span> : null}
             {hint ? (
               <Tooltip>
@@ -108,8 +128,6 @@ export function SettingsRow({
                 </TooltipContent>
               </Tooltip>
             ) : null}
-            {/* The em offsets here and on the hint put both glyphs on the label's cap centre: the font sets its caps high. */}
-            {afterHint ? <span className="relative -top-[0.085em] ml-1 inline-flex align-middle">{afterHint}</span> : null}
           </span>
           {description ? (
             <span className="text-xs text-muted-foreground leading-snug">

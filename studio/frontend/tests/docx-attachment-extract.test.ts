@@ -291,3 +291,42 @@ test("extractDocxAttachmentText keeps moved, field, ruby, direction and custom X
     );
   });
 });
+
+test("extractDocxAttachmentText skips explicitly hidden runs", async () => {
+  const run = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
+  const hidden = (text: string, val = "") =>
+    `<w:r><w:rPr><w:vanish${val && ` w:val="${val}"`}/></w:rPr><w:t>${text}</w:t><w:tab/></w:r>`;
+  const document =
+    `<w:document ${W} ${W14}><w:body>` +
+    `<w:p>${run("Launch date: ")}${hidden("April 2")}${hidden("June 9", "0")}${run(".")}</w:p>` +
+    `<w:p>${run("Owner: ")}<w:r><w:rPr><w:vanish/></w:rPr><w:fldChar w:fldCharType="begin"/></w:r>` +
+    `<w:r><w:rPr><w:vanish/></w:rPr><w:fldChar w:fldCharType="begin"><w:ffData><w:checkBox><w:checked/></w:checkBox></w:ffData></w:fldChar></w:r>` +
+    `<w:r><w:rPr><w:vanish/></w:rPr><w:fldChar w:fldCharType="end"/></w:r>` +
+    `<w:r><w:rPr><w:vanish/></w:rPr><w:instrText> MERGEFIELD Name </w:instrText></w:r>` +
+    `<w:r><w:rPr><w:vanish/></w:rPr><w:fldChar w:fldCharType="separate"/></w:r>${hidden("Bob", "on")}` +
+    `<w:r><w:rPr><w:vanish/></w:rPr><w:fldChar w:fldCharType="end"/></w:r>${run("Ada")}</w:p>` +
+    `<w:p>${run("Agreed: ")}<w:sdt><w:sdtPr><w14:checkbox><w14:checked w14:val="1"/></w14:checkbox></w:sdtPr>` +
+    `<w:sdtContent><w:r><w:rPr><w:vanish/></w:rPr><w:t>☒</w:t></w:r></w:sdtContent></w:sdt>${run("yes")}</w:p>` +
+    `<w:p>${run("Cost")}<w:r><w:rPr><w:vanish/></w:rPr><w:footnoteReference w:id="1"/></w:r>` +
+    `${run(" due")}<w:r><w:footnoteReference w:id="2"/></w:r></w:p>` +
+    `</w:body></w:document>`;
+  const footnotes =
+    `<w:footnotes ${W}><w:footnote w:id="1"><w:p>${run("Draft figure")}</w:p></w:footnote>` +
+    `<w:footnote w:id="2"><w:p>${run("Net of tax")}</w:p></w:footnote></w:footnotes>`;
+  await withDocxGlobals(async () => {
+    const text = await assertSameAsChained(
+      "hidden.docx",
+      zipSync({
+        "[Content_Types].xml": strToU8("<Types/>"),
+        "_rels/.rels": rels([["officeDocument", "word/document.xml"]]),
+        "word/document.xml": strToU8(document),
+        "word/_rels/document.xml.rels": rels([["footnotes", "footnotes.xml"]]),
+        "word/footnotes.xml": strToU8(footnotes),
+      }),
+    );
+    assert.equal(
+      text.trim(),
+      "Launch date: June 9\t.\n\nOwner: Ada\n\nAgreed: yes\n\nCost due[1]\n\nFootnotes\n[1] Net of tax",
+    );
+  });
+});

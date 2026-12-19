@@ -9,6 +9,7 @@ import importlib.util
 import pathlib
 import re
 import sys
+import types
 
 import pytest
 
@@ -186,11 +187,14 @@ def _assert_matches(flex_logits, eager_logits, flex_grads, eager_grads):
     assert errors[-1][0] < 1e-4, errors[-3:]
     assert errors[len(errors) // 2][0] < 1e-5, errors[len(errors) // 2]
     # The tensors the flex path feeds directly (the fp32 convolutions inside k_proj / v_proj round like the islands).
+    # o_proj.gate_proj (sigmoid gate on islands-rounded hidden states) keeps the 1e-4 bound. The rest reach 2.3e-5
+    # on some x86 CPUs; a relative bias off by 1e-4 gives 1.4e-4 or more, which the logits check can miss.
     direct = re.compile(
-        r"self_attn\.(q_proj\.linear|k_proj\.linear|v_proj\.linear|o_proj|sink_proj|relative_position_bias)"
+        r"self_attn\.(q_proj\.linear|k_proj\.linear|v_proj\.linear|o_proj(?!\.gate_proj)|sink_proj"
+        r"|relative_position_bias)"
     )
     attention = [e for e in errors if direct.search(e[1])]
-    assert attention and max(attention)[0] < 2e-5, max(attention)
+    assert attention and max(attention)[0] < 5e-5, max(attention)
 
 
 def _forward_backward(model, inputs, valid):
@@ -638,3 +642,287 @@ def test_loop_message_input_is_checkpointed_under_flex(fx, monkeypatch):
     assert grads.keys() == stock_grads.keys()
     for n in stock_grads:
         torch.testing.assert_close(grads[n], stock_grads[n], rtol = 0, atol = 0, equal_nan = True, msg = n)
+
+
+def _bias_inputs(
+    window,
+    B = 2,
+    H = 4,
+    KV = 2,
+    L = 150,
+    D = 8,
+    E = 24,
+):
+    torch.manual_seed(0)
+    make = lambda *shape: torch.randn(*shape, dtype = torch.float64, requires_grad = True)
+    q, k, v = make(B, H, L, D), make(B, KV, L, D), make(B, KV, L, D)
+    rel, sink = make(B, L, H, E), make(B, L, H)
+    keep = torch.ones(B, L, dtype = torch.bool)
+    keep[1, :7] = False
+
+    def mask_mod(b, h, qi, ki):
+        ok = (ki <= qi) & keep[b, ki]
+        return ok & (ki > qi - window) if window else ok
+
+    block_mask = flex_mod.create_block_mask(mask_mod, B, None, L, L, device = "cpu", _compile = False)
+    return (q, k, v, rel, sink), block_mask, keep, D, E
+
+
+@pytest.mark.parametrize("checkpointed", [False, True])
+@pytest.mark.parametrize("window", [None, 16])
+def test_split_backward_matches_eager_formula(fx, monkeypatch, window, checkpointed):
+    monkeypatch.setattr(fx, "_SPLIT_ON_CPU", True)
+    (q, k, v, rel, sink), block_mask, keep, D, E = _bias_inputs(window)
+
+    def attention(*tensors):
+        return fx.inkling2_flex_attention(
+            *tensors[:3], block_mask, tensors[3], tensors[4], D**-0.5, E
+        )
+
+    fx.reset_stats()
+    if checkpointed:
+        out = torch.utils.checkpoint.checkpoint(attention, q, k, v, rel, sink, use_reentrant = False)
+    else:
+        out = attention(q, k, v, rel, sink)
+    assert fx.stats()["split_backward"] >= 1 and fx.stats()["recomputed"] == 0, fx.stats()
+    ref = _reference(q, k, v, rel, sink, D**-0.5, window, E, keep)
+    torch.testing.assert_close(out, ref, rtol = 1e-10, atol = 1e-10)
+    grad = torch.randn_like(ref)
+    got = torch.autograd.grad((out * grad).sum(), (q, k, v, rel, sink))
+    want = torch.autograd.grad((ref * grad).sum(), (q, k, v, rel, sink))
+    for name, a, b in zip(("q", "k", "v", "rel", "sink"), got, want):
+        torch.testing.assert_close(a, b, rtol = 1e-9, atol = 1e-10, msg = name)
+
+
+def test_split_backward_matches_fused_backward(fx, monkeypatch):
+    (q, k, v, rel, sink), block_mask, _, D, E = _bias_inputs(16)
+    grad = torch.randn(q.shape[0], q.shape[2], q.shape[1], q.shape[3], dtype = torch.float64)
+
+    def grads(split):
+        monkeypatch.setattr(fx, "_SPLIT_ON_CPU", split)
+        fx.reset_stats()
+        out = fx.inkling2_flex_attention(q, k, v, block_mask, rel, sink, D**-0.5, E)
+        assert fx.stats()["split_backward"] == int(split)
+        return torch.autograd.grad((out * grad).sum(), (q, k, v, rel, sink))
+
+    for a, b in zip(grads(True), grads(False)):
+        torch.testing.assert_close(a, b, rtol = 1e-10, atol = 1e-11)
+
+
+class _Spec:
+    def __init__(
+        self,
+        device,
+        head_dim = 128,
+        requires_grad = True,
+        length = 4096,
+        dtype = torch.bfloat16,
+    ):
+        self.device = (
+            torch.device(device) if device != "cuda" else types.SimpleNamespace(type = "cuda")
+        )
+        self.shape = (1, 48, length, head_dim)
+        self.requires_grad = requires_grad
+        self.dtype = dtype
+
+
+@pytest.mark.parametrize(
+    "env,device,full,length,head_dim,rel_grad,rocm,has_triton,expected",
+    [
+        (
+            None,
+            "cuda",
+            True,
+            4096,
+            128,
+            True,
+            False,
+            True,
+            True,
+        ),
+        ("auto", "cuda", True, 32768, 128, True, False, True, True),
+        (
+            None,
+            "cuda",
+            True,
+            2048,
+            128,
+            True,
+            False,
+            True,
+            False,
+        ),
+        (
+            None,
+            "cuda",
+            False,
+            32768,
+            128,
+            True,
+            False,
+            True,
+            False,
+        ),
+        ("1", "cuda", False, 2048, 128, True, False, True, True),
+        ("0", "cuda", True, 32768, 128, True, False, True, False),
+        (
+            None,
+            "cuda",
+            True,
+            4096,
+            128,
+            False,
+            False,
+            True,
+            False,
+        ),
+        (
+            "1",
+            "cuda",
+            True,
+            4096,
+            96,
+            True,
+            False,
+            True,
+            False,
+        ),
+        (
+            "1",
+            "cuda",
+            True,
+            4096,
+            128,
+            True,
+            True,
+            True,
+            False,
+        ),
+        ("1", "cuda", True, 4096, 128, True, False, False, False),
+        ("1", "cpu", True, 4096, 128, True, False, True, False),
+    ],
+)
+def test_split_backward_dispatch(
+    fx, monkeypatch, env, device, full, length, head_dim, rel_grad, rocm, has_triton, expected
+):
+    if env is None:
+        monkeypatch.delenv(fx.SPLIT_ENV, raising = False)
+    else:
+        monkeypatch.setenv(fx.SPLIT_ENV, env)
+    module = fx._rel_bias_grad_module()
+    assert module is not None, fx._FAILED
+    monkeypatch.setattr(module, "triton_available", lambda: has_triton)
+    monkeypatch.setattr(fx, "_is_rocm_torch", lambda: rocm)
+    query = _Spec(device, head_dim, length = length)
+    rel = _Spec(device, requires_grad = rel_grad)
+    assert fx._split_backward_wanted(query, rel, full) is expected
+
+
+@pytest.mark.parametrize(
+    "dtype,head_dim,expected",
+    [
+        (torch.bfloat16, 128, True),
+        (torch.float16, 64, True),
+        (torch.float32, 128, False),
+        (torch.bfloat16, 256, False),
+    ],
+)
+def test_split_backward_dtype_and_head_dim(fx, monkeypatch, dtype, head_dim, expected):
+    monkeypatch.setenv(fx.SPLIT_ENV, "1")
+    module = fx._rel_bias_grad_module()
+    monkeypatch.setattr(module, "triton_available", lambda: True)
+    monkeypatch.setattr(fx, "_is_rocm_torch", lambda: False)
+    query = _Spec("cuda", head_dim, dtype = dtype)
+    assert fx._split_backward_wanted(query, _Spec("cuda"), True) is expected
+
+
+def test_flex_forward_marks_full_attention_layers(fx, monkeypatch):
+    model = _tiny(False)
+    assert fx.enable_inkling2_flex(model, verbose = False)
+    seen = []
+    original = fx.inkling2_flex_attention
+
+    def spy(
+        *args,
+        full_attention = False,
+        **kwargs,
+    ):
+        seen.append(full_attention)
+        return original(*args, full_attention = full_attention, **kwargs)
+
+    monkeypatch.setattr(fx, "inkling2_flex_attention", spy)
+    with torch.no_grad():
+        model(**_inputs("plain", 20)[0], use_cache = False)
+    layer_types = model.config.text_config.layer_types
+    assert seen == [t != "hybrid_sliding" for t in layer_types], (seen, layer_types)
+
+
+def test_split_backward_falls_back_when_mask_mod_does_not_broadcast(fx, monkeypatch):
+    monkeypatch.setattr(fx, "_SPLIT_ON_CPU", True)
+    (q, k, v, rel, sink), block_mask, keep, D, E = _bias_inputs(None)
+    original = block_mask.mask_mod
+
+    def scalar_only(b, h, qi, ki):
+        if qi.ndim:
+            raise RuntimeError("scalar indices only")
+        return original(b, h, qi, ki)
+
+    block_mask.mask_mod = scalar_only
+    fx.reset_stats()
+    out = fx.inkling2_flex_attention(q, k, v, block_mask, rel, sink, D**-0.5, E)
+    assert fx.stats()["split_backward"] == 0
+    ref = _reference(q, k, v, rel, sink, D**-0.5, None, E, keep)
+    torch.testing.assert_close(out, ref, rtol = 1e-10, atol = 1e-10)
+
+
+def test_rel_bias_grad_triton_kernel_matches_reference(fx, monkeypatch):
+    pytest.importorskip("triton")
+    monkeypatch.setenv("TRITON_INTERPRET", "1")
+    path = _ROOT / "unsloth" / "kernels" / "inkling2_rel_bias_grad.py"
+    spec = importlib.util.spec_from_file_location("_inkling2_rel_bias_grad_interpret", path)
+    kernels = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(kernels)
+    if not kernels.triton_available():
+        pytest.skip(
+            "triton imports but its language module does not (the kernel cannot be built here)"
+        )
+    torch.manual_seed(0)
+    B, H, KV, L, D, E = 2, 4, 2, 150, 16, 40
+    q, o, do = (torch.randn(B, H, L, D) for _ in range(3))
+    k, v = torch.randn(B, KV, L, D), torch.randn(B, KV, L, D)
+    rel = torch.randn(B, L, H, E)
+    lse = torch.randn(B, H, L) + 5
+    lse[1, :, :3] = float("-inf")
+    dlse = torch.randn(B, H, L)
+    keep = torch.ones(B, L, dtype = torch.bool)
+    keep[1, :7] = False
+    visible = kernels.band_visibility(lambda b, h, qi, ki: (ki <= qi) & keep[b, ki], B, L, E, "cpu")
+    for mask in (visible, None):
+        args = (q, k, v, rel, lse, o, do, dlse, mask, D**-0.5)
+        got = kernels.rel_bias_grad(*args, block_m = 32, block_n = 32)
+        want = kernels.rel_bias_grad_reference(*args)
+        torch.testing.assert_close(got, want, rtol = 1e-4, atol = 1e-4)
+        assert got.abs().sum() > 0
+
+
+@pytest.mark.parametrize("reentrant", [None, False, True])
+def test_model_split_backward_matches_eager(fx, monkeypatch, reentrant):
+    monkeypatch.setattr(fx, "_SPLIT_ON_CPU", True)
+    model = _tiny(False)
+    model.train()
+    assert fx.enable_inkling2_flex(model, verbose = False)
+    if reentrant is not None:
+        model.gradient_checkpointing_enable(
+            gradient_checkpointing_kwargs = {"use_reentrant": reentrant}
+        )
+        model.enable_input_require_grads()
+    inputs, valid = _inputs("padded", 30)
+    text_config = model.config.text_config
+    text_config._attn_implementation = "eager"
+    eager_logits, eager_grads = _forward_backward(model, inputs, valid)
+    text_config._attn_implementation = fx.ATTN_KEY
+    fx.reset_stats()
+    flex_logits, flex_grads = _forward_backward(model, inputs, valid)
+    assert fx.stats()["split_backward"] >= text_config.num_hidden_layers, fx.stats()
+    assert fx.stats()["recomputed"] == 0
+    _assert_matches(flex_logits[valid], eager_logits[valid], flex_grads, eager_grads)

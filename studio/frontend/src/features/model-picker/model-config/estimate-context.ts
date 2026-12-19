@@ -9,7 +9,7 @@ export function resolveEstimateContext(contextPin: number | null): number {
 
 /** The resident context a same-model GGUF reload keeps on Auto under Manual fixed layers, where
  *  `--fit off` would launch at the native context; null when it keeps none. `isGguf` is false and
- *  `activeLoadedContext` null for any load that is not that reload. */
+ *  `activeLoadedContext` null for any load that is not that reload, or that another engine serves. */
 export function fixedLayerContextPin({
   isGguf,
   gpuMemoryMode,

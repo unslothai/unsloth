@@ -99,7 +99,7 @@ test("history keeps the widest window, and a clock stepping back drops what it o
   );
 });
 
-test("throughput sums live streams and adds only the phases a finished reply was never seen in", () => {
+test("throughput sums live streams, a finished reply's final decode rate and the prefill no poll saw", () => {
   const previous = response(
     [
       entry({
@@ -162,7 +162,7 @@ test("throughput sums live streams and adds only the phases a finished reply was
     entry({ id: "failed", status: "error", finished_at: 150, tok_per_sec: 99 }),
     entry({ id: "load", kind: "lifecycle", event: "load", status: "running" }),
   ]);
-  assert.deepEqual(throughputAt(api, previous), { decode: 90, prefill: 2700 });
+  assert.deepEqual(throughputAt(api, previous), { decode: 140, prefill: 2700 });
   assert.deepEqual(throughputAt(api, null), { decode: 42, prefill: 2000 });
   assert.deepEqual(throughputAt(null, null), { decode: null, prefill: null });
 });

@@ -76,7 +76,10 @@ class SharedEngine:
         }
 
     def generate(self, **kwargs):
+        from core.inference.generation_ticket import bind_generation_cancel
+
         cancel = threading.Event()
+        bind_generation_cancel(cancel)
         self.entered.release()
         with self.slots._generation_slot(cancel):
             self.running.set()
@@ -121,9 +124,13 @@ def test_a_queued_request_does_not_take_progress_and_cancel_from_the_active_gene
             hidden = client.get("/api/inference/images/generate-progress").json()
             assert hidden["yours"] is False, hidden
             assert hidden["active"] is False and hidden["step"] == 0, hidden
+            # Bob's Stop ends only Bob's own waiting request; Alice keeps the slot and her progress.
             assert client.post("/api/inference/images/generate/cancel").json() == {
-                "cancelled": False
+                "cancelled": True
             }
+        bob.join(20)
+        assert results["bob"].status_code == 409
+        assert not engine.stop_all.is_set()
         with client_for(ALICE) as client:
             progress = client.get("/api/inference/images/generate-progress").json()
             assert progress["active"] is True and progress["step"] == 3

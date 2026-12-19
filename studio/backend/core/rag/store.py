@@ -19,9 +19,12 @@ import uuid
 from collections import OrderedDict
 from datetime import datetime, timezone
 
+from loggers import get_logger
 from storage import rag_db
 
 from . import config, vec_cache
+
+logger = get_logger(__name__)
 
 
 def kb_scope(kb_id: str) -> str:
@@ -510,15 +513,33 @@ def add_chunks(
     chunks,
     vectors,
     regions = None,
+    *,
+    model_name: str | None = None,
 ) -> None:
     """Incrementally index one document's chunks into chunks + FTS5 + vec0.
     ``vectors`` parallels ``chunks``; optional ``regions`` (also parallel) holds
-    per-chunk PDF highlight rects, stored as JSON."""
+    per-chunk PDF highlight rects, stored as JSON. ``model_name`` made ``vectors``; see ``vectors_refused``."""
     if len(vectors) != len(chunks):
         # zip() below would silently drop the unpaired chunks from all three indexes.
         raise ValueError(
             f"{len(chunks)} chunks but {len(vectors)} vectors for document {document_id}"
         )
+    if not conn.in_transaction:
+        # The width check and the write must share one lock, or another writer resizes in between.
+        conn.execute("BEGIN IMMEDIATE")
+    if len(vectors) and vectors_refused(
+        conn, len(vectors[0]), model_name, _vector_identity(conn, document_id)
+    ):
+        logger.warning(
+            "Not writing %s vectors for document %s: the embedding model changed while it was "
+            "indexing. Re-embed documents to restore its dense search.",
+            model_name,
+            document_id,
+        )
+        add_lexical_chunks(conn, scope, document_id, chunks, regions)
+        rag_db.mark_vectors_dropped(conn, document_id)
+        conn.commit()
+        return
     if len(vectors):
         rag_db.ensure_vec(conn, len(vectors[0]), document_id)
     epoch_before = vec_cache.read_epoch(conn, scope) if vec_cache.enabled() else None
@@ -566,10 +587,48 @@ def add_chunks(
         )
 
 
-def add_lexical_chunks(conn: sqlite3.Connection, scope: str, document_id: str, chunks) -> None:
+def _vector_identity(conn: sqlite3.Connection, document_id: str) -> str | None:
+    """The identity ``document_id``'s vectors were encoded under, without another writer's drop mark."""
+    row = conn.execute(
+        "SELECT embedding_model FROM documents WHERE id=?", (document_id,)
+    ).fetchone()
+    identity = row["embedding_model"] if row else None
+    return identity.removeprefix(rag_db.VECTORS_DROPPED) if identity else None
+
+
+def vectors_refused(
+    conn: sqlite3.Connection, dim: int, model_name: str | None, identity: str | None
+) -> bool:
+    """True when writing would resize ``chunks_vec`` (dropping every other document's vectors) for a model, or
+    connection server, that is no longer selected, or when the setting cannot be read. Call under the write lock."""
+    if model_name is None:
+        return False
+    existing = rag_db.vec_table_dim(conn)
+    if existing is None or existing == int(dim):
+        return False
+    try:
+        # Uncached: the switch may have been saved moments ago, or by another process.
+        if config.effective_embedding_model(fresh = True) != model_name:
+            return True
+        return bool(identity) and _connection_moved(model_name, identity)
+    except Exception:  # noqa: BLE001 - unverified: text-only is recoverable, a wrong resize is not
+        logger.warning("Could not read the selected embedding model", exc_info = True)
+        return True
+
+
+def add_lexical_chunks(
+    conn: sqlite3.Connection,
+    scope: str,
+    document_id: str,
+    chunks,
+    regions = None,
+) -> None:
     """chunks + FTS5 rows only, no vec0 row: keyword search finds them, dense search never does. Uncommitted."""
-    for chunk in chunks:
-        _insert_chunk(conn, scope, document_id, chunk, None)
+    for i, chunk in enumerate(chunks):
+        chunk_regions = regions[i] if regions and i < len(regions) else None
+        _insert_chunk(
+            conn, scope, document_id, chunk, json.dumps(chunk_regions) if chunk_regions else None
+        )
 
 
 def _connection_moved(model_name: str, identity: str) -> bool:

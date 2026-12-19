@@ -1209,7 +1209,10 @@ def test_an_mlx_target_is_offered_a_context_length_not_a_sequence_length():
     assert en_string("modelConfigPage.context.label") == "Context"
     assert en_string("modelConfigPage.context.maxSeqLength") == "Max Seq Length"
     # A number, not a word: the placeholder is only for a window nobody has read.
+    # Separators go through formatValue: a non-null displayValue marks every blur an edit and pins it.
     assert "displayValue={isMlx && windowUnknown && !dragging ? unknownLabel : undefined}" in page
+    assert "formatValue={formatCount}" in page
+    assert "const formatCount = (v: number) => v.toLocaleString();" in page
     assert 'unknownLabel = "—",' in page
     assert (
         "savedContextPin(config) == null &&\n                mlxServedWindow == null &&\n"
@@ -1239,6 +1242,7 @@ def test_an_mlx_target_is_offered_a_context_length_not_a_sequence_length():
     # A record from before the pin moved fields carries it in maxSeqLength, and wins.
     assert "servedWindow(savedContextPin(config)) ??\n    mlxServedWindow ??" in page
     assert "final !== value || displayValue != null || derived;" in numeric
+    assert "displayValue ?? formatValue?.(value) ?? String(value)" in numeric
     assert "if (isEdit(final)) {\n      onChange(final);\n    }\n    return final;" in numeric
     assert "lastBlurCommittedRef.current = isEdit(final) ? final : null;" in numeric
     assert "update(contextPinPatch(value, pinsContextLength, config.npuPrefillChunkLen))" in page

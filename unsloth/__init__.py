@@ -447,6 +447,12 @@ if _IS_MLX:
     _ebook_spec.loader.exec_module(_ebook)
     load_ebook_dataset = _ebook.load_ebook_dataset
     del _ebook, _ebook_spec, _ebook_path
+    _pretok_path = _Path(__file__).resolve().parent / "dataprep" / "pretokenized.py"
+    _pretok_spec = importlib.util.spec_from_file_location("unsloth._mlx_pretokenized", _pretok_path)
+    _pretok = importlib.util.module_from_spec(_pretok_spec)
+    _pretok_spec.loader.exec_module(_pretok)
+    load_pretokenized_dataset = _pretok.load_pretokenized_dataset
+    del _pretok, _pretok_spec, _pretok_path
     del _raw_text, _raw_text_spec, _raw_text_path, _Path
 
     def _mlx_from_pretrained(*args, **kwargs):

@@ -10,7 +10,9 @@ Switches: UNSLOTH_ADAMW_4BIT_TRITON=0 (torch path), UNSLOTH_ADAMW_4BIT_MULTI=0 (
 UNSLOTH_ADAMW_4BIT_COLUMNS=0 (block max only).
 Embeddings / lm_head keep 8-bit blockwise state by default (bitsandbytes' dynamic maps, 2 bytes per element): 4-bit
 state on a tied embedding cost Qwen3-0.6B full finetuning ~0.001 eval loss on every seed, 8-bit does not.
-optim_args embedding_bits=4|8|32 (embedding_32bit=true is 32); UNSLOTH_ADAMW_4BIT_EMBEDDING_BITS sets the default."""
+optim_args embedding_bits=4|8|32 (embedding_32bit=true is 32); UNSLOTH_ADAMW_4BIT_EMBEDDING_BITS sets the default.
+An explicit embedding precision (either optim_args key or the env var) also covers the LoRA factors of a LoRA
+input embedding, whose base table is frozen; unasked, those factors keep 4-bit state."""
 
 import math
 import os
@@ -92,13 +94,37 @@ def embedding_numels(model):
     return tuple(counts)
 
 
-def _token_row_ids(model):
+def _input_embedding_factor_ids(model):
+    # PEFT's LoRA embedding keeps the frozen table as .weight; its trainable A / B are separate ParameterDicts.
+    ids = set()
+    for owner in (model, getattr(model, "module", None)):
+        try:
+            module = owner.get_input_embeddings()
+        except Exception:
+            continue
+        for name in ("lora_embedding_A", "lora_embedding_B"):
+            factors = getattr(module, name, None)
+            if isinstance(factors, torch.nn.ParameterDict):
+                ids.update(id(p) for p in factors.values() if p.requires_grad)
+    return ids
+
+
+def _token_row_ids(model, settings = None):
     # Match by name, not numel: row count often equals LoRA rank, so numel would also promote LoRA adapters.
     if not isinstance(model, torch.nn.Module):
         return frozenset()
-    return frozenset(
+    rows = {
         id(p) for name, p in model.named_parameters() if "trainable_tokens_delta" in name.split(".")
-    )
+    }
+    # Keep the default state size for LoRA unless the caller requested embedding precision.
+    settings = settings or {}
+    if (
+        settings.get("embedding_32bit")
+        or settings.get("embedding_bits") is not None
+        or os.environ.get("UNSLOTH_ADAMW_4BIT_EMBEDDING_BITS", "").strip()
+    ):
+        rows.update(_input_embedding_factor_ids(model))
+    return frozenset(rows)
 
 
 _TOKEN_ROW_TAG = "_unsloth_token_row_keys"
@@ -558,7 +584,10 @@ def _shard_ordinal(p):
             return 0
         ordinal = 0
         for dim, placement in enumerate(p.placements):
-            if isinstance(placement, Shard):
+            # FSDP2 over TP gives the dp dim a _StridedShard, not a Shard subclass on newer torch.
+            if isinstance(placement, Shard) or any(
+                c.__name__ in ("_StridedShard", "StridedShard") for c in type(placement).__mro__
+            ):
                 ordinal = ordinal * p.device_mesh.size(dim) + coord[dim]
         return ordinal
     except Exception:
@@ -1452,7 +1481,11 @@ class AdamW4bit(torch.optim.Optimizer):
             if key in slot_of and isinstance(st, dict) and _is_packed_dcp_entry(st):
                 st = self._import_packed(slot_of[key][0], st, saved_eps[key], self._table)
             if key in id_set and isinstance(st, dict) and "exp_avg" in st and "exp_avg_sq" in st:
-                dense[key] = (st["exp_avg"], st["exp_avg_sq"])
+                if "exp_avg_absmax" in st or "exp_avg_sq_absmax" in st:
+                    # UNSLOTH_CPU_OPTIMIZER_STEP's 8-bit moments (codes + per-block absmax): decode on the host.
+                    dense[key] = (st, saved_eps[key])
+                else:
+                    dense[key] = (st["exp_avg"], st["exp_avg_sq"])
                 light["state"][key] = {k: v for k, v in st.items() if k == "step"}
             elif (
                 key in id_set
@@ -1503,6 +1536,10 @@ class AdamW4bit(torch.optim.Optimizer):
                     eps = moments[1]
                     if "m_codes" in raw:
                         moments = _dequantize_4bit(raw, _local(p).numel(), self._table, eps)
+                    elif "exp_avg_absmax" in raw or "exp_avg_sq_absmax" in raw:
+                        from .cpu_offload_step import float_moments
+                        raw = float_moments(raw)
+                        moments = (raw["exp_avg"], raw["exp_avg_sq"])
                     else:
                         code1, code2 = raw["qmap1"].float(), raw["qmap2"].float()
                         moments = (_dequantize_8bit(raw["state1"], raw["absmax1"], code1),
@@ -1708,7 +1745,7 @@ def _patch_trainer_get_optimizer_cls_and_kwargs():
             return cls, {
                 **found,
                 "embedding_numels": embedding_numels(model),
-                "token_row_ids": _token_row_ids(model),
+                "token_row_ids": _token_row_ids(model, found),
             }
         if _has_marker(args):
             import copy

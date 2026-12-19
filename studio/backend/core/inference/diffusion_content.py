@@ -126,7 +126,9 @@ def _gguf_skip(f, vtype: int) -> bool:
         if alen > 1 << 30:
             return False
         if atype == 8:
-            for _ in range(alen):
+            # One buffered walk; any rest (an entry over 1 MiB, a truncated file) goes per entry.
+            from utils.models.gguf_metadata import skip_gguf_strings
+            for _ in range(alen - skip_gguf_strings(f, alen)):
                 if not _gguf_skip(f, 8):
                     return False
             return True

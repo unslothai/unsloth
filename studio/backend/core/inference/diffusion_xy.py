@@ -6,8 +6,9 @@
 from __future__ import annotations
 
 import math
+import os
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from pydantic import ValidationError
@@ -46,15 +47,20 @@ class XYPlan:
     x_labels: list[str]
     y_labels: list[str]
     order: list[int]
+    random_seeds: dict[int, int] = field(default_factory = dict)
 
     def describe(self, axes: list[Any]) -> dict[str, Any]:
         out: dict[str, Any] = {}
         for name, axis, labels in zip(("x", "y"), axes, (self.x_labels, self.y_labels)):
             if axis is not None:
+                values = list(axis.values)
+                if axis.field == "seed":
+                    for index, seed in self.random_seeds.items():
+                        values[index] = seed
                 out[name] = {
                     "field": axis.field,
                     "index": axis.index,
-                    "values": list(axis.values),
+                    "values": values,
                     "labels": labels,
                 }
         return out
@@ -127,6 +133,9 @@ def expand(request: Any, rng: Optional[random.Random] = None) -> XYPlan:
     y_values = list(spec.y.values) if spec.y else [None]
     x_labels = [axis_label(spec.x, v) for v in x_values]
     y_labels = [axis_label(spec.y, v) for v in y_values] if spec.y else [""]
+    # Draw once per axis position, not per cell, so the other axis compares the same initial noise.
+    fix_seeds = os.environ.get("UNSLOTH_XY_FIX_AXIS_SEEDS", "1") != "0"
+    random_seeds: dict[int, int] = {}
     cells: list[XYCell] = []
     for iy, y_value in enumerate(y_values):
         for ix, x_value in enumerate(x_values):
@@ -141,6 +150,14 @@ def expand(request: Any, rng: Optional[random.Random] = None) -> XYPlan:
                 err = exc.errors()[0]
                 where = ".".join(str(p) for p in err.get("loc", ())) or "request"
                 raise ValueError(f"xy cell ({label}): {where}: {err.get('msg')}") from None
+            if fix_seeds and cell.seed is None and "seed" in fields:
+                on_x = spec.x.field == "seed"
+                index, labels, axis = (ix, x_labels, spec.x) if on_x else (iy, y_labels, spec.y)
+                if index not in random_seeds:
+                    random_seeds[index] = (rng or random).randrange(2**32)
+                    labels[index] = axis_label(axis, random_seeds[index])
+                cell = cell.model_copy(update = {"seed": random_seeds[index]})
+                label = ", ".join(part for part in (x_labels[ix], y_labels[iy]) if part)
             if cell.loras:
                 # Weight 0 drops the adapter, as the Images page sends it; read after validation parsed "0".
                 # All dropped stays [] (none): an omitted list means the load's adapters.
@@ -150,7 +167,7 @@ def expand(request: Any, rng: Optional[random.Random] = None) -> XYPlan:
             cells.append(XYCell(ix, iy, label, cell))
     # Adapter-free cells last: Speed Auto may compile on an adapter-free run, and a compiled load refuses LoRA after.
     order = sorted(range(len(cells)), key = lambda i: not cells[i].request.loras)
-    return XYPlan(cells, len(x_values), len(y_values), x_labels, y_labels, order)
+    return XYPlan(cells, len(x_values), len(y_values), x_labels, y_labels, order, random_seeds)
 
 
 def _font(size: int):

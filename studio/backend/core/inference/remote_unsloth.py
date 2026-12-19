@@ -148,6 +148,8 @@ def relay_sse_line(
     for event in events:
         if event.pop("browser_action", None) is not None:
             changed = True
+        if event.pop("google_approval", None) is not None:
+            changed = True
         result = event.get("result")
         if isinstance(result, str) and MCP_UI_SENTINEL in result:
             event["result"] = _drop_mcp_ui(result)
