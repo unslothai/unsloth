@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { isDisplacedChatSelection } from "@/features/chat/lib/displaced-chat-model";
 import { modelErrorToast } from "@/lib/model-error-toast";
 import {
   engineDisplayName,
@@ -707,7 +708,6 @@ export async function syncInferenceStatusToStore(options?: {
   includeLoras?: boolean;
   preserveIdleUnloaded?: boolean;
   externalChatSlotLoad?: boolean;
-  keepChatSelection?: boolean;
   quiet?: boolean;
 }): Promise<void> {
   const signal = options?.signal;
@@ -797,9 +797,9 @@ export async function syncInferenceStatusToStore(options?: {
       !isSpeechOnlyStatus(statusRes) &&
       !isTranslationHeldSlot(statusRes.active_model, selectedCheckpoint) &&
       !(statusLoading && options?.externalChatSlotLoad);
-    // A character's own model took the slot: the chat keeps its pick, no longer resident.
+    // A character's own model took the slot: the chat keeps its pick, no longer resident, until it is loaded back.
     if (
-      options?.keepChatSelection &&
+      isDisplacedChatSelection(selectedCheckpoint, variantNow) &&
       chatActiveModel &&
       selectedCheckpoint &&
       !isExternalSelectionActive &&
@@ -914,7 +914,6 @@ async function refreshAndWaitForServerModel(options?: {
   includeLoras?: boolean;
   preserveIdleUnloaded?: boolean;
   externalChatSlotLoad?: boolean;
-  keepChatSelection?: boolean;
 }): Promise<void> {
   const signal = options?.signal;
   const release = beginServerModelWait(signal);
@@ -1080,7 +1079,6 @@ export function useChatModelRuntime() {
       includeLoras?: boolean;
       preserveIdleUnloaded?: boolean;
       externalChatSlotLoad?: boolean;
-  keepChatSelection?: boolean;
     }) => {
       if (options?.waitForServerModel) {
         await refreshAndWaitForServerModel(options);
@@ -1101,7 +1099,6 @@ export function useChatModelRuntime() {
         void refresh({
           includeLoras: false,
           externalChatSlotLoad: runtime === "tts",
-          keepChatSelection: runtime === "character",
         });
       }),
     [refresh],

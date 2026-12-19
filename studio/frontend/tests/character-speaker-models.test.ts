@@ -47,6 +47,7 @@ const { restoreDisplacedChatModel, speakerModelRun } = loadWithStubs<typeof impo
       resolveInferenceCheckpointId: (status: Status) => status.model_identifier ?? null,
     },
     "@/features/chat/lib/speech-only-status": { isSpeechOnlyStatus: () => false },
+    "@/features/chat/lib/displaced-chat-model": await import("../src/features/chat/lib/displaced-chat-model.ts"),
     "@/features/chat/stores/chat-runtime-store": { resolvePreserveThinkingOnLoad: () => false },
     "@/features/chat/types/api": { isMultimodalResponse: () => false },
     "@/features/chat/utils/chat-title": {
@@ -281,8 +282,12 @@ test("a turn on the chat's model loads it back once a pinned model displaced it,
   };
 
   await displace();
+  const mark = await import("../src/features/chat/lib/displaced-chat-model.ts");
+  // Read by every status refresh, so a wake or focus refresh keeps Qwen as the chat's pick too.
+  assert.equal(mark.isDisplacedChatSelection(QWEN, "Q4_K_M"), true);
   assert.equal((await speakerModelRun(turnOf({ mira: { id: GEMMA, variant: "Q8_0" }, otto: null }, "otto"), runtime, signal)).runtime, runtime);
   assert.deepEqual(loads.map((load) => [load.model_path, load.gguf_variant]), [[QWEN, "Q4_K_M"]]);
+  assert.equal(mark.displacedChatModel(), null);
   // Restored once: the next turn loads nothing.
   loads.length = 0;
   await speakerModelRun(turnOf({ mira: { id: GEMMA, variant: "Q8_0" }, otto: null }, "otto"), runtime, signal);

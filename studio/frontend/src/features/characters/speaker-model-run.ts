@@ -8,6 +8,7 @@ import { reasoningCapsFromLoad, resolveInferenceCheckpointId } from "@/features/
 import { isSpeechOnlyStatus } from "@/features/chat/lib/speech-only-status";
 import { resolvePreserveThinkingOnLoad, type useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { type InferenceStatusResponse, isMultimodalResponse, type LoadModelRequest } from "@/features/chat/types/api";
+import { clearChatModelDisplaced, displacedChatModel, markChatModelDisplaced } from "@/features/chat/lib/displaced-chat-model";
 import { resolveExternalRouting } from "@/features/chat/utils/chat-title";
 import { mergeQueuedModelCapabilities } from "@/features/chat/utils/queued-model-capabilities";
 import { servedCheckpoint } from "@/features/hub/lib/model-identity";
@@ -120,15 +121,12 @@ async function loadSpeakerModel(model: CharacterModel, signal: AbortSignal): Pro
   }
 }
 
-// Without Keep multiple models loaded a pinned model's load evicts the chat's; any later turn on the chat's model, character or not, loads it back.
-let displaced: { checkpoint: string; variant: string | null } | null = null;
-
 /** Called before every turn that answers on the chat's model; free unless a character's load displaced it. */
 export async function restoreDisplacedChatModel(checkpoint: string, variant: string | null, signal: AbortSignal): Promise<void> {
-  const held = displaced;
+  const held = displacedChatModel();
   if (!held) return;
   if (held.checkpoint !== checkpoint || held.variant !== variant) {
-    displaced = null;
+    clearChatModelDisplaced(held);
     return;
   }
   const serving = await fetchServingModels(signal).catch(() => null);
@@ -138,7 +136,7 @@ export async function restoreDisplacedChatModel(checkpoint: string, variant: str
     chatModelLoadedTarget({ modelId: checkpoint, ggufVariant: variant }, serving) ||
     (await loadSpeakerModel(variant ? { id: checkpoint, variant } : { id: checkpoint }, signal))
   ) {
-    if (displaced === held) displaced = null;
+    clearChatModelDisplaced(held);
   }
 }
 
@@ -191,7 +189,7 @@ export async function speakerModelRun(turn: CharacterTurn, runtime: ChatRuntime,
   // A card's preferred model is only a hint, never loaded.
   if (route.kind === "load" && own && !chosen?.preferred) {
     // Before the load: a failed one may already have unloaded the chat's model.
-    if (chatCheckpoint && !isExternalModelId(chatCheckpoint)) displaced = { checkpoint: chatCheckpoint, variant: chatVariant };
+    if (chatCheckpoint && !isExternalModelId(chatCheckpoint)) markChatModelDisplaced({ checkpoint: chatCheckpoint, variant: chatVariant });
     if (await loadSpeakerModel(own, signal)) {
       loadedModels = await readServing();
       route = routeOn(loadedModels);
