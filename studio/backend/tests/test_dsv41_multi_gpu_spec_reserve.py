@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""DeepSeek-V4.1-Flash + DSpark on three 16 GB A2 cards: Auto speculation keeps a per-card drafter
-reserve in --fit-target even on a llama.cpp whose fit ladder sizes the drafter itself."""
-
 from __future__ import annotations
 
 import sys
@@ -110,11 +107,8 @@ def test_three_a2_cards_keep_a_per_card_drafter_reserve(tmp_path, monkeypatch):
     assert len(per_card) == 3, margins
     base = min(per_card)
     floor = lc._VRAM_FLOOR_RESERVE_MIB
-    # Every card keeps at least the small-card margin, and the cards together hold the whole
-    # drafter on top of it, so the target cannot fill the room the drafter loads into.
     assert all(m >= floor for m in per_card), per_card
     assert sum(m - floor for m in per_card) >= DRAFT / MIB, per_card
-    # No card is asked to keep more free than it has.
     assert max(per_card) < A2[0], per_card
     assert base < max(per_card)
 

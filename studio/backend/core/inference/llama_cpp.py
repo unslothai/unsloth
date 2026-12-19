@@ -9309,12 +9309,7 @@ _FIT_LADDER_MARKERS = (b"fit ladder v1",)
 _FIT_REFUSED_LOAD_MARKER = "not loading the model:"
 
 
-# A llama.cpp whose fit ladder prices the drafter still loads it after the target: on several
-# cards the ladder fits the target alone when it cannot measure the drafter (common/fit.cpp
-# "fitting without it"), and its CPU spill of a short card's drafter keeps DSpark's borrowed
-# output graph on the GPU. 16 GB cards left at the 512 MiB small-card margin then OOM when the
-# drafter loads (3x A2, DeepSeek-V4.1-Flash UD-Q8_K_XL + DSpark). So a multi-GPU launch keeps
-# Studio's per-card sidecar reserve; one card keeps handing the drafter to the ladder. "0" restores.
+# Multi-GPU keeps the drafter reserve: the ladder can fit the target alone and OOM 16 GB cards.
 _MULTI_GPU_SIDECAR_RESERVE_ENV = "UNSLOTH_FIT_LADDER_MULTI_GPU_SIDECAR_RESERVE"
 
 
