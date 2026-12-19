@@ -767,6 +767,81 @@ class GgufDownloadCancelled(RuntimeError):
     __slots__ = ()
 
 
+# Post-cap final answers resume the delimiter scan of a nested first value instead of rescanning it
+# per token. UNSLOTH_STUDIO_STREAM_JSON_DATA=0 restores the full classifier on every update.
+_STREAM_JSON_DATA = os.environ.get("UNSLOTH_STUDIO_STREAM_JSON_DATA", "1").strip() != "0"
+
+
+class _StreamingJsonData:
+    """Track the first nested data value in one final answer, after the initial JSON hold."""
+
+    def __init__(self):
+        self.prefix = ""
+        self.opener = ""
+        self.closer = ""
+        self.depth = 0
+        self.quoted = False
+        self.escaped = False
+
+    def _start(self, text: str) -> int:
+        # Require an ordinary first key. Decode escapes so e.g. na\u006de is still a call key.
+        i = 1
+        while i < len(text) and text[i] in " \t\r\n":
+            i += 1
+        if not text.startswith("{") or not text.startswith('"', i):
+            return -1
+        try:
+            key, i = json.JSONDecoder().raw_decode(text, i)
+        except ValueError:
+            return -1
+        if key in ("name", "function"):
+            return -1
+        while i < len(text) and text[i] in " \t\r\n":
+            i += 1
+        if not text.startswith(":", i):
+            return -1
+        i += 1
+        while i < len(text) and text[i] in " \t\r\n":
+            i += 1
+        if i == len(text) or text[i] not in "[{":
+            return -1
+        self.opener = text[i]
+        self.closer = "]" if text[i] == "[" else "}"
+        return i
+
+    def incomplete(self, text: str) -> bool:
+        i = len(self.prefix)
+        if not i or not text.startswith(self.prefix):
+            self.opener = ""
+            self.depth = 0
+            self.quoted = self.escaped = False
+            i = self._start(text)
+        self.prefix = text
+        if not self.opener:
+            return False
+
+        # Like _top_level_bare_json_name, count only the selected delimiter pair,
+        # even on malformed input. An escape at a chunk boundary consumes the next char.
+        while i < len(text):
+            ch = text[i]
+            i += 1
+            if self.escaped:
+                self.escaped = False
+            elif self.quoted and ch == "\\":
+                self.escaped = True
+            elif ch == '"':
+                self.quoted = not self.quoted
+            elif not self.quoted:
+                if ch == self.opener:
+                    self.depth += 1
+                elif ch == self.closer:
+                    self.depth -= 1
+                    if self.depth == 0:
+                        self.opener = ""
+                        return False
+        return True
+
+
 class _LlamaStreamCancelled(Exception):
     """Internal signal for an expected client/request cancellation."""
 
@@ -58019,6 +58094,8 @@ class LlamaCppBackend:
         # Caller's continue_final_message is restored once a turn progresses; forced only to join one answer.
         _final_answer_stripper = _StreamingMarkupStripper(_enabled_names_gate, seg_final = False)
 
+        _json_data = _StreamingJsonData() if _STREAM_JSON_DATA else None
+
         def _final_answer_visible(
             cleaned: str,
             answer: str,
@@ -58041,6 +58118,15 @@ class LlamaCppBackend:
                     chain = strip_llama3_leading_sentinels(chain[end + 1 :].lstrip()).lstrip(
                         " \t\n\r;"
                     )
+            # Inside the first non-call value, no top-level name or function is possible
+            # yet. The closing chunk, later fields, chains and final flush use the full strip.
+            if (
+                _json_data is not None
+                and not at_end
+                and len(probe) >= _MAX_BARE_JSON_BUFFER
+                and _json_data.incomplete(probe)
+            ):
+                return cleaned
             kept = strip_leading_bare_json_call(answer, _enabled_names_gate)
             if kept == answer:
                 return cleaned
