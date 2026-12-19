@@ -7151,7 +7151,6 @@ _INKLING2_BANDED_QUANT_KV_RE = re.compile(rb"flash_attn_ext_banded\w*ggml_type8E
 # loader string with the banded reserve, so the build number gates it too.
 _INKLING2_MULTI_SEQ_DENSE_RE = re.compile(rb"inkling2_loop: %zu cache slots exceed")
 _INKLING2_MULTI_SEQ_DENSE_BUILD = 12649
-# "off" prices Inkling 2's dense bias on Vulkan unchunked again (#24171).
 _INKLING2_VULKAN_CHUNKED_FIT_ENV = "UNSLOTH_INKLING2_VULKAN_CHUNKED_FIT"
 # First build with the DSpark speed fixes; b12776 and older run DSpark at 0.56-0.94x of plain decoding.
 _DSPARK_AUTO_MIN_BUILD = 12823
@@ -17195,8 +17194,6 @@ class LlamaCppBackend:
     def _inkling2_vulkan_chunked_priced(
         self, cache_type_kv: Optional[str], flash_attn: bool
     ) -> bool:
-        """Vulkan (no banded kernel) on a build identified as chunking the dense bias, flash attention
-        over an f16 / bf16 / f32 cache. An unknown build keeps the unchunked bound."""
         if not flash_attn or _moe_switch(_INKLING2_VULKAN_CHUNKED_FIT_ENV) == "off":
             return False
         support = self._inkling2_banded()
@@ -28827,10 +28824,7 @@ class LlamaCppBackend:
         )
 
     def _inkling2_chunk_elems(self, n_ctx: int, ub: int, n_head: int, n_stream: int) -> int:
-        """Elements of the largest dense-bias chunk: llama.cpp takes whole 64-row tiles of query rows
-        within 2^29 elements over the cache (at least 64, at most 64 chunks per ubatch). Rows come from
-        the cells rounded down to 256 and the cells from rounding up, so rounding a fitted context
-        down to 256 never raises the price; the price is not monotone in the context."""
+        """Largest dense-bias chunk; not monotone in n_ctx, but rounding down to 256 never raises it."""
         n_stream = max(1, int(n_stream))
         cells = max(1, int(n_ctx)) / n_stream
         n_kv_hi = _pad_kv_cells(math.ceil(cells))
@@ -28854,9 +28848,7 @@ class LlamaCppBackend:
         swa_full: bool = False,
         kv_unified: Optional[bool] = None,
     ) -> int:
-        """Vulkan's dense-bias reserve: the f32 bias chunk and its gathered copy, the f16 KQ mask
-        and the fixed block. B70 at 180,224 cells, 2 slots, ub 512 reserved 2,235 MiB (#24171).
-        An unknown cache layout prices the larger of one stream and one per slot."""
+        """Unknown cache layout (kv_unified None) prices the larger of one stream and one per slot."""
         n_head = self._inkling2_bias_heads()
         slots = max(1, int(n_parallel))
         streams = {1, slots} if kv_unified is None else {1 if kv_unified or slots == 1 else slots}
@@ -28990,8 +28982,7 @@ class LlamaCppBackend:
 
         ``spec_rows_bytes`` (_spec_verify_output_bytes) is added on top, except that on one device
         the logits rows reuse a quantized cache's f16 K/V copy (they are live only after the last
-        attention layer), so only the excess over that copy is charged.
-        kv_unified: the planned cache layout, None when unknown (priced at the larger one)."""
+        attention layer), so only the excess over that copy is charged."""
         base = self._compute_buffer_ctx_bytes_base(
             n_ctx,
             n_ubatch,
@@ -29111,8 +29102,7 @@ class LlamaCppBackend:
                 reserve, regrown, fixed = banded
                 return int(max(reserve, regrown) + fixed)
             if self._inkling2_vulkan_chunked_priced(cache_type_kv, flash_attn):
-                # No banded kernel on Vulkan, so every slot count takes the chunked dense bias; the
-                # unchunked rate below priced 180K cells at 17 GiB where the B70 held 2.2 (#24171).
+                # No banded kernel on Vulkan: every slot count takes the chunked dense bias (#24171).
                 return self._inkling2_vulkan_dense_bytes(
                     n_ctx,
                     ub,

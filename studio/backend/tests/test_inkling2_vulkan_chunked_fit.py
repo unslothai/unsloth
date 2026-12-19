@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""#24171: Inkling-2-Mini on an Arc Pro B70 (bundled b13171-mix Vulkan build), 180,224 context,
-2 slots, f16 KV, ub 512. Studio priced the dense relative bias unchunked (17.19 GiB of compute)
-where llama.cpp reserved 2,235 MiB, warned of a 77,056-token ceiling and moved the vision
-projector to the CPU, while the server held every layer, the KV cache and the projector."""
+"""#24171: Inkling-2-Mini on an Arc Pro B70 (Vulkan b13171-mix), 180,224 context, 2 slots, f16 KV."""
 
 from __future__ import annotations
 
@@ -32,7 +29,6 @@ CTX, SLOTS, UB = 180224, 2, 512
 # Reporter's startup log (bundled b13171-mix-b01aa90, Vulkan0).
 MEASURED_KV_MIB = 5632.00 + 400.00
 MEASURED_COMPUTE_MIB = 2235.42
-# Studio's Max Memory Usage panel before the fix: 17.19 GiB of compute buffers.
 REPORTED_PANEL_COMPUTE_GIB = 17.19
 
 VULKAN_B13171 = _Inkling2BandedSupport("vulkan", False, False, True, True, True)
@@ -81,11 +77,8 @@ def test_chunked_pricing_covers_the_measured_reserve_without_the_17_gib():
 
 def test_chunk_is_whole_64_row_tiles_within_2_pow_29_elements():
     b = _inkling2_mini(VULKAN_B13171)
-    # 2^29 / (180224 * 24) = 124 rows, so one 64-row tile per chunk.
     assert b._inkling2_chunk_elems(CTX, UB, 24, 1) == CTX * 64 * 24
-    # 16K cells: 2^29 / (16384 * 24) = 1365 rows, so the whole ubatch in one chunk.
     assert b._inkling2_chunk_elems(16384, UB, 24, 1) == 16384 * UB * 24
-    # A cache split per slot chunks each stream's cells.
     assert b._inkling2_chunk_elems(CTX, UB, 24, 2) == (CTX // 2) * 192 * 24
 
 
@@ -128,7 +121,6 @@ def test_price_never_falls_below_the_chunk_llama_cpp_reserves():
         _Inkling2BandedSupport("metal", False),
         _Inkling2BandedSupport("sycl", False, False, True, True, True),
         _Inkling2BandedSupport("cpu", False, False, True, True, True),
-        # Vulkan without an identified build keeps the unchunked bound.
         _Inkling2BandedSupport("vulkan", False, False, False, False, False),
         _Inkling2BandedSupport("vulkan", False, False, True, False, False),
     ],
@@ -168,8 +160,6 @@ def test_only_inkling2_is_priced_this_way():
     assert not b._compute_buffer_ctx_bytes(CTX, UB, "f16", n_parallel = SLOTS) > 1024 * MIB
 
 
-# Whole planner replay: the B70 cell of the launch-plan harness (fixture GGUF headers, a fake
-# Vulkan card with 28,200 MiB free), with and without the kill switch.
 @pytest.fixture(scope = "module")
 def replay(tmp_path_factory):
     import _launch_plan_harness as H

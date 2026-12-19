@@ -166,8 +166,7 @@ PROFILES = {
         "vram_used_mib": 512,
         "env": {"UNSLOTH_MMPROJ_DRAFTER_FLOOR": "0"},
     },
-    # #24171: Arc Pro B70 on the bundled b13171-mix Vulkan build, 180,224 context, 2 slots, f16 KV.
-    # 28,200 MiB free is where the unchunked pricing reproduces the reported 77,056-token ceiling.
+    # #24171: 28,200 MiB free is where unchunked pricing reproduces the reported 77,056-token ceiling.
     "i24171": {
         "card": "Intel(R) Arc(TM) Pro B70 Graphics",
         "ctx": 180224,
@@ -975,7 +974,6 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             d, g, name, *a, **k
         )
     if prof.get("multi_seq_dense_lib"):
-        # libllama carrying the Inkling 2 multi-slot dense reserve (b12649-mix and later).
         L._llama_lib_has_multi_seq_dense = lambda *a, **k: True
     if prof.get("lm_reserve_auto_lib"):
         L._llama_lib_sizes_lm_reserve = lambda *a, **k: True
