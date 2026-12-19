@@ -617,7 +617,6 @@ def test_an_answer_that_only_starts_like_a_call_streams_as_before(monkeypatch, t
     assert len(payloads) == 2
     assert _route_shown(events) == text
     if first is not None:
-        # Released at the first character that rules a call opener out, not at the end.
         snapshots = [e["text"] for e in events if e.get("type") == "content"]
         assert snapshots[0] == first, snapshots[:3]
 
@@ -627,7 +626,6 @@ _ROWS = json.dumps({"rows": [{"name": f"plan{i}", "kinds": ["a", "b]"]} for i in
 
 @pytest.mark.parametrize("step", [1, 7])
 def test_a_name_key_after_a_long_first_value_is_held_until_the_object_closes(monkeypatch, step):
-    # Past the bare-JSON cap the open data is released; the top-level name that makes it a call is not.
     call = _ROWS[:-1] + ',"name":"web_search","parameters":{"query":"q"}}'
     events, payloads = _final_pass_events(monkeypatch, call, step)
     assert len(payloads) == 3 and "tools" not in payloads[2]
@@ -643,5 +641,4 @@ def test_long_json_data_with_later_keys_still_streams(monkeypatch, step):
     assert len(payloads) == 2
     assert _route_shown(events) == data
     snapshots = [e["text"] for e in events if e.get("type") == "content"]
-    # The count field is released before the object closes; only the name field waits for it.
     assert any(',"count":9' in text for text in snapshots[:-1]), snapshots[-3:]

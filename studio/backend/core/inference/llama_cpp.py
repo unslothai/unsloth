@@ -846,8 +846,6 @@ _JSON_TAIL_KEY_RE = re.compile(r'\s*("(?:[^"\\]|\\.)*"?)?')
 
 
 class _StreamingJsonTail:
-    """Past the bare-JSON cap, where a still open leading object starts a top-level name or function key."""
-
     def __init__(self):
         self._reset("")
 
@@ -893,7 +891,6 @@ class _StreamingJsonTail:
         try:
             name = json.loads(token)
         except ValueError:
-            # The key is still arriving.
             return self.comma
         return self.comma if name in ("name", "function") else -1
 
@@ -3410,7 +3407,7 @@ _FINAL_ANSWER_TOOL_LIMIT_MESSAGE = (
     "The model asked for another tool after its tools ran out, so it gave no answer. "
     "Ask again, or raise Max Tool Calls Per Message if it hit that limit."
 )
-# Call openers a final answer can start with; the display strip only sees the whole literal.
+# The route display strip only hides a whole opener literal, so a partial one is held here.
 _FINAL_ANSWER_CALL_OPENERS = (
     "<tool_call>",
     "<|tool_call>",
@@ -3430,8 +3427,6 @@ _FINAL_ANSWER_CALL_OPENERS = (
 
 
 def _final_answer_opener_pending(answer: str) -> bool:
-    """True while the answer's lead is still at most a call opener (``<|python_t``, ``<function=na``)."""
-    # A bounded head: this runs on every token of the final answer.
     lead = answer[:96].lstrip()
     if not lead or lead[0] not in "<[" or len(lead) > 64:
         return False
@@ -58222,8 +58217,7 @@ class LlamaCppBackend:
             kept = strip_leading_bare_json_call(answer, _enabled_names_gate)
             if kept == answer:
                 if not at_end and len(probe) >= _MAX_BARE_JSON_BUFFER:
-                    # Past the cap the open object is released, but a later top-level name or
-                    # function key can still make it a call: hold from that key until it closes.
+                    # Past the cap a later name or function key can still make the open object a call.
                     at = _json_tail.hold_from(probe)
                     if at >= 0:
                         return cleaned[: len(cleaned) - len(probe) + at]
