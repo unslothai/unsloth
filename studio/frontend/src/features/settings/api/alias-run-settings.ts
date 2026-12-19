@@ -5,16 +5,14 @@ import {
   type PerModelConfig,
   savedContextPin,
 } from "../../model-picker/model-config/per-model-config.ts";
+import { splitQuantSuffix } from "../../model-picker/model-config/model-identity.ts";
 import type { AliasLoadSettings } from "./model-aliases.ts";
 
-/** Saved run settings are keyed by repo across quants, so `repo:QUANT` reads its repo's sets. */
+/** Saved run settings are keyed by model across quants, so `repo:QUANT` reads its repo's sets. Only a
+ * real quant suffix is dropped: Ollama tags and colons in local paths are part of the identity. */
 export function aliasRunSettingsModelId(model: string): string {
   const trimmed = model.trim();
-  const colon = trimmed.lastIndexOf(":");
-  const base = colon > 0 ? trimmed.slice(0, colon) : trimmed;
-  return colon > 0 && base.includes("/") && !trimmed.slice(colon + 1).includes("/")
-    ? base
-    : trimmed;
+  return splitQuantSuffix(trimmed)?.[0] ?? trimmed;
 }
 
 /** The three fields an alias carries; a saved set's other fields (sampling, GPU memory) do not apply. */

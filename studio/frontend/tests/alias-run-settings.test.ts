@@ -14,8 +14,14 @@ const { aliasLoadSettingsFromRunSettings, aliasRunSettingsModelId } = await impo
 test("an alias reads the saved run settings of its repo, across quants", () => {
   assert.equal(aliasRunSettingsModelId("unsloth/Qwen3-4B-GGUF:Q4_K_M"), "unsloth/Qwen3-4B-GGUF");
   assert.equal(aliasRunSettingsModelId(" unsloth/Qwen3-4B-GGUF "), "unsloth/Qwen3-4B-GGUF");
-  // No repo before the colon: not a quant pin.
+  assert.equal(aliasRunSettingsModelId("unsloth/Qwen3-0.6B-GGUF:UD-Q8_K_XL"), "unsloth/Qwen3-0.6B-GGUF");
+  // Only a real quant suffix is dropped: tags and path colons are part of the identity.
   assert.equal(aliasRunSettingsModelId("qwen:latest"), "qwen:latest");
+  assert.equal(
+    aliasRunSettingsModelId("ollama-manifest:library/model:latest"),
+    "ollama-manifest:library/model:latest",
+  );
+  assert.equal(aliasRunSettingsModelId("/models/run:1/model.gguf"), "/models/run:1/model.gguf");
 });
 
 test("filling from a saved setting copies its context, KV cache and speculative decoding", () => {
