@@ -62,6 +62,7 @@ import {
   type ConnectorAuthState,
   type ConnectorEntry,
   ConnectorLogo,
+  connectorNeedsSignIn,
   listConnectorAuthState,
   listConnectorCatalog,
   isRemoteServer,
@@ -188,6 +189,7 @@ export function useMcpMenu({
   const pendingUrlsRef = useRef(new Set<string>());
   const [hintKey, setHintKey] = useState<string | null>(null);
   const [decisionsUrl, setDecisionsUrl] = useState<string | null>(null);
+  const [checkingAuth, setCheckingAuth] = useState(false);
   const [authState, setAuthState] = useState<Record<string, ConnectorAuthState>>({});
   const [catalog, setCatalog] = useState<ConnectorEntry[]>([]);
   const recentConnectorIds = usePlusMenuPrefsStore((s) => s.recentConnectorIds);
@@ -232,11 +234,13 @@ export function useMcpMenu({
           return [];
         });
         void connectorCatalog.then(setCatalog);
-        if (rows.some((row) => row.use_oauth)) {
-          void listConnectorAuthState().then((states) => {
-            if (listRefreshGenerationRef.current === generation) setAuthState(states);
-          }, () => {
-            if (listRefreshGenerationRef.current === generation) setAuthState({});
+        const needsAuth = rows.some((row) => row.use_oauth);
+        setCheckingAuth(needsAuth);
+        if (needsAuth) {
+          void listConnectorAuthState().catch(() => ({})).then((states) => {
+            if (listRefreshGenerationRef.current !== generation) return;
+            setAuthState(states);
+            setCheckingAuth(false);
           });
         }
         return rows;
@@ -246,6 +250,7 @@ export function useMcpMenu({
           hasLoadedServerSnapshotRef.current
         ) {
           setProjectIds([]);
+          setCheckingAuth(false);
           setServersLoaded(true);
         }
       }
@@ -390,6 +395,8 @@ export function useMcpMenu({
   const enabledCount = servers.filter(
     (s) =>
       checked(s) &&
+      !s.all_chat_tools_off &&
+      !connectorNeedsSignIn(s, authState[s.id]) &&
       (decisionsUrl !== null || normalizeMcpUrl(s.url) !== "studio:decisions"),
   ).length;
   const active = usable && !paused && mcpEnabledForChat && enabledCount > 0;
@@ -491,28 +498,25 @@ export function useMcpMenu({
   }) => {
     const excluded = opts.existing ? !available(opts.existing.id) : !!(projectIds || assistantIds);
     const unknown = opts.existing?.use_oauth && !authState[opts.existing.id];
-    const signIn =
-      opts.existing?.use_oauth &&
-      (authState[opts.existing.id] === "signed_out" || authState[opts.existing.id] === "expired");
+    const waiting = unknown && checkingAuth;
+    const toolsOff = opts.existing?.all_chat_tools_off;
+    const signIn = opts.existing && connectorNeedsSignIn(opts.existing, authState[opts.existing.id]);
     return (
     <DropdownMenuItem
       key={opts.key}
-      disabled={excluded || !serversLoaded || pendingUrls.has(normalizeMcpUrl(opts.url))}
+      disabled={excluded || waiting || !serversLoaded || pendingUrls.has(normalizeMcpUrl(opts.url))}
       data-mcp-row={opts.existing?.id ?? opts.key}
       onSelect={(e) => {
         e.preventDefault();
         if (opts.existing) noteConnectorUse(opts.existing.id);
-        if (opts.existing && (unknown || !opts.existing.is_enabled)) {
+        const needsSetup = !opts.enabled && (signIn || toolsOff);
+        if (opts.existing && (unknown || !opts.existing.is_enabled || needsSetup)) {
           if (isRemoteServer(opts.existing)) {
-            openConnectors(opts.existing.id);
+            openConnectors(opts.existing.id, Boolean(opts.existing.is_enabled && signIn));
           } else {
             closeRef.current();
             openDialog(() => setDialogOpen(true));
           }
-          return;
-        }
-        if (signIn && opts.existing) {
-          openConnectors(opts.existing.id, true);
           return;
         }
         void toggleServer({
@@ -530,7 +534,7 @@ export function useMcpMenu({
           : undefined
       }
       className={
-        opts.enabled ? "relative text-primary font-medium" : "relative"
+        opts.enabled && !toolsOff ? "relative text-primary font-medium" : "relative"
       }
     >
       {opts.icon}
@@ -541,10 +545,17 @@ export function useMcpMenu({
       )}
       {excluded || unknown || (opts.existing && !opts.existing.is_enabled) ? (
         <span className="ml-auto text-xs text-muted-foreground">
-          {excluded ? "Outside this chat" : unknown ? t("desktopStartup.retry") : t("settings.mcp.status.off")}
+          {excluded ? "Outside this chat" : waiting ? t("common.loading") : unknown ? t("desktopStartup.retry") : t("settings.mcp.status.off")}
         </span>
       ) : signIn ? (
-        <span className="ml-auto shrink-0 text-xs text-muted-foreground">{t("settings.connectors.signIn")}</span>
+        <span className="ml-auto flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+          {opts.enabled ? t("settings.connectors.signedOut") : t("settings.connectors.signIn")}
+          {opts.enabled && <HugeiconsIcon icon={MenuTickIcon} strokeWidth={2} />}
+        </span>
+      ) : toolsOff ? (
+        <span className="ml-auto text-xs text-muted-foreground">
+          {t("settings.mcp.tools.title")} · {t("settings.mcp.status.off")}
+        </span>
       ) : opts.enabled ? (
         <HugeiconsIcon
           icon={MenuTickIcon}

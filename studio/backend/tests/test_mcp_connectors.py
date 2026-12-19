@@ -2051,6 +2051,39 @@ def test_telegram_bot_reads_recent_messages_and_replies_without_exposing_its_tok
     assert TELEGRAM_TOKEN not in caplog.text
 
 
+def test_dropbox_rejected_retry_requires_new_login(provider_api):
+    server = _provider_row("dropbox")
+    asyncio.run(_provider_login(server, provider_api))
+    provider_api.status = 401
+    assert "Reconnect" in _chat(server, "list_files")
+    assert _states()[server] == "signed_out"
+    assert mcp_client.get_cached_tools(server) is None
+    before = len(provider_api.requests)
+    assert "Sign in" in _chat(server, "list_files")
+    assert len(provider_api.requests) == before
+
+
+def test_late_dropbox_refusal_preserves_rotated_token(provider_api):
+    from core.inference import mcp_provider_auth
+
+    server = _provider_row("dropbox")
+    asyncio.run(_provider_login(server, provider_api))
+    url = mcp_connectors.DROPBOX_URL
+    oauth = _kwargs(server)
+    catalog = mcp_client.get_cached_tools(server)
+
+    async def rotate():
+        previous = await mcp_provider_auth.bearer(url, oauth)
+        current = await mcp_provider_auth.bearer(url, oauth, refused = previous)
+        assert current != previous
+        await mcp_provider_auth.bearer(url, oauth, refused = previous, final_refusal = True)
+        assert await mcp_provider_auth.bearer(url, oauth) == current
+
+    asyncio.run(rotate())
+    assert mcp_client.get_cached_tools(server) is catalog
+    assert _states()[server] == "signed_in"
+
+
 def test_dropbox_refused_permissions_and_revoked_access(provider_api):
     server = _provider_row("dropbox")
     provider_api.missing_scope = True
@@ -2248,6 +2281,94 @@ def test_pending_retry_does_not_replace_a_saved_account(studio, oauth_server):
     assert mcp_servers_db.get_server(existing)
 
 
+def test_token_conversion_waits_for_consent(studio, oauth_server):
+    row = _add(
+        display_name = "Work",
+        url = "https://work.example/mcp",
+        headers = {"Authorization": "Bearer demo"},
+    )
+    original = mcp_servers_db.get_server(row.id)
+    url = f"{oauth_server}/mcp"
+
+    async def convert():
+        payload = McpOAuthStart(
+            callback_url = CALLBACK, edits = McpServerUpdate(url = url, use_oauth = True)
+        )
+        flow = await routes.start_oauth_sign_in(row.id, payload, current_subject = "u")
+        assert flow["status"] == "waiting"
+        assert mcp_servers_db.get_server(row.id) == original
+        await routes.cancel_oauth_flow(flow["flow_id"], current_subject = "u")
+        assert mcp_servers_db.get_server(row.id) == original
+        flow = await routes.start_oauth_sign_in(row.id, payload, current_subject = "u")
+        assert (await _finish(flow, oauth_server, allow = False)).status == "failed"
+        assert mcp_servers_db.get_server(row.id) == original
+        flow = await routes.start_oauth_sign_in(row.id, payload, current_subject = "u")
+        assert (await _finish(flow, oauth_server)).status == "connected"
+
+    asyncio.run(convert())
+    saved = mcp_servers_db.get_server(row.id)
+    assert saved["url"] == url and saved["use_oauth"] and not saved["headers_json"]
+    assert _states()[row.id] == "signed_in"
+
+
+def test_sign_out_only_closes_the_matching_grant(studio, oauth_server):
+    url = f"{oauth_server}/mcp"
+    a, b = _create(url), _create(url)
+    for server in (a, b):
+        asyncio.run(_sign_in(server, oauth_server))
+    first, second = _kwargs(a), _kwargs(b)
+    try:
+        for oauth in (first, second):
+            assert "test-user" in mcp_client.call_tool_sync(
+                url, None, "whoami", {}, timeout = 15, use_oauth = True, scope = "chat", **oauth
+            )
+        key = mcp_client._session_key(url, None, "chat", second)
+        kept = mcp_client._mcp_sessions[key]
+        generation = mcp_client._mcp_close_generation
+        before = [generation(url, None, item["oauth_session"]) for item in (first, second)]
+        asyncio.run(routes.sign_out_mcp_server(a, current_subject = "u"))
+        assert mcp_client._mcp_sessions[key] is kept and not kept.closed.is_set()
+        assert generation(url, None, first["oauth_session"]) != before[0]
+        assert generation(url, None, second["oauth_session"]) == before[1]
+    finally:
+        mcp_client.close_mcp_sessions(url)
+
+
+def test_cancel_after_commit_keeps_selected_grant(studio, oauth_server, monkeypatch):
+    import threading
+
+    url = f"{oauth_server}/mcp"
+    server = _create(url)
+    asyncio.run(_sign_in(server, oauth_server))
+    old = _kwargs(server)
+    entered, resume = threading.Event(), threading.Event()
+
+    def hold_cleanup(*args, **kwargs):
+        entered.set()
+        resume.wait(10)
+
+    monkeypatch.setattr(routes, "close_mcp_sessions", hold_cleanup)
+
+    async def switch():
+        flow = await _start(server, fresh = True)
+        live = mcp_connectors.get_flow(flow["flow_id"])
+        mcp_connectors.complete_callback(
+            live, await asyncio.to_thread(_approve, flow["authorization_url"], oauth_server)
+        )
+        try:
+            assert await asyncio.to_thread(entered.wait, 10)
+            assert _kwargs(server)["oauth_session"] != old["oauth_session"]
+            await routes.cancel_oauth_flow(live.id, current_subject = "u")
+        finally:
+            resume.set()
+        await asyncio.wait_for(live.task, 10)
+        assert live.status == "connected"
+        assert await mcp_client.oauth_sign_in_state(url, **old) == "signed_out"
+
+    asyncio.run(switch())
+    assert "test-user" in _chat(server, "whoami")
+
+
 def test_oauth_edit_is_committed_only_on_success(provider_api):
     server = _provider_row("dropbox")
     asyncio.run(_provider_login(server, provider_api))
@@ -2279,6 +2400,51 @@ def test_oauth_edit_is_committed_only_on_success(provider_api):
     new = mcp_servers_db.get_server(server)
     assert new["oauth_client_id"] == "another" and new["oauth_session"] != old["oauth_session"]
     assert _states()[server] == "signed_in"
+
+
+def test_codex_oauth_overrides_reach_consent(studio, oauth_server, tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr(routes, "stdio_mcp_enabled", lambda: True)
+
+    registered = []
+    register = oauth2.create_client_registration_request
+
+    def capture_registration(*args, **kwargs):
+        request = register(*args, **kwargs)
+        registered.append(json.loads(request.content).get("scope"))
+        return request
+
+    monkeypatch.setattr(oauth2, "create_client_registration_request", capture_registration)
+    monkeypatch.setattr(oauth2, "get_client_metadata_scopes", lambda *args: "server.read")
+
+    def scan(scope, resource):
+        (tmp_path / "config.toml").write_text(
+            f'[mcp_servers.ledger]\nurl="{oauth_server}/mcp"\n'
+            f'scopes=["{scope}"]\noauth_resource="{resource}"\n'
+        )
+        rows = routes.scan_local_servers(current_subject = "u")["servers"]
+        return next(row["revision"] for row in rows if row["name"] == "ledger")
+
+    resource = "https://ledger.example"
+    first = scan("ledger.write", resource)
+    other = scan("ledger.read", resource + "/other")
+    revision = scan("ledger.read", resource)
+    assert revision not in (first, other)
+
+    async def bring():
+        payload = routes.McpLocalImportRequest(names = ["ledger"], source = "codex", revision = revision)
+        result = await routes.import_local_mcp_servers(payload, current_subject = "u")
+        server = result.created[0].id
+        flow = await _start(server)
+        params = parse_qs(urlsplit(flow["authorization_url"]).query)
+        assert params["scope"] == ["ledger.read"] and params["resource"] == [resource]
+        assert registered == ["ledger.read"]
+        assert (await _finish(flow, oauth_server)).status == "connected"
+        return server
+
+    server = asyncio.run(bring())
+    _update(server, url = "https://example.org/mcp")
+    assert not {"oauth_scopes", "oauth_resource"}.intersection(_kwargs(server))
 
 
 def test_local_discovery_scope_isolation_and_changed_entry(studio, tmp_path, monkeypatch):
@@ -2620,3 +2786,12 @@ def test_local_provider_matches_previously_saved_endpoint(studio, tmp_path, monk
     path.write_text(json.dumps({"mcpServers": entries}))
     cards = routes.list_local_mcp_servers(current_subject = "u")
     assert next(item for item in cards if item["name"] == "work")["replacement"]
+
+
+def test_resource_only_server_counts_its_reader_as_a_chat_tool(studio):
+    server_id = _create("https://server.example/mcp")
+    catalog = mcp_client.McpToolList()
+    catalog.resources = [{"uri": "notes://one", "name": "Notes"}]
+    mcp_client.cache_tools(server_id, catalog)
+    assert _update(server_id, disabled_tools = ["read_resource"]).all_chat_tools_off
+    assert not _update(server_id, disabled_tools = []).all_chat_tools_off
