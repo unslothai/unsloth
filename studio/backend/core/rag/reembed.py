@@ -147,9 +147,13 @@ def _reembed_document(job: _Job, doc: dict, model: str, vec_rowids: dict) -> boo
         stored = conn.execute(
             "SELECT stored_path FROM documents WHERE id=?", (doc["id"],)
         ).fetchone()
-        # One partition scan per scope and job, not per document: vec0 does not index chunk_id.
-        if doc["scope"] not in vec_rowids:
-            vec_rowids[doc["scope"]] = store.vec_rowids_by_document(conn, doc["scope"])
+        snapshot = vec_rowids.get(doc["scope"])
+        if snapshot is None:
+            snapshot = store.VectorRowidSnapshot(conn, doc["scope"])
+            vec_rowids[doc["scope"]] = snapshot
+        # A width change already proves absence. The swap rechecks this stamp under lock.
+        dropped = (doc["embedding_model"] or "").startswith(rag_db.VECTORS_DROPPED)
+        refresh = None if dropped else snapshot.refresh_epoch(conn, doc["id"])
     finally:
         conn.close()
     # Per document: an ST failure can hand the model to llama-server, whose tokenizer and limit differ.
@@ -170,6 +174,13 @@ def _reembed_document(job: _Job, doc: dict, model: str, vec_rowids: dict) -> boo
         raise _Stopped
     conn = rag_db.get_connection()
     try:
+        # Wait for a quiet encode before rebuilding an invalidated map. Otherwise
+        # a busy scope can incur both a full rebuild and a fallback on every swap.
+        if refresh is not None and refresh == snapshot.refresh_epoch(conn, doc["id"]):
+            snapshot = store.VectorRowidSnapshot(conn, doc["scope"])
+            vec_rowids[doc["scope"]] = snapshot
+        if job.stop.is_set() or account_is_retired():
+            raise _Stopped
         swapped = store.replace_document_vectors(
             conn,
             doc["id"],
@@ -178,7 +189,7 @@ def _reembed_document(job: _Job, doc: dict, model: str, vec_rowids: dict) -> boo
             vectors,
             identity,
             model,
-            vec_rowids[doc["scope"]],
+            snapshot,
         )
     finally:
         conn.close()
@@ -209,7 +220,7 @@ def _run(job: _Job) -> None:
 
     queue: collections.deque = collections.deque()
     scanned_for, scanned_at = None, 0.0
-    vec_rowids: dict[str, dict[str, list[int]]] = {}
+    vec_rowids: dict[str, store.VectorRowidSnapshot] = {}
     try:
         while True:
             if job.stop.is_set() or account_is_retired():

@@ -638,6 +638,32 @@ def _connection_moved(model_name: str, identity: str) -> bool:
     return connection_identity(model_name) != identity
 
 
+class VectorRowidSnapshot:
+    """One scope's complete rowid map. Only a current snapshot can prove absence."""
+
+    def __init__(self, conn: sqlite3.Connection, scope: str):
+        self.scope = scope
+        self.database = _db_file(conn)
+        # Read first: a writer racing the enumeration must invalidate this snapshot.
+        self.epoch = vec_cache.read_epoch(conn, scope)
+        self.by_document = vec_rowids_by_document(conn, scope)
+
+    def refresh_epoch(self, conn: sqlite3.Connection, document_id: str) -> tuple | None:
+        """Only an invalidated map missing this document needs a new proof of absence."""
+        if self.epoch is None and document_id not in self.by_document:
+            return vec_cache.read_epoch(conn, self.scope)
+        return None
+
+    def current(self, conn: sqlite3.Connection, scope: str) -> bool:
+        return (
+            self.epoch is not None
+            and self.scope == scope
+            and self.database != ""
+            and self.database == _db_file(conn)
+            and self.epoch == vec_cache.read_epoch(conn, scope)
+        )
+
+
 def replace_document_vectors(
     conn: sqlite3.Connection,
     document_id: str,
@@ -646,7 +672,7 @@ def replace_document_vectors(
     vectors,
     identity: str,
     model_name: str,
-    known_rowids: dict[str, list[int]] | None = None,
+    known_rowids: dict[str, list[int]] | VectorRowidSnapshot | None = None,
 ) -> bool:
     """Swap a document's vectors in place and stamp ``identity``, keeping its id and chunk ids.
 
@@ -655,8 +681,8 @@ def replace_document_vectors(
     connection server. A delete, a re-upload, another re-embed, a model switch or a connection moved
     to another server in between wins, and False is returned.
 
-    ``known_rowids`` (vec_rowids_by_document) spares the partition scan when its entry still holds
-    exactly this document's vectors, and takes the new rowids on a swap."""
+    A plain rowid map supplies hints only. A full snapshot can also rule out old vectors
+    while its epoch still matches under the write lock."""
     conn.execute("BEGIN IMMEDIATE")
     try:
         row = conn.execute(
@@ -682,8 +708,16 @@ def replace_document_vectors(
             return False
         scope = row["scope"]
         rag_db.ensure_vec(conn, len(vectors[0]), document_id)
-        if stale_model and stale_model.startswith(rag_db.VECTORS_DROPPED):
-            # ensure_vec marks only documents whose rows went with the old table.
+        snapshot = None
+        if isinstance(known_rowids, VectorRowidSnapshot):
+            if known_rowids.current(conn, scope):
+                snapshot = known_rowids
+            else:
+                known_rowids.epoch = None
+            known_rowids = known_rowids.by_document
+        if (stale_model and stale_model.startswith(rag_db.VECTORS_DROPPED)) or (
+            snapshot is not None and document_id not in snapshot.by_document
+        ):
             stale_rowids = []
         else:
             stale_rowids = _verified_vec_rowids(
@@ -711,6 +745,9 @@ def replace_document_vectors(
             for chunk_id, vector in zip(current, vectors)
         ]
         conn.execute("UPDATE documents SET embedding_model=? WHERE id=?", (identity, document_id))
+        # Capture our own epoch bump under the lock, publish only after commit. Never
+        # advance across another writer's changes to the rest of the partition.
+        next_epoch = vec_cache.read_epoch(conn, scope) if snapshot is not None else None
         conn.commit()
     except Exception:
         conn.rollback()
@@ -718,6 +755,8 @@ def replace_document_vectors(
     _remember_vec_rowids(conn, document_id, rowids)
     if known_rowids is not None:
         known_rowids[document_id] = rowids
+    if snapshot is not None:
+        snapshot.epoch = next_epoch
     return True
 
 
