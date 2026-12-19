@@ -2978,6 +2978,9 @@ def _amd_hardware_is_corroborated() -> bool:
     return _linux_amd_display_device_present()
 
 
+_FORCE_IGPU_NOTED = False
+
+
 def _forced_rocm_route_is_viable() -> bool:
     """Forced ROCm swap needs a wheel route (_gfx_has_a_wheel_route), not presence/rocminfo:
     runtime-less AMD cards get per-arch wheels on pure-AMD hosts; rocminfo differs beside NVIDIA."""
@@ -3004,6 +3007,20 @@ def _forced_rocm_route_is_viable() -> bool:
     if _target is not None:
         # Keyed on the SELECTED target: _miscomputing_arch_host needs every arch bad, a mask can pick one.
         if _target in _ROCM_MISCOMPUTING_GFX:
+            return False
+        # Forcing ROCm onto an iGPU would take CUDA torch off the NVIDIA card for it (#12248).
+        if (
+            _target in _SHADOWING_INTEGRATED_GFX
+            and not (os.environ.get("UNSLOTH_ROCM_GFX_ARCH") or "").strip()
+            and _nvidia_gpu_visible()
+        ):
+            global _FORCE_IGPU_NOTED
+            if not _FORCE_IGPU_NOTED:
+                _FORCE_IGPU_NOTED = True
+                _safe_print(
+                    f"   UNSLOTH_FORCE_ROCM_TORCH ignored: its AMD target is the integrated GPU "
+                    f"{_target}, so CUDA PyTorch stays for the NVIDIA GPU."
+                )
             return False
         # Below ROCm 6.0 no generic tag resolves; ask _ensure_rocm_torch's version-independent arms.
         _raw_ver = _detect_rocm_version()
@@ -3136,7 +3153,92 @@ def _generic_only_target_below_floor(gfx: "str | None", ver: "tuple[int, int] | 
     return ver is None or _generic_tag_lacks_kernels(gfx, ver)
 
 
+def _nvidia_smi_listing() -> str:
+    """`nvidia-smi -L` from the first candidate that lists a GPU, or ""."""
+    for _exe in _nvidia_smi_usable_candidates():
+        try:
+            _out = subprocess.run(
+                [_exe, "-L"],
+                stdout = subprocess.PIPE,
+                stderr = subprocess.DEVNULL,
+                text = True,
+                encoding = "utf-8",
+                errors = "replace",
+                timeout = 10,
+            ).stdout
+        except Exception:
+            continue
+        if re.search(r"(?m)^GPU \d+:", _out):
+            return _out
+    return ""
+
+
+def _nvidia_gpu_count() -> "int | None":
+    """Physical NVIDIA GPUs (nvidia-smi ignores CUDA_VISIBLE_DEVICES); None when nothing lists them."""
+    _n = len(re.findall(r"(?m)^GPU \d+:", _nvidia_smi_listing()))
+    if _n:
+        return _n
+    try:
+        _n = len(os.listdir("/proc/driver/nvidia/gpus"))
+    except OSError:
+        _n = 0
+    if _n:
+        return _n
+    # NVML rows are physical; CUDA driver rows already honour the mask, so they can't count.
+    _inv = _nvidia_library_inventory()
+    if _inv is not None and _inv.source == "nvml" and _inv.devices:
+        return len(_inv.devices)
+    return None
+
+
+def _nvidia_gpu_visible() -> bool:
+    """NVIDIA card usable and the leading CUDA_VISIBLE_DEVICES token names one: an in-range
+    ordinal, or a GPU-/MIG- UUID prefix one listed NVIDIA device matches. Anything else stays HIP's."""
+    if not _has_usable_nvidia_gpu():
+        return False
+    if "CUDA_VISIBLE_DEVICES" not in os.environ:
+        return True
+    _first = (os.environ.get("CUDA_VISIBLE_DEVICES") or "").split(",", 1)[0].strip().lower()
+    if _first.isdigit():
+        _count = _nvidia_gpu_count()
+        return _count is None or int(_first) < _count
+    if not _first.startswith(("gpu-", "mig-")):
+        return False
+    _uuids = [u.lower() for u in re.findall(r"UUID:\s*([^\s)]+)", _nvidia_smi_listing())]
+    _inv = _nvidia_library_inventory()
+    if _inv is not None and _inv.source == "nvml":
+        _uuids += [str(_row.get("uuid", "")).lower() for _row in _inv.devices]
+    # CUDA reads an abbreviation that matches several devices as selecting none.
+    return len({_u for _u in _uuids if _u and _u.startswith(_first)}) == 1
+
+
+@contextlib.contextmanager
+def _cvd_set_aside_for_nvidia():
+    """Forced ROCm beside a visible NVIDIA card: CUDA_VISIBLE_DEVICES is NVIDIA's mask (#12248)."""
+    _cvd = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if (
+        _cvd is None
+        or "HIP_VISIBLE_DEVICES" in os.environ
+        or not _rocm_torch_explicitly_requested()
+        or not _nvidia_gpu_visible()
+    ):
+        yield
+        return
+    del os.environ["CUDA_VISIBLE_DEVICES"]
+    try:
+        yield
+    finally:
+        os.environ["CUDA_VISIBLE_DEVICES"] = _cvd
+
+
 def _runtime_gfx_target(
+    inferred_linux_gfx: "str | None",
+) -> "tuple[str | None, list[str], str | None, list[str]]":
+    with _cvd_set_aside_for_nvidia():
+        return _runtime_gfx_target_for_masks(inferred_linux_gfx)
+
+
+def _runtime_gfx_target_for_masks(
     inferred_linux_gfx: "str | None",
 ) -> "tuple[str | None, list[str], str | None, list[str]]":
     """Return the selected gfx target, detected arches, corrected physical arch, and the
