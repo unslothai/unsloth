@@ -250,6 +250,7 @@ async function resetAllPrefs() {
     spellcheck: true,
     material: true,
     globalSystemPrompt: true,
+    keyboardShortcuts: true,
   });
   window.location.reload();
 }

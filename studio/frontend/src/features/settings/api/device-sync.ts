@@ -16,6 +16,7 @@ export type ClientPreferences = {
   spellcheck: boolean | null;
   translate: Record<string, unknown> | null;
   globalSystemPrompt: Record<string, unknown> | null;
+  keyboardShortcuts: Record<string, unknown> | null;
 };
 
 export type ClientPreferencesChanges = Partial<
