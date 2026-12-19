@@ -21,10 +21,13 @@ def _no_npm_registry_env(monkeypatch):
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _PRIMARY = mxc_runtime.PRIMARY_PIN
 _LEGACY = mxc_runtime.LEGACY_PIN
-_LEGACY_STILL_INSTALLED = mxc_runtime._legacy_still_installed
+_PREVIOUS = mxc_runtime.PREVIOUS_PIN
+_INSTALLED_PIN = mxc_runtime._installed_pin
 
 
-@pytest.mark.parametrize("pin", [_PRIMARY, _LEGACY], ids = ["primary", "legacy"])
+@pytest.mark.parametrize(
+    "pin", [_PRIMARY, _PREVIOUS, _LEGACY], ids = ["primary", "previous", "legacy"]
+)
 def test_each_pin_is_well_formed(pin):
     assert re.fullmatch(r"\d+\.\d+\.\d+", pin.version)
     assert re.fullmatch(r"[0-9a-f]{40}", pin.revision)
@@ -70,9 +73,13 @@ def _windows(
     monkeypatch.delenv(mxc_runtime.PIN_ENV, raising = False)
     monkeypatch.setattr(mxc_runtime.sys, "platform", "win32")
     monkeypatch.setattr(mxc_runtime, "_windows_release", lambda: release)
-    monkeypatch.setattr(mxc_runtime, "demoted_by_probe", lambda _release = None: bool(demoted))
+    monkeypatch.setattr(
+        mxc_runtime,
+        "demoted_versions",
+        lambda _release = None: frozenset({_PRIMARY.version} if demoted else ()),
+    )
     # Nothing installed unless a test puts files there: no runtime of the test host's own is seen.
-    monkeypatch.setattr(mxc_runtime, "_legacy_still_installed", lambda: False)
+    monkeypatch.setattr(mxc_runtime, "_installed_pin", lambda: None)
 
 
 @pytest.mark.parametrize(
@@ -114,7 +121,7 @@ def _managed_files(
     """Files of ``pin``'s sizes (sparse, never hashed) in a fresh managed folder."""
     monkeypatch.setattr(mxc_runtime, "_expected_architecture", lambda: architecture)
     monkeypatch.setattr(mxc_runtime, "_installed_package_root", lambda: tmp_path)
-    monkeypatch.setattr(mxc_runtime, "_legacy_still_installed", _LEGACY_STILL_INSTALLED)
+    monkeypatch.setattr(mxc_runtime, "_installed_pin", _INSTALLED_PIN)
     for kind, name in mxc_runtime._ARTIFACT_NAMES.items():
         if (architecture, kind) in pin.artifacts and (kind == "exec" or prep):
             with open(tmp_path / name, "wb") as handle:
@@ -148,6 +155,23 @@ def test_only_a_complete_mxc_1_0_1_install_is_kept(monkeypatch, tmp_path, instal
     assert mxc_runtime.selected_pin() is _PRIMARY
 
 
+@pytest.mark.parametrize("architecture", ["x86_64", "arm64"])
+def test_an_installed_older_rung_keeps_running_until_the_installer_replaces_it(
+    monkeypatch, tmp_path, architecture
+):
+    # Studio updated to a newer primary pin: the 1.1.0 already in place keeps working meanwhile.
+    _windows(monkeypatch, (1, 26200, 9999))
+    _managed_files(monkeypatch, tmp_path, _PREVIOUS, architecture = architecture, prep = False)
+    assert mxc_runtime.target_pin() is _PRIMARY
+    assert mxc_runtime.selected_pin() is _PREVIOUS
+
+
+def test_an_installed_rung_demoted_on_this_release_is_not_kept(monkeypatch, tmp_path):
+    _windows(monkeypatch, (1, 26200, 9999), demoted = True)
+    _managed_files(monkeypatch, tmp_path, _PRIMARY, prep = False)
+    assert mxc_runtime.selected_pin() is _PREVIOUS
+
+
 def test_a_forced_pin_ignores_what_is_installed(monkeypatch, tmp_path):
     _windows(monkeypatch, (1, 26200, 9999))
     _managed_files(monkeypatch, tmp_path, _LEGACY)
@@ -155,9 +179,42 @@ def test_a_forced_pin_ignores_what_is_installed(monkeypatch, tmp_path):
     assert mxc_runtime.selected_pin() is _PRIMARY
 
 
-def test_a_probe_demotion_moves_a_supported_looking_windows_to_the_legacy_pin(monkeypatch):
+def test_a_probe_demotion_moves_a_supported_looking_windows_down_the_ladder(monkeypatch):
     _windows(monkeypatch, (1, 29000, 1), demoted = True)
-    assert mxc_runtime.selected_pin() is _LEGACY
+    assert mxc_runtime.selected_pin() is _PREVIOUS
+
+
+def test_the_ladder_is_newest_first_and_ends_at_the_legacy_pin():
+    versions = [
+        tuple(int(part) for part in pin.version.split("."))
+        for pin in mxc_runtime.BASE_CONTAINER_PINS
+    ]
+    assert versions == sorted(versions, reverse = True)
+    assert mxc_runtime.BASE_CONTAINER_PINS[0] is _PRIMARY
+    assert mxc_runtime.PINS == (*mxc_runtime.BASE_CONTAINER_PINS, _LEGACY)
+    assert not any(pin.has_host_prep for pin in mxc_runtime.BASE_CONTAINER_PINS)
+
+
+@pytest.mark.parametrize(
+    ("demoted", "expected"),
+    [
+        ([], "primary"),
+        (["primary"], "previous"),
+        (["primary", "previous"], "legacy"),
+        (["previous"], "primary"),
+    ],
+)
+def test_each_rung_a_release_demoted_is_skipped(monkeypatch, tmp_path, demoted, expected):
+    pins = {"primary": _PRIMARY, "previous": _PREVIOUS, "legacy": _LEGACY}
+    monkeypatch.delenv(mxc_runtime.PIN_ENV, raising = False)
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    monkeypatch.setattr(mxc_runtime.sys, "platform", "win32")
+    monkeypatch.setattr(mxc_runtime, "_windows_release", lambda: (1, 26200, 9999))
+    if demoted:
+        mxc_runtime.record_probe_demotion(
+            "tier: None", versions = tuple(pins[name].version for name in demoted)
+        )
+    assert mxc_runtime.target_pin() is pins[expected]
 
 
 @pytest.mark.parametrize("version", [_PRIMARY.version, _LEGACY.version])
@@ -196,6 +253,8 @@ def test_a_fallback_recorded_on_an_unreadable_release_keeps_applying(monkeypatch
     monkeypatch.setattr(mxc_runtime, "_windows_release", lambda: None)
     assert mxc_runtime.selected_pin() is _PRIMARY
     mxc_runtime.record_probe_demotion("tier: None")
+    assert mxc_runtime.selected_pin() is _PREVIOUS
+    mxc_runtime.record_probe_demotion("tier: None", versions = (_PRIMARY.version, _PREVIOUS.version))
     assert mxc_runtime.selected_pin() is _LEGACY
 
 

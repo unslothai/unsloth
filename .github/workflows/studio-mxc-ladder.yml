@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+# Which Microsoft MXC release runs on each hosted Windows image, and which one Studio's installer picks.
+
+name: Studio MXC version ladder
+
+on:
+  pull_request:
+    paths:
+      - 'studio/install_mxc_prebuilt.py'
+      - 'studio/backend/core/inference/mxc_*.py'
+      - '.github/scripts/mxc_ladder.py'
+      - '.github/workflows/studio-mxc-ladder.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ladder:
+    name: MXC ladder (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-2025, windows-2025-vs2026, windows-2022, windows-11-arm, windows-11-vs2026-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install the backend modules' dependencies
+        shell: bash
+        run: python -m pip install structlog filelock psutil huggingface_hub httpx pydantic fastapi pyjwt
+
+      - name: Check out the base tree for the before arm
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base-tree
+          persist-credentials: false
+
+      - name: Before arm (base tree's own installer choice)
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'ladder_base'
+          python -u .github/scripts/mxc_ladder.py --repo base-tree --root $root --studio-only *>&1 | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'ladder_base.txt')
+          "BEFORE (base ${{ github.event.pull_request.base.sha }}):" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          Get-Content (Join-Path $env:RUNNER_TEMP 'ladder_base.txt') | Where-Object { $_ -like 'MXC_LADDER*' } | ForEach-Object { "    $_" } | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+
+      - name: Run the ladder
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'ladder'
+          python -u .github/scripts/mxc_ladder.py --repo . --root $root --allow-host-prep *>&1 | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'ladder.txt')
+          "AFTER (head):" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          Get-Content (Join-Path $env:RUNNER_TEMP 'ladder.txt') | Where-Object { $_ -like 'MXC_LADDER*' } | ForEach-Object { "    $_" } | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          if (-not (Test-Path (Join-Path $root 'ladder.json'))) { Write-Host '::error::no ladder.json'; exit 1 }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: mxc-ladder-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/ladder/ladder.json
+            ${{ runner.temp }}/ladder.txt
+            ${{ runner.temp }}/ladder_base/ladder.json
+            ${{ runner.temp }}/ladder_base.txt
