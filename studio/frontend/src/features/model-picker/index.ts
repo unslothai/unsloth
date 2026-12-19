@@ -166,3 +166,5 @@ export {
   nativeAudioCheckpointIsLoadable,
   taskForMediaPick,
 } from "./components/model-selector/audio-picker-policy";
+export { ChatTemplateEditorDialog } from "./components/chat-template-editor-dialog";
+export { useDefaultChatTemplate } from "./hooks/use-model-defaults";

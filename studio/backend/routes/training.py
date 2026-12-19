@@ -2287,6 +2287,7 @@ async def token_preview(
             "dataset_name": request.dataset_name,
             "format_type": request.format_type,
             "custom_format_mapping": request.custom_format_mapping,
+            "chat_template": request.chat_template,
             "raw_text": request.is_cpt or request.format_type == "raw",
             "is_cpt": request.is_cpt,
             # The trainer never masks audio models or DeepSeek OCR (it skips apply_completion_masking).

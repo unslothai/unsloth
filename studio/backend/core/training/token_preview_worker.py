@@ -202,6 +202,7 @@ def _format_rows(tokenizer, config: dict, rows: list) -> tuple[list, str, str | 
         tokenizer = tokenizer,
         is_vlm = False,
         format_type = config.get("format_type") or "auto",
+        chat_template = config.get("chat_template"),
         dataset_name = config.get("dataset_name"),
         custom_format_mapping = config.get("custom_format_mapping"),
         prefer_native_alpaca = True,
@@ -254,6 +255,7 @@ _FORMAT_KEYS = (
     "format_type",
     "dataset_name",
     "custom_format_mapping",
+    "chat_template",
 )
 _PLAIN_SCALARS = (str, int, float, bool, type(None))
 
@@ -318,7 +320,7 @@ def _preview(tokenizer, config: dict, request: dict) -> dict:
     model_name = config["model_name"]
     if request.get("text") and request.get("raw_text"):
         texts, final_format, dataset_template = _format_rows(
-            tokenizer, request, [{"text": request["text"]}]
+            copy.deepcopy(tokenizer), request, [{"text": request["text"]}]
         )
         first_text = texts[0]
     elif request.get("text") is not None:
@@ -336,9 +338,17 @@ def _preview(tokenizer, config: dict, request: dict) -> dict:
         )
         first_text = texts[0] if texts else None
         texts = _sample(texts, int(request.get("num_samples") or 3), request.get("seed") or 0)
-    if not getattr(tokenizer, "chat_template", None):
+    chat_template = request.get("chat_template")
+    if (isinstance(chat_template, str) and chat_template.strip()) or not getattr(
+        tokenizer, "chat_template", None
+    ):
         tokenizer = copy.deepcopy(tokenizer)
-    tokenizer = get_training_chat_template(tokenizer, model_name, final_format)
+    tokenizer = get_training_chat_template(
+        tokenizer,
+        model_name,
+        final_format,
+        chat_template,
+    )
 
     max_length = int(request.get("max_seq_length") or 2048)
     if final_format == PRETOKENIZED_FORMAT:

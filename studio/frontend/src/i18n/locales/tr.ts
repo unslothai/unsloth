@@ -5291,6 +5291,13 @@ export const tr = {
       targetFormat: "Hedef Biçim",
       targetFormatTooltip:
         "Eğitim verilerinizin biçimi. Otomatik algılama çoğu veri kümesinde işe yarar.",
+      chatTemplate: "Sohbet şablonu",
+      chatTemplateTooltip:
+        "Sohbet formatında eğitim için isteğe bağlı Jinja şablonu. Model veya veri kümesi varsayılanını kullanmak için boş bırakın.",
+      chatTemplateEdit: "Şablonu düzenle",
+      chatTemplateCustom: "Özel şablon",
+      chatTemplateEditorDescription:
+        "Bu eğitim çalıştırmasını biçimlendirmek için kullanılan sohbet şablonunu geçersiz kılar. Boş veya model varsayılanıyla aynı bir şablon kaydetmek geçersiz kılmayı temizler.",
       streamingInfoAriaLabel: "Veri kümesi akış bilgileri",
       streaming: {
         label: "Akışı etkinleştir",

@@ -3825,6 +3825,7 @@ class UnslothTrainer:
         prefer_native_alpaca: bool = False,
         grpo: Optional[dict] = None,
         preference: Optional[dict] = None,
+        chat_template: Optional[str] = None,
     ) -> Optional[tuple]:
         """hf_token must reach every load_dataset call; otherwise gated datasets read the ambient
         HF_TOKEN."""
@@ -4481,6 +4482,7 @@ class UnslothTrainer:
                 dataset_revision = dataset_revision,
                 custom_format_mapping = custom_format_mapping,
                 prefer_native_alpaca = prefer_native_alpaca,
+                chat_template = chat_template,
                 progress_callback = self._update_progress,
                 seed = max_train_rows_seed,
             )
@@ -4525,6 +4527,7 @@ class UnslothTrainer:
                     dataset_revision = dataset_revision,
                     custom_format_mapping = custom_format_mapping,
                     prefer_native_alpaca = prefer_native_alpaca,
+                    chat_template = chat_template,
                     seed = max_train_rows_seed,
                 )
                 if not eval_info.get("success", True):
@@ -5223,7 +5226,10 @@ class UnslothTrainer:
             # Without a labels column, "Train on responses only" can still mask prompts from input_ids.
             user_labels = pretokenized_mode and has_custom_labels(dataset["dataset"])
             self.tokenizer = get_training_chat_template(
-                self.tokenizer, self.model_name, dataset_final_format
+                self.tokenizer,
+                self.model_name,
+                dataset_final_format,
+                training_args.get("chat_template"),
             )
 
             data_collator = None
