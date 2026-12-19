@@ -244,9 +244,10 @@ def test_the_token_is_never_returned_or_logged(client, telegram, caplog):
     client.delete("/api/claw/telegram/pairing")
 
 
-def test_pairing_from_the_window_saves_the_owner(client, telegram):
+def test_pairing_from_the_window_saves_the_owner_even_past_a_webhook(client, telegram):
     from ._fake_telegram_api import OWNER_ID
 
+    telegram.webhook = True
     client.put("/api/claw/telegram/token", json = {"token": TOKEN})
     code = client.post("/api/claw/telegram/pairing").json()["code"]
     telegram.inject_text("/start 000000")

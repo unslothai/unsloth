@@ -50,6 +50,7 @@ class FakeTelegram:
         self.fail_next: dict[str, int] = {}
         self.refuse: dict[str, str] = {}  # method -> 400 description, once
         self.conflict = False
+        self.webhook = False
         self.server: Optional[ThreadingHTTPServer] = None
         self.thread: Optional[threading.Thread] = None
 
@@ -207,10 +208,19 @@ class FakeTelegram:
                 },
             }
         if method in ("deleteWebhook", "sendChatAction"):
+            if method == "deleteWebhook":
+                self.webhook = False
             if method == "sendChatAction":
                 self._record(method, params, {})
             return 200, {"ok": True, "result": True}
         if method == "getUpdates":
+            if self.webhook:
+                return 409, {
+                    "ok": False,
+                    "error_code": 409,
+                    "description": "Conflict: can't use getUpdates method while webhook is active;"
+                    " use deleteWebhook to delete the webhook first",
+                }
             if self.conflict:
                 return 409, {
                     "ok": False,

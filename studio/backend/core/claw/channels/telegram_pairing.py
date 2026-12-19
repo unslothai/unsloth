@@ -81,6 +81,11 @@ class PairingSession:
         offset: Optional[int] = None
         wrong = 0
         try:
+            try:
+                # Telegram refuses getUpdates (409) while a webhook is set, as `unsloth claw pair` knows.
+                await client.delete_webhook()
+            except Exception:
+                pass
             while self.state == "waiting":
                 left = self.expires_at / 1000 - time.time()
                 if left <= 0:
