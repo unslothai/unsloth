@@ -3483,6 +3483,49 @@ def test_a_failed_restore_keeps_the_install_and_downloads(tmp_path, monkeypatch)
     assert _cached_backends(install_dir) == ["llama.cpp.vulkan"]
 
 
+def test_a_busy_install_keeps_the_parked_build_for_the_retry(tmp_path, monkeypatch):
+    install_dir, cpu, vulkan, checksums, state = _backend_switch_harness(tmp_path, monkeypatch)
+    install_prebuilt(install_dir, "latest", "unslothai/llama.cpp", "")
+    parked = INSTALL_LLAMA_PREBUILT.backend_cache_slot(install_dir, "cpu")
+    assert parked.is_dir()
+
+    real_move = INSTALL_LLAMA_PREBUILT.move_install_dir_aside
+    busy = {"on": True}
+
+    def locked(src, dst, **kwargs):
+        if busy["on"] and Path(src) == install_dir:
+            raise OSError(errno.EBUSY, "Device or resource busy")
+        return real_move(src, dst, **kwargs)
+
+    monkeypatch.setattr(INSTALL_LLAMA_PREBUILT, "move_install_dir_aside", locked)
+    state["plans"] = [release_plan([cpu], checksums)]
+    # install_prebuilt reports a busy install as its busy exit code.
+    with pytest.raises(SystemExit) as busy_exit:
+        install_prebuilt(install_dir, "latest", "unslothai/llama.cpp", "")
+    assert busy_exit.value.code == INSTALL_LLAMA_PREBUILT.EXIT_BUSY
+    assert _installed_asset(install_dir) == vulkan.name
+    assert INSTALL_LLAMA_PREBUILT.load_prebuilt_metadata(parked)["asset"] == cpu.name
+
+    busy["on"] = False
+    install_prebuilt(install_dir, "latest", "unslothai/llama.cpp", "")
+    assert _installed_asset(install_dir) == cpu.name
+    assert state["downloads"] == [vulkan.name]
+
+
+def test_a_switch_carries_the_owner_marker_to_the_active_and_parked_builds(tmp_path, monkeypatch):
+    install_dir, cpu, vulkan, checksums, state = _backend_switch_harness(tmp_path, monkeypatch)
+    marker = INSTALL_LLAMA_PREBUILT.STUDIO_OWNED_MARKER
+    (install_dir / marker).touch()
+
+    install_prebuilt(install_dir, "latest", "unslothai/llama.cpp", "")
+    state["plans"] = [release_plan([cpu], checksums)]
+    install_prebuilt(install_dir, "latest", "unslothai/llama.cpp", "")
+
+    assert _installed_asset(install_dir) == cpu.name
+    assert (install_dir / marker).is_file()
+    assert (INSTALL_LLAMA_PREBUILT.backend_cache_slot(install_dir, "vulkan") / marker).is_file()
+
+
 def test_a_mounted_install_parks_inside_itself_and_restores_without_a_download(
     tmp_path, monkeypatch
 ):

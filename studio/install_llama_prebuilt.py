@@ -5341,7 +5341,14 @@ def parked_build_for_plan(
     return None
 
 
-def activate_install_tree(staging_dir: Path, install_dir: Path, host: HostInfo) -> None:
+def activate_install_tree(
+    staging_dir: Path,
+    install_dir: Path,
+    host: HostInfo,
+    *,
+    keep_unused_staging: bool = False,
+) -> None:
+    """``keep_unused_staging``: a parked build is not disposable, so keep it when activation never touched it."""
     if install_dir_needs_in_place_swap(install_dir):
         activate_install_tree_in_place(staging_dir, install_dir, host)
         return
@@ -5361,6 +5368,13 @@ def activate_install_tree(staging_dir: Path, install_dir: Path, host: HostInfo) 
         log(f"activating staged install {staging_dir} -> {install_dir}")
         activate_staged_dir(staging_dir, install_dir)
         log(f"activated staged install at {install_dir}")
+        # Downloaded trees lack the owner marker setup.sh wrote, and uninstall keeps unmarked trees.
+        if (
+            rollback_dir is not None
+            and (rollback_dir / STUDIO_OWNED_MARKER).is_file()
+            and not (install_dir / STUDIO_OWNED_MARKER).exists()
+        ):
+            (install_dir / STUDIO_OWNED_MARKER).touch()
         log(f"confirming activated install tree at {install_dir}")
         confirm_install_tree(install_dir, host)
         log(f"activated install tree confirmed at {install_dir}")
@@ -5523,7 +5537,8 @@ def activate_install_tree(staging_dir: Path, install_dir: Path, host: HostInfo) 
             log(f"removed {stale} install tree(s) left behind by earlier failed updates")
     finally:
         remove_tree(failed_dir)
-        remove_tree(staging_dir)
+        if not (keep_unused_staging and not moved_aside):
+            remove_tree(staging_dir)
         prune_install_staging_root(install_dir)
 
 
@@ -11490,7 +11505,7 @@ def install_prebuilt(
             if parked is not None:
                 log(f"restoring {parked.name} kept by an earlier backend switch; skipping download")
                 try:
-                    activate_install_tree(parked, install_dir, host)
+                    activate_install_tree(parked, install_dir, host, keep_unused_staging = True)
                 except PrebuiltFallback as exc:
                     # Activation already put the previous install back; a download is the fallback.
                     log(
