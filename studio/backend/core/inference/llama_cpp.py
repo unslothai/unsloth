@@ -13026,6 +13026,20 @@ _MOE_PIN_FOR_CACHE_ARCHS = frozenset({"gemma4"})
 # no drafter with the cache 54.5 / 54.8 / 53.4, 1502 tok/s; MTP with the cache 41.9 / 38.9 / 41.9 (the drafter
 # costs ~1 GB of cache, 86% -> 74% hits). Set to 0 to keep the drafter.
 _GEMMA_SPILL_MTP_CACHE_ENV = "UNSLOTH_GEMMA_SPILL_MTP_CACHE"
+# The gemma-4 rule above for the other spilled MoEs on the all_moe cache gate (_moe_cache_all_moe: NemoChonk,
+# Qwen3.8-Flash-Next, ...) whose Auto MTP drafter alone puts the resident expert share under that gate's floor
+# (_moe_cache_all_min_share), behind a link faster than _MOE_CACHE_WEAK_LINK_MAX_GBPS. On by default only where it
+# was measured (see _spill_mtp_cache_all_wanted); 1 opts every all_moe arch and VRAM class in, 0 turns it off.
+# NemoChonk-Nano-95B-A7B UD-Q4_K_XL, RTX 5070 Ti 16 GB, PCIe 4 x16: the MTP plan (4.24 GB reserve, 5.6% resident vs a
+# 6.7% floor) loads with no expert cache and computes the misses on the CPU. Dropping the drafter for a 4.2 GB cache
+# at the same 291,328 context: d0 22.8 -> 46.4, chat 26.6 -> 44.8, 16K 22.6 -> 46.1 tok/s, 8K / 32K prefill
+# 456 -> 1206 / 414 -> 1208 tok/s (A/A within 1.2%). Behind PCIe 3 x8 (RTX 5060 Ti) the cache plan decoded 20 vs
+# 22-24 tok/s, so a weak link keeps the drafter.
+_SPILL_MTP_CACHE_ALL_ENV = "UNSLOTH_SPILL_MTP_CACHE_ALL"
+_SPILL_MTP_CACHE_DEFAULT_ARCHS = frozenset({"nemochonk"})
+# 16 GB class (RTX 5070 Ti reports 16303 MiB). 12 GB loses context to the trade and 24 / 32 GB keep the cache beside
+# the drafter, so neither is on by default.
+_SPILL_MTP_CACHE_DEFAULT_VRAM_MIB = (15872, 17408)
 
 
 def _drafter_alone_blocks_cache(
@@ -13039,6 +13053,40 @@ def _drafter_alone_blocks_cache(
         < _MOE_CACHE_MIN_RESIDENT_SHARE
         <= share_without
         <= _MOE_CACHE_MAX_RESIDENT_SHARE
+    )
+
+
+def _spill_mtp_cache_all_wanted(
+    architecture: Optional[str],
+    detected_gpus,
+    total_by_idx: Optional[Mapping[int, float]],
+    env: Optional[Mapping[str, str]] = None,
+) -> bool:
+    """Whether the all_moe drafter/cache trade may run: always with the switch on, never with it off, and on Auto
+    only for a measured arch on one CUDA card of the 16 GB class (see _SPILL_MTP_CACHE_ALL_ENV)."""
+    switch = _moe_switch(_SPILL_MTP_CACHE_ALL_ENV, env)
+    if switch != "auto":
+        return switch == "on"
+    if architecture not in _SPILL_MTP_CACHE_DEFAULT_ARCHS or len(detected_gpus or ()) != 1:
+        return False
+    total = (total_by_idx or {}).get(detected_gpus[0][0]) or 0
+    lo, hi = _SPILL_MTP_CACHE_DEFAULT_VRAM_MIB
+    return lo <= total <= hi
+
+
+def _drafter_alone_blocks_all_moe_cache(
+    share_with: Optional[float],
+    share_without: Optional[float],
+    min_share: float,
+    link_gbps: Optional[float],
+) -> bool:
+    """The all_moe twin of _drafter_alone_blocks_cache (see _SPILL_MTP_CACHE_ALL_ENV); an unknown link keeps the drafter."""
+    return (
+        share_with is not None
+        and share_without is not None
+        and share_with < min_share <= share_without < _MOE_CACHE_ALL_MAX_RESIDENT_SHARE
+        and link_gbps is not None
+        and link_gbps > _MOE_CACHE_WEAK_LINK_MAX_GBPS
     )
 
 
@@ -20058,6 +20106,17 @@ class LlamaCppBackend:
             except (IndexError, KeyError, ValueError):
                 continue
         return links
+
+    @classmethod
+    def _planned_gpus_host_link(cls, detected_gpus) -> Optional[float]:
+        """Slowest host link (GB/s) among the planned cards, not the host's fastest; None when any is unreadable."""
+        if cls._GPU_IDS_ARE_PCI_INDICES is not True or not detected_gpus:
+            return None
+        links = cls._nvidia_host_links()
+        ids = [g[0] for g in detected_gpus]
+        if any(i not in links for i in ids):
+            return None
+        return min(links[i] for i in ids)
 
     @classmethod
     def _spill_cache_share_cuda(cls, gpu_ids) -> float:
@@ -42411,8 +42470,23 @@ class LlamaCppBackend:
                         and not explicit_ctx
                         and not extra_args
                         and self.n_moe_layers > 0
-                        and getattr(self, "_architecture", None) in _MOE_PIN_FOR_CACHE_ARCHS
-                        and _moe_switch(_GEMMA_SPILL_MTP_CACHE_ENV) != "off"
+                        and (
+                            (
+                                getattr(self, "_architecture", None) in _MOE_PIN_FOR_CACHE_ARCHS
+                                and _moe_switch(_GEMMA_SPILL_MTP_CACHE_ENV) != "off"
+                            )
+                            or (
+                                _spill_mtp_cache_all_wanted(
+                                    getattr(self, "_architecture", None),
+                                    _detected_gpus,
+                                    total_by_idx,
+                                )
+                                and _engaged_is_mtp
+                                and getattr(self, "_architecture", None)
+                                not in _MOE_PIN_FOR_CACHE_ARCHS
+                                and self._moe_cache_all_moe(model_path)
+                            )
+                        )
                         and _moe_switch(_MOE_CACHE_ENV) == "auto"
                         # An mmap / mlock / dio load never gets the cache, so the drafter would buy nothing.
                         and _spill_cache_cap_load_ok(load_mode, extra_args, os.environ)
@@ -42441,7 +42515,34 @@ class LlamaCppBackend:
                         model_size_fit -= self._MTP_DRAFT_COMPUTE_BYTES
                         _soft_overhead -= self._MTP_DRAFT_COMPUTE_BYTES
                         _gm_without = _moe_resident_share_now()
-                        if _drafter_alone_blocks_cache(_gm_with, _gm_without):
+                        _gm_all_moe = (
+                            getattr(self, "_architecture", None) not in _MOE_PIN_FOR_CACHE_ARCHS
+                        )
+                        if _gm_all_moe:
+                            _gm_floor = self._moe_cache_all_min_share(model_path)
+                            _gm_link = self._planned_gpus_host_link(_detected_gpus)
+                            _gm_blocks = _drafter_alone_blocks_all_moe_cache(
+                                _gm_with, _gm_without, _gm_floor, _gm_link
+                            )
+                        else:
+                            _gm_blocks = _drafter_alone_blocks_cache(_gm_with, _gm_without)
+                        if _gm_blocks and _gm_all_moe:
+                            _gemma_mtp_dropped_for_cache = True
+                            _mtp_reserves_gpu = False
+                            _mtp_kv_unsized = False
+                            _mtp_gpu_bytes_remain = False
+                            logger.info(
+                                "Auto: the MTP drafter would keep the GPU's share of the routed experts at "
+                                "%.1f%%, under the %.1f%% the expert cache needs (%.1f%% without it, "
+                                "%.0f GB/s host link), so it is dropped for --moe-cache-mib. Choose MTP in the "
+                                "Speculative Decoding dropdown to force it (%s=0 keeps it).",
+                                100 * _gm_with,
+                                100 * _gm_floor,
+                                100 * _gm_without,
+                                _gm_link,
+                                _SPILL_MTP_CACHE_ALL_ENV,
+                            )
+                        elif _gm_blocks:
                             _gemma_mtp_dropped_for_cache = True
                             _mtp_reserves_gpu = False
                             _mtp_kv_unsized = False
