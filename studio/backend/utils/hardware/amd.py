@@ -299,35 +299,37 @@ def _has_real_metrics(metrics: dict[str, Any]) -> bool:
     return any(value is not None for value in metrics.values())
 
 
+def _envelope_rows(data: Any) -> Optional[list]:
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        for key in ("gpu_data", "gpus", "gpu"):
+            value = data.get(key)
+            if isinstance(value, list):
+                return value
+    return None
+
+
 def get_physical_gpu_count() -> Optional[int]:
     """Return physical AMD GPU count via amd-smi, or None on failure."""
     data = _run_amd_smi("list")
     if data is None:
         return None
-    if isinstance(data, list):
-        return len(data)
-    # Some versions return a dict with a "gpu"/"gpus" key; guard with isinstance so a malformed scalar/string response can't raise AttributeError.
-    if not isinstance(data, dict):
-        return None
-    gpus = data.get("gpu", data.get("gpus", []))
-    if isinstance(gpus, list):
-        return len(gpus)
+    rows = _envelope_rows(data)
+    if rows is not None:
+        count = sum(isinstance(row, dict) for row in rows)
+        return count if count or not rows else None
+    if isinstance(data, dict) and any(
+        key in data and _parse_numeric(data[key]) is not None for key in ("gpu", "gpu_id", "id")
+    ):
+        return 1
     return None
 
 
 def _gpu_entries(data: Any) -> list[tuple[int, dict]]:
     """(physical gpu id, gpu dict) pairs from any amd-smi envelope shape: a JSON array, a dict under "gpu_data"/"gpus"/"gpu", or a guarded scalar/string fallback. The id is amd-smi's own, falling back to the enumeration index when it is missing or unparseable. An envelope key only counts when its value is really a list: a single-GPU response is a bare dict carrying its own numeric ``"gpu"`` id (the shape ``get_primary_gpu_utilization`` also handles), and reading that key as the envelope yields the id itself, so enumerating an int raises TypeError instead of falling back to treating the dict as the one entry."""
-    if isinstance(data, dict):
-        gpu_list: Any = [data]
-        for _key in ("gpu_data", "gpus", "gpu"):
-            _value = data.get(_key)
-            if isinstance(_value, list):
-                gpu_list = _value
-                break
-    elif isinstance(data, list):
-        gpu_list = data
-    else:
-        gpu_list = [data]
+    rows = _envelope_rows(data)
+    gpu_list: Any = rows if rows is not None else [data]
 
     entries: list[tuple[int, dict]] = []
     for fallback_idx, gpu_data in enumerate(gpu_list):
