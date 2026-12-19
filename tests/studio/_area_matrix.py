@@ -17,14 +17,11 @@ Per window: elements restyled and layout objects (deterministic counts), style /
 the renderer's main thread, the longest main-thread task, and the CPU time of every browser thread
 (main, compositor, raster, GPU/viz), which is where glass (backdrop-filter, blurred shadows) costs.
 
-Three checks:
   (a) length: an area's elements restyled or layout objects at LONG turns over SHORT turns above
       LENGTH_RATIO (healthy: 1x; restyling the thread on open: ~LONG/SHORT x).
   (b) appearance: an area's CPU, or elements restyled, in a mode over the same area in the default
       appearance above MAX_RATIO (settings that exist only on glass compare with plain glass).
-  (c) ambient: while idle or with a reply pending (areas idle / wait), every running endless animation
-      must be stepped (steps()), or it redraws at the display rate and re-blurs any glass over it (#24446).
-      The liquid-3d+desktop-frame mode puts the Desktop's title-bar glass frame on the page for (b).
+  (c) ambient: while idle or with a reply pending, every endless animation must use steps() (#24446).
 A failure is measured again on fresh pages before the verdict, and names the area, the mode, the
 counters and the threads; for (b) the worst one is re-run with backdrop-filter, box-shadow and
 filter switched off to name the property responsible.
@@ -142,7 +139,7 @@ def modes(materials: list[str], lens_modes: list[str]) -> list[dict]:
                 {"name": f"{GLASS}+lens-{lens}", "base": GLASS, "set": {**on_glass, "lens": lens}}
             )
     out.append({"name": f"{GLASS}+menus-off", "base": GLASS, "set": {**on_glass, "menus": False}})
-    # The Desktop (Tauri, Windows and Linux) pins its glass to a full-window title-bar frame (#24446).
+    # The Desktop pins its glass to a full-window title-bar frame (#24446).
     out.append(
         {"name": f"{GLASS}+desktop-frame", "base": GLASS, "set": {**on_glass, "frame": True}}
     )
@@ -220,12 +217,9 @@ def known_limits(text: str) -> dict[tuple[str, str], float]:
 # --- areas ---------------------------------------------------------------------------------------
 # name: {open, ready, close, gone, setup, teardown, covers}
 #   actions: ("key", chord) | ("click", css) | ("rclick", css) | ("hover", css) | ("js", expr) | ("type", text)
-#            | ("compose", text) the composer holds text (inserted at once) | ("send", text) sent, reply pending
-#            | ("rest", ms) nothing for ms
 #            | ("scroll", where) | ("tabs", None) | None ; chords use Mod for Meta on macOS, Control elsewhere
 #   ready / gone: ("overlay",) a new visible dialog/menu/listbox | ("overlay_gone",) | ("sel", css) | ("gone", css)
 #                 | ("settle",) wait only | ("streamed", text) a streamed reply ended with text
-#                 | ("hold", ms) nothing happens for ms | ("pending", ms) a reply is pending (no token yet) for ms
 #   setup / teardown run outside the measured window; covers: trigger keys (see trigger_key) it measures.
 # "last|css": inside the last assistant message; "js|expr": an expression returning the element.
 # Fixed frames at a fixed cadence, answered in-page, so every run renders the same tokens on the same clock.
@@ -283,16 +277,11 @@ def stream_frames() -> list[dict]:
 
 
 STREAM_TIMEOUT_MS = 30_000
-# Ambient cost: what the page draws on its own, idle and while a reply is pending (#24446). Interaction areas
-# never see it, since glass-motion drops the blur during them.
 AMBIENT_MS = int(os.environ.get("LONG_THREAD_AREAS_AMBIENT_MS", "2000"))
-# The shim answers this prompt with headers and no token until the request is aborted.
 WAIT_PROMPT = "Take your time before answering."
 PENDING = """() => !!document.querySelector('.aui-composer-cancel') && window.__gatePending > 0"""
-# An endless animation redraws at the display rate (120 Hz on the reporter's screen), and under a glass
-# surface every redraw re-blurs it. Ambient ones must be stepped: steps(30) per turn is ~30 redraws/s.
 AMBIENT_ALLOWED: dict[str, str] = {
-    # Runs only with motion turned on (+motion modes); stepping it would visibly change the sweep.
+    # Stepping it would visibly change the sweep.
     "generating-glint": "the Working... shimmer, only when the user turns motion on",
 }
 AMBIENT_AUDIT = """() => document.getAnimations().filter((a) => a.playState === 'running').flatMap((a) => {
@@ -360,7 +349,6 @@ STREAM_SHIM = (
 })"""
 ).replace("__WAIT__", json.dumps(WAIT_PROMPT))
 
-# What useAppLayout sets on a pinned sidebar under a custom title bar; the app keeps it once set.
 DESKTOP_FRAME = """() => { const c = document.querySelector('[data-slot="sidebar-container"]'); if (!c) return false;
   document.documentElement.style.setProperty('--studio-custom-titlebar-height', '34px');
   c.setAttribute('data-windows-glass-frame', 'true'); return true; }"""
@@ -1294,7 +1282,6 @@ class Page:
             page.wait_for_timeout(arg)
             return True
         if kind == "send":
-            # Sent outside the window, so the window holds the pending reply and none of the send.
             page.click(".aui-composer-input", timeout = 3_000)
             page.keyboard.insert_text(arg)
             page.keyboard.press("Enter")
