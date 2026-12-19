@@ -9,7 +9,7 @@ import {
 } from "../api/mcp-access";
 import { McpToolsDialog } from "./mcp-tools-dialog";
 
-/** The Settings > Agents tool list, opened from elsewhere. The chat's Unsloth server honors the same list. */
+/** Settings > Agents' tool list; the chat's Unsloth server honors it too. */
 export function StudioMcpToolsDialog({
   open,
   onOpenChange,
@@ -51,7 +51,6 @@ export function StudioMcpToolsDialog({
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
-      // A rejected update leaves the server's list unknown.
       const next = await loadMcpAccess().catch(() => null);
       if (next && request === saveRequest.current) {
         setTools(next.tools);
