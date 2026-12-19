@@ -6,7 +6,8 @@
 With ``prefix_seg_info`` present, each wrapped attention module's interface lookup is pointed at
 the shared-prefix flex kernel for that call; HF still computes q / k / v. The wrapper raises if the
 kernel was not reached, so callers fall back instead of leaking across suffixes. MoE families are on
-by default for 4-bit loads on NVIDIA CUDA only (``UNSLOTH_GRPO_PREFIX_GROUPER_MOE=0`` / ``=1`` forces off / on).
+by default for 4-bit and 16-bit loads on NVIDIA CUDA only (``UNSLOTH_GRPO_PREFIX_GROUPER_MOE=0`` / ``=1`` forces
+off / on).
 """
 
 from __future__ import annotations
@@ -30,9 +31,11 @@ _ORIGINAL = "_unsloth_pg_hf_original_forward"
 GDN_ENV = "UNSLOTH_GRPO_PREFIX_GROUPER_GDN"
 LFM2_ENV = "UNSLOTH_GRPO_PREFIX_GROUPER_LFM2"
 
-# MoE families (Qwen3-MoE). Unset: on for 4-bit (bitsandbytes) loads on NVIDIA CUDA, where the GRPO step got
-# faster and the peak lower on Qwen3-30B-A3B layer shapes. 16-bit loads keep it off: there the whole-run peak
-# measured +0.157 GiB over the packed path. ROCm and other devices keep it off until measured there.
+# MoE families (Qwen3-MoE). Unset: on for 4-bit (bitsandbytes) and unquantized 16-bit loads on NVIDIA CUDA, where
+# the GRPO step got faster and the peak lower on Qwen3-30B-A3B layer shapes. 16-bit needs an unsloth_zoo whose
+# PrefixGrouper forward replays the expert GEMMs (keep_base_suspended): without it, the eager PG layers keep every
+# layer's 16-bit expert outputs until backward, +0.16 GiB over the packed path. 8-bit, FP8 and other quantized loads,
+# ROCm and other devices keep it off until measured there.
 # UNSLOTH_GRPO_PREFIX_GROUPER_MOE=0 turns it off everywhere, =1 turns it on for any load and device.
 MOE_ENV = "UNSLOTH_GRPO_PREFIX_GROUPER_MOE"
 # Set once every decoder layer routes prefix_seg_info; lifts the GRPO gates' MoE exclusion.
@@ -56,11 +59,25 @@ def _loaded_in_4bit(config) -> bool:
     return bool(getattr(qc, "load_in_4bit", False))
 
 
+def _zoo_replays_16bit_experts() -> bool:
+    try:
+        from unsloth_zoo.temporary_patches.moe_gc_keep_base import keep_base_suspended  # noqa: F401
+    except Exception:
+        return False
+    return True
+
+
+def _default_load(config) -> bool:
+    if _loaded_in_4bit(config):
+        return True
+    return getattr(config, "quantization_config", None) is None and _zoo_replays_16bit_experts()
+
+
 def moe_opt_in(config = None) -> bool:
-    """MoE gate. Unset: NVIDIA CUDA with a 4-bit load (``config`` given); explicit 0 / 1 always win."""
+    """MoE gate. Unset: NVIDIA CUDA with a 4-bit or unquantized load (``config`` given); explicit 0 / 1 always win."""
     raw = os.environ.get(MOE_ENV, "").strip().lower()
     if raw == "":
-        return _moe_default_on() and config is not None and _loaded_in_4bit(config)
+        return _moe_default_on() and config is not None and _default_load(config)
     return raw not in ("0", "false", "no", "off")
 
 
@@ -540,7 +557,11 @@ def _gdn_tree_ready(
     if any(getattr(m, "_unsloth_varlen_wrapped", False) and not _gdn_kwargs_mode(m) for m in gdns):
         return False
     try:
-        from ..models.rl import _patch_tree_recurrent_namespace, _tree_gdn_plan
+        from ..models.rl import (
+            _patch_tree_recurrent_namespace,
+            _tree_gdn_plan,
+            record_tree_namespace_patch,
+        )
     except Exception:
         return False
     families = (_GDN_OP_NAMES, _GDN_OP_NAMES[:1]) if ples else (_GDN_OP_NAMES,)
@@ -563,6 +584,7 @@ def _gdn_tree_ready(
                 if callable(alias.get(name)) and not getattr(
                     alias[name], "_unsloth_tree_recurrent", False
                 ):
+                    record_tree_namespace_patch(alias, name, alias[name], space[name])
                     alias[name] = space[name]
     return True
 

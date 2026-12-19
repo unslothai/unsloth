@@ -710,6 +710,8 @@ def _batchable(request: TrainingStartRequest) -> bool:
         and not (request.use_dora or request.use_loftq or request.use_pissa)
         # The shared multi-LoRA trainer builds one optimizer at learning_rate for every adapter.
         and request.loraplus_lr_ratio is None
+        # The shared multi-LoRA trainer is supervised; a GRPO run trains on its own.
+        and request.rl_method is None
         and request.lora_base_precision == "default"
         and request.qat_scheme is None
         and request.full_finetuning_precision == "default"
@@ -724,6 +726,9 @@ def _batchable(request: TrainingStartRequest) -> bool:
             or request.nvtx_ranges
             or request.fp8_experts_keep_sm80
         )
+        # The shared multi-LoRA trainer has no label smoothing, NEFTune or CUDA graph switch.
+        and not (request.label_smoothing_factor or request.neftune_noise_alpha)
+        and request.block_cuda_graphs == "auto"
         and not (
             request.is_dataset_image
             or request.is_dataset_audio

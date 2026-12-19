@@ -67,6 +67,46 @@ def _trainable_token_row_ids(model):
     return ids
 
 
+def _lr_group_presence(model):
+    """(any trainable LoRA B outside the embeddings, any trainable embedding parameter) on the whole model, by the
+    rules UnslothTrainer.create_optimizer groups with. Pipeline parallel checks this once before the split, on
+    every rank alike, so each stage can then group only what it holds."""
+    getter_ids = set()
+    owners = (
+        model,
+        getattr(model, "module", None),
+        getattr(getattr(model, "base_model", None), "model", None),
+    )
+    for owner in owners:
+        if owner is None:
+            continue
+        modules = [getattr(owner, "lm_head", None)]
+        for getter in ("get_input_embeddings", "get_output_embeddings"):
+            try:
+                modules.append(getattr(owner, getter)())
+            except Exception:
+                continue
+        for module in modules:
+            weight = getattr(module, "weight", None) if _token_rows(module) is None else None
+            if weight is not None:
+                getter_ids.add(id(weight))
+    embedding_ids = (
+        getter_ids
+        | _embedding_module_weight_ids(model)
+        | _trainable_token_row_ids(model)
+        | _input_embedding_lora_ids(model)
+    )
+    has_lora_b = has_embedding = False
+    for name, param in model.named_parameters():
+        if not param.requires_grad:
+            continue
+        if id(param) in embedding_ids or name.endswith("modules_to_save.default.weight"):
+            has_embedding = True
+        elif ".lora_B." in name:
+            has_lora_b = True
+    return has_lora_b, has_embedding
+
+
 def _group_layout(groups):
     return (
         [param for group in groups for param in group["params"]],

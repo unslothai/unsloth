@@ -136,9 +136,12 @@ function ImportResultList({ imported, failed }: SkillImportResult): ReactElement
 export function ChatSkillsDialog({
   open,
   onOpenChange,
+  startNew = false,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** Opens straight on the New skill form. */
+  startNew?: boolean;
 }): ReactElement {
   const t = useT();
   const { skills, loading, error } = useSkillsCatalog();
@@ -179,6 +182,12 @@ export function ChatSkillsDialog({
   useEffect(() => {
     if (open) void listSkills(true).catch(() => undefined);
   }, [open]);
+  useEffect(() => {
+    if (!open || !startNew) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- opening on the New form is a one-shot request
+    setDraft(null);
+    setView({ kind: "new" });
+  }, [open, startNew]);
 
   const sourceLabel = (source: SkillRecord["source"]) =>
     source === "agents"

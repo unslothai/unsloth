@@ -470,6 +470,30 @@ def test_gradients_are_clipped_per_member_every_step(monkeypatch, tmp_path):
     assert b == pytest.approx([float(n[1]) for _, n in seen])
 
 
+def test_max_grad_norm_zero_turns_batched_clipping_off(monkeypatch, tmp_path):
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    clipped, measured = [], []
+    real_norm = ml.per_adapter_grad_norm
+
+    def norm_spy(model, *a, **k):
+        norms = real_norm(model, *a, **k)
+        measured.append(norms)
+        return torch.full_like(norms, float("inf"))
+
+    real_clip = ml.clip_grad_norm_per_adapter_
+
+    def clip_spy(*a, **k):
+        clipped.append(a)
+        return real_clip(*a, **k)
+
+    monkeypatch.setattr(ml, "clip_grad_norm_per_adapter_", clip_spy)
+    monkeypatch.setattr(ml, "per_adapter_grad_norm", norm_spy)
+    events, base, _ = _run(monkeypatch, MEMBERS[:2], max_grad_norm = 0.0)
+    assert measured and not clipped
+    for p in base.parameters():
+        assert torch.isfinite(p).all()
+
+
 def test_each_member_keeps_its_own_weight_decay_and_warmup(monkeypatch, tmp_path):
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     members = [

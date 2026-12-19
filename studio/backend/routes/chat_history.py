@@ -153,6 +153,7 @@ class ChatThreadSettings(BaseModel):
     # Reject NaN: it would be stored as a token strict readers can't parse.
     model_config = ConfigDict(extra = "forbid", allow_inf_nan = False)
 
+    codexFastMode: Optional[bool] = None
     reasoningEnabled: Optional[bool] = None
     reasoningEffort: Optional[
         Literal["none", "minimal", "low", "medium", "high", "max", "xhigh"]
@@ -165,6 +166,7 @@ class ChatThreadSettings(BaseModel):
     deepResearchEnabled: Optional[bool] = None
     artifactsEnabled: Optional[bool] = None
     mcpEnabledForChat: Optional[bool] = None
+    mcpChatServerIds: Optional[list[str]] = None
     # Never "full": Full access granted to this chat is the separate flag below.
     permissionMode: Optional[Literal["ask", "auto", "off"]] = None
     fullAccess: Optional[bool] = None

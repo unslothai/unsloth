@@ -23,6 +23,8 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
+from real_accelerator import has_real_cuda  # noqa: E402  tests/_shared, on sys.path via tests/conftest.py
+
 _ROOT = pathlib.Path(__file__).resolve().parents[1]
 _UTILS = _ROOT / "unsloth" / "models" / "_utils.py"
 _RL = _ROOT / "unsloth" / "models" / "rl.py"
@@ -145,7 +147,7 @@ def test_wired_into_compute_loss_and_rl_trainers():
     assert f"    {_NAME}(self)\\n" in _RL.read_text(encoding = "utf-8")
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a CUDA GradScaler")
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA GradScaler")
 def test_cuda_judges_one_update_late_without_a_host_sync():
     watch, log = _load()
     scaler = torch.amp.GradScaler("cuda")

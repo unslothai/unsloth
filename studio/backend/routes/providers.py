@@ -250,6 +250,7 @@ def _provider_response(row: dict, *, hide_headers: bool = False) -> ProviderResp
         manual_models = row.get("manual_models") or [],
         max_output_tokens = row.get("max_output_tokens"),
         auto_compact_tokens = row.get("auto_compact_tokens"),
+        first_token_timeout_minutes = row.get("first_token_timeout_minutes"),
         auto_compact_percent = row.get("auto_compact_percent"),
         auto_compact_percent_by_model = row.get("auto_compact_percent_by_model") or {},
         compaction_mode = (
@@ -505,6 +506,7 @@ async def create_provider_config(
             shared = payload.shared,
             request_usage = payload.request_usage,
             auto_compact_tokens = payload.auto_compact_tokens,
+            first_token_timeout_minutes = payload.first_token_timeout_minutes,
             compaction_mode = payload.compaction_mode,
             auto_compact_percent = payload.auto_compact_percent,
             auto_compact_percent_by_model = payload.auto_compact_percent_by_model,
@@ -610,6 +612,7 @@ async def update_provider_config(
         "manual_models",
         "max_output_tokens",
         "auto_compact_tokens",
+        "first_token_timeout_minutes",
         "auto_compact_percent",
         "auto_compact_percent_by_model",
         "compaction_mode",
@@ -665,6 +668,8 @@ async def update_provider_config(
             metadata_updates["max_output_tokens"] = payload.max_output_tokens
         if "auto_compact_tokens" in payload.model_fields_set:
             metadata_updates["auto_compact_tokens"] = payload.auto_compact_tokens
+        if "first_token_timeout_minutes" in payload.model_fields_set:
+            metadata_updates["first_token_timeout_minutes"] = payload.first_token_timeout_minutes
         if "compaction_mode" in payload.model_fields_set:
             metadata_updates["compaction_mode"] = payload.compaction_mode
         if "auto_compact_percent" in payload.model_fields_set:
@@ -692,6 +697,7 @@ async def update_provider_config(
         manual_models = existing.get("manual_models") or [],
         max_output_tokens = existing.get("max_output_tokens"),
         auto_compact_tokens = existing.get("auto_compact_tokens"),
+        first_token_timeout_minutes = existing.get("first_token_timeout_minutes"),
         auto_compact_percent = existing.get("auto_compact_percent"),
         auto_compact_percent_by_model = existing.get("auto_compact_percent_by_model") or {},
         compaction_mode = existing.get("compaction_mode"),
@@ -723,6 +729,7 @@ async def update_provider_config(
             if written is None and field not in {
                 "max_output_tokens",
                 "auto_compact_tokens",
+                "first_token_timeout_minutes",
                 "auto_compact_percent",
                 "auto_compact_percent_by_model",
                 "compaction_mode",

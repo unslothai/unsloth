@@ -11,8 +11,10 @@ import {
   plusHeadingLabel,
   usePlusMenuPrefsStore,
 } from "@/features/chat";
+import { cn } from "@/lib/utils";
 import {
   PLUS_MENU_HEADING_MAX,
+  PLUS_MENU_SECTIONS,
   PLUS_MENU_WIDTH,
 } from "@/features/chat/stores/plus-menu-prefs-store";
 import { NumericValueInput } from "@/features/model-picker/components/numeric-value-input";
@@ -35,6 +37,8 @@ import {
   useRef,
   useState,
 } from "react";
+import { ShortcutKbd } from "@/components/ui/shortcut-kbd";
+import { useShortcutLabel } from "../hooks/use-shortcut";
 import { SettingsRow } from "./settings-row";
 
 type ItemMeta = { label: string; icon: ReactNode };
@@ -107,6 +111,8 @@ function ItemRow({
   onDrop: () => void;
 }) {
   const controls = useDragControls();
+  // Connected apps and the skill list are sections in the menu, so they read as headings here.
+  const section = PLUS_MENU_SECTIONS.has(id);
   const shown = usePlusMenuPrefsStore((s) => s.pins[id]);
   const togglePin = usePlusMenuPrefsStore((s) => s.togglePin);
   return (
@@ -121,17 +127,21 @@ function ItemRow({
       dragElastic={0}
       onDragEnd={onDrop}
       whileDrag={DRAGGING}
-      className="relative flex h-9 items-center gap-2.5 rounded-md px-2"
+      className={cn("relative flex h-9 items-center gap-2.5 rounded-md px-2", section && "not-first:mt-1")}
     >
       <DragHandle
         index={index}
         entries={entries}
         onPointerDown={(e) => controls.start(e)}
       />
-      <span className="flex size-4 items-center justify-center text-foreground/80 [&_svg]:size-4">
-        {meta.icon}
+      {section ? null : (
+        <span className="flex size-4 items-center justify-center text-foreground/80 [&_svg]:size-4">
+          {meta.icon}
+        </span>
+      )}
+      <span className={section ? "font-medium text-muted-foreground text-ui-14" : "text-ui-13 text-foreground"}>
+        {meta.label}
       </span>
-      <span className="text-ui-13 text-foreground">{meta.label}</span>
       <Switch
         className="ml-auto"
         aria-label={meta.label}
@@ -203,7 +213,7 @@ function HeadingRow({
             requestAnimationFrame(() => (e.target as HTMLInputElement).blur());
           }
         }}
-        className="-mx-1.5 min-w-0 flex-1 rounded-md bg-transparent px-1.5 py-1 font-medium text-muted-foreground text-ui-12 outline-none transition-colors hover:bg-muted focus:bg-muted focus:text-foreground"
+        className="min-w-0 flex-1 rounded-full bg-transparent px-3 py-1.5 font-medium text-muted-foreground text-ui-14 outline-none transition-colors hover:bg-muted focus:bg-muted focus:text-foreground"
       />
       <button
         type="button"
@@ -262,9 +272,11 @@ export function ChatMenuOrderList({
     ...items,
   };
   return (
+    <>
+    <PlusMenuKeyHints />
     <div
       data-testid="chat-menu-order"
-      className="flex flex-col rounded-lg border border-border/70 p-1"
+      className="flex flex-col rounded-lg border border-border/70 p-2.5"
     >
       <button
         type="button"
@@ -312,6 +324,38 @@ export function ChatMenuOrderList({
           ) : null;
         })}
       </Reorder.Group>
+    </div>
+    </>
+  );
+}
+
+function PlusMenuKeyHints() {
+  const t = useT();
+  const openChord = useShortcutLabel("openComposerMenu");
+  const K = "settings.chat.menu.keys";
+  const hints: { keys: string[]; label: string }[] = [
+    { keys: openChord ? [openChord, "@"] : ["@"], label: t(`${K}.open`) },
+    { keys: ["▲▼"], label: t(`${K}.select`) },
+    { keys: ["→"], label: t(`${K}.submenu`) },
+    { keys: ["Tab", "↩"], label: t(`${K}.choose`) },
+    { keys: ["Esc"], label: t(`${K}.close`) },
+  ];
+  return (
+    <div className="mb-3 flex flex-col gap-3 rounded-lg border border-border/70 p-3">
+      <span className="text-ui-13 leading-none font-medium text-foreground">{t(`${K}.title`)}</span>
+      <ul className="flex flex-wrap items-center gap-x-5 gap-y-2.5 text-ui-13 text-muted-foreground">
+        {hints.map(({ keys, label }) => (
+          <li key={label} className="flex items-center gap-1.5">
+            {keys.map((key, index) => (
+              <span key={key} className="flex items-center gap-1.5">
+                {index > 0 ? <span aria-hidden="true">/</span> : null}
+                <ShortcutKbd>{key}</ShortcutKbd>
+              </span>
+            ))}
+            <span>{label}</span>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

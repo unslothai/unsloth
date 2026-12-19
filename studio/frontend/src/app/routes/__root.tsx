@@ -11,6 +11,7 @@ import { useAppShellReadySignal } from "@/components/app-readiness";
 import { LazyImportFailure } from "@/components/lazy-import-boundary";
 import { AppSidebar } from "@/components/app-sidebar";
 import { CommandPalette } from "@/components/command-palette";
+import { HolidaySnow } from "@/features/holiday";
 import { Navbar } from "@/components/navbar";
 import { SidebarEdgeTrigger } from "@/components/sidebar-edge-trigger";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
@@ -34,6 +35,7 @@ import {
 import { startLlamaCppAutoReload } from "@/features/chat/llama-cpp-auto-reload";
 import { StopRunningChatsDialog } from "@/features/chat/components/stop-running-chats-dialog";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { newChatAsDefaultAssistant } from "@/lib/default-assistant";
 import { useSidebarSectionsSync } from "@/features/chat/hooks/use-sidebar-sections-sync";
 import { usePinnedChatsSync } from "@/features/chat/hooks/use-pinned-chats-sync";
 import { useExportRuntimeLifecycle } from "@/features/export";
@@ -102,6 +104,7 @@ import {
   useState,
 } from "react";
 import { FIND_SCOPE_SURFACE, useSurfaceRef } from "@/lib/surface-registry";
+import { loadAudioPage, loadImagesPage, loadVideoPage } from "../media-page-loaders";
 import { AppProvider } from "../provider";
 import { useDesktopShellReady } from "../desktop-shell-ready";
 import { BlockedOriginPrompt } from "@/features/settings/components/blocked-origin-prompt";
@@ -256,15 +259,15 @@ const CreateImageDownloads = lazy(() =>
 );
 
 const ImagesPage = lazy(() =>
-  import("@/features/images").then((m) => ({ default: m.ImagesPage })),
+  loadImagesPage().then((m) => ({ default: m.ImagesPage })),
 );
 
 const VideoPage = lazy(() =>
-  import("@/features/video").then((m) => ({ default: m.VideoPage })),
+  loadVideoPage().then((m) => ({ default: m.VideoPage })),
 );
 
 const AudioPage = lazy(() =>
-  import("@/features/audio").then((m) => ({ default: m.AudioPage })),
+  loadAudioPage().then((m) => ({ default: m.AudioPage })),
 );
 
 // Enabled once the session settles: a read refused mid password change would never retry until reload.
@@ -597,10 +600,19 @@ function RootLayout() {
     chatRuntime.setActiveThreadId(null);
     chatRuntime.setActiveProjectId(projectId);
     chatRuntime.setIncognito(Boolean(options?.incognito));
-    void navigate({
-      to: "/chat",
-      search: projectId ? { project: projectId } : { new: createNavigationNonce() },
-    });
+    const plain = () =>
+      void navigate({
+        to: "/chat",
+        search: projectId ? { project: projectId } : { new: createNavigationNonce() },
+      });
+    if (
+      !projectId &&
+      !options?.incognito &&
+      newChatAsDefaultAssistant((thread) => void navigate({ to: "/chat", search: { thread } }), plain)
+    ) {
+      return;
+    }
+    plain();
   };
 
   const routeShortcutEnabled = !isAuthFlowRoute && !settingsDialogOpen;
@@ -747,6 +759,9 @@ function RootLayout() {
       {stopRunningChatsDialog}
       {imageViewer}
       {!hideNavbar && commandPalette}
+      <HolidaySnow
+        page={pathname === "/login" ? "login" : isChatRoute ? "chat" : null}
+      />
       {hideNavbar ? (
         <main className="h-dvh flex-1 overflow-y-auto pt-[var(--studio-hidden-route-top-inset,0px)] [--studio-titlebar-height:var(--studio-hidden-route-top-inset,0px)]">
           <RouteBoundary readyWhenCommitted={!routeOwnsReloadReadiness}>

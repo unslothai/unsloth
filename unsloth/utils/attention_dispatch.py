@@ -19,6 +19,7 @@ import functools
 import operator
 import os
 import sys
+import weakref
 from dataclasses import dataclass
 from typing import Any, Optional, Tuple
 
@@ -28,9 +29,10 @@ from torch import Tensor
 import torch.nn.functional as F
 from packaging.version import Version
 
-from ..device_type import DEVICE_TYPE
+from ..device_type import DEVICE_TYPE, distributed_launch
 from ..import_fixes import _unmask_rows_attending_to_nothing
 from ..models._utils import *
+from ..models._utils import _BF16_BY_DEVICE, _BF16_LACKING_DEVICES
 from ..context_parallel import get_cp_manager
 from .ulysses import ulysses_attention
 from .rocm_sdpa_check import rocm_sdpa_verdict  # noqa: F401  (re-exported)
@@ -1844,7 +1846,15 @@ def is_context_parallel_attention(forward, rl = False) -> bool:
     return isinstance(mark, dict) and (not rl or mark["rl"])
 
 
-PACKED_BLOCK_STATS = {"compiled": 0, "eager": 0}
+PACKED_BLOCK_STATS = {"compiled": 0, "eager": 0, "static": 0}
+_STATIC_PACKED_ROW = [None]
+
+
+def packed_row_static(cu_seqlens):
+    ref = _STATIC_PACKED_ROW[0]
+    return ref is not None and ref() is cu_seqlens
+
+
 _PACKED_BLOCK_PREP = [None]
 
 
@@ -2244,6 +2254,24 @@ def _packed_block_kernel(layer, hidden_states) -> bool:
         or (layer.training and float(getattr(attention, "attention_dropout", 0.0) or 0.0) > 0.0)
     ):
         return False
+    dims = _packed_attention_dims(attention, config)
+    if dims is None:
+        return False
+    head_dim, n_heads, n_kv_heads, window = dims
+    if head_dim > 256:
+        return False
+    index, impl = hidden_states.device.index, active_flash_impl()
+    if all(
+        _packed_varlen_ok_eager(index, hidden_states.dtype, head_dim, n_heads, n_kv_heads, w, impl)
+        for w in {None, window}
+    ):
+        return True
+    return window is None and _packed_efficient_ok_eager(
+        index, hidden_states.dtype, head_dim, n_heads, n_kv_heads
+    )
+
+
+def _packed_attention_dims(attention, config):
     head_dim = getattr(attention, "head_dim", None)
     n_heads = attention.__dict__.get(
         "_unsloth_tp_heads", getattr(config, "num_attention_heads", None)
@@ -2261,22 +2289,94 @@ def _packed_block_kernel(layer, hidden_states) -> bool:
                 else None
             )
     if not all(isinstance(n, int) for n in (head_dim, n_heads, n_kv_heads)):
-        return False
-    # The graph runs aten's flash varlen: torch's bundled FA2, or the FA4 / FA3 flash_impl activated
-    # inside train(); exact over the same documents (probed below per impl).
-    if head_dim > 256:
-        return False
+        return None
     window = getattr(config, "sliding_window", None)
     window = window if isinstance(window, int) and window > 0 else None
+    return head_dim, n_heads, n_kv_heads, window
+
+
+_PACKED_STATIC_OK = {}
+
+
+def _packed_static_ok_eager(
+    device_index,
+    dtype,
+    head_dim,
+    n_heads,
+    n_kv_heads,
+    window,
+    impl = None,
+):
+    """Probe: flash varlen gives bit-identical rows and grads for the static packed layout, once per shape and impl."""
+    key = (device_index, dtype, head_dim, n_heads, n_kv_heads, window, impl)
+    if key not in _PACKED_STATIC_OK:
+        from .hf_packed_attention import _flash_varlen, _no_saved_tensor_hooks
+
+        ok = False
+        with torch.inference_mode(False), torch.enable_grad(), _no_saved_tensor_hooks():
+            try:
+                device = torch.device("cuda", device_index)
+                generator = torch.Generator(device = device).manual_seed(0)
+                lengths, empty = (21, 29, 14), 5
+                total = sum(lengths)
+                q = torch.randn(
+                    1, n_heads, total, head_dim, device = device, dtype = dtype, generator = generator
+                )
+                k, v = (
+                    torch.randn(
+                        1,
+                        n_kv_heads,
+                        total,
+                        head_dim,
+                        device = device,
+                        dtype = dtype,
+                        generator = generator,
+                    )
+                    for _ in range(2)
+                )
+                grad = torch.randn(
+                    1, total, n_heads, head_dim, device = device, dtype = dtype, generator = generator
+                )
+                offsets = [0]
+                for length in lengths:
+                    offsets.append(offsets[-1] + length)
+                results = []
+                for cu, longest in ((offsets, max(lengths)), (offsets + [total] * empty, total)):
+                    cu = torch.tensor(cu, dtype = torch.int32, device = device)
+                    leaves = [t.detach().requires_grad_() for t in (q, k, v)]
+                    out = _flash_varlen(*leaves, cu, longest, head_dim**-0.5, window)
+                    results.append((out, *torch.autograd.grad(out, leaves, grad)))
+                ok = all(torch.equal(a, b) for a, b in zip(*results))
+            except Exception:
+                ok = False
+        _PACKED_STATIC_OK[key] = ok
+    return _PACKED_STATIC_OK[key]
+
+
+def _packed_static_kernel(layer, hidden_states):
+    attention = getattr(layer, "self_attn", None)
+    config = getattr(attention, "config", None)
+    dims = None if config is None else _packed_attention_dims(attention, config)
+    if dims is None:
+        return False
+    head_dim, n_heads, n_kv_heads, window = dims
     index, impl = hidden_states.device.index, active_flash_impl()
-    if all(
+    return all(
         _packed_varlen_ok_eager(index, hidden_states.dtype, head_dim, n_heads, n_kv_heads, w, impl)
+        and _packed_static_ok_eager(
+            index, hidden_states.dtype, head_dim, n_heads, n_kv_heads, w, impl
+        )
         for w in {None, window}
-    ):
-        return True
-    return window is None and _packed_efficient_ok_eager(
-        index, hidden_states.dtype, head_dim, n_heads, n_kv_heads
     )
+
+
+def _packed_static_layout(total):
+    module = sys.modules.get("unsloth.models._block_compile")
+    layout = getattr(module, "packed_graph_layout", None)
+    try:
+        return bool(layout is not None and layout(total))
+    except Exception:
+        return False
 
 
 def prepare_packed_block(layer, hidden_states, kwargs):
@@ -2300,10 +2400,12 @@ def prepare_packed_block(layer, hidden_states, kwargs):
         return None
     total = hidden_states.shape[1]
     device = hidden_states.device
+    static = _packed_static_layout(total)
     # The SDPA flash / mem-efficient switches, the efficient opt-in and deterministic mode decide
     # eligibility, so a cache hit must see them too.
     key = (
         seq_lengths,
+        static,
         seq_lengths._version,
         total,
         device,
@@ -2324,6 +2426,16 @@ def prepare_packed_block(layer, hidden_states, kwargs):
             seq_info = get_packed_info_from_kwargs(kwargs, device)
             if seq_info is not None and sum(packed_segment_lengths(seq_info)) <= total:
                 cu_seqlens, max_seqlen = cover_padded_cu_seqlens(seq_info, total)
+                static = static and _packed_static_kernel(layer, hidden_states)
+                if static:
+                    # Empty documents up to the count bucket; total as max_seqlen (each document attends its own rows).
+                    module = sys.modules["unsloth.models._block_compile"]
+                    docs = cu_seqlens.numel() - 1
+                    pad = module.graph_doc_bucket(docs) - docs
+                    if pad > 0:
+                        cu_seqlens = torch.cat([cu_seqlens, cu_seqlens[-1:].expand(pad)])
+                    max_seqlen = total
+                    PACKED_BLOCK_STATS["static"] += 1
                 attention = layer.self_attn
                 if _VARLEN_INT32_GUARD_DISABLED or not _varlen_backward_overflows_int32(
                     cu_seqlens.numel() - 1,
@@ -2339,6 +2451,8 @@ def prepare_packed_block(layer, hidden_states, kwargs):
                     torch._dynamo.maybe_mark_dynamic(cu_seqlens, 0)
                     torch._dynamo.maybe_mark_dynamic(carrier, 0)
                     prepared = (cu_seqlens, carrier)
+                    if static:
+                        _STATIC_PACKED_ROW[0] = weakref.ref(cu_seqlens)
         _PACKED_BLOCK_PREP[0] = (seq_lengths, key[1:], prepared)
     if prepared is None:
         PACKED_BLOCK_STATS["eager"] += 1
@@ -2361,6 +2475,23 @@ def _packed_block_mask(cu_seqlens, total, sliding_window, is_causal, device):
     return mask[None, None]
 
 
+# Ranks must cast alike, so a distributed launch keeps the process-wide answer (every visible card).
+_SHARED_BF16 = distributed_launch()
+
+
+def _bf16_on_device(index):
+    if index is None or _SHARED_BF16:
+        return SUPPORTS_BFLOAT16
+    if index in _BF16_LACKING_DEVICES:
+        return False
+    # torch reports bf16 for every ROCm card, so on HIP only the arch list rules it out.
+    if DEVICE_TYPE == "hip":
+        return True
+    if _BF16_BY_DEVICE is not None:
+        return _BF16_BY_DEVICE.get(index, SUPPORTS_BFLOAT16)
+    return SUPPORTS_BFLOAT16
+
+
 def _downcast_fp32_qkv(Q, K, V):
     """Flash kernels take fp16 / bf16 only: the autocast dtype, else a non-fp32 input's dtype, then clamp."""
     if torch.is_autocast_enabled():
@@ -2371,7 +2502,7 @@ def _downcast_fp32_qkv(Q, K, V):
     else:
         dtype = next((d for d in (Q.dtype, K.dtype, V.dtype) if d != torch.float32), None)
     if dtype not in (torch.float16, torch.bfloat16):
-        dtype = torch.bfloat16 if SUPPORTS_BFLOAT16 else torch.float16
+        dtype = torch.bfloat16 if _bf16_on_device(Q.device.index) else torch.float16
     return Q.to(dtype), K.to(dtype), V.to(dtype)
 
 

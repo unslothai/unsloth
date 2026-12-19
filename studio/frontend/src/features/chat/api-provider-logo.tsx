@@ -43,6 +43,101 @@ const DARK_INVERT_LOGOS = new Set(["openai", "openai_codex", "ollama", "liquid",
 // Pale brand marks get a hairline edge on light surfaces instead of inverting.
 const LIGHT_OUTLINE_LOGOS = new Set(["openrouter"]);
 
+interface TileJob {
+  letter: string;
+  color: string;
+}
+
+// Tiles paint in one batch, all reads before any write: one layout effect per tile forced N layouts.
+const liveTiles = new Map<HTMLCanvasElement, TileJob>();
+const queuedTiles = new Set<HTMLCanvasElement>();
+const paintedTiles = new WeakMap<HTMLCanvasElement, string>();
+let tileFlushQueued = false;
+let tileFontWait = false;
+let tileResizeObserver: ResizeObserver | null = null;
+
+function queueTile(canvas: HTMLCanvasElement, force = false) {
+  if (force) {
+    paintedTiles.delete(canvas);
+  }
+  queuedTiles.add(canvas);
+  if (!tileFlushQueued) {
+    tileFlushQueued = true;
+    // After the commit's layout effects and before the frame paints, as a layout effect draws.
+    queueMicrotask(flushTiles);
+  }
+}
+
+function flushTiles() {
+  tileFlushQueued = false;
+  const batch = [...queuedTiles];
+  queuedTiles.clear();
+  const plans = batch.map((canvas) => {
+    const job = liveTiles.get(canvas);
+    if (!job || canvas.offsetWidth <= 0) {
+      return null;
+    }
+    // Layout size; a CSS scale on an ancestor only raises the backing resolution.
+    const size = canvas.offsetWidth;
+    const dpr = (window.devicePixelRatio || 1) * (canvas.getBoundingClientRect().width / size || 1);
+    const font = `600 ${size * 0.54}px ${getComputedStyle(canvas).fontFamily}`;
+    return { canvas, job, size, dpr, font };
+  });
+  for (const plan of plans) {
+    if (!plan) {
+      continue;
+    }
+    const { canvas, job, size, dpr, font } = plan;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      continue;
+    }
+    const width = Math.round(size * dpr);
+    const height = Math.round(size * dpr);
+    const key = `${width}x${height}|${dpr}|${font}|${job.letter}|${job.color}`;
+    if (paintedTiles.get(canvas) === key) {
+      continue;
+    }
+    paintedTiles.set(canvas, key);
+    canvas.width = width;
+    canvas.height = height;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, size, size);
+    ctx.fillStyle = job.color;
+    ctx.beginPath();
+    ctx.arc(size / 2, size / 2, size / 2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.font = font;
+    const m = ctx.measureText(job.letter);
+    ctx.fillStyle = "#fff";
+    ctx.fillText(
+      job.letter,
+      size / 2 - (m.actualBoundingBoxRight - m.actualBoundingBoxLeft) / 2,
+      size / 2 + (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2,
+    );
+  }
+  // Drawn before the font loads, the letter sat off centre: repaint every tile once it has.
+  const fonts = document.fonts;
+  if (fonts && fonts.status !== "loaded" && !tileFontWait) {
+    tileFontWait = true;
+    void fonts.ready.then(() => {
+      tileFontWait = false;
+      for (const canvas of liveTiles.keys()) {
+        queueTile(canvas, true);
+      }
+    });
+  }
+}
+
+function observeTileSize(canvas: HTMLCanvasElement) {
+  tileResizeObserver ??= new ResizeObserver((entries) => {
+    for (const entry of entries) {
+      queueTile(entry.target as HTMLCanvasElement);
+    }
+  });
+  tileResizeObserver.observe(canvas);
+}
+
 /**
  * A letter in its circle, painted on a canvas and placed by its measured ink: HTML and SVG text
  * centre the glyph's advance and snap it to device pixels, which left letters a pixel off.
@@ -60,40 +155,13 @@ function LetterTile({
     if (!canvas) {
       return;
     }
-    let live = true;
-    const draw = () => {
-      const ctx = canvas.getContext("2d");
-      if (!(live && ctx && canvas.offsetWidth > 0)) {
-        return;
-      }
-      // Layout size; a CSS scale on an ancestor only raises the backing resolution.
-      const size = canvas.offsetWidth;
-      const dpr = (window.devicePixelRatio || 1) * (canvas.getBoundingClientRect().width / size || 1);
-      canvas.width = Math.round(size * dpr);
-      canvas.height = Math.round(size * dpr);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, size, size);
-      ctx.fillStyle = color;
-      ctx.beginPath();
-      ctx.arc(size / 2, size / 2, size / 2, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.font = `600 ${size * 0.54}px ${getComputedStyle(canvas).fontFamily}`;
-      const m = ctx.measureText(letter);
-      ctx.fillStyle = "#fff";
-      ctx.fillText(
-        letter,
-        size / 2 - (m.actualBoundingBoxRight - m.actualBoundingBoxLeft) / 2,
-        size / 2 + (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2,
-      );
-    };
-    draw();
-    // Drawn before the font loads or mid-animation, the letter sat off centre.
-    void document.fonts?.ready.then(draw);
-    const observer = new ResizeObserver(draw);
-    observer.observe(canvas);
+    liveTiles.set(canvas, { letter, color });
+    queueTile(canvas, true);
+    observeTileSize(canvas);
     return () => {
-      live = false;
-      observer.disconnect();
+      liveTiles.delete(canvas);
+      queuedTiles.delete(canvas);
+      tileResizeObserver?.unobserve(canvas);
     };
   }, [letter, color]);
   return (

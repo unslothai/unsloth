@@ -1416,6 +1416,9 @@ def _eligible(model, layers):
         return "model type"
     if getattr(layers, "_unsloth_block_swap", None) is not None:
         return "block swap"
+    # Accelerate-offloaded weights are onloaded per forward at fresh addresses; a replay would read freed ones.
+    if any("_unsloth_accelerate_onload" in m.__dict__ for m in (model, *layers)):
+        return "accelerate offload"
     return None
 
 

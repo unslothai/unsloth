@@ -110,6 +110,8 @@ import { NAV_FLYOUT_INTENT, NAV_TOOLTIP_INTENT } from "@/lib/hover-intent";
 import {
   ArchiveIcon,
   Cancel01Icon,
+  GiftIcon,
+  SnowflakeIcon,
   BadgeInfoIcon,
   ChefHatIcon,
   CloudIcon,
@@ -159,6 +161,14 @@ import {
 import { ShortcutKbd } from "@/components/ui/shortcut-kbd";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
+import {
+  hideHolidayRow,
+  useHolidayDecor,
+  useHolidayRowVisible,
+  useHolidaySeason,
+  HolidayFireside,
+  HolidayLights,
+} from "@/features/holiday";
 import { ProjectIcon } from "@/lib/project-icon";
 import { ArrowRightIcon, GitBranchIcon } from "lucide-react";
 import { SortIcon } from "@/lib/sort-icon";
@@ -179,7 +189,6 @@ import {
   sleepChatItems,
   wakeChatItems,
 } from "@/features/chat/hooks/use-chat-sidebar-items";
-import { SleepUntilDialog } from "@/features/chat/components/sleep-until-dialog";
 import {
   formatWakeTime,
   wakeCheckDelay,
@@ -195,7 +204,7 @@ import {
   regenerateChatTitleWithToast,
   sandboxSessionIdsHolding,
 } from "@/features/chat/components/chat-row-menu";
-import { EditProjectDialog } from "@/features/chat/components/edit-project-dialog";
+import { EditProjectDialog } from "@/features/chat/components/lazy-project-dialogs";
 import {
   showForkCreatedToast,
   showForkFailedToast,
@@ -289,7 +298,7 @@ import {
   resetInputIme,
 } from "@/features/chat/utils/composer-preferences";
 import { sandboxSessionIdFor } from "@/components/assistant-ui/sandbox-files";
-import { NewProjectDialog } from "@/features/chat/components/new-project-dialog";
+import { NewProjectDialog } from "@/features/chat/components/lazy-project-dialogs";
 import {
   sidebarNavRowPinned,
   useAppearanceCustomStore,
@@ -359,6 +368,7 @@ import {
   type ReactNode,
 } from "react";
 import { toast } from "@/lib/toast";
+import { newChatAsDefaultAssistant } from "@/lib/default-assistant";
 import {
   folderRingKey,
   sectionRingKey,
@@ -382,6 +392,10 @@ import type { PinnedPage } from "@/features/browser/pinned-pages-store";
 import { useUnseenScheduledRuns } from "@/features/scheduled-tasks";
 import { translate, useLocale, useT, type TranslationKey } from "@/i18n";
 import { Tick02Icon } from "@/lib/tick-icon";
+
+const SleepUntilDialog = lazy(() =>
+  import("@/features/chat/components/sleep-until-dialog").then((m) => ({ default: m.SleepUntilDialog })),
+);
 
 // Lazy: keeps the mark (and its chat-index load) off the sidebar's first paint.
 const CharacterChatMark = lazy(() =>
@@ -1380,6 +1394,12 @@ function AudioRailFlyout(props: RailFlyoutProps<AudioWorkflowId>) {
   );
 }
 
+const HolidayDialog = lazy(() =>
+  import("@/features/holiday/holiday-dialog").then((m) => ({
+    default: m.HolidayDialog,
+  })),
+);
+
 export function AppSidebar() {
   const t = useT();
   const { isDark, toggleTheme, anchorRef } = useAnimatedThemeToggle();
@@ -1399,6 +1419,10 @@ export function AppSidebar() {
   const settingsShortcutLabel = useShortcutLabel("openSettings");
   const keyboardShortcutsLabel = useShortcutLabel("openKeyboardShortcuts");
   const isOwner = useIsAccountOwner();
+  const holidayPhase = useHolidaySeason();
+  const showHolidayRow = useHolidayRowVisible(holidayPhase);
+  const { lights: holidayLights } = useHolidayDecor();
+  const [holidayOpen, setHolidayOpen] = useState<boolean | null>(null);
   const { pathname, search, href } = useRouterState({
     select: (s) => ({
       pathname: s.location.pathname,
@@ -1574,7 +1598,7 @@ export function AppSidebar() {
   const chatOpen = !collapsedKeys.includes("recents");
   const setChatOpen = (open: boolean) => setSidebarOpen("recents", open);
   const [sleepingOpen, setSleepingOpen] = useState(false);
-  const [sleepDialogItems, setSleepDialogItems] = useState<SidebarItem[] | null>(null);
+  const [sleepDialogItems, setSleepDialogItems] = useState<SidebarItem[] | null>();
   const sleepSupported = useSyncExternalStore(subscribeChatSleepSupport, chatSleepSupported);
   const locale = useLocale();
 
@@ -1618,12 +1642,15 @@ export function AppSidebar() {
     const hidden = el.scrollHeight - el.scrollTop - el.clientHeight;
     const visible = String(hidden > parseFloat(getComputedStyle(el).paddingBottom) + 1);
     if (fade.dataset.visible !== visible) fade.dataset.visible = visible;
+    // Set on the list, not the sidebar: a :has() there restyles per DOM change.
+    if (el.dataset.footerFade !== visible) el.dataset.footerFade = visible;
   }, []);
   // The footer mounts after the scroller, so the first measure lands here.
   const attachFade = useCallback(
     (node: HTMLDivElement | null) => {
       fadeRef.current = node;
       if (node && scrollRef.current) syncFade(scrollRef.current);
+      else if (!node) delete scrollRef.current?.dataset.footerFade;
     },
     [syncFade],
   );
@@ -3885,7 +3912,10 @@ export function AppSidebar() {
     setActiveThreadId(null);
     useChatRuntimeStore.getState().setActiveProjectId(projectId);
     useChatRuntimeStore.getState().setIncognito(false);
-    navigate({ to: "/chat", search: chatSearchForProject(projectId) });
+    const plain = () => navigate({ to: "/chat", search: chatSearchForProject(projectId) });
+    if (!(!projectId && newChatAsDefaultAssistant((thread) => navigate({ to: "/chat", search: { thread } }), plain))) {
+      plain();
+    }
     closeMobileIfOpen();
   }
 
@@ -6378,9 +6408,11 @@ export function AppSidebar() {
           "[&_[data-sidebar=sidebar]]:border-r [&_[data-sidebar=sidebar]]:border-sidebar-edge dark:[&_[data-sidebar=sidebar]]:border-r-0",
       )}
     >
+      <HolidayFireside />
       <SidebarHeader
         className={cn(
           "relative",
+          holidayLights && "mb-[calc(6px*var(--ui-space-scale,1))] group-data-[collapsible=icon]:mb-0",
           usesCustomTitlebar
             ? "shrink-0 p-0 pt-[calc(var(--studio-content-top-inset,0px)+var(--studio-chat-header-padding-top,11px))]"
             : usesNativeMacTitlebar
@@ -6422,7 +6454,7 @@ export function AppSidebar() {
                   onPointerEnter={prefetchChatPage}
                   onFocus={prefetchChatPage}
                   className={cn(
-                    "flex min-w-0 items-center gap-[calc(6px*var(--ui-space-scale,1))] select-none transition-opacity",
+                    "relative flex min-w-0 items-center gap-[calc(6px*var(--ui-space-scale,1))] select-none transition-opacity",
                     chatDisabled && "pointer-events-none",
                   )}
                   aria-label={t("shell.aria.home")}
@@ -6448,6 +6480,7 @@ export function AppSidebar() {
                   <span className="nav-badge ml-0.5 inline-flex shrink-0 items-center justify-center rounded-full border border-nav-beta-border px-[calc(5px*var(--ui-space-scale,1))] pt-[calc(3px*var(--ui-space-scale,1))] pb-[calc(2px*var(--ui-space-scale,1))] text-[calc(0.5rem*var(--ui-font-scale,1))] font-medium leading-none tracking-[0.04em] text-nav-fg-muted antialiased subpixel-antialiased shadow-[0_1px_2px_rgba(0,0,0,0.06)] dark:shadow-[0_1px_2px_var(--background)]">
                     {t("shell.beta")}
                   </span>
+                  {holidayLights && <HolidayLights />}
                 </Link>
               <div className="flex shrink-0 items-center gap-0.25">
                 <Tooltip>
@@ -6730,6 +6763,42 @@ export function AppSidebar() {
                   </NavItem>
                 );
               })}
+              {showHolidayRow && holidayPhase && (
+                <NavItem
+                  icon={holidayPhase === "christmas" ? GiftIcon : SnowflakeIcon}
+                  label={t(
+                    holidayPhase === "christmas"
+                      ? "holiday.christmasNav"
+                      : "holiday.winterNav",
+                  )}
+                  active={holidayOpen === true}
+                  testId="nav-row-holiday"
+                  className={cn(
+                    "group/holiday-item relative",
+                    holidayPhase === "christmas" && "holiday-nav-christmas",
+                  )}
+                  onClick={() => setHolidayOpen(true)}
+                >
+                  <button
+                    type="button"
+                    aria-label={t("holiday.hideFromSidebar")}
+                    data-testid="nav-row-holiday-hide"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      hideHolidayRow();
+                    }}
+                    className="sidebar-row-action pr-2.5! group-hover/holiday-item:opacity-100 group-hover/holiday-item:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto group-data-[collapsible=icon]:hidden"
+                  >
+                    <span className="sidebar-row-action-glyph">
+                      <HugeiconsIcon
+                        icon={Cancel01Icon}
+                        strokeWidth={1.75}
+                        className="size-4"
+                      />
+                    </span>
+                  </button>
+                </NavItem>
+              )}
               {/* Unpinned destinations, behind one row. */}
               {overflowNavIds.length > 0 && (
                 <SidebarMenuItem>
@@ -6896,6 +6965,15 @@ export function AppSidebar() {
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
+        {holidayOpen !== null && holidayPhase && (
+          <Suspense fallback={null}>
+            <HolidayDialog
+              open={holidayOpen}
+              onOpenChange={setHolidayOpen}
+              phase={holidayPhase}
+            />
+          </Suspense>
+        )}
 
         {/* Pinned, the user's sections and Projects, in the order they were dragged into.
             Recents stays last, under them all. */}
@@ -7062,15 +7140,19 @@ export function AppSidebar() {
             </SidebarGroup>
           </Collapsible>
         )}
-        <SleepUntilDialog
-          open={sleepDialogItems !== null}
-          onOpenChange={(open) => {
-            if (!open) setSleepDialogItems(null);
-          }}
-          onConfirm={(until) => {
-            if (sleepDialogItems) void sleepChats(sleepDialogItems, { until });
-          }}
-        />
+        {sleepDialogItems !== undefined && (
+          <Suspense fallback={null}>
+            <SleepUntilDialog
+              open={sleepDialogItems !== null}
+              onOpenChange={(open) => {
+                if (!open) setSleepDialogItems(null);
+              }}
+              onConfirm={(until) => {
+                if (sleepDialogItems) void sleepChats(sleepDialogItems, { until });
+              }}
+            />
+          </Suspense>
+        )}
 
         {showTrainingRecents && (
           <Collapsible open={runsOpen} onOpenChange={setRunsOpen} asChild>
@@ -7190,7 +7272,7 @@ export function AppSidebar() {
           "relative pb-[calc(11px*var(--ui-space-scale,1))] group-data-[collapsible=icon]:px-0",
           unrailedRowPadding,
           // Cancels the profile button's -3px margin so 8px sits above and below it.
-          showUpdateCard ? "pt-1" : "pt-[calc(3px*var(--ui-space-scale,1))]",
+          showUpdateCard ? "pt-1" : "pt-[calc(3px*var(--ui-space-scale,1))] [html.client-windows_&]:pt-0",
         )}
       >
         {/* Fade above the profile box, shown only when there's more list below
@@ -7202,9 +7284,8 @@ export function AppSidebar() {
           data-slot="sidebar-footer-fade"
           aria-hidden="true"
           className={cn(
-            // from-[8px] holds the fade opaque across the hard clip, matching the list's pb-2.
-            "pointer-events-none absolute start-0 end-[var(--sidebar-rail,0px)] bottom-full bg-gradient-to-t from-[var(--sidebar-surface)] from-[8px] to-[rgb(from_var(--sidebar-surface)_r_g_b/0)] transition-opacity duration-200",
-            showUpdateCard ? "h-7" : "h-10",
+            "pointer-events-none absolute start-0 end-[var(--sidebar-rail,0px)] bottom-full transition-opacity duration-200",
+            showUpdateCard ? "h-7" : "h-12",
             // data-visible is written by syncFade, not React.
             "opacity-0 data-[visible=true]:opacity-100",
           )}

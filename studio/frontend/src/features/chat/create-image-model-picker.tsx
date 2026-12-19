@@ -498,7 +498,7 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
       </div>
       {loadedChoice ? <PickerSection icon={CheckmarkCircle02Icon}>Loaded</PickerSection> : null}
       {loadedChoice ? rows([loadedChoice], true) : null}
-      {onDevice.length > 0 ? <PickerSection icon={Download01Icon}>Model files on device</PickerSection> : null}
+      {onDevice.length > 0 ? <PickerSection icon={Download01Icon}>Image models on device</PickerSection> : null}
       {rows(onDevice, true)}
       <PickerSection icon={Navigation05Icon}>Discover models</PickerSection>
       {rows(recommended, false)}

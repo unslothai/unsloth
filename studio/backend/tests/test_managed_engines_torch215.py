@@ -167,7 +167,9 @@ def test_release_finder_picks_the_newest_stable_release_per_torch_minor():
 
 def test_release_finder_drafts_the_in_file_from_the_newest_template():
     finder = _releases_script()
-    template = (install._REQUIREMENTS / "sglang-linux-cu130-torch214.in").read_text()
+    template = (install._REQUIREMENTS / "sglang-linux-cu130-torch214.in").read_text(
+        encoding = "utf-8"
+    )
     text = finder.draft_in(
         template, "sglang", "1.1.0", "2.15.0", {"torch": "2.15.0", "transformers": "5.30.0"}
     )
