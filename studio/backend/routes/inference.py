@@ -38835,7 +38835,14 @@ async def produce_openai_chat_completions(
             llama_backend.is_vision,
             _gguf_replayed_image_parts,
         )
-        gguf_messages = _set_or_prepend_system_message(gguf_messages, system_prompt)
+        gguf_messages = _apply_ordered_system_messages(
+            gguf_messages,
+            system_prompt,
+            request = request,
+            cut_recovery_text = (
+                _cut_recovery[0] if (_cut_recovery is not None and not _cut_recovery[2]) else ""
+            ),
+        )
         gguf_messages = _without_promoted_thought_echo(llama_backend, payload, gguf_messages)
         image_b64 = None
         for audio_b64, audio_format in prepared_audio:
@@ -50737,7 +50744,12 @@ async def chat_count_tokens(
         _system_prompt = _apply_current_date_prompt(
             _system_prompt, request, controls = _date_controls
         )
-    openai_messages = _set_or_prepend_system_message(openai_messages, _system_prompt)
+    openai_messages = _apply_ordered_system_messages(
+        openai_messages,
+        _system_prompt,
+        request = request,
+        apply_date = not _takes_passthrough,
+    )
 
     # A pending turn (unanswered user or tool result) lets the loop splice in RAG this cannot see.
     if (
@@ -51869,6 +51881,45 @@ def _set_or_prepend_system_message(
     if len(names) == 1 and (name := names.pop()):
         system["name"] = name
     return [system, *others]
+
+
+def _has_non_leading_system_turns(messages: Optional[list[dict]]) -> bool:
+    """True when messages contain a system/developer turn after index 0."""
+    if not messages:
+        return False
+    system_indices = [
+        i for i, msg in enumerate(messages) if msg.get("role") in ("system", "developer")
+    ]
+    return len(system_indices) > 1 or (len(system_indices) == 1 and system_indices[0] > 0)
+
+
+def _apply_ordered_system_messages(
+    messages: Optional[list[dict]],
+    system_prompt: str,
+    request: Any = None,
+    *,
+    apply_date: bool = True,
+    cut_recovery_text: str = "",
+) -> list[dict]:
+    """Preserve non-leading/multiple system turns in place; otherwise normalize at index 0."""
+    safe_messages = messages or []
+    if not _has_non_leading_system_turns(safe_messages):
+        return _set_or_prepend_system_message(safe_messages, system_prompt)
+
+    ordered = [dict(msg) for msg in safe_messages]
+    if cut_recovery_text:
+        for msg in ordered:
+            if msg.get("role") not in ("system", "developer"):
+                continue
+            content = msg.get("content")
+            if isinstance(content, str):
+                msg["content"] = f"{content.rstrip()}\n\n{cut_recovery_text}".strip()
+            elif isinstance(content, list):
+                msg["content"] = [*content, {"type": "text", "text": f"\n\n{cut_recovery_text}"}]
+            break
+    if apply_date:
+        ordered = _prepend_current_date_to_messages(ordered, request)
+    return ordered
 
 
 def _anthropic_chat_sampling(payload) -> dict:
