@@ -86,3 +86,11 @@ test("Your connected apps lists Unsloth and set-up editors as local apps", () =>
   assert.match(page, /\{\(matches\.length > 0 \|\| localApps\.length > 0\) && \(/);
   assert.match(readSrc("features/connectors/local-app-row.tsx"), /detail: "Runs on this computer",/);
 });
+
+test("adding Unsloth runs once, and built-in toggles send the saved settings", () => {
+  const page = readSrc("features/connectors/connectors-page.tsx");
+  assert.match(page, /if \(addingUnsloth\.current\) return;\s*addingUnsloth\.current = true;/);
+  assert.match(page, /finally \{\s*addingUnsloth\.current = false;/);
+  assert.match(page, /const app = \(await listMcpBuiltins\(\)\)\.find\(\(row\) => row\.builtin_id === shown\.builtin_id\) \?\? shown;/);
+  assert.match(page, /subscribeToMcpServerMutationSettlements\(\(\) => loadBuiltins\(\)\)/);
+});

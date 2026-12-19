@@ -626,11 +626,25 @@ export function ConnectorsPage() {
       (error) => console.warn("Couldn't load the built-in apps.", error),
     );
   }, []);
-  useEffect(loadBuiltins, [loadBuiltins]);
+  useEffect(() => {
+    loadBuiltins();
+    const unsubscribe = subscribeToMcpServerMutationSettlements(() => loadBuiltins());
+    const onVisible = () => document.visibilityState === "visible" && loadBuiltins();
+    window.addEventListener("focus", onVisible);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      unsubscribe();
+      window.removeEventListener("focus", onVisible);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [loadBuiltins]);
+  const addingUnsloth = useRef(false);
 
-  async function toggleBuiltin(app: McpBuiltinConfig, enabled: boolean) {
-    setLocalBusy(app.builtin_id);
+  async function toggleBuiltin(shown: McpBuiltinConfig, enabled: boolean) {
+    setLocalBusy(shown.builtin_id);
     try {
+      // Send the saved port and project, not this page's possibly stale copy.
+      const app = (await listMcpBuiltins()).find((row) => row.builtin_id === shown.builtin_id) ?? shown;
       if (app.builtin_id === "blender") {
         await updateBlenderMcp({ port: app.port, blender_path: app.blender_path, is_enabled: enabled, consent: false });
       } else {
@@ -666,6 +680,8 @@ export function ConnectorsPage() {
   const unslothServer = servers.find((server) => normalizeMcpUrl(server.url) === unslothUrl);
 
   async function addUnsloth() {
+    if (addingUnsloth.current) return;
+    addingUnsloth.current = true;
     try {
       const server = unslothServer
         ? await updateMcpServer(unslothServer.id, { isEnabled: true })
@@ -677,6 +693,8 @@ export function ConnectorsPage() {
       toast.success("Unsloth (this app) is on for chat");
     } catch (error) {
       toast.error(t("desktopStartup.somethingWrong"), { description: errorText(error) });
+    } finally {
+      addingUnsloth.current = false;
     }
   }
 
