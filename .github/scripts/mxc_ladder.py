@@ -432,11 +432,8 @@ def main() -> int:
     report["repo_head"] = subprocess.run(
         ["git", "-C", str(args.repo), "rev-parse", "HEAD"], capture_output = True, text = True
     ).stdout.strip()
-    arms = (
-        []
-        if args.studio_only
-        else [v for v in args.versions.split(",") if v] + ([] if args.no_studio_arm else ["studio"])
-    )
+    versions = [] if args.studio_only else [v for v in args.versions.split(",") if v]
+    arms = versions + ([] if args.no_studio_arm else ["studio"])
     for arm in arms:
         env = {
             k: v
