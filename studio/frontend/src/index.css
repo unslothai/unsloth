@@ -2118,11 +2118,11 @@ html.tauri.render-linux:not(.webkit-no-compositing) svg.animate-spin > * {
 	transform-origin: center;
 }
 
-/* Sidebar spinners stay up for a whole reply or job. A linear turn asks for a new frame at every display
-   refresh, and WebKitGTK pays a full frame for each one however small the spinner (#24446). Twelve steps
-   per turn draw 8 to 12 frames a second instead. */
-.spin-stepped,
-svg.spin-stepped > * {
+/* Spinners turn in 12 steps. A linear turn asks for a new frame at every display refresh, and WebKitGTK
+   spends a lot on each one however small the spinner; a reply, tool call or download keeps one up for
+   minutes (#24446). Steps draw 8 to 12 frames a second instead. */
+.animate-spin,
+svg.animate-spin > * {
 	animation-timing-function: steps(12, end) !important;
 }
 
