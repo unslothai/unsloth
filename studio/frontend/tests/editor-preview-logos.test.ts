@@ -31,3 +31,17 @@ test("the MCP menu rows and setup dialogs show the same editor logos", () => {
   assert.match(mcp, /<EditorLogo editor=\{id\} \/>\s*<span className="truncate">\{EDITOR_MCP\[id\]\.name\}<\/span>/);
   assert.match(mcp, /<EditorLogo editor=\{editorShown\} className="size-5" \/>/);
 });
+
+test("the Hugging Face and Context7 MCP rows show their logos", () => {
+  const mcp = readSrc("features/chat/mcp-composer-button.tsx");
+  assert.match(mcp, /"unsloth-docs": "sticker\.png",\s*context7: "connector-logos\/context7\.svg",\s*huggingface: "hub\/profile\/logo\/hf\.svg",/);
+  assert.match(mcp, /icon: PRESET_LOGOS\[preset\.id\] \?/);
+});
+
+test("the in-app Unsloth MCP row says it is this app and opens its tool list", () => {
+  const mcp = readSrc("features/chat/mcp-composer-button.tsx");
+  assert.match(mcp, /label: "Unsloth \(this app\)",/);
+  assert.match(mcp, /preset\.id === MCP_PINNED_PRESET && isOwner \?/);
+  assert.match(mcp, /openDialog\(\(\) => setStudioToolsOpen\(true\)\)/);
+  assert.match(mcp, /<StudioMcpToolsDialog open=\{studioToolsOpen\} onOpenChange=\{setStudioToolsOpen\} \/>/);
+});
