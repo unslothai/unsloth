@@ -4771,7 +4771,9 @@ function Install-UnslothStudio {
     function Repair-UvDamagedWheels {
         param([string]$Output, [hashtable]$Cleaned)
         $patterns = @(
-            '(?m)Failed to install: \S+ \(([A-Za-z0-9][A-Za-z0-9._-]*)(?:==| @ )[^\r\n]*\r?\n\s*(?:cause|Caused by): (?:The wheel is invalid|[Ff]ailed to (?:open file|read directory)[^\r\n]*archive-v0)'
+            # uv 0.14+ rejects a console-script name it considers invalid (AMD ships "amdclang++"): a
+            # permanent wheel rejection, so no cache clean can fix it (#24546).
+            '(?m)Failed to install: \S+ \(([A-Za-z0-9][A-Za-z0-9._-]*)(?:==| @ )[^\r\n]*\r?\n\s*(?:cause|Caused by): (?:The wheel is invalid(?![^\r\n]*Invalid entry point name)|[Ff]ailed to (?:open file|read directory)[^\r\n]*archive-v0)'
         )
         $names = @(foreach ($pattern in $patterns) {
             foreach ($m in [regex]::Matches("$Output", $pattern)) {
@@ -4814,6 +4816,11 @@ function Install-UnslothStudio {
             $script:LastInstallOutput = ""
             $code = Invoke-InstallCommand -Command $Command -Label $Label -NoMirror:($attempt -lt $maxAttempts)
             if ($code -eq 0) { return 0 }
+            # A wheel uv rejects outright is not transient: retrying and cleaning its cache cannot help.
+            if ($script:LastInstallOutput -match 'Invalid entry point name') {
+                substep "uv rejected a wheel's console script (Invalid entry point name); uv 0.14 and newer cannot install the AMD ROCm wheels. Use uv 0.13.x for this install (uv self update 0.13.17) and re-run." "Yellow"
+                return $code
+            }
             # Not an attempt: uv names one damaged package per run.
             if (Repair-UvDamagedWheels -Output $script:LastInstallOutput -Cleaned $cleaned) { continue }
             if ($attempt -ge $maxAttempts) { return $code }

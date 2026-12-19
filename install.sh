@@ -285,6 +285,7 @@ _run_install_cmd_once() {
     shift
     [ -z "${_ric_log:-}" ] || rm -f "$_ric_log"
     _ric_log=""
+    _ric_entry_point=false
     if [ -n "${_ric_torch_mirror:-}" ]; then
         _ric_n=$#
         for _ric_arg in "$@"; do
@@ -313,6 +314,7 @@ _run_install_cmd_once() {
             return 0
         fi
         _ric_damaged=$(_uv_damaged_wheels "$_log")
+        if _uv_entry_point_rejected "$_log"; then _ric_entry_point=true; fi
         if [ -n "${_UNSLOTH_MIRROR_SPARE:-}" ]; then _ric_log=$_log; else rm -f "$_log"; fi
         tauri_stream_log stdout "ERROR_OUTPUT" "$_label failed (exit code $_rc)"
         step "error" "$_label failed (exit code $_rc)" "$C_ERR" >&2
@@ -341,6 +343,7 @@ _run_install_cmd_once() {
     _redact_install_output "$_log" >&2
     tauri_stream_log stderr "ERROR_OUTPUT" "$_label failed (exit code $_rc)"
     _ric_damaged=$(_uv_damaged_wheels "$_log")
+    if _uv_entry_point_rejected "$_log"; then _ric_entry_point=true; fi
     if [ -n "${_UNSLOTH_MIRROR_SPARE:-}" ]; then _ric_log=$_log; else rm -f "$_log"; fi
     return $_rc
 }
@@ -351,6 +354,9 @@ _run_install_cmd_once() {
 _uv_damaged_wheels() {
     [ -f "$1" ] || return 0
     awk '
+        # uv 0.14+ rejects a console-script name it considers invalid (AMD ships "amdclang++"): a
+        # permanent wheel rejection, so no cache clean can fix it (#24546).
+        p != "" && /^[ \t]*(cause|Caused by): The wheel is invalid: Invalid entry point name/ { p = ""; next }
         p != "" && /^[ \t]*(cause|Caused by): The wheel is invalid/ { print tolower(p); p = "" }
         p != "" && /^[ \t]*(cause|Caused by): [Ff]ailed to (open file.*archive-v0|read directory.*archive-v0)/ { print tolower(p); p = "" }
         /^[ \t]*(cause|Caused by):/ { next }
@@ -359,6 +365,13 @@ _uv_damaged_wheels() {
             p = $0; sub(/.*Failed to install: [^ ]+ \(/, "", p); sub(/(==| @ ).*/, "", p)
             if (p !~ /^[A-Za-z0-9][A-Za-z0-9._-]*$/) p = ""
         }' "$1"
+}
+
+# uv 0.14+ validates console-script names and rejects the AMD ROCm wheels ("amdclang++"). That is a
+# permanent wheel rejection, so the caller stops with the uv downgrade hint instead of retrying (#24546).
+_uv_entry_point_rejected() {
+    [ -f "$1" ] || return 1
+    grep -q 'Invalid entry point name' "$1" 2>/dev/null
 }
 
 _repair_uv_damaged_wheels() {
@@ -398,6 +411,11 @@ run_install_cmd_retry() {
         # AND-OR (not `if`) preserves the real failure code for the rollback path.
         _run_install_cmd_once "$@" && return 0
         _ricr_rc=$?
+        # A wheel uv rejects outright is not transient: retrying and cleaning its cache cannot help.
+        if [ "$_ric_entry_point" = true ]; then
+            substep "uv rejected a wheel's console script (Invalid entry point name); uv 0.14 and newer cannot install the AMD ROCm wheels. Use uv 0.13.x for this install (uv self update 0.13.17) and re-run." "$C_WARN"
+            return "$_ricr_rc"
+        fi
         # Not an attempt: uv names one damaged package per run.
         _repair_uv_damaged_wheels && continue
         if [ "$_ricr_attempt" -ge "$_ricr_max" ]; then
