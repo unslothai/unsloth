@@ -751,7 +751,7 @@ def install_accelerator() -> str:
 def _ensure_engine(cancel: threading.Event) -> str:
     """The pinned prebuilt through Studio's own installer (release checksum verified before extraction)."""
     from core.inference.sd_cpp_backend import _install_allowed, ensure_sd_server_binary
-    from core.inference.video_restyle import binary_supports_cosmos3
+    from core.inference.video_restyle import binary_supports_cosmos3, engine_problem
 
     if not _install_allowed():
         raise SetupError(
@@ -769,6 +769,8 @@ def _ensure_engine(cancel: threading.Event) -> str:
             f"The stable-diffusion.cpp server at {binary} has no Cosmos3 support. Remove that build "
             "(or unset SD_SERVER_PATH) so Studio can install its own."
         )
+    if problem := engine_problem(binary):
+        raise SetupError(problem)
     return binary
 
 
