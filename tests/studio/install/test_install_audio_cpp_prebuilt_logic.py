@@ -172,6 +172,23 @@ def test_driver_cuda_version_reads_both_spellings(monkeypatch, smi, expected):
     assert M.nvidia_driver_cuda_version() == expected
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason = "needs an executable shell script as nvidia-smi"
+)
+def test_driver_cuda_version_survives_a_truncated_utf8_process_path(monkeypatch, tmp_path):
+    # nvidia-smi cuts long process names by bytes, so a non-ASCII path can end mid-character.
+    exe = tmp_path / "nvidia-smi"
+    exe.write_bytes(
+        b"#!/bin/sh\n"
+        b"printf '| NVIDIA-SMI 580.95   Driver Version: 580.95   CUDA Version: 13.0 |\\n'\n"
+        b"printf '|    0   N/A  N/A   1234   G   ...\\320\\274\\320\\265\\320\\275\\321/Telegram   12MiB |\\n'\n"
+    )
+    exe.chmod(0o755)
+    monkeypatch.setattr(M.shutil, "which", lambda name: str(exe))
+    monkeypatch.setattr(M, "_DRIVER_CUDA_MEMO", None)
+    assert M.nvidia_driver_cuda_version() == (13, 0)
+
+
 def test_driver_cuda_version_is_read_once_per_binary(monkeypatch, tmp_path):
     # detect_accelerator and the release pick both ask; nvidia-smi runs once.
     exe = tmp_path / "nvidia-smi"
