@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Memoised marker scans of llama.cpp / sd.cpp binaries: answers are kept per file version, never bytes.
-A version is (realpath, dev, ino, size, mtime_ns, ctime_ns); a rewritten or replaced file is read again.
-Unreadable files fail closed: False, or None for ``groups``."""
+"""Memoised marker scans of llama.cpp / sd.cpp binaries: answers kept per file version, never bytes; unreadable files fail closed."""
 
 from __future__ import annotations
 
@@ -24,7 +22,6 @@ _MAX_DIRS = 512
 _MAX_FAMILY_KEYS = 1024
 
 _lock = threading.Lock()
-# Held while a file is mapped, so two threads asking about one new version read it once.
 _scan_lock = threading.Lock()
 _results: "OrderedDict[tuple, dict]" = OrderedDict()
 _failed: "OrderedDict[tuple, None]" = OrderedDict()
@@ -61,7 +58,7 @@ def _key(query: Query, kind: str) -> tuple:
 
 try:
     from re import _parser as _sre_parse
-except ImportError:  # pragma: no cover - 3.10
+except ImportError:  # pragma: no cover
     import sre_parse as _sre_parse  # type: ignore[no-redef]
 
 _WINDOW = 4 << 20
@@ -87,7 +84,7 @@ def _plan(kind: str, query) -> tuple:
             width = parsed.getwidth()[1]
             if width <= _MAX_WINDOWED_WIDTH:
                 plan = ("win", query, int(width))
-    except Exception:  # noqa: BLE001 - an unparsable plan just runs as a whole-file regex
+    except Exception:  # noqa: BLE001
         pass
     _plans[key] = plan
     return plan
@@ -134,7 +131,6 @@ def _scan(data, size: int, todo: dict) -> dict:
     overlap = max(max(widths, default = 1) - 1, 0)
     start = 0
     while (pending or regexes) and start < size:
-        # A match starting in this window ends within ``overlap`` bytes past it.
         end = min(size, start + _WINDOW + overlap)
         for members in list(pending):
             if len(members) == 1:
@@ -172,7 +168,6 @@ def _fail_value(kind: str):
 
 
 def register(family: Hashable, *queries: Query) -> None:
-    """Pre-register ``queries`` for files reached through ``family``; the first mapping of a version answers them all."""
     with _lock:
         _remember(family, [(_key(q, _kind_of(q)), _kind_of(q), q) for q in queries])
 
@@ -191,7 +186,6 @@ def _remember(family: Hashable, items) -> None:
 
 
 def _lookup(ident: tuple, keys) -> Optional[list]:
-    """Cached answers for ``keys`` under ``ident``, or None if any is missing. Caller holds ``_lock``."""
     if ident in _failed:
         return [_fail_value(k[0]) for k in keys]
     entry = _results.get(ident)
@@ -239,7 +233,6 @@ def _query_many(
                 mmap.mmap(f.fileno(), 0, access = mmap.ACCESS_READ) as data,
             ):
                 maps += 1
-                # Re-key if the file was swapped since file_identity() stat'ed it.
                 st = os.fstat(f.fileno())
                 if (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns) != (
                     ident[1],
@@ -330,7 +323,6 @@ def derived(path, name: Hashable, compute):
 
 
 def glob_dir(directory: Union[str, os.PathLike], pattern: str) -> list[Path]:
-    """Cached glob listing, keyed on the directory's stamp; adding, removing or renaming an entry moves its mtime."""
     directory = Path(directory)
     try:
         st = os.stat(directory)
@@ -354,7 +346,6 @@ def glob_dir(directory: Union[str, os.PathLike], pattern: str) -> list[Path]:
 
 
 def clear() -> None:
-    """Forget every cached answer and directory listing (registered queries stay)."""
     with _lock:
         _results.clear()
         _failed.clear()

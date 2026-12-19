@@ -122,7 +122,6 @@ def test_hits_and_misses(tmp_path):
 def test_one_read_per_file_version_for_every_marker(tmp_path, reads):
     _lib(tmp_path, _ROLLBACK + _ENVS)
     first = _markers(tmp_path)
-    # Registered markers ride the first read; each marker asked for the first time costs one more.
     assert reads.count("<mmap>") <= 4
     before = len(reads)
     for _ in range(20):
@@ -177,7 +176,7 @@ def test_replace_by_rename_with_the_same_mtime_and_size_rescans(tmp_path):
     staged = tmp_path / "staged.tmp"
     staged.write_bytes(lib.read_bytes().replace(b"roll back", b"rollXback"))
     os.utime(staged, ns = (st.st_atime_ns, st.st_mtime_ns))
-    held = open(lib, "rb")  # keep the old inode alive so it cannot be reused
+    held = open(lib, "rb")
     try:
         os.replace(staged, lib)
         new = lib.stat()
@@ -206,7 +205,7 @@ def test_unreadable_files_fail_closed(tmp_path):
     assert not lc._lib_dir_matches(
         tmp_path / "missing", lc._LLAMA_LIB_GLOBS, lc._NEMOCHONK_MTP_ROLLBACK_RE
     )
-    (tmp_path / "libllama.so").write_bytes(b"")  # mmap of an empty file raises
+    (tmp_path / "libllama.so").write_bytes(b"")
     assert not lc._lib_dir_matches(tmp_path, lc._LLAMA_LIB_GLOBS, lc._NEMOCHONK_MTP_ROLLBACK_RE)
     (tmp_path / "libllama.so.d").mkdir()
     assert not lc._lib_dir_matches(tmp_path, ("libllama.so*",), lc._NEMOCHONK_MTP_ROLLBACK_RE)
@@ -371,7 +370,6 @@ def test_the_windowed_pass_agrees_with_a_whole_file_search(tmp_path, monkeypatch
 
 @pytest.mark.skipif(binary_scan is None, reason = "new scanner only")
 def test_a_match_cut_by_the_window_end_waits_for_the_next_window(tmp_path, monkeypatch):
-    """A bounded regex starting past the window, in its overlap tail, sees a truncated file there."""
     monkeypatch.setattr(binary_scan, "_WINDOW", 8)
     data = b"a" * 9 + b"v123" + b"b" * 20
     lib = tmp_path / "libtail.so"
