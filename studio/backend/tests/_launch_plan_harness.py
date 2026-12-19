@@ -90,8 +90,7 @@ PROFILES = {
     "lmr_off": {"lm_reserve_lib": True, "env": {"UNSLOTH_QWEN4_24G_LM_RESERVE": "0"}},
     # libllama with "layer-major reserve auto v2": it sizes the reserve, so the 24 GB 448 stands down.
     "lmr_auto": {"lm_reserve_lib": True, "lm_reserve_auto_lib": True},
-    # A llama.cpp build with draft / target compute sharing, layer-major groups and the #703 allocator check: pinned
-    # ROCm Gemma-4-26B-A4B Auto on a 16 GB RDNA card shares the draft's compute buffers (UNSLOTH_GEMMA_HIP_AUTO=0 off).
+    # Build with draft / target compute sharing, layer-major groups and the #703 allocator check.
     "hip_auto_lib": {"hip_auto_lib": True},
     "hip_auto_lib_off": {"hip_auto_lib": True, "env": {"UNSLOTH_GEMMA_HIP_AUTO": "0"}},
     "hip_auto_lib_txt": {"hip_auto_lib": True, "disable_vision": True},
@@ -312,7 +311,6 @@ def cells(full = None):
     add("cuda-linux", "qwen4_35b_a3b_iq3xxs", 24, 4, 32, "lmr")
     for vram in (12, 16):
         add("cuda-linux", "qwen4_35b_a3b_q4kxl", vram, 4, 32, "lmr")
-    # Pinned ROCm Gemma-4-26B-A4B Auto with draft compute sharing: 16 GB only; 12 / 24 GB, Windows, Vulkan, CUDA keep it.
     for vram in (12, 16, 24):
         for ram in (32, 64):
             add("rocm-linux", "gemma4_26b_a4b_q4kxl", vram, 4, ram, "hip_auto_lib")

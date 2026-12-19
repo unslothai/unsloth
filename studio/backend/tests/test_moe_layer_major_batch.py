@@ -224,12 +224,10 @@ def test_gemma_hip_auto_default_on(hip_auto):
         "LLAMA_LM_HOST_FAST": "1",
         "LLAMA_MOE_LAYER_MAJOR_GROW_MIB": "0",
     }
-    # Text-only launches qualify too.
     text = [x for x in _HIP_AUTO_CMD if x not in ("--mmproj", "mmproj-F16.gguf")] + [
         "--no-mmproj-auto"
     ]
     assert hip_auto(text) is not None
-    # The kill switch, and the MoE group / cache switches.
     for value in ("0", "off", "false"):
         assert hip_auto(switch_env = {"UNSLOTH_GEMMA_HIP_AUTO": value}) is None
     assert hip_auto(switch_env = {"UNSLOTH_GEMMA_HIP_AUTO": "1"}) is not None
@@ -238,7 +236,6 @@ def test_gemma_hip_auto_default_on(hip_auto):
 
 
 def test_gemma_hip_auto_vram_band_and_card(hip_auto):
-    """16 GB class only; 12 / 20 / 24 GB cards and other architectures keep the stock launch."""
     for total in (12272, 15360, 20464, 24560, 32624, None):
         assert hip_auto(total = total) is None, total
     for total in (15872, 16304, 16368, 16896):
@@ -256,7 +253,6 @@ def test_gemma_hip_auto_vram_band_and_card(hip_auto):
         assert hip_auto(arch = gfx) is not None, gfx
     for gfx in ("gfx1030", "gfx1151", "gfx1150", "gfx906", "gfx90a", lambda: "gfx1030"):
         assert hip_auto(arch = gfx) is None, gfx
-    # No ROCm torch: the listed device name decides.
     cards = hip_auto.cards
     for name in (
         "AMD Radeon RX 9060 XT",
@@ -275,7 +271,7 @@ def test_gemma_hip_auto_vram_band_and_card(hip_auto):
         cards[0] = ("ROCm0", f"{name} (16304 MiB, 16100 MiB free)")
         assert hip_auto(arch = None) is None, name
     cards[0] = ("ROCm0", "AMD Radeon RX 9060 XT (24560 MiB, 24000 MiB free)")
-    assert hip_auto() is None  # the listing disagrees with Studio's total
+    assert hip_auto() is None  # the listed VRAM is out of band, though Studio's total is in it.
     cards[0] = ("Vulkan0", "AMD Radeon RX 9060 XT (16304 MiB, 16236 MiB free)")
     assert hip_auto() is None
     cards[0] = ("ROCm0", "AMD Radeon RX 9060 XT (16304 MiB, 16236 MiB free)")
@@ -286,7 +282,6 @@ def test_gemma_hip_auto_vram_band_and_card(hip_auto):
 
 
 def test_gemma_hip_auto_any_auto_ctx(hip_auto):
-    """Any Auto -c: the margin and the host need follow -c instead of a fixed band."""
     assert lc._gemma_hip_auto_margin_mib(166400) == 1088
     assert lc._gemma_hip_auto_margin_mib(65536) == 1088
     assert lc._gemma_hip_auto_margin_mib(200000) == 512 + 693
@@ -298,7 +293,6 @@ def test_gemma_hip_auto_any_auto_ctx(hip_auto):
     assert trial[trial.index("--fit-target") + 1] == "1205"
     for n in ("auto", "0", "-1"):
         assert hip_auto(_with("-c", n)) is None, n
-    # Host RAM: Studio's pinned peak plus the masks of a four-member group plus 3 GiB.
     need = 19343 + lc._gemma_hip_auto_host_need_mib(166400)
     assert hip_auto(avail = need) is not None
     assert hip_auto(avail = need - 2) is None
@@ -336,7 +330,7 @@ def test_gemma_hip_auto_plan_shape_and_build(hip_auto, lib):
     assert hip_auto() is None
     hip_auto.fitter["ok"] = True
     (lib / "libggml-base.so.1").write_bytes(b"x\0")
-    assert hip_auto() is None  # no #703 allocator check
+    assert hip_auto() is None
     (lib / "libggml-base.so.1").write_bytes(b"GGML_ALLOC_CHECK_CHUNKS\0")
     (lib / "libllama.so.1").write_bytes(b"LLAMA_MOE_LAYER_MAJOR_UNION\0")
-    assert hip_auto() is None  # no sharing / host-fast / growth controls
+    assert hip_auto() is None

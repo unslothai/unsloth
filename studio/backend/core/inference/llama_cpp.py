@@ -11614,22 +11614,15 @@ def _lm_group_batch(n_batch: int, n_ubatch: int, n_ctx: int) -> Optional[int]:
     return want if want > max(default, n_batch) else None
 
 
-# Pinned (non-mmap) ROCm Gemma-4-26B-A4B Auto on one discrete 16 GB RDNA3 / RDNA4 card keeps every routed expert in
-# host RAM and gives the rest of the card to the automatic expert cache. Sharing the MTP assistant's compute buffers
-# with the target frees about 910 MiB. The prompt groups (4 x -ub 2048 per graph) can briefly hold a second compute
-# allocation: 454 MiB at -c 166400 in the 10 ms VRAM traces, budgeted as 576 MiB on top of the stock 512 MiB fit
-# target; the remainder grows the cache. RX 9060 XT 16 GB, Linux, UD-Q4_K_XL + MTP2: pp8k +9.6% (A/A 0.4%), decode
-# +2.8..5.2%, minimum free VRAM 726 vs 161 MiB, greedy output identical. UNSLOTH_GEMMA_HIP_AUTO=0 keeps the stock launch.
+# The MTP draft shares the target's compute buffers, freeing ~910 MiB of VRAM for the expert cache.
 _GEMMA_HIP_AUTO_SWITCH = "UNSLOTH_GEMMA_HIP_AUTO"
-# 16 GB class only (16304 MiB on the RX 9060 XT, 16368 MiB on 16 GB RDNA3). 12 GB cards plan another placement and
-# 20 / 24 GB cards keep the expert cache in a much larger pool: neither was measured, both stay on the stock launch.
+# 16 GB class only: 12 GB and 20/24 GB cards were not measured, so they keep the stock launch.
 _GEMMA_HIP_AUTO_VRAM_MIB = (15872, 16896)
 _GEMMA_HIP_AUTO_UBATCH = 2048
 _GEMMA_HIP_AUTO_GROUP = 4
+# Prompt groups briefly add a second compute allocation: 454 MiB at -c 166400, budgeted as 576 MiB.
 _GEMMA_HIP_AUTO_TRANSIENT_MIB = 576
 _GEMMA_HIP_AUTO_TRANSIENT_CTX = 166400
-# Host side: every group member holds an F16 mask of n_ctx x ubatch (2752 MiB requested for four members at a 158208
-# prefix, 1.1 x the masks alone), plus 3 GiB for retained inputs, allocator variation and host slack.
 _GEMMA_HIP_AUTO_INPUT_FACTOR = 1.1
 _GEMMA_HIP_AUTO_HOST_SLACK_MIB = 3072
 _GEMMA_HIP_AUTO_ENV = {
@@ -11638,20 +11631,17 @@ _GEMMA_HIP_AUTO_ENV = {
     "LLAMA_LM_HOST_FAST": "1",
     "LLAMA_MOE_LAYER_MAJOR_GROW_MIB": "0",
 }
-# Discrete RDNA3 / RDNA4 names that --list-devices prints when no ROCm torch reports the gfx target.
 _GEMMA_HIP_AUTO_CARD_RE = re.compile(
     r"\bRadeon (?:RX [79]\d{3}\b|PRO W7\d{3}\b|AI PRO R9\d{3}\b)", re.IGNORECASE
 )
 
 
 def _gemma_hip_auto_margin_mib(n_ctx: int) -> int:
-    """Fit target for the shared launch: stock 512 MiB plus the group transient, scaled up past the measured -c."""
     scale = max(1.0, n_ctx / _GEMMA_HIP_AUTO_TRANSIENT_CTX)
     return 512 + int(math.ceil(_GEMMA_HIP_AUTO_TRANSIENT_MIB * scale))
 
 
 def _gemma_hip_auto_host_need_mib(n_ctx: int) -> int:
-    """Host RAM the prompt groups need beyond Studio's pinned peak estimate at this -c."""
     masks = _GEMMA_HIP_AUTO_GROUP * n_ctx * _GEMMA_HIP_AUTO_UBATCH * 2 / (1 << 20)
     return int(math.ceil(masks * _GEMMA_HIP_AUTO_INPUT_FACTOR)) + _GEMMA_HIP_AUTO_HOST_SLACK_MIB
 
@@ -11667,9 +11657,7 @@ def _gemma_hip_auto_launch(
     arch: Union[Optional[str], Callable[[], Optional[str]]] = None,
     switch_env: Optional[Mapping[str, str]] = None,
 ) -> Optional[tuple[list[str], dict]]:
-    """(argv, env) for the shared-compute launch of a pinned Gemma-4-26B-A4B MTP Auto plan on one 16 GB discrete
-    RDNA3 / RDNA4 ROCm card, or None to keep the stock launch. The caller checks the plan shape it owns (HIP backend,
-    Auto context and speculation, pinned load, the model family); this checks the argv, the build and the card."""
+    """Shared-compute (argv, env) for a pinned Gemma MTP Auto plan, or None; the caller gates the plan shape."""
     if (
         _moe_switch(_GEMMA_HIP_AUTO_SWITCH, switch_env) == "off"
         or not _GEMMA_HIP_AUTO_VRAM_MIB[0] <= (total_mib or 0) <= _GEMMA_HIP_AUTO_VRAM_MIB[1]
@@ -11712,8 +11700,7 @@ def _gemma_hip_auto_launch(
         or ((available_mib or 0) << 20) < peak_bytes + (_gemma_hip_auto_host_need_mib(n_ctx) << 20)
     ):
         return None
-    # Early shared builds can replay stale draft offsets after a prompt: require the #703 allocator check, the
-    # layer-major group controls and the fitter that charges max(target, draft) compute.
+    # Early shared builds can replay stale draft offsets after a prompt: need the #703 allocator check and fitter marker.
     try:
         libs = _llama_lib_dir(binary)
     except (OSError, RuntimeError):
