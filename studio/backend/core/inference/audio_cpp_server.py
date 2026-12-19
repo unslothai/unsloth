@@ -27,6 +27,7 @@ from core.inference.audio_cpp_models import AudioCppModel
 from core.inference.audio_cpp_failures import classify_audio_cpp_failure
 from core.inference.audio_errors import sanitize_runtime_tail
 from loggers import get_logger
+from utils import binary_scan
 from utils.prebuilt.child_env import isolate_home, scrub_env
 from utils.prebuilt.runtime_libs import dedupe_existing_dirs
 from utils.process_lifetime import (
@@ -323,14 +324,14 @@ def select_backend(binary: str, force_cpu: bool) -> str:
     return "cpu"
 
 
-_compiled_cache: dict[tuple[str, float], Optional[frozenset[str]]] = {}
+# Keyed on binary_scan.file_identity (realpath, device, inode, size, mtime_ns, ctime_ns): an update re-probes.
+_compiled_cache: dict[tuple, Optional[frozenset[str]]] = {}
 
 
 def compiled_backends(binary: str) -> Optional[frozenset[str]]:
     """Backends the binary reports in ``--version`` (``backends: cpu,cuda``), or None when it cannot say."""
-    try:
-        key = (str(Path(binary).resolve()), os.path.getmtime(binary))
-    except OSError:
+    key = binary_scan.file_identity(binary)
+    if key is None:
         return None
     if key in _compiled_cache:
         return _compiled_cache[key]
@@ -362,14 +363,13 @@ _VULKAN_DEVICE_ROW = re.compile(r'^Vulkan:(\d+)\s+"([^"]*)"\s+\[(\w+)\]', re.MUL
 _AMD_DEVICE_NAME = re.compile(r"\b(?:amd|radeon)\b", re.IGNORECASE)
 # Datacenter and older driver names drop the vendor ("Tesla T4", "Quadro RTX 8000").
 _NVIDIA_DEVICE_NAME = re.compile(r"\b(?:nvidia|geforce|quadro|tesla|titan|rtx)\b", re.IGNORECASE)
-_vulkan_rows_cache: dict[tuple[str, float], list[tuple[int, str, str]]] = {}
+_vulkan_rows_cache: dict[tuple, list[tuple[int, str, str]]] = {}
 
 
 def _vulkan_device_rows(binary: str) -> list[tuple[int, str, str]]:
     """(index, name, type) per Vulkan device the binary sees; empty when it cannot say."""
-    try:
-        key = (str(Path(binary).resolve()), os.path.getmtime(binary))
-    except OSError:
+    key = binary_scan.file_identity(binary)
+    if key is None:
         return []
     if key in _vulkan_rows_cache:
         return _vulkan_rows_cache[key]

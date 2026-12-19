@@ -862,7 +862,7 @@ class TestTheEmbeddingLoaderChangesAreMacOsOnly:
 
         monkeypatch.setattr(mod.sys, "platform", "linux")
         monkeypatch.setattr(mod.subprocess, "run", fake_run)
-        mod.LlamaServerBackend._help_text.cache_clear()
+        __import__("utils.binary_scan", fromlist = ["clear"]).clear()
         mod.LlamaServerBackend._help_text("/opt/mine/llama-server")
         assert seen.get("env") is None
 
@@ -877,7 +877,7 @@ class TestTheEmbeddingLoaderChangesAreMacOsOnly:
 
         monkeypatch.setattr(mod.sys, "platform", "darwin")
         monkeypatch.setattr(mod.subprocess, "run", fake_run)
-        mod.LlamaServerBackend._help_text.cache_clear()
+        __import__("utils.binary_scan", fromlist = ["clear"]).clear()
         mod.LlamaServerBackend._help_text(str(binary))
         assert seen.get("env") is not None
 

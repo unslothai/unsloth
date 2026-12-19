@@ -265,8 +265,19 @@ class LlamaServerBackend:
         return binary
 
     @staticmethod
-    @lru_cache(maxsize = 8)
     def _help_text(binary: str) -> str:
+        """``--help`` once per binary version (an update or replace re-probes); a failed probe is retried."""
+        from utils import binary_scan
+        return binary_scan.probe(
+            binary,
+            "embed_llama_server_help",
+            lambda: LlamaServerBackend._run_help(binary),
+            extra = (sys.platform,),
+            keep = bool,
+        )
+
+    @staticmethod
+    def _run_help(binary: str) -> str:
         """Runs under the real launch's loader environment on macOS, else a loader error reads as help."""
         probe_env = None
         if sys.platform == "darwin":
