@@ -2922,6 +2922,16 @@ def _fit_target_entries(value: str, n_devices: int) -> Optional[list[float]]:
     return parts + [1024.0] * (n - len(parts))
 
 
+def _single_fit_target_argv(cmd: Sequence[str]) -> list[str]:
+    """``cmd`` with one ``--fit-target`` / ``-fitt`` pair: the last, which llama.cpp would use."""
+    out = [str(a) for a in cmd]
+    at = [k for k in range(len(out) - 1) if out[k] in ("--fit-target", "-fitt")]
+    if len(at) < 2:
+        return list(cmd)
+    drop = {i for k in at[:-1] for i in (k, k + 1)}
+    return [a for i, a in enumerate(cmd) if i not in drop]
+
+
 def _fit_target_device_argv(
     cmd: Sequence[str],
     env: Mapping[str, str],
@@ -23178,13 +23188,24 @@ class LlamaCppBackend:
 
     @staticmethod
     def _igpu_unseen_pool_mib(free_mib: float, total_ram_mib: Optional[int] = None) -> float:
-        """Part of an iGPU free reading above total system RAM: a BIOS carve-out the OS does not
-        count as RAM, so host RAM neither backs nor limits it. 0 on WSL or when RAM is unreadable."""
+        """Part of an iGPU free reading host RAM does not hold: a BIOS carve-out the OS does not
+        count as RAM, so host RAM neither backs nor limits it. The reading above total RAM, or on
+        Windows the unused carve-out the registry reports when larger, as the shared heap past a
+        96 GB carve-out is a share of RAM, not all of it (#24472). 0 on WSL or when unreadable."""
+        if _is_wsl():
+            return 0.0
         if total_ram_mib is None:
             total_ram_mib = LlamaCppBackend._total_system_memory_mib()
-        if total_ram_mib is None or _is_wsl():
-            return 0.0
-        return max(0.0, float(free_mib) - float(total_ram_mib))
+        above_ram = (
+            0.0 if total_ram_mib is None else max(0.0, float(free_mib) - float(total_ram_mib))
+        )
+        try:
+            carve_out_mib = LlamaCppBackend._windows_apu_carve_out_free_mib()
+        except Exception:  # noqa: BLE001 -- unreadable carve-out keeps the RAM-based reading
+            carve_out_mib = None
+        if not carve_out_mib or carve_out_mib <= 0:
+            return above_ram
+        return max(above_ram, min(float(free_mib), float(carve_out_mib)))
 
     @staticmethod
     def _igpu_backed_usable_mib(usable_mib: int, avail_mib: Optional[int] = None) -> int:
@@ -55323,6 +55344,9 @@ class LlamaCppBackend:
         child_ids: Optional[Sequence[int]],
         user_args: Optional[Sequence[str]] = None,
     ) -> list[str]:
+        # Studio appends margins (paging headroom, sidecar reserve) after the integrity pair;
+        # llama.cpp takes the last and warns on the rest, so only the last reaches the child.
+        cmd = _single_fit_target_argv(cmd)
         try:
             binary = str(cmd[0]) if cmd else ""
             hip_child = bool(binary) and _bundled_hip_backend(str(_llama_lib_dir(binary)))
