@@ -138,8 +138,32 @@ def installed_flm_host(root: Path, pins: Optional[dict] = None) -> Optional[Path
     )
 
 
+GENIEX_HOST = Path(_STUDIO_DIR) / "backend" / "core" / "inference" / "geniex_host.py"
+
+
+def _qualcomm_npu() -> bool:
+    if sys.platform != "win32":
+        return False
+    try:
+        from backend.utils.qualcomm_npu import probe
+        return bool(probe().get("present"))
+    except (ImportError, OSError):
+        return False
+
+
+def _qualcomm_geniex_host() -> Optional[Path]:
+    try:
+        from backend.core.inference.geniex_host import find_geniex_binary
+        found = find_geniex_binary() is not None
+    except Exception:
+        return None
+    return GENIEX_HOST if found and GENIEX_HOST.is_file() else None
+
+
 def installed_lemond(root: Path, pins: Optional[dict] = None) -> Optional[Path]:
     """The lemond binary of a complete install matching the pin, else None."""
+    if _qualcomm_npu():
+        return _qualcomm_geniex_host()
     pins = pins or load_pins()
     if direct_flm():
         return installed_flm_host(root, pins)
@@ -167,6 +191,8 @@ def installed_lemond(root: Path, pins: Optional[dict] = None) -> Optional[Path]:
 
 def installed_version(lemond: Path) -> Optional[str]:
     """The Lemonade version recorded beside an installed lemond, or None."""
+    if lemond.name == "geniex_host.py":
+        return "geniex-bridge"
     marker = _read_marker(lemond.parent)
     version = marker.get("version") if marker else None
     return str(version) if version else None
@@ -231,6 +257,14 @@ def install(
 
     Verify and extract in a temporary directory before replacing the installation.
     """
+    if _qualcomm_npu():
+        host = _qualcomm_geniex_host()
+        if host is None:
+            raise RuntimeError(
+                "The Snapdragon NPU runs through Qualcomm GenieX CLI. Install it with "
+                "`winget install --id Qualcomm.GenieX.CLI -e`, then try again."
+            )
+        return host
     pins = load_pins(pins_path)
     key = host_asset_key()
     if key is None:
