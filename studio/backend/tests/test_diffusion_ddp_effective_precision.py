@@ -115,7 +115,6 @@ os._exit(0)
 
 
 def _run_two_gloo_ranks(tmp_path, child, arg):
-    """Runs both ranks of a child script to completion; returns each rank's stdout."""
     import os
     import subprocess
     import sys
