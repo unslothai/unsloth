@@ -39,8 +39,7 @@ export const MessageCircleIcon = BubbleChatIcon.slice(
   1,
 ) as typeof BubbleChatIcon;
 
-// BubbleChatIcon's outline without its dots, opened at the top right (r 9.5, 17 to 73 degrees) for
-// MessageAdd01Icon's plus.
+// BubbleChatIcon's outline, opened at the top right for MessageAdd01Icon's plus.
 export const BubbleChatAddIcon: IconSvgElement = [
   [
     "path",

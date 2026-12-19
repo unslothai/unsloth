@@ -55,8 +55,7 @@ export function pickReplySelection(
     return null;
   }
   const selected = selection.getRangeAt(0);
-  // From the selected text itself: a whole-paragraph selection also reaches the start of the next
-  // block, often a tool row's button, which must not decide where it ends.
+  // A whole-paragraph selection ends inside the next block, often a tool row's button.
   const texts = selectedTextNodes(selected).filter(
     (text) => !text.parentElement?.closest(EDITABLE_SELECTOR),
   );
@@ -85,7 +84,6 @@ export function pickReplySelection(
     range.compareBoundaryPoints(Range.START_TO_START, selected) !== 0 ||
     range.compareBoundaryPoints(Range.END_TO_END, selected) !== 0
   ) {
-    // Narrowed to the reply's text, so the highlight and the quoted text match what is offered.
     selection.removeAllRanges();
     selection.addRange(range);
   }
@@ -101,7 +99,6 @@ function isVisibleIn(rect: DOMRect, bounds: DOMRect): boolean {
   );
 }
 
-/** Text nodes with selected, non-blank characters, in document order. */
 function selectedTextNodes(range: Range): Text[] {
   const common = range.commonAncestorContainer;
   if (common.nodeType === Node.TEXT_NODE) {
@@ -160,7 +157,6 @@ function markBox(range: Range, viewport: HTMLElement): Box | null {
   };
 }
 
-// Above the highlight's first line, starting where it starts; below it when there is no room.
 function place(el: HTMLElement, anchor: DOMRect, bounds: DOMRect): void {
   const width = el.offsetWidth;
   const height = el.offsetHeight;
@@ -363,7 +359,6 @@ export const SelectionQuoteLayer: FC<{
     if (!el || !range || !bounds) {
       return;
     }
-    // The first selected line, not range.getClientRects()[0], which can be a block's whole box.
     const first = textRects(range)[0] ?? range.getBoundingClientRect();
     const visible = isVisibleIn(range.getBoundingClientRect(), bounds);
     el.style.visibility = visible ? "visible" : "hidden";
