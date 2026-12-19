@@ -2118,6 +2118,14 @@ html.tauri.render-linux:not(.webkit-no-compositing) svg.animate-spin > * {
 	transform-origin: center;
 }
 
+/* Spinners turn in 30 steps, as VS Code's do. A linear turn asks for a new frame at every display refresh,
+   and WebKitGTK spends a lot on each one however small the spinner; a reply, tool call or download keeps
+   one up for minutes (#24446). Steps draw 20 to 30 frames a second instead. */
+.animate-spin,
+svg.animate-spin > * {
+	animation-timing-function: steps(30, end) !important;
+}
+
 /* WebKitGTK repaints the whole view per keystroke; this blurred shadow made each repaint ~150 ms (#15221). */
 html.tauri.render-linux .media-stage-shadow {
 	box-shadow: none;
