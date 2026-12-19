@@ -333,21 +333,27 @@ def _per_layer_attention_flops(config, layer_types, gradient_checkpointing):
 def count_attention_flops_per_pair(config, gradient_checkpointing = False):
     config = _text_config(config)
     layers = getattr(config, "num_hidden_layers", None)
-    heads = getattr(config, "num_attention_heads", None)
-    if not layers or not heads:
+    if not layers:
         return 0
     layer_types = getattr(config, "layer_types", None)
     typed = isinstance(layer_types, (list, tuple)) and len(layer_types) == layers
-    if typed:
-        # Hybrids (Qwen3-Next, LFM2, ...) run linear attention, convolutions or recurrences elsewhere.
-        layers = sum(
-            1 for t in layer_types if isinstance(t, str) and "attention" in t and "linear" not in t
-        )
     try:
+        heads = getattr(config, "num_attention_heads", None)
+        if not heads:
+            if getattr(config, "per_layer_config", None):
+                return _per_layer_attention_flops(
+                    config, layer_types if typed else None, gradient_checkpointing
+                )
+            return 0
         head_dim = getattr(config, "head_dim", None) or (config.hidden_size // heads)
     except Exception:
         return _per_layer_attention_flops(
             config, layer_types if typed else None, gradient_checkpointing
+        )
+    if typed:
+        # Hybrids (Qwen3-Next, LFM2, ...) run linear attention, convolutions or recurrences elsewhere.
+        layers = sum(
+            1 for t in layer_types if isinstance(t, str) and "attention" in t and "linear" not in t
         )
     # MLA (DeepSeek V2 / V3) scores with nope + rope dims and mixes values with v_head_dim.
     qk_dim, v_dim = head_dim, head_dim
