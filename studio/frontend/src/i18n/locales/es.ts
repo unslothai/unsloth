@@ -645,6 +645,10 @@ export const es = {
     sandboxedNoPaths: "Se queda en el sandbox del sistema. Las rutas que nombra quedan ocultas.",
     readOnly: "{path} (solo lectura)",
     writable: "{path} (con escritura)",
+    alwaysAllowFolder: "Permitir siempre leer esta carpeta",
+    alwaysAllowFolders: "Permitir siempre leer estas carpetas",
+    folderTrusted: "Las lecturas en {folder} ya se hacen sin preguntar.",
+    folderNotTrusted: "No se puede permitir siempre esa carpeta.",
   },
   computerUse: {
     label: "Uso del ordenador",

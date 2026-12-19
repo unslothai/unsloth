@@ -645,6 +645,10 @@ export const fr = {
     sandboxedNoPaths: "Reste dans le bac à sable du système. Les chemins cités lui restent cachés.",
     readOnly: "{path} (lecture seule)",
     writable: "{path} (modifiable)",
+    alwaysAllowFolder: "Toujours autoriser la lecture de ce dossier",
+    alwaysAllowFolders: "Toujours autoriser la lecture de ces dossiers",
+    folderTrusted: "Les lectures dans {folder} se font désormais sans demander.",
+    folderNotTrusted: "Ce dossier ne peut pas être toujours autorisé.",
   },
   computerUse: {
     label: "Utilisation de l'ordinateur",

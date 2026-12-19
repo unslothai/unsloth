@@ -708,6 +708,10 @@ export const vi = {
     sandboxedNoPaths: "Vẫn chạy trong sandbox của hệ điều hành. Các đường dẫn được nêu vẫn bị ẩn.",
     readOnly: "{path} (chỉ đọc)",
     writable: "{path} (ghi được)",
+    alwaysAllowFolder: "Luôn cho phép đọc thư mục này",
+    alwaysAllowFolders: "Luôn cho phép đọc các thư mục này",
+    folderTrusted: "Việc đọc trong {folder} giờ chạy mà không hỏi.",
+    folderNotTrusted: "Không thể luôn cho phép thư mục đó.",
   },
   computerUse: {
     label: "Sử dụng máy tính",

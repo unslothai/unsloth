@@ -86,3 +86,17 @@ export async function updateTrustedToolFolders(
   if (!res.ok) throw new Error(await readFastApiError(res, fallbackMessage));
   return ((await res.json()) as { folders: string[] }).folders;
 }
+
+/** Trusts the folder a sandbox read approval names (a file's own folder); the server refuses what the list would. */
+export async function addTrustedToolFolderFor(
+  path: string,
+  fallbackMessage: string,
+): Promise<string> {
+  const res = await authFetch(`${ROUTE}/add`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ path }),
+  });
+  if (!res.ok) throw new Error(await readFastApiError(res, fallbackMessage));
+  return ((await res.json()) as { folder: string }).folder;
+}

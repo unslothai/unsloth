@@ -646,6 +646,10 @@ export const ja = {
     sandboxedNoPaths: "OS サンドボックス内で実行されます。指定されたパスは見えません。",
     readOnly: "{path} (読み取り専用)",
     writable: "{path} (書き込み可)",
+    alwaysAllowFolder: "このフォルダの読み取りを常に許可",
+    alwaysAllowFolders: "これらのフォルダの読み取りを常に許可",
+    folderTrusted: "{folder} の読み取りは確認なしで実行されます。",
+    folderNotTrusted: "このフォルダは常に許可できません。",
   },
   computerUse: {
     label: "コンピュータ操作",

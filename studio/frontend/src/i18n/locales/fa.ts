@@ -706,6 +706,10 @@ export const fa = {
     sandboxedNoPaths: "در سندباکس سیستم‌عامل می‌ماند. مسیرهای نام‌برده از آن پنهان می‌مانند.",
     readOnly: "{path} (فقط خواندنی)",
     writable: "{path} (قابل نوشتن)",
+    alwaysAllowFolder: "همیشه خواندن این پوشه مجاز باشد",
+    alwaysAllowFolders: "همیشه خواندن این پوشه‌ها مجاز باشد",
+    folderTrusted: "خواندن در {folder} اکنون بدون پرسش انجام می‌شود.",
+    folderNotTrusted: "این پوشه را نمی‌توان همیشه مجاز کرد.",
   },
   computerUse: {
     label: "استفاده از رایانه",

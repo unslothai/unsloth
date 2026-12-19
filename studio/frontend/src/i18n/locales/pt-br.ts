@@ -645,6 +645,10 @@ export const ptBR = {
     sandboxedNoPaths: "Fica na sandbox do sistema. Os caminhos citados ficam ocultos.",
     readOnly: "{path} (somente leitura)",
     writable: "{path} (gravável)",
+    alwaysAllowFolder: "Sempre permitir ler esta pasta",
+    alwaysAllowFolders: "Sempre permitir ler estas pastas",
+    folderTrusted: "As leituras em {folder} agora acontecem sem perguntar.",
+    folderNotTrusted: "Essa pasta não pode ser sempre permitida.",
   },
   computerUse: {
     label: "Uso do computador",

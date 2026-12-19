@@ -710,6 +710,10 @@ export const pl = {
     sandboxedNoPaths: "Pozostaje w piaskownicy systemu. Wymienione ścieżki pozostają ukryte.",
     readOnly: "{path} (tylko odczyt)",
     writable: "{path} (zapis)",
+    alwaysAllowFolder: "Zawsze zezwalaj na odczyt tego folderu",
+    alwaysAllowFolders: "Zawsze zezwalaj na odczyt tych folderów",
+    folderTrusted: "Odczyty w {folder} działają teraz bez pytania.",
+    folderNotTrusted: "Tego folderu nie można zawsze zezwolić.",
   },
   computerUse: {
     label: "Korzystanie z komputera",

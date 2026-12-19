@@ -645,6 +645,10 @@ export const zhCN = {
     sandboxedNoPaths: "仍在系统沙盒中运行。所列路径对其保持隐藏。",
     readOnly: "{path}（只读）",
     writable: "{path}（可写）",
+    alwaysAllowFolder: "始终允许读取此文件夹",
+    alwaysAllowFolders: "始终允许读取这些文件夹",
+    folderTrusted: "现在读取 {folder} 中的内容无需询问。",
+    folderNotTrusted: "无法始终允许该文件夹。",
   },
   computerUse: {
     label: "电脑操作",

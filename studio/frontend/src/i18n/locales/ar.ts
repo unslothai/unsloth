@@ -645,6 +645,10 @@ export const ar = {
     sandboxedNoPaths: "يبقى داخل بيئة نظام التشغيل المعزولة. تبقى المسارات المذكورة مخفية عنه.",
     readOnly: "{path} (قراءة فقط)",
     writable: "{path} (قابل للكتابة)",
+    alwaysAllowFolder: "السماح دائمًا بقراءة هذا المجلد",
+    alwaysAllowFolders: "السماح دائمًا بقراءة هذه المجلدات",
+    folderTrusted: "القراءة في {folder} تعمل الآن دون سؤال.",
+    folderNotTrusted: "لا يمكن السماح بهذا المجلد دائمًا.",
   },
   computerUse: {
     label: "استخدام الحاسوب",

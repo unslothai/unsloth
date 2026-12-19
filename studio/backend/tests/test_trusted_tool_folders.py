@@ -621,3 +621,54 @@ def test_a_plain_file_named_nul_is_still_granted(folder):
     with open("\\\\?\\" + str(folder / "nul"), "w") as handle:
         handle.write("")
     assert os_sandbox.trusted_tool_folder_roots() == (os.path.realpath(folder),)
+
+
+class TestAlwaysAllowFromAnApproval:
+    """A read approval's "Always allow reading this folder" appends that folder, through the same checks."""
+
+    @pytest.fixture(autouse = True)
+    def store(self, monkeypatch):
+        saved = {trusted.TRUSTED_TOOL_FOLDERS_SETTING_KEY: []}
+        monkeypatch.setattr(
+            "storage.studio_db.upsert_app_settings", lambda values, **_: saved.update(values)
+        )
+        monkeypatch.setattr(
+            trusted, "get_trusted_tool_folders",
+            lambda: list(saved[trusted.TRUSTED_TOOL_FOLDERS_SETTING_KEY]),
+        )
+        return saved
+
+    def test_a_file_trusts_its_own_folder_and_keeps_the_others(self, scratch, store):
+        first, second = scratch / "first", scratch / "second"
+        first.mkdir()
+        second.mkdir()
+        (second / "notes.txt").write_text("hi\n")
+        trusted.add_trusted_tool_folder_for(str(first))
+        folder, folders = trusted.add_trusted_tool_folder_for(str(second / "notes.txt"))
+        assert folder == os.path.realpath(second)
+        assert folders == [os.path.realpath(first), os.path.realpath(second)]
+        assert store[trusted.TRUSTED_TOOL_FOLDERS_SETTING_KEY] == folders
+
+    def test_adding_a_trusted_folder_again_changes_nothing(self, scratch, store):
+        tools_dir = scratch / "tools"
+        tools_dir.mkdir()
+        trusted.add_trusted_tool_folder_for(str(tools_dir))
+        _, folders = trusted.add_trusted_tool_folder_for(str(tools_dir / "missing.txt"))
+        assert folders == [os.path.realpath(tools_dir)]
+
+    def test_a_folder_holding_a_credential_is_refused(self, scratch, store):
+        secret = scratch / "secret"
+        secret.mkdir()
+        (secret / ".env").write_text("TOKEN=x\n")
+        with pytest.raises(ValueError, match = "cannot be trusted"):
+            trusted.add_trusted_tool_folder_for(str(secret / "notes.txt"))
+        assert store[trusted.TRUSTED_TOOL_FOLDERS_SETTING_KEY] == []
+
+    @pytest.mark.parametrize(
+        "value", ["", "relative/notes.txt", os.path.join(os.path.expanduser("~"), "notes.txt")],
+        ids = ["empty", "relative", "a-file-in-home"],
+    )
+    def test_refused(self, value, store):
+        with pytest.raises(ValueError):
+            trusted.add_trusted_tool_folder_for(value)
+        assert store[trusted.TRUSTED_TOOL_FOLDERS_SETTING_KEY] == []

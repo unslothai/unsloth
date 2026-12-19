@@ -711,6 +711,10 @@ export const nl = {
     sandboxedNoPaths: "Blijft in de OS-sandbox. De genoemde paden blijven verborgen.",
     readOnly: "{path} (alleen lezen)",
     writable: "{path} (schrijfbaar)",
+    alwaysAllowFolder: "Lezen van deze map altijd toestaan",
+    alwaysAllowFolders: "Lezen van deze mappen altijd toestaan",
+    folderTrusted: "Lezen in {folder} gebeurt nu zonder te vragen.",
+    folderNotTrusted: "Die map kan niet altijd worden toegestaan.",
   },
   computerUse: {
     label: "Computergebruik",
