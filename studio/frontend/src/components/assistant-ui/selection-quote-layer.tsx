@@ -217,6 +217,19 @@ export const SelectionQuoteLayer: FC<{
     }
   }, [editingId]);
 
+  const threadKeyRef = useRef(threadKey);
+  threadKeyRef.current = threadKey;
+  // An editor left open by a thread switch or a page change would reopen, focused, on return.
+  useEffect(
+    () => () => {
+      const store = useSelectionQuotes.getState();
+      if (store.editing?.threadKey === threadKey) {
+        store.openEditor(null);
+      }
+    },
+    [threadKey],
+  );
+
   const closeEditor = useCallback(() => {
     const store = useSelectionQuotes.getState();
     const open = store.editing;
@@ -286,7 +299,11 @@ export const SelectionQuoteLayer: FC<{
         return;
       }
       setPicked(null);
-      if (useSelectionQuotes.getState().editing) {
+      // Only this thread's open editor owns Escape; other dialogs and panes keep theirs.
+      if (
+        useSelectionQuotes.getState().editing?.threadKey ===
+        threadKeyRef.current
+      ) {
         event.stopPropagation();
         closeRef.current();
       }
