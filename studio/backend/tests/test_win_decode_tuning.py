@@ -211,6 +211,35 @@ def test_helper_real_child_on_windows():
         child.wait()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason = "real GetProcessInformation readback")
+def test_default_launch_opts_real_child_out_on_windows(monkeypatch):
+    import ctypes
+    import subprocess
+    from ctypes import wintypes
+
+    monkeypatch.delenv(L._WIN_NO_POWER_THROTTLE_ENV, raising = False)
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        assert L._win_no_power_throttle_child(child, {}) in (0x5, 0x1)
+
+        class State(ctypes.Structure):
+            _fields_ = [(n, wintypes.ULONG) for n in ("Version", "ControlMask", "StateMask")]
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error = True)
+        get_info = k32.GetProcessInformation
+        get_info.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD)
+        get_info.restype = wintypes.BOOL
+        state = State(1, 0, 0)
+        # ProcessPowerThrottling = 4
+        if get_info(
+            wintypes.HANDLE(int(child._handle)), 4, ctypes.byref(state), ctypes.sizeof(state)
+        ):
+            assert state.ControlMask & 0x1 and not state.StateMask & 0x1
+    finally:
+        child.kill()
+        child.wait()
+
+
 def test_widened_retry_turns_studio_keepalive_off(monkeypatch):
     monkeypatch.setattr(L.sys, "platform", "win32")
     monkeypatch.delenv(L._CUDA_KEEPALIVE_OFF_SWITCH, raising = False)
