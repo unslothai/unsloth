@@ -1344,10 +1344,39 @@ def test_move_preserves_interrupted_download_state(move_env, monkeypatch, varian
     ],
 )
 def test_move_guards_dictation_aliases(monkeypatch, engine, model, repo):
+    from types import SimpleNamespace
     from core.inference import stt_registry
 
-    monkeypatch.setattr(stt_registry, "resident", lambda: {"engine": engine, "model": model})
+    monkeypatch.setattr(
+        stt_registry,
+        "sidecar_for",
+        lambda name: SimpleNamespace(
+            loaded_model = model if name == engine else None,
+            loading_model = None,
+        ),
+    )
     assert model_mover._stt_blocks_move(repo)
+    assert not model_mover._stt_blocks_move("other/model")
+
+
+def test_move_guards_every_resident_stt_engine(monkeypatch):
+    from types import SimpleNamespace
+    from core.inference import stt_registry
+
+    models_by_engine = {
+        "transformers": "small",
+        "mtmd": "qwen3-asr-0.6b",
+    }
+    monkeypatch.setattr(
+        stt_registry,
+        "sidecar_for",
+        lambda name: SimpleNamespace(
+            loaded_model = models_by_engine.get(name),
+            loading_model = None,
+        ),
+    )
+    assert model_mover._stt_blocks_move("unsloth/whisper-small")
+    assert model_mover._stt_blocks_move("unslothai/Qwen3-ASR-0.6B-GGUF")
     assert not model_mover._stt_blocks_move("other/model")
 
 
@@ -1774,3 +1803,138 @@ def test_reused_projector_must_still_match_at_commit(move_env, monkeypatch):
     assert weight.read_bytes() == b"weights"
     assert existing.read_bytes() == b"other model"
     assert not (dst / src.name).exists()
+
+
+def test_rebase_symlink_resolves_intermediate_symlinks_before_dotdot(tmp_path):
+    store = tmp_path / "store"
+    subdir = store / "subdir"
+    subdir.mkdir(parents = True)
+    external = store / "weights.safetensors"
+    external.write_bytes(b"real-weights")
+
+    src = tmp_path / "folder_a" / "model"
+    src.mkdir(parents = True)
+    (src / "shared").symlink_to(subdir)
+    link = src / "model.safetensors"
+    link.symlink_to("shared/../weights.safetensors")
+
+    dst = tmp_path / "folder_b" / "model"
+    rebased, resolved = move_storage._rebased_symlink_target(
+        link, src.resolve(), dst / "model.safetensors", dst
+    )
+    assert resolved == external.resolve()
+    assert rebased == str(external.resolve())
+
+    # Internal symlink continues to rebase inside destination.
+    internal_dir = src / "nested"
+    internal_dir.mkdir()
+    (internal_dir / "config.json").write_text("{}")
+    internal_link = src / "cfg-link.json"
+    internal_link.symlink_to("nested/config.json")
+    rebased_internal, _ = move_storage._rebased_symlink_target(
+        internal_link, src.resolve(), dst / "cfg-link.json", dst
+    )
+    assert rebased_internal == "nested/config.json"
+
+
+def test_move_rekeys_server_side_auto_switch_overrides(move_env, tmp_path, monkeypatch):
+    from storage import studio_db
+    from utils import openai_auto_switch_settings as settings
+
+    db_file = tmp_path / "studio.db"
+    monkeypatch.setattr("utils.paths.studio_db_path", lambda: db_file)
+    monkeypatch.setattr(studio_db, "studio_db_path", lambda: db_file)
+    settings._invalidate(settings.MODEL_OVERRIDES_SETTING_KEY, settings.current_account())
+
+    src_dir = move_env["folder_a"] / "local-model"
+    src_dir.mkdir()
+    weight = src_dir / "demo-Q4_K_M.gguf"
+    weight.write_bytes(b"weights")
+    move_env["rows"].append(_row(weight, "custom"))
+
+    settings.set_model_override(str(weight), max_seq_length = 32768)
+    settings.set_model_override(f"{weight}:Q4_K_M", max_seq_length = 16384)
+    sibling_key = f"{weight}2"
+    settings.set_model_override(sibling_key, max_seq_length = 8192)
+
+    asyncio.run(model_mover.move_local_model_response(str(weight), str(move_env["folder_b"])))
+    dst_weight = move_env["folder_b"] / weight.name
+
+    assert settings.get_model_override(str(weight)) == {}
+    assert settings.resolve_override_for_load(str(dst_weight))[1]["max_seq_length"] == 32768
+    assert (
+        settings.resolve_override_for_load(str(dst_weight), variant = "Q4_K_M")[1]["max_seq_length"]
+        == 16384
+    )
+    assert settings.get_model_override(sibling_key)["max_seq_length"] == 8192
+
+    # Directory moves also rekey descendant override keys.
+    dir_src = move_env["folder_a"] / "bundle"
+    dir_src.mkdir()
+    desc_weight = dir_src / "child-Q4_K_M.gguf"
+    desc_weight.write_bytes(b"child")
+    move_env["rows"].append(_row(dir_src, "custom"))
+    settings.set_model_override(str(desc_weight), max_seq_length = 24576)
+    settings.set_model_override(f"{desc_weight}:Q4_K_M", max_seq_length = 12288)
+    asyncio.run(model_mover.move_local_model_response(str(dir_src), str(move_env["folder_b"])))
+    dst_child = move_env["folder_b"] / "bundle" / "child-Q4_K_M.gguf"
+    assert settings.get_model_override(str(desc_weight)) == {}
+    assert settings.resolve_override_for_load(str(dst_child))[1]["max_seq_length"] == 24576
+    assert (
+        settings.resolve_override_for_load(str(dst_child), variant = "Q4_K_M")[1]["max_seq_length"]
+        == 12288
+    )
+
+
+def test_move_rejects_comfy_dit_when_destination_loses_encoders(move_env):
+    comfy_root = move_env["folder_a"]
+    dit_dir = comfy_root / "models" / "diffusion_models"
+    enc_dir = comfy_root / "models" / "text_encoders"
+    dit_dir.mkdir(parents = True)
+    enc_dir.mkdir(parents = True)
+    dit = dit_dir / "flux-dev.safetensors"
+    dit.write_bytes(b"dit")
+    (enc_dir / "t5xxl.safetensors").write_bytes(b"enc")
+    move_env["rows"].append(_row(dit, "custom"))
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(model_mover.move_local_model_response(str(dit), str(move_env["folder_b"])))
+    assert exc.value.status_code == 409
+    assert dit.exists()
+    assert not (move_env["folder_b"] / dit.name).exists()
+
+    # Allowing a compatibility symlink keeps the encoder association intact.
+    result = asyncio.run(
+        model_mover.move_local_model_response(
+            str(dit), str(move_env["folder_b"]), leave_symlink = True
+        )
+    )
+    assert result.symlink_created is True
+    assert dit.is_symlink()
+    assert (move_env["folder_b"] / dit.name).is_file()
+
+
+def test_move_preserves_discoverable_name_of_symlinked_drafter(move_env):
+    from utils.models.model_config import detect_mtp_file
+
+    root, dst = move_env["folder_a"], move_env["folder_b"]
+    shared = move_env["folder_a"].parent / "shared"
+    shared.mkdir()
+    target_drafter = shared / "drafter.gguf"
+    target_drafter.write_bytes(b"drafter-bytes")
+
+    weight = root / "model-Q4_K_M.gguf"
+    weight.write_bytes(b"main-weight")
+    drafter_link = root / "mtp-model.gguf"
+    drafter_link.symlink_to(target_drafter)
+    move_env["rows"].append(_row(weight, "custom"))
+
+    assert detect_mtp_file(str(weight)) == str(target_drafter.resolve())
+    asyncio.run(model_mover.move_local_model_response(str(weight), str(dst)))
+
+    dst_weight = dst / weight.name
+    dst_drafter = dst / "mtp-model.gguf"
+    assert dst_weight.is_file()
+    assert dst_drafter.is_file() and dst_drafter.read_bytes() == b"drafter-bytes"
+    assert not (dst / "drafter.gguf").exists()
+    assert detect_mtp_file(str(dst_weight)) == str(dst_drafter.resolve())

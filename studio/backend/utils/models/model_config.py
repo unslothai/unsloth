@@ -2607,6 +2607,8 @@ def detect_mtp_file(
     search_root: Optional[str] = None,
     skip_root: bool = False,
     accept: Optional[Callable[[str], bool]] = None,
+    *,
+    preserve_entry: bool = False,
 ) -> Optional[str]:
     """Pairs by name so a multi-model folder cannot attach a foreign drafter; MTP/ is a fallback; skip_root scans only MTP/; Qwen-style baked heads give None."""
 
@@ -2705,7 +2707,9 @@ def detect_mtp_file(
                 continue
             if accept is not None and not accept(launch):
                 continue
-            return _drafter_stem_rank(c.name, kind = "mtp"), launch
+            return _drafter_stem_rank(c.name, kind = "mtp"), (
+                str(_local_gguf_load_path(c)) if preserve_entry else launch
+            )
         return None
 
     # Ranking is stable, so files of equal specificity keep the scan order.
@@ -2727,6 +2731,8 @@ def detect_dspark_file(
     path: str,
     search_root: Optional[str] = None,
     accept: Optional[Callable[[str], bool]] = None,
+    *,
+    preserve_entry: bool = False,
 ) -> Optional[str]:
     """Requires a published drafter name even in dspark/, so a parked weight never loads as --model-draft."""
 
@@ -2799,7 +2805,7 @@ def detect_dspark_file(
         if accept is not None and not accept(launch):
             continue
         logger.info("Detected DSpark drafter: %s", launch)
-        return launch
+        return str(candidate) if preserve_entry else launch
     return None
 
 

@@ -137,13 +137,12 @@ def _rebased_symlink_target(
 ) -> tuple[str, Path]:
     raw_target = os.readlink(src_link)
     link_parent_real = Path(os.path.realpath(src_link.parent))
-    resolved = Path(
-        os.path.normpath(
-            raw_target
-            if os.path.isabs(raw_target)
-            else os.path.join(str(link_parent_real), raw_target)
-        )
+    joined = (
+        raw_target
+        if os.path.isabs(raw_target)
+        else os.path.join(str(link_parent_real), raw_target)
     )
+    resolved = Path(os.path.realpath(joined))
     if resolved == src_real or resolved.is_relative_to(src_real):
         rel_inside = resolved.relative_to(src_real)
         new_dst_target = dst_root / rel_inside

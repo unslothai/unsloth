@@ -1136,3 +1136,116 @@ def set_model_override(
     )
     _invalidate(MODEL_OVERRIDES_SETTING_KEY, current_account())
     return entry
+
+
+def rekey_local_model_overrides(
+    source_path: str,
+    destination_path: str,
+    *,
+    extra_sources: tuple[str, ...] = (),
+) -> int:
+    """Migrate stored auto-switch overrides from ``source_path`` (and descendants) to ``destination_path``."""
+    from datetime import datetime, timezone
+    import json
+    from storage.studio_db import _json_loads, get_connection
+
+    dst_raw = (destination_path or "").strip()
+    if not dst_raw:
+        return 0
+    dst_base = dst_raw.replace("\\", "/").rstrip("/") if "\\" in dst_raw else dst_raw.rstrip("/")
+    matchers = []
+    seen_prefixes: set[tuple[bool, str]] = set()
+    for raw in (source_path, *extra_sources):
+        src_raw = (raw or "").strip()
+        if not src_raw or not _looks_like_filesystem_path(src_raw):
+            continue
+        src_folded = _fold_case_insensitive_path(src_raw)
+        if src_folded is not None:
+            prefix = src_folded.rstrip("/")
+            if not prefix or (True, prefix) in seen_prefixes:
+                continue
+            seen_prefixes.add((True, prefix))
+            matchers.append((True, prefix))
+        else:
+            prefix = src_raw.rstrip("/")
+            if not prefix or (False, prefix) in seen_prefixes:
+                continue
+            seen_prefixes.add((False, prefix))
+            matchers.append((False, prefix))
+    if not matchers:
+        return 0
+
+    def _remap_base(base: str) -> Optional[str]:
+        base_trimmed = base.rstrip("/\\")
+        if not base_trimmed:
+            return None
+        base_folded = _fold_case_insensitive_path(base_trimmed)
+        for is_folded, src_prefix in matchers:
+            if is_folded:
+                if base_folded is None:
+                    continue
+                if base_folded == src_prefix:
+                    return dst_base
+                if base_folded.startswith(src_prefix + "/"):
+                    slashed = base_trimmed.replace("\\", "/")
+                    return dst_base + slashed[len(src_prefix) :]
+            else:
+                if not _looks_like_filesystem_path(base_trimmed) or base_folded is not None:
+                    continue
+                if base_trimmed == src_prefix:
+                    return dst_base
+                if base_trimmed.startswith(src_prefix + "/"):
+                    return dst_base + base_trimmed[len(src_prefix) :]
+        return None
+
+    def _remap_key(key: str) -> Optional[str]:
+        split = split_quant_suffix(key)
+        if split is not None:
+            head, quant = split
+            remapped = _remap_base(head)
+            return f"{remapped}:{quant}" if remapped is not None else None
+        return _remap_base(key)
+
+    conn = get_connection()
+    moved = 0
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT value_json FROM app_settings WHERE key = ?",
+            (MODEL_OVERRIDES_SETTING_KEY,),
+        ).fetchone()
+        current = _json_loads(row["value_json"], {}) if row else {}
+        if not isinstance(current, dict) or not current:
+            conn.rollback()
+            return 0
+        updated = dict(current)
+        for old_key, value in list(current.items()):
+            if not isinstance(old_key, str):
+                continue
+            new_key = _remap_key(old_key)
+            if new_key is None or new_key == old_key:
+                continue
+            if new_key not in updated:
+                updated[new_key] = value
+            updated.pop(old_key, None)
+            moved += 1
+        if moved == 0:
+            conn.rollback()
+            return 0
+        now = datetime.now(timezone.utc).isoformat()
+        conn.execute(
+            """
+            INSERT INTO app_settings (key, value_json, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET
+                value_json = excluded.value_json,
+                updated_at = excluded.updated_at
+            """,
+            (MODEL_OVERRIDES_SETTING_KEY, json.dumps(updated), now),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    _invalidate(MODEL_OVERRIDES_SETTING_KEY, current_account())
+    return moved
+
