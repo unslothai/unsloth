@@ -6296,11 +6296,8 @@ export function ComposerModelPicker({
           {
             "--picker-zoom-out": pickerZoomOutState,
             "--picker-min-base": `${pickerMinBase}px`,
-            // The interface scale's own variables, redeclared here so they resolve against this factor.
             ...(pickerSize.scale !== 100 && {
-              "--ui-font-scale": `calc(var(--ui-font-size-scale, 0.9375) * var(--ui-interface-scale, 1) * ${pickerSize.scale / 100})`,
-              "--ui-space-scale": "calc(var(--ui-font-scale, 1) / 0.9375)",
-              "--spacing": "calc(0.25rem * var(--ui-space-scale, 1))",
+              "--picker-element-scale": pickerSize.scale / 100,
             }),
             ...(pickerSize.width !== null && {
               "--composer-picker-w": `min(calc(${pickerSize.width}px * var(--picker-zoom-out, 1)), calc(100vw - 32px))`,
@@ -6315,6 +6312,7 @@ export function ComposerModelPicker({
           isExpanded && !hasFoot && !configTarget ? "" : undefined
         }
         data-run-settings={configTarget ? "" : undefined}
+        data-picker-scaled={pickerSize.scale === 100 ? undefined : ""}
         aria-label={
           configTarget
             ? t("composerModelPicker.row.runSettingsFor", { name: configTarget.displayName })

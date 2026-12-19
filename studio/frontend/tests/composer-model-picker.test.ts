@@ -1114,19 +1114,33 @@ test("a width set in Settings replaces the window-relative one, still inside the
   );
   // A set height wins over the Advanced settings step.
   assert.match(picker, /configTarget &&\s+pickerSize\.height === null &&\s+"has-\[\[role=switch\]/);
-  // Element size rescales the interface scale's variables on the panel, not a CSS zoom, whose
+  // Element size rescales the interface scale's tokens on the panel, not a CSS zoom, whose
   // rect-vs-style mismatch breaks the stuck header and the list's height glide.
-  assert.match(
-    picker,
-    /"--ui-font-scale": `calc\(var\(--ui-font-size-scale, 0\.9375\) \* var\(--ui-interface-scale, 1\) \* \$\{pickerSize\.scale \/ 100\}\)`/,
-  );
-  assert.match(picker, /"--ui-space-scale": "calc\(var\(--ui-font-scale, 1\) \/ 0\.9375\)"/);
+  assert.match(picker, /"--picker-element-scale": pickerSize\.scale \/ 100/);
+  assert.match(picker, /data-picker-scaled=\{pickerSize\.scale === 100 \? undefined : ""\}/);
   assert.doesNotMatch(picker, /zoom: pickerSize/);
   const css = readSrc("index.css");
-  // The redeclared formulas must match the root ones, or 100% would not be a no-op.
-  assert.match(css, /--ui-font-scale: calc\(var\(--ui-font-size-scale, 0\.9375\) \* var\(--ui-interface-scale, 1\)\);/);
-  assert.match(css, /--ui-space-scale: calc\(var\(--ui-font-scale, 1\) \/ 0\.9375\);/);
-  assert.match(css, /--spacing: calc\(0\.25rem \* var\(--ui-space-scale, 1\)\);/);
+  const at = css.indexOf(".composer-model-picker[data-picker-scaled] {");
+  assert.ok(at !== -1);
+  const block = css.slice(at, css.indexOf("}", at));
+  const decls = [...block.matchAll(/^\s+(--[a-z0-9-]+): (.+);$/gm)];
+  assert.ok(decls.length > 40);
+  for (const [, name, value] of decls) {
+    if (name === "--ui-font-scale") {
+      assert.equal(
+        value,
+        "calc(var(--ui-font-size-scale, 0.9375) * var(--ui-interface-scale, 1) * var(--picker-element-scale, 1))",
+      );
+      continue;
+    }
+    // Same formula as the root token, or 100% would not be a no-op.
+    const elsewhere = css.slice(0, at) + css.slice(at + block.length);
+    assert.ok(elsewhere.includes(`\t${name}: ${value};`), `${name} matches its root definition`);
+  }
+  // Every root token derived from the font scale is redeclared, so icons and text keep pace.
+  for (const [, name] of css.matchAll(/^\t(--(?:ui-icon-size[a-z-]*|text-[a-z0-9-]+)): calc\([^;]*var\(--ui-font-scale, 1\)\);$/gm)) {
+    assert.ok(block.includes(`${name}:`), `${name} is redeclared on the scaled picker`);
+  }
 });
 
 test("the Connected tab lists every connection's models, favorites then newest first", () => {
