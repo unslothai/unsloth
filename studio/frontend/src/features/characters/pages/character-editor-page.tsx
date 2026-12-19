@@ -17,7 +17,7 @@ import { useLocale, useT } from "@/i18n";
 import { formatNumber } from "@/lib/intl-cache";
 import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import {
-  AiBrain01Icon,
+  AiMagicIcon,
   BookOpen01Icon,
   BubbleChatIcon,
   MaskTheater01Icon,
@@ -108,7 +108,7 @@ export function CharacterEditorPage({
       ? t("characters.assistants.newTitle")
       : t("characters.editor.newTitle");
   const modelSection = (
-    <EditorSection icon={AiBrain01Icon} title={t("characters.speakerModel.section")} memory={{ scope: sectionScope, id: "model" }} defaultOpen={Boolean(assistant || speakerModelOf(draft))}>
+    <EditorSection icon={AiMagicIcon} title={t("characters.speakerModel.section")} memory={{ scope: sectionScope, id: "model" }} defaultOpen={Boolean(assistant || speakerModelOf(draft))}>
       <SpeakerModelEditor
         model={speakerModelOf(draft)?.model}
         onChange={(model) => {

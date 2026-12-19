@@ -381,6 +381,23 @@ def test_question_answer_columns_become_chat_prompts():
     assert mapped[0]["answer"] == "#### 2"
 
 
+def test_grpo_uses_the_row_system_message():
+    build = _grpo_module().build_prompt_dataset
+    ds = _dataset(
+        [
+            {"system_instruction": "Double", "question": "7", "answer": 14},
+            {"system_instruction": "Triple", "question": "7", "answer": 21},
+        ]
+    )
+    mapped, _, _ = build(ds)
+    assert [row["prompt"][0]["content"] for row in mapped] == ["Double", "Triple"]
+    assert mapped[0]["prompt"][-1] == {"role": "user", "content": "7"}
+    assert build(ds, system_prompt = "Fixed")[0][0]["prompt"][0]["content"] == "Fixed"
+    assert build(ds, answer_column = "system_instruction")[0][0]["prompt"] == [
+        {"role": "user", "content": "7"}
+    ]
+
+
 def test_explicit_columns_and_numeric_answers():
     grpo = _grpo_module()
     ds = _dataset([{"q": "2*3", "gold": 6}])
