@@ -219,6 +219,18 @@ _CODEX_AUTO_ROUTE_FLAGS = [
 ]
 _PI_SUBAGENT_EXTENSION = Path(__file__).parent.parent / "pi_subagent.ts"
 _PI_USER_RESOURCE_DIRS = ("extensions", "skills", "prompts", "themes", "npm", "git")
+# Pi reads these from getAgentDir(), and PI_CODING_AGENT_DIR points that at the session.
+# Context names are loadContextFileFromDir's first-match order; the prompt files sit beside them.
+_PI_USER_RESOURCE_FILES = (
+    "mcp.json",
+    "AGENTS.override.md",
+    "AGENTS.md",
+    "AGENTS.MD",
+    "CLAUDE.md",
+    "CLAUDE.MD",
+    "SYSTEM.md",
+    "APPEND_SYSTEM.md",
+)
 _PI_USER_RESOURCE_SETTINGS = ("packages", "extensions", "skills", "prompts", "themes")
 _PI_USER_VERBATIM_SETTINGS = ("npmCommand",)
 _PI_USER_RESOURCES_MANIFEST = ".unsloth-user-resources.json"
@@ -7655,6 +7667,29 @@ def _link_user_dir(source: Path, target: Path) -> bool:
     return True
 
 
+def _link_user_file(source: Path, target: Path) -> bool:
+    """Expose a user file at target. True once target resolves to source."""
+    # Refresh links, but preserve a real file the session created.
+    if target.is_symlink() or _is_junction(target):
+        with contextlib.suppress(OSError):
+            if source.is_file() and os.path.samefile(source, target):
+                return True
+        _remove_overlay_entry(target)
+    elif source.is_file() and target.is_file():
+        with contextlib.suppress(OSError):
+            if os.path.samefile(source, target):
+                return True
+    # No dangling link: Pi would create the user's file through it.
+    if target.exists() or not source.is_file():
+        return False
+    target.parent.mkdir(parents = True, exist_ok = True, mode = 0o700)
+    if _link_pi_user_file(source, target):
+        return True
+    # A copy would snapshot credentials from mcp.json and then hide later edits.
+    typer.echo(f"Warning: couldn't link {source} into the Pi session.", err = True)
+    return False
+
+
 def _pi_local_entry(entry: str, source: Path, home: Path, linked: frozenset) -> str:
     """Re-anchor a user path from the original Pi agent directory."""
     value = entry.strip()
@@ -7712,7 +7747,8 @@ def _pi_settings_entries(key: str, entries, source: Path, home: Path, linked: fr
 
 def _clear_pi_user_resources(agent_dir: Path) -> None:
     """Undo what an earlier launch linked and copied, leaving session state alone."""
-    for target in (agent_dir / name for name in _PI_USER_RESOURCE_DIRS):
+    names = (*_PI_USER_RESOURCE_DIRS, *_PI_USER_RESOURCE_FILES)
+    for target in (agent_dir / name for name in names):
         if target.is_symlink() or _is_junction(target):
             _remove_overlay_entry(target)
     manifest_path = agent_dir / _PI_USER_RESOURCES_MANIFEST
@@ -7777,6 +7813,8 @@ def write_pi_user_resources(agent_dir: Path) -> None:
     linked = frozenset(
         name for name in _PI_USER_RESOURCE_DIRS if _link_user_dir(source / name, agent_dir / name)
     )
+    for name in _PI_USER_RESOURCE_FILES:
+        _link_user_file(source / name, agent_dir / name)
 
     user_settings_path = source / "settings.json"
     user_settings = _read_json_object(user_settings_path)
