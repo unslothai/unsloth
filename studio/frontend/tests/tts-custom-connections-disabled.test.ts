@@ -108,6 +108,7 @@ function load(
       "../voice/speech-text": speechText,
       "../voice/linux-system-voice": { canProbeLinuxVoice: () => false },
       "../voice/speech-routing": { routeSpeech: () => null, speechIsAutomatic: () => false },
+      "../voice/read-aloud-selection": { takeReadSelection: () => null },
       "../voice/speech-model-loader": { ensureSpeechModel: async () => "", SpeechModelNotLoadedError: class extends Error {} },
       "../voice/tts-chunk-plan": ttsChunkPlan,
       "../utils/speech-text": {
