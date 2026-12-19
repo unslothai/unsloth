@@ -3222,7 +3222,9 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
                 n_parallel = 1,
                 swa_full = False,
                 kv_unified = None,
+                **_pricing_kwargs,
             ):
+                # A rejected new keyword would be a TypeError the route swallows as 0 GB.
                 return 0
 
         with patch.object(self.route, "LlamaCppBackend", _FakeBackend):
