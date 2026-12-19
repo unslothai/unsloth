@@ -101,3 +101,15 @@ def test_rollback_probe_failure_keeps_ngram_mod(monkeypatch):
 
     monkeypatch.setattr(backend, "_exec_path_for_launch", boom)
     assert backend._auto_mtp_slower_than_ngram("/fake/llama-server") is True
+
+
+@pytest.mark.parametrize("has_line", [True, False])
+def test_auto_reads_the_rollback_line_from_libllama(monkeypatch, tmp_path, has_line):
+    monkeypatch.delenv("UNSLOTH_NEMOCHONK_AUTO_MTP", raising = False)
+    _install(monkeypatch, _FIXED, fixed_lib = True)
+    line = b"NemoChonk GDP layers roll back rejected drafts in place" if has_line else b"other"
+    (tmp_path / "libllama.so").write_bytes(b"\x00" + line + b"\x00")
+    monkeypatch.setattr(lc, "_llama_lib_dir", lambda _binary: tmp_path)
+    backend = _resolver(monkeypatch)
+    monkeypatch.setattr(backend, "_find_llama_server_binary", lambda **_k: "/fake/llama-server")
+    assert _spec(backend) == ("draft-mtp" if has_line else "ngram-mod")
