@@ -2,6 +2,13 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -13,6 +20,7 @@ import {
 import { kvCacheDtypeOptions } from "@/features/model-picker/model-config/per-model-config";
 import { useLlamaCppBackend } from "@/hooks/use-llama-backend";
 import { useT } from "@/i18n";
+import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { TrashIcon } from "@/lib/hugeicons-derived";
 import {
   SPECULATIVE_TYPE_LABELS,
@@ -23,17 +31,72 @@ import {
   SlidersHorizontalIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   type AliasLoadSettings,
   type ModelAlias,
   loadModelAliases,
   saveModelAliases,
 } from "../api/model-aliases";
-import { listOpenAIModels } from "../api/openai-models";
+import { aliasModelSuggestions } from "../api/openai-model-catalog";
+import { type OpenAIModel, listOpenAIModels } from "../api/openai-models";
 import { SettingsSection } from "./settings-section";
 
 const SAVED_SETTING = "saved";
+
+function ModelSuggestMenu({
+  suggestions,
+  disabled,
+  onOpen,
+  onPick,
+}: {
+  suggestions: { id: string; loaded: boolean }[];
+  disabled: boolean;
+  onOpen: () => void;
+  onPick: (id: string) => void;
+}) {
+  const t = useT();
+  const loaded = suggestions.filter((s) => s.loaded);
+  const downloaded = suggestions.filter((s) => !s.loaded);
+  const group = (label: string, rows: typeof suggestions) =>
+    rows.length > 0 ? (
+      <>
+        <DropdownMenuLabel>{label}</DropdownMenuLabel>
+        {rows.map((s) => (
+          <DropdownMenuItem key={s.id} onSelect={() => onPick(s.id)}>
+            <span className="truncate">{s.id}</span>
+          </DropdownMenuItem>
+        ))}
+      </>
+    ) : null;
+  return (
+    <DropdownMenu onOpenChange={(open) => open && onOpen()}>
+      <DropdownMenuTrigger asChild={true}>
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={disabled}
+          aria-label={t("settings.general.modelAliases.pickModel")}
+          title={t("settings.general.modelAliases.pickModel")}
+        >
+          <HugeiconsIcon icon={ChevronDownStandardIcon} className="size-3.5" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="end"
+        className="max-h-[min(20rem,var(--radix-dropdown-menu-content-available-height))] w-auto max-w-[min(32rem,calc(100vw-2rem))] overflow-y-auto"
+      >
+        {suggestions.length === 0 ? (
+          <DropdownMenuLabel className="font-normal text-muted-foreground">
+            {t("settings.general.modelAliases.noModels")}
+          </DropdownMenuLabel>
+        ) : null}
+        {group(t("settings.general.modelAliases.loadedModels"), loaded)}
+        {group(t("settings.general.modelAliases.downloadedModels"), downloaded)}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
 
 function sameAliases(a: ModelAlias[], b: ModelAlias[]): boolean {
   return (
@@ -109,11 +172,10 @@ function LoadSettingSelect({
 
 export function ModelAliasesSection() {
   const t = useT();
-  const listId = useId();
   const llamaBackend = useLlamaCppBackend();
   const [saved, setSaved] = useState<ModelAlias[] | null>(null);
   const [draft, setDraft] = useState<ModelAlias[]>([]);
-  const [modelIds, setModelIds] = useState<string[]>([]);
+  const [models, setModels] = useState<OpenAIModel[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [openRow, setOpenRow] = useState<number | null>(null);
@@ -138,11 +200,10 @@ export function ModelAliasesSection() {
             : t("settings.general.modelAliases.loadError"),
         );
       });
-    // Suggestions only: a failed listing leaves the model field free text.
     void listOpenAIModels()
-      .then((models) => {
+      .then((listed) => {
         if (!cancelled) {
-          setModelIds(models.map((m) => m.id));
+          setModels(listed);
         }
       })
       .catch(() => {});
@@ -151,10 +212,16 @@ export function ModelAliasesSection() {
     };
   }, [t]);
 
+  // Suggestions only: a failed listing leaves the model field free text. Re-read on every
+  // open, since a model loaded or downloaded after this page opened belongs there too.
+  const refreshModels = () => {
+    void listOpenAIModels()
+      .then(setModels)
+      .catch(() => {});
+  };
+
   const aliasNames = new Set(draft.map((a) => a.name.trim().toLowerCase()));
-  const suggestions = modelIds.filter(
-    (id) => !aliasNames.has(id.toLowerCase()),
-  );
+  const suggestions = aliasModelSuggestions(models, aliasNames);
   const dirty = saved !== null && !sameAliases(saved, draft);
 
   const update = (index: number, patch: Partial<ModelAlias>) => {
@@ -198,11 +265,6 @@ export function ModelAliasesSection() {
       title={t("settings.general.modelAliases.sectionTitle")}
       description={t("settings.general.modelAliases.description")}
     >
-      <datalist id={listId}>
-        {suggestions.map((id) => (
-          <option key={id} value={id} />
-        ))}
-      </datalist>
       <div className="flex flex-col gap-2 py-3">
         {draft.map((row, index) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: rows have no id until saved
@@ -218,12 +280,17 @@ export function ModelAliasesSection() {
               />
               <Input
                 value={row.model}
-                list={listId}
                 placeholder={t("settings.general.modelAliases.modelPlaceholder")}
                 aria-label={t("settings.general.modelAliases.modelAriaLabel")}
                 disabled={saved === null || isSaving}
                 onChange={(event) => update(index, { model: event.target.value })}
                 className="h-8 min-w-0 flex-1"
+              />
+              <ModelSuggestMenu
+                suggestions={suggestions}
+                disabled={saved === null || isSaving}
+                onOpen={refreshModels}
+                onPick={(model) => update(index, { model })}
               />
               <Button
                 variant="ghost"
@@ -319,7 +386,12 @@ export function ModelAliasesSection() {
             onClick={() =>
               setDraft((rows) => [
                 ...rows,
-                { name: "", model: "", load_settings: {} },
+                // The loaded model is the usual target.
+                {
+                  name: "",
+                  model: suggestions.find((s) => s.loaded)?.id ?? "",
+                  load_settings: {},
+                },
               ])
             }
           >
