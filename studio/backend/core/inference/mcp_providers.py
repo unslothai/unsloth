@@ -450,7 +450,8 @@ def fit_page(
     if key == "files":
         from . import mcp_dropbox_pages
         cursor = mcp_dropbox_pages.new_cursor()
-    lo, hi = 1, len(rows) - 1
+    # Files may all go out: the remainder then holds only Dropbox's own cursor.
+    lo, hi = 1, len(rows) - (key != "files")
     best = None
     while lo <= hi:
         count = (lo + hi) // 2

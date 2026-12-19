@@ -1647,6 +1647,27 @@ def test_dropbox_resumed_totals_require_a_whole_folder():
     assert "folder_totals" not in split()
 
 
+def test_dropbox_last_file_and_long_native_cursor_page_separately():
+    from core.inference import mcp_dropbox_pages
+    from core.inference.mcp_providers import fit_page
+
+    native = "n" * 1800
+    result = json.dumps({"files": [{"name": "last"}], "cursor": native})
+    page = json.loads(
+        fit_page(
+            "list_files",
+            {"cursor": "studio:previous"},
+            result,
+            "cut",
+            lambda text: text if len(text) <= 1000 else "cut",
+            oauth_session = "grant",
+        )
+    )
+    assert page["files"] == [{"name": "last"}]
+    rest = mcp_dropbox_pages.resume(page["cursor"], "grant", "list_files")
+    assert rest == {"files": [], "cursor": native}
+
+
 def test_dropbox_split_cursors_are_scoped_and_expire(monkeypatch):
     from core.inference import mcp_dropbox_pages as pages
 
