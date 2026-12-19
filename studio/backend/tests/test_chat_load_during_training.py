@@ -3221,6 +3221,7 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
                 flash_attn = True,
                 n_parallel = 1,
                 swa_full = False,
+                kv_unified = None,
             ):
                 return 0
 

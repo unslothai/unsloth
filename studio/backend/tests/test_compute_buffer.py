@@ -1069,7 +1069,8 @@ class TestPerDeviceSplitReserve:
         assert (
             compact.count(
                 "capped=self._cap_ctx_to_per_device_reserve("
-                "capped,_usable_mib,_reserve_at)ifcapped<=0:returnNone"
+                "capped,_usable_mib,_reserve_at,drops=self._ctx_price_drops(),)"
+                "ifcapped<=0:returnNone"
             )
             == 1
         )
