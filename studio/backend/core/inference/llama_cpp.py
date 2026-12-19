@@ -35438,7 +35438,8 @@ class LlamaCppBackend:
             _auto_has_mtp_verdict: list = []
 
             def _auto_has_mtp() -> bool:
-                """An MTP drafter Auto would run: embedded head, MTP sidecar, extras naming one, or an MTP name."""
+                """An MTP drafter Auto would run: embedded head, MTP sidecar, extras naming one, an MTP name,
+                or Qwen4 (its MTP ships under MTP/ and keeps the Qwen4 spill rule)."""
                 if mtp_draft_path or _extra_args_mtp_draft_path(
                     extra_args, env = _child_spec_env(extra_args)
                 ):
@@ -35449,6 +35450,7 @@ class LlamaCppBackend:
                         verdict = bool(
                             (read_gguf_nextn_predict_layers(model_path) or 0) > 0
                             or _is_mtp_model_name(model_identifier, model_path)
+                            or _is_qwen4_family((model_identifier, hf_repo, model_path), ())
                         )
                     except Exception:
                         verdict = True  # unknown keeps today's Auto
@@ -51689,10 +51691,9 @@ class LlamaCppBackend:
                     "auto-disabling speculative decoding."
                 )
         else:
-            # Non-MTP model: let llama-server choose its default strategy (ngram-mod), no drafter model.
+            # Non-MTP model: let llama-server choose its default strategy.
             flags.append("--spec-default")
             self._speculative_type = "default"
-            self._spec_drafter_kind = "ngram"
         return flags
 
     def adopt_load_intent_if_matched(self, intent: GgufLoadIntent) -> bool:
