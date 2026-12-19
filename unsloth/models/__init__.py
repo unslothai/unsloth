@@ -48,3 +48,41 @@ from .lora_merge import patch_peft_lora_merge as _patch_peft_lora_merge
 
 _patch_peft_lora_merge()
 del _patch_peft_lora_merge
+
+__all__ = [
+    "FastLlamaModel",
+    "FastLanguageModel",
+    "FastVisionModel",
+    "FastTextModel",
+    "FastModel",
+    "FastMistralModel",
+    "FastQwen2Model",
+    "FastQwen3Model",
+    "FastQwen3MoeModel",
+    "FastGraniteModel",
+    "FastSentenceTransformer",
+    *decision.__all__,
+    *diffusion.__all__,
+    *diffusion_trainer.__all__,
+    "PatchDPOTrainer",
+    "PatchKTOTrainer",
+    "get_mtp_head",
+    "is_bfloat16_supported",
+    "is_vLLM_available",
+    "PatchFastRL",
+    "vLLMSamplingParams",
+    "__version__",
+]
+# Bound only when the optional imports above succeeded.
+__all__ += [
+    name
+    for name in (
+        "FastFalconH1Model",
+        "UnslothMTPTrainer",
+        "MTPTrainingArguments",
+        "UnslothDSparkTrainer",
+        "DSparkTrainingArguments",
+        "Qwen3DSparkDrafter",
+    )
+    if name in globals()
+]
