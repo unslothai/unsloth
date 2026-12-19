@@ -250,17 +250,24 @@ class TestMtpReserveFollowsTheLoader:
         assert out["spec_bytes"] is None
 
     @pytest.mark.parametrize(
-        "mode, tag, charged",
+        "mode, tag, fixed_lib, charged",
         [
-            ("auto", "b13171-mix-8dc11a8", False),
-            ("auto", "b13171-mix-0000000", True),
-            ("mtp", "b13171-mix-8dc11a8", True),
+            ("auto", "b13171-mix-8dc11a8", False, False),
+            ("auto", "b13171-mix-0000000", False, True),
+            ("auto", "b13500-mix-0000000", False, False),
+            ("auto", "b13500-mix-0000000", True, True),
+            ("auto", "b13500", False, True),
+            ("mtp", "b13171-mix-8dc11a8", False, True),
         ],
     )
-    def test_nemochonk_on_the_crashing_prebuilt(self, monkeypatch, tmp_path, mode, tag, charged):
+    def test_nemochonk_on_the_crashing_prebuilt(
+        self, monkeypatch, tmp_path, mode, tag, fixed_lib, charged
+    ):
+        import core.inference.llama_cpp as lc
         import utils.llama_cpp_freshness as freshness
 
         monkeypatch.setattr(freshness, "read_install_marker", lambda _b: {"release_tag": tag})
+        monkeypatch.setattr(lc, "_llama_lib_has_nemochonk_mtp_fix", lambda _b: fixed_lib)
         fields = dict(_PLAIN_GQA)
         fields["nextn_predict_layers"] = 1
         gguf = _write_gguf(tmp_path / "NemoChonk-Q4_K_M.gguf", fields, arch = "nemochonk")
