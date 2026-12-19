@@ -655,27 +655,34 @@ export function useMcpMenu({
       disablesWebSearch: preset.disablesWebSearch,
       trailing:
         preset.id === MCP_PINNED_PRESET && isOwner ? (
-          <button
-            type="button"
-            aria-label={t("settings.mcp.tools.title")}
-            title={t("settings.mcp.tools.title")}
-            // The row toggles the server; only this button opens its tool list.
-            onPointerDown={(e) => e.stopPropagation()}
-            onPointerUp={(e) => e.stopPropagation()}
-            onKeyDown={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              closeRef.current();
-              openDialog(() => setStudioToolsOpen(true));
-            }}
-            className={cn(
-              "-my-1 -mr-1.5 flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground",
-              !presetOn(preset) && "ml-auto",
-            )}
-          >
-            <HugeiconsIcon icon={Settings01Icon} strokeWidth={1.75} className="size-3.5" />
-          </button>
+          <Tooltip>
+            <TooltipTrigger asChild={true}>
+              <button
+                type="button"
+                aria-label={t("settings.mcp.tools.title")}
+                // The row toggles the server; only this button opens its tool list.
+                onPointerDown={(e) => e.stopPropagation()}
+                onPointerUp={(e) => e.stopPropagation()}
+                onKeyDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  closeRef.current();
+                  openDialog(() => setStudioToolsOpen(true));
+                }}
+                // A translucent wash, not bg-muted, so it reads over the row's highlight and glass menus.
+                className={cn(
+                  "-my-1 -mr-1.5 flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-[rgb(0_0_0_/_calc(0.08*var(--contrast-wash-gain,1)))] hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring dark:hover:bg-[rgb(255_255_255_/_calc(0.12*var(--contrast-wash-gain,1)))]",
+                  !presetOn(preset) && "ml-auto",
+                )}
+              >
+                <HugeiconsIcon icon={Settings01Icon} strokeWidth={1.75} />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="right" className="tooltip-compact">
+              {t("settings.mcp.tools.title")}
+            </TooltipContent>
+          </Tooltip>
         ) : undefined,
       icon: PRESET_LOGOS[preset.id] ? (
         <img
