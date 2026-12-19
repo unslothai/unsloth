@@ -97,7 +97,7 @@ function AccessStatus({
         className={cn(
           "size-2 rounded-full",
           // Beside the inline title the heading font sets its caps high: lift the dot onto their centre.
-          inline && "relative -top-[0.125em]",
+          inline && "relative -top-[0.0625em]",
           stateDotClass(status?.state),
         )}
       />

@@ -78,7 +78,7 @@ export function SettingsRow({
                 type="button"
                 onClick={disclosure.onToggle}
                 aria-expanded={disclosure.open}
-                className="inline-flex cursor-pointer items-center gap-1 rounded-sm text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-sm text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
               >
                 {label}
                 <HugeiconsIcon
