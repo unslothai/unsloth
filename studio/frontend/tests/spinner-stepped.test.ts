@@ -7,7 +7,6 @@ import test from "node:test";
 
 const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
 
-// Innermost blocks only, so a rule nested in @media is read with its own selector.
 const spinRules = [...css.matchAll(/([^{}@;]+)\{([^{}]*)\}/g)]
 	.map((m) => ({ selector: m[1].trim().replace(/\s+/g, " "), body: m[2] }))
 	.filter((r) => r.selector.includes(".animate-spin"));
