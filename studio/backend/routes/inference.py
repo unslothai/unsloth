@@ -1717,6 +1717,7 @@ def _openai_stream_usage_chunk(
                 _usage.get("completion_tokens_details")
             ),
             context_tokens = _usage.get("context_tokens"),
+            reasoning_cache_ref = _usage.get("reasoning_cache_ref"),
         ),
         timings = stream_timings,
     )
@@ -3903,6 +3904,7 @@ from models.inference import (
     LlamaFlagCatalogResponse,
     ChatCompletionRequest,
     ChatCountTokensRequest,
+    ReasoningCacheRequest,
     ChatCompletionChunk,
     ChatCompletion,
     ToolApprovalStatusRequest,
@@ -4980,6 +4982,13 @@ def _generation_prompt_opens_think(
     )
     # ``<think>`` is not a substring of ``</think>``, so a later open tag means it stays open.
     return prefix.rfind("<think>") > prefix.rfind("</think>")
+
+
+def _sf_reasoning_prefix_groups(flags: dict, model_info: dict) -> Optional[dict]:
+    # Only MLX keeps the chat's KV between turns; transformers re-reads the whole chat every turn anyway.
+    if not model_info.get("is_mlx") or model_info.get("cache_ram") == 0:
+        return None
+    return flags.get("reasoning_prefix_groups")
 
 
 def _sf_reasoning_prefill_mode(
@@ -22945,6 +22954,7 @@ async def _load_model_impl(
                     supports_reasoning = _sf_supports_reasoning,
                     reasoning_style = _sf_reasoning_style,
                     reasoning_effort_levels = _sf_flags.get("reasoning_effort_levels", []),
+                    reasoning_prefix_groups = _sf_reasoning_prefix_groups(_sf_flags, _model_info),
                     reasoning_always_on = _sf_flags["reasoning_always_on"],
                     supports_preserve_thinking = _sf_flags["supports_preserve_thinking"],
                     preserve_thinking_default = _sf_flags.get("preserve_thinking_default", False),
@@ -23856,6 +23866,7 @@ async def _load_model_impl(
             supports_reasoning = _sf_flags["supports_reasoning"],
             reasoning_style = _sf_flags["reasoning_style"],
             reasoning_effort_levels = _sf_flags.get("reasoning_effort_levels", []),
+            reasoning_prefix_groups = _sf_reasoning_prefix_groups(_sf_flags, _model_info),
             reasoning_always_on = _sf_flags["reasoning_always_on"],
             supports_preserve_thinking = _sf_flags["supports_preserve_thinking"],
             preserve_thinking_default = _sf_flags.get("preserve_thinking_default", False),
@@ -26856,6 +26867,7 @@ async def _slot_status(current_subject: str):
             supports_reasoning = _sf_flags["supports_reasoning"],
             reasoning_style = _sf_flags["reasoning_style"],
             reasoning_effort_levels = _sf_flags.get("reasoning_effort_levels", []),
+            reasoning_prefix_groups = _sf_reasoning_prefix_groups(_sf_flags, model_info),
             reasoning_always_on = _sf_flags["reasoning_always_on"],
             supports_preserve_thinking = _sf_flags["supports_preserve_thinking"],
             preserve_thinking_default = _sf_flags.get("preserve_thinking_default", False),
@@ -38890,6 +38902,16 @@ async def produce_openai_chat_completions(
             live = bool(payload.stream and _ui_events and not _wants_multiple_choices(payload)),
         )
         _gguf_perf_callback = _gguf_prefill_signal if payload.stream else _gguf_monitor_callback
+        # Only the local chat UI needs a cache reference. Keep compatibility clients unchanged.
+        _cache_tracking = {}
+        if (
+            _ui_events
+            and payload.stream
+            and _wants_stream_usage(payload)
+            and not _wants_multiple_choices(payload)
+            and getattr(llama_backend, "reasoning_prefix_groups", None)
+        ):
+            _cache_tracking["reasoning_cache_subject"] = current_subject
 
         def _gguf_chat_delta_line(delta: ChoiceDelta, finish_reason = None) -> str:
             if delta.reasoning_content is not None and delta.content is None:
@@ -39182,6 +39204,7 @@ async def produce_openai_chat_completions(
                     permission_mode = payload.permission_mode,
                     sandbox_level = payload.sandbox_level,
                     perf_callback = _gguf_perf_callback,
+                    **_cache_tracking,
                     on_conversation_grew = _gguf_recost,
                     chat_template_kwargs = _extra_chat_template_kwargs(payload),
                     # Only streams park and reclaim; an MCP image forces the approval wait in any mode.
@@ -40136,6 +40159,7 @@ async def produce_openai_chat_completions(
                 continue_final_message = _continue_final_message(payload, thought = True),
                 seed = _seed,
                 perf_callback = _gguf_perf_callback,
+                **_cache_tracking,
                 context_overflow = _rolling_context_policy(payload),
                 context_policy = _request_context_policy(payload),
                 compaction_headroom_ratio = _request_compaction_headroom_ratio(payload),
@@ -50598,6 +50622,25 @@ def _count_chat_context_tokens(
 
     total, parts = _count_breakdown(priced, messages, tools, memory_text, skill_sections, inventory)
     return total, parts, rendered.get("prompt")
+
+
+@router.post("/chat/reasoning_cache")
+async def chat_reasoning_cache(
+    payload: ReasoningCacheRequest, current_subject: str = Depends(get_current_subject)
+):
+    """Check an earlier reply without loading a model, submitting a prompt or changing any slot."""
+    if account_access.managed_account() and await asyncio.to_thread(
+        lambda: account_access.resident_hidden("chat", _loaded_slot_ident())
+    ):
+        raise HTTPException(status_code = 404, detail = "Model not found")
+    await _route_to_extra_slot(payload.model, touch = False)
+    llama_backend = get_llama_cpp_backend()
+    if not llama_backend.is_loaded or model_slots.routed_generation_count() > 0:
+        return {"resident_tokens": None}
+    tokens = await asyncio.to_thread(
+        llama_backend.reasoning_cache_tokens, current_subject, payload.reference
+    )
+    return {"resident_tokens": tokens}
 
 
 @router.post("/chat/count_tokens", dependencies = [Depends(_refuse_ignored_alias_load_settings)])

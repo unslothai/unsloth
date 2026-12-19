@@ -8396,6 +8396,15 @@ export const pl = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      effort: "Poziom wysiłku „{effort}” może opóźnić kolejną odpowiedź",
+      thinkingOn: "Włączenie myślenia może opóźnić kolejną odpowiedź",
+      thinkingOff: "Wyłączenie myślenia może opóźnić kolejną odpowiedź",
+      body: "Model może potrzebować ponownie przetworzyć cały czat ({tokens} tokenów).",
+      restore: "Przywróć „{effort}”",
+      restoreOn: "Włącz ponownie myślenie",
+      restoreOff: "Wyłącz ponownie myślenie",
+    },
     newChat: "Nowy czat",
     projectLocation: "Lokalizacja projektu",
     projectFallback: "Projekt",

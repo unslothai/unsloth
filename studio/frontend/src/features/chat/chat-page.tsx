@@ -3643,6 +3643,7 @@ export function ChatPage({
       reasoningStyle: reasoningCaps.reasoningStyle,
       supportsReasoningOff: reasoningCaps.supportsReasoningOff,
       reasoningEffortLevels: effortLevels,
+      reasoningPrefixGroups: null,
       reasoningEffortDefault: null,
       reasoningEffort: nextReasoningEffort,
       reasoningEnabled: reasoningCaps.supportsReasoning
@@ -4695,6 +4696,7 @@ export function ChatPage({
           reasoningStyle: reasoningCaps.reasoningStyle,
           supportsReasoningOff: reasoningCaps.supportsReasoningOff,
           reasoningEffortLevels: effortLevels,
+          reasoningPrefixGroups: null,
           reasoningEffortDefault: null,
           reasoningEffort: nextReasoningEffort,
           reasoningEnabled: reasoningCaps.supportsReasoning

@@ -7840,6 +7840,15 @@ export const ja = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      effort: "推論レベルを「{effort}」にすると次の返信が遅れる場合があります",
+      thinkingOn: "思考をオンにすると次の返信が遅れる場合があります",
+      thinkingOff: "思考をオフにすると次の返信が遅れる場合があります",
+      body: "モデルがチャット全体（{tokens} トークン）を処理し直す必要があるかもしれません。",
+      restore: "「{effort}」に戻す",
+      restoreOn: "思考をオンに戻す",
+      restoreOff: "思考をオフに戻す",
+    },
     newChat: "新しいチャット",
     projectLocation: "プロジェクトの場所",
     projectFallback: "プロジェクト",

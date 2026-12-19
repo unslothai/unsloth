@@ -85,10 +85,12 @@ export function clampLocalReasoningEffort(
 export function reasoningCapsFromLoad(resp: {
   reasoning_style?: ReasoningStyle | null;
   reasoning_effort_levels?: string[] | null;
+  reasoning_prefix_groups?: Record<string, number> | null;
   reasoning_effort_default?: string | null;
 }): {
   reasoningStyle: ReasoningStyle;
   reasoningEffortLevels: readonly ReasoningEffort[];
+  reasoningPrefixGroups: Readonly<Record<string, number>> | null;
   reasoningEffortDefault: ReasoningEffort | null;
   supportsReasoningOff: boolean;
 } {
@@ -102,6 +104,7 @@ export function reasoningCapsFromLoad(resp: {
   return {
     reasoningStyle,
     reasoningEffortLevels,
+    reasoningPrefixGroups: resp.reasoning_prefix_groups ?? null,
     reasoningEffortDefault: (resp.reasoning_effort_default ?? null) as ReasoningEffort | null,
     supportsReasoningOff: reasoningStyle !== "reasoning_effort",
   };
@@ -493,6 +496,7 @@ export function applyActiveModelStatusToStore(
     reasoningStyle,
     supportsReasoningOff: reasoningStyle !== "reasoning_effort",
     reasoningEffortLevels,
+    reasoningPrefixGroups: status.reasoning_prefix_groups ?? null,
     reasoningEffortDefault: (status.reasoning_effort_default ?? null) as ReasoningEffort | null,
     reasoningEffort: clampedReasoningEffort,
     supportsPreserveThinking,

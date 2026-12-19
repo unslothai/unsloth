@@ -538,6 +538,24 @@ export async function countChatInputTokens(payload: {
   return parseJsonOrThrow<ChatCountTokensResponse>(response);
 }
 
+/** Only an opaque handle crosses the wire. A failed check must never block sending. */
+export async function readReasoningCache(
+  model: string,
+  reference: string,
+  signal: AbortSignal,
+): Promise<number | null> {
+  const response = await authFetch("/api/inference/chat/reasoning_cache", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ model, reference }),
+    signal,
+  });
+  const { resident_tokens } = await parseJsonOrThrow<{ resident_tokens: number | null }>(response);
+  return typeof resident_tokens === "number" && Number.isSafeInteger(resident_tokens) && resident_tokens >= 0
+    ? resident_tokens
+    : null;
+}
+
 export interface ChatCountTokensResponse {
   input_tokens: number;
   model?: string;

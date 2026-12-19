@@ -21,12 +21,12 @@ import {
 } from "@/features/chat/stores/compare-reasoning-store";
 import { useExternalProvidersStore } from "@/features/chat/stores/external-providers-store";
 import { applyQwenThinkingParams } from "@/features/chat/utils/qwen-params";
-import { type TranslationKey, useT } from "@/i18n";
+import { useT } from "@/i18n";
 import { useEffect, useSyncExternalStore } from "react";
 import {
   OFF_LEVEL,
   type SliderLevel,
-  effortLabel,
+  localizedEffortLabel,
   sliderLevels,
   sliderValue,
 } from "./picker-model";
@@ -50,16 +50,6 @@ export interface ComposerReasoning {
   setPreserve: (next: boolean) => void;
   chipLabel: string | null;
 }
-
-const EFFORT_TEXT: Readonly<Record<string, TranslationKey>> = {
-  [OFF_LEVEL]: "composerModelPicker.effort.off",
-  none: "composerModelPicker.effort.none",
-  minimal: "composerModelPicker.effort.minimal",
-  low: "composerModelPicker.effort.low",
-  medium: "composerModelPicker.effort.medium",
-  high: "composerModelPicker.effort.high",
-  max: "composerModelPicker.effort.max",
-};
 
 export interface ComposerReasoningPane {
   key: ComparePaneKey;
@@ -192,18 +182,8 @@ export function useComposerReasoning(
     (style === "reasoning_effort" || style === "enable_thinking_effort");
   const offStop = isEffort && supportsOff && !lockedOn;
   const t = useT();
-  const effortText = (level: string) => {
-    const label = effortLabel(level, externalSelection?.modelId);
-    if (level === "xhigh") {
-      return t(
-        label === "Max"
-          ? "composerModelPicker.effort.max"
-          : "composerModelPicker.effort.extraHigh",
-      );
-    }
-    const key = EFFORT_TEXT[level];
-    return key ? t(key) : label;
-  };
+  const effortText = (level: string) =>
+    localizedEffortLabel(t, level, externalSelection?.modelId);
   const levels = isEffort
     ? sliderLevels(ladder, offStop, externalSelection?.modelId).map(
         (level) => ({ ...level, label: effortText(level.value) }),

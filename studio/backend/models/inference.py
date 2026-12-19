@@ -2047,6 +2047,10 @@ class _InferenceRuntimeFields(BaseModel):
         default_factory = list,
         description = "Discrete reasoning_effort levels the template offers when reasoning_style is 'enable_thinking_effort' (e.g. ['high', 'max']); empty otherwise",
     )
+    reasoning_prefix_groups: Optional[Dict[str, int]] = Field(
+        None,
+        description = "Reasoning option ('off' or an effort level) to a group id; switching between groups rewrites the prompt's opening, so the whole chat is prefilled again. None when no switch does",
+    )
     reasoning_always_on: bool = Field(
         False,
         description = "Whether reasoning is always on (hardcoded <think> tags, not toggleable)",
@@ -4028,6 +4032,11 @@ class ChatCompletionRequest(BaseModel):
         return self
 
 
+class ReasoningCacheRequest(BaseModel):
+    model: str = Field(min_length = 1)
+    reference: str = Field(pattern = r"^[0-9a-f]{64}$")
+
+
 class ChatCountTokensRequest(ReasoningControlsRequest):
     """Count prompt tokens for a local chat without generating."""
 
@@ -4326,6 +4335,7 @@ class CompletionUsage(BaseModel):
     total_tokens: int = 0
     # Studio tool loops: final pass's prompt + completion (total_tokens sums every pass's completion).
     context_tokens: Optional[int] = None
+    reasoning_cache_ref: Optional[str] = None
     prompt_tokens_details: Optional[dict] = Field(
         default_factory = lambda: {"cached_tokens": 0, "audio_tokens": 0}
     )
@@ -4344,6 +4354,8 @@ class CompletionUsage(BaseModel):
         data = handler(self)
         if isinstance(data, dict) and data.get("context_tokens") is None:
             data.pop("context_tokens", None)
+        if isinstance(data, dict) and data.get("reasoning_cache_ref") is None:
+            data.pop("reasoning_cache_ref", None)
         return data
 
 

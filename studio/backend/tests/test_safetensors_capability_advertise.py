@@ -258,6 +258,7 @@ def test_detect_safetensors_features_none_template_returns_all_false():
         "preserve_thinking_default": False,
         "reasoning_effort_default": None,
         "supports_tools": False,
+        "reasoning_prefix_groups": None,
     }
 
 
@@ -1108,6 +1109,7 @@ QWEN4_LIKE_FLAGS = {
     "supports_preserve_thinking": True,
     "preserve_thinking_default": True,
     "reasoning_effort_default": "high",
+    "reasoning_prefix_groups": None,
     "supports_tools": False,
 }
 

@@ -8039,6 +8039,15 @@ export const fr = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      effort: "Le niveau d’effort « {effort} » peut retarder la prochaine réponse",
+      thinkingOn: "Activer la réflexion peut retarder la prochaine réponse",
+      thinkingOff: "Désactiver la réflexion peut retarder la prochaine réponse",
+      body: "Le modèle devra peut-être retraiter toute la conversation ({tokens} tokens).",
+      restore: "Rétablir « {effort} »",
+      restoreOn: "Réactiver la réflexion",
+      restoreOff: "Désactiver à nouveau la réflexion",
+    },
     newChat: "Nouveau chat",
     projectLocation: "Emplacement du projet",
     projectFallback: "Projet",

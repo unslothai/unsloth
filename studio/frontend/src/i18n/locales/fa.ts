@@ -8308,6 +8308,15 @@ export const fa = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      effort: "سطح استدلال «{effort}» ممکن است پاسخ بعدی را به تأخیر بیندازد",
+      thinkingOn: "روشن کردن تفکر ممکن است پاسخ بعدی را به تأخیر بیندازد",
+      thinkingOff: "خاموش کردن تفکر ممکن است پاسخ بعدی را به تأخیر بیندازد",
+      body: "ممکن است لازم باشد مدل کل گفتگو را دوباره پردازش کند ({tokens} توکن).",
+      restore: "بازگشت به «{effort}»",
+      restoreOn: "روشن کردن دوبارهٔ تفکر",
+      restoreOff: "خاموش کردن دوبارهٔ تفکر",
+    },
     newChat: "گفتگوی جدید",
     projectLocation: "محل پروژه",
     projectFallback: "پروژه",

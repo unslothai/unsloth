@@ -7989,6 +7989,15 @@ export const en = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      effort: "{effort} effort may delay the next reply",
+      thinkingOn: "Turning Thinking on may delay the next reply",
+      thinkingOff: "Turning Thinking off may delay the next reply",
+      body: "The model may need to reprocess the entire chat ({tokens} tokens).",
+      restore: "Restore {effort}",
+      restoreOn: "Turn Thinking back on",
+      restoreOff: "Turn Thinking back off",
+    },
     newChat: "New chat",
     projectLocation: "Project location",
     projectFallback: "Project",

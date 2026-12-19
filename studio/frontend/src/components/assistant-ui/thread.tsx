@@ -223,6 +223,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { forkChatThread } from "@/features/chat/api/chat-api";
+import { ReasoningPrefixNotice } from "@/features/chat/components/reasoning-prefix-notice";
 import { FullAccessBanner } from "@/features/chat/full-access-banner";
 import { syncThreadScroll } from "@/features/chat/thread-scroll-flag";
 import {
@@ -4351,6 +4352,7 @@ const Composer: FC<{
   const composerIdentity = threadListItemId ?? "";
   composerIdentityRef.current = composerIdentity;
   const chatActive = useChatActive();
+  const inComparePane = useInComparePane();
   // assistant-ui's Escape cancels the run and prevents the key, which would block declining a tool request.
   // Only when decline would take that Escape: its card is keyboard-ready on this screen (not parked in a
   // background chat, where Escape would then stop nothing), and not once rebound.
@@ -6718,6 +6720,12 @@ const Composer: FC<{
       aria-disabled={disabled}
       onSubmit={handleSubmit}
     >
+      {chatActive && !inComparePane && !threadEmpty && !threadIsRunning &&
+        !disabled && !overlay && !isDictating && (
+          <ReasoningPrefixNotice
+            onRestoreFocus={() => inputRef.current?.focus({ preventScroll: true })}
+          />
+        )}
       {!isDictating ? toolStatus : null}
       <PromptQueueStack queueThreadIds={promptQueueThreadIds} />
       {/* Chat with files card. Stays mounted while dictating to keep indexing state. */}

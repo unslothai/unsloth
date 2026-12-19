@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import { useAuiState } from "@assistant-ui/react";
+import { useEffect, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
+import { useComposerReasoning } from "@/components/assistant-ui/composer-model-picker/use-composer-reasoning";
+import { readReasoningCache } from "../api/chat-api";
+import { isExternalModelId } from "../external-providers";
+import {
+  type ReasoningReplyUsage,
+  reasoningPrefixNotice,
+} from "../lib/reasoning-prefix";
+import { messageModelStamp } from "../model-switch";
+import { useChatRuntimeStore } from "../stores/chat-runtime-store";
+import { modelReadsSamplingSeed } from "../types/runtime";
+
+export function useReasoningPrefixNotice() {
+  const last = useAuiState(({ thread }) => thread.messages.at(-1));
+  const picker = useComposerReasoning();
+  const { model, variant, groups, defaultEffort, useDefault, eligible } =
+    useChatRuntimeStore(
+      useShallow((s) => ({
+        model: s.params.checkpoint,
+        variant: s.activeGgufVariant,
+        groups: s.reasoningPrefixGroups,
+        defaultEffort: s.reasoningEffortDefault,
+        useDefault:
+          !s.reasoningEnabled && s.reasoningStyle === "reasoning_effort",
+        // Fixed seeds disable first-pass prompt reuse in llama.cpp.
+        eligible:
+          !s.modelLoading &&
+          s.supportsReasoning &&
+          !isExternalModelId(s.params.checkpoint) &&
+          !(
+            s.loadedIsGguf &&
+            s.params.seed != null &&
+            s.params.seed >>> 0 !== 0xffffffff &&
+            modelReadsSamplingSeed(
+              s.models.find((m) => m.id === s.params.checkpoint),
+              s.loadedEngine,
+            )
+          ),
+      })),
+    );
+  const stamp = last?.role === "assistant" ? messageModelStamp(last) : null;
+  const usage = last?.metadata.custom?.contextUsage as
+    | ReasoningReplyUsage
+    | undefined;
+  const nextEffort = useDefault ? defaultEffort : picker.value;
+  const change =
+    eligible &&
+    model &&
+    stamp?.modelId === model &&
+    (stamp.ggufVariant ?? null) === (variant ?? null) &&
+    nextEffort
+      ? reasoningPrefixNotice(
+          groups,
+          usage,
+          { enabled: picker.enabled, effort: nextEffort },
+          defaultEffort,
+        )
+      : null;
+
+  const reference = change?.reference;
+  const [snapshot, setSnapshot] = useState<{
+    reference: string;
+    tokens: number | null;
+  } | null>(null);
+  useEffect(() => {
+    if (!reference || !model) return;
+    const controller = new AbortController();
+    // If the backend is unreachable, still surface the template-based estimate.
+    const deadline = setTimeout(() => {
+      setSnapshot({ reference, tokens: null });
+      controller.abort();
+    }, 900);
+    const publish = (tokens: number | null) => {
+      clearTimeout(deadline);
+      if (!controller.signal.aborted) setSnapshot({ reference, tokens });
+    };
+    // Coalesce slider movement. Do not delay the setting change, focus, or Send.
+    const timer = setTimeout(() => {
+      void readReasoningCache(model, reference, controller.signal).then(
+        publish,
+        () => publish(null),
+      );
+    }, 100);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      clearTimeout(deadline);
+      setSnapshot(null);
+    };
+  }, [model, reference]);
+
+  if (
+    !change ||
+    (reference && (snapshot?.reference !== reference || snapshot.tokens === 0))
+  )
+    return null;
+  return {
+    from: change.from,
+    to: change.to,
+    // The number in the copy describes chat size. A slot length alone cannot
+    // forecast how many tokens the scheduler will reuse for the new prompt.
+    tokens: change.tokens,
+    restore: () => {
+      if (change.from === "on" || change.from === "off")
+        picker.setEnabled(change.from === "on");
+      else picker.setValue(change.from);
+    },
+  };
+}

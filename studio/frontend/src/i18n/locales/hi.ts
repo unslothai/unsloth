@@ -7942,6 +7942,15 @@ export const hi = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      effort: "«{effort}» स्तर चुनने से अगले जवाब में देरी हो सकती है",
+      thinkingOn: "सोचने का मोड चालू करने से अगले जवाब में देरी हो सकती है",
+      thinkingOff: "सोचने का मोड बंद करने से अगले जवाब में देरी हो सकती है",
+      body: "मॉडल को पूरी चैट ({tokens} टोकन) फिर से प्रोसेस करनी पड़ सकती है।",
+      restore: "«{effort}» पर लौटें",
+      restoreOn: "सोचने का मोड फिर चालू करें",
+      restoreOff: "सोचने का मोड फिर बंद करें",
+    },
     newChat: "नई चैट",
     projectLocation: "प्रोजेक्ट की जगह",
     projectFallback: "प्रोजेक्ट",
