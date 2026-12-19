@@ -6789,7 +6789,7 @@ async def start_sandbox_prepare(
     current_subject: str = Depends(get_current_subject),
     _ui_session: None = Depends(_require_ui_session),
 ) -> SandboxPrepareJob:
-    """Run MXC's elevated host preparation; Windows shows its administrator prompt on this computer."""
+    """Run MXC's host preparation when Studio already runs elevated; never opens a UAC prompt itself."""
     import sys
 
     from core.inference import mxc_host_prep_job, mxc_runtime, sandbox_setup_job
@@ -6813,6 +6813,19 @@ async def start_sandbox_prepare(
             status_code = 409,
             detail = "The MXC runtime is not installed; install it from Settings > Sandbox first.",
         ) from exc
+    if not mxc_runtime.host_prep_runs_here():
+        from core.inference import mxc_probe
+        import subprocess
+
+        # Unsloth never opens the administrator (UAC) prompt itself; the owner runs the step.
+        raise HTTPException(
+            status_code = 409,
+            detail = (
+                "This step needs administrator rights, and Unsloth does not open an administrator "
+                "prompt itself. Run this once in an administrator PowerShell, then refresh: & "
+                + subprocess.list2cmdline(mxc_probe.host_prep_command())
+            ),
+        )
     mxc_host_prep_job.add_finish_hook(_forget_sandbox_status)
     try:
         job = await asyncio.to_thread(mxc_host_prep_job.start)

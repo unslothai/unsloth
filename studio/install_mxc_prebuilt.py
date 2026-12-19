@@ -552,6 +552,20 @@ def prepare_host(install_dir: Path) -> tuple[str, ...]:
         steps = mxc_runtime.HOST_PREP_STEPS
     if not steps:
         return ()
+    if not _is_elevated() and not mxc_runtime.host_prep_uac_allowed():
+        command = subprocess.list2cmdline(
+            [
+                sys.executable,
+                str(Path(__file__).resolve()),
+                "--prepare-host",
+                "--install-dir",
+                str(install_dir),
+            ]
+        )
+        raise MxcInstallError(
+            f"wxc-host-prep {', '.join(steps)} needs administrator rights, and Unsloth does not open an "
+            f"administrator (UAC) prompt itself. Run this once in an administrator PowerShell: & {command}"
+        )
     with mxc_runtime.acquire_host_prep(package_root = install_dir) as lease:
         for step in steps:
             code = _run_host_prep(lease.info.path, step)

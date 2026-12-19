@@ -185,6 +185,8 @@ BUILTIN_CONTAINER_MIN_UBR = {26100: 9278, 26200: 9278, 26300: 9550, 28000: 2804}
 _DEMOTED_MARKER = "pin-demoted.json"
 _ARCHITECTURES = ("x86_64", "arm64")
 HOST_PREP_STEPS = ("prepare-system-drive", "prepare-null-device")
+# Studio never opens a UAC prompt for wxc-host-prep on its own; "1" restores the old one-click prompt.
+HOST_PREP_UAC_ENV = "UNSLOTH_MXC_HOST_PREP_UAC"
 HOST_PREP_PROBE_SECONDS = 10.0
 DACL_RECOVERY_SECONDS = 60.0
 # mxc_probe never uses MXC below this build, and some of those (Server 2019) cannot load wxc-exec: the
@@ -433,6 +435,26 @@ def _windows_release() -> tuple[int, int, int] | None:
     except (OSError, ValueError, TypeError, ImportError):
         ubr = -1
     return product_type, build, ubr
+
+
+def process_elevated() -> bool:
+    """Whether this process already has administrator rights, so an elevated step prompts nothing."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except (AttributeError, OSError):
+        return False
+
+
+def host_prep_uac_allowed() -> bool:
+    return (os.environ.get(HOST_PREP_UAC_ENV) or "").strip() == "1"
+
+
+def host_prep_runs_here() -> bool:
+    """Whether Studio may run wxc-host-prep itself: already elevated, or UAC prompts opted back in."""
+    return process_elevated() or host_prep_uac_allowed()
 
 
 def builtin_container_supported(release: tuple[int, int, int] | None) -> bool | None:

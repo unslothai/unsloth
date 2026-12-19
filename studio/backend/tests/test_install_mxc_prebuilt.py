@@ -343,7 +343,31 @@ def prepared_install(tmp_path, monkeypatch, official_release):
         return 0
 
     monkeypatch.setattr(installer, "_run_host_prep", record)
+    # These exercise the step runner itself: the opt-back-in to the UAC prompt lets it run unelevated.
+    monkeypatch.setenv(installer.mxc_runtime.HOST_PREP_UAC_ENV, "1")
     return install_dir, ran
+
+
+@pytest.mark.parametrize("elevated", [False, True])
+def test_prepare_host_never_opens_a_uac_prompt_by_default(monkeypatch, prepared_install, elevated):
+    install_dir, ran = prepared_install
+    monkeypatch.delenv(installer.mxc_runtime.HOST_PREP_UAC_ENV, raising = False)
+    monkeypatch.setattr(installer, "_is_elevated", lambda: elevated)
+    monkeypatch.setattr(
+        installer.mxc_runtime, "probe_host_prep_steps", lambda **_kwargs: ("prepare-null-device",)
+    )
+    monkeypatch.setattr(
+        installer, "_run_elevated", lambda *_a, **_k: pytest.fail("a UAC prompt was opened")
+    )
+    if elevated:
+        # Already an administrator: nothing prompts, so the step runs.
+        assert installer.prepare_host(install_dir) == ("prepare-null-device",)
+        assert [step for _exe, step in ran] == ["prepare-null-device"]
+    else:
+        with pytest.raises(installer.MxcInstallError, match = "administrator PowerShell") as caught:
+            installer.prepare_host(install_dir)
+        assert "--prepare-host" in str(caught.value)
+        assert ran == []
 
 
 @pytest.mark.parametrize(
