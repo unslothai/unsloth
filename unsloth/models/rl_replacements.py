@@ -718,7 +718,13 @@ def dpo_trainer_vision_process_row(
     if "image_sizes" in processed_features:
         output["image_sizes"] = processed_features["image_sizes"][0]
     if "token_type_ids" in processed_features:
-        token_type_ids = processed_features["token_type_ids"][0]
+        raw = processed_features["token_type_ids"][0]
+        token_type_ids = raw.tolist() if hasattr(raw, "tolist") else list(raw)
+        if add_special_tokens:
+            if tokenizer.bos_token_id is not None:
+                token_type_ids = [0] + token_type_ids
+            if tokenizer.eos_token_id is not None:
+                token_type_ids = token_type_ids + [0]
         if max_prompt_length is not None:
             token_type_ids = token_type_ids[-max_prompt_length:]
         output["token_type_ids"] = token_type_ids
@@ -727,7 +733,13 @@ def dpo_trainer_vision_process_row(
     if "image_position_ids" in processed_features:
         output["image_position_ids"] = processed_features["image_position_ids"][0]
     if "mm_token_type_ids" in processed_features:
-        mm_token_type_ids = processed_features["mm_token_type_ids"][0]
+        raw = processed_features["mm_token_type_ids"][0]
+        mm_token_type_ids = raw.tolist() if hasattr(raw, "tolist") else list(raw)
+        if add_special_tokens:
+            if tokenizer.bos_token_id is not None:
+                mm_token_type_ids = [0] + mm_token_type_ids
+            if tokenizer.eos_token_id is not None:
+                mm_token_type_ids = mm_token_type_ids + [0]
         if max_prompt_length is not None:
             mm_token_type_ids = mm_token_type_ids[-max_prompt_length:]
         output["mm_token_type_ids"] = mm_token_type_ids
