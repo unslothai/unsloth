@@ -364,7 +364,7 @@ test("the MCP submenu always heads its servers apart from Connected apps, and bo
 
 test("MCP submenu: Unsloth always; then what is on, the 3 most recently used, and suggestions until another server is on", async () => {
   const src = readSrc("features/chat/mcp-composer-button.tsx");
-  assert.match(src, /const MCP_SUGGESTED_EXAMPLES = \["unsloth-docs", "context7", "huggingface", "blender", "unreal"\];/);
+  assert.match(src, /const MCP_SUGGESTED_EXAMPLES = \["unsloth-docs", "huggingface", "blender", "unreal"\];/);
   assert.match(src, /const MCP_RECENT_EXAMPLES = 3;/);
   assert.match(src, /const MCP_MORE_EDITOR_ORDER: readonly EditorMcpId\[\] = \["godot", "unity", "figma", "roblox", "unreal"\];/);
   assert.match(src, /const MCP_SUGGEST_UNTIL = 1;/);

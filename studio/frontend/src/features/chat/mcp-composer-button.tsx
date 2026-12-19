@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { listChatMcpServers, setMcpEnabledForChat } from "./mcp-chat-selection";
 import { mcpServerScope } from "./api/chat-adapter";
 import "@/i18n/en/surfaces";
+import { useIsAccountOwner } from "@/features/auth";
 import { useT } from "@/i18n";
 import { usePlatformStore } from "@/config/env";
 import {
@@ -17,7 +18,7 @@ import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { MenuTickIcon } from "@/lib/tick-icon";
 import { openExternalLink } from "@/lib/open-link";
 import { cn } from "@/lib/utils";
-import { Cancel01Icon, McpServerIcon, PlusSignIcon, PowerIcon } from "@hugeicons/core-free-icons";
+import { Cancel01Icon, McpServerIcon, PlusSignIcon, PowerIcon, Settings01Icon } from "@hugeicons/core-free-icons";
 import { ConnectorPlugIcon } from "@/lib/plug-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
@@ -79,6 +80,8 @@ import {
 } from "./api/mcp-servers-api";
 import type { EditorMcpId } from "./api/mcp-servers-api";
 import { BlenderMcpSetup } from "./blender-mcp-setup";
+import { EditorLogo } from "./editor-preview/editor-logo";
+import { StudioMcpToolsDialog } from "@/features/settings/components/studio-mcp-tools-dialog";
 import { ChatMcpServersDialog } from "./chat-mcp-servers-dialog";
 import { EDITOR_MCP } from "./editor-mcp-catalog";
 import { EditorMcpSetup } from "./editor-mcp-setup";
@@ -106,7 +109,7 @@ type McpPreset = {
 
 // Unsloth's tools, then keyless remote presets (rate-limited); Hugging Face runs anonymously.
 const MCP_PINNED_PRESET = "unsloth-studio";
-const MCP_SUGGESTED_EXAMPLES = ["unsloth-docs", "context7", "huggingface", "blender", "unreal"];
+const MCP_SUGGESTED_EXAMPLES = ["unsloth-docs", "huggingface", "blender", "unreal"];
 const MCP_RECENT_EXAMPLES = 3;
 const MCP_MORE_EDITOR_ORDER: readonly EditorMcpId[] = ["godot", "unity", "figma", "roblox", "unreal"];
 const MCP_SUGGEST_UNTIL = 1;
@@ -116,6 +119,7 @@ const MCP_PRESETS: readonly McpPreset[] = [
     id: "unsloth-studio",
     displayName: "Unsloth",
     url: UNSLOTH_STUDIO_TOOLS_MCP_URL,
+    label: "Unsloth (this app)",
   },
   {
     id: "unsloth-docs",
@@ -134,6 +138,13 @@ const MCP_PRESETS: readonly McpPreset[] = [
     url: "https://huggingface.co/mcp",
   },
 ] as const;
+
+const PRESET_LOGOS: Partial<Record<string, string>> = {
+  "unsloth-studio": "rounded.png",
+  "unsloth-docs": "sticker.png",
+  context7: "connector-logos/context7.svg",
+  huggingface: "hub/profile/logo/hf.svg",
+};
 
 // One toast per refusal, not one per reply or per composer.
 const warnedRefusals = new Map<string, string>();
@@ -177,6 +188,8 @@ export function useMcpMenu({
   const setDialogOpen = useMcpServersDialogStore((s) => s.setOpen);
   const settingsOpen = useSettingsDialogStore((s) => s.open);
   const [blenderOpen, setBlenderOpen] = useState(false);
+  const [studioToolsOpen, setStudioToolsOpen] = useState(false);
+  const isOwner = useIsAccountOwner();
   const [blenderBusy, setBlenderBusy] = useState(false);
   const [editorOpen, setEditorOpen] = useState<EditorMcpId | null>(null);
   // Labels keep the last editor while the dialog fades out after editorOpen is cleared.
@@ -419,6 +432,7 @@ export function useMcpMenu({
         }}
         className={enabled ? "relative text-primary font-medium" : "relative"}
       >
+        <EditorLogo editor={id} />
         <span className="truncate">{EDITOR_MCP[id].name}</span>
         {enabled ? (
           <HugeiconsIcon
@@ -495,6 +509,7 @@ export function useMcpMenu({
     disablesWebSearch?: boolean;
     icon?: ReactNode;
     description?: string;
+    trailing?: ReactNode;
   }) => {
     const excluded = opts.existing ? !available(opts.existing.id) : !!(projectIds || assistantIds);
     const unknown = opts.existing?.use_oauth && !authState[opts.existing.id];
@@ -563,6 +578,7 @@ export function useMcpMenu({
           className="ml-auto"
         />
       ) : null}
+      {opts.trailing}
       {opts.hint ? (
         <Tooltip
           open={hintKey === opts.key}
@@ -636,6 +652,43 @@ export function useMcpMenu({
       existing: servers.find((s) => normalizeMcpUrl(s.url) === norm),
       hint: preset.hint,
       disablesWebSearch: preset.disablesWebSearch,
+      trailing:
+        preset.id === MCP_PINNED_PRESET && isOwner ? (
+          <Tooltip>
+            <TooltipTrigger asChild={true}>
+              <button
+                type="button"
+                aria-label={t("settings.mcp.tools.title")}
+                onPointerDown={(e) => e.stopPropagation()}
+                onPointerUp={(e) => e.stopPropagation()}
+                onKeyDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  closeRef.current();
+                  openDialog(() => setStudioToolsOpen(true));
+                }}
+                // Translucent, so it reads over the row highlight and glass.
+                className={cn(
+                  "-my-1 -mr-1.5 flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-[rgb(0_0_0_/_calc(0.08*var(--contrast-wash-gain,1)))] hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring dark:hover:bg-[rgb(255_255_255_/_calc(0.12*var(--contrast-wash-gain,1)))]",
+                  !presetOn(preset) && "ml-auto",
+                )}
+              >
+                <HugeiconsIcon icon={Settings01Icon} strokeWidth={1.75} />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="right" className="tooltip-compact">
+              {t("settings.mcp.tools.title")}
+            </TooltipContent>
+          </Tooltip>
+        ) : undefined,
+      icon: PRESET_LOGOS[preset.id] ? (
+        <img
+          src={`${import.meta.env.BASE_URL}${PRESET_LOGOS[preset.id]}`}
+          alt=""
+          className={cn("size-(--icon-size) shrink-0", preset.id === MCP_PINNED_PRESET && "rounded-[5px]")}
+        />
+      ) : undefined,
     });
   };
   const renderBlenderRow = () => (
@@ -647,6 +700,7 @@ export function useMcpMenu({
       }}
       className={blenderEnabled ? "relative text-primary font-medium" : "relative"}
     >
+      <EditorLogo editor="blender" />
       <span className="truncate">Blender</span>
       {blenderEnabled ? <HugeiconsIcon icon={MenuTickIcon} strokeWidth={2} className="ml-auto" /> : null}
     </DropdownMenuItem>
@@ -791,6 +845,9 @@ export function useMcpMenu({
 
   const dialogs = (
     <>
+      {isOwner ? (
+        <StudioMcpToolsDialog open={studioToolsOpen} onOpenChange={setStudioToolsOpen} />
+      ) : null}
       <Dialog
         open={blenderOpen}
         onOpenChange={(open) => {
@@ -803,7 +860,10 @@ export function useMcpMenu({
           showCloseButton={!blenderBusy}
         >
           <DialogHeader>
-            <DialogTitle>Blender MCP</DialogTitle>
+            <DialogTitle className="flex items-center gap-2">
+              <EditorLogo editor="blender" className="size-5" />
+              Blender MCP
+            </DialogTitle>
             <DialogDescription>
               Let the model control Blender through MCP.
             </DialogDescription>
@@ -831,7 +891,10 @@ export function useMcpMenu({
           showCloseButton={!editorBusy}
         >
           <DialogHeader>
-            <DialogTitle>{EDITOR_MCP[editorShown].name} MCP</DialogTitle>
+            <DialogTitle className="flex items-center gap-2">
+              <EditorLogo editor={editorShown} className="size-5" />
+              {EDITOR_MCP[editorShown].name} MCP
+            </DialogTitle>
             <DialogDescription>
               Let the model control {EDITOR_MCP[editorShown].name} through MCP.
             </DialogDescription>
