@@ -4150,6 +4150,16 @@ export function ComposerModelPicker({
   const dropsDown = openSide === "bottom";
   const [size, setSize] = useState(readSize);
   const [shift, setShift] = useState({ x: 0, y: 0 });
+  const shifted = shift.x !== 0 || shift.y !== 0;
+  // The offset was measured against the old window; re-anchoring keeps the panel on screen.
+  useEffect(() => {
+    if (!(open && shifted)) {
+      return;
+    }
+    const reset = () => setShift({ x: 0, y: 0 });
+    window.addEventListener("resize", reset);
+    return () => window.removeEventListener("resize", reset);
+  }, [open, shifted]);
   const resizing = useRef<{
     edges: PickerEdges;
     x: number;
