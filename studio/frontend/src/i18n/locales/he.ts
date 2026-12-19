@@ -3927,6 +3927,13 @@ export const he = {
         "ההתראות חסומות. יש לאפשר אותן ל-Unsloth בהגדרות הדפדפן או המערכת ולנסות שוב.",
       replyNotificationKeywords:
         "notify notification alert done finished reply background minimized התראה הודעה הסתיים מוכן תשובה רקע ממוזער",
+      approvalNotification: "התראה כשנדרש אישור",
+      approvalNotificationDescription:
+        "הצגת התראת מערכת כשכלי או שימוש בדפדפן ממתינים לאישור שלך בזמן ש-Unsloth ממוזער או ברקע.",
+      approvalChime: "השמעת צליל כשנדרש אישור",
+      approvalChimeDescription: "השמעת צליל קצר כשכלי או שימוש בדפדפן ממתינים לאישור שלך.",
+      approvalKeywords:
+        "התראה צליל אישור הרשאה לאשר לדחות כלי סוכן דפדפן רקע notify notification alert sound chime approval permission allow deny tool agent background",
       showLinkPreviews: "תצוגות מקדימות של קישורים",
       showLinkPreviewsDescription: "הצגת תצוגות מקדימות במעבר העכבר מעל קישורי מקורות.",
       showResponseModel: "מודל המענה",
@@ -8066,6 +8073,8 @@ export const he = {
   notifications: {
     replyFinished: "התשובה מוכנה",
     replyFinishedBody: "התשובה שלך ב-Unsloth מוכנה.",
+    approvalNeeded: "נדרש אישור",
+    approvalNeededBody: "פעולה ב-Unsloth ממתינה לאישור שלך.",
     trainingFinished: "האימון הסתיים",
     trainingFinishedBody: "הושלם: {model}.",
     trainingFailed: "האימון נכשל",

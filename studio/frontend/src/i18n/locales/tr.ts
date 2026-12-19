@@ -4098,6 +4098,14 @@ export const tr = {
         "Bildirimler engellenmiş. Tarayıcınızın veya sisteminizin ayarlarından Unsloth için bildirimlere izin verin, ardından yeniden deneyin.",
       replyNotificationKeywords:
         "bildir bildirim uyarı bitti tamamlandı hazır yanıt cevap arka plan simge durumu masaüstü ses notification",
+      approvalNotification: "Onay gerektiğinde bildir",
+      approvalNotificationDescription:
+        "Unsloth simge durumundayken veya arka plandayken bir araç ya da tarayıcı kullanımı onayınızı beklediğinde sistem bildirimi gösterin.",
+      approvalChime: "Onay gerektiğinde ses çal",
+      approvalChimeDescription:
+        "Bir araç ya da tarayıcı kullanımı onayınızı beklediğinde kısa bir uyarı sesi çalın.",
+      approvalKeywords:
+        "bildirim uyarı ses zil onay onayla izin reddet araç ajan tarayıcı arka plan notify notification alert sound chime approval permission allow deny tool agent background",
       showLinkPreviews: "Bağlantı önizlemeleri",
       showLinkPreviewsDescription: "Kaynak bağlantılarının üzerine gelindiğinde önizlemeleri göster.",
       showResponseModel: "Yanıt modeli",
@@ -8392,6 +8400,8 @@ export const tr = {
   notifications: {
     replyFinished: "Yanıt tamamlandı",
     replyFinishedBody: "Unsloth'taki yanıtınız hazır.",
+    approvalNeeded: "Onay gerekiyor",
+    approvalNeededBody: "Unsloth'taki bir işlem onayınızı bekliyor.",
     trainingFinished: "Eğitim tamamlandı",
     trainingFinishedBody: "{model} tamamlandı.",
     trainingFailed: "Eğitim başarısız oldu",

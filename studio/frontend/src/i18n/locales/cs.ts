@@ -4115,6 +4115,14 @@ export const cs = {
         "Oznámení jsou blokována. Povolte je pro Unsloth v nastavení prohlížeče nebo systému a zkuste to znovu.",
       replyNotificationKeywords:
         "oznámení upozornění hotovo dokončeno připraveno odpověď pozadí minimalizováno zvuk notify notification alert done finished complete ready response reply background minimized desktop sound",
+      approvalNotification: "Upozornit, když je potřeba schválení",
+      approvalNotificationDescription:
+        "Zobrazit systémové oznámení, když nástroj nebo Ovládání prohlížeče čeká na vaše schválení, zatímco je Unsloth minimalizovaný nebo na pozadí.",
+      approvalChime: "Přehrát zvuk, když je potřeba schválení",
+      approvalChimeDescription:
+        "Přehrát krátký zvukový signál, když nástroj nebo Ovládání prohlížeče čeká na vaše schválení.",
+      approvalKeywords:
+        "oznámení upozornění zvuk signál schválení oprávnění povolit zamítnout nástroj agent prohlížeč pozadí notify notification alert sound chime approval permission allow deny tool agent background",
       showLinkPreviews: "Náhledy odkazů",
       showLinkPreviewsDescription: "Zobrazovat náhledy při najetí na odkazy na zdroje.",
       showResponseModel: "Model odpovědi",
@@ -8414,6 +8422,8 @@ export const cs = {
   notifications: {
     replyFinished: "Odpověď je hotová",
     replyFinishedBody: "Vaše odpověď v Unsloth je připravena.",
+    approvalNeeded: "Je potřeba schválení",
+    approvalNeededBody: "Akce v Unsloth čeká na vaše schválení.",
     trainingFinished: "Trénování dokončeno",
     trainingFinishedBody: "{model}: dokončeno.",
     trainingFailed: "Trénování se nezdařilo",

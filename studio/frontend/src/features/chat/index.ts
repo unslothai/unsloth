@@ -154,6 +154,7 @@ export {
   useToolPaneScope,
 } from "./tool-output-scope";
 export { useToolAwaitingApproval } from "./tool-approval";
+export { playApprovalChime } from "./utils/approval-chime";
 export {
   FullAccessConfirmDialog,
   PermissionModeDropdown,

@@ -160,6 +160,22 @@ def test_chat_menu_time_and_spellcheck_preferences_follow_the_account(client):
     assert body["spellcheck"] is False
 
 
+def test_the_approval_chime_follows_the_account_but_its_notification_stays_local(client):
+    chat = {"chimeWhenApprovalNeeded": True, "notifyWhenApprovalNeeded": True}
+    assert client.put("/api/settings/client-preferences", json = {"chat": chat}).status_code == 200
+    saved = client.get("/api/settings/client-preferences").json()["chat"]
+    assert saved["chimeWhenApprovalNeeded"] is True
+    # Never sent by the sync hook (LOCAL_CHAT_PREFS); a stray one is dropped, not stored.
+    assert "notifyWhenApprovalNeeded" not in saved
+    client.put(
+        "/api/settings/client-preferences", json = {"chat": {"chimeWhenApprovalNeeded": False}}
+    )
+    assert (
+        client.get("/api/settings/client-preferences").json()["chat"]["chimeWhenApprovalNeeded"]
+        is False
+    )
+
+
 def test_the_global_system_prompt_follows_the_account(client):
     prompt = {"systemPrompt": "Answer in British English.", "systemVariables": '{"a": 1}'}
     client.put("/api/settings/client-preferences", json = {"globalSystemPrompt": prompt})

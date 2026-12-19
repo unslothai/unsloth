@@ -73,8 +73,9 @@ export function prefsFromRemote(remote: Prefs, defaults: Prefs): Prefs {
 }
 
 const LOCAL_BROWSER_PREFS = new Set(["chatSide", "dockWidth"]);
-// The notification needs this browser's permission; the files panel is layout state.
-const LOCAL_CHAT_PREFS = new Set(["notifyWhenReplyFinishes", "filesPanelCollapsed"]);
+// Notifications need this browser's permission; the files panel is layout state.
+// One line: backend/tests/test_device_sync_settings.py reads this set from source.
+const LOCAL_CHAT_PREFS = new Set(["notifyWhenReplyFinishes", "notifyWhenApprovalNeeded", "filesPanelCollapsed"]);
 // Whether native vibrancy worked and whether this route is in scope belong to this window.
 const LOCAL_MATERIAL = new Set(["nativeFailed", "here"]);
 

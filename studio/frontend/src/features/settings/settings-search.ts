@@ -183,6 +183,8 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.chat.firstTokenLabel",
     "settings.chat.autoScroll",
     "settings.chat.replyNotification",
+    "settings.chat.approvalNotification",
+    "settings.chat.approvalChime",
     "settings.chat.thinking.visibility",
     "settings.chat.tools.visibility",
     "settings.chat.tools.foldIntoThinking",
@@ -592,6 +594,8 @@ export const SETTINGS_SEARCH_KEYWORDS: Partial<
   "settings.chat.tools.foldIntoThinking": "settings.chat.visibilityKeywords",
   "settings.chat.autoScroll": "settings.chat.autoScrollKeywords",
   "settings.chat.replyNotification": "settings.chat.replyNotificationKeywords",
+  "settings.chat.approvalNotification": "settings.chat.approvalKeywords",
+  "settings.chat.approvalChime": "settings.chat.approvalKeywords",
   "settings.chat.showLinkPreviews": "settings.chat.showLinkPreviewsDescription",
   // "llama", "llama.cpp" and "gguf" are only in the descriptions of the engine rows.
   "settings.resources.llamaBackend.title": "settings.resources.llamaBackend.description",

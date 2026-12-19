@@ -65,6 +65,12 @@ export interface ChatPreferencesState {
   setAutoScrollWhileGenerating: (value: boolean) => void;
   notifyWhenReplyFinishes: boolean;
   setNotifyWhenReplyFinishes: (value: boolean) => void;
+  /** System notification when a tool or the browser agent waits on Allow / Deny in the background. */
+  notifyWhenApprovalNeeded: boolean;
+  setNotifyWhenApprovalNeeded: (value: boolean) => void;
+  /** Chime when a tool or the browser agent waits on Allow / Deny, in view or not. */
+  chimeWhenApprovalNeeded: boolean;
+  setChimeWhenApprovalNeeded: (value: boolean) => void;
   filesPanelCollapsed: boolean;
   setFilesPanelCollapsed: (value: boolean) => void;
   /** New chat composer height, 0 (top) to 100 (docked at the bottom). */
@@ -145,6 +151,12 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
       notifyWhenReplyFinishes: false,
       setNotifyWhenReplyFinishes: (notifyWhenReplyFinishes) =>
         set({ notifyWhenReplyFinishes }),
+      notifyWhenApprovalNeeded: false,
+      setNotifyWhenApprovalNeeded: (notifyWhenApprovalNeeded) =>
+        set({ notifyWhenApprovalNeeded }),
+      chimeWhenApprovalNeeded: false,
+      setChimeWhenApprovalNeeded: (chimeWhenApprovalNeeded) =>
+        set({ chimeWhenApprovalNeeded }),
       filesPanelCollapsed: false,
       setFilesPanelCollapsed: (filesPanelCollapsed) =>
         set({ filesPanelCollapsed }),
@@ -204,6 +216,8 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
           ),
           autoScrollWhileGenerating: saved?.autoScrollWhileGenerating ?? true,
           notifyWhenReplyFinishes: saved?.notifyWhenReplyFinishes === true,
+          notifyWhenApprovalNeeded: saved?.notifyWhenApprovalNeeded === true,
+          chimeWhenApprovalNeeded: saved?.chimeWhenApprovalNeeded === true,
           filesPanelCollapsed: saved?.filesPanelCollapsed === true,
           showTurnNavigation: saved?.showTurnNavigation !== false,
           richTextPaste: saved?.richTextPaste !== false,
