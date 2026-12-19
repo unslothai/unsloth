@@ -103,7 +103,20 @@ def add_trusted_tool_folder_for(path: Any) -> tuple[str, list[str]]:
     reason = _refusal(folder)
     if reason:
         raise ValueError(f"{folder} cannot be trusted: it is {reason}.")
-    current = get_trusted_tool_folders()
-    if folder in current:
-        return folder, current
-    return folder, set_trusted_tool_folders([*current, folder])
+    from storage.studio_db import compare_and_set_app_setting, get_app_setting
+    from utils.account_context import OWNER, run_as
+
+    # Compare-and-set: two approvals adding different folders at once must both stay saved.
+    for _ in range(8):
+        stored = run_as(OWNER, get_app_setting, TRUSTED_TOOL_FOLDERS_SETTING_KEY, None)
+        current = [item for item in stored if isinstance(item, str) and item] if isinstance(stored, list) else []
+        if folder in current:
+            return folder, current
+        if len(current) >= MAX_TRUSTED_TOOL_FOLDERS:
+            raise ValueError(f"At most {MAX_TRUSTED_TOOL_FOLDERS} trusted folders.")
+        folders = [*current, folder]
+        if run_as(
+            OWNER, compare_and_set_app_setting, TRUSTED_TOOL_FOLDERS_SETTING_KEY, stored, folders
+        ):
+            return folder, folders
+    raise ValueError("The trusted folders kept changing while saving. Try again.")

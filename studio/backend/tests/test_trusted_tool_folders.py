@@ -628,16 +628,40 @@ class TestAlwaysAllowFromAnApproval:
 
     @pytest.fixture(autouse = True)
     def store(self, monkeypatch):
-        saved = {trusted.TRUSTED_TOOL_FOLDERS_SETTING_KEY: []}
+        key = trusted.TRUSTED_TOOL_FOLDERS_SETTING_KEY
+        saved = {key: []}
+        # Runs once per write, before the compare: a second approval saving in between.
+        saved["race"] = lambda: None
+
+        def compare_and_set(setting, expected, value, **_):
+            saved["race"]()
+            if saved[setting] != expected:
+                return False
+            saved[setting] = list(value)
+            return True
+
         monkeypatch.setattr(
-            "storage.studio_db.upsert_app_settings", lambda values, **_: saved.update(values)
+            "storage.studio_db.get_app_setting", lambda setting, fallback = None: list(saved[setting])
         )
-        monkeypatch.setattr(
-            trusted,
-            "get_trusted_tool_folders",
-            lambda: list(saved[trusted.TRUSTED_TOOL_FOLDERS_SETTING_KEY]),
-        )
+        monkeypatch.setattr("storage.studio_db.compare_and_set_app_setting", compare_and_set)
         return saved
+
+    def test_a_concurrent_addition_is_kept(self, scratch, store):
+        key = trusted.TRUSTED_TOOL_FOLDERS_SETTING_KEY
+        mine, theirs = scratch / "mine", scratch / "theirs"
+        mine.mkdir()
+        theirs.mkdir()
+        raced = []
+
+        def other_approval_saves_first():
+            if not raced:
+                raced.append(True)
+                store[key] = [*store[key], os.path.realpath(theirs)]
+
+        store["race"] = other_approval_saves_first
+        _, folders = trusted.add_trusted_tool_folder_for(str(mine))
+        assert folders == [os.path.realpath(theirs), os.path.realpath(mine)]
+        assert store[key] == folders
 
     def test_a_file_trusts_its_own_folder_and_keeps_the_others(self, scratch, store):
         first, second = scratch / "first", scratch / "second"
