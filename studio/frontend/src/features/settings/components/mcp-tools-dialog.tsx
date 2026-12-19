@@ -270,7 +270,7 @@ export function McpToolsDialog({
           (event.currentTarget as HTMLElement).focus();
         }}
       >
-        <DialogHeader className="px-7 pe-15 pb-2">
+        <DialogHeader className="px-7 pe-15 pb-4">
           <DialogTitle>{t("settings.mcp.tools.dialogTitle")}</DialogTitle>
           <DialogDescription>
             {t("settings.mcp.tools.description")}
@@ -321,7 +321,7 @@ export function McpToolsDialog({
           ) : null}
         </div>
 
-        <DialogFooter className="flex-row justify-end px-7 pt-2">
+        <DialogFooter className="flex-row justify-end px-7 pt-5">
           <Button variant="dark" onClick={() => onOpenChange(false)}>
             {t("common.done")}
           </Button>
