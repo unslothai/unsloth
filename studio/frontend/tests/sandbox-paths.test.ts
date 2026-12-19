@@ -26,3 +26,24 @@ test("the approval card shows the sandbox line from the tool_start field", () =>
   assert.match(card, /data-slot="sandbox-paths"/);
   assert.match(card, /toolApproval\.sandboxed/);
 });
+
+test("an owner can always allow a read-only grant's folder, and a writable grant never offers it", () => {
+  const card = readFileSync(
+    new URL("../src/components/assistant-ui/tool-confirmation-controls.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    card,
+    /isOwner && sandboxPaths && sandboxPaths\.write\.length === 0 \? sandboxPaths\.read : \[\]/,
+  );
+  assert.match(
+    card,
+    /setFolderError\(err instanceof Error \? err\.message : t\("toolApproval\.folderNotTrusted"\)\);\s*setPending\(null\);\s*return;\s*\}\s*await resolve\("allow"\);/,
+  );
+  const api = readFileSync(
+    new URL("../src/features/settings/api/trusted-tool-folders.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(api, /authFetch\(`\$\{ROUTE\}\/add`, \{\s*method: "POST"[\s\S]*?JSON\.stringify\(\{ paths \}\)/);
+  assert.match(card, /await addTrustedToolFoldersFor\(readFolders, /);
+});

@@ -645,6 +645,10 @@ export const hi = {
     sandboxedNoPaths: "OS सैंडबॉक्स में ही रहता है। बताए गए पाथ इससे छिपे रहते हैं।",
     readOnly: "{path} (केवल पढ़ने के लिए)",
     writable: "{path} (लिखने योग्य)",
+    alwaysAllowFolder: "इस फ़ोल्डर को पढ़ने की हमेशा अनुमति दें",
+    alwaysAllowFolders: "इन फ़ोल्डरों को पढ़ने की हमेशा अनुमति दें",
+    folderTrusted: "{folder} में पढ़ना अब बिना पूछे होगा।",
+    folderNotTrusted: "इस फ़ोल्डर को हमेशा के लिए अनुमति नहीं दी जा सकती।",
   },
   computerUse: {
     label: "कंप्यूटर उपयोग",

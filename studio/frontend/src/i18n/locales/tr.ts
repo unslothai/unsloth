@@ -707,6 +707,10 @@ export const tr = {
     sandboxedNoPaths: "İşletim sistemi korumalı alanında kalır. Adı geçen yollar gizli kalır.",
     readOnly: "{path} (salt okunur)",
     writable: "{path} (yazılabilir)",
+    alwaysAllowFolder: "Bu klasörü okumaya her zaman izin ver",
+    alwaysAllowFolders: "Bu klasörleri okumaya her zaman izin ver",
+    folderTrusted: "{folder} içindeki okumalar artık sormadan çalışır.",
+    folderNotTrusted: "Bu klasöre her zaman izin verilemez.",
   },
   computerUse: {
     label: "Bilgisayar kullanımı",

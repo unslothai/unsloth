@@ -87,3 +87,57 @@ def set_trusted_tool_folders(value: Any) -> list[str]:
 
     run_as(OWNER, upsert_app_settings, {TRUSTED_TOOL_FOLDERS_SETTING_KEY: folders})
     return folders
+
+
+def _approval_folder(path: Any) -> str:
+    # The exact spelling the card showed: trimming or a missing-path fallback would trust a broader parent.
+    if not isinstance(path, str) or not path:
+        raise ValueError("A path is required.")
+    if not os.path.isabs(path):
+        raise ValueError("The path is not absolute.")
+    real = os.path.realpath(path)
+    if os.path.isdir(real):
+        folder = real
+    elif os.path.isfile(real):
+        folder = os.path.dirname(real)
+    else:
+        raise ValueError(f"{real} does not exist.")
+    # Settings trims each saved line, so such a folder would later be swapped for its trimmed sibling.
+    if folder != folder.strip():
+        raise ValueError("A folder whose path starts or ends with a space cannot be trusted.")
+    reason = _refusal(folder)
+    if reason:
+        raise ValueError(f"{folder} cannot be trusted: it is {reason}.")
+    return folder
+
+
+def add_trusted_tool_folders_for(paths: Any) -> tuple[list[str], list[str]]:
+    """Trusts every folder a sandbox read approval names, or none: one refusal saves nothing."""
+    if not isinstance(paths, list) or not paths:
+        raise ValueError("At least one path is required.")
+    wanted: list[str] = []
+    for path in paths:
+        folder = _approval_folder(path)
+        if folder not in wanted:
+            wanted.append(folder)
+    from storage.studio_db import compare_and_set_app_setting, get_app_setting
+    from utils.account_context import OWNER, run_as
+
+    # Compare-and-set: two approvals adding different folders at once must both stay saved.
+    for _ in range(8):
+        stored = run_as(OWNER, get_app_setting, TRUSTED_TOOL_FOLDERS_SETTING_KEY, None)
+        current = (
+            [item for item in stored if isinstance(item, str) and item]
+            if isinstance(stored, list)
+            else []
+        )
+        folders = current + [folder for folder in wanted if folder not in current]
+        if folders == current:
+            return wanted, current
+        if len(folders) > MAX_TRUSTED_TOOL_FOLDERS:
+            raise ValueError(f"At most {MAX_TRUSTED_TOOL_FOLDERS} trusted folders.")
+        if run_as(
+            OWNER, compare_and_set_app_setting, TRUSTED_TOOL_FOLDERS_SETTING_KEY, stored, folders
+        ):
+            return wanted, folders
+    raise ValueError("The trusted folders kept changing while saving. Try again.")

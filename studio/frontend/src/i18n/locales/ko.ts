@@ -645,6 +645,10 @@ export const ko = {
     sandboxedNoPaths: "OS 샌드박스 안에서 실행됩니다. 지정한 경로는 보이지 않습니다.",
     readOnly: "{path} (읽기 전용)",
     writable: "{path} (쓰기 가능)",
+    alwaysAllowFolder: "이 폴더 읽기를 항상 허용",
+    alwaysAllowFolders: "이 폴더들 읽기를 항상 허용",
+    folderTrusted: "이제 {folder}의 읽기는 묻지 않고 실행됩니다.",
+    folderNotTrusted: "이 폴더는 항상 허용할 수 없습니다.",
   },
   computerUse: {
     label: "컴퓨터 사용",

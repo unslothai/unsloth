@@ -14,7 +14,9 @@ import {
 import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { getAuthSessionEpoch } from "@/features/auth";
-import { useFullAccessAllowed } from "@/features/auth/account-session";
+import { useFullAccessAllowed, useIsAccountOwner } from "@/features/auth/account-session";
+import { addTrustedToolFoldersFor } from "@/features/settings/api/trusted-tool-folders";
+import { toast } from "@/lib/toast";
 import { formatBytes } from "@/features/hub";
 import { FullAccessConfirmContent } from "@/features/chat/permission-mode-select";
 import { hasChatFullAccess, withChatFullAccess } from "@/features/chat/utils/chat-full-access";
@@ -57,6 +59,8 @@ export function ToolConfirmationControls({
       : undefined,
   );
   const fullAccessAllowed = useFullAccessAllowed();
+  const isOwner = useIsAccountOwner();
+  const [folderError, setFolderError] = useState<string | null>(null);
   const permissionMode = useChatRuntimeStore((s) =>
     withChatFullAccess(s, s.chatFullAccessGrants, confirmation?.threadId).permissionMode,
   );
@@ -210,6 +214,24 @@ export function ToolConfirmationControls({
       ]
     : [];
 
+  // Read-only grants only: trusting a folder never silences a write, so a writable path keeps asking.
+  const readFolders =
+    isOwner && sandboxPaths && sandboxPaths.write.length === 0 ? sandboxPaths.read : [];
+  const alwaysAllowReads = async () => {
+    if (pending !== null) return;
+    setFolderError(null);
+    // Pending for the whole save-then-allow: a Deny meanwhile would still trust the folder.
+    setPending("allow");
+    try {
+      const folders = await addTrustedToolFoldersFor(readFolders, t("toolApproval.folderNotTrusted"));
+      toast.success(t("toolApproval.folderTrusted", { folder: folders.join(", ") }));
+    } catch (err) {
+      setFolderError(err instanceof Error ? err.message : t("toolApproval.folderNotTrusted"));
+      setPending(null);
+      return;
+    }
+    await resolve("allow");
+  };
   const offerAlways = !disclosure && (!computer || !!alwaysApp);
   const offerFullAccess = !disclosure && fullAccessAllowed && permissionMode !== "full" &&
     !!confirmation?.sessionId && !!confirmation?.runId;
@@ -273,6 +295,18 @@ export function ToolConfirmationControls({
                   {t("computerUse.approval.alwaysAllowApp", { app: alwaysApp })}
                 </DropdownMenuItem>
               ) : null}
+              {readFolders.length > 0 ? (
+                <DropdownMenuItem
+                  disabled={pending !== null || failure === "gone"}
+                  onClick={() => void alwaysAllowReads()}
+                >
+                  {t(
+                    readFolders.length === 1
+                      ? "toolApproval.alwaysAllowFolder"
+                      : "toolApproval.alwaysAllowFolders",
+                  )}
+                </DropdownMenuItem>
+              ) : null}
               {disclosure || computer ? null : (
                 <DropdownMenuItem
                   disabled={pending !== null || failure === "gone"}
@@ -314,6 +348,11 @@ export function ToolConfirmationControls({
             onClose={() => setFullAccessOpen(false)}
           />
         </AlertDialog>
+      ) : null}
+      {folderError !== null ? (
+        <span className="w-full text-xs text-destructive" data-slot="folder-not-trusted">
+          {folderError}
+        </span>
       ) : null}
       {failure !== null ? (
         <span className="text-xs text-destructive">

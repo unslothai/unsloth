@@ -679,6 +679,10 @@ export const zhTW = {
     sandboxedNoPaths: "仍在系統沙盒中執行。所列路徑對其保持隱藏。",
     readOnly: "{path}（唯讀）",
     writable: "{path}（可寫入）",
+    alwaysAllowFolder: "一律允許讀取此資料夾",
+    alwaysAllowFolders: "一律允許讀取這些資料夾",
+    folderTrusted: "現在讀取 {folder} 中的內容不會再詢問。",
+    folderNotTrusted: "無法一律允許該資料夾。",
   },
   computerUse: {
     label: "電腦操作",

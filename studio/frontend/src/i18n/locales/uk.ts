@@ -708,6 +708,10 @@ export const uk = {
     sandboxedNoPaths: "Залишається в пісочниці ОС. Названі шляхи лишаються прихованими.",
     readOnly: "{path} (лише читання)",
     writable: "{path} (запис)",
+    alwaysAllowFolder: "Завжди дозволяти читання цієї папки",
+    alwaysAllowFolders: "Завжди дозволяти читання цих папок",
+    folderTrusted: "Читання в {folder} тепер виконується без запиту.",
+    folderNotTrusted: "Цю папку не можна дозволити назавжди.",
   },
   computerUse: {
     label: "Використання комп'ютера",

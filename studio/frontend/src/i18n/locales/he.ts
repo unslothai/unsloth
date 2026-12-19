@@ -665,6 +665,10 @@ export const he = {
     sandboxedNoPaths: "נשאר בארגז החול של מערכת ההפעלה. הנתיבים שצוינו נשארים מוסתרים.",
     readOnly: "{path} (קריאה בלבד)",
     writable: "{path} (ניתן לכתיבה)",
+    alwaysAllowFolder: "לאפשר תמיד קריאה מהתיקייה הזו",
+    alwaysAllowFolders: "לאפשר תמיד קריאה מהתיקיות האלה",
+    folderTrusted: "קריאות ב-{folder} רצות עכשיו בלי לשאול.",
+    folderNotTrusted: "אי אפשר לאפשר את התיקייה הזו תמיד.",
   },
   computerUse: {
     label: "שימוש במחשב",

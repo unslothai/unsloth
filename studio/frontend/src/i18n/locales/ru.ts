@@ -645,6 +645,10 @@ export const ru = {
     sandboxedNoPaths: "Остаётся в песочнице ОС. Указанные пути остаются скрытыми.",
     readOnly: "{path} (только чтение)",
     writable: "{path} (запись)",
+    alwaysAllowFolder: "Всегда разрешать чтение этой папки",
+    alwaysAllowFolders: "Всегда разрешать чтение этих папок",
+    folderTrusted: "Чтение в {folder} теперь выполняется без вопроса.",
+    folderNotTrusted: "Эту папку нельзя разрешить навсегда.",
   },
   computerUse: {
     label: "Работа с компьютером",

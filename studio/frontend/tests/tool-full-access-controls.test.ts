@@ -18,6 +18,8 @@ function descendants(node: unknown): Node[] {
 
 function harness({ owner = true, disclosure = false, grantedThread = "", scopedFull = false, approvalFor = "", alwaysAllowed = [] as string[] } = {}) {
   const requests: unknown[][] = [], grants: ChatFullAccessGrant[] = [], alwaysApps: string[] = [];
+  const trustedPaths: string[] = [];
+  let trustRefusal = "";
   const values: unknown[] = [];
   let index = 0, epoch = 0;
   let effects: Array<() => void> = [];
@@ -62,7 +64,18 @@ function harness({ owner = true, disclosure = false, grantedThread = "", scopedF
       "@hugeicons/react": { HugeiconsIcon: "Icon" },
       "@/components/ui/alert-dialog": { AlertDialog: "Dialog" },
       "@/features/auth": { getAuthSessionEpoch: () => epoch },
-      "@/features/auth/account-session": { useFullAccessAllowed: () => owner },
+      "@/features/auth/account-session": {
+        useFullAccessAllowed: () => owner,
+        useIsAccountOwner: () => owner,
+      },
+      "@/features/settings/api/trusted-tool-folders": {
+        addTrustedToolFoldersFor: async (paths: string[]) => {
+          if (trustRefusal) throw new Error(trustRefusal);
+          trustedPaths.push(...paths);
+          return paths;
+        },
+      },
+      "@/lib/toast": { toast: { success: () => undefined } },
       "@/features/hub": { formatBytes },
       "@/features/chat/permission-mode-select": { FullAccessConfirmContent: "FullAccessWarning" },
       "@/features/chat/utils/chat-full-access": { hasChatFullAccess, withChatFullAccess },
@@ -102,7 +115,8 @@ function harness({ owner = true, disclosure = false, grantedThread = "", scopedF
     return element;
   };
   return {
-    render, get, requests, grants, state, alwaysApps,
+    render, get, requests, grants, state, alwaysApps, trustedPaths,
+    refuseTrust: (message: string) => { trustRefusal = message; },
     setAnswer: (next: () => Promise<boolean>) => { answer = next; },
     changeAccount: () => { epoch += 1; },
     runEffects: () => { for (const effect of effects) effect(); },
@@ -272,4 +286,34 @@ test("the card leaves an automatic decision in flight alone and offers retry aft
   click(h.get(nodes, "Button", "Allow"));
   await settle();
   assert.deepEqual(h.requests, [["project-shared", "approval-a", "allow", false]]);
+});
+
+test("a read-only sandbox grant can always allow its folder, then the call runs", async () => {
+  const h = harness();
+  Object.assign(h.state.toolConfirmations.call, { sandboxPaths: { read: ["/srv/notes/a.txt"], write: [] } });
+  click(h.get(h.render(), "MenuItem", "toolApproval.alwaysAllowFolder"));
+  assert.equal(h.get(h.render(), "Button", "Deny").props.disabled, true);
+  await settle();
+  assert.deepEqual(h.trustedPaths, ["/srv/notes/a.txt"]);
+  assert.deepEqual(h.requests, [["project-shared", "approval-a", "allow", false]]);
+});
+
+test("a refused folder keeps the card asking, and writes or other accounts never offer it", async () => {
+  const refused = harness();
+  refused.refuseTrust("That folder holds a credential.");
+  Object.assign(refused.state.toolConfirmations.call, { sandboxPaths: { read: ["/srv/keys/a.txt"], write: [] } });
+  click(refused.get(refused.render(), "MenuItem", "toolApproval.alwaysAllowFolder"));
+  await settle();
+  assert.deepEqual(refused.requests, []);
+  assert.ok(refused.render().some((node) => node.props["data-slot"] === "folder-not-trusted"));
+  assert.equal(refused.get(refused.render(), "Button", "Deny").props.disabled, false);
+
+  const offered = (h: ReturnType<typeof harness>) =>
+    h.render().some((node) => String(node.props.children).startsWith("toolApproval.alwaysAllowFolder"));
+  const writing = harness();
+  Object.assign(writing.state.toolConfirmations.call, { sandboxPaths: { read: ["/srv/a"], write: ["/srv/out"] } });
+  assert.equal(offered(writing), false);
+  const managed = harness({ owner: false });
+  Object.assign(managed.state.toolConfirmations.call, { sandboxPaths: { read: ["/srv/a"], write: [] } });
+  assert.equal(offered(managed), false);
 });

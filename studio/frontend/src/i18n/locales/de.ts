@@ -645,6 +645,10 @@ export const de = {
     sandboxedNoPaths: "Bleibt in der OS-Sandbox. Die genannten Pfade bleiben verborgen.",
     readOnly: "{path} (nur lesen)",
     writable: "{path} (beschreibbar)",
+    alwaysAllowFolder: "Lesen dieses Ordners immer erlauben",
+    alwaysAllowFolders: "Lesen dieser Ordner immer erlauben",
+    folderTrusted: "Lesezugriffe in {folder} laufen jetzt ohne Nachfrage.",
+    folderNotTrusted: "Dieser Ordner kann nicht dauerhaft erlaubt werden.",
   },
   computerUse: {
     label: "Computernutzung",

@@ -707,6 +707,10 @@ export const cs = {
     sandboxedNoPaths: "Zůstává v sandboxu systému. Uvedené cesty zůstávají skryté.",
     readOnly: "{path} (jen čtení)",
     writable: "{path} (zápis)",
+    alwaysAllowFolder: "Vždy povolit čtení této složky",
+    alwaysAllowFolders: "Vždy povolit čtení těchto složek",
+    folderTrusted: "Čtení ve složce {folder} teď proběhne bez dotazu.",
+    folderNotTrusted: "Tuto složku nelze povolit natrvalo.",
   },
   computerUse: {
     label: "Ovládání počítače",

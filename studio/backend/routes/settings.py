@@ -238,6 +238,7 @@ from utils.current_date_prompt_settings import (
 )
 from utils.trusted_tool_folders_settings import (
     MAX_TRUSTED_TOOL_FOLDERS,
+    add_trusted_tool_folders_for,
     get_trusted_tool_folders,
     set_trusted_tool_folders,
 )
@@ -4624,6 +4625,17 @@ class TrustedToolFoldersResponse(BaseModel):
     folders: list[str]
 
 
+class TrustedToolFolderAddPayload(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+
+    paths: list[StrictStr] = Field(min_length = 1, max_length = MAX_TRUSTED_TOOL_FOLDERS)
+
+
+class TrustedToolFolderAddResponse(BaseModel):
+    added: list[str]
+    folders: list[str]
+
+
 class ChatMemoryPayload(BaseModel):
     enabled: Optional[StrictBool] = None
     text: Optional[StrictStr] = None
@@ -5071,6 +5083,30 @@ def update_trusted_tool_folders_setting(
         "settings.trusted_tool_folders_updated subject=%s count=%s", current_subject, len(folders)
     )
     return TrustedToolFoldersResponse(folders = folders)
+
+
+@_owner_settings_router.post(
+    "/trusted-tool-folders/add", response_model = TrustedToolFolderAddResponse
+)
+def add_trusted_tool_folder_setting(
+    payload: TrustedToolFolderAddPayload,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> TrustedToolFolderAddResponse:
+    try:
+        added, folders = add_trusted_tool_folders_for(payload.paths)
+    except ValueError as exc:
+        raise log_and_http_error(
+            exc,
+            400,
+            safe_curated_detail(exc, fallback = "That folder cannot be trusted."),
+            event = "settings.add_trusted_tool_folder_failed",
+            log = logger,
+        ) from exc
+    logger.info(
+        "settings.trusted_tool_folder_added subject=%s count=%s", current_subject, len(folders)
+    )
+    return TrustedToolFolderAddResponse(added = added, folders = folders)
 
 
 def _chat_memory_response() -> ChatMemoryResponse:

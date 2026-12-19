@@ -681,6 +681,10 @@ export const th = {
     sandboxedNoPaths: "ยังอยู่ใน sandbox ของระบบ เส้นทางที่ระบุจะยังถูกซ่อนไว้",
     readOnly: "{path} (อ่านอย่างเดียว)",
     writable: "{path} (เขียนได้)",
+    alwaysAllowFolder: "อนุญาตให้อ่านโฟลเดอร์นี้เสมอ",
+    alwaysAllowFolders: "อนุญาตให้อ่านโฟลเดอร์เหล่านี้เสมอ",
+    folderTrusted: "การอ่านใน {folder} จะทำงานโดยไม่ถามแล้ว",
+    folderNotTrusted: "ไม่สามารถอนุญาตโฟลเดอร์นั้นได้เสมอ",
   },
   computerUse: {
     label: "การใช้คอมพิวเตอร์",

@@ -86,3 +86,16 @@ export async function updateTrustedToolFolders(
   if (!res.ok) throw new Error(await readFastApiError(res, fallbackMessage));
   return ((await res.json()) as { folders: string[] }).folders;
 }
+
+export async function addTrustedToolFoldersFor(
+  paths: string[],
+  fallbackMessage: string,
+): Promise<string[]> {
+  const res = await authFetch(`${ROUTE}/add`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ paths }),
+  });
+  if (!res.ok) throw new Error(await readFastApiError(res, fallbackMessage));
+  return ((await res.json()) as { added: string[] }).added;
+}

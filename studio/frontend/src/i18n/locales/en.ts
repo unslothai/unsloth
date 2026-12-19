@@ -642,6 +642,10 @@ export const en = {
     sandboxedNoPaths: "Stays in the OS sandbox. The paths it names stay hidden from it.",
     readOnly: "{path} (read-only)",
     writable: "{path} (writable)",
+    alwaysAllowFolder: "Always allow reading this folder",
+    alwaysAllowFolders: "Always allow reading these folders",
+    folderTrusted: "Reads in {folder} now run without asking.",
+    folderNotTrusted: "That folder can't be always allowed.",
   },
   computerUse: {
     label: "Computer use",

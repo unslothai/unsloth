@@ -707,6 +707,10 @@ export const id = {
     sandboxedNoPaths: "Tetap di sandbox OS. Jalur yang disebut tetap tersembunyi.",
     readOnly: "{path} (hanya baca)",
     writable: "{path} (dapat ditulis)",
+    alwaysAllowFolder: "Selalu izinkan membaca folder ini",
+    alwaysAllowFolders: "Selalu izinkan membaca folder-folder ini",
+    folderTrusted: "Pembacaan di {folder} kini berjalan tanpa bertanya.",
+    folderNotTrusted: "Folder itu tidak bisa selalu diizinkan.",
   },
   computerUse: {
     label: "Penggunaan komputer",

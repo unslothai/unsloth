@@ -671,6 +671,10 @@ export const sv = {
     sandboxedNoPaths: "Stannar i OS-sandlådan. Sökvägarna den nämner förblir dolda.",
     readOnly: "{path} (skrivskyddad)",
     writable: "{path} (skrivbar)",
+    alwaysAllowFolder: "Tillåt alltid läsning av den här mappen",
+    alwaysAllowFolders: "Tillåt alltid läsning av de här mapparna",
+    folderTrusted: "Läsningar i {folder} körs nu utan att fråga.",
+    folderNotTrusted: "Den mappen kan inte alltid tillåtas.",
   },
   computerUse: {
     label: "Datoranvändning",
