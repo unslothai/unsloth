@@ -2978,3 +2978,12 @@ def test_resource_only_server_counts_its_reader_as_a_chat_tool(studio):
     mcp_client.cache_tools(server_id, catalog)
     assert _update(server_id, disabled_tools = ["read_resource"]).all_chat_tools_off
     assert not _update(server_id, disabled_tools = []).all_chat_tools_off
+
+
+def test_kling_ai_catalog_entries_support_global_and_china_oauth():
+    global_entry = mcp_connectors._BY_ID["kling-ai"]
+    china_entry = mcp_connectors._BY_ID["kling-ai-cn"]
+    assert global_entry.url == "https://kling.ai/mcp/plugin"
+    assert china_entry.url == "https://klingai.com/mcp/plugin"
+    assert global_entry.auth == china_entry.auth == "oauth"
+    assert not global_entry.needs_client and not china_entry.needs_client
