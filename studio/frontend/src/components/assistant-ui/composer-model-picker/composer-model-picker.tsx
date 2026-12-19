@@ -401,7 +401,7 @@ const RESIZE_HANDLES: { edges: PickerEdges; className: string }[] = [
   { edges: { n: true }, className: "inset-x-4 top-0 h-1.5 cursor-ns-resize" },
   { edges: { s: true }, className: "inset-x-4 bottom-0 h-1.5 cursor-ns-resize" },
   { edges: { w: true }, className: "inset-y-4 left-0 w-1 cursor-ew-resize" },
-  // 4px: the list scrollbar thumb starts 5px in, so the edge never covers it.
+  // Narrower than the list scrollbar thumb's 5px inset.
   { edges: { e: true }, className: "inset-y-4 right-0 w-1 cursor-ew-resize" },
   { edges: { n: true, w: true }, className: "top-0 left-0 size-3 cursor-nwse-resize" },
   { edges: { n: true, e: true }, className: "top-0 right-0 size-3 cursor-nesw-resize" },
@@ -4152,7 +4152,7 @@ export function ComposerModelPicker({
   const [size, setSize] = useState(readSize);
   const [shift, setShift] = useState({ x: 0, y: 0 });
   const shifted = shift.x !== 0 || shift.y !== 0;
-  // The offset was measured against the old window; re-anchoring keeps the panel on screen.
+  // The drag offset is stale once the window resizes.
   useEffect(() => {
     if (!(open && shifted)) {
       return;
@@ -4201,7 +4201,7 @@ export function ComposerModelPicker({
     if (!drag) {
       return;
     }
-    // A release we never saw (Escape closed the picker mid-drag) ends the drag.
+    // Release missed (Escape mid-drag).
     if (event.buttons === 0) {
       endResize();
       return;

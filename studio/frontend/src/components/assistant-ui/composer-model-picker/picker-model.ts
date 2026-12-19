@@ -663,7 +663,6 @@ export function pickerResize({
       : trigger.bottom + pickerDropOffset(trigger.bottom, h, vh);
   const width = right - left;
   const height = bottom - top;
-  // Any gap between the anchor model and the measured start carries over.
   const slipX = start.left - offset.x - anchorLeft(start.width);
   const slipY = start.top - offset.y - anchorTop(start.height);
   return {
