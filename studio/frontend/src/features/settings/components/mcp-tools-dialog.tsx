@@ -249,7 +249,7 @@ export function McpToolsDialog({
 }): ReactElement {
   const t = useT();
   const groups = groupMcpTools(tools);
-  const { scrolled, moreBelow, attach, onScroll } = useScrollFades();
+  const { attach, onScroll, className: fades } = useScrollFades();
 
   // Send only the tools that change, so a toggle elsewhere at the same time still lands.
   const setEnabled = (names: readonly string[], on: boolean) => {
@@ -260,7 +260,7 @@ export function McpToolsDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      {/* Header and footer stay put; only the tool list scrolls, as in the scheduled task dialog. */}
+      {/* Header and footer stay put; only the tool list scrolls, its edges fading as it goes. */}
       <DialogContent
         className="flex flex-col gap-0 overflow-hidden px-0 pb-6 outline-none sm:max-w-2xl"
         // Focus the dialog itself: Enter on "All tools" would flip every tool, and a focused
@@ -270,12 +270,7 @@ export function McpToolsDialog({
           (event.currentTarget as HTMLElement).focus();
         }}
       >
-        <DialogHeader
-          className={cn(
-            "border-b px-7 pe-15 pb-4 transition-colors",
-            scrolled ? "border-border" : "border-transparent",
-          )}
-        >
+        <DialogHeader className="px-7 pe-15 pb-2">
           <DialogTitle>{t("settings.mcp.tools.dialogTitle")}</DialogTitle>
           <DialogDescription>
             {t("settings.mcp.tools.description")}
@@ -290,7 +285,10 @@ export function McpToolsDialog({
           ref={attach}
           onScroll={onScroll}
           data-testid="mcp-tools"
-          className="@container flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain px-7 pt-4 pb-5"
+          className={cn(
+            "@container panel-scroll-fade-action flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain px-7 pt-4 pb-5",
+            fades,
+          )}
         >
           <AllToolsRow tools={tools} onSet={setEnabled} />
           {groups.map((group) => (
@@ -323,13 +321,7 @@ export function McpToolsDialog({
           ) : null}
         </div>
 
-        {/* A rule shows only while more of the list is below, so nothing hides behind the footer. */}
-        <DialogFooter
-          className={cn(
-            "flex-row justify-end border-t px-7 pt-4 transition-colors",
-            moreBelow ? "border-border" : "border-transparent",
-          )}
-        >
+        <DialogFooter className="flex-row justify-end px-7 pt-2">
           <Button variant="dark" onClick={() => onOpenChange(false)}>
             {t("common.done")}
           </Button>

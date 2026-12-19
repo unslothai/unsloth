@@ -141,7 +141,10 @@ test("All tools is a settings switch, each group has a heading with Select all o
     TOOLS,
     /onSave\(Object\.fromEntries\(names\.map\(\(name\) => \[name, on\]\)\)\)/,
   );
-  assert.match(TOOLS, /moreBelow \? "border-border" : "border-transparent"/);
+  // The list's edges fade as it scrolls, with no rules under the header or above Done.
+  assert.match(TOOLS, /"@container panel-scroll-fade-action /);
+  assert.match(TOOLS, /className: fades \} = useScrollFades\(\);/);
+  assert.doesNotMatch(TOOLS, /moreBelow|scrolled \?|border-t\b/);
 });
 
 test("each tool is a checkbox pill with its own icon", () => {
