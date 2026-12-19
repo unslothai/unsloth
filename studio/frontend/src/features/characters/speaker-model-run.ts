@@ -2,12 +2,12 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { getInferenceStatus, loadModel, unloadModel } from "@/features/chat/api/chat-api";
-import { chatModelIsResident, type LoadedChatModelSlot } from "@/features/chat/components/chat-model-notice-switch";
+import { chatModelIsResident, chatModelLoadedTarget, type LoadedChatModelSlot } from "@/features/chat/components/chat-model-notice-switch";
 import { isExternalModelId } from "@/features/chat/external-providers";
 import { reasoningCapsFromLoad, resolveInferenceCheckpointId } from "@/features/chat/lib/apply-inference-status-to-store";
 import { isSpeechOnlyStatus } from "@/features/chat/lib/speech-only-status";
 import { resolvePreserveThinkingOnLoad, type useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
-import { type InferenceStatusResponse, isMultimodalResponse } from "@/features/chat/types/api";
+import { type InferenceStatusResponse, isMultimodalResponse, type LoadModelRequest } from "@/features/chat/types/api";
 import { resolveExternalRouting } from "@/features/chat/utils/chat-title";
 import { mergeQueuedModelCapabilities } from "@/features/chat/utils/queued-model-capabilities";
 import { servedCheckpoint } from "@/features/hub/lib/model-identity";
@@ -92,18 +92,17 @@ async function loadSpeakerModel(model: CharacterModel, signal: AbortSignal): Pro
   };
   signal.addEventListener("abort", cancel, { once: true });
   try {
+    // Context and precision left unsent, so the server fills them from the model's saved settings.
+    const request = {
+      model_path: model.id,
+      gguf_variant: model.variant ?? null,
+      hf_token: useHfTokenStore.getState().token || null,
+      alongside: true,
+      use_saved_settings: true,
+      load_request_id: loadRequestId,
+    } as LoadModelRequest;
     await loadModel(
-      {
-        model_path: model.id,
-        gguf_variant: model.variant ?? null,
-        hf_token: useHfTokenStore.getState().token || null,
-        max_seq_length: 0,
-        load_in_4bit: true,
-        is_lora: false,
-        alongside: true,
-        use_saved_settings: true,
-        load_request_id: loadRequestId,
-      },
+      request,
       {
         signal,
         runtime: "character",
@@ -119,6 +118,19 @@ async function loadSpeakerModel(model: CharacterModel, signal: AbortSignal): Pro
   } finally {
     signal.removeEventListener("abort", cancel);
   }
+}
+
+/** Without Keep multiple models loaded a pinned model replaced the chat's; the chat's turns load it back. */
+async function reloadChatModel(turn: CharacterTurn, checkpoint: string, variant: string | null, signal: AbortSignal): Promise<void> {
+  const pinsLocal = turn.cast.some((character) => {
+    const chosen = speakerModelOf(character);
+    return chosen && !chosen.preferred && !isExternalModelId(chosen.model.id);
+  });
+  if (!pinsLocal || !checkpoint || isExternalModelId(checkpoint)) return;
+  const serving = await fetchServingModels(signal).catch(() => null);
+  signal.throwIfAborted();
+  if (!serving || chatModelLoadedTarget({ modelId: checkpoint, ggufVariant: variant }, serving)) return;
+  await loadSpeakerModel(variant ? { id: checkpoint, variant } : { id: checkpoint }, signal);
 }
 
 const noticed = new Set<string>();
@@ -164,7 +176,10 @@ export async function speakerModelRun(turn: CharacterTurn, runtime: ChatRuntime,
     route = routeOn(loadedModels);
   }
   const chatModel = { checkpoint: chatCheckpoint, variant: runtime.activeGgufVariant ?? null };
-  if (route.kind === "chat") return quiet ? { runtime } : { runtime, meta: { model: chatLabel } };
+  if (route.kind === "chat") {
+    await reloadChatModel(turn, chatCheckpoint, chatVariant, signal);
+    return quiet ? { runtime } : { runtime, meta: { model: chatLabel } };
+  }
   if (route.kind === "external") {
     return {
       runtime: { ...runtime, params: { ...runtime.params, checkpoint: route.checkpoint } },

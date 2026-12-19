@@ -180,6 +180,8 @@ test("a speaker model that is not loaded is loaded beside the chat's model and a
   assert.equal(loads[0].gguf_variant, "Q8_0");
   assert.equal(loads[0].alongside, true);
   assert.equal(loads[0].use_saved_settings, true);
+  // Unsent, so the model's saved context and precision apply.
+  for (const field of ["max_seq_length", "load_in_4bit", "is_lora"]) assert.equal(field in loads[0], false, field);
   assert.equal(loads[0].runtime, "character");
   assert.equal(run.runtime.params.checkpoint, GEMMA);
   assert.equal(run.served, GEMMA);
@@ -261,4 +263,23 @@ test("both editors pick with the composer's model picker, and an assistant's mod
   const model = page.indexOf("{assistant ? modelSection : null}");
   assert.ok(instructions > 0 && model > instructions && model < page.indexOf('id="assistant-summary"'));
   assert.match(page, /\{assistant \? null : modelSection\}/);
+});
+
+test("a turn on the chat's model loads it back when a pinned model replaced it", async () => {
+  const onlyGemma = { ...gemmaStatus, serving: [GEMMA], serving_checkpoints: [GEMMA], serving_quants: ["Q8_0"] };
+  serveStatus({}, onlyGemma);
+  loads.length = 0;
+  onLoad = () => serveStatus({ [GEMMA]: gemmaStatus }, primaryStatus);
+  const signal = new AbortController().signal;
+  const runtime = chatRuntime();
+  const run = await speakerModelRun(turnOf({ mira: { id: GEMMA, variant: "Q8_0" }, otto: null }, "otto"), runtime, signal);
+  assert.equal(run.runtime, runtime);
+  assert.equal(loads.length, 1);
+  assert.equal(loads[0].model_path, QWEN);
+  assert.equal(loads[0].gguf_variant, "Q4_K_M");
+
+  // Already serving: nothing loads.
+  loads.length = 0;
+  await speakerModelRun(turnOf({ mira: { id: GEMMA, variant: "Q8_0" }, otto: null }, "otto"), runtime, signal);
+  assert.equal(loads.length, 0);
 });

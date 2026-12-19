@@ -707,6 +707,7 @@ export async function syncInferenceStatusToStore(options?: {
   includeLoras?: boolean;
   preserveIdleUnloaded?: boolean;
   externalChatSlotLoad?: boolean;
+  keepChatSelection?: boolean;
   quiet?: boolean;
 }): Promise<void> {
   const signal = options?.signal;
@@ -796,6 +797,19 @@ export async function syncInferenceStatusToStore(options?: {
       !isSpeechOnlyStatus(statusRes) &&
       !isTranslationHeldSlot(statusRes.active_model, selectedCheckpoint) &&
       !(statusLoading && options?.externalChatSlotLoad);
+    // A character's own model took the slot: the chat keeps its pick, no longer resident.
+    if (
+      options?.keepChatSelection &&
+      chatActiveModel &&
+      selectedCheckpoint &&
+      !isExternalSelectionActive &&
+      !selectionChanged &&
+      (resolveInferenceCheckpointId(statusRes) !== selectedCheckpoint ||
+        (statusRes.gguf_variant ?? null) !== (variantNow ?? null))
+    ) {
+      useChatRuntimeStore.setState({ residentCheckpoint: null });
+      return;
+    }
     if (
       chatActiveModel &&
       !isExternalSelectionActive &&
@@ -900,6 +914,7 @@ async function refreshAndWaitForServerModel(options?: {
   includeLoras?: boolean;
   preserveIdleUnloaded?: boolean;
   externalChatSlotLoad?: boolean;
+  keepChatSelection?: boolean;
 }): Promise<void> {
   const signal = options?.signal;
   const release = beginServerModelWait(signal);
@@ -1065,6 +1080,7 @@ export function useChatModelRuntime() {
       includeLoras?: boolean;
       preserveIdleUnloaded?: boolean;
       externalChatSlotLoad?: boolean;
+  keepChatSelection?: boolean;
     }) => {
       if (options?.waitForServerModel) {
         await refreshAndWaitForServerModel(options);
@@ -1085,6 +1101,7 @@ export function useChatModelRuntime() {
         void refresh({
           includeLoras: false,
           externalChatSlotLoad: runtime === "tts",
+          keepChatSelection: runtime === "character",
         });
       }),
     [refresh],

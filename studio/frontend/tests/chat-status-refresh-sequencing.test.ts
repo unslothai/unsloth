@@ -173,3 +173,11 @@ test("eject checks running chats on the quant it unloads", () => {
 test("a refresh renames a loaded row whose id the server changed", () => {
   assert.match(SOURCE, /return prev && prev\.id === id && prev\.quant === quant/);
 });
+
+test("a character's own model taking the slot keeps the chat's pick and clears only its residency", () => {
+  assert.match(SOURCE, /externalChatSlotLoad: runtime === "tts",\s*keepChatSelection: runtime === "character",/);
+  const keep = SYNC.slice(SYNC.indexOf("options?.keepChatSelection &&"), SYNC.indexOf("if (\n      chatActiveModel"));
+  assert.match(keep, /resolveInferenceCheckpointId\(statusRes\) !== selectedCheckpoint/);
+  assert.match(keep, /useChatRuntimeStore\.setState\(\{ residentCheckpoint: null \}\);\s*return;/);
+  assert.doesNotMatch(keep, /setCheckpoint|clearCheckpoint/);
+});
