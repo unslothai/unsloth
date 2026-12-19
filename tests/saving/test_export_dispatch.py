@@ -998,8 +998,6 @@ def test_a_failed_staging_restores_the_callers_chat_template(monkeypatch, tmp_pa
 def test_non_peft_gguf_converts_the_loaded_rope_settings_not_the_files(
     monkeypatch, tmp_path, override
 ):
-    """A `rope_scaling` override lives only on model.config; the reused checkpoint's config.json
-    would hand the converter the release's RoPE and context length instead."""
     from transformers import LlamaConfig
 
     checkpoint = tmp_path / "checkpoint"

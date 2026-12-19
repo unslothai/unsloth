@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A non-PEFT GGUF export of a Hub model the GPU could not hold converts its cached snapshot: the
-offloaded parameters sit on the meta device, where save_pretrained cannot read them."""
-
 from __future__ import annotations
 
 import json
@@ -26,7 +23,6 @@ SHARDS = [f"model-0000{i}-of-00003.safetensors" for i in (1, 2, 3)]
 
 
 def _offloaded_model(meta = True):
-    """MoE / multimodal names: layer 12 onward went to the meta device, as in the field report."""
     model = torch.nn.Module()
     model.model = torch.nn.Module()
     model.model.language_model = torch.nn.Module()
@@ -67,7 +63,6 @@ def hub_cache(tmp_path, monkeypatch):
 def test_offloaded_hub_model_converts_its_cached_snapshot(hub_cache):
     model = _offloaded_model()
     assert unsloth_save._gguf_reuses_loaded_checkpoint(model)
-    # The preflight must not charge the 16-bit save it no longer writes.
     assert not unsloth_save._gguf_writes_16bit_checkpoint(model)
     assert unsloth_save._gguf_reused_checkpoint_dir(model) == str(hub_cache)
 
@@ -120,7 +115,6 @@ def test_an_offloaded_hub_model_with_sharded_bins_converts_its_snapshot(hub_cach
 def test_an_offloaded_model_loaded_with_a_custom_cache_dir_finds_its_snapshot(
     hub_cache, tmp_path, monkeypatch
 ):
-    """from_pretrained(cache_dir = ...): the default cache is empty, the snapshot lives in the caller's."""
     import huggingface_hub.constants as constants
 
     monkeypatch.setattr(constants, "HF_HUB_CACHE", str(tmp_path / "default-empty"))
@@ -168,7 +162,6 @@ def test_a_local_folder_loaded_from_a_subfolder_converts_that_subfolder(tmp_path
 
 @pytest.mark.parametrize("rows, reused", [(10, True), (12, False)])
 def test_a_resized_vocabulary_is_saved_not_read_from_the_snapshot(hub_cache, rows, reused):
-    """`resize_model_vocab` changes the embeddings in memory only; the cached files still hold the old rows."""
     (hub_cache / "config.json").write_text(json.dumps({"vocab_size": 10}))
     model = _offloaded_model()
     model.embed_tokens = torch.nn.Embedding(rows, 4)
@@ -221,6 +214,5 @@ def test_a_single_file_variant_load_converts_its_variant_snapshot(hub_cache):
 
 
 def test_a_snapshot_holding_another_variants_weights_is_not_converted(hub_cache):
-    """convert_hf_to_gguf reads every model*.safetensors: both variants would land in one GGUF."""
     (hub_cache / "model.fp16-00001-of-00001.safetensors").write_bytes(b"\0" * 8)
     assert unsloth_save._gguf_reused_checkpoint_dir(_offloaded_model()) is None

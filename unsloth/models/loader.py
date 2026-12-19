@@ -348,7 +348,7 @@ def _record_modelscope_repo_id(model, repo_id, local_dir):
 
 
 def _record_hub_location(model, cache_dir, subfolder, variant):
-    """The model keeps none of the load's `cache_dir`, `subfolder` or `variant`; a GGUF export that converts the loaded files finds them with these."""
+    """The model keeps none of the load's `cache_dir`, `subfolder` or `variant`; a GGUF export of the loaded files reads them back from here."""
     if cache_dir is not None:
         model._unsloth_hub_cache_dir = os.fspath(cache_dir)
     if subfolder:

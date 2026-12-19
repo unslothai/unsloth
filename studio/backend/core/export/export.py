@@ -101,12 +101,10 @@ _EXPORT_AUTO_OFFLOAD_KWARGS = {
 }
 
 
-# Host RAM kept free beyond the swapped layers, for the merge and the rest of the process.
 _EXPORT_RAM_HEADROOM_BYTES = 4 << 30
 
 
 def _checkpoint_files(model_id: str, token, local_files_only: bool):
-    """([(name, size)], local folder or None) of a checkpoint: a folder, the cached Hub snapshot when offline, else the Hub listing."""
     if Path(model_id).is_dir():
         folder = Path(model_id)
     elif local_files_only:
@@ -115,7 +113,6 @@ def _checkpoint_files(model_id: str, token, local_files_only: bool):
     else:
         info = HfApi(token = token).model_info(model_id, files_metadata = True)
         return [(f.rfilename, f.size or 0) for f in info.siblings or []], None
-    # stat() follows the snapshot's symlinks to the blobs.
     return [(p.name, p.stat().st_size) for p in folder.iterdir() if p.is_file()], folder
 
 
@@ -143,20 +140,15 @@ def _checkpoint_dtype(model_id: str, folder, token) -> Optional[str]:
 
 
 def _default_weight_bytes(files, suffix: str, stem: str) -> int:
-    """Bytes of the weight set a load without `variant` reads (`model.safetensors` or
-    `model-00001-of-00003.safetensors`); a repo can also ship variant sets such as
-    `model.fp16-*.safetensors`. Any `stem*` file with the suffix when no default name is there."""
     default = re.compile(rf"{re.escape(stem)}(-\d+-of-\d+)?{re.escape(suffix)}")
     chosen = [size for name, size in files if default.fullmatch(name)]
     if chosen:
         return sum(chosen)
-    # By name only: training_args.bin and optimizer.safetensors are not weights.
     return sum(size for name, size in files if name.endswith(suffix) and name.startswith(stem))
 
 
 def _checkpoint_weight_bytes(model_id: str, token, local_files_only: bool) -> Optional[int]:
-    """Bytes a checkpoint's weights take once loaded for export, None when unknown. The export loads
-    with `dtype=None`, which is 16-bit, so an fp32 checkpoint takes half its size on disk."""
+    """Bytes the weights take once loaded for export, None when unknown: `dtype=None` loads 16-bit (fp32 counts half), and with no `variant` the default set is preferred over variant shards."""
     try:
         files, folder = _checkpoint_files(model_id, token, local_files_only)
         serialized = _default_weight_bytes(files, ".safetensors", "model") or _default_weight_bytes(
@@ -172,7 +164,6 @@ def _checkpoint_weight_bytes(model_id: str, token, local_files_only: bool) -> Op
 
 
 def _export_memory_budget() -> Optional[Tuple[int, int]]:
-    """(free bytes on the card the load uses, available system RAM bytes), None when unknown."""
     try:
         import psutil
         from utils.hardware.hardware import trusted_mem_get_info
@@ -188,9 +179,7 @@ def _export_memory_budget() -> Optional[Tuple[int, int]]:
 def _adapter_base_fit(
     weight_bytes: int, free_vram: int, free_ram: int
 ) -> Tuple[dict, Optional[str]]:
-    """Placement for a 16-bit adapter base: (load kwargs, refusal). A spill past the GPU lands on the
-    meta device, where the merge cannot read it, so a base the GPU cannot hold is block-swapped into
-    host RAM instead, and refused before the load when RAM cannot hold the rest either."""
+    """(load kwargs, refusal) for a 16-bit adapter base. A spill past the GPU lands on meta, which the merge cannot read, so block-swap into RAM instead, or refuse before the load."""
     reserve = _EXPORT_AUTO_OFFLOAD_KWARGS["device_map_planner_kwargs"]["reserve_bytes"]
     if weight_bytes <= free_vram - reserve:
         return {}, None

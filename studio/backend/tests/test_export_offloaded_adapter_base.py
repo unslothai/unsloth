@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A 16-bit adapter base the GPU cannot hold spills to the meta device, where the merge cannot read it.
-Sizes and memory are pinned: the field report is a 26B MoE (52 GB bf16) on a 24 GB card with 31 GB RAM."""
-
 from __future__ import annotations
 
 import contextlib
@@ -106,7 +103,7 @@ def test_a_16bit_base_that_fits_the_gpu_loads_as_before(monkeypatch, tmp_path):
 
 
 def test_a_4bit_adapter_load_is_left_to_the_13720_retry(monkeypatch, tmp_path):
-    """#13720's case: the 4-bit load is untouched, and its spill retry still owns the small-GPU path."""
+    """#13720's case: the 4-bit load is untouched; its spill retry owns the small-GPU path."""
     mod, backend = _backend(monkeypatch, 52 * GB, (6 * GB, 28 * GB))
     ok, message = backend.load_checkpoint(_adapter(tmp_path), load_in_4bit = True)
     assert ok, message
@@ -114,7 +111,6 @@ def test_a_4bit_adapter_load_is_left_to_the_13720_retry(monkeypatch, tmp_path):
 
 
 def test_a_plain_checkpoint_is_not_sized_or_refused(monkeypatch, tmp_path):
-    """No adapter: the GGUF export converts the checkpoint's own files, so the load is unchanged."""
     mod, backend = _backend(monkeypatch, 52 * GB, (23 * GB, 28 * GB))
     checkpoint = tmp_path / "Orion-26B-A4B-v1"
     checkpoint.mkdir()
@@ -131,7 +127,6 @@ def test_unknown_sizes_load_as_before(monkeypatch, tmp_path):
 
 
 def test_a_single_gpu_spill_is_reported_after_the_load(monkeypatch, tmp_path):
-    """Sizes unknown, the load spilled anyway: say so now, not after the merge fails on meta weights."""
     spilled = {"model.language_model.layers.0": 0, "model.language_model.layers.12": "cpu"}
     mod, backend = _backend(monkeypatch, None, None, device_map = spilled)
     ok, message = backend.load_checkpoint(_adapter(tmp_path), load_in_4bit = False)
@@ -163,7 +158,6 @@ def test_weight_bytes_fall_back_to_bin_shards(monkeypatch, tmp_path):
     (base / "pytorch_model.bin.index.json").write_text("{}")
     (base / "training_args.bin").write_bytes(b"\0" * 50)
     assert mod._checkpoint_weight_bytes(str(base), None, False) == 500
-    # Safetensors win when a repo ships both.
     (base / "model.safetensors").write_bytes(b"\0" * 70)
     assert mod._checkpoint_weight_bytes(str(base), None, False) == 70
 
@@ -193,7 +187,6 @@ def test_an_offline_cached_base_is_sized_from_its_snapshot(monkeypatch, tmp_path
 
 
 def test_an_fp32_base_is_sized_as_the_16bit_load(monkeypatch, tmp_path):
-    """The export loads with dtype=None, which is 16-bit: an fp32 base takes half its file size."""
     _install_export_backend_stubs(monkeypatch)
     mod = _load_module("test_core_export_offloaded_adapter", "core/export/export.py", monkeypatch)
     base = tmp_path / "base"
@@ -206,7 +199,6 @@ def test_an_fp32_base_is_sized_as_the_16bit_load(monkeypatch, tmp_path):
 
 
 def test_variant_shards_beside_the_default_set_are_not_counted(monkeypatch, tmp_path):
-    """The export load passes no `variant`, so it reads only the default set."""
     _install_export_backend_stubs(monkeypatch)
     mod = _load_module("test_core_export_offloaded_adapter", "core/export/export.py", monkeypatch)
     base = tmp_path / "base"
@@ -217,7 +209,6 @@ def test_variant_shards_beside_the_default_set_are_not_counted(monkeypatch, tmp_
     assert mod._checkpoint_weight_bytes(str(base), None, False) == 600
     for i in (1, 2):
         (base / f"model-0000{i}-of-00002.safetensors").unlink()
-    # A repo with only a variant set still gets a size.
     assert mod._checkpoint_weight_bytes(str(base), None, False) == 300
 
 
