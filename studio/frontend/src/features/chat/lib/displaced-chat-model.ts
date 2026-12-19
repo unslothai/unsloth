@@ -3,7 +3,7 @@
 
 export type DisplacedChatModel = { checkpoint: string; variant: string | null };
 
-// Without Keep multiple models loaded a character's model load evicts the chat's; until it is loaded back, status refreshes keep the chat's pick.
+// Set while a character's load has evicted the chat's model.
 let displaced: DisplacedChatModel | null = null;
 
 export function markChatModelDisplaced(model: DisplacedChatModel): void {

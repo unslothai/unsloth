@@ -182,7 +182,6 @@ test("a speaker model that is not loaded is loaded beside the chat's model and a
   assert.equal(loads[0].gguf_variant, "Q8_0");
   assert.equal(loads[0].alongside, true);
   assert.equal(loads[0].use_saved_settings, true);
-  // Unsent, so the model's saved context and precision apply.
   for (const field of ["max_seq_length", "load_in_4bit", "is_lora"]) assert.equal(field in loads[0], false, field);
   assert.equal(loads[0].runtime, "character");
   assert.equal(run.runtime.params.checkpoint, GEMMA);
@@ -272,7 +271,6 @@ test("a turn on the chat's model loads it back once a pinned model displaced it,
   const onlyGemma = { ...gemmaStatus, serving: [GEMMA], serving_checkpoints: [GEMMA], serving_quants: ["Q8_0"] };
   const signal = new AbortController().signal;
   const runtime = chatRuntime();
-  // Without Keep multiple models loaded, loading Gemma for Mira evicts the chat's Qwen.
   const displace = async () => {
     serveStatus({}, onlyQwen);
     onLoad = () => serveStatus({ [GEMMA]: onlyGemma }, onlyGemma);
@@ -283,29 +281,24 @@ test("a turn on the chat's model loads it back once a pinned model displaced it,
 
   await displace();
   const mark = await import("../src/features/chat/lib/displaced-chat-model.ts");
-  // Read by every status refresh, so a wake or focus refresh keeps Qwen as the chat's pick too.
   assert.equal(mark.isDisplacedChatSelection(QWEN, "Q4_K_M"), true);
   assert.equal((await speakerModelRun(turnOf({ mira: { id: GEMMA, variant: "Q8_0" }, otto: null }, "otto"), runtime, signal)).runtime, runtime);
   assert.deepEqual(loads.map((load) => [load.model_path, load.gguf_variant]), [[QWEN, "Q4_K_M"]]);
   assert.equal(mark.displacedChatModel(), null);
-  // Restored once: the next turn loads nothing.
   loads.length = 0;
   await speakerModelRun(turnOf({ mira: { id: GEMMA, variant: "Q8_0" }, otto: null }, "otto"), runtime, signal);
   assert.equal(loads.length, 0);
 
-  // A fallback turn answers on the chat's model too.
   await displace();
   const offConnection = { id: buildExternalModelId("conn-off", "gpt") };
   const fallback = await speakerModelRun(turnOf({ mira: { id: GEMMA, variant: "Q8_0" }, otto: offConnection }, "otto"), runtime, signal);
   assert.equal(fallback.meta?.modelFallback, true);
   assert.deepEqual(loads.map((load) => load.model_path), [QWEN]);
 
-  // Mira's pin cleared after she displaced it: the cast has no pins left, and it is still restored.
   await displace();
   await speakerModelRun(turnOf({ mira: null, otto: null }, "otto"), runtime, signal);
   assert.deepEqual(loads.map((load) => load.model_path), [QWEN]);
 
-  // A pinned load that fails after evicting the chat's model still restores it for the fallback.
   serveStatus({}, onlyQwen);
   loads.length = 0;
   let attempts = 0;
@@ -321,7 +314,6 @@ test("a turn on the chat's model loads it back once a pinned model displaced it,
   assert.equal(failed.meta?.modelFallback, true);
   assert.deepEqual(loads.map((load) => load.model_path), [GEMMA, QWEN]);
 
-  // A plain chat turn restores it through the same call.
   await displace();
   await restoreDisplacedChatModel(QWEN, "Q4_K_M", signal);
   assert.deepEqual(loads.map((load) => load.model_path), [QWEN]);

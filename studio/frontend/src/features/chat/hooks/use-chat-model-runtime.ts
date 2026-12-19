@@ -797,7 +797,7 @@ export async function syncInferenceStatusToStore(options?: {
       !isSpeechOnlyStatus(statusRes) &&
       !isTranslationHeldSlot(statusRes.active_model, selectedCheckpoint) &&
       !(statusLoading && options?.externalChatSlotLoad);
-    // A character's load displaced the chat's model (slot empty, loading or taken): keep the pick, not resident, until it is loaded back.
+    // A character's load displaced the chat's model: keep the pick until it is loaded back.
     if (
       isDisplacedChatSelection(selectedCheckpoint, variantNow) &&
       selectedCheckpoint &&

@@ -93,7 +93,7 @@ async function loadSpeakerModel(model: CharacterModel, signal: AbortSignal): Pro
   };
   signal.addEventListener("abort", cancel, { once: true });
   try {
-    // Context and precision left unsent, so the server fills them from the model's saved settings.
+    // Unsent fields come from the model's saved settings.
     const request = {
       model_path: model.id,
       gguf_variant: model.variant ?? null,
@@ -121,7 +121,6 @@ async function loadSpeakerModel(model: CharacterModel, signal: AbortSignal): Pro
   }
 }
 
-/** Called before every turn that answers on the chat's model; free unless a character's load displaced it. */
 export async function restoreDisplacedChatModel(checkpoint: string, variant: string | null, signal: AbortSignal): Promise<void> {
   const held = displacedChatModel();
   if (!held) return;
@@ -186,9 +185,8 @@ export async function speakerModelRun(turn: CharacterTurn, runtime: ChatRuntime,
     });
   let loadedModels = await readServing();
   let route = routeOn(loadedModels);
-  // A card's preferred model is only a hint, never loaded.
   if (route.kind === "load" && own && !chosen?.preferred) {
-    // Before the load: a failed one may already have unloaded the chat's model.
+    // Marked first: a failed load may still have unloaded the chat's model.
     if (chatCheckpoint && !isExternalModelId(chatCheckpoint)) markChatModelDisplaced({ checkpoint: chatCheckpoint, variant: chatVariant });
     if (await loadSpeakerModel(own, signal)) {
       loadedModels = await readServing();
