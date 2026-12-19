@@ -135,7 +135,8 @@ function ItemRow({
         onPointerDown={(e) => controls.start(e)}
       />
       {section ? null : (
-        <span className="flex size-4 items-center justify-center text-foreground/80 [&_svg]:size-4">
+        // Indented under its heading, whose text sits at the grip's edge.
+        <span className="ml-2 flex size-4 items-center justify-center text-foreground/80 [&_svg]:size-4">
           {meta.icon}
         </span>
       )}
@@ -213,7 +214,7 @@ function HeadingRow({
             requestAnimationFrame(() => (e.target as HTMLInputElement).blur());
           }
         }}
-        className="min-w-0 flex-1 rounded-full bg-transparent px-3 py-1.5 font-medium text-muted-foreground text-ui-14 outline-none transition-colors hover:bg-muted focus:bg-muted focus:text-foreground"
+        className="-ml-2.5 min-w-0 flex-1 rounded-full bg-transparent px-3 py-1.5 font-medium text-muted-foreground text-ui-14 outline-none transition-colors hover:bg-muted focus:bg-muted focus:text-foreground"
       />
       <button
         type="button"
@@ -276,7 +277,7 @@ export function ChatMenuOrderList({
     <PlusMenuKeyHints />
     <div
       data-testid="chat-menu-order"
-      className="flex flex-col rounded-[28px] border border-border/70 p-2.5"
+      className="flex flex-col rounded-[22px] border border-border/70 p-2.5"
     >
       <button
         type="button"
@@ -341,7 +342,7 @@ function PlusMenuKeyHints() {
     { keys: ["Esc"], label: t(`${K}.close`) },
   ];
   return (
-    <div className="mb-3 flex flex-col gap-3.5 rounded-[28px] border border-border/70 px-5 py-4">
+    <div className="mb-3 flex flex-col gap-3.5 rounded-[22px] border border-border/70 px-6 py-5">
       <span className="text-ui-13 leading-none font-medium text-foreground">{t(`${K}.title`)}</span>
       <ul className="flex flex-wrap items-center gap-x-5 gap-y-2.5 text-ui-13 text-muted-foreground">
         {hints.map(({ keys, label }) => (
