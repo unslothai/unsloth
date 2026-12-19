@@ -3126,6 +3126,51 @@ def _get_cached_system_gpu_info(
         return combined_info
 
 
+def _dedicated_inference_gpu_count() -> int:
+    """Dedicated cards llama.cpp or torch can load on, APUs and iGPUs not counted: decides the Keep multiple models loaded default."""
+    import logging
+
+    # Any age: loads read this, and a stale count beats re-running nvidia-smi under the cache lock. Cold, it probes once.
+    cached = _system_gpu_cache
+    if cached is not None:
+        gpu_info, inference_gpu_info = cached[1]
+    else:
+        gpu_info, inference_gpu_info = _get_cached_system_gpu_info(logging.getLogger(__name__))
+
+    def dedicated(info: dict) -> list[str]:
+        # A Linux ROCm APU is unified_memory without shared_memory.
+        return [
+            _gpu_name_key(dev.get("name"))
+            for dev in info.get("devices") or []
+            if not dev.get("shared_memory") and not dev.get("unified_memory")
+        ]
+
+    # Either list can miss a card the other has (a CUDA llama.cpp beside ROCm torch, a GPU with no
+    # Vulkan driver), so count both and drop the cards they share, matched by name.
+    torch_cards = dedicated(gpu_info)
+    count = len(torch_cards)
+    for name in dedicated(inference_gpu_info):
+        match = next((t for t in torch_cards if t and name and (t in name or name in t)), None)
+        if match is None:
+            count += 1
+        else:
+            torch_cards.remove(match)
+    return count
+
+
+def _gpu_name_key(name: Any) -> str:
+    # Vulkan appends the driver ("AMD Radeon AI PRO R9700 (RADV GFX1201)"); torch doesn't.
+    return str(name or "").split(" (")[0].strip().lower()
+
+
+def _register_multi_model_gpu_count() -> None:
+    from utils.multi_model_settings import set_gpu_count_provider
+    set_gpu_count_provider(_dedicated_inference_gpu_count)
+
+
+_register_multi_model_gpu_count()
+
+
 def _probe_dense_quant_supported() -> bool:
     """Imports the ML stack; callers are the post-warm worker or a request with both modules loaded. Never memoised: the answer sharpens."""
     try:

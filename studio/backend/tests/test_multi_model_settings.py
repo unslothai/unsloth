@@ -11,6 +11,12 @@ import utils.multi_model_settings as mms
 from utils.account_context import OWNER, AccountContext, ROLE_USER, run_as
 
 
+@pytest.fixture(autouse = True)
+def _no_host_gpus(monkeypatch):
+    """Importing main registers the real GPU count; the host's cards must not pick these defaults."""
+    monkeypatch.setattr(mms, "_gpu_count_provider", None, raising = False)
+
+
 @pytest.fixture
 def store(monkeypatch):
     """One fake studio.db per account, so a read from the wrong account shows up."""
@@ -172,3 +178,204 @@ def test_an_unreadable_setting_keeps_the_last_mode_read(monkeypatch):
     monkeypatch.setattr(mms, "_cache", (-1e9, "always"))
     assert mms.get_multi_model_mode() == "always"
     mms.invalidate_multi_model_cache()
+
+
+@pytest.fixture
+def gpus(monkeypatch):
+    count = {"n": 1}
+    monkeypatch.setattr(mms, "_gpu_count_provider", lambda: count["n"])
+    mms.invalidate_multi_model_cache()
+    return count
+
+
+@pytest.mark.parametrize(("n", "mode"), [(0, "off"), (1, "off"), (2, "fit"), (3, "fit")])
+def test_a_never_set_mode_defaults_to_fit_only_with_several_gpus(store, gpus, n, mode):
+    gpus["n"] = n
+    assert mms.get_multi_model_mode() == mode
+    assert mms.default_multi_model_mode() == mode
+
+
+def test_no_or_a_failing_gpu_count_keeps_the_off_default(store, monkeypatch):
+    monkeypatch.setattr(mms, "_gpu_count_provider", None)
+    mms.invalidate_multi_model_cache()
+    assert mms.get_multi_model_mode() == "off"
+
+    def broken():
+        raise RuntimeError("probe failed")
+
+    monkeypatch.setattr(mms, "_gpu_count_provider", broken)
+    mms.invalidate_multi_model_cache()
+    assert mms.get_multi_model_mode() == "off"
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        {"keep_multiple_models_loaded": False},
+        {"keep_multiple_models_loaded": False, "multi_model_mode": "off"},
+        {"multi_model_mode": "always"},
+    ],
+)
+def test_a_stored_choice_beats_the_multi_gpu_default(store, gpus, stored):
+    dbs, writes = store
+    gpus["n"] = 2
+    dbs[OWNER.account_id] = dict(stored)
+    assert mms.get_multi_model_mode() == "off"
+    assert writes == [] and dbs[OWNER.account_id] == stored
+
+
+def test_reading_the_multi_gpu_default_writes_nothing(store, gpus):
+    dbs, writes = store
+    gpus["n"] = 2
+    assert mms.get_multi_model_mode() == "fit"
+    assert writes == [] and OWNER.account_id not in dbs
+    assert mms.set_multi_model_mode("off") is True
+    assert mms.get_multi_model_mode() == "off"
+    gpus["n"] = 4
+    mms.invalidate_multi_model_cache()
+    assert mms.get_multi_model_mode() == "off"
+
+
+def test_the_route_reports_the_multi_gpu_default(store, gpus):
+    import routes.settings as settings_routes
+
+    gpus["n"] = 2
+    current = settings_routes.get_multi_model("s")
+    assert (current.mode, current.enabled, current.default_mode, current.default_enabled) == (
+        "fit",
+        True,
+        "fit",
+        True,
+    )
+    gpus["n"] = 1
+    mms.invalidate_multi_model_cache()
+    current = settings_routes.get_multi_model("s")
+    assert (current.mode, current.default_mode, current.default_enabled) == ("off", "off", False)
+
+
+def test_the_gpu_count_skips_shared_memory_gpus(monkeypatch):
+    import main as _main
+
+    devices = [
+        {"index": 0, "name": "RTX 5070"},
+        {"index": 1, "name": "Radeon AI PRO R9700"},
+        {"index": 2, "name": "Radeon 780M", "shared_memory": True},
+    ]
+    monkeypatch.setattr(_main, "_system_gpu_cache", None)
+    monkeypatch.setattr(
+        _main, "_get_cached_system_gpu_info", lambda *_a, **_k: ({}, {"devices": devices})
+    )
+    assert _main._dedicated_inference_gpu_count() == 2
+    devices.pop(1)
+    assert _main._dedicated_inference_gpu_count() == 1
+    _main._register_multi_model_gpu_count()
+    assert mms._gpu_count_provider is _main._dedicated_inference_gpu_count
+
+
+@pytest.mark.parametrize(
+    ("gpu_info", "inference_gpu_info", "count"),
+    [
+        # ROCm torch + CUDA-only llama.cpp: inference_gpu is the NVIDIA cards alone.
+        (
+            {"backend": "rocm", "devices": [{"name": "Radeon AI PRO R9700"}]},
+            {"backend": "cuda", "devices": [{"name": "RTX 5070"}]},
+            2,
+        ),
+        # Vulkan llama.cpp already lists torch's card.
+        (
+            {"backend": "cuda", "devices": [{"name": "RTX 5070"}]},
+            {"backend": "vulkan", "devices": [{"name": "RTX 5070"}, {"name": "R9700"}]},
+            2,
+        ),
+        # Same backend on both sides is one card, not two.
+        (
+            {"backend": "cuda", "devices": [{"name": "RTX 5070"}]},
+            {"backend": "cuda", "devices": [{"name": "RTX 5070"}]},
+            1,
+        ),
+        (
+            {"backend": "rocm", "devices": [{"name": "Radeon 8060S", "shared_memory": True}]},
+            {"backend": "cuda", "devices": [{"name": "RTX 5070"}]},
+            1,
+        ),
+        # Vulkan sees only a different card than torch (no Vulkan driver for the NVIDIA one).
+        (
+            {"backend": "cuda", "devices": [{"name": "NVIDIA GeForce RTX 5070"}]},
+            {"backend": "vulkan", "devices": [{"name": "AMD Radeon AI PRO R9700 (RADV GFX1201)"}]},
+            2,
+        ),
+        # Vulkan's driver suffix still matches torch's name: one card.
+        (
+            {"backend": "rocm", "devices": [{"name": "AMD Radeon AI PRO R9700"}]},
+            {"backend": "vulkan", "devices": [{"name": "AMD Radeon AI PRO R9700 (RADV GFX1201)"}]},
+            1,
+        ),
+        # Two identical cards on both sides stay two.
+        (
+            {"backend": "cuda", "devices": [{"name": "RTX 5070"}, {"name": "RTX 5070"}]},
+            {"backend": "vulkan", "devices": [{"name": "RTX 5070"}, {"name": "RTX 5070"}]},
+            2,
+        ),
+        # Linux ROCm APU: unified_memory without shared_memory is still not a dedicated card.
+        (
+            {"backend": "rocm", "devices": [{"name": "Radeon 780M", "unified_memory": True}]},
+            {"backend": "cuda", "devices": [{"name": "RTX 5070"}]},
+            1,
+        ),
+    ],
+)
+def test_the_gpu_count_spans_both_vendors_once(monkeypatch, gpu_info, inference_gpu_info, count):
+    import main as _main
+
+    monkeypatch.setattr(_main, "_system_gpu_cache", None)
+    monkeypatch.setattr(
+        _main, "_get_cached_system_gpu_info", lambda *_a, **_k: (gpu_info, inference_gpu_info)
+    )
+    assert _main._dedicated_inference_gpu_count() == count
+
+
+def _probe_stubs(monkeypatch, _main, calls):
+    import utils.hardware as hw
+
+    def visible():
+        calls.append("probe")
+        return {"available": True, "backend": "rocm", "devices": [{"index": 0, "name": "R9700"}]}
+
+    monkeypatch.setattr(hw, "get_backend_visible_gpu_info", visible)
+    monkeypatch.setattr(hw, "get_visible_gpu_utilization", lambda: {"devices": []})
+    monkeypatch.setattr(hw, "get_vulkan_inference_gpu_info", lambda: None)
+    monkeypatch.setattr(
+        hw,
+        "get_cross_vendor_inference_gpu_info",
+        lambda: {"backend": "cuda", "devices": [{"index": 0, "name": "RTX 5070"}]},
+    )
+    monkeypatch.setattr(hw, "get_mixed_vulkan_inference_gpu_info", lambda _info: None)
+    monkeypatch.setattr(hw, "amd_driver_warning_report", lambda: {})
+    monkeypatch.setattr(_main, "_gguf_pin_support", lambda *_a, **_k: (False, False))
+
+
+def test_before_the_first_system_poll_the_default_probes_once(store, monkeypatch):
+    """Cold cache (no /api/system yet): the default still sees both cards, and the probe fills the cache."""
+    import main as _main
+
+    calls = []
+    _probe_stubs(monkeypatch, _main, calls)
+    monkeypatch.setattr(_main, "_system_gpu_cache", None)
+    _main._register_multi_model_gpu_count()
+    mms.invalidate_multi_model_cache()
+    assert mms.get_multi_model_mode() == "fit"
+    assert calls == ["probe"] and _main._system_gpu_cache is not None
+
+
+def test_a_stale_system_cache_is_read_without_probing(monkeypatch):
+    import main as _main
+
+    calls = []
+    _probe_stubs(monkeypatch, _main, calls)
+    two = (
+        {"backend": "rocm", "devices": [{"name": "R9700"}]},
+        {"backend": "cuda", "devices": [{"name": "RTX 5070"}]},
+    )
+    monkeypatch.setattr(_main, "_system_gpu_cache", (-1e9, two))
+    assert _main._dedicated_inference_gpu_count() == 2
+    assert calls == []

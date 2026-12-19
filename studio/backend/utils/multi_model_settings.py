@@ -1,13 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Off/fit/always multi-model mode in owner's DB; legacy keep_multiple_models_loaded can force off."""
+"""Off/fit/always multi-model mode in owner's DB; legacy keep_multiple_models_loaded can force off.
+
+Never set: "fit" on a host with more than one dedicated GPU, else "off"."""
 
 from __future__ import annotations
 
 import threading
 import time
-from typing import Any
+from typing import Any, Callable, Optional
 
 from utils.account_context import OWNER, run_as
 
@@ -25,9 +27,31 @@ _cache: tuple[float, str] | None = None
 # Bumped on every write, so a read that began before a write never caches the old value.
 _generation = 0
 _MAX_REREADS = 3
+# Dedicated inference GPUs, registered by main.py from the /api/system inventory.
+_gpu_count_provider: Optional[Callable[[], int]] = None
+
+
+def set_gpu_count_provider(provider: Optional[Callable[[], int]]) -> None:
+    global _gpu_count_provider
+    _gpu_count_provider = provider
+    invalidate_multi_model_cache()
+
+
+def default_multi_model_mode() -> str:
+    """ "fit" with more than one dedicated GPU, so models on different cards stop unloading each other."""
+    provider = _gpu_count_provider
+    if provider is None:
+        return DEFAULT_MULTI_MODEL_MODE
+    try:
+        count = int(provider())
+    except Exception:
+        return DEFAULT_MULTI_MODEL_MODE
+    return "fit" if count > 1 else DEFAULT_MULTI_MODEL_MODE
 
 
 def _mode_from_stored(stored: dict[str, Any]) -> str:
+    if MULTI_MODEL_SETTING_KEY not in stored and MULTI_MODEL_MODE_SETTING_KEY not in stored:
+        return default_multi_model_mode()
     if stored.get(MULTI_MODEL_SETTING_KEY) is not True:
         return "off"
     return "always" if stored.get(MULTI_MODEL_MODE_SETTING_KEY) == "always" else "fit"
