@@ -2837,6 +2837,7 @@ def detect_gguf_model(path: str, model_root: Optional[str] = None) -> Optional[s
             _is_mmproj(p.name)
             or _is_local_mtp_drafter(p, root, rel)
             or _is_imatrix_path(p.name)
+            or _gguf_names.is_engram_table_path(rel)
             or _is_big_endian_gguf_path(rel, quant)
             # Identified positively so an unreadable file still reaches the lock window below.
             or is_appledouble_metadata(p)
@@ -2859,6 +2860,7 @@ def detect_gguf_model(path: str, model_root: Optional[str] = None) -> Optional[s
                 _is_mmproj(f.name)
                 or _is_local_mtp_drafter(f, root, context_rel)
                 or _is_imatrix_path(f.name)
+                or _gguf_names.is_engram_table_path(context_rel)
                 or _is_big_endian_gguf_path(context_rel, quant)
             ):
                 continue

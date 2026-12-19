@@ -313,6 +313,7 @@ except ImportError:
         resolve_output_dir,
         resolve_export_dir,
     )
+from utils.gguf_names import is_engram_table_path as _is_engram_table_path
 
 from models import (
     CheckpointInfo,
@@ -4300,14 +4301,15 @@ def _is_mmproj_filename(name: str) -> bool:
 
 
 def _is_main_gguf_filename(name: str) -> bool:
-    """A primary GGUF weight, not an mmproj vision adapter, an MTP drafter or a calibration
-    imatrix. Same rule as ``hub.services.models.common``; pass a snapshot-relative path to
-    catch ``MTP/`` copies too."""
+    """A primary GGUF weight, not an mmproj vision adapter, an MTP drafter, a calibration
+    imatrix or an Engram table. Same rule as ``hub.services.models.common``; pass a
+    snapshot-relative path to catch ``MTP/`` copies and ``ngram/`` tables too."""
     return (
         _is_gguf_filename(name)
         and not _is_mmproj_filename(name)
         and not _is_mtp_drafter(name)
         and not _is_imatrix_path(name)
+        and not _is_engram_table_path(name)
     )
 
 
