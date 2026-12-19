@@ -1938,3 +1938,105 @@ def test_move_preserves_discoverable_name_of_symlinked_drafter(move_env):
     assert dst_drafter.is_file() and dst_drafter.read_bytes() == b"drafter-bytes"
     assert not (dst / "drafter.gguf").exists()
     assert detect_mtp_file(str(dst_weight)) == str(dst_drafter.resolve())
+
+
+def test_move_rejects_base_dir_with_external_peft_adapter(move_env):
+    import json
+
+    folder_a, folder_b = move_env["folder_a"], move_env["folder_b"]
+    base_dir = folder_a / "base-model"
+    base_dir.mkdir()
+    (base_dir / "config.json").write_text("{}")
+    adapter_dir = folder_a / "lora-adapter"
+    adapter_dir.mkdir()
+    (adapter_dir / "adapter_model.safetensors").write_bytes(b"adapter")
+    (adapter_dir / "adapter_config.json").write_text(
+        json.dumps({"base_model_name_or_path": str(base_dir.resolve())})
+    )
+    move_env["rows"].append(_row(base_dir, "custom"))
+    move_env["rows"].append(_row(adapter_dir, "custom"))
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(model_mover.move_local_model_response(str(base_dir), str(folder_b)))
+    assert exc.value.status_code == 409
+    assert base_dir.is_dir()
+    assert not (folder_b / base_dir.name).exists()
+
+    # Leaving a compatibility symlink keeps the external PEFT adapter valid.
+    result = asyncio.run(
+        model_mover.move_local_model_response(
+            str(base_dir), str(folder_b), leave_symlink = True
+        )
+    )
+    assert result.symlink_created is True
+    assert base_dir.is_symlink()
+    assert (folder_b / base_dir.name).is_dir()
+
+
+def test_move_rejects_comfy_dit_when_destination_encoder_differs(move_env):
+    comfy_a = move_env["folder_a"]
+    dit_dir_a = comfy_a / "models" / "diffusion_models"
+    enc_dir_a = comfy_a / "models" / "text_encoders"
+    dit_dir_a.mkdir(parents = True)
+    enc_dir_a.mkdir(parents = True)
+    dit = dit_dir_a / "flux-dev.safetensors"
+    dit.write_bytes(b"dit")
+    (enc_dir_a / "t5xxl.safetensors").write_bytes(b"encoder-version-a")
+
+    comfy_b = move_env["folder_b"].parent / "comfy_b"
+    dit_dir_b = comfy_b / "models" / "diffusion_models"
+    enc_dir_b = comfy_b / "models" / "text_encoders"
+    dit_dir_b.mkdir(parents = True)
+    enc_dir_b.mkdir(parents = True)
+    dst_enc = enc_dir_b / "t5xxl.safetensors"
+    dst_enc.write_bytes(b"encoder-version-b")
+
+    move_env["folders"].append({"id": 3, "path": str(comfy_b), "recursive": False})
+    move_env["folders"].append({"id": 4, "path": str(dit_dir_b), "recursive": False})
+    move_env["rows"].append(_row(dit, "custom"))
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(model_mover.move_local_model_response(str(dit), str(dit_dir_b)))
+    assert exc.value.status_code == 409
+    assert dit.is_file()
+    assert not (dit_dir_b / dit.name).exists()
+
+    # Matching encoder bytes allow the move without leaving a symlink.
+    dst_enc.write_bytes(b"encoder-version-a")
+    result = asyncio.run(model_mover.move_local_model_response(str(dit), str(dit_dir_b)))
+    assert result.status == "moved"
+    assert (dit_dir_b / dit.name).is_file()
+
+
+def test_move_copies_server_side_overrides_when_leaving_symlink(move_env, tmp_path, monkeypatch):
+    from storage import studio_db
+    from utils import openai_auto_switch_settings as settings
+
+    db_file = tmp_path / "studio-symlink.db"
+    monkeypatch.setattr("utils.paths.studio_db_path", lambda: db_file)
+    monkeypatch.setattr(studio_db, "studio_db_path", lambda: db_file)
+    settings._invalidate(settings.MODEL_OVERRIDES_SETTING_KEY, settings.current_account())
+
+    weight = move_env["folder_a"] / "demo-symlink-Q4_K_M.gguf"
+    weight.write_bytes(b"weights")
+    move_env["rows"].append(_row(weight, "custom"))
+    settings.set_model_override(str(weight), max_seq_length = 32768)
+    settings.set_model_override(f"{weight}:Q4_K_M", max_seq_length = 16384)
+
+    result = asyncio.run(
+        model_mover.move_local_model_response(
+            str(weight), str(move_env["folder_b"]), leave_symlink = True
+        )
+    )
+    dst_weight = move_env["folder_b"] / weight.name
+    assert result.symlink_created is True
+    assert settings.resolve_override_for_load(str(weight))[1]["max_seq_length"] == 32768
+    assert settings.resolve_override_for_load(str(dst_weight))[1]["max_seq_length"] == 32768
+    assert (
+        settings.resolve_override_for_load(str(weight), variant = "Q4_K_M")[1]["max_seq_length"]
+        == 16384
+    )
+    assert (
+        settings.resolve_override_for_load(str(dst_weight), variant = "Q4_K_M")[1]["max_seq_length"]
+        == 16384
+    )

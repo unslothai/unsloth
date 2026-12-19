@@ -107,9 +107,9 @@ def _hf_repo_dir_for_path(path: Path) -> Optional[Path]:
     return None
 
 
-async def _listed_row_for_move(
+async def _listed_row_and_paths_for_move(
     path: str, row_id: Optional[str] = None
-) -> tuple[LocalModelInfo, Path]:
+) -> tuple[LocalModelInfo, Path, tuple[Path, ...]]:
     if not path or not path.strip():
         raise HTTPException(status_code = 400, detail = "path is required")
     wanted = _identity(path)
@@ -117,6 +117,11 @@ async def _listed_row_for_move(
     wanted_repo = _identity(requested_repo) if requested_repo is not None else None
 
     listing = await local_inventory.list_local_models_response()
+    candidate_paths = tuple(
+        Path(os.path.expanduser(normalize_path(item.path.strip())))
+        for item in listing.models
+        if item.path and item.path.strip()
+    )
 
     def _matches_row(row: LocalModelInfo) -> bool:
         if not row.path:
@@ -156,7 +161,7 @@ async def _listed_row_for_move(
                     display_name = repo_id,
                     path = cache_path,
                     source = "hf_cache",
-                ), Path(cache_path)
+                ), Path(cache_path), candidate_paths
     if not matches:
         raise HTTPException(status_code = 404, detail = "Model not found on device")
 
@@ -176,8 +181,15 @@ async def _listed_row_for_move(
                 status_code = 400,
                 detail = "Could not locate Hugging Face repository folder to move",
             )
-        return chosen, repo_dir
-    return chosen, Path(chosen.path)
+        return chosen, repo_dir, candidate_paths
+    return chosen, Path(chosen.path), candidate_paths
+
+
+async def _listed_row_for_move(
+    path: str, row_id: Optional[str] = None
+) -> tuple[LocalModelInfo, Path]:
+    chosen, target, _ = await _listed_row_and_paths_for_move(path, row_id)
+    return chosen, target
 
 
 def _hf_cache_destination_roots() -> list[Path]:
@@ -397,7 +409,7 @@ async def move_local_model_response(
     leave_symlink: bool = False,
 ) -> MoveLocalModelResponse:
     account_access.require_installation_owner()
-    row, source_target = await _listed_row_for_move(path, row_id)
+    row, source_target, candidate_paths = await _listed_row_and_paths_for_move(path, row_id)
 
     try:
         custom_folders = await asyncio.to_thread(local_inventory.list_scan_folders)
@@ -421,6 +433,7 @@ async def move_local_model_response(
     repo_id = None
     if row.source == "hf_cache":
         repo_id = row.model_id or source_target.name.removeprefix("models--").replace("--", "/")
+    source_real = str(source_target)
     try:
         async with _reserve_repository(repo_id):
             if repo_id:
@@ -433,6 +446,7 @@ async def move_local_model_response(
                 protected,
                 leave_symlink,
                 scan_folders,
+                candidate_paths,
             )
             with _reserve_move_paths(plan.reserved_paths):
                 paths = (row.path, str(source_target), *(str(path) for path in plan.reserved_paths))
@@ -449,20 +463,22 @@ async def move_local_model_response(
                         if name
                     )
                 )
+                source_real = await asyncio.to_thread(os.path.realpath, source_target)
                 await _recheck_load_guards(spellings, context = "verification")
                 await _execute(plan, protected, leave_symlink, spellings)
     except OSError as exc:
         logger.error("Model move failed: %s", scrub_paths(exc))
         raise HTTPException(status_code = 500, detail = "Failed to move the model files") from exc
 
-    if row.source != "hf_cache" and not leave_symlink:
+    if row.source != "hf_cache":
         try:
             from utils.openai_auto_switch_settings import rekey_local_model_overrides
             await asyncio.to_thread(
                 rekey_local_model_overrides,
                 str(source_target),
                 str(plan.primary_destination),
-                extra_sources = (os.path.realpath(source_target), row.path),
+                extra_sources = (source_real, row.path),
+                keep_source = leave_symlink,
             )
         except Exception as exc:  # noqa: BLE001 -- do not fail a committed move on override migration
             logger.warning(
